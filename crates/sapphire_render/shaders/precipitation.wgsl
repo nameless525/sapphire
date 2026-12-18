@@ -616,16 +616,18 @@ fn fs_precipitation(in: PrecipitationVaryings) -> @location(0) vec4<f32> {
 // entry of its own, so the main pass's pipeline never binds the scene's depth.
 @fragment
 fn fs_precipitation_resolved(in: PrecipitationVaryings) -> @location(0) vec4<f32> {
-    return precipitation_resolved(in);
+    let uv = in.clip_position.xy * view.lines.zw;
+    let fade = precipitation_fade(in, uv);
+    var drop = vec4<f32>(0.0);
+    // Premultiplied zero leaves the scene intact. Skip the sheet pattern on hidden quads.
+    if !PRECIPITATION_STORM || quad_any(fade > 0.0) {
+        drop = precipitation_resolved(in, fade);
+    }
+    return drop;
 }
 
-// `fs_precipitation_resolved`'s drop, which `fs_precipitation_froxels` takes too (M6 V14b).
-fn precipitation_resolved(in: PrecipitationVaryings) -> vec4<f32> {
-    let depths = textureGather(
-        precipitation_scene_depth,
-        character_sampler,
-        in.clip_position.xy * view.viewport.zw / view.lines.x,
-    );
+fn precipitation_fade(in: PrecipitationVaryings, uv: vec2<f32>) -> f32 {
+    let depths = textureGather(precipitation_scene_depth, character_sampler, uv);
     let near = view.clip_from_view[3][2];
     let own = near / in.clip_position.z;
     let scene = near / max(depths, vec4<f32>(1e-9));
@@ -634,11 +636,10 @@ fn precipitation_resolved(in: PrecipitationVaryings) -> vec4<f32> {
         // A far sheet fades into what it meets over meters, not a drop's centimeters.
         soft = PRECIPITATION_SHEET_SOFT;
     }
-    let fade = dot(saturate((scene - vec4<f32>(own)) / soft), vec4<f32>(0.25));
-    if PRECIPITATION_STORM && (in.shape & 15u) == PRECIPITATION_SHEET && fade <= 0.0 {
-        // Behind the scene: no pattern to pay for.
-        discard;
-    }
+    return dot(saturate((scene - vec4<f32>(own)) / soft), vec4<f32>(0.25));
+}
+
+fn precipitation_resolved(in: PrecipitationVaryings, fade: f32) -> vec4<f32> {
     let alpha = precipitation_opacity(in) * fade;
     return vec4<f32>(in.color.rgb * alpha, alpha);
 }
@@ -648,14 +649,17 @@ fn precipitation_resolved(in: PrecipitationVaryings) -> vec4<f32> {
 // light, read at its pixel and its own depth, to cover what it hides. A pixel of its own: the drops are thin.
 @fragment
 fn fs_precipitation_froxels(in: PrecipitationVaryings) -> @location(0) vec4<f32> {
-    let uv = in.clip_position.xy * view.viewport.zw / view.lines.x;
-    let own = view.clip_from_view[3][2] / in.clip_position.z;
-    let in_front = froxel_in_front(precipitation_froxels, precipitation_froxel_sampler, uv, own);
-    let drop = precipitation_resolved(in);
-    // Never below none: the grid takes back a shadowed fog volume's light, which the drop holds too (M6 V17),
-    // so this holds the grid's steps alone, where all the sun's share is in shadow, but on a tier that leaves the
-    // volumes out of the rain (`FogVolumeSettings::after_resolve`).
-    return vec4<f32>(max(drop.rgb + in_front * drop.a, vec3<f32>(0.0)), drop.a);
+    let uv = in.clip_position.xy * view.lines.zw;
+    let fade = precipitation_fade(in, uv);
+    var result = vec4<f32>(0.0);
+    if !PRECIPITATION_STORM || quad_any(fade > 0.0) {
+        let own = view.clip_from_view[3][2] / in.clip_position.z;
+        let in_front = froxel_in_front(precipitation_froxels, precipitation_froxel_sampler, uv, own);
+        let drop = precipitation_resolved(in, fade);
+        // A shadowed volume's correction can take back at most the light this drop holds.
+        result = vec4<f32>(max(drop.rgb + in_front * drop.a, vec3<f32>(0.0)), drop.a);
+    }
+    return result;
 }
 
 // The fused far sheets (M6 Y5c, `precipitation`'s "Far sheets in one draw"): after the resolve, a layer's sheets draw
@@ -809,7 +813,7 @@ fn precipitation_sheets_over(in: PrecipitationSheetVaryings) -> PrecipitationShe
     let depths = textureGather(
         precipitation_scene_depth,
         character_sampler,
-        in.clip_position.xy * view.viewport.zw / view.lines.x,
+        in.clip_position.xy * view.lines.zw,
     );
     let near = view.clip_from_view[3][2];
     let own = near / in.clip_position.z;
@@ -880,7 +884,7 @@ fn precipitation_sheet_froxels(over: vec4<f32>, uv: vec2<f32>, own: f32) -> vec4
 @fragment
 fn fs_precipitation_sheets_froxels(in: PrecipitationSheetVaryings) -> @location(0) vec4<f32> {
     var over = precipitation_sheets_over(in);
-    let uv = in.clip_position.xy * view.viewport.zw / view.lines.x;
+    let uv = in.clip_position.xy * view.lines.zw;
     over.nearest = precipitation_sheet_froxels(over.nearest, uv, over.owns.x);
     over.second = precipitation_sheet_froxels(over.second, uv, over.owns.y);
     over.third = precipitation_sheet_froxels(over.third, uv, over.owns.z);

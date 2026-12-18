@@ -176,7 +176,7 @@ struct ViewUniforms {
     // What keeps outlines whole below render scale 1 (M4 T6; outline.wgsl's `whole_line`): x,
     // the output's height over this target's (1 at scale 1, and in every view but the main
     // one); y, the narrowest line the target's samples draw without gaps, in its pixels (1
-    // single-sampled, 1/n under n× MSAA).
+    // single-sampled, 1/n under n× MSAA). zw hold the reciprocal output dimensions.
     lines: vec4<f32>,
     // x: the frame's fog volumes a ray through this view's pixels can reach, a bit each by its slot (M6 W28b,
     // `fog::GpuFogVolumes::seen`; see "Fog volumes" below): in the main view those its frustum doesn't leave out,

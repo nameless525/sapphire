@@ -200,7 +200,7 @@ pub(crate) struct ViewUniforms {
     /// What keeps outlines whole below render scale 1 (M4 T6, `whole_line` in outline.wgsl):
     /// x, the output's height over this target's (1 at scale 1, and in every view but the main
     /// one); y, the narrowest line this target's samples draw without gaps, in its pixels: their
-    /// spacing, 1 single-sampled and 1/n under n× MSAA.
+    /// spacing, 1 single-sampled and 1/n under n× MSAA. zw hold the reciprocal output dimensions.
     pub lines: [f32; 4],
     /// x: the frame's fog volumes a ray through this view's pixels can reach, a bit each by its slot (M6 W28b,
     /// [`GpuFogVolumes::seen`]): every one ([`ALL_FOG_VOLUMES`]) but in the main view, which takes those its
@@ -236,7 +236,7 @@ impl ViewUniforms {
             unjittered_clip_from_world: (camera.proj * camera.view).to_cols_array_2d(),
             jitter: [jitter[0], jitter[1], ndc.x, ndc.y],
             dither: [0.0; 4],
-            lines: [1.0, 1.0, 0.0, 0.0],
+            lines: [1.0, 1.0, width.recip(), height.recip()],
             fog_volumes: [ALL_FOG_VOLUMES, 0, 0, 0],
         }
     }
@@ -259,7 +259,15 @@ impl ViewUniforms {
     /// lines draw as they did.
     pub(crate) fn upscaled_to(self, output: (u32, u32), samples: u32) -> Self {
         let ratio = output.1 as f32 / self.viewport[1];
-        Self { lines: [ratio, (samples.max(1) as f32).recip(), 0.0, 0.0], ..self }
+        Self {
+            lines: [
+                ratio,
+                (samples.max(1) as f32).recip(),
+                (output.0 as f32).recip(),
+                (output.1 as f32).recip(),
+            ],
+            ..self
+        }
     }
 
     /// The view with its pixels' rays taking only the frame's fog volumes whose bits `seen` has (M6 W28b): the main
@@ -413,19 +421,10 @@ mod tests {
         assert_eq!(view((640, 299), (1280, 592), 4)[..2], [592.0 / 299.0, 0.25], "4× MSAA's spacing");
     }
 
-    /// `lines.x` is the heights' ratio alone and each side of the scene rounds on its own (`scaled_size`), so
-    /// where the width rounds down against the height the output's last columns fall past the scene's edge:
-    /// Desktop-High on a 5120×2160 output at its base scale draws a 3413×1440 scene, and column 5119 lands on texel
-    /// 3413; at 2532×1170 and 0.95 the height rounds up as well, and column 2531 lands two past. Vulkan's robust
-    /// access and D3D12 read that as 0, the sky, a bright line down the frame's right edge (Metal clamps). This holds
-    /// the mapping's arithmetic, as the passes drawn at the output's size find the texel (`fs_froxel_composite`,
-    /// `fs_beam_resolved`: the pixel's centre over `lines.x`): over every tier's base scale, dynamic resolution's steps
-    /// and its ladder's scale rungs on common outputs, rows never pass the scene and columns pass it by two texels at
-    /// most, so holding the texel to the scene's last one is enough (M6 Z3). The GPU tests hold the shaders'
-    /// clamp (`froxels::the_last_column_reads_the_scenes_depth_inside_the_scene`,
-    /// `beams::a_beam_behind_a_wall_stays_hidden_in_the_last_column`).
+    /// At the output's size each axis maps independently, since scaled_size rounds them
+    /// independently. Also keep the cases where using the height for both axes went out of bounds.
     #[test]
-    fn the_scene_texel_under_every_output_pixel_passes_the_scene_by_two_at_most() {
+    fn resolved_pixels_read_the_scene_at_their_own_centres() {
         use crate::quality::TierTable;
         use crate::quality::dynamic::STEP;
         use crate::quality::ladder::{LadderState, Rung};
@@ -464,6 +463,10 @@ mod tests {
         ];
         let camera = CameraData::look_at(Vec3::Z, Vec3::ZERO, Vec3::Y, 0.8, 16.0 / 9.0, 0.05);
         let table = TierTable::shipped();
+        let reduced =
+            ViewUniforms::new(&camera, (956, 538), Mat4::IDENTITY, [0.0; 2]).upscaled_to((1366, 768), 1);
+        let x = 1202.5 * reduced.lines[2] * reduced.viewport[0];
+        assert!((x - 841.574).abs() < 0.001, "{x}");
         let mut past_the_edge = Vec::new();
         for tier in table.tiers() {
             let floor = tier.resolution.dynamic_floor;
@@ -478,13 +481,15 @@ mod tests {
                 for &factor in &factors {
                     let scale = (base * factor).clamp(MIN_RENDER_SCALE, 1.0);
                     let scene = scaled_size(output, scale);
-                    let ratio = ViewUniforms::new(&camera, scene, Mat4::IDENTITY, [0.0; 2])
+                    let [ratio, _, dx, dy] = ViewUniforms::new(&camera, scene, Mat4::IDENTITY, [0.0; 2])
                         .upscaled_to(output, 1)
-                        .lines[0];
+                        .lines;
                     let last = (output.0 - 1, output.1 - 1);
                     let unheld =
                         (((last.0 as f32 + 0.5) / ratio) as u32, ((last.1 as f32 + 0.5) / ratio) as u32);
                     let what = format!("{} at {output:?}, scale {scale}: scene {scene:?}", tier.id);
+                    assert_eq!(((last.0 as f32 + 0.5) * dx * scene.0 as f32) as u32, scene.0 - 1, "{what}");
+                    assert_eq!(((last.1 as f32 + 0.5) * dy * scene.1 as f32) as u32, scene.1 - 1, "{what}");
                     assert!(unheld.1 < scene.1, "{what}: the last row lands on {}", unheld.1);
                     assert!(unheld.0 <= scene.0 + 1, "{what}: the last column lands on {}", unheld.0);
                     if unheld.0 >= scene.0 {

@@ -261,6 +261,22 @@ fn external_fbx(dir: &Path, fixture: &str) -> NewCharacter {
 }
 
 #[test]
+fn a_scaffold_reports_the_fbx_texture_use_left_unbound() {
+    let dir = TempDir::new("scaffold_fbx_sharing");
+    let request = external_fbx(dir.path(), "textured_shared.fbx");
+    let result = new_character(&request, &mut IdSource::seeded(8)).unwrap();
+    assert_eq!(
+        result.conflicts,
+        [extract::RoleConflict {
+            slot: "Lacquer".into(),
+            image: fs::canonicalize(dir.path().join("textures/checker.png")).unwrap(),
+            used_as: "normal",
+            keeps: "color",
+        }]
+    );
+}
+
+#[test]
 fn a_refused_fbx_scaffold_leaves_sidecars_alone_and_success_preserves_notes() {
     let dir = TempDir::new("scaffold_fbx_edit");
     let request = external_fbx(dir.path(), "textured_external.fbx");

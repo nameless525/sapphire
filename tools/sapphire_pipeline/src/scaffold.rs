@@ -252,6 +252,8 @@ pub struct Scaffold {
     /// Slots whose ILM document is written but not bound: their vertices pick their regions, so the
     /// map waits for its material IDs to be painted.
     pub unbound_ilm: Vec<String>,
+    /// FBX maps left unbound because the image keeps a different texture class.
+    pub conflicts: Vec<extract::RoleConflict>,
 }
 
 /// Errors from [`new_character`].
@@ -467,6 +469,7 @@ pub fn new_character(request: &NewCharacter, ids: &mut IdSource) -> Result<Scaff
     scaffold.written.extend(extraction.written);
     scaffold.parts = parts;
     scaffold.kept = extraction.kept;
+    scaffold.conflicts = extraction.conflicts;
     scaffold.unbound_ilm = unbound_ilm;
     Ok(scaffold)
 }

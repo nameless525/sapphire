@@ -571,6 +571,7 @@ fn run(command: Command) -> anyhow::Result<()> {
             for (slot, part) in &scaffold.parts {
                 eprintln!("{slot:?}: {part}");
             }
+            print_conflicts(&scaffold.conflicts);
             for slot in &scaffold.unbound_ilm {
                 eprintln!(
                     "note: {slot:?}'s vertices pick its regions, so its ILM document is written but not bound: \
@@ -630,16 +631,7 @@ fn run(command: Command) -> anyhow::Result<()> {
             for (slot, id) in &extraction.bound {
                 eprintln!("bound {slot:?} to {id}");
             }
-            for conflict in &extraction.conflicts {
-                eprintln!(
-                    "warning: {:?} uses {} as a {} texture, but it keeps its first role, {}: that map \
-                     is left unbound; give the use an image of its own to bind it",
-                    conflict.slot,
-                    conflict.image.display(),
-                    conflict.used_as,
-                    conflict.keeps
-                );
-            }
+            print_conflicts(&extraction.conflicts);
             eprintln!(
                 "{}: {} material(s) bound, {} file(s) written; commit them with the source",
                 source.display(),
@@ -796,6 +788,19 @@ fn run(command: Command) -> anyhow::Result<()> {
         Command::Version => println!("sapphire_pipeline {}", env!("CARGO_PKG_VERSION")),
     }
     Ok(())
+}
+
+fn print_conflicts(conflicts: &[extract::RoleConflict]) {
+    for conflict in conflicts {
+        eprintln!(
+            "warning: {:?} uses {} as a {} texture, but it keeps its first role, {}: that map \
+             is left unbound. Give the use an image of its own to bind it",
+            conflict.slot,
+            conflict.image.display(),
+            conflict.used_as,
+            conflict.keeps
+        );
+    }
 }
 
 /// `word` as a POSIX shell reads it back as one argument: as it is when it holds nothing a shell treats

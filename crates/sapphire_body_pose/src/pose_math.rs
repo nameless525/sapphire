@@ -12,10 +12,10 @@ pub(crate) enum PoseMath {
 
 // Host-math calls belong only to the explicit legacy arms. The staged audit applies the
 // simulation Clippy rule to the evaluator and keeps its remaining IK/FK debt visible.
-#[allow(clippy::disallowed_methods)]
 impl PoseMath {
     pub(crate) fn cos(self, angle: f32) -> f32 {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => angle.cos(),
             Self::Pinned => det::cos(angle),
         }
@@ -23,6 +23,7 @@ impl PoseMath {
 
     pub(crate) fn sin_cos(self, angle: f32) -> (f32, f32) {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => angle.sin_cos(),
             Self::Pinned => det::sin_cos(angle),
         }
@@ -30,6 +31,7 @@ impl PoseMath {
 
     pub(crate) fn atan2(self, y: f32, x: f32) -> f32 {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => y.atan2(x),
             Self::Pinned => det::atan2(y, x),
         }
@@ -37,6 +39,7 @@ impl PoseMath {
 
     pub(crate) fn exp(self, value: f32) -> f32 {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => value.exp(),
             Self::Pinned => det::exp(value),
         }
@@ -44,6 +47,7 @@ impl PoseMath {
 
     pub(crate) fn axis_angle(self, axis: Vec3, angle: f32) -> Quat {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => Quat::from_axis_angle(axis, angle),
             Self::Pinned => det::quat_from_axis_angle(axis, angle),
         }
@@ -51,6 +55,7 @@ impl PoseMath {
 
     pub(crate) fn normalize(self, rotation: Quat) -> Quat {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => rotation.normalize(),
             Self::Pinned => det::quat_normalize(rotation),
         }
@@ -58,6 +63,7 @@ impl PoseMath {
 
     pub(crate) fn dot(self, a: Quat, b: Quat) -> f32 {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => a.dot(b),
             Self::Pinned => (a.x * b.x + a.y * b.y) + (a.z * b.z + a.w * b.w),
         }
@@ -79,6 +85,7 @@ impl PoseMath {
 
     pub(crate) fn sin(self, angle: f32) -> f32 {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => angle.sin(),
             Self::Pinned => det::sin(angle),
         }
@@ -86,6 +93,7 @@ impl PoseMath {
 
     pub(crate) fn acos(self, value: f32) -> f32 {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => value.acos(),
             Self::Pinned => det::acos(value),
         }
@@ -93,6 +101,7 @@ impl PoseMath {
 
     pub(crate) fn powf(self, base: f32, power: f32) -> f32 {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => base.powf(power),
             Self::Pinned => det::pow(base, power),
         }
@@ -100,6 +109,7 @@ impl PoseMath {
 
     pub(crate) fn hypot(self, x: f32, y: f32) -> f32 {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => x.hypot(y),
             Self::Pinned => det::hypot(x, y),
         }
@@ -107,6 +117,7 @@ impl PoseMath {
 
     pub(crate) fn length_3a(self, value: Vec3A) -> f32 {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => value.length(),
             Self::Pinned => Vec3::from(value).length(),
         }
@@ -114,6 +125,7 @@ impl PoseMath {
 
     pub(crate) fn normalize_3a(self, value: Vec3A) -> Vec3A {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => value.normalize(),
             Self::Pinned => Vec3::from(value).normalize().into(),
         }
@@ -121,6 +133,7 @@ impl PoseMath {
 
     pub(crate) fn rotation_x(self, angle: f32) -> Quat {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => Quat::from_rotation_x(angle),
             Self::Pinned => det::quat_from_rotation_x(angle),
         }
@@ -128,6 +141,7 @@ impl PoseMath {
 
     pub(crate) fn rotation_y(self, angle: f32) -> Quat {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => Quat::from_rotation_y(angle),
             Self::Pinned => det::quat_from_rotation_y(angle),
         }
@@ -135,6 +149,7 @@ impl PoseMath {
 
     pub(crate) fn rotation_arc(self, from: Vec3, to: Vec3) -> Quat {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => Quat::from_rotation_arc(from, to),
             Self::Pinned => det::quat_from_rotation_arc(from, to),
         }
@@ -142,6 +157,7 @@ impl PoseMath {
 
     pub(crate) fn scaled_axis(self, axis: Vec3) -> Quat {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => Quat::from_scaled_axis(axis),
             Self::Pinned => {
                 let angle = axis.length();
@@ -152,6 +168,7 @@ impl PoseMath {
 
     pub(crate) fn to_axis_angle(self, rotation: Quat) -> (Vec3, f32) {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => rotation.to_axis_angle(),
             Self::Pinned => {
                 // These solvers use the input quaternion's hemisphere. Preserve the full
@@ -169,6 +186,7 @@ impl PoseMath {
 
     pub(crate) fn slerp(self, from: Quat, to: Quat, fraction: f32) -> Quat {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => from.slerp(to, fraction),
             Self::Pinned => det::quat_slerp(from, to, fraction),
         }
@@ -176,6 +194,7 @@ impl PoseMath {
 
     pub(crate) fn rotation_length_squared(self, rotation: Quat) -> f32 {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => rotation.length_squared(),
             Self::Pinned => self.dot(rotation, rotation),
         }
@@ -187,6 +206,7 @@ impl PoseMath {
 
     pub(crate) fn nlerp(self, from: Quat, to: Quat, fraction: f32) -> Quat {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => from.lerp(to, fraction),
             Self::Pinned => det::quat_nlerp(from, to, fraction),
         }
@@ -194,6 +214,7 @@ impl PoseMath {
 
     pub(crate) fn square(self, value: f32) -> f32 {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => value.powi(2),
             Self::Pinned => value * value,
         }
@@ -208,6 +229,7 @@ impl PoseMath {
         dt: f32,
     ) -> f32 {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => damp(current, target, velocity, half_life, dt),
             Self::Pinned => damp_deterministic(current, target, velocity, half_life, dt),
         }
@@ -222,6 +244,7 @@ impl PoseMath {
         dt: f32,
     ) -> Vec2 {
         match self {
+            #[allow(clippy::disallowed_methods)]
             Self::Legacy => damp(current, target, velocity, half_life, dt),
             Self::Pinned => Vec2::new(
                 damp_deterministic(current.x, target.x, &mut velocity.x, half_life, dt),

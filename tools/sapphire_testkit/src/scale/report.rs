@@ -717,7 +717,7 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
                 continue;
             }
             let rounds = gather(inputs, &units, &statuses, run_index, tier_index, None, None);
-            let beside = run.beside.as_deref().and_then(|name| baseline(inputs, manifest, name, tier));
+            let beside = run.beside.as_deref().and_then(|name| baseline(inputs, name, tier));
             section(&mut out, &mut failures, manifest, run, tier, &rounds, beside.as_ref());
         }
     }
@@ -2591,15 +2591,32 @@ fn gather(
 }
 
 /// The baseline's rounds of the run `name` on `tier`: its folder's `<name>.<tier>.r<n>.log`, every round there.
-fn baseline(inputs: &Inputs<'_>, manifest: &ScaleBench, name: &str, tier: &Tier) -> Option<Rounds> {
+fn baseline(inputs: &Inputs<'_>, name: &str, tier: &Tier) -> Option<Rounds> {
     let folder = inputs.baseline?;
-    let rounds: Vec<Round> = (1..=manifest.rounds.max(4))
-        .filter_map(|round| {
-            let text =
-                std::fs::read_to_string(folder.join(format!("{name}.{}.r{round}.log", tier.name))).ok()?;
-            Some(Round { round, log: Log::parse(&text), busy: None, end_load: None, trace: None })
-        })
-        .collect();
+    let prefix = format!("{name}.{}.r", tier.name);
+    let mut rounds = Vec::new();
+    for entry in std::fs::read_dir(folder).ok()?.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "log") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
+        let Some(round) = stem.strip_prefix(&prefix).and_then(|n| n.parse::<u32>().ok()) else { continue };
+        if round == 0 || stem != format!("{prefix}{round}") {
+            continue;
+        }
+        let text = match path.with_extension("status").try_exists() {
+            Ok(false) => std::fs::read_to_string(&path), // legacy baselines
+            Ok(true) if Status::read(folder, stem).is_some_and(|status| status.complete()) => {
+                Status::checked_log(folder, stem)
+            }
+            _ => continue,
+        };
+        if let Ok(text) = text {
+            rounds.push(Round { round, log: Log::parse(&text), busy: None, end_load: None, trace: None });
+        }
+    }
+    rounds.sort_by_key(|r| r.round);
     (!rounds.is_empty()).then_some(Rounds { rounds })
 }
 
@@ -2669,6 +2686,41 @@ mod tests {
 
     fn manifest() -> ScaleBench {
         ScaleBench::parse(&std::fs::read_to_string(fixtures().join("scale.ron")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn baseline_accepts_late_and_legacy_rounds_but_skips_recorded_failures() {
+        let batch = manifest();
+        let dir = std::env::temp_dir().join(format!("sapphire_scale_baseline_{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        for round in [1, 5, 9] {
+            let name = format!("tour.desktop-low.r{round}");
+            std::fs::write(dir.join(format!("{name}.log")), "").unwrap();
+            if round != 5 {
+                Status {
+                    exit: Some(i32::from(round == 1)),
+                    timed_out: false,
+                    seconds: 1.0,
+                    load: None,
+                    load_end: None,
+                    opened: true,
+                    command: String::new(),
+                }
+                .write(&dir, &name)
+                .unwrap();
+            }
+        }
+        let inputs = Inputs {
+            manifest: &batch,
+            logs: &dir,
+            baseline: Some(&dir),
+            reference: None,
+            commit: "test",
+            smoke: false,
+        };
+        let read = baseline(&inputs, "tour", &batch.tiers[0]).unwrap();
+        assert_eq!(read.rounds.iter().map(|round| round.round).collect::<Vec<_>>(), [5, 9]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn generate(baseline: bool) -> (String, Vec<String>) {

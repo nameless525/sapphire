@@ -461,6 +461,7 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
     }
     let mut seen = BTreeMap::new();
     let mut over_budget = Vec::new();
+    let mut names = Vec::new();
     let clock = Stopwatch::start();
     for walk in &selected {
         let walked = Stopwatch::start();
@@ -487,6 +488,7 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
             None => failures.push(failed(format!("timed out after {} s", timeout.as_secs()))),
             Some(exit) if !exit.success() => failures.push(failed(format!("the sandbox failed ({exit})"))),
             Some(_) => {
+                names.push(walk.name);
                 let text =
                     fs::read_to_string(&log).map_err(|e| format!("failed to read {}: {e}", log.display()))?;
                 let log_data = Log::parse(&text);
@@ -523,7 +525,6 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
             }
         }
     }
-    let names: Vec<&str> = selected.iter().map(|walk| walk.name).collect();
     let header = header(
         digest.as_deref().or_else(|| header_digest(&table.header, SOURCES)),
         mobile_digest.as_deref().or_else(|| header_digest(&table.header, MOBILE_SOURCES)),
@@ -937,6 +938,35 @@ mod tests {
             assert!(!is_reported(held), "{held}");
         }
         assert_eq!(header_digest(&header, SOURCES), Some("0123456789abcdef"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_launch_has_no_count_rows_to_compare() {
+        let dir = std::env::temp_dir().join(format!("sapphire_counts_failed_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let paths = Paths {
+            sandbox: "false".into(),
+            content: dir.join("content"),
+            table: dir.join("table.txt"),
+            out: dir.join("out"),
+            repository: None,
+            dev_sandbox: None,
+            mobile_content: None,
+            differences: None,
+            sources: None,
+            mobile_sources: None,
+        };
+        let name = WALKS[0].name;
+        fs::write(
+            &paths.table,
+            format!("{name} | draw calls | not exercised\n{name} | joints | not exercised\n"),
+        )
+        .unwrap();
+        let failures = run(&paths, Mode::Compare, &[name.to_owned()], Duration::from_secs(3)).unwrap();
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].contains("the sandbox failed"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

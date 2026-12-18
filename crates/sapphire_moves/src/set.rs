@@ -1645,8 +1645,10 @@ fn check_brain_attack(name: &str, attack: &BrainAttack) -> Result<(), MoveSetErr
         return damaged(format!("a brain's attack `{name}` has a weight of {}", attack.weight));
     }
     let Reach { near, best, far } = attack.reach;
-    if !(near.is_finite() && far.is_finite() && near <= best && best <= far && near < far) {
-        return damaged(format!("a brain's attack `{name}` has a reach {near}, {best}, {far} out of order"));
+    if !attack.reach.is_usable() {
+        return damaged(format!(
+            "a brain's attack `{name}` has a reach {near}, {best}, {far} out of order or unreachable"
+        ));
     }
     let Against { free, swinging, opening, reacting, untouchable } = attack.against;
     if ![free, swinging, opening, reacting, untouchable].iter().all(|at| at.is_finite() && *at >= 0.0) {

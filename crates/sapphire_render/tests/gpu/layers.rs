@@ -689,7 +689,25 @@ fn the_reflection_add_shows_the_sky_at_the_ambients_strength_above_the_gate() {
     let sky = harness.sky;
     harness.sky.zenith *= 0.99;
     assert_eq!(harness.render().stats.ambient.prefiltered_faces, 7);
+    for _ in 0..4 {
+        harness.render();
+    }
+    let settled = harness.render();
+    assert_eq!(settled.stats.ambient.prefiltered_faces, 17, "five single faces, then all six");
+    let faces = settled.stats.sky.cube_faces;
+    harness.ambient.intensity = 0.5;
+    let dimmed = harness.render();
+    assert_eq!(dimmed.stats.ambient.prefiltered_faces, 23);
+    assert_eq!(dimmed.stats.sky.cube_faces, faces);
+    for normal in normals {
+        let (point, _) = reflected(normal);
+        assert_near(dimmed.at(point), settled.at(point).map(|v| v * 0.5), "half the ambient");
+    }
+    harness.ambient.intensity = 1.0;
     harness.sky = sky;
+    for _ in 0..6 {
+        harness.render();
+    }
     // A rough metal reads a rougher mip: the gradient between the zenith and below the horizon
     // blurs toward its mean.
     harness.update(material, &metal(albedo, 1.0, 1.0));

@@ -2344,8 +2344,9 @@ mod tests {
     /// M6 U3: spec §5.15's caps, fewer down the tiers, and within what the mixer has room for.
     #[test]
     fn each_tier_keeps_to_its_voice_caps() {
-        let caps =
-            [TierId::DesktopHigh, TierId::DesktopLow, TierId::MobileHigh, TierId::MobileLow].map(voice_caps);
+        let tiers = [TierId::DesktopHigh, TierId::DesktopLow, TierId::MobileHigh, TierId::MobileLow];
+        assert_eq!(tiers.map(reverb_slots), [2; 4]);
+        let caps = tiers.map(voice_caps);
         assert_eq!(
             caps.map(|caps| (caps.real, caps.virtual_voices)),
             [(64, 256), (48, 256), (40, 192), (24, 128)]

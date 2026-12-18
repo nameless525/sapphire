@@ -709,13 +709,14 @@ fn under_every_line_the_music_and_effects_duck_by_the_rule() {
 /// conversation among them. The mixer can't move a run: `xtask/layers.toml`'s `[simulation]` keeps the mixer
 /// (`sapphire_audio`, kira, cpal) out of the simulation's crates, the cue dispatcher and the stage are a layer above
 /// them, and the harness's `Player::step` takes nothing from the sound; the
-/// app's `--cues` lanes are the runs heard in the app. A replay this architecture has no checksums for is named and
-/// skipped. The most decoded audio the mixer held, over every replay, is held to Mobile-Low's row too.
+/// app's `--cues` lanes are the runs heard in the app. Each replay needs this architecture's checksums.
+/// The most decoded audio the mixer held, over every replay, is held to Mobile-Low's row too.
 #[test]
 fn every_render_is_its_committed_run() {
     let dir = repo().join("tests/replays");
     let text = fs::read_to_string(dir.join(checksums_file_name(ARCHITECTURE))).expect("this architecture's");
     let recorded = ChecksumFile::parse(&text).expect("reads");
+    assert_eq!(recorded.architecture(), ARCHITECTURE, "checksum file architecture");
     let mut names: Vec<String> = fs::read_dir(&dir)
         .expect("reads")
         .filter_map(|entry| {
@@ -730,6 +731,7 @@ fn every_render_is_its_committed_run() {
         let rendered = shipped_render(name);
         decoded_most = decoded_most.max(rendered.decoded_most);
         let Some(trail) = recorded.get(name) else {
+            failures.push(format!("{name} has no recorded checksums on {ARCHITECTURE}"));
             unrecorded.push(name.as_str());
             continue;
         };

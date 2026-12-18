@@ -354,7 +354,7 @@ impl GpuScene {
     }
 
     /// Times either buffer grew.
-    pub(crate) fn growths(&self) -> u32 {
+    pub(crate) fn growths(&self) -> crate::buffer::GrowthStats {
         self.instances.growths() + self.draws.growths()
     }
 

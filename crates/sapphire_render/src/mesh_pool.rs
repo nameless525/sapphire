@@ -453,7 +453,7 @@ impl Slab {
         self.positions.buffer().size() + self.shading.buffer().size() + self.surface.buffer().size()
     }
 
-    fn growths(&self) -> u32 {
+    fn growths(&self) -> crate::buffer::GrowthStats {
         self.positions.growths() + self.shading.growths() + self.surface.growths()
     }
 }
@@ -1030,8 +1030,8 @@ impl MeshPool {
     }
 
     /// Times any pool buffer grew.
-    pub(crate) fn growths(&self) -> u32 {
-        self.slabs.iter().map(Slab::growths).sum::<u32>()
+    pub(crate) fn growths(&self) -> crate::buffer::GrowthStats {
+        self.slabs.iter().map(Slab::growths).sum::<crate::buffer::GrowthStats>()
             + self.deformable.growths()
             + self.indices.growths()
             + self.foliage.growths()

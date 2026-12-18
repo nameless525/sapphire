@@ -697,7 +697,7 @@ impl Characters {
     }
 
     /// Times the buffer grew.
-    pub(crate) fn growths(&self) -> u32 {
+    pub(crate) fn growths(&self) -> crate::buffer::GrowthStats {
         self.buffer.growths()
     }
 

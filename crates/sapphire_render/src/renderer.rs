@@ -1008,6 +1008,9 @@ pub struct RenderStats {
     /// GPU buffers reallocated to grow, since the renderer was created. Growth copies data and
     /// rebuilds bind groups, so it should settle after loading.
     pub buffer_growths: u32,
+    /// Of these growths, copies preserving populated ranges. Each submits one command buffer
+    /// outside the frame graph so later writes to that buffer land after the copy.
+    pub growth_submissions: u32,
     /// Grading LUTs baked since the renderer was created. Bakes happen only when the grade or
     /// tone curve changes, so this should grow at time-of-day keys and settings changes only.
     pub lut_bakes: u32,
@@ -8356,7 +8359,7 @@ impl Renderer {
         self.stats.mesh_pool = MeshPoolStats {
             floor: self.meshes.floor_bytes(),
             retired: self.meshes.retired_bytes(),
-            growths: self.meshes.growths(),
+            growths: self.meshes.growths().replacements,
             compactions: self.meshes.compactions(),
             compacting: self.meshes.compacting(),
         };
@@ -8365,12 +8368,14 @@ impl Renderer {
         self.stats.retiring = (self.meshes.retiring() + self.materials.retiring()) as u32;
         self.stats.materials = self.materials.len();
         self.stats.material_bytes = self.materials.bytes_used();
-        self.stats.buffer_growths = self.meshes.growths()
+        let growths = self.meshes.growths()
             + self.materials.growths()
             + self.scene.growths()
             + self.lights.growths()
             + self.characters.growths()
             + self.skinning.growths();
+        self.stats.buffer_growths = growths.replacements;
+        self.stats.growth_submissions = growths.submissions;
     }
 }
 

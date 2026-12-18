@@ -218,6 +218,7 @@ struct Slot {
     /// Endless stateless emitters count from the world clock, including their stop (see
     /// [`VfxWorld::set_world_aged`]). Finite emitters still use the local clock.
     world_aged: bool,
+    history_ended: bool,
     world_stop: f64,
     /// Its stateless emitters draw every second slot however near it is ([`VfxWorld::set_thinned`], M6 N16).
     thinned: bool,
@@ -275,6 +276,7 @@ impl Slot {
             firing: u8::MAX,
             key: None,
             world_aged: false,
+            history_ended: false,
             world_stop: 0.0,
             thinned: false,
             in_sight: false,
@@ -1031,7 +1033,19 @@ impl VfxWorld {
     pub fn resume(&mut self, handle: EffectHandle) -> bool {
         let Some(slot) = self.slot_mut(handle) else { return false };
         slot.stopped = false;
+        slot.history_ended = false;
         true
+    }
+
+    /// A new play has taken over a stopped placement's endless stateless particles. Leave its finite
+    /// layers to finish, dropping only the shared history.
+    pub fn end_world_history(&mut self, handle: EffectHandle) {
+        if let Some(slot) = self.slot_mut(handle)
+            && slot.stopped
+            && slot.world_aged
+        {
+            slot.history_ended = true;
+        }
     }
 
     /// Ends `handle`'s effect now (M6 G5): it's stopped, its particles are gone from the next frame, and its slot is
@@ -1842,7 +1856,7 @@ impl VfxWorld {
             for (place, &entry) in places.iter().enumerate().filter(|&(_, &entry)| entry != NOT_STATELESS) {
                 let emitter = &stateless[usize::from(entry)];
                 // Delay is local even for a late placement drawing the world's history.
-                if slot.age - back < emitter.delay() {
+                if slot.age - back < emitter.delay() || (slot.history_ended && emitter.is_endless()) {
                     continue;
                 }
                 let (age, stop) = slot.stateless_age(emitter, clock, back);
@@ -2347,6 +2361,9 @@ fn meshes_done(effect: &Effect, slot: &Slot) -> bool {
 /// endless one plays until it's stopped. Allocates nothing.
 fn stateless_done(effect: &Effect, slot: &Slot, clock: f64) -> bool {
     effect.emitters.iter().filter_map(EmitterDesc::stateless).all(|form| {
+        if slot.history_ended && form.is_endless() {
+            return true;
+        }
         let (age, stop) = slot.stateless_age(&form, clock, 0.0);
         form.last_age(stop).is_some_and(|last| age >= last)
     })

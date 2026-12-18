@@ -1426,8 +1426,15 @@ impl Scene {
         if let Some(previous) = self.zone.take() {
             let effects = &mut self.world_effects;
             let world = self.ecs.world_mut();
-            let mut host =
-                Host { world, effects, field, find: &|_| None, to_world: Mat4::IDENTITY, undrawn: &[] };
+            let mut host = Host {
+                zone: previous.streamer.zone().id(),
+                world,
+                effects,
+                field,
+                find: &|_| None,
+                to_world: Mat4::IDENTITY,
+                undrawn: &[],
+            };
             previous.streamer.close(&mut host);
             server.update();
         }
@@ -2244,8 +2251,15 @@ impl Scene {
         let (server, _, _, field) = content.zone_streaming_parts();
         let effects = &mut self.world_effects;
         let world = self.ecs.world_mut();
-        let mut host =
-            Host { world, effects, field, find: &|_| None, to_world: Mat4::IDENTITY, undrawn: &[] };
+        let mut host = Host {
+            zone: streamer.zone().id(),
+            world,
+            effects,
+            field,
+            find: &|_| None,
+            to_world: Mat4::IDENTITY,
+            undrawn: &[],
+        };
         streamer.close(&mut host);
         server.update();
         (!kept.contains(&pack)).then(|| server.unmount(&pack))
@@ -2338,7 +2352,15 @@ impl Scene {
             field.grass_chunks = zone.streamer.settings().budget.grass_chunks;
             let effects = &mut self.world_effects;
             let world = self.ecs.world_mut();
-            let mut host = Host { world, effects, field, find: &meshes, to_world, undrawn };
+            let mut host = Host {
+                zone: zone.streamer.zone().id(),
+                world,
+                effects,
+                field,
+                find: &meshes,
+                to_world,
+                undrawn,
+            };
             if restand {
                 // Its terrain was refused, or taken again after: every cell is placed again, its stand-ins drawn
                 // or not as they now are (M6 W13a).
@@ -2483,6 +2505,7 @@ pub(super) fn spawn_light(
 /// Places what the streamer says in the scene's world, its effects in the world's effects, and its cells' plants
 /// on their way to the foliage field.
 struct Host<'a, F> {
+    zone: AssetId,
     world: &'a mut World,
     effects: &'a mut WorldEffects,
     field: &'a mut crate::zone_field::ZoneField,
@@ -2563,7 +2586,7 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
     }
 
     fn place_effect(&mut self, effect: &ArchivedCookedEffect) -> ZoneEntity {
-        ZoneEntity(Placed::Effect(self.effects.place(effect, self.to_world)))
+        ZoneEntity(Placed::Effect(self.effects.place_in_zone(effect, self.to_world, Some(self.zone))))
     }
 
     fn place_scatter(&mut self, coord: [i32; 2], set: &ArchivedScatterSet) -> ZoneEntity {

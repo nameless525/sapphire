@@ -206,14 +206,21 @@ pub fn curve(day: &TodTimeline, channel: Channel) -> (Vec<f32>, f32, f32) {
 
 /// A key's time as a drag writes it, `hours` held to the day and to the minute, between `before` and `after`, the
 /// key's neighbours' times, if it has them: a key dragged onto or past one stops a minute short of it, so the keys'
-/// times still increase, as a day must.
+/// times still increase, as a day must. Where there's no room for minute margins, hold it strictly
+/// inside the available interval.
 #[must_use]
 pub fn dragged_time(hours: f32, before: Option<f32>, after: Option<f32>) -> f32 {
     const MINUTE: f32 = 1.0 / 60.0;
     let low = before.map_or(0.0, |time| time + MINUTE);
     let high = after.map_or(DAY_HOURS - MINUTE, |time| time - MINUTE);
-    let minutes = (hours.clamp(low, high.max(low)) * 60.0).round();
-    (minutes / 60.0).clamp(low, high.max(low))
+    if high < low {
+        // A valid track already has a representable key between these neighbours.
+        let first = before.map_or(0.0, f32::next_up);
+        let last = after.unwrap_or(DAY_HOURS).next_down();
+        return hours.clamp(first, last.max(first));
+    }
+    let minutes = (hours.clamp(low, high) * 60.0).round();
+    (minutes / 60.0).clamp(low, high)
 }
 
 /// The meshes that wear `id`, a ramp or a character material, by the cook's `index`: what uses it, and what uses
@@ -301,6 +308,11 @@ mod tests {
         assert!((dragged_time(1.0, Some(9.0), Some(16.0)) - (9.0 + 1.0 / 60.0)).abs() < 1e-5);
         assert_eq!(dragged_time(-3.0, None, Some(4.75)), 0.0);
         assert!(dragged_time(30.0, Some(19.75), None) < DAY_HOURS);
+        for to in [0.0, 12.005, 12.2] {
+            let time = dragged_time(to, Some(12.0), Some(12.01));
+            assert!(time > 12.0 && time < 12.01, "{time}");
+        }
+        assert!(dragged_time(24.0, Some(23.999), None) < DAY_HOURS);
     }
 
     /// Each curve is a number through the day, and the sun is up at noon and down at midnight.

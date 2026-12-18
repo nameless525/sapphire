@@ -16,7 +16,7 @@ use super::*;
 use crate::cook::{CookError, CookOptions, CookReport, CookStatus, cook_dir};
 use crate::meta::{self, AssetMeta, ImportSettings, sidecar_path};
 use crate::test_util::TempDir;
-use crate::texture::{MaskSettings, SdfPrecision};
+use crate::texture::{MaskChannels, MaskSettings, SdfPrecision};
 
 /// The lit region of the test face at a light angle: a disc whose radius shrinks with the
 /// angle, centered left of the middle, so the shadow sweeps in from the right.
@@ -334,7 +334,7 @@ fn document_kinds_go_by_their_compound_extensions() {
     // Importers that decode images carry the image importer's version: the masks', and the ramp's for
     // its painted strips (since C7's review), so a change to the decoder recooks them all.
     for (kind, version) in
-        [(MapKind::FaceSdf, 1), (MapKind::Ilm, 1), (MapKind::LayerMask, 1), (MapKind::Ramp, 3)]
+        [(MapKind::FaceSdf, 1), (MapKind::Ilm, 1), (MapKind::LayerMask, 2), (MapKind::Ramp, 3)]
     {
         assert_eq!(kind.importer().version & 0xffff, image_import::IMPORTER.version, "{kind:?}");
         assert_eq!(kind.importer().version >> 16, version, "{kind:?}");
@@ -514,6 +514,30 @@ fn ilm_channels_pack_in_order_with_defaults() {
     )
     .unwrap_err();
     assert!(matches!(error, MapError::Ilm(IlmError::NoSize)), "{error:?}");
+}
+
+#[test]
+fn generated_layer_masks_require_all_four_channels() {
+    let document = LayerMaskMap {
+        size: Some([4, 4]),
+        matcap: ChannelInput::Constant(0.25),
+        metallic: ChannelInput::Constant(0.5),
+        emission: ChannelInput::Constant(0.75),
+        stocking: ChannelInput::Constant(0.125),
+    };
+    let text = to_ron(&document).unwrap();
+    let generate_with = |channels| {
+        let settings = MapSettings::LayerMask(MaskSettings { channels, ..MaskSettings::default() });
+        generate(Path::new("body.layers.ron"), text.as_bytes(), &settings, &Sources::default())
+    };
+    for channels in [MaskChannels::Auto, MaskChannels::Four] {
+        assert_eq!(generate_with(channels).unwrap().image.pixels[0], [0.25, 0.5, 0.75, 0.125]);
+    }
+    for channels in [MaskChannels::One, MaskChannels::Two, MaskChannels::Three] {
+        assert!(
+            matches!(generate_with(channels), Err(MapError::LayerMask(LayerMaskError::Channels(found))) if found == channels)
+        );
+    }
 }
 
 #[test]

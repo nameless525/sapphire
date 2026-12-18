@@ -69,7 +69,8 @@ Usage:
       walking nothing, keeping each line's reason and naming each new line, which needs one.
   sapphire_testkit scale plan --manifest <file> [--smoke] [--out <dir>]
   sapphire_testkit scale run --manifest <file> --sandbox <exe> --desktop <dir> --mobile <dir>
-                             --replays <dir> --out <dir> [--smoke] [--sitting <n> | --counts]
+                             --replays <dir> --out <dir> [--smoke] [--sitting <n> | --sittings <first>-<last> | --counts]
+  sapphire_testkit scale calibrate --manifest <file> --out <dir> [--smoke] [--with <unit>]...
   sapphire_testkit scale run --manifest <file> --out <dir> --device <name> [--tier <name>]...
                              [--smoke] --launch <program> [<argument>...]
   sapphire_testkit scale preset --manifest <file> [--device <name>]
@@ -179,7 +180,7 @@ fn run(mut args: Vec<String>) -> Result<Vec<String>, String> {
     }
     let shots = args.remove(0) == "store-shots";
     let mut flag = |name: &str| args.iter().position(|arg| arg == name).map(|i| args.remove(i)).is_some();
-    let mode = if flag("--update") { Mode::Update } else { Mode::Compare };
+    let mode = if !shots && flag("--update") { Mode::Update } else { Mode::Compare };
     let exact = !shots && flag("--exact");
     if exact && mode == Mode::Update {
         return Err("--exact and --update can't be combined".to_owned());
@@ -283,20 +284,26 @@ fn print_needs(dev: bool, mobile: bool) {
 
 /// `counts`: the scale lane's walks against its table.
 fn counts(mut args: Vec<String>) -> Result<Vec<String>, String> {
-    let update = args.iter().position(|arg| arg == "--update").map(|i| args.remove(i)).is_some();
-    let mode = if update { Mode::Update } else { Mode::Compare };
+    let refresh = args.iter().any(|arg| arg == "--refresh");
+    let mode = if !refresh && flag_in(&mut args, "--update") { Mode::Update } else { Mode::Compare };
     let mut value = |name: &str| -> Result<Option<String>, String> {
         let Some(i) = args.iter().position(|arg| arg == name) else { return Ok(None) };
         args.remove(i);
         (i < args.len()).then(|| args.remove(i)).map(Some).ok_or_else(|| format!("{name} needs a value"))
     };
+    if refresh {
+        let mut folders = Vec::new();
+        while let Some(folder) = value("--refresh")? {
+            folders.push(PathBuf::from(folder));
+        }
+        let table = value("--table")?.ok_or("--refresh needs --table")?;
+        let differences = value("--differences")?.ok_or("--refresh needs --differences")?;
+        finish(&args)?;
+        return counts::refresh_differences(table.as_ref(), differences.as_ref(), &folders);
+    }
     let mut walks = Vec::new();
     while let Some(walk) = value("--walk")? {
         walks.push(walk);
-    }
-    let mut folders = Vec::new();
-    while let Some(folder) = value("--refresh")? {
-        folders.push(PathBuf::from(folder));
     }
     let mut named = |name: &str| value(name).map(|found| found.map(PathBuf::from));
     let sandbox = named("--sandbox")?;
@@ -312,15 +319,6 @@ fn counts(mut args: Vec<String>) -> Result<Vec<String>, String> {
     let walk_timeout = value("--walk-timeout")?;
     if let Some(unexpected) = args.first() {
         return Err(format!("unexpected argument `{unexpected}`"));
-    }
-    if !folders.is_empty() {
-        let (Some(table), Some(differences)) = (table, differences) else {
-            return Err("--refresh needs --table and --differences".into());
-        };
-        if update || !walks.is_empty() || sandbox.is_some() || out.is_some() {
-            return Err("--refresh walks nothing: it takes no --update, --walk, --sandbox or --out".into());
-        }
-        return counts::refresh_differences(&table, &differences, &folders);
     }
     let missing = |name: &str| format!("missing {name}");
     let paths = counts::Paths {
@@ -347,6 +345,9 @@ fn phone(mut args: Vec<String>) -> Result<Vec<String>, String> {
     }
     let command = args.remove(0);
     // `--tool` takes every argument after it, its program's own.
+    if command != "run" && args.iter().any(|arg| arg == "--tool") {
+        return Err("--tool goes with phone run".into());
+    }
     let tool = args.iter().position(|arg| arg == "--tool").map(|i| args.split_off(i).split_off(1));
     let mut flag = |name: &str| args.iter().position(|arg| arg == name).map(|i| args.remove(i)).is_some();
     let (quick, is_phone) = (flag("--quick"), flag("--phone"));
@@ -404,6 +405,15 @@ fn scale(mut args: Vec<String>) -> Result<Vec<String>, String> {
     let mut flag = |name: &str| args.iter().position(|arg| arg == name).map(|i| args.remove(i)).is_some();
     let smoke = flag("--smoke").then_some(scale::manifest::SMOKE);
     let counts = flag("--counts");
+    if counts && command != "run" {
+        return Err("--counts goes with scale run".into());
+    }
+    if smoke.is_some() && matches!(command.as_str(), "preset" | "studio") {
+        return Err(format!("scale {command} takes no --smoke"));
+    }
+    if launch.is_some() && command != "run" {
+        return Err("--launch goes with scale run".into());
+    }
     let mut value = |name: &str| -> Result<Option<String>, String> {
         let Some(i) = args.iter().position(|arg| arg == name) else { return Ok(None) };
         args.remove(i);
@@ -444,6 +454,9 @@ fn scale(mut args: Vec<String>) -> Result<Vec<String>, String> {
             scale::run_on_device(&manifest, &out, &device, &tiers, &launch, smoke)
         }
         ("preset", device) => {
+            if out.is_some() {
+                return Err("scale preset takes no --out".into());
+            }
             finish(&args)?;
             let preset = match device {
                 None => &manifest.preset,
@@ -665,12 +678,13 @@ fn flashes(args: &[String]) -> Result<Vec<String>, String> {
         .collect::<Result<Vec<_>, _>>()?;
     frames.retain(|path| path.extension().is_some_and(|extension| extension == "png"));
     sort_frames(&mut frames);
-    let Some(first) = frames.first() else { return Err(format!("{dir} has no .png frames")) };
-    let first = read(&first.to_string_lossy())?;
+    let Some((path, rest)) = frames.split_first() else { return Err(format!("{dir} has no .png frames")) };
+    let first = Image::read_png(path).map_err(|error| error.to_string())?;
     let mut analyser =
         FlashAnalyser::new(first.width, first.height, rate).map_err(|error| error.to_string())?;
-    for path in &frames {
-        let frame = read(&path.to_string_lossy())?;
+    analyser.push(&first).map_err(|error| format!("{}: {error}", path.display()))?;
+    for path in rest {
+        let frame = Image::read_png(path).map_err(|error| error.to_string())?;
         analyser.push(&frame).map_err(|error| format!("{}: {error}", path.display()))?;
     }
     let report = analyser.report(length).map_err(|error| format!("{dir}: {error}"))?;
@@ -678,7 +692,19 @@ fn flashes(args: &[String]) -> Result<Vec<String>, String> {
         let [general, red] = analyser.trace();
         for (frame, (general, red)) in general.iter().zip(red).enumerate() {
             if general.transition || red.transition {
-                println!("trace frame={frame} general={} red={}", general.most, red.most);
+                let direction = |ways, up: &'static str, down: &'static str| match ways {
+                    [true, true] => "both",
+                    [true, false] => up,
+                    [false, true] => down,
+                    _ => "-",
+                };
+                println!(
+                    "trace frame={frame} general={} red={} luminance={} saturated_red={}",
+                    general.most,
+                    red.most,
+                    direction(general.directions, "rise", "fall"),
+                    direction(red.directions, "to", "from"),
+                );
             }
         }
         for (test, verdict) in [("general", report.general), ("red", report.red)] {
@@ -710,9 +736,31 @@ fn flashes(args: &[String]) -> Result<Vec<String>, String> {
         at(&report.red),
         if report.passes() { "pass" } else { "fail" },
     );
+    if !report.passes() {
+        eprintln!(
+            "The transition count is conservative. Separate areas changing in the same direction can count in succession. See --trace for directions."
+        );
+    }
     Ok(if report.passes() { Vec::new() } else { vec![format!("{dir} fails WCAG 2.3.1's flash tests")] })
 }
 
 fn read(path: &str) -> Result<Image, String> {
     Image::read_png(path.as_ref()).map_err(|error| error.to_string())
+}
+
+#[test]
+fn options_belong_to_the_command_that_uses_them() {
+    for (line, unused) in [
+        ("store-shots --sandbox x --content x --tests x --out x --update", "--update"),
+        ("counts --refresh x --table x --differences x --walk-timeout bad", "--walk-timeout"),
+        ("phone report --tool x", "--tool"),
+        ("scale plan --counts", "--counts"),
+        ("scale preset --smoke", "--smoke"),
+    ] {
+        let error = run(line.split_whitespace().map(str::to_owned).collect()).unwrap_err();
+        assert!(error.contains(unused), "{line}: {error}");
+    }
+    for form in ["scale calibrate", "--with <unit>", "--sittings <first>-<last>"] {
+        assert!(USAGE.contains(form));
+    }
 }

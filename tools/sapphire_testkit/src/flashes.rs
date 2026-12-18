@@ -43,8 +43,9 @@
 //!   reversing in place, which can't be told from a pan over one cell by cell, and which WCAG's exemption for
 //!   fine patterns suggests it would count; and a flash over a field that's also changing the other way
 //!   elsewhere counts only by what it leads by.
-//! - **A second.** A flash is two transitions, so more than three flashes in a second is more than six of a
-//!   field's transitions in any run of a second's frames.
+//! - **A second.** The gate counts all transitions in a field, including successive rises on different
+//!   parts of the field. It can therefore flag seven transitions even if they do not alternate. The trace
+//!   shows which directions occurred on each frame.
 //!
 //! The score is the most transitions any field made in a second ([`Verdict::rate`]): 6 or fewer passes.
 //! [`Verdict::area`] is the largest share of a field that changed one way at once beyond the other, to read
@@ -54,6 +55,9 @@ use std::path::{Path, PathBuf};
 
 use crate::golden::Image;
 use crate::look::{Region, linear};
+
+static CODES: std::sync::LazyLock<[f32; 256]> =
+    std::sync::LazyLock::new(|| std::array::from_fn(|code| linear(code as u8)));
 
 /// Order a sandbox sequence by frame or tick (older captures can change width at tick 100000).
 /// External frames that don't share a numbered stem keep filename order.
@@ -351,6 +355,9 @@ pub struct Traced {
     pub most: u32,
     /// Whether some field made a transition on it.
     pub transition: bool,
+    /// Which transitions occurred across the fields this frame. Brightening then darkening for
+    /// luminance, toward then away from saturated red for colour.
+    pub directions: [bool; 2],
 }
 
 /// Reads a sequence a frame at a time (see the module docs).
@@ -423,7 +430,7 @@ impl FlashAnalyser {
         if image.rgba.len() != width as usize * height as usize * 4 {
             return Err(FlashError::Bytes { width, height, bytes: image.rgba.len() });
         }
-        let codes: [f32; 256] = std::array::from_fn(|code| linear(code as u8));
+        let codes = &*CODES;
         self.sums.fill([0.0; 3]);
         let columns = self.tiles.columns as usize;
         for row in 0..self.tiles.rows as usize {
@@ -517,6 +524,7 @@ impl FlashAnalyser {
                 }
             });
         }
+        let mut traced = Traced::default();
         for row in 0..=tiles.rows - high {
             for column in 0..=tiles.columns - wide {
                 let place = (row * across + column) as usize;
@@ -536,12 +544,12 @@ impl FlashAnalyser {
                     let above = share > MOST_AREA;
                     if above && !fields.above[place][way] {
                         fields.transitions[place] |= 1;
+                        traced.directions[way] = true;
                     }
                     fields.above[place][way] = above;
                 }
             }
         }
-        let mut traced = Traced::default();
         for (place, transitions) in fields.transitions.iter().enumerate() {
             let rate = (transitions & window).count_ones();
             traced.most = traced.most.max(rate);
@@ -638,6 +646,25 @@ mod tests {
 
     fn whole(_: u32, _: u32) -> bool {
         true
+    }
+
+    #[test]
+    fn separate_strips_trace_three_rises_even_when_the_gate_counts_all_seven_transitions() {
+        let mut analyser = FlashAnalyser::new(SIZE.0, SIZE.1, RATE).unwrap();
+        let mut strips = [false; 3];
+        for at in 0..60 {
+            if at > 0 && at <= 21 && at % 3 == 0 {
+                let index = (at / 3 - 1) % 3;
+                strips[index] = !strips[index];
+            }
+            let image = frame([0; 3], [255; 3], |x, _| x < 36 && strips[x as usize / 12]);
+            analyser.push(&image).unwrap();
+        }
+        let trace: Vec<_> =
+            analyser.trace()[0].iter().filter(|step| step.transition).map(|step| step.directions).collect();
+        let (up, down) = ([true, false], [false, true]);
+        assert_eq!(trace, [up, up, up, down, down, down, up]);
+        assert_eq!(analyser.report(None).unwrap().general.rate, 7);
     }
 
     #[test]

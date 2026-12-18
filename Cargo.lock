@@ -1554,6 +1554,7 @@ dependencies = [
  "profiling",
  "sapphire_assets",
  "sapphire_audio",
+ "sapphire_controls",
  "sapphire_core",
  "sapphire_crash",
  "sapphire_cues",
@@ -1571,6 +1572,7 @@ dependencies = [
  "sapphire_testkit",
  "sapphire_time",
  "sapphire_tod",
+ "sapphire_ui",
  "toml",
  "tracing",
 ]

@@ -327,7 +327,7 @@ impl FightHud {
     /// connected changes nothing: the iOS simulator reports one nobody holds, and with no controls and
     /// no pad there'd be no way to play. Nothing that doesn't ask has them hidden.
     pub fn follow_devices(&mut self, desktop: bool, pad_in_hands: bool) {
-        let touching = self.controls.fingers() > 0;
+        let touching = self.options.mode == HudMode::Live && self.controls.fingers() > 0;
         self.touched |= touching;
         self.shows_controls = touching || (!pad_in_hands && (!desktop || self.touched));
         self.hud.show_controls(self.shows_controls);
@@ -465,6 +465,7 @@ impl FightHud {
         let text_scale = self.hud.text_scale();
         self.hud = CombatHud::with_atlas(self.atlas.clone());
         self.hud.set_text_scale(text_scale);
+        self.hud.show_controls(self.shows_controls);
         let before = HudValues {
             player: FighterValues { hp: 0.78, poise: 0.82, hp_points: Some(5054) },
             enemy: Some(FighterValues { hp: 0.83, poise: 0.35, hp_points: None }),
@@ -853,6 +854,12 @@ mod tests {
         let mut list = UiDrawList::default();
         hud.draw((1280, 720), &mut list);
         assert_eq!(hud.last_frame().0.quads, 39, "43 before M6 W26's");
+        hud.follow_devices(true, false);
+        hud.draw((1280, 720), &mut UiDrawList::default());
+        let hidden = hud.last_frame().0.quads;
+        assert!(hidden < 39);
+        hud.draw((1366, 768), &mut UiDrawList::default());
+        assert_eq!(hud.last_frame().0.quads, hidden);
     }
 
     /// A fight's HUD has no stand-in to read, from before its first values on: a press throws no number,

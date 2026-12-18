@@ -672,3 +672,46 @@ fn going_to_a_field_selects_its_entry() {
     let region: Vec<String> = zone.editor.selection().iter().map(|object| object.path.to_string()).collect();
     assert_eq!(region, [r#"weather_plan?.regions["drizzle"]"#], "the entry, by its key");
 }
+
+/// During a translation by one pond width the left corners land where the right ones were.
+#[test]
+fn a_water_shape_moves_and_rebases_as_one_property() {
+    let square = ZONE.replace(
+        "(10.0, 14.0), (14.0, 14.0), (14.0, 18.0)",
+        "(-8.0, -8.0), (8.0, -8.0), /* bank */ (8.0, 8.0), (-8.0, 8.0)",
+    );
+    let moved = square.replace(
+        "(-8.0, -8.0), (8.0, -8.0), /* bank */ (8.0, 8.0), (-8.0, 8.0)",
+        "(8.0, -8.0), (24.0, -8.0), /* bank */ (24.0, 8.0), (8.0, 8.0)",
+    );
+    for (steps, conflict) in [(1, false), (2, false), (16, false), (2, true)] {
+        let mut zone = Zone::of("pond_translation", &square);
+        zone.select(r#"water["pond"]"#);
+        zone.run("Snap(grid:1.0, yaw:1.0)");
+        let from = Vec3::new(-8.0, 0.0, -8.0);
+        let through: Vec<_> =
+            (1..=steps).map(|n| from + Vec3::X * (16.0 * n as f32 / steps as f32)).collect();
+        zone.drag_through("Move(X)", from, &through);
+        assert_eq!(zone.text(), moved);
+        zone.run("Undo");
+        assert_eq!(zone.text(), square);
+        zone.run("Redo");
+        assert_eq!(zone.text(), moved);
+        let disk = if conflict {
+            square.replace("(-8.0, -8.0)", "(-9.0, -8.0)")
+        } else {
+            format!("// disk\n{square}")
+        };
+        fs::write(&zone.zone, &disk).expect("external edit");
+        zone.editor.poll(100.0);
+        assert!(zone.editor.current().expect("zone").conflict().is_some());
+        let result = zone.editor.run(Command::MineOnTop);
+        if conflict {
+            assert_eq!(zone.text(), disk, "every coordinate refused");
+        } else {
+            result.expect("the shape still matches");
+            assert_eq!(zone.text(), format!("// disk\n{moved}"));
+            assert!(zone.value().water[0].shape.water_column(0.0, -4.0).is_none());
+        }
+    }
+}

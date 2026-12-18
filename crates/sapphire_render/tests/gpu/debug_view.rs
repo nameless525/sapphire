@@ -974,6 +974,16 @@ fn a_view_builds_its_own_pipelines_and_no_others() {
     scene.render(&gpu, &texture, DebugView::Off);
     scene.render(&gpu, &texture, DebugView::Off);
     let off = held();
+    let mesh_builds = |scene: &Scene| {
+        scene
+            .renderer
+            .built_pipelines()
+            .iter()
+            .filter(|build| build.family == sapphire_render::PipelineFamily::Mesh)
+            .count()
+    };
+    let ordinary = mesh_builds(&scene);
+    assert!(ordinary > 0);
     eprintln!("off: {off} pipelines");
 
     // Each view adds the pipelines it counts as its own and no others: whatever view shows, the
@@ -990,6 +1000,7 @@ fn a_view_builds_its_own_pipelines_and_no_others() {
             stats.pipelines
         );
         assert_eq!(now - off, stats.pipelines as usize, "{view:?}");
+        assert_eq!(mesh_builds(&scene), ordinary, "{view:?} replays belong to debug");
         // The material views share one set of copies: the first makes them and its pass, the
         // others their passes alone.
         match view {

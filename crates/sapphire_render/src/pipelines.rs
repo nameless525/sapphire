@@ -610,6 +610,11 @@ pub(crate) enum Shading {
 }
 
 impl Shading {
+    /// Fog cards receive volume fog but never sample the receivers' shadow maps.
+    fn receives_shadows(self) -> bool {
+        self != Self::FogCard
+    }
+
     /// The material family it draws.
     pub(crate) fn family(self) -> MaterialFamily {
         match self {
@@ -2588,7 +2593,7 @@ impl LookChange {
         match piece {
             Piece::Surface(variant) | Piece::EqualSurface(variant) => {
                 self.fogged
-                    || self.clouded
+                    || (self.clouded && variant.shading.receives_shadows())
                     || (self.lit && matches!(variant.shading, Shading::Environment | Shading::Foliage))
             }
             piece => piece.takes_look() && (self.fogged || self.clouded),
@@ -4770,7 +4775,7 @@ fn build_surface(
     let (module, _) = modules.surface(variant.shading);
     // The permutation's constants, then the shadows' (M1 R4), which fog cards don't receive.
     let mut constants = variant.constants();
-    if variant.shading != Shading::FogCard {
+    if variant.shading.receives_shadows() {
         constants.extend(target.shadows.iter().flatten());
     }
     // Every family's surfaces end in the fog (M6 V2).
@@ -5722,7 +5727,8 @@ impl PipelineTarget {
         layout: &wgpu::PipelineLayout,
         pass: PassDesc<'_>,
     ) -> wgpu::RenderPipeline {
-        self.build_in(device, layout, pass, PipelineFamily::Mesh)
+        let family = if self.replay.is_some() { PipelineFamily::Debug } else { PipelineFamily::Mesh };
+        self.build_in(device, layout, pass, family)
     }
 
     /// [`Self::build_with`], filed in the ledger under `family` (M6 V6: the ice's pipelines).
@@ -6222,6 +6228,7 @@ mod tests {
         // Every variant has its own index, in drawing order, and the sets hold what they say.
         for (index, variant) in SurfaceVariant::ALL.into_iter().enumerate() {
             assert_eq!(variant.index(), index, "{variant:?}");
+            assert_eq!(variant.shading.receives_shadows(), variant != SurfaceVariant::FOG_CARD);
             let character = matches!(variant.shading, Shading::Character(_));
             let depth = variant.coverage != Coverage::Transparent;
             assert_eq!(

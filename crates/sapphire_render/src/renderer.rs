@@ -2668,6 +2668,7 @@ impl Renderer {
         let rebinds = self.materials.rebind(&self.device, &self.layouts.materials, id, texture, |material| {
             shadows.texture_changed(material);
             field.texture_changed(material);
+            self.insets.texture_changed(material);
         });
         // Frames up to the one being prepared or recorded may draw the old texture, and the copies out of
         // it are submitted by the next at the latest.
@@ -2682,6 +2683,7 @@ impl Renderer {
         self.materials.binding(id, |material| {
             shadows.texture_changed(material);
             field.texture_changed(material);
+            self.insets.texture_changed(material);
             sky.texture_rewritten(material);
         });
     }
@@ -4973,7 +4975,7 @@ impl Renderer {
                 ui: &self.ui,
                 labels: self.labels,
             };
-            self.insets.prepare(packet, self.scene.slots(), &world, &bindings);
+            self.insets.prepare(packet, self.scene.slots(), self.meshes.records(), &world, &bindings);
             // The characters the mirror may draw (M6 W11), planned once the frame knows its water.
             if let Some(mirror) = &mut self.planar_reflection {
                 let slots = self.scene.slots();
@@ -7143,6 +7145,8 @@ impl Renderer {
             && !self.device_lost
             && self.ui.holds()
             && packet.insets.is_empty()
+            // The first frame without insets must still retire the pictures the last one showed.
+            && !self.insets.any()
             && packet.debug.lines.is_empty()
             && self.debug_view == DebugView::Off
             && self.color_vision.dichromacy().is_none()

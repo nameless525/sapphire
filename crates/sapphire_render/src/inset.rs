@@ -307,6 +307,9 @@ struct InsetTarget {
     /// What its picture shows, once drawn: the view without its range, its characters' entries, the
     /// last pose sent and the grade. `None` until drawn, and after a frame that never ran.
     drawn: Option<(InsetView, [u32; 8], u64)>,
+    instances: Vec<crate::InstanceId>,
+    /// Material indices used by those instances when the picture was drawn.
+    materials: Vec<u32>,
     characters: Vec<CharacterInstance>,
     /// This frame's characters, swapped with `characters` when it draws.
     scratch: Vec<CharacterInstance>,
@@ -364,6 +367,7 @@ impl Insets {
         &mut self,
         packet: &FramePacket,
         slots: &InstanceSlots,
+        meshes: &[crate::mesh_pool::MeshRecord],
         world: &FrameUniforms,
         bindings: &InsetBindings<'_>,
     ) {
@@ -411,6 +415,16 @@ impl Insets {
             }
             self.cameras.push(view.camera);
             target.plan(packet, view, instances, world, grade, bindings.post);
+            if target.draw {
+                target.materials.clear();
+                for &id in instances {
+                    let Some(mesh) = slots.slot(id).and_then(|slot| slots.mesh(slot)) else { continue };
+                    let Some(record) = meshes.get(mesh.index()) else { continue };
+                    target
+                        .materials
+                        .extend(record.slots.iter().map(|slot| slot.material.handle.index() as u32));
+                }
+            }
             self.stats.shown += 1;
             self.stats.drawn += u32::from(target.draw);
             self.stats.held_bytes += InsetSettings::held_bytes(target.picture_size, target.scene_size);
@@ -459,6 +473,15 @@ impl Insets {
     pub(crate) fn redraw(&mut self) {
         for target in &mut self.targets {
             target.drawn = None;
+        }
+    }
+
+    /// Only pictures that used the replaced texture's material need a new resolve.
+    pub(crate) fn texture_changed(&mut self, material: u32) {
+        for target in &mut self.targets {
+            if target.materials.contains(&material) {
+                target.drawn = None;
+            }
         }
     }
 
@@ -574,6 +597,8 @@ impl InsetTarget {
             post_uniforms: PostUniforms::default(),
             backdrop: Vec3::ZERO,
             drawn: None,
+            instances: Vec::new(),
+            materials: Vec::new(),
             characters: Vec::new(),
             scratch: Vec::new(),
         }
@@ -648,6 +673,7 @@ impl InsetTarget {
             None => true,
             Some((drawn, drawn_grade, pose)) => {
                 drawn != key
+                    || self.instances != instances
                     || drawn_grade != grade
                     || moved
                     || (posed && hasher.finish() != pose)
@@ -660,6 +686,8 @@ impl InsetTarget {
         }
         let pose = if posed { hasher.finish() } else { self.drawn.map_or(0, |(_, _, pose)| pose) };
         self.drawn = Some((key, grade, pose));
+        self.instances.clear();
+        self.instances.extend_from_slice(instances);
         std::mem::swap(&mut self.characters, &mut self.scratch);
         let ambient = view.ambient;
         self.constants = FrameUniforms {

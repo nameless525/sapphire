@@ -906,6 +906,8 @@ pub struct Scene {
     /// field, as the weather is, and boxed: only a storm's runs strike, and a scene moves on the main thread
     /// (`a_scene_is_small_enough_to_move_on_the_main_thread`).
     lightning: Box<Lightning>,
+    /// Generation-checked plays owned by the weather, bounded by the world effect pool.
+    bolts: Vec<sapphire_vfx::EffectHandle>,
     /// The hour, the ground's wetness and the world's clock of the last frame written, for the zone's ambience (M6
     /// U7).
     ambience_air: (f32, f32, f64),
@@ -1163,6 +1165,7 @@ impl Scene {
             footprints: footprints::Footprints::default(),
             weather_audio: WeatherAudio::default(),
             lightning: Box::default(),
+            bolts: Vec::with_capacity(world_budget(TierId::DesktopHigh).max_effects as usize),
             ambience_air: (0.0, 0.0, 0.0),
             plain_post: false,
             debug_draw: Collector::new(),
@@ -3784,6 +3787,7 @@ impl Scene {
         if !self.world_effects_on {
             return;
         }
+        self.bolts.retain(|&handle| self.world_effects.is_playing(handle));
         if self.lightning.bolts().next().is_none() {
             return;
         }
@@ -3791,7 +3795,7 @@ impl Scene {
         for strike in self.lightning.bolts() {
             let placement = sapphire_vfx::Placement::turned(strike.place, strike.facing);
             // A world full of effects counts the bolt dropped (`WorldEffectStats::vfx`).
-            let _ = self.world_effects.spawn(bolt, placement);
+            self.bolts.extend(self.world_effects.spawn(bolt, placement));
         }
     }
 
@@ -3952,6 +3956,9 @@ impl Scene {
         self.footprints.clear();
         self.soaking.clear();
         self.breathing.clear();
+        for bolt in self.bolts.drain(..) {
+            self.world_effects.end(bolt);
+        }
         self.lightning.forget();
         self.weather_system.start_over();
     }
@@ -4163,7 +4170,10 @@ impl Scene {
         // water to swim in (M6 W5).
         let water = self.wakes.water_drawn && (self.wakes.zone_water || !self.water_twin.bodies().is_empty());
         let system = &self.weather_system;
-        let starts = zone::ZoneStarts { strikes: system.may_strike(), chills: system.may_chill(), water };
+        let strikes = system.may_strike()
+            || self.lightning.pending_strike()
+            || self.bolts.iter().any(|&handle| self.world_effects.is_playing(handle));
+        let starts = zone::ZoneStarts { strikes, chills: system.may_chill(), water };
         let library = self.world_effects.library();
         zone::EffectPipelines::zone_starts(self.zone_air.effects, starts, self.effects_on(), library)
             .declare(&mut inventory);
@@ -8498,6 +8508,38 @@ mod tests {
         let bytes = document.cook(geometry).expect("cooks").to_cooked().expect("writes");
         let cooked = sapphire_zone::Zone::read(&bytes).expect("reads");
         zone::ZoneLook::read(&cooked.presentation).expect("its look reads")
+    }
+
+    #[test]
+    fn a_forced_bolt_in_clear_weather_is_declared_until_it_ends_and_retires_on_restart() {
+        let mut scene = scene();
+        let now = scene.frame_packet(1.0, None, &mut ()).time_seconds;
+        scene.end_frame();
+        assert!(!scene.may_thunder());
+        scene.strike(Strike { at: now + 0.01, bearing: 0.0, distance: 400.0 });
+        assert!(scene.may_thunder());
+        assert!(scene.declared_pipelines(&()).effect_meshes);
+        scene.set_world_effects(false);
+        assert!(!scene.declared_pipelines(&()).effect_meshes);
+        assert!(scene.may_thunder());
+        scene.set_world_effects(true);
+        scene.step();
+        scene.step();
+        scene.frame_packet(1.0, None, &mut ());
+        scene.end_frame();
+        let bolt = scene.bolts[0];
+        assert!(scene.world_effects.is_playing(bolt));
+        assert!(scene.declared_pipelines(&()).effect_meshes);
+        let leaf = scene.world_effects.find("falling_leaf").unwrap();
+        let leaf = scene
+            .world_effects
+            .spawn(leaf, sapphire_vfx::Placement::turned(Vec3::ZERO, glam::Quat::IDENTITY))
+            .unwrap();
+        scene.start_run_over();
+        assert!(!scene.world_effects.is_playing(bolt));
+        assert!(scene.world_effects.is_playing(leaf));
+        assert!(!scene.may_thunder());
+        assert!(!scene.declared_pipelines(&()).effect_meshes);
     }
 
     /// A storm an override brings over a calm region the camera stands in strikes as it would anywhere (M6 W8b's

@@ -1040,12 +1040,25 @@ fn a_sound_a_bed_and_a_scatterer_share_is_held_by_one_rule() {
 /// over sound's speed after the strike.
 #[test]
 fn a_storm_with_no_zone_loads_the_thunder_and_plays_it_when_due() {
+    thunder_when_due(true);
+}
+
+#[test]
+fn a_forced_strike_on_a_clear_day_loads_and_keeps_its_thunder_until_playback() {
+    thunder_when_due(false);
+}
+
+fn thunder_when_due(stormy: bool) {
     use sapphire_world::tod::weather::WeatherBlend;
     use sapphire_world::weather::lightning::{SPEED_OF_SOUND, Strike};
     let mut scene = Scene::new([[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
     scene.set_day(21.0, None);
     let storm = sapphire_world::weather::default_weather().state("storm").expect("a shipped state");
-    scene.set_weather_state(Some(WeatherBlend::settled(storm))).expect("a state");
+    if stormy {
+        scene.set_weather_state(Some(WeatherBlend::settled(storm))).expect("a state");
+    } else {
+        scene.strike(Strike { at: 0.1, bearing: 0.0, distance: SPEED_OF_SOUND });
+    }
     assert!(scene.sound().ambience.is_none(), "no zone's sounds");
     assert_eq!(scene.ambience_cues(), [THUNDER_CUE], "the thunder, with no zone");
     let thunder = Cue::from_document(include_str!("../../../../content/audio/ambience/thunder.cue.ron"))
@@ -1078,7 +1091,12 @@ fn a_storm_with_no_zone_loads_the_thunder_and_plays_it_when_due() {
     assert_eq!(asked, [vec![THUNDER_CUE]], "asked for once");
     // A strike 343 m off, a hundredth of a second ahead: its thunder comes a second after it.
     let strike = Strike { at: now + 0.01, bearing: 0.0, distance: SPEED_OF_SOUND };
-    scene.strike(strike);
+    let strike = if stormy {
+        scene.strike(strike);
+        strike
+    } else {
+        Strike { at: 0.1, ..strike }
+    };
     let due = strike.at + f64::from(strike.thunder_delay());
     let mut heard = None;
     for _ in 0..120 {

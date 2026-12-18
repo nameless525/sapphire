@@ -357,6 +357,18 @@ impl Lightning {
         self.forced = Some(strike);
     }
 
+    /// A strike scheduled beside the weather's own, still ahead of the world clock.
+    #[must_use]
+    pub fn pending_strike(&self) -> bool {
+        self.forced.is_some_and(|strike| self.last.is_none_or(|last| strike.at > last))
+    }
+
+    /// Keep the cue from the request through the frame that hands a due thunder to audio.
+    #[must_use]
+    pub fn needs_thunder(&self) -> bool {
+        self.pending_strike() || self.waiting.iter().any(Option::is_some) || self.thunders[0].is_some()
+    }
+
     /// Forgets every strike flashing, every thunder on its way and a strike laid, and the clock the last frame read,
     /// as a stage freshly stood has none (a game's run started over, after M6 Z3's review): the last run's storm
     /// neither flashes nor sounds in the new run. Its stats go on. Allocates nothing.

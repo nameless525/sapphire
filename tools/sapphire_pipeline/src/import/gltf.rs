@@ -524,7 +524,7 @@ pub(crate) fn import_scene(
     buffers: &[Vec<u8>],
     extra_joints: &[usize],
 ) -> Result<SceneImport, GltfImportError> {
-    import_scene_within(document, buffers, extra_joints, SOURCE_BUDGET, Levels::All)
+    import_scene_within(document, buffers, extra_joints, SOURCE_BUDGET, Levels::All, Default::default())
 }
 
 /// One authored level of glTF or GLB bytes (M6 C14, [`crate::authored_levels`]): the mesh of the scene's nodes
@@ -537,7 +537,8 @@ pub fn import_level(
 ) -> Result<ImportedMesh, GltfImportError> {
     let Gltf { document, blob } = parse(bytes).map_err(GltfImportError::Parse)?;
     let buffers = load_buffers(&document, beside, blob)?;
-    import_scene_within(&document, &buffers, &[], SOURCE_BUDGET, Levels::Only(level)).map(|scene| scene.mesh)
+    import_scene_within(&document, &buffers, &[], SOURCE_BUDGET, Levels::Only(level), Default::default())
+        .map(|scene| scene.mesh)
 }
 
 /// The authored levels of the default scene's nodes with a mesh (M6 C14), as [`import_level`] reads them,
@@ -589,12 +590,13 @@ fn selected_meshes(document: &Document, nodes: &[SceneNode], select: Levels) -> 
 }
 
 /// [`import_scene`], within `budget`, reading the meshes `select` picks.
-fn import_scene_within(
+pub(super) fn import_scene_within(
     document: &Document,
     buffers: &[Vec<u8>],
     extra_joints: &[usize],
     budget: MeshBudget,
     select: Levels,
+    mut animated_morph_meshes: std::collections::HashSet<usize>,
 ) -> Result<SceneImport, GltfImportError> {
     // Blender always writes `scene`; fall back to the first scene for files that don't.
     let scene =
@@ -614,7 +616,6 @@ fn import_scene_within(
     for (visit, &selected) in nodes.iter().zip(&meshes) {
         selected_nodes[visit.node] = selected;
     }
-    let mut animated_morph_meshes = std::collections::HashSet::new();
     for animation in document.animations() {
         for channel in animation.channels() {
             let target = channel.target();

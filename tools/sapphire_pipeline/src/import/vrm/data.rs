@@ -50,6 +50,8 @@ pub(super) struct ExpressionData {
 /// Morph target `target` of glTF mesh `mesh`, checked against the mesh.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct MorphBind {
+    /// VRM 1.0 targets one node. A 0.x binding names the whole mesh.
+    pub node: Option<usize>,
     pub mesh: usize,
     pub target: usize,
     pub weight: f32,
@@ -164,7 +166,7 @@ pub(super) fn morph_bind(
             format!("names morph target {target} of mesh {mesh}, which has {targets}"),
         ));
     }
-    Ok(MorphBind { mesh, target, weight: weight.clamp(0.0, 1.0) })
+    Ok(MorphBind { node: None, mesh, target, weight: weight.clamp(0.0, 1.0) })
 }
 
 /// `values` as `N` floats, or `default` when absent or of another length.
@@ -496,7 +498,9 @@ fn expression_v1(
                 format!("binds a morph target of node {bind_node}, which has no mesh"),
             )
         })?;
-        data.morph_targets.push(morph_bind(document, &what, mesh.index(), bind.index, bind.weight as f32)?);
+        let mut target = morph_bind(document, &what, mesh.index(), bind.index, bind.weight as f32)?;
+        target.node = Some(bind_node);
+        data.morph_targets.push(target);
     }
     for bind in expression.material_color_binds.iter().flatten() {
         let index = material(document, what, bind.material.value())?;

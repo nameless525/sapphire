@@ -3247,12 +3247,38 @@ fn a_zone_whose_look_does_not_read_cannot_come() {
         matches!(&load, ZoneLoad::Failed(error) if error.contains("light rigs") && error.contains("twice")),
         "{load:?}"
     );
+    assert!(!walk.content.prewarms_pack(&room_pack(1)));
     assert!(walk.scene.arrive_in_zone(room(1).zone, &mut walk.content).is_none());
     walk.frame();
     walk.frame();
     assert_eq!(walk.content.probe_hours(), [6.0], "the grid on stage stays");
     assert_eq!(walk.scene.time_of_day().timeline(), &lookdev::day(), "and the day with it");
     assert_eq!(&walk.scene.ecs.world().resource::<LightRigs>().0, &rigs, "and the rigs");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_late_terrain_failure_releases_the_destination_grid() {
+    let looks = [RoomLook { grid: Some(vec![6.0]), terrain: true, bad_tile: true, ..RoomLook::default() }];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    let Walk { scene, content, renderer, gpu, .. } = &mut walk;
+    content.streaming_parts().0.mount_now(&room_pack(0)).unwrap();
+    let grid = RoomLook::grid_id(0);
+    drop(content.hold::<ProbeGrid>(grid, renderer, gpu).unwrap());
+    scene.prefetch_zone(room(0), small_settings());
+    scene.hurry_zone(room(0).zone);
+    for _ in 0..10_000 {
+        walk.frame();
+        if matches!(walk.scene.zone_load(room(0).zone), ZoneLoad::Failed(_)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    assert!(
+        matches!(walk.scene.zone_load(room(0).zone), ZoneLoad::Failed(error) if error.contains("terrain"))
+    );
+    assert!(!walk.content.prewarms_pack(&room_pack(0)));
+    assert!(walk.content.streaming_parts().0.unload(grid));
 }
 
 /// A save of a zone's own day or rigs reaches the stage as the zone recooks (Z3 review F5): the zone on stage, at a

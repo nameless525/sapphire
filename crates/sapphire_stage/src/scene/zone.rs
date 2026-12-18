@@ -497,7 +497,9 @@ impl NextZone {
                     }
                     Err(error) => Coming::Failed(error),
                 };
-                content.queue_zone_prewarm(pack, warmed);
+                if matches!(self.coming, Coming::Near(_)) {
+                    content.queue_zone_prewarm(pack, warmed);
+                }
             }
             Coming::Near(_) | Coming::Failed(_) => {}
         }
@@ -509,9 +511,17 @@ impl NextZone {
             let (server, _) = content.streaming_parts();
             streamer.prefetch(self.focus, server, self.hurried);
             if let Err(error) = self.look.follow(server, self.priority()) {
-                self.coming = Coming::Failed(error);
+                self.fail_look(error, content);
             }
         }
+    }
+
+    /// Keep only the reason for failure until the next request. A failed look cannot arrive.
+    fn fail_look(&mut self, error: String, content: &mut Content) {
+        self.coming = Coming::Failed(error);
+        self.look = ComingLook::default();
+        self.strikes = false;
+        content.drop_zone_prewarm(&self.target.pack);
     }
 
     /// Whether it's ready to arrive in: the meshes around where it's arrived at, its grid and its sky in.
@@ -1869,7 +1879,7 @@ impl Scene {
         let read = self.next_zones[at].look.read.take().expect("a ready zone's look was read");
         if let Err(error) = self.take_zone_look(read) {
             tracing::error!(target: LOG_TARGET, %zone, error, "a zone's look didn't take");
-            self.next_zones[at].coming = Coming::Failed(format!("its look: {error}"));
+            self.next_zones[at].fail_look(format!("its look: {error}"), content);
             return None;
         }
         let NextZone { target, coming, focus, mut look, .. } = self.next_zones.remove(at);

@@ -141,13 +141,29 @@ pub struct ThumbnailCounts {
 pub struct Thumbnails {
     /// The cook's folder and its landed cooks' count it was made for, and what it said.
     source: Option<(Option<PathBuf>, u64, Result<Thumbnailing, String>)>,
+    index_stamp: Option<(u64, Option<std::time::SystemTime>)>,
     /// Made anew each time [`Self::source`] is: what the window's half lets go of its textures and its stage by.
     generation: u64,
     states: BTreeMap<AssetId, State>,
     drawn: u32,
 }
 
+fn index_stamp(packs: Option<&Path>) -> Option<(u64, Option<std::time::SystemTime>)> {
+    let loose = crate::browse::CookIndex::loose_of(packs?)?;
+    let file = loose.join(crate::browse::INDEX_FILE).metadata().ok()?;
+    Some((file.len(), file.modified().ok()))
+}
+
 impl Thumbnails {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The index may have been published separately, including after a failed read.
+    pub(crate) fn index_changed(&self) -> bool {
+        self.source.as_ref().is_some_and(|(packs, _, _)| index_stamp(packs.as_deref()) != self.index_stamp)
+    }
+
     /// Follows the cook in `packs` with `cooked` of the editor's own landed in it: a new one starts every thumbnail
     /// over, since a cooked mesh's hash names its PNG, and the index its texture's level.
     pub fn follow(&mut self, packs: Option<&Path>, cooked: u64, documents: &DocumentSet) {
@@ -162,6 +178,7 @@ impl Thumbnails {
     /// Recheck the published index on an explicit query, including after an earlier failed read.
     /// An external publisher needn't move the pack stamp or the editor's own cook count.
     pub(crate) fn refresh(&mut self, packs: Option<&Path>, cooked: u64, documents: &DocumentSet) {
+        self.index_stamp = index_stamp(packs);
         let made =
             packs.map_or_else(|| Err("no cook".to_owned()), |packs| Thumbnailing::of(packs, documents));
         if self

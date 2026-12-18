@@ -86,6 +86,12 @@ impl Editor {
         self.cooker.as_ref().map_or(0, |cooker| cooker.stats().landed)
     }
 
+    /// Previews follow both a local cook finishing (even before the next poll) and a new pack
+    /// generation observed by polling, including an external publication.
+    pub(super) fn preview_generation(&self) -> u64 {
+        self.cook.generation + self.cooks_landed()
+    }
+
     /// The field the last cook refused in document `id`, if the refusal is that document's.
     pub(super) fn refused_field(&self, id: AssetId) -> Option<(&str, &CookRefusal)> {
         let refusal = self.cook_refusal()?;

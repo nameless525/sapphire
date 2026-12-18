@@ -1293,8 +1293,8 @@ pub struct ViewportFrame<'a> {
     pub open: bool,
     /// The cook's folder, if the editor's found one.
     pub content: Option<&'a Path>,
-    /// How many of the editor's own cooks have landed in it: a new count is packs to read again
-    /// ([`crate::Editor::cooks_landed`]).
+    /// The cook generation for previews. A change means the packs should be read again, even if
+    /// another process published them.
     pub cooked: u64,
     /// The document of moves it has open, by file name, as it last compiled.
     pub moves: Option<(&'a str, &'a MoveSet)>,
@@ -1372,7 +1372,7 @@ pub struct StageView {
     screen: Option<ScreenState>,
     /// The stage's character stands in an inset, for a screen that has one.
     showcase: bool,
-    /// The editor's cooks the stage has taken: it reads the packs again when more have landed.
+    /// The cook generation the stage has taken. It reads the packs again when this changes.
     cooked: u64,
     /// How many stages it has stood.
     stands: u64,

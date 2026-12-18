@@ -1387,7 +1387,7 @@ impl Editor {
         ViewportFrame {
             open: self.shell.is_open(Pane::Viewport),
             content: self.content.as_deref(),
-            cooked: self.cooks_landed(),
+            cooked: self.preview_generation(),
             moves: moves
                 .and_then(|name| name.to_str())
                 .zip(self.preview.as_ref().map(|preview| &preview.set)),
@@ -2335,13 +2335,14 @@ impl Editor {
         {
             recording.write();
         }
-        if self.cook_changed() {
+        let changed = self.cook_changed();
+        if changed {
             self.load_cook();
-            if self.cook.cook.is_some() {
-                self.thumbnails.forget_cook();
-                if let Some(id) = self.where_used().map(|shown| shown.id) {
-                    self.show_where_used(id);
-                }
+        }
+        if changed || self.thumbnails.index_changed() {
+            self.thumbnails.forget_cook();
+            if let Some(id) = self.where_used().map(|shown| shown.id) {
+                self.show_where_used(id);
             }
         }
         self.refresh();

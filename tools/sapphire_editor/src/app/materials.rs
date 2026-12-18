@@ -78,7 +78,7 @@ type Row = (u64, Vec<[u8; 4]>);
 #[derive(Debug)]
 struct Worn {
     id: AssetId,
-    cooks: u64,
+    generation: u64,
     character: Option<AssetId>,
 }
 
@@ -102,15 +102,15 @@ impl Editor {
 
     /// The playable kind that wears `id` in the last cook, found again once a cook lands.
     fn wearer_of(&mut self, id: AssetId) -> Option<AssetId> {
-        let cooks = self.cooks_landed();
+        self.thumbnails.follow(self.content.as_deref(), self.cooks_landed(), &self.documents);
+        let generation = self.thumbnails.generation();
         if let Some(worn) = &self.materials.worn
-            && (worn.id, worn.cooks) == (id, cooks)
+            && (worn.id, worn.generation) == (id, generation)
         {
             return worn.character;
         }
-        self.thumbnails.follow(self.content.as_deref(), cooks, &self.documents);
         let character = crate::look::wearer(id, &self.documents, self.thumbnails.index());
-        self.materials.worn = Some(Worn { id, cooks, character });
+        self.materials.worn = Some(Worn { id, generation, character });
         character
     }
 

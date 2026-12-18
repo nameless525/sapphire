@@ -6161,6 +6161,59 @@ mod foliage {
         assert_eq!(tile_bytes(&editor), ferns_out, "the stroke is");
     }
 
+    #[test]
+    fn foliage_follows_external_packs_after_a_failed_read_and_a_changed_cell() {
+        let dir = TestDir::new("external_grove");
+        let grove = Grove::new(&dir.0);
+        let mut editor = on_the_grove(&grove);
+        editor.poll(5.0);
+        assert!(editor.foliage_preview().expect("foliage").is_err());
+        let mut sets = grove.cook();
+        editor.poll(10.0);
+        let cell = |editor: &mut Editor| editor.foliage_preview().expect("foliage").expect("preview").cell;
+        let old = cell(&mut editor);
+        let generation = editor.viewport_frame().cooked;
+        assert!(sets.remove(&old).is_some());
+        grove.cook_with_sets(sets);
+        editor.poll(15.0);
+        assert_ne!(cell(&mut editor), old);
+        assert!(editor.viewport_frame().cooked > generation);
+        assert_eq!(cell(&mut editor), cell(&mut on_the_grove(&grove)));
+        assert_eq!(editor.cooks_landed(), 0);
+    }
+
+    #[test]
+    fn a_ramps_wearer_follows_an_externally_published_index() {
+        use sapphire_assets::AssetId;
+        use sapphire_document::identity::{sidecar_path, sidecar_text};
+
+        let dir = TestDir::new("external_ramp");
+        let grove = Grove::new(&dir.0);
+        let id = |n| AssetId::from_bytes([n; 16]);
+        let ramp = id(1);
+        let path = dir.write("content/g/character.ramp.ron", CHARACTER_RAMP);
+        fs::write(sidecar_path(&path), sidecar_text(ramp, None)).expect("a ramp ID");
+        for mesh in [2, 3] {
+            let path = dir
+                .write(&format!("content/g/hero{mesh}.playable.ron"), &format!(r#"(mesh:"{}")"#, id(mesh)));
+            fs::write(sidecar_path(&path), sidecar_text(id(mesh + 10), None)).expect("a playable ID");
+        }
+        let mut editor = on_the_grove(&grove);
+        editor.run(Command::Open(path)).expect("ramp");
+        editor.poll(5.0);
+        assert!(editor.viewport_frame().look.is_none());
+        for mesh in [2, 3] {
+            let asset = id(mesh);
+            // Change the length too, even on a filesystem with coarse modification times.
+            dir.write("loose/cook/index.json", &format!(r#"{{"version":1,"assets":{{
+                "{ramp}":{{"kind":"texture","source":"character.ramp.ron","output":"r.ktx2","pack":"grove","used_by":["{asset}"]}},
+                "{asset}":{{"kind":"mesh","source":"hero.mesh","output":"m.mesh","pack":"grove","uses":["{ramp}"]}}
+            }}}}{}"#, " ".repeat(usize::from(mesh))));
+            editor.poll(5.0 * f64::from(mesh));
+            assert_eq!(editor.viewport_frame().look.expect("wearer").character, id(mesh + 10));
+        }
+    }
+
     /// The viewport's 3D preview (M6 G2c) is the cell the pane shows as the cook made it: the zone's pack,
     /// the cell's set read back from the packs byte for byte, and what the zone draws there; a picked cell is
     /// that cell's, and a stroke shows there once its cook lands, as the next cook's set. Its pixels, with

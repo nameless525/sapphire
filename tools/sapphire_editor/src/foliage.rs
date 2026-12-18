@@ -249,7 +249,7 @@ pub struct FoliagePreview {
     pub bare: Option<String>,
     /// The zone's own meshes in the cell: its ground, its placements merged and its instances.
     pub laid: Vec<LaidOut>,
-    /// The editor's cooks landed when it was read: a new cook is a new preview.
+    /// The cook generation when it was read, including external publications.
     pub landed: u64,
 }
 

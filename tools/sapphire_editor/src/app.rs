@@ -1858,9 +1858,16 @@ impl Editor {
             }
         };
         for id in self.documents.ids() {
-            if self.documents.get::<sapphire_zone::ZoneDocument>(id).is_some() {
+            if let Some(zone) = self.documents.get::<sapphire_zone::ZoneDocument>(id) {
                 for member in self.family_of(id) {
                     link(id, member);
+                }
+                // Recovery restores each document's history independently. The zone's reference
+                // still joins a moved placement to its collider even without a shared undo step.
+                if let Some(collider) = zone.last_good().and_then(|zone| zone.colliders)
+                    && self.documents.get::<sapphire_colliders::ColliderDocument>(collider).is_some()
+                {
+                    link(id, collider);
                 }
             }
             if self.documents.any(id).is_some() {

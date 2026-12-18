@@ -661,6 +661,55 @@ fn save_all_keeps_a_move_together_and_saves_unrelated_edits() {
     }
 }
 
+fn recovered_move(files: &Files) -> Editor {
+    let journal = files.dir.0.join("journal");
+    let mut editor = files.editor();
+    editor.keep_journal_at(&journal);
+    files.run(&mut editor, r#"SetProperty(path: "placements[\"post\"].at[0]", value: "2.0")"#);
+    drop(editor);
+
+    let mut editor = files.editor();
+    editor.keep_journal_at(&journal);
+    for path in [&files.zone, &files.colliders] {
+        editor.run(Command::Recover(path.clone())).expect("recover");
+    }
+    assert_eq!(editor.documents().dirty().len(), 2);
+    editor
+}
+
+#[test]
+fn a_recovered_placement_and_collider_save_together_from_either_file() {
+    for from_zone in [true, false] {
+        let files = Files::new("recovered_move");
+        let mut editor = recovered_move(&files);
+        if from_zone {
+            editor.run(Command::Open(files.zone.clone())).expect("zone");
+        }
+        editor.run(Command::Save).expect("save the pair");
+        assert_eq!(files.zone().placements[0].at[0], 2.0);
+        assert_eq!(files.colliders().colliders[0].position[0], 2.0);
+        assert!(editor.documents().dirty().is_empty());
+    }
+}
+
+#[test]
+fn either_conflict_blocks_both_halves_of_a_recovered_move() {
+    for in_zone in [true, false] {
+        let files = Files::new("recovered_conflict");
+        let mut editor = recovered_move(&files);
+        let changed = if in_zone { &files.zone } else { &files.colliders };
+        fs::write(changed, format!("// external\n{}", fs::read_to_string(changed).expect("source")))
+            .expect("external change");
+        let before = files.disk();
+        for command in [Command::SaveAll, Command::Save] {
+            let why = editor.run(command).expect_err("blocked");
+            assert!(why.contains(&changed.display().to_string()), "{why}");
+            assert_eq!(files.disk(), before);
+            assert_eq!(editor.documents().dirty().len(), 2);
+        }
+    }
+}
+
 /// An edit that lets a claimed collider go asks every layer open, since another may still claim it; one that
 /// lets none go doesn't (M6 T8b).
 #[test]

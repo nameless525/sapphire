@@ -863,7 +863,7 @@ pub(crate) struct PrecipitationDraw {
     /// Each kind's far sheets' phases, summed from frame to frame (M6 Y5), by its kind (M6 Z3).
     phases: [SheetPhase; KIND_COUNT],
     /// The group its draws last read and what it was made of, made again only when one of those changes.
-    bound: Mutex<Option<(BindKey, wgpu::BindGroup)>>,
+    bound: Mutex<crate::bind_cache::DepthBindings<BindKey>>,
 }
 
 /// The pass's pipelines, for a rebuild: the plain ones and, once built, those over froxel fog's grid (M6 V14b).
@@ -978,7 +978,6 @@ struct BindKey {
     wind: wgpu::Buffer,
     shelter: wgpu::TextureView,
     water: wgpu::TextureView,
-    depth: Option<wgpu::TextureView>,
 }
 
 impl PrecipitationDraw {
@@ -1084,7 +1083,7 @@ impl PrecipitationDraw {
             streaks,
             draws: Vec::with_capacity(MAX_LAYERS),
             phases: [SheetPhase::default(); KIND_COUNT],
-            bound: Mutex::new(None),
+            bound: Mutex::default(),
         }
     }
 
@@ -1115,6 +1114,9 @@ impl PrecipitationDraw {
             };
             let streaks = streak_table(layer.kind).map_or(0, |table| (table * STREAK_TABLE_BYTES) as u32);
             self.draws.push(LayerDraw { offset, drops_offset, streaks, drops, sheets, at_water });
+        }
+        if self.draws.is_empty() {
+            self.skip();
         }
     }
 
@@ -1242,6 +1244,7 @@ impl PrecipitationDraw {
 
     /// Has the frame draw nothing.
     pub(crate) fn skip(&mut self) {
+        self.bound = Mutex::default();
         self.draws.clear();
     }
 
@@ -1299,13 +1302,10 @@ impl PrecipitationDraw {
     fn bind(&self, inputs: &DrawInputs<'_>, depth: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
         let mut bound = self.bound.lock().unwrap_or_else(PoisonError::into_inner);
         let same = |key: &BindKey| {
-            key.wind == *inputs.wind
-                && key.shelter == *inputs.shelter
-                && key.water == *inputs.water
-                && key.depth.as_ref() == depth
+            key.wind == *inputs.wind && key.shelter == *inputs.shelter && key.water == *inputs.water
         };
-        if let Some((_, group)) = bound.as_ref().filter(|(key, _)| same(key)) {
-            return group.clone();
+        if let Some(group) = bound.get(depth, same) {
+            return group;
         }
         let layer = wgpu::BufferBinding {
             buffer: &self.uniforms,
@@ -1340,9 +1340,8 @@ impl PrecipitationDraw {
             wind: inputs.wind.clone(),
             shelter: inputs.shelter.clone(),
             water: inputs.water.clone(),
-            depth: depth.cloned(),
         };
-        *bound = Some((key, group.clone()));
+        bound.insert(key, depth, &group);
         group
     }
 

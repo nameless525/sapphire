@@ -119,6 +119,47 @@ impl<const N: usize> CachedBindGroup<N> {
     }
 }
 
+/// The two scene depths temporal AA alternates between. The other inputs
+/// (`K`) and the depth dimensions must stay fixed for either group to survive.
+#[derive(Debug)]
+pub(crate) struct DepthBindings<K> {
+    key: Option<K>,
+    groups: [Option<(Option<wgpu::TextureView>, wgpu::BindGroup)>; 2],
+}
+
+impl<K> Default for DepthBindings<K> {
+    fn default() -> Self {
+        Self { key: None, groups: [None, None] }
+    }
+}
+
+impl<K> DepthBindings<K> {
+    pub(crate) fn get(
+        &mut self,
+        depth: Option<&wgpu::TextureView>,
+        same: impl FnOnce(&K) -> bool,
+    ) -> Option<wgpu::BindGroup> {
+        let size = |view: &wgpu::TextureView| view.texture().size();
+        let (last, _) = self.groups[0].as_ref()?;
+        if !same(self.key.as_ref()?) || last.as_ref().map(size) != depth.map(size) {
+            *self = Self::default();
+            return None;
+        }
+        let index = self
+            .groups
+            .iter()
+            .position(|entry| entry.as_ref().is_some_and(|(held, _)| held.as_ref() == depth))?;
+        self.groups.swap(0, index);
+        self.groups[0].as_ref().map(|(_, group)| group.clone())
+    }
+
+    pub(crate) fn insert(&mut self, key: K, depth: Option<&wgpu::TextureView>, group: &wgpu::BindGroup) {
+        self.key = Some(key);
+        self.groups[1] = self.groups[0].take();
+        self.groups[0] = Some((depth.cloned(), group.clone()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc};
@@ -183,6 +224,19 @@ mod tests {
             assert_eq!(get(&mut cache, [&small_a, &small_mask]), first);
             assert_eq!(get(&mut cache, [&small_b, &small_mask]), second);
         }
+
+        let mut depth = DepthBindings::default();
+        depth.insert(1, Some(&small_a), &first);
+        depth.insert(1, Some(&small_b), &second);
+        for _ in 0..4 {
+            assert_eq!(depth.get(Some(&small_a), |key| *key == 1), Some(first.clone()));
+            assert_eq!(depth.get(Some(&small_b), |key| *key == 1), Some(second.clone()));
+        }
+        assert!(depth.get(Some(&small_b), |key| *key == 2).is_none());
+        assert!(depth.groups.iter().all(Option::is_none));
+        depth.insert(1, Some(&small_a), &first);
+        assert!(depth.get(Some(&view(&gpu, 16)), |_| true).is_none());
+        assert!(depth.groups.iter().all(Option::is_none));
 
         // The size holds at a new one, with one set of views (no alternation to replace the entry
         // kept): the last size's are gone at the first miss.

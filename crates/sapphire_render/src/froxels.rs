@@ -395,7 +395,7 @@ pub(crate) struct FroxelDraw {
     frame: Option<wgpu::BindGroup>,
     /// The composite's group 2 and the depth views it was made with (the scene's, the characters' and the water's),
     /// made again when the pool hands out others.
-    bound: Mutex<Option<([wgpu::TextureView; 3], wgpu::BindGroup)>>,
+    bound: Mutex<crate::bind_cache::DepthBindings<[wgpu::TextureView; 2]>>,
     /// The 1 × 1 water depth the composite binds where the frame draws no lake or river (M6 V14b), at the far plane.
     no_water: wgpu::TextureView,
     /// The frame's uniforms, which the sea's height joins once the frame's water is known (`Self::follow_sea`).
@@ -476,7 +476,7 @@ impl FroxelDraw {
             sampler,
             groups,
             frame: None,
-            bound: Mutex::new(None),
+            bound: Mutex::default(),
             no_water,
             written: GpuFroxels::default(),
             runs: false,
@@ -538,6 +538,7 @@ impl FroxelDraw {
 
     /// Has the frame light nothing.
     pub(crate) fn skip(&mut self) {
+        self.bound = Mutex::default();
         (self.runs, self.looked_up, self.lights) = (false, false, (0, 0));
     }
 
@@ -602,11 +603,8 @@ impl FroxelDraw {
         water: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         let mut bound = self.bound.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, group)) = bound
-            .as_ref()
-            .filter(|(held, _)| held[0] == *scene && held[1] == *characters && held[2] == *water)
-        {
-            return group.clone();
+        if let Some(group) = bound.get(Some(scene), |held| held[0] == *characters && held[1] == *water) {
+            return group;
         }
         let view = wgpu::BindingResource::TextureView;
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -621,7 +619,7 @@ impl FroxelDraw {
                 wgpu::BindGroupEntry { binding: 10, resource: view(water) },
             ],
         });
-        *bound = Some(([scene.clone(), characters.clone(), water.clone()], group.clone()));
+        bound.insert([characters.clone(), water.clone()], Some(scene), &group);
         group
     }
 

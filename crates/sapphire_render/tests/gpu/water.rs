@@ -3168,6 +3168,32 @@ fn water_off_the_mirrors_plane_reads_none_of_it() {
     assert!(on.pixels == off.pixels, "the lower body draws as without the mirror");
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn water_views_draw_the_coast_with_inland_bodies_and_skip_unmapped_seas() {
+    use sapphire_render::DebugView;
+    let (origin, texel, (width, height), texels) = beach();
+    let coast = WaterInfo { origin, texel, width, height, texels: &texels, flow_scale: 0.0 };
+    let look = WaterLook { shown: true, ..Default::default() };
+    let mut harness = Harness::new(settings(), AMBIENT);
+    harness.renderer.set_debug_view(DebugView::WaterDepth);
+    let empty = harness.settle(2).stats.passes.debug.triangles;
+    let sea = harness.renderer.upload_sea(0.0, Some(coast), look).expect("coastal sea");
+    let depth = harness.settle(2);
+    assert!(depth.stats.passes.debug.triangles > empty);
+    harness.renderer.set_debug_view(DebugView::WaterShore);
+    let shore = harness.settle(2);
+    let side = SIDE as usize;
+    let middle = side * side / 4..3 * side * side / 4;
+    assert!(depth.pixels[middle.clone()] != shore.pixels[middle], "the coast shows clear of the legend");
+    let lake = harness.lake(&Lake::new(OPEN, 4).at_height(0.5), None);
+    assert!(harness.settle(2).stats.passes.debug.triangles > shore.stats.passes.debug.triangles);
+    assert!(harness.renderer.free_water(lake));
+    assert!(harness.renderer.free_water(sea));
+    harness.renderer.upload_sea(0.0, None, look).expect("open sea");
+    assert_eq!(harness.settle(2).stats.passes.debug.triangles, empty);
+}
+
 /// The water debug views (M6 H7) draw each body's info texture on its surface over the frame: each strip of a lake
 /// in its depth's colour on the depth view's ramp and its shore distance's on the shore view's (the bank's tone where
 /// it's on land), and a running lake in its speed's on the flow view's, with arrows along the current, where still

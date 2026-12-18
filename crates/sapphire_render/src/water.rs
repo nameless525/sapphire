@@ -1195,6 +1195,24 @@ impl WaterBuilder {
         )
     }
 
+    fn vertex_layout(sea: bool) -> wgpu::VertexBufferLayout<'static> {
+        const MESH: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
+        const RING: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x4];
+        if sea {
+            wgpu::VertexBufferLayout {
+                array_stride: RING_BYTES,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &RING,
+            }
+        } else {
+            wgpu::VertexBufferLayout {
+                array_stride: VERTEX_BYTES,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &MESH,
+            }
+        }
+    }
+
     /// A water pipeline of the main pass: its samples and depth, testing and never writing it; the surface
     /// culling faces that look down (the mesh's triangles face up, counter-clockwise from above, as the grid's
     /// do), the underside those that look up; the colour alone written. The sea's (M6 H1b) stands the grid's
@@ -1202,21 +1220,6 @@ impl WaterBuilder {
     fn pipeline(&self, module: &wgpu::ShaderModule, sea: bool, underside: bool) -> wgpu::RenderPipeline {
         let constants = if sea { &self.grid_constants } else { &self.constants };
         let compilation_options = wgpu::PipelineCompilationOptions { constants, ..Default::default() };
-        let mesh_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
-        let ring_attributes = wgpu::vertex_attr_array![0 => Float32x4];
-        let buffer = if sea {
-            wgpu::VertexBufferLayout {
-                array_stride: RING_BYTES,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &ring_attributes,
-            }
-        } else {
-            wgpu::VertexBufferLayout {
-                array_stride: VERTEX_BYTES,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &mesh_attributes,
-            }
-        };
         let label = match (sea, underside) {
             (false, false) => "water surface",
             (false, true) => "water underside",
@@ -1233,7 +1236,7 @@ impl WaterBuilder {
                     module,
                     entry_point: Some(if sea { "vs_ocean" } else { "vs_water" }),
                     compilation_options: compilation_options.clone(),
-                    buffers: &[Some(buffer)],
+                    buffers: &[Some(Self::vertex_layout(sea))],
                 },
                 primitive: wgpu::PrimitiveState {
                     front_face: wgpu::FrontFace::Ccw,
@@ -1386,25 +1389,21 @@ impl WaterBuilder {
         &self,
         module: &wgpu::ShaderModule,
         depth_format: wgpu::TextureFormat,
+        sea: bool,
     ) -> wgpu::RenderPipeline {
-        let compilation_options =
-            wgpu::PipelineCompilationOptions { constants: &self.constants, ..Default::default() };
-        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
+        let constants = if sea { &self.grid_constants } else { &self.constants };
+        let compilation_options = wgpu::PipelineCompilationOptions { constants, ..Default::default() };
         self.builds.render(
             &self.device,
             PipelineFamily::Debug,
             &wgpu::RenderPipelineDescriptor {
-                label: Some("water debug view"),
+                label: Some(if sea { "sea debug view" } else { "water debug view" }),
                 layout: Some(&self.layout),
                 vertex: wgpu::VertexState {
                     module,
-                    entry_point: Some("vs_water"),
+                    entry_point: Some(if sea { "vs_ocean" } else { "vs_water" }),
                     compilation_options: compilation_options.clone(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: VERTEX_BYTES,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &attributes,
-                    })],
+                    buffers: &[Some(Self::vertex_layout(sea))],
                 },
                 primitive: wgpu::PrimitiveState {
                     front_face: wgpu::FrontFace::Ccw,
@@ -1508,9 +1507,9 @@ pub(crate) struct Water {
     ring_events: GpuRingEvents,
     ring_events_dropped: u32,
     ring_events_written: u32,
-    /// The debug views' surface pipeline (M6 H7), built with the first frame one shows: made again after the
-    /// pipelines it shares a builder and sources with are.
-    debug: Option<wgpu::RenderPipeline>,
+    /// The debug views' mesh and sea pipelines. Each builds with its first view
+    /// and expires with the main pipelines whose sources and builder it shares.
+    debug: DebugPipelines,
     stats: WaterStats,
 }
 
@@ -1523,7 +1522,7 @@ struct Refraction {
 }
 
 /// The sea's grid on the GPU (M6 H1b): its indices and the frame's rings' records.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Grid {
     indices: wgpu::Buffer,
     ranges: GridIndices,
@@ -1758,7 +1757,7 @@ impl Water {
             ring_events: GpuRingEvents::zeroed(),
             ring_events_dropped: 0,
             ring_events_written: 0,
-            debug: None,
+            debug: DebugPipelines::default(),
             stats: WaterStats::default(),
         }
     }
@@ -1950,7 +1949,7 @@ impl Water {
             None if built.parts().any() => self.pipelines.fill(built),
             None => {}
         }
-        self.debug = None;
+        self.debug = DebugPipelines::default();
         self.stats.pipelines = self.pipelines.count();
     }
 
@@ -1966,7 +1965,7 @@ impl Water {
             return;
         }
         self.builder = self.builder.with_fog_volumes(fog_volumes);
-        self.debug = None;
+        self.debug = DebugPipelines::default();
         let parts = self.pipelines.parts();
         if parts.any() {
             self.pipelines = WaterPipelines::build(&self.builder, sources, on, parts, true);
@@ -1979,7 +1978,7 @@ impl Water {
         let Some(builder) = self.builder.with_clouds() else { return };
         self.builder = builder;
         // The debug views' too (M6 H7), built from the new builder by the next frame showing one.
-        self.debug = None;
+        self.debug = DebugPipelines::default();
         let parts = self.pipelines.parts();
         if parts.any() {
             self.pipelines = WaterPipelines::build(&self.builder, sources, on, parts, true);
@@ -2014,7 +2013,7 @@ impl Water {
             self.pipelines.dive = dive;
         }
         // Built from the sources the next frame showing a view hands it.
-        self.debug = None;
+        self.debug = DebugPipelines::default();
     }
 
     /// Pipelines built.
@@ -2771,27 +2770,29 @@ impl Water {
 
     /// What the debug views draw this prepared frame with (M6 H7), into `into`: the surface of each cooked body
     /// whose surface the main pass draws, through the views' pipeline, built from `sources` for a replay depth in
-    /// `depth_format` with the first frame that asks. The sea's grid isn't drawn: its info texture is one texel of
-    /// open water.
+    /// `depth_format` with the first frame that asks. Only a sea with a coast has a map to inspect.
     pub(crate) fn debug_draws(
         &mut self,
         sources: &ShaderSources,
         depth_format: wgpu::TextureFormat,
         into: &mut WaterDebugDraws,
     ) {
-        into.bodies.clear();
-        if self.drawn.iter().all(|drawn| !drawn.surface) {
-            return;
-        }
+        into.clear();
         let builder = &self.builder;
-        let pipeline = self.debug.get_or_insert_with(|| {
-            let module = shaders::module(&builder.device, Program::Water, sources);
-            builder.debug_pipeline(&module, depth_format)
-        });
-        into.pipeline = Some(pipeline.clone());
+        let mut module = None;
         for drawn in self.drawn.iter().filter(|drawn| drawn.surface) {
             let Some(body) = self.bodies[drawn.slot as usize].as_mut() else { continue };
-            let Surface::Mesh { vertices, indices, index_count, .. } = &body.surface else { continue };
+            let sea = match body.surface {
+                Surface::Sea { coast: false, .. } => continue,
+                Surface::Sea { .. } => true,
+                Surface::Mesh { .. } => false,
+            };
+            let pipeline = if sea { &mut self.debug.sea } else { &mut self.debug.mesh };
+            pipeline.get_or_insert_with(|| {
+                let module =
+                    module.get_or_insert_with(|| shaders::module(&builder.device, Program::Water, sources));
+                builder.debug_pipeline(module, depth_format, sea)
+            });
             let group = body.debug_group.get_or_insert_with(|| {
                 builder.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("water body debug view"),
@@ -2820,23 +2821,39 @@ impl Water {
                     ],
                 })
             });
-            into.bodies.push(DebugBody {
-                vertices: vertices.clone(),
-                indices: indices.clone(),
-                index_count: *index_count,
-                group: group.clone(),
-                material: drawn.material,
-            });
+            let bindings = DebugBindings { group: group.clone(), material: drawn.material };
+            match &body.surface {
+                Surface::Mesh { vertices, indices, index_count, .. } => into.bodies.push(DebugBody {
+                    vertices: vertices.clone(),
+                    indices: indices.clone(),
+                    index_count: *index_count,
+                    bindings,
+                }),
+                Surface::Sea { .. } => {
+                    // At most one sea is prepared. Its index data is already on the GPU.
+                    if let Some(grid) = &self.grid {
+                        into.sea = Some(DebugSea { grid: grid.clone(), rings: self.rings, bindings });
+                    }
+                }
+            }
         }
+        into.pipelines.clone_from(&self.debug);
     }
+}
+
+#[derive(Clone, Debug, Default)]
+struct DebugPipelines {
+    mesh: Option<wgpu::RenderPipeline>,
+    sea: Option<wgpu::RenderPipeline>,
 }
 
 /// What the debug views' replay draws the water with in a frame (M6 H7, [`Water::debug_draws`]), held by the views
 /// between frames so their bodies' list isn't allocated again.
 #[derive(Debug, Default)]
 pub(crate) struct WaterDebugDraws {
-    pipeline: Option<wgpu::RenderPipeline>,
+    pipelines: DebugPipelines,
     bodies: Vec<DebugBody>,
+    sea: Option<DebugSea>,
 }
 
 /// One body's surface in a debug view's replay.
@@ -2845,6 +2862,18 @@ struct DebugBody {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
+    bindings: DebugBindings,
+}
+
+#[derive(Debug)]
+struct DebugSea {
+    grid: Grid,
+    rings: Rings,
+    bindings: DebugBindings,
+}
+
+#[derive(Debug)]
+struct DebugBindings {
     group: wgpu::BindGroup,
     material: MaterialHandle,
 }
@@ -2853,11 +2882,12 @@ impl WaterDebugDraws {
     /// Draws nothing until the next [`Water::debug_draws`].
     pub(crate) fn clear(&mut self) {
         self.bodies.clear();
+        self.sea = None;
     }
 
-    /// The pipeline it holds, if any: the views count it among theirs.
+    /// The pipelines it holds, if any: the views count them among theirs.
     pub(crate) fn pipelines(&self) -> u32 {
-        u32::from(self.pipeline.is_some())
+        u32::from(self.pipelines.mesh.is_some()) + u32::from(self.pipelines.sea.is_some())
     }
 
     /// Draws each body's surface into a replay that bound the views' group 1, binding `frame` (the world's frame
@@ -2870,14 +2900,26 @@ impl WaterDebugDraws {
         records: &[MaterialRecord],
     ) -> PassCounts {
         let mut counts = PassCounts::default();
-        let Some(pipeline) = self.pipeline.as_ref().filter(|_| !self.bodies.is_empty()) else {
+        if self.sea.is_none() && self.bodies.is_empty() {
+            return counts;
+        }
+        pass.set_bind_group(0, frame, &[]);
+        if let (Some(pipeline), Some(sea)) = (&self.pipelines.sea, &self.sea)
+            && let Some(material) = records.get(sea.bindings.material.index())
+        {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(2, &sea.bindings.group, &[]);
+            pass.set_bind_group(3, material.bind_group(), &[]);
+            let grid = &sea.grid;
+            counts = draw_grid(pass, (&grid.rings, &grid.indices), &grid.ranges, &sea.rings, 1);
+        }
+        let Some(pipeline) = self.pipelines.mesh.as_ref().filter(|_| !self.bodies.is_empty()) else {
             return counts;
         };
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, frame, &[]);
         for body in &self.bodies {
-            let Some(material) = records.get(body.material.index()) else { continue };
-            pass.set_bind_group(2, &body.group, &[]);
+            let Some(material) = records.get(body.bindings.material.index()) else { continue };
+            pass.set_bind_group(2, &body.bindings.group, &[]);
             pass.set_bind_group(3, material.bind_group(), &[]);
             pass.set_vertex_buffer(0, body.vertices.slice(..));
             pass.set_index_buffer(body.indices.slice(..), wgpu::IndexFormat::Uint32);

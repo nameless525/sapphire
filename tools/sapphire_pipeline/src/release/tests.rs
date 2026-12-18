@@ -318,7 +318,7 @@ fn a_base_patch_neither_fetches_nor_reuses_optional_packs() {
     };
     let optional = packs.join("vo_ja.spack");
     for version in [2, 3] {
-        fs::write(&optional, pack(version)).unwrap();
+        fs::write(&optional, pack(version + 1)).unwrap();
         let size = patch(u64::from(version));
         assert_eq!(size.total(), size.manifest);
         assert_eq!(size.changed_packs, 0);

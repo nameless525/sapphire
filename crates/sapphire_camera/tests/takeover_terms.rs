@@ -307,3 +307,38 @@ fn simultaneous_cuts_are_consumed_on_the_same_frame() {
     let paused = camera.update(&CameraFrame { dt: 0.0, ..alone() }, &world);
     assert_eq!(paused.eye, next.eye, "an explicit cut also works while paused");
 }
+
+#[test]
+fn a_stationary_return_releases_the_outgoing_blend_on_the_same_frame() {
+    let world = open_ground();
+    for residual in [0.0, 5e-6, 2e-5] {
+        let mut camera = director();
+        let home = camera.update(&alone(), &world).eye;
+        camera.set_takeover_terms(TakeoverTerms { eye: ShotEye::Clear, blend_half_life: 0.0 });
+        camera.set_takeover(Some(shot_at(home + Vec3::X * residual)));
+        camera.cut_takeover();
+        camera.update(&alone(), &world);
+        camera.set_takeover(None);
+        camera.update(&alone(), &world);
+        camera.set_takeover(Some(shot_at(home + Vec3::X * 3.0)));
+        let next = camera.update(&alone(), &world);
+        assert!(next.eye.distance(home) < 0.1, "{residual}: {:?}", next.eye);
+    }
+}
+
+#[test]
+fn invalid_shots_cannot_replace_a_playing_takeover() {
+    let world = open_ground();
+    let mut camera = director();
+    let shot = shot_at(Vec3::new(5.0, 2.0, 1.0));
+    camera.set_takeover(Some(shot));
+    for bad in [
+        CameraPose { rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 0.0), ..shot },
+        CameraPose { fov_y: 0.0, ..shot },
+        CameraPose { fov_y: std::f32::consts::PI, ..shot },
+    ] {
+        camera.set_takeover(Some(bad));
+        camera.cut();
+        assert_eq!(camera.update(&alone(), &world), shot);
+    }
+}

@@ -425,7 +425,7 @@ impl TakeoverEye {
 
     /// Whether the eye's on its place, which it needn't have been for a shot to be over.
     pub(crate) fn is_there(&self) -> bool {
-        self.eye == self.last_place
+        self.eye.distance_squared(self.last_place) < NO_MOVE * NO_MOVE
     }
 
     /// Where the eye goes this frame, for a shot or a blend that wants it at `goal`. With `snap` it goes

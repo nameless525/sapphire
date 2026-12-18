@@ -202,8 +202,11 @@ impl CameraPose {
         self.rotation * sapphire_math::FORWARD
     }
 
-    fn is_finite(&self) -> bool {
-        self.eye.is_finite() && self.rotation.is_finite() && self.fov_y.is_finite()
+    fn is_valid(&self) -> bool {
+        self.eye.is_finite()
+            && self.rotation.is_normalized()
+            && self.fov_y > 0.0
+            && self.fov_y < std::f32::consts::PI
     }
 
     /// World to view space, as `sapphire_math::projection::view_from_transform` builds it.
@@ -506,13 +509,13 @@ impl CameraDirector {
     /// can't slide to it hops to after `stuck_time`, which [`CameraStats::hops`] counts. [`Self::cut`] goes
     /// straight there. Its rotation and field of view are always the shot's. The rigs keep running beneath
     /// it, so the view they hand back to is current, but look and zoom input don't reach them: nobody's
-    /// seeing what they'd turn, and it would turn the handing back. Shakes still apply on top. A pose with a
-    /// number that isn't finite changes nothing, as with [`Self::update`]'s frames: the eye goes on from
-    /// where it stands, so it would never get over one.
+    /// seeing what they'd turn, and it would turn the handing back. Shakes still apply on top. A shot
+    /// requires a finite eye, a unit rotation and a field of view strictly between zero and pi.
+    /// An invalid shot leaves the current one in place.
     ///
     /// [`Self::set_takeover_terms`] changes the half-life and takes the eye out of the collision's rule.
     pub fn set_takeover(&mut self, pose: Option<CameraPose>) {
-        if pose.is_some_and(|pose| !pose.is_finite()) {
+        if pose.is_some_and(|pose| !pose.is_valid()) {
             return;
         }
         self.wanted[Rig::Takeover as usize] = pose.is_some();
@@ -854,8 +857,9 @@ impl CameraDirector {
         }
         let eye = self.takeover_eye.get_or_insert_with(|| TakeoverEye::at(self.arm.eye()));
         pose.eye = eye.step(&self.arm, world, goal, &self.tuning.collision, dt, snap, &mut self.stats);
-        if shot.is_none() && eye.is_there() {
+        if !self.wanted[Rig::Takeover as usize] && shot.is_none() && eye.is_there() {
             self.takeover_eye = None;
+            self.takeover_terms = None;
         }
     }
 

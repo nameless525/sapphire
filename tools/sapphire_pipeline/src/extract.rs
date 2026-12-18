@@ -173,6 +173,8 @@ pub enum ExtractError {
         #[source]
         source: crate::material::MaterialCookError,
     },
+    #[error("cannot update {} in place: {why}", path.display())]
+    Edit { path: PathBuf, why: &'static str },
     #[error("failed to write {}", path.display())]
     Write {
         path: PathBuf,
@@ -479,10 +481,7 @@ pub(crate) fn extract<E: From<ExtractError>>(
     for (slot, id) in &bound {
         settings.materials.insert(slot.clone(), *id);
     }
-    if plan.is_none() {
-        meta::rewrite(&sidecar, &asset).map_err(ExtractError::from)?;
-    }
-    writer.written.push(sidecar);
+    writer.edit(&sidecar, &asset)?;
     extraction.written = writer.written;
     extraction.bound = bound;
     extraction.conflicts = images.conflicts;
@@ -800,8 +799,7 @@ impl<'a> FbxImages<'a> {
         let mut meta = meta::read(&sidecar)?;
         if meta.importer != settings {
             meta.importer = settings;
-            meta::rewrite(&sidecar, &meta)?;
-            writer.written.push(sidecar);
+            writer.edit(&sidecar, &meta)?;
         }
         Ok(Some(meta.id))
     }
@@ -1118,6 +1116,22 @@ impl Writer<'_> {
     /// Whether this writer only plans ([`Plan`]), so a caller can skip making what it won't write.
     pub(crate) fn planning(&self) -> bool {
         self.plan
+    }
+
+    /// Validate the same sidecar splice in both passes. A new model's sidecar exists only on the real pass.
+    fn edit(&mut self, path: &Path, meta: &AssetMeta) -> Result<(), ExtractError> {
+        if !self.plan || path.exists() {
+            let text = fs::read_to_string(path)
+                .map_err(|source| ExtractError::Read { path: path.to_owned(), source })?;
+            let edited = crate::sidecar_edit::with_extraction(&text, meta)
+                .map_err(|why| ExtractError::Edit { path: path.to_owned(), why })?;
+            if !self.plan {
+                meta::replace_file(path, edited.as_bytes())
+                    .map_err(|source| ExtractError::Write { path: path.to_owned(), source })?;
+            }
+        }
+        self.written.push(path.to_owned());
+        Ok(())
     }
 
     /// Writes `path` with `contents()` unless it exists.

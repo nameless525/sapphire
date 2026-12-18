@@ -933,9 +933,8 @@ pub(crate) fn staging_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// Replaces the sidecar at `path` with `meta`, through a temporary file and a rename. Cooks
-/// never do this; explicit commands that change a source's settings at the user's request do
-/// (`extract-materials` binding the documents it writes).
+/// Replaces a test sidecar. Commands splice changes into existing sidecars to preserve comments.
+#[cfg(test)]
 pub(crate) fn rewrite(path: &Path, meta: &AssetMeta) -> Result<(), MetaError> {
     let text = to_ron(meta).expect("an AssetMeta always serializes");
     let write_error = |source| MetaError::Write { path: path.to_owned(), source };

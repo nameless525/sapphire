@@ -249,6 +249,62 @@ fn a_clash_names_the_file_and_writes_nothing_of_its_own() {
     assert_eq!(files(dir.path()), before, "no model, sidecar or slot written");
 }
 
+fn external_fbx(dir: &Path, fixture: &str) -> NewCharacter {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/fbx");
+    let model = dir.join("crate.fbx");
+    fs::copy(fixtures.join(fixture), &model).unwrap();
+    fs::create_dir(dir.join("textures")).unwrap();
+    for name in ["textures/checker.png", "textures/bumps.png"] {
+        fs::copy(fixtures.join(name), dir.join(name)).unwrap();
+    }
+    NewCharacter { model, ..NewCharacter::default() }
+}
+
+#[test]
+fn a_refused_fbx_scaffold_leaves_sidecars_alone_and_success_preserves_notes() {
+    let dir = TempDir::new("scaffold_fbx_edit");
+    let request = external_fbx(dir.path(), "textured_external.fbx");
+    let model = meta::sidecar_path(&request.model);
+    let bumps = meta::sidecar_path(&dir.path().join("textures/bumps.png"));
+    let mut ids = IdSource::seeded(42);
+    let mesh = AssetMeta::new(ids.next_id().unwrap(), ImportSettings::Fbx(Default::default()));
+    let texture = AssetMeta::new(ids.next_id().unwrap(), ImportSettings::Texture(Default::default()));
+    let model_text =
+        sapphire_serialize::to_ron(&mesh).unwrap().replace("materials: {", "materials: { /* paint notes */");
+    fs::write(&model, model_text).unwrap();
+    fs::write(&bumps, format!("// texture notes\n{}", sapphire_serialize::to_ron(&texture).unwrap()))
+        .unwrap();
+
+    let ramp = dir.path().join("crate/shading/Stone.ramp.ron");
+    fs::create_dir_all(ramp.parent().unwrap()).unwrap();
+    let clash = meta::sidecar_path(&ramp);
+    let other = AssetMeta::new(ids.next_id().unwrap(), ImportSettings::Texture(Default::default()));
+    meta::create(&clash, &other).unwrap();
+    let before = files(dir.path());
+    let error = new_character(&request, &mut ids).unwrap_err().to_string();
+    assert!(error.contains("Stone.ramp.ron"), "{error}");
+    assert_eq!(files(dir.path()), before);
+
+    fs::remove_file(clash).unwrap();
+    let result = new_character(&request, &mut ids).unwrap();
+    let bumps = fs::canonicalize(bumps).unwrap();
+    assert_eq!(result.written.iter().filter(|path| **path == bumps).count(), 1);
+    assert!(fs::read_to_string(&model).unwrap().contains("/* paint notes */"));
+    assert!(fs::read_to_string(&bumps).unwrap().starts_with("// texture notes"));
+    let updated = meta::read(&bumps).unwrap();
+    assert_eq!(updated.id, texture.id);
+    assert!(matches!(
+        updated.importer,
+        ImportSettings::Texture(crate::texture::TextureSettings {
+            class: crate::texture::TextureClass::Normal(_),
+            ..
+        })
+    ));
+    let after = files(dir.path());
+    assert!(new_character(&request, &mut ids).unwrap().written.is_empty());
+    assert_eq!(files(dir.path()), after);
+}
+
 #[test]
 fn a_model_naming_files_beside_it_is_refused_before_a_copy() {
     let (dir, out) = (TempDir::new("scaffold_external"), TempDir::new("scaffold_external_out"));

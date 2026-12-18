@@ -1729,24 +1729,28 @@ fn a_walk_leaves_a_trench_in_terrains_snow_and_nothing_beside_it() {
         harness.renderer.set_terrain(Some(painted(&BLEND_LAYERS, |_| 0.0, |_| 0))).expect("draws");
         let built = harness.renderer.stats().pipelines.first_use_builds;
         let mut draw = |step: u32, walks: bool| {
-            harness.render(|packet| {
+            let frame = harness.render(|packet| {
                 seen_from(camera)(packet);
                 // Dim enough that the snow isn't white past the display's top.
                 packet.sun.intensity = 0.5;
                 packet.weather = sapphire_render::Weather { snow: 1.0, ..sapphire_render::Weather::DRY };
                 packet.time_seconds = 1.0 + f64::from(step) / 30.0;
                 if walks {
-                    let place = Vec3::new(-1.5 + 0.15 * step as f32, level, 0.0);
+                    let radius = 0.3;
+                    let base = Vec3::new(-1.5 + 0.15 * step as f32, level + radius, 0.0);
                     packet.characters.push(CharacterInstance {
                         id: InstanceId(1),
                         lighting: CharacterLighting::unstyled(packet.sun),
                         face: CharacterFace::default(),
-                        body: CharacterBody::capsule(place, place + Vec3::Y * 1.4, 0.3),
+                        body: CharacterBody::capsule(base, base + Vec3::Y * 1.4, radius),
                         opacity: 1.0,
                         drive: MaterialDrive::NONE,
                     });
                 }
-            })
+            });
+            let press = harness.renderer.stats().grass_trail.press;
+            assert_eq!(press.bodies, u32::from(walks && press.bytes > 0), "contact at step {step}");
+            frame
         };
         for step in 0..=20 {
             draw(step, true);

@@ -1008,7 +1008,7 @@ impl CharacterWeather {
 }
 
 /// A character's body this frame, as a capsule in world space: every point within `radius` of
-/// the segment from `base` (its feet) to `top` (its head), and its part in the characters'
+/// the segment from `base` (the lower sphere's centre) to `top` (its head), and its part in the characters'
 /// shadows of each other (`role`). Its shadow on the ground, the environment and the other
 /// characters is cast from it (M1 R4, M5 L12, spec §5.12 "Lighting"):
 ///
@@ -1030,6 +1030,8 @@ impl CharacterWeather {
 /// body is what makes a character's parts one, so its parts choose their level together.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CharacterBody {
+    /// Place this one radius above the feet of an upright character. Grass and snow
+    /// check the bottom of the capsule against the terrain.
     pub base: Vec3,
     pub top: Vec3,
     pub radius: f32,

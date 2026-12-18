@@ -446,16 +446,18 @@ fn find_plists(dir: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Each linked slice's identity survives signing the app again.
+pub fn executable_uuids(file: &Path) -> anyhow::Result<Vec<(String, String)>> {
+    let text = workspace::output(Command::new("xcrun").args(["dwarfdump", "--uuid"]).arg(file))?;
+    let uuids = parse_uuids(&text);
+    ensure!(!uuids.is_empty(), "`dwarfdump --uuid` found no UUID in {}", file.display());
+    Ok(uuids)
+}
+
 /// Fails unless the executable's UUIDs (one per architecture) are its dSYM's: a dSYM from another link,
 /// even of the same source, symbolicates nothing.
 fn check_uuids(executable: &Path, dwarf: &Path, checks: &Path) -> anyhow::Result<()> {
-    let uuids = |file: &Path| -> anyhow::Result<Vec<(String, String)>> {
-        let text = workspace::output(Command::new("xcrun").args(["dwarfdump", "--uuid"]).arg(file))?;
-        let uuids = parse_uuids(&text);
-        ensure!(!uuids.is_empty(), "`dwarfdump --uuid` found no UUID in {}", file.display());
-        Ok(uuids)
-    };
-    let (built, symbols) = (uuids(executable)?, uuids(dwarf)?);
+    let (built, symbols) = (executable_uuids(executable)?, executable_uuids(dwarf)?);
     ensure!(built == symbols, "the executable's UUIDs {built:?} aren't its dSYM's {symbols:?}");
     let lines: String =
         built.iter().map(|(uuid, arch)| format!("{uuid} ({arch}): executable and dSYM\n")).collect();

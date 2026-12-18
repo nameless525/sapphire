@@ -186,18 +186,21 @@ fn fingerprint(input: impl Hash) -> String {
     format!("{:016x}", hasher.finish())
 }
 
-/// A dirty checkout can produce different builds under the same commit key. Hash the actual APK
-/// or iOS executable and pack manifest, the testkit and the named replays while the bundle is held.
+/// A dirty checkout can produce different builds under the same commit key. Identify the actual APK
+/// or iOS link and sealed resources, the testkit and the named replays while the bundle is held.
+/// An iPhone install can sign the same link again with a fresh timestamp.
 fn build_key(bundle: &Path, app: &App, testkit: &Path, replays: &[PathBuf]) -> anyhow::Result<String> {
     let mut command = Command::new("git");
     command.args(["hash-object", "--no-filters", "--"]);
-    if bundle.is_dir() {
-        command.arg(bundle.join(&app.package)).arg(bundle.join("content").join(crate::release::MANIFEST));
+    let link = if bundle.is_dir() {
+        command.arg(bundle.join("Info.plist")).arg(bundle.join("_CodeSignature/CodeResources"));
+        Some(platforms::executable_uuids(&bundle.join(&app.package))?)
     } else {
         command.arg(bundle);
-    }
+        None
+    };
     let hashes = workspace::output(command.arg(testkit).args(replays))?;
-    Ok(fingerprint((bench_scale::commit_key()?, hashes, replays)))
+    Ok(fingerprint((bench_scale::commit_key()?, link, hashes, replays)))
 }
 
 /// Copies the replays onto the device and has the testkit take the session's readings there.

@@ -314,6 +314,65 @@ fn a_cells_scatter_set_is_placed_and_taken_out_with_its_activation() {
 }
 
 #[test]
+fn a_dense_cell_prefetch_spends_only_the_remaining_allowance_each_frame() {
+    let dense = SyntheticZone { instances: 48, ..SMALL };
+    let bytes = dense
+        .dressed_room_pack(0, vec![], vec![], |presentation| {
+            for (instance, cell) in presentation.instances.iter_mut().take(48).zip(&presentation.cells[1..]) {
+                instance.mesh = cell.contents.mesh.unwrap();
+            }
+        })
+        .unwrap();
+    for budget in [1, 32] {
+        let source = Arc::new(MemoryPackSource::new());
+        source.insert(PACK, bytes.clone());
+        let mut server = AssetServer::new(source, unlimited());
+        server.mount_now(PACK).unwrap();
+        let zone = server.load::<Zone>(SyntheticZone::room_id(0)).unwrap();
+        server.finish(&zone, accept).unwrap();
+        let mut settings = settings();
+        settings.budget.entities = budget;
+        let mut streamer = Streamer::<u32>::new(zone, settings);
+        let focus = [16.0, 0.0, 16.0];
+        let count = |streamer: &Streamer<u32>| {
+            streamer
+                .places
+                .iter()
+                .map(|place| match &place.meshes {
+                    Meshes::Asking(meshes) => meshes.len(),
+                    Meshes::Loading(loads) | Meshes::Loaded(loads) => loads.meshes.len(),
+                    _ => 0,
+                })
+                .sum::<usize>()
+        };
+        let mut before = 0;
+        for _ in 0..3 {
+            streamer.prefetch(focus, &mut server, false);
+            let after = count(&streamer);
+            assert_eq!(after - before, budget as usize);
+            assert!(!streamer.near_is_loaded());
+            before = after;
+            if budget > 1 {
+                break;
+            }
+        }
+        streamer.prefetch(focus, &mut server, true);
+        assert!(count(&streamer) >= 49);
+        assert!(!streamer.places.iter().any(|place| matches!(place.meshes, Meshes::Asking(_))));
+        for _ in 0..10_000 {
+            server.update();
+            server.upload(accept);
+            streamer.prefetch(focus, &mut server, false);
+            if streamer.near_is_loaded() {
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        assert!(streamer.near_is_loaded());
+    }
+}
+
+#[test]
 fn the_backdrop_stays_wherever_the_focus_goes() {
     let (mut server, _) = server_over(SMALL);
     let mut host = Ledger::default();

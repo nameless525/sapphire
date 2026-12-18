@@ -69,9 +69,16 @@ pub enum DialogueEffectError {
 pub struct DialogueLibrary {
     dialogues: Vec<(DialogueSimulation, u64, Option<AssetId>)>,
     applied: u64,
+    pub(crate) needs_scripts: bool,
 }
 
 impl DialogueLibrary {
+    /// Whether a registered document needs a condition evaluator in the live runner.
+    #[must_use]
+    pub const fn needs_scripts(&self) -> bool {
+        self.needs_scripts
+    }
+
     pub(crate) fn add(
         &mut self,
         dialogue: DialogueSimulation,

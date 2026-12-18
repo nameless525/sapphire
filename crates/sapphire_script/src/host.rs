@@ -15,6 +15,7 @@
 //! [`BetweenSteps`](sapphire_gameplay::BetweenSteps), it steps the VM's collector once, so whatever steps the simulation, a game or a replay's
 //! runner, collects as a game does.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use sapphire_bytecode::compile::CookedScript;
@@ -117,6 +118,9 @@ impl Bound {
 #[derive(Resource)]
 pub struct ScriptHost {
     vm: ScriptVm,
+    // A live conversation must never consume combat's heap allowance. Replays never need this VM.
+    conditions_vm: OnceLock<ScriptVm>,
+    more: Vec<Binding>,
     /// What's bound, one chunk for each scope at most: the fight's first, if there is one, then each kind's in
     /// the order they were bound, which is the order they answer an event in.
     bound: Vec<Bound>,
@@ -136,6 +140,8 @@ impl ScriptHost {
     pub fn new_with_bindings(limits: Limits, more: &[Binding]) -> Result<Self, VmError> {
         Ok(Self {
             vm: ScriptVm::with_bindings(limits, more)?,
+            conditions_vm: OnceLock::new(),
+            more: more.to_vec(),
             bound: Vec::new(),
             beat_every: 0,
             stats: ScriptStats::default(),
@@ -218,7 +224,14 @@ impl ScriptHost {
             let _vm = alloc::VmAllocations::enter();
             sapphire_bytecode::cook(&dialogue.presentation.source)?
         };
-        let table = self.vm.load(&chunk, name)?;
+        let vm = match self.conditions_vm.get() {
+            Some(vm) => vm,
+            None => {
+                let vm = ScriptVm::with_bindings(self.vm.limits(), &self.more)?;
+                self.conditions_vm.get_or_init(|| vm)
+            }
+        };
+        let table = vm.load(&chunk, name)?;
         let functions = table.conditions()?;
         if functions.len() != expected {
             return Err(VmError::ConditionCount { name: name.to_owned(), expected, found: functions.len() });
@@ -232,7 +245,10 @@ impl ScriptHost {
     /// one kept past its fight's is, reads false, and one with no conditions needs no VM.
     #[must_use]
     pub fn holds(&self, conditions: &ConditionSet) -> bool {
-        conditions.functions.iter().all(|function| self.vm.owns(function))
+        conditions
+            .functions
+            .iter()
+            .all(|function| self.conditions_vm.get().is_some_and(|vm| vm.owns(function)))
     }
 
     /// Asks one condition on a frame lent read-only, with the set's names on it for the time it runs.
@@ -243,13 +259,14 @@ impl ScriptHost {
         frame: &mut HookFrame,
     ) -> bool {
         self.stats.conditions_asked += 1;
-        let Some(function) = conditions.functions.get(usize::from(id.0)) else {
+        let Some((vm, function)) = self.conditions_vm.get().zip(conditions.functions.get(usize::from(id.0)))
+        else {
             self.stats.conditions_faulted += 1;
             return false;
         };
         frame.fault = false;
         frame.swap_names(&mut conditions.names);
-        let (end, holds) = self.vm.ask(frame, function);
+        let (end, holds) = vm.ask(frame, function);
         frame.swap_names(&mut conditions.names);
         let faulted = frame.fault;
         if let HookEnd::Failed(error) = &end {
@@ -282,7 +299,11 @@ impl ScriptHost {
     /// every step by itself.
     pub fn gc_step(&self) -> Result<bool, VmError> {
         let _vm = alloc::VmAllocations::enter();
-        self.vm.gc_step()
+        let completed = self.vm.gc_step()?;
+        if let Some(vm) = self.conditions_vm.get() {
+            vm.gc_step()?;
+        }
+        Ok(completed)
     }
 
     /// The step of collection a tick boundary takes, counted. A collector that can't step is a VM gone

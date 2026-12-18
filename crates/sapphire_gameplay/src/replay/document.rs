@@ -128,7 +128,7 @@ fn invalid(field: impl Into<String>, problem: impl Into<String>) -> ScenarioErro
 
 /// The ID in the sidecar beside `document`. A sidecar's importer is the cooker's business, so this reads the
 /// one line and nothing else of it.
-fn id_of(document: &str) -> Result<AssetId, ScenarioError> {
+pub fn id_of(document: &str) -> Result<AssetId, ScenarioError> {
     let path = format!("{document}.meta");
     id_in(named(&path)?, &path)
 }
@@ -564,6 +564,7 @@ impl ScenarioSetUp for ScenarioDocument {
             let document = DialogueDocument::from_ron(named(path)?).map_err(|error| refused(&error))?;
             // Its conditions' source is the pipeline's to check: this keeps only the effects.
             let dialogue = document.cook(&registry, |_| Ok(())).map_err(|error| refused(&error))?;
+            sim.resource_mut::<crate::DialogueLibrary>().needs_scripts |= dialogue.needs_scripts();
             if sim.add_dialogue_asset(dialogue.simulation, Some(asset)).map_err(|error| refused(&error))?
                 != id
             {

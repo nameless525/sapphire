@@ -1823,7 +1823,7 @@ impl ArenaActors {
             if started_over || swapped || teleported {
                 *signals = FighterSignals { cut: true, ..Default::default() };
             }
-            if !started_over {
+            if stepped && !started_over {
                 signals.locomotion.observe(&actor);
             }
             if stepped {
@@ -2966,6 +2966,22 @@ mod tests {
         assert!(next.cut, "a new fight stands alone");
         assert_eq!(next.combat, None);
         assert!(!actors.graph_input(0, 1.0).expect("a fight").cut, "once");
+    }
+
+    #[test]
+    fn following_a_landing_twice_does_not_restore_a_consumed_touchdown() {
+        let (mut actors, _, mut sim, cast) = fight();
+        step_fight(&mut actors, &mut sim, &cast, Buttons::JUMP);
+        for _ in 0..240 {
+            step_fight(&mut actors, &mut sim, &cast, Buttons::NONE);
+            if sim.actor(cast[0]).unwrap().controller.state.events.landed {
+                assert!(actors.graph_input(0, 1.).unwrap().locomotion.landed);
+                actors.follow(&sim, &cast);
+                assert!(!actors.graph_input(0, 1.).unwrap().locomotion.landed);
+                return;
+            }
+        }
+        panic!("the jump did not land");
     }
 
     /// What a landing says lasts until a frame hears it.

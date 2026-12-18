@@ -1805,6 +1805,23 @@ mod tests {
     }
 
     #[test]
+    fn the_title_discards_a_confirm_queued_before_suspension() {
+        use sapphire_platform::LifecycleEvent;
+
+        let (mut show, mut clock) = show();
+        show.handle_event(&key(clock + 1, Scancode::RETURN, true));
+        show.handle_event(&Event::Lifecycle {
+            timestamp: Timestamp::from_nanos(clock + 2),
+            event: LifecycleEvent::WillEnterBackground,
+        });
+        show.leave_foreground();
+        assert!(!frame(&mut show, &mut clock));
+        assert!(show.on_title());
+        press(&mut show, &mut clock, Scancode::RETURN);
+        assert!(!show.on_title());
+    }
+
+    #[test]
     fn starting_from_the_title_opens_the_fight_and_the_press_doesnt_also_swing() {
         let (mut show, mut clock) = show();
         assert!(show.on_title() && is_open(&show, MenuScreen::TITLE));

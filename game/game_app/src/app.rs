@@ -32,8 +32,8 @@ use game_flow::update::Patches;
 use game_ui::menus::PlayerSettings;
 use sapphire_platform::raw_window_handle::HandleError;
 use sapphire_platform::{
-    App, AppControl, AppInitError, AppMetadata, DeviceClass, Event, Host, LifecycleEvent, Os, Platform, Size,
-    SurfaceHandle, SystemInfo, Window, WindowDesc, WindowEvent, durable_replace,
+    App, AppControl, AppInitError, AppMetadata, DeviceClass, Event, GamepadEvent, Host, LifecycleEvent, Os,
+    Platform, Size, SurfaceHandle, SystemInfo, Window, WindowDesc, WindowEvent, durable_replace,
 };
 use sapphire_render::quality::{QualitySettings, TierId};
 use sapphire_rhi::{
@@ -206,8 +206,15 @@ impl App for GameApp {
     }
 
     fn event(&mut self, platform: &mut Platform, event: &Event) -> AppControl {
-        // Nothing's there to play while booting, so input goes nowhere.
-        if let Some(show) = self.show_mut() {
+        // Keep device membership current while suspended, but never queue a background press
+        // for the first frame back. The app still handles window and lifecycle events below.
+        if (!self.suspended
+            || matches!(
+                event,
+                Event::Gamepad { event: GamepadEvent::Added { .. } | GamepadEvent::Removed, .. }
+            ))
+            && let Some(show) = self.show_mut()
+        {
             show.handle_event(event);
         }
         match event {
@@ -238,6 +245,11 @@ impl App for GameApp {
     }
 
     fn iterate(&mut self, platform: &mut Platform) -> AppControl {
+        if self.suspended {
+            self.settings.poll();
+            std::thread::sleep(IDLE_FRAME);
+            return AppControl::Continue;
+        }
         let steady = std::mem::take(&mut self.steady);
         let measured = self.real.update();
         // Where vsyncs start frames, the frame's time is its interval in whole vsyncs, so steady frames run
@@ -253,10 +265,6 @@ impl App for GameApp {
         }
         self.settings.poll();
         self.follow_pointer();
-        if self.suspended {
-            std::thread::sleep(IDLE_FRAME);
-            return AppControl::Continue;
-        }
         #[cfg(feature = "dev")]
         self.lose_device_when_asked();
         let Some(on_device) = self.on_device.as_mut().filter(|on_device| !on_device.gpu().is_lost()) else {
@@ -522,7 +530,7 @@ impl GameApp {
     /// reaching the screen's edge would stop. A pause gives it back, once for each change.
     fn follow_pointer(&mut self) {
         let playing = self.show().is_some_and(|show| show.is_played() && !show.controls.is_paused());
-        let held = self.desktop && playing && self.window.has_keyboard_focus();
+        let held = !self.suspended && self.desktop && playing && self.window.has_keyboard_focus();
         if let Some(show) = self.show_mut() {
             show.controls.input_mut().set_relative_mouse(held);
         }
@@ -580,7 +588,10 @@ impl GameApp {
         tracing::info!(target: LOG_TARGET, ?event, "lifecycle");
         for &duty in duties(event) {
             match duty {
-                Duty::StopDrawing => self.suspended = true,
+                Duty::StopDrawing => {
+                    self.suspended = true;
+                    self.follow_pointer();
+                }
                 Duty::StopRumble => self.stop_rumble(platform),
                 Duty::PauseAndKeep => {
                     if let Some(show) = self.show_mut() {

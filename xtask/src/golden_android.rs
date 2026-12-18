@@ -15,7 +15,9 @@ use crate::workspace::{self, BuildProfile, CargoBuild};
 const SCENES: [&str; 2] = ["cook-face-mobile-low", "cook-pit-mobile-low"];
 
 pub fn run(serial: &str, references: &Path, out: &Path) -> anyhow::Result<()> {
-    ensure!(!platforms::is_emulator(serial)?, "missing coverage: needs a physical Android phone");
+    let (phone, _) = platforms::session_device(Platform::Android, serial)
+        .context("missing coverage: could not identify the Android device")?;
+    ensure!(phone, "missing coverage: needs a physical Android phone");
     ensure!(references.is_dir(), "need a separate reference directory {}", references.display());
     fs::create_dir(out).with_context(|| format!("need a new output folder {}", out.display()))?;
     let app = App::load(SANDBOX)?;

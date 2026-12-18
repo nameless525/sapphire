@@ -1478,6 +1478,9 @@ pub struct Content {
     whole_meshes: Vec<MeshHandle>,
     /// The streamer's pool a run set, over the tier's ([`Self::set_texture_pool`]).
     texture_pool: Option<u64>,
+    /// The tier's budget, even while overridden, and the smaller one a ready renderer needs.
+    tier_pool: u64,
+    preparing_pool: Option<u64>,
     /// Bytes of levels a frame may write raising streamed textures: the tier's `texture_raise_kib`.
     texture_raise: u64,
     /// The pipelines of zones coming next and those a load left for after its screen, warming up off the
@@ -2033,12 +2036,12 @@ impl Content {
     }
 
     /// Loads within quality tier `tier`'s budgets ([`Self::tier_budgets`]) from here on: what's over a budget
-    /// now is trimmed at the next [`Self::update`]. The stage calls it when it takes a tier's renderer.
+    /// now is trimmed from the next [`Self::update`] onward. The stage calls it when it takes a tier's renderer.
     pub fn set_tier(&mut self, tier: &QualityTier) {
-        let mut budgets = Self::tier_budgets(tier);
-        if let Some(pool) = self.texture_pool {
-            budgets = budgets.with_resident(AssetKind::Texture, pool);
-        }
+        let budgets = Self::tier_budgets(tier);
+        self.tier_pool = budgets.resident(AssetKind::Texture);
+        self.preparing_pool = None;
+        let budgets = budgets.with_resident(AssetKind::Texture, self.installable_pool());
         if *self.server.budgets() != budgets {
             tracing::info!(target: LOG_TARGET, tier = tier.id.name(), ?budgets, "asset budgets for the tier");
             self.server.set_budgets(budgets);
@@ -2141,6 +2144,8 @@ impl Content {
             zone_probes: None,
             whole_meshes: Vec::new(),
             texture_pool: None,
+            tier_pool: server.budgets().resident(AssetKind::Texture),
+            preparing_pool: None,
             texture_raise: sapphire_render::DEFAULT_MIP_BUDGET,
             zone_sky: None,
             zone_reflections: None,
@@ -2222,6 +2227,7 @@ impl Content {
         self.zone_field.update(&mut self.server, mesh, texture, levels, renderer);
         self.gpu.hold_whole(&self.whole_meshes);
         self.gpu.follow_levels(&mut self.server, renderer, false);
+        self.commit_texture_pool();
         self.follow_field_atlases(renderer);
         self.gpu.follow_give_back(renderer);
     }
@@ -2257,22 +2263,58 @@ impl Content {
         if self.gpu.levels.streaming() != streaming {
             tracing::info!(target: LOG_TARGET, ?streaming, "texture streaming");
             self.gpu.levels.set_streaming(streaming);
+            if !on {
+                self.commit_texture_pool();
+            }
         }
     }
 
     /// The pool the streamer holds textures within: the tier's zone texture pool, or with `Some(bytes)` that
-    /// many bytes from now on, which the asset server's texture budget follows too. `None` goes back to the
-    /// tier's.
+    /// many bytes. The streamer plans against a reduction immediately and commits
+    /// the server budget once the levels fit. `None` goes back to the tier's.
     pub fn set_texture_pool(&mut self, bytes: Option<u64>) {
         self.texture_pool = bytes;
-        if let Some(bytes) = bytes {
-            self.server.set_budgets(self.server.budgets().with_resident(AssetKind::Texture, bytes));
-        }
+        self.commit_texture_pool();
         self.set_texture_streaming(self.gpu.levels.streaming().is_some());
     }
 
     fn texture_pool(&self) -> u64 {
-        self.texture_pool.unwrap_or_else(|| self.server.budgets().resident(AssetKind::Texture))
+        self.texture_pool.or(self.preparing_pool).unwrap_or(self.tier_pool)
+    }
+
+    fn installable_pool(&self) -> u64 {
+        let active = self.server.budgets().resident(AssetKind::Texture);
+        let target = self.texture_pool.unwrap_or(self.tier_pool);
+        if target < active
+            && self.gpu.levels.streaming().is_some()
+            && !self.gpu.levels.fits(&self.server, target)
+        {
+            active
+        } else {
+            target
+        }
+    }
+
+    fn commit_texture_pool(&mut self) {
+        let budgets = self.server.budgets();
+        let pool = self.installable_pool();
+        if pool != budgets.resident(AssetKind::Texture) {
+            self.server.set_budgets(budgets.with_resident(AssetKind::Texture, pool));
+        }
+    }
+
+    /// A ready tier waits while its texture pool drains. The renderer and server
+    /// keep the old tier until the switch. Cancelling the build restores its plan.
+    pub(crate) fn prepare_tier_pool(&mut self, tier: Option<&QualityTier>) -> bool {
+        let streaming = self.gpu.levels.streaming().is_some();
+        let target = tier
+            .map(|tier| u64::from(tier.texture_pool_mib) << 20)
+            .filter(|&pool| streaming && self.texture_pool.is_none() && pool < self.tier_pool);
+        if self.preparing_pool != target {
+            self.preparing_pool = target;
+            self.set_texture_streaming(streaming);
+        }
+        target.is_none_or(|pool| self.gpu.levels.fits(&self.server, pool))
     }
 
     /// Holds the textures of `meshes` (the renderer's) whole from the next update on, whatever the views read
@@ -2287,7 +2329,12 @@ impl Content {
     /// What the streamer did at the last update and holds (rule R9).
     #[must_use]
     pub fn texture_streaming_stats(&self) -> TextureStreamingStats {
-        self.gpu.levels.stats()
+        let mut stats = self.gpu.levels.stats();
+        if let Some(plan) = self.gpu.levels.streaming() {
+            stats.pool = self.server.budgets().resident(AssetKind::Texture);
+            stats.pending_pool = (plan.pool < stats.pool).then_some(plan.pool);
+        }
+        stats
     }
 
     /// Where a raise writes its levels into staging: by an IO worker across frames (the default), or on the frame's
@@ -2359,6 +2406,7 @@ impl Content {
         let streaming = self.gpu.levels.streaming().is_some();
         loop {
             self.gpu.follow_levels(&mut self.server, renderer, true);
+            self.commit_texture_pool();
             if self.gpu.levels.settled(&self.gpu.textures) {
                 if streaming {
                     let stats = self.gpu.levels.stats();
@@ -9091,12 +9139,16 @@ mod tests {
     /// A pack whose character is a quad of three strips, each drawn through a material without an outline
     /// that binds its own texture as its base colour, cooked as a tail and [`STREAMED_ABOVE`] levels.
     fn streamed_pack() -> Vec<u8> {
+        streamed_strips(3)
+    }
+
+    fn streamed_strips(count: u8) -> Vec<u8> {
         use sapphire_assets::material::Outline;
         use sapphire_assets::mesh::SlotMaterial;
         let mut assets = Vec::new();
         let (mut vertices, mut indices, mut submeshes, mut slots) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for strip in 0..3u8 {
+        for strip in 0..count {
             let texture = streamed(strip);
             let (tail, levels) = streamed_cooked(strip);
             assets.push(packed(texture, AssetKind::Texture, &tail));
@@ -9111,16 +9163,16 @@ mod tests {
                 ..AnimeCharacterMaterial::default()
             };
             let material = Material::from_document(&document, &swizzles).expect("a valid material");
-            let material_id = AssetId::from_bytes([0x78 + strip; 16]);
+            let material_id = AssetId::from_bytes([0xc0 + strip; 16]);
             let bytes = material.to_cooked().expect("cooked");
             assets.push(packed_with(material_id, AssetKind::Material, &bytes, vec![texture]));
-            // A strip a third of a 2 m square, its texture once across it.
-            let x = -1.0 + 2.0 * f32::from(strip) / 3.0;
+            // A strip of a 2 m square, its texture once across it.
+            let x = -1.0 + 2.0 * f32::from(strip) / f32::from(count);
             let first = vertices.len() as u32;
             for (dx, y, u, v) in [
                 (0.0, 0.0, 0.0, 1.0),
-                (2.0 / 3.0, 0.0, 1.0, 1.0),
-                (2.0 / 3.0, 2.0, 1.0, 0.0),
+                (2.0 / f32::from(count), 0.0, 1.0, 1.0),
+                (2.0 / f32::from(count), 2.0, 1.0, 0.0),
                 (0.0, 2.0, 0.0, 0.0),
             ] {
                 vertices.push(Vertex {
@@ -9143,7 +9195,7 @@ mod tests {
             slots.push(slot);
         }
         let mesh = Mesh::from_vertices(&vertices, indices, submeshes, slots, PositionFormat::Unorm16);
-        let materials = (0..3).map(|strip| AssetId::from_bytes([0x78 + strip; 16])).collect();
+        let materials = (0..count).map(|strip| AssetId::from_bytes([0xc0 + strip; 16])).collect();
         assets.push(packed_with(MESH, AssetKind::Mesh, &mesh.to_cooked().expect("cooked"), materials));
         write_pack(assets).expect("a pack")
     }
@@ -9168,6 +9220,72 @@ mod tests {
             let on_gpu: u64 = states.iter().map(|state| streamed_bytes(state.resident)).sum();
             assert!(stats.resident >= on_gpu, "{stats:?}");
             stats
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn smaller_texture_pools_wait_for_bounded_lowers() {
+        use sapphire_render::quality::{TierId, TierTable};
+        let mut tier = TierTable::shipped().get(TierId::MobileLow).clone();
+        tier.texture_pool_mib = 1;
+        for count in [31, 32, 33, 40] {
+            let mut stage = Stage::over_pack_with(streamed_strips(count), |content, _, _, mesh, bounds| {
+                content.keep_textures_whole([mesh]);
+                Scene::with_character(mesh, bounds, false)
+            });
+            let content = &mut stage.content;
+            content.set_texture_streaming(true);
+            let original = content.server.budgets().resident(AssetKind::Texture);
+            for preparing in [false, true] {
+                content.update(&mut stage.renderer, &stage.gpu);
+                content.finish_texture_levels(&mut stage.renderer, &stage.gpu);
+                assert_eq!(content.texture_bytes(), u64::from(count) * streamed_bytes(0));
+                let target = if preparing {
+                    assert!(!content.prepare_tier_pool(Some(&tier)));
+                    1 << 20
+                } else {
+                    content.set_texture_pool(Some(1 << 19));
+                    1 << 19
+                };
+                content.open_textures_as_arrival();
+                for step in 0..4 {
+                    let before = content.texture_levels().filter(|(_, state)| state.resident == 0).count();
+                    content.update(&mut stage.renderer, &stage.gpu);
+                    let stats = content.texture_streaming_stats();
+                    let after = content.texture_levels().filter(|(_, state)| state.resident == 0).count();
+                    assert!(before.saturating_sub(after) <= crate::texture_levels::MAX_LOWERS);
+                    let server = &content.server;
+                    assert_eq!(stats.pool, server.budgets().resident(AssetKind::Texture));
+                    assert!(stats.resident <= stats.pool && content.texture_bytes() <= stats.pool);
+                    assert!(server.in_use(AssetKind::Texture) <= stats.pool);
+                    assert_eq!(stats.tails_over_pool, 0);
+                    if step == 0 && (count == 40 || !preparing && count == 33) {
+                        assert_eq!(stats.pool, original);
+                        assert_eq!(stats.pending_pool, Some(target));
+                        assert!(stats.lowers_waiting > 0);
+                        assert_eq!(stats.started, 0);
+                    }
+                    if preparing && content.prepare_tier_pool(Some(&tier)) {
+                        content.set_tier(&tier);
+                    }
+                    if content.texture_streaming_stats().pending_pool.is_none() {
+                        break;
+                    }
+                }
+                assert_eq!(content.texture_streaming_stats().pool, target);
+                content.end_texture_arrival();
+                if !preparing {
+                    content.set_texture_pool(None);
+                    assert_eq!(content.texture_streaming_stats().pool, original);
+                }
+            }
+            content.set_texture_streaming(false);
+            content.set_texture_pool(Some(1 << 23));
+            content.set_tier(&tier);
+            assert_eq!(content.server.budgets().resident(AssetKind::Texture), 1 << 23);
+            content.set_texture_pool(None);
+            assert_eq!(content.server.budgets().resident(AssetKind::Texture), 1 << 20);
         }
     }
 

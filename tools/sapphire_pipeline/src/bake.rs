@@ -297,6 +297,25 @@ mod tests {
     }
 
     #[test]
+    fn empty_levels_keep_adjacent_outline_welds_separate() {
+        let positions = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::ZERO, Vec3::Y, Vec3::Z];
+        let mut mesh = mesh_from(positions.map(|p| vertex(p, Vec3::Y)).to_vec(), (0..6).collect());
+        mesh.lods = [0, 3]
+            .map(|first_index| Lod {
+                vertex_count: 3,
+                error: 0.0,
+                submeshes: vec![Submesh { first_index, index_count: 3, material: 0 }],
+            })
+            .to_vec();
+        let mut separated = mesh.clone();
+        separated.lods.insert(1, Lod::default());
+        bake(&mut mesh);
+        bake(&mut separated);
+        assert_ne!(mesh.vertices[0].outline_normal, mesh.vertices[3].outline_normal);
+        assert_eq!(mesh.vertices, separated.vertices);
+    }
+
+    #[test]
     fn authored_outline_normals_win_over_the_bake() {
         let mut cube = hard_edged_cube();
         // The +X face (vertices 0–3) carries authored outline normals; the rest are baked.

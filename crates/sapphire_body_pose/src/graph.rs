@@ -1740,6 +1740,10 @@ impl GraphPlayer {
             let left = self.layers.clone();
             // A move that's playing keeps its clip to its end: no new graph under it.
             let adopted = self.layers.combat.is_none() && self.adopt_replacement();
+            if adopted {
+                // Upper transitions below read the replacement's register layout.
+                self.layers.refresh_values(&self.graph, input, &self.slots, &self.overrides);
+            }
             // The state left, for its exit: a replaced graph's states aren't this one's.
             self.left = (!adopted).then_some(left);
             self.layers.state = self.graph.base_like(&before, change.to).unwrap_or(self.graph.start);
@@ -2070,6 +2074,9 @@ impl GraphPlayer {
             self.layers.state = self.graph.start;
             self.layers.started = drawn;
             self.layers.landing = None;
+        }
+        if self.footwork.is_some() && (self.graph.footwork != old.footwork || self.graph.clips != old.clips) {
+            self.footwork = None;
         }
         // Numeric slots belong to a single program. Read the entire old layout before reordering.
         let previous = self.layers.layer_states;

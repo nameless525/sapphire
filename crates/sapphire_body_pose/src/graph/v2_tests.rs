@@ -914,6 +914,35 @@ fn footsteps(binding: &Arc<GraphBinding>, humanoid: &Humanoid, move_name: Option
 }
 
 #[test]
+fn base_replacement_refreshes_the_upper_layers_reordered_registers() {
+    let human = feature_humanoid();
+    let source = human.source();
+    let mut player = GraphPlayer::new(feature_binding(&human, OVER), human.pose(), 1);
+    player.set_game_slot(Name::new("aim"), 0.75);
+    player.evaluate(&walking(0.0, 0.0), source.as_slice(), 0);
+    let mut graph = v2::AnimGraph::from_document(&features(OVER)).unwrap();
+    graph.resolve(sapphire_assets::graph::clip_id);
+    graph.parameters.swap(0, 3);
+    let upper = graph.machines.last_mut().unwrap();
+    upper.states.push(v2::State {
+        name: "high".into(),
+        plays: v2::Motion::Clip { clip: "aim_high".into(), looping: true, sync: None },
+    });
+    upper.transitions.push(v2::Transition {
+        from: "aim".into(),
+        to: "high".into(),
+        when: "aim > 0.5".into(),
+        decay: 2,
+        rules: Default::default(),
+    });
+    player.replace(human.bind(&graph.compile().unwrap()));
+    let mut air = walking(1.0, 0.0);
+    air.locomotion.grounded = false;
+    player.evaluate(&air, source.as_slice(), 0);
+    assert_eq!(upper_state(&player), Name::new("high"));
+}
+
+#[test]
 fn move_events_follow_the_moves_actual_interval() {
     let humanoid = feature_humanoid();
     let source = humanoid.source();

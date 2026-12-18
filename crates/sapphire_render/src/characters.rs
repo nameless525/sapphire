@@ -769,6 +769,14 @@ impl CharacterTable<'_> {
         })
     }
 
+    /// Whether the character the slot actually draws has faded or dissolved all the way.
+    pub(crate) fn unseen(&self, slot: u32) -> bool {
+        self.entries
+            .get(slot as usize)
+            .and_then(|&entry| self.gpu.get(entry as usize))
+            .is_some_and(GpuCharacter::unseen)
+    }
+
     /// The index in [`Self::bodies`] of the body the instance in `slot` casts with: `None` if
     /// its character's body casts nothing, or the frame doesn't list it.
     pub(crate) fn body(&self, slot: u32) -> Option<u32> {

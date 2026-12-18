@@ -1428,7 +1428,7 @@ impl ShadowPlan {
                     // A spot tile draws it at the tile's texel as its map does: kept whole, at
                     // level 0; by error, at the level the tile asks for, so a lamp doesn't make
                     // skinning skin it whole.
-                    if !self.spots.is_empty() {
+                    if !self.spots.is_empty() && !characters.unseen(slot) {
                         let stretch = max_stretch(transform);
                         spot_caster =
                             slots.world_bounds(slot, meshes).map(|sphere| (sphere, true, errors, stretch));
@@ -4034,17 +4034,8 @@ mod tests {
         assert_eq!(plan.maps.len(), 3, "a map each");
     }
 
-    /// A far cell's swap holds in the spot tiles as in the cascades (M6 J7b): a tile takes a cell's proxy only
-    /// when the cell is swapped, and its members only when it isn't; and what the swap leaves out no cascade
-    /// counts as looked at.
-    #[test]
-    fn a_spot_tile_takes_a_cells_proxy_or_its_members_as_the_swap_says() {
-        // A lamp over two members of a cell and its proxy, before the camera.
-        let instances: Vec<MeshInstance> =
-            (0..3).map(|id| instance(id, 0, Vec3::new(id as f32 - 1.0, 0.5, 0.0))).collect();
-        let slots = slots(&instances);
-        let mut packet = packet(Vec::new());
-        packet.lights.push(LocalLight {
+    fn overhead_spot() -> LocalLight {
+        LocalLight {
             position: Vec3::new(0.0, 4.0, 0.0),
             color: Vec3::ONE,
             intensity: 2.0,
@@ -4055,7 +4046,37 @@ mod tests {
                 outer_angle: 40f32.to_radians(),
                 shadow: true,
             },
-        });
+        }
+    }
+
+    #[test]
+    fn only_a_fully_faded_character_leaves_the_spot_tile() {
+        let mut slots = slots(&[instance(1, 0, Vec3::ZERO)]);
+        for body in [CharacterBody::default(), CharacterBody::capsule(Vec3::ZERO, Vec3::Y, 0.3)] {
+            let mut plan = ShadowPlan::default();
+            let mut packet = packet(vec![character(1, body)]);
+            packet.lights.push(overhead_spot());
+            for opacity in [1.0, 0.5, 0.0, 1.0] {
+                packet.characters[0].opacity = opacity;
+                plan.choose_spots(&SETTINGS, &packet);
+                update(&mut plan, &SETTINGS, &packet, &mut slots);
+                assert_eq!(plan.casters[0].spots != 0, opacity > 0.0);
+                assert_eq!(plan.spots_drawn().count_ones(), 1, "refresh the tile on every change");
+            }
+        }
+    }
+
+    /// A far cell's swap holds in the spot tiles as in the cascades (M6 J7b): a tile takes a cell's proxy only
+    /// when the cell is swapped, and its members only when it isn't; and what the swap leaves out no cascade
+    /// counts as looked at.
+    #[test]
+    fn a_spot_tile_takes_a_cells_proxy_or_its_members_as_the_swap_says() {
+        // A lamp over two members of a cell and its proxy, before the camera.
+        let instances: Vec<MeshInstance> =
+            (0..3).map(|id| instance(id, 0, Vec3::new(id as f32 - 1.0, 0.5, 0.0))).collect();
+        let slots = slots(&instances);
+        let mut packet = packet(Vec::new());
+        packet.lights.push(overhead_spot());
         let meshes = meshes();
         let mut list = DrawList::default();
         for (slot, _) in slots.live() {

@@ -321,6 +321,8 @@ pub enum Write {
 pub struct Planned {
     pub writes: Vec<Write>,
     pub after: TimelineDocument,
+    /// The key to select in the result. Inserting a face curve selects its first key.
+    pub selected: Option<KeyRef>,
 }
 
 /// A time as the file spells it: the shortest that reads back as the same `f32`, with its point.
@@ -329,9 +331,9 @@ fn spelled(seconds: f32) -> String {
 }
 
 /// The edit, if the value it leaves checks: what the sequencer writes cooks.
-fn checked(writes: Vec<Write>, after: TimelineDocument) -> Result<Planned, String> {
+fn checked(writes: Vec<Write>, after: TimelineDocument, selected: Option<KeyRef>) -> Result<Planned, String> {
     after.check().map_err(|error| format!("refused, as the timeline would read: {error}"))?;
-    Ok(Planned { writes, after })
+    Ok(Planned { writes, after, selected })
 }
 
 /// That the timeline reads clean, so its lanes are in the order a key edit counts on.
@@ -416,7 +418,7 @@ pub fn moved(document: &TimelineDocument, key: &KeyRef, frame: u32) -> Result<Pl
             Write::Literal { path: format!("{path}.to"), literal: spelled(to) },
         ],
     };
-    checked(writes, value)
+    checked(writes, value, Some(key.clone()))
 }
 
 /// Sets the time of `lane`'s key `index` in `document`'s value, as its writes do in the text.
@@ -483,7 +485,11 @@ pub fn removed(document: &TimelineDocument, key: &KeyRef) -> Result<Planned, Str
         let track = role_at(document, role);
         let curve = Lane::curve(document, track, expression).expect("its lane's list was found");
         value.characters[track].curves.remove(curve);
-        return checked(vec![Write::Remove { path: format!("characters[{track}].curves[{curve}]") }], value);
+        return checked(
+            vec![Write::Remove { path: format!("characters[{track}].curves[{curve}]") }],
+            value,
+            None,
+        );
     }
     let write = if key.lane == Lane::Focus {
         value.camera.as_mut().expect("its lane's list was found").keys[key.index].focus = None;
@@ -492,7 +498,7 @@ pub fn removed(document: &TimelineDocument, key: &KeyRef) -> Result<Planned, Str
         remove_key(&mut value, &key.lane, key.index);
         Write::Remove { path }
     };
-    checked(vec![write], value)
+    checked(vec![write], value, None)
 }
 
 fn remove_key(document: &mut TimelineDocument, lane: &Lane, index: usize) {
@@ -692,7 +698,11 @@ pub fn added(
             }
         }
     };
-    checked(vec![Write::Insert { list, at: place, value: entry }], value)
+    checked(
+        vec![Write::Insert { list, at: place, value: entry }],
+        value,
+        Some(KeyRef { lane: lane.clone(), index: place }),
+    )
 }
 
 /// That `expression` is a VRM 1.0 preset's name, or why not.
@@ -743,6 +753,7 @@ fn add_to_curve(
             value: Box::new(curve),
         }],
         value,
+        Some(KeyRef { lane: Lane::Curve(role.to_owned(), expression.to_owned()), index: 0 }),
     )
 }
 
@@ -795,7 +806,11 @@ fn add_focus_at_key(document: &TimelineDocument, list: &str, index: usize) -> Re
     }
     let focus = default_focus(key);
     key.focus = Some(focus.clone());
-    checked(vec![Write::Set { path: format!("{list}[{index}].focus"), value: Box::new(Some(focus)) }], value)
+    checked(
+        vec![Write::Set { path: format!("{list}[{index}].focus"), value: Box::new(Some(focus)) }],
+        value,
+        Some(KeyRef { lane: Lane::Focus, index }),
+    )
 }
 
 /// How a key added at `place` of `keys` arrives: by the ease of the key after it, which the stretch it splits had,
@@ -966,7 +981,11 @@ pub fn from_view(document: &TimelineDocument, frame: u32, view: &View) -> Result
         key.fov_degrees = kept_fov(key.fov_degrees, view.fov_degrees);
         let key = key.clone();
         let at = *at;
-        return checked(vec![Write::Insert { list, at, value: Box::new(key) }], planned.after);
+        return checked(
+            vec![Write::Insert { list, at, value: Box::new(key) }],
+            planned.after,
+            planned.selected,
+        );
     };
     let mut after = document.clone();
     let key = &mut after.camera.as_mut().expect("its lane's list was found").keys[index];
@@ -979,7 +998,7 @@ pub fn from_view(document: &TimelineDocument, frame: u32, view: &View) -> Result
         key.fov_degrees = fov;
         writes.push(Write::Literal { path: format!("{path}.fov_degrees"), literal: spelled(fov) });
     }
-    checked(writes, after)
+    checked(writes, after, Some(KeyRef { lane: Lane::Camera, index }))
 }
 
 /// How near a view's field of view is to a key's to be the key's own, in degrees: the pilot never changes it, and a

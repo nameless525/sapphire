@@ -1692,6 +1692,20 @@ mod panes {
     }
 
     #[test]
+    fn adding_to_an_existing_curve_by_name_selects_the_inserted_key() {
+        use sapphire_editor::sequence::{KeyRef, Lane};
+
+        let dir = TestDir::new("face_selection");
+        let path = dir.write("s/face_lane.timeline.ron", FACE_LANE);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, r#"AddKey(lane: Curves("hero"), name: Some("happy"), at: 120)"#);
+        let key = editor.selected_key().expect("the new key").clone();
+        assert_eq!(key, KeyRef { lane: Lane::Curve("hero".into(), "happy".into()), index: 2 });
+        editor.run(Command::RemoveKey(key)).expect("immediate removal");
+        assert_same(&text_of(&editor), FACE_LANE, "the original keys remain");
+    }
+
+    #[test]
     fn a_face_curve_key_is_added_dragged_and_eased() {
         let dir = TestDir::new("face_curve");
         let path = dir.write("s/face_lane.timeline.ron", FACE_LANE);

@@ -1450,6 +1450,14 @@ fn a_face_curve_is_started_and_a_face_clip_placed() {
         1,
     );
     assert_eq!(text_of(&harness), sad, "a curve of two keys, at full weight");
+    let selected = harness.state().selected_key().expect("the new curve's first key");
+    assert_eq!(selected.index, 0);
+    assert_eq!(selected.lane, sapphire_editor::sequence::Lane::Curve("hero".into(), "sad".into()));
+    harness.get_by_label("Remove key").click();
+    harness.run_steps(2);
+    assert!(!text_of(&harness).contains("sad"), "the two-key curve goes");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), sad);
     undo(&mut harness);
     assert_eq!(text_of(&harness), FACE_LANE, "one undo");
 

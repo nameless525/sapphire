@@ -528,7 +528,9 @@ impl WeatherSetup {
             .map_err(|error| WeatherError::new("weather plan", error.to_string()))?;
         let text =
             states(&plan.states).map_err(|problem| WeatherError::new("weather plan.states", problem))?;
-        Self::read(&sapphire_zone::weather::cook(&plan, text))
+        let cooked = sapphire_zone::weather::cook(&plan, text)
+            .map_err(|error| WeatherError::new("weather plan", error.to_string()))?;
+        Self::read(&cooked)
     }
 
     /// Whether a state its plan may show wets surfaces (M6 Y2, [`WeatherPlan::may_be_wet`]).

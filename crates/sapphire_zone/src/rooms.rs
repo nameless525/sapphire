@@ -23,7 +23,9 @@ use sapphire_core::Name;
 use serde::{Deserialize, Serialize};
 
 use crate::cooked::{ArchivedZonePresentation, CookedVolume, check_ids};
-use crate::document::{Volume, ZoneError, check_finite, check_name, check_names, check_position, is_false};
+use crate::document::{
+    Volume, ZoneError, check_distinct, check_finite, check_name, check_names, check_position, is_false,
+};
 
 /// The most rooms a zone may hold.
 pub const MAX_ROOMS: usize = 256;
@@ -113,7 +115,7 @@ fn check_fade(fade: f32) -> Result<(), String> {
 }
 
 /// A checked document's rooms, cooked, by ascending ID.
-pub(crate) fn cook(rooms: &[ZoneRoom]) -> Vec<CookedRoom> {
+pub(crate) fn cook(rooms: &[ZoneRoom]) -> Result<Vec<CookedRoom>, ZoneError> {
     let mut cooked: Vec<CookedRoom> = rooms
         .iter()
         .map(|room| CookedRoom {
@@ -128,7 +130,8 @@ pub(crate) fn cook(rooms: &[ZoneRoom]) -> Vec<CookedRoom> {
         })
         .collect();
     cooked.sort_unstable_by_key(|room| room.id);
-    cooked
+    check_distinct("rooms", &cooked, |entry| (entry.id, &entry.name))?;
+    Ok(cooked)
 }
 
 /// Whether a cooked zone's rooms are ones a cook would write, whatever wrote them.
@@ -175,7 +178,7 @@ mod tests {
             !text.contains("priority") && !text.contains("outdoor") && text.contains("fade: 0.5"),
             "{text}"
         );
-        assert_eq!(super::cook(&document.rooms)[0].fade, 0.5);
+        assert_eq!(super::cook(&document.rooms).unwrap()[0].fade, 0.5);
     }
 
     #[test]

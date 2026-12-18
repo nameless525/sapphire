@@ -824,3 +824,15 @@ fn river_entry_never_uses_a_bank_beyond_its_end() {
         assert_eq!(river_mouth(volumes, run.id.to_native()), Some([entry, 10.0]));
     }
 }
+
+#[test]
+fn only_rivers_can_receive_river_data() {
+    let zone = document(WATER);
+    for name in ["pond", "absent"] {
+        let mut geometry = ZoneGeometry { reflections: Some(REFLECTIONS), ..ZoneGeometry::default() };
+        geometry
+            .rivers
+            .insert(name.into(), river::CookedRiver { stretches: vec![], falls: vec![], sites: vec![] });
+        assert!(zone.cook(geometry).unwrap_err().to_string().contains(name));
+    }
+}

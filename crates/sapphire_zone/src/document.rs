@@ -1150,7 +1150,7 @@ impl ZoneDocument {
             exits,
             water,
             terrain: None,
-            anchors: anchors::cook(&self.anchors),
+            anchors: anchors::cook(&self.anchors)?,
         })
     }
 
@@ -1180,6 +1180,17 @@ impl ZoneDocument {
                 return Err(ZoneError::invalid("water", problem));
             }
         }
+        for name in geometry.rivers.keys() {
+            if !self.water.iter().any(|body| body.name == *name && body.shape.kind() == WaterKind::River) {
+                return Err(ZoneError::invalid(
+                    "water",
+                    format!("the cook supplied river data for `{name}`, which isn't a river"),
+                ));
+            }
+        }
+        if geometry.proxies.contains_key(&Place::Backdrop) {
+            return Err(ZoneError::invalid("proxies", "the backdrop cannot have a cell proxy"));
+        }
         if geometry.foliage.as_ref().map(|foliage| foliage.foliage) != self.foliage {
             let problem = "the cook's scatter sets aren't of the document's foliage";
             return Err(ZoneError::invalid("foliage", problem));
@@ -1208,6 +1219,8 @@ impl ZoneDocument {
         }
         for (exit, pack) in self.exits.iter().zip(geometry.exit_packs) {
             let id = Name::new(&exit.name).as_u64();
+            check_name(&pack)
+                .map_err(|problem| ZoneError::invalid(format!("exit `{}`.pack", exit.name), problem))?;
             let cooked = simulation.exits.iter_mut().find(|cooked| cooked.id == id);
             cooked.expect("cooked from these exits").pack = pack;
         }
@@ -1261,7 +1274,7 @@ impl ZoneDocument {
             .copied()
             .collect();
         let weather_plan = match (&self.weather_plan, geometry.weather) {
-            (Some(plan), Some(text)) => Some(weather::cook(plan, text)),
+            (Some(plan), Some(text)) => Some(weather::cook(plan, text)?),
             (None, None) => None,
             (plan, _) => {
                 let problem = match plan {
@@ -1298,7 +1311,7 @@ impl ZoneDocument {
                     ..surface
                 })
                 .collect(),
-            rooms: rooms::cook(&self.rooms),
+            rooms: rooms::cook(&self.rooms)?,
             weather_plan,
             foliage: geometry.foliage,
             far_trees: geometry.far_trees,
@@ -2192,6 +2205,16 @@ mod tests {
         document.colliders = None;
         let message = document.cook(geometry).expect_err("short a pack").to_string();
         assert!(message.contains("1 packs for 2 exits"), "{message}");
+        let geometry =
+            ZoneGeometry { exit_packs: vec!["zone_a".to_owned(), String::new()], ..ZoneGeometry::default() };
+        assert!(document.cook(geometry).unwrap_err().to_string().contains("to_docks"));
+    }
+
+    #[test]
+    fn a_collision_names_both_entries() {
+        let names = ["east".to_owned(), "west".to_owned()];
+        let error = check_distinct("rooms", &names, |name| (7, name)).unwrap_err().to_string();
+        assert!(error.contains("east") && error.contains("west"), "{error}");
     }
 
     #[test]
@@ -2206,7 +2229,10 @@ mod tests {
         assert!(matches!(cell, Place::Cell(_)));
 
         document.instances[0].backdrop = true;
-        let zone = document.cook(geometry).expect("the backdrop may be any size");
+        let zone = document.cook(geometry.clone()).expect("the backdrop may be any size");
+        let mut geometry = geometry;
+        geometry.proxies.insert(Place::Backdrop, PREFAB.parse().unwrap());
+        assert!(document.cook(geometry).unwrap_err().to_string().contains("proxies"));
         assert!(zone.presentation.cells.is_empty());
         let backdrop = zone.presentation.backdrop.expect("holds it");
         assert_eq!((backdrop.first_instance, backdrop.instance_count), (0, 1));

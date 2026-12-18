@@ -192,6 +192,9 @@ pub(crate) fn cook(volumes: &[AtmosphereVolume], texts: Vec<String>) -> Result<C
         let problem = format!("the cook read {} looks for the {} its volumes name", texts.len(), named.len());
         return Err(ZoneError::invalid("volumes", problem));
     }
+    if let Some(index) = texts.iter().position(String::is_empty) {
+        return Err(ZoneError::invalid("volumes", format!("the look `{}` is empty", named[index])));
+    }
     let mut cooked: Vec<CookedAtmosphereVolume> = volumes
         .iter()
         .zip(0..)
@@ -295,6 +298,7 @@ mod tests {
         let texts = vec!["(cave)".to_owned(), "(inn)".to_owned()];
         let cooked = super::cook(&document.volumes, texts.clone()).expect("cooks");
         assert_eq!(cooked.looks, texts);
+        assert!(super::cook(&document.volumes, vec![String::new(), texts[1].clone()]).is_err());
         assert!(cooked.volumes.windows(2).all(|pair| pair[0].id < pair[1].id), "by ascending ID");
         let look = |name: &str| cooked.volumes.iter().find(|volume| volume.name == name).expect("there").look;
         assert_eq!((look("grotto"), look("cellar"), look("inn")), (0, 0, 1));

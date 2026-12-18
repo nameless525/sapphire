@@ -233,11 +233,15 @@ fn a_fighter_with_no_enemy_draws_fewer_bars() {
     assert!(alone < with);
 }
 
+/// A full unit of the bar's distance field in points.
+fn bar_field_points(track: &UiQuad, list: &UiDrawList) -> f32 {
+    let atlas = list.atlas.as_ref().unwrap();
+    let texels = (track.uv[3] - track.uv[1]) * atlas.height as f32;
+    track.axis_y[1] * 2.0 * atlas.spread / texels
+}
+
 #[test]
 fn empty_thin_tracks_keep_their_rims_outside_the_fill() {
-    use crate::atlas::SPREAD;
-
-    let bar = Atlas::paint().sprites.bar;
     let layout = HudLayout::new(UiMetrics::new(Vec2::new(1280.0, 720.0), Insets::default()));
     let mut party = PartyValues::default();
     party.push(PartyMember::default());
@@ -262,8 +266,7 @@ fn empty_thin_tracks_keep_their_rims_outside_the_fill() {
                 quad.color == LOOK.track && ((start + end) * 0.5 - rect.center()).length() < 1e-3
             })
             .expect("track");
-        let per_texel = track.axis_y[1] / (bar.size[1] + 2.0 * SPREAD);
-        let points = 2.0 * SPREAD * per_texel;
+        let points = bar_field_points(track, &list);
         assert_eq!(track.outline_color, LOOK.rim);
         assert!((track.outline * points - LOOK.rim_width).abs() < 1e-3, "{rect:?}");
         // Recover the inner edge from the field. The track still meets the fill on all four sides.
@@ -343,7 +346,18 @@ fn other_foes_get_a_small_bar_each() {
         for _ in 0..count {
             others.push(0.5);
         }
-        assert_eq!(draw(&layout, &HudValues { others, ..values() }).quads.len(), none + 2 * count);
+        let list = draw(&layout, &HudValues { others, ..values() });
+        assert_eq!(list.quads.len(), none + 2 * count);
+        let mut tracks = list.quads.iter().filter(|quad| {
+            let [start, _, _, end] = quad_corners(quad);
+            quad.color == LOOK.track && layout.others.contains((start + end) * 0.5)
+        });
+        let gap = layout.others.width() / count as f32 * (OTHER_BAR_GAP / OTHER_BAR_WIDTH);
+        for _ in 0..count {
+            let track = tracks.next().expect("other foe's track");
+            let rim = track.outline * bar_field_points(track, &list);
+            assert!((rim - LOOK.rim_width.min(gap * 0.5)).abs() < 1e-3, "{rim} rim in a gap of {gap}");
+        }
     }
     let mut foes = OtherFoes::default();
     for _ in 0..MAX_OTHER_FOES + 3 {

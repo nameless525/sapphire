@@ -468,16 +468,6 @@ impl HudLook {
     fn track(&self, scale: f32) -> Paint {
         Paint::outlined(self.track, self.rim, self.rim_width * scale)
     }
-
-    /// A thin bar's field has too little margin for the rim and its antialiasing.
-    /// Give the rim room inside the shape, insetting the track back to the fill's bounds.
-    fn draw_thin_track(&self, painter: &mut Painter<'_>, rect: Rect, scale: f32) {
-        let track = self.track(scale);
-        let inset = track.outline.min(rect.height().min(rect.width()) * 0.5);
-        let pad = Vec2::splat(inset);
-        let outer = Rect::new(rect.min - pad, rect.max + pad);
-        painter.bar(outer, 0.0, (0.0, 1.0), track.grown(-inset));
-    }
 }
 
 /// A button: where it stands from the attack's corner place, how far it's drawn and how far it takes a touch.
@@ -1308,7 +1298,7 @@ impl CombatHud {
             let half = 0.5 * TRAIL_EDGE * scale / bars.hp.width().max(1.0);
             painter.bar(bars.hp, 0.0, (values.hp - half, values.hp + half), Paint::fill(INK));
         }
-        look.draw_thin_track(painter, bars.poise, scale);
+        draw_thin_track(painter, bars.poise, look.track(scale));
         painter.bar(bars.poise, 0.0, (0.0, values.poise), look.bar(look.poise));
         if let Some(points) = values.hp_points {
             let digits = Paint::outlined(WHITE, OUTLINE, look.damage_outline * scale);
@@ -1327,6 +1317,8 @@ impl CombatHud {
         // A frame too narrow for a whole row gets thinner bars rather than bars over the player's.
         let pitch = pitch.min(row.width() / bars.len().max(1) as f32);
         let gap = gap.min(pitch * (OTHER_BAR_GAP / OTHER_BAR_WIDTH));
+        let mut track = look.track(scale);
+        track.outline = track.outline.min(gap * 0.5);
         let across = pitch * bars.len() as f32;
         let edge = row.min.x + (row.width() - across) * 0.5;
         for (index, hp) in bars.iter().enumerate() {
@@ -1335,7 +1327,7 @@ impl CombatHud {
                 Vec2::new(left + gap * 0.5, row.min.y),
                 Vec2::new(left + pitch - gap * 0.5, row.max.y),
             );
-            look.draw_thin_track(painter, bar, scale);
+            draw_thin_track(painter, bar, track);
             painter.bar(bar, 0.0, (0.0, *hp), look.bar(look.enemy));
         }
     }
@@ -1382,7 +1374,7 @@ impl CombatHud {
         look: &HudLook,
         scale: f32,
     ) {
-        look.draw_thin_track(painter, rect, scale);
+        draw_thin_track(painter, rect, look.track(scale));
         let fill = if ultimate.ready {
             Paint::outlined(look.lit, faded(look.meter, self.breath()), 1.2 * scale).soft(0.6 * scale)
         } else {
@@ -1649,6 +1641,15 @@ fn draw_swap(
     }
 }
 
+/// A thin bar's field has too little margin for the rim and its antialiasing.
+/// Give the rim room inside the shape, insetting the track back to the fill's bounds.
+fn draw_thin_track(painter: &mut Painter<'_>, rect: Rect, track: Paint) {
+    let inset = track.outline.min(rect.height().min(rect.width()) * 0.5);
+    let pad = Vec2::splat(inset);
+    let outer = Rect::new(rect.min - pad, rect.max + pad);
+    painter.bar(outer, 0.0, (0.0, 1.0), track.grown(-inset));
+}
+
 /// The party's slots: for each member, a round chip with its place in the party, its health beside it, and
 /// what's left of its rest. Whoever's on the field has a lit rim and a pointer; a fallen member is struck
 /// through.
@@ -1690,7 +1691,7 @@ fn draw_party(
             let strike = Paint::outlined(look.enemy, OUTLINE, scale);
             painter.bar_along(chip, along, size.x * 1.2, 2.5 * scale, strike);
         }
-        look.draw_thin_track(painter, row.hp, scale);
+        draw_thin_track(painter, row.hp, look.track(scale));
         painter.bar(row.hp, 0.0, (0.0, member.hp), look.bar(look.player));
         if let (Some(seconds), false) = (member.seconds, member.on_field || member.down) {
             let digits = Paint::outlined(WHITE, OUTLINE, look.damage_outline * scale);

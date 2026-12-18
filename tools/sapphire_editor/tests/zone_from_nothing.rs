@@ -467,6 +467,55 @@ fn undo_creation_keeps_both_files_if_the_sidecar_changed() {
     assert!(!path.exists() && !sidecar.exists());
 }
 
+#[test]
+fn refused_creation_keeps_the_roots_and_shared_new_folders_follow_the_last_undo() {
+    for forward in [false, true] {
+        let scratch = Scratch::new("folders");
+        let mut editor = editor();
+        let content = scratch.0.join("content");
+        let nested = content.join("new/nested");
+        let invalid = Command::New { kind: Kind::Zone, path: nested.join("wrong.suffix") };
+        editor.run(invalid).expect_err("bad suffix");
+        assert!(editor.documents().roots().is_empty());
+        assert!(!content.join("new").exists());
+        let mut paths = [nested.join("a.zone.ron"), nested.join("b.zone.ron")];
+        for path in &paths {
+            editor.run(Command::New { kind: Kind::Zone, path: path.clone() }).expect("new");
+        }
+        if !forward {
+            paths.reverse();
+        }
+        for path in paths {
+            editor.run(Command::Open(path)).expect("open");
+            editor.run(Command::Undo).expect("undo");
+        }
+        assert!(!content.join("new").exists());
+        assert!(content.exists(), "preexisting");
+    }
+}
+
+#[test]
+fn save_all_cooks_only_if_a_write_succeeds() {
+    let scratch = Scratch::new("save_all");
+    let mut editor = editor();
+    let first = scratch.0.join("content/first.zone.ron");
+    let second = scratch.0.join("content/second.zone.ron");
+    for (path, expected) in [(&first, 0), (&second, 1)] {
+        editor.run(Command::New { kind: Kind::Zone, path: path.clone() }).expect("new");
+        editor
+            .run(Command::SetProperty { path: "grid.cell_size".into(), value: "64.0".into() })
+            .expect("edit");
+        if path == &first {
+            fs::write(&first, format!("// external\n{}", Kind::Zone.blank().expect("blank")))
+                .expect("change");
+        }
+        let why = editor.run(Command::SaveAll).expect_err("first in conflict");
+        assert!(why.contains(&format!("{expected} saved, 1 failed")), "{why}");
+        editor.finish_cooks();
+        assert_eq!(editor.cooks_landed(), expected);
+    }
+}
+
 /// `New` refuses a path a file is at, a name that isn't its kind's and an ID that's taken, each writing nothing;
 /// a kind there isn't doesn't read; and what it makes opens clean, with a fresh ID each time.
 #[test]

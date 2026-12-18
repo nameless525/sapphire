@@ -35,8 +35,8 @@ pub(super) struct Made {
     id: AssetId,
     /// What it held as it was made.
     bytes: Vec<u8>,
-    /// The folder made for it, if one was.
-    folder: Option<PathBuf>,
+    /// Each ancestor made by a creation in this session, deepest first.
+    folders: Vec<PathBuf>,
 }
 
 impl Editor {
@@ -52,20 +52,33 @@ impl Editor {
             self.refuse(format!("{} isn't a file's path", path.display()));
             return;
         };
-        // Only the first folder down that wasn't there is kept: undo removes each empty folder from the file's up
-        // to it.
-        let folder = parent.ancestors().take_while(|folder| !folder.exists()).last().map(Path::to_owned);
-        if let Err(error) = fs::create_dir_all(parent) {
-            self.refuse(format!("{}: {error}", parent.display()));
-            return;
+        let mut folders = Vec::new();
+        let missing: Vec<_> = parent.ancestors().take_while(|folder| !folder.exists()).collect();
+        for folder in missing.into_iter().rev() {
+            match fs::create_dir(folder) {
+                Ok(()) => folders.push(folder.to_owned()),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && folder.is_dir() => {}
+                Err(error) => {
+                    remove_empty_folders(folders.iter().rev());
+                    self.refuse(format!("{}: {error}", folder.display()));
+                    return;
+                }
+            }
         }
+        folders.reverse();
+        let roots = self.documents.roots().to_owned();
         self.add_roots_around(&path, true);
         let made = kind.create(&mut self.documents, &path, id);
         let made = match made {
             Ok(made) => made,
             Err(error) => {
-                if let Some(folder) = &folder {
-                    remove_empty_folders(&path, folder);
+                remove_empty_folders(&folders);
+                if self.documents.roots() != roots {
+                    self.documents.set_roots(roots);
+                    if let Err(why) = self.documents.rescan() {
+                        self.refuse(format!("{error}, and the previous roots couldn't be rescanned: {why}"));
+                        return;
+                    }
                 }
                 self.refuse(error.to_string());
                 return;
@@ -75,7 +88,14 @@ impl Editor {
             self.drawn_asset = Some(made);
         }
         let bytes = self.documents.file(made).map(|file| file.bytes().to_vec()).unwrap_or_default();
-        self.made.push(Made { id: made, bytes, folder });
+        // Another creation may be undone first. Share only the folders we actually created.
+        folders.extend(
+            parent
+                .ancestors()
+                .filter(|&folder| self.made.iter().any(|made| made.folders.iter().any(|ours| ours == folder)))
+                .map(Path::to_owned),
+        );
+        self.made.push(Made { id: made, bytes, folders });
         self.opened(made, &path, kind);
         let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         self.say(Notice { text: format!("made {name}"), trouble: false });
@@ -113,9 +133,7 @@ impl Editor {
         match self.documents.delete(id) {
             Ok(()) => {
                 let made = self.made.remove(at);
-                if let Some(folder) = made.folder {
-                    remove_empty_folders(&path, &folder);
-                }
+                remove_empty_folders(&made.folders);
                 self.close(id);
                 self.refresh_problems();
                 self.say(Notice { text: format!("took back making {name}: it's deleted"), trouble: false });
@@ -200,13 +218,10 @@ fn names_path(
     }
 }
 
-/// Removes each folder from `path`'s up to `top`, while it's empty: the chain `New` made, as far as nothing else
-/// came to be in it.
-fn remove_empty_folders(path: &Path, top: &Path) {
-    for folder in path.ancestors().skip(1) {
-        if !folder.starts_with(top) || fs::remove_dir(folder).is_err() {
-            return;
-        }
+/// A folder is only removed if still empty. A sibling file, including one made externally, stays.
+fn remove_empty_folders<'a>(folders: impl IntoIterator<Item = &'a PathBuf>) {
+    for folder in folders {
+        let _ = fs::remove_dir(folder);
     }
 }
 

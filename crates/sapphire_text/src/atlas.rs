@@ -384,7 +384,7 @@ impl GlyphAtlas {
         let Some((page, alloc, x, y)) = self.allocate(outer_w, outer_h) else {
             self.stats.dropped += 1;
             // An oversized glyph says nothing about how much space remains on these pages.
-            self.full = outer_w.max(outer_h) <= u32::from(self.config.page_size);
+            self.full = outer_w.max(outer_h) <= self.config.page_size;
             return None;
         };
         if !self.sending {

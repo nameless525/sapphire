@@ -337,6 +337,7 @@ pub struct Recipe {
 /// 8: a hanging vertex of foliage carries its depth below its hang point (M6 G11).
 /// 9: distinguish a merged mesh by the generated material IDs it binds.
 /// 10: check dropped joint names before cutting a shared skin.
+/// 11: keep only the base level when simplification lacks a finite scale or finite attributes.
 /// 12: measure collapsed authored triangles as segments and match both signs of zero in rig poses.
 pub const MESH_COOKER: Stage = Stage { name: "smesh", version: 12 };
 

@@ -345,7 +345,8 @@ fn optimize_skipping(
             let locks = if settings.levels.is_empty() {
                 Vec::new()
             } else {
-                lock_causes(mesh, seam_tolerance, pinned).any()
+                let (groups, count) = bake::weld(&mesh.vertices, seam_tolerance);
+                lock_causes(mesh, &groups, count, pinned).any()
             };
             let border =
                 if settings.lock_border { SimplifyOptions::LockBorder } else { SimplifyOptions::None };
@@ -469,6 +470,8 @@ fn lod_chain(
     adapter: &VertexDataAdapter<'_>,
 ) -> Vec<Level> {
     let scale = meshopt::simplify_scale(adapter);
+    // Coincident geometry has no scale for the relative errors or pose attributes.
+    let simplify = !settings.levels.is_empty() && scale.is_finite() && scale > 0.0;
     let poses = if mesh.skin.is_some() { POSE_AXES.len() } else { 0 };
     let lod0 = Level {
         parts: mesh.lods[0]
@@ -483,7 +486,7 @@ fn lod_chain(
                     material: submesh.material,
                     source,
                     lod0_indices: indices.len(),
-                    weights: if settings.levels.is_empty() {
+                    weights: if !simplify {
                         Vec::new()
                     } else {
                         let spacing = if poses == 0 { 1.0 } else { spacing(mesh, &indices, scale) };
@@ -498,10 +501,13 @@ fn lod_chain(
         setting: 0,
     };
     let mut chain = vec![lod0];
-    if settings.levels.is_empty() {
+    if !simplify {
         return chain;
     }
     let attributes = simplifier_attributes(mesh, scale);
+    if !attributes.iter().all(|value| value.is_finite()) {
+        return chain;
+    }
     for (setting, level) in (1..).zip(&settings.levels) {
         let last = chain.last().expect("LOD0 is always there");
         let parts: Vec<Part> = last
@@ -841,8 +847,7 @@ fn posed_positions(mesh: &ImportedMesh, skin: &ImportedSkin, axis: Vec3, angle: 
 
 /// Per vertex, each reason it must not move ([`LockCauses`]), each by position, so a split vertex's
 /// copies count as one.
-fn lock_causes(mesh: &ImportedMesh, tolerance: f32, pinned: &[bool]) -> LockCauses {
-    let (group_of, group_count) = bake::weld(&mesh.vertices, tolerance);
+fn lock_causes(mesh: &ImportedMesh, group_of: &[usize], group_count: usize, pinned: &[bool]) -> LockCauses {
     // Per weld group: the first submesh that uses it, and whether a second one does.
     let mut owner: Vec<Option<usize>> = vec![None; group_count];
     let mut seam = vec![false; group_count];
@@ -899,10 +904,9 @@ impl LockCauses {
 }
 
 /// Per vertex, whether it lies on the mesh's open border: on an edge, between positions as welded within
-/// `tolerance`, that only one of LOD0's triangles has. meshoptimizer finds its border by exact position,
+/// the seam tolerance, that only one of LOD0's triangles has. meshoptimizer finds its border by exact position,
 /// so where a mesh holds positions within the tolerance but apart, this counts fewer.
-fn open_border(mesh: &ImportedMesh, tolerance: f32) -> Vec<bool> {
-    let (group_of, group_count) = bake::weld(&mesh.vertices, tolerance);
+fn open_border(mesh: &ImportedMesh, group_of: &[usize], group_count: usize) -> Vec<bool> {
     let mut edges: Vec<(usize, usize)> = mesh
         .indices
         .as_chunks::<3>()
@@ -961,20 +965,22 @@ pub struct ChainLevel {
     pub error: f32,
 }
 
-/// [`ChainAudit`] of `mesh` (LOD0 alone, imported and baked, as [`optimize_pinned`] takes it) with these
-/// settings: a dry run of the simplifier, which merges `mesh`'s submeshes by material as the cook does and
-/// changes nothing else.
+/// A dry run of the simplifier. On a base mesh it merges LOD0 by material as the cook does.
+/// A mesh with baked levels or a canopy proxy is audited on a copy to keep their index ranges intact.
 pub fn audit_chain(
     mesh: &mut ImportedMesh,
     settings: &LodSettings,
     seam_tolerance: f32,
     pinned: &[bool],
 ) -> ChainAudit {
+    let mut copy = (mesh.lods.len() > 1 || mesh.proxy.is_some()).then(|| mesh.clone());
+    let mesh = copy.as_mut().unwrap_or(mesh);
     let baked = take_baked(mesh);
     merge_by_material(mesh);
-    let causes = lock_causes(mesh, seam_tolerance, pinned);
+    let (groups, group_count) = bake::weld(&mesh.vertices, seam_tolerance);
+    let causes = lock_causes(mesh, &groups, group_count, pinned);
     let border = if settings.lock_border {
-        open_border(mesh, seam_tolerance)
+        open_border(mesh, &groups, group_count)
     } else {
         vec![false; mesh.vertices.len()]
     };

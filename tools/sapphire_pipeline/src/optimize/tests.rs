@@ -679,6 +679,44 @@ fn elbow_strays(mesh: &ImportedMesh, lod: usize, angle: f32) -> f32 {
 }
 
 #[test]
+fn coincident_skinned_vertices_keep_only_the_base_level() {
+    let mut mesh = elbow();
+    for vertex in &mut mesh.vertices {
+        vertex.position = [1.0; 3];
+    }
+    let settings = LodSettings::default();
+    let audit = audit_chain(&mut mesh, &settings, TOLERANCE, &[]);
+    assert!(audit.cooked.is_empty() && audit.relaxed.is_empty());
+    optimize(&mut mesh, &settings, TOLERANCE, Cook::Desktop);
+    assert_eq!(mesh.lods.len(), 1);
+    assert_eq!(mesh.lods[0].error, 0.0);
+}
+
+#[test]
+fn auditing_baked_levels_preserves_them_and_the_proxy() {
+    let mut mesh = two_material_sphere(8, 12);
+    let mut extra = mesh.lods[0].clone();
+    extra.error = 0.1;
+    for part in &mut extra.submeshes {
+        part.first_index += mesh.indices.len() as u32;
+    }
+    mesh.indices.extend_from_within(..);
+    mesh.lods.push(extra);
+    mesh.proxy = Some(Submesh { material: 0, first_index: mesh.indices.len() as u32, index_count: 3 });
+    mesh.indices.extend_from_within(..3);
+    let mut original = mesh.clone();
+    let settings = LodSettings::none();
+    let first = audit_chain(&mut mesh, &settings, TOLERANCE, &[]);
+    assert_eq!(first.cooked.len(), 1);
+    assert_eq!(audit_chain(&mut mesh, &settings, TOLERANCE, &[]), first);
+    assert_eq!(mesh, original);
+    for input in [&mut mesh, &mut original] {
+        optimize(input, &settings, TOLERANCE, Cook::Desktop);
+    }
+    assert_eq!(mesh, original);
+}
+
+#[test]
 fn simplification_keeps_the_shape_of_bent_joints() {
     let mut mesh = elbow();
     optimize(&mut mesh, &LodSettings::default(), TOLERANCE, Cook::Desktop);

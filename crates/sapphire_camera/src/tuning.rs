@@ -599,8 +599,13 @@ impl CameraTuning {
         half_life("takeover.blend_half_life", self.takeover.blend_half_life)?;
 
         let shakes = &self.shakes;
-        Check::range("shakes.rotation_limit", shakes.rotation_limit, 0.0, 0.5)?;
-        Check::range("shakes.translation_limit", shakes.translation_limit, 0.0, 1.0)?;
+        Check::range("shakes.rotation_limit", shakes.rotation_limit, 0.0, ShakeTuning::MAX_ROTATION)?;
+        Check::range(
+            "shakes.translation_limit",
+            shakes.translation_limit,
+            0.0,
+            ShakeTuning::MAX_TRANSLATION,
+        )?;
         if shakes.presets.len() > usize::from(u16::MAX) {
             return Err(CameraTuningError::Invalid {
                 field: "shakes.presets".to_owned(),
@@ -624,25 +629,45 @@ impl CameraTuning {
     }
 }
 
+impl ShakeTuning {
+    pub(crate) const MAX_ROTATION: f32 = 0.5;
+    pub(crate) const MAX_TRANSLATION: f32 = 1.0;
+}
+
 impl crate::shake::Shake {
+    // Shared with standalone playback, which cannot allocate a diagnostic on the frame path.
+    fn fields(&self) -> [(&'static str, f32, f32, f32); 10] {
+        [
+            ("duration", self.duration, 0.01, 30.0),
+            ("attack", self.attack, 0.001, 30.0),
+            ("falloff", self.falloff, 0.1, 8.0),
+            ("frequency", self.frequency, 0.1, 120.0),
+            ("rotation[0]", self.rotation[0], 0.0, 0.5),
+            ("rotation[1]", self.rotation[1], 0.0, 0.5),
+            ("rotation[2]", self.rotation[2], 0.0, 0.5),
+            ("translation[0]", self.translation[0], 0.0, 1.0),
+            ("translation[1]", self.translation[1], 0.0, 1.0),
+            ("translation[2]", self.translation[2], 0.0, 1.0),
+        ]
+    }
+
+    pub(crate) fn playable(&self) -> bool {
+        self.attack < self.duration
+            && self.fields().into_iter().all(|(_, v, min, max)| (min..=max).contains(&v))
+            && (self.rotation != [0.0; 3] || self.translation != [0.0; 3])
+    }
+
     fn validate(&self, name: &str) -> Result<(), CameraTuningError> {
         let field = |field: &str| format!("{name}.{field}");
-        Check::range(&field("duration"), self.duration, 0.01, 30.0)?;
-        Check::range(&field("attack"), self.attack, 0.001, 30.0)?;
+        for (label, value, min, max) in self.fields() {
+            Check::range(&field(label), value, min, max)?;
+        }
         Check::order(&field("attack"), self.attack, &field("duration"), self.duration)?;
         if self.attack == self.duration {
             return Err(CameraTuningError::Invalid {
                 field: field("attack"),
                 problem: "must leave time to decay before duration".to_owned(),
             });
-        }
-        Check::range(&field("falloff"), self.falloff, 0.1, 8.0)?;
-        Check::range(&field("frequency"), self.frequency, 0.1, 120.0)?;
-        for (axis, value) in self.rotation.into_iter().enumerate() {
-            Check::range(&field(&format!("rotation[{axis}]")), value, 0.0, 0.5)?;
-        }
-        for (axis, value) in self.translation.into_iter().enumerate() {
-            Check::range(&field(&format!("translation[{axis}]")), value, 0.0, 1.0)?;
         }
         Ok(())
     }

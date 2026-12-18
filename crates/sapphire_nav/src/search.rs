@@ -110,6 +110,12 @@ impl PathSearch {
         corridor: &mut [u32],
         node_limit: u32,
     ) -> Route {
+        self.start(from, to);
+        let (end, expanded) = self.advance(graph, to, node_limit);
+        self.route(to, end, expanded, corridor)
+    }
+
+    pub(crate) fn start(&mut self, from: Location, to: Location) {
         self.begin();
         let start = from.polygon as usize;
         self.touch(start);
@@ -119,14 +125,15 @@ impl PathSearch {
         let start_left = distance(from.position, to.position);
         self.totals[start] = start_left;
         self.push(from.polygon);
+    }
 
-        let mut reached = false;
+    /// Leave the next node in the heap when a tick ends. The search resumes with the
+    /// same goal, so its order is independent of where the budget ran out.
+    pub(crate) fn advance(&mut self, graph: &NavGraph, to: Location, node_limit: u32) -> (RouteEnd, u32) {
         let mut expanded = 0;
         let mut end = RouteEnd::Unreachable;
         while self.heap_len > 0 {
-            let polygon = self.pop();
-            if polygon == to.polygon {
-                reached = true;
+            if self.heap[0] == to.polygon {
                 end = RouteEnd::Reached;
                 break;
             }
@@ -134,6 +141,7 @@ impl PathSearch {
                 end = RouteEnd::OutOfNodes;
                 break;
             }
+            let polygon = self.pop();
             expanded += 1;
 
             let cost = self.costs[polygon as usize];
@@ -170,9 +178,13 @@ impl PathSearch {
         if end == RouteEnd::OutOfNodes {
             self.stats.out_of_nodes += 1;
         }
+        (end, expanded)
+    }
+
+    pub(crate) fn route(&self, to: Location, end: RouteEnd, expanded: u32, corridor: &mut [u32]) -> Route {
         // An improved cost can enter a polygon through a different portal, farther from the goal.
         // Judge its current entry rather than retaining the obsolete portal's heuristic.
-        let last = if reached {
+        let last = if end == RouteEnd::Reached {
             to.polygon
         } else {
             self.touched

@@ -20,10 +20,9 @@
 //! which polygon the character's on, in a corridor it knows, and walking the next corner.
 //!
 //! **The budget** is [`NODES_PER_TICK`] polygons expanded, across all actors, in the order they ask, which
-//! is actor order. A path that asks with too little left waits for a later tick and walks what it has.
-//! Searches last until the target moves, so nobody waits long: an actor served this tick isn't asking
-//! next tick, and `NavStats::deferred` counts those who waited. A search that spends all it was given
-//! returns a corridor as near the goal as it looked, walks that, and asks again as it goes.
+//! is actor order. A search too long for the tick holds the pool until it finishes. The oldest
+//! deferred path gets first use of a fresh tick once the pool is free. A reservation lapses if
+//! nobody claims it that tick, so a despawn or change of mind never strands another character.
 //!
 //! **Keeping characters apart** isn't here: `sapphire_gameplay`'s `crowd` does that, where it has every
 //! actor's place to hand.
@@ -75,9 +74,10 @@ pub enum Steer {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Way {
     /// Head straight for it. The line's clear ([`NavGraph::walks_straight`]), or the mesh can't say:
-    /// the character or its target isn't on it, or there's no route yet and its search hasn't had its
-    /// turn. Whoever asks steers as if there were no mesh at all.
+    /// the character or its target isn't on it.
     Straight,
+    /// The line is blocked and the route is pending. Hold position and keep the target.
+    Waiting,
     /// There's a way round: walk this way, a unit vector on the XZ plane.
     Along(Vec3),
     /// It's as near as there's any way to get, and the line is no use.
@@ -112,6 +112,8 @@ pub struct Path {
     /// Where its target was at its last search.
     searched_for: Vec3,
     searched: Searched,
+    /// Nonzero while waiting for the shared search pool.
+    ticket: u64,
 }
 
 impl Default for Path {
@@ -128,6 +130,7 @@ impl Default for Path {
             goal: Vec3::ZERO,
             searched_for: Vec3::ZERO,
             searched: Searched::Never,
+            ticket: 0,
         }
     }
 }
@@ -143,6 +146,7 @@ impl Path {
     /// [`Navigation::follow`] searches.
     pub fn clear(&mut self) {
         self.searched = Searched::Never;
+        self.ticket = 0;
         self.corridor_len = 0;
         self.truncated = false;
         self.at = 0;
@@ -176,8 +180,7 @@ impl Path {
     /// - It has no route, or the character has left its corridor.
     /// - The target has gone more than a metre from where it was searched for, off the polygon the route
     ///   ends on.
-    /// - Its route stops short, because the search ran out of nodes or its corridor filled, and it has
-    ///   come to the last of it, or crossed a polygon since if the search ran out.
+    /// - It has reached the last polygon of a truncated route, or of a route to an old goal.
     ///
     /// A route that found no way doesn't ask again until the target moves, or every tick would search
     /// the whole of an island for nothing.
@@ -191,13 +194,8 @@ impl Path {
         if self.truncated && self.at == last {
             return true;
         }
-        if moved && to_polygon != Some(self.corridor[last as usize]) {
-            return true;
-        }
-        match end {
-            RouteEnd::Reached | RouteEnd::Unreachable => false,
-            RouteEnd::OutOfNodes => self.at > 0 || self.corridor_len <= 1,
-        }
+        let near_end = end == RouteEnd::Reached && self.at == last;
+        (moved || near_end) && to_polygon.is_some_and(|goal| goal != self.corridor[last as usize])
     }
 
     /// Feeds what it holds to `write`, every field that decides what it does next, in a fixed order, for a
@@ -225,7 +223,12 @@ impl Path {
             Searched::Ended(RouteEnd::Unreachable) => 2,
             Searched::Ended(RouteEnd::OutOfNodes) => 3,
         };
-        write(&[searched, u8::from(self.whole) | (u8::from(self.truncated) << 1)]);
+        let flags =
+            u8::from(self.whole) | (u8::from(self.truncated) << 1) | (u8::from(self.ticket != 0) << 2);
+        write(&[searched, flags]);
+        if self.ticket != 0 {
+            write(&self.ticket.to_le_bytes());
+        }
     }
 
     /// Straightens what's left of the corridor from where the character is.
@@ -245,10 +248,45 @@ pub struct NavStats {
     pub searches: u32,
     pub expanded: u64,
     pub out_of_nodes: u32,
-    /// Times a path wanted a search and the tick's budget had gone.
+    /// Times a path waited for the budget or the shared pool.
     pub deferred: u32,
     /// The most nodes any one tick spent: never past [`NODES_PER_TICK`].
     pub worst_tick: u32,
+}
+
+/// One in-flight search. The endpoints and expansion count uniquely determine the frontier
+/// on this graph, so the checksum needn't scan every node of a long search each tick.
+#[derive(Clone, Copy, Debug)]
+struct Pending {
+    ticket: u64,
+    from: Location,
+    to: Location,
+    expanded: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Queue {
+    last: u64,
+    turn: u64,
+    oldest: u64,
+    pending: Option<Pending>,
+}
+
+impl Queue {
+    fn ticket(&mut self, path: &mut Path) -> u64 {
+        if path.ticket == 0 {
+            self.last += 1;
+            path.ticket = self.last;
+        }
+        path.ticket
+    }
+
+    fn defer(&mut self, path: &mut Path) {
+        let ticket = self.ticket(path);
+        if self.oldest == 0 || self.oldest > ticket {
+            self.oldest = ticket;
+        }
+    }
 }
 
 /// A zone's graph, the pool its searches share and what's left of this tick's budget. Built once at
@@ -257,7 +295,7 @@ pub struct NavStats {
 pub struct Navigation {
     graph: NavGraph,
     search: PathSearch,
-    scratch: Box<[u32; CORRIDOR_POLYGONS]>,
+    queue: Queue,
     budget: u32,
     left: u32,
     stats: NavStats,
@@ -275,20 +313,14 @@ impl Navigation {
     pub fn with_budget(mesh: &ArchivedNavMesh, budget: u32) -> Self {
         let graph = NavGraph::new(mesh);
         let search = PathSearch::new(&graph, budget);
-        Self {
-            graph,
-            search,
-            scratch: Box::new([0; CORRIDOR_POLYGONS]),
-            budget,
-            left: budget,
-            stats: NavStats::default(),
-        }
+        Self { graph, search, queue: Queue::default(), budget, left: budget, stats: NavStats::default() }
     }
 
     /// Its ground polygons reading their heights from `heights` ([`NavGraph::with_ground_heights`]): what a stage
     /// hands in with a terrain zone's field (M6 W12c).
     #[must_use]
     pub fn with_ground_heights(mut self, heights: std::sync::Arc<dyn crate::GroundHeights>) -> Self {
+        self.reset_searches();
         self.graph = self.graph.with_ground_heights(heights);
         self
     }
@@ -306,6 +338,41 @@ impl Navigation {
     /// Refills the budget. Once a tick, ahead of that tick's first [`Self::follow`].
     pub fn begin_tick(&mut self) {
         self.left = self.budget;
+        let queue = &mut self.queue;
+        if queue.turn != 0 {
+            // The reserved path didn't ask last tick.
+            queue.pending = None;
+        }
+        queue.turn = queue.pending.map_or(queue.oldest, |work| work.ticket);
+        queue.oldest = 0;
+    }
+
+    /// Discard queued work when all actors' paths are reset, e.g. on leaving the zone.
+    pub fn reset_searches(&mut self) {
+        self.queue = Queue::default();
+    }
+
+    /// The queue and resumable search at a tick boundary. A tick without contention or
+    /// unfinished work since load keeps the original replay representation.
+    pub fn write_state(&self, write: &mut impl FnMut(&[u8])) {
+        let queue = &self.queue;
+        if queue.last == 0 {
+            return;
+        }
+        for value in [queue.last, queue.turn, queue.oldest] {
+            write(&value.to_le_bytes());
+        }
+        write(&[u8::from(queue.pending.is_some())]);
+        if let Some(work) = queue.pending {
+            write(&work.ticket.to_le_bytes());
+            write(&work.expanded.to_le_bytes());
+            for location in [work.from, work.to] {
+                write(&location.polygon.to_le_bytes());
+                for value in location.position.to_array() {
+                    write(&value.to_le_bytes());
+                }
+            }
+        }
     }
 
     /// Whether a character at `position` could walk straight to `target`, for a brain that wonders
@@ -337,6 +404,7 @@ impl Navigation {
         match self.follow_from(path, here, goal, target, true) {
             Steer::Walk(direction) => Way::Along(direction),
             Steer::Arrived => Way::Arrived,
+            Steer::NoPath if goal.is_some() => Way::Waiting,
             Steer::NoPath => Way::Straight,
         }
     }
@@ -375,19 +443,17 @@ impl Navigation {
                 None => false,
             }
         };
-        if !on_route {
+        if !on_route && path.searched != Searched::Never {
             path.clear();
         }
 
         if path.wants_search(target, goal.map(|goal| goal.polygon))
             && let Some(goal) = goal
         {
-            if self.left < MIN_SEARCH_NODES.min(self.budget) {
-                self.stats.deferred += 1;
-            } else {
-                self.search_for(path, here, goal, target);
-                moved_on = false;
+            if !self.search_for(path, here, goal, target) {
+                return Steer::NoPath;
             }
+            moved_on = false;
         } else if let (Some(goal), true) = (goal, path.route_end() == Some(RouteEnd::Reached))
             && goal.polygon == path.corridor[path.corridor_len as usize - 1]
             && path.goal.distance(goal.position) > REGOAL_DISTANCE
@@ -420,19 +486,49 @@ impl Navigation {
         }
     }
 
-    fn search_for(&mut self, path: &mut Path, here: Location, goal: Location, target: Vec3) {
-        let limit = self.left;
-        let route = self.search.find_within(&self.graph, here, goal, &mut self.scratch[..], limit);
-        self.left -= route.expanded;
-        self.stats.searches += 1;
-        self.stats.expanded += u64::from(route.expanded);
-        self.stats.worst_tick = self.stats.worst_tick.max(self.budget - self.left);
-        if route.end == RouteEnd::OutOfNodes {
-            self.stats.out_of_nodes += 1;
+    fn search_for(&mut self, path: &mut Path, here: Location, goal: Location, target: Vec3) -> bool {
+        let queue = &mut self.queue;
+        if self.left == 0
+            || self.left < MIN_SEARCH_NODES.min(self.budget)
+            || (queue.turn != 0 && queue.turn != path.ticket)
+        {
+            self.stats.deferred += 1;
+            queue.defer(path);
+            return false;
         }
+        queue.turn = 0;
+        let mut work = if let Some(work) = queue.pending.take() {
+            if work.from.polygon != here.polygon || work.to.polygon != goal.polygon {
+                // Displaced, or chasing a different polygon. Rejoin at the back so a
+                // continually moving target can't starve the rest of the queue.
+                path.clear();
+                queue.defer(path);
+                self.stats.deferred += 1;
+                return false;
+            }
+            work
+        } else {
+            self.search.start(here, goal);
+            self.stats.searches += 1;
+            Pending { ticket: path.ticket, from: here, to: goal, expanded: 0 }
+        };
+        let (end, expanded) = self.search.advance(&self.graph, work.to, self.left);
+        self.left -= expanded;
+        self.stats.expanded += u64::from(expanded);
+        self.stats.worst_tick = self.stats.worst_tick.max(self.budget - self.left);
+        if end == RouteEnd::OutOfNodes {
+            self.stats.out_of_nodes += 1;
+            work.ticket = queue.ticket(path);
+            path.clear();
+            path.ticket = work.ticket;
+            work.expanded += u64::from(expanded);
+            queue.pending = Some(work);
+            return false;
+        }
+        path.ticket = 0;
+        let route = self.search.route(work.to, end, expanded, &mut path.corridor);
         path.corridor_len = route.polygons;
         path.truncated = route.truncated;
-        path.corridor[..route.polygons as usize].copy_from_slice(&self.scratch[..route.polygons as usize]);
         path.at = 0;
         path.searched = Searched::Ended(route.end);
         path.searched_for = target;
@@ -442,10 +538,11 @@ impl Navigation {
         path.goal = if arrives {
             goal.position
         } else {
-            let last = self.scratch[route.polygons as usize - 1];
+            let last = path.corridor[route.polygons as usize - 1];
             self.graph.onto_ground(last, self.graph.centre(last))
         };
         path.straighten(&self.graph, here.position);
+        true
     }
 }
 
@@ -534,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn off_the_mesh_or_with_no_route_yet_it_says_straight() {
+    fn off_the_mesh_it_says_straight_but_a_deferred_path_waits() {
         let bytes = walled();
         let mut nav = navigation(&bytes);
         let mut path = Path::new();
@@ -549,7 +646,7 @@ mod tests {
         nav.begin_tick();
         assert!(matches!(nav.way(&mut path, floor(2.5, 2.5), floor(7.5, 2.5)), Way::Along(_)));
         let mut second = Path::new();
-        assert_eq!(nav.way(&mut second, floor(2.5, 3.5), floor(7.5, 2.5)), Way::Straight, "its search waits");
+        assert_eq!(nav.way(&mut second, floor(2.5, 3.5), floor(7.5, 2.5)), Way::Waiting, "its search waits");
         assert_eq!(nav.take_stats().deferred, 1);
     }
 
@@ -745,9 +842,86 @@ mod tests {
         }
     }
 
-    /// A search short of nodes walks what it found and asks again, and gets there.
     #[test]
-    fn a_route_longer_than_a_search_can_afford_is_walked_in_stages() {
+    fn a_detour_away_from_the_goal_finishes_and_leaves_room_for_another_walker() {
+        let wall: Vec<_> = (0..49).map(|x| (x, 1)).collect();
+        let bytes = crate::graph::tests::squares(50, 50, &wall);
+        for order in [[0, 1], [1, 0]] {
+            let mut nav = navigation(&bytes);
+            let mut paths = [Path::new(), Path::new()];
+            for tick in 0..4 {
+                nav.begin_tick();
+                for index in order {
+                    let x = [0.5, 47.5][index];
+                    match nav.way(&mut paths[index], floor(x, 2.5), floor(x, 0.5)) {
+                        Way::Waiting if tick < 3 => {}
+                        Way::Along(direction) => assert!(direction.x > 0.0),
+                        other => panic!("actor {index}, tick {tick}: {other:?}"),
+                    }
+                }
+                assert!(nav.take_stats().expanded <= u64::from(NODES_PER_TICK));
+            }
+            assert_eq!(paths[0].corridor().len(), 101);
+            assert!(paths.iter().all(|path| path.route_end() == Some(RouteEnd::Reached)));
+        }
+    }
+
+    #[test]
+    fn a_cancelled_search_releases_the_pool_and_a_moving_target_yields() {
+        let bytes = strip(100);
+        for cancelled in [false, true] {
+            let mut nav = Navigation::with_budget(NavMesh::read(&bytes).expect("read"), 16);
+            let (mut long, mut short) = (Path::new(), Path::new());
+            for tick in 0..4 {
+                nav.begin_tick();
+                if !cancelled || tick == 0 {
+                    nav.follow(&mut long, at(0.5), at(90.5 + tick as f32));
+                }
+                nav.follow(&mut short, at(0.5), at(5.5));
+                assert!(nav.take_stats().expanded <= 16);
+            }
+            assert_eq!(short.route_end(), Some(RouteEnd::Reached));
+        }
+    }
+
+    #[test]
+    fn an_old_destination_just_around_the_corner_isnt_arrival() {
+        let mut nav = navigation(&crate::graph::tests::squares(4, 2, &[(1, 1), (3, 0)]));
+        let mut path = Path::new();
+        let (old, new) = (floor(2.89, 0.45), floor(3.45, 1.01));
+        assert!(matches!(nav.way(&mut path, floor(0.5, 1.75), old), Way::Along(_)));
+        assert_eq!(nav.line(old, new), Some(false));
+        for _ in 0..60 {
+            nav.begin_tick();
+            assert!(matches!(nav.way(&mut path, old, new), Way::Along(_)));
+        }
+        assert_eq!(nav.take_stats().searches, 2);
+    }
+
+    #[test]
+    fn resumable_work_has_deterministic_state_and_reset_forgets_it() {
+        let state = |nav: &Navigation| {
+            let mut bytes = Vec::new();
+            nav.write_state(&mut |part| bytes.extend_from_slice(part));
+            bytes
+        };
+        let bytes = strip(100);
+        let mut nav = Navigation::with_budget(NavMesh::read(&bytes).expect("read"), 16);
+        let mut path = Path::new();
+        assert!(state(&nav).is_empty());
+        nav.follow(&mut path, at(0.5), at(90.5));
+        let pending = state(&nav);
+        assert_eq!(pending, state(&nav.clone()));
+        nav.begin_tick();
+        nav.follow(&mut path, at(0.5), at(90.5));
+        assert_ne!(pending, state(&nav));
+        nav.reset_searches();
+        assert!(state(&nav).is_empty());
+    }
+
+    /// A search short of nodes resumes until it finds the whole route.
+    #[test]
+    fn a_route_longer_than_a_tick_can_afford_is_searched_in_stages() {
         let bytes = strip(100);
         let mesh = NavMesh::read(&bytes).expect("it reads");
         let mut nav = Navigation::with_budget(mesh, 16);
@@ -758,6 +932,7 @@ mod tests {
             nav.begin_tick();
             match nav.follow(&mut path, position, target) {
                 Steer::Walk(direction) => position += direction * 0.25,
+                Steer::NoPath if position == at(0.5) => {}
                 Steer::Arrived if path.route_end() == Some(RouteEnd::Reached) => break,
                 other => panic!("{other:?} at {position}, {:?}", path.route_end()),
             }
@@ -825,10 +1000,11 @@ mod tests {
         };
         let held = state(&path);
         assert_eq!(held, state(&path.clone()));
-        let changes: [fn(&mut Path); 11] = [
+        let changes: [fn(&mut Path); 12] = [
             |path| path.corridor[0] ^= 1,
             |path| path.corridor_len -= 1,
             |path| path.truncated = !path.truncated,
+            |path| path.ticket = 1,
             |path| path.at += 1,
             |path| path.corners[0].x += 1.0,
             |path| path.corner_count -= 1,

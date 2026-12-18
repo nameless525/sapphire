@@ -1035,6 +1035,9 @@ pub(crate) fn check_entry(
 /// Puts the zone's statics and navmesh where the simulation reads them, and those of the one it was in back
 /// on that one's row. What the simulation started on, which no row holds, stays in the current row's place.
 pub(crate) fn swap_in(world: &mut World, entry: ZoneEntry) {
+    if let Some(mut nav) = world.get_resource_mut::<SimNavigation>() {
+        nav.navigation_mut().reset_searches();
+    }
     world.resource_scope(|world, mut shelf: Mut<'_, ZoneShelf>| {
         let shelf = &mut *shelf;
         let (to, from) = (usize::from(entry.zone.0), shelf.current.map(|id| usize::from(id.0)));

@@ -520,7 +520,7 @@ fn watch(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> Bra
     let metres = (apart.x * apart.x + apart.z * apart.z).sqrt();
     let direction = match seen.way {
         Way::Along(direction) => direction,
-        Way::Arrived => return BrainOutput::default(),
+        Way::Arrived | Way::Waiting => return BrainOutput::default(),
         Way::Straight if metres <= NEAR_POINT => return BrainOutput::default(),
         Way::Straight => Vec3::new(apart.x / metres, 0.0, apart.z / metres),
     };
@@ -552,7 +552,7 @@ fn pace(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> Brai
                 waiting: false,
             };
         }
-        Way::Arrived => {
+        Way::Arrived | Way::Waiting => {
             brain.stick = Stick::CENTER;
             return BrainOutput { face: facing(def, seen), ..BrainOutput::default() };
         }

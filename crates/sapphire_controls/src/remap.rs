@@ -128,11 +128,16 @@ pub fn remappable_bindings(bindings: &InputBindings) -> impl Iterator<Item = (&s
 /// outside: a binding no player remaps ([`remappable`]), a source another device's or one a binding can't
 /// read (a stick), or one the remap screens refuse, a remap's cancel or a press a binding no player remaps
 /// keeps ([`Taken::Kept`]), so no file can take the pause from its buttons or share them. So is a toggle of
-/// an action that isn't a button.
+/// an action that isn't a button. Complete partial swaps as the remap screen does. This also
+/// keeps a new default from sharing a key with a saved binding after an update.
 #[must_use]
 pub fn layered(base: &InputBindings, remapped: &[Remapped], toggled: &[&str]) -> InputBindings {
     let mut bindings = base.clone();
     for remap in remapped {
+        let swap = match taken(&bindings, &remap.binding, &remap.source) {
+            Some(Taken::Swappable { binding, .. }) => Some(binding.to_owned()),
+            _ => None,
+        };
         let found = bindings
             .contexts
             .iter_mut()
@@ -145,9 +150,20 @@ pub fn layered(base: &InputBindings, remapped: &[Remapped], toggled: &[&str]) ->
         };
         match (found, device) {
             (Some(binding), Some(device)) if device.accepts(&remap.source) && !kept(device) => {
-                binding.source = match &remap.source {
+                let source = match &remap.source {
                     Source::Key(key) => Source::Key(Key::from_scancode(key.scancode())),
                     other => other.clone(),
+                };
+                let previous = std::mem::replace(&mut binding.source, source);
+                if let Some(other) = swap
+                    && let Some(displaced) = bindings
+                        .contexts
+                        .iter_mut()
+                        .flat_map(|context| &mut context.bindings)
+                        .find(|binding| binding.name.as_deref() == Some(other.as_str()))
+                {
+                    displaced.source = previous;
+                    tracing::debug!(target: crate::LOG_TARGET, binding=%remap.binding, %other, "swapped saved bindings");
                 }
             }
             (found, device) => {
@@ -271,7 +287,6 @@ pub fn glyph(source: &Source, family: GamepadFamily) -> Cow<'static, str> {
 }
 
 fn key_glyph(key: Key) -> Cow<'static, str> {
-    let debug = format!("{key:?}");
     let named = match key {
         Key::Digit0 => "0",
         Key::Digit1 => "1",
@@ -323,7 +338,7 @@ fn key_glyph(key: Key) -> Cow<'static, str> {
         Key::RightGui => "R Meta",
         Key::Hid(usage) => return Cow::Owned(format!("Key {usage}")),
         // A to Z and F1 to F12 are their own names.
-        _ => return Cow::Owned(debug),
+        _ => return Cow::Owned(format!("{key:?}")),
     };
     Cow::Borrowed(named)
 }
@@ -436,6 +451,22 @@ mod tests {
             assert_eq!(remappable(&base, kept), None, "{kept}");
         }
         assert_eq!(remappable(&base, "resume.keyboard"), None, "not the combat context's");
+    }
+
+    #[test]
+    fn partial_and_complete_swaps_have_one_owner_per_key() {
+        let base = default_bindings().unwrap();
+        let saved = [
+            remap("jump.keyboard", Source::Key(Key::C)),
+            remap("light.keyboard", Source::Key(Key::K)),
+            remap("heavy.keyboard", Source::Key(Key::J)),
+        ];
+        for length in [2, 3] {
+            let map = layered(&base, &saved[..length], &[]);
+            assert_eq!(source_of(&map, "light.keyboard"), Some(&Source::Key(Key::K)));
+            assert_eq!(source_of(&map, "heavy.keyboard"), Some(&Source::Key(Key::J)));
+            assert_eq!(source_of(&map, "jump.keyboard"), Some(&Source::Key(Key::C)));
+        }
     }
 
     #[test]

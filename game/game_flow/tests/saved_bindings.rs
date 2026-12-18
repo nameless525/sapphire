@@ -50,6 +50,7 @@ fn remapped_bindings_survive_a_restart_over_the_games_document() {
     assert_eq!(loaded.value, settings);
     let map = loaded.value.bindings_over(&default_bindings().unwrap());
     assert_eq!(source_of(&map, "dodge.keyboard"), Source::Key(Key::Space));
+    assert_eq!(source_of(&map, "jump.keyboard"), Source::Key(Key::LeftShift));
     assert_eq!(
         source_of(&map, "dodge.gamepad"),
         Source::Pad(PadButton::South),

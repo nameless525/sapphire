@@ -68,7 +68,8 @@
             (
                 name: "party-first-name",
                 parent: "party-first",
-                layout: (padding: (left: 26, right: 6)),
+                layout: (margin: (left: 20), padding: (left: 6, right: 6)),
+                look: (shape: Slice(sprite: Bar, corner: 4), fill: Color((9, 12, 20, 238))),
                 binds: [(to: Shown, path: "has_party_first_name")],
                 text: (
                     key: "character-name-wanderer",
@@ -105,7 +106,8 @@
             (
                 name: "party-second-name",
                 parent: "party-second",
-                layout: (padding: (left: 26, right: 6)),
+                layout: (margin: (left: 20), padding: (left: 6, right: 6)),
+                look: (shape: Slice(sprite: Bar, corner: 4), fill: Color((9, 12, 20, 238))),
                 binds: [(to: Shown, path: "has_party_second_name")],
                 text: (
                     key: "character-name-wanderer",
@@ -142,7 +144,8 @@
             (
                 name: "party-third-name",
                 parent: "party-third",
-                layout: (padding: (left: 26, right: 6)),
+                layout: (margin: (left: 20), padding: (left: 6, right: 6)),
+                look: (shape: Slice(sprite: Bar, corner: 4), fill: Color((9, 12, 20, 238))),
                 binds: [(to: Shown, path: "has_party_third_name")],
                 text: (
                     key: "character-name-wanderer",

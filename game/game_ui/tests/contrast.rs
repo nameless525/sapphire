@@ -449,3 +449,61 @@ fn every_hud_glyph_stands_apart_from_its_disc_over_any_world() {
         }
     }
 }
+
+#[test]
+fn boss_party_and_simultaneous_subtitles_are_sampled_in_both_languages() {
+    let document = document_in("hud", &[content().join("ui")]);
+    for locale in ["en", "ja"] {
+        let mut walk = Walk::new(assets(), locale, false, SIZE, Device::Keyboard);
+        walk.menus.open(MenuScreen::HUD);
+        let hud = walk.menus.model_mut::<HudModel>(MenuScreen::HUD).unwrap();
+        hud.has_enemy = true;
+        hud.names_enemy = false;
+        hud.has_boss = true;
+        hud.boss = "boss-captain".into();
+        hud.has_party = true;
+        hud.follow_names(Some((
+            "character-name-wanderer",
+            [Some("character-name-wanderer"), Some("character-name-aster"), Some("character-name-wren")],
+        )));
+        hud.has_party_second = true;
+        hud.party_second = PARTY_NEXT.into();
+        hud.has_party_third = true;
+        hud.party_third = PARTY_DOWN.into();
+        hud.follow_subtitle(Some("subtitle-swap-in"), Some("speaker-wanderer"));
+        hud.follow_earlier_subtitle(Some("subtitle-perfect-dodge"), Some("speaker-wanderer"));
+        walk.settle();
+        let mut measured = Vec::new();
+        measure(
+            "hud",
+            &document,
+            walk.tree(MenuScreen::HUD),
+            &walk.list,
+            walk.menus.settings().scale(),
+            &mut measured,
+        );
+        for label in [
+            "boss-name",
+            "party-first-name",
+            "party-second-name",
+            "party-third-name",
+            "party-second-text",
+            "party-third-text",
+            "subtitle-earlier-speaker",
+            "subtitle-earlier",
+            "subtitle-speaker",
+            "subtitle-line",
+        ] {
+            let sample = measured
+                .iter()
+                .find(|sample| sample.node == label)
+                .unwrap_or_else(|| panic!("{locale}/{label} was not measured"));
+            assert!(
+                sample.ratio >= sample.bar(),
+                "{locale}/{label} measured {:.2} against {:.2}",
+                sample.ratio,
+                sample.bar()
+            );
+        }
+    }
+}

@@ -37,9 +37,17 @@ use sapphire_assets::cue::SILENCE_DB;
 use sapphire_assets::sound::DecodedSound;
 
 use crate::backend::VoiceParams;
+use crate::kira_backend::INTERNAL_BUFFER_FRAMES;
 use crate::ring::Readable;
 use crate::room_reverb::RoomTap;
 use crate::stream::Stream;
+
+/// One internal block and its interpolation lookahead must fit even when the decoder cannot
+/// refill during that block. Use the same ceiling for the mixer's and the game's playheads.
+pub(crate) fn stream_pitch(pitch: f32, source: u32, output: u32, capacity: usize) -> f32 {
+    let max_step = capacity.saturating_sub(3) / INTERNAL_BUFFER_FRAMES;
+    pitch.min(max_step as f32 * output as f32 / source.max(1) as f32)
+}
 
 /// What an integer sample's full scale is, either way.
 const INTEGER_SCALE: f32 = 32_767.0;
@@ -675,7 +683,7 @@ impl VoiceSound {
             self.owed = if complete { 0 } else { self.owed - dropped };
         }
         // The frames it moves over and the two after the last it reads from: see above.
-        let need = ((frames as f64 * step).ceil() as usize + 3).min(stream.capacity());
+        let need = (frames as f64 * step).ceil() as usize + 3;
         if self.owed > 0 || (!complete && stream.readable().len() < need) {
             if !self.first_fill {
                 stream.underrun();
@@ -688,6 +696,10 @@ impl VoiceSound {
 
     /// What the parameters ask of this buffer, at `rate` frames a second.
     fn ramp(&self, rate: f32) -> Ramp {
+        let mut pitch = self.pitch.value().max(0.0);
+        if let Source::Streamed { stream, .. } = &self.source {
+            pitch = stream_pitch(pitch, self.sample_rate, rate as u32, stream.capacity());
+        }
         let pan = self.pan.value().clamp(-1.0, 1.0);
         let cutoff = self.cutoff_hz.value().min(rate * 0.45);
         Ramp {
@@ -695,7 +707,7 @@ impl VoiceSound {
             // Equal power, as kira's own panning: both sides whole at the centre, and √2 on one side at an end.
             left: (1.0 - pan).sqrt(),
             right: (1.0 + pan).sqrt(),
-            step: f64::from(self.sample_rate) * f64::from(self.pitch.value().max(0.0)) / f64::from(rate),
+            step: f64::from(self.sample_rate) * f64::from(pitch) / f64::from(rate),
             coefficient: 1.0 - (-std::f32::consts::TAU * cutoff / rate).exp(),
             send: if self.send_db.value() > SILENCE_DB {
                 Decibels(self.send_db.value()).as_amplitude()
@@ -1257,6 +1269,33 @@ mod tests {
             }
             assert_eq!(streams.stats().underruns, 0);
         }
+    }
+
+    #[test]
+    fn a_stacked_pitch_never_reads_beyond_the_ring_and_counts_a_late_refill() {
+        let sound = cooked("third_party/kenney_impact_sounds/Audio/impactBell_heavy_001.ogg");
+        let storage = Arc::new(SoundStorage::new(&sound.decode().unwrap()));
+        let frames = storage.frames();
+        let region = LoopRegion { start: 0, end: frames };
+        let streams = crate::stream::Streams::start(None);
+        let stream = streams.open(&sound, 0, Some(region)).expect("a free ring");
+        let limit = stream_pitch(256.0, sound.sample_rate, RATE, stream.capacity());
+        let settings = |pitch| VoiceSettings {
+            looped: Some(region),
+            ..VoiceSettings::once(VoiceParams { pitch, ..VoiceParams::NEUTRAL }, false)
+        };
+        let (mut whole, _) = play(&storage, settings(limit));
+        let source = Source::Streamed { stream, sample_rate: sound.sample_rate, frames };
+        let Ok((mut streamed, _)) = Voice { source, settings: settings(256.0), room: None }.into_sound();
+        let info = MockInfoBuilder::new().build();
+        assert!(streams.settle());
+        streams.hold(true);
+        assert_eq!(render(&mut *streamed, BUFFER, &info), render(&mut *whole, BUFFER, &info));
+        assert!(render(&mut *streamed, BUFFER, &info).iter().all(|&frame| frame == Frame::ZERO));
+        assert_eq!(streams.stats().underruns, 1);
+        streams.hold(false);
+        assert!(streams.settle());
+        assert_eq!(render(&mut *streamed, BUFFER, &info), render(&mut *whole, BUFFER, &info));
     }
 
     /// M6 U8a: a streamed voice plays a whole one's samples round a loop region that starts part way into its

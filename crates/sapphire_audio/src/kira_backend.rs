@@ -64,7 +64,7 @@ use crate::system::MAX_SLOTS;
 use crate::voice_sound::{LoopRegion, SoundStorage, Source, Start, Voice, VoiceHandle, VoiceSettings};
 
 /// Frames between the mixer's parameter updates: kira's default, about 3 ms.
-const INTERNAL_BUFFER_FRAMES: usize = 128;
+pub(crate) const INTERNAL_BUFFER_FRAMES: usize = 128;
 
 /// How long a voice takes to reach new parameters: enough to hide the steps of a frame's updates.
 const VOICE_TWEEN: Duration = Duration::from_millis(30);

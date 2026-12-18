@@ -483,6 +483,8 @@ fn only_clips_the_stock_program_plays_are_protected() {
     let out = cooked.out();
     let release = publish(&cooked.packs(), &out, &options(1), &[key(7)]).unwrap();
     assert!(!release.manifest.file(fixed::FILE).unwrap().patchable);
+    let record = fs::read_to_string(cooked.packs().join(fixed::FILE)).unwrap();
+    assert!(unhex(&record).is_some());
     cook(false, true);
     let patch = |version| ReleaseOptions {
         patch_from: Some(out.join(format!("manifests/{}.smanifest", version - 1))),

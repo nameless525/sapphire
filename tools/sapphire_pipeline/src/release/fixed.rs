@@ -117,7 +117,9 @@ pub(super) fn record(packs: &Path, released: &[ReleasedPack], writing: bool) -> 
         }
         tables.push((path, toc));
     }
-    let digest = fingerprint(&tables)?;
+    // Standalone manifest files must be valid UTF-8. Compare the canonical spelling
+    // as bytes so a new cook can also repair a corrupt previous record.
+    let digest = fingerprint(&tables)?.map(|hash| super::hex(&hash).into_bytes());
     let path = packs.join(FILE);
     let io_error = |source| ReleaseError::Io { path: path.clone(), source };
     let current = match fs::read(&path) {
@@ -125,12 +127,12 @@ pub(super) fn record(packs: &Path, released: &[ReleasedPack], writing: bool) -> 
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(io_error(error)),
     };
-    if current.as_deref() != digest.as_ref().map(|hash| hash.as_slice()) {
+    if current != digest {
         if !writing {
             return Err(ReleaseError::Stale { path });
         }
-        match digest {
-            Some(bytes) => meta::replace_file(&path, &bytes).map_err(io_error)?,
+        match &digest {
+            Some(bytes) => meta::replace_file(&path, bytes).map_err(io_error)?,
             None => fs::remove_file(&path).map_err(io_error)?,
         }
     }

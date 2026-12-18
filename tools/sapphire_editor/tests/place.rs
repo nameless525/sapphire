@@ -440,6 +440,9 @@ fn a_recorded_placement_replays_to_the_same_bytes() {
 
 #[test]
 fn where_used_rechecks_an_externally_published_index() {
+    use sapphire_editor::browse::INDEX_VERSION;
+    use serde_json::json;
+
     let dir = TestDir::new("external_index");
     let path = dir.write("user.colliders.ron", COLLIDERS);
     let mut editor = editor_on(&dir.0, &path);
@@ -448,17 +451,22 @@ fn where_used_rechecks_an_externally_published_index() {
     let query = Command::WhereUsed(requested);
     editor.run(query.clone()).expect("no index yet");
     assert!(editor.where_used().expect("listed").missing_index.is_some());
-    let published = r#"{"version":1,"assets":{"REQUEST":{"kind":"texture","pack":"a","source":"a","output":"a","used_by":["BY"]}}}"#
-        .replace("REQUEST", PREFAB).replace("BY", &by.to_string());
-    let index = dir.write("loose/no cook here/index.json", &published);
+    let published = json!({
+        "version": INDEX_VERSION,
+        "assets": { (PREFAB): { "kind": "texture", "pack": "a", "source": "a", "output": "a", "used_by": [by] } }
+    });
+    let index = dir.write("loose/no cook here/index.json", &published.to_string());
     editor.run(query.clone()).expect("published");
     let listed = editor.where_used().expect("listed");
-    assert!(listed.missing_index.is_none());
+    assert!(listed.missing_index.is_none(), "{:?}", listed.missing_index);
     assert_eq!(listed.users.len(), 1);
     assert_eq!(listed.users[0].path, path);
-    fs::write(&index, r#"{"version":1,"assets":{}}"#).expect("removed use");
+    let empty = json!({ "version": INDEX_VERSION, "assets": {} });
+    fs::write(&index, empty.to_string()).expect("removed use");
     editor.run(query.clone()).expect("new index");
-    assert!(editor.where_used().expect("listed").users.is_empty());
+    let listed = editor.where_used().expect("listed");
+    assert!(listed.missing_index.is_none(), "{:?}", listed.missing_index);
+    assert!(listed.users.is_empty());
     fs::write(&index, "{").expect("incomplete");
     editor.run(query).expect("sources only");
     assert!(editor.where_used().expect("listed").missing_index.is_some());

@@ -6752,6 +6752,8 @@ mod foliage {
     fn a_ramps_wearer_follows_an_externally_published_index() {
         use sapphire_assets::AssetId;
         use sapphire_document::identity::{sidecar_path, sidecar_text};
+        use sapphire_editor::browse::INDEX_VERSION;
+        use serde_json::json;
 
         let dir = TestDir::new("external_ramp");
         let grove = Grove::new(&dir.0);
@@ -6770,11 +6772,21 @@ mod foliage {
         assert!(editor.viewport_frame().look.is_none());
         for mesh in [2, 3] {
             let asset = id(mesh);
+            let index = json!({
+                "version": INDEX_VERSION,
+                "assets": {
+                    (ramp.to_string()): {
+                        "kind": "texture", "source": "character.ramp.ron", "output": "r.ktx2",
+                        "pack": "grove", "used_by": [asset]
+                    },
+                    (asset.to_string()): {
+                        "kind": "mesh", "source": "hero.mesh", "output": "m.mesh",
+                        "pack": "grove", "uses": [ramp]
+                    }
+                }
+            });
             // Change the length too, even on a filesystem with coarse modification times.
-            dir.write("loose/cook/index.json", &format!(r#"{{"version":1,"assets":{{
-                "{ramp}":{{"kind":"texture","source":"character.ramp.ron","output":"r.ktx2","pack":"grove","used_by":["{asset}"]}},
-                "{asset}":{{"kind":"mesh","source":"hero.mesh","output":"m.mesh","pack":"grove","uses":["{ramp}"]}}
-            }}}}{}"#, " ".repeat(usize::from(mesh))));
+            dir.write("loose/cook/index.json", &format!("{index}{}", " ".repeat(usize::from(mesh))));
             editor.poll(5.0 * f64::from(mesh));
             assert_eq!(editor.viewport_frame().look.expect("wearer").character, id(mesh + 10));
         }

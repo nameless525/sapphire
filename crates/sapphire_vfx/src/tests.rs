@@ -1940,3 +1940,27 @@ fn a_stateless_burst_releases_its_place_after_one_life() {
         assert!(frame_of(&mut world).stateless.is_empty());
     }
 }
+
+#[test]
+fn a_blade_takes_a_whole_stretch_in_start_order_even_after_slot_reuse() {
+    for room in [4, 5] {
+        let budget = VfxBudget { max_ribbon_points: room, trail_subdivisions: 4, ..VfxBudget::DESKTOP_LOW };
+        let mut world = world_of(vec![trail(32)], budget);
+        let play = |world: &mut VfxWorld| world.spawn(EffectId(0), OwnerId(1), Placement::default()).unwrap();
+        let retired = play(&mut world);
+        let first = play(&mut world);
+        world.end(retired);
+        let second = play(&mut world);
+        for x in [0.0, 1.0] {
+            world.advance(&ALL_RUN);
+            for (handle, z) in [(first, 1.0), (second, 2.0)] {
+                world.sample_trail(handle, Vec3::new(x, 0.0, z), Vec3::new(x, 1.0, z), 0.0);
+            }
+        }
+        let frame = frame_of(&mut world);
+        let drawn = if room == 4 { 0 } else { 5 };
+        assert_eq!(frame.ribbon_points.len(), drawn);
+        assert_eq!(frame.stats.dropped_ribbon_points, (10 - drawn) as u64);
+        assert!(frame.ribbon_points.iter().all(|point| point.base.z == 1.0));
+    }
+}

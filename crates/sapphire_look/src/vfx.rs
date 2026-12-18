@@ -440,8 +440,10 @@ impl VfxBound {
     /// Grows it to hold `point`'s rails: a ribbon's strip joins its points' rails, so it lies inside their box. A point
     /// facing the camera (M6 N6) holds the ball of its half width round its `base`, wherever its rails turn.
     pub fn hold_ribbon_point(&mut self, point: &VfxRibbonPoint) {
-        if point.base.is_finite() && point.tip.is_finite() {
-            self.hold(point.base, point.half_width.max(0.0));
+        if point.faces_camera() {
+            self.hold(point.base, point.half_width);
+        } else if point.base.is_finite() && point.tip.is_finite() {
+            self.hold(point.base, 0.0);
             self.hold(point.tip, 0.0);
         }
     }
@@ -984,6 +986,11 @@ mod tests {
         frame.effects.push(VfxBound::EMPTY);
         frame.bound_effects();
         let bound = frame.effects[0];
+        for tip in [Vec3::ZERO, Vec3::NAN] {
+            let mut other = VfxBound::EMPTY;
+            other.hold_ribbon_point(&VfxRibbonPoint { tip, ..point });
+            assert_eq!(bound, other);
+        }
         for eye in [Vec3::new(0.0, 0.0, 10.0), Vec3::new(10.0, 4.0, -2.0), Vec3::new(1.0, 30.0, 3.0)] {
             for along in [Vec3::X, Vec3::new(0.3, 1.0, -0.2)] {
                 let railed = point.railed(along, eye);

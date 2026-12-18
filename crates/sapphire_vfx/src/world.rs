@@ -1651,7 +1651,9 @@ impl VfxWorld {
         frame.mesh_particles.extend(mesh_writes.iter().map(|&(_, _, mesh)| mesh));
         frame.owners.mesh_particles.extend(mesh_writes.drain(..).map(|(drawn, _, _)| drawn));
         let mut ribbons = 0;
-        for slot in self.slots.iter().filter(|slot| slot.live) {
+        // A blade that started earlier has priority, even when a newer one reused a lower slot.
+        for &index in &self.by_age {
+            let slot = &self.slots[usize::from(index)];
             let Some(trail) = slot.trail else { continue };
             let Some(desc) = self.library.effect(EffectId(slot.effect)).and_then(|e| e.trail.as_ref()) else {
                 continue;
@@ -2823,7 +2825,7 @@ fn write_ribbon(
     let subdivisions = budget.trail_subdivisions.max(1) as usize;
     let wanted = stretches * subdivisions + 1;
     let room = (budget.max_ribbon_points as usize).saturating_sub(points.len() - first);
-    if room < 2 {
+    if room <= subdivisions {
         *dropped += wanted as u64;
         return false;
     }

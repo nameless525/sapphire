@@ -1397,6 +1397,12 @@ fn a_grapple_anchor_inside_a_collider_is_refused() {
     tree.cook();
 
     tree.write_at(&zone, zone_text(&anchored("(5.0, 0.5, 5.0)")).as_bytes());
+    let groups = |groups: &str| {
+        block_colliders(5.0).replace(r#"name: "block","#, &format!(r#"name: "block", groups: [{groups}],"#))
+    };
+    tree.write_at(&colliders, groups("CameraBlocker").as_bytes());
+    tree.cook();
+    tree.write_at(&colliders, groups("CameraBlocker, World").as_bytes());
     let text = chain(&tree.try_cook(false).expect_err("an anchor in the block"));
     for said in ["`anchors[0].position`", "anchor `post`", "collider `block`"] {
         assert!(text.contains(said), "`{text}` must say {said}");
@@ -2809,6 +2815,33 @@ fn trunks_of(set: &ColliderSet) -> Vec<(String, [f32; 3], f32)> {
             (collider.name.clone(), [x, y - half_height, z], radius)
         })
         .collect()
+}
+
+#[test]
+fn grapple_anchors_follow_generated_trunks_even_without_navigation() {
+    for data in [placements(), grove_navigation()] {
+        let (tree, _, foliage) = foliage_tree("anchor_trunk", &data);
+        let wide = trunked_grove();
+        tree.write_at(&foliage, wide.as_bytes());
+        let report = tree.cook();
+        let joined = read_aligned(&by_id(&report, trunks_id()).output);
+        let (name, [x, y, z], radius) = trunks_of(&ColliderSet::from_cooked(&joined).unwrap()).remove(0);
+        let anchor = format!(
+            r#"anchors: [(name: "post", position: ({:?}, {:?}, {z:?}), reach: 6.0)],"#,
+            x + radius * 0.75,
+            y + 1.0
+        );
+        tree.write_at(
+            &tree.content().join("town.zone.ron"),
+            foliage_zone(&format!("{data} {anchor}")).as_bytes(),
+        );
+        let narrow = wide.replace("radius: 0.3, height: 4.0", "radius: 0.1, height: 4.0");
+        tree.write_at(&foliage, narrow.as_bytes());
+        tree.cook();
+        tree.write_at(&foliage, wide.as_bytes());
+        let error = chain(&tree.try_cook(false).expect_err("wider trunk reaches anchor"));
+        assert!(error.contains("anchors[0].position") && error.contains(&name), "{error}");
+    }
 }
 
 /// A zone whose foliage has trunks names its own collider set, the document's and a capsule a tree, and moves

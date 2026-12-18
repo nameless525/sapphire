@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 
 use glam::{Mat4, Quat, Vec3};
-use sapphire_colliders::{ColliderSet, CookedShape};
+use sapphire_colliders::{ColliderSet, CookedShape, Group};
 use sapphire_math::det;
 
 use super::{ZoneCookError, ZonePlan, placement_transform};
@@ -61,7 +61,7 @@ pub fn surfaces(plan: &ZonePlan, colliders: &[u8]) -> Result<(), ZoneCookError> 
     Ok(())
 }
 
-/// Finds no grapple anchor of the zone's (M6 A18) inside one of its cooked colliders, or fails on the first that
+/// Finds no grapple anchor of the zone's (M6 A18) inside a cooked World collider, or fails on the first that
 /// is, by the anchor's field and the collider's name: an anchor inside a wall is one no line reaches, which the
 /// simulation would refuse on every press, unseen. A point on a collider's face is outside it, so an anchor on a
 /// beam's underside cooks. A mesh collider has no inside, so nothing is held to one.
@@ -72,6 +72,9 @@ pub fn anchors(plan: &ZonePlan, colliders: &[u8]) -> Result<(), ZoneCookError> {
     for (index, anchor) in document.anchors.iter().enumerate() {
         let position = Vec3::from(anchor.position);
         for collider in &set.colliders {
+            if collider.memberships & Group::World.mask().bits() == 0 {
+                continue;
+            }
             let volume = Volume {
                 center: Vec3::from(collider.position),
                 rotation: Quat::from_array(collider.rotation),

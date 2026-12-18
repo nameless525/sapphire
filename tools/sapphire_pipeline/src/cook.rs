@@ -4358,14 +4358,25 @@ fn cook_ambient(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> 
     Ok(ambient.to_cooked().map_err(error)?.into_vec())
 }
 
+/// The solid geometry the simulation loads, including generated trunks when present.
+fn simulation_colliders(
+    path: &Path,
+    assets: &Assets<'_>,
+) -> Result<Option<sapphire_serialize::cooked::AlignedVec<16>>, CookError> {
+    let plan = &assets.zones[path];
+    match plan.trunks_id() {
+        Some(id) => {
+            cooked_part(path, id, "colliders", "the zone's colliders with its trunks", assets).map(Some)
+        }
+        None => plan.document().colliders.map(|_| zone_colliders(path, assets)).transpose(),
+    }
+}
+
 /// A zone's navmesh, from the cooked colliders its simulation reads, its trunks' with them if it has any, and
 /// its terrain, if it has one (M6 W12c).
 fn cook_navigation(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
     let plan = &assets.zones[path];
-    let bytes = match plan.trunks_id() {
-        Some(id) => Some(cooked_part(path, id, "colliders", "the zone's colliders with its trunks", assets)?),
-        None => plan.document().colliders.map(|_| zone_colliders(path, assets)).transpose()?,
-    };
+    let bytes = simulation_colliders(path, assets)?;
     zone::cook_navigation(plan, bytes.as_deref(), assets.cache).map_err(plan_error(path, plan))
 }
 
@@ -4478,8 +4489,7 @@ fn zone_colliders(
 /// what names a collider is held to it.
 fn cook_zone(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
     let plan = &assets.zones[path];
-    let reads_colliders =
-        plan.has_claims() || plan.has_rivers() || plan.has_surface_rows() || plan.has_anchors();
+    let reads_colliders = plan.has_claims() || plan.has_rivers() || plan.has_surface_rows();
     let colliders = (reads_colliders && plan.document().colliders.is_some())
         .then(|| zone_colliders(path, assets))
         .transpose()?;
@@ -4492,9 +4502,16 @@ fn cook_zone(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
             colliders.as_deref().expect("a document whose surfaces name a collider names `colliders`");
         zone::claims::surfaces(plan, colliders).map_err(plan_error(path, plan))?;
     }
-    // No grapple anchor inside a collider (M6 A18), when the zone names its colliders.
-    if let Some(colliders) = colliders.as_deref().filter(|_| plan.has_anchors()) {
-        zone::claims::anchors(plan, colliders).map_err(plan_error(path, plan))?;
+    // Grapple rays meet the simulation's solids. Claims and river beds still use authored colliders.
+    if plan.has_anchors() {
+        let joined = if plan.trunks_id().is_some() || colliders.is_none() {
+            simulation_colliders(path, assets)?
+        } else {
+            None
+        };
+        if let Some(set) = joined.as_deref().or(colliders.as_deref()) {
+            zone::claims::anchors(plan, set).map_err(plan_error(path, plan))?;
+        }
     }
     let rivers = plan.cook_rivers(colliders.as_deref()).map_err(plan_error(path, plan))?;
     proxies_fit(path, assets)?;
@@ -6055,10 +6072,14 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
     if let Some(hash) = plan.foliage_recipe() {
         dependencies.push(Dependency::File { path: "#foliage plan".to_owned(), hash });
     }
-    // What names a collider is held to it as the `.szone` cooks, a river's rapids read them (M6 H3a) and the
-    // surfaces' rows must name them (M6 A6) and its grapple anchors stay out of them (M6 A18), so a collider moved
-    // or renamed cooks it again.
-    let reads_colliders = (plan.has_rivers() || plan.has_anchors()) && document.colliders.is_some();
+    // Grapple checks depend on the joined set even in a zone with no navigation.
+    if plan.has_anchors()
+        && let Some(id) = plan.trunks_id()
+    {
+        dependencies.push(cooked_bytes(id, "colliders".to_owned(), "the zone's colliders with its trunks")?);
+    }
+    let reads_colliders = (plan.has_rivers() || (plan.has_anchors() && plan.trunks_id().is_none()))
+        && document.colliders.is_some();
     if plan.has_claims() || plan.has_surface_rows() || reads_colliders {
         let id = document.colliders.expect("a document that names a collider names `colliders`");
         dependencies.push(cooked_key(id, "colliders".to_owned(), "a collider document")?);

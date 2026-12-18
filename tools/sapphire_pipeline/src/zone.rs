@@ -304,7 +304,8 @@ pub const IMPORTER: Stage = Stage { name: "zone document", version: 2 };
 /// The `.szone` writer. Bump the version whenever it changes output for the same document and cells.
 /// 2: M6 H2, the sea names its coast's `.swater`.
 /// 3: floater bounds include tilt about the instance anchor.
-pub const COOKER: Stage = Stage { name: "szone", version: 3 };
+/// 4: check grapple anchors against the simulation colliders.
+pub const COOKER: Stage = Stage { name: "szone", version: 4 };
 
 /// What merges a cell's placed prefabs into one mesh and simplifies its levels: carries the assembly
 /// importer's version, as that makes the triangles. Bump the top whenever merging or a cell's levels

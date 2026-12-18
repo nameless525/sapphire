@@ -837,6 +837,10 @@ impl Editor {
             self.refuse(format!("the journal no longer offers {key}"));
             return;
         };
+        if let Err(error) = offer.check_file() {
+            self.refuse(error.to_string());
+            return;
+        }
         if !self.take_typed() {
             self.refuse("nothing's taken back until what's being typed is fixed or dropped");
             return;

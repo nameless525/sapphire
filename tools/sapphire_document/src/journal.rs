@@ -391,21 +391,34 @@ pub struct Offer {
 }
 
 impl Offer {
-    fn read(session: &Path, file: &Path) -> Result<(Self, Vec<String>), String> {
+    fn read(file: &Path) -> Result<(Self, Vec<String>), String> {
         let bytes = fs::read(file).map_err(|error| error.to_string())?;
         let (entry, passed_over) = JournalEntry::read_bytes(&bytes)?;
+        let key = Self::key_for(file, &bytes);
+        let modified = fs::metadata(file).and_then(|m| m.modified()).ok();
+        Ok((Self { entry, key, modified, file: file.to_owned() }, passed_over))
+    }
+
+    fn key_for(file: &Path, bytes: &[u8]) -> String {
         // Session names can be reused. Bind the choice to the file name and its contents too,
         // so replaying an old discard can't delete a later edit. Never use a script key as a path.
-        let name = session.file_name().unwrap_or_default();
+        let name = file.parent().and_then(Path::file_name).unwrap_or_default();
         let mut hash = blake3::Hasher::new();
         hash.update(name.as_encoded_bytes());
         hash.update(&[0]);
         hash.update(file.file_name().unwrap_or_default().as_encoded_bytes());
         hash.update(&[0]);
-        hash.update(&bytes);
-        let key = format!("{}:{}", name.to_string_lossy(), hash.finalize().to_hex());
-        let modified = fs::metadata(file).and_then(|m| m.modified()).ok();
-        Ok((Self { entry, key, modified, file: file.to_owned() }, passed_over))
+        hash.update(bytes);
+        format!("{}:{}", name.to_string_lossy(), hash.finalize().to_hex())
+    }
+
+    /// The lock coordinates editors, but someone may have replaced the entry by hand
+    /// since it was listed. Check again before acting on this choice.
+    pub fn check_file(&self) -> io::Result<()> {
+        if Self::key_for(&self.file, &fs::read(&self.file)?) != self.key {
+            return Err(io::Error::other(format!("{} changed since it was offered", self.file.display())));
+        }
+        Ok(())
     }
 
     /// A binary document's bytes, from the file beside its entry, if they have the hash the entry holds.
@@ -588,7 +601,7 @@ impl Journal {
             return;
         }
         for file in entries_in(session) {
-            match Offer::read(session, &file) {
+            match Offer::read(&file) {
                 Ok((offer, passed_over)) => {
                     let named = passed_over.into_iter().map(|why| format!("{}: {why}", file.display()));
                     self.unreadable.extend(named);
@@ -662,11 +675,21 @@ impl Journal {
         let Some(at) = self.offers.iter().position(|offer| offer.key == key) else {
             return Ok(false);
         };
-        let files = [Some(self.offers[at].file.clone()), self.offers[at].bytes_file()];
-        for file in files.iter().flatten() {
-            remove_if_present(file)?;
+        let offer = &self.offers[at];
+        let payload = offer.bytes_file();
+        if payload.is_some() {
+            offer.bytes().map_err(io::Error::other)?;
         }
+        offer.check_file()?;
+        fs::remove_file(&offer.file)?;
         let offer = self.offers.remove(at);
+        // The descriptor is gone. Any unreferenced payload we can't unlink goes with its
+        // session when the last offer retires. Never queue a retry after releasing the lock.
+        if let Some(file) = payload
+            && !self.offers.iter().any(|other| other.bytes_file().as_ref() == Some(&file))
+        {
+            let _ = fs::remove_file(file);
+        }
         if let Some(session) = offer.file.parent() {
             self.let_go_of_ended(session);
         }

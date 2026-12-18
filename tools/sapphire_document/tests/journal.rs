@@ -1111,3 +1111,26 @@ fn a_binary_payload_waits_for_its_descriptor_and_survives_reuse() {
         }
     }
 }
+
+#[test]
+fn an_offer_cannot_remove_a_replacement_at_the_same_name() {
+    let dir = TestDir::new("stale_offer");
+    let (path, mut set, id) = open_tile(&dir, "tile.testtile", 1);
+    stamp(&mut set, id, 5);
+    let mut first = dir.journal();
+    assert!(first.write(&set).is_empty());
+    let file = the_entry_file(&first);
+    let payload = first.session().join(the_entry(&first).bytes_file_name().expect("payload"));
+    drop(first);
+    let mut next = dir.journal();
+    let key = next.offer(&path).expect("offer").key.clone();
+    for changed in [&file, &payload] {
+        let original = fs::read(changed).expect("original");
+        fs::write(changed, "different").expect("replace");
+        next.forget_offer(&key).expect_err("the selection is stale");
+        assert_eq!(fs::read(changed).expect("preserved"), b"different");
+        fs::write(changed, original).expect("restore");
+    }
+    assert!(next.forget_offer(&key).expect("same offer"));
+    assert!(!file.exists() && !payload.exists());
+}

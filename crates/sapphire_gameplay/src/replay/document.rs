@@ -127,7 +127,7 @@ fn invalid(field: impl Into<String>, problem: impl Into<String>) -> ScenarioErro
 }
 
 /// The ID in the sidecar beside `document`. A sidecar's importer is the cooker's business, so this reads the
-/// one line and nothing else of it.
+/// identity and ignores the importer fields.
 pub fn id_of(document: &str) -> Result<AssetId, ScenarioError> {
     let path = format!("{document}.meta");
     id_in(named(&path)?, &path)
@@ -154,9 +154,17 @@ pub fn encounter_path(id: AssetId) -> Option<&'static str> {
 
 /// The ID in a sidecar's `text`, from `path`.
 pub(super) fn id_in(text: &str, path: &str) -> Result<AssetId, ScenarioError> {
-    let id = text.split("id:").nth(1).and_then(|rest| rest.split('"').nth(1));
-    let id = id.ok_or_else(|| invalid(path, "it has no `id`"))?;
-    id.parse().map_err(|_| invalid(path, format!("`{id}` isn't an ID")))
+    #[derive(serde::Deserialize)]
+    struct Sidecar {
+        data: Identity,
+    }
+    #[derive(serde::Deserialize)]
+    struct Identity {
+        id: AssetId,
+    }
+    sapphire_serialize::ron::from_str::<Sidecar>(text)
+        .map(|meta| meta.data.id)
+        .map_err(|error| invalid(path, error.to_string()))
 }
 
 /// The pack of the zone whose sidecar holds `id`, as a cook names it, among the zones this build holds.
@@ -1080,6 +1088,16 @@ mod tests {
 
     /// The zones code builds, as the replay runner hands them over: the benchmark district and nature zone.
     const ZONES: ZoneBuilders = sapphire_synthetic_zone::ZONES;
+
+    #[test]
+    fn only_an_actual_sidecar_id_names_an_asset() {
+        let text = r#"// id: "00000000-0000-0000-0000-000000000000"
+            (version: 1, data: (importer: "id: ignored", id: "6f8a81b6-29c4-485f-b161-847b001d561f"))"#;
+        assert_eq!(
+            id_in(text, "sidecar").unwrap(),
+            AssetId::from_text("6f8a81b6-29c4-485f-b161-847b001d561f")
+        );
+    }
 
     #[test]
     fn the_ward_characters_attack_and_skill_match_the_help_screen() {

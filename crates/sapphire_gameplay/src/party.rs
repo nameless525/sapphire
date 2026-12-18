@@ -108,7 +108,7 @@ use crate::resolve::{Fighter, counter_scale};
 use crate::targeting::SoftLock;
 
 /// How many members a party can have.
-pub const PARTY_SLOTS: usize = 3;
+pub use sapphire_scenario::PARTY_SLOTS;
 
 /// The intent a member's set names for the swap button: a press of it is what `settle_swaps` reads.
 pub const SWAP_INTENT: Name = Name::new("swap");

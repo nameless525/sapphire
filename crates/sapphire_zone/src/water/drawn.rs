@@ -232,6 +232,9 @@ impl ArchivedWaterMesh {
         let native3 = |values: &rkyv::Archived<[f32; 3]>| values.each_ref().map(|value| value.to_native());
         let (min, max) = (native3(&self.bounds_min), native3(&self.bounds_max));
         check_position(min).and_then(|()| check_position(max)).map_err(invalid)?;
+        if (0..3).any(|axis| min[axis] > max[axis]) {
+            return Err(invalid("its bounds are inverted".to_owned()));
+        }
         for (index, vertex) in self.vertices.iter().enumerate() {
             let position = native3(&vertex.position);
             let uv = vertex.uv.each_ref().map(|value| value.to_native());

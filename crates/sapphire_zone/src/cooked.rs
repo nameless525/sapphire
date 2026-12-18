@@ -1193,7 +1193,7 @@ impl ArchivedZone {
                     return Err(invalid("it has a river's reading, and isn't a river".to_owned()));
                 };
                 river
-                    .validate(points.len())
+                    .validate_points(points)
                     .map_err(|problem| crate::water::river::invalid(&volume.name, problem))?;
             }
         }
@@ -2991,9 +2991,21 @@ mod tests {
                 width: [2.0, 3.0],
             });
         };
+        refused(&falling, "fall flag disagrees");
         let mut fall = read.clone();
         falling(&mut fall);
+        let WaterShape::River { points } = &mut fall.simulation.water[brook].shape else { unreachable!() };
+        points[0].at[1] = 30.0;
+        reading(&mut fall, brook).falls[0].lip[1] = 30.0;
         Zone::read(&fall.to_cooked().expect("write")).expect("a whole fall reads");
+        let mut uphill = read.clone();
+        let WaterShape::River { points } = &mut uphill.simulation.water[brook].shape else { unreachable!() };
+        points[1].at[1] = 30.0;
+        Zone::read(&uphill.to_cooked().expect("write")).expect("uphill without a fall");
+        falling(&mut uphill);
+        reading(&mut uphill, brook).falls[0].foot[1] = 30.0;
+        let message = Zone::read(&uphill.to_cooked().expect("write")).expect_err("uphill fall").to_string();
+        assert!(message.contains("fall flag disagrees"), "{message}");
         let elsewhere = |zone: &mut Zone| {
             falling(zone);
             reading(zone, brook).falls[0].along[1] = 30.0;

@@ -834,3 +834,27 @@ fn only_rivers_can_receive_river_data() {
         assert!(zone.cook(geometry).unwrap_err().to_string().contains(name));
     }
 }
+
+#[test]
+fn a_flat_ocean_band_requires_ordered_bounds_even_without_vertices() {
+    let mut mesh = WaterMesh {
+        body: 1,
+        kind: WaterKind::Ocean,
+        vertices: vec![],
+        indices: vec![],
+        bounds_min: [0.0; 3],
+        bounds_max: [1.0, 0.0, 1.0],
+        info: InfoTexture {
+            origin: [0.0; 2],
+            texel: 1.0,
+            width: 1,
+            height: 1,
+            flow_scale: 0.0,
+            texels: vec![drawn::texel(0.0, 0.0, [0.0; 2])],
+        },
+    };
+    WaterMesh::read(&mesh.to_cooked().expect("writes")).expect("a level sea");
+    mesh.bounds_min[0] = 2.0;
+    let message = WaterMesh::read(&mesh.to_cooked().expect("writes")).expect_err("inverted").to_string();
+    assert!(message.contains("bounds"), "{message}");
+}

@@ -4,12 +4,13 @@
 //! A volume is a [`ZoneShape`] about its position naming a look: a partial day, a `TodTimeline` document keying
 //! only the groups the place changes (its fog, ambient, shadow tint, exposure), by its path from this document's
 //! directory, as `day` is. Never `grade`, which the cook refuses: post blends two grades, a day holds two between
-//! its keys, and a volume's third would jump in and out at its edge. Volumes of one priority apply in the
-//! document's order. It's a biome preset many zones share (`content/looks/biomes/`: a cave, a
+//! its keys, and a volume's third would jump in and out at its edge. The cook stores volumes in ID order.
+//! A look can be a biome preset many zones share (`content/looks/biomes/`: a cave, a
 //! warm interior, a forest's haze) or a look of the zone's own. Inside its shape the look lies over the day and
 //! the weather's state at `strength`, and fades out over `blend` metres around it, by the camera's distance from
-//! the shape; volumes apply from the lowest `priority` up, and of equals by ID, each over what the ones before it
-//! left; a cutscene and the tool lie over them all (m6-plan §3, "Atmosphere and exposure").
+//! the shape. Volumes apply from the lowest `priority` up. At equal priority they blend in document
+//! order, each over the previous result. A cutscene and the tool lie over them all
+//! (m6-plan §3, "Atmosphere and exposure").
 //!
 //! ```ron
 //! volumes: [

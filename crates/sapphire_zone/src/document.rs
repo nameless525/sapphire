@@ -86,8 +86,8 @@
 //! is the name's hash ([`Name`]), which no other entry's addition or order can change, so a replay and
 //! a save can name it. A placement, an instance, a light, an atmosphere volume, a wind volume or a placed effect has
 //! an `id` instead (M6 T8a, version 2): unique across those lists, made on insert, what an editor selects it by however the
-//! lists shift. The cook never reads it, since nothing about them that the simulation can see survives cook:
-//! the [`ids`] module.
+//! lists shift. Changing an ID leaves the simulation digest alone. A flickering light's ID seeds its
+//! presentation phase, so renaming it changes the cooked pack (see [`ids`]).
 //!
 //! **Rotation:** a placement or an instance turns by `turn`, degrees about +Y, or by `rotation`, degrees about
 //! each of the zone's axes ([`orientation`]), never both.

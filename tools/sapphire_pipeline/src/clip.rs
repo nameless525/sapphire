@@ -358,7 +358,7 @@ pub enum ClipCookError {
     #[error("the sidecar's `clips` settings are for glTF and FBX; {importer} sources don't cook clips")]
     ClipsUnsupported { importer: &'static str },
     #[error(
-        "the sidecar's clip settings are out of range: a rate from 1 to {MAX_RATE}, errors at least 0, \
+        "the sidecar's clip settings are out of range: a rate from 1 to {MAX_RATE}, finite errors at least 0, \
          a retarget's scale above 0, contact thresholds above 0, event names of 1 to 32 printable bytes"
     )]
     Settings,

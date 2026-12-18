@@ -94,7 +94,8 @@ use crate::clip::{self, EventSettings, ReductionError, SampledClip, SampledRoot}
 ///
 /// 2: bone turns and hips offsets sample in scalars, for one set of bytes on every architecture (M2
 /// N1).
-pub const IMPORTER: Stage = Stage { name: "keypose", version: 2 };
+/// 3: resolve bones sharing a joint to one track before sampling it.
+pub const IMPORTER: Stage = Stage { name: "keypose", version: 3 };
 
 const SOURCE_SUFFIX: &str = ".keypose.ron";
 
@@ -349,6 +350,8 @@ pub enum KeyPoseError {
     Skeleton(#[from] sapphire_assets::skeleton::SkeletonError),
     #[error("the rig has no humanoid map")]
     NotHumanoid,
+    #[error("conflicting poses for {first:?} and {second:?}: both drive joint {joint}")]
+    ConflictingPoses { first: HumanBone, second: HumanBone, joint: u16 },
     #[error("the document has no keys")]
     NoKeys,
     #[error("key {key} is at tick {tick}: the first key belongs at tick 0, and each after the one before")]
@@ -494,12 +497,26 @@ pub fn sample(
         named.dedup();
         named
     };
-    let mut rotations: Vec<(u16, Vec<Quat>)> = Vec::with_capacity(bones.len());
+    let mut turns: BTreeMap<u16, (HumanBone, Vec<Quat>)> = BTreeMap::new();
     for bone in bones {
         // A bone the rig doesn't have is skipped, so one document fits more rigs.
         let Some(joint) = rig.joint(bone) else { continue };
-        let index = usize::from(joint);
         let held = held(keys, Quat::IDENTITY, |key| key.pose.get(&bone).map(|turn| turn.quat()));
+        // A rig may share a joint between bones. Identical poses need one track, and a bone
+        // held at rest throughout the document needn't drive the joint at all.
+        if let Some((first, previous)) = turns.get(&joint) {
+            if previous == &held || held.iter().all(|&turn| turn == Quat::IDENTITY) {
+                continue;
+            }
+            if previous.iter().any(|&turn| turn != Quat::IDENTITY) {
+                return Err(KeyPoseError::ConflictingPoses { first: *first, second: bone, joint });
+            }
+        }
+        turns.insert(joint, (bone, held));
+    }
+    let mut rotations: Vec<(u16, Vec<Quat>)> = Vec::with_capacity(turns.len());
+    for (joint, (_, held)) in turns {
+        let index = usize::from(joint);
         let local_rest = clip::rest_rotation(skeleton, index);
         let parent = parent_of(index).map_or(Quat::IDENTITY, |parent| rest_world[parent]);
         let to_parent = det::quat_conjugate(parent);
@@ -514,7 +531,6 @@ pub fn sample(
             .collect();
         rotations.push((joint, samples));
     }
-    rotations.sort_by_key(|(joint, _)| *joint);
 
     let blended = |values: &[[f32; 3]], moment: &Moment| {
         Vec3::from(values[moment.from]).lerp(Vec3::from(values[moment.to]), moment.weight)

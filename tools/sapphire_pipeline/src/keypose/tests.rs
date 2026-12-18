@@ -437,6 +437,23 @@ fn a_documents_turn_and_weights_come_through_scalars_alone() {
     }
 }
 
+#[test]
+fn two_bones_on_one_joint_must_agree_on_its_pose() {
+    let (skeleton, mut rig) = figure();
+    let turns = document("keys: [(tick: 0, pose: { LeftUpperArm: (x: 10), RightUpperArm: (x: 20) })]");
+    assert_eq!(sample(&turns, "arms", &skeleton, &rig).unwrap().rotations.len(), 2);
+    let right = rig.humanoid.iter_mut().find(|entry| entry.bone == HumanBone::RightUpperArm).unwrap();
+    right.joint = LEFT_UPPER_ARM as u16;
+    let error = sample(&turns, "arms", &skeleton, &rig).unwrap_err().to_string();
+    assert!(error.contains("LeftUpperArm") && error.contains("RightUpperArm"), "{error}");
+    for x in [0, 10] {
+        let same = document(&format!(
+            "keys: [(tick: 0, pose: {{ LeftUpperArm: (x: 10), RightUpperArm: (x: {x}) }})]"
+        ));
+        assert_eq!(sample(&same, "arms", &skeleton, &rig).unwrap().rotations.len(), 1);
+    }
+}
+
 /// One document fits more rigs: what a rig lacks is skipped.
 #[test]
 fn a_bone_the_rig_doesnt_have_is_skipped() {

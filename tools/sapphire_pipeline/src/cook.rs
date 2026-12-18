@@ -2486,15 +2486,20 @@ fn sub_assets(
             }
             Ok(Vec::new())
         }
-        ImportSettings::KeyPose(settings) => Ok(settings
-            .also
-            .iter()
-            .map(|&rig| PlannedPart {
-                id: meta::sub_asset_id(meta.id, &format!("rig/{rig}")),
-                part: Part::KeyPose { rig, file: rig.to_string() },
-                recipe: own,
-            })
-            .collect()),
+        ImportSettings::KeyPose(settings) => {
+            if !settings.error.is_valid() {
+                return Err(clip_error(ClipCookError::Settings));
+            }
+            Ok(settings
+                .also
+                .iter()
+                .map(|&rig| PlannedPart {
+                    id: meta::sub_asset_id(meta.id, &format!("rig/{rig}")),
+                    part: Part::KeyPose { rig, file: rig.to_string() },
+                    recipe: own,
+                })
+                .collect())
+        }
         // The first subset is the source's own asset. Checked here, before anything cooks.
         ImportSettings::Font(settings) => {
             font::check_settings(settings).map_err(font_error(path))?;
@@ -3364,7 +3369,7 @@ impl ClipSamples {
         contacts: ContactSettings,
         events: &[EventSettings],
     ) -> Result<Vec<u8>, ClipCookError> {
-        if !contacts.is_valid() || !events.iter().all(EventSettings::is_valid) {
+        if !error.is_valid() || !contacts.is_valid() || !events.iter().all(EventSettings::is_valid) {
             return Err(ClipCookError::Settings);
         }
         clip::check_events(&self.sampled, events)?;

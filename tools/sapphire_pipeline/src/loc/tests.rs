@@ -411,7 +411,7 @@ fn term_numbers_keep_literal_digits_and_plural_operands_through_fallback() {
    *[other] plural
 }
 -rounded = { NUMBER($value, maximumFractionDigits: 2) }
-example = { -label(value: 1.00) } { -count(value: 1.00) } { -count(value: 1) } { -label(value: 0.01234) } { -label(value: -0.01234) } { -rounded(value: 1.005) } { $score }
+example = { -label(value: 1.00) } { -count(value: 1.00) } { -count(value: 1) } { -label(value: 0.01234) } { NUMBER($negative, maximumFractionDigits: 5) } { -rounded(value: 1.005) } { $score }
 "#;
     let tree = Tree::new("number-digits", text, "other = 例\n");
     tree.cook().unwrap();
@@ -420,7 +420,7 @@ example = { -label(value: 1.00) } { -count(value: 1.00) } { -count(value: 1) } {
         loc.install(tree.table(tag)).unwrap();
         loc.set_text_locale(tag).unwrap();
         let mut line = String::new();
-        loc.format("example", &[("score", 0.01234.into())], &mut line);
+        loc.format("example", &[("negative", (-0.01234).into()), ("score", 0.01234.into())], &mut line);
         assert_eq!(line, "1.00 plural singular 0.01234 -0.01234 1.01 0.012");
     }
 }

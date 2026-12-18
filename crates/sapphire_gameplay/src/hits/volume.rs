@@ -19,9 +19,9 @@ pub const MAX_SAG: f32 = 0.01;
 /// volume's thickness: it keeps a thin box from costing a cast per degree.
 pub const MIN_TURN_STEP: f32 = 0.05;
 
-/// The most casts one volume makes in one step. A swing that wants more makes its last cast straight
-/// to the end of its span and counts it ([`crate::HitStats::sweeps_capped`]): it can't tunnel, since
-/// a cast is continuous, but that last stretch cuts its corners.
+/// The most casts one volume makes in one step. A longer swing merges stretches, reserving
+/// casts for re-arms before ordinary corners. Beyond 63 interior re-arms only the last 63
+/// are guaranteed a split. Merged stretches count in [`crate::HitStats::sweeps_capped`].
 pub const MAX_SUB_STEPS: u64 = 64;
 
 const SUBTICKS: u64 = SUBTICKS_PER_TICK as u64;
@@ -202,12 +202,20 @@ impl VolumeSweep<'_> {
         let mut left = MAX_SUB_STEPS;
         let mut capped = false;
         let mut at = from;
+        let before_end = self.rearm.partition_point(|&tick| u64::from(tick) * SUBTICKS < to);
         while at < to {
             let stretches = (to - 1) / SUBTICKS - at / SUBTICKS + 1;
-            // With one cast left, it goes all the way.
-            let last = left <= 1 && stretches > 1;
-            capped |= last;
-            let end = if last { to } else { at.saturating_add(SUBTICKS - at % SUBTICKS).min(to) };
+            let mut end = at.saturating_add(SUBTICKS - at % SUBTICKS).min(to);
+            if stretches > left {
+                capped = true;
+                // The remaining casts must start at the final left - 1 re-arms. When
+                // one falls after the next sample, merge up to it, never through it.
+                if left == 1 {
+                    end = to;
+                } else if let Some(index) = before_end.checked_sub(left as usize - 1) {
+                    end = end.max(u64::from(self.rearm[index]) * SUBTICKS).min(to);
+                }
+            }
             let (wanted, turn) = self.wanted_sub_steps(at, end, reach, thickness);
             let room = left.saturating_sub(stretches - 1).max(1);
             capped |= wanted > room;

@@ -8,13 +8,19 @@
 //! | iOS | `Documents/Pictures/` in the app container |
 //! | Android | `pictures/` in the app's internal files directory ([`user_dir`]) |
 //!
-//! The phones' places are the app's own container, which a player can't yet browse (the app doesn't share its
-//! documents with the Files app): the photo library and Android's shared pictures need the Photos framework and
-//! the media store, and a person to grant them on a device, and are owed (M6 W18's "Can't yet"). A sandboxed Mac build would need
-//! the pictures entitlement. With none of these found, pictures go under [`user_dir`].
+//! Phones keep that file private. For a player capture [`publish_picture`] also asks the OS
+//! to put a copy in the gallery. A refused or failed publication leaves the private PNG intact.
+//! A sandboxed Mac build would need the pictures entitlement. With no OS location, pictures go
+//! under [`user_dir`].
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "ios")]
+mod ios;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 use crate::dirs::user_dir;
 use crate::durable::{OsSteps, ReplaceSteps, publish_with};
@@ -126,6 +132,23 @@ fn save_with(
         tracing::warn!(target: crate::LOG_TARGET, %error, path = %path.display(), "picture saved but directory flush failed");
     }
     Ok(path)
+}
+
+/// Publish a player's completed [`save_picture`] on the phone's gallery. Call on the writing
+/// job, as Android copies the image into MediaStore. Desktop files are already in place.
+/// Poll the result from the game loop. Never wait on the frame thread, as iOS may need consent.
+pub fn publish_picture(path: &Path) -> mpsc::Receiver<Result<(), String>> {
+    let (sender, receiver) = mpsc::channel();
+    #[cfg(target_os = "ios")]
+    objc2::rc::autoreleasepool(|_| ios::publish(path, sender));
+    #[cfg(target_os = "android")]
+    let _ = sender.send(android::publish(path));
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = path;
+        let _ = sender.send(Ok(()));
+    }
+    receiver
 }
 
 /// `picture-YYYYMMDD-HHMMSS` for `seconds` since the Unix epoch, in UTC.

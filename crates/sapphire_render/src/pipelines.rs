@@ -5048,6 +5048,9 @@ impl Pipelines {
         let mut constants = SurfaceVariant::foliage(Coverage::AlphaTest).constants();
         constants.extend(target.shadows.iter().flatten());
         let _ = foliage_surface(target, Coverage::AlphaTest, piece.weathered(), &mut constants);
+        // The impostor gets its normal from the atlas in the fragment stage. Leave the vertex lookup
+        // override off so it samples the grid there, including on Mobile-Low.
+        constants.retain(|&(name, _)| name != ambient::override_constant::PROBES_PER_VERTEX);
         constants.push(field);
         target.build_with(
             device,

@@ -27,5 +27,6 @@
             position_format: Unorm16,
             materials: {},
         )),
+        cook: false,
     ),
 )

@@ -860,8 +860,7 @@ pub enum CookError {
     SourceChanged { path: PathBuf },
     #[error(
         "{} recooked from {} isn't what the cache holds under its key: importer `{}` (version {}) or cooker `{}` \
-         (version {}) changed what it makes without its version moving; bump the one that changed (deleting the \
-         cache serves until then)",
+         (version {}) may have a missing key input or a missing version bump",
         output.display(),
         path.display(),
         importer.name,
@@ -8150,6 +8149,34 @@ mod tests {
         assert!(audited().is_ok());
         let problems = check();
         assert!(problems.iter().all(|problem| !problem.message.contains("slot `Hair`")), "{problems:?}");
+    }
+
+    #[test]
+    fn switching_between_locked_borders_and_authored_levels_matches_an_uncached_cook() {
+        let scratch = Scratch::new("cook_lod_settings");
+        let source = scratch.source();
+        fs::create_dir_all(&source).unwrap();
+        let limb = source.join("limb.glb");
+        fs::write(&limb, crate::authored_levels::fixture::gltf_with_region_ids([None; 3])).unwrap();
+        let cache = scratch.dir.path().join("cache");
+        for cook in Cook::ALL {
+            let run = |root: &str, cache: Option<&Path>| {
+                let dest = scratch.dir.path().join(root).join(cook.name());
+                let out = dest.join("loose");
+                let options = CookOptions { cook, cache, locked: true, editor: false };
+                let report = cook_dir(&source, &out, &options).unwrap();
+                let audited = audit::write(&source, &out, cook, cache, &report).unwrap();
+                crate::index::write(&source, &out, cook, cache, &report, &audited.audit).unwrap();
+                crate::pack::pack_cooked(&report, &dest.join("packs"), cache).unwrap();
+                files_under(&dest)
+            };
+            let locked = LodSettings::none().lock_border(true);
+            for lods in [locked.clone(), LodSettings::authored(0), locked] {
+                let mesh = MeshSettings { lods, ..MeshSettings::default() };
+                write_sidecar(&limb, HAIR, ImportSettings::Gltf(mesh));
+                assert_eq!(run("cached", Some(&cache)), run("bare", None), "{cook}");
+            }
+        }
     }
 
     /// Authored levels (M6 C14) are held to a folded material's map level by level: the authored-level fixture

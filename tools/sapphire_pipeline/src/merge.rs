@@ -1057,11 +1057,10 @@ impl GroupPlan {
                     Ok(Dependency::File { path: name, hash })
                 };
                 dependencies.push(file(format!("#merge source {id}"), &source.path)?);
-                let settings = sapphire_serialize::postcard::to_allocvec(&source.meta.importer)
-                    .expect("import settings always encode");
+                let settings = crate::cache::sidecar_key(&source.meta.importer);
                 dependencies.push(Dependency::File {
                     path: format!("#merge settings {id}"),
-                    hash: blake3::hash(&settings),
+                    hash: blake3::hash(settings.as_bytes()),
                 });
                 if let ImportSettings::CharacterMap(settings, _) = &source.meta.importer {
                     let kind = settings.kind();

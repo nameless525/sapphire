@@ -380,12 +380,11 @@ fn index_text(
         .collect();
     assets.sort();
     // The check reads every sidecar, and its `budget` is in no cook key.
-    let sidecars: Vec<(String, Vec<u8>)> = report
+    let sidecars: Vec<(String, String)> = report
         .resolved
         .iter()
         .map(|asset| {
-            let meta =
-                sapphire_serialize::postcard::to_allocvec(&asset.meta).expect("a sidecar always encodes");
+            let meta = crate::cache::sidecar_key(&asset.meta);
             (audit::relative(&asset.path, source_root), meta)
         })
         .collect();

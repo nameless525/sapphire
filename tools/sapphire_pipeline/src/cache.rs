@@ -28,8 +28,7 @@
 //! New kinds of asset plug in without changing the key: textures, materials and skinned
 //! meshes each brought an [`ImportSettings`] variant and a [`Recipe`], and a material, which
 //! reads its textures' cooked output, lists each as a [`Dependency::Asset`] (M1 A3). The key's inputs are
-//! encoded with postcard, so it is the same on every machine and build, as a shared cache
-//! will need.
+//! encoded with postcard, with named fields for sidecar data (see `sidecar_key`).
 //!
 //! # The store
 //!
@@ -83,7 +82,7 @@ pub use stat::{FORMAT as STAT_FORMAT, Hashed, Hashing, RACY_SECONDS, Role, STAT_
 
 /// Separates cache keys from every other use of blake3. Changing the key's encoding changes
 /// keys anyway, so this only changes if keys ever need to be told apart from an older scheme.
-const KEY_CONTEXT: &str = "sapphire_pipeline 2026-10-24 content cache key";
+const KEY_CONTEXT: &str = "sapphire_pipeline 2026-10-24 content cache key v2";
 /// Separates the packer's keys from cook keys and from each other.
 const PACKED_CONTEXT: &str = "sapphire_pipeline 2026-10-25 packed asset key";
 const PACK_CONTEXT: &str = "sapphire_pipeline 2026-10-25 pack key";
@@ -92,9 +91,16 @@ const PIPELINE_KEYS_CONTEXT: &str = "sapphire_pipeline 2026-11-03 pack pipeline 
 const PARSED_CONTEXT: &str = "sapphire_pipeline 2026-11-03 parsed document key";
 const TILE_CONTEXT: &str = "sapphire_pipeline 2026-11-03 navigation tile key";
 const AUDIT_CONTEXT: &str = "sapphire_pipeline 2026-11-17 cook audit key";
-const INDEX_CONTEXT: &str = "sapphire_pipeline 2026-11-17 asset index key";
+const INDEX_CONTEXT: &str = "sapphire_pipeline 2026-11-17 asset index key v2";
 const CHECK_CONTEXT: &str = "sapphire_pipeline 2026-11-28 content check key";
 const TABLE_CONTEXT: &str = "sapphire_pipeline 2026-12-20 table key";
+
+/// Sidecars and their importers omit default fields. Postcard has no field names, so omitting
+/// one of two adjacent fields of the same type would give both settings the same key. Use compact
+/// RON for these values: it names the fields and the sidecar maps have stable order.
+pub(crate) fn sidecar_key(value: &impl Serialize) -> String {
+    sapphire_serialize::ron::ser::to_string(value).expect("sidecar settings always encode")
+}
 
 /// A pipeline stage as cache keys know it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -141,7 +147,7 @@ impl CacheKey {
             importer: (&'a str, u32),
             cooker: (&'a str, u32),
             format: u32,
-            settings: &'a ImportSettings,
+            settings: String,
             cook: &'a str,
             dependencies: Vec<EncodedDependency<'a>>,
         }
@@ -168,7 +174,7 @@ impl CacheKey {
             importer: (recipe.importer.name, recipe.importer.version),
             cooker: (recipe.cooker.name, recipe.cooker.version),
             format: recipe.format,
-            settings,
+            settings: sidecar_key(settings),
             cook: cook.name(),
             dependencies,
         };
@@ -757,6 +763,8 @@ mod tests {
         let level = |triangle_ratio, max_error| LodLevel { triangle_ratio, max_error };
         let mesh_variants = [
             mesh_settings(|m| m.lods = LodSettings::none()),
+            mesh_settings(|m| m.lods = LodSettings::none().lock_border(true)),
+            mesh_settings(|m| m.lods = LodSettings::authored(0)),
             mesh_settings(|m| m.lods = LodSettings::new(vec![level(0.5, 0.002)], 1).unwrap()),
             mesh_settings(|m| m.lods = LodSettings::new(vec![level(0.4, 0.002)], 0).unwrap()),
             mesh_settings(|m| m.lods = LodSettings::new(vec![level(0.5, 0.003)], 0).unwrap()),
@@ -830,7 +838,7 @@ mod tests {
             dependencies: &[file("mesh.bin", b"buffer")],
         });
         // Recorded once. A change here means every cache, local or shared, misses.
-        assert_eq!(key.to_string(), "7d8afd3e19f7c21d075598cdf6f14f268df6352f9ac4ae6a861fb33d9b80c3fe");
+        assert_eq!(key.to_string(), "3866952893580df897ddb940feaf7755e79ab80fa8903340cf666d3b9ad46dbd");
     }
 
     #[test]

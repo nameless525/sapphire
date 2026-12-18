@@ -153,13 +153,13 @@ impl Run {
         }
         stage.show.drive_view(FRAME);
         if !draw {
-            stage.skip_frame(steps.alpha);
+            stage.skip_capture_frame(steps.alpha);
             return Ok(None);
         }
         let target = stage.target(WIDTH, HEIGHT, wgpu::TextureUsages::COPY_SRC);
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         let readback = Readback::new(&stage.gpu, WIDTH, HEIGHT);
-        stage.render(&view, steps.alpha, |graph, target| readback.record(graph, target))?;
+        stage.render_capture_frame(&view, steps.alpha, Some(&readback))?;
         stage.check_gpu()?;
         readback.read(&stage.gpu).map(Some).map_err(AppInitError::msg)
     }

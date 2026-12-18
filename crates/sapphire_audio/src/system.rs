@@ -1519,10 +1519,17 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.advance_speech();
         self.step_mix(frame);
         self.follow_room(&frame.rooms, &frame.listener);
+        // Limits compare this frame's gains, including moves and changes of parameters on
+        // incumbents. New voices get the same calculation in start_picked.
+        if state.plays() {
+            for index in 0..self.voices.len() {
+                self.voices[index].params = self.params_of(&self.voices[index], frame);
+            }
+        }
         self.started.clear();
         for (index, request) in frame.cues.iter().enumerate() {
             if state.plays() {
-                if let Some((id, _)) = self.start_cue(request, &frame.listener, random, None) {
+                if let Some((id, _)) = self.start_cue(request, frame, random, None) {
                     self.list_start(index, request.cue, id);
                 }
             } else {
@@ -1535,8 +1542,8 @@ impl<B: AudioBackend> AudioSystem<B> {
                 continue;
             }
             match ambience.as_deref_mut() {
-                Some(ambience) => self.start_cue(request, &frame.listener, ambience, None),
-                None => self.start_cue(request, &frame.listener, random, None),
+                Some(ambience) => self.start_cue(request, frame, ambience, None),
+                None => self.start_cue(request, frame, random, None),
             };
         }
         self.heard.clear();
@@ -1545,8 +1552,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         for request in frame.lines {
             let Some(cue) = self.route_line(request.line) else { continue };
             if state.plays() {
-                let started =
-                    self.start_cue(&CueRequest::new(cue, request.target), &frame.listener, random, None);
+                let started = self.start_cue(&CueRequest::new(cue, request.target), frame, random, None);
                 if let Some((id, _)) = started
                     && let Some(slot) = pending.next()
                 {
@@ -1556,19 +1562,19 @@ impl<B: AudioBackend> AudioSystem<B> {
                 self.stats.dropped_no_output += 1;
             }
         }
-        self.follow_speech(frame.speech, state, &frame.listener, random);
+        self.follow_speech(frame.speech, state, frame, random);
         if state == DeviceState::Running {
             self.music.heard(frame.dt);
         }
         self.music_rings = if state.plays() { self.rings_for_music(frame.music) } else { 0 };
         let may_start = state.plays() && self.music_rings == 0;
         let step = self.music.update(frame.music, &frame.parameters, may_start, &mut self.backend);
-        self.follow_stingers(step, &frame.listener, random);
+        self.follow_stingers(step, frame, random);
         self.stats.music_phase_changes = self.music.counts.phase_changes;
         self.stats.music_unknown_phases = self.music.counts.unknown_phases;
         self.stats.music_transitions = self.music.counts.transitions;
         if state.plays() {
-            self.place_voices(&frame.listener, &frame.rooms);
+            self.place_voices();
             // Placement can still refuse the take (caps, no slot or no sound).
             for (line, id) in lines.into_iter().flatten() {
                 self.hear_line(line, id);
@@ -1590,13 +1596,13 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// waits for the line, its playhead set back by the wait. A music clock stopped or started again ends any stinger
     /// still waiting on it, which would never sound, or sound on another score's beat, and so does a transition
     /// called off before its line.
-    fn follow_stingers(&mut self, step: MusicStep, listener: &Listener, random: &mut impl CueRandom) {
+    fn follow_stingers(&mut self, step: MusicStep, frame: &AudioFrame<'_>, random: &mut impl CueRandom) {
         if step.end_stingers {
             self.end_waiting_stingers();
         }
         let Some(stinger) = step.stinger else { return };
         let Some((id, _)) =
-            self.start_cue(&CueRequest::new(stinger.cue, CueTarget::Flat), listener, random, None)
+            self.start_cue(&CueRequest::new(stinger.cue, CueTarget::Flat), frame, random, None)
         else {
             self.stats.music_stingers_refused += 1;
             return;
@@ -1939,7 +1945,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         if space != self.listener_space {
             return SILENCE_DB;
         }
-        (level + self.sent[bus].gain_db).max(SILENCE_DB)
+        add_db(level, self.sent[bus].gain_db)
     }
 
     /// Where `voice` sounds from: none for one played flat.
@@ -1961,7 +1967,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         &mut self,
         asked: Option<SpeechRequest>,
         state: DeviceState,
-        listener: &Listener,
+        frame: &AudioFrame<'_>,
         random: &mut impl CueRandom,
     ) {
         if let (Some(speech), Some(asked)) = (&self.speech, asked)
@@ -1989,7 +1995,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         if let Some(cue) = self.route_line(asked.line) {
             if state.plays() {
                 let request = CueRequest::new(cue, asked.target);
-                speech.voice = self.start_cue(&request, listener, random, Some(asked.held));
+                speech.voice = self.start_cue(&request, frame, random, Some(asked.held));
                 speech.start = speech.voice.map(|(start, _)| start);
             } else {
                 self.stats.dropped_no_output += 1;
@@ -2006,11 +2012,11 @@ impl<B: AudioBackend> AudioSystem<B> {
     fn start_cue(
         &mut self,
         request: &CueRequest,
-        listener: &Listener,
+        frame: &AudioFrame<'_>,
         random: &mut impl CueRandom,
         speech: Option<bool>,
     ) -> Option<(VoiceId, AssetId)> {
-        let started = self.start_picked(request, listener, random, speech);
+        let started = self.start_picked(request, frame, random, speech);
         if let Some((_, plan)) = self.cues.get_mut(&request.cue) {
             plan.settle(started.is_some());
         }
@@ -2021,7 +2027,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     fn start_picked(
         &mut self,
         request: &CueRequest,
-        listener: &Listener,
+        frame: &AudioFrame<'_>,
         random: &mut impl CueRandom,
         speech: Option<bool>,
     ) -> Option<(VoiceId, AssetId)> {
@@ -2103,7 +2109,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             return None;
         }
         voice.frozen = self.is_frozen(&voice);
-        voice.params = self.params_of(&voice, listener);
+        voice.params = self.params_of(&voice, frame);
         // The start is judged by its loudest voice, as one already playing is (`judged`).
         let mut new = voice;
         for side in &picks.as_slice()[1..] {
@@ -2114,21 +2120,32 @@ impl<B: AudioBackend> AudioSystem<B> {
                 follows: curved || !side.blends.is_empty(),
                 ..voice
             };
-            new.params.gain_db = new.params.gain_db.max(self.params_of(&side, listener).gain_db);
+            new.params.gain_db = new.params.gain_db.max(self.params_of(&side, frame).gain_db);
         }
         // The conversation's line is outside the room the rest share; the sounds layered with it aren't.
         let sharing = picks.as_slice().len() - usize::from(voice.protected);
+        // Plan all three limits together. A refusal must not have stopped an earlier victim.
+        let mut victims = [false; MAX_LIVE + 1];
         let let_in = (voice.protected
             || (limit.is_none_or(|limit| {
-                self.make_room(&new, limit.max.into(), Some(limit.rule), |other| other.cue == voice.cue)
+                self.make_room(&mut victims, &new, limit.max.into(), Some(limit.rule), |other| {
+                    other.cue == voice.cue
+                })
             }) && group.is_none_or(|group| {
                 let limit = self.groups[group].limit;
-                self.make_room(&new, limit.max.into(), Some(limit.rule), |other| other.group == voice.group)
+                self.make_room(&mut victims, &new, limit.max.into(), Some(limit.rule), |other| {
+                    other.group == voice.group
+                })
             })))
-            && (sharing == 0 || self.make_room(&new, MAX_LIVE + 1 - sharing, None, |_| true));
+            && (sharing == 0 || self.make_room(&mut victims, &new, MAX_LIVE + 1 - sharing, None, |_| true));
         if !let_in {
             self.stats.dropped_voice_limit += picks.as_slice().len() as u64;
             return None;
+        }
+        for index in (0..self.voices.len()).rev() {
+            if victims[index] {
+                self.steal(index);
+            }
         }
         if unknown_group {
             // A typo in a group's name is no limit at all: each start let in is counted, and it's said once
@@ -2149,7 +2166,7 @@ impl<B: AudioBackend> AudioSystem<B> {
                 voice.holds = Followed { tree_db: side.tree_db, ..Followed::NONE };
                 voice.blends = side.blends;
                 voice.follows = curved || !side.blends.is_empty();
-                voice.params = self.params_of(&voice, listener);
+                voice.params = self.params_of(&voice, frame);
             }
             self.next_id += 1;
             self.voices.push(voice);
@@ -2163,18 +2180,22 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// its loudest voice, `new` as well, and whatever goes takes its whole start with it. The conversation's line
     /// counts toward no limit and is never what goes.
     fn make_room(
-        &mut self,
+        &self,
+        victims: &mut [bool],
         new: &Voice,
         max: usize,
         rule: Option<LimitRule>,
         counts: impl Fn(&Voice) -> bool,
     ) -> bool {
-        let members = |voices: &[Voice], index: usize| {
-            let voice = &voices[index];
-            let stands = if rule.is_some() { counts_start(voices, index) } else { voice.live() };
-            stands && !voice.protected && counts(voice)
-        };
-        while (0..self.voices.len()).filter(|&index| members(&self.voices, index)).count() >= max {
+        loop {
+            let members = |voices: &[Voice], index: usize| {
+                let voice = &voices[index];
+                let stands = if rule.is_some() { counts_start(voices, index) } else { voice.live() };
+                !victims[index] && stands && !voice.protected && counts(voice)
+            };
+            if (0..self.voices.len()).filter(|&index| members(&self.voices, index)).count() < max {
+                return true;
+            }
             // Each judged as its start: as loud as its loudest voice, and with the best claim any of them has.
             let candidates = (0..self.voices.len())
                 .filter(|&index| members(&self.voices, index))
@@ -2200,28 +2221,23 @@ impl<B: AudioBackend> AudioSystem<B> {
             if refused {
                 return false;
             }
-            self.steal(index);
+            let start = self.voices[index].start;
+            for (remove, voice) in victims.iter_mut().zip(&self.voices) {
+                *remove |= voice.start == start && !voice.protected;
+            }
         }
-        true
     }
 
-    /// Ends the voice at `index` to make room, and the rest of its start with it but the conversation's line: one
-    /// asked for this frame never starts.
+    /// Commits one voice of a displaced start. A voice asked for this frame never starts.
     fn steal(&mut self, index: usize) {
-        let start = self.voices[index].start;
-        for index in (0..self.voices.len()).rev() {
-            let voice = &self.voices[index];
-            if voice.start != start || voice.protected {
-                continue;
-            }
-            match voice.mode {
-                Mode::Asked => self.stats.dropped_voice_limit += 1,
-                Mode::Real(_) | Mode::Virtual => self.stats.voices_stolen += 1,
-                Mode::Gone => {}
-            }
-            self.end_voice(index, STOP_FADE);
-            self.voices.remove(index);
+        let voice = &self.voices[index];
+        match voice.mode {
+            Mode::Asked => self.stats.dropped_voice_limit += 1,
+            Mode::Real(_) | Mode::Virtual => self.stats.voices_stolen += 1,
+            Mode::Gone => {}
         }
+        self.end_voice(index, STOP_FADE);
+        self.voices.remove(index);
     }
 
     /// Whether `voice`'s bus bends its pitch now: a snapshot's pitch, not yet wholly out.
@@ -2245,29 +2261,25 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// Brings every voice up to date and decides which are mixed (M6 U3): ranked by [`standing`], the first
     /// [`VoiceCaps::real`] are real and the next [`VoiceCaps::virtual_voices`] that can wait are virtual, and the
     /// rest end. A voice going virtual fades out over [`VIRTUAL_FADE`] and one coming back fades in over it, where
-    /// it would be. Then the backend hears of each change: the conversation's line starting on a stream first (M6
-    /// U8b), so it is ahead of the frame's other asks for a ring, then the rest, oldest voice first.
-    fn place_voices(&mut self, listener: &Listener, rooms: &Rooms<'_>) {
-        for index in 0..self.voices.len() {
-            let voice = &self.voices[index];
-            let (params, followed) = self.heard(voice, listener);
-            // A send curve moves what reaches the room's reverb, and sends nothing where nothing would reach it.
-            let send_db = self.send_of(voice, rooms);
-            let send_db =
-                if send_db > SILENCE_DB { (send_db + followed.send_db).max(SILENCE_DB) } else { send_db };
-            self.voices[index].params = VoiceParams { send_db, ..params };
-        }
+    /// it would be. The backend hears changes in voice order unless starts compete for slots or stream rings.
+    /// Then rank decides, the conversation's line first.
+    fn place_voices(&mut self) {
         let voices = &self.voices;
         self.order.clear();
         self.order.extend(0..voices.len() as u16);
         self.order.sort_unstable_by(|&a, &b| standing(&voices[usize::from(a)], &voices[usize::from(b)]));
         let (mut real, mut waiting) = (0, 0);
+        let (mut starts, mut streams) = (0, 0);
         let mut wants = [false; MAX_LIVE + 1];
         let mut keeps = [false; MAX_LIVE + 1];
         for &index in &self.order {
             let voice = &self.voices[usize::from(index)];
             if real < self.caps.real {
                 real += 1;
+                if !matches!(voice.mode, Mode::Real(_)) {
+                    starts += 1;
+                    streams += usize::from(self.streamed.contains(&voice.sound));
+                }
                 wants[usize::from(index)] = true;
                 keeps[usize::from(index)] = true;
             } else if voice.can_wait() && waiting < self.caps.virtual_voices {
@@ -2277,15 +2289,9 @@ impl<B: AudioBackend> AudioSystem<B> {
         }
         self.rings_owed = self.music_rings > 0 || self.speech_rings;
         self.speech_rings = false;
-        // The conversation's line starting on a stream is placed first, ahead of the frame's other asks for a ring.
-        let (voices, streamed) = (&self.voices, &self.streamed);
-        let speech = voices.iter().position(|voice| {
-            voice.protected && voice.mode == Mode::Asked && streamed.contains(&voice.sound)
-        });
-        if let Some(index) = speech {
-            self.place(index, wants[index], keeps[index]);
-        }
-        for index in (0..self.voices.len()).filter(|&index| Some(index) != speech) {
+        let compete = starts > self.free_slots.len() || streams > 1;
+        for place in 0..self.voices.len() {
+            let index = if compete { usize::from(self.order[place]) } else { place };
             self.place(index, wants[index], keeps[index]);
         }
         self.yield_rings();
@@ -2409,7 +2415,12 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// Whether the voice at `index`, asked for and now playing real or virtual, is its start's first to (M6 U4a):
     /// a start is one cue played, whichever of its voices the caps let in.
     fn first_to_play(&self, index: usize) -> bool {
+        let start = self.voices[index].start;
         start_before(&self.voices, index).all(|voice| !voice.playing())
+            && self.voices[index + 1..]
+                .iter()
+                .take_while(|voice| voice.start == start)
+                .all(|voice| !voice.playing())
     }
 
     /// Starts the voice at `index` in the mixer: one just asked for from its sound's start, a virtual one where
@@ -2513,10 +2524,9 @@ impl<B: AudioBackend> AudioSystem<B> {
         let music = BusId::category(Bus::Music).index();
         for (bus, sent) in self.sent.iter_mut().enumerate() {
             let player_db = if bus == music { self.bus_volume_db[Bus::Music.index()] } else { 0.0 };
-            let rest_db = (self.mix.volume_db(bus) + player_db).max(SILENCE_DB);
-            let gain_db = (rest_db + self.mix.now(bus).gain_db).max(SILENCE_DB);
-            let moved = (gain_db - sent.gain_db).abs() > GAIN_STEP_DB
-                || (gain_db == rest_db && gain_db != sent.gain_db);
+            let rest_db = add_db(self.mix.volume_db(bus), player_db);
+            let gain_db = add_db(rest_db, self.mix.now(bus).gain_db);
+            let moved = gain_moved(gain_db, sent.gain_db) || (gain_db == rest_db && gain_db != sent.gain_db);
             if moved {
                 self.backend.set_bus_gain(BusId(bus as u16), gain_db, BUS_FADE);
                 sent.gain_db = gain_db;
@@ -2529,9 +2539,11 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.emitters.iter().any(|tracked| tracked.emitter.id == id && tracked.emitter.hitstop)
     }
 
-    /// What `voice` should sound like now, sending nothing to a room's reverb.
-    fn params_of(&self, voice: &Voice, listener: &Listener) -> VoiceParams {
-        self.heard(voice, listener).0
+    /// The current gain, placement and share sent to the listener's room.
+    fn params_of(&self, voice: &Voice, frame: &AudioFrame<'_>) -> VoiceParams {
+        let (params, followed) = self.heard(voice, &frame.listener);
+        let send_db = add_db(self.send_of(voice, &frame.rooms), followed.send_db);
+        VoiceParams { send_db, ..params }
     }
 
     /// What its curves and blends make of `voice` now (M6 U4b), read from its emitter's parameters, then the
@@ -2564,12 +2576,12 @@ impl<B: AudioBackend> AudioSystem<B> {
             bus => self.bus_volume_db[bus.index()],
         };
         // What the cue asks for, its pick and its curves together, never passes the loudest a cue may ask for.
-        let asked_db = (voice.gain_db + followed.gain_db).min(MAX_VOLUME_DB);
-        let mut gain_db = asked_db + followed.tree_db + volume_db;
+        let asked_db = add_db(voice.gain_db, followed.gain_db).min(MAX_VOLUME_DB);
+        let mut gain_db = add_db(add_db(asked_db, followed.tree_db), volume_db);
         let mut pan = 0.0;
         if let (Some(position), Some(attenuation)) = (position, voice.attenuation) {
             let (distance, side) = relative(listener, position);
-            gain_db += attenuation.gain_db(distance);
+            gain_db = add_db(gain_db, attenuation.gain_db(distance));
             // Inside the near radius the sound surrounds the listener, so it eases to the center.
             let inside = if attenuation.near > 0.0 { (distance / attenuation.near).min(1.0) } else { 1.0 };
             pan = side * inside;
@@ -2578,12 +2590,12 @@ impl<B: AudioBackend> AudioSystem<B> {
         if let Place::On(id) = voice.place
             && let Some(tracked) = self.emitters.iter().find(|tracked| tracked.emitter.id == id)
         {
-            gain_db += tracked.emitter.share_db();
+            gain_db = add_db(gain_db, tracked.emitter.share_db());
         }
         if let HitstopResponse::Duck(db) = voice.hitstop
             && self.in_hitstop(voice)
         {
-            gain_db += db;
+            gain_db = add_db(gain_db, db);
         }
         let pitch = voice.pitch * self.mix.now(BusId::category(voice.bus).index()).pitch * followed.pitch;
         // Only a voice on an emitter is occluded (M6 U6): one flat or at a point has nothing measured for it. The
@@ -2593,7 +2605,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             && let Some(occlusion) = self.heard_occlusion(id)
         {
             let (occluded_db, occluded_hz) = occluded(curve, occlusion);
-            gain_db += occluded_db;
+            gain_db = add_db(gain_db, occluded_db);
             low_pass_hz = low_pass_hz.min(occluded_hz);
         }
         (VoiceParams { gain_db, pan, pitch, low_pass_hz, ..VoiceParams::NEUTRAL }, followed)
@@ -2628,6 +2640,9 @@ fn seconds(seconds: f32) -> Duration {
 fn relative(listener: &Listener, position: Vec3) -> (f32, f32) {
     let offset = position - listener.position;
     let distance = offset.length();
+    if !distance.is_finite() {
+        return (f32::INFINITY, 0.0);
+    }
     let right = listener.forward.cross(listener.up).normalize_or_zero();
     if distance <= f32::EPSILON || right == Vec3::ZERO {
         return (distance, 0.0);
@@ -2635,11 +2650,20 @@ fn relative(listener: &Listener, position: Vec3) -> (f32, f32) {
     (distance, (offset.dot(right) / distance).clamp(-1.0, 1.0))
 }
 
+/// The silence floor represents zero amplitude. No boost can bring it back.
+fn add_db(a: f32, b: f32) -> f32 {
+    if a > SILENCE_DB && b > SILENCE_DB { (a + b).max(SILENCE_DB) } else { SILENCE_DB }
+}
+
+fn gain_moved(now: f32, sent: f32) -> bool {
+    (now - sent).abs() > GAIN_STEP_DB || (now <= SILENCE_DB) != (sent <= SILENCE_DB)
+}
+
 fn moved(now: VoiceParams, sent: VoiceParams) -> bool {
-    (now.gain_db - sent.gain_db).abs() > GAIN_STEP_DB
+    gain_moved(now.gain_db, sent.gain_db)
         || (now.pan - sent.pan).abs() > PAN_STEP
         || (now.pitch - sent.pitch).abs() > PITCH_STEP
-        || (now.send_db - sent.send_db).abs() > GAIN_STEP_DB
+        || gain_moved(now.send_db, sent.send_db)
         || low_pass_moved(now.low_pass_hz, sent.low_pass_hz)
 }
 
@@ -3782,6 +3806,53 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn a_single_slot_goes_to_the_best_claim_including_decoded_speech() {
+        let mut system = speaker(1.0);
+        system.add_cue(OTHER, Cue { priority: 255, play: CueNode::Sound(SOUND_B), ..plain_cue() });
+        system.free_slots.truncate(1);
+        let cues = [CueRequest::new(OTHER, CueTarget::Flat)];
+        system.update(&AudioFrame { speech: greet(1, false), ..frame(&[], &cues) }, &mut CueRng::new(1));
+        assert_eq!(started_sounds(&system.backend_mut().take_calls()), [SOUND_A]);
+    }
+
+    #[test]
+    fn a_quietest_limit_follows_the_incumbents_new_position() {
+        let mut rng = CueRng::new(1);
+        for (from, to, steals) in [(1.0, 19.0, 1), (19.0, 1.0, 0)] {
+            let mut system = system_with(Cue {
+                limit: Some(Limit { max: 1, rule: LimitRule::StopQuietest }),
+                ..placed_cue()
+            });
+            system.update(&frame(&[actor_at(Vec3::NEG_Z * from)], &play(CueTarget::On(ACTOR))), &mut rng);
+            system.update(
+                &frame(&[actor_at(Vec3::NEG_Z * to)], &play(CueTarget::At(Vec3::NEG_Z * 5.0))),
+                &mut rng,
+            );
+            assert_eq!(system.stats().voices_stolen, steals);
+        }
+    }
+
+    #[test]
+    fn a_boost_cannot_undo_silence_and_a_bad_position_can_recover() {
+        let mut system = system_with(Cue { volume_db: [MAX_VOLUME_DB; 2], ..placed_cue() });
+        let mut rng = CueRng::new(1);
+        let here = actor_at(Vec3::NEG_Z);
+        system.set_bus_volume(Bus::Sfx, 0.0);
+        system.update(&frame(&[here], &play(CueTarget::On(ACTOR))), &mut rng);
+        assert_eq!(started(&mut system).gain_db, SILENCE_DB);
+        system.set_bus_volume(Bus::Sfx, 1.0);
+        for emitter in [actor_at(Vec3::NEG_Z * 21.0), Emitter { share: 0.0, ..here }, actor_at(Vec3::NAN)] {
+            system.update(&frame(&[emitter], &[]), &mut rng);
+            assert_eq!(system.voices[0].params.gain_db, SILENCE_DB);
+            assert!(system.voices[0].params.pan.is_finite());
+        }
+        system.update(&frame(&[here], &[]), &mut rng);
+        assert_eq!(moved_to(&mut system).expect("back in range").gain_db, MAX_VOLUME_DB);
+        assert!(gain_moved(SILENCE_DB, SILENCE_DB + 0.001));
+        assert_eq!(add_db(SILENCE_DB, MAX_VOLUME_DB), SILENCE_DB);
+    }
+
     /// M6 U3: a cue's own limit, by each of its rules.
     #[test]
     fn a_cues_limit_makes_room_by_its_rule() {
@@ -4113,7 +4184,7 @@ mod tests {
         let long = |play, priority| Cue { play, priority, ..plain_cue() };
         system.add_cue(OTHER, long(CueNode::Sound(LONG), 200));
         system.add_cue(CUE, long(CueNode::Layer(vec![CueNode::Sound(LONG), CueNode::Sound(LONG)]), 10));
-        system.add_cue(SINGLE, long(CueNode::Sound(LONG), 10));
+        system.add_cue(SINGLE, long(CueNode::Sound(LONG), 1));
         let mut rng = CueRng::new(1);
         let live = |system: &AudioSystem<MockBackend>| {
             let stats = system.stats();
@@ -4127,6 +4198,7 @@ mod tests {
         assert_eq!((live(&system), system.stats().dropped_voice_limit), (MAX_LIVE, 2));
         ask(&mut system, CUE, CueTarget::Flat, &mut rng);
         assert_eq!((live(&system), system.stats().dropped_voice_limit), (MAX_LIVE, 4));
+        assert_eq!(system.stats().voices_stolen, 0, "one eligible victim cannot make two places");
     }
 
     /// M6 U4a: a start refused by its limit moves its sequence on by nothing, so asking every frame while one

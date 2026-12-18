@@ -23,6 +23,7 @@ use sapphire_reflect::Versioned;
 use serde::{Deserialize, Serialize};
 
 use super::{BenchError, Preset, Presets, Source, asset_id, document_bytes, read_document};
+use crate::bake::foliage::{self, FoliageError};
 use crate::check::{Budget, Role};
 use crate::cook::Cook;
 use crate::material::MaterialSettings;
@@ -131,11 +132,12 @@ pub(crate) fn species_sources_as(
             foliage: Some(species.foliage(age)),
             ..MeshSettings::default()
         };
-        let model = Source::asset(
+        let model = plant_model(
             model_path(species, age),
             tree::mesh::tree_glb(species, age, &skeleton)?,
-            ImportSettings::Gltf(mesh),
-        );
+            mesh,
+            "increase leaves.cards or reduce the age's clumps or card size",
+        )?;
         sources.push(model.with_budget(Budget { role: Some(Role::Tree), waive: Vec::new() }));
     }
     // Painted as asked, and stored on each cook at most at the tree row's side.
@@ -162,4 +164,29 @@ pub(crate) fn species_sources_as(
         ));
     }
     Ok(())
+}
+
+/// Trees and vines request thinner levels in their generated sidecars. Run the actual bake
+/// before publishing any source so the welds, clumps and card sizes match the cook's.
+pub(super) fn plant_model(
+    path: String,
+    bytes: Vec<u8>,
+    settings: MeshSettings,
+    hint: &str,
+) -> Result<Source, BenchError> {
+    if let Some(bake) = &settings.foliage
+        && !bake.levels.is_empty()
+    {
+        let invalid = |why| BenchError::Invalid { path: path.clone().into(), why };
+        let mut mesh =
+            crate::import::gltf::import_slice(&bytes, None).map_err(|error| invalid(format!("{error:#}")))?;
+        foliage::bake(&mut mesh, bake, settings.outline.weld_tolerance()).map_err(|error| match error {
+            FoliageError::CoarseCards { clump, cards, piece, radius } => invalid(format!(
+                "cannot thin clump {clump} with {cards} cards (largest radius {piece:.2} m, \
+                     clump radius {radius:.2} m). To generate levels, {hint}"
+            )),
+            other => invalid(other.to_string()),
+        })?;
+    }
+    Ok(Source::asset(path, bytes, ImportSettings::Gltf(settings)))
 }

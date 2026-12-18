@@ -240,6 +240,17 @@ mod tests {
     }
 
     #[test]
+    fn vines_need_thinnable_clumps_in_every_variant_before_replacing_any_file() {
+        const VINE: &str = include_str!("../../../bench/cover/species/vine.cover.ron");
+        rejected_edits(
+            "vine.cover.ron",
+            VINE,
+            &[VINE.replace("strands: 5", "strands: 1"), VINE.replace("cards: 14", "cards: 2")],
+            &["vine_", "clump", "form.strands", "form.cards"],
+        );
+    }
+
+    #[test]
     fn a_tree_and_a_cover_of_one_name_are_never_mixed() {
         let dir = TempDir::new("gen-plant-twin");
         let out = dir.path().join("content");

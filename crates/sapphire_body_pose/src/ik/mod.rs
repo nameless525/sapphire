@@ -178,6 +178,13 @@ impl CharacterIk {
         self.feet.as_ref()
     }
 
+    /// Set before solving to distinguish an actual departure from fading placement on the ground.
+    pub fn set_airborne(&mut self, active: bool) {
+        if let Some(feet) = &mut self.feet {
+            feet.set_airborne(active);
+        }
+    }
+
     /// Identifies the released feet of a prepared jump while terrain correction fades.
     pub fn set_prepared_release(&mut self, active: bool) {
         if let Some(feet) = &mut self.feet {

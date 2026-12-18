@@ -497,6 +497,7 @@ pub struct FootPlacement {
     pin_fade: f32,
     gather: Option<Gather>,
     footwork: Option<Footwork>,
+    airborne: bool,
     prepared_release: bool,
     /// Whether a launch's stepping shoe clears the ground before it travels ([`Self::set_launch_lifts_first`]):
     /// presentation's alone, so no step's history holds it.
@@ -543,6 +544,7 @@ impl FootPlacement {
             pin_fade: 0.0,
             gather: None,
             footwork: None,
+            airborne: false,
             prepared_release: false,
             launch_lifts_first: false,
             takeoff_phase: None,
@@ -550,6 +552,10 @@ impl FootPlacement {
             takeoff_carry: None,
             started: false,
         }
+    }
+
+    pub(super) fn set_airborne(&mut self, active: bool) {
+        self.airborne = active;
     }
 
     pub(super) fn set_prepared_release(&mut self, active: bool) {
@@ -612,6 +618,7 @@ impl FootPlacement {
 
     /// Forgets the ground, for a cut or a teleport: what's under the feet next is taken at once.
     pub fn reset(&mut self) {
+        self.airborne = false;
         self.prepared_release = false;
         self.started = false;
         self.clear_contacts();
@@ -739,7 +746,7 @@ impl FootPlacement {
         let ease = 1.0 - math.powf(0.5, dt / self.settings.ground_half_life.max(1e-4));
 
         if advance {
-            if self.fade_goal > 0.0 {
+            if !self.airborne || self.fade_goal > 0.0 {
                 self.takeoff_carry = None;
             } else if self.takeoff_support.is_some() || self.footwork.is_some() {
                 self.takeoff_carry = TakeoffCarry::begin(self.feet.map(FootState::displayed));
@@ -762,7 +769,9 @@ impl FootPlacement {
         if advance {
             self.sole_fade = if fresh { sole_goal } else { approach(self.sole_fade, sole_goal, dt / 0.07) };
             self.pin_fade = if fresh { pin_goal } else { approach(self.pin_fade, pin_goal, dt / 0.07) };
-            if let FootContact::Brake { support, .. } | FootContact::Launch { support, .. } = self.contact {
+            if !self.airborne
+                && let FootContact::Brake { support, .. } | FootContact::Launch { support, .. } = self.contact
+            {
                 self.gather = None;
                 let shoes = self.feet.map(FootState::displayed);
                 if self.footwork.is_none_or(|step| !step.matches(self.contact)) {
@@ -817,6 +826,7 @@ impl FootPlacement {
         let displayed_soles = self.feet.map(|foot| foot.last_sole);
         let mut pelvis_shift = self.footwork.map_or(Vec3::ZERO, |step| {
             step.receiving_shift(pose.position(usize::from(self.hips)), world_from_model, displayed_soles)
+                * self.fade
         });
         for (side, leg) in self.legs.iter().enumerate() {
             let sole_motion = self.sole_motion(side);
@@ -891,7 +901,8 @@ impl FootPlacement {
                     turns: leg.shoe_turns(pose, world_turn),
                 };
                 let goal = step.goal(side, raw, foot.displayed(), math, advance, self.launch_lifts_first);
-                leg.set_shoe_turns(pose, goal.turns, model_turn);
+                let turns = if share == 1.0 { goal.turns } else { raw.turns.blend(goal.turns, share, math) };
+                leg.set_shoe_turns(pose, turns, model_turn);
                 let world = leg.sole(pose, true).map(in_world);
                 let planar = (goal.point - world[goal.pivot]).with_y(0.0);
                 let below = |point: Vec3| normal.height_at(point + planar) - point.y;
@@ -1132,8 +1143,8 @@ impl FootPlacement {
         // the old hip adjustment ease away without counteracting the actor's vertical travel.
         let root_height = world_from_model.translation.y;
         let rise = root_height - self.root_height;
-        self.root_height = root_height;
         if advance {
+            self.root_height = root_height;
             if self.fade_goal > 0.0 && !snap && dt > 0.0 && rise.abs() > self.settings.pop_speed * dt {
                 self.drop =
                     (self.drop - rise / scale).clamp(-self.settings.max_drop, self.settings.max_raise);

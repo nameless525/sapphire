@@ -26,7 +26,7 @@ pub(super) struct ShoeTurns {
 }
 
 impl ShoeTurns {
-    fn blend(self, other: Self, amount: f32, math: PoseMath) -> Self {
+    pub(super) fn blend(self, other: Self, amount: f32, math: PoseMath) -> Self {
         Self {
             shoe: math.slerp(self.shoe, other.shoe, amount),
             toes: math.slerp(self.toes, other.toes, amount),

@@ -530,7 +530,6 @@ fn a_foot_that_cannot_reach_brings_the_hips_down_and_no_bone_stretches() {
     assert!((world_position(&pose, world, LEFT_FOOT).y - (ANKLE - 0.2)).abs() < 2e-3);
 }
 
-/// In the air, or in a move that says so: it fades off smoothly, and on again.
 #[test]
 fn a_public_reset_discards_the_takeoff_release_policy() {
     let (_, mut ik) = character();
@@ -540,6 +539,55 @@ fn a_public_reset_discards_the_takeoff_release_policy() {
     assert!(!ik.feet().unwrap().prepared_release());
 }
 
+#[test]
+fn a_grounded_brake_fades_without_beginning_a_takeoff() {
+    let floor = |probe| Some(on_plane(probe, Vec3::ZERO, Vec3::Y));
+    let (mut pose, mut ik) = character();
+    let world = Affine3A::IDENTITY;
+    step(&mut pose, &mut ik, world, 1.0, &floor);
+    for tick in 1..=20 {
+        ik.set_foot_contact(FootContact::Brake {
+            support: 0,
+            elapsed: tick as f32,
+            remaining: 0.0,
+            speed: 1.0,
+        });
+        step(&mut pose, &mut ik, world, 1.0, &floor);
+    }
+    let start = world_position(&pose, world, LEFT_FOOT);
+    let mut departing = ik.clone();
+    departing.set_airborne(true);
+    step(&mut pose, &mut departing, world, 0.0, &floor);
+    assert!(world_position(&pose, world, LEFT_FOOT).y > start.y + 0.015);
+    for _ in 0..6 {
+        step(&mut pose, &mut ik, world, 0.0, &floor);
+        assert!(world_position(&pose, world, LEFT_FOOT).y < start.y + 0.015);
+    }
+}
+
+#[test]
+fn a_launch_at_minimal_weight_keeps_the_animated_shoe_turns() {
+    let floor = |probe| Some(on_plane(probe, Vec3::ZERO, Vec3::Y));
+    let at = |weight| {
+        let (mut pose, mut ik) = character();
+        ik.set_foot_contact(FootContact::Stance);
+        step(&mut pose, &mut ik, Affine3A::IDENTITY, weight, &floor);
+        ik.set_foot_contact(FootContact::Launch {
+            support: 0,
+            elapsed: 3.0,
+            speed: 4.0,
+            gait: 0.0,
+            toe_off: 0.5,
+        });
+        step(&mut pose, &mut ik, Affine3A::IDENTITY, weight, &floor);
+        pose.locals()[RIGHT_FOOT].rotation
+    };
+    let raw = at(0.0);
+    assert!(raw.angle_between(at(1.0)) > 0.01);
+    assert!(raw.angle_between(at(0.001)) < 0.005);
+}
+
+/// In the air, or in a move that says so: it fades off smoothly, and on again.
 #[test]
 fn the_weight_fades_feet_off_and_on_with_no_jump() {
     let (mut pose, mut ik) = character();

@@ -529,6 +529,7 @@ impl<C: ClipSource> FixedBody<C> {
                 look: step.look,
                 weapon: step.weapon,
             };
+            self.ik.set_airborne(!locomotion.grounded);
             self.ik.set_prepared_release(self.prepared_takeoff && !locomotion.grounded);
             self.ik.set_moving_takeoff(locomotion.moving_jump_preparation);
             let pose = player.pose_mut();

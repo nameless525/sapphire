@@ -806,7 +806,7 @@ impl GraphDriver {
                     let sample = self.player.whole_body_combat_position(look.movement(), clips);
                     look.weight(input.ticks, sample, jumped || input.cut)
                 });
-                ik.set_prepared_release(self.prepared_takeoff && !input.locomotion.grounded);
+                ik.set_release(!input.locomotion.grounded, self.prepared_takeoff);
                 ik.set_moving_takeoff(input.locomotion.moving_jump_preparation);
                 ik.solve_with_contact(self.player.pose_mut(), place, contact, head_look_weight);
             }

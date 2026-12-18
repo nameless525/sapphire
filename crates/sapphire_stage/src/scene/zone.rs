@@ -186,7 +186,10 @@ pub enum ZoneLoad {
 
 /// How far along a zone coming next is.
 enum Coming {
-    Mounting,
+    /// Whether this request already started or joined a mount. A failure before then belongs to a prior request.
+    Mounting {
+        asked: bool,
+    },
     /// The zone, and what it depends on.
     Zone(Handle<Zone>),
     /// Its day, rigs, weather and volumes' looks, parsed on a job off the frame's thread (exit test 2), the zone in.
@@ -380,7 +383,7 @@ impl NextZone {
     ) {
         let pack = self.target.pack.as_str();
         match &self.coming {
-            Coming::Mounting => {
+            Coming::Mounting { asked } => {
                 let (server, _) = content.streaming_parts();
                 match server.mount_state(pack) {
                     MountState::Mounted => {
@@ -391,12 +394,13 @@ impl NextZone {
                             Err(error) => Coming::Failed(error.to_string()),
                         };
                     }
-                    MountState::Mounting => {}
-                    MountState::Failed(error) => self.coming = Coming::Failed(error.to_string()),
-                    MountState::Unmounted => {
-                        if let Err(error) = server.mount(pack) {
-                            self.coming = Coming::Failed(error.to_string());
-                        }
+                    MountState::Mounting => self.coming = Coming::Mounting { asked: true },
+                    MountState::Failed(error) if *asked => self.coming = Coming::Failed(error.to_string()),
+                    MountState::Unmounted | MountState::Failed(_) => {
+                        self.coming = match server.mount(pack) {
+                            Ok(()) => Coming::Mounting { asked: true },
+                            Err(error) => Coming::Failed(error.to_string()),
+                        };
                     }
                 }
             }
@@ -1694,11 +1698,10 @@ impl Scene {
     pub fn prefetch_zone(&mut self, target: ZoneTarget, settings: StreamSettings) {
         let same = self.next_zones.iter().position(|next| next.target.zone == target.zone);
         if let Some(at) = same {
-            if self.next_zones[at].hurried {
-                return;
-            }
             if !matches!(self.next_zones[at].coming, Coming::Failed(_)) {
-                self.next_zones[at].restream(target.arrive, settings);
+                if !self.next_zones[at].hurried {
+                    self.next_zones[at].restream(target.arrive, settings);
+                }
                 return;
             }
             self.next_zones.remove(at);
@@ -1706,7 +1709,7 @@ impl Scene {
         self.next_zones.push(NextZone {
             target,
             settings,
-            coming: Coming::Mounting,
+            coming: Coming::Mounting { asked: false },
             hurried: false,
             focus: None,
             look: ComingLook::default(),

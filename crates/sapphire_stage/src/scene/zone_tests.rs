@@ -3535,13 +3535,15 @@ fn a_memory_warning_between_a_trips_exit_and_its_swap_reads_nothing_held_again()
 #[ignore = "needs a GPU"]
 fn a_zone_that_cannot_come_leaves_what_is_on_stage() {
     let settings = small_settings();
-    let mut walk = Walk::rooms(SMALL, 1, no_limits(), Vec::new());
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &[RoomLook::default()], no_limits());
     walk.look_from(Vec3::new(16.0, 0.0, 16.0));
     walk.trip(0, settings);
     let held = walk.holds();
 
-    let nowhere = ZoneTarget { zone: SyntheticZone::room_id(9), pack: "zone_nowhere".to_owned(), arrive: 0 };
+    let nowhere = room(1);
     walk.scene.prefetch_zone(nowhere.clone(), settings);
+    walk.scene.hurry_zone(nowhere.zone);
     let mut frames = 0;
     while !matches!(walk.scene.zone_load(nowhere.zone), ZoneLoad::Failed(_)) {
         walk.frame();
@@ -3552,8 +3554,15 @@ fn a_zone_that_cannot_come_leaves_what_is_on_stage() {
     assert!(walk.scene.arrive_in_zone(nowhere.zone, &mut walk.content).is_none());
     assert!(walk.scene.zone_settled(), "the zone on stage stays");
     assert_eq!(walk.holds(), held);
+    source.insert(&nowhere.pack, dressed_room(SMALL, 1, 2, &RoomLook::default()));
+    for _ in 0..3 {
+        walk.frame();
+        assert!(matches!(walk.scene.zone_load(nowhere.zone), ZoneLoad::Failed(_)));
+    }
     walk.scene.prefetch_zone(nowhere.clone(), settings);
     assert_eq!(walk.scene.zone_load(nowhere.zone), ZoneLoad::Waiting, "trying again");
+    walk.trip(1, settings);
+    assert!(walk.scene.zone_settled());
 }
 
 /// A hub stays within streaming's budgets: past nine tenths of the room meshes have, a zone coming next

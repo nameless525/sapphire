@@ -44,6 +44,30 @@ python3 tools/motion/sheet.py light_1 skill:0,4,8,12,16  # cooks, then draws con
 3. Run `cargo test -p sapphire_pipeline --test player_moves`, which holds each move to its shape. It says nothing about whether the move looks good.
 4. Commit `moves.py` with what it wrote. On a clean checkout, `--write` and `--write-numbers` change nothing.
 
+## Updating the warrior solver inputs
+
+The offline solver needs `python3 -m pip install -r tools/motion/requirements.txt`.
+Commit `6d848f63` introduced the field and four tracks below. The original sampler and track fitting tools
+are unavailable in this repository. Preserve these source inputs when changing unrelated poses.
+The checked warrior rig is `content/combat/enemy/warrior.glb` at `fa8e32e1`. Only inverse bind matrix
+rounding changed from the earlier GLB. `read_rig` checks the SHA-256 of the entire file.
+
+* For a geometry change, resample the signed distance to the rigid guard in grip space into
+  `guard-cuff-sdf.npz`. The current XYZ grid starts at (-0.312, -0.296, -0.136) m with 8 mm spacing
+  and shape (79, 89, 35). Positive means outside. Store the skinned cuff samples as paired
+  weight and weighted joint-local offset arrays for joints 5 and 6, as evaluated by
+  `guard_clearance.distances`. Refit blade and hand floor samples relative to grip and wrist.
+* After a rig or timing change, key the approach vectors at each integer tick in the solver's
+  model space. `defeat-cuff-approach.json` supplies direction and elbow for death ticks 1–68,
+  with no target at tick 0 and the last held thereafter. `swipe-cuff-approach.json` supplies
+  strength, grip, blade rotation, direction and elbow from tick 40 through the end (60).
+* Key local rotations for the right upper arm, lower arm and hand in that order as XYZW quaternions.
+  `swipe-return-arm.json` maps ticks 37–60 to these triples. `fall-carry-arm.json` is a list
+  indexed from 0 through the last knockdown tick (78).
+* Review the resulting distances, hand contacts and floor heights before updating the fingerprint
+  in `warrior.py`. Run `python3 -B tools/motion/warrior.py` to compare every generated clip with disk.
+  Inspect intentional changes before publishing via `--write`, then repeat the comparison.
+
 ## Tuning a move's numbers
 
 1. Change them in `player.moves.ron`, in the timeline editor or by hand. The editor's banner quotes what the file says about this tool.

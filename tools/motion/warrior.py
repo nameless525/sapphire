@@ -1,11 +1,14 @@
 """Author the warrior's contact poses. Run with --write to update the enemy's key-pose assets."""
 
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
 
-from guard_clearance import penalty as guard_clearance_penalty, floor_penalty, defeat_approach, swipe_approach
+from guard_clearance import (
+    check_approach, check_coverage, penalty as guard_clearance_penalty, floor_penalty, defeat_approach, swipe_approach,
+)
 import struct
 import uuid
 
@@ -40,6 +43,8 @@ for side, suffix in (('Left', '.l'), ('Right', '.r')):
 
 def read_rig():
     data = (FOLDER / 'warrior.glb').read_bytes()
+    if hashlib.sha256(data).hexdigest() != '6710f40bc7f617151616839c7d99627f0c3ebe68d9537623dd53b441fa7f2ab0':
+        raise ValueError('warrior.glb changed. Recheck guard-cuff-sdf.npz and arm tracks per tools/motion/README.md.')
     json_size = struct.unpack_from('<I', data, 12)[0]
     nodes = json.loads(data[20:20 + json_size])['nodes']
     parents = {child: i for i, node in enumerate(nodes) for child in node.get('children', [])}
@@ -1681,6 +1686,7 @@ def meet_attack_guard(poses, first, finish, handoff):
 
 def samples(name, make, shared_carry=True):
     ticks, build = make()
+    check_approach(name, ticks)
     poses = []
     right_arm = ('RightUpperArm', 'RightLowerArm', 'RightHand')
     movement_arm = None
@@ -1692,7 +1698,11 @@ def samples(name, make, shared_carry=True):
         # Hold the incoming carry across the toe catch, open through the
         # launch and lower the weapon to the shared down-to-rise pose.
         fall_arm = json.loads(Path(__file__).with_name('fall-carry-arm.json').read_text())
-        assert len(fall_arm) == ticks + 1
+        if len(fall_arm) != ticks + 1:
+            raise ValueError(f'fall-carry-arm.json is stale, expected ticks 0..{ticks}')
+    if name == 'swipe':
+        release = json.loads(Path(__file__).with_name('swipe-return-arm.json').read_text())
+        check_coverage('swipe-return-arm.json', release, 37, ticks)
     for tick in range(ticks + 1):
         pose = build(tick)
         previous = poses[-1] if poses else None
@@ -1747,7 +1757,6 @@ def samples(name, make, shared_carry=True):
         # Keep the released arm on the verified return after the legs have
         # settled into the same pose. Ease out of the earlier load first.
         arms = ('RightUpperArm', 'RightLowerArm', 'RightHand')
-        release = json.loads(Path(__file__).with_name('swipe-return-arm.json').read_text())
         for frame, turns in release.items():
             tick = int(frame)
             weight, = curve(tick, [(37,(0,)), (42,(1,))])

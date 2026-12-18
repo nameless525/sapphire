@@ -303,9 +303,12 @@ fn fingerprint(
         RigBinding::Cooked(rig) => blob(&mut hash, rig.cooked_bytes()),
         RigBinding::Named { bones, eye } => {
             hash.u32(bones.len() as u32);
-            for &(bone, joint) in bones {
-                hash.u8(bone as u8);
-                hash.u32(joint as u32);
+            // Binding resolves by name. Use the enum's fixed order for the same map in any input order.
+            for &bone in HumanBone::ALL {
+                if let Some(&(_, joint)) = bones.iter().find(|&&(name, _)| name == bone) {
+                    hash.u8(bone as u8);
+                    hash.u32(joint as u32);
+                }
             }
             hash.f32s(&eye.to_array());
         }

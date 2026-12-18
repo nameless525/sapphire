@@ -413,6 +413,19 @@ const HUMANOID: [(HumanBone, usize); 9] = [
     (HumanBone::Head, 8),
 ];
 
+#[test]
+fn named_rig_identity_depends_on_joint_mappings_and_ignores_input_order() {
+    let fingerprint = |bones: &[(HumanBone, usize)]| {
+        let options = BodyProfileOptions { contact_joints: &["hips"], ..test_options(1.0) };
+        BodyProfile::bind_named(humanoid_assets(), bones, Vec3::Y * 0.05, options).unwrap().fingerprint()
+    };
+    let mut reversed = HUMANOID;
+    reversed.reverse();
+    assert_eq!(fingerprint(&HUMANOID), fingerprint(&reversed));
+    reversed[0].1 = 7;
+    assert_ne!(fingerprint(&HUMANOID), fingerprint(&reversed));
+}
+
 /// `melee`'s first two fighters, on its floor, as humanoid bodies looking at each other, on a fight started
 /// on `tuning` as a game's document starts one: its `tables_hash`, and both bodies' receipts after each
 /// of `ticks` steps.

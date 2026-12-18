@@ -301,17 +301,22 @@ impl DocumentSet {
             };
             step.waiting.retain(|id| *id != entry.id);
         }
-        self.rebind_layer_moves(entry.id, &entry.moves, ids);
+        self.rebind_layer_moves(entry.id, &entry.moves, |at| ids.get(at).copied());
         Ok(())
     }
 
-    pub(super) fn rebind_layer_moves(&mut self, id: AssetId, moves: &[LayerMove], ids: &[StepId]) {
+    pub(super) fn rebind_layer_moves(
+        &mut self,
+        id: AssetId,
+        moves: &[LayerMove],
+        step_at: impl Fn(usize) -> Option<StepId>,
+    ) {
         for movement in moves {
-            if let Some(held) = movement.at.and_then(|at| ids.get(at))
+            if let Some(held) = movement.at.and_then(&step_at)
                 && let Some(step) = self.steps.iter_mut().find(|step| step.movement == Some(movement.key))
                 && let Some((_, part)) = step.parts.iter_mut().find(|(member, _)| *member == id)
             {
-                *part = *held;
+                *part = held;
             }
         }
     }

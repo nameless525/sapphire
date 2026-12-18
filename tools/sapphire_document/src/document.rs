@@ -229,6 +229,9 @@ pub struct RefusedRecord {
 /// What came of taking a file that changed on disk.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rebased {
+    /// The new undo step for each original step, in order. A spelling already on disk can
+    /// replay successfully without making a step.
+    pub steps: Vec<Option<StepId>>,
     /// Unsaved records that landed on the new text.
     pub kept: usize,
     /// Those that didn't.
@@ -1453,6 +1456,7 @@ where
         for step in unsaved {
             let HistoryStep { label, records, .. } = step;
             // A step goes back as one step.
+            let before = self.undo_id();
             self.begin_gesture(&label);
             let mut checked = std::collections::HashSet::new();
             for record in records {
@@ -1479,6 +1483,7 @@ where
                 }
             }
             self.end_gesture();
+            rebased.steps.push(self.undo_id().filter(|id| Some(*id) != before));
         }
         rebased
     }

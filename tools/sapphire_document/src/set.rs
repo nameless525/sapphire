@@ -1411,14 +1411,9 @@ impl DocumentSet {
         match String::from_utf8(on_disk) {
             Ok(on_disk) => {
                 file.base_unknown = false;
-                let before = document.unsaved_mark().map(|mark| mark.steps());
                 let rebased = document.rebase_on_disk(on_disk);
-                if !moves.is_empty() && rebased.refused.is_empty() {
-                    // Replaying assigns fresh step IDs. Rebind only a one-for-one replay.
-                    let ids = document.unsaved_ids();
-                    if before == Some(ids.len()) {
-                        self.rebind_layer_moves(id, &moves, &ids);
-                    }
+                if rebased.refused.is_empty() {
+                    self.rebind_layer_moves(id, &moves, |at| rebased.steps.get(at).copied().flatten());
                 }
                 Some(rebased)
             }

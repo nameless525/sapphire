@@ -1053,6 +1053,30 @@ fn taking_a_file_cannot_split_a_move_and_a_rebase_keeps_it_bound() {
 }
 
 #[test]
+fn an_already_applied_spelling_does_not_detach_the_next_move_on_rebase() {
+    let files = Files::new("move_after_spelling");
+    let journal = files.dir.0.join("journal");
+    let mut editor = files.editor();
+    editor.keep_journal_at(&journal);
+    files.run(
+        &mut editor,
+        r#"SetProperty(path:"lights[0].intensity",value:"4.00"),
+        SelectPlacement(Some("post")),MoveToLayer(Some("dressing.zonelayer.ron"))"#,
+    );
+    drop(editor);
+    fs::write(&files.zone, ZONE.replace("intensity: 4.0,", "intensity: 4.00,")).expect("same spelling");
+    let before = files.disk();
+    let mut editor = files.editor();
+    editor.keep_journal_at(&journal);
+    files.run(
+        &mut editor,
+        r#"Recover("z/dressing.zonelayer.ron"), Recover("z/square.zone.ron"),
+        MineOnTop, Undo, SaveAll"#,
+    );
+    assert_eq!(files.disk(), before);
+}
+
+#[test]
 fn matching_document_ids_cannot_mix_moves_from_different_sessions() {
     let files = Files::new("recover_copies");
     let journal = files.dir.0.join("journal");

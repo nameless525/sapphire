@@ -1250,10 +1250,28 @@ mod tests {
 
     #[test]
     fn splitting_by_cost_shortens_ci_s_slowest_shard() {
-        // The counts CI split by when this test was written (lavapipe 5, WARP 12), against dealing in turn.
         let scenes: Vec<Scene> =
             committed_scenes().into_iter().filter(|scene| scene.cook == Cook::Desktop).collect();
-        for (family, count) in [(Family::Lavapipe, 5), (Family::Warp, 12)] {
+        let ci = include_str!("../../../.github/workflows/ci.yml");
+        for (job, family, alias, count) in
+            [("golden-linux", Family::Lavapipe, "vk", 14), ("golden-windows", Family::Warp, "D3D12", 22)]
+        {
+            let heading = format!("  {job}:");
+            let lines: Vec<_> = ci
+                .lines()
+                .skip_while(|line| *line != heading)
+                .skip(1)
+                .take_while(|line| line.starts_with("    ") || line.is_empty())
+                .map(str::trim)
+                .collect();
+            let matrix = (1..=count).collect::<Vec<_>>();
+            assert!(lines.contains(&format!("shard: {matrix:?}").as_str()), "{family:?} matrix");
+            assert!(lines.contains(&format!("shards: '{count}'").as_str()), "{family:?} shard count");
+            assert_eq!(
+                shards(&scenes, count, Adapter::new(Some(alias), "")),
+                shards(&scenes, count, Adapter { family: Some(family), mobile_cook: false }),
+                "{alias} must use {family:?}'s costs",
+            );
             let costs = costs(&scenes.iter().collect::<Vec<_>>(), Some(family));
             let slowest = |slices: &[usize]| {
                 let mut loads = vec![0_u64; count];

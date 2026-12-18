@@ -129,7 +129,10 @@ fn a_patch_moves_only_the_manifest_the_changed_tables_and_the_new_blocks() {
 
     // Again over the same staging: nothing but the manifest crosses.
     let before = host.sent();
-    let again = staged(download(&host, &dir).join());
+    let (outcome, held) = download(&host, &dir).join_with_staging().unwrap();
+    assert!(matches!(sapphire_patch::Staging::open(&dir.0), Err(sapphire_patch::StagingError::Busy { .. })));
+    drop(held);
+    let again = staged(Ok(outcome));
     assert_eq!(host.sent() - before, signed.len() as u64);
     assert_eq!(again.total, first.total);
 }

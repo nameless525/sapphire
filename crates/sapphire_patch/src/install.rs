@@ -537,7 +537,17 @@ impl<S: Shipped> Installation<S> {
         group: &str,
         steps: &mut impl InstallSteps,
     ) -> Result<GroupOutcome, InstallError> {
-        let staging = Staging::open(staging)?;
+        self.install_staged_group(Staging::open(staging)?, group, steps)
+    }
+
+    /// As [`Self::install_group_with`], keeping the download's staging lock
+    /// from [`crate::Download::join_with_staging`] until installation ends.
+    pub fn install_staged_group(
+        &mut self,
+        staging: Staging,
+        group: &str,
+        steps: &mut impl InstallSteps,
+    ) -> Result<GroupOutcome, InstallError> {
         let _lock = self.lock()?;
         self.refresh()?;
         let signed = staging.manifest()?.ok_or(InstallError::NothingStaged)?;

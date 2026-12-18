@@ -1299,7 +1299,11 @@ fn a_group_asked_of_a_newer_host_is_refused_until_the_release_is_installed() {
     let (first, second) = (voiced(0), voiced(1));
     let app = App::without(&dir, &first, &[GROUP]);
     let host = Host::start(second.host(&second.signed(2, EXPIRES, TRUSTED)));
+    stage(&app.staging, &first, &second, 2);
+    let before = staged_hashes(&app.staging);
+    assert!(!before.0.is_empty());
     let refused = app.download(&host, Some(GROUP), None);
+    assert_eq!(staged_hashes(&app.staging), before);
     assert!(
         matches!(refused, Err(DownloadError::NewerFirst { installed: 1, offered: 2, .. })),
         "{refused:?}"

@@ -55,9 +55,9 @@ use sapphire_assets::manifest::PublicKey;
 pub use sapphire_patch::Group;
 use sapphire_patch::{
     Download, DownloadError, GroupOutcome, HttpTransport, InstallError, InstallOutcome, Installation,
-    Outcome, Phase, Request, Retries, Roots, Timeouts, Watch,
+    Outcome, Phase, Request, Retries, Roots, Staging, Timeouts, Watch,
 };
-use sapphire_platform::{ContentFs, Host};
+use sapphire_platform::{ContentFs, Host, OsSteps};
 use sapphire_time::Stopwatch;
 
 use crate::LOG_TARGET;
@@ -295,7 +295,6 @@ impl Patches {
                     state: Fetching::Starting(started),
                     shipped: self.shipped.clone(),
                     installation: None,
-                    staging: self.setup.dir.join(GROUP_STAGING),
                     received: 0,
                 })
             }
@@ -662,7 +661,6 @@ pub struct GroupFetch {
     shipped: ContentFs,
     /// The install it reads and writes: the start's thread's, taken by the installer's while it runs.
     installation: Option<Installation<ContentFs>>,
-    staging: PathBuf,
     /// Bytes received from the host.
     received: u64,
 }
@@ -846,7 +844,7 @@ impl GroupFetch {
                 else {
                     unreachable!("matched above");
                 };
-                self.downloaded(download.join(), before)
+                self.downloaded(download.join_with_staging(), before)
             }
             Fetching::Installing(installed) => match installed.try_recv() {
                 Ok((installation, placed)) => {
@@ -871,13 +869,17 @@ impl GroupFetch {
     }
 
     /// A download's end: what it staged goes to the installer's thread, which places the content too.
-    fn downloaded(&mut self, outcome: Result<Outcome, DownloadError>, before: u64) -> GroupState {
-        let staged = match outcome {
-            Ok(Outcome::Staged(staged)) if staged.group.as_deref() == Some(self.group.as_str()) => staged,
-            Ok(Outcome::Staged(_)) => {
+    fn downloaded(&mut self, outcome: Result<(Outcome, Staging), DownloadError>, before: u64) -> GroupState {
+        let (staged, staging) = match outcome {
+            Ok((Outcome::Staged(staged), staging))
+                if staged.group.as_deref() == Some(self.group.as_str()) =>
+            {
+                (staged, staging)
+            }
+            Ok((Outcome::Staged(_), _)) => {
                 return self.failed("the host staged a release, not the group".to_owned());
             }
-            Ok(Outcome::UpToDate { version }) => {
+            Ok((Outcome::UpToDate { version }, _)) => {
                 return self.failed(format!("the host's release {version} has no group to fetch"));
             }
             Err(error @ DownloadError::NewerFirst { .. }) => {
@@ -889,11 +891,11 @@ impl GroupFetch {
         };
         self.received = before + staged.received;
         let mut installation = self.installation.take().expect("started once");
-        let (staging, group, shipped) = (self.staging.clone(), self.group.clone(), self.shipped.clone());
+        let (group, shipped) = (self.group.clone(), self.shipped.clone());
         let (sender, receiver) = mpsc::channel();
         let spawned = std::thread::Builder::new().name("installer".to_owned()).spawn(move || {
             let placed = installation
-                .install_group(&staging, &group)
+                .install_staged_group(staging, &group, &mut OsSteps)
                 .map_err(|error| error.to_string())
                 .and_then(|_| content_of(&shipped, &installation));
             // Nobody's waiting if the game ended first.
@@ -949,9 +951,12 @@ fn unmark(staged: &Path) {
 /// left when the player chose another language. A fetch starts over, so nothing of a group outlives its process.
 fn clear_group_staging(dir: &Path) {
     let staging = dir.join(GROUP_STAGING);
-    match std::fs::remove_dir_all(&staging) {
+    if !staging.exists() {
+        return;
+    }
+    // Keep the lock file in place so another process can't open a second lock.
+    match Staging::open(&staging).and_then(|held| held.clear()) {
         Ok(()) => tracing::info!(target: LOG_TARGET, "cleared a group's staging"),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => tracing::warn!(target: LOG_TARGET, %error, "a group's staging stays"),
     }
 }
@@ -1021,7 +1026,6 @@ mod tests {
             state: Fetching::Starting(starting),
             shipped: patches.shipped.clone(),
             installation: None,
-            staging: patches.setup.dir.join(GROUP_STAGING),
             received: 0,
         };
         assert_eq!(fetch.poll(), GroupState::NewerFirst);
@@ -1279,7 +1283,6 @@ mod tests {
             state: Fetching::Done,
             shipped: patches.shipped.clone(),
             installation: Some(Installation::open(patches.shipped.clone(), &root, &[]).expect("opens")),
-            staging: patches.setup.dir.join(GROUP_STAGING),
             received: 0,
         };
         assert!(patches.adopt(fetched(&patches)), "a fetch of the process's release is taken");
@@ -1320,8 +1323,16 @@ mod tests {
         let left = dir.0.join("patch").join(GROUP_STAGING).join("blocks");
         std::fs::create_dir_all(&left).expect("makes the staging");
         std::fs::write(left.join("half"), [7; 64]).expect("leaves a block");
-        drop(check(&dir, "http://127.0.0.1:9/".to_owned()));
-        assert!(!dir.0.join("patch").join(GROUP_STAGING).exists());
+        let staging = dir.0.join("patch").join(GROUP_STAGING);
+        let held = Staging::open(&staging).unwrap();
+        let open = || patches(&dir, "http://127.0.0.1:9/".to_owned());
+        drop(open());
+        assert!(left.join("half").exists());
+        assert!(matches!(Staging::open(&staging), Err(sapphire_patch::StagingError::Busy { .. })));
+        drop(held);
+        drop(open());
+        assert!(!left.join("half").exists());
+        assert!(Staging::open(&staging).is_ok());
     }
 
     /// No host at the address: the check tries once and the game goes on at once, not after the download's

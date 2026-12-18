@@ -226,15 +226,22 @@ impl GroundTurn {
             }
         }
         self.started = self.started.filter(|&start| eligible && now - start <= STEP_TICKS * 1.45);
-        let phase = self.started.map(|start| ((now - start) / STEP_TICKS) as f32);
+        let Some(start) = self.started else {
+            // These flags belong only to the active turn. Leaving them set
+            // would distinguish identical settled states in canonical history.
+            self.from_gait = false;
+            self.matches_next_step = false;
+            return (None, false);
+        };
+        let phase = ((now - start) / STEP_TICKS) as f32;
         let ready = if self.from_gait {
-            phase.is_some_and(|phase| phase >= 0.8) && speed >= 1.8 && speed > old_speed
+            phase >= 0.8 && speed >= 1.8 && speed > old_speed
         } else {
-            phase.is_some_and(|phase| phase >= 0.65) && speed >= 1.5
+            phase >= 0.65 && speed >= 1.5
         };
         let rejoin = self.matches_next_step && ready;
         self.matches_next_step &= !rejoin;
-        (phase, rejoin)
+        (Some(phase), rejoin)
     }
 }
 
@@ -322,6 +329,21 @@ mod tests {
         input.cut = true;
         turn.update(&input, heading, true, PoseMath::Legacy);
         assert_eq!(turn.twist, 0.0);
+    }
+
+    #[test]
+    fn an_expired_turn_forgets_its_gait_and_pending_step() {
+        let mut turn = GroundTurn::default();
+        let mut input = GraphInput::default();
+        input.locomotion.speed = 6.0;
+        turn.update(&input, 0.0, true, PoseMath::Pinned);
+        input.ticks = 1.0;
+        input.locomotion.speed = 5.0;
+        turn.update(&input, 0.25, true, PoseMath::Pinned);
+        assert!(turn.from_gait && turn.matches_next_step);
+        input.ticks = 15.0;
+        assert_eq!(turn.update(&input, 0.25, true, PoseMath::Pinned), (None, false));
+        assert!(!turn.from_gait && !turn.matches_next_step);
     }
 
     #[test]

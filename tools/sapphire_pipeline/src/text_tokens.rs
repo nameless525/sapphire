@@ -7,34 +7,41 @@ pub(crate) fn trivia(text: &str, mut at: usize) -> usize {
         while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
             at += 1;
         }
-        match (bytes.get(at), bytes.get(at + 1)) {
-            (Some(b'/'), Some(b'/')) => at = text[at..].find('\n').map_or(text.len(), |newline| at + newline),
-            (Some(b'/'), Some(b'*')) => {
-                let mut depth = 0;
-                while at < bytes.len() {
-                    match (bytes[at], bytes.get(at + 1)) {
-                        (b'/', Some(b'*')) => (depth, at) = (depth + 1, at + 2),
-                        (b'*', Some(b'/')) => (depth, at) = (depth - 1, at + 2),
-                        _ => at += 1,
-                    }
-                    if depth == 0 {
-                        break;
-                    }
-                }
-            }
-            _ => return at,
-        }
+        let Some(end) = comment_end(text, at) else { return at };
+        at = end;
     }
 }
 
-/// Past the string whose opening quote is at `at`, its escapes skipped.
+/// Past one line or nested block comment starting at `at`, if any.
+pub(crate) fn comment_end(text: &str, mut at: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    match (bytes.get(at), bytes.get(at + 1)) {
+        (Some(b'/'), Some(b'/')) => Some(text[at..].find('\n').map_or(text.len(), |newline| at + newline)),
+        (Some(b'/'), Some(b'*')) => {
+            let mut depth = 1;
+            at += 2;
+            while at < bytes.len() && depth > 0 {
+                match (bytes[at], bytes.get(at + 1)) {
+                    (b'/', Some(b'*')) => (depth, at) = (depth + 1, at + 2),
+                    (b'*', Some(b'/')) => (depth, at) = (depth - 1, at + 2),
+                    _ => at += 1,
+                }
+            }
+            Some(at)
+        }
+        _ => None,
+    }
+}
+
+/// Past the string or character whose opening quote is at `at`, its escapes skipped.
 pub(crate) fn string_end(text: &str, at: usize) -> Option<usize> {
     let bytes = text.as_bytes();
+    let quote = *bytes.get(at)?;
     let mut at = at + 1;
     while at < bytes.len() {
         match bytes[at] {
             b'\\' => at += 2,
-            b'"' => return Some(at + 1),
+            byte if byte == quote => return Some(at + 1),
             _ => at += 1,
         }
     }

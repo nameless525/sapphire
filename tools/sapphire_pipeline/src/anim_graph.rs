@@ -113,34 +113,29 @@ pub fn upgrade(text: &str) -> Result<Option<String>, AnimGraphCookError> {
     Ok(Some(graph.to_document()?))
 }
 
-/// The lines of a document holding a comment (`//` outside a string), which the converter drops: it
-/// writes the document it read, and a comment isn't part of one.
+/// Lines that lose a comment in a graph rewrite. Count overlapping line and block
+/// comments on the same line once, skipping string and character literals.
 pub fn comment_lines(text: &str) -> usize {
-    text.lines()
-        .filter(|line| {
-            let mut quoted = false;
-            let mut escaped = false;
-            let mut slash = false;
-            for character in line.chars() {
-                if quoted {
-                    match character {
-                        _ if escaped => escaped = false,
-                        '\\' => escaped = true,
-                        '"' => quoted = false,
-                        _ => {}
-                    }
-                    continue;
+    use crate::text_tokens::{comment_end, raw_string_end, string_end};
+
+    let bytes = text.as_bytes();
+    let (mut at, mut count, mut last) = (0, 0, None);
+    while at < bytes.len() {
+        match bytes[at] {
+            b'/' if let Some(end) = comment_end(text, at) => {
+                if last.is_none_or(|previous: usize| text[previous..at].contains('\n')) {
+                    count += 1;
                 }
-                match character {
-                    '"' => quoted = true,
-                    '/' if slash => return true,
-                    _ => {}
-                }
-                slash = character == '/';
+                count += text[at..end].matches('\n').count();
+                last = Some(end);
+                at = end;
             }
-            false
-        })
-        .count()
+            b'"' | b'\'' => at = string_end(text, at).unwrap_or(bytes.len()),
+            b'r' => at = raw_string_end(text, at).unwrap_or(at + 1),
+            _ => at += 1,
+        }
+    }
+    count
 }
 
 /// Moves every version 1 graph document under `content` to version 2, returning the files it rewrote,
@@ -528,18 +523,29 @@ mod tests {
         assert_eq!(upgrade(&upgraded).expect("it reads"), None);
     }
 
+    #[test]
+    fn only_lines_with_comments_outside_literals_are_counted() {
+        let text = r##"("/*ignored*/", r#"raw " //"#, '"', "a
+// multiline", /* first
+/* nested */
+last */ /* also last */ // last
+)"##;
+        assert_eq!(comment_lines(text), 3);
+    }
+
     /// `upgrade-graphs` rewrites the version 1 documents in a tree and leaves the rest as they were.
     #[test]
     fn upgrading_a_tree_rewrites_only_version_1_graphs() {
         let dir = TempDir::new("anim_graph_upgrade");
         let upgraded = upgrade(VERSION_1).expect("it upgrades").expect("version 1 moves");
         fs::create_dir_all(dir.path().join("a/b")).expect("folders");
-        let commented = format!("// A note.\n{}", VERSION_1.replacen("(", "( // \"Its\" note.", 1));
+        let commented =
+            format!("/* A note.\n Continued. */\n{}", VERSION_1.replacen("(", "( // \"Its\" note.", 1));
         fs::write(dir.path().join("a/b/old.animgraph.ron"), &commented).expect("a document");
         fs::write(dir.path().join("a/new.animgraph.ron"), &upgraded).expect("a document");
         fs::write(dir.path().join("a/other.ron"), VERSION_1).expect("not a graph source");
         let written = upgrade_tree(dir.path()).expect("it upgrades");
-        assert_eq!(written, vec![(dir.path().join("a/b/old.animgraph.ron"), 2)], "both notes go");
+        assert_eq!(written, vec![(dir.path().join("a/b/old.animgraph.ron"), 3)], "both notes go");
         assert_eq!(fs::read_to_string(dir.path().join("a/b/old.animgraph.ron")).expect("read"), upgraded);
         assert_eq!(fs::read_to_string(dir.path().join("a/other.ron")).expect("read"), VERSION_1);
         assert!(upgrade_tree(dir.path()).expect("it upgrades").is_empty());

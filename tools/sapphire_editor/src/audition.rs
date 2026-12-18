@@ -546,6 +546,7 @@ impl<O: Output> Audition<O> {
         match mixer.set_mix(&mix) {
             Ok(()) => {
                 self.mix = Some((id, mix));
+                self.refresh_snapshots();
                 self.mix_problem = None;
                 // The mix ends what played, and the music starts again at its next request.
                 (self.score_added, self.stem_recooked) = (None, false);
@@ -554,6 +555,22 @@ impl<O: Output> Audition<O> {
                 self.mix_problem = Some(format!("the mix doesn't build: {error}; the last plays on"))
             }
         }
+    }
+
+    /// Keep the desk's toggles that still exist. A clock-driven snapshot follows the new mix's floor.
+    fn refresh_snapshots(&mut self) {
+        let Some((_, mix)) = &self.mix else { return };
+        self.snapshots.retain(|name, _| mix.snapshots.iter().any(|snapshot| snapshot.name == *name));
+        self.asked_snapshots = self.snapshots.values().copied().collect();
+        self.world_time_scale = mix
+            .snapshots
+            .iter()
+            .filter(|snapshot| self.snapshots.contains_key(&snapshot.name))
+            .filter_map(|snapshot| match snapshot.driver {
+                SnapshotDriver::WorldTimeScale { floor } => Some(floor),
+                _ => None,
+            })
+            .fold(1.0, f32::min);
     }
 
     /// One use over every cue the audition holds, `reading` in place of its old version, and the score (`score` in
@@ -842,20 +859,7 @@ impl<O: Output> Audition<O> {
                 } else {
                     self.snapshots.remove(name);
                 }
-                self.asked_snapshots = self.snapshots.values().copied().collect();
-                // Asked by name it does nothing: it's in as the world's clock slows, so the desk slows it.
-                let floors =
-                    self.mix().into_iter().flat_map(|mix| &mix.snapshots).filter_map(
-                        |snapshot| match snapshot.driver {
-                            SnapshotDriver::WorldTimeScale { floor }
-                                if self.snapshots.contains_key(&snapshot.name) =>
-                            {
-                                Some(floor)
-                            }
-                            _ => None,
-                        },
-                    );
-                self.world_time_scale = floors.fold(1.0, f32::min);
+                self.refresh_snapshots();
                 self.update(0.0, &[], None);
             }
             Command::AuditionStorm { count, tier } => {

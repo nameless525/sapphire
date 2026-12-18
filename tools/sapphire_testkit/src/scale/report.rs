@@ -4126,6 +4126,60 @@ mod tests {
     }
 
     #[test]
+    fn exit_seven_needs_both_rounds_of_all_eight_counted_arms_per_tier() {
+        use std::fs;
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let folder = std::env::temp_dir().join(format!("testkit_exit_seven_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let missing = || {
+            let (_, failures) = report(&Inputs {
+                manifest: &batch,
+                logs: &folder,
+                baseline: None,
+                reference: None,
+                commit: "coverage",
+                smoke: false,
+            });
+            failures
+                .into_iter()
+                .filter(|f| f.contains("missing exit test 7 counting unit"))
+                .collect::<Vec<_>>()
+        };
+        let record = |unit: &Unit| {
+            let phase = pipeline_phases(&batch.runs[unit.run])[0];
+            let event = if phase == "drawn" { "zone walk" } else { "fight pipelines phase=first" };
+            let log = format!("x INFO sandbox: {event} first_use=0 frame_thread=0 frame_waits=0 rebuilt=0");
+            fs::write(folder.join(format!("{}.log", unit.name)), log).unwrap();
+            Status {
+                exit: Some(0),
+                timed_out: false,
+                seconds: 10.0,
+                load: None,
+                load_end: None,
+                opened: true,
+                command: String::new(),
+            }
+            .write_result(&folder, &unit.name)
+            .unwrap();
+        };
+        assert_eq!(missing().len(), 64);
+        for unit in batch.counting(None) {
+            record(&unit);
+        }
+        let left = missing();
+        assert_eq!(left.len(), 8);
+        assert!(left.iter().all(|why| why.starts_with("counted-streaming.")));
+        for unit in batch.units(None).iter().filter(|unit| unit.name.starts_with("counted-streaming.")) {
+            record(unit);
+        }
+        assert!(missing().is_empty());
+        fs::remove_file(folder.join("counted-streaming.mobile-low.r2.log")).unwrap();
+        assert_eq!(missing(), ["counted-streaming.mobile-low.r2: missing exit test 7 counting unit"]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn pipeline_tables_hold_each_phase_and_counter_in_each_round() {
         let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
         for name in ["counted-day", "counted-ships", "counted-nature", "district-fight"] {

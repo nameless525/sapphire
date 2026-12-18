@@ -1113,8 +1113,6 @@ mod tests {
         );
     }
 
-    /// The header names both trees the walks read (M5 Z2): the desktop's sources and the phones' (M5 B6), each
-    /// read back by its own line, so a change to either generator is caught.
     #[test]
     fn a_digest_can_change_only_with_every_retained_walk_of_its_cook() {
         let mut table = Table { header: header(Some("old"), Some("old")), ..Table::default() };
@@ -1139,6 +1137,8 @@ mod tests {
         }
     }
 
+    /// The header names both trees the walks read (M5 Z2): the desktop's sources and the phones' (M5 B6), each
+    /// read back by its own line, so a change to either generator is caught.
     #[test]
     fn the_header_names_the_phones_sources_beside_the_desktops() {
         let header = header(Some("00000000000000aa"), Some("00000000000000bb"));

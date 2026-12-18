@@ -2,6 +2,9 @@
 //!
 //! Samples, blends and solves a body from cooked rig and clip data. Callers supply clocks and ground.
 //! The fixed-step evaluator publishes constrained body samples for simulation and presentation.
+//!
+//! From `sapphire_assets` the evaluator and its tests use only IDs and the clip, graph, rig
+//! and skeleton formats. Mesh pairing and resident asset ownership stay with the callers.
 
 mod blend;
 mod blend_space;

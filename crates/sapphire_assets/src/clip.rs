@@ -97,14 +97,12 @@
 //! reads only the current version in place.
 
 use bevy_reflect::TypePath;
-use bytemuck::{Pod, Zeroable};
 use rkyv::rend::u16_le;
 use sapphire_reflect::Versioned;
 use sapphire_serialize::cooked::{AlignedVec, CookedError};
 
 use crate::AssetId;
-use crate::mesh::ArchivedMesh;
-use crate::mesh::encoding::packed;
+use crate::packed::packed;
 use crate::rig::HumanBone;
 use crate::skeleton::ArchivedSkeleton;
 
@@ -881,19 +879,6 @@ impl ArchivedClip {
         }
         Err(ClipError::Mismatch {
             expected: format!("a skeleton of {expected} joints"),
-            found: found.to_string(),
-        })
-    }
-
-    /// Checks that `mesh` is the one this clip's weights were cooked for: the same number of
-    /// morph targets. A clip with no weights fits any mesh.
-    pub fn check_mesh(&self, mesh: &ArchivedMesh) -> Result<(), ClipError> {
-        let (expected, found) = (self.morph_target_count.to_native() as usize, mesh.morph_targets.len());
-        if self.weights.is_empty() || expected == found {
-            return Ok(());
-        }
-        Err(ClipError::Mismatch {
-            expected: format!("a mesh of {expected} morph targets"),
             found: found.to_string(),
         })
     }

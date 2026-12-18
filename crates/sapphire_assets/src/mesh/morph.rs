@@ -1,9 +1,8 @@
 //! Morph targets (blendshapes): sparse per-vertex deltas, named for the face rigs and
 //! animation clips that drive them.
 
-use bytemuck::{Pod, Zeroable};
-
-use super::encoding::{f16_bits, from_f16_bits, pack_u16, packed, unpack_u16};
+use super::encoding::{f16_bits, from_f16_bits, pack_u16, unpack_u16};
+use crate::packed::packed;
 
 /// One morph target. Its deltas are `Mesh::morph_deltas[first_delta..][..delta_count]`, by
 /// increasing vertex, and list only the vertices it moves. The morphed vertex is

@@ -33,7 +33,6 @@ use bevy_reflect::{ReflectDeserialize, ReflectSerialize, TypePath};
 use sapphire_reflect::Versioned;
 use sapphire_serialize::cooked::{AlignedVec, CookedError};
 
-use crate::mesh::ArchivedMesh;
 use crate::skeleton::ArchivedSkeleton;
 
 /// Conventional file extension for cooked rigs.
@@ -1028,22 +1027,6 @@ impl ArchivedCharacterRig {
             return Err(invalid(format!("constraint {index}"), "is part of a cycle of constraints"));
         }
         Ok(())
-    }
-
-    /// Checks that `mesh` is the mesh this rig was cooked with, as far as the rig's indices go:
-    /// the same number of joints, morph targets and material slots.
-    pub fn check_mesh(&self, mesh: &ArchivedMesh) -> Result<(), RigError> {
-        let joints = mesh.skin.as_ref().map_or(0, |skin| skin.joint_count.to_native() as usize);
-        let found = [joints, mesh.morph_targets.len(), mesh.materials.len()];
-        let expected = [self.joint_count, self.morph_target_count, self.material_slot_count]
-            .map(|count| count.to_native() as usize);
-        if expected == found {
-            return Ok(());
-        }
-        let describe = |[joints, targets, slots]: [usize; 3]| {
-            format!("{joints} joints, {targets} morph targets and {slots} material slots")
-        };
-        Err(RigError::MeshMismatch { expected: describe(expected), found: describe(found) })
     }
 
     /// Checks that `skeleton` is the one this rig was cooked with, as far as the rig's indices go:

@@ -4,56 +4,16 @@
 //! in. Each archives as itself with alignment 1 (as [`AssetId`](crate::AssetId) does), so a
 //! cooked stream is a `&[T]` where it lies and uploads without conversion.
 
-use bytemuck::{Pod, Zeroable};
 use half::f16;
 
 use super::{Bounds, UvBounds};
 use crate::character_maps::{MATERIAL_IDS, MaterialId};
+use crate::packed::packed;
 
 /// Largest unorm16 value.
 const UNORM16_MAX: f32 = 65535.0;
 /// Largest snorm16 magnitude. -32768 also decodes to -1, so it is never written.
 const SNORM16_MAX: f32 = 32767.0;
-
-/// Declares a packed element: `$len` little-endian bytes with the derives every element shares.
-macro_rules! packed {
-    ($(#[$meta:meta])* $name:ident, $len:literal) => {
-        $(#[$meta])*
-        #[derive(
-            Clone,
-            Copy,
-            Debug,
-            Default,
-            PartialEq,
-            Eq,
-            Hash,
-            Pod,
-            Zeroable,
-            rkyv::Archive,
-            rkyv::Serialize,
-            rkyv::Deserialize,
-            rkyv::Portable,
-            rkyv::bytecheck::CheckBytes,
-        )]
-        #[rkyv(as = $name)]
-        #[bytecheck(crate = rkyv::bytecheck)]
-        #[repr(transparent)]
-        pub struct $name([u8; $len]);
-
-        impl $name {
-            /// The element as cooked data and the GPU hold it.
-            pub const fn from_bytes(bytes: [u8; $len]) -> Self {
-                Self(bytes)
-            }
-
-            pub const fn to_bytes(self) -> [u8; $len] {
-                self.0
-            }
-        }
-    };
-}
-
-pub(crate) use packed;
 
 packed!(
     /// A position quantized across its mesh's [`Bounds`]: x, y and z as unorm16 (0 at the

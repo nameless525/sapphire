@@ -94,8 +94,9 @@
 //! must start 16-byte aligned, as memory maps and
 //! [`AlignedVec`]s do.
 
-pub(crate) mod encoding;
+mod encoding;
 mod morph;
+mod pose;
 mod skin;
 mod validate;
 
@@ -107,6 +108,7 @@ pub use sapphire_serialize::cooked::AlignedVec;
 use sapphire_serialize::cooked::CookedError;
 use serde::{Deserialize, Serialize};
 
+pub use crate::skeleton::{ArchivedSkinBind, SkinBind};
 pub use encoding::{
     FloatPosition, OUTLINE_FRAME_AXIS, OUTLINE_FRAME_FALLBACK, OUTLINE_FRAME_MIN_CROSS, QuantizedPosition,
     VERTEX_COLOR_NEUTRAL, VertexFlags, VertexFoliage, VertexShading, VertexSurface, oct_decode, oct_encode,
@@ -114,8 +116,8 @@ pub use encoding::{
 };
 pub use morph::{ArchivedMorphTarget, MorphDelta, MorphTarget};
 pub use skin::{
-    ArchivedInfluences, ArchivedSkin, ArchivedSkinBind, Influence8, Influence16, Influences, MAX_INFLUENCES,
-    MAX_U8_PALETTE, Skin, SkinBind, VertexInfluence, quantize_weights,
+    ArchivedInfluences, ArchivedSkin, Influence8, Influence16, Influences, MAX_INFLUENCES, MAX_U8_PALETTE,
+    Skin, VertexInfluence, quantize_weights,
 };
 pub use validate::MeshError;
 

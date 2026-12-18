@@ -3,9 +3,8 @@
 use std::sync::Arc;
 
 use sapphire_assets::clip::ArchivedClip;
-use sapphire_assets::mesh::SkinBind;
 use sapphire_assets::rig::Constraint;
-use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT};
+use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT, SkinBind};
 use sapphire_math::{Affine3A, Quat, Transform};
 
 use crate::constraints::Constraints;

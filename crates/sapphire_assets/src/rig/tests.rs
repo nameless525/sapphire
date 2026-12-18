@@ -1,10 +1,4 @@
 use super::*;
-use crate::material::{AnimeCharacterMaterial, Material};
-use crate::mesh::{
-    Influences, MaterialSlot, Mesh, MorphTarget, PositionFormat, Skin, SkinBind, Submesh, Vertex,
-    VertexInfluence,
-};
-use crate::texture::Swizzle;
 
 /// A humanoid whose required bones are joints 0 to 14, in [`HumanBone::REQUIRED`]'s order
 /// sorted by bone.
@@ -238,51 +232,6 @@ fn constraints_never_follow_themselves() {
         r.constraints.push(Constraint { joint: 19, source: 18, weight: 1.0, kind: ConstraintKind::Rotation });
     });
     assert!(error.to_string().contains("another constraint"), "{error}");
-}
-
-/// A one-triangle mesh with `joints` joints, `targets` morph targets and `slots` slots.
-fn mesh(joints: usize, targets: usize, slots: usize) -> AlignedVec {
-    let vertex = Vertex { normal: [0.0, 0.0, 1.0], outline_normal: [0.0, 0.0, 1.0], ..Vertex::default() };
-    let swizzles = [Swizzle::IDENTITY; AnimeCharacterMaterial::TEXTURE_SLOTS.len()];
-    let material = Material::from_document(&AnimeCharacterMaterial::default(), &swizzles).unwrap();
-    let materials =
-        (0..slots).map(|slot| MaterialSlot::embedded(format!("#{slot}"), material.clone())).collect();
-    let submeshes = vec![Submesh { first_index: 0, index_count: 3, material: 0 }];
-    let mut mesh =
-        Mesh::from_vertices(&[vertex; 3], vec![0, 1, 2], submeshes, materials, PositionFormat::Float32);
-    if joints > 0 {
-        let identity =
-            [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
-        mesh.skin = Some(Skin {
-            skeleton: None,
-            joint_count: joints as u32,
-            binds: vec![SkinBind { joint: 0, inverse_bind_matrix: identity }],
-            influences: Influences::pack(&[VertexInfluence { binds: [0; 4], weights: [255, 0, 0, 0] }; 3], 1),
-        });
-    }
-    mesh.morph_targets = (0..targets)
-        .map(|target| MorphTarget {
-            name: format!("t{target}"),
-            default_weight: 0.0,
-            first_delta: 0,
-            delta_count: 0,
-        })
-        .collect();
-    mesh.to_cooked().unwrap()
-}
-
-#[test]
-fn a_rig_pairs_only_with_a_mesh_of_its_shape() {
-    let bytes = cook(&rig());
-    let rig = CharacterRig::read(&bytes).unwrap();
-    let fits = mesh(20, 3, 2);
-    rig.check_mesh(Mesh::read(&fits).unwrap()).unwrap();
-    for (joints, targets, slots) in [(19, 3, 2), (20, 2, 2), (20, 3, 3), (0, 3, 2)] {
-        let other = mesh(joints, targets, slots);
-        let error = rig.check_mesh(Mesh::read(&other).unwrap()).unwrap_err();
-        assert!(matches!(error, RigError::MeshMismatch { .. }), "{error}");
-        assert!(error.to_string().contains("20 joints, 3 morph targets and 2 material slots"), "{error}");
-    }
 }
 
 #[test]

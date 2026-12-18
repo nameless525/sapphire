@@ -34,6 +34,17 @@ pub const MAX_JOINTS: usize = NO_PARENT as usize;
 /// exporter's rounding leaves of a unit quaternion.
 const MIN_ROTATION_LENGTH_SQUARED: f32 = 1e-6;
 
+/// One skinning-palette entry: the joint it follows, and the matrix that takes bind-space
+/// positions into that joint's space.
+#[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(Debug))]
+pub struct SkinBind {
+    /// An index into the skeleton's joints, below the skin's joint count.
+    pub joint: u16,
+    /// Column-major, as in glTF.
+    pub inverse_bind_matrix: [[f32; 4]; 4],
+}
+
 /// A joint's local transform: scale, then rotation, then translation.
 #[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(derive(Debug))]

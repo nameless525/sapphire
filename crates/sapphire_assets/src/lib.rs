@@ -154,6 +154,7 @@ pub mod mix;
 pub mod motion;
 pub mod mouth;
 pub mod pack;
+mod packed;
 pub mod phonemes;
 mod pipeline_key;
 pub mod probes;

@@ -2031,6 +2031,31 @@ fn a_ramps_stop_dragged_along_its_row_is_one_step_of_undo() {
     assert_eq!(stops[1].color, "#c8c0c0".parse().expect("a color"), "only its place moved");
     undo(&mut harness);
     assert_eq!(text_of(&harness), CHARACTER_RAMP, "one step");
+
+    // Escape and explicit Cancel both let go, even while the pointer keeps moving.
+    for escape in [true, false] {
+        let from = harness.get_by_label(&handle).rect().center();
+        harness.hover_at(from);
+        harness.run_steps(1);
+        harness.drag_at(from);
+        harness.run_steps(1);
+        harness.hover_at(from - egui::vec2(25.0, 0.0));
+        harness.run_steps(2);
+        assert_ne!(text_of(&harness), CHARACTER_RAMP);
+        if escape {
+            harness.key_press(Key::Escape);
+        } else {
+            harness.state_mut().run(Command::Cancel).expect("cancel");
+        }
+        harness.run_steps(2);
+        assert_eq!(text_of(&harness), CHARACTER_RAMP);
+        harness.hover_at(from - egui::vec2(50.0, 0.0));
+        harness.run_steps(2);
+        harness.drop_at(from - egui::vec2(50.0, 0.0));
+        harness.run_steps(2);
+        assert_eq!(text_of(&harness), CHARACTER_RAMP);
+        assert!(harness.state().current().expect("ramp").undo_label().is_none());
+    }
 }
 
 /// The picked stop's colour typed as hex is one step of undo, and changes that stop alone (M6 T15b).

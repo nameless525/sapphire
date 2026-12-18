@@ -66,10 +66,39 @@ pub(super) struct MaterialsPanel {
     dragging: Option<(AssetId, String, usize)>,
     /// A colour picker's drag is under way on this document: its gesture ends when the pointer lets go.
     coloring: Option<AssetId>,
+    /// The popup's response can keep changing after Cancel, until the same press ends.
+    cancelled_color: bool,
     /// A colour being typed as hex: its document, the field's path and its text.
     hex: Option<(AssetId, String, String)>,
     /// Each ramp's row as drawn, by its document and path, for the document's revision it was evaluated at.
     rows: HashMap<(AssetId, String), Row>,
+}
+
+impl MaterialsPanel {
+    pub(super) fn holds(&self) -> bool {
+        self.dragging.is_some() || self.coloring.is_some()
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.dragging = None;
+        self.cancelled_color |= self.coloring.take().is_some();
+    }
+
+    pub(super) fn release(&mut self) {
+        self.dragging = None;
+        self.coloring = None;
+        self.cancelled_color = false;
+    }
+
+    pub(super) fn forget(&mut self, id: AssetId) {
+        self.rows.retain(|(of, _), _| *of != id);
+        self.stop.take_if(|(of, _, _)| *of == id);
+        self.hex.take_if(|(of, _, _)| *of == id);
+        self.worn.take_if(|worn| worn.id == id);
+        if self.dragging.as_ref().is_some_and(|(of, _, _)| *of == id) || self.coloring == Some(id) {
+            self.cancel();
+        }
+    }
 }
 
 /// A ramp's row as drawn, and the document's revision it was evaluated at.
@@ -171,18 +200,6 @@ impl Editor {
         true
     }
 
-    /// Ends a colour picker's gesture once the pointer has let go: one step a drag in the picker.
-    pub(super) fn end_coloring(&mut self, ui: &Ui) {
-        let Some(id) = self.materials.coloring else { return };
-        if ui.input(|input| input.pointer.any_down()) {
-            return;
-        }
-        self.materials.coloring = None;
-        if self.documents.any(id).is_some_and(|document| document.in_gesture()) {
-            self.act(Command::End);
-        }
-    }
-
     /// Begins a gesture called `label` on `id` if none is under way: a drag's first frame, or its first after an
     /// undo or a save ended its gesture.
     fn hold_gesture(&mut self, id: AssetId, label: &str) {
@@ -212,14 +229,15 @@ impl Editor {
         let (strip, _) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover());
         let painter = ui.painter_at(strip);
         // Evaluated once a revision of the document: a row is 256 texels of OkLab blends.
-        let texels = match self.materials.rows.get(&(id, key.clone())) {
-            Some((at, texels)) if *at == revision => texels.clone(),
-            _ => {
-                let texels = ramp.stored_row(DEFAULT_WIDTH, default);
-                self.materials.rows.insert((id, key.clone()), (revision, texels.clone()));
-                texels
-            }
-        };
+        let row = self
+            .materials
+            .rows
+            .entry((id, key.clone()))
+            .or_insert_with(|| (revision, ramp.stored_row(DEFAULT_WIDTH, default)));
+        if row.0 != revision {
+            *row = (revision, ramp.stored_row(DEFAULT_WIDTH, default));
+        }
+        let texels = &row.1;
         let step = width / texels.len().max(1) as f32;
         for (x, [r, g, b, _]) in texels.iter().enumerate() {
             let left = strip.left() + step * x as f32;
@@ -319,7 +337,10 @@ impl Editor {
                     &mut color,
                     egui::color_picker::Alpha::Opaque,
                 );
-                if response.changed() && color != Color32::from_rgb(r, g, b) {
+                if !self.materials.cancelled_color
+                    && response.changed()
+                    && color != Color32::from_rgb(r, g, b)
+                {
                     let picked = SrgbColor([color.r(), color.g(), color.b(), a]);
                     self.hold_gesture(id, RECOLOR);
                     self.materials.coloring = Some(id);
@@ -355,7 +376,7 @@ impl Editor {
         let mut color = values;
         let response = egui::color_picker::color_edit_button_rgb(ui, &mut color);
         let mut set = None;
-        if response.changed() && color != values {
+        if !self.materials.cancelled_color && response.changed() && color != values {
             self.materials.coloring = Some(id);
             set = Some(color);
         }
@@ -486,6 +507,26 @@ fn float_literal(value: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelling_holds_a_colour_off_until_release_and_close_drops_only_its_rows() {
+        let mut panel = MaterialsPanel::default();
+        let a = AssetId::from_bytes([1; 16]);
+        let b = AssetId::from_bytes([2; 16]);
+        for id in [a, b] {
+            panel.rows.insert((id, "day".into()), (1, vec![[0; 4]]));
+        }
+        panel.coloring = Some(a);
+        assert!(panel.holds());
+        panel.cancel();
+        assert!(!panel.holds());
+        assert!(panel.cancelled_color);
+        panel.release();
+        assert!(!panel.cancelled_color);
+        panel.forget(a);
+        assert_eq!(panel.rows.len(), 1);
+        assert!(panel.rows.contains_key(&(b, "day".into())));
+    }
 
     fn color(text: &str) -> SrgbColor {
         text.parse().expect("a color")

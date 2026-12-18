@@ -137,7 +137,6 @@ impl PropertiesPanel {
 
 impl Editor {
     pub(super) fn properties_panel(&mut self, ui: &mut Ui) {
-        self.end_coloring(ui);
         let Some(id) = self.current else {
             ui.label("Open a document.");
             return;

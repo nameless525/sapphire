@@ -1228,6 +1228,7 @@ impl Editor {
         }
         self.selection.retain(|object| object.document != id);
         self.screen.forget(id);
+        self.materials.forget(id);
         self.forget_made(id);
         if self.moves == Some(id) {
             self.moves = None;
@@ -1988,6 +1989,7 @@ impl Editor {
         }
         self.drag = None;
         self.drag_label = None;
+        self.materials.release();
         if self.documents.in_gesture()
             || self.documents.ids().any(|id| self.documents.file(id).is_some_and(|file| file.in_gesture()))
         {
@@ -2450,6 +2452,11 @@ impl Editor {
         }
         if pressed(Modifiers::COMMAND, Key::S) {
             self.act(Command::SaveAndPush);
+        }
+        // A colour picker can hold keyboard focus during a drag.
+        if self.materials.holds() && pressed(Modifiers::NONE, Key::Escape) {
+            self.act(Command::Cancel);
+            return;
         }
         if typing {
             return;

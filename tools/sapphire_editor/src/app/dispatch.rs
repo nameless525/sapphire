@@ -744,6 +744,7 @@ impl Editor {
         self.zone.take_back();
         self.let_go_of_keys();
         self.effects_let_go();
+        self.materials.cancel();
         self.sequencer.let_go();
         if self.documents.cancel_gesture() {
             self.after_history();

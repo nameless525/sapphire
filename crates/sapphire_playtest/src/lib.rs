@@ -17,8 +17,9 @@
 //! # The format
 //!
 //! Under the game's directory for the player's files (`user://`, or `--save-dir`), `sessions/` holds one
-//! directory per session, named by the device's calendar as it began, in UTC (`2026-11-10-210433`), or
-//! `session-<n>` where the device has no calendar. A session runs from the app's start to its quit, its kill
+//! directory per session, named by the device's calendar in UTC (`2026-11-10-210433`), with an increasing
+//! `-s<n>` suffix after the first launch, or `session-<n>` where the device has no calendar. The number
+//! determines retention even across clock changes. A session runs from the app's start to its quit, its kill
 //! or [`MAX_SECONDS`] of play. The oldest go once more than [`MAX_SESSIONS`] are there.
 //!
 //! - `session.ron`: a [`SessionDocument`] (version 2), rewritten whole at each keep. The build and the device,

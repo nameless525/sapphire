@@ -14,7 +14,7 @@ use super::{
     REBOUND_JUMP_PREPARATION, REBOUND_MIN_LANDING_SPEED, STANDING_JUMP_MAX_SPEED, STANDING_JUMP_PREPARATION,
     TraversalMode,
 };
-use super::{climb, glide, swim};
+use super::{climb, glide, horizontal, swim, tires};
 use crate::movement::ActorTransform;
 
 /// Moves one tick may make, each after turning along what the last one hit.
@@ -113,7 +113,7 @@ pub(super) fn step_counting(
         return swim_tick(world, body, transform, state, profile, input, &water, delta);
     }
     let mut gliding = state.traversal == TraversalMode::Gliding && state.mode == GroundMode::Airborne;
-    if gliding && (!input.drive.locomotion || glide::tires(state, profile, delta)) {
+    if gliding && (!input.drive.locomotion || tires(state, profile, delta)) {
         // A move has taken the stick, or the stamina's spent: it falls from here.
         glide::drop(state);
         gliding = false;
@@ -235,7 +235,7 @@ fn in_water(
             swim::leave(state);
             return Ok(None);
         };
-        if state.traversal == TraversalMode::Diving && swim::tires(state, profile, delta) {
+        if state.traversal == TraversalMode::Diving && tires(state, profile, delta) {
             // Out of breath: it comes back up.
             state.traversal = TraversalMode::Swimming;
         }
@@ -774,12 +774,6 @@ fn is_static(target: HitTarget) -> bool {
 
 fn flat(v: Vec3) -> Vec3 {
     Vec3::new(v.x, 0.0, v.z)
-}
-
-/// A vector's horizontal part as a unit vector, if it has one.
-fn horizontal(v: Vec3) -> Option<Vec3> {
-    let flat = flat(v);
-    if flat.length_squared() < 1e-8 { None } else { flat.try_normalize() }
 }
 
 /// Horizontal motion laid onto ground facing `normal`, keeping its heading and making its length

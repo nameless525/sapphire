@@ -159,13 +159,6 @@ pub(super) fn leave(state: &mut ControllerState) {
     state.traversal = TraversalMode::None;
 }
 
-/// Whether a diving tick of `delta` spends the last of the profile's stamina, counting it.
-pub(super) fn tires(state: &mut ControllerState, profile: &ResolvedProfile, delta: SimDuration) -> bool {
-    let Some(stamina) = profile.stamina() else { return false };
-    state.stamina_spent += delta;
-    state.stamina_spent >= stamina
-}
-
 /// A swimming tick's velocity: across toward the stick's at the swim's speed, and up or down toward where its
 /// feet hold, from feet at height `feet` in `water`. `dt` is the tick's, in seconds.
 pub(super) fn velocity(

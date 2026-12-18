@@ -770,6 +770,19 @@ pub enum PhysicsWorldError {
     TooSmall { capacity: usize, needed: usize },
 }
 
+/// A vector's horizontal part as a unit vector, if it has one.
+fn horizontal(v: Vec3) -> Option<Vec3> {
+    let flat = Vec3::new(v.x, 0.0, v.z);
+    if flat.length_squared() < 1e-8 { None } else { flat.try_normalize() }
+}
+
+/// Whether a traversal tick of `delta` spends the last of the profile's stamina, counting it.
+fn tires(state: &mut ControllerState, profile: &ResolvedProfile, delta: SimDuration) -> bool {
+    let Some(stamina) = profile.stamina() else { return false };
+    state.stamina_spent += delta;
+    state.stamina_spent >= stamina
+}
+
 pub(crate) fn water_at(
     water: &[sapphire_zone::water::CookedWaterVolume],
     physics: &PhysicsWorld,
@@ -879,3 +892,10 @@ fn plays_a_reaction(library: &MoveLibrary, runner: &MoveRunner) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn a_horizontal_heading_needs_a_usable_projection() {
+    assert_eq!(horizontal(Vec3::new(0.00009, 1.0, 0.0)), None);
+    let direction = horizontal(Vec3::new(0.00011, 1.0, 0.0)).unwrap();
+    assert!(direction.abs_diff_eq(Vec3::X, 1e-6));
+}

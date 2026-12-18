@@ -95,7 +95,7 @@ use sapphire_physics::{
 use sapphire_time::{SimDuration, TICK_SECONDS};
 
 use super::profile::ResolvedProfile;
-use super::{ClimbHold, ClimbTurn, ControllerState, GroundMode, Lip, TraversalMode};
+use super::{ClimbHold, ClimbTurn, ControllerState, GroundMode, Lip, TraversalMode, horizontal};
 use crate::movement::ActorTransform;
 use crate::traversal::APPROACH_COS;
 
@@ -548,11 +548,8 @@ pub(super) fn step(
     casts: &mut u32,
 ) -> Result<bool, WorldError> {
     let pose = world.body_pose(body).ok_or(WorldError::UnknownBody(body))?;
-    if let Some(stamina) = profile.stamina() {
-        state.stamina_spent += delta;
-        if state.stamina_spent >= stamina {
-            return Ok(false);
-        }
+    if super::tires(state, profile, delta) {
+        return Ok(false);
     }
     let start = pose.position;
     let dt = delta.as_secs_f32();
@@ -674,10 +671,4 @@ fn on_face(
         hold.latched = Vec2::ZERO;
     }
     Ok(Some(center))
-}
-
-/// A vector's horizontal part as a unit vector, if it has one.
-fn horizontal(v: Vec3) -> Option<Vec3> {
-    let flat = Vec3::new(v.x, 0.0, v.z);
-    if flat.length_squared() < 1e-8 { None } else { flat.try_normalize() }
 }

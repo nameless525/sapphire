@@ -314,6 +314,11 @@ impl Config {
         }
         for entry in &config.unfiled {
             let name = &entry.krate;
+            ensure!(
+                parse_expression(&entry.license)?.len() == 1,
+                "{CONFIG}'s [[unfiled]] `{name}` must choose one licence option, found {}",
+                entry.license
+            );
             ensure!(seen.insert(("unfiled", name)), "{CONFIG} lists `{name}` twice in [[unfiled]]");
             ensure!(
                 entry.copyright.is_empty() == entry.holders.is_none(),
@@ -805,6 +810,7 @@ fn file_families(name: &str) -> BTreeSet<&'static str> {
             "zlib" => Some("zlib"),
             "unicode" => Some("unicode"),
             "isc" => Some("isc"),
+            "cdla" => Some("cdla"),
             "mpl" => Some("mpl"),
             "cc0" => Some("cc0"),
             "ofl" => Some("ofl"),
@@ -826,6 +832,7 @@ fn licence_family(licence: &str) -> &'static str {
         "zlib" => "zlib",
         "unicode" => "unicode",
         "isc" => "isc",
+        "cdla" => "cdla",
         "mpl" => "mpl",
         "cc0" => "cc0",
         "bsl" => "bsl",
@@ -951,6 +958,8 @@ mod tests {
 
     #[test]
     fn file_names_say_which_licence_they_hold() {
+        assert_eq!(licence_family("CDLA-Permissive-2.0"), "cdla");
+        assert_eq!(file_families("LICENSE-CDLA-Permissive-2.0"), BTreeSet::from(["cdla"]));
         assert_eq!(file_families("LICENSE-APACHE"), BTreeSet::from(["apache"]));
         assert_eq!(file_families("LICENSE-MIT.md"), BTreeSet::from(["mit"]));
         assert_eq!(file_families("LICENSE.BSD-3-Clause"), BTreeSet::from(["bsd"]));
@@ -1504,6 +1513,18 @@ mod tests {
             assert!(shipped.contains(named), "{named}");
         }
         assert!(shipped.contains("UNICODE LICENSE V3") && !shipped.contains('#'));
+    }
+
+    #[test]
+    fn unfiled_licences_require_one_choice() {
+        let config = fs::read_to_string(workspace::root().join(CONFIG)).unwrap();
+        let case = |license: &str| {
+            Config::parse(&format!(
+                "{config}\n[[unfiled]]\ncrate = 'example'\nwhy = 'fixture'\nlicense = '{license}'\n"
+            ))
+        };
+        assert!(case("MIT OR ISC").unwrap_err().to_string().contains("one licence option"));
+        case("MIT AND ISC").unwrap();
     }
 
     #[test]

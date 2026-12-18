@@ -723,13 +723,6 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         if let Some(vfx) = options.vfx {
             scene.play_vfx(vfx, vfx.budget(quality.active().id));
             scene.set_vfx_distortion(options.distortion != Some(false));
-            // The `sheets` show's placeholders, from the shared pack (M6 N4b).
-            if let Some(library) = scene.vfx_library_with_sheets() {
-                let top = sapphire_stage::vfx::atlas_top(quality.active().id);
-                if let Some(loaded) = content.load_effect_atlas(library, top, renderer, gpu)? {
-                    scene.set_vfx_sheets(&loaded.sheets);
-                }
-            }
         }
         if options.cues {
             fight.set_cutins(!options.cutins_off);
@@ -748,12 +741,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
                 if options.strip_bands {
                     sapphire_stage::vfx::lay_banded_strips(&mut effects);
                 }
-                let top = sapphire_stage::vfx::atlas_top(quality.active().id);
-                let loaded = content.load_effect_atlas(&effects, top, renderer, gpu)?;
                 fight.play_cues_with(scene, budget, Some(effects)).map_err(AppInitError::msg)?;
-                if let Some(loaded) = loaded {
-                    fight.set_effect_sheets(&loaded.sheets);
-                }
             } else if options.strip_bands {
                 // The shipped library with its strips in banded light (M6 N6b), for `--vfx-ribbons on` to lay.
                 let mut effects = sapphire_vfx::EffectLibrary::default_effects();
@@ -779,6 +767,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
                 fight.set_bending_effects(bends);
             }
         }
+        crate::app::load_effect_sheets(scene, fight, content, renderer, gpu, quality.active().id)?;
         // The stage after the hour, which places its pillars.
         if let Some(layout) = options.stage {
             scene.spawn_studio(layout, content.studio_meshes(renderer)?);

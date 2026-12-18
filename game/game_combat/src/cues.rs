@@ -474,6 +474,11 @@ impl CueShow {
         VfxLibrary::new(effects).ok()
     }
 
+    /// The active effects library for uploading its painted sheets to a new renderer.
+    pub fn effect_library(&self) -> &VfxLibrary {
+        self.world.library()
+    }
+
     /// Shows `sheets`, its library's atlas as loaded (M6 N4b, `VfxWorld::set_sheets`).
     pub(crate) fn set_sheets(&mut self, sheets: &[(sapphire_assets::AssetId, sapphire_render::VfxSheet)]) {
         self.world.set_sheets(sheets);

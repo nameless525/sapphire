@@ -248,6 +248,7 @@ impl Serving {
             FORMAT,
             settings,
             &self.options,
+            Some((&mut stage.scene, stage.quality.active().id)),
         ) {
             Ok(mut renderer) => {
                 crate::app::set_meshes(

@@ -1471,6 +1471,39 @@ mod tests {
     }
 
     #[test]
+    fn replacement_sheets_rebind_live_and_future_sprites() {
+        use sapphire_render::{VfxAtlasId, VfxSheet, VfxSheetTiming};
+        let (mut player, mut frame) = frame_after(VfxShow::Sheets, VfxBudget::DESKTOP_HIGH, 120);
+        let ids = player.library().sheets();
+        let painted = |frame: &VfxFrame, atlas| {
+            let mut count = 0;
+            for sprite in &frame.sprites {
+                if let Some(sheet) = sprite.sheet {
+                    assert_eq!(sheet.atlas, atlas);
+                    count += 1;
+                }
+            }
+            count
+        };
+        let counts = [VfxAtlasId(1), VfxAtlasId(2)].map(|atlas| {
+            let sheet = VfxSheet { atlas, first_layer: 0, frames: 1, timing: VfxSheetTiming::Life };
+            player.set_sheets(&ids.iter().map(|&id| (id, sheet)).collect::<Vec<_>>());
+            player.write(&mut frame, 1.0);
+            painted(&frame, atlas)
+        });
+        assert!(counts[0] > 0);
+        assert_eq!(counts[0], counts[1]);
+        player.set_tier(TierId::MobileLow);
+        let mut future = 0;
+        for _ in 0..120 {
+            player.tick();
+            player.write(&mut frame, 1.0);
+            future += painted(&frame, VfxAtlasId(2));
+        }
+        assert!(future > 0);
+    }
+
+    #[test]
     fn a_live_show_takes_the_same_budget_as_a_new_one() {
         for show in [VfxShow::LibraryWorld, VfxShow::Duel, VfxShow::DecalFull] {
             let mut player = VfxPlayer::new(show, show.budget(TierId::DesktopHigh));

@@ -1,4 +1,4 @@
-//! Command scripts, as `--run` reads them: every kittest in `ui.rs`, `panes.rs` and `docking.rs` has a twin here,
+//! Command scripts, as `--run` reads them: every UI, panes, docking and audition kittest has a twin here,
 //! by the same name in the module of the same name, that says in commands what the kittest says with a pointer and
 //! keys, and reaches the same document bytes. What isn't a command (a window's close, a file changed by someone
 //! else, the clock) is said as the kittest says it. Then a session recorded with `--record` while kittest input
@@ -207,12 +207,14 @@ fn every_kittest_has_a_command_script_twin() {
         ("ui", include_str!("ui.rs")),
         ("panes", include_str!("panes.rs")),
         ("docking", include_str!("docking.rs")),
+        ("audition", include_str!("audition.rs")),
     ] {
         let start = here.find(&format!("\nmod {module} {{")).unwrap_or_else(|| panic!("mod {module}"));
         let body = &here[start..];
         let body = &body[..body[1..].find("\nmod ").map_or(body.len(), |end| end + 1)];
         let names = kittests(source);
-        assert!(names.len() >= 12, "{module}: {names:?}");
+        let minimum = if module == "audition" { 10 } else { 12 };
+        assert!(names.len() >= minimum, "{module}: {names:?}");
         for name in names {
             assert!(body.contains(&format!("fn {name}()")), "{module}::{name} has no twin");
         }
@@ -5640,6 +5642,21 @@ mod audition {
                 .contains("no sidecar")
         );
         assert!(refused(&mut editor, "AuditionPlay").contains("pick a cue"), "a bus is picked");
+    }
+
+    #[test]
+    fn a_looped_cue_a_cooked_zone_names_streams_as_its_loop() {
+        let dir = TestDir::new("audition_zone");
+        let content = Content::new(&dir.0);
+        content.cook_in_a_zone(&mix(false), &score(-12.0, 120.0));
+        let mut editor = auditioning(&content);
+        run(
+            &mut editor,
+            &dir,
+            r#"OpenPane(Audio), SelectAudio(Cue("content/a/swell.cue.ron")), AuditionPlay"#,
+        );
+        let sound = audition(&mut editor).sound(SOUNDS[0]).expect("held");
+        assert_eq!(sound.holding, sapphire_audio::Holding::Streamed);
     }
 
     #[test]

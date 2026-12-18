@@ -140,6 +140,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use unicode_width::UnicodeWidthStr;
 
 use crate::code_names::CodeName;
 use sapphire_assets::font::{FONTS_PACK, Font};
@@ -527,7 +528,7 @@ fn write_notices(
     }
     let mut text = String::from("The fonts in this build and the licenses they ship under.\n");
     for (family, license) in licenses {
-        text.push_str(&format!("\n{family}\n{}\n\n{}\n", "=".repeat(family.len()), license.trim_end()));
+        text.push_str(&format!("\n{family}\n{}\n\n{}\n", "=".repeat(family.width()), license.trim_end()));
     }
     let current = match fs::read(&path) {
         Ok(bytes) => Some(bytes),

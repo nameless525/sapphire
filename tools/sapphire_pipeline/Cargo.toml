@@ -101,6 +101,7 @@ thiserror.workspace = true
 vorbis_rs.workspace = true
 # FBX meshes, skins, blend shapes and materials (M1 A10).
 ufbx.workspace = true
+unicode-width.workspace = true
 vrm-spec.workspace = true
 
 [dev-dependencies]

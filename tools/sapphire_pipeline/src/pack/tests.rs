@@ -742,6 +742,18 @@ fn zones_leave_string_tables_in_their_own_pack() {
     assert_eq!(pack_named(&scratch, "zone_town"), town, "byte for byte");
 }
 
+#[test]
+fn font_notices_underline_the_display_columns_of_each_family() {
+    let dir = TempDir::new("pack-font-width");
+    let names = ["Cafe", "Café", "Cafe\u{301}", "字体"];
+    let licenses = names.into_iter().map(|name| (name.to_owned(), "license".to_owned())).collect();
+    let path = write_notices(dir.path(), &licenses, &mut Vec::new()).unwrap().unwrap();
+    let text = fs::read_to_string(path).unwrap();
+    for name in names {
+        assert!(text.contains(&format!("\n{name}\n====\n")), "{text}");
+    }
+}
+
 /// A font goes in the packs its sidecar names with zones in the tree, a zone's as well, and moves nothing
 /// but the pack that holds it.
 #[test]

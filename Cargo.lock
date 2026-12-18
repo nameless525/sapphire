@@ -4836,6 +4836,7 @@ dependencies = [
  "swash",
  "thiserror 2.0.21",
  "ufbx",
+ "unicode-width",
  "vorbis_rs",
  "vrm-spec",
 ]

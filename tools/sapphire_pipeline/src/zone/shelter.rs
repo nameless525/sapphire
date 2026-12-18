@@ -117,9 +117,13 @@ impl Occluders {
         for (index, corners) in triangles.iter().enumerate() {
             let (min, max) = footprint(corners);
             // A cell's edges are its own and its neighbour's: a face touching one reaches both.
-            let first = |value: f64| (value / size).ceil() as i64 - 1;
-            let last = |value: f64| (value / size).floor() as i64;
+            // Restrict the span to representable cells before subtracting endpoints.
+            let first = |value: f64| ((value / size).ceil() - 1.0).max(f64::from(i32::MIN)) as i64;
+            let last = |value: f64| (value / size).floor().min(f64::from(i32::MAX)) as i64;
             let (x0, x1, z0, z1) = (first(min[0]), last(max[0]), first(min[1]), last(max[1]));
+            if x1 < x0 || z1 < z0 {
+                continue;
+            }
             let reached = (x1 - x0 + 1).saturating_mul(z1 - z0 + 1);
             if reached <= wanted.len() as i64 {
                 for x in x0..=x1 {
@@ -301,6 +305,18 @@ mod tests {
                 }
                 assert_eq!(roofed > 0, cell.x == 0, "{cook:?} {cell:?}: the roof shows where it stands");
             }
+        }
+    }
+
+    #[test]
+    fn an_extreme_face_checks_the_requested_cells_and_a_border_reaches_both_sides() {
+        let grid = Grid { cell_size: 16.0 };
+        let cells = [CellCoord { x: -1, z: 0 }, CellCoord { x: 0, z: 0 }];
+        let huge = [[-1e25, 1.0, 0.0], [-1e25, 1.0, 1.0], [1e25, 1.0, 0.0]];
+        let border = [[0.0, 2.0, 2.0], [0.0, 2.0, 3.0], [1.0, 2.0, 2.0]];
+        let occluders = Occluders::new([huge, border], grid, &cells);
+        for cell in cells {
+            assert_eq!(occluders.by_cell[&cell], [0, 1]);
         }
     }
 

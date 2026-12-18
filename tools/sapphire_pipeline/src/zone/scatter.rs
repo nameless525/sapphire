@@ -64,7 +64,25 @@ const BUCKET: f64 = 8.0;
 
 /// The most buckets one triangle may span, past which the colliders are refused rather than filling memory:
 /// a 4 km square at 8 m.
-const MAX_BUCKETS: i64 = 1 << 18;
+const MAX_BUCKETS: u64 = 1 << 18;
+
+/// The footprint's buckets, edges included. Check both endpoints before converting to
+/// integers, and the inclusive area before visiting even the first bucket.
+fn buckets(low: [f64; 2], high: [f64; 2]) -> Result<impl Iterator<Item = (i64, i64)>, ZoneCookError> {
+    let too_large = || ZoneCookError::invalid("colliders", "a collider spans too much ground to bucket");
+    let bucket = |value: f64| {
+        let at = (value / BUCKET).floor();
+        if (i64::MIN as f64..i64::MAX as f64).contains(&at) { Ok(at as i64) } else { Err(too_large()) }
+    };
+    let (x0, z0) = (bucket(low[0])?, bucket(low[1])?);
+    let (x1, z1) = (bucket(high[0])?, bucket(high[1])?);
+    let width = x1.abs_diff(x0).saturating_add(1);
+    let depth = z1.abs_diff(z0).saturating_add(1);
+    if width.saturating_mul(depth) > MAX_BUCKETS {
+        return Err(too_large());
+    }
+    Ok((x0..=x1).flat_map(move |x| (z0..=z1).map(move |z| (x, z))))
+}
 
 /// The zone's static colliders as ground: their faces that look up, by the buckets their footprints meet.
 pub struct ColliderGround {
@@ -143,22 +161,14 @@ impl ColliderGround {
             let index = u32::try_from(ground.triangles.len()).map_err(|_| {
                 ZoneCookError::invalid("colliders", "they have too many faces to stand plants on")
             })?;
-            let bucket = |value: f64| (value / BUCKET).floor() as i64;
             let (low, high) = corners.iter().fold(([f64::MAX; 2], [f64::MIN; 2]), |(low, high), corner| {
                 (
                     [low[0].min(corner[0]), low[1].min(corner[2])],
                     [high[0].max(corner[0]), high[1].max(corner[2])],
                 )
             });
-            let (x0, z0, x1, z1) = (bucket(low[0]), bucket(low[1]), bucket(high[0]), bucket(high[1]));
-            if (x1 - x0 + 1).saturating_mul(z1 - z0 + 1) > MAX_BUCKETS {
-                let problem = "a face of them spans more ground than plants may be placed on";
-                return Err(ZoneCookError::invalid("colliders", problem));
-            }
-            for x in x0..=x1 {
-                for z in z0..=z1 {
-                    ground.buckets.entry((x, z)).or_default().push(index);
-                }
+            for bucket in buckets(low, high)? {
+                ground.buckets.entry(bucket).or_default().push(index);
             }
             ground.triangles.push(corners);
         }
@@ -585,9 +595,11 @@ mod tests {
 
     #[test]
     fn a_face_too_wide_to_bucket_is_refused() {
-        let huge: Triangle = [[-1e5, 0.0, -1e5], [-1e5, 0.0, 1e5], [1e5, 0.0, 1e5]];
-        let error = ColliderGround::new(&[huge]).err().expect("refused").to_string();
-        assert!(error.contains("colliders"), "{error}");
+        for span in [1e5, 6e19, 1e25] {
+            let huge: Triangle = [[-span, 0.0, -span], [-span, 0.0, span], [span, 0.0, span]];
+            let error = ColliderGround::new(&[huge]).err().expect("refused").to_string();
+            assert!(error.contains("colliders"), "{error}");
+        }
     }
 
     #[test]

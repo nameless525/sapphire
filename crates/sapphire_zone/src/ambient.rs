@@ -409,8 +409,10 @@ impl ArchivedAmbient {
         if people > MAX_PEOPLE {
             return Err(ZoneError::invalid("ambient", format!("{people} people is more than {MAX_PEOPLE}")));
         }
+        check_names("cast", self.cast.iter().map(|member| member.name.as_str()))?;
+        check_names("posts", self.posts.iter().map(|post| post.name.as_str()))?;
+        check_names("walks", self.walks.iter().map(|walk| walk.name.as_str()))?;
         for (index, member) in self.cast.iter().enumerate() {
-            check_name(member.name.as_str()).map_err(invalid(format!("cast[{index}].name")))?;
             check_name(member.head.as_str()).map_err(invalid(format!("cast[{index}].head")))?;
             for (side, foot) in member.feet.iter().enumerate() {
                 check_name(foot.as_str()).map_err(invalid(format!("cast[{index}].feet[{side}]")))?;
@@ -426,7 +428,6 @@ impl ArchivedAmbient {
         };
         for (index, post) in self.posts.iter().enumerate() {
             let field = |name: &str| format!("posts[{index}].{name}");
-            check_name(post.name.as_str()).map_err(invalid(field("name")))?;
             check_position(post.position.map(|value| value.to_native()))
                 .map_err(invalid(field("position")))?;
             check_finite(post.yaw.to_native()).map_err(invalid(field("yaw")))?;
@@ -441,7 +442,6 @@ impl ArchivedAmbient {
         }
         for (index, walk) in self.walks.iter().enumerate() {
             let field = |name: &str| format!("walks[{index}].{name}");
-            check_name(walk.name.as_str()).map_err(invalid(field("name")))?;
             let points: Vec<[f32; 3]> =
                 walk.points.iter().map(|point| point.map(|value| value.to_native())).collect();
             check_walk_points(&points, walk.closed).map_err(invalid(field("points")))?;
@@ -625,6 +625,18 @@ pub(crate) mod tests {
 
     #[test]
     fn cooked_bytes_that_break_a_rule_are_refused() {
+        for field in ["cast", "posts", "walks"] {
+            let mut cooked = example().cook().unwrap();
+            match field {
+                "cast" => cooked.cast[1].name = cooked.cast[0].name.clone(),
+                "posts" => cooked.posts.push(cooked.posts[0].clone()),
+                _ => cooked.walks.push(cooked.walks[0].clone()),
+            }
+            let bytes = cooked.to_cooked().unwrap();
+            let error = Ambient::read(&bytes).unwrap_err().to_string();
+            assert!(error.contains(field) && error.contains("earlier entry"), "{error}");
+        }
+
         let mut cooked = example().cook().expect("cooks");
         cooked.posts[0].cast = 2;
         let bytes = cooked.to_cooked().expect("bytes");

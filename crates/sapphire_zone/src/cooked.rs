@@ -4215,7 +4215,8 @@ mod tests {
     #[test]
     fn the_read_refuses_an_ambience_no_cook_writes() {
         type Spoil = fn(&mut CookedZoneAmbience);
-        let cases: [(Spoil, &str); 5] = [
+        let cases: [(Spoil, &str); 6] = [
+            (|ambience| ambience.kinds[1].id = ambience.kinds[0].id, "earlier kind"),
             (
                 |ambience| (ambience.zone, ambience.volumes) = (None, Vec::new()),
                 "neither the zone nor a volume",

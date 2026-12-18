@@ -1089,7 +1089,9 @@ impl ViewportPane {
     ) {
         ui.horizontal(|ui| {
             if self.playing {
-                self.stop |= ui.button("Stop playing").clicked();
+                if ui.button("Stop playing").clicked() {
+                    self.stop_playing();
+                }
                 // Anything with the keyboard would take the fight's keys.
                 ui.ctx().memory_mut(egui::Memory::stop_text_input);
             } else {
@@ -1168,8 +1170,10 @@ impl ViewportPane {
         self.playing
     }
 
-    /// Ends the run at the next frame.
+    /// Cancels an unstarted run and ends any active one at the next frame.
     pub fn stop_playing(&mut self) {
+        self.asked_to_play = false;
+        self.play = None;
         self.stop = true;
     }
 

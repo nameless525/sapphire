@@ -1297,19 +1297,26 @@ impl Editor {
         }
     }
 
-    /// Asks the viewport for a run from the documents as they stand now, whatever's being typed included, played by
-    /// `script` if there's one and otherwise by the keys. What can't be played says why in the pane.
+    /// Queues a run from the documents as they stand now, including what's being typed. A successful command
+    /// has prepared a snapshot. Starting it requires a viewport draw, which a headless script may never do.
     pub fn play_in_viewport(&mut self, script: Option<String>) {
+        match self.play_request(script) {
+            Ok(request) => self.viewport.ask(request),
+            Err(why) => {
+                self.viewport.refuse(why.clone());
+                self.refuse(why);
+            }
+        }
+    }
+
+    fn play_request(&mut self, script: Option<String>) -> Result<PlayRequest, String> {
         if !self.take_typed() {
-            self.viewport.refuse("What's being typed doesn't fit, so it can't be played".to_owned());
-            return;
+            return Err("What's being typed doesn't fit, so it can't be played".to_owned());
         }
-        let taken = crate::play::fight_documents(self.content.as_deref())
-            .and_then(|fight| Snapshot::take(&self.documents, self.cook.cook.as_ref(), fight));
-        match taken {
-            Ok(snapshot) => self.viewport.ask(PlayRequest { snapshot, script }),
-            Err(why) => self.viewport.refuse(format!("Can't play {why}")),
-        }
+        let snapshot = crate::play::fight_documents(self.content.as_deref())
+            .and_then(|fight| Snapshot::take(&self.documents, self.cook.cook.as_ref(), fight))
+            .map_err(|why| format!("Can't play {why}"))?;
+        Ok(PlayRequest { snapshot, script })
     }
 
     /// What the browser's thumbnails take from a pass that's just run (M6 T10): drawn only while the viewport

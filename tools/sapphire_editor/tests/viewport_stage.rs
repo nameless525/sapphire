@@ -958,6 +958,22 @@ fn a_snapshot_is_copies() {
     assert!(request.snapshot.moves().latest("slice.moves.ron").is_some());
 }
 
+#[test]
+fn stop_cancels_only_earlier_viewport_requests_between_draws() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("queued_play");
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let path = dir.join("slice.moves.ron");
+    std::fs::write(&path, SLICE).expect("written");
+    let mut editor =
+        Editor::new(Options { file: Some(path), content: None, link: None, pipeline: None, game: None });
+    editor.run(Command::PlayInViewport(None)).expect("first");
+    editor.run(Command::StopViewport).expect("stop");
+    assert!(editor.viewport().asked_for().is_none());
+    editor.run(Command::PlayInViewport(Some("attempts".to_owned()))).expect("second");
+    let request = editor.viewport().asked_for().expect("a new request");
+    assert_eq!(request.script.as_deref(), Some("attempts"));
+}
+
 /// A cook's folder of `documents/` alone, as a cook ships a game's: its manifest naming `targeting`, if it's given.
 fn a_games_documents(name: &str, targeting: Option<&str>) -> PathBuf {
     let cook = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name).join("cook");
@@ -1020,9 +1036,13 @@ fn a_cook_with_no_manifest_refuses_a_run() {
         pipeline: None,
         game: None,
     });
-    editor.play_in_viewport(None);
+    let script = Script::new(vec![Command::PlayInViewport(None), Command::Close]);
+    let error = editor.run_script(&script).expect_err("no manifest");
+    assert_eq!(error.index, 1);
+    assert!(editor.current().is_some(), "never ran Close");
     assert!(editor.viewport().asked_for().is_none());
     let note = editor.viewport().note().expect("why").to_owned();
+    assert_eq!(error.why, note);
     assert!(note.contains("cook again"), "{note}");
 }
 
@@ -1035,9 +1055,10 @@ fn moves_that_do_not_compile_refuse_a_run() {
     std::fs::write(&path, "(version: 1, moves: not this)").expect("written");
     let mut editor =
         Editor::new(Options { file: Some(path), content: None, link: None, pipeline: None, game: None });
-    editor.play_in_viewport(None);
+    let error = editor.run(Command::PlayInViewport(None)).expect_err("bad moves");
     assert!(editor.viewport().asked_for().is_none());
     let note = editor.viewport().note().expect("why").to_owned();
+    assert_eq!(error, note);
     assert!(note.contains("broken.moves.ron"), "{note}");
 }
 

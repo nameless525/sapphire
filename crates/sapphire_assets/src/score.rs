@@ -689,9 +689,19 @@ impl Score {
 
     /// Reads cooked bytes in place, checking the envelope, the archive and every value.
     pub fn read(bytes: &[u8]) -> Result<&ArchivedScore, ScoreError> {
-        let score = sapphire_serialize::access::<Self>(bytes)?;
-        score.to_owned_score().check()?;
-        Ok(score)
+        Ok(Self::checked(bytes)?.0)
+    }
+
+    /// Keeps the native score used for validation when the caller needs an owned value.
+    pub fn from_cooked(bytes: &[u8]) -> Result<Self, ScoreError> {
+        Ok(Self::checked(bytes)?.1)
+    }
+
+    fn checked(bytes: &[u8]) -> Result<(&ArchivedScore, Self), ScoreError> {
+        let archived = sapphire_serialize::access::<Self>(bytes)?;
+        let score = archived.to_owned_score();
+        score.check()?;
+        Ok((archived, score))
     }
 }
 
@@ -786,6 +796,7 @@ mod tests {
         assert_eq!(score.stingers().collect::<Vec<_>>(), [HIT.parse::<AssetId>().unwrap()]);
         let cooked = score.to_cooked().unwrap();
         assert_eq!(Score::read(&cooked).unwrap().to_owned_score(), score);
+        assert_eq!(Score::from_cooked(&cooked).unwrap(), score);
     }
 
     #[test]

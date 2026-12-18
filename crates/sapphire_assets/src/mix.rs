@@ -1098,9 +1098,19 @@ impl Mix {
 
     /// Reads cooked bytes in place, checking the envelope, the archive and every value.
     pub fn read(bytes: &[u8]) -> Result<&ArchivedMix, MixError> {
-        let mix = sapphire_serialize::access::<Self>(bytes)?;
-        mix.to_mix().check()?;
-        Ok(mix)
+        Ok(Self::checked(bytes)?.0)
+    }
+
+    /// Keeps the native mix used for validation when the caller needs an owned value.
+    pub fn from_cooked(bytes: &[u8]) -> Result<Self, MixError> {
+        Ok(Self::checked(bytes)?.1)
+    }
+
+    fn checked(bytes: &[u8]) -> Result<(&ArchivedMix, Self), MixError> {
+        let archived = sapphire_serialize::access::<Self>(bytes)?;
+        let mix = archived.to_mix();
+        mix.check()?;
+        Ok((archived, mix))
     }
 }
 
@@ -1249,6 +1259,7 @@ mod tests {
         assert_eq!(mix.profile(OutputProfile::Portable), 0, "Home stands in for a profile the mix lacks");
         let cooked = mix.to_cooked().unwrap();
         assert_eq!(Mix::read(&cooked).unwrap().to_mix(), mix);
+        assert_eq!(Mix::from_cooked(&cooked).unwrap(), mix);
     }
 
     #[test]

@@ -605,19 +605,10 @@ impl AssetKind {
                 Sound::read(bytes)?;
                 Vec::new()
             }
-            Self::Cue => Cue::read(bytes)?.to_owned_cue().sounds(),
+            Self::Cue => Cue::from_cooked(bytes)?.sounds(),
             Self::Score => {
-                let score = Score::read(bytes)?;
-                let stems =
-                    score.segments.iter().flat_map(|segment| segment.stems.iter().map(|stem| stem.sound));
-                stems
-                    .chain(
-                        score
-                            .transitions
-                            .iter()
-                            .filter_map(|transition| transition.stinger.as_ref().copied()),
-                    )
-                    .collect()
+                let score = Score::from_cooked(bytes)?;
+                score.sounds().chain(score.stingers()).collect()
             }
             Self::VoiceLines => VoiceLines::read(bytes)?.lines.iter().map(|line| line.cue).collect(),
             // A move set's tables are baked into it, and it refers to nothing else.

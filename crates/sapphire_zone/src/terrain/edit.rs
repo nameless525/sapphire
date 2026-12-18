@@ -16,8 +16,8 @@
 //!   flatten refuses a height outside it.
 //! - **Paint** raises a layer's share at the sample by `w` of what it lacks. A sample holds two layers, a base and
 //!   an overlay with the overlay's weight (the blend), so a layer that is neither takes the place of the weaker of
-//!   the two (the overlay at a blend of half or less); a sample a layer covers whole is that layer alone, base and
-//!   overlay both, at a blend of 0.
+//!   the two once its share rounds to at least one byte step. A layer covering the sample whole is both base
+//!   and overlay, at a blend of 0.
 //! - **Tint** moves each of the tint's three colour bytes `w` of the way to its colour; the spare fourth byte stays.
 //! - **Cover** paints grass's cover layer at a density. Where the sample's cover is that layer already, or bare
 //!   (density 0), or `w` is at least half, the layer is set and the density moves `w` of the way to the brush's;
@@ -534,10 +534,12 @@ fn paint(control: Control, layer: u8, weight: f32) -> Control {
         Control { blend: byte(1.0 - raised), ..control }
     } else if control.blend <= 127 {
         // The overlay weighs less: the layer takes its place, with the base keeping the rest.
-        Control { overlay: layer, blend: byte(raised), ..control }
+        let blend = byte(raised);
+        if blend == 0 { control } else { Control { overlay: layer, blend, ..control } }
     } else {
         // The base weighs less: the layer takes its place under the overlay.
-        Control { base: layer, blend: byte(1.0 - raised), ..control }
+        let blend = byte(1.0 - raised);
+        if blend == 255 { control } else { Control { base: layer, blend, ..control } }
     }
 }
 

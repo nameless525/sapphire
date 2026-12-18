@@ -180,6 +180,13 @@ fn paint_raises_a_layers_share_in_the_base_or_overlay_it_holds_or_takes_the_weak
     assert_eq!(paint(control(2, 1, 200), 2, 0.5), control(2, 1, 100));
     // Neither, with the overlay the stronger: it takes the base.
     assert_eq!(paint(control(0, 1, 200), 3, 0.5), control(3, 1, 128));
+    // Replacing either weaker layer requires a representable share.
+    for blend in [127, 128] {
+        let old = control(0, 1, blend);
+        assert_eq!(paint(old, 3, 0.001), old);
+    }
+    assert_eq!(paint(control(0, 1, 127), 3, 0.01), control(0, 3, 3));
+    assert_eq!(paint(control(0, 1, 128), 3, 0.01), control(3, 1, 252));
     // Whole: the layer alone.
     assert_eq!(paint(control(0, 1, 200), 3, 1.0), control(3, 3, 0));
     let hole = Control { hole: true, ..control(0, 0, 0) };

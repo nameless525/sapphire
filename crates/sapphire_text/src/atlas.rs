@@ -111,8 +111,6 @@ pub struct GlyphAtlas {
     config: AtlasConfig,
     pages: Vec<BucketedAtlasAllocator>,
     glyphs: HashMap<GlyphKey, Entry>,
-    /// A swash cache key for each font, which it must keep to reuse what it read from the font.
-    keys: HashMap<(u64, u32), (CacheKey, u32, u64)>,
     scaler: ScaleContext,
     image: Image,
     /// Scratch for eviction's sort.
@@ -149,7 +147,6 @@ impl GlyphAtlas {
             config,
             pages: Vec::new(),
             glyphs: HashMap::new(),
-            keys: HashMap::new(),
             scaler: ScaleContext::new(),
             image: Image::new(),
             oldest: Vec::new(),
@@ -186,11 +183,10 @@ impl GlyphAtlas {
         }
         self.store = pages.store;
         // Blank glyphs consume no page space and thus never participate in page eviction.
-        // Sweep periodically, keeping recently drawn blanks and recently scaled fonts.
+        // Sweep periodically, keeping recently drawn blanks.
         if self.frame.is_multiple_of(64) {
             let keep = self.frame.saturating_sub(u64::from(self.config.keep_frames));
             self.glyphs.retain(|_, entry| entry.place.is_some() || entry.last_used >= keep);
-            self.keys.retain(|_, (_, _, used)| *used >= keep);
         }
     }
 
@@ -364,19 +360,16 @@ impl GlyphAtlas {
         list: &mut UiDrawList,
     ) -> Option<Place> {
         let data = run.font.data.as_ref();
-        let (cache_key, offset, used) = self.keys.entry(key.font).or_insert_with(|| {
-            let font = FontRef::from_index(data, run.font.index as usize).unwrap_or(FontRef {
-                data,
-                offset: 0,
-                key: CacheKey::new(),
-            });
-            (font.key, font.offset, self.frame)
+        let (blob, index) = key.font;
+        let font = FontRef::from_index(data, index as usize).unwrap_or_else(|| FontRef {
+            data,
+            offset: 0,
+            key: CacheKey::new(),
         });
-        *used = self.frame;
-        let font = FontRef { data, offset: *offset, key: *cache_key };
+        // The face keeps its identity in Swash's bounded cache even when its last blank expires.
         let mut scaler = self
             .scaler
-            .builder(font)
+            .builder_with_id(font, [blob, u64::from(index)])
             .size(run.ppem)
             .hint(false)
             .normalized_coords(run.coords.iter().copied())

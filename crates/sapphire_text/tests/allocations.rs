@@ -25,8 +25,7 @@ fn a_frame_that_changed_nothing_allocates_nothing() {
     }
     let mut text = TextSystem::new();
     text.register_font(Arc::new(epaint_default_fonts::UBUNTU_LIGHT.to_vec()));
-    let style =
-        TextStyle { families: "Ubuntu", size: 14.0, weight: 400.0, line_height: 1.3, locale: Some("en") };
+    let style = common::style("Ubuntu", 14.0, 400.0, "en");
     let mut atlas = GlyphAtlas::new(AtlasConfig { page_size: 512, ..AtlasConfig::default() });
     let mut list = UiDrawList::default();
     let frame = |text: &mut TextSystem, atlas: &mut GlyphAtlas, list: &mut UiDrawList| {
@@ -52,6 +51,34 @@ fn a_frame_that_changed_nothing_allocates_nothing() {
     assert_eq!(after.allocations - before.allocations, 0, "{} bytes", after.bytes - before.bytes);
     assert_eq!(text.take_stats().misses, 6, "shaped once each");
     assert_eq!(atlas.stats().evicted, 0);
+}
+
+#[test]
+fn revisiting_an_expired_space_reuses_the_font_scaler() {
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    let mut text = TextSystem::new();
+    text.register_font(Arc::new(epaint_default_fonts::UBUNTU_LIGHT.to_vec()));
+    let style = common::style("Ubuntu", 14.0, 400.0, "en");
+    let space = text.shape(" ", &style, 1.0, None);
+    let mut atlas = GlyphAtlas::new(AtlasConfig::default());
+    let mut list = UiDrawList::default();
+    atlas.begin_frame(UiPageState::NO_RENDERER);
+    atlas.draw(space, [0.0; 2], 1.0, [255; 4], &mut list);
+    assert_eq!(atlas.stats().glyphs, 1);
+    let ((), counts) = alloc::count_in_scope(|| {
+        for _ in 0..8 {
+            // Scroll out of view until the blank is swept, then bring the same face back.
+            for _ in 0..64 {
+                atlas.begin_frame(UiPageState::NO_RENDERER);
+            }
+            assert_eq!(atlas.stats().glyphs, 0);
+            atlas.draw(space, [0.0; 2], 1.0, [255; 4], &mut list);
+            assert_eq!(atlas.stats().glyphs, 1);
+        }
+    });
+    assert_eq!(counts.allocations, 0, "{counts:?}");
 }
 
 /// A title from a display face's field allocates nothing once its list has grown: the field is named

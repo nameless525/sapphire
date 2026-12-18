@@ -458,7 +458,9 @@ impl<P> StreamPlace<P> {
             (Want::Nothing, Meshes::None | Meshes::Failed) => self.placed.is_empty(),
             (Want::Nothing, _) => false,
             (Want::Active, Meshes::Failed) => true,
-            (Want::Active, _) => complete,
+            // Even an empty cell needs to finish its request for near_is_loaded.
+            (Want::Active, Meshes::None | Meshes::Loading(_)) => false,
+            (Want::Active, Meshes::Loaded(_)) => complete,
             (Want::Loaded, Meshes::None | Meshes::Loading(_)) => false,
             (Want::Loaded, Meshes::Loaded(_) | Meshes::Failed) => true,
             (Want::Keep, Meshes::Loading(_)) => false,
@@ -629,7 +631,9 @@ impl<P> Streamer<P> {
         let (resident, limit) = (stats.resident[MESH_KIND], stats.budgets.resident[MESH_KIND]);
         let room = hurried || resident < limit / 10 * 9;
         let priority = if hurried { LoadPriority::High } else { LoadPriority::Prefetch };
-        for place in &mut self.places {
+        // Nearest first. Keep polling in-flight loads after the request budget runs out.
+        for &index in &self.pending {
+            let place = &mut self.places[index as usize];
             if place.want != Want::Active {
                 continue;
             }

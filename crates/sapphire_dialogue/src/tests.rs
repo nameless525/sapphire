@@ -297,6 +297,23 @@ fn checks_name_the_field() {
 }
 
 #[test]
+fn spoken_loops_need_a_way_out() {
+    let mut document = guide();
+    document.nodes.truncate(2);
+    document.nodes[1].choices.clear();
+    document.nodes[1].next = Some(document.nodes[0].name.clone());
+    assert!(document.cook(&registry(), compile).unwrap_err().to_string().contains("no path"));
+    document.nodes[1].next = None;
+    document.cook(&registry(), compile).unwrap();
+    let mut world = Flags::new(&[]);
+    let mut walk = walk(&mut world);
+    assert!(walk.next(&world.dialogue.clone(), &mut world));
+    let changed = document.cook(&registry(), compile).unwrap();
+    assert!(walk.view(&changed).is_none());
+    assert!(!walk.choose(&changed, 0, &mut world));
+}
+
+#[test]
 fn a_choice_always_shows_one_way_on() {
     let mut document = guide();
     for choice in &mut document.nodes[1].choices {
@@ -315,6 +332,11 @@ fn a_field_nobody_knows_is_refused() {
 
 #[test]
 fn conditions_the_compiler_refuses_stop_the_cook() {
+    let mut bad_trigger = guide();
+    bad_trigger.opens_on = Some("!".into());
+    assert!(
+        bad_trigger.cook(&registry(), |_| panic!("invalid documents must not reach the compiler")).is_err()
+    );
     let error = guide().cook(&registry(), |_| Err("no".to_owned())).unwrap_err().to_string();
     assert!(error.contains("don't compile"), "{error}");
 }
@@ -393,6 +415,15 @@ fn a_lines_view_has_its_faces() {
 fn values_a_document_cant_hold_a_pack_cant_either() {
     type Spoil = fn(&mut Dialogue);
     let cases: &[(&str, Spoil)] = &[
+        ("`nodes[1].name`", |d| d.presentation.nodes[1].name = d.presentation.nodes[0].name),
+        ("`effects[0].writes[1]`", |d| {
+            let write = d.simulation.effects[0].writes[0];
+            d.simulation.effects[0].writes = vec![write, write];
+        }),
+        ("`nodes[2].say.faces[1].role`", |d| {
+            let faces = &mut d.presentation.nodes[2].say.as_mut().unwrap().faces;
+            faces[1].role = faces[0].role;
+        }),
         ("`start`", |d| d.presentation.start = 9),
         ("`nodes[0].next`", |d| d.presentation.nodes[0].next = Some(99)),
         ("`nodes[1].choices[1].when`", |d| d.presentation.nodes[1].choices[1].when = Some(7)),

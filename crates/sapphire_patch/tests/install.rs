@@ -1291,6 +1291,43 @@ fn a_group_asked_of_a_newer_host_is_refused_until_the_release_is_installed() {
     assert_starts_on(&installed, &app.shipped, &second, 2);
 }
 
+#[test]
+fn stale_writers_cannot_replace_a_newer_release_or_change_its_groups() {
+    let dir = TestDir::new("stale_writers");
+    let (first, next) = (voiced(0), voiced(1));
+    let app = App::without(&dir, &first, &[GROUP]);
+    stage_group(&app.staging, &first, 1, GROUP);
+    app.open().install_group(&app.staging, GROUP).unwrap();
+    let (mut patch, mut group, mut delete) = (app.open(), app.open(), app.open());
+    let older = dir.join("older");
+    stage(&older, &first, &next, 2);
+    let voice = dir.join("voice");
+    stage_group(&voice, &first, 1, GROUP);
+
+    stage(&app.staging, &first, &next, 3);
+    app.install().unwrap();
+    assert!(matches!(
+        patch.install(&older, NOW, APP_BUILD),
+        Err(InstallError::Refused(ManifestError::NotNewer { installed: 3, offered: 2 }))
+    ));
+    assert!(matches!(
+        group.install_group(&voice, GROUP),
+        Err(InstallError::GroupOfAnotherRelease { staged: 1, current: 3, .. })
+    ));
+    assert!(matches!(
+        delete.delete_group(GROUP),
+        Err(InstallError::ReleaseChanged { expected: 1, current: 3 })
+    ));
+    assert!(app.open().holds(GROUP));
+    assert_starts_on(&app.open(), &app.shipped, &next, 3);
+
+    let pointer = app.root.join("release.smanifest");
+    fs::write(&pointer, b"broken").unwrap();
+    assert!(matches!(patch.install(&older, NOW, APP_BUILD), Err(InstallError::Refresh(_))));
+    assert!(matches!(group.install_group(&voice, GROUP), Err(InstallError::Refresh(_))));
+    assert_eq!(fs::read(pointer).unwrap(), b"broken");
+}
+
 /// A patch updates the groups an install holds and skips one it doesn't, which the release's install never
 /// asks room for, fetches or fails for.
 #[test]

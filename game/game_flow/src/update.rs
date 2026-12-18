@@ -352,11 +352,14 @@ impl Patches {
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => Err("the delete's thread panicked".to_owned()),
         };
-        Some(deleted.map(|(installation, removed)| {
+        Some(deleted.and_then(|(installation, removed)| {
+            if self.version() != Some(installation.version()) {
+                return Err("the release changed during deletion: relaunch to refresh the group".to_owned());
+            }
             tracing::info!(target: LOG_TARGET, group = %delete.group, removed, "an optional group deleted");
             self.installation = Some(installation);
             self.follow_current();
-            removed
+            Ok(removed)
         }))
     }
 

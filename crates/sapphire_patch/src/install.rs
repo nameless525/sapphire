@@ -179,6 +179,10 @@ pub enum InstallError {
     },
     #[error("{} is held by another installer", dir.display())]
     Busy { dir: PathBuf },
+    #[error("cannot refresh the installed release: {0}")]
+    Refresh(String),
+    #[error("release {current} is current, not {expected}: the delete waits on the next launch")]
+    ReleaseChanged { expected: u64, current: u64 },
     #[error(transparent)]
     Staging(#[from] StagingError),
     #[error("nothing is staged to install")]
@@ -426,6 +430,7 @@ impl<S: Shipped> Installation<S> {
     ) -> Result<InstallOutcome, InstallError> {
         let staging = Staging::open(staging)?;
         let _lock = self.lock()?;
+        self.refresh()?;
         let signed = staging.manifest()?.ok_or(InstallError::NothingStaged)?;
         let from = self.version();
         let next = match self.current().accept_successor(&signed, now, app_build) {
@@ -496,8 +501,9 @@ impl<S: Shipped> Installation<S> {
         let pointer = self.root().join(manifest::FILE_NAME);
         let committed = durable_replace_with(&pointer, &signed, steps);
         // The rename may have happened even if a step after it failed: read back what's current.
-        self.reload();
+        let refreshed = self.refresh();
         committed.map_err(|source| InstallError::Io { path: pointer, source })?;
+        refreshed?;
         tracing::info!(target: "sapphire::patch", from, to = self.version(), "release installed");
         clear(&staging, steps);
         Ok(InstallOutcome::Installed { from, to: self.version() })
@@ -522,6 +528,7 @@ impl<S: Shipped> Installation<S> {
     ) -> Result<GroupOutcome, InstallError> {
         let staging = Staging::open(staging)?;
         let _lock = self.lock()?;
+        self.refresh()?;
         let signed = staging.manifest()?.ok_or(InstallError::NothingStaged)?;
         // Only what it was staged for: the packs come from the current release's own manifest, by its hashes.
         let staged = Manifest::read(&signed).map_err(InstallError::Refused)?;
@@ -571,6 +578,7 @@ impl<S: Shipped> Installation<S> {
     /// again at the end; so a kill mid-delete leaves it held or gone, and what's left is removed by the next delete
     /// or confirmed launch. The caller unmounts its packs first: a mounted pack is an open file, which Windows
     /// won't remove. A group the app shipped can't be deleted, and a required pack is no group's.
+    /// A release change since this handle selected the group defers the delete until the next launch.
     pub fn delete_group(&mut self, name: &str) -> Result<GroupOutcome, InstallError> {
         self.delete_group_with(name, &mut OsSteps)
     }
@@ -581,8 +589,12 @@ impl<S: Shipped> Installation<S> {
         name: &str,
         steps: &mut impl InstallSteps,
     ) -> Result<GroupOutcome, InstallError> {
+        let expected = self.version();
         let _lock = self.lock()?;
-        self.reload();
+        self.refresh()?;
+        if self.version() != expected {
+            return Err(InstallError::ReleaseChanged { expected, current: self.version() });
+        }
         let current = self.current();
         if current.group(name).is_none() {
             return Err(InstallError::NoSuchGroup { group: name.to_owned() });
@@ -703,6 +715,13 @@ impl<S: Shipped> Installation<S> {
         }
         tracing::info!(target: "sapphire::patch", version = self.version(), ?cleaned, "launch confirmed");
         Ok(cleaned)
+    }
+
+    /// A writer must decide against the release under the lock. Falling back to
+    /// shipped content on a read failure could let it overwrite a newer release.
+    fn refresh(&mut self) -> Result<(), InstallError> {
+        self.patch = self.read_patch().map_err(InstallError::Refresh)?;
+        Ok(())
     }
 
     /// Reads which release is current from the disk again.

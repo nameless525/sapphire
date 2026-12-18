@@ -453,3 +453,31 @@ fn a_tier_asked_for_stays_asked_for_through_held_frames() {
     run_held(&mut low, 260.0, 261.0, Light);
     assert_eq!(low.tier_request(), None, "warm again");
 }
+
+#[test]
+fn an_immediate_hold_after_tier_entry_excludes_only_the_pause() {
+    let calm = reading(ThermalState::Nominal);
+    let mut source = Ladder::new(&tier(TierId::MobileHigh));
+    source.update(secs(1.0), &calm, Pressure::Unknown, None);
+    let mut low = Ladder::entered(&tier(TierId::MobileLow), &source, None, secs(6.0));
+    low.hold(secs(7.0), &calm, None);
+    let moves = run(&mut low, 7.0, 18.0, |_| (ThermalState::Nominal, Pressure::Unknown));
+    assert_eq!(moves, [(secs(17.0), 3, Cause::Calm)]);
+}
+
+#[test]
+fn a_fixed_size_scaler_recovers_one_effective_rung_per_hold() {
+    use ThermalState::{Moderate, Nominal};
+    let mut low = Ladder::new(&tier(TierId::MobileLow));
+    low.hold_scale(true);
+    low.update(Duration::ZERO, &reading(Moderate), Pressure::Unknown, None);
+    assert_eq!(low.state().depth, 4);
+    let moves = run(&mut low, 0.0, 21.0, |_| (Nominal, Pressure::Unknown));
+    assert_eq!(moves, [(secs(10.0), 1, Cause::Calm), (secs(20.0), 0, Cause::Calm)]);
+    low.update(secs(21.0), &reading(Moderate), Pressure::Unknown, None);
+    assert_eq!(low.state().depth, 4);
+    low.hold_scale(false);
+    assert_eq!(low.state().scale, 0.75);
+    let moves = run(&mut low, 21.0, 42.0, |_| (Nominal, Pressure::Unknown));
+    assert_eq!(depths(&moves), [3], "a renewed descent doubles the next hold");
+}

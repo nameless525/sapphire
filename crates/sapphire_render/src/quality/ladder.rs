@@ -49,7 +49,8 @@
 //!
 //! # Coming back
 //!
-//! One rung at a time, only while heat asks for less than the ladder holds and the GPU has room for the
+//! One effective rung at a time. A fixed-size scaler skips scale rungs on the way back as it does on
+//! descent. Recovery runs only while heat asks for less than the ladder holds and the GPU has room for the
 //! rung back: the frame under dynamic resolution's low-water mark (85% of its budget) at the budget the
 //! rung above would give it, twice as long a frame under a 30 fps cap as at 60 ([`Pressure::Within`]),
 //! or nothing measured (dynamic resolution off). The hold is measured from the later of the last change
@@ -413,7 +414,7 @@ impl Ladder {
         ladder.depth = ladder.soft;
         ladder.state = LadderState::of(&ladder.rungs[..ladder.soft]);
         ladder.clock = from.clock;
-        ladder.changed_at = Some(ladder.clock.at(now));
+        ladder.changed_at = Some(ladder.clock.run(now));
         ladder.rose_at = from.rose_at;
         ladder.backoff = from.backoff;
         ladder
@@ -502,7 +503,13 @@ impl Ladder {
             return None;
         }
         self.calm_since = Some(now);
-        self.go(self.depth - 1, now, Cause::Calm)
+        let mut next = self.depth - 1;
+        // Remove any newly exposed, ineffective scale rungs with the saving just released.
+        // A later release of the fixed-size scaler must not bring those limits back.
+        while self.scale_held && next > heat_depth && matches!(self.rungs[next - 1], Rung::Scale(_)) {
+            next -= 1;
+        }
+        self.go(next, now, Cause::Calm)
     }
 
     /// In place of [`Self::update`], for a frame that draws no world while dynamic resolution measures those that do

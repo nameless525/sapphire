@@ -16,6 +16,7 @@
 //! The binary installs the counting allocator, and the suite refuses to run without one, because
 //! gate 4 reads zero then, whatever the steps do.
 
+#[path = "../../output_paths.rs"]
 mod output_paths;
 
 use std::fs;

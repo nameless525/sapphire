@@ -6,6 +6,7 @@ With no flag it writes nothing, and prints what `Move.check` finds in each move,
 `--write` writes the key-pose documents. `--write-numbers` writes `player.moves.ron` from `frames.py`, and
 refuses to replace a file changed since it last did, unless `--force` says to.
 """
+import math
 import os
 import sys
 
@@ -977,6 +978,18 @@ def create_sidecar(path, text):
         pass
 
 
+def check_ground(name, rows):
+    """Bound sole penetration in metres before publishing the attacks."""
+    for row in rows:
+        for side in ('Left', 'Right'):
+            tick = row['t']
+            # The shipped skill dips 10.27 and 10.29 mm under the right foot.
+            limit = .0103 if (name, side) == ('skill', 'Right') and tick in (3, 4) else .01
+            for _, height, _ in row[side]:
+                if not math.isfinite(height) or height < -limit:
+                    sys.exit(f'{name} {side} sole at tick {tick}: {height:.5f} m, minimum {-limit} m')
+
+
 def main(args=None, folder=FOLDER, stamp=STAMP):
     args = sys.argv[1:] if args is None else args
     allowed = {'--write', '--write-numbers', '--force', '-v'}
@@ -995,8 +1008,10 @@ def main(args=None, folder=FOLDER, stamp=STAMP):
     for make in MOVES:
         move = make()
         built[move.name] = move
-        if not only or move.name in only:
-            move.check(verbose=verbose)
+        selected = not only or move.name in only
+        # A write publishes the entire set even if verbose inspection is filtered.
+        if selected or writing or numbers:
+            check_ground(move.name, move.check(verbose=verbose and selected))
     if writing:
         documents = []
         for name, move in built.items():

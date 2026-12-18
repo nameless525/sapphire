@@ -90,7 +90,6 @@ use sapphire_core::debug_draw::{Color, Shape, Style};
 use sapphire_cues::Underfoot;
 use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::*;
-use sapphire_gameplay::SimZone;
 use sapphire_gameplay::arena::{ArenaSpawns, SpawnPoint, cooked_colliders, profile, spawns};
 use sapphire_gameplay::replay::{ScenarioError, ZoneFight, find_scenario};
 use sapphire_gameplay::zone::{has_ice, is_ice, zone_statics};
@@ -98,7 +97,7 @@ use sapphire_gameplay::zone::{has_ice, is_ice, zone_statics};
 use sapphire_gameplay::zone::{has_terrain_cell, replace_terrain_cells};
 use sapphire_gameplay::{
     ActorId, ActorView, Buttons, CueEvent, Faction, HitCue, HitOutcome, MoveLibrary, MoveSetId, OUTCOME_CUES,
-    PARTY_SLOTS, Simulation, TraversalMode, reaction_strength,
+    PARTY_SLOTS, SceneryFloor, SimZone, Simulation, TraversalMode, reaction_strength,
 };
 use sapphire_math::{Affine3A, Mat4, Quat, Vec2, Vec3};
 use sapphire_moves::{PER_MILLE, RootSample, Weight};
@@ -1779,11 +1778,10 @@ impl ArenaActors {
             self.swim_events.clear();
         }
         let water = simulation.zone().map_or(&[][..], SimZone::water);
-        let surface_at = |at: Vec3| {
-            WaterVolumes::over(water, |_: f32, _: f32, _: f32, _: f32| -> Option<f32> { None })
-                .at(at.x, at.y, at.z)
-                .map(|w| w.surface_y)
-        };
+        // As in the controller, a bed or ceiling between the feet and a higher surface rules it out.
+        let rays = std::cell::Cell::new(0);
+        let volumes = WaterVolumes::over(water, SceneryFloor::new(simulation.physics(), &rays));
+        let surface_at = |at: Vec3| volumes.at(at.x, at.y, at.z).map(|w| w.surface_y);
         let held = self.held;
         for (place, fighter) in self.fighters.iter_mut().enumerate() {
             // A cast names a party by its first member: the player is whoever's on the field.
@@ -2142,6 +2140,66 @@ mod tests {
             .map(|scenario| Scenario { zones: sapphire_synthetic_zone::ZONES, ..*scenario })
             .collect();
         Player::new(Replay::decode(&bytes).expect("reads"), &scenarios).expect("starts")
+    }
+
+    #[test]
+    fn an_overhead_channel_takes_no_wake_from_a_fighter_below_its_bed() {
+        use sapphire_gameplay::{ActorSpawn, SimConfig, TickActions, ZoneCast};
+        use sapphire_zone::{Zone, ZoneDocument, ZoneGeometry};
+
+        let geometry = ColliderDocument::from_ron(
+            r#"(type: "sapphire::colliders::ColliderDocument",version:1,data:(colliders:[
+            (name:"floor",shape:Box(half_extents:(12.,0.5,12.)),position:(0.,-0.5,0.)),
+            (name:"channel",shape:Box(half_extents:(12.,0.5,12.)),position:(0.,4.5,0.)),
+        ]))"#,
+        )
+        .unwrap()
+        .cook()
+        .unwrap()
+        .to_cooked()
+        .unwrap();
+        for lake in [false, true] {
+            let lower = if lake {
+                r#"(name:"lake",shape:Lake(outline:[(-9.,-9.),(9.,-9.),(9.,9.),(-9.,9.)],height:2.)),"#
+            } else {
+                ""
+            };
+            let text = format!(
+                r#"(type:"sapphire::zone::ZoneDocument",version:2,data:(
+                grid:(cell_size:32.), colliders:Some("6b1ce0a1-7e5e-4d7a-9b6f-5d1c0a1ce6b0"),
+                water:[(name:"channel",shape:Lake(outline:[(-8.,-8.),(8.,-8.),(8.,8.),(-8.,8.)],height:8.)),{lower}]))"#
+            );
+            let geometry_ids =
+                ZoneGeometry { reflections: Some(AssetId::from_bytes([0x77; 16])), ..Default::default() };
+            let zone =
+                ZoneDocument::from_ron(&text).unwrap().cook(geometry_ids).unwrap().to_cooked().unwrap();
+            let mut sim = Simulation::new(SimConfig { max_actors: 4, ..Default::default() });
+            sim.set_zone(Zone::read(&zone).unwrap(), ZoneCast { moves: &[], controller: None }, |_| {
+                Some(geometry.as_slice())
+            })
+            .unwrap();
+            let set = sapphire_gameplay::replay::player_moves().unwrap();
+            let profile = set.movement().copied().unwrap_or_default();
+            let controller = Some(sim.add_controller_profile(&profile).unwrap());
+            let moves = Some(sim.add_move_set(set));
+            let player = sim
+                .spawn(ActorSpawn {
+                    position: Vec3::new(0., 0.7, 0.),
+                    moves,
+                    controller,
+                    ..Default::default()
+                })
+                .unwrap();
+            sim.step(&TickActions::NEUTRAL);
+            let (mut actors, mut world) = actors_on(built(), ArenaShot::Director);
+            follow_all(&mut actors, &mut world, &sim, &[player]);
+            let surface = actors.fighters[0].surface;
+            assert_eq!(surface, lake.then_some(2.0));
+            if lake {
+                let mode = sim.actor(player).unwrap().controller.state.traversal;
+                assert_eq!(WaterFollow::of(mode, surface), WaterFollow::Swimmer(2.0));
+            }
+        }
     }
 
     /// Swim events last until their reader drains them (M6 A19): over `course-swim`, followed after each step and

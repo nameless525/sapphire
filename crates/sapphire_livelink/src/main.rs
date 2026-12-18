@@ -362,6 +362,25 @@ fn each_once(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     once
 }
 
+fn accepted_shader(name: &Path, accepted: &[String]) -> bool {
+    name.extension().is_some_and(|ext| ext == "wgsl")
+        && name.to_str().is_some_and(|name| accepted.iter().any(|file| file == name))
+}
+
+/// Push every accepted local shader together, so a device that restarted gets them all.
+/// Device names are filters on local entries, never paths to read.
+fn shader_batch(dir: &Path, accepted: &[String]) -> anyhow::Result<Item> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if accepted_shader(Path::new(&entry.file_name()), accepted) {
+            files.push(entry.path());
+        }
+    }
+    files.sort();
+    Ok(Item::Shaders(files))
+}
+
 /// `watch`: pushes what changes, `extra` documents among it, reconnecting when the device goes
 /// away.
 fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> anyhow::Result<()> {
@@ -424,7 +443,7 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
                     items.push(Item::Pack(path));
                 }
             }
-            if changed.watch == shaders && extension == Some("wgsl") {
+            if changed.watch == shaders && accepted_shader(name, &status.shader_files) {
                 shaders_changed = true;
             }
             for (watch, file, path) in &documents {
@@ -434,13 +453,7 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
             }
         }
         if shaders_changed {
-            // Every file, so a device that restarted since gets them all.
-            let mut files: Vec<PathBuf> = std::fs::read_dir(&shader_dir)?
-                .filter_map(|entry| Some(entry.ok()?.path()))
-                .filter(|path| path.extension().is_some_and(|extension| extension == "wgsl"))
-                .collect();
-            files.sort();
-            items.push(Item::Shaders(files));
+            items.push(shader_batch(&shader_dir, &status.shader_files)?);
         }
         for item in items {
             if let Err(error) = item.push(&mut client) {
@@ -674,6 +687,25 @@ mod tests {
         let result = with_device(outcome, move |address| push_file(address, path));
         let _ = std::fs::remove_file(&file);
         result.unwrap();
+    }
+
+    #[test]
+    fn shader_watch_uses_the_devices_files_but_explicit_push_keeps_unknown_names() {
+        let dir = std::env::temp_dir().join(format!("sapphire_livelink_wgsl_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let accepted = vec![String::from("post.wgsl"), String::from("lit.wgsl")];
+        for name in ["post.wgsl", "post-old.wgsl", ".backup.wgsl", "lit.wgsl"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        assert!(!accepted_shader(Path::new(".backup.wgsl"), &accepted));
+        assert!(!accepted_shader(Path::new("post-old.wgsl"), &accepted));
+        assert!(accepted_shader(Path::new("post.wgsl"), &accepted));
+        let Item::Shaders(files) = shader_batch(&dir, &accepted).unwrap() else { unreachable!() };
+        assert_eq!(files, [dir.join("lit.wgsl"), dir.join("post.wgsl")]);
+        let backup = vec![dir.join("post-old.wgsl")];
+        let explicit = Item::from_files(backup.clone()).unwrap();
+        assert!(matches!(&explicit[..], [Item::Shaders(files)] if files == &backup));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A document named on the command line is often one the device already listed, under another

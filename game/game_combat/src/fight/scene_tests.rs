@@ -407,6 +407,30 @@ fn a_frame_between_fixed_runs_holds_the_last_pose_and_releases_slow_motion() {
     fight.finish().unwrap();
 }
 
+#[cfg(feature = "dev")]
+#[test]
+fn refusing_a_change_in_body_authority_leaves_the_display_on_the_current_run() {
+    let mut content = super::content_tests::mounted();
+    let bytes = clip().to_cooked().unwrap();
+    let cooked = Clip::read(&bytes).unwrap();
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut fight, mut scene) = fixed_duel(&table, cooked);
+    let before = fight.show.followed_run.unwrap();
+    let option = CombatOption::Fight { script: None, party: true };
+    let error = fight.start_on(&option, LiveMoves::default(), &mut scene, &mut content).unwrap_err();
+    assert!(error.contains("body authority"));
+    assert_eq!(fight.show.followed_run, Some(before));
+    assert_eq!(fight.combat.as_ref().unwrap().simulation().world().id(), before.0);
+    assert!(fight.start_run(Combat::new(&option).unwrap(), &mut scene, &content).is_err());
+    assert_eq!(fight.show.followed_run, Some(before));
+    assert_eq!(fight.combat.as_ref().unwrap().simulation().world().id(), before.0);
+    fight.show.fixed_fighters = [None, None];
+    fight.start_on(&option, LiveMoves::default(), &mut scene, &mut content).unwrap();
+    let active = fight.combat.as_ref().unwrap().simulation().world().id();
+    assert_ne!(active, before.0);
+    assert_eq!(active, fight.show.followed_run.unwrap().0);
+}
+
 /// Two kinds of enemy in one fight (M3 B3b): each fighter draws as its own kind, at its kind's size, with
 /// its kind's mesh, and one whose kind holds nothing of its own draws with no blade. The warrior the stage
 /// stood before the fight is of the other kind than who it would draw, so it goes, and comes back for the

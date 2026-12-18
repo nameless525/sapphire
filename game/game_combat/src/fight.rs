@@ -2923,35 +2923,23 @@ impl Fight {
         }
     }
 
-    fn prepare_impact_presentation(&mut self) -> Result<(), AppInitError> {
-        let actors = self.show.fixed_fighters.each_ref().map(|fixed| fixed.as_ref().map(|fixed| fixed.actor));
-        let [Some(hero), Some(warrior)] = actors else {
-            return Err(AppInitError::msg("impact presentation needs both simulation body renderers"));
+    fn prepare_impact_presentation(
+        simulation: &Simulation,
+        actors: [sapphire_gameplay::ActorId; 2],
+    ) -> Result<ImpactPair, AppInitError> {
+        let buffers = || {
+            let [Some(hero), Some(warrior)] = actors.map(|actor| simulation.body_sample_buffer(actor)) else {
+                return Err(AppInitError::msg("impact presentation needs both body bindings"));
+            };
+            Ok([hero, warrior])
         };
-        let simulation = self
-            .combat
-            .as_ref()
-            .map(Combat::simulation)
-            .ok_or_else(|| AppInitError::msg("impact presentation needs its simulation"))?;
-        let hero_sample = simulation
-            .body_sample_buffer(hero)
-            .ok_or_else(|| AppInitError::msg("impact presentation needs the heroine's body binding"))?;
-        let warrior_sample = simulation
-            .body_sample_buffer(warrior)
-            .ok_or_else(|| AppInitError::msg("impact presentation needs the warrior's body binding"))?;
-        let origins = [hero, warrior].map(|actor| simulation.body_sample_buffer(actor));
-        let [Some(hero_origin), Some(warrior_origin)] = origins else {
-            return Err(AppInitError::msg("impact release needs both original body bindings"));
-        };
-        let release = Some(ImpactRelease { origins: [hero_origin, warrior_origin], start: None });
-        self.show.impact = Some(ImpactPair {
-            actors: [hero, warrior],
-            samples: [hero_sample, warrior_sample],
+        Ok(ImpactPair {
+            actors,
+            samples: buffers()?,
             held: None,
             presented: [false; 2],
-            release,
-        });
-        Ok(())
+            release: Some(ImpactRelease { origins: buffers()?, start: None }),
+        })
     }
 
     /// What the graph of `entity`, a fighter the fixed step poses, is doing as of the last fixed step, into `out`:
@@ -3002,25 +2990,45 @@ impl Fight {
             (hero, content.character_clips(), hero_versions),
             (warrior, content.graph_clips_of(ENEMY_GRAPH), warrior_versions),
         ];
-        let mut fixed = [None, None];
-        for (index, (entity, clips, versions)) in sources.into_iter().enumerate() {
+        // Binding changes the pose's layout identity. Bind both candidates away from the scene so a
+        // refusal on the second cannot leave the first unable to publish its original sample.
+        let bind = |index: usize| -> Result<_, AppInitError> {
+            let (entity, clips, versions) = &sources[index];
             let actor = actors[index];
             let sample = simulation
                 .body_sample_buffer(actor)
                 .ok_or_else(|| AppInitError::msg("the prepared simulation lacks its body buffer"))?;
             let mut driver = scene
-                .world_mut()
-                .get_mut::<GraphDriver>(entity)
+                .world()
+                .get::<GraphDriver>(*entity)
+                .cloned()
                 .ok_or_else(|| AppInitError::msg("the prepared body's render graph is missing"))?;
             let mut renderer =
-                driver.simulation_body_renderer(&clips, versions, sample).map_err(AppInitError::msg)?;
+                driver.simulation_body_renderer(clips, *versions, sample).map_err(AppInitError::msg)?;
             renderer.discontinuity();
-            fixed[index] = Some(FixedFighter { renderer, actor });
-        }
-        self.show.impact = None;
-        self.show.fixed_fighters = fixed;
+            Ok((*entity, driver, FixedFighter { renderer, actor }))
+        };
+        let candidates = [bind(0)?, bind(1)?];
+        let impact = Self::prepare_impact_presentation(simulation, actors)?;
+        self.show.fixed_fighters = candidates.map(|(entity, driver, fixed)| {
+            *scene.world_mut().get_mut::<GraphDriver>(entity).expect("checked above") = driver;
+            Some(fixed)
+        });
+        self.show.impact = Some(impact);
         self.attach_combat(Some(combat));
-        self.prepare_impact_presentation()
+        Ok(())
+    }
+
+    /// Follow the candidate only after all fallible presentation checks have passed.
+    fn replace_and_follow(
+        &mut self,
+        combat: Combat,
+        scene: &mut Scene,
+        content: &Content,
+    ) -> Result<Followed, String> {
+        self.attach_prepared_combat(combat, scene, content).map_err(|error| error.to_string())?;
+        let combat = self.combat.as_ref().expect("just attached");
+        Ok(self.show.follow_simulation(scene, combat.simulation(), combat.cast()))
     }
 
     /// Skips the timeline playing, between frames (M3 Q3): the stage lets it go and blends back to the
@@ -3300,9 +3308,7 @@ impl Fight {
             self.prepare_stock_fight_on(option, moves, content).map_err(|error| error.to_string())?;
         let party = matches!(option, CombatOption::Fight { party: true, .. });
         crate::arena::check_scenario(&combat, party)?;
-        let followed = self.show.follow_simulation(scene, combat.simulation(), combat.cast());
-        self.attach_prepared_combat(combat, scene, content).map_err(|error| error.to_string())?;
-        Ok(followed)
+        self.replace_and_follow(combat, scene, content)
     }
 
     /// Has the stage draw each of the fight's kinds of enemy as itself ([`FightShow::load_kinds`]): for a
@@ -3321,7 +3327,7 @@ impl Fight {
     /// Stands `combat`, prepared, on what's stood, in place of the run that's there, which ends, writing its
     /// file if it keeps one: a game's restart under its wipe (M3 G1). It stands in the place the last one
     /// did: if a trip took the stage elsewhere, a trip home takes it back, the run held at its first tick
-    /// until it's there (see [`trip`]). What can't stand there leaves no run standing, and says why.
+    /// until it's there (see [`trip`]). A refused replacement leaves the current fight standing.
     pub fn start_run(
         &mut self,
         combat: Combat,
@@ -3329,18 +3335,33 @@ impl Fight {
         content: &Content,
     ) -> Result<Followed, String> {
         crate::arena::check_scenario(&combat, combat.simulation().party().is_formed())?;
-        self.end_run(scene);
-        self.start_checked_run(combat, scene, content)
+        let previous = self.combat.take();
+        match self.start_checked_run(combat, scene, content) {
+            Ok(followed) => {
+                if let Some(ended) = previous {
+                    self.finish_off_frame(ended);
+                }
+                Ok(followed)
+            }
+            Err(error) => {
+                self.combat = previous;
+                Err(error)
+            }
+        }
     }
 
-    /// Ends the run that's there, writing its file if it keeps one: [`Self::start_run`]'s first part, which a
-    /// game's restart takes a frame of its own for (M4 H4). The run ends off the frame (M4 H8): `--record`'s
+    /// Ends the run that's there, writing its file if it keeps one. A game's restart takes a frame of
+    /// its own for this (M4 H4). The run ends off the frame (M4 H8): `--record`'s
     /// file is encoded and written there, and the run let go, where they held the restart's wipe. A run ended
     /// before it is waited for first, so the files land in the order the runs ended, and [`Self::finish`]
     /// waits for it too, so a quit leaves every file whole.
     pub fn end_run(&mut self, scene: &mut Scene) {
         let Some(ended) = self.combat.take() else { return };
         self.retire_run(scene);
+        self.finish_off_frame(ended);
+    }
+
+    fn finish_off_frame(&mut self, ended: Combat) {
         self.wait_for_ending();
         let (done, ending) = mpsc::channel();
         sapphire_jobs::spawn_async(move || {
@@ -3377,10 +3398,10 @@ impl Fight {
                 held.len()
             ));
         }
-        self.dialogue = DialogueRunner::new(held);
-        self.dialogue.bind(&combat);
-        let followed = self.show.follow_simulation(scene, combat.simulation(), combat.cast());
-        self.attach_prepared_combat(combat, scene, content).map_err(|error| error.to_string())?;
+        let mut dialogue = DialogueRunner::new(held);
+        dialogue.bind(&combat);
+        let followed = self.replace_and_follow(combat, scene, content)?;
+        self.dialogue = dialogue;
         self.go_home(scene);
         Ok(followed)
     }

@@ -397,6 +397,10 @@ fn blinking_graph(decay: u32) -> GraphProgram {
     cooked(&blinking_document(decay))
 }
 
+pub(super) fn mounted() -> Content {
+    Stage::mount(pack(0.0, 0)).1
+}
+
 impl Stage {
     fn new() -> Self {
         Self::over_pack(pack(0.0, 0))
@@ -428,10 +432,7 @@ impl Stage {
         scene
     }
 
-    fn over_pack_with(
-        pack: Vec<u8>,
-        scene: impl FnOnce(&mut Content, &mut Renderer, &GpuContext, MeshHandle, [[f32; 3]; 2]) -> Scene,
-    ) -> Self {
+    fn mount(pack: Vec<u8>) -> (Arc<MemoryPackSource>, Content) {
         let source = Arc::new(MemoryPackSource::new());
         source.insert(PACK, pack);
         let live_packs = Arc::new(LivePacks::new(source.clone()));
@@ -441,6 +442,14 @@ impl Stage {
         let character = server.load_with(heroine_look().mesh, LoadPriority::Critical).expect("loading");
         let mut content = Content::over_server(server, heroine_look().mesh, character, SKY, live_packs);
         content.keep_character_mesh();
+        (source, content)
+    }
+
+    fn over_pack_with(
+        pack: Vec<u8>,
+        scene: impl FnOnce(&mut Content, &mut Renderer, &GpuContext, MeshHandle, [[f32; 3]; 2]) -> Scene,
+    ) -> Self {
+        let (source, mut content) = Self::mount(pack);
         let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
         let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
         let mut renderer = Renderer::new(&gpu, FORMAT, RenderSettings::default()).expect("renderer");

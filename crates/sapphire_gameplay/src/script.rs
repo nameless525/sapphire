@@ -512,10 +512,12 @@ pub(crate) fn gather_hook_events(
         if let Some(phase) = library.phases(runner.set()).phase_of(health, max)
             && phase > watch.phase
         {
-            watch.phase = phase;
             if wants.phases {
-                scripts.push_event(HookEvent::Phase { actor: id, phase, health });
+                for crossed in watch.phase + 1..=phase {
+                    scripts.push_event(HookEvent::Phase { actor: id, phase: crossed, health });
+                }
             }
+            watch.phase = phase;
         }
         watch.started = runner.started;
         if wants.moves {

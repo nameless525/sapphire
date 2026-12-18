@@ -1441,19 +1441,20 @@ impl GameMenus {
 
     /// What focus landing on a node does: its kick, and on a character's screen what the line under says.
     fn focus_moved(&mut self, top: usize, node: sapphire_ui::UiNodeId) {
-        let character = self.entry_at(top).model == ScreenModel::Character;
+        let entry = &self.screens.screens[self.shown[top]];
         let tree = self.stack.tree(top);
         self.timeline.clear();
         let name = tree.name(node);
         // Focus off the Voice pack row takes a delete's first press back (M6 U13b): leaving the screen too, as a
         // screen opened again focuses its first row.
-        let off_voice_pack = name != "voice-pack";
+        let row = entry.row(name);
+        let off_voice_pack =
+            !matches!(row.map(|row| &row.does), Some(RowAction::Command(MenuCommand::VoicePack)));
         let _ = write!(self.timeline, "focus-{name}");
-        if character && let Some(skill) = name.strip_prefix("skill-") {
-            let detail = format!("character-detail-{skill}");
-            if let Some(model) = self.stack.model_mut::<CharacterModel>(top) {
-                model.detail = detail;
-            }
+        if let Some(key) = row.and_then(|row| row.detail.as_deref())
+            && let Some(model) = self.stack.model_mut::<CharacterModel>(top)
+        {
+            key.clone_into(&mut model.detail);
         }
         self.stack.tree_mut(top).play(&self.timeline, self.now);
         if self.voice_delete_armed && off_voice_pack {

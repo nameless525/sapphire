@@ -187,9 +187,9 @@
                 document: "014b8262-3dda-4d77-a391-9ee209740962",
                 model: Character,
                 rows: [
-                    (node: "skill-attack", does: Nothing),
-                    (node: "skill-dodge", does: Nothing),
-                    (node: "skill-art", does: Nothing),
+                    (node: "skill-attack", does: Nothing, detail: Some("character-detail-attack")),
+                    (node: "skill-dodge", does: Nothing, detail: Some("character-detail-dodge")),
+                    (node: "skill-art", does: Nothing, detail: Some("character-detail-art")),
                     // The wardrobe (M6 W19, decided 11-29): a look is the character's, so it opens from here.
                     (node: "wardrobe", does: Open("wardrobe")),
                     (node: "back", does: Nothing),

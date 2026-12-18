@@ -50,7 +50,7 @@ const SETTINGS_PAGES: [(&str, MenuScreen, &[&str]); 6] = [
             "saver",
         ],
     ),
-    ("sound", SOUND, &["volume", "music", "effects", "voice", "mono", "rumble", "mono"]),
+    ("sound", SOUND, &["volume", "music", "effects", "voice", "mono", "range", "delay", "rumble", "mono"]),
     ("subtitles", SUBTITLES, &["shown", "size", "background", "speakers", "shown"]),
     (
         "controls",
@@ -85,7 +85,14 @@ fn walk_the_settings(walk: &mut Walk, pseudo: bool) {
         assert!(walk.menus.is_open(page), "{row} opens its page, by {:?} at {:?}", walk.device, walk.size);
         walk.check(page, pseudo);
         for row in rows {
+            let range = walk.menus.settings().dynamic_range;
             walk.choose(page, row);
+            if page == SOUND && *row == "range" {
+                assert_eq!(walk.menus.settings().dynamic_range, range.next());
+            }
+            if page == SOUND && *row == "delay" {
+                assert_eq!(walk.menus.settings().audio_delay, 10);
+            }
             walk.check(page, pseudo);
         }
         if page == CONTROLS {
@@ -197,6 +204,17 @@ fn walk_every_menu(walk: &mut Walk, pseudo: bool) {
             walk.check(CHARACTER, pseudo);
         }
     }
+    let wardrobe = MenuScreen::named("wardrobe");
+    walk.choose(CHARACTER, "wardrobe");
+    assert!(walk.menus.is_open(wardrobe));
+    walk.check(wardrobe, pseudo);
+    for (row, index) in [("dusk", 1), ("own", 0)] {
+        walk.choose(wardrobe, row);
+        assert!(walk.commands.contains(&MenuCommand::Wear(index)));
+        walk.check(wardrobe, pseudo);
+    }
+    walk.back(wardrobe);
+    assert!(walk.menus.is_open(CHARACTER));
     walk.back(CHARACTER);
     // Photo mode (M6 W18): shown alone over the pause, its rows ask the stage, and back goes to the pause.
     walk.choose(MenuScreen::PAUSE, "photo");
@@ -1005,4 +1023,40 @@ fn two_lines_said_at_once_both_show_on_the_band() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn focus_follows_a_rows_behavior_when_its_node_changes() {
+    let mut screens = assets();
+    for (screen, a, b) in
+        [("character", "skill-dodge", "skill-art"), ("settings", "voice-language", "voice-pack")]
+    {
+        let entry = screens.menus.screens.iter_mut().find(|s| s.name == screen).unwrap();
+        for row in &mut entry.rows {
+            if row.node == a {
+                b.clone_into(&mut row.node);
+            } else if row.node == b {
+                a.clone_into(&mut row.node);
+            }
+        }
+    }
+    screens.menus.check().unwrap();
+    let mut walk = Walk::new(screens, "en", false, (1280, 720), Device::Keyboard);
+    walk.menus.open(CHARACTER);
+    walk.settle();
+    walk.focus(CHARACTER, "skill-art");
+    assert_eq!(walk.menus.model_mut::<CharacterModel>(CHARACTER).unwrap().detail, "character-detail-dodge");
+    walk.menus.open(SETTINGS);
+    walk.menus.set_voice_pack(VoicePack::Held { megabytes: 48 });
+    walk.settle();
+    walk.choose(SETTINGS, "voice-language");
+    assert_eq!(
+        walk.menus.model_mut::<MenuModel>(SETTINGS).unwrap().voice_pack,
+        "settings-voice-pack-confirm"
+    );
+    walk.focus(SETTINGS, "voice-pack");
+    assert_ne!(
+        walk.menus.model_mut::<MenuModel>(SETTINGS).unwrap().voice_pack,
+        "settings-voice-pack-confirm"
+    );
 }

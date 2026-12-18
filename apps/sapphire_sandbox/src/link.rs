@@ -396,7 +396,12 @@ impl Link {
         self.errors.drain(..excess);
     }
 
-    /// The frame's audio, after its update (M6 U12b): adds again what a pushed pack landed since the last call
+    /// A disk remount and a push both change the cooked versions the mixer reads.
+    pub fn pack_landed(&mut self) {
+        self.audio_pack_landed = true;
+    }
+
+    /// The frame's audio, after its update (M6 U12b): adds again what a pack landed since the last call
     /// changed in the mixer, notes the cooked hashes of what the mixer holds that it hasn't yet (what the next pack is
     /// compared with), and answers the audio reports asked for. An app with no audio answers each with an empty
     /// report. Nothing allocates but a report.
@@ -417,10 +422,10 @@ impl Link {
         if landed {
             match audio.reload_changed(content, renderer, gpu) {
                 Ok(reloaded) if !reloaded.is_empty() => {
-                    tracing::info!(target: LOG_TARGET, ?reloaded, "live link's pack changed the mixer's audio");
+                    tracing::info!(target: LOG_TARGET, ?reloaded, "a pack changed the mixer's audio");
                 }
                 Ok(_) => {}
-                Err(error) => self.errors.push(format!("a pushed pack's audio: {error}")),
+                Err(error) => self.errors.push(format!("a pack's audio: {error}")),
             }
         } else {
             audio.note_new(content);
@@ -733,10 +738,28 @@ impl FrameCapture {
 /// waits for it reads the whole address or nothing: the editor's Play in game (M6 T19), which starts the app on
 /// a port the OS picks.
 fn write_address(file: &Path, address: SocketAddr) -> Result<(), String> {
-    let temporary = file.with_extension("partial");
-    std::fs::write(&temporary, address.to_string())
-        .and_then(|()| std::fs::rename(&temporary, file))
-        .map_err(|error| format!("--live-link-address {}: {error}", file.display()))
+    use std::io::Write as _;
+    use std::sync::atomic::AtomicU64;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if file.file_name().is_none() {
+        return Err(format!("--live-link-address {} needs a file name", file.display()));
+    }
+    let failed = |error| format!("--live-link-address {}: {error}", file.display());
+    loop {
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temporary = file.with_added_extension(format!("{}.{serial}.partial", std::process::id()));
+        let mut output = match std::fs::File::create_new(&temporary) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            result => result.map_err(failed)?,
+        };
+        let written = write!(output, "{address}");
+        drop(output);
+        if let Err(error) = written.and_then(|()| std::fs::rename(&temporary, file)) {
+            let _ = std::fs::remove_file(temporary);
+            return Err(failed(error));
+        }
+        return Ok(());
+    }
 }
 
 /// They need a GPU: run them with
@@ -807,7 +830,14 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("sapphire_sandbox_address_{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder");
         let file = folder.join("link.address");
+        let neighbor = file.with_extension("partial");
+        std::fs::write(&neighbor, "another launch").unwrap();
         write_address(&file, address).expect("written");
+        assert_eq!(std::fs::read_to_string(&neighbor).unwrap(), "another launch");
+        let directory = folder.join("directory");
+        std::fs::create_dir(&directory).unwrap();
+        assert!(write_address(&directory, address).is_err());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 3);
         assert_eq!(std::fs::read_to_string(&file).expect("there"), "127.0.0.1:7811");
         std::fs::remove_dir_all(folder).expect("cleaned up");
     }

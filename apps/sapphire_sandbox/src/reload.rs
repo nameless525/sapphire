@@ -231,19 +231,26 @@ impl Reload {
     /// Applies what changed since the last frame; `changes` are the asset server's since then.
     /// New shader sources go to the renderer through `shaders`, which answers them once they are
     /// swapped in. Allocates nothing while nothing changed.
-    pub fn update(&mut self, changes: &[AssetChange], frame: DocumentFrame<'_>, shaders: &mut ShaderEdits) {
+    /// Returns whether a disk pack landed, so the live mixer can follow its new hashes.
+    pub fn update(
+        &mut self,
+        changes: &[AssetChange],
+        frame: DocumentFrame<'_>,
+        shaders: &mut ShaderEdits,
+    ) -> bool {
         let DocumentFrame { content, renderer, gpu, scene, fight, tuning, host } = frame;
-        let Some(hot) = &mut self.hot else { return };
+        let Some(hot) = &mut self.hot else { return false };
         let Changes { packs, pack_stems, shaders: new_shaders, documents, mut errors } = hot.poll();
         if packs.is_empty() && new_shaders.is_none() && documents.is_empty() && errors.is_empty() {
             self.complete_round(changes, errors);
-            return;
+            return false;
         }
         profiling::scope!("hot reload");
         let live = content.live_packs();
         let packs = disk_packs(packs, pack_stems, |stem| cook_not_in_use(&live, stem), &mut errors);
         let mut queue = std::collections::VecDeque::from(packs);
         let mut conflicts = Vec::new();
+        let mut remounted = false;
         while let Some(pack) = queue.pop_front() {
             self.moves.forget(&pack);
             conflicts.retain(|(name, _)| name != &pack);
@@ -254,6 +261,7 @@ impl Reload {
             let stopwatch = Stopwatch::start();
             match content.remount(&pack) {
                 Ok(report) => {
+                    remounted = true;
                     queue.extend(self.moves.remounted(&pack));
                     tracing::info!(target: LOG_TARGET, pack, ?report, elapsed = ?stopwatch.elapsed(), "pack changed");
                 }
@@ -297,6 +305,7 @@ impl Reload {
             }
         }
         self.complete_round(changes, errors);
+        remounted
     }
 
     /// Asset completions and disk changes belong to the same diagnostic round. An unrelated

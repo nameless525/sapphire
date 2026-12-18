@@ -181,12 +181,12 @@ const ROCK_COLUMN: f32 = 1000.0;
 /// willow shed nothing.
 fn shed(species: &str) -> Option<Shed> {
     let (effect, per_second, burst, fill) = match species {
-        "broadleaf" => ("falling_leaf", 1.5, 8, 0x80_b4_5e),
-        "blossom" => ("petal", 1.5, 10, 0xf4_b6_c8),
+        "broadleaf" => ("falling_leaf", 1.5, 8, "#80b45e"),
+        "blossom" => ("petal", 1.5, 10, "#f4b6c8"),
         _ => return None,
     };
-    let channel = |shift: u32| ((fill >> shift) & 0xff) as f32 / 255.0;
-    let color = Some([channel(16), channel(8), channel(0)]);
+    // The effect multiplies the same linear-light tint as the canopy atlas.
+    let color = Some(crate::tree::color(fill).expect("a species fill").to_array());
     Some(Shed { effect: effect.to_owned(), per_second, burst, color })
 }
 

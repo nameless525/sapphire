@@ -135,10 +135,7 @@ impl Refusal {
     /// Writes it to `path` whole, through a temporary beside it and a rename.
     pub fn write(&self, path: &Path) -> io::Result<()> {
         let text = sapphire_serialize::to_ron(self).map_err(io::Error::other)?;
-        let mut temporary = path.as_os_str().to_owned();
-        temporary.push(".tmp");
-        fs::write(&temporary, text)?;
-        fs::rename(&temporary, path)
+        crate::meta::replace_file(path, text.as_bytes())
     }
 
     /// Takes away a refusal an earlier cook left at `path`, if there's one.
@@ -291,6 +288,27 @@ mod tests {
 
     fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../sapphire_document/test_content/problems").join(name)
+    }
+
+    #[test]
+    fn simultaneous_refusals_publish_one_complete_record() {
+        let dir = crate::test_util::TempDir::new("refusals");
+        let path = dir.path().join("editor.ron");
+        let sibling = dir.path().join("editor.ron.tmp");
+        fs::write(&sibling, "unrelated").unwrap();
+        let records = ["one", "another"].map(|message| Refusal::of_other(&io::Error::other(message)));
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for record in &records {
+                scope.spawn(|| {
+                    start.wait();
+                    record.write(&path).unwrap();
+                });
+            }
+        });
+        let read: Refusal = sapphire_serialize::from_ron(&fs::read_to_string(path).unwrap()).unwrap();
+        assert!(records.contains(&read));
+        assert_eq!(fs::read_to_string(sibling).unwrap(), "unrelated");
     }
 
     /// The errors that carry their field as data name it; a cause that leads with a path names that; with

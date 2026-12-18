@@ -162,7 +162,7 @@ fn cook_alone(
     flags: CookFlags<'_>,
 ) -> anyhow::Result<(PathBuf, File)> {
     let out = cooked_dir(cook);
-    let lock = workspace::lock_file(&out.with_extension("lock"))?;
+    let lock = workspace::lock_file(&out.with_added_extension("lock"))?;
     workspace::wait_for_lock(
         &lock,
         File::try_lock,

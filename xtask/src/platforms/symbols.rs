@@ -287,6 +287,11 @@ pub fn check_in_archive(
     workspace::run(Command::new("unzip").arg("-q").arg(archive).arg(entry).arg("-d").arg(scratch))?;
     let archive_name = relative(package, archive)?;
     let mut module = run_checker(&scratch.join(entry), symbols, &format!("{archive_name}'s {entry}"))?;
+    let filename = entry.rsplit('/').next().context("no library name")?;
+    ensure!(
+        module.get("debug_file").and_then(serde_json::Value::as_str) == Some(filename),
+        "the Android debug file must be the shipped library name {filename}"
+    );
     module.insert("shipped".into(), archive_name.into());
     module.insert("entry".into(), entry.into());
     module.insert("symbols".into(), relative(package, symbols)?.into());

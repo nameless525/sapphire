@@ -2,7 +2,7 @@
 //! `.github/workflows/packages.yml` when it touches a file that `cargo xtask package` reads or that builds
 //! the game for a package, and only then, since five shipping builds with fat LTO cost an hour of runners.
 //!
-//! Its `paths` filters must cover every repository file the package code names, every local action and
+//! Its selector’s filters must cover every repository file the package code names, every local action and
 //! script the workflow's steps run (M4 S7: the title's check, lavapipe, Rust's setup), every xtask module
 //! `package` reaches from `platforms/` and the command line, and no other xtask module, so a change to
 //! the goldens' runner alone builds no packages. Every filter must name something that exists.
@@ -20,7 +20,10 @@ const WORKFLOW: &str = ".github/workflows/packages.yml";
 /// (deny.toml's licences among them), and what compiles in the build number,
 /// Windows' resources and the symbols' checker. The repository's own actions and scripts the workflow
 /// runs are found in it ([`run_by_the_workflow`]).
-const READ: [&str; 22] = [
+const READ: [&str; 25] = [
+    ".github/scripts/package_inputs.txt",
+    ".github/scripts/flash_lanes.py",
+    "tools/sapphire_pipeline/compat/gcc10_avx2.h",
     WORKFLOW,
     IDENTITY_FILE,
     ICON_FILE,
@@ -49,9 +52,15 @@ const READ: [&str; 22] = [
 fn the_packages_workflow_runs_on_what_packaging_reads() {
     let root = workspace::root();
     let text = fs::read_to_string(root.join(WORKFLOW)).unwrap();
-    let filters = pull_request_paths(&text);
+    let inputs = fs::read_to_string(root.join(".github/scripts/package_inputs.txt")).unwrap();
+    let filters: Vec<_> = inputs.lines().collect();
+    assert!(text.contains("pr_gates.py --packages"));
     assert!(!filters.is_empty(), "{WORKFLOW} has no pull_request paths");
-    let runs = |path: &str| filters.iter().any(|filter| glob(filter, path));
+    let runs = |path: &str| {
+        filters.iter().any(|&filter| {
+            filter == path || filter.strip_suffix("**").is_some_and(|dir| path.starts_with(dir))
+        })
+    };
 
     for path in READ {
         assert!(root.join(path).is_file(), "{path} is gone: update this list");
@@ -90,7 +99,8 @@ fn the_packages_workflow_runs_on_what_packaging_reads() {
     }
 
     for filter in &filters {
-        assert!(!filter.starts_with('!'), "teach this test negated filters: {filter}");
+        let base = filter.strip_suffix("/**").unwrap_or(filter);
+        assert!(!base.contains(['!', '*', '?', '[']), "unsupported package filter: {filter}");
         let exists = match filter.split_once('*') {
             Some((dir, _)) => root.join(dir.trim_end_matches('/')).is_dir(),
             None => root.join(filter).is_file(),
@@ -100,17 +110,7 @@ fn the_packages_workflow_runs_on_what_packaging_reads() {
 }
 
 #[test]
-fn filters_match_as_github_reads_them() {
-    assert!(glob("platform/**", "platform/android/app/build.gradle.kts"));
-    assert!(glob("xtask/src/platforms/**", "xtask/src/platforms/package.rs"));
-    assert!(!glob("xtask/src/platforms/**", "xtask/src/golden.rs"));
-    assert!(glob("xtask/src/*.rs", "xtask/src/main.rs"));
-    assert!(!glob("xtask/src/*.rs", "xtask/src/platforms/mod.rs"));
-    assert!(glob(".cargo/config.toml", ".cargo/config.toml"));
-    assert!(!glob(".cargo/config.toml", ".cargo/config.toml.bak"));
-
-    let text = "on:\n  pull_request:\n    paths:\n      - 'a/**'\n      - b.rs\n  schedule:\n    - cron: '0 0 * * *'\n";
-    assert_eq!(pull_request_paths(text), ["a/**", "b.rs"]);
+fn grouped_imports_name_each_module() {
     assert_eq!(
         crate_modules("use crate::{content::{self, Cook}, release};\nuse crate::workspace;"),
         ["content", "release", "workspace"]
@@ -144,34 +144,6 @@ fn run_by_the_workflow(root: &Path, workflow: &str) -> Vec<String> {
     }
     found.sort();
     found
-}
-
-/// The `on.pull_request.paths` list of a workflow, written as this repository writes its workflows.
-fn pull_request_paths(workflow: &str) -> Vec<String> {
-    let mut lines = workflow.lines().skip_while(|line| *line != "  pull_request:").skip(1);
-    if lines.next() != Some("    paths:") {
-        return Vec::new();
-    }
-    lines
-        .map_while(|line| line.strip_prefix("      - "))
-        .map(|item| item.trim().trim_matches('\'').trim_matches('"').to_owned())
-        .collect()
-}
-
-/// Whether `path` matches `pattern` as GitHub's path filters read it: `**` matches anything, `*` anything
-/// but a slash.
-fn glob(pattern: &str, path: &str) -> bool {
-    if let Some(rest) = pattern.strip_prefix("**") {
-        return (0..=path.len()).any(|at| path.is_char_boundary(at) && glob(rest, &path[at..]));
-    }
-    match pattern.chars().next() {
-        None => path.is_empty(),
-        Some('*') => (0..=path.len())
-            .filter(|&at| path.is_char_boundary(at))
-            .take_while(|&at| !path[..at].contains('/'))
-            .any(|at| glob(&pattern[1..], &path[at..])),
-        Some(c) => path.starts_with(c) && glob(&pattern[c.len_utf8()..], &path[c.len_utf8()..]),
-    }
 }
 
 /// The top-level xtask modules `platforms` reaches through `crate::` paths, itself included.

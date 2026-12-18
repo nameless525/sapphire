@@ -96,6 +96,12 @@ def changed_lines(main: str, head: str, cwd: Path | None = None) -> list[str]:
     return lines
 
 
+def packages(changed: list[str]) -> bool:
+    """Packaging inputs are exact file names or directory trees ending in /**."""
+    paths = Path(__file__).with_name("package_inputs.txt").read_text().splitlines()
+    return any(fnmatchcase(path, pattern) for path in changed for pattern in paths)
+
+
 def warp(event: str, changed: list[str]) -> bool:
     """Whether a run for `event` changing `changed` against `main` takes WARP's GPU suites."""
     return event == "pull_request" and any(fnmatchcase(path, pattern) for path in changed for pattern in WARP_PATHS)
@@ -125,6 +131,7 @@ def actions_bump(head_ref: str, changed: list[str], lines: Callable[[], list[str
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event", required=True)
+    parser.add_argument("--packages", action="store_true", help="only choose the Packages workflow")
     parser.add_argument("--against", help="the ref the change is read against: origin/main")
     parser.add_argument("--head", help="the pull request's head commit")
     parser.add_argument("--changed", type=Path, help="instead, the change's paths, one a line")
@@ -137,6 +144,9 @@ def main() -> int:
         changed, lines = [line for line in args.changed.read_text().splitlines() if line], list
     else:
         changed, lines = [], list
+    if args.packages:
+        print(f"packages={json.dumps(packages(changed))}")
+        return 0
     if actions_bump(args.head_ref, changed, lines):
         chosen, takes_warp = [], False
     else:

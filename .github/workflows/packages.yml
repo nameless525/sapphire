@@ -20,33 +20,8 @@
 name: Packages
 
 on:
-  # What packaging reads; xtask's `the_packages_workflow_runs_on_what_packaging_reads` test holds the list
-  # to the code. Shipping-profile and dependency changes (Cargo.toml, Cargo.lock) wait for the nightly run.
+  # The selector below reads the whole stack against main, including changes beyond GitHub's path limit.
   pull_request:
-    paths:
-      - '.github/workflows/packages.yml'
-      - '.cargo/config.toml'
-      - '.github/actions/lavapipe/**'
-      - '.github/actions/setup-rust/**'
-      - '.github/scripts/setup_rust.py'
-      - '.github/scripts/title_drawn.py'
-      - 'rust-toolchain.toml'
-      - 'deny.toml'
-      - 'content/third_party/amd_fsr1/LICENSE'
-      - 'platform/**'
-      - 'game/game_app/build.rs'
-      - 'game/game_app/Cargo.toml'
-      - 'game/game_app/src/main.rs'
-      - 'tools/sapphire_pipeline/src/icon.rs'
-      - 'tools/sapphire_symbols/**'
-      - 'xtask/src/main.rs'
-      - 'xtask/src/cli.rs'
-      - 'xtask/src/content.rs'
-      - 'xtask/src/patch.rs'
-      - 'xtask/src/release.rs'
-      - 'xtask/src/version.rs'
-      - 'xtask/src/workspace.rs'
-      - 'xtask/src/platforms/**'
   # Two and a half hours after CI's nightly run, so the `main` caches it saves are there to read.
   schedule:
     - cron: '43 11 * * *'
@@ -74,8 +49,28 @@ env:
   KEEP_DAYS: ${{ github.event_name == 'pull_request' && 7 || 14 }}
 
 jobs:
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ github.event_name != 'pull_request' || steps.paths.outputs.packages == 'true' }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: .github/scripts
+      - if: github.event_name == 'pull_request'
+        id: paths
+        env:
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 .github/scripts/pr_gates.py --packages --event pull_request --against origin/main --head "$HEAD" >> "$GITHUB_OUTPUT"
+
   # S4's macOS package for Steam: signed ad hoc with the hardened runtime, and drawn from.
   macos:
+    needs: select
+    if: needs.select.outputs.build == 'true'
     name: Package (macOS)
     runs-on: macos-26
     # Locally 6 to 16 minutes on an M5 (S1, S4, C2); a 3-core runner, cold but for the cooker.
@@ -130,6 +125,8 @@ jobs:
   # S2's archive for the App Store, and the same recipe's Simulator app. No cache: iOS builds must not see
   # the macOS SDKROOT that CI's `golden` key hashes, and CI's own iOS job keeps no cooker.
   ios:
+    needs: select
+    if: needs.select.outputs.build == 'true'
     name: Package (iOS)
     runs-on: macos-26
     # Locally 6 to 12 minutes for the archive and 6 for the Simulator app on an M5 (S2, C2); both cold here.
@@ -175,6 +172,8 @@ jobs:
 
   # S3's bundle for Play, with bundletool's, aapt2's and zipalign's checks and release lint.
   android:
+    needs: select
+    if: needs.select.outputs.build == 'true'
     name: Package (Android)
     runs-on: ubuntu-24.04
     # Locally 7 to 8 minutes on an M5 (S3, C1, C2).
@@ -229,6 +228,8 @@ jobs:
 
   # S4's Windows package for Steam.
   windows:
+    needs: select
+    if: needs.select.outputs.build == 'true'
     name: Package (Windows)
     runs-on: windows-2025
     # CI's dev build of the sandbox takes about 30 minutes cold here; a fat LTO link and a PDB on top.
@@ -307,6 +308,8 @@ jobs:
   # installer at rust-toolchain.toml's version, and the hosted runners' setup action isn't used. No cache:
   # what the hosted runners cache was built against a newer glibc than the runtime's.
   linux:
+    needs: select
+    if: needs.select.outputs.build == 'true'
     name: Package (Linux, Steam Linux Runtime 3.0)
     runs-on: ubuntu-24.04
     # Cold every time: everything, the cooker too, in the runtime's toolchain.

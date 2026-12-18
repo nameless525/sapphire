@@ -57,6 +57,19 @@ class PrGatesTests(unittest.TestCase):
             commit(repository, "crates/sapphire_world/src/lib.rs", "main's own")
             self.assertNotIn("crates/sapphire_world/src/lib.rs", pr_gates.changed_against("main", "top", repository))
 
+    def test_packages_include_the_lower_change_and_the_forced_cooker_header(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            repo = Path(scratch)
+            git(repo, "init", "-q", "-b", "main")
+            commit(repo, "README.md", "a")
+            git(repo, "checkout", "-q", "-b", "first")
+            commit(repo, "platform/identity.toml", "b")
+            git(repo, "checkout", "-q", "-b", "top")
+            commit(repo, "tests/counts/district-ci.txt", "rows")
+            self.assertFalse(pr_gates.packages(pr_gates.changed_against("first", "top", repo)))
+            self.assertTrue(pr_gates.packages(pr_gates.changed_against("main", "top", repo)))
+        self.assertTrue(pr_gates.packages(["other"] * 301 + ["tools/sapphire_pipeline/compat/gcc10_avx2.h"]))
+
     def test_warp_runs_for_what_its_suites_test_and_wgpu(self):
         for path in ("crates/sapphire_render/src/lib.rs", "crates/sapphire_world/src/sky.rs",
                      "crates/sapphire_debug/src/overlay.rs", "crates/sapphire_stage/src/frame.rs",

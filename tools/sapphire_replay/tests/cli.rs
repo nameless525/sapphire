@@ -4,8 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use sapphire_gameplay::replay::{ARCHITECTURE, ChecksumFile, Recorder, Replay, checksums_file_name};
-use sapphire_gameplay::{ActorActions, Buttons};
+use sapphire_gameplay::replay::{
+    ARCHITECTURE, ChecksumFile, Recording, Replay, SCENARIOS, checksums_file_name, find_scenario,
+};
+use sapphire_gameplay::{ActorActions, ActorId, Buttons};
 
 /// A replay directory and an output directory of this test's own, gone when it ends.
 struct Suite(PathBuf);
@@ -148,9 +150,11 @@ fn a_failure_names_the_first_tick_that_differs() {
     suite.record("duel", "melee-sweep", 200);
     let path = suite.file("duel.sreplay");
     let original = Replay::decode(&fs::read(&path).expect("written")).expect("reads");
+    let scenario = find_scenario(&SCENARIOS, original.scenario()).expect("the recorded scenario");
+    assert!(original.exact_timing());
     for changed in [0_usize, 30, 59, 60, 119, 199] {
-        let mut recorder =
-            Recorder::new(original.scenario(), original.config(), original.tables_hash()).expect("good");
+        // Record under the same simulation rules as the CLI so only one action changes.
+        let mut recording = Recording::new(scenario, original.config()).expect("sets up");
         for (tick, mut actions) in original.actions().enumerate() {
             if tick == changed {
                 let (actor, was) = actions.iter().next().expect("the script moves everyone");
@@ -158,10 +162,11 @@ fn a_failure_names_the_first_tick_that_differs() {
                     .set(actor, ActorActions { buttons: was.buttons | Buttons::JUMP, ..was })
                     .expect("room");
             }
-            recorder.push(&actions).expect("short");
+            recording.step(&mut |_, _: &[ActorId]| actions).expect("short");
         }
-        fs::write(&path, recorder.finish().encode()).expect("writes");
-        let expected = format!("first differs at tick {}", changed + 1);
+        let (modified, _) = recording.finish();
+        fs::write(&path, modified.encode()).expect("writes");
+        let expected = format!("first differs at tick {}:", changed + 1);
         assert_fails_saying(&suite.check(&[]), &["duel", "diverged on", &expected]);
     }
 }
@@ -232,21 +237,20 @@ fn a_changed_move_hash_refuses_until_update_stamps_it() {
 #[test]
 fn an_unknown_legacy_setup_cannot_be_converted_into_a_plain_fight() {
     let suite = Suite::new("legacy");
-    suite.record("duel", "melee-play", 90);
-    let path = suite.file("duel.sreplay");
-    let good = Replay::decode(&fs::read(&path).unwrap()).unwrap();
-    let checksums = fs::read(suite.this_architecture()).unwrap();
-    let mut legacy = Recorder::new(good.scenario(), good.config(), good.tables_hash()).unwrap();
-    for actions in good.actions() {
-        legacy.push(&actions).unwrap();
-    }
-    let mut replay = legacy.finish();
-    fs::write(&path, replay.encode()).unwrap();
-    assert_passes(&suite.check(&[]));
-    replay.set_tables_hash(good.tables_hash() ^ 1);
+    // This recording predates setup markers. Its pinned trail uses the same historical rules.
+    let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/replays");
+    let path = suite.file("melee-sweep.sreplay");
+    let original = fs::read(committed.join("melee-sweep.sreplay")).unwrap();
+    fs::write(&path, &original).unwrap();
+    let mut replay = Replay::decode(&original).unwrap();
+    assert!(!replay.recorded_plain() && !replay.exact_timing());
+    let checksums = fs::read(committed.join(checksums_file_name(ARCHITECTURE))).unwrap();
+    fs::write(suite.this_architecture(), &checksums).unwrap();
+    assert_passes(&suite.check(&["--replay", "melee-sweep"]));
+    replay.set_tables_hash(replay.tables_hash() ^ 1);
     let bytes = replay.encode();
     fs::write(&path, &bytes).unwrap();
-    assert_fails_saying(&suite.check(&["--update"]), &["original runtime setup"]);
+    assert_fails_saying(&suite.check(&["--replay", "melee-sweep", "--update"]), &["original runtime setup"]);
     assert_eq!(fs::read(&path).unwrap(), bytes);
     assert_eq!(fs::read(suite.this_architecture()).unwrap(), checksums);
 }
@@ -468,7 +472,7 @@ fn the_committed_suite_reads() {
 
 #[test]
 fn pull_checks_only_the_document_even_with_partial_or_missing_journals() {
-    use sapphire_gameplay::replay::{Recording, SCENARIOS, find_script};
+    use sapphire_gameplay::replay::find_script;
     use sapphire_playtest::{About, Device, Disk, Session};
 
     struct Local;

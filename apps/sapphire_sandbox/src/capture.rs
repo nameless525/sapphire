@@ -88,6 +88,53 @@ fn prepare_flash_sequence(dir: &Path, capture: &Path) -> Result<(), AppInitError
     Ok(())
 }
 
+/// A replay can first disagree on its last tick. Stream sequence PNGs to sibling files until the
+/// fight and GPU checks pass, leaving any previous sequence untouched on a rejected run.
+#[derive(Default)]
+struct PendingFrames {
+    files: Vec<(PathBuf, PathBuf)>,
+}
+
+impl PendingFrames {
+    fn stage(
+        &mut self,
+        paths: [Option<PathBuf>; 2],
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Result<(), AppInitError> {
+        use std::io::Write as _;
+
+        for path in paths.into_iter().flatten() {
+            let pending = path.with_extension(format!("{}.pending", std::process::id()));
+            let file = File::create_new(&pending)
+                .map_err(|e| AppInitError::msg(format!("{}: {e}", pending.display())))?;
+            self.files.push((pending, path));
+            let mut writer = BufWriter::new(file);
+            encode_png(&mut writer, width, height, pixels).map_err(AppInitError::msg)?;
+            writer.flush()?;
+        }
+        Ok(())
+    }
+
+    fn publish(mut self) -> Result<(), AppInitError> {
+        for (pending, path) in &self.files {
+            std::fs::rename(pending, path)
+                .map_err(|e| AppInitError::msg(format!("{}: {e}", path.display())))?;
+        }
+        self.files.clear();
+        Ok(())
+    }
+}
+
+impl Drop for PendingFrames {
+    fn drop(&mut self) {
+        for (pending, _) in &self.files {
+            let _ = std::fs::remove_file(pending);
+        }
+    }
+}
+
 /// Where frame `index` of [`SEQUENCE_ENV`]'s sequence goes in `dir`: names that sort in the frames' order.
 fn sequence_frame(dir: &Path, index: u32, last: u32) -> PathBuf {
     dir.join(format!("frame-{index:0width$}.png", width = digits(last)))
@@ -373,6 +420,7 @@ pub(crate) fn run(
         prepare_flash_sequence(dir, path)?;
     }
     let sequence = every.map(|every| Sequence { path, every, step: frames.step, ticks, count: frames.count });
+    let mut pending = PendingFrames::default();
     let (mut kept, mut settled_between) = (0_u32, 0_u32);
     let mut history_only_frames = 0_u32;
     // Frames whose graph ran, the captured one among them.
@@ -438,7 +486,7 @@ pub(crate) fn run(
             kept += u32::from(written[1].is_some());
             let drawn = match written.iter().any(Option::is_some) {
                 true => render(stage, width, height).and_then(|pixels| {
-                    written.iter().flatten().try_for_each(|path| write_png(path, width, height, &pixels))?;
+                    pending.stage(written, width, height, &pixels)?;
                     Ok(false)
                 }),
                 false => stage.render_capture_warmup(&view, history_only),
@@ -469,12 +517,14 @@ pub(crate) fn run(
     // Every step has run: a world that isn't the recorded one doesn't become a picture.
     stage.show.fight.check().map_err(AppInitError::msg)?;
     let pixels = render(stage, width, height)?;
-    write_capture(&stage.gpu, path, (width, height), &pixels)?;
     let last = [
         every_frame.as_deref().map(|dir| sequence_frame(dir, earlier, earlier)),
         sequence.and_then(|sequence| sequence.kept(0)),
     ];
-    last.iter().flatten().try_for_each(|path| write_png(path, width, height, &pixels))?;
+    pending.stage(last, width, height, &pixels)?;
+    stage.show.fight.finish().map_err(AppInitError::msg)?;
+    write_capture(&stage.gpu, path, (width, height), &pixels)?;
+    pending.publish()?;
     if let Some(sequence) = &sequence {
         tracing::info!(
             target: LOG_TARGET,
@@ -485,7 +535,6 @@ pub(crate) fn run(
             "the capture's sequence written beside it"
         );
     }
-    stage.show.fight.finish().map_err(AppInitError::msg)?;
     // What the load built counts as prewarmed (`StageDesc::warm_load`): a first use here is what a frame built.
     let builds = stage.renderer.stats().pipelines;
     tracing::info!(
@@ -877,6 +926,26 @@ mod tests {
         assert_eq!(sequence_frame(dir, 99_999, 100_000), dir.join("frame-099999.png"));
         assert!(sequence_frame(dir, 99_999, 100_000) < sequence_frame(dir, 100_000, 100_000));
         assert_eq!(sequence_frame(dir, 1, 59), dir.join("frame-00001.png"));
+    }
+
+    #[test]
+    fn only_an_accepted_sequence_replaces_its_frames() {
+        let root = std::env::temp_dir().join(format!("sapphire-pending-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let old = root.join("walk-00001.png");
+        let new = root.join("frame-00000.png");
+        std::fs::write(&old, "original").unwrap();
+        let stage = || {
+            let mut frames = PendingFrames::default();
+            frames.stage([Some(old.clone()), Some(new.clone())], 1, 1, &[0; 4]).unwrap();
+            frames
+        };
+        drop(stage());
+        assert_eq!(std::fs::read(&old).unwrap(), b"original");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        stage().publish().unwrap();
+        assert_eq!(std::fs::read(&old).unwrap(), std::fs::read(&new).unwrap());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

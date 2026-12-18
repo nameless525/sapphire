@@ -53,7 +53,11 @@ pub struct Subject {
 
 impl Subject {
     pub(crate) fn is_valid(&self) -> bool {
-        self.position.is_finite() && self.height.is_finite() && self.radius.is_finite()
+        self.position.is_finite()
+            && self.height.is_finite()
+            && self.height >= 0.0
+            && self.radius.is_finite()
+            && self.radius >= 0.0
     }
 
     /// The point `share` of the way up them.
@@ -135,8 +139,11 @@ pub(crate) fn framed_distance(
     distance
 }
 
-/// 0 at or below `from`, 1 at or above `to`, smooth between.
+/// 0 at or below `from`, 1 at or above `to`, smooth between. At equal bounds the lower rule wins.
 pub(crate) fn smoothstep(from: f32, to: f32, value: f32) -> f32 {
+    if from == to {
+        return if value <= from { 0.0 } else { 1.0 };
+    }
     let t = ((value - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -145,6 +152,14 @@ pub(crate) fn smoothstep(from: f32, to: f32, value: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::CameraTuning;
+
+    #[test]
+    fn only_nonnegative_subject_dimensions_can_frame() {
+        let point = Subject { position: Vec3::ZERO, height: 0.0, radius: 0.0 };
+        assert!(point.is_valid());
+        assert!(!Subject { height: -1.0, ..point }.is_valid());
+        assert!(!Subject { radius: -1.0, ..point }.is_valid());
+    }
 
     fn project(point: Vec3, eye: Vec3, axes: &Axes) -> (f32, f32, f32) {
         let offset = point - eye;

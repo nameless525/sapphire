@@ -975,6 +975,12 @@ fn the_combat_rig_stands_back_for_a_bystander_near_the_player() {
     let by = |subject| common::frame_use(&alone, &common::enemy_at(subject)).max_element();
     assert!(by(beside) > 1.0, "the shot has to move for this to prove anything: {}", by(beside));
 
+    let mut exact = combat_director();
+    let mut tuning = exact.tuning().clone();
+    tuning.combat.bystander_reach = [beside.length(); 2];
+    exact.set_tuning(tuning).expect("a hard boundary");
+    let on_edge = settled(&mut exact, Some(beside));
+    assert!(on_edge.eye.distance(moment.player.position) > alone.eye.distance(moment.player.position));
     let pose = settled(&mut combat_director(), Some(beside));
     assert!(common::frame_use(&pose, &common::enemy_at(beside)).max_element() < 1.0, "it's in the shot");
     assert!(

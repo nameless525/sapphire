@@ -160,7 +160,7 @@ pub struct CombatTuning {
     pub pitch_max: f32,
     /// Across the ground from the player, in metres: at the first of these or closer a bystander
     /// (`CameraFrame::bystanders`) asks for all the distance it takes to keep it in the shot, and at the
-    /// second or further it asks for none.
+    /// second or further it asks for none. Equal bounds include the boundary at full weight.
     pub bystander_reach: [f32; 2],
 }
 
@@ -703,6 +703,14 @@ mod tests {
             ("clearing.reach", |t| t.clearing.reach = 4.0),
             ("clearing.tolerance", |t| t.clearing.tolerance = -0.5),
             ("clearing.better_by", |t| t.clearing.better_by = 100.0),
+            ("climb.blend_half_life", |t| t.climb.blend_half_life = 0.0),
+            ("climb.distance", |t| t.climb.distance = -1.0),
+            ("climb.rise", |t| t.climb.rise = f32::NAN),
+            ("climb.pitch", |t| t.climb.pitch = 2.0),
+            ("climb.lead", |t| t.climb.lead = -1.0),
+            ("climb.lead_speed", |t| t.climb.lead_speed = 0.0),
+            ("climb.fov_y", |t| t.climb.fov_y = 3.2),
+            ("climb.turn_half_life", |t| t.climb.turn_half_life = 0.0),
             ("glide.distance", |t| t.glide.distance = 0.0),
             ("glide.pitch", |t| t.glide.pitch = 2.0),
             ("glide.pivot_height_half_life", |t| t.glide.pivot_height_half_life = 0.0),

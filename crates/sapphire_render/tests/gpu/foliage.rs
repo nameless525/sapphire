@@ -961,6 +961,34 @@ fn foliage_needs_its_stream_on_a_static_mesh_and_is_counted() {
     let stats = harness.renderer.stats();
     assert_eq!((stats.foliage_draws, stats.foliage_instances), (4, 2), "{stats:?}");
     assert!(stats.foliage_pipelines >= 2, "opaque and alpha-tested surfaces: {stats:?}");
+
+    // Even a non-foliage base needs the stream while an override draws leaves. Both a direct
+    // rewrite and a batch adoption must fail before replacing any record.
+    let plain = harness.material(&AnimeCharacterMaterial::default(), &[]);
+    let base = harness.mesh(&mesh(vec![quad()], Some(data)), &[plain]);
+    let variant = harness
+        .renderer
+        .upload_mesh_variant(base, &[(0, sapphire_render::VariantSlot::Material(leaves))])
+        .unwrap();
+    let bytes = bare.to_cooked().unwrap();
+    assert!(matches!(
+        harness.renderer.update_mesh(base, Mesh::read(&bytes).unwrap(), |_| None),
+        Err(RenderError::NoFoliageStream)
+    ));
+    let first = harness.mesh(&mesh(vec![quad()], Some(data)), &[plain]);
+    let second = harness.mesh(&bare, &[plain]);
+    let replacement = harness.mesh(&morphed, &[plain]);
+    assert!(matches!(
+        harness.renderer.adopt_meshes(&[(first, second), (base, replacement)]),
+        Err(RenderError::DeformedFoliage)
+    ));
+    harness
+        .renderer
+        .upload_mesh_variant(first, &[(0, sapphire_render::VariantSlot::Material(leaves))])
+        .expect("first mesh still has its stream");
+    harness.add(variant, Mat4::IDENTITY);
+    harness.render();
+    assert_eq!(harness.renderer.stats().foliage_draws, 5);
 }
 
 /// A plant of bark and alpha-tested leaves, two upright cards, still in the wind.

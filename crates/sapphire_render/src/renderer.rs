@@ -2936,7 +2936,7 @@ impl Renderer {
                 }
             });
         }
-        check_foliage(mesh, families)?;
+        check_foliage(mesh, families.into_iter().chain(self.variant_families(handle)))?;
         let frame = self.fence.frame();
         let (materials, moves, old) = self.all_or_nothing(|renderer| {
             let mut handles = Vec::with_capacity(plans.len());
@@ -3008,6 +3008,10 @@ impl Renderer {
             if slots(existing) != slots(prepared) && !self.meshes.variants_of(existing).is_empty() {
                 return Err(RenderError::VariantSlots { slots: slots(existing), found: slots(prepared) });
             }
+            if self.variant_families(existing).any(|family| family == MaterialFamily::Foliage) {
+                let record = &self.meshes.records()[prepared.index()];
+                check_foliage_stream(record.deform().is_some(), record.foliage.is_some())?;
+            }
         }
         for &(existing, prepared) in replacements {
             self.meshes.swap_records(existing, prepared);
@@ -3071,12 +3075,7 @@ impl Renderer {
                         .is_some_and(|record| record.family == MaterialFamily::Foliage)
                     {
                         let record = &self.meshes.records()[base.index()];
-                        if record.deform().is_some() {
-                            return Err(RenderError::DeformedFoliage);
-                        }
-                        if record.foliage.is_none() {
-                            return Err(RenderError::NoFoliageStream);
-                        }
+                        check_foliage_stream(record.deform().is_some(), record.foliage.is_some())?;
                     }
                     SlotChoice::Material(material)
                 }
@@ -3093,6 +3092,14 @@ impl Renderer {
         self.scene.mesh_uploaded();
         self.update_pool_stats();
         Ok(handle)
+    }
+
+    /// Replacement must also suit every material override that will survive it. Inherited slots
+    /// have already been checked with the base.
+    fn variant_families(&self, owner: MeshHandle) -> impl Iterator<Item = MaterialFamily> {
+        self.meshes
+            .variant_materials(owner)
+            .filter_map(|handle| self.materials.record(handle).map(|r| r.family))
     }
 
     /// Makes each variant over mesh `owner` again from its record as it is now, after the base was replaced:
@@ -8657,10 +8664,17 @@ fn check_foliage(
     if !families.into_iter().any(|family| family == MaterialFamily::Foliage) {
         return Ok(());
     }
-    if mesh.skin.is_some() || !mesh.morph_targets.is_empty() {
+    check_foliage_stream(
+        mesh.skin.is_some() || !mesh.morph_targets.is_empty(),
+        !mesh.streams.foliage_bytes().is_empty(),
+    )
+}
+
+fn check_foliage_stream(deformed: bool, has_foliage: bool) -> Result<(), RenderError> {
+    if deformed {
         return Err(RenderError::DeformedFoliage);
     }
-    if mesh.streams.foliage_bytes().is_empty() {
+    if !has_foliage {
         return Err(RenderError::NoFoliageStream);
     }
     Ok(())

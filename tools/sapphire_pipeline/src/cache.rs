@@ -9,7 +9,7 @@
 //! - the [`Recipe`]: the importer's and cooker's names and versions, and the cooked format's
 //!   own version;
 //! - the import settings from the sidecar;
-//! - the target cook;
+//! - the target cook and, for block encoders, the host architecture;
 //! - every [`Dependency`]: other files the importer reads (a glTF's external buffers), and
 //!   other assets whose cooked output the cooker reads, each by its own key.
 //!
@@ -139,6 +139,10 @@ pub struct CacheKey([u8; blake3::OUT_LEN]);
 
 impl CacheKey {
     pub fn new(inputs: &KeyInputs<'_>) -> Self {
+        Self::for_host(inputs, std::env::consts::ARCH)
+    }
+
+    fn for_host(inputs: &KeyInputs<'_>, architecture: &str) -> Self {
         /// The key's inputs as postcard encodes them: every field is length-prefixed or
         /// fixed-size, so no two sets of inputs encode the same.
         #[derive(Serialize)]
@@ -178,7 +182,14 @@ impl CacheKey {
             cook: cook.name(),
             dependencies,
         };
-        Self::derive(KEY_CONTEXT, &encoded)
+        // The pinned texture kernels differ by host architecture. All tails, levels and
+        // generated maps use this cooker, and sheets call its encoder directly. Readers of
+        // those bytes (including terrain layers) include these keys as dependencies.
+        if matches!(recipe.cooker, crate::texture::COOKER | crate::effect_sheet::COOKER) {
+            Self::derive(KEY_CONTEXT, &(encoded, architecture))
+        } else {
+            Self::derive(KEY_CONTEXT, &encoded)
+        }
     }
 
     /// The key a cooked asset's encoding for packs is cached under (M1 A4, see [`crate::pack`]):
@@ -825,6 +836,36 @@ mod tests {
         keys.sort();
         keys.dedup();
         assert_eq!(keys.len(), count, "every input changes the key");
+    }
+
+    #[test]
+    fn only_the_encoder_and_its_consumers_need_host_specific_keys() {
+        let settings = settings(1e-4);
+        let host_key = |architecture, cooker, dependencies: &[Dependency]| {
+            CacheKey::for_host(
+                &KeyInputs {
+                    source: blake3::hash(b"same source"),
+                    recipe: &Recipe { cooker, ..RECIPE },
+                    settings: &settings,
+                    cook: Cook::Desktop,
+                    dependencies,
+                },
+                architecture,
+            )
+        };
+        assert_eq!(host_key("x86_64", RECIPE.cooker, &[]), host_key("aarch64", RECIPE.cooker, &[]));
+        for cooker in [crate::texture::COOKER, crate::effect_sheet::COOKER] {
+            let [x86, arm] = ["x86_64", "aarch64"].map(|arch| host_key(arch, cooker, &[]));
+            assert_ne!(x86, arm);
+            let consumer = |key| {
+                host_key(
+                    "aarch64",
+                    RECIPE.cooker,
+                    &[Dependency::Asset { id: AssetId::from_bytes([1; 16]), key }],
+                )
+            };
+            assert_ne!(consumer(x86), consumer(arm));
+        }
     }
 
     #[test]

@@ -5884,8 +5884,8 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
                 })?;
                 let hash = file_hash(&source.path, assets.files)?;
                 dependencies.push(Dependency::File { path: format!("#palette {id}"), hash });
-                // How it is read: its sidecar (a map's transfer, say) as well as its bytes.
-                let meta = sapphire_serialize::to_ron(&source.meta).expect("a sidecar always writes");
+                // How it is read (a map's transfer, say). Budget waivers affect only checks.
+                let meta = crate::cache::sidecar_key(&source.meta.importer);
                 let hash = blake3::hash(meta.as_bytes());
                 dependencies.push(Dependency::File { path: format!("#palette meta {id}"), hash });
             }

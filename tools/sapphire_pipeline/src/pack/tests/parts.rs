@@ -90,7 +90,10 @@ fn a_lone_oversized_unit_writes_an_ordinary_pack() {
         }
     }
     assets.push(stored(AssetId::from_bytes([8; 16]), AssetKind::Mesh, 1024, 3));
-    assert_eq!(written(&assets, cap).len(), 2);
+    let split = written(&assets, cap);
+    assert_eq!(split.len(), 2);
+    assets.reverse();
+    assert_eq!(written(&assets, cap), split, "oversized units keep their part numbers and stamp");
 }
 
 /// The two district IDs have the same first twelve hash bits. Shrinking a unit below

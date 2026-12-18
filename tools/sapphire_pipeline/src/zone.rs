@@ -2271,9 +2271,12 @@ impl FoliagePlan {
         let around =
             blake3::hash(&postcard::to_allocvec(&around).expect("a zone's surroundings always encode"));
         let strokes = Self::read_strokes(&document, &path, zone.grid, sources, files)?;
-        // Its value's every field, exactly (`f32`s round-trip through `Debug`), the strokes apart.
+        // Hash the versioned document in its canonical spelling. Each cell
+        // keys its own stroke tile separately.
         let unstroked = FoliageDocument { strokes: Vec::new(), ..document.clone() };
-        let unstroked = blake3::hash(format!("{unstroked:?}").as_bytes());
+        let encoded = sapphire_serialize::to_ron(&unstroked)
+            .map_err(|source| error(ZoneError::Document(Box::new(source))))?;
+        let unstroked = blake3::hash(encoded.as_bytes());
         let far = document.impostor_kinds().next().is_some();
         Ok(Self {
             id,

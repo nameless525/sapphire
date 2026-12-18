@@ -2629,6 +2629,9 @@ fn only_the_foliage_or_the_colliders_recook_a_zones_sets() {
     assert_eq!(by_id(&report, set).status, CookStatus::UpToDate, "plants stand on colliders, not on cells");
     assert_eq!(by_id(&report, FOLIAGE).status, CookStatus::UpToDate);
 
+    tree.write_at(&foliage, format!("// same grove\n{}", grove_text()).as_bytes());
+    assert_eq!(by_id(&tree.cook(), set).status, CookStatus::UpToDate, "identical foliage fields");
+
     tree.write_at(&foliage, grove_text().replace("seed: 3", "seed: 4").as_bytes());
     let report = tree.cook();
     assert_eq!(by_id(&report, FOLIAGE).status, CookStatus::Cooked);

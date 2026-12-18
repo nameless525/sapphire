@@ -24,9 +24,11 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import tomllib
 import unittest
 
 from test_ci_steps import ROOT, commands, names, runs
+from test_flash_lanes import workspace
 
 TABLE = ROOT / ".github/ignored-tests.txt"
 WORKFLOWS = ROOT / ".github/workflows"
@@ -49,11 +51,17 @@ def ignored_in(name: str, lines: list[str]) -> tuple[list[tuple[str, str, str]],
     #[ignore] this can't name a test for: one with no plain `fn` after it, such as a macro's `fn $name`."""
     found, unnamed = [], []
     for index, line in enumerate(lines):
-        match = IGNORE.search(line) if ATTRIBUTE.match(line) else None
+        if not ATTRIBUTE.match(line):
+            continue
+        end = index
+        while "]" not in lines[end] and end + 1 < len(lines):
+            end += 1
+        attribute = " ".join(lines[index:end + 1])
+        match = IGNORE.search(attribute)
         if not match:
             continue
         function = None
-        for later in [line, *lines[index + 1:index + 12]]:
+        for later in [attribute, *lines[end + 1:end + 12]]:
             if MACRO_FUNCTION.match(later):
                 break
             if m := FUNCTION.search(later):
@@ -81,29 +89,22 @@ def own_harness_lanes() -> list[tuple[str, str, str]]:
     """The integration tests with a harness of their own (`harness = false`) that run only with `--ignored`, as the
     game's lanes do (`game_app`'s `drive::main`): each as its file, its target and no reason."""
     found = []
-    for manifest in ROOT.glob("*/*/Cargo.toml"):
-        text = manifest.read_text(encoding="utf-8")
-        for block in re.findall(r"\[\[test\]\]\n((?:[^\[\n].*\n?)*)", text):
-            target = re.search(r'name = "(\w+)"', block)
-            if not target or "harness = false" not in block:
+    for directory in package_dirs().values():
+        package = ROOT / directory
+        manifest = tomllib.loads((package / "Cargo.toml").read_text(encoding="utf-8"))
+        for target in manifest.get("test", []):
+            if target.get("harness", True):
                 continue
-            path = re.search(r'path = "([^"]+)"', block)
-            source = manifest.parent / (path.group(1) if path else f"tests/{target.group(1)}.rs")
+            source = package / target.get("path", f"tests/{target['name']}.rs")
             code = source.read_text(encoding="utf-8")
             if 'argument == "--ignored"' in code or "drive::main" in code:
-                found.append((source.relative_to(ROOT).as_posix(), target.group(1), ""))
+                found.append((source.relative_to(ROOT).as_posix(), target["name"], ""))
     return found
 
 
 def package_dirs() -> dict[str, str]:
     """Each package's directory, by its name."""
-    dirs = {}
-    for manifest in ROOT.glob("*/*/Cargo.toml"):
-        match = re.search(r'^\[package\]\s*\nname = "([\w-]+)"', manifest.read_text(encoding="utf-8"), re.M)
-        if match:
-            dirs[match.group(1)] = manifest.parent.relative_to(ROOT).as_posix()
-    dirs["xtask"] = "xtask"
-    return dirs
+    return {name: directory for name, (directory, _) in workspace().items()}
 
 
 LIB = ""
@@ -309,6 +310,11 @@ class IgnoredTestsTests(unittest.TestCase):
             [("a.rs", "on_one_line", "needs a GPU"), ("a.rs", "under_a_cfg_attr", "no GPU here"), ("a.rs", "plain", "")],
         )
         self.assertEqual(unnamed, [])
+
+    def test_a_multiline_attribute_still_needs_a_lane(self):
+        lines = ["#[cfg_attr(", '    feature = "dev",', '    ignore = "needs a GPU"', ")]", "fn draw() {}"]
+        self.assertEqual(ignored_in("a.rs", lines), ([("a.rs", "draw", "needs a GPU")], []))
+        self.assertIn("xtask", package_dirs())
 
     def test_an_ignore_with_no_plain_fn_after_it_fails(self):
         found, unnamed = ignored_in("m.rs", ["macro_rules! t { ($name:ident) => {", "#[ignore]", "fn $name() {}"])

@@ -1579,3 +1579,27 @@ fn forgotten_lightning_sounds_no_thunder_on_its_way() {
     assert_eq!(heard(false), 1, "its thunder, seconds after");
     assert_eq!(heard(true), 0, "forgotten");
 }
+
+#[test]
+fn replacing_or_cancelling_a_queue_quickens_the_pair_only_once() {
+    let doc = default_weather();
+    let [clear, rain, snow, grey] = ["clear", "rain", "snow", "overcast"].map(|name| index(&doc, name));
+    let mut system = WeatherSystem::new(Arc::clone(&doc), Some(WeatherPlan::always(clear)));
+    let at = |seconds| clock(seconds, 86400.0);
+    system.resolve(at(0.0), Vec3::ZERO, None);
+    system.set_override(Some(WeatherOverride { state: rain, seconds: Some(10.0) })).expect("rain");
+    system.resolve(at(0.0), Vec3::ZERO, None);
+    system.resolve(at(6.0), Vec3::ZERO, None);
+    let weight = system.blend().expect("blending").weight;
+    for state in [snow, grey, rain, snow, grey, snow] {
+        system.set_override(Some(WeatherOverride { state, seconds: None })).expect("known");
+        system.resolve(at(6.0), Vec3::ZERO, None);
+        assert_eq!(system.world.expect("pair").seconds, 2.5);
+        assert_eq!(system.blend().expect("blending").weight, weight);
+    }
+    system.set_override(Some(WeatherOverride { state: clear, seconds: Some(10.0) })).expect("reverse");
+    system.resolve(at(6.0), Vec3::ZERO, None);
+    let reversed = system.world.expect("pair");
+    assert_eq!((reversed.to, reversed.seconds), (Some(clear), 10.0));
+    assert!(!reversed.accelerated);
+}

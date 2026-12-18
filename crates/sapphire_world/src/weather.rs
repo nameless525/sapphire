@@ -718,13 +718,15 @@ struct Transition {
     to: Option<usize>,
     start: f64,
     seconds: f32,
+    /// A quickened pair stays quick even if its queue is cancelled.
+    accelerated: bool,
     /// The state the world wants once this one finishes (`Some(None)`: no state).
     then: Option<Option<usize>>,
 }
 
 impl Transition {
     fn settled(state: Option<usize>, now: f64) -> Self {
-        Self { from: state, to: state, start: now, seconds: 0.0, then: None }
+        Self { from: state, to: state, start: now, seconds: 0.0, accelerated: false, then: None }
     }
 
     /// Where it is headed in the end.
@@ -1201,6 +1203,7 @@ impl WeatherSystem {
                     to: then,
                     start: end,
                     seconds: self.seconds(world.to, then),
+                    accelerated: false,
                     then: None,
                 }
             }
@@ -1223,15 +1226,25 @@ impl WeatherSystem {
                 return Transition::settled(wanted, now);
             }
             let seconds = self.seconds(world.to, wanted);
-            return Transition { from: world.to, to: wanted, start: now, seconds, then: None };
+            return Transition {
+                from: world.to,
+                to: wanted,
+                start: now,
+                seconds,
+                accelerated: false,
+                then: None,
+            };
         }
         if wanted == world.to {
             return Transition { then: None, ..world };
         }
-        if wanted == world.from && world.then.is_none() {
+        if wanted == world.from {
             let seconds = self.seconds(world.to, wanted);
             let start = now - f64::from(1.0 - progress) * f64::from(seconds);
-            return Transition { from: world.to, to: wanted, start, seconds, then: None };
+            return Transition { from: world.to, to: wanted, start, seconds, accelerated: false, then: None };
+        }
+        if world.accelerated {
+            return Transition { then: Some(wanted), ..world };
         }
         // A third state: finish on the heavier one, quickly, from exactly where the blend is.
         let seconds = world.seconds / TAIL_RATE;
@@ -1241,7 +1254,7 @@ impl WeatherSystem {
             (world.to, world.from, 1.0 - progress)
         };
         let start = now - f64::from(done) * f64::from(seconds);
-        Transition { from, to, start, seconds, then: Some(wanted) }
+        Transition { from, to, start, seconds, accelerated: true, then: Some(wanted) }
     }
 
     /// The last resolve's blend, which [`TimeOfDay::set_weather_blend`] takes: `None` with no state live.

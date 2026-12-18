@@ -983,7 +983,7 @@ fn a_far_cell_swaps_to_its_proxy_and_back_past_a_margin() {
         );
         verdicts(culling, 4)
     };
-    use Verdict::{Drawn, Swapped};
+    use Verdict::{Drawn, Frustum, Swapped};
     let (swapped, instanced) = ([Swapped, Swapped, Drawn, Drawn], [Drawn, Drawn, Swapped, Drawn]);
     // 99 m to its nearest member: past the line.
     assert_eq!(frame(&mut culling, line, 0.0), swapped);
@@ -1000,7 +1000,38 @@ fn a_far_cell_swaps_to_its_proxy_and_back_past_a_margin() {
     let stats = culling.stats();
     assert_eq!((stats.proxied_cells, stats.culled_by_distance), (0, 0), "the near proxy uncounted");
     assert_eq!(frame(&mut culling, line, 0.0), swapped, "past it again");
-    // Off: the proxy never draws, wherever the camera is.
+    // From behind, count only the chosen representation and the unproxied member.
+    assert_eq!(frame(&mut culling, line, 200.0), [Swapped, Swapped, Frustum, Frustum]);
+    assert_eq!(culling.stats().culled, 2);
+    assert_eq!(frame(&mut culling, line, 120.0), [Frustum, Frustum, Swapped, Frustum]);
+    assert_eq!(culling.stats().culled, 3);
+    // With the line disabled the proxy never draws, wherever the camera is.
     assert_eq!(frame(&mut culling, CullingThresholds::NONE, 0.0), instanced, "off");
     assert_eq!(culling.stats().proxied_cells, 0);
+}
+
+#[test]
+fn a_variant_without_draws_never_publishes_a_skinning_level() {
+    let meshes = meshes();
+    let (slots, mut list) = scene(&meshes, &[place(0, 0, Mat4::from_translation(Vec3::NEG_Z * 5.0))]);
+    let mut culling = ViewCull::default();
+    let mut frame = |list: &DrawList| {
+        cull(
+            &mut culling,
+            (CullingMode::Off, CullingThresholds::NONE),
+            &camera(),
+            &meshes,
+            (&slots, list),
+            &[],
+            (0.0, None),
+            &[],
+        );
+        culling.publish(&[], &[true; CULL_VIEWS], |_| None);
+        culling.drawn(0)
+    };
+    assert_eq!(frame(&list), Some(0));
+    let hidden = std::mem::take(&mut list.cullable);
+    assert_eq!(frame(&list), None);
+    list.cullable = hidden;
+    assert_eq!(frame(&list), Some(0));
 }

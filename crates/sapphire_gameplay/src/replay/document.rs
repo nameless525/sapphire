@@ -153,7 +153,7 @@ pub fn encounter_path(id: AssetId) -> Option<&'static str> {
 }
 
 /// The ID in a sidecar's `text`, from `path`.
-fn id_in(text: &str, path: &str) -> Result<AssetId, ScenarioError> {
+pub(super) fn id_in(text: &str, path: &str) -> Result<AssetId, ScenarioError> {
     let id = text.split("id:").nth(1).and_then(|rest| rest.split('"').nth(1));
     let id = id.ok_or_else(|| invalid(path, "it has no `id`"))?;
     id.parse().map_err(|_| invalid(path, format!("`{id}` isn't an ID")))
@@ -549,22 +549,24 @@ pub(crate) trait ScenarioSetUp {
 
 impl ScenarioSetUp for ScenarioDocument {
     fn load_timelines_and_dialogues(&self, sim: &mut Simulation) -> Result<(), ScenarioError> {
-        for ((_, id), path) in self.timelines_by_id()?.into_iter().zip(&self.timelines) {
+        for ((asset, id), path) in self.timelines_by_id()?.into_iter().zip(&self.timelines) {
             let timeline = TimelineDocument::from_ron(named(path)?)?.cook()?;
-            if sim.add_timeline(timeline.simulation)? != id {
+            if sim.add_timeline_asset(timeline.simulation, Some(asset))? != id {
                 return Err(invalid(format!("timelines: {path}"), "something else loaded a timeline first"));
             }
         }
         let Some(flags) = self.flags.as_deref().filter(|_| !self.dialogues.is_empty()) else { return Ok(()) };
         let registry =
             FlagRegistry::from_ron(named(flags)?).map_err(|error| invalid("flags", error.to_string()))?;
-        for ((_, id), path) in self.dialogues_by_id()?.into_iter().zip(&self.dialogues) {
+        for ((asset, id), path) in self.dialogues_by_id()?.into_iter().zip(&self.dialogues) {
             let refused =
                 |error: &dyn std::fmt::Display| invalid(format!("dialogues: {path}"), error.to_string());
             let document = DialogueDocument::from_ron(named(path)?).map_err(|error| refused(&error))?;
             // Its conditions' source is the pipeline's to check: this keeps only the effects.
             let dialogue = document.cook(&registry, |_| Ok(())).map_err(|error| refused(&error))?;
-            if sim.add_dialogue(dialogue.simulation).map_err(|error| refused(&error))? != id {
+            if sim.add_dialogue_asset(dialogue.simulation, Some(asset)).map_err(|error| refused(&error))?
+                != id
+            {
                 return Err(refused(&"something else loaded a dialogue first"));
             }
         }
@@ -1150,6 +1152,31 @@ mod tests {
         assert_eq!(room, run.cast.len(), "{name}: every encounter fought: its cast alone");
     }
 
+    #[test]
+    fn presentation_ids_follow_registration_order_without_changing_gameplay() {
+        let a = AssetId::from_bytes([1; 16]);
+        let b = AssetId::from_bytes([2; 16]);
+        let run = |ids: [AssetId; 2]| {
+            let mut sim = Simulation::new(SimConfig::default());
+            for asset in ids {
+                sim.add_dialogue_asset(
+                    sapphire_dialogue::DialogueSimulation { effects: vec![] },
+                    Some(asset),
+                )
+                .unwrap();
+                sim.add_timeline_asset(
+                    sapphire_timeline::TimelineSimulation { ticks: 0, beats: vec![] },
+                    Some(asset),
+                )
+                .unwrap();
+            }
+            assert!(sim.dialogue_presentations().map(|(asset, _)| asset).eq(ids.map(Some)));
+            assert!(sim.timeline_presentations().map(|(asset, _)| asset).eq(ids.map(Some)));
+            (sim.tables_hash(), sim.checksum())
+        };
+        assert_eq!(run([a, b]), run([b, a]));
+    }
+
     /// A document's timelines load first, in its order, so each has the ID its place says, and the player's
     /// ultimate's cinematic comes after them (M3 G1): what the court's gate scripts play as timeline 0.
     #[test]
@@ -1161,6 +1188,9 @@ mod tests {
         assert_eq!(ids, [(gate, TimelineId::from_raw(0))]);
         let mut sim = Simulation::new(court.config());
         court.set_up(&mut sim, ZONES).expect("sets up");
+        let ultimate = id_of("content/combat/player/ultimate.timeline.ron").unwrap();
+        let presentations: Vec<_> = sim.timeline_presentations().map(|(asset, _)| asset).collect();
+        assert_eq!(presentations[..2], [Some(gate), Some(ultimate)]);
         let gate = TimelineDocument::from_ron(named(&court.timelines[0]).expect("held")).expect("reads");
         let digest = gate.cook().expect("cooks").simulation.digest();
         assert_eq!(sim.timeline_digest(TimelineId::from_raw(0)), Some(digest));

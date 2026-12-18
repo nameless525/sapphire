@@ -3,7 +3,7 @@
 //!
 //! A [`DialogueRunner`] holds the cooked dialogues whose simulation halves the run loaded, in the order it
 //! loaded them, so a [`DialogueId`] is a place in both (`Fight::hold_dialogues` finds them in the packs by
-//! the digests the simulation pins). It opens one when a zone's trigger fires the event the dialogue's
+//! asset ID and checks their simulation digests). It opens one when a zone's trigger fires the event the dialogue's
 //! `opens_on` names, or when something asks for it by ID ([`DialogueRunner::open`]), and from then on a
 //! panel reads [`DialogueRunner::view`] and drives [`DialogueRunner::next`] and [`DialogueRunner::choose`].
 //!
@@ -196,13 +196,11 @@ impl DialogueRunner {
         }
     }
 
-    /// A runner over every dialogue `simulation` loaded, found among the shared pack's and `zone`'s by the
-    /// digest the simulation pins, as a fight's timelines are: the production load. Loads nothing for a
-    /// simulation with none.
+    /// A runner over every dialogue the simulation loaded, by asset and verified against its effects.
     ///
     /// # Errors
     ///
-    /// If a digest has no cooked dialogue: a cook older than the build.
+    /// If a cooked dialogue is missing, ambiguous or differs from its expected digest.
     pub fn hold(
         simulation: &Simulation,
         zone: Option<&str>,
@@ -210,12 +208,8 @@ impl DialogueRunner {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<Self, AppInitError> {
-        let digests: Vec<u64> =
-            (0..).map_while(|raw| simulation.dialogue_digest(DialogueId::from_raw(raw))).collect();
-        if digests.is_empty() {
-            return Ok(Self::default());
-        }
-        Ok(Self::new(content.find_dialogues(&digests, zone, renderer, gpu)?))
+        let requests: Vec<_> = simulation.dialogue_presentations().collect();
+        Ok(Self::new(content.resolve_dialogues(&requests, zone, renderer, gpu)?))
     }
 
     /// The dialogues it holds, by [`DialogueId`].

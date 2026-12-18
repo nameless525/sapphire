@@ -18,6 +18,7 @@
 
 use sapphire_core::Name;
 use sapphire_moves::{MoveSet, MoveSetDocument};
+use sapphire_serialize::AssetId;
 use sapphire_timeline::{TimelineDocument, TimelineSimulation};
 
 use super::document::NAMED_DOCUMENTS;
@@ -32,6 +33,7 @@ const TIMELINE: &str = ".timeline.ron";
 pub struct Cinematic {
     name: &'static str,
     timeline: TimelineSimulation,
+    asset: Option<AssetId>,
 }
 
 impl Cinematic {
@@ -62,7 +64,7 @@ pub fn add_cinematics<'a>(
 /// Loads `cinematics` into `sim`, in their order.
 pub(super) fn load(sim: &mut Simulation, cinematics: &[Cinematic]) -> Result<(), ScenarioError> {
     for cinematic in cinematics {
-        sim.add_cinematic(cinematic.name, cinematic.timeline.clone())?;
+        sim.add_cinematic_asset(cinematic.name, cinematic.timeline.clone(), cinematic.asset)?;
     }
     Ok(())
 }
@@ -82,13 +84,19 @@ pub(super) fn cinematics_among<'a>(
             }
             let beside = documents.iter().find_map(|&(document, text)| {
                 let stem = document.strip_prefix(folder)?.strip_suffix(TIMELINE)?;
-                (!stem.contains('/') && Name::new(stem) == name).then_some((stem, text))
+                (!stem.contains('/') && Name::new(stem) == name).then_some((document, stem, text))
             });
-            let Some((stem, text)) = beside else {
+            let Some((document, stem, text)) = beside else {
                 return Err(missing(path, mv.label(), name, documents));
             };
             let timeline = TimelineDocument::from_ron(text)?.cook()?.simulation;
-            found.push((name, Cinematic { name: stem, timeline }));
+            let sidecar = format!("{document}.meta");
+            let asset = documents
+                .iter()
+                .find(|(path, _)| *path == sidecar)
+                .map(|(_, text)| super::document::id_in(text, &sidecar))
+                .transpose()?;
+            found.push((name, Cinematic { name: stem, timeline, asset }));
         }
     }
     Ok(found.into_iter().map(|(_, cinematic)| cinematic).collect())

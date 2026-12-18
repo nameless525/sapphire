@@ -586,7 +586,7 @@ pub struct FightShow {
     /// fixed step, which allocates nothing (M3 Q3).
     timeline: Option<TimelineShow>,
     /// What plays beside each of the simulation's timelines, by its ID (M3 Q3): what a run the simulation
-    /// starts shows, found by its digest ([`Self::hold_timelines`]).
+    /// starts shows, found by its asset ID ([`Self::hold_timelines`]).
     timelines: Vec<Arc<Timeline>>,
     /// How many of the simulation's runs presentation has followed, so it starts each once.
     timelines_followed: u64,
@@ -1430,8 +1430,7 @@ impl FightShow {
         self.focus = FocusFollow::default();
     }
 
-    /// Holds what plays beside each timeline `simulation` has loaded, found among the shared pack's and those
-    /// of the fight's `zone` by the digest the simulation pins (M3 Q3): from then on a run the simulation
+    /// Holds each timeline by asset and verifies its gameplay digest. From then on a run the simulation
     /// starts, whoever started it (a replay's command, a recording's script, the fight itself), plays on the
     /// stage between the two steps it came between. Loads nothing for a simulation with none.
     pub fn hold_timelines(
@@ -1442,14 +1441,8 @@ impl FightShow {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<(), AppInitError> {
-        let digests: Vec<u64> = (0..)
-            .map_while(|raw| simulation.timeline_digest(sapphire_gameplay::TimelineId::from_raw(raw)))
-            .collect();
-        self.timelines = if digests.is_empty() {
-            Vec::new()
-        } else {
-            content.find_timelines(&digests, zone, renderer, gpu)?
-        };
+        let requests: Vec<_> = simulation.timeline_presentations().collect();
+        self.timelines = content.resolve_timelines(&requests, zone, renderer, gpu)?;
         self.timelines_followed = simulation.timelines_played();
         Ok(())
     }

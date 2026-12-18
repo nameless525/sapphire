@@ -1379,7 +1379,21 @@ impl Simulation {
     /// [`Self::tables_hash`], so a replay that plays it says so if it changes. A scenario loads what a
     /// replay of it could play, up front.
     pub fn add_timeline(&mut self, timeline: TimelineSimulation) -> Result<TimelineId, TimelineError> {
-        self.ecs.world_mut().resource_mut::<TimelineLibrary>().add(timeline, None)
+        self.add_timeline_asset(timeline, None)
+    }
+
+    /// Loads a timeline with its presentation asset, which stays outside the simulation's hashes.
+    pub fn add_timeline_asset(
+        &mut self,
+        timeline: TimelineSimulation,
+        asset: Option<AssetId>,
+    ) -> Result<TimelineId, TimelineError> {
+        self.ecs.world_mut().resource_mut::<TimelineLibrary>().add(timeline, None, asset)
+    }
+
+    /// The presentation asset and expected simulation digest in timeline registration order.
+    pub fn timeline_presentations(&self) -> impl Iterator<Item = (Option<AssetId>, u64)> + '_ {
+        self.ecs.world().resource::<TimelineLibrary>().presentations()
     }
 
     /// Loads a move's cinematic under the `name` its moves give it, between steps and before the sets
@@ -1390,6 +1404,16 @@ impl Simulation {
         name: &str,
         timeline: TimelineSimulation,
     ) -> Result<TimelineId, CinematicError> {
+        self.add_cinematic_asset(name, timeline, None)
+    }
+
+    /// As [`Self::add_cinematic`], retaining the first document's presentation asset.
+    pub fn add_cinematic_asset(
+        &mut self,
+        name: &str,
+        timeline: TimelineSimulation,
+        asset: Option<AssetId>,
+    ) -> Result<TimelineId, CinematicError> {
         let library = self.ecs.world().resource::<TimelineLibrary>();
         if library.find(Name::intern(name)).is_some() {
             return Err(CinematicError::Taken(name.to_owned()));
@@ -1398,7 +1422,7 @@ impl Simulation {
             return Err(CinematicError::Held(name.to_owned()));
         }
         let library = &mut self.ecs.world_mut().resource_mut::<TimelineLibrary>();
-        Ok(library.add(timeline, Some(Name::intern(name)))?)
+        Ok(library.add(timeline, Some(Name::intern(name)), asset)?)
     }
 
     /// Refuses a fight whose move sets name a cinematic it hasn't loaded, naming the first: what a fight's
@@ -1429,8 +1453,8 @@ impl Simulation {
         Ok(())
     }
 
-    /// The digest of the loaded timeline `id` ([`TimelineSimulation::digest`]), for presentation to find the
-    /// cooked timeline that plays beside it: the one whose simulation half is this one.
+    /// The digest of the loaded timeline `id` ([`TimelineSimulation::digest`]), for presentation to verify
+    /// the cooked timeline that plays beside it.
     #[must_use]
     pub fn timeline_digest(&self, id: TimelineId) -> Option<u64> {
         self.ecs.world().resource::<TimelineLibrary>().digest(id)
@@ -1453,11 +1477,25 @@ impl Simulation {
     /// It goes in [`Self::tables_hash`], so a replay that applies one says so if it changes. A scenario
     /// loads what a replay of it could apply, up front.
     pub fn add_dialogue(&mut self, dialogue: DialogueSimulation) -> Result<DialogueId, DialogueError> {
-        self.ecs.world_mut().resource_mut::<DialogueLibrary>().add(dialogue)
+        self.add_dialogue_asset(dialogue, None)
     }
 
-    /// The digest of loaded dialogue `id`'s simulation half, which `tables_hash` holds: what presentation finds
-    /// the cooked dialogue by, as it does a timeline. `None` past the last one loaded.
+    /// Loads a dialogue with its presentation asset, which stays outside the simulation's hashes.
+    pub fn add_dialogue_asset(
+        &mut self,
+        dialogue: DialogueSimulation,
+        asset: Option<AssetId>,
+    ) -> Result<DialogueId, DialogueError> {
+        self.ecs.world_mut().resource_mut::<DialogueLibrary>().add(dialogue, asset)
+    }
+
+    /// The presentation asset and expected simulation digest in dialogue registration order.
+    pub fn dialogue_presentations(&self) -> impl Iterator<Item = (Option<AssetId>, u64)> + '_ {
+        self.ecs.world().resource::<DialogueLibrary>().presentations()
+    }
+
+    /// The digest of loaded dialogue `id`'s simulation half, which `tables_hash` holds: what presentation checks
+    /// the cooked dialogue against, as it does a timeline. `None` past the last one loaded.
     #[must_use]
     pub fn dialogue_digest(&self, id: DialogueId) -> Option<u64> {
         self.ecs.world().resource::<DialogueLibrary>().digest(id)

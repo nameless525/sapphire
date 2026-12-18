@@ -195,6 +195,22 @@ fn the_title_keeps_the_focus_outline_inside_its_scroll_mask() {
     }
 }
 
+#[test]
+fn settings_fit_the_last_row_inside_the_scroll_mask_at_720p() {
+    for locale in ["en", "ja"] {
+        for size in [(1280, 720), (1680, 720)] {
+            let mut walk = Walk::new(assets(), locale, false, size, Device::Pad);
+            walk.menus.open(SETTINGS);
+            walk.settle();
+            let tree = walk.tree(SETTINGS);
+            let mask = tree.screen_rect(tree.find("list").unwrap());
+            let row = tree.screen_rect(tree.find("licenses").unwrap());
+            // Even before scrolling, keep the bottom rule and space for the focus outline.
+            assert!(row.max.y + 1. <= mask.max.y, "{locale} {size:?}: {row:?} in {mask:?}");
+        }
+    }
+}
+
 /// Every menu, by one device.
 fn walk_every_menu(walk: &mut Walk, pseudo: bool) {
     walk.menus.open(MenuScreen::TITLE);

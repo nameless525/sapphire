@@ -1367,6 +1367,15 @@ fn carry_ragdoll_events(counted: &mut counts::Counted, pending: &mut [u32; 7], d
     }
 }
 
+/// Resting and active time count from the trigger. Safety counts cover the whole lap, including
+/// any loss, ground drop or over-cap use before the first trigger, with no double counting.
+fn burst_windows<'a>(lap: &'a [Traced], ticks: &[u64], index: usize) -> (&'a [Traced], &'a [Traced]) {
+    let start = lap.partition_point(|frame| frame.tick < ticks[index]);
+    let end = ticks.get(index + 1).map_or(lap.len(), |&next| lap.partition_point(|frame| frame.tick < next));
+    let window = &lap[start..end];
+    (window, if index == 0 { &lap[..end] } else { window })
+}
+
 /// Price active frames separately for diagnosis. The gate still reads the full phase.
 /// A replay restart can draw the previous fight's final tick while waiting for the
 /// next one to stand. Only frames that stepped belong to the new lap.
@@ -1380,10 +1389,7 @@ fn report_bursts(trace: &[Traced], ticks: &[u64]) {
         let Some(last) = frames.last() else { continue };
         let lap = &frames[frames.partition_point(|frame| frame.steps == 0)..];
         for (index, &tick) in ticks.iter().enumerate() {
-            let next = ticks.get(index + 1).copied().unwrap_or(u64::MAX);
-            let start = lap.partition_point(|frame| frame.tick < tick);
-            let end = lap.partition_point(|frame| frame.tick < next);
-            let window = &lap[start..end];
+            let (window, safety) = burst_windows(lap, &ticks, index);
             let Some(first) = window.first() else { continue };
             let held = |frame: &Traced| frame.counted.ragdolls.saturating_sub(frame.counted.ragdolls_powered);
             let active = spread(
@@ -1400,9 +1406,9 @@ fn report_bursts(trace: &[Traced], ticks: &[u64]) {
                 held = held(first),
                 refused = first.burst_refused,
                 rested = window.iter().map(|f| f.counted.ragdolls_rested).sum::<u32>(),
-                lost = window.iter().map(|f| f.counted.ragdolls_lost).sum::<u32>(),
-                dropped = window.iter().map(|f| f.counted.ragdoll_dropped).sum::<u32>(),
-                peak = window.iter().map(|f| f.counted.ragdolls).max().unwrap_or(0),
+                lost = safety.iter().map(|f| f.counted.ragdolls_lost).sum::<u32>(),
+                dropped = safety.iter().map(|f| f.counted.ragdoll_dropped).sum::<u32>(),
+                peak = safety.iter().map(|f| f.counted.ragdolls).max().unwrap_or(0),
                 active_p95_us = active.map_or(0.0, |s| s.p95.as_secs_f64() * 1e6),
                 "defeat burst",
             );
@@ -1938,6 +1944,19 @@ mod tests {
             counted: counts::Counted::default(),
             timed: counts::Timed::default(),
         }
+    }
+
+    #[test]
+    fn defeat_burst_safety_includes_the_start_of_the_lap_once() {
+        let mut lap = [1, 420, 899, 900, 1600].map(|tick| traced(tick, 0));
+        lap[0].counted.ragdoll_dropped = 1;
+        let ticks = [420, 900];
+        let (first, before) = burst_windows(&lap, &ticks, 0);
+        let (second, after) = burst_windows(&lap, &ticks, 1);
+        assert_eq!((first[0].tick, second[0].tick), (420, 900));
+        assert_eq!(before[0].counted.ragdoll_dropped, 1);
+        assert_eq!((before.last().unwrap().tick, after[0].tick), (899, 900));
+        assert_eq!(before.len() + after.len(), lap.len());
     }
 
     #[test]

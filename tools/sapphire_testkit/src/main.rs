@@ -43,6 +43,8 @@ Usage:
                                [--scene-timeout <seconds>]
       Draw the stores' screenshots (sapphire_testkit::store_shots) into <out>/<store>/<size>/
       <language>/, emptied first, with each capture's log in <out>/logs/.
+  sapphire_testkit counts-needs [<walk>...]
+      Print dev-sandbox and/or mobile-content for these walks, or all if no walk is given.
   sapphire_testkit counts --sandbox <exe> --content <dir> [--mobile-content <dir>] --table <file>
                           --out <dir> [--sources <dir>] [--mobile-sources <dir>] [--update]
                           [--differences <file>] [--walk <name>]... [--dev-sandbox <exe>]
@@ -155,12 +157,17 @@ fn run(mut args: Vec<String>) -> Result<Vec<String>, String> {
         Some("measure") => return measure(&args[1..]).map(|()| Vec::new()),
         Some("compare") => return compare(&args[1..]).map(|()| Vec::new()),
         Some("flashes") => return flashes(&args[1..]),
+        Some("counts-needs") => {
+            let walks = counts::select(&args[1..])?;
+            print_needs(walks.iter().any(|w| w.tour.dev), walks.iter().any(|w| w.is_phone()));
+            return Ok(Vec::new());
+        }
         Some("counts") => return counts(args.split_off(1)),
         Some("scale") => return scale(args.split_off(1)),
         Some("phone") => return phone(args.split_off(1)),
         _ => {
             return Err(
-                "expected the `golden`, `golden-needs`, `store-shots`, `counts`, `scale`, `phone`, `measure`, \
+                "expected the `golden`, `golden-needs`, `store-shots`, `counts-needs`, `counts`, `scale`, `phone`, `measure`, \
                  `compare` or `flashes` command"
                     .into(),
             );
@@ -232,7 +239,6 @@ fn selection(scene: Option<&str>, shard: Option<scenes::Shard>) -> Result<Select
 }
 
 /// `golden-needs`: what the selection's scenes need that a run doesn't always build or cook.
-#[allow(clippy::print_stdout, reason = "the words are the command's output, for xtask to read")]
 fn golden_needs(mut args: Vec<String>) -> Result<(), String> {
     let mut value = |name: &str| -> Result<Option<String>, String> {
         let Some(i) = args.iter().position(|arg| arg == name) else { return Ok(None) };
@@ -246,13 +252,18 @@ fn golden_needs(mut args: Vec<String>) -> Result<(), String> {
         return Err(format!("unexpected argument `{unexpected}`"));
     }
     let needs = scenes::needs(&goldens, selection(scene.as_deref(), shard)?)?;
-    if needs.dev_sandbox {
+    print_needs(needs.dev_sandbox, needs.mobile_content);
+    Ok(())
+}
+
+#[allow(clippy::print_stdout, reason = "the words are the command's output, for xtask to read")]
+fn print_needs(dev: bool, mobile: bool) {
+    if dev {
         println!("dev-sandbox");
     }
-    if needs.mobile_content {
+    if mobile {
         println!("mobile-content");
     }
-    Ok(())
 }
 
 /// `counts`: the scale lane's walks against its table.

@@ -1,5 +1,7 @@
 //! Platform smoke test (spec §5.1): opens a window, logs every event at debug level and
-//! exits when the window is closed or, with `--frames N`, after N frames.
+//! exits when the window is closed or, with `--frames N`, after N iterations. For actual
+//! clears and input across a foreground return, run the windowed sandbox with
+//! `--platform-smoke --frames 1800` (docs/getting-started.md).
 //!
 //! ```text
 //! cargo run -p sapphire_platform --example platform_smoke -- --frames 120

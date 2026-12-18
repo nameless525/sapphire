@@ -59,6 +59,8 @@
 //!   (0.1.0). The sandbox is never packaged, so it has no build number.
 //! - `--frames N`: exit after N presented frames, for unattended runs; fails if they can't be
 //!   presented in time.
+//! - `--platform-smoke` with `--frames N`: check the visible window. Press on blue for white,
+//!   background and resume (minimize and restore on desktop), then press on red for green.
 //! - `--tier desktop-high|desktop-low|mobile-high|mobile-low`: the player's quality tier
 //!   (`sapphire_render::quality`) instead of the one selected for the device. The `r.tier` cvar
 //!   overrides it in `dev` builds, and a change makes a new renderer.
@@ -946,6 +948,7 @@ mod screen;
 mod serve;
 #[cfg(feature = "dev")]
 mod shader_edits;
+mod smoke;
 mod stats;
 
 use std::sync::{Mutex, Once};

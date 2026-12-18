@@ -108,6 +108,7 @@ pub struct SandboxApp {
     steady: bool,
     presented_frames: u64,
     frame_limit: Option<u64>,
+    smoke: Option<crate::smoke::Smoke>,
     /// `--seconds`: the real clock's time at which the window exits.
     time_limit: Option<Duration>,
 }
@@ -639,6 +640,7 @@ impl App for SandboxApp {
             format: device.format,
             quality,
             frame_limit: options.frame_limit,
+            smoke: options.platform_smoke.then(crate::smoke::Smoke::default),
             time_limit: options.time_limit,
             options: Box::new(options),
             scene,
@@ -659,6 +661,9 @@ impl App for SandboxApp {
     }
 
     fn event(&mut self, platform: &mut Platform, event: &Event) -> AppControl {
+        if let Some(smoke) = &mut self.smoke {
+            smoke.event(event);
+        }
         // Input queues for the next frame. Losing focus or the foreground releases everything
         // held, since the releases may never arrive. With the debug overlay, it sees each event
         // first and passes on what it doesn't use.
@@ -676,9 +681,9 @@ impl App for SandboxApp {
             self.dev.claim_touch(touch.finger, touch.timestamp);
         }
         match event {
-            Event::Quit { .. } => return AppControl::Exit,
+            Event::Quit { .. } => return self.quit_requested(),
             Event::Window { event, .. } => match *event {
-                WindowEvent::CloseRequested => return AppControl::Exit,
+                WindowEvent::CloseRequested => return self.quit_requested(),
                 WindowEvent::PixelSizeChanged { width, height } => self.resize(width, height),
                 // SDL reports no 0×0 size on minimize; park the surface so nothing is acquired.
                 WindowEvent::Minimized => self.resize(0, 0),
@@ -730,7 +735,7 @@ impl App for SandboxApp {
         self.input.follow_window(&self.window);
         update_hud(self.show.hud.as_mut(), now, &self.window, &mut self.input);
         if self.input.update(now) {
-            return AppControl::Exit;
+            return self.quit_requested();
         }
         self.follow_pointer();
         self.stages.input = stopwatch.lap();
@@ -820,7 +825,8 @@ impl App for SandboxApp {
         // M6 W17a): nothing makes another before then.
         self.quality.follow_renderer(&self.renderer);
         let presented = match self.render(steps.alpha, &mut stopwatch, presentation, (platform, &thermal)) {
-            Ok(presented) => presented,
+            // A lost device proves nothing about the stack or the visible frame.
+            Ok(presented) => presented && !self.gpu.is_lost(),
             Err(error) => {
                 // The graph is built in code, so it would fail the same way every frame.
                 tracing::error!(target: LOG_TARGET, %error, "invalid frame graph");
@@ -829,6 +835,9 @@ impl App for SandboxApp {
         };
         if presented {
             self.presented_frames += 1;
+            if let Some(smoke) = &mut self.smoke {
+                smoke.presented();
+            }
             self.recovery.reset();
             self.losses.presented();
             // Rendering works with this pipeline cache, so the next boot may trust it.
@@ -1162,6 +1171,9 @@ impl SandboxApp {
                 self.renderer.record(&mut graph, target);
                 #[cfg(feature = "dev")]
                 self.dev.record(&mut graph, target);
+                if let Some(smoke) = &self.smoke {
+                    smoke.record(&mut graph, target);
+                }
                 #[cfg(feature = "dev")]
                 if let Some(capture) = &capture {
                     capture.record(&mut graph, target);
@@ -1389,6 +1401,15 @@ impl SandboxApp {
         Ok(())
     }
 
+    fn quit_requested(&self) -> AppControl {
+        if self.smoke.is_some() {
+            tracing::error!(target: LOG_TARGET, "platform smoke interrupted before the frame limit");
+            AppControl::Fail
+        } else {
+            AppControl::Exit
+        }
+    }
+
     /// `--frames N`: exit successfully once N frames were presented, or fail once the run's
     /// deadline passes without getting there; `--seconds`: exit successfully once that long has passed.
     fn frame_limit_control(&self) -> Option<AppControl> {
@@ -1397,6 +1418,10 @@ impl SandboxApp {
         }
         let limit = self.frame_limit?;
         if self.presented_frames >= limit {
+            if self.smoke.as_ref().is_some_and(|smoke| !smoke.complete()) {
+                tracing::error!(target: LOG_TARGET, "platform smoke did not finish before the frame limit");
+                return Some(AppControl::Fail);
+            }
             return Some(AppControl::Exit);
         }
         let deadline = FRAME_LIMIT_MIN_DEADLINE.max(Duration::from_millis(limit.saturating_mul(50)));

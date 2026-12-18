@@ -1414,7 +1414,7 @@ Each module below follows the same template:
 
 **Tests**
 
-- A `platform_smoke` example per platform, built in CI. It must boot, clear the screen, echo input and survive background → foreground on device.
+- The [sandbox's visible platform check](getting-started.md#visible-platform-check) runs on all five platforms. CI builds the sandbox, including the device and simulator builds. On device, require four visible clears, two input echoes and a background → foreground round trip. The platform-only `platform_smoke` example checks window creation and event delivery separately.
 
 ### 5.2 `sapphire_crash` (L1)
 

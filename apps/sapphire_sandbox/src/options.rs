@@ -64,6 +64,7 @@ Common options:
   --help, -h                Print this help and exit before platform initialization
   --version                 Print the version and exit before platform initialization
   --frames <count>          Exit after this many frames
+  --platform-smoke          With --frames, press on blue, background on white, return and press on red
   --size <width>x<height>    Offscreen image size
   --live-link <how>         Live link: off, <addr>, listen=<addr> or connect=<addr> (dev). The window
                             and --offscreen listen on 127.0.0.1:7811 unless told; --capture, --bench
@@ -491,6 +492,8 @@ impl EffectFlags {
 pub(crate) struct Options {
     /// Exit after this many presented frames.
     pub frame_limit: Option<u64>,
+    /// Exercise the window through a background trip and two presses.
+    pub platform_smoke: bool,
     /// `--seconds <n>`: the window exits successfully once this long has passed on the real clock, whatever its
     /// frame rate (M6 X3: the phone session's sittings, thirty minutes at whatever rate the phone holds).
     pub time_limit: Option<std::time::Duration>,
@@ -2269,6 +2272,7 @@ impl Options {
                 inline.take().or_else(|| args.next().cloned()).ok_or_else(|| format!("{name} needs a value"))
             };
             match name {
+                "--platform-smoke" => options.platform_smoke = true,
                 "--frames" => options.frame_limit = Some(number(&value("--frames")?, "--frames")?),
                 "--seconds" => {
                     let seconds: u64 = number(&value("--seconds")?, "--seconds")?;
@@ -5350,6 +5354,15 @@ impl Options {
             }
             None => None,
         };
+        if options.platform_smoke
+            && (options.offscreen.is_some()
+                || options.time_limit.is_some()
+                || options.frame_limit.is_none_or(|n| n < 4))
+        {
+            return Err(
+                "--platform-smoke needs a window and --frames of at least 4, without --seconds".into()
+            );
+        }
         Ok((options, unknown))
     }
 
@@ -5960,6 +5973,16 @@ mod tests {
             let error = parse(&["--cue", "hit", "--cue-repeat", bad]).unwrap_err();
             assert!(error.contains("--cue-repeat"), "{error}");
         }
+    }
+
+    #[test]
+    fn platform_smoke_requires_a_window_and_a_frame_limit() {
+        let (options, unknown) = parse(&["--platform-smoke", "--frames", "1800"]).unwrap();
+        assert!(options.platform_smoke && unknown.is_empty());
+        assert!(parse(&["--platform-smoke"]).is_err());
+        assert!(parse(&["--platform-smoke", "--frames", "3"]).is_err());
+        assert!(parse(&["--platform-smoke", "--frames", "20", "--seconds", "1"]).is_err());
+        assert!(parse(&["--platform-smoke", "--frames", "20", "--offscreen"]).is_err());
     }
 
     #[test]

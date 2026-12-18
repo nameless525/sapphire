@@ -1080,6 +1080,7 @@ impl Run<'_> {
                         self.trace.iter_mut().rev().take_while(|traced| traced.phase == phase);
                     if let Some(last) = phase_frames.find(|traced| traced.frame.is_multiple_of(every.get())) {
                         last.counted.frame_thread_loads += loads - std::mem::replace(&mut self.loads, loads);
+                        carry_ragdoll_events(&mut last.counted, &mut self.ragdoll_events, true);
                     }
                 }
                 return Ok(played);
@@ -1231,25 +1232,7 @@ impl Run<'_> {
             frame_thread_loads: if drawn { loads - std::mem::replace(&mut self.loads, loads) } else { 0 },
             ..counts::Counted::of(&stats, &assets, &self.assets, &streaming).with_stage(stage)
         };
-        // Ragdolls refused and lost are a frame's events, as loads are: a drawn frame takes those since the
-        // last (M6 A11), so a burst of defeats on a frame not drawn is still counted; powered reactions'
-        // too (M6 A12).
-        // An undrawn frame keeps none of its own, so a trace doesn't count them twice.
-        let events = [
-            &mut counted.ragdolls_refused,
-            &mut counted.ragdolls_lost,
-            &mut counted.ragdolls_rested,
-            &mut counted.ragdolls_powered_started,
-            &mut counted.ragdolls_powered_refused,
-            &mut counted.ragdolls_powered_late,
-            &mut counted.ragdolls_powered_forced,
-        ];
-        for (event, carried) in events.into_iter().zip(&mut self.ragdoll_events) {
-            *carried += std::mem::take(event);
-            if drawn {
-                *event = std::mem::take(carried);
-            }
-        }
+        carry_ragdoll_events(&mut counted, &mut self.ragdoll_events, drawn);
         self.assets = assets;
         Ok(Traced {
             phase,
@@ -1333,6 +1316,27 @@ impl Run<'_> {
             if let Some(frame) = self.trace.get_mut(at) {
                 frame.gpu = GpuTimes::of(timings, frame.bloom_levels, frame.bloom_chain);
             }
+        }
+    }
+}
+
+/// Move each event to the next drawn frame. At phase end the last drawn frame
+/// takes any remaining events in addition to those it already counted.
+fn carry_ragdoll_events(counted: &mut counts::Counted, pending: &mut [u32; 7], drawn: bool) {
+    let events = [
+        &mut counted.ragdolls_refused,
+        &mut counted.ragdolls_lost,
+        &mut counted.ragdolls_rested,
+        &mut counted.ragdolls_powered_started,
+        &mut counted.ragdolls_powered_refused,
+        &mut counted.ragdolls_powered_late,
+        &mut counted.ragdolls_powered_forced,
+    ];
+    for (event, carried) in events.into_iter().zip(pending) {
+        if drawn {
+            *event += std::mem::take(carried);
+        } else {
+            *carried += std::mem::take(event);
         }
     }
 }
@@ -1892,6 +1896,41 @@ mod tests {
             core: None,
             counted: counts::Counted::default(),
             timed: counts::Timed::default(),
+        }
+    }
+
+    #[test]
+    fn the_last_draw_keeps_the_undrawn_tails_ragdoll_events_once() {
+        for (length, every, first) in
+            [(1600_usize, 7, 1595), (1600, 7, 1597), (1597, 7, 1595), (1600, 1, 1595)]
+        {
+            let mut pending = [0; 7];
+            let mut samples = Vec::new();
+            for index in 0..length {
+                let mut c = counts::Counted::default();
+                if index >= first {
+                    c.ragdolls_refused = 1;
+                    c.ragdolls_lost = 2;
+                    c.ragdolls_rested = 3;
+                    c.ragdolls_powered_started = 4;
+                    c.ragdolls_powered_refused = 5;
+                    c.ragdolls_powered_late = 6;
+                    c.ragdolls_powered_forced = 7;
+                }
+                let drawn = index.is_multiple_of(every);
+                carry_ragdoll_events(&mut c, &mut pending, drawn);
+                samples.push(c);
+            }
+            let last = (length - 1) / every * every;
+            carry_ragdoll_events(&mut samples[last], &mut pending, true);
+            assert_eq!(pending, [0; 7]);
+            for (index, c) in samples.iter_mut().enumerate() {
+                if !index.is_multiple_of(every) {
+                    assert_eq!(c.ragdolls_refused, 0);
+                }
+                carry_ragdoll_events(c, &mut pending, false);
+            }
+            assert_eq!(pending, [1, 2, 3, 4, 5, 6, 7].map(|n| n * u32::try_from(length - first).unwrap()));
         }
     }
 

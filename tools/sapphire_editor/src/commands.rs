@@ -541,7 +541,9 @@ impl Command {
             | Self::NewAs { path, .. } => vec![path],
             Self::SelectObjects(picked) => picked.iter_mut().map(|picked| &mut picked.document).collect(),
             Self::SelectField(picked) => vec![&mut picked.document],
-            Self::PlayInGame(GameTarget::Scenario { keep: Some(path), .. }) => vec![path],
+            Self::PlayInGame(
+                GameTarget::Scenario { keep: Some(path), .. } | GameTarget::Record { keep: path, .. },
+            ) => vec![path],
             Self::SelectAudio(AudioPick::Cue(path)) | Self::AuditionMusic { score: path, .. } => vec![path],
             _ => Vec::new(),
         }

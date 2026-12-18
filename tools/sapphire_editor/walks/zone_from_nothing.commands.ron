@@ -3,7 +3,7 @@
 // encounter and the zone with `NewAs` (a blank of each kind, with a fixed ID, so a second run writes the same
 // bytes), fills them in, places 20 prefabs of the proving ground's kit (each landing on the colliders' top, on the
 // grid), makes the zone's probe grid over them (M6 T21b), saves everything (a save asks for a cook), makes the scenario that binds them, plays it in the game with
-// the `into-the-yard` inputs recorded, stops the game, keeping the recording at `target/editor_zone/play.sreplay`,
+// the `into-the-yard` inputs recorded for all 2400 ticks, keeping the recording at `target/editor_zone/play.sreplay`,
 // and saves again. Paths are from this script's folder. Run with `--run`, never a window:
 // docs/m6-exit-run.md "Exit test 9" says how, and `tests/zone_from_nothing.rs` runs it with a stand-in cook and
 // game and holds its documents to the committed ones byte for byte.
@@ -85,8 +85,7 @@
         SaveAll,
 
         // Played in the game, the run recorded, and the recording kept when it stops.
-        PlayInGame(Scenario(name: "editor-zone", script: "into-the-yard", keep: Some("../../../target/editor_zone/play.sreplay"))),
-        StopGame,
+        PlayInGame(Record(name: "editor-zone", script: "into-the-yard", ticks: 2400, keep: "../../../target/editor_zone/play.sreplay")),
         SaveAll,
     ],
 )

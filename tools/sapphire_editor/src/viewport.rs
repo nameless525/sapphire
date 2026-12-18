@@ -1956,6 +1956,11 @@ impl StageView {
         let layout = scene.lay_out_whole_zone(content, &pack, &laid, renderer, gpu);
         self.layout_failed = layout.is_err();
         if self.layout_failed {
+            // A failed mount preserves the previous layout for a retry. It belongs in this
+            // pane only if we're still editing the same zone.
+            if first && self.zone.is_some() {
+                scene.close_whole_layout(content);
+            }
             self.tiles_laid.clear();
             self.stroked = false;
         }

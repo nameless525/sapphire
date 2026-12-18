@@ -184,6 +184,14 @@ impl Scene {
         Ok(report)
     }
 
+    /// Closes the placements and releases the layout's water, terrain and foliage, even if
+    /// [`Self::close_layout`] already took the placements down for a pending cook.
+    pub fn close_whole_layout(&mut self, content: &mut Content) {
+        self.close_layout();
+        content.leave_zone_layout();
+        self.cut_view();
+    }
+
     /// Takes the laid-out zone down. Its pack stays mounted, and its meshes go as nothing holds them; its world
     /// ([`Self::lay_out_whole_zone`]) stays on the stage until the next layout lets it go.
     pub fn close_layout(&mut self) {

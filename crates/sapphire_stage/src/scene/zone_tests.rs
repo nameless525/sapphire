@@ -2242,6 +2242,28 @@ fn a_layout_releases_its_mesh_with_the_last_placement() {
 
 #[test]
 #[ignore = "needs a GPU"]
+fn a_failed_layout_keeps_the_previous_world_until_the_editor_leaves_it() {
+    let looks = [RoomLook { water: true, ..RoomLook::default() }];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    let Walk { scene, content, renderer, gpu, .. } = &mut walk;
+    let item = LaidOut { mesh: SyntheticZone::room_instance_mesh(0), transform: Mat4::IDENTITY };
+    let layout = scene.lay_out_whole_zone(content, &room_pack(0), &[item], renderer, gpu).unwrap();
+    assert!(layout.missing.is_empty());
+    assert!(scene.lay_out_whole_zone(content, "absent", &[], renderer, gpu).is_err());
+    walk.frame();
+    assert_eq!(walk.renderer.stats().water.shown, 1);
+    assert_eq!(walk.scene.water_twin().bodies().len(), 1);
+    assert!(!walk.content.streaming_parts().0.unload(item.mesh));
+    walk.scene.close_whole_layout(&mut walk.content);
+    assert!(walk.content.water_bodies().is_empty());
+    assert!(walk.content.streaming_parts().0.unload(item.mesh));
+    walk.frame();
+    assert_eq!(walk.renderer.stats().water.shown, 0);
+    assert!(walk.scene.water_twin().bodies().is_empty());
+}
+
+#[test]
+#[ignore = "needs a GPU"]
 fn a_failed_terrain_tile_leaves_the_current_grid_and_water_in_place() {
     let looks = [
         RoomLook { water: true, grid: Some(vec![6.0]), ..RoomLook::default() },

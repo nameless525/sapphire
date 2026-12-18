@@ -470,7 +470,7 @@
                 look: (shape: Slice(sprite: Bar, corner: 8), fill: Color((255, 255, 255, 8))),
                 focus: (
                     up: "controls",
-                    down: "back",
+                    down: "licenses",
                     focused: (
                         shape: Slice(sprite: Bar, corner: 8),
                         fill: Gradient(from: (255, 255, 255, 24), to: (255, 255, 255, 4), angle: 0),
@@ -507,6 +507,57 @@
                 ),
             ),
             (
+                name: "licenses",
+                parent: "list",
+                layout: (
+                    direction: Row,
+                    align: Center,
+                    justify: SpaceBetween,
+                    gap: 16,
+                    min_height: Points(48),
+                    padding: (left: 16, right: 16, top: 4, bottom: 4),
+                    shrink: 0,
+                ),
+                look: (shape: Slice(sprite: Bar, corner: 8), fill: Color((255, 255, 255, 8))),
+                focus: (
+                    up: "privacy",
+                    down: "back",
+                    focused: (
+                        shape: Slice(sprite: Bar, corner: 8),
+                        fill: Gradient(from: (255, 255, 255, 24), to: (255, 255, 255, 4), angle: 0),
+                        outline: (color: (255, 255, 255, 190), width: 1),
+                    ),
+                    pressed: (
+                        shape: Slice(sprite: Bar, corner: 8),
+                        fill: Color((180, 204, 250, 255)),
+                    ),
+                ),
+            ),
+            (
+                name: "licenses-rule",
+                parent: "licenses",
+                layout: (anchored: (left: Points(12), right: Points(12), bottom: Points(0)), height: Points(1)),
+                look: (fill: Color((255, 255, 255, 34))),
+            ),
+            (
+                name: "licenses-text",
+                parent: "licenses",
+                text: (
+                    key: "settings-licenses",
+                    style: "row",
+                    color: (240, 246, 255, 255),
+                ),
+            ),
+            (
+                name: "licenses-value",
+                parent: "licenses",
+                text: (
+                    key: "settings-more",
+                    style: "value",
+                    color: (255, 192, 56, 255),
+                ),
+            ),
+            (
                 name: "foot",
                 parent: "panel",
                 layout: (direction: Column, shrink: 0, padding: (left: 4, right: 4)),
@@ -525,7 +576,7 @@
                 ),
                 look: (shape: Slice(sprite: Bar, corner: 8), fill: Color((255, 255, 255, 8))),
                 focus: (
-                    up: "privacy",
+                    up: "licenses",
                     fires: "back",
                     focused: (
                         shape: Slice(sprite: Bar, corner: 8),
@@ -600,6 +651,10 @@
             (
                 name: "focus-privacy",
                 tracks: [(node: "privacy", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
+            ),
+            (
+                name: "focus-licenses",
+                tracks: [(node: "licenses", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
             ),
             (
                 name: "focus-back",

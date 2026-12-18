@@ -610,6 +610,15 @@ impl UiTree {
         self.stats.playing > 0 || self.stats.scrolling > 0
     }
 
+    /// Start newly paged content at the beginning, stopping any drag momentum from the old page.
+    pub fn reset_scroll(&mut self) {
+        for node in &mut self.nodes {
+            if let Some(scroll) = &mut node.scroll {
+                scroll.hold_at(0.0);
+            }
+        }
+    }
+
     /// How far `node` has scrolled, as of the last update.
     #[must_use]
     pub fn scroll_offset(&self, node: UiNodeId) -> Option<f32> {

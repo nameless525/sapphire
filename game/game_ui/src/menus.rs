@@ -25,6 +25,7 @@
 //! ([`RemapModel`]), in the labels of the pad last used.
 
 mod document;
+mod licenses;
 mod settings;
 
 use std::fmt::Write as _;
@@ -243,6 +244,9 @@ pub struct MenuModel {
     pub can_continue: bool,
     /// The key of the language's name.
     pub language: String,
+    /// Visible portion of the packaged notices and its one-based position.
+    pub license_text: String,
+    pub license_position: String,
     /// The key of the voice language's name (M6 U13a), a language's as [`Self::language`]'s is.
     pub voice_language: String,
     /// The key of what the install has of the voice language's pack (M6 U13b, [`VoicePack`]): built in, installed,
@@ -800,6 +804,7 @@ enum Chosen {
     /// The screen at this place in the document, in place of the top one.
     Switch(usize),
     Step(Setting),
+    LicensePage(bool),
     Remap(String),
     Swap,
     Keep,
@@ -846,6 +851,7 @@ pub struct GameMenus {
     voice_delete_armed: bool,
     /// The title's label of the build's version: [`MenuModel::version`].
     version: String,
+    licenses: licenses::Reader,
     commands: Vec<MenuCommand>,
     events: Vec<UiEvent>,
     /// What the last update's scroll asked of a screen shown alone (M6 W18): see [`Self::turned`].
@@ -899,12 +905,19 @@ impl GameMenus {
             voice_pack: VoicePack::BuiltIn,
             voice_delete_armed: false,
             version,
+            licenses: licenses::Reader::default(),
             commands: Vec::with_capacity(8),
             events: Vec::with_capacity(8),
             turned: Vec2::ZERO,
             timeline: String::with_capacity(32),
             now: Timestamp::default(),
         })
+    }
+
+    /// Keep the platform reader for when the player opens Licenses. Loading the texts
+    /// on demand keeps them out of startup and ordinary settings work.
+    pub fn set_notice_source(&mut self, content: sapphire_platform::ContentFs) {
+        self.licenses = licenses::Reader::new(content);
     }
 
     /// The game's screens.
@@ -961,7 +974,17 @@ impl GameMenus {
             self.stack.push_under(document, model, self.now)
         };
         match placed {
-            Ok(()) => self.shown.insert(index, place),
+            Ok(()) => {
+                self.shown.insert(index, place);
+                if self.screens.screens[place]
+                    .rows
+                    .iter()
+                    .any(|row| matches!(row.does, RowAction::NextLicense | RowAction::PreviousLicense))
+                    && let Some(model) = self.stack.model_mut::<MenuModel>(index)
+                {
+                    self.licenses.open(model);
+                }
+            }
             Err(error) => {
                 let screen = &self.screens.screens[place].name;
                 tracing::error!(target: crate::LOG_TARGET, %error, %screen, "a menu can't open");
@@ -1355,6 +1378,8 @@ impl GameMenus {
                 .iter()
                 .position(|screen| screen.name == *name)
                 .map_or(Chosen::Nothing, Chosen::Switch),
+            Some(RowAction::NextLicense) => Chosen::LicensePage(true),
+            Some(RowAction::PreviousLicense) => Chosen::LicensePage(false),
             Some(RowAction::Step(setting)) => Chosen::Step(*setting),
             Some(RowAction::Remap(binding)) => Chosen::Remap(binding.clone()),
             Some(RowAction::Swap) => Chosen::Swap,
@@ -1421,6 +1446,12 @@ impl GameMenus {
             Chosen::Switch(place) => {
                 self.stack.tree_mut(from).fire("close", self.now);
                 self.place(place, self.shown.len());
+            }
+            Chosen::LicensePage(forward) => {
+                if let Some(model) = self.stack.model_mut::<MenuModel>(from) {
+                    self.licenses.turn(model, forward);
+                    self.stack.tree_mut(from).reset_scroll();
+                }
             }
             Chosen::Step(setting) => self.step(setting),
             Chosen::Remap(binding) => self.start_remap(binding),

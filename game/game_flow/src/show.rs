@@ -102,6 +102,7 @@ pub struct GameShow {
     menus: Option<Box<GameMenus>>,
     /// What the menus start from.
     setup: MenuSetup,
+    notice_source: Option<ContentFs>,
     /// What the HUD and the menus draw from: a frame's list has one atlas.
     atlas: Atlas,
     /// Whether the title's been left for the fight.
@@ -213,6 +214,7 @@ impl GameShow {
             shown,
             menus: None,
             setup,
+            notice_source: None,
             atlas: Atlas::paint(),
             fight_open: false,
             fight_begun: false,
@@ -274,7 +276,8 @@ impl GameShow {
     ) -> Result<(Self, CombatOption), AppInitError> {
         let documents = FightDocuments::read(content).map_err(AppInitError::msg)?;
         let screens = MenuDocument::read(content).map_err(AppInitError::msg)?;
-        let show = Self::new(documents, screens, settings)?;
+        let mut show = Self::new(documents, screens, settings)?;
+        show.notice_source = Some(content.clone());
         let read = |path: &str| content.read(path).map_err(|error| error_chain(&error));
         let Some(flow) = FlowContent::read(&read).map_err(AppInitError::msg)? else {
             return Ok((show, CombatOption::Fight { script: setup.script, party: false }));
@@ -766,6 +769,9 @@ impl GameShow {
         let assets = content.load_screens(&self.setup.screens.ids(), renderer, gpu)?;
         let mut menus = GameMenus::new(assets, self.atlas.clone(), self.setup.clone())
             .map_err(|error| AppInitError::msg(format!("the menus: {error}")))?;
+        if let Some(source) = &self.notice_source {
+            menus.set_notice_source(source.clone());
+        }
         menus.open(MenuScreen::TITLE);
         menus.set_display_scale(self.offscreen.scale);
         self.menus = Some(Box::new(menus));

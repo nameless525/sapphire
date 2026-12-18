@@ -255,8 +255,11 @@ impl TexelDensity {
                 submeshes
                     .map(|s| {
                         let slot = s.material.to_native() as usize;
-                        let density =
-                            submesh_density(mesh, s.first_index.to_native(), s.index_count.to_native());
+                        let density = if s.index_count.to_native() == 0 {
+                            f32::INFINITY
+                        } else {
+                            submesh_density(mesh, s.first_index.to_native(), s.index_count.to_native())
+                        };
                         (slot, density)
                     })
                     .collect()
@@ -290,7 +293,9 @@ impl TexelDensity {
         lods.iter()
             .zip(&self.levels)
             .find_map(|(lod, densities)| {
-                let submesh = lod.iter().position(|submesh| submesh.first_index == first_index)?;
+                let submesh = lod
+                    .iter()
+                    .position(|submesh| submesh.index_count > 0 && submesh.first_index == first_index)?;
                 densities.get(submesh).copied()
             })
             .unwrap_or(0.0)

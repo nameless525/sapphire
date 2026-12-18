@@ -106,61 +106,33 @@ impl MeshPool {
 /// the base's to free.
 fn derive(base: &MeshRecord, choices: &[SlotChoice]) -> MeshRecord {
     let mut record = base.clone();
-    let submeshes = base.lods.first().map_or(0, Vec::len);
-    let mut kept = vec![true; submeshes];
-    let mut materials: Vec<Option<SubmeshMaterial>> = vec![None; submeshes];
     for (slot, &choice) in record.slots.iter_mut().zip(choices) {
         slot.embedded = false;
-        let drawn = match choice {
-            SlotChoice::Base => Some(slot.material),
-            SlotChoice::Material(material) => {
-                slot.material = material;
-                Some(material)
-            }
-            SlotChoice::Hidden => None,
-        };
-        if let Some(at) = slot.submesh.map(usize::from).filter(|&at| at < submeshes) {
-            kept[at] = drawn.is_some();
-            materials[at] = drawn;
+        if let SlotChoice::Material(material) = choice {
+            slot.material = material;
         }
     }
-    for lod in &mut record.lods {
-        for (submesh, material) in lod.iter_mut().zip(&materials) {
-            if let Some(material) = material {
-                submesh.material = *material;
-            }
-        }
-        retain_kept(lod, &kept);
-    }
+    let visible =
+        |draw: &super::SubmeshDraw| !matches!(choices.get(draw.mesh_slot as usize), Some(SlotChoice::Hidden));
+    let kept: Vec<_> = base.lods.first().into_iter().flatten().map(visible).collect();
     for level in &mut record.texel_density.levels {
         retain_kept(level, &kept);
     }
-    let mut next = 0;
-    let places: Vec<Option<u16>> = kept
-        .iter()
-        .map(|&kept| {
-            kept.then(|| {
-                next += 1;
-                next - 1
-            })
-        })
-        .collect();
-    for slot in &mut record.slots {
-        slot.submesh = slot.submesh.and_then(|at| places.get(usize::from(at)).copied().flatten());
-    }
-    // A tree's canopy proxy (M6 G3) stands in for its leaves' slot, the one whose material it was cooked
-    // with: gone when that slot is hidden, drawn with its choice (its wind response) when it is swapped.
-    record.proxy = base.proxy.and_then(|mut proxy| {
-        let slot = base.slots.iter().position(|slot| slot.material == proxy.material);
-        match slot.and_then(|slot| choices.get(slot)) {
-            Some(SlotChoice::Hidden) => None,
-            Some(&SlotChoice::Material(material)) => {
-                proxy.material = material;
-                Some(proxy)
-            }
-            Some(SlotChoice::Base) | None => Some(proxy),
+    // Every occurrence, including the canopy proxy, follows its own cooked slot.
+    let apply = |draw: &mut super::SubmeshDraw| {
+        if let Some(&SlotChoice::Material(material)) = choices.get(draw.mesh_slot as usize) {
+            draw.material = material;
         }
-    });
+        visible(draw)
+    };
+    for lod in &mut record.lods {
+        lod.retain_mut(apply);
+    }
+    if let Some(proxy) = &mut record.proxy
+        && !apply(proxy)
+    {
+        record.proxy = None;
+    }
     record
 }
 
@@ -191,9 +163,10 @@ mod tests {
         let draw = |first_index, index_count, slot| SubmeshDraw {
             first_index,
             index_count,
+            mesh_slot: slot,
             material: material(slot),
         };
-        let slot = |slot, submesh| SlotRecord { material: material(slot), embedded: slot == 0, submesh };
+        let slot = |slot| SlotRecord { material: material(slot), embedded: slot == 0 };
         MeshRecord {
             streams: MeshStreams::Slab { format: PositionFormat::Unorm16, first_vertex: 0 },
             dequantize: Dequantize {
@@ -212,7 +185,7 @@ mod tests {
             lod_vertices: vec![9, 6],
             lod_errors: vec![0.0, 0.01],
             placement: Placement { vertices: (0, 9), indices: (0, 24), foliage: (0, 0) },
-            slots: vec![slot(0, Some(1)), slot(1, Some(2)), slot(2, Some(0))],
+            slots: vec![slot(0), slot(1), slot(2)],
             bounds: Sphere::around([[0.0; 3], [1.0; 3]]),
             palette_reach: Vec::new(),
             joint_sets: Default::default(),
@@ -235,28 +208,39 @@ mod tests {
         assert_eq!(variant.lods[1].len(), 2, "aligned with LOD0");
         assert_eq!(variant.lods[1][1].material, other);
         assert_eq!(variant.texel_density.levels, [vec![1.0, 2.0], vec![1.0, 2.0]]);
-        let slots: Vec<_> =
-            variant.slots.iter().map(|slot| (slot.material, slot.embedded, slot.submesh)).collect();
-        assert_eq!(
-            slots,
-            [(other, false, Some(1)), (material(1), false, None), (material(2), false, Some(0))]
-        );
+        let slots: Vec<_> = variant.slots.iter().map(|slot| (slot.material, slot.embedded)).collect();
+        assert_eq!(slots, [(other, false), (material(1), false), (material(2), false)]);
     }
 
     #[test]
-    fn hiding_the_first_submesh_renumbers_the_rest() {
+    fn hiding_the_first_submesh_preserves_the_other_slot_identities() {
         let variant = derive(&base(), &[SlotChoice::Base, SlotChoice::Base, SlotChoice::Hidden]);
-        let lod0: Vec<_> = variant.lods[0].iter().map(|draw| draw.material).collect();
-        assert_eq!(lod0, [material(0), material(1)]);
-        let places: Vec<_> = variant.slots.iter().map(|slot| slot.submesh).collect();
-        assert_eq!(places, [Some(0), Some(1), None]);
+        let lod0: Vec<_> = variant.lods[0].iter().map(|draw| (draw.material, draw.mesh_slot)).collect();
+        assert_eq!(lod0, [(material(0), 0), (material(1), 1)]);
+    }
+
+    #[test]
+    fn repeated_ranges_follow_their_slot_on_every_level() {
+        let mut base = base();
+        for lod in &mut base.lods {
+            lod[0].mesh_slot = 0;
+            lod[0].material = material(0);
+        }
+        let swapped = derive(&base, &[SlotChoice::Material(material(7)), SlotChoice::Base, SlotChoice::Base]);
+        for lod in &swapped.lods {
+            assert_eq!((lod[0].material, lod[1].material), (material(7), material(7)));
+        }
+        let hidden = derive(&base, &[SlotChoice::Hidden, SlotChoice::Base, SlotChoice::Base]);
+        assert!(hidden.lods.iter().all(|lod| lod.len() == 1 && lod[0].mesh_slot == 1));
+        assert_eq!(hidden.texel_density.levels, [vec![3.0], vec![3.0]]);
     }
 
     /// M6 G3: a canopy proxy follows its leaves' slot, the one whose material it draws with.
     #[test]
     fn a_canopy_proxy_follows_its_slot_s_choice() {
-        let proxy = SubmeshDraw { first_index: 24, index_count: 3, material: material(1) };
-        let base = MeshRecord { proxy: Some(proxy), ..base() };
+        let proxy = SubmeshDraw { first_index: 24, index_count: 3, mesh_slot: 1, material: material(1) };
+        let mut base = MeshRecord { proxy: Some(proxy), ..base() };
+        base.slots[0].material = proxy.material;
         let kept = derive(&base, &[SlotChoice::Hidden, SlotChoice::Base, SlotChoice::Base]);
         assert_eq!(kept.proxy, Some(proxy), "another slot hidden");
         let hidden = derive(&base, &[SlotChoice::Base, SlotChoice::Hidden, SlotChoice::Base]);

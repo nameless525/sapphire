@@ -301,10 +301,10 @@ mod tests {
             dequantize: Dequantize::default(),
             lods: vec![
                 vec![
-                    SubmeshDraw { first_index: first, index_count: 3, material },
-                    SubmeshDraw { first_index: first + 3, index_count: 3, material },
+                    SubmeshDraw { first_index: first, index_count: 3, mesh_slot: 0, material },
+                    SubmeshDraw { first_index: first + 3, index_count: 3, mesh_slot: 0, material },
                 ],
-                vec![SubmeshDraw { first_index: first + 6, index_count: 3, material }],
+                vec![SubmeshDraw { first_index: first + 6, index_count: 3, mesh_slot: 0, material }],
             ],
             texel_density: Default::default(),
             lod_vertices: vec![4, 3],
@@ -316,7 +316,7 @@ mod tests {
             joint_sets: Default::default(),
             morph_reach: Vec::new(),
             foliage: (placement.foliage.1 > 0).then_some(placement.foliage.0),
-            proxy: Some(SubmeshDraw { first_index: first + 6, index_count: 3, material }),
+            proxy: Some(SubmeshDraw { first_index: first + 6, index_count: 3, mesh_slot: 0, material }),
         }
     }
 

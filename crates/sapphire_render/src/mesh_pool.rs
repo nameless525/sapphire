@@ -164,6 +164,8 @@ pub struct MeshPoolStats {
 /// material uploaded for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SubmeshDraw {
+    /// Cooked material slot, distinct even when several slots share one uploaded material.
+    pub mesh_slot: u32,
     pub first_index: u32,
     pub index_count: u32,
     pub material: SubmeshMaterial,
@@ -227,8 +229,6 @@ pub(crate) struct SlotRecord {
     /// The mesh embeds the material (`SlotMaterial::Embedded`), so the material is the mesh's
     /// own; otherwise it is a material asset's.
     pub embedded: bool,
-    /// Its submesh's place in each level's list ([`MeshRecord::lods`], in LOD0's order), if LOD0 draws it.
-    pub submesh: Option<u16>,
 }
 
 /// The ranges of the pool's buffers a mesh occupies, as `(start, length)`.
@@ -864,17 +864,9 @@ impl MeshPool {
                 .materials
                 .iter()
                 .zip(materials)
-                .enumerate()
-                .map(|(index, (slot, &material))| SlotRecord {
+                .map(|(slot, &material)| SlotRecord {
                     material,
                     embedded: matches!(slot.material, ArchivedSlotMaterial::Embedded(_)),
-                    submesh: mesh.lods.first().and_then(|lod0| {
-                        let at = lod0
-                            .submeshes
-                            .iter()
-                            .position(|submesh| submesh.material.to_native() == index as u32)?;
-                        u16::try_from(at).ok()
-                    }),
                 })
                 .collect(),
             bounds: {
@@ -888,6 +880,7 @@ impl MeshPool {
             proxy: mesh.proxy.as_ref().map(|proxy| SubmeshDraw {
                 first_index: first_index + proxy.first_index.to_native(),
                 index_count: proxy.index_count.to_native(),
+                mesh_slot: proxy.material.to_native(),
                 material: materials[proxy.material.to_native() as usize],
             }),
         };
@@ -1067,7 +1060,7 @@ impl DeformSource {
 /// `mesh`'s LODs as draws ([`MeshRecord::lods`]): each LOD's submeshes in LOD0's order, one for each
 /// of LOD0's, their indices at `first_index` of the pool's and their material slots resolved through
 /// `materials`. A submesh a coarser LOD simplified away (the cook drops a part with no triangles left)
-/// is there with no indices. Submeshes match by material slot, which a LOD holds at most once.
+/// is there with no indices. Match by material slot and occurrence within that slot, in cooked order.
 fn aligned_lods(
     mesh: &ArchivedMesh,
     first_index: u32,
@@ -1077,25 +1070,43 @@ fn aligned_lods(
     let draw = |first: u32, count: u32, slot: u32| SubmeshDraw {
         first_index: first_index + first,
         index_count: count,
+        mesh_slot: slot,
         material: materials[slot as usize],
     };
-    mesh.lods
+    let mut levels = Vec::with_capacity(mesh.lods.len());
+    let base: Vec<_> = lod0
+        .submeshes
         .iter()
-        .map(|lod| {
-            lod0.submeshes
+        .map(|range| {
+            draw(range.first_index.to_native(), range.index_count.to_native(), range.material.to_native())
+        })
+        .collect();
+    levels.push(base);
+    if mesh.lods.len() > 1 {
+        let mut cursor = vec![0; materials.len()];
+        for lod in mesh.lods.iter().skip(1) {
+            cursor.fill(0);
+            let level = levels[0]
                 .iter()
                 .map(|base| {
-                    let slot = base.material.to_native();
-                    lod.submeshes.iter().find(|submesh| submesh.material.to_native() == slot).map_or_else(
-                        || draw(base.first_index.to_native(), 0, slot),
-                        |submesh| {
-                            draw(submesh.first_index.to_native(), submesh.index_count.to_native(), slot)
-                        },
-                    )
+                    let at = &mut cursor[base.mesh_slot as usize];
+                    let mut ranges = lod.submeshes.iter().skip(*at);
+                    if let Some(offset) =
+                        ranges.position(|range| range.material.to_native() == base.mesh_slot)
+                    {
+                        *at += offset + 1;
+                        let range = &lod.submeshes[*at - 1];
+                        draw(range.first_index.to_native(), range.index_count.to_native(), base.mesh_slot)
+                    } else {
+                        *at = lod.submeshes.len();
+                        SubmeshDraw { index_count: 0, ..*base }
+                    }
                 })
-                .collect()
-        })
-        .collect()
+                .collect();
+            levels.push(level);
+        }
+    }
+    levels
 }
 
 fn deformable_region(mesh: &ArchivedMesh) -> (Vec<u8>, DeformSource) {

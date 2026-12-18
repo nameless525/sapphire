@@ -18,6 +18,7 @@ fn submesh(first_index: u32, handle: u32) -> SubmeshDraw {
     SubmeshDraw {
         first_index,
         index_count: 3,
+        mesh_slot: 0,
         material: SubmeshMaterial { handle: MaterialHandle::from_raw(handle), slot: 0 },
     }
 }

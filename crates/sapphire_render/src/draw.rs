@@ -207,14 +207,14 @@ impl MeshDraws<'_> {
     }
 
     /// `submesh` of `mesh`'s range at `level`: `own`, its level 0's, at level 0.
-    fn level_indices(&self, mesh: MeshHandle, submesh: u16, own: &Range<u32>, level: u8) -> Range<u32> {
+    fn level_indices(&self, mesh: MeshHandle, submesh: u32, own: &Range<u32>, level: u8) -> Range<u32> {
         if level == 0 {
             return own.clone();
         }
         let records = self.meshes.records();
         let submesh = records
             .get(mesh.index())
-            .and_then(|record| record.lods.get(usize::from(level))?.get(usize::from(submesh)));
+            .and_then(|record| record.lods.get(usize::from(level))?.get(submesh as usize));
         submesh.map_or_else(
             || own.clone(),
             |submesh| submesh.first_index..submesh.first_index + submesh.index_count,

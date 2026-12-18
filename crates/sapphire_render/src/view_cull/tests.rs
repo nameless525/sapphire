@@ -151,6 +151,7 @@ fn record(foliage: bool, deformed: bool) -> MeshRecord {
         lods: vec![vec![SubmeshDraw {
             first_index: 0,
             index_count: 3,
+            mesh_slot: 0,
             material: SubmeshMaterial { handle: MaterialHandle::from_raw(0), slot: 0 },
         }]],
         texel_density: Default::default(),

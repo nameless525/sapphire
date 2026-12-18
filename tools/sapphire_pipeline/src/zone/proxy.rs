@@ -45,7 +45,7 @@ const _: () = assert!(PROXY_IMPORTER.version >> 28 == 10 && assembly::IMPORTER.v
 
 /// Making a palette from its materials' documents and maps, as cache keys know it. Bump the version whenever its
 /// texels change for the same inputs.
-pub const PALETTE_IMPORTER: Stage = Stage { name: "proxy palette", version: 1 };
+pub const PALETTE_IMPORTER: Stage = Stage { name: "proxy palette", version: 2 };
 
 /// Making the proxy material from its materials' documents, as cache keys know it.
 pub const MATERIAL_IMPORTER: Stage = Stage { name: "proxy material", version: 1 };
@@ -305,19 +305,46 @@ fn mean(id: AssetId, map: SurfaceMap, lookup: &Lookup<'_>) -> Result<[f32; 4], S
         }
         _ => return Err(format!("{} isn't a texture or a procedural texture", path.display())),
     };
+    Ok(mean_texel(&image, map))
+}
+
+/// The colour encoder stores each linear RGB component in the unit interval, even for
+/// an EXR. Clipping only the final mean would let a bright texel wash out a darker one.
+fn mean_texel(image: &SourceImage, map: SurfaceMap) -> [f32; 4] {
     let mut sum = [0.0f64; 4];
-    for pixel in &image.pixels {
-        for (sum, &value) in sum.iter_mut().zip(pixel) {
+    for mut pixel in image.pixels.iter().copied() {
+        if map == SurfaceMap::Color {
+            for value in &mut pixel[..3] {
+                *value = value.clamp(0.0, 1.0);
+            }
+        }
+        for (sum, value) in sum.iter_mut().zip(pixel) {
             *sum += f64::from(value);
         }
     }
     let count = image.pixels.len().max(1) as f64;
-    Ok(sum.map(|sum| (sum / count) as f32))
+    sum.map(|sum| (sum / count) as f32)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_colour_means_clip_each_float_sample_like_the_encoder() {
+        use image::{ImageFormat, Rgb, Rgb32FImage};
+        use std::io::Cursor;
+        use std::path::Path;
+
+        let source =
+            Rgb32FImage::from_fn(4, 4, |x, _| Rgb(if x < 2 { [0.0, 0.25, -0.5] } else { [2.0, 0.75, 1.0] }));
+        let mut bytes = Cursor::new(Vec::new());
+        source.write_to(&mut bytes, ImageFormat::OpenExr).unwrap();
+        let settings = TextureSettings::from(TextureClass::Color(ColorSettings::default()));
+        let image = texture::import(Path::new("proxy.exr"), bytes.get_ref(), &settings).unwrap();
+        assert_eq!(mean_texel(&image, SurfaceMap::Color), [0.5, 0.5, 0.5, 1.0]);
+        assert_eq!(mean_texel(&image, SurfaceMap::Mask), [1.0, 0.5, 0.25, 1.0]);
+    }
 
     #[test]
     fn each_tile_is_read_at_its_centre_and_holds_its_entry_alone() {

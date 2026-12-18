@@ -242,7 +242,8 @@ impl MonitorCapture {
 impl Drop for MonitorCapture {
     fn drop(&mut self) {
         // Detach first, so no crash request can reach a monitor that is shutting down.
-        drop(lock_link().take());
+        // The private socket directory, if any, outlives the server.
+        let _socket = lock_link().take().map(|link| link.socket);
         // Closing the lifeline tells the monitor to exit.
         self.lifeline = None;
         let monitor = self.monitor.get_mut().unwrap_or_else(|poison| poison.into_inner());
@@ -510,40 +511,87 @@ impl Backoff {
 /// The monitor's socket name, unique per run: an abstract socket on Linux (nothing to clean up
 /// on disk) and a path in the temp directory elsewhere. On macOS the path doubles as the name of
 /// the Mach port that carries the crash context.
-struct SocketId(String);
+struct SocketId {
+    address: String,
+    #[cfg(target_os = "macos")]
+    private: bool,
+}
 
 impl SocketId {
     fn new(run_id: &str) -> Result<Self, MonitorError> {
-        let name = format!("sapphire-crash-{run_id}.sock");
         #[cfg(target_os = "linux")]
         {
-            Ok(Self(name))
+            Ok(Self { address: format!("sapphire-crash-{run_id}.sock") })
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let path = std::env::temp_dir().join(name);
-            let path = path.into_os_string().into_string().map_err(|path| {
-                MonitorError::SocketName(format!("{} is not UTF-8", Path::new(&path).display()))
-            })?;
-            if path.len() > MAX_SOCKET_PATH_LEN {
-                return Err(MonitorError::SocketName(format!("{path} is too long for a Unix socket")));
-            }
-            Ok(Self(path))
+            Self::in_dir(&std::env::temp_dir(), run_id)
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
+    fn in_dir(dir: &Path, run_id: &str) -> Result<Self, MonitorError> {
+        let path = dir.join(format!("sapphire-crash-{run_id}.sock"));
+        let address = path.into_os_string().into_string().map_err(|path| {
+            MonitorError::SocketName(format!("{} is not UTF-8", Path::new(&path).display()))
+        })?;
+        if address.len() > MAX_SOCKET_PATH_LEN {
+            #[cfg(target_os = "windows")]
+            return Err(MonitorError::SocketName(format!("{address} is too long for a Unix socket")));
+            #[cfg(target_os = "macos")]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                // An isolated worker's TMPDIR can be too long for sun_path. Claim a private
+                // directory before connecting. Never use a directory that was already there.
+                let dir = private_dir(run_id);
+                fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|error| {
+                    MonitorError::SocketName(format!("{address} is too long and can't create {dir}: {error}"))
+                })?;
+                return Ok(Self { address: format!("{dir}/monitor.sock"), private: true });
+            }
+        }
+        Ok(Self {
+            address,
+            #[cfg(target_os = "macos")]
+            private: false,
+        })
+    }
+
     fn as_str(&self) -> &str {
-        &self.0
+        &self.address
     }
 
     fn name(&self) -> SocketName<'_> {
         #[cfg(target_os = "linux")]
         {
-            SocketName::abstract_namespace(&self.0)
+            SocketName::abstract_namespace(&self.address)
         }
         #[cfg(not(target_os = "linux"))]
         {
-            SocketName::path(&self.0)
+            SocketName::path(&self.address)
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn private_dir(run_id: &str) -> String {
+    format!("/tmp/sapphire-crash-{run_id}")
+}
+
+/// Both ends can outlive the other. The server unlinks its socket normally. The app can do
+/// so too when the monitor died. Never recursively remove anything in the directory.
+#[cfg(target_os = "macos")]
+impl Drop for SocketId {
+    fn drop(&mut self) {
+        use std::os::unix::fs::FileTypeExt;
+        if self.private {
+            let path = Path::new(&self.address);
+            if path.symlink_metadata().is_ok_and(|meta| meta.file_type().is_socket()) {
+                let _ = fs::remove_file(path);
+            }
+            if let Some(dir) = path.parent() {
+                let _ = fs::remove_dir(dir);
+            }
         }
     }
 }
@@ -593,7 +641,11 @@ pub(crate) fn run_if_requested() {
 }
 
 fn serve(args: MonitorArgs) -> Result<(), minidumper::Error> {
-    let socket = SocketId(args.socket);
+    let socket = SocketId {
+        #[cfg(target_os = "macos")]
+        private: args.socket == format!("{}/monitor.sock", private_dir(&args.run_id)),
+        address: args.socket,
+    };
     let mut server = Server::with_name(socket.name())?;
     let shutdown = Arc::new(AtomicBool::new(false));
     watch_lifeline(Arc::clone(&shutdown))?;
@@ -796,6 +848,30 @@ mod tests {
         #[cfg(not(target_os = "linux"))]
         assert!(socket.as_str().len() <= MAX_SOCKET_PATH_LEN);
         assert!(socket.as_str().contains("sapphire-crash-"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_socket_paths_count_bytes_and_reserve_a_private_fallback() {
+        let run = report::new_run_id(123, std::process::id());
+        let prefix = "/tmp/é";
+        let overhead = format!("{prefix}/sapphire-crash-{run}.sock").len();
+        for bytes in [102, 103, 104] {
+            let dir = PathBuf::from(format!("{prefix}{}", "x".repeat(bytes - overhead)));
+            let socket = SocketId::in_dir(&dir, &run).unwrap();
+            if bytes <= MAX_SOCKET_PATH_LEN {
+                assert_eq!(socket.as_str().len(), bytes);
+                assert!(!socket.private);
+            } else {
+                assert!(socket.private);
+                assert!(socket.as_str().len() <= MAX_SOCKET_PATH_LEN);
+                let private = PathBuf::from(private_dir(&run));
+                assert!(private.is_dir());
+                assert!(SocketId::in_dir(&dir, &run).is_err(), "a collision must refuse");
+                drop(socket);
+                assert!(!private.exists());
+            }
+        }
     }
 
     #[test]

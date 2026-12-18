@@ -19,7 +19,9 @@ cargo xtask playtest --platform android          # the connected phone, or the e
 cargo xtask playtest --platform ios --identity <name> --profile <file> --device <name>   # an iPhone
 ```
 
-That's the game built for release with its `playtest` feature, installed and started as `cargo xtask run` would. A store build is built without the feature, so it keeps nothing and its pause has no mark. Each time the app starts it begins a session: every run's recording, a row of frame times and heat each second, the settings as they change, the build and the device, and trips to the background. It writes them at least every 10 s, so a crash or a kill loses at most that.
+That's the game built for release with its `playtest` feature, installed and started as `cargo xtask run` would. A store build is built without the feature, so it keeps nothing and its pause has no mark. Each time the app starts it begins a session: every run's recording, a row of frame times and heat each second, the settings as they change, the build and the device, and trips to the background. It requests a write every 10 seconds and after player actions. A crash or kill loses changes since the last completed write. Slow or failing storage can extend that interval.
+
+The report lists crash capture at launch. Check for `minidump` on desktop or `signal record` on Android when testing native diagnostics. On macOS the complete monitor socket path must fit in 103 UTF-8 bytes, including the directory, separator and `sapphire-crash-<run>.sock`. The monitor uses a private directory under `/tmp` when an isolated worker’s temporary path is too long. If startup still fails, the log names the error and `panics only` indicates that native crashes have no dump.
 
 Tell the player three things, and nothing about how to fight:
 

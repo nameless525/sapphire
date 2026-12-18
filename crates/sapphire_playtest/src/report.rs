@@ -66,6 +66,9 @@ pub struct Report {
     pub session: String,
     pub build: Build,
     pub device: Device,
+    /// Crash capture available at launch, if recorded.
+    #[serde(default)]
+    pub crash_capture: Option<String>,
     /// The architecture the runs were played on here. Where it isn't the device's, no run is held to the
     /// device's checksums, since those are that architecture's.
     pub counted_on: String,
@@ -83,7 +86,7 @@ pub struct Report {
 
 impl Versioned for Report {
     /// 1: M4 F2. 2: M4 F3, the hits the player's side landed and the damage it dealt (`Counts`).
-    /// 3: peak thermal usage and an explanation for marks without a capture command.
+    /// 3: crash capture, peak thermal usage and an explanation for marks without a capture command.
     const VERSION: u32 = 3;
 
     /// Older reports have no peak forecast or mark diagnosis. Version 1 also counted no hits landed.
@@ -340,6 +343,7 @@ impl Report {
             session: dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
             build: document.build,
             device: document.device,
+            crash_capture: document.crash_capture,
             counted_on: ARCHITECTURE.to_owned(),
             seconds: document.seconds,
             ended: document.ended,
@@ -380,6 +384,8 @@ impl Report {
             device.cores,
             device.ram_mib,
         );
+        let capture = self.crash_capture.as_deref().unwrap_or("unknown");
+        let _ = writeln!(out, "Crash capture at launch: {capture}");
         let ended = match self.ended {
             Some(Ending::Quit { .. }) => "quit",
             Some(Ending::Full { .. }) => "full at four hours",

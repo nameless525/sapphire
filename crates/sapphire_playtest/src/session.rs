@@ -68,6 +68,7 @@ impl Session {
             document: SessionDocument {
                 build,
                 device,
+                crash_capture: None,
                 began,
                 seconds: 0.0,
                 ended: None,
@@ -102,6 +103,13 @@ impl Session {
     #[must_use]
     pub fn document(&self) -> &SessionDocument {
         &self.document
+    }
+
+    /// Records the crash capture available at launch, once, before the first keep.
+    pub fn crash_capture_at_launch(&mut self, capture: &str) {
+        if self.pieces.is_empty() && self.document.crash_capture.is_none() {
+            self.document.crash_capture = Some(capture.to_owned());
+        }
     }
 
     /// The standing run's number.

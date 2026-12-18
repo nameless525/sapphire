@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 pub struct SessionDocument {
     pub build: Build,
     pub device: Device,
+    /// Crash capture available at launch. Absent in older sessions.
+    #[serde(default)]
+    pub crash_capture: Option<String>,
     /// When it began by the device's calendar, in seconds since 1970, UTC. `None` where the device has none.
     pub began: Option<u64>,
     /// The seconds played as of this write.
@@ -36,13 +39,14 @@ pub struct SessionDocument {
 
 impl Versioned for SessionDocument {
     /// 1: M4 F1. 2: M4 F3, each run kept in a journal that grows (`KeptRun::journal`), and `frames`.
-    const VERSION: u32 = 2;
+    /// 3: crash capture at launch.
+    const VERSION: u32 = 3;
 
     /// Version 1 is version 2 with no journals and no row count: its runs' files and `frames.csv` were each
     /// written whole, so a reader takes them as they are.
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
         match version {
-            1 => data.decode().map_err(VersionError::Decode),
+            1 | 2 => data.decode().map_err(VersionError::Decode),
             found => Err(VersionError::TooOld { found, oldest: 1 }),
         }
     }

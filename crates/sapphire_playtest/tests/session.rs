@@ -174,12 +174,14 @@ fn a_version_1_session_reads() {
     checksums.set("melee-1", sapphire_gameplay::replay::RecordedTrail::from_trail(&trail));
     fs::write(dir.join("runs/1").join(checksums_file_name(ARCHITECTURE)), checksums.to_text()).unwrap();
     let text = sapphire_serialize::to_ron(&document).unwrap();
-    assert!(text.contains("version: 2,"));
+    assert!(text.contains("version: 3,"));
     let old: String = text
-        .replace("version: 2,", "version: 1,")
+        .replace("version: 3,", "version: 1,")
         .lines()
         .filter(|line| {
-            !line.trim_start().starts_with("journal:") && !line.trim_start().starts_with("frames:")
+            !line.trim_start().starts_with("journal:")
+                && !line.trim_start().starts_with("frames:")
+                && !line.trim_start().starts_with("crash_capture:")
         })
         .map(|line| format!("{line}\n"))
         .collect();

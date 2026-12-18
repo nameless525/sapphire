@@ -22,7 +22,7 @@
 //! determines retention even across clock changes. A session runs from the app's start to its quit, its kill
 //! or [`MAX_SECONDS`] of play. The oldest go once more than [`MAX_SESSIONS`] are there.
 //!
-//! - `session.ron`: a [`SessionDocument`] (version 2), rewritten whole at each keep. The build and the device,
+//! - `session.ron`: a [`SessionDocument`] (version 3), rewritten whole at each keep. The build, device, crash capture,
 //!   when it began, the seconds played as of this keep, how it ended (nothing for one still going or killed),
 //!   each run with its ticks, each mark, each settings file, each trip to the background, and how many rows
 //!   `frames.csv` holds. Every `at` is seconds on the session's own clock: the frames' times summed, which

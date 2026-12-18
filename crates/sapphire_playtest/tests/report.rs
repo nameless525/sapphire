@@ -63,6 +63,7 @@ fn committed(name: &str) -> Replay {
 fn session_of(scratch: &Scratch, name: &str, marks: &[u64]) -> PathBuf {
     let mut session =
         Session::begin(&scratch.0.join(SESSIONS_DIR), about(), Arc::new(common::Plain)).unwrap();
+    session.crash_capture_at_launch("signal record");
     let dir = session.dir().to_owned();
     let replay = committed(name);
     let mut player = Player::new(replay.clone(), &ALL).unwrap();
@@ -95,6 +96,7 @@ fn a_scripted_fight_reports_what_its_script_does() {
     let dir = session_of(&scratch, "dodge-counter", &[256]);
     let report = Report::read(&dir, &ALL).unwrap();
 
+    assert!(report.to_text().contains("Crash capture at launch: signal record"));
     assert_eq!(report.runs.len(), 1);
     let run = &report.runs[0];
     assert_eq!((run.number, run.scenario.as_str(), run.ticks), (1, "duel", 1000));
@@ -212,11 +214,16 @@ fn old_reports_retain_the_minimum_without_inventing_a_peak() {
         .unwrap()
         .replace("version: 3,", "version: 2,")
         .lines()
-        .filter(|line| !line.contains("peak_forecast_usage:") && !line.contains("unavailable:"))
+        .filter(|line| {
+            !line.contains("peak_forecast_usage:")
+                && !line.contains("unavailable:")
+                && !line.contains("crash_capture:")
+        })
         .map(|line| format!("{line}\n"))
         .collect();
     let old = Report::from_ron(&old).unwrap();
     assert_eq!(old.frames.as_ref().unwrap().peak_forecast_usage, None);
+    assert!(old.to_text().contains("Crash capture at launch: unknown"));
     assert!(old.to_text().contains("minimum forecast usage 0.20 (peak unknown)"));
 }
 

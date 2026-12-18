@@ -129,6 +129,8 @@ pub enum LinkError {
     FrameTooLarge(usize),
     #[error("a malformed message")]
     Malformed(#[from] postcard::Error),
+    #[error("unexpected trailing bytes in a live link message: check that the builds agree on its layout")]
+    TrailingBytes,
     /// The device refused a request, and kept what it had.
     #[error("{0}")]
     Refused(String),
@@ -180,7 +182,11 @@ pub fn read_frame<T: DeserializeOwned>(reader: &mut impl Read) -> Result<T, Link
     }
     let mut bytes = vec![0; len];
     reader.read_exact(&mut bytes).map_err(LinkError::from_read)?;
-    Ok(postcard::from_bytes(&bytes)?)
+    let (message, rest) = postcard::take_from_bytes(&bytes)?;
+    if !rest.is_empty() {
+        return Err(LinkError::TrailingBytes);
+    }
+    Ok(message)
 }
 
 /// A `Vec<u8>` of a message, handed to postcard whole. On the wire it's what serde's own `Vec<u8>` is, a
@@ -1221,6 +1227,21 @@ mod tests {
         let huge = RequestBody::PackChunk { offset: 0, bytes: vec![0; MAX_FRAME] };
         let error = write_frame(&mut Vec::new(), &Request { id: 1, body: huge }).unwrap_err();
         assert!(matches!(error, LinkError::FrameTooLarge(_)), "{error}");
+    }
+
+    #[test]
+    fn trailing_bytes_are_refused_without_losing_the_next_frame() {
+        let mut wire = Vec::new();
+        let request = Request { id: 7, body: RequestBody::Status };
+        write_frame(&mut wire, &request).unwrap();
+        wire.push(0);
+        let len = (wire.len() - 4) as u32;
+        wire[..4].copy_from_slice(&len.to_le_bytes());
+        write_frame(&mut wire, &request).unwrap();
+        let mut input = wire.as_slice();
+        assert!(matches!(read_frame::<Request>(&mut input), Err(LinkError::TrailingBytes)));
+        assert_eq!(read_frame::<Request>(&mut input).unwrap(), request);
+        assert!(input.is_empty());
     }
 
     #[test]

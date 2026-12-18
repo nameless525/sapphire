@@ -1276,17 +1276,6 @@ mod tests {
             held(&batch, "district-bursts", 12, "mobile-low"),
             [("physical animation".to_owned(), 0.4)]
         );
-        assert_eq!(held(&batch, "fight-effects-heavy", 14, "desktop-low").len(), 2);
-        assert_eq!(held(&batch, "nature-storm-effects", 14, "desktop-low").len(), 2);
-        // The phones' effects, rain and beams draw in the main pass, so their lines are on what each adds to it.
-        assert_eq!(
-            held(&batch, "fight-effects-heavy", 14, "mobile-low"),
-            [("vfx simulation".to_owned(), 0.6)]
-        );
-        assert_eq!(held(&probes, "phone-effects-heavy", 14, "mobile-low"), [("gpu main".to_owned(), 2.2)]);
-        assert!(
-            held(&batch, "nature-storm-effects", 14, "mobile-high").contains(&("gpu main".to_owned(), 0.3))
-        );
         let rain = held(&probes, "precipitation", 11, "mobile-high");
         assert!((rain[0].1 - 0.45).abs() < 1e-9, "{rain:?}");
         let storm = held(&probes, "day-storm", 15, "desktop-high");
@@ -1321,6 +1310,53 @@ mod tests {
                         "{name}'s {breakdown}"
                     );
                 }
+            }
+        }
+    }
+
+    /// Exit 14 needs both manifests. Only GPU costs are differences, and the phones
+    /// draw in the main pass. The CPU line is absolute on each enabled arm.
+    #[test]
+    fn the_particles_lines_cover_both_worlds_on_every_tier() {
+        let (batch, probes) = (committed("scale.ron"), committed("probes.ron"));
+        for (tier, combat, world, cpu) in [
+            ("desktop-high", 0.6, 0.2, 0.25),
+            ("desktop-low", 0.9, 0.3, 0.3),
+            ("mobile-high", 0.7, 0.3, 0.4),
+            ("mobile-low", 2.2, 0.8, 0.6),
+        ] {
+            let mut lines = Vec::new();
+            for manifest in [&batch, &probes] {
+                for run in &manifest.runs {
+                    for line in run.lines.iter().filter(|line| line.test == 14) {
+                        if let Some(ms) = line.on(tier) {
+                            assert_eq!(run.rounds.unwrap_or(manifest.rounds), 2);
+                            lines.push((
+                                run.name.as_str(),
+                                line.row.as_str(),
+                                line.arm.as_deref(),
+                                line.less.as_deref(),
+                                ms,
+                            ));
+                        }
+                    }
+                }
+            }
+            let phone = tier.starts_with("mobile");
+            let gpu = if phone { "gpu main" } else { "gpu effects" };
+            let expected = [
+                ("fight-effects-heavy", "vfx simulation", None, None, cpu),
+                ("nature-storm-effects", "vfx simulation", Some("on"), None, cpu),
+                ("nature-storm-effects", gpu, Some("on"), Some("off"), world),
+                if phone {
+                    ("phone-effects-heavy", gpu, Some("heavy"), Some("none"), combat)
+                } else {
+                    ("fight-effects-heavy", gpu, None, None, combat)
+                },
+            ];
+            assert_eq!(lines.len(), expected.len(), "{tier}: {lines:?}");
+            for line in expected {
+                assert!(lines.contains(&line), "{tier}: missing {line:?} from {lines:?}");
             }
         }
     }

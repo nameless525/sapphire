@@ -20,7 +20,7 @@ use crate::cache::{Cache, CacheKey, Stage};
 
 /// One tile's bake, for its entry in the cache. Bump the version whenever a tile's bake changes for the
 /// same triangles and settings. `rerecast`'s version is in here by being pinned (`nav_bake`'s test).
-pub const TILE_BAKER: Stage = Stage { name: "nav tile", version: 2 };
+pub const TILE_BAKER: Stage = Stage { name: "nav tile", version: 4 };
 
 /// How many threads a bake's tiles take at most, as a cook's own assets do.
 const WORKERS: usize = 4;

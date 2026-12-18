@@ -770,7 +770,7 @@ impl GpuAssets {
             // here, for a read issued before it was asked for or a second copy of one mesh, counts as the frame's.
             let mut made = upload.take_mesh_copy();
             let mut copy_of = || made.take().map_or_else(|| mesh.to_mesh(), Ok);
-            let copy = (id == self.character && self.keep_character).then(&mut copy_of).transpose()?;
+            let mut copy = (id == self.character && self.keep_character).then(&mut copy_of).transpose()?;
             let kept_copy = self.kept_meshes.iter().any(|(kept, _)| *kept == id).then(copy_of).transpose()?;
             let materials = &self.materials;
             let resolve = |material| materials.get(&material).map(|held| held.object);
@@ -792,7 +792,7 @@ impl GpuAssets {
             } else {
                 let prepared = renderer.upload_mesh_with_slots(mesh, resolve)?;
                 let copies = match copy
-                    .as_ref()
+                    .as_mut()
                     .filter(|_| derived)
                     .map(|character| self.copies.prepare_character(character, resolve, renderer))
                     .transpose()
@@ -2554,8 +2554,11 @@ impl Content {
     /// Makes the stage's meshes from the character, on `renderer`: a new version of it replaces them, and
     /// the scene hears of that ([`Self::take_new_studio`]).
     pub fn studio_meshes(&mut self, renderer: &mut Renderer) -> Result<StudioMeshes, AppInitError> {
-        let character =
-            self.character_mesh().ok_or_else(|| AppInitError::msg("the character isn't loaded"))?;
+        let character = self
+            .gpu
+            .character_mesh
+            .as_mut()
+            .ok_or_else(|| AppInitError::msg("the character isn't loaded"))?;
         let meshes = studio::upload_studio(renderer, character)?;
         self.gpu.copies.studio = Some(meshes);
         Ok(meshes)
@@ -2564,8 +2567,11 @@ impl Content {
     /// Makes the rim rig's meshes from the character, on `renderer`: a new version of it replaces its
     /// figure. The row stays where it stands, for the camera framing it.
     pub fn rim_rig_meshes(&mut self, renderer: &mut Renderer) -> Result<RimRigMeshes, AppInitError> {
-        let character =
-            self.character_mesh().ok_or_else(|| AppInitError::msg("the character isn't loaded"))?;
+        let character = self
+            .gpu
+            .character_mesh
+            .as_mut()
+            .ok_or_else(|| AppInitError::msg("the character isn't loaded"))?;
         let meshes = rims::upload_rig(renderer, character)?;
         self.gpu.copies.rim_figure = Some(meshes.figure);
         Ok(meshes)

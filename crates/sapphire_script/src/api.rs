@@ -47,6 +47,10 @@ pub(crate) fn is_defeated(frame: &mut HookFrame, actor: f64) -> f64 {
     facts(frame, actor).map_or(0.0, |facts| f64::from(u8::from(facts.defeated)))
 }
 
+pub(crate) fn is_on_field(frame: &mut HookFrame, actor: f64) -> f64 {
+    f64::from(u8::from(facts(frame, actor).is_some_and(|facts| !facts.off_field)))
+}
+
 pub(crate) fn faction(frame: &mut HookFrame, actor: f64) -> f64 {
     facts(frame, actor).map_or(0.0, |facts| f64::from(facts.faction))
 }
@@ -171,6 +175,7 @@ mod tests {
             health: 40,
             max_health: 100,
             defeated: true,
+            off_field: false,
             faction: 2,
             position: Vec3::new(1.0, 2.0, 3.0),
             soft_lock: ActorId::from_raw(7),
@@ -186,6 +191,8 @@ mod tests {
         assert_eq!(health(&mut frame, 3.0), 40.0);
         assert_eq!(max_health(&mut frame, 3.0), 100.0);
         assert_eq!(is_defeated(&mut frame, 3.0), 1.0);
+        assert_eq!(is_on_field(&mut frame, 3.0), 1.0);
+        assert_eq!(is_on_field(&mut frame, 4.0), 0.0);
         assert_eq!(faction(&mut frame, 3.0), 2.0);
         assert_eq!(position(&mut frame, 3.0), (1.0, 2.0, 3.0));
         assert_eq!(soft_lock_target(&mut frame, 3.0), 7.0);

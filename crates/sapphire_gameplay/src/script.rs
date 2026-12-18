@@ -31,6 +31,7 @@ use crate::checksum::StateHasher;
 use crate::flags::Flags;
 use crate::movement::ActorTransform;
 use crate::moves::{MoveLibrary, MoveRunner, MoveSetId};
+use crate::party::Party;
 use crate::resolve::{AppliedHits, Fighter, SlowMotion};
 use crate::simulation::SimRng;
 use crate::targeting::SoftLock;
@@ -163,6 +164,8 @@ pub struct ActorFacts {
     pub health: u32,
     pub max_health: u32,
     pub defeated: bool,
+    /// Benched party members keep their last position.
+    pub off_field: bool,
     /// Its [`Faction`](crate::Faction)'s number.
     pub faction: u8,
     pub position: Vec3,
@@ -481,6 +484,7 @@ type WatchedActor<'a> = (&'a Fighter, &'a MoveRunner, &'a ActorTransform, &'a So
 
 /// Notes what this step did, against what each actor last showed. Runs whether or not a hook wants it,
 /// so a reload that binds a new hook answers from then on, and never the past.
+#[allow(clippy::too_many_arguments, reason = "a system's parameters read as what it touches")]
 pub(crate) fn gather_hook_events(
     mut scripts: ResMut<'_, ScriptWorld>,
     table: Res<'_, ActorTable>,
@@ -488,6 +492,7 @@ pub(crate) fn gather_hook_events(
     library: Res<'_, MoveLibrary>,
     applied: Res<'_, AppliedHits>,
     flags: Res<'_, Flags>,
+    party: Res<'_, Party>,
     actors: Query<'_, '_, WatchedActor<'_>>,
 ) {
     let scripts = &mut *scripts;
@@ -539,6 +544,7 @@ pub(crate) fn gather_hook_events(
             health,
             max_health: max,
             defeated: fighter.is_defeated(),
+            off_field: party.is_off_field(id),
             faction: fighter.faction().number(),
             position: transform.position,
             soft_lock: lock.target(),
@@ -690,6 +696,7 @@ mod tests {
             health: raw * 10,
             max_health: 100,
             defeated: false,
+            off_field: false,
             faction: 0,
             position: Vec3::ZERO,
             soft_lock: None,

@@ -161,16 +161,20 @@ impl InsetSettings {
     /// [`Self::cutin_side`] and its scene [`Self::cutin_supersample`] times it, a showcase's [`Self::max_side`]
     /// and [`Self::supersample`].
     pub fn sizes_of(&self, view: &InsetView) -> Option<((u32, u32), (u32, u32))> {
+        self.sizes_on(view, u32::MAX)
+    }
+
+    fn sizes_on(&self, view: &InsetView, limit: u32) -> Option<((u32, u32), (u32, u32))> {
         match view.cutin {
-            Some(_) => sizes(view.size, self.cutin_side, self.cutin_supersample),
-            None => self.sizes(view.size),
+            Some(_) => sizes(view.size, self.cutin_side, self.cutin_supersample, limit),
+            None => sizes(view.size, self.max_side, self.supersample, limit),
         }
     }
 
     /// A showcase's picture's size for a node covering `size` pixels, and its scene's: the node's, scaled down
     /// to [`Self::max_side`] if it is longer, then times [`Self::supersample`]. `None` for an empty one.
     pub fn sizes(&self, size: (u32, u32)) -> Option<((u32, u32), (u32, u32))> {
-        sizes(size, self.max_side, self.supersample)
+        sizes(size, self.max_side, self.supersample, u32::MAX)
     }
 
     /// The bytes an inset of these sizes holds while shown: its picture, and its character prepass's
@@ -198,8 +202,10 @@ fn sizes(
     (width, height): (u32, u32),
     max_side: u32,
     supersample: Supersample,
+    limit: u32,
 ) -> Option<((u32, u32), (u32, u32))> {
-    if width == 0 || height == 0 {
+    let max_side = max_side.min(limit);
+    if width == 0 || height == 0 || max_side == 0 {
         return None;
     }
     let longest = width.max(height);
@@ -209,6 +215,16 @@ fn sizes(
         (side(width), side(height))
     } else {
         (width, height)
+    };
+    // Keep the picture at its requested size where possible. Drop only the supersample
+    // levels that would make its scene larger than a device attachment.
+    let side = picture.0.max(picture.1);
+    let supersample = if supersample.scene_side(side) <= limit {
+        supersample
+    } else if Supersample::OneAndHalf.scene_side(side) <= limit {
+        Supersample::OneAndHalf
+    } else {
+        Supersample::One
     };
     Some((picture, (supersample.scene_side(picture.0), supersample.scene_side(picture.1))))
 }
@@ -375,7 +391,7 @@ impl Insets {
         }
         for view in &packet.insets {
             let live = self.targets.iter().filter(|target| target.live).count();
-            let sizes = self.settings.sizes_of(view);
+            let sizes = self.settings.sizes_on(view, bindings.device.limits().max_texture_dimension_2d);
             let taken = self.targets.iter().any(|target| target.live && target.inset == view.inset);
             let (Some((picture, scene)), false, true) = (sizes, taken, live < MAX_INSETS) else {
                 self.stats.over_limit += 1;
@@ -777,6 +793,16 @@ mod tests {
         assert_eq!(phone.sizes((1024, 512)), Some(((512, 256), (512, 256))));
         assert_eq!(phone.sizes((0, 512)), None, "an empty node shows nothing");
         assert_eq!(phone.sizes((5000, 1)), Some(((512, 1), (512, 1))), "never below a pixel");
+    }
+
+    #[test]
+    fn a_large_cut_in_fits_both_attachments_on_the_device() {
+        let fit = |limit| sizes((4096, 2048), 4096, Supersample::Two, limit);
+        assert_eq!(fit(8192), Some(((4096, 2048), (8192, 4096))));
+        assert_eq!(fit(6144), Some(((4096, 2048), (6144, 3072))));
+        assert_eq!(fit(4096), Some(((4096, 2048), (4096, 2048))));
+        assert_eq!(fit(2048), Some(((2048, 1024), (2048, 1024))));
+        assert_eq!(sizes((1, 2731), 4096, Supersample::OneAndHalf, 4096), Some(((1, 2731), (1, 2731))));
     }
 
     /// Mobile-Low's: no supersample, the main pass's MSAA instead.

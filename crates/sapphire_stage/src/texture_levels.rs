@@ -1615,8 +1615,12 @@ fn count(
         (waits.open, waits.longest_open) = (0, 0);
     }
     (stats.arrival.open, stats.arrival.longest_open) = (0, 0);
+    if streaming.is_none() {
+        stats.wanted = 0;
+        stats.lowers_waiting = 0;
+    }
     // The views want more than the pool: this frame's plan, made before the count.
-    let views_over = streaming.is_some() && stats.wanted > stats.pool;
+    let views_over = stats.wanted > stats.pool;
     for (&id, wanted) in wants.iter_mut() {
         // What the walk just left on the renderer (M5 Z2: the count looked each texture up again).
         let Some(texture) = wanted.shape else { continue };

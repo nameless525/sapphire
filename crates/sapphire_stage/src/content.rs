@@ -9029,6 +9029,12 @@ mod tests {
         assert_eq!(stage.split_on_gpu(), split_levels(&shades), "whole, as cooked");
         assert_eq!(stage.content.texture_bytes(), tail_bytes + 4 * (8 * 8 + 4 * 4));
 
+        if streaming {
+            stage.frame();
+            let stats = stage.content.texture_streaming_stats();
+            assert_eq!(stats.walked, 1);
+        }
+
         // A changed level: written over in place.
         let shades = [11, 20, 30, 40];
         stage.recook_as(split_texture_pack(&shades, 2));
@@ -9065,6 +9071,11 @@ mod tests {
             );
         }
         assert!(stage.content.server.is_resident(TextureLevel::id(SPLIT, 2)));
+        if streaming {
+            stage.frame();
+            let stats = stage.content.texture_streaming_stats();
+            assert_eq!(stats.walked, 1);
+        }
         stage.content.want_texture_top(SPLIT, whole_ask);
         stage.frames_until(|stage| stage.split_top() == (0, 3));
         assert_eq!(stage.split_on_gpu(), split_levels(&shades));
@@ -9381,7 +9392,13 @@ mod tests {
         // Off, as captures run: every texture whole, the stand-in's policy.
         stage.content.set_texture_streaming(false);
         stage.frames_until(|stage| stage.content.texture_levels().all(|(_, state)| state.resident == 0));
-        assert!(!stage.content.texture_streaming_stats().streaming);
+        let stats = stage.content.texture_streaming_stats();
+        assert!(!stats.streaming);
+        assert_eq!((stats.wanted, stats.pool, stats.lowers_waiting), (0, 0, 0));
+        assert_eq!(stats.resident, 3 * streamed_bytes(0));
+        stage.content.set_texture_streaming(true);
+        stage.frame();
+        assert!(stage.content.texture_streaming_stats().wanted > 0);
     }
 
     /// m5-plan M5: a frame's work is bounded by counts, not by a clock. With a raise budget smaller than any

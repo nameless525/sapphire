@@ -284,11 +284,13 @@ fn capture(
         aim(stage, round);
         let target = stage.target(width, height, wgpu::TextureUsages::COPY_SRC);
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-        for _ in 1..SETTLING_FRAMES {
-            stage.render(&view, 1.0, |_, _| {}).expect("draws");
-        }
         let readback = Readback::new(&stage.gpu, width, height);
-        stage.render(&view, 1.0, |graph, target| readback.record(graph, target)).expect("draws");
+        // As in StageView's still preview, settle the eye and run scene cleanup every frame.
+        for frame in 1..=SETTLING_FRAMES {
+            stage.renderer.settle_eye();
+            let copy = (frame == SETTLING_FRAMES).then_some(&readback);
+            stage.render_capture_frame(&view, 1.0, copy).expect("draws");
+        }
         stage.check_gpu().expect("no errors");
         last = Some(Image { width, pixels: readback.read(&stage.gpu).expect("reads") });
     }

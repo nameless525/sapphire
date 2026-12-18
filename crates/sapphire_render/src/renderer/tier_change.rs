@@ -231,6 +231,7 @@ impl Renderer {
     /// Takes `next`'s settings and every owner they shape, keeping what the handles name, and binds them.
     fn swap_owners(&mut self, next: &mut Self) {
         use std::mem::swap;
+        self.tier_generation = self.tier_generation.wrapping_add(1);
         swap(&mut self.settings, &mut next.settings);
         swap(&mut self.pipelines, &mut next.pipelines);
         swap(&mut self.frame_uniforms, &mut next.frame_uniforms);

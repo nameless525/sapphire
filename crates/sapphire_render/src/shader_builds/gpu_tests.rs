@@ -74,7 +74,7 @@ fn flat_sky_swapped() -> ShaderSources {
 
 /// A renderer drawing sky-only frames into a readable target.
 struct Harness {
-    gpu: GpuContext,
+    gpu: Arc<GpuContext>,
     renderer: Renderer,
     graph: GraphExecutor,
     packets: FramePacketRing,
@@ -103,7 +103,14 @@ impl Harness {
             view_formats: &[],
         });
         let lines = Vec::new();
-        Self { gpu, renderer, graph: GraphExecutor::new(), packets: FramePacketRing::new(), target, lines }
+        Self {
+            gpu: Arc::new(gpu),
+            renderer,
+            graph: GraphExecutor::new(),
+            packets: FramePacketRing::new(),
+            target,
+            lines,
+        }
     }
 
     /// Holds the renderer's builds before they build, until the gate returned is opened.
@@ -439,4 +446,73 @@ fn declaring_wet_surfaces_without_meshes_invalidates_a_shader_snapshot() {
     assert_eq!(outcome.request, request);
     outcome.result.expect("built");
     assert_eq!(harness.renderer.stats().shader_builds.restarted, 1);
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_pending_shader_edit_checks_the_pass_enabled_by_a_tier_change() {
+    use crate::{Msaa, ScreenReflections};
+    let settings = RenderSettings {
+        temporal: true,
+        msaa: Msaa::Off,
+        screen_reflections: ScreenReflections::Off,
+        ..Default::default()
+    };
+    let mut harness = Harness::with(settings);
+    harness.render();
+    let next = RenderSettings { screen_reflections: ScreenReflections::Half, ..settings };
+    let mut tier = harness.renderer.build_tier(&harness.gpu, next).unwrap();
+    for _ in 0..20_000 {
+        if tier.is_ready() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let original = harness.renderer.shader_sources().clone();
+    let bad = edited(&original, ShaderFile::ScreenReflections, "fn cs_screen_reflections(", "fn missing(");
+    let gate = harness.hold();
+    let request = harness.renderer.request_shader_sources(bad);
+    harness.renderer.take_tier(tier, None).unwrap();
+    gate.open();
+    for _ in 0..20_000 {
+        harness.render();
+        if let Some(answer) = harness.outcomes().pop() {
+            assert_eq!(answer.request, request);
+            assert!(answer.result.is_err());
+            assert_eq!(harness.renderer.shader_sources(), &original);
+            assert!(harness.renderer.stats().shader_builds.restarted > 0);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("no answer");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn restoring_the_unused_reader_allows_tier_changes_again() {
+    let mut harness = Harness::new();
+    let unused =
+        if harness.gpu.caps().cube_array_textures { ShaderFile::ProbeFaces } else { ShaderFile::ProbeCubes };
+    let original = harness.renderer.shader_sources().clone();
+    let mut both = original.clone();
+    let active = ShaderFile::ScreenReflections;
+    for file in [active, unused] {
+        both.set(file, format!("{}\n// Edited.\n", original.get(file)));
+    }
+    let mut inactive = both.clone();
+    inactive.set(active, original.get(active).to_owned());
+    for asynchronous in [false, true] {
+        harness.renderer.set_shader_sources(&both).unwrap();
+        harness.renderer.set_shader_sources(&inactive).unwrap();
+        let update = if asynchronous {
+            harness.renderer.request_shader_sources(original.clone());
+            harness.outcomes().pop().unwrap().result.unwrap()
+        } else {
+            harness.renderer.set_shader_sources(&original).unwrap()
+        };
+        assert_eq!(update, ShaderUpdate::default());
+        assert!(harness.renderer.shader_sources().is_compiled_in());
+        harness.renderer.build_tier(&harness.gpu, RenderSettings::default()).unwrap();
+    }
 }

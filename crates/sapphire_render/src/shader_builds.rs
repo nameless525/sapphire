@@ -179,7 +179,7 @@ pub(crate) struct Built {
     pub sources: u32,
     /// A tier can replace the target during a build, and a warm-up can add variants or change
     /// constants without adding a mesh pipeline.
-    pub settings: crate::RenderSettings,
+    pub tier_generation: u64,
     pub terrain: Option<TerrainStamp>,
     pub ice: Option<IceStamp>,
     pub field: u32,

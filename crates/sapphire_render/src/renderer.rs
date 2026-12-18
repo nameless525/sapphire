@@ -1447,6 +1447,8 @@ pub struct Renderer {
     /// `shaders` aren't the compiled-in ones, so pipelines built later are checked
     /// (`Renderer::checked_build`).
     edited_shaders: bool,
+    /// A tier swap replaces pipeline owners even if their counts and settings agree.
+    tier_generation: u64,
     /// The last [`Self::prepare`] found the device lost: frames record nothing (QA-001).
     device_lost: bool,
     /// Boxed with the water's counters (M6 W3b), to keep the renderer small enough to move.
@@ -1995,6 +1997,7 @@ impl Renderer {
             prewarmed_keys: BTreeSet::new(),
             shaders,
             edited_shaders,
+            tier_generation: 0,
             device_lost: false,
             fence: FrameFence::default(),
             mip_streaming,
@@ -3230,11 +3233,18 @@ impl Renderer {
         let sources = &sources.clone().reading(self.shaders.read());
         let changed = self.changed_programs(sources);
         if changed.is_empty() {
+            self.take_shader_text(sources.clone());
             return Ok(ShaderUpdate::default());
         }
         let job = self.shader_job(sources, changed);
         let rebuilt = job.run(&Cancel::default()).expect("nothing cancels a build on its own thread")?;
         Ok(self.swap_pipelines(rebuilt, sources.clone()))
+    }
+
+    /// Retain the entire source set, even when only a reader unused on this device changed.
+    fn take_shader_text(&mut self, sources: ShaderSources) {
+        self.edited_shaders = !sources.is_compiled_in();
+        self.shaders = sources;
     }
 
     /// The programs whose files differ between the sources in use and `sources`.
@@ -3330,7 +3340,7 @@ impl Renderer {
     fn built(&self) -> Built {
         Built {
             sources: self.stats.shader_rebuilds,
-            settings: self.settings,
+            tier_generation: self.tier_generation,
             terrain: self.terrain_built.as_ref().map(|_| self.terrain_stamp()),
             ice: self.ice_built.as_ref().map(|_| self.ice_stamp()),
             field: self.field.pipelines_built(),
@@ -3356,6 +3366,7 @@ impl Renderer {
     fn start_shader_build(&mut self, request: Request) {
         let changed = self.changed_programs(&request.sources);
         if changed.is_empty() {
+            self.take_shader_text(request.sources.clone());
             self.builds.answer(request, Ok(ShaderUpdate::default()));
             return;
         }
@@ -3508,8 +3519,7 @@ impl Renderer {
         if let (Some(pipeline), Some(pass)) = (screen_reflections, self.screen_reflections.as_mut()) {
             pass.set_pipeline(pipeline);
         }
-        self.edited_shaders = !sources.is_compiled_in();
-        self.shaders = sources;
+        self.take_shader_text(sources);
         self.stats.shader_rebuilds += 1;
         // Every changed program was replaced above. Unaffected pipelines still match these sources.
         self.stamp_surface_sources();

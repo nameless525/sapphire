@@ -262,6 +262,24 @@ fn a_file_cut_short_keeps_what_came_before_the_cut() {
 }
 
 #[test]
+fn invalid_utf8_in_a_quoted_value_needs_a_backup() {
+    let dir = TestDir::new("settings_utf8");
+    let file = file(&dir);
+    let text = edited(&file, |text| text.replace("\"ja\"", "\"日本語\""));
+    let loaded = file.load();
+    assert_eq!(loaded.value.language, "日本語");
+    assert!(matches!(loaded.outcome, SettingsOutcome::Read));
+    let mut bytes = text.into_bytes();
+    let at = bytes.windows(3).position(|word| word == "日".as_bytes()).unwrap();
+    bytes[at] = 0xff;
+    fs::write(file.path(), &bytes).unwrap();
+    let (value, dropped) = repaired(&dir, &file, &bytes);
+    assert!(value.language.ends_with("本語"));
+    assert_eq!(value.volume, 0.25);
+    assert!(dropped.is_empty());
+}
+
+#[test]
 fn garbage_and_an_empty_file_give_the_defaults_and_arent_stuck() {
     for (name, bytes) in [("empty", &b""[..]), ("garbage", &[0xff, 0x00, 0xfe, 0x28, 0x0a, 0x29][..])] {
         let dir = TestDir::new(name);

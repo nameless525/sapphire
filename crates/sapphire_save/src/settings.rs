@@ -132,12 +132,17 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
                     };
                 }
             };
-            let text = String::from_utf8_lossy(&bytes);
-            match from_ron::<T>(&text) {
-                Ok(value) => return LoadedSettings { value, outcome: SettingsOutcome::Read },
-                Err(error) if lock.is_some() => return self.repair(&text, &error.to_string()),
-                Err(_) => lock = Some(WriteLock::take(&self.lock_path)),
+            let error = match std::str::from_utf8(&bytes) {
+                Ok(text) => match from_ron::<T>(text) {
+                    Ok(value) => return LoadedSettings { value, outcome: SettingsOutcome::Read },
+                    Err(error) => error.to_string(),
+                },
+                Err(error) => error.to_string(),
+            };
+            if lock.is_some() {
+                return self.repair(&String::from_utf8_lossy(&bytes), &error);
             }
+            lock = Some(WriteLock::take(&self.lock_path));
         }
     }
 

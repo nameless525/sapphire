@@ -352,9 +352,21 @@ impl Editor {
             .selected_text("Choose water material")
             .show_ui(ui, |ui| {
                 for (file, id) in sidecars.assets() {
-                    if sidecars.kind(&file) == Some(Kind::WaterMaterial)
-                        && sidecars.source_of(id).as_ref() == Some(&file)
-                        && ui.selectable_label(false, file.display().to_string()).clicked()
+                    if sidecars.kind(&file) != Some(Kind::WaterMaterial)
+                        || sidecars.source_of(id).as_ref() != Some(&file)
+                    {
+                        continue;
+                    }
+                    let label = self
+                        .documents
+                        .roots()
+                        .iter()
+                        .find_map(|root| file.strip_prefix(root).ok())
+                        .unwrap_or(&file);
+                    if ui
+                        .selectable_label(false, label.display().to_string())
+                        .on_hover_text(file.display().to_string())
+                        .clicked()
                     {
                         chosen = Some(Command::SetProperty {
                             path: path.to_owned(),

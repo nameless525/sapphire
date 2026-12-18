@@ -4066,8 +4066,12 @@ fn the_water_pane_can_start_from_a_dry_zone() {
     click(&mut harness, "Add lake");
     assert!(matches!(read(&harness).water[0].shape, WaterShape::Lake { .. }));
     click(&mut harness, "water1 (lake)");
-    click(&mut harness, "Choose water material");
-    click(&mut harness, &shore.material.display().to_string());
+    harness.get_all_by_value("Choose water material").next().expect("material picker").click();
+    harness.run_steps(4);
+    click(
+        &mut harness,
+        &shore.material.strip_prefix(&shore.root).expect("relative path").display().to_string(),
+    );
     assert_eq!(
         read(&harness).water[0].material,
         Some(sapphire_assets::AssetId::from_text(water_cook::MATERIAL_ID))

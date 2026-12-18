@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{
-    Device, ErrorKind, FromSample, I24, Sample, SampleFormat, SizedSample, Stream, SupportedStreamConfig, U24,
+    Device, ErrorKind, FromSample, I24, Sample, SampleFormat, SizedSample, SupportedStreamConfig, U24,
 };
 use kira::backend::{Backend, Renderer};
 use sapphire_time::Stopwatch;
@@ -61,12 +61,14 @@ struct Shared {
     want_running: AtomicBool,
     rebuild: AtomicBool,
     shutdown: AtomicBool,
+    pending: AtomicBool,
     state: AtomicU8,
     sample_rate: AtomicU32,
     channels: AtomicU16,
     callbacks: AtomicU64,
     frames: AtomicU64,
     xruns: AtomicU64,
+    audio_nanos: AtomicU64,
     mix_nanos: AtomicU64,
     mix_nanos_max: AtomicU64,
     streams_opened: AtomicU32,
@@ -82,8 +84,44 @@ struct Shared {
 }
 
 impl Shared {
+    fn new(sample_rate: u32) -> Self {
+        Self {
+            want_running: AtomicBool::new(true),
+            rebuild: AtomicBool::new(false),
+            shutdown: AtomicBool::new(false),
+            pending: AtomicBool::new(false),
+            state: AtomicU8::new(0),
+            sample_rate: AtomicU32::new(sample_rate),
+            channels: AtomicU16::new(0),
+            callbacks: AtomicU64::new(0),
+            frames: AtomicU64::new(0),
+            xruns: AtomicU64::new(0),
+            audio_nanos: AtomicU64::new(0),
+            mix_nanos: AtomicU64::new(0),
+            mix_nanos_max: AtomicU64::new(0),
+            streams_opened: AtomicU32::new(0),
+            low_latency_refused: AtomicBool::new(false),
+            latency_nanos: AtomicU64::new(0),
+            latency_reported: AtomicBool::new(false),
+            last_error: Mutex::new(None),
+        }
+    }
+
+    // CPAL itself may park (for example, waiting on a channel) and consume the wake.
+    // Keep the work pending until our own loop has a chance to handle it.
+    fn wake(&self, worker: &Thread) {
+        self.pending.store(true, Ordering::Release);
+        worker.unpark();
+    }
+
+    fn can_play(&self) -> bool {
+        self.want_running.load(Ordering::Acquire)
+            && !self.shutdown.load(Ordering::Acquire)
+            && !self.rebuild.load(Ordering::Acquire)
+    }
+
     fn state(&self) -> DeviceState {
-        match self.state.load(Ordering::Relaxed) {
+        match self.state.load(Ordering::Acquire) {
             1 => DeviceState::Running,
             2 => DeviceState::Suspended,
             3 => DeviceState::NoDevice,
@@ -98,7 +136,7 @@ impl Shared {
             DeviceState::Suspended => 2,
             DeviceState::NoDevice => 3,
         };
-        self.state.store(code, Ordering::Relaxed);
+        self.state.store(code, Ordering::Release);
     }
 }
 
@@ -125,7 +163,7 @@ pub struct CpalOutput {
 impl CpalOutput {
     fn wake(&self) {
         if let Some((_, thread)) = &self.worker {
-            thread.unpark();
+            self.shared.wake(thread);
         }
     }
 }
@@ -150,30 +188,13 @@ impl Backend for CpalOutput {
         if let Err(problem) = &opened {
             tracing::warn!(target: LOG_TARGET, problem, "no audio device yet");
         }
-        let shared = Arc::new(Shared {
-            want_running: AtomicBool::new(true),
-            rebuild: AtomicBool::new(false),
-            shutdown: AtomicBool::new(false),
-            state: AtomicU8::new(0),
-            sample_rate: AtomicU32::new(sample_rate),
-            channels: AtomicU16::new(0),
-            callbacks: AtomicU64::new(0),
-            frames: AtomicU64::new(0),
-            xruns: AtomicU64::new(0),
-            mix_nanos: AtomicU64::new(0),
-            mix_nanos_max: AtomicU64::new(0),
-            streams_opened: AtomicU32::new(0),
-            low_latency_refused: AtomicBool::new(false),
-            latency_nanos: AtomicU64::new(0),
-            latency_reported: AtomicBool::new(false),
-            last_error: Mutex::new(None),
-        });
+        let shared = Arc::new(Shared::new(sample_rate));
         Ok((Self { shared, opened: opened.ok(), worker: None }, sample_rate))
     }
 
     fn start(&mut self, renderer: Renderer) -> Result<(), Self::Error> {
         let shared = self.shared.clone();
-        let opened = self.opened.take();
+        let mut opened = self.opened.take();
         let worker = thread::Builder::new().name("sapphire-audio-device".to_owned()).spawn(move || {
             Worker {
                 shared,
@@ -182,7 +203,7 @@ impl Backend for CpalOutput {
                 paused: false,
                 said_low_latency: false,
             }
-            .run(opened)
+            .run(move || opened.take().map_or_else(open_default, Ok))
         });
         match worker {
             Ok(handle) => {
@@ -219,6 +240,7 @@ impl Output for CpalOutput {
             callbacks: shared.callbacks.load(Ordering::Relaxed),
             frames: shared.frames.load(Ordering::Relaxed),
             xruns: shared.xruns.load(Ordering::Relaxed),
+            audio_nanos: shared.audio_nanos.load(Ordering::Relaxed),
             mix_nanos: shared.mix_nanos.load(Ordering::Relaxed),
             mix_nanos_max: shared.mix_nanos_max.load(Ordering::Relaxed),
             streams_opened: shared.streams_opened.load(Ordering::Relaxed),
@@ -233,28 +255,35 @@ impl Drop for CpalOutput {
     fn drop(&mut self) {
         self.shared.shutdown.store(true, Ordering::Relaxed);
         if let Some((handle, thread)) = self.worker.take() {
-            thread.unpark();
+            self.shared.wake(&thread);
             let _ = handle.join();
         }
     }
 }
 
 /// The thread that owns the stream, so opening or stopping one never holds up a frame.
-struct Worker {
+struct Worker<S> {
     shared: Arc<Shared>,
     /// Behind a lock so a stream's end doesn't take the mixer with it: the callback only tries it,
     /// and the worker takes it only with no stream running.
     renderer: Arc<Mutex<Renderer>>,
-    stream: Option<Stream>,
+    stream: Option<S>,
     paused: bool,
     /// Whether the log has said the device refused low latency: once a process, however many streams.
     said_low_latency: bool,
 }
 
-impl Worker {
-    fn run(mut self, mut opened: Option<(Device, SupportedStreamConfig)>) {
+impl<S: StreamTrait> Worker<S> {
+    fn run<D: DeviceTrait<Stream = S>>(
+        mut self,
+        mut discover: impl FnMut() -> Result<(D, SupportedStreamConfig), String>,
+    ) {
         let shared = self.shared.clone();
-        while !shared.shutdown.load(Ordering::Relaxed) {
+        loop {
+            shared.pending.swap(false, Ordering::Acquire);
+            if shared.shutdown.load(Ordering::Acquire) {
+                break;
+            }
             if let Ok(mut last) = shared.last_error.lock()
                 && let Some(error) = last.take()
             {
@@ -264,15 +293,22 @@ impl Worker {
                 self.said_low_latency = true;
                 tracing::info!(target: LOG_TARGET, "the device refused the low-latency path; sound plays on its normal one");
             }
-            if shared.rebuild.swap(false, Ordering::Relaxed) && self.stream.take().is_some() {
+            if shared.rebuild.swap(false, Ordering::Acquire) {
+                // Stop admitting cues before even closing the lost stream. Discovery may take seconds.
+                shared.set_state(DeviceState::NoDevice);
+                self.stream = None;
                 tracing::warn!(target: LOG_TARGET, "audio stream lost; opening another");
             }
             let wait = if shared.want_running.load(Ordering::Relaxed) {
-                self.run_stream(opened.take())
+                self.run_stream(&mut discover)
             } else {
                 self.pause_stream();
                 None
             };
+            // No other blocking calls between checking for new work and our park.
+            if shared.pending.load(Ordering::Acquire) {
+                continue;
+            }
             match wait {
                 Some(wait) => thread::park_timeout(wait),
                 None => thread::park(),
@@ -284,7 +320,13 @@ impl Worker {
 
     /// Has a stream running, if a device will have it. Returns how long to wait before trying
     /// again, if it can't.
-    fn run_stream(&mut self, opened: Option<(Device, SupportedStreamConfig)>) -> Option<Duration> {
+    fn run_stream<D: DeviceTrait<Stream = S>>(
+        &mut self,
+        discover: impl FnOnce() -> Result<(D, SupportedStreamConfig), String>,
+    ) -> Option<Duration> {
+        if !self.shared.can_play() {
+            return None;
+        }
         if let Some(stream) = &self.stream {
             if self.paused {
                 match stream.play() {
@@ -302,10 +344,9 @@ impl Worker {
             self.shared.set_state(DeviceState::Running);
             return None;
         }
-        let started =
-            opened.map_or_else(open_default, Ok).and_then(|(device, config)| self.build(&device, config));
-        match started {
-            Ok(stream) => {
+        match discover().and_then(|(device, config)| self.build(&device, config)) {
+            Ok(None) => None, // Superseded while opening. The pending request decides what comes next.
+            Ok(Some(stream)) => {
                 self.stream = Some(stream);
                 self.paused = false;
                 self.shared.set_state(DeviceState::Running);
@@ -337,8 +378,15 @@ impl Worker {
         self.shared.set_state(DeviceState::Suspended);
     }
 
-    fn build(&mut self, device: &Device, config: SupportedStreamConfig) -> Result<Stream, String> {
+    fn build<D: DeviceTrait<Stream = S>>(
+        &mut self,
+        device: &D,
+        config: SupportedStreamConfig,
+    ) -> Result<Option<S>, String> {
         let shared = self.shared.clone();
+        if !shared.can_play() {
+            return Ok(None);
+        }
         // No stream runs now, so this doesn't wait on a callback.
         let rate = config.sample_rate();
         if shared.sample_rate.swap(rate, Ordering::Relaxed) != rate
@@ -347,11 +395,14 @@ impl Worker {
             renderer.on_change_sample_rate(rate);
         }
         let channels = config.channels();
-        shared.channels.store(channels, Ordering::Relaxed);
         let (format, buffer) = (config.sample_format(), config.config().buffer_size);
         let parts = StreamParts { device, config, renderer: self.renderer.clone(), shared: shared.clone() };
         let stream = open_stream(parts, thread::current())?;
+        if !shared.can_play() {
+            return Ok(None);
+        }
         stream.play().map_err(|error| format!("can't start the stream: {error}"))?;
+        shared.channels.store(channels, Ordering::Relaxed);
         let opened = shared.streams_opened.fetch_add(1, Ordering::Relaxed) + 1;
         tracing::info!(
             target: LOG_TARGET,
@@ -362,7 +413,7 @@ impl Worker {
             streams_opened = opened,
             "audio stream started"
         );
-        Ok(stream)
+        Ok(Some(stream))
     }
 }
 
@@ -426,13 +477,15 @@ where
     let on_data = move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
         let timer = Stopwatch::start();
         match renderer.try_lock() {
-            Ok(mut renderer) => fill(&mut renderer, data, channels),
-            Err(_) => data.fill(T::EQUILIBRIUM),
+            Ok(mut renderer) if data_shared.can_play() => fill(&mut renderer, data, channels),
+            _ => data.fill(T::EQUILIBRIUM),
         }
         let nanos = timer.elapsed().as_nanos() as u64;
         let shared = &data_shared;
         let frames = data.len() / usize::from(channels.max(1));
-        let (latency, reported) = heard_after(info.timestamp(), frames, rate);
+        let block = Duration::from_nanos(frames as u64 * 1_000_000_000 / u64::from(rate.max(1)));
+        shared.audio_nanos.fetch_add(block.as_nanos() as u64, Ordering::Relaxed);
+        let (latency, reported) = heard_after(info.timestamp(), block);
         shared.latency_nanos.store(latency.as_nanos() as u64, Ordering::Relaxed);
         shared.latency_reported.store(reported, Ordering::Relaxed);
         shared.callbacks.fetch_add(1, Ordering::Relaxed);
@@ -449,14 +502,13 @@ where
 /// How long after a callback its first frame is heard (M6 U15), and whether the host said so: `timestamp`'s playback
 /// less its callback (cpal's CoreAudio adds the session's or the device's buffer and output latency, its AAudio reads
 /// the stream's presentation timestamp, and WASAPI and ALSA their own delays), held to at least the callback's own
-/// `frames` at `rate`, the device's block. Whether the host gave a figure at all: under a millisecond is none, as
+/// duration, the device's block. Whether the host gave a figure at all: under a millisecond is none, as
 /// AAudio without a presentation timestamp yet stamps both ends with the time it asks, a microsecond apart, and the
 /// block stands alone. A figure under the block is held to it (the iOS Simulator's session says its IO buffer, a
 /// little under the frames each callback asks, and no output latency past it). Allocates nothing: it runs on the
 /// audio thread.
-fn heard_after(timestamp: cpal::OutputStreamTimestamp, frames: usize, rate: u32) -> (Duration, bool) {
+fn heard_after(timestamp: cpal::OutputStreamTimestamp, block: Duration) -> (Duration, bool) {
     const NO_FIGURE: Duration = Duration::from_millis(1);
-    let block = Duration::from_nanos(frames as u64 * 1_000_000_000 / u64::from(rate.max(1)));
     match timestamp.playback.checked_duration_since(timestamp.callback) {
         Some(latency) if latency >= NO_FIGURE => (latency.max(block), true),
         _ => (block, false),
@@ -476,11 +528,13 @@ fn heard(shared: &Shared, worker: &Thread, error: cpal::Error) {
         // not for some outputs (Bluetooth, a rate not its own). It's a state, said once (M3 Z2c).
         ErrorKind::RealtimeDenied => {
             if !shared.low_latency_refused.swap(true, Ordering::Relaxed) {
-                worker.unpark();
+                shared.wake(worker);
             }
             return;
         }
-        ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated | ErrorKind::DeviceChanged => {
+        // CPAL has already rerouted this stream.
+        ErrorKind::DeviceChanged => return,
+        ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated | ErrorKind::HostUnavailable => {
             shared.rebuild.store(true, Ordering::Relaxed);
         }
         _ => {}
@@ -488,7 +542,7 @@ fn heard(shared: &Shared, worker: &Thread, error: cpal::Error) {
     if let Ok(mut last) = shared.last_error.try_lock() {
         *last = Some(error);
     }
-    worker.unpark();
+    shared.wake(worker);
 }
 
 /// One callback's mix, into `data` as `T`s, through `scratch`, whole frames long.
@@ -603,6 +657,7 @@ impl Output for OfflineOutput {
             channels: 2,
             callbacks: self.callbacks,
             frames: self.frames,
+            audio_nanos: (self.frames as u128 * 1_000_000_000 / u128::from(self.sample_rate.max(1))) as u64,
             ..DeviceStatus::default()
         }
     }
@@ -612,6 +667,7 @@ impl Output for OfflineOutput {
 mod tests {
     use std::fmt;
     use std::hash::{Hash, Hasher};
+    use std::sync::mpsc;
 
     use cpal::{
         Data, DeviceDescription, DeviceId, InputCallbackInfo, OutputCallbackInfo, OutputStreamTimestamp,
@@ -637,11 +693,13 @@ mod tests {
         format: SampleFormat,
         channels: u16,
         callback: Arc<Mutex<Option<RawCallback>>>,
+        builds: Option<mpsc::Sender<mpsc::Sender<()>>>,
+        plays: Arc<AtomicU32>,
     }
 
     impl OneFormat {
         fn new(format: SampleFormat, channels: u16) -> Self {
-            Self { format, channels, callback: Arc::default() }
+            Self { format, channels, callback: Arc::default(), builds: None, plays: Arc::default() }
         }
     }
 
@@ -671,10 +729,11 @@ mod tests {
         }
     }
 
-    struct Idle;
+    struct Idle(Arc<AtomicU32>);
 
     impl StreamTrait for Idle {
         fn play(&self) -> Result<(), cpal::Error> {
+            self.0.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
 
@@ -752,7 +811,14 @@ mod tests {
                 return Err(cpal::Error::with_message(ErrorKind::UnsupportedConfig, refusal));
             }
             *self.callback.lock().expect("not poisoned") = Some(Box::new(data_callback));
-            Ok(Idle)
+            if let Some(builds) = &self.builds {
+                let (release, wait) = mpsc::channel();
+                builds.send(release).expect("test awaiting build");
+                wait.recv_timeout(TIMEOUT).expect("release the builder");
+                // Consume any remaining wake, just as a wait inside the native builder can.
+                thread::park_timeout(Duration::from_millis(1));
+            }
+            Ok(Idle(self.plays.clone()))
         }
     }
 
@@ -784,24 +850,7 @@ mod tests {
     }
 
     fn shared() -> Arc<Shared> {
-        Arc::new(Shared {
-            want_running: AtomicBool::new(true),
-            rebuild: AtomicBool::new(false),
-            shutdown: AtomicBool::new(false),
-            state: AtomicU8::new(0),
-            sample_rate: AtomicU32::new(RATE),
-            channels: AtomicU16::new(0),
-            callbacks: AtomicU64::new(0),
-            frames: AtomicU64::new(0),
-            xruns: AtomicU64::new(0),
-            mix_nanos: AtomicU64::new(0),
-            mix_nanos_max: AtomicU64::new(0),
-            streams_opened: AtomicU32::new(0),
-            low_latency_refused: AtomicBool::new(false),
-            latency_nanos: AtomicU64::new(0),
-            latency_reported: AtomicBool::new(false),
-            last_error: Mutex::new(None),
-        })
+        Arc::new(Shared::new(RATE))
     }
 
     /// `backend`, playing half a second of a loud tone.
@@ -833,7 +882,7 @@ mod tests {
             let config = device.default_output_config().expect("it has one");
             let parts =
                 StreamParts { device: &device, config, renderer: renderer.clone(), shared: shared.clone() };
-            let Idle = open_stream(parts, thread::current())?;
+            let _stream = open_stream(parts, thread::current())?;
             Ok(Self { device, renderer, shared, _backend: backend })
         }
 
@@ -856,6 +905,96 @@ mod tests {
             callback(&mut data, &OutputCallbackInfo::new(OutputStreamTimestamp { callback: now, playback }));
             samples
         }
+    }
+
+    const TIMEOUT: Duration = Duration::from_secs(3);
+
+    #[test]
+    fn a_wait_in_the_builder_cannot_swallow_a_request() {
+        let slot = Arc::default();
+        let _backend = playing(KiraBackend::<Unstarted>::new(Arc::clone(&slot)).expect("a mixer"));
+        let renderer = slot.lock().expect("not poisoned").take().expect("kira started its backend");
+        let shared = shared();
+        let worker = Worker {
+            shared: shared.clone(),
+            renderer: Arc::new(Mutex::new(renderer)),
+            stream: None,
+            paused: false,
+            said_low_latency: false,
+        };
+        let (builds, building) = mpsc::channel();
+        let mut device = OneFormat::new(SampleFormat::F32, 2);
+        device.builds = Some(builds);
+        let plays = device.plays.clone();
+        let (done, finished) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            worker.run(|| Ok((device.clone(), device.default_output_config().expect("a config"))));
+            done.send(()).expect("test awaiting shutdown");
+        });
+        let thread = handle.thread().clone();
+        let mut output =
+            CpalOutput { shared: shared.clone(), opened: None, worker: Some((handle, thread.clone())) };
+        let build = || building.recv_timeout(TIMEOUT).expect("opening a stream");
+        let wait_for = |state| {
+            let timer = Stopwatch::start();
+            while shared.state() != state {
+                assert!(timer.elapsed() < TIMEOUT, "waiting for {state}");
+                thread::yield_now();
+            }
+        };
+
+        let initial = build();
+        assert_eq!(output.status().channels, 0);
+        output.suspend();
+        initial.send(()).expect("finish opening");
+        wait_for(DeviceState::Suspended);
+        assert_eq!(plays.load(Ordering::Relaxed), 0);
+        output.resume();
+        build().send(()).expect("open when resumed");
+        wait_for(DeviceState::Running);
+        assert_eq!(plays.load(Ordering::Relaxed), 1);
+
+        let invalidate = || heard(&shared, &thread, cpal::Error::new(ErrorKind::StreamInvalidated));
+        invalidate();
+        let replacement = build();
+        assert!(!output.status().state.plays(), "no cues queued during a device gap");
+        invalidate();
+        replacement.send(()).expect("finish a stale replacement");
+        let last = build();
+        assert_eq!(plays.load(Ordering::Relaxed), 1);
+        // Drop joins the worker. Let the builder finish only after the shutdown request.
+        let dropping = thread::spawn(move || drop(output));
+        let timer = Stopwatch::start();
+        while !shared.shutdown.load(Ordering::Acquire) {
+            assert!(timer.elapsed() < TIMEOUT);
+            thread::yield_now();
+        }
+        last.send(()).expect("finish during shutdown");
+        finished.recv_timeout(TIMEOUT).expect("quit without a second wake");
+        dropping.join().expect("worker joined");
+        assert_eq!(plays.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn load_counts_each_block_at_its_own_rate() {
+        let stream = OnDevice::open(OneFormat::new(SampleFormat::F32, 2)).expect("opens");
+        let output = CpalOutput { shared: stream.shared.clone(), opened: None, worker: None };
+        assert_eq!(output.status().mix_load(), 0.0);
+        stream.callback::<f32>(480);
+        let config = SupportedStreamConfig::new(2, 96_000, SupportedBufferSize::Unknown, SampleFormat::F32);
+        let parts = StreamParts {
+            device: &stream.device,
+            config,
+            renderer: stream.renderer.clone(),
+            shared: stream.shared.clone(),
+        };
+        let _replacement = open_stream(parts, thread::current()).expect("a second stream");
+        stream.shared.sample_rate.store(96_000, Ordering::Relaxed);
+        stream.callback_heard::<f32>(960, Duration::from_millis(40));
+        let status = output.status();
+        assert_eq!(status.frames, 1440);
+        assert_eq!(status.audio_nanos, 20_000_000);
+        assert_eq!(status.mix_load(), (status.mix_nanos as f64 / 20_000_000.0) as f32);
     }
 
     /// The same tone through the same mixer, as floats, in the same blocks.
@@ -905,8 +1044,13 @@ mod tests {
         heard(&shared, &worker, cpal::Error::new(ErrorKind::Xrun));
         assert_eq!(shared.xruns.load(Ordering::Relaxed), 1);
         heard(&shared, &worker, cpal::Error::new(ErrorKind::DeviceChanged));
-        assert!(shared.rebuild.load(Ordering::Relaxed));
-        assert!(shared.last_error.lock().expect("not poisoned").is_some(), "a lost device is still said");
+        assert!(!shared.rebuild.load(Ordering::Relaxed));
+        for kind in [ErrorKind::DeviceNotAvailable, ErrorKind::StreamInvalidated, ErrorKind::HostUnavailable]
+        {
+            heard(&shared, &worker, cpal::Error::new(kind));
+            assert!(shared.rebuild.swap(false, Ordering::Relaxed));
+            assert_eq!(shared.last_error.lock().expect("not poisoned").take().expect("a loss").kind(), kind);
+        }
     }
 
     /// M6 U15: the device's latency is the host's figure from the callback's timestamps, never under the callback's

@@ -943,4 +943,28 @@ mod tests {
         assert_eq!(weathers.map(|weather| weather.constant(true)), [0.0, 1.0, 3.0]);
         assert_eq!(weathers.map(|weather| weather.constant(false)), [0.0, 0.0, 2.0]);
     }
+
+    #[test]
+    fn the_strongest_zone_winds_keep_the_culling_margin_finite() {
+        use sapphire_zone::wind_volumes::{MAX_WIND_SPEED, MAX_WIND_VOLUMES};
+        let mut field = WindField::CALM;
+        assert!(field.push(WindVolume::burst(Vec3::ZERO, 4.0, -MAX_WIND_SPEED)));
+        assert!(field.push(WindVolume::directional(Vec3::ZERO, 4.0, Vec3::splat(MAX_WIND_SPEED))));
+        for _ in 2..MAX_WIND_VOLUMES {
+            assert!(field.push(WindVolume::vortex(
+                Vec3::ZERO,
+                4.0,
+                Vec3::Y,
+                MAX_WIND_SPEED,
+                -MAX_WIND_SPEED
+            )));
+        }
+        let mut settings = RenderSettings::default();
+        settings.wind.volumes = MAX_WIND_VOLUMES as u32;
+        let push = WindPush::new(&field, &settings);
+        let held = push.held(&Sphere { center: Vec3::ZERO, radius: 0.0 });
+        assert_eq!(held.count_ones(), MAX_WIND_VOLUMES as u32);
+        let margin = push.margin(wind_reach(RESPONSE), held);
+        assert!(margin > 0.0 && margin.is_finite());
+    }
 }

@@ -306,7 +306,7 @@ pub struct Boot {
     /// The device's errors when the renderer's build started ([`GpuContext::errors`]): one since, and what it
     /// built can't be trusted.
     errors_at_build: u32,
-    update: Option<BootUpdate>,
+    update: Option<Box<BootUpdate>>,
     /// A release the update installed, made again a part a frame until it's stood on.
     remaking: Option<Box<Remaking>>,
     /// The bar's share the update took: [`UPDATE_SHARE`] once it downloads, else none.
@@ -441,7 +441,7 @@ impl Boot {
     #[must_use]
     pub fn with_update(mut self, update: BootUpdate) -> Self {
         self.step = Step::Update(UpdateStage::Checking);
-        self.update = Some(update);
+        self.update = Some(Box::new(update));
         self
     }
 
@@ -667,7 +667,7 @@ impl Boot {
                     }
                     UpdateState::Done(installed) => {
                         let BootUpdate { remake, .. } =
-                            self.update.take().expect("an update while it's the step");
+                            *self.update.take().expect("an update while it's the step");
                         if let Some(release) = installed {
                             // From this frame, under the install's words, which a poll that heard the install
                             // begin and end at once never showed.

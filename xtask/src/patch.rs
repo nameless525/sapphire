@@ -1,6 +1,6 @@
 //! `cargo xtask patch`: a release served from this machine, and Exit test 2's lane (M4 P4).
 //!
-//! `patch serve <dir> [--port <n>]` serves a release directory as `cargo xtask release` lays it out, on
+//! `patch serve <dir> [--port <n>] [--stop-on-eof]` serves a release directory as `cargo xtask release` lays it out, on
 //! 127.0.0.1 only: HTTP/1.1 `GET` and `HEAD`, one byte range a request (`206`), connections kept alive, and a
 //! line on stderr for each request with the bytes it sent and the run's total. Standard library only, so xtask
 //! gains no dependency. The Simulator reaches it at `http://127.0.0.1:<port>/`; the emulator through
@@ -75,6 +75,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
     let mut args = cli::Args::new(args);
     match args.command().as_deref() {
         Some("serve") => {
+            let stop_on_eof = args.flag("--stop-on-eof");
             let (dir, port) = serve_args(args)?;
             ensure!(
                 dir.join(release::MANIFEST).is_file(),
@@ -85,6 +86,14 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             let host = Host::start(&dir, port, None, true)?;
             eprintln!("serving {} at http://127.0.0.1:{}/ (Ctrl-C stops it)", dir.display(), host.port());
             eprintln!("the emulator reaches it after `adb reverse tcp:{0} tcp:{0}`", host.port());
+            if stop_on_eof {
+                // A client can exit before the thread that answered it logs the last response.
+                // The rehearsal closes our stdin after the client exits, then waits for us.
+                io::copy(&mut io::stdin().lock(), &mut io::sink())?;
+                host.take_log();
+                ensure!(host.busy.load(Ordering::Acquire) == 0, "requests still pending at shutdown");
+                return Ok(());
+            }
             loop {
                 thread::park();
             }
@@ -107,7 +116,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             sizes(&out, cook, &edits)
         }
         other => bail!(
-            "patch takes `serve <dir> [--port <n>]`, `rehearse [--out <dir>]` or `sizes <name>=<dir>...`, not \
+            "patch takes `serve <dir> [--port <n>] [--stop-on-eof]`, `rehearse [--out <dir>]` or `sizes <name>=<dir>...`, not \
              {other:?}"
         ),
     }

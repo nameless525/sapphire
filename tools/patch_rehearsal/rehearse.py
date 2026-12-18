@@ -38,6 +38,7 @@ import sys
 import threading
 import time
 
+STOP_LIMIT = 10  # allow the server to drain replies before it exits
 RUN_LIMIT = 240  # seconds for any one run
 SERVED = re.compile(r"GET /(\S+)(?: bytes=(\d+)-\d+)? (\d+) (\d+) bytes \(total \d+\)")
 FIELD = re.compile(r'(\w+)=("[^"]*"|\S+)')
@@ -60,14 +61,19 @@ class Host:
         self.ready = threading.Event()
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.process = subprocess.Popen(
-            [xtask, "patch", "serve", directory, "--port", str(port)],
+            [xtask, "patch", "serve", directory, "--port", str(port), "--stop-on-eof"],
+            stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             text=True,
         )
         try:
             self.reader.start()
-            if not self.ready.wait(60):
+            until = time.monotonic() + 60
+            while self.reader.is_alive() and time.monotonic() < until:
+                if self.ready.wait(0.1):
+                    break
+            if not self.ready.is_set():
                 sys.exit("the host didn't start")
         except BaseException:
             self.stop()
@@ -100,10 +106,24 @@ class Host:
         return out
 
     def stop(self):
-        self.process.terminate()
-        self.process.wait()
-        if self.reader.ident is not None:
-            self.reader.join()  # Drain stderr before judging the run.
+        self.process.stdin.close()
+        try:
+            code = self.process.wait(timeout=STOP_LIMIT)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            try:
+                self.process.wait(timeout=STOP_LIMIT)
+            except subprocess.TimeoutExpired:
+                sys.exit("the patch host is still running after a forced stop")
+            sys.exit("the patch host timed out at shutdown")
+        finally:
+            if self.reader.ident is not None:
+                self.reader.join(timeout=STOP_LIMIT)
+                if self.reader.is_alive():
+                    sys.exit("the patch host log did not finish")
+            self.process.stderr.close()
+        if code:
+            sys.exit(f"the patch host failed ({code})")
 
 
 def end_session(process):

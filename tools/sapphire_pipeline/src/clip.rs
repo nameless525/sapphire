@@ -135,7 +135,8 @@ use crate::keypose;
 /// share is an error, where it took the first.
 /// 7: contacts, events and the report, in a version 2 clip (M6 A1).
 /// 8: preserve signed scales on root extraction and place the hips under their animated parent.
-pub const COOKER: Stage = Stage { name: "sclip", version: 8 };
+/// 9: foot locking on splayed, folded and root legs.
+pub const COOKER: Stage = Stage { name: "sclip", version: 9 };
 
 /// The `.sskel` writer. Bump its version whenever it changes output for the same import.
 pub const SKELETON_COOKER: Stage = Stage { name: "sskel", version: 1 };

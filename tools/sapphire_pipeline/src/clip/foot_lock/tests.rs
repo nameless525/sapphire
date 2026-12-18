@@ -36,6 +36,61 @@ fn the_solve_puts_the_ankle_where_its_sent_and_keeps_the_leg_its_length() {
     }
 }
 
+#[test]
+fn straight_and_folded_legs_reach_the_requested_span() {
+    for knee in [-Vec3::Y, Vec3::new(0.6, -0.8, 0.0), Vec3::X] {
+        let wanted = 1.5 * knee;
+        let (swing, bend) = solve(Vec3::ZERO, knee, 2.0 * knee, wanted, Vec3::X).unwrap();
+        let moved = swing * knee + (swing * bend) * knee;
+        assert!(moved.distance(wanted) < 1e-5, "{knee}: {moved}");
+    }
+    for distance in [0.01, 0.00001] {
+        let wanted = distance * Vec3::Z;
+        let (swing, bend) = solve(Vec3::ZERO, -Vec3::Y, Vec3::ZERO, wanted, Vec3::X).unwrap();
+        let moved = swing * -Vec3::Y + (swing * bend) * Vec3::Y;
+        assert!(moved.distance(wanted) < 1e-6, "{distance}: {moved}");
+    }
+}
+
+#[test]
+fn a_planted_leg_holds_its_height_even_without_a_parent_above_the_thigh() {
+    use crate::clip::retarget::HumanMap;
+    use HumanBone::{LeftFoot, LeftLowerLeg, LeftUpperLeg, RightUpperLeg};
+    use sapphire_assets::skeleton::{Joint, JointTransform};
+
+    let run = |parent, thigh: Vec3| {
+        let left = Vec3::X * 0.1;
+        let joints =
+            [(None, Vec3::ZERO), (parent, left), (Some(1), thigh), (Some(2), thigh), (Some(0), -left)];
+        let joints: Vec<_> = joints
+            .into_iter()
+            .enumerate()
+            .map(|(index, (parent, offset))| Joint {
+                name: format!("joint{index}"),
+                parent,
+                rest: JointTransform { translation: offset.to_array(), ..JointTransform::IDENTITY },
+            })
+            .collect();
+        let skeleton = Skeleton::new(&joints);
+        let map = HumanMap::from_joints(
+            [(LeftUpperLeg, 1), (LeftLowerLeg, 2), (LeftFoot, 3), (RightUpperLeg, 4)].into(),
+        );
+        // One planted interval with 2 cm of drift in its middle.
+        let positions =
+            (0..=20).map(|i| left + Vec3::X * 0.02 * ((i as f32 - 7.0) / 5.0).clamp(0.0, 1.0)).collect();
+        let mut motion =
+            SampledClip { rate: 60, ticks: 20, translations: vec![(1, positions)], ..SampledClip::default() };
+        let before = Positions::of(&motion, &skeleton).at(0, 3);
+        lock_feet(&mut motion, Rig { skeleton: &skeleton, map: &map }, &ContactSettings::default());
+        Positions::of(&motion, &skeleton).at(20, 3) - before
+    };
+    for thigh in [Vec3::new(0.6, -0.8, 0.0), Vec3::X] {
+        let difference = run(Some(0), thigh);
+        assert!(difference.length() < 1e-5, "{thigh}: {difference}");
+        assert_eq!(run(None, thigh), difference);
+    }
+}
+
 /// A straight leg sent closer bends its knee forward, by the body's axis; one sent past its reach stops
 /// short, at [`STRAIGHT`] of its length.
 #[test]

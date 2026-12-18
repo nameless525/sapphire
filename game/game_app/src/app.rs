@@ -284,10 +284,11 @@ impl App for GameApp {
                 match booted {
                     Ok(Some(stage)) => {
                         // A boot that installed a release stood on it: so does every boot after.
-                        if boot.report().updated
+                        if let Some(running) = &boot.report().updated
                             && let Some(patches) = &mut self.patches
+                            && let Err(error) = patches.reopen(running)
                         {
-                            patches.reopen();
+                            tracing::warn!(target: LOG_TARGET, %error, "deferring release confirmation and optional packs");
                         }
                         *game = Game::Stood(stage);
                     }

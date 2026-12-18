@@ -64,7 +64,9 @@ impl App for OffscreenGame {
         }
         picture.saved(capture.photo)?;
         if let Some(patches) = &mut patches {
-            patches.reopen();
+            if let Some(running) = captured.boot.as_ref().and_then(|boot| boot.updated.as_ref()) {
+                patches.reopen(running).map_err(AppInitError::msg)?;
+            }
             patches.confirm_launch();
         }
         let (width, height) = capture.size;

@@ -83,7 +83,7 @@ use sapphire_time::Stopwatch;
 
 use crate::LOG_TARGET;
 use crate::show::GameShow;
-use crate::update::{Update, UpdateState};
+use crate::update::{Update, UpdateState, Updated};
 
 /// The update's share of the bar once it downloads: a check that finds nothing takes none, and the steps after
 /// share the rest as they would without it.
@@ -185,8 +185,8 @@ pub struct BootReport {
     /// From [`Boot::start`] to its update's end, and the bytes it received from the host: zero with none.
     pub update: Duration,
     pub update_received: u64,
-    /// Whether the update installed a release, and the boot stood it.
-    pub updated: bool,
+    /// The release the update installed, only once the boot stood on it.
+    pub updated: Option<Updated>,
     /// The frames that remade the show on it, from the one that saw the install's end, and the parts they made
     /// (M6 K2b): five parts, fewer frames when parts share them; a part that failed counts as one. Zero without a
     /// release installed.
@@ -583,7 +583,7 @@ impl Boot {
             frames = report.frames,
             update_ms = ms(report.update),
             update_received = report.update_received,
-            updated = report.updated,
+            updated = report.updated.is_some(),
             remake_frames = report.remake_frames,
             remake_parts = report.remake_parts,
             renderer_ms = ms(report.renderer),
@@ -668,16 +668,17 @@ impl Boot {
                     UpdateState::Done(installed) => {
                         let BootUpdate { remake, .. } =
                             self.update.take().expect("an update while it's the step");
-                        if let Some(content) = installed {
+                        if let Some(release) = installed {
                             // From this frame, under the install's words, which a poll that heard the install
                             // begin and end at once never showed.
                             self.update_share = UPDATE_SHARE;
                             self.downloaded = 1.0;
                             self.step = Step::Update(UpdateStage::Installing);
-                            let host = self.host.with_content(content);
+                            let host = self.host.with_content(release.content.clone());
                             let made = Remade::Nothing;
                             let stopwatch = Stopwatch::start();
-                            self.remaking = Some(Box::new(Remaking { host, remake, made, stopwatch }));
+                            self.remaking =
+                                Some(Box::new(Remaking { host, release, remake, made, stopwatch }));
                             self.remake();
                         } else {
                             self.report.update = self.started.elapsed();
@@ -884,12 +885,13 @@ impl Boot {
         let took = format_args!("{:.1}", part.elapsed().as_secs_f64() * 1e3).to_string();
         match made {
             Ok(Remade::Planned(show, content, combat, plan)) => {
-                let Remaking { host, stopwatch, .. } = *self.remaking.take().expect("taken on above");
+                let Remaking { host, release, stopwatch, .. } =
+                    *self.remaking.take().expect("taken on above");
                 let zone = plan.zone_stem();
                 (self.show, self.content, self.combat) = (Some(show), Some(content), Some(combat));
                 (self.planned, self.plan) = (None, Some(*plan));
                 self.host = host;
-                self.report.updated = true;
+                self.report.updated = Some(release);
                 tracing::info!(
                     target: LOG_TARGET,
                     elapsed_ms = format_args!("{:.1}", stopwatch.elapsed().as_secs_f64() * 1e3),
@@ -1048,6 +1050,7 @@ impl Boot {
 struct Remaking {
     /// The device, with the release's content.
     host: Host,
+    release: Updated,
     remake: MakeShow,
     made: Remade,
     stopwatch: Stopwatch,

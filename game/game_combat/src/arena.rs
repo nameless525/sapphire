@@ -1043,6 +1043,10 @@ impl ArenaCamera {
         self.director.look_from(self.spawn_yaw, pitch);
         self.director.cut();
         self.director.reset_shakes(CAMERA_SEED);
+        self.discard_input();
+    }
+
+    fn discard_input(&mut self) {
         self.dt = 0.0;
         self.look = Vec2::ZERO;
         self.zoom = 0.0;
@@ -1793,6 +1797,7 @@ impl ArenaActors {
         let stepped = self.followed_run != Some(run);
         self.followed_run = Some(run);
         if started_over {
+            self.set_lock_on(false);
             // A new run's events start a list of their own: nothing from the last run's water is drawn in this one.
             self.swim_events.clear();
         }
@@ -2117,6 +2122,10 @@ impl ArenaActors {
             let mut view = world.resource_mut::<OrbitCamera>();
             view.set_pose(pose.eye, pose.rotation, pose.fov_y);
             view.set_shake(Vec3::ZERO, Vec3::ZERO);
+        } else if let Some(camera) = &mut self.camera {
+            // This frame had no drawable surface. A later frame gets its own elapsed
+            // time and input, even after a long stretch of skipped surface acquisitions.
+            camera.discard_input();
         }
     }
 
@@ -3309,6 +3318,24 @@ mod tests {
         // The next step draws between again.
         step_fight(&mut actors, &mut sim, &cast, Buttons::NONE);
         assert!(!actors.graph_input(0, 1.0).expect("a fight").cut);
+    }
+
+    #[test]
+    fn a_frame_without_a_surface_consumes_only_that_frames_camera_input() {
+        let (mut actors, mut world, _, _) = fight();
+        for _ in 0..15 {
+            actors.drive_camera(1.0 / 60.0, Vec2::X * 0.04, 0.1);
+            actors.present(&mut world, 1.0, None);
+        }
+        for _ in 0..2 {
+            actors.drive_camera(1.0 / 120.0, Vec2::Y * 0.02, 0.05);
+        }
+        let camera = actors.camera.as_ref().unwrap();
+        assert_eq!(camera.dt, 1.0 / 60.0);
+        assert_eq!(camera.look, Vec2::Y * 0.04);
+        assert_eq!(camera.zoom, 0.1);
+        actors.present(&mut world, 1.0, Some(1.5));
+        assert_eq!(actors.camera.as_ref().unwrap().dt, 0.0);
     }
 
     /// Legacy recordings send pulses. Live bindings resolve both Hold and Toggle to the level

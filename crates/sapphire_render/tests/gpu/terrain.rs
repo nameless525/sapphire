@@ -216,6 +216,48 @@ fn a_tier_change_in_place_keeps_the_terrain_on_the_new_tiers_target() {
     assert_eq!(harness.gpu.errors(), errors);
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn a_tier_change_keeps_a_prefetched_terrains_pipelines_before_the_tiles_arrive() {
+    let table = TierTable::shipped();
+    for (from, to) in [
+        (TierId::DesktopLow, TierId::DesktopHigh),
+        (TierId::DesktopHigh, TierId::DesktopLow),
+        (TierId::MobileLow, TierId::MobileHigh),
+        (TierId::MobileHigh, TierId::MobileLow),
+    ] {
+        let mut harness = Harness::new(table.get(from).render_settings());
+        harness.render(view);
+        let next = table.get(to).render_settings();
+        harness.renderer.count_hitches_from_now();
+        let mut stale = harness.renderer.build_tier(&harness.gpu, next).expect("builds");
+        let request =
+            harness.renderer.warm(&PipelineInventory { terrain: true, ..PipelineInventory::default() });
+        for _ in 0..30_000 {
+            if harness.renderer.is_warm(request) && stale.is_ready() {
+                break;
+            }
+            harness.renderer.take_in_warm_up();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(matches!(harness.renderer.take_tier(stale, None), Err(sapphire_render::TierRefused::Stale)));
+        harness.renderer.prewarm(&PipelineInventory {
+            terrain: true,
+            cover_surfaces: true,
+            ..Default::default()
+        });
+        harness.change_tier(next);
+        assert!(!harness.renderer.has_terrain());
+        assert!(harness.renderer.is_warm(request));
+        let before = harness.renderer.stats().pipelines;
+        harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+        harness.render(snowed);
+        let after = harness.renderer.stats().pipelines;
+        assert_eq!(after.first_use_builds, before.first_use_builds, "{to:?}");
+        assert_eq!(after.frame_thread_builds, before.frame_thread_builds, "{to:?}");
+    }
+}
+
 /// Shaders edited and put back (a development build's reload), then a tier changed in place: the terrain goes over
 /// on the pipelines the tier's build built from those same sources, and the next frame builds none.
 #[test]

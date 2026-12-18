@@ -55,7 +55,7 @@ struct Held {
     froxels: bool,
     /// The water's pipelines (M6 W3b): the cooked bodies' and the sea's grid's (M6 H1b).
     water: crate::water::WaterParts,
-    /// Terrain's pipelines, with terrain set (M6 W13a).
+    /// Terrain's pipelines, including a destination warmed before its tiles are installed.
     terrain: bool,
     /// The ice's pipelines (M6 V6): the next tier's built where it draws ice.
     ice: bool,
@@ -215,7 +215,7 @@ impl Renderer {
             beams: self.beams.is_some(),
             froxels: self.froxels.is_some(),
             water: self.water.held(),
-            terrain: self.terrain.is_some(),
+            terrain: self.terrain_built.is_some(),
             ice: self.ice_built.is_some(),
             fog_volumes: self.pipelines.fog_volumes(),
             clouds: self.sky.storm_ready(),

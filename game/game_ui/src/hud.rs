@@ -274,6 +274,11 @@ impl FightHud {
         self.options.mode == HudMode::Live && self.controls.handle_event(event)
     }
 
+    /// Drain the live fingers through a focus loss before the app switches input contexts.
+    pub fn touch_at_loss(&mut self, at: Timestamp) -> Option<&TouchActions> {
+        (self.options.mode == HudMode::Live).then(|| self.controls.update(at))
+    }
+
     /// Whether this finger holds the stick or a button.
     #[cfg(feature = "dev")]
     pub fn holds_control(&self, finger: FingerId) -> bool {

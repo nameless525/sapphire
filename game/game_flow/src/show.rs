@@ -42,7 +42,10 @@ use sapphire_controls::{CombatControls, ControlsError, default_bindings};
 use sapphire_ecs::prelude::Entity;
 use sapphire_gameplay::{ActorId, DialogueId};
 use sapphire_input::{InputBindings, InputMap};
-use sapphire_platform::{AppInitError, ContentFs, Event, GamepadEvent, Os, Timestamp, TouchPhase, Window};
+use sapphire_platform::{
+    AppInitError, ContentFs, Event, GamepadEvent, LifecycleEvent, Os, Timestamp, TouchPhase, Window,
+    WindowEvent,
+};
 use sapphire_render::quality::TierId;
 use sapphire_render::{PipelineInventory, Renderer, UiPageState, VfxFrame};
 use sapphire_rhi::GpuContext;
@@ -952,6 +955,26 @@ impl GameShow {
         if !self.shown.hud.as_mut().is_some_and(|hud| hud.handle_event(event)) {
             self.controls.handle_event(event);
         }
+        // The app can switch to the pause right after this callback. Judge everything through the loss
+        // (including SDL's synthetic releases) while the fight still owns the bindings. A background
+        // pause also opens its screen immediately, so the HUD must have consumed its input by then.
+        if self.fight_open
+            && !self.controls.is_paused()
+            && matches!(
+                event,
+                Event::Window { event: WindowEvent::FocusLost, .. }
+                    | Event::Lifecycle { event: LifecycleEvent::WillEnterBackground, .. }
+            )
+        {
+            let at = event.timestamp();
+            if let Some(menus) = self.menus.as_mut().filter(|menus| !menus.is_modal()) {
+                menus.update(at);
+            }
+            if let Some(touch) = self.shown.hud.as_mut().and_then(|hud| hud.touch_at_loss(at)) {
+                self.controls.read_touch(touch, at);
+            }
+            self.controls.update(at);
+        }
     }
 
     /// The menus' share of the frame's input, as of `now`, and what they asked: whether the player left.
@@ -1688,6 +1711,53 @@ mod tests {
         assert!(show.holds_scene(), "settled");
         show.settle_after_photo();
         assert!(show.holds_scene(), "and stays");
+    }
+
+    #[test]
+    fn a_press_before_focus_loss_stays_with_the_fight() {
+        use sapphire_platform::{GamepadButton, GamepadId, GamepadType};
+
+        for background in [false, true] {
+            for scan in [Some(Scancode::BACKSPACE), Some(Scancode::ESCAPE), Some(Scancode::J), None] {
+                let (mut show, mut clock) = fight();
+                let gamepad = GamepadId::from_raw(2);
+                let pad =
+                    |event| Event::Gamepad { timestamp: Timestamp::from_nanos(clock + 1), gamepad, event };
+                if let Some(scan) = scan {
+                    show.handle_event(&key(clock + 1, scan, true));
+                    show.handle_event(&key(clock + 2, scan, false));
+                } else {
+                    show.handle_event(&pad(GamepadEvent::Added { kind: GamepadType::XboxOne }));
+                    show.handle_event(&pad(GamepadEvent::Button { button: GamepadButton::Back, down: true }));
+                }
+                let timestamp = Timestamp::from_nanos(clock + 3);
+                if background {
+                    show.handle_event(&Event::Lifecycle {
+                        timestamp,
+                        event: LifecycleEvent::WillEnterBackground,
+                    });
+                } else {
+                    show.handle_event(&Event::Window {
+                        timestamp,
+                        window: WindowId::from_raw(1),
+                        event: WindowEvent::FocusLost,
+                    });
+                }
+                show.controls.set_paused(true);
+                if background {
+                    show.follow_pause();
+                }
+                assert!(!frame(&mut show, &mut clock));
+                assert!(show.controls.is_paused() && !show.controls.is_resuming());
+                assert!(!show.controls.wants_to_leave());
+                frame(&mut show, &mut clock);
+                assert!(!press(&mut show, &mut clock, Scancode::ESCAPE));
+                assert!(!show.controls.is_paused());
+                let expected = if scan == Some(Scancode::J) { Buttons::LIGHT } else { Buttons::NONE };
+                assert_eq!(show.controls.next_actions(0.0).buttons, expected);
+                assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::NONE);
+            }
+        }
     }
 
     #[test]

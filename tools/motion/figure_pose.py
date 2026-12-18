@@ -357,7 +357,9 @@ def angle(value):
 def same_pose(made, held):
     """Allow libm rounding at four decimals and either sign of an existing half-turn axis."""
     # The writer uses x/y/z fields only for joint angles. Never wrap translations or tick numbers.
-    held = re.sub(r'(\b[xyz]: )-180(?=[,)])', r'\g<1>180', held)
+    half_turn = re.compile(r'(\b[xyz]: )-180(?=[,)])')
+    made = half_turn.sub(r'\g<1>180', made)
+    held = half_turn.sub(r'\g<1>180', held)
     if made == held:
         return True
     numeric = re.compile(r'(-?\d+(?:\.\d+)?)')

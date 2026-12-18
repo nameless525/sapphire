@@ -41,6 +41,7 @@ class FigureClipTests(unittest.TestCase):
     def test_only_a_half_turn_can_change_sign(self):
         self.assertEqual(fp.angle(180), fp.angle(-180))
         self.assertTrue(fp.same_pose('(x: 180, y: 0)', '(x: -180, y: 0)'))
+        self.assertTrue(fp.same_pose('(x: -180, y: 0)', '(x: 180, y: 0)'))
         for field in ('tick', 'hips', 'root', 'root_turn', 'x'):
             self.assertFalse(fp.same_pose(f'{field}: 0', f'{field}: 360'))
 

@@ -116,7 +116,7 @@ use bevy_reflect::Reflect;
 use glam::{Mat4, Vec3, Vec4, Vec4Swizzles};
 use serde::{Deserialize, Serialize};
 
-use crate::bounds::{Sphere, max_stretch};
+use crate::bounds::Sphere;
 use crate::characters::CharacterTable;
 use crate::counts::FAR_METERS;
 use crate::grass_trail::{TrailArea, trail_margin};
@@ -1104,8 +1104,8 @@ impl ViewCull {
             }
             let errors = &record.lod_errors;
             let held = group_levels[character].checked_sub(1);
-            let budget =
-                levels::allowance(settings.bias) * view.meters_per_pixel(&sphere) / max_stretch(transform);
+            let budget = levels::allowance(settings.bias) * view.meters_per_pixel(&sphere)
+                / inputs.slots.stretch(slot);
             let choice = levels::choose(errors, budget, held);
             // At its own coarsest, a part holds its character back no further.
             if choice < levels::last_level(errors.len()) {
@@ -1250,7 +1250,7 @@ fn verdict<M: Fn(&MeshRecord, &Sphere) -> f32>(
     if stand == 0 {
         cull.band = far_band(view.position, &bounds);
     }
-    let stretch = max_stretch(transform);
+    let stretch = inputs.slots.stretch(slot);
     let mut sphere = bounds;
     if candidate.foliage && record.foliage.is_some() {
         // Padded by the volumes that may reach the points its plant samples: its bounds and its root (M6 Y1c).

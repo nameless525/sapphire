@@ -14,7 +14,7 @@ use super::{
     LightLatch, MAX_CAPSULES, MAX_CASCADES, MAX_CHARACTER_MAPS, MAX_OTHERS, MAX_SPOT_SHADOWS, SPOT_COLUMNS,
     ShadowSettings, ShadowStats, ShadowUniforms,
 };
-use crate::bounds::{Sphere, max_stretch};
+use crate::bounds::Sphere;
 use crate::characters::{CharacterTable, GpuReceived, HEAD_PROBE_RADIUS, RECEIVED_CAPSULE};
 use crate::grass_trail::{TrailArea, trail_margin};
 use crate::levels::{self, LevelSettings};
@@ -1421,7 +1421,7 @@ impl ShadowPlan {
                     if let (Some(map), Some(errors)) = (caster.map, errors) {
                         let texel = self.maps[usize::from(map)].texel();
                         caster.map_level = cull.levels.forced(errors.len()).unwrap_or_else(|| {
-                            levels::cascade_level(errors, max_stretch(transform), texel, cull.levels.bias)
+                            levels::cascade_level(errors, slots.stretch(slot), texel, cull.levels.bias)
                         });
                     }
                     self.moving[slot as usize] = true;
@@ -1429,18 +1429,19 @@ impl ShadowPlan {
                     // level 0; by error, at the level the tile asks for, so a lamp doesn't make
                     // skinning skin it whole.
                     if !self.spots.is_empty() && !characters.unseen(slot) && !characters.in_inset(slot) {
-                        let stretch = max_stretch(transform);
+                        let stretch = slots.stretch(slot);
                         spot_caster =
                             slots.world_bounds(slot, meshes).map(|sphere| (sphere, true, errors, stretch));
                     }
                 }
                 SlotCharacter::Environment => {
                     let (mut windy, mut deformed, mut trailed) = (false, false, false);
+                    let stretch = slots.stretch(slot);
                     let sphere = match meshes.get(mesh.index()) {
                         Some(record) if matches!(record.streams, MeshStreams::Slab { .. }) => {
                             // Foliage reaches past its cooked bounds by as far as the wind
                             // carries it (M1 W6), in world meters whatever the transform.
-                            let mut sphere = record.bounds.transformed(transform);
+                            let mut sphere = record.bounds.transformed_with_stretch(transform, stretch);
                             let root = Sphere { center: transform.w_axis.truncate(), radius: 0.0 };
                             let margin = wind_margin(record, &sphere.union(root));
                             sphere.radius += margin;
@@ -1468,7 +1469,6 @@ impl ShadowPlan {
                         .get(mesh.index())
                         .filter(|record| record.lod_errors.len() > 1 && !cull.culled.whole(slot))
                         .map(|record| record.lod_errors.as_slice());
-                    let stretch = max_stretch(transform);
                     // What changes its depth without the plan seeing it (M5 D8). Foliage in the
                     // wind, or where grass's trail moves it (M6 S1g), only in the fresh cascades: its
                     // flutter is under the cached cascades' texels (the module docs), which draw in turns.

@@ -51,7 +51,7 @@ use sapphire_assets::material::{
 };
 use sapphire_assets::mesh::{ArchivedMesh, PositionFormat};
 
-use crate::bounds::{Sphere, max_stretch};
+use crate::bounds::Sphere;
 use crate::characters::CharacterTable;
 use crate::draw::{DrawSet, Source, ViewList, ViewLists, Walk, has_level};
 use crate::foliage_field::MAX_SCALE;
@@ -543,8 +543,7 @@ impl CoverageEstimate {
             let record = inputs.meshes.get(draw.mesh);
             let density =
                 record.map_or(0.0, |record| record.texel_density.of_draw(&record.lods, draw.first_index));
-            let transform = inputs.slots.transform(draw.slot).unwrap_or(Mat4::IDENTITY);
-            let stretch = max_stretch(transform);
+            let stretch = inputs.slots.stretch(draw.slot);
             let meters = match view {
                 View::Shadow(texel) => texel,
                 _ => match inputs.slots.world_bounds(draw.slot, inputs.meshes) {
@@ -553,7 +552,10 @@ impl CoverageEstimate {
                         // whose sphere holds the camera, seen from above it.
                         let local_box = record.and_then(|record| record.texel_density.local_box);
                         let floor = match local_box.filter(|_| !draw.deformed) {
-                            Some(local_box) => box_distance(local_box, transform, inputs.views.footprint.eye),
+                            Some(local_box) => {
+                                let transform = inputs.slots.transform(draw.slot).unwrap_or(Mat4::IDENTITY);
+                                box_distance(local_box, transform, inputs.views.footprint.eye)
+                            }
                             None => 0.0,
                         };
                         inputs.views.footprint.meters_per_pixel(sphere, floor)

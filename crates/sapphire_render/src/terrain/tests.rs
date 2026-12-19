@@ -30,6 +30,7 @@ pub(super) const SETTINGS: TerrainSettings = TerrainSettings {
     broad: true,
     broad_slope: true,
     object_lights: true,
+    object_light_cap: 4,
     wet: true,
     wet_open: false,
 };
@@ -173,6 +174,8 @@ fn the_shipped_settings_hold_and_a_near_range_too_short_to_morph_whole_is_refuse
         (TerrainSettings { coarse_level: 0, ..SETTINGS }, "terrain.coarse_level"),
         (TerrainSettings { layers: 3, ..SETTINGS }, "terrain.layers"),
         (TerrainSettings { layers: 9, ..SETTINGS }, "terrain.layers"),
+        (TerrainSettings { object_light_cap: 0, ..SETTINGS }, "terrain.object_light_cap"),
+        (TerrainSettings { object_light_cap: 5, ..SETTINGS }, "terrain.object_light_cap"),
     ] {
         assert_eq!(settings.validate().unwrap_err().0, field);
     }
@@ -563,4 +566,15 @@ fn no_sunk_card_stands_above_the_drawn_ground_at_its_distance() {
         }
     }
     assert!(floated > checked / 20, "{floated} of {checked} roots would float unsunk");
+}
+
+/// Every tier ships its quarters' lists at four lights (M6 W13e): the cap changes no shipped frame, and Mobile-Low's
+/// step down waits on the timing.
+#[test]
+fn every_tier_ships_four_lights_a_quarter() {
+    let table = crate::quality::TierTable::shipped();
+    for tier in table.tiers() {
+        let terrain = tier.render_settings().terrain;
+        assert!(terrain.object_lights && terrain.object_light_cap == 4, "{:?}", tier.id);
+    }
 }

@@ -161,6 +161,18 @@ fn a_coarser_level_asks_for_the_same_texture_levels() {
 }
 
 #[test]
+fn the_main_footprint_is_reused_only_for_the_same_slot_in_one_estimate() {
+    let mut footprints = super::MainFootprints::new();
+    let colliding = 1 + super::FOOTPRINT_SLOTS as u32;
+    assert_eq!(footprints.get(1, || 0.25), 0.25);
+    assert_eq!(footprints.get(2, || 0.5), 0.5);
+    assert_eq!(footprints.get(1, || unreachable!("another submesh")), 0.25);
+    assert_eq!(footprints.get(colliding, || 0.125), 0.125);
+    assert_eq!(footprints.get(1, || 0.25), 0.25);
+    assert_eq!(super::MainFootprints::new().get(1, || 1.0), 1.0);
+}
+
+#[test]
 fn a_pixel_spans_no_less_than_the_footprint_says() {
     let size = (1920, 1080);
     let proj = directx::perspective_infinite_reverse(60f32.to_radians(), 16.0 / 9.0, 0.1);

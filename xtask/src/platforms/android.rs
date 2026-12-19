@@ -1888,7 +1888,7 @@ case "$1 $scenario" in
     "logcat crashed") before_death 'F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 4260 (SDLThread), pid 4242' ;;
     "logcat stopped") line 'I sapphire::sandbox: frame stats fps=30.0'; exit 0 ;;
     "logcat surfaceless") line 'V SDLActivity: onResume()'; exec sleep 30 ;;
-    "shell finished"|"shell stopped"|"shell surfaceless") echo 4242 ;;
+    "shell finished"|"shell failed"|"shell stopped"|"shell surfaceless") echo 4242 ;;
     "shell killed"|"shell crashed")
         : > "$0.probed"
         if [ -f "$0.ready" ]; then exit 1; else echo 4242; fi ;;
@@ -1971,7 +1971,8 @@ esac
     #[test]
     fn a_run_succeeds_once_main_returns() {
         follow("finished").unwrap();
-        assert!(follow("failed").unwrap_err().to_string().contains("status 12"));
+        let error = follow("failed").unwrap_err().to_string();
+        assert!(error.contains("status 12"), "{error}");
     }
 
     #[cfg(unix)]

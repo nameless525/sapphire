@@ -348,11 +348,13 @@ fn line_motion(uv: vec2<f32>, own: vec2<f32>, depth: f32, current: vec3<f32>) ->
     return best;
 }
 
-// Output pixels per workgroup. The scene never exceeds the output. Allow one
-// extra scene pixel for rounding, a one-pixel border and even dimensions for gathers.
-const GROUP_X = 16u;
-const GROUP_Y = 8u;
-const GROUP = vec2<u32>(GROUP_X, GROUP_Y);
+// Each 8 × 16 workgroup covers 16 × 16 output pixels. Each invocation resolves a pixel in the
+// left half and its counterpart in the right. At native size the two halves share one border,
+// gathering 18 × 18 scene pixels instead of two tiles of 10 × 18. Even with an extra scene pixel
+// for rounding on each axis, the 2 × 2 gathers need at most 10 × 10 of the 128 invocations.
+const GROUP_X = 8u;
+const GROUP_Y = 16u;
+const GROUP = vec2<u32>(GROUP_X * 2u, GROUP_Y);
 const TILE = GROUP + 4u;
 const TILE_PIXELS = TILE.x * TILE.y;
 
@@ -475,10 +477,13 @@ fn cs_temporal_resolve(
     }
     workgroupBarrier();
     let output = group.xy * GROUP + local.xy;
-    if any(vec2<f32>(output) >= taa.output_size.xy) {
-        return;
+    if all(vec2<f32>(output) < taa.output_size.xy) {
+        textureStore(resolved, output, resolve_pixel(output, tile_origin));
     }
-    textureStore(resolved, output, resolve_pixel(output, tile_origin));
+    let next = output + vec2<u32>(GROUP_X, 0u);
+    if all(vec2<f32>(next) < taa.output_size.xy) {
+        textureStore(resolved, next, resolve_pixel(next, tile_origin));
+    }
 }
 
 // The resolve writing the display frame too, the history's twin that effects draw over.
@@ -495,12 +500,17 @@ fn cs_temporal_resolve_display(
     }
     workgroupBarrier();
     let output = group.xy * GROUP + local.xy;
-    if any(vec2<f32>(output) >= taa.output_size.xy) {
-        return;
+    if all(vec2<f32>(output) < taa.output_size.xy) {
+        let value = resolve_pixel(output, tile_origin);
+        textureStore(resolved, output, value);
+        textureStore(display, output, value);
     }
-    let value = resolve_pixel(output, tile_origin);
-    textureStore(resolved, output, value);
-    textureStore(display, output, value);
+    let next = output + vec2<u32>(GROUP_X, 0u);
+    if all(vec2<f32>(next) < taa.output_size.xy) {
+        let value = resolve_pixel(next, tile_origin);
+        textureStore(resolved, next, value);
+        textureStore(display, next, value);
+    }
 }
 
 // The measurement arm's resolve, reading the reactivity its mask pass stored.
@@ -517,10 +527,13 @@ fn cs_temporal_resolve_masked(
     }
     workgroupBarrier();
     let output = group.xy * GROUP + local.xy;
-    if any(vec2<f32>(output) >= taa.output_size.xy) {
-        return;
+    if all(vec2<f32>(output) < taa.output_size.xy) {
+        textureStore(resolved, output, resolve_pixel(output, tile_origin));
     }
-    textureStore(resolved, output, resolve_pixel(output, tile_origin));
+    let next = output + vec2<u32>(GROUP_X, 0u);
+    if all(vec2<f32>(next) < taa.output_size.xy) {
+        textureStore(resolved, next, resolve_pixel(next, tile_origin));
+    }
 }
 
 // Output pixel `output`'s resolved value, from its workgroup's tile, gathered from the scene pixel

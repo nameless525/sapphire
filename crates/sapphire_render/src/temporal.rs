@@ -259,8 +259,11 @@ pub enum ResolveOutputs {
 /// The history's format: the scene color's, so post reads it as it read scene color.
 const HISTORY_FORMAT: wgpu::TextureFormat = SCENE_COLOR_FORMAT;
 
-/// The resolve's workgroup size in output pixels (WGSL `GROUP`).
-pub(crate) const RESOLVE_GROUP: [u32; 3] = [16, 8, 1];
+/// Invocations per workgroup. A live edit with the old 16 × 8 shape must fail validation:
+/// those invocations each wrote one pixel and would leave half the output untouched.
+pub(crate) const RESOLVE_GROUP: [u32; 3] = [8, 16, 1];
+/// Output pixels per workgroup (WGSL `GROUP`). Each invocation writes one pixel in each half.
+const RESOLVE_TILE: [u32; 2] = [2 * RESOLVE_GROUP[0], RESOLVE_GROUP[1]];
 /// Entry points that receive this dispatch, including after a live shader edit.
 pub(crate) const RESOLVE_ENTRIES: [&str; 3] =
     ["cs_temporal_resolve", "cs_temporal_resolve_display", "cs_temporal_resolve_masked"];
@@ -1485,7 +1488,7 @@ impl<'f> Resolve<'f> {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, shared, &[]);
             pass.set_bind_group(1, group, &[]);
-            pass.dispatch_workgroups(width.div_ceil(RESOLVE_GROUP[0]), height.div_ceil(RESOLVE_GROUP[1]), 1);
+            pass.dispatch_workgroups(width.div_ceil(RESOLVE_TILE[0]), height.div_ceil(RESOLVE_TILE[1]), 1);
         });
     }
 }

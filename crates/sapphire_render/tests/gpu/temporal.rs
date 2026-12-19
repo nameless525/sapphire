@@ -1359,7 +1359,7 @@ fn draw_sphere(
 #[ignore = "needs a GPU"]
 fn edited_temporal_shaders_rebuild_its_pipelines() {
     let gpu = gpu();
-    let size = (160, 90);
+    let size = (157, 90);
     // The resolve's pipelines: TAAU's under every upscaler (MetalFX's inputs pass is the next test's).
     let settings = RenderSettings { temporal_upscaler: TemporalUpscaler::Taau, ..taa_settings() };
     let mut frames = Frames::new(&gpu, settings, size);
@@ -1382,14 +1382,24 @@ fn edited_temporal_shaders_rebuild_its_pipelines() {
     blue.set(file, format!("{}\n@compute @workgroup_size(1) fn probe() {{}}", blue.get(file)));
     let update = frames.renderer.set_shader_sources(&blue).expect("a valid edit");
     assert_eq!(update, ShaderUpdate { programs: 1, pipelines: 2 });
-    let tinted = draw_sphere(&gpu, &mut frames, ball, 8, false)[middle];
-    assert!(
-        tinted[2] > tinted[0].saturating_add(100) && tinted[2] > tinted[1].saturating_add(100),
-        "{tinted:?}"
-    );
+    // Check both halves of every tile, including the partial last row and column.
+    let tinted = draw_sphere(&gpu, &mut frames, ball, 8, false);
+    assert_eq!(tinted.len(), (size.0 * size.1) as usize);
+    for (i, pixel) in tinted.iter().enumerate() {
+        assert!(
+            pixel[2] > pixel[0].saturating_add(100) && pixel[2] > pixel[1].saturating_add(100),
+            "pixel {i}: {pixel:?}"
+        );
+    }
 
-    // The old group size still validates as WGSL but covers only half the dispatch.
-    let small = edit("const GROUP_X = 16u;", "const GROUP_X = 8u;");
+    // The previous workgroup shape used the same number of invocations but wrote only one
+    // pixel per invocation. Reject it as well as a smaller group, even though both are valid WGSL.
+    let mut previous = edit("const GROUP_X = 8u;", "const GROUP_X = 16u;");
+    let old_shape = previous.get(file).replace("const GROUP_Y = 16u;", "const GROUP_Y = 8u;");
+    previous.set(file, old_shape);
+    let error = frames.renderer.set_shader_sources(&previous).unwrap_err();
+    assert!(matches!(error, ShaderError::Pipeline { .. }), "{error}");
+    let small = edit("const GROUP_X = 8u;", "const GROUP_X = 4u;");
     let error = frames.renderer.set_shader_sources(&small).unwrap_err();
     assert!(matches!(error, ShaderError::Pipeline { .. }), "{error}");
     assert!(frames.renderer.shader_sources() == &blue, "the incompatible edit replaced the resolve");
@@ -1398,7 +1408,7 @@ fn edited_temporal_shaders_rebuild_its_pipelines() {
     let renamed = edit("fn cs_temporal_resolve(", "fn cs_renamed(");
     let error = frames.renderer.set_shader_sources(&renamed).unwrap_err();
     assert!(matches!(error, ShaderError::Pipeline { .. }), "{error}");
-    assert_eq!(draw_sphere(&gpu, &mut frames, ball, 8, false)[middle], tinted);
+    assert_eq!(draw_sphere(&gpu, &mut frames, ball, 8, false)[middle], tinted[middle]);
 
     // Back to the compiled-in resolve: after a cut on the same jitter phase, the frames repeat
     // the first ones exactly.

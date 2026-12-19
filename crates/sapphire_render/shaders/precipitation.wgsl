@@ -84,6 +84,11 @@ const PRECIPITATION_SHEET_SPACING: f32 = 1.5;
 const PRECIPITATION_SHEET_LENGTH: f32 = 7.0;
 const PRECIPITATION_SHEET_BILLOW: f32 = 14.0;
 const PRECIPITATION_SHEET_CHURN: f32 = 0.04;
+// The billows' weights on the read (0.25) of their two octaves' sums (the second at half the first), and the
+// square root of 2, by which a sine and a cosine of one angle sum to one sine an eighth of a turn on (M6 Y5b).
+const PRECIPITATION_BILLOW_FIRST: f32 = 0.125;
+const PRECIPITATION_BILLOW_SECOND: f32 = 0.0625;
+const PRECIPITATION_SQRT_2: f32 = 1.41421356237310;
 
 // One layer (`precipitation::GpuLayer`, 128 bytes at a 256-byte stride): the draw's uniform.
 struct PrecipitationLayer {
@@ -131,7 +136,8 @@ struct PrecipitationVaryings {
     @builtin(position) clip_position: vec4<f32>,
     // x across the drop, y along it, each -1 to 1.
     @location(0) uv: vec2<f32>,
-    // rgb: its light, fogged; a: its opacity.
+    // rgb: its light, fogged; a: its opacity, or a far sheet's churn (`precipitation_sheet_churn`), whose opacity
+    // is its layer's (M6 Y5b).
     @location(1) color: vec4<f32>,
     // What it draws as; a far sheet's index above the low four bits.
     @location(2) @interpolate(flat) shape: u32,
@@ -196,6 +202,17 @@ fn precipitation_light_shares(kind: u32) -> vec2<f32> {
     return shares;
 }
 
+// The share of far sheet `sheet`'s billows that is the same at every one of its pixels (M6 Y5b): the two octaves'
+// churn through time, the ABC flow's terms that read its third cell, which the vertex stage pays once for the
+// sheet's four corners in place of every pixel of it. 0.25 of `particles_abc_flow`'s x and z summed, of the cells
+// `precipitation_sheet_billows` reads.
+fn precipitation_sheet_churn(sheet: u32) -> f32 {
+    let cell = frame.time.x * PRECIPITATION_SHEET_CHURN + f32(sheet) * 0.37;
+    let twice = cell * 2.0 + STATELESS_OCTAVE_OFFSET.z;
+    return PRECIPITATION_BILLOW_FIRST * sin(PARTICLES_TAU * fract(cell))
+        + PRECIPITATION_BILLOW_SECOND * sin(PARTICLES_TAU * fract(twice));
+}
+
 // Far sheet `sheet` of the layer (M6 Y5), lit as its drops are and fogged at each corner.
 fn precipitation_sheet(vertex: u32, sheet: u32) -> PrecipitationVaryings {
     let layer = precipitation;
@@ -208,7 +225,7 @@ fn precipitation_sheet(vertex: u32, sheet: u32) -> PrecipitationVaryings {
     var out: PrecipitationVaryings;
     out.clip_position = precipitation_clip(world);
     out.uv = corner;
-    out.color = vec4<f32>(fogged_anywhere(light, world, 1.0), layer.storm.z);
+    out.color = vec4<f32>(fogged_anywhere(light, world, 1.0), precipitation_sheet_churn(sheet));
     out.shape = PRECIPITATION_SHEET | (sheet << 4u);
     return out;
 }
@@ -430,75 +447,104 @@ fn vs_precipitation(
 // distance, the same across it, and its scroll and carry are the phases the CPU sums a frame
 // (`layer.phases`, `layer.carries`), so a change of wind or speed never jumps it. The carry is two,
 // cross-faded, each set back while it is faded out, so the pattern is never carried more than a few
-// meters and never shears however long the wind blows.
-fn precipitation_sheet_cover(sheet: u32, uv: vec2<f32>) -> f32 {
+// meters and never shears however long the wind blows. `churn` is the vertex stage's share of the billows
+// (`precipitation_sheet_churn`). Where its fades leave nothing, it reads no pattern (M6 Y5b).
+fn precipitation_sheet_cover(sheet: u32, uv: vec2<f32>, churn: f32) -> f32 {
     let layer = precipitation;
     let place = precipitation_sheet_place(sheet, u32(layer.storm.y));
     let world = precipitation_sheet_point(place, uv);
-    let to = world - view.position.xyz;
-    let radius = max(length(to.xz), 1.0);
-    let ring = PARTICLES_TAU * place.distance;
-    // Turns about the eye, and those each carry has moved the pattern along the ring.
-    let bearing = atan2(to.x, to.z) / PARTICLES_TAU;
-    let tangent = vec2<f32>(to.z, -to.x) / (radius * ring);
-    let falling = world.y + layer.phases.x;
-    // Read back against each carry, so the pattern moves with the wind.
-    let first = precipitation_sheet_pattern(sheet, place, fract(bearing - dot(layer.carries.xy, tangent)), falling);
-    let second = precipitation_sheet_pattern(sheet, place, fract(bearing - dot(layer.carries.zw, tangent)), falling);
-    let pattern = mix(second, first, layer.phases.y);
     let fade = (1.0 - smoothstep(-0.2, 1.0, uv.y)) * saturate(5.0 * (1.0 - abs(uv.x)));
     let over = world.y - shelter_height(precipitation_shelter, layer.shelter, world.xz);
-    return pattern * fade * saturate(over / PRECIPITATION_SHEET_GROUND);
+    // One exit (no per-pixel early return: WARP's JIT, `conventions.md`).
+    var cover = 0.0;
+    if fade > 0.0 && over > 0.0 {
+        let to = world - view.position.xyz;
+        let radius = max(length(to.xz), 1.0);
+        let ring = PARTICLES_TAU * place.distance;
+        // Turns about the eye, and those each carry has moved the pattern along the ring.
+        let bearing = atan2(to.x, to.z) / PARTICLES_TAU;
+        let tangent = vec2<f32>(to.z, -to.x) / (radius * ring);
+        let falling = world.y + layer.phases.x;
+        // Read back against each carry, so the pattern moves with the wind.
+        let first = fract(bearing - dot(layer.carries.xy, tangent));
+        let second = fract(bearing - dot(layer.carries.zw, tangent));
+        var pattern: f32;
+        let kind = layer.counts.x;
+        if kind == PRECIPITATION_RAIN || kind == PRECIPITATION_HAIL {
+            pattern = mix(
+                precipitation_sheet_streaks(sheet, ring, second, falling),
+                precipitation_sheet_streaks(sheet, ring, first, falling),
+                layer.phases.y,
+            );
+        } else {
+            pattern = precipitation_sheet_billows(ring, first, second, falling, churn);
+        }
+        cover = pattern * fade * saturate(over / PRECIPITATION_SHEET_GROUND);
+    }
+    return cover;
 }
 
-// A far sheet's pattern at `turns` about the eye and `falling` meters down its scroll (M6 Y5).
-fn precipitation_sheet_pattern(sheet: u32, place: PrecipitationSheet, turns: f32, falling: f32) -> f32 {
+// A far sheet's streaks at `turns` about the eye and `falling` meters down its scroll (M6 Y5): a whole number of
+// columns around the sheet's `ring`, each a dashed line of its own.
+fn precipitation_sheet_streaks(sheet: u32, ring: f32, turns: f32, falling: f32) -> f32 {
     let layer = precipitation;
-    let ring = PARTICLES_TAU * place.distance;
-    let kind = layer.counts.x;
-    var pattern: f32;
-    if kind == PRECIPITATION_RAIN || kind == PRECIPITATION_HAIL {
-        // Streaks: a whole number of columns around the ring, each a dashed line of its own.
-        let columns = max(round(ring / PRECIPITATION_SHEET_SPACING), 1.0);
-        let u = turns * columns;
-        let column = u32(min(floor(u), columns - 1.0));
-        let key = particles_hash(layer.counts.w ^ particles_hash(column ^ (sheet << 24u)));
-        let across = abs(fract(u) - 0.5 - (particles_unit(key, 0u) - 0.5) * 0.5);
-        let along = fract(falling / PRECIPITATION_SHEET_LENGTH + particles_unit(key, 1u));
-        let dash = smoothstep(0.0, 0.25, along) * (1.0 - smoothstep(0.55, 1.0, along));
-        pattern = 0.5 + 0.5 * saturate(1.0 - 6.0 * across) * dash;
-    } else {
-        // Billows: two octaves of the include's ABC flow, a whole number of cells around the ring.
-        let around = max(round(ring / PRECIPITATION_SHEET_BILLOW), 1.0);
-        let cells = vec3<f32>(
-            turns * around,
-            falling / PRECIPITATION_SHEET_BILLOW,
-            frame.time.x * PRECIPITATION_SHEET_CHURN + f32(sheet) * 0.37,
-        );
-        let flow = particles_abc_flow(cells) + 0.5 * particles_abc_flow(cells * 2.0 + STATELESS_OCTAVE_OFFSET);
-        pattern = saturate(0.6 + 0.25 * (flow.x + flow.z));
-    }
-    return pattern;
+    let columns = max(round(ring / PRECIPITATION_SHEET_SPACING), 1.0);
+    let u = turns * columns;
+    let column = u32(min(floor(u), columns - 1.0));
+    let key = particles_hash(layer.counts.w ^ particles_hash(column ^ (sheet << 24u)));
+    let across = abs(fract(u) - 0.5 - (particles_unit(key, 0u) - 0.5) * 0.5);
+    let along = fract(falling / PRECIPITATION_SHEET_LENGTH + particles_unit(key, 1u));
+    let dash = smoothstep(0.0, 0.25, along) * (1.0 - smoothstep(0.55, 1.0, along));
+    return 0.5 + 0.5 * saturate(1.0 - 6.0 * across) * dash;
 }
 
-// How much of a drop's quad it covers, at its corner coordinates.
-fn precipitation_coverage(in: PrecipitationVaryings) -> f32 {
+// A far sheet's billows at the two carries' turns about the eye, `first` and `second`, `falling` meters down its
+// scroll, cross-faded by the first's weight (M6 Y5): two octaves of the include's ABC flow, a whole number of cells
+// around the sheet's `ring`, read 0.6 plus 0.25 of the flow's x and z. Those two sum a sine of the cells' first and
+// third coordinates and a sine and a cosine of their second each octave, so the flow is the sum of three parts
+// (M6 Y5b): `churn`, the third coordinate's (the time's), the same over the sheet, from the vertex stage; the
+// second's (the fall's), the same for both carries, its sine and cosine one sine; and the first's (the bearing's),
+// the carry's own. Six sines a pixel for both carries, where the flow read whole for each took sixteen.
+fn precipitation_sheet_billows(ring: f32, first: f32, second: f32, falling: f32, churn: f32) -> f32 {
+    let around = max(round(ring / PRECIPITATION_SHEET_BILLOW), 1.0);
+    let down = falling / PRECIPITATION_SHEET_BILLOW;
+    let twice = down * 2.0 + STATELESS_OCTAVE_OFFSET.y;
+    let steady = churn
+        + PRECIPITATION_SQRT_2 * (PRECIPITATION_BILLOW_FIRST * sin(PARTICLES_TAU * (fract(down) + 0.125))
+            + PRECIPITATION_BILLOW_SECOND * sin(PARTICLES_TAU * (fract(twice) + 0.125)));
+    let one = saturate(0.6 + steady + precipitation_sheet_billows_across(first * around));
+    let other = saturate(0.6 + steady + precipitation_sheet_billows_across(second * around));
+    return mix(other, one, precipitation.phases.y);
+}
+
+// The billows' part read at `cell` cells around the ring (`precipitation_sheet_billows`), both octaves'.
+fn precipitation_sheet_billows_across(cell: f32) -> f32 {
+    return PRECIPITATION_BILLOW_FIRST * cos(PARTICLES_TAU * fract(cell))
+        + PRECIPITATION_BILLOW_SECOND * cos(PARTICLES_TAU * fract(cell * 2.0 + STATELESS_OCTAVE_OFFSET.x));
+}
+
+// How much of a drop's quad it covers at its corner coordinates, times its opacity: a far sheet's its layer's,
+// since its varying's alpha carries its churn (M6 Y5b).
+fn precipitation_opacity(in: PrecipitationVaryings) -> f32 {
     let r = in.uv;
-    var coverage = saturate(1.0 - dot(r, r));
-    if in.shape == PRECIPITATION_STREAK {
-        // Thin across, tapering to its ends.
-        coverage = saturate(1.0 - abs(r.x)) * saturate(1.0 - r.y * r.y);
-    }
+    var opacity: f32;
     if PRECIPITATION_STORM && (in.shape & 15u) == PRECIPITATION_SHEET {
-        coverage = precipitation_sheet_cover(in.shape >> 4u, r);
+        opacity = precipitation_sheet_cover(in.shape >> 4u, r, in.color.a) * precipitation.storm.z;
+    } else {
+        var coverage = saturate(1.0 - dot(r, r));
+        if in.shape == PRECIPITATION_STREAK {
+            // Thin across, tapering to its ends.
+            coverage = saturate(1.0 - abs(r.x)) * saturate(1.0 - r.y * r.y);
+        }
+        opacity = coverage * in.color.a;
     }
-    return coverage;
+    return opacity;
 }
 
 // In the main pass, whose depth test has hidden it behind the scene's surfaces.
 @fragment
 fn fs_precipitation(in: PrecipitationVaryings) -> @location(0) vec4<f32> {
-    let alpha = precipitation_coverage(in) * in.color.a;
+    let alpha = precipitation_opacity(in);
     return vec4<f32>(in.color.rgb * alpha, alpha);
 }
 
@@ -530,7 +576,7 @@ fn precipitation_resolved(in: PrecipitationVaryings) -> vec4<f32> {
         // Behind the scene: no pattern to pay for.
         discard;
     }
-    let alpha = precipitation_coverage(in) * in.color.a * fade;
+    let alpha = precipitation_opacity(in) * fade;
     return vec4<f32>(in.color.rgb * alpha, alpha);
 }
 

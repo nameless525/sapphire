@@ -51,27 +51,32 @@ impl Read<'_> {
 /// What `path` holds in `model`.
 pub(super) fn read<'m>(path: &ParsedPath, model: &'m dyn PartialReflect) -> Read<'m> {
     let Ok(value) = path.reflect_element(model) else { return Read::Absent };
-    macro_rules! numbers {
-        ($variant:ident as $wide:ty: $($number:ty),*) => {
-            $(if let Some(&number) = value.try_downcast_ref::<$number>() {
-                return Read::$variant(number as $wide);
-            })*
-        };
-    }
-    numbers!(Float as f64: f32, f64);
-    numbers!(Integer as i64: i32, u32, i64, isize, u8, i8, u16, i16);
-    numbers!(Unsigned as u64: u64, usize);
-    if let Some(&ch) = value.try_downcast_ref::<char>() {
-        return Read::Character(ch);
-    }
-    if let Some(&flag) = value.try_downcast_ref::<bool>() {
-        return Read::Bool(flag);
-    }
-    if let Some(text) = value.try_downcast_ref::<String>() {
-        return Read::Text(text);
-    }
-    if let Some(&text) = value.try_downcast_ref::<&'static str>() {
-        return Read::Text(text);
+    // Unwrap reflection once per binding. Probing each type through PartialReflect repeats
+    // both virtual calls for every candidate, even on a frame where no values change.
+    if let Some(reflected) = value.try_as_reflect() {
+        let value = reflected.as_any();
+        macro_rules! numbers {
+            ($variant:ident as $wide:ty: $($number:ty),*) => {
+                $(if let Some(&number) = value.downcast_ref::<$number>() {
+                    return Read::$variant(number as $wide);
+                })*
+            };
+        }
+        numbers!(Float as f64: f32, f64);
+        if let Some(&flag) = value.downcast_ref::<bool>() {
+            return Read::Bool(flag);
+        }
+        if let Some(text) = value.downcast_ref::<String>() {
+            return Read::Text(text);
+        }
+        if let Some(&text) = value.downcast_ref::<&'static str>() {
+            return Read::Text(text);
+        }
+        if let Some(&ch) = value.downcast_ref::<char>() {
+            return Read::Character(ch);
+        }
+        numbers!(Integer as i64: i32, u32, i64, isize, u8, i8, u16, i16);
+        numbers!(Unsigned as u64: u64, usize);
     }
     if let ReflectRef::Enum(variant) = value.reflect_ref() {
         return Read::Text(variant.variant_name());

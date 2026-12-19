@@ -223,13 +223,10 @@ struct Garment {
     vertices: Vec<Vec3>,
     /// Per axis, each cell's depth range.
     grids: [Vec<Interval>; 3],
-    /// Per axis, the refit each tile of [`TILE`] by [`TILE`] cells was last rastered for, and read for.
-    tiles: [Vec<u32>; 3],
-    read: [Vec<u32>; 3],
-    /// Per axis, the tiles read since it last refit, which it rasters as it next does.
-    reading: [Vec<usize>; 3],
-    /// Per axis, how many times it has refit: a cell rastered for an earlier refit is stale.
-    refits: [u32; 3],
+    /// One bit per tile in each row. The first mask tracks rastered tiles this refit,
+    /// the second those read by the strands and worth rastering on the next refit.
+    tiles: [[u16; TILES]; 3],
+    read: [[u16; TILES]; 3],
     /// Per axis, whether the garment has posed since it last refit ([`ClearanceMeasures::stale_reads`]).
     posed: [bool; 3],
     min: Vec3,
@@ -247,6 +244,7 @@ struct RasterNode {
 /// The side of a tile of a garment's grid, in cells, which rasters as one.
 const TILE: usize = 8;
 const TILES: usize = GRID / TILE;
+const _: () = assert!(GRID.is_multiple_of(TILE) && TILES <= u16::BITS as usize);
 
 /// The cell along a grid's axis that `x` falls in, clamped to the grid.
 fn cell_index(x: f32) -> usize {
@@ -310,10 +308,8 @@ impl Garment {
             nodes,
             vertices: vec![Vec3::ZERO; rest.len()],
             grids: std::array::from_fn(|_| vec![Interval::EMPTY; GRID * GRID]),
-            tiles: std::array::from_fn(|_| vec![0; TILES * TILES]),
-            read: std::array::from_fn(|_| vec![0; TILES * TILES]),
-            reading: std::array::from_fn(|_| Vec::with_capacity(TILES * TILES)),
-            refits: [0; 3],
+            tiles: [[0; TILES]; 3],
+            read: [[0; TILES]; 3],
             posed: [false; 3],
             min: Vec3::ZERO,
             max: Vec3::ZERO,
@@ -381,34 +377,36 @@ impl Garment {
     /// A fractional draw can query a cut's garment before every axis is scheduled.
     /// Let those reads raster the new pose lazily, preserving the scheduled whole refit.
     fn invalidate(&mut self) {
-        for (generation, reading) in self.refits.iter_mut().zip(&mut self.reading) {
-            *generation = generation.wrapping_add(1);
-            reading.clear();
-        }
+        self.tiles = [[0; TILES]; 3];
+        self.read = [[0; TILES]; 3];
     }
 
     /// Refits `axis` to where the garment was last posed, rastering every tile the garment reaches if
     /// `whole`, or else the tiles read since it last refit: the others raster as they're read.
     fn refit_axis(&mut self, axis: usize, whole: bool) {
         self.posed[axis] = false;
-        self.refits[axis] = self.refits[axis].wrapping_add(1);
-        let mut reading = std::mem::take(&mut self.reading[axis]);
+        let reading = std::mem::take(&mut self.read[axis]);
         if whole {
+            self.tiles[axis].fill(0);
             self.raster_whole(axis);
         } else {
-            for &tile in &reading {
-                self.raster(axis, tile % TILES * TILE, tile / TILES * TILE);
-                self.tiles[axis][tile] = self.refits[axis];
+            for (y, mut row) in reading.into_iter().enumerate() {
+                while row != 0 {
+                    self.raster(axis, row.trailing_zeros() as usize * TILE, y * TILE);
+                    row &= row - 1;
+                }
             }
+            self.tiles[axis] = reading;
         }
-        reading.clear();
-        self.reading[axis] = reading;
     }
 
     /// Rasters across `axis` every tile the garment reaches, from every triangle at once: the tiles
     /// past it are rastered if they're read.
     fn raster_whole(&mut self, axis: usize) {
-        let Self { triangles, vertices, grids, tiles, refits, min, max, .. } = self;
+        let Self { triangles, vertices, grids, tiles, min, max, .. } = self;
+        if vertices.is_empty() {
+            return;
+        }
         let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
         let xs = (cell_index(min[u]) / TILE, cell_index(max[u]) / TILE);
         let ys = (cell_index(min[v]) / TILE, cell_index(max[v]) / TILE);
@@ -423,22 +421,19 @@ impl Garment {
                 ((cell_index(low[u]), cell_index(high[u])), (cell_index(low[v]), cell_index(high[v])));
             cover(grid, axis, [a, b, c], cells);
         }
-        for y in ys.0..=ys.1 {
-            tiles[axis][y * TILES + xs.0..=y * TILES + xs.1].fill(refits[axis]);
-        }
+        let row = (xs.0..=xs.1).fold(0, |row, x| row | 1 << x);
+        tiles[axis][ys.0..=ys.1].fill(row);
     }
 
     /// The depth range of cell `x`, `y` across `axis`, its tile rastered if it hasn't been since the
     /// axis refit.
     fn cell(&mut self, axis: usize, x: usize, y: usize) -> Interval {
-        let tile = (y / TILE) * TILES + x / TILE;
-        if self.read[axis][tile] != self.refits[axis] {
-            self.read[axis][tile] = self.refits[axis];
-            self.reading[axis].push(tile);
-        }
-        if self.tiles[axis][tile] != self.refits[axis] {
-            self.raster(axis, x / TILE * TILE, y / TILE * TILE);
-            self.tiles[axis][tile] = self.refits[axis];
+        let row = y / TILE;
+        let bit = 1 << (x / TILE);
+        self.read[axis][row] |= bit;
+        if self.tiles[axis][row] & bit == 0 {
+            self.raster(axis, x / TILE * TILE, row * TILE);
+            self.tiles[axis][row] |= bit;
         }
         self.grids[axis][y * GRID + x]
     }
@@ -1371,6 +1366,8 @@ impl Clearance {
         // This one's garment has no envelope yet, so its next update begins an interval (or, settled by
         // solving, solves every part), the garment's motion measured from where the old one last posed it.
         self.last = None;
+        self.garment.invalidate();
+        self.ahead_garment.invalidate();
         self.posed_shirt.copy_from_slice(&old.posed_shirt);
         self.posed_limbs.copy_from_slice(&old.posed_limbs);
         for (new, old) in self.strands.iter_mut().zip(&old.strands) {
@@ -2377,6 +2374,36 @@ mod tests {
         assert_eq!(garment.depth(b, 0.0, &mut ClearanceMeasures::default()), 0.0);
         assert!(garment.depth(a.lerp(b, 0.5), 0.0, &mut ClearanceMeasures::default()) > 0.05);
         assert_eq!(garment.depth(Vec3::Y * 0.12, 0.0, &mut ClearanceMeasures::default()), 0.0);
+    }
+
+    #[test]
+    fn a_whole_refit_of_an_empty_garment_leaves_no_tiles_ready() {
+        let mut garment = Garment::new(&[], &[]);
+        garment.bound(&[]);
+        garment.refit_axis(0, true);
+        assert_eq!(garment.tiles[0], [0; TILES]);
+        assert_eq!(garment.cell(0, 0, 0), Interval::EMPTY);
+    }
+
+    #[test]
+    fn continuing_motion_reads_the_new_pose_even_before_a_pending_axis_refits() {
+        let (_, mut old) = twelve_strands();
+        old.has_history = true;
+        let triangle = [Vec3::new(-0.1, -0.1, 0.0), Vec3::new(0.1, -0.1, 0.0), Vec3::Y * 0.1];
+        let mid = cell_index(0.0);
+        for reused in [false, true] {
+            let (_, mut next) = twelve_strands();
+            next.garment = Garment::new(&triangle, &[[0, 1, 2]]);
+            if reused {
+                next.garment.refit(&triangle);
+                assert_eq!(next.garment.cell(2, mid, mid).lo, 0.0);
+                next.reset();
+            }
+            next.continue_from(&old);
+            assert!(next.has_history);
+            next.garment.bound(&triangle.map(|p| p + Vec3::Z * 0.03));
+            assert_eq!(next.garment.cell(2, mid, mid).lo, 0.03);
+        }
     }
 
     /// An axis rasters by tiles as they're read, or whole as it refits, and either way must leave every

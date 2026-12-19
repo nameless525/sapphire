@@ -567,6 +567,10 @@ pub(crate) struct Options {
     /// (`sapphire_stage::foliage::wind_volumes`, M6 Y1); none without it. Foliage takes them where
     /// the tier's `local_air` says, or `--local-air`.
     pub wind_volumes: usize,
+    /// `--wind-volumes-follow`: those volumes ride on the camera, about the ground under it, so a walk's nearest
+    /// plants stand in them every frame (M6 Y1c, `Scene::set_wind_volumes_follow`): the `wind-volumes` probe's
+    /// worst arm. Any build.
+    pub wind_volumes_follow: bool,
     /// `--local-air off|vertex|root`: whether and where foliage sways in the wind field's local air
     /// (`FoliageSettings::local_air`), instead of the tier's.
     pub local_air: Option<LocalAir>,
@@ -1557,6 +1561,7 @@ impl Options {
             scene.set_wind(wind);
         }
         scene.set_wind_volumes(&foliage::wind_volumes(self.wind_volumes));
+        scene.set_wind_volumes_follow(self.wind_volumes_follow);
         scene.set_fog_volume_arm(self.fog_volumes);
         scene.set_darkness(!self.darkness_off);
         scene.set_cloud_cover(self.cloud_cover);
@@ -2379,6 +2384,7 @@ impl Options {
                     }
                     options.wind_volumes = count;
                 }
+                "--wind-volumes-follow" => options.wind_volumes_follow = true,
                 "--local-air" => {
                     options.local_air = Some(match value("--local-air")?.as_str() {
                         "off" => LocalAir::Off,
@@ -6352,6 +6358,8 @@ mod tests {
         assert!(parse(&["--wind", "NaN"]).is_err());
         assert_eq!(defaults.wind_volumes, 0, "no local air without the switch");
         assert_eq!(parse(&["--wind-volumes", "8"]).unwrap().0.wind_volumes, 8);
+        assert!(!defaults.wind_volumes_follow, "the volumes stand at the grove");
+        assert!(parse(&["--wind-volumes", "8", "--wind-volumes-follow"]).unwrap().0.wind_volumes_follow);
         assert!(parse(&["--wind-volumes", "9"]).is_err(), "the field holds 8");
         assert!(parse(&["--wind-volumes", "-1"]).is_err());
         let local_air = |args: &[&str]| {

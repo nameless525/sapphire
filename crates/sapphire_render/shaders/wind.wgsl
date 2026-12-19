@@ -131,6 +131,50 @@ fn wind_local(state: WindState, first: u32, position: vec3<f32>) -> vec3<f32> {
     return air;
 }
 
+// Every volume, as a reader's mask of the volumes it may be reached by (`wind_held`): a reader that can't
+// tell asks every one. A mask is a byte, a bit a volume: `foliage::WindPush` asserts at compile time that
+// MAX_WIND_VOLUMES fits it.
+const WIND_EVERY_VOLUME: u32 = 0xffu;
+
+// Which of `state`'s live volumes, of those `mask` names (bit `i` the volume at `first + i`), may reach
+// `position`: each whose sphere holds it, its radius taken a ten-thousandth wider, so every volume whose
+// smoothstep gives it any air at all is named (M6 Y1c). A volume left out gives `wind_local` exactly
+// nothing there, so `wind_local_of` over the held ones sums the same air.
+fn wind_held(state: WindState, first: u32, position: vec3<f32>, mask: u32) -> u32 {
+    let count = min(u32(state.time.w), min(WIND_VOLUMES, MAX_WIND_VOLUMES));
+    var bits = mask & ((1u << count) - 1u);
+    var held = 0u;
+    // One turn a named volume, at most MAX_WIND_VOLUMES (`shaders::every_loop_ends`).
+    for (var n = 0u; n < MAX_WIND_VOLUMES; n++) {
+        if bits == 0u {
+            break;
+        }
+        let i = firstTrailingBit(bits);
+        bits &= bits - 1u;
+        let volume = wind.volumes[first + i].center;
+        let r = position - volume.xyz;
+        if dot(r, r) <= volume.w * volume.w * 1.0001 {
+            held |= 1u << i;
+        }
+    }
+    return held;
+}
+
+// `wind_local` over only the volumes `held` names (`wind_held`), in the same order: turbulence, then each.
+fn wind_local_of(state: WindState, first: u32, position: vec3<f32>, held: u32) -> vec3<f32> {
+    var air = wind_turbulence(state, position);
+    var bits = held;
+    for (var n = 0u; n < MAX_WIND_VOLUMES; n++) {
+        if bits == 0u {
+            break;
+        }
+        let i = firstTrailingBit(bits);
+        bits &= bits - 1u;
+        air += wind_volume_air(wind.volumes[first + i], position);
+    }
+    return air;
+}
+
 // The air's velocity at `position`: the global wind's direction times its gusted strength, and the
 // air beyond it.
 fn wind_air(state: WindState, first: u32, position: vec3<f32>) -> vec3<f32> {

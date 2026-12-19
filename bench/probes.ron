@@ -2098,7 +2098,7 @@
                     (name: "eight", args: ["--wind-volumes", "8"]),
                 ],
                 rows: ["gpu frame", "gpu main", "gpu shadows", "field draws"],
-                settles: ["Y1"],
+                settles: ["Y1", "Y1c"],
                 seen: [(row: "field draws", least: 46)],
             ),
 
@@ -4649,6 +4649,30 @@
                     (row: "fog volumes drawn", arm: Some("tier"), least: 4),
                     (row: "beams drawn", arm: Some("tier"), least: 4),
                 ],
+            ),
+            // Y1c: Y1's eight sample volumes riding on the camera (`--wind-volumes-follow`, about the ground under it),
+            // so the forest walk's nearest plants stand in them every frame, against none: Y1's kill line where the
+            // volumes reach the foliage drawn nearest, the worst place for them. `wind-volumes` (the eight at the
+            // grove, which the walk leaves behind) is read at Y1c's base and head; this run only at the head and
+            // after, whose sandbox has the flag. The kill line: over 0.05 ms on Desktop-High's foliage with 8
+            // volumes, read as `gpu main` and as `gpu frame`.
+            (
+                name: "wind-volumes-follow",
+                about: "the forest walked into with none of the wind field's local volumes and with its most, 8, riding on the camera",
+                args: [
+                    "--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off", "--zone-walk",
+                    "forest",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Gpu, Counts],
+                variants: [
+                    (name: "none", args: ["--wind-volumes", "0"]),
+                    (name: "follow", args: ["--wind-volumes", "8", "--wind-volumes-follow"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu prepasses", "gpu depth only", "gpu shadows", "field draws"],
+                settles: ["Y1c"],
+                seen: [(row: "field draws", least: 46)],
             ),
         ],
     ),

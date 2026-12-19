@@ -1022,7 +1022,13 @@ impl Scene {
             #[cfg(feature = "samples")]
             foliage_view: None,
             wind: Wind::default(),
-            wind_volumes: WindCandidates { list: Vec::new(), zone: 0, cap: usize::MAX },
+            wind_volumes: WindCandidates {
+                list: Vec::new(),
+                zone: 0,
+                cap: usize::MAX,
+                follow: false,
+                riding: Vec::new(),
+            },
             fog_volumes: FogVolumeCount {
                 tier: sapphire_render::FOG_VOLUME_SLOTS,
                 lifts: sapphire_render::FOG_LIFT_SLOTS,
@@ -2032,6 +2038,13 @@ impl Scene {
     /// volumes stay as they are.
     pub fn set_wind_volumes(&mut self, volumes: &[WindVolume]) {
         self.wind_volumes.set_app(volumes);
+    }
+
+    /// Whether the app's wind volumes ride on the eye (M6 Y1c): each frame they stand as set about the world's
+    /// origin, moved to the ground under the camera, so a bench walks with them over the plants nearest it, as a
+    /// burst at the player blows. A bench's switch (the sandbox's `--wind-volumes-follow`); off by default.
+    pub fn set_wind_volumes_follow(&mut self, follow: bool) {
+        self.wind_volumes.follow = follow;
     }
 
     /// The wind field's candidates this frame (M6 Y1b): the zone's volumes, by ascending ID, then the app's.
@@ -4305,7 +4318,7 @@ impl Scene {
         let (probe_hours, reflection_hours) = (&self.probe_hours, &self.reflection_hours);
         let (zone_air, zone_origin) = (&self.zone_air, self.zone.as_ref().map_or(0.0, |zone| -zone.stand.y));
         let zone_stand = self.zone.as_ref().map_or(Vec3::ZERO, |zone| zone.stand);
-        let (wind_volumes, wind_cap) = (&self.wind_volumes.list, self.wind_volumes.cap);
+        let wind_volumes = &mut self.wind_volumes;
         let (placed_fog, fog_count) = (&self.zone_air.fog_volumes, &mut self.fog_volumes);
         let dark_off = self.dark.carried.off;
         let vfx = &mut self.vfx;
@@ -4461,7 +4474,8 @@ impl Scene {
             packet.wind = WindField::new(wind);
             // The weather's wind over the zone's, before its volumes over both.
             weather_frame.wind_over(&mut packet.wind);
-            packet.wind.choose(wind_volumes, probe, wind_cap);
+            let wind_cap = wind_volumes.cap;
+            packet.wind.choose(wind_volumes.around(probe), probe, wind_cap);
             // The world's own effects after combat's, each culled by its own bounds, and then what the show's
             // settings take out of both (M6 N9). They all drift in the field's wind at the eye, the one wind (M6
             // V9): the ambient motes and the placed effects alike.
@@ -5085,6 +5099,10 @@ struct WindCandidates {
     /// How many the field takes: the tier's CPU readers' (`wind.cpu_volumes`), every one until a stage follows its
     /// renderer.
     cap: usize,
+    /// Whether the app's volumes ride on the eye (M6 Y1c, a bench's switch, [`Scene::set_wind_volumes_follow`]),
+    /// and the frame's list with them moved there.
+    follow: bool,
+    riding: Vec<WindVolume>,
 }
 
 impl WindCandidates {
@@ -5099,7 +5117,27 @@ impl WindCandidates {
         self.list.truncate(self.zone);
         self.list.extend_from_slice(volumes);
     }
+
+    /// The frame's candidates for an eye at `eye`: the list, or with [`Self::follow`] the app's moved from the
+    /// world's origin to under the eye, by [`FOLLOW_EYE_HEIGHT`], the zone's as they are. Allocates nothing once
+    /// the list has been ridden.
+    fn around(&mut self, eye: Vec3) -> &[WindVolume] {
+        if !self.follow {
+            return &self.list;
+        }
+        let under = eye - Vec3::Y * FOLLOW_EYE_HEIGHT;
+        self.riding.clear();
+        self.riding.extend_from_slice(&self.list);
+        for volume in &mut self.riding[self.zone..] {
+            volume.center += under;
+        }
+        &self.riding
+    }
 }
+
+/// How far above the ground a following eye stands, in metres, so the app's volumes laid about the world's origin
+/// (the grove's, `foliage::wind_volumes`) ride about the ground under it (M6 Y1c).
+const FOLLOW_EYE_HEIGHT: f32 = 1.6;
 
 /// Darkness and the carried light's state (M6 V3, the [`darkness`](crate::darkness) module).
 struct Dark {
@@ -7860,6 +7898,27 @@ mod tests {
         scene.end_frame();
         assert_eq!(taken.len(), samples.len(), "every one, with the field's room for all");
         assert_eq!(resolved_bits(&taken), resolved_bits(&samples), "and the frame's field");
+    }
+
+    /// The app's volumes ride on the eye when a bench asks (M6 Y1c): the frame's field takes them moved from about the
+    /// world's origin to the ground under the camera, the zone's where they stand, and the candidates stay as set.
+    #[test]
+    fn the_apps_wind_volumes_ride_on_the_eye_when_asked() {
+        let mut scene = scene();
+        let eye = scene.ecs.world().resource::<OrbitCamera>().eye();
+        let draught = WindVolume::directional(Vec3::new(1.0, 0.5, -2.0), 3.0, Vec3::X);
+        scene.set_wind_volumes(&[draught]);
+        scene.set_wind_volumes_follow(true);
+        let packet = scene.frame_packet(1.0, Some((1920, 1080)), &mut ());
+        let taken = packet.wind.volumes().to_vec();
+        scene.end_frame();
+        let under = eye - Vec3::Y * FOLLOW_EYE_HEIGHT;
+        assert_eq!(taken, [WindVolume { center: draught.center + under, ..draught }]);
+        assert_eq!(scene.wind_candidates(), [draught], "the candidates as set");
+        scene.set_wind_volumes_follow(false);
+        let packet = scene.frame_packet(1.0, Some((1920, 1080)), &mut ());
+        assert_eq!(packet.wind.volumes(), [draught], "and back where they stand");
+        scene.end_frame();
     }
 
     /// The zone's volumes and the app's share the field's one list (M6 Y1b): the zone's first, each half replaced

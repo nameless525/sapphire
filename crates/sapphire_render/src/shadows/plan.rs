@@ -43,9 +43,10 @@ const TRADE_BAND: f32 = 0.25;
 /// light, so a caster only beginning to fall on a receiver ranks behind every whole one.
 const UNSURE_RANK: f32 = 1.0e4;
 
-/// How far the frame's wind can carry a mesh's vertices past its cooked bounds, in meters:
-/// foliage's margin (`foliage::WindPush::margin`), 0 for every other mesh.
-pub(crate) type WindMargin<'a> = dyn Fn(&MeshRecord) -> f32 + 'a;
+/// How far the frame's wind can carry a mesh's vertices past its cooked bounds, in meters, where the sphere given
+/// holds every point its plant samples the local air at (its world bounds and its root): foliage's margin
+/// (`foliage::WindPush::margin`, padded by the volumes meeting it, M6 Y1c), 0 for every other mesh.
+pub(crate) type WindMargin<'a> = dyn Fn(&MeshRecord, &Sphere) -> f32 + 'a;
 
 /// What each instance slot casts into this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -847,7 +848,8 @@ impl ShadowPlan {
                             // Foliage reaches past its cooked bounds by as far as the wind
                             // carries it (M1 W6), in world meters whatever the transform.
                             let mut sphere = record.bounds.transformed(transform);
-                            let margin = wind_margin(record);
+                            let root = Sphere { center: transform.w_axis.truncate(), radius: 0.0 };
+                            let margin = wind_margin(record, &sphere.union(root));
                             sphere.radius += margin;
                             windy = margin > 0.0;
                             Some(sphere)
@@ -1497,7 +1499,7 @@ mod tests {
             packet,
             slots,
             &meshes,
-            &|_| wind,
+            &|_, _| wind,
             &list_of_draws,
             list.table(),
             (4096, 2048),
@@ -1536,7 +1538,7 @@ mod tests {
             &packet,
             &slots,
             &meshes,
-            &|_| 0.0,
+            &|_, _| 0.0,
             &list,
             characters.table(),
             (4096, 2048),
@@ -1549,7 +1551,7 @@ mod tests {
             &packet,
             &slots,
             &meshes,
-            &|_| 0.0,
+            &|_, _| 0.0,
             &list,
             characters.table(),
             (4096, 2048),
@@ -1563,7 +1565,7 @@ mod tests {
             &packet,
             &slots,
             &meshes,
-            &|_| 0.0,
+            &|_, _| 0.0,
             &list,
             characters.table(),
             (4096, 2048),
@@ -1794,7 +1796,7 @@ mod tests {
                 &packet(Vec::new()),
                 &slots,
                 &meshes(),
-                &|_| margin,
+                &|_, _| margin,
                 &DrawList::default(),
                 CharacterList::default().table(),
                 (4096, 2048),
@@ -3148,7 +3150,7 @@ mod tests {
                 &packet,
                 &slots,
                 &meshes,
-                &|_| 0.0,
+                &|_, _| 0.0,
                 &list,
                 characters.table(),
                 (4096, 2048),
@@ -3219,7 +3221,7 @@ mod tests {
                 &packet,
                 &slots,
                 meshes,
-                &|_| 0.0,
+                &|_, _| 0.0,
                 &list,
                 table,
                 (4096, 2048),

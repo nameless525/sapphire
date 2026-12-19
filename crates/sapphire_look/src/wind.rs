@@ -278,8 +278,9 @@ impl WindField {
 
     /// How fast the air beyond the global wind can be anywhere for a reader that takes `cap`
     /// volumes: turbulence's most and the reach of the first `cap` that resolve, as the samplers
-    /// take them ([`ResolvedWind::local`]). Foliage's culling pads its bounds by it on tiers that
-    /// draw local air.
+    /// take them ([`ResolvedWind::local`]): the bound for a point every volume may reach. Foliage's
+    /// culling padded every plant by it until M6 Y1c, which pads each by only the volumes that reach it
+    /// (`sapphire_render`'s `WindPush`), so this is that bound's reference.
     #[must_use]
     pub fn local_reach(&self, cap: usize) -> f32 {
         let state = WindState::new(&self.global, 0.0);

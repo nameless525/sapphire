@@ -29,6 +29,7 @@ use crate::ambient::{
     Ambient, AmbientOcclusion, AmbientStats, GtaoInputs, ReflectionProbesHandle, ReflectionSettings,
 };
 use crate::beams::{BeamDraw, BeamSettings, BeamStats, PipelineKey as BeamKey};
+use crate::bounds::Sphere;
 use crate::buffer;
 use crate::character_prepass::{CharacterPrepassStats, CharacterPrepassTargets};
 use crate::characters::Characters;
@@ -2702,7 +2703,7 @@ impl Renderer {
             list: self.scene.draw_list(),
             slots: self.scene.slots(),
             meshes: self.meshes.records(),
-            margin: |record: &MeshRecord| wind_margin(materials, record, wind),
+            margin: |record: &MeshRecord, region: &Sphere| wind_margin(materials, record, wind, region),
             reach: self.outlines.reach(),
             stands,
             views,
@@ -4695,14 +4696,16 @@ impl Renderer {
             fresh,
         );
         let materials = &self.materials;
-        let push = WindPush::new(&packet.wind, &self.settings);
-        let margin = |record: &MeshRecord| wind_margin(materials, record, &push);
+        let push =
+            WindPush::new(&packet.wind, &self.settings).with_previous(self.wind.last_drawn(), &self.settings);
+        let margin = |record: &MeshRecord, region: &Sphere| wind_margin(materials, record, &push, region);
+        let air = |record: &MeshRecord| wind_air(materials, record);
         let least_texels =
             if self.settings.view_culling.thresholds() { self.settings.culling.least_texels } else { 0.0 };
         // What the foliage field casts (M6 G2a), which the cascades and the spot tiles (M6 G2d) keep their maps by.
         let field_settings = self.settings.foliage_field;
         let spots = self.shadows.chosen_spots().filter(|_| field_settings.spot_casters);
-        let field = self.field.casters(field_settings.enabled, &self.meshes, &margin, spots);
+        let field = self.field.casters(field_settings.enabled, &self.meshes, (&air, &push), spots);
         self.shadows.prepare(
             packet,
             self.scene.slots(),
@@ -7348,7 +7351,7 @@ impl Renderer {
             self.field.build_pipelines(device, pipelines, meshes);
         }
         let materials = &self.materials;
-        let margin = |record: &MeshRecord| wind_margin(materials, record, push);
+        let air = |record: &MeshRecord| wind_air(materials, record);
         let view = packet.main_view();
         let inputs = FieldFrameInputs {
             meshes: &self.meshes,
@@ -7358,7 +7361,8 @@ impl Renderer {
             time: packet.time_seconds,
             settings,
             preview: self.field_preview,
-            margin: &margin,
+            air: &air,
+            push,
             cascades: self.shadows.drawn_fits(),
             kept: self.shadows.kept_fits(),
             cascade_starts: self.shadows.slice_starts(),
@@ -8457,17 +8461,28 @@ fn draw_main<'p>(
 /// How far `wind` carries foliage mesh `record` past its bounds: its materials' reach
 /// (`foliage::WindPush::margin`), 0 for every other mesh. Shadow casters' culling and the main view's
 /// grow foliage's bounds by it.
-fn wind_margin(materials: &Materials, record: &MeshRecord, wind: &WindPush) -> f32 {
+///
+/// `region` holds every point the mesh's plant samples the local air at (its world bounds and its root): only the
+/// volumes meeting it pad it (M6 Y1c).
+fn wind_margin(materials: &Materials, record: &MeshRecord, wind: &WindPush, region: &Sphere) -> f32 {
     if record.foliage.is_none() {
         return 0.0;
     }
-    let reach = record
+    wind.margin(wind_air(materials, record), wind.held(region))
+}
+
+/// How far foliage mesh `record`'s materials reach at unit wind (`foliage::wind_reach`), 0 for every other mesh:
+/// what its margin multiplies.
+fn wind_air(materials: &Materials, record: &MeshRecord) -> f32 {
+    if record.foliage.is_none() {
+        return 0.0;
+    }
+    record
         .slots
         .iter()
         .filter_map(|slot| materials.foliage_wind(slot.material.handle))
         .map(foliage::wind_reach)
-        .fold(0.0, f32::max);
-    wind.margin(reach)
+        .fold(0.0, f32::max)
 }
 
 /// Checks a material a mesh embeds, before anything is uploaded: valid, of a family meshes draw

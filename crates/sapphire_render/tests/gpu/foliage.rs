@@ -598,7 +598,8 @@ fn wind_moves_cards_in_every_pass_and_their_velocity_follows() {
     // A level card 2 m above its plant's root, swaying as a whole (sway weight 1), seen from above
     // with the sun overhead. Without gusts the wind moves every vertex alike; so does a draught
     // (M6 Y1) wide enough to blow the whole card at its full speed, across the wind, on a tier
-    // that takes local air.
+    // that takes local air, at each vertex or at the plant's root (M6 Y1c, which samples only the
+    // volumes holding the root).
     let response = WindResponse { sway: 0.4, ..STILL };
     let data =
         stored(FoliageVertex { sway: 1.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0, hang: 0.0 });
@@ -606,9 +607,12 @@ fn wind_moves_cards_in_every_pass_and_their_velocity_follows() {
     let mut draught = breeze;
     draught.push(WindVolume::directional(Vec3::new(0.0, 2.0, 0.0), 10.0, Vec3::Z * 1.5).with_falloff(0.25));
     let (start, end) = (10.0, 10.4);
-    for (levels, local_air, wind) in
-        [(3, LocalAir::Off, breeze), (0, LocalAir::Off, breeze), (3, LocalAir::Vertex, draught)]
-    {
+    for (levels, local_air, wind) in [
+        (3, LocalAir::Off, breeze),
+        (0, LocalAir::Off, breeze),
+        (3, LocalAir::Vertex, draught),
+        (3, LocalAir::Root, draught),
+    ] {
         let foliage = FoliageSettings { wind_levels: levels, local_air, ..FoliageSettings::default() };
         let settings = RenderSettings {
             msaa: Msaa::Off,
@@ -654,7 +658,7 @@ fn wind_moves_cards_in_every_pass_and_their_velocity_follows() {
         } else {
             assert!(now.x > 0.05 && now.distance(before) > 0.04, "a breeze moves it: {before} to {now}");
         }
-        if local_air == LocalAir::Vertex {
+        if local_air != LocalAir::Off {
             assert!(now.z > 0.05, "the draught blows it across the wind: {now}");
         } else {
             assert_eq!(now.z, 0.0, "the breeze alone moves it downwind: {now}");

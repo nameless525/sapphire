@@ -125,10 +125,11 @@ use bevy_reflect::Reflect;
 use glam::Vec3;
 use sapphire_assets::material::Wind as WindResponse;
 use sapphire_assets::mesh::{FoliageVertex, HANG_SPAN};
-use sapphire_look::wind::{WindState, cycles, fract};
+use sapphire_look::wind::{MAX_WIND_VOLUMES, ResolvedWind, WindState, WindVolumeState, cycles, fract};
 use sapphire_rhi::wgpu;
 use serde::{Deserialize, Serialize};
 
+use crate::bounds::Sphere;
 use crate::pipelines::Coverage;
 use crate::wind::WindSettings;
 use crate::{RenderSettings, WindField};
@@ -251,7 +252,9 @@ pub enum LocalAir {
     Vertex,
     /// Once a plant, at its root, so a whole plant leans alike: the Y1 row's fallback if its
     /// volumes cost too much. Each vertex still runs the sampler, so this alone saves no GPU time:
-    /// it is the picture a sample taken once a plant, outside the vertex stage, would draw.
+    /// it is the picture a sample taken once a plant, outside the vertex stage, would draw. M6 Y1c
+    /// tried it as the tiers' and ruled it out: it counted and drew no less than `Vertex`, and moved
+    /// the weather's turbulence to lean whole plants.
     Root,
 }
 
@@ -434,34 +437,166 @@ pub(crate) fn wind_reach(response: [f32; 4]) -> f32 {
     DROOP * (sway * (LEAN + SWING) + bend * BOB + flutter * WANDER)
 }
 
+// A volume's place in the masks is a bit of a byte: `WindPush::held`'s `u8`, and each byte of `held_box`'s
+// `u16` and of `FieldDrawBlock::air` (`foliage.wgsl`'s `& 0xffu` and `>> 8u`). More volumes than a byte holds
+// would drop the rest from the masks: the air would be wrong with no error.
+const _: () = assert!(MAX_WIND_VOLUMES <= 8, "a volume mask is a byte");
+
 /// How hard a frame's wind field can push foliage, for its culling margins ([`Self::margin`]): the
-/// global wind's strength and strongest gust, and, on a tier that draws local air, the fastest
-/// local air anywhere over the volumes its GPU takes ([`WindField::local_reach`]). Taken once a
-/// frame. Every plant is padded alike, wherever it stands: padding each only by the volumes it
-/// touches would need its position where culling sees only its mesh.
+/// global wind's strength and strongest gust, and, on a tier that draws local air, turbulence's fastest
+/// air and the volumes its GPU takes, each with its centre, radius and reach (the fastest air it adds,
+/// [`WindVolume::reach`](sapphire_look::WindVolume::reach)). Taken once a frame. A volume pads only
+/// the plants whose sampled points its sphere may hold (M6 Y1c, [`Self::held`]): it adds exactly no air
+/// anywhere else, so a plant out of every volume's reach is padded as with no volumes at all.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct WindPush {
     strength: f32,
     gusts: f32,
-    local: f32,
+    /// Turbulence's fastest air, on a tier that draws local air.
+    turbulence: f32,
+    /// This frame's volumes the tier's GPU takes, in the GPU's order, of which `count` are live.
+    volumes: [VolumeReach; MAX_WIND_VOLUMES],
+    count: u8,
+    /// The last drawn frame's, which the prepass's velocity samples ([`Self::with_previous`]).
+    previous: [VolumeReach; MAX_WIND_VOLUMES],
+    previous_count: u8,
 }
+
+/// A volume as culling reads it: the sphere its air stays in, and the fastest air it adds there.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct VolumeReach {
+    center: Vec3,
+    radius: f32,
+    reach: f32,
+}
+
+impl VolumeReach {
+    /// `volume`'s ([`WindVolumeState`]): its resolved radius, and its velocity's, swirl's and radial
+    /// speeds together, as [`WindVolume::reach`](sapphire_look::WindVolume::reach) sums them.
+    fn of(volume: &WindVolumeState) -> Self {
+        let [x, y, z, radius] = volume.center;
+        let [vx, vy, vz, _] = volume.velocity;
+        let [sx, sy, sz, radial] = volume.swirl;
+        let reach = Vec3::new(vx, vy, vz).length() + Vec3::new(sx, sy, sz).length() + radial.abs();
+        Self { center: Vec3::new(x, y, z), radius, reach }
+    }
+
+    /// Whether its sphere, a ten-thousandth wider as `wind.wgsl`'s `wind_held` takes it, meets the sphere
+    /// `region`.
+    fn meets(&self, region: &Sphere) -> bool {
+        self.center.distance(region.center) <= self.radius * HELD_WIDER + region.radius
+    }
+
+    /// Whether it meets the box `min` to `max`.
+    fn meets_box(&self, min: Vec3, max: Vec3) -> bool {
+        let reach = self.radius * HELD_WIDER;
+        self.center.clamp(min, max).distance_squared(self.center) <= reach * reach
+    }
+}
+
+/// How much wider than its radius a volume is taken where its air may reach (`wind.wgsl`'s `wind_held`, whose
+/// squared test is a ten-thousandth wider): every point its smoothstep gives any air at all is held.
+const HELD_WIDER: f32 = 1.000_05;
 
 impl WindPush {
     pub(crate) fn new(wind: &WindField, settings: &RenderSettings) -> Self {
         let state = WindState::new(&wind.global, 0.0);
-        let local = match settings.foliage.local_air {
-            LocalAir::Off => 0.0,
-            LocalAir::Vertex | LocalAir::Root => wind.local_reach(settings.wind.volumes as usize),
+        let mut push = Self { strength: state.strength(), gusts: 1.0 + state.time[1], ..Self::default() };
+        if settings.foliage.local_air != LocalAir::Off {
+            let resolved = wind.resolve(0.0);
+            push.turbulence = resolved.state.strength() * resolved.state.time[2];
+            push.count = Self::take(&resolved, settings, &mut push.volumes);
+        }
+        push
+    }
+
+    /// The same, with `previous` the last drawn frame's wind, whose volumes the prepass's velocity samples (the
+    /// renderer's wind history; `None` before any frame was drawn, when velocity takes this frame's).
+    pub(crate) fn with_previous(
+        mut self,
+        previous: Option<&ResolvedWind>,
+        settings: &RenderSettings,
+    ) -> Self {
+        if let Some(previous) = previous.filter(|_| settings.foliage.local_air != LocalAir::Off) {
+            self.previous_count = Self::take(previous, settings, &mut self.previous);
+        }
+        self
+    }
+
+    /// The first of `resolved`'s live volumes the tier's GPU takes, into `into`; how many.
+    fn take(
+        resolved: &ResolvedWind,
+        settings: &RenderSettings,
+        into: &mut [VolumeReach; MAX_WIND_VOLUMES],
+    ) -> u8 {
+        let count = resolved.state.volumes().min(settings.wind.volumes as usize).min(MAX_WIND_VOLUMES);
+        for (slot, volume) in into.iter_mut().zip(&resolved.volumes[..count]) {
+            *slot = VolumeReach::of(volume);
+        }
+        count as u8
+    }
+
+    /// Whether any volume, this frame's or the last drawn frame's, may push foliage: without one, every plant
+    /// holds none ([`Self::held`] is 0 everywhere).
+    pub(crate) fn has_volumes(&self) -> bool {
+        self.count > 0 || self.previous_count > 0
+    }
+
+    /// Which of this frame's volumes may reach a point of `region` (bit `i` the GPU's volume `i`): each whose
+    /// sphere meets it. A plant whose every sampled point (its vertices before the wind, or its root) lies in
+    /// `region` takes air from no other.
+    pub(crate) fn held(&self, region: &Sphere) -> u8 {
+        let volumes = &self.volumes[..usize::from(self.count)];
+        volumes
+            .iter()
+            .enumerate()
+            .filter(|(_, volume)| volume.meets(region))
+            .fold(0, |bits, (i, _)| bits | 1 << i)
+    }
+
+    /// Which volumes may reach a point of the box `min` to `max`: bits 0 to 7 this frame's ([`Self::held`]), 8 to 15
+    /// the last drawn frame's, each of which the prepass's velocity samples in its slot (`foliage.wgsl`'s
+    /// `FieldDraw::air`). A cut has velocity take this frame's volumes for the last's, so a slot's bit is set where
+    /// either frame's volume there meets it.
+    pub(crate) fn held_box(&self, min: Vec3, max: Vec3) -> u16 {
+        let bits = |volumes: &[VolumeReach]| {
+            volumes
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.meets_box(min, max))
+                .fold(0u8, |bits, (i, _)| bits | 1 << i)
         };
-        Self { strength: state.strength(), gusts: 1.0 + state.time[1], local }
+        let now = bits(&self.volumes[..usize::from(self.count)]);
+        let before = bits(&self.previous[..usize::from(self.previous_count)]);
+        u16::from(now) | u16::from(now | before) << 8
+    }
+
+    /// The fastest local air where this frame's volumes `held` reach: turbulence's and theirs, summed in the
+    /// GPU's order as [`WindField::local_reach`] sums every one.
+    fn local(&self, held: u8) -> f32 {
+        let volumes = &self.volumes[..usize::from(self.count)];
+        let reaching = volumes.iter().enumerate().filter(|(i, _)| held & 1 << i != 0);
+        reaching.fold(self.turbulence, |sum, (_, volume)| sum + volume.reach)
     }
 
     /// How much farther than its cooked bounds this wind can carry foliage whose materials reach
-    /// `reach` meters ([`wind_reach`]): times the wind's strength and its strongest gust
-    /// (`1 + gustiness`), and times the fastest local air the tier draws. Shadow casters' culling and the main
-    /// view's pad foliage's bounds by it (the [`shadows`](crate::shadows) module).
-    pub(crate) fn margin(&self, reach: f32) -> f32 {
-        reach * self.strength * self.gusts + reach * self.local
+    /// `reach` meters ([`wind_reach`]) where this frame's volumes `held` reach ([`Self::held`]): times the
+    /// wind's strength and its strongest gust (`1 + gustiness`), and times the fastest local air the tier
+    /// draws there. Shadow casters' culling, the main view's and the field's pad foliage's bounds by it (the
+    /// [`shadows`](crate::shadows) module). With `held` 0 it is the margin of a frame without volumes, to the bit.
+    pub(crate) fn margin(&self, reach: f32, held: u8) -> f32 {
+        reach * self.strength * self.gusts + reach * self.local(held)
+    }
+
+    /// How much farther than [`Self::margin`] with none held the volumes `held` carry foliage of `reach`.
+    /// Exactly 0 with none held.
+    pub(crate) fn volume_margin(&self, reach: f32, held: u8) -> f32 {
+        if held == 0 {
+            return 0.0;
+        }
+        let volumes = &self.volumes[..usize::from(self.count)];
+        let reaching = volumes.iter().enumerate().filter(|(i, _)| held & 1 << i != 0);
+        reach * reaching.fold(0.0, |sum, (_, volume)| sum + volume.reach)
     }
 }
 
@@ -653,7 +788,8 @@ mod tests {
         let settings = RenderSettings::default();
         assert_eq!(settings.foliage.local_air, LocalAir::Vertex, "the desktops draw local air");
         let push = WindPush::new(&field, &settings);
-        let margin = push.margin(wind_reach(RESPONSE));
+        let everywhere = Sphere { center: Vec3::ZERO, radius: 1.0e6 };
+        let margin = push.margin(wind_reach(RESPONSE), push.held(&everywhere));
         let mut farthest = 0.0f32;
         for step in 0..4000 {
             let seconds = f64::from(step) * 0.0173;
@@ -680,16 +816,65 @@ mod tests {
         };
         assert_eq!(WindPush::new(&field, &off), global);
         let none = RenderSettings { wind: WindSettings { volumes: 0, ..settings.wind }, ..settings };
-        assert_eq!(WindPush::new(&field, &none).local, field.local_reach(0));
+        assert_eq!(WindPush::new(&field, &none).local(0), field.local_reach(0));
         field.push(WindVolume::burst(Vec3::new(50.0, 0.0, 0.0), 3.0, 9.0));
-        assert_eq!(WindPush::new(&field, &settings).local, field.local_reach(2));
+        let both = WindPush::new(&field, &settings);
+        assert_eq!(both.local(both.held(&everywhere)), field.local_reach(2));
         let one = RenderSettings { wind: WindSettings { volumes: 1, ..settings.wind }, ..settings };
         assert_eq!(WindPush::new(&field, &one), push, "the burst is past what the GPU takes");
         // Calm reaches nothing; the breeze reaches its reach times its gusts, and in the same
         // order of operations as before the field.
-        assert_eq!(WindPush::new(&WindField::CALM, &settings).margin(1.0), 0.0);
+        assert_eq!(WindPush::new(&WindField::CALM, &settings).margin(1.0, 0), 0.0);
         let breeze = WindPush::new(&WindField::new(breeze()), &settings);
-        assert_eq!(breeze.margin(0.7), 0.7 * 1.0 * 1.3);
+        assert_eq!(breeze.margin(0.7, 0), 0.7 * 1.0 * 1.3);
+    }
+
+    /// M6 Y1c: a volume pads only the plants it may reach. Where its sphere meets none of a plant's sampled
+    /// points, the plant is padded as on a frame without it, to the bit; where it meets them, by it, as before.
+    #[test]
+    fn a_volume_pads_only_the_plants_it_reaches() {
+        let gale = Wind { direction: Vec3::new(1.0, 0.0, -2.0), strength: 2.5, gustiness: 1.0 };
+        let mut field = WindField::new(gale);
+        field.turbulence = 0.25;
+        let without = WindPush::new(&field, &RenderSettings::default());
+        field.push(WindVolume::vortex(Vec3::new(0.0, 1.0, 0.0), 6.0, Vec3::Y, 3.0, 1.0));
+        field.push(WindVolume::burst(Vec3::new(40.0, 0.0, 0.0), 3.0, 9.0));
+        let push = WindPush::new(&field, &RenderSettings::default());
+        let reach = wind_reach(RESPONSE);
+        // A plant 20 m off either: as without the volumes.
+        let far = Sphere { center: Vec3::new(20.0, 0.0, 0.0), radius: 2.0 };
+        assert_eq!(push.held(&far), 0);
+        assert_eq!(push.margin(reach, push.held(&far)), without.margin(reach, 0));
+        assert_eq!(push.volume_margin(reach, 0), 0.0);
+        // One whose bounds reach into the vortex: by it alone, and by both where it spans them.
+        let near = Sphere { center: Vec3::new(7.0, 1.0, 0.0), radius: 1.5 };
+        assert_eq!(push.held(&near), 0b01);
+        assert_eq!(push.held(&Sphere { center: Vec3::new(20.0, 0.0, 0.0), radius: 18.0 }), 0b11);
+        let by_vortex = push.margin(reach, 0b01);
+        assert!((by_vortex - without.margin(reach, 0) - reach * 4.0).abs() < 1e-5, "{by_vortex}");
+        assert!((push.volume_margin(reach, 0b01) - reach * 4.0).abs() < 1e-6);
+        // Every point a volume gives any air is held, at its rim included: the air past it is exactly none.
+        let resolved = field.resolve(3.0);
+        for step in 0..200 {
+            let at = Vec3::new(-8.0 + step as f32 * 0.08, 1.0 + (step % 5) as f32 * 0.3, 0.4);
+            let point = Sphere { center: at, radius: 0.0 };
+            if push.held(&point) & 1 == 0 {
+                assert_eq!(resolved.volumes[0].air(at), Vec3::ZERO, "{at}");
+            }
+        }
+        // A box's bits: this frame's in the low byte, the last drawn frame's (or this one's, which a cut takes)
+        // in the high one.
+        let moved = {
+            let mut field = field;
+            field.truncate(0);
+            field.push(WindVolume::burst(Vec3::new(20.0, 0.0, 0.0), 3.0, 9.0));
+            field.resolve(2.0)
+        };
+        let both = push.with_previous(Some(&moved), &RenderSettings::default());
+        assert_eq!(both.held_box(Vec3::new(18.0, 0.0, -1.0), Vec3::new(19.0, 1.0, 1.0)), 0b01 << 8);
+        assert_eq!(both.held_box(Vec3::new(5.0, 0.0, -1.0), Vec3::new(6.0, 1.0, 1.0)), 0b01 | 0b01 << 8);
+        assert_eq!(both.held_box(Vec3::new(100.0, 0.0, 0.0), Vec3::new(101.0, 1.0, 1.0)), 0);
+        assert!(!WindPush::new(&WindField::new(gale), &RenderSettings::default()).has_volumes());
     }
 
     #[test]

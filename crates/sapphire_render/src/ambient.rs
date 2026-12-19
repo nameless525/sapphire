@@ -3297,6 +3297,28 @@ mod tests {
     use crate::lights::capsule_bins::UNBINNED_CAPSULES;
     use crate::shaders::{ShaderFile, evaluate_on_gpu};
 
+    fn gtao_function<'a>(source: &'a str, signature: &str) -> &'a str {
+        let start = source.find(signature).expect("the function");
+        let end = source[start..].find("\n}\n").expect("its end");
+        &source[start..start + end + 3]
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn gtao_mips_match_the_logarithmic_rule_at_every_rounded_offset() {
+        // Beyond 80 on either axis only the last mip is reachable.
+        let mut offsets: Vec<_> =
+            (-80..=80).flat_map(|x| (-80..=80).map(move |y| [x as f32, y as f32, 0.0, 0.0])).collect();
+        offsets.push([4096.0, 0.0, 0.0, 0.0]);
+        let mip = gtao_function(ShaderFile::Occlusion.compiled_in(), "fn gtao_sample_mip(");
+        let levels = evaluate_on_gpu(mip, None, "vec4<f32>(f32(gtao_sample_mip(input.xy)))", &offsets);
+        for ([x, y, ..], [level, ..]) in offsets.into_iter().zip(levels) {
+            let length = f64::from(x).hypot(f64::from(y));
+            let expected = (length.max(1.0).log2() - 3.3).clamp(0.0, 3.0).floor();
+            assert_eq!(f64::from(level), expected, "offset ({x}, {y})");
+        }
+    }
+
     #[test]
     #[ignore = "needs a GPU"]
     fn gtao_arc_cosine_stays_finite_just_past_one() {
@@ -3304,12 +3326,10 @@ mod tests {
         // (own review RS2-3), and `sqrt` of what's left below 0 is NaN. The inputs reach the shader
         // through a buffer, so no compiler can fold them: without the guard Metal returns NaN here
         // in spite of its fast math, and CI's lavapipe job runs this too.
-        let sources = ShaderSources::compiled_in();
-        let source = sources.get(ShaderFile::Occlusion);
+        let source = ShaderFile::Occlusion.compiled_in();
         let pi = source.lines().find(|line| line.starts_with("const GTAO_PI")).expect("its constant");
-        let start = source.find("fn gtao_acos").expect("the function");
-        let end = start + source[start..].find("\n}\n").expect("its end") + 3;
-        let wgsl = format!("{pi}\n{}", &source[start..end]);
+        let acos = gtao_function(source, "fn gtao_acos(");
+        let wgsl = format!("{pi}\n{acos}");
         let inputs: Vec<f32> = vec![1.000_000_2, 1.000_000_5, -1.000_000_2, 1.0, -1.0, 0.5, 0.0, -0.5];
         let expected = inputs.iter().map(|x: &f32| x.clamp(-1.0, 1.0).acos());
         let results = evaluate_on_gpu(

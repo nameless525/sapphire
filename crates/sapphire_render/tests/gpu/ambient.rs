@@ -1119,6 +1119,39 @@ fn gtao_threads_past_the_edge_store_nothing() {
             "{what}: nothing occluded on the last column"
         );
     }
+
+    // Now isolate the denoiser. Feed it two bright edge columns with a depth step between
+    // paired texels 8 and 9. Show its visibility and depth directly in red and green, before
+    // the upsample can hide a missed store. Texel 16 has no partner in the last workgroup.
+    let mut blur = sources;
+    for (file, from, to) in [
+        (
+            ShaderFile::Occlusion,
+            "vec4<f32>(visibility, center.z, 0.0, 0.0)",
+            "vec4<f32>(select(0.0, 1.0, texel.x == 0 || texel.x == 16), \
+                select(0.25, 0.75, texel.x >= 9), 0.0, 0.0)",
+        ),
+        (
+            ShaderFile::Environment,
+            "fogged_pixel(color + emission, in.world_position, 1.0)",
+            "textureLoad(occlusion_map, vec2<i32>(in.clip_position.xy * 0.5), 0).xyz",
+        ),
+    ] {
+        assert_eq!(blur.get(file).matches(from).count(), 1, "{file:?} holds the edit site once");
+        blur.set(file, blur.get(file).replace(from, to));
+    }
+    marked.renderer.set_shader_sources(&blur).expect("the blur's input and readback");
+    marked.target = Harness::target(&marked.gpu, (34, 34));
+    let frame = marked.render();
+    assert_eq!(frame.stats.ambient.gtao_size, (17, 17));
+    // Rows are identical. Clamping the 1, 2, 2, 2, 1 kernel puts 5, 3 then 1 of its 8 parts
+    // on the bright edge. The depth step is beyond its reach.
+    for (x, pixel) in frame.pixels[..34].iter().step_by(2).enumerate() {
+        let visibility = [5.0, 3.0, 1.0].get(x.min(16 - x)).copied().unwrap_or(0.0) / 8.0;
+        let depth = if x < 9 { 0.25 } else { 0.75 };
+        let actual = Vec3::new(srgb_to_linear(pixel[0]), srgb_to_linear(pixel[1]), srgb_to_linear(pixel[2]));
+        assert_near(actual, Vec3::new(visibility, depth, 0.0), &format!("blur texel {x}"));
+    }
 }
 
 #[test]

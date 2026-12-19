@@ -1917,6 +1917,7 @@ mod tests {
                                 || arg == "--ice"
                                 || arg == "--water-refraction"
                                 || arg == "--water-look"
+                                || arg == "--water-bank"
                                 || arg == "--ssr"
                                 || arg == "--planar-reflection"
                                 || arg == "--foliage-field"

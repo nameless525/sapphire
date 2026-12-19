@@ -831,6 +831,22 @@ fn the_underside_draws_only_from_below() {
     assert_eq!((level.stats.water.draws, level.stats.water.underside_draws), (1, 1));
 }
 
+/// With the bank off (M6 H8c's `--water-bank off`, the arm that prices the copy alone) the surface draws one
+/// instance: no bank draw and half the triangles, through the same pipelines.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_bank_off_draws_the_surface_alone() {
+    let lake = Lake::new(OPEN, 4);
+    let bank_off = RenderSettings { water: WaterSettings { bank: false, ..settings().water }, ..settings() };
+    let mut harness = Harness::new(bank_off, AMBIENT);
+    harness.lake(&lake, None);
+    let frame = harness.settle(2);
+    assert_eq!((frame.stats.water.draws, frame.stats.water.bank_draws), (1, 0));
+    assert_eq!(frame.stats.water.triangles, lake.indices.len() as u64 / 3);
+    assert_eq!(frame.stats.water.pipelines, 2, "the surface's and the underside's, as with the bank");
+    assert!(frame.covered() > 100, "the surface drawn");
+}
+
 /// A renderer that never saw water has no water pipeline after its frames; a body's upload builds the two; a
 /// renderer whose load declared water built them then, and the body builds nothing. The body's info texture is
 /// its bytes in the stats; freed, it draws no more.

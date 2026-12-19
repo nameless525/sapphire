@@ -351,6 +351,11 @@ pub struct WaterSettings {
     /// The water's look as it ships (M6 H8a): ripples that calm with the pixel's footprint, foam only where the water
     /// moves, a current's streaks and the wet bank. Off only for a measurement (the sandbox's `--water-look off`).
     pub look: bool,
+    /// The bank's copy of each body's margin, with the look (M6 H8a): the wet film it draws up a bank and over the
+    /// sea's beach. Off, the look draws without it (M6 H8c): only for a measurement (the sandbox's
+    /// `--water-bank off`, the `bank-off` arm of `water-look-coast`, which prices the copy alone), or on a tier that
+    /// steps it down. No pipeline changes with it: the copy is the surface draw's second instance.
+    pub bank: bool,
 }
 
 impl Eq for WaterSettings {}
@@ -417,6 +422,7 @@ impl Default for WaterSettings {
             ring_events: MAX_RING_EVENTS as u8,
             caustics: WaterCaustics::Off,
             look: true,
+            bank: true,
         }
     }
 }
@@ -2099,10 +2105,12 @@ impl Water {
             .create_view(&Default::default())
     }
 
-    /// Whether `surface` draws the bank's copy of its margin (M6 H8a): with the look, a cooked body's, and the sea's
+    /// Whether `surface` draws the bank's copy of its margin (M6 H8a): with the look and the bank (M6 H8c), a cooked
+    /// body's, and the sea's
     /// where it has a coast the tier draws; never on WARP ([`draws_no_bank`]).
     fn banks(&self, surface: &Surface) -> bool {
         self.settings.look
+            && self.settings.bank
             && !self.builder.no_bank
             && match *surface {
                 Surface::Mesh { .. } => true,
@@ -2444,7 +2452,7 @@ impl Water {
             let (min, max) = (bounds.0 - grow, bounds.1 + grow);
             // Its margin stands on the bank beside it (M6 H8a): in view while that is, where the bank draws.
             let climb = if sea.is_some() { BANK_CLIMB[1] } else { BANK_CLIMB[0] };
-            let banked = self.settings.look && !self.builder.no_bank;
+            let banked = self.settings.look && self.settings.bank && !self.builder.no_bank;
             let seen = max + Vec3::Y * if banked { climb } else { 0.0 };
             let pixels = bound_pixels(clip_from_world, min, seen, size);
             if pixels == 0 {

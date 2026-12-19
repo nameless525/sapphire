@@ -1463,16 +1463,10 @@ fn shadow_offset_texels(slope: f32) -> f32 {
     return SHADOW_NORMAL_OFFSET + 0.5 * f32(SHADOW_TENT) * slope;
 }
 
-// A cascade lookup at a light-space point with normal `n` and slope sin θ to the light.
-// Edge is the distance from the center as a share of the filter's reach (above 1: outside).
-struct CascadeAddress {
-    uv: vec2<f32>,
-    edge: f32,
-    size: f32,
-    depth: f32,
-}
-
-fn cascade_address(index: u32, p: vec3<f32>, n: vec3<f32>, slope: f32) -> CascadeAddress {
+// Cascade `index`'s filtered visibility at light-space point `p` on a surface with light-space
+// normal `n` (`slope`: sin θ to the light), and where the lookup lies: x the visibility, y its
+// distance from the square's center as a share of the reach the filter allows (above 1: outside).
+fn cascade_lookup(index: u32, p: vec3<f32>, n: vec3<f32>, slope: f32) -> vec2<f32> {
     let cascade = shadows.cascades[index];
     let texel = cascade.area.w;
     let at = p + n * (texel * shadow_offset_texels(slope));
@@ -1481,16 +1475,10 @@ fn cascade_address(index: u32, p: vec3<f32>, n: vec3<f32>, slope: f32) -> Cascad
     let size = cascade.depth.z;
     let reach = 0.5 - SHADOW_EDGE_TEXELS / size;
     let edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5)) / reach;
+    if edge > 1.0 {
+        return vec2<f32>(1.0, edge);
+    }
     let depth = saturate((at.z + texel * SHADOW_DEPTH_BIAS) * cascade.depth.x + cascade.depth.y);
-    return CascadeAddress(uv, edge, size, depth);
-}
-
-// Filter only an address inside the cascade. The taps and their order are the same for
-// the chosen layer and the optional second layer in a blend.
-fn cascade_lookup(index: u32, addr: CascadeAddress) -> f32 {
-    let uv = addr.uv;
-    let size = addr.size;
-    let depth = addr.depth;
     if !SHADOW_CLASSIFY {
         let tent = shadow_tent(uv * size);
         var sum = 0.0;
@@ -1507,7 +1495,7 @@ fn cascade_lookup(index: u32, addr: CascadeAddress) -> f32 {
         if MEASURE_SHADOW_PATHS {
             shadow_lookup_path = 3u;
         }
-        return sum / weights;
+        return vec2<f32>(sum / weights, edge);
     }
     // Classified (M6 S3): the taps read only where the casters under its footprint part around the
     // reference; elsewhere every tap takes the one value they would all have read. The weights are
@@ -1538,7 +1526,7 @@ fn cascade_lookup(index: u32, addr: CascadeAddress) -> f32 {
         let path = select(select(2u, 1u, agreed == 1.0), 3u, filtered);
         shadow_lookup_path = max(shadow_lookup_path, path);
     }
-    return sum / weights;
+    return vec2<f32>(sum / weights, edge);
 }
 
 // Texels a square of the cascades' bounds spans across (`shadows::BOUND_SQUARE`, M6 S3).
@@ -1593,31 +1581,23 @@ fn cascades_cast(position: vec3<f32>, normal: vec3<f32>) -> f32 {
     let slope = sqrt(saturate(1.0 - n_dot_l * n_dot_l));
     let p = light_space(position);
     let n = light_space(normal);
-    // Choose the first cascade that holds the point before filtering. Neighboring pixels
-    // in different cascades then run the same tent together. Only the outer tenth needs
-    // a second lookup, where the next cascade covers the point too.
-    var layer = count;
-    var address: CascadeAddress;
+    // The first cascade that holds the point, whose outer tenth blends into the next.
     for (var index = 0u; index < count; index++) {
-        let lookup = cascade_address(index, p, n, slope);
-        if lookup.edge <= 1.0 {
-            layer = index;
-            address = lookup;
-            break;
+        let lookup = cascade_lookup(index, p, n, slope);
+        if lookup.y > 1.0 {
+            continue;
         }
-    }
-    if layer == count {
-        return 1.0;
-    }
-    var visibility = cascade_lookup(layer, address);
-    let blend = smoothstep(1.0 - SHADOW_CASCADE_BLEND, 1.0, address.edge);
-    if blend > 0.0 && layer + 1u < count {
-        let next = cascade_address(layer + 1u, p, n, slope);
-        if next.edge <= 1.0 {
-            visibility = mix(visibility, cascade_lookup(layer + 1u, next), blend);
+        var visibility = lookup.x;
+        let blend = smoothstep(1.0 - SHADOW_CASCADE_BLEND, 1.0, lookup.y);
+        if blend > 0.0 && index + 1u < count {
+            let next = cascade_lookup(index + 1u, p, n, slope);
+            if next.y <= 1.0 {
+                visibility = mix(visibility, next.x, blend);
+            }
         }
+        return mix(visibility, 1.0, fade);
     }
-    return mix(visibility, 1.0, fade);
+    return 1.0;
 }
 
 // `cascade_visibility` in one read (M6 P2), for an outline hull's line (outline.wgsl): the first

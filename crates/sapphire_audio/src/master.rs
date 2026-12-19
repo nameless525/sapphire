@@ -267,7 +267,7 @@ impl Limiter {
     /// Takes a frame in, and gives the one [`Self::delay`] frames before it, limited.
     fn frame(&mut self, left: f32, right: f32) -> [f32; 2] {
         // What the frame `TruePeak::DELAY` back needs to stay under the ceiling.
-        let peak = self.peaks.push(left, right);
+        let peak = self.peaks.push(left, right, self.ceiling);
         let needs = if peak > self.ceiling { self.ceiling / peak } else { 1.0 };
         let index = self.frames;
         self.frames += 1;
@@ -635,7 +635,7 @@ mod tests {
             let mut peaks = TruePeak::new();
             let mut needs = Vec::new();
             for (n, frame) in samples.as_chunks::<2>().0.iter().enumerate() {
-                let peak = peaks.push(frame[0], frame[1]);
+                let peak = peaks.push(frame[0], frame[1], 0.0);
                 needs.push(if peak > limiter.ceiling { limiter.ceiling / peak } else { 1.0 });
                 limiter.frame(frame[0], frame[1]);
                 let window = &needs[(n + 1).saturating_sub(limiter.look_ahead)..];

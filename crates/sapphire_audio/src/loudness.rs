@@ -14,6 +14,8 @@
 //!
 //! Only two channels, each weighted 1, as BS.1770 weights left and right: the mixer's output is stereo.
 
+use sapphire_math::Vec3A;
+
 /// How long a gating block lasts, in sub-blocks of 100 ms.
 const BLOCK_STEPS: usize = 4;
 /// How long a short-term window lasts, in sub-blocks of 100 ms.
@@ -60,7 +62,7 @@ pub fn measure(samples: &[f32], sample_rate: u32) -> Loudness {
     for frame in samples.as_chunks::<2>().0 {
         let [left, right] = frame.map(|sample| if sample.is_finite() { sample } else { 0. });
         sample_peak = sample_peak.max(left.abs()).max(right.abs());
-        true_peak = true_peak.max(peaks.push(left, right));
+        true_peak = peaks.push(left, right, true_peak);
         let left = weighting[0].filter(f64::from(left));
         let right = weighting[1].filter(f64::from(right));
         energy += left * left + right * right;
@@ -200,11 +202,15 @@ const PHASES: usize = 3;
 /// [`TruePeak::DELAY`] samples after it, so a frame's peak comes out that many frames late.
 #[derive(Clone, Debug)]
 pub(crate) struct TruePeak {
-    /// Each phase's taps, over the samples from `HALF_TAPS - 1` before the point to `HALF_TAPS` after.
-    taps: [[f32; TAPS]; PHASES],
-    /// The last [`TAPS`] frames, oldest first, as a ring from `next`.
-    history: [[f32; 2]; TAPS],
+    /// Each tap's three phases, so they accumulate together in sample order.
+    taps: [Vec3A; TAPS],
+    /// The last [`TAPS`] frames, mirrored so the whole window is contiguous from `next`.
+    history: [[f32; 2]; 2 * TAPS],
     next: usize,
+    /// The largest sample magnitude in this turn of the ring and the preceding turn. Together
+    /// they cover every tap, including the history still needed just after a wrap.
+    current: f32,
+    previous: f32,
     /// Frames pushed, up to `TAPS`: until there are, the oldest are silence.
     seen: usize,
 }
@@ -231,33 +237,45 @@ impl TruePeak {
             let sum: f32 = taps.iter().sum();
             taps.iter_mut().for_each(|value| *value /= sum);
         }
-        Self { taps, history: [[0.0; 2]; TAPS], next: 0, seen: 0 }
+        let taps = std::array::from_fn(|i| Vec3A::new(taps[0][i], taps[1][i], taps[2][i]));
+        Self { taps, history: [[0.0; 2]; 2 * TAPS], next: 0, current: 0.0, previous: 0.0, seen: 0 }
     }
 
     /// Forgets every frame pushed.
     pub(crate) fn clear(&mut self) {
-        (self.history, self.next, self.seen) = ([[0.0; 2]; TAPS], 0, 0);
+        self.history.fill([0.0; 2]);
+        (self.next, self.seen, self.current, self.previous) = (0, 0, 0.0, 0.0);
     }
 
-    /// Takes a frame in, and gives the true peak of the frame [`Self::DELAY`] before it: 0 until there is one.
-    pub(crate) fn push(&mut self, left: f32, right: f32) -> f32 {
+    /// The true peak [`Self::DELAY`] frames ago, at least `floor` (the meter's peak so far or the
+    /// limiter's ceiling). Returns `floor` before the first peak is ready.
+    pub(crate) fn push(&mut self, left: f32, right: f32, floor: f32) -> f32 {
         self.history[self.next] = [left, right];
-        self.next = (self.next + 1) % TAPS;
-        self.seen = (self.seen + 1).min(TAPS);
-        if self.seen <= Self::DELAY {
-            return 0.0;
+        self.history[self.next + TAPS] = [left, right];
+        self.current = self.current.max(left.abs()).max(right.abs());
+        self.next += 1;
+        if self.next == TAPS {
+            self.next = 0;
+            self.previous = std::mem::take(&mut self.current);
         }
-        // The frame the peak is of, `HALF_TAPS - 1` into the ring from its oldest.
-        let sample = self.history[(self.next + HALF_TAPS - 1) % TAPS];
-        let mut peak = sample[0].abs().max(sample[1].abs());
-        for taps in &self.taps {
-            let (mut left, mut right) = (0.0, 0.0);
-            for (tap, &weight) in taps.iter().enumerate() {
-                let [l, r] = self.history[(self.next + tap) % TAPS];
-                left += weight * l;
-                right += weight * r;
-            }
-            peak = peak.max(left.abs()).max(right.abs());
+        self.seen = (self.seen + 1).min(TAPS);
+        // Each phase's absolute weights sum to less than 1.75 (checked below). Twice the
+        // loudest sample bounds even the rounded products and sums, with ample room for
+        // the 12 taps' roundoff. Evaluate tiny levels directly to avoid relying on this for subnormals.
+        let bound = 2.0 * self.current.max(self.previous).max(1e-20);
+        if self.seen <= Self::DELAY || bound <= floor {
+            return floor;
+        }
+        let window = &self.history[self.next..self.next + TAPS];
+        let [l, r] = window[HALF_TAPS - 1];
+        let mut peak = floor.max(l.abs()).max(r.abs());
+        let (mut left, mut right) = (Vec3A::ZERO, Vec3A::ZERO);
+        for (&[l, r], &weights) in window.iter().zip(&self.taps) {
+            left += weights * l;
+            right += weights * r;
+        }
+        for phase in 0..PHASES {
+            peak = peak.max(left[phase].abs()).max(right[phase].abs());
         }
         peak
     }
@@ -265,7 +283,7 @@ impl TruePeak {
     /// The peaks of the last [`Self::DELAY`] frames pushed, with silence after them: what a render's end holds.
     pub(crate) fn finish(&mut self) -> f32 {
         let pending = if self.seen == 0 { 0 } else { Self::DELAY };
-        let peak = (0..pending).map(|_| self.push(0.0, 0.0)).fold(0.0, f32::max);
+        let peak = (0..pending).fold(0.0, |peak, _| self.push(0.0, 0.0, peak));
         self.clear();
         peak
     }
@@ -287,6 +305,40 @@ mod tests {
 
     fn silence(seconds: f64) -> Vec<f32> {
         vec![0.0; (seconds * f64::from(RATE)) as usize * 2]
+    }
+
+    #[test]
+    fn the_peak_above_a_floor_matches_each_phase_summed_separately() {
+        let mut peaks = TruePeak::new();
+        for phase in 0..PHASES {
+            let norm: f64 = peaks.taps.iter().map(|tap| f64::from(tap[phase]).abs()).sum();
+            assert!(norm < 1.75, "phase {phase} has absolute weights summing to {norm}");
+        }
+        // Change scale on either side of ring wraps, including subnormals and overflow.
+        let mut history = [[0.0_f32; 2]; TAPS];
+        let scales = [f32::from_bits(7), 1e-19, 0.49, 0.51, 2.0, f32::MAX, 0.0];
+        for i in 0..2048 {
+            let scale = scales[i / 53 % scales.len()];
+            let pair = [scale * (i as f32 * 0.37).sin(), scale * (i as f32 * 1.45).cos()];
+            history.rotate_left(1);
+            history[TAPS - 1] = pair;
+            let floor = [0.0_f32, 1.0, scale][i % 3];
+            let mut expected = floor;
+            if i >= TruePeak::DELAY {
+                let [l, r] = history[HALF_TAPS - 1];
+                expected = expected.max(l.abs()).max(r.abs());
+                for phase in 0..PHASES {
+                    let (mut left, mut right) = (0.0, 0.0);
+                    for (tap, &[l, r]) in peaks.taps.iter().zip(&history) {
+                        left += tap[phase] * l;
+                        right += tap[phase] * r;
+                    }
+                    expected = expected.max(left.abs()).max(right.abs());
+                }
+            }
+            let got = peaks.push(pair[0], pair[1], floor);
+            assert_eq!(got.to_bits(), expected.to_bits(), "frame {i} with floor {floor}");
+        }
     }
 
     /// At 48 kHz the derived stages are the recommendation's own (BS.1770-4, table 1 and table 2).

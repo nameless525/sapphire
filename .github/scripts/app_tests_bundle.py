@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
-"""Package the App tests' build once, then verify the same bytes on each lane's runner and run them there.
+"""Bundle App tests by lane and verify each archive on its runner.
 
-The producer builds every test executable the lanes run, the dev sandbox, the live-link tool and the pipeline,
-and cooks the desktop content with the benchmark's `ci` district beside it (`cargo xtask bench-content --with-content`).
+CI builds once and splits the test executables between `the-rest` and the walk, replay and flash lanes.
+Both bundles contain the dev sandbox, live-link tool, pipeline and desktop cook with the benchmark's `ci` district.
 A lane restores each file where Cargo put it, so the absolute paths the tests were
 compiled with (`CARGO_BIN_EXE_*`, `CARGO_MANIFEST_DIR`, `CARGO_TARGET_TMPDIR`) hold on any runner with the
 same checkout path, and runs a test executable from its package's directory, as `cargo test` does.
 
-The district's folder, `target/bench/ci/with-content/desktop`, is the desktop cook (hard-linked there) with
-the benchmark zones' packs (the district's and the nature zone's) and a manifest naming them all, which the sandbox's
-zone play mounts. The bundle carries
-only those files of it: `create` refuses a folder whose other files aren't the cook's bytes, and `unpack`
-lays the cook's files out in it again, linked, so the cook travels once.
+The sandbox mounts `target/bench/ci/with-content/desktop`, which adds the district, nature zone and traversal
+course packs and a combined manifest to the desktop cook. Each archive includes the cook only once.
+`create` checks the remaining files against the cook's bytes and `unpack` restores them by hard link or copy.
 
 `create --tests-only` packages the test executables alone, with no sandbox, tool or cook: the GPU tests'
 shards on lavapipe and on WARP run them that way (`gpu_test_shards.py`).

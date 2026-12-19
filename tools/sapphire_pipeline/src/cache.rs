@@ -8,7 +8,7 @@
 //! - the source file's bytes;
 //! - the [`Recipe`]: the importer's and cooker's names and versions, and the cooked format's
 //!   own version;
-//! - the import settings from the sidecar;
+//! - the import settings from the sidecar and, for an image, the decoder its extension selects;
 //! - the target cook and, for block encoders, the host architecture;
 //! - every [`Dependency`]: other files the importer reads (a glTF's external buffers), and
 //!   other assets whose cooked output the cooker reads, each by its own key.
@@ -100,6 +100,30 @@ const TABLE_CONTEXT: &str = "sapphire_pipeline 2026-12-20 table key";
 /// RON for these values: it names the fields and the sidecar maps have stable order.
 pub(crate) fn sidecar_key(value: &impl Serialize) -> String {
     sapphire_serialize::ron::ser::to_string(value).expect("sidecar settings always encode")
+}
+
+/// A move can change the decoder without changing the sidecar or the source bytes.
+pub(crate) fn image_decoder(path: &Path, settings: &ImportSettings) -> Option<&'static str> {
+    use crate::import::image::SourceFormat;
+
+    if !matches!(settings, ImportSettings::Texture(_)) {
+        return None;
+    }
+    Some(match SourceFormat::from_path(path) {
+        Some(SourceFormat::Png) => "#image png",
+        Some(SourceFormat::Tga) => "#image tga",
+        Some(SourceFormat::Exr) => "#image exr",
+        None => "#image unsupported",
+    })
+}
+
+/// Merges and proxy palettes read raw sources. Bind each decoder to its own map's settings.
+pub(crate) fn source_settings_key(source: &crate::meta::SourceAsset) -> String {
+    let mut key = sidecar_key(&source.meta.importer);
+    if let Some(decoder) = image_decoder(&source.path, &source.meta.importer) {
+        key.push_str(decoder);
+    }
+    key
 }
 
 /// A pipeline stage as cache keys know it.

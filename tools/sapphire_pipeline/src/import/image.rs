@@ -19,7 +19,7 @@
 //! A source's size is checked against [`SOURCE_BUDGET`] from its header, before any pixel is
 //! decoded, so an oversized or hostile file fails at once, naming its size.
 //!
-//! A source file is self-contained, so this importer lists no dependencies for the cache key.
+//! A source file is self-contained. Its cache key includes the decoder selected by its extension.
 
 use std::fmt;
 use std::io::Cursor;

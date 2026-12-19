@@ -3793,6 +3793,9 @@ fn part_dependencies(
     if let Part::FontSubset { index, .. } = part {
         dependencies.push(marker(format!("#subset {index}")));
     }
+    if let Some(decoder) = crate::cache::image_decoder(path, settings) {
+        dependencies.push(marker(decoder.to_owned()));
+    }
     // A texture's levels differ by their place, and each holds its texture's ID.
     if let Part::Level { texture, level } = part {
         dependencies.push(marker(format!("#level {level} of {texture}")));
@@ -6013,7 +6016,7 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
                 let hash = file_hash(&source.path, assets.files)?;
                 dependencies.push(Dependency::File { path: format!("#palette {id}"), hash });
                 // How it is read (a map's transfer, say). Budget waivers affect only checks.
-                let meta = crate::cache::sidecar_key(&source.meta.importer);
+                let meta = crate::cache::source_settings_key(source);
                 let hash = blake3::hash(meta.as_bytes());
                 dependencies.push(Dependency::File { path: format!("#palette meta {id}"), hash });
             }

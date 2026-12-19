@@ -1358,7 +1358,31 @@ mod tests {
 
     #[test]
     fn every_script_records_and_plays_back_on_every_scenario() {
-        for scenario in crate::replay::scenario::WITH_ZONES.iter() {
+        // A worker takes a whole scenario at a time. Each has a different cast
+        // and cost. Leave parallelism to the harness under an explicit thread count.
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        if std::env::args_os().any(|arg| arg.as_encoded_bytes().starts_with(b"--test-threads")) {
+            return check_scenarios(&next);
+        }
+        let limit = std::thread::available_parallelism().map_or(1, usize::from).min(4);
+        let workers = std::env::var("RUST_TEST_THREADS")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(limit)
+            .min(limit);
+        std::thread::scope(|scope| {
+            for _ in 1..workers {
+                scope.spawn(|| check_scenarios(&next));
+            }
+            check_scenarios(&next);
+        });
+    }
+
+    fn check_scenarios(next: &std::sync::atomic::AtomicUsize) {
+        use std::sync::atomic::Ordering;
+
+        use crate::replay::scenario::WITH_ZONES;
+        while let Some(scenario) = WITH_ZONES.get(next.fetch_add(1, Ordering::Relaxed)) {
             for script in SCRIPTS.iter() {
                 let mut recording = Recording::new(scenario, scenario.config).unwrap();
                 // A script for everyone on a party's fight against twelve would press for more than a tick holds.
@@ -1375,7 +1399,7 @@ mod tests {
                 let (replay, recorded) = recording.finish();
                 let replay = Replay::decode(&replay.encode()).unwrap();
                 assert!(replay.exact_timing());
-                let mut player = Player::new(replay, &crate::replay::scenario::WITH_ZONES).unwrap();
+                let mut player = Player::new(replay, &WITH_ZONES).unwrap();
                 assert!(!player.simulation().uses_legacy_timing());
                 player.run_to_end();
                 assert_eq!(player.finish().trail, recorded.trail, "{} {}", scenario.name, script.name);

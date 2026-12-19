@@ -47,7 +47,12 @@
 //!   visibility read once from the cascades (`cascade_visibility_once`), the local lights from the main view's
 //!   cluster lists, each windowed to nothing at its range (`light_window`) and a spot's cone edge widened by the
 //!   froxel's spread as seen from its light, so a halo has no edge sharper than a froxel for the composite's
-//!   trilinear lookup to draw as a step. The medium isn't kept: it is read nowhere else;
+//!   trilinear lookup to draw as a step. The medium isn't kept: it is read nowhere else. **What a froxel skips
+//!   (M6 V14c), each where its term is exactly 0:** a fog volume whose bounding sphere doesn't hold the froxel's
+//!   centre; the cascades' read and the key light's phase where neither the lost lobe (no light toward the key
+//!   light, or no lit medium) nor a sun share takes them, so in a zone with no sun share the froxels facing away
+//!   from the key light read no shadow; and the froxel's size, which only widens a spot's cone, where its cluster
+//!   lists no light;
 //! - **integrate**, front to back down each column: `S (1 − e^(−σℓ)) / σ` a slice, dimmed by the transmittance
 //!   before it, gathered and stored at each slice's far edge.
 //!

@@ -155,14 +155,24 @@ fn froxel_medium(p: vec3<f32>) -> FroxelMedium {
         let count = min(frame.fog_volumes.count.x, FOG_VOLUMES);
         for (var i = 0u; i < count; i += 1u) {
             let volume = frame.fog_volumes.volumes[i];
-            let density = froxel_volume_density(volume, p);
-            medium.extinction += density;
-            var unlit = 0.0;
-            if volume.turn.w > 0.0 {
-                unlit = density * froxel_unlit(volume.turn.w, p);
+            // Only a volume whose bounding sphere holds `p` (M6 V14c): outside it `p` lies outside the shape, where
+            // the density is exactly 0 and adds nothing, so a froxel far from every volume skips their arithmetic.
+            // The sphere is the longest radius, or a box's half-diagonal, grown by a thousandth and a millimetre, far
+            // past the rounding of the shape's own test.
+            let offset = p - volume.center.xyz;
+            let extents = volume.extents.xyz;
+            let radius = select(max(max(extents.x, extents.y), extents.z), length(extents), volume.turn.z > 0.5);
+            let reach = radius * 1.001 + 1e-3;
+            if dot(offset, offset) <= reach * reach {
+                let density = froxel_volume_density(volume, p);
+                medium.extinction += density;
+                var unlit = 0.0;
+                if volume.turn.w > 0.0 {
+                    unlit = density * froxel_unlit(volume.turn.w, p);
+                }
+                medium.scatter += volume.color.rgb * (density - unlit);
+                medium.dark += unlit;
             }
-            medium.scatter += volume.color.rgb * (density - unlit);
-            medium.dark += unlit;
         }
     }
     return medium;
@@ -170,7 +180,7 @@ fn froxel_medium(p: vec3<f32>) -> FroxelMedium {
 
 // What the clustered local lights scatter toward the eye at `p`, per unit of extinction: each light's radiance
 // through its range window and spot cone, scattered alike every way. `uv` and `depth` find `p`'s cluster.
-fn froxel_local_light(p: vec3<f32>, uv: vec2<f32>, depth: f32, size: f32) -> vec3<f32> {
+fn froxel_local_light(p: vec3<f32>, uv: vec2<f32>, depth: f32) -> vec3<f32> {
     var light = vec3<f32>(0.0);
     if frame.lights.y == LIGHT_LISTS_CLUSTERS {
         let tiles = vec2<f32>(f32(CLUSTER_TILES_X), f32(CLUSTER_TILES_Y));
@@ -178,6 +188,12 @@ fn froxel_local_light(p: vec3<f32>, uv: vec2<f32>, depth: f32, size: f32) -> vec
         let list = (cluster_slice(depth) * CLUSTER_TILES_Y + tile.y) * CLUSTER_TILES_X + tile.x;
         let base = list * frame.lights.z;
         let count = min(froxel_light_lists[base], frame.lights.w);
+        // The froxel's size widens a spot's cone alone (`froxel_cone`): worked out once, and only for a froxel
+        // a light's list reaches (M6 V14c).
+        var size = 0.0;
+        if count > 0u {
+            size = froxel_size(uv, depth, p);
+        }
         for (var i = 0u; i < count; i++) {
             let index = (froxel_light_lists[base + 1u + i / 2u] >> ((i & 1u) * 16u)) & 0xffffu;
             // A light whose beam the frame draws leaves the share of its light the beam carries to it (one glow a
@@ -244,11 +260,19 @@ fn cs_froxel_light(@builtin(global_invocation_id) id: vec3<u32>) {
         let c2 = c * c;
         let c4 = c2 * c2;
         let lobe = frame.fog.light.rgb * (c4 * c4);
-        let visible = cascade_visibility_once(p, shadows.light_z.xyz);
+        // The cascades are read only where a term takes them (M6 V14c): the lost lobe where it has light and the
+        // medium a lit share, the sun share where the zone has one. Elsewhere `visible` stays 1, and each term it
+        // feeds is a zero (of either sign) added to the local lights' light, which no zero changes, so the froxel
+        // stores what it stored before to the bit: in a zone with no sun share (the night walk's), the froxels facing
+        // away from the key light read no shadow.
+        var visible = 1.0;
+        if (any(lobe != vec3<f32>(0.0)) && medium.extinction > medium.dark) || froxels.scatter.y != 0.0 {
+            visible = cascade_visibility_once(p, shadows.light_z.xyz);
+        }
         let g = froxels.scatter.z;
         let phase = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cosine, 1e-4), 1.5);
         let share = medium.scatter * (froxels.scatter.y * (phase * visible - 1.0));
-        let local = froxel_local_light(p, uv, depth, froxel_size(uv, depth, p)) * medium.extinction;
+        let local = froxel_local_light(p, uv, depth) * medium.extinction;
         scattered = local - lobe * ((1.0 - visible) * max(medium.extinction - medium.dark, 0.0)) + share;
     }
     textureStore(froxel_lit_out, id, vec4<f32>(scattered, medium.extinction));

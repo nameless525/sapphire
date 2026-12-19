@@ -158,11 +158,67 @@ where
 struct Envelope<'a> {
     type_name: String,
     version: u32,
-    data: &'a RawValue,
+    data: &'a str,
 }
 
 impl<'a> Envelope<'a> {
     fn parse(text: &'a str) -> Result<Self, DocumentError> {
+        Self::plain(text).unwrap_or_else(|| Self::raw(text))
+    }
+
+    /// RON reads a borrowed `RawValue` twice as `IgnoredAny`, once in its envelope and
+    /// again standalone. For the layout written by [`to_ron`], one RON read checks both.
+    /// Validate with RON's standalone defaults at the original depth. Other layouts
+    /// and extensions still use the general reader.
+    fn plain(text: &'a str) -> Option<Result<Self, DocumentError>> {
+        use ron::error::Error::{ExpectedComma, ExpectedIdentifier, ExpectedMapColon, UnexpectedChar};
+
+        #[derive(Deserialize)]
+        #[serde(rename = "Raw", deny_unknown_fields)]
+        struct Header {
+            #[serde(rename = "type")]
+            type_name: String,
+            version: u32,
+            #[serde(rename = "data")]
+            _data: serde::de::IgnoredAny,
+        }
+
+        let mut parser = ron::Deserializer::from_str(text).ok()?;
+        if !parser.extensions().is_empty() {
+            return None;
+        }
+        // Only a literal name and decimal version can precede this opening parenthesis.
+        // No sibling can follow the data (no unknown or duplicate fields). The closing
+        // parenthesis on its own line cannot be part of a trailing line comment.
+        let fields = parser.remainder().strip_prefix("(\n    type: \"")?;
+        let (name, fields) = fields.split_once('"')?;
+        let (version, tail) = fields.strip_prefix(",\n    version: ")?.split_once(',')?;
+        let tail = tail.strip_prefix("\n    data: ")?;
+        let data = tail.strip_suffix(",\n)\n")?;
+        if name.contains('\\')
+            || !version.bytes().all(|b| b.is_ascii_digit())
+            || !data.starts_with('(')
+            || !data.ends_with("\n    )")
+        {
+            return None;
+        }
+        let Header { type_name, version, .. } = match Header::deserialize(&mut parser) {
+            Ok(header) => header,
+            // Within or just after the value, these errors come from the same `IgnoredAny`
+            // traversal at the same cursor. Let `RawValue` settle option syntax (implicit
+            // `Some` in the envelope), unknown fields and any other uncertain diagnostic.
+            Err(code @ (ExpectedComma | ExpectedIdentifier | ExpectedMapColon | UnexpectedChar(_)))
+                if parser.remainder().len() < tail.len() =>
+            {
+                return Some(Err(DocumentError::Parse(parser.span_error(code))));
+            }
+            Err(_) => return None,
+        };
+        parser.end().ok()?;
+        Some(Ok(Self { type_name, version, data }))
+    }
+
+    fn raw(text: &'a str) -> Result<Self, DocumentError> {
         #[derive(Deserialize)]
         struct Raw<'a> {
             #[serde(rename = "type")]
@@ -172,7 +228,7 @@ impl<'a> Envelope<'a> {
             data: &'a RawValue,
         }
         let Raw { type_name, version, data } = options().from_str(text).map_err(DocumentError::Parse)?;
-        Ok(Self { type_name, version, data })
+        Ok(Self { type_name, version, data: data.get_ron() })
     }
 
     /// Decodes `data` as a `T` at the envelope's version. `text` is the whole document, which
@@ -185,14 +241,14 @@ impl<'a> Envelope<'a> {
 /// An envelope's `data`, decoded with errors positioned in the whole document.
 struct Data<'a> {
     text: &'a str,
-    raw: &'a RawValue,
+    raw: &'a str,
 }
 
 impl Decoder for Data<'_> {
     type Error = SpannedError;
 
     fn decode<T: DeserializeOwned>(self) -> Result<T, SpannedError> {
-        let raw = self.raw.get_ron();
+        let raw = self.raw;
         options().from_str(raw).map_err(|error| {
             // `raw` is a slice of `text`: errors count from its start, so shift them by
             // where it starts in the document.
@@ -268,6 +324,59 @@ mod tests {
         assert!(text.starts_with("(\n    type: \"sapphire::test::Fog\",\n    version: 2,\n"), "{text}");
         assert!(!text.contains('\r'), "documents use LF everywhere");
         assert_eq!(from_ron::<Fog>(&text).expect("read"), fog);
+    }
+
+    #[test]
+    fn the_plain_envelope_borrows_the_same_data_as_ron() {
+        let fog = Fog { density: 0.25, color: Some([0.5, 0.6, 0.7]) };
+        let text = format!("// comments may precede the envelope\n{}", to_ron(&fog).expect("write"));
+        for source in [
+            text.clone(),
+            text.replace("0.25", "/* ), */ -0.0 /* comment */"),
+            text.replace("0.25", r#""wrong type""#),
+            text.replace("0.25", "Some(Some([1, 2]))"),
+        ] {
+            let plain = Envelope::plain(&source).expect("ordinary layout").expect("valid envelope");
+            let raw = Envelope::raw(&source).expect("valid raw RON");
+            assert_eq!(plain.type_name, raw.type_name);
+            assert_eq!(plain.version, raw.version);
+            assert_eq!(plain.data, raw.data);
+            assert_eq!(plain.data.as_ptr(), raw.data.as_ptr());
+            assert_eq!(
+                format!("{:?}", plain.decode::<Fog>(&source)),
+                format!("{:?}", raw.decode::<Fog>(&source))
+            );
+        }
+        // The enclosing document counts against RON's recursion limit too.
+        let nested = |n| text.replace("0.25", &format!("{}1{}", "[".repeat(n), "]".repeat(n)));
+        for (n, ok) in [(62, true), (63, false)] {
+            assert_eq!(Envelope::raw(&nested(n)).is_ok(), ok);
+            assert_eq!(Envelope::plain(&nested(n)).is_some(), ok);
+        }
+        for source in [
+            format!("#![enable(unwrap_newtypes)]\n{text}"),
+            text.replace("0.25", "Some"),
+            text.replace("0.25", "Some 1"),
+            text.replace("\n    ),\n)", "\n    ),\n    extra: (\n    ),\n)"),
+            text.replace("\n    ),\n)", "\n    ),\n    data: (\n    ),\n)"),
+            text.replace("\n    ),\n)", "\n    ) // ),\n)"),
+        ] {
+            assert!(Envelope::plain(&source).is_none(), "{source}");
+        }
+    }
+
+    #[test]
+    fn syntax_errors_keep_the_original_ron_code_and_span() {
+        let text = to_ron(&Fog { density: 0.25, color: None }).expect("write");
+        for value in
+            ["~", "0.25 ~", "0.25, ~", "0.25, next ~", "/* 🍧 */ [1, ~]", "1..2..3", "0.25) /* ☁ */ ~ ("]
+        {
+            let source = text.replace("0.25", value);
+            let Some(Err(DocumentError::Parse(error))) = Envelope::plain(&source) else {
+                panic!("expected a syntax error in {source}");
+            };
+            assert!(matches!(Envelope::raw(&source), Err(DocumentError::Parse(raw)) if raw == error));
+        }
     }
 
     #[test]

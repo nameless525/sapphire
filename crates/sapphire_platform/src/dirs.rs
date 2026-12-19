@@ -169,6 +169,17 @@ mod tests {
         assert_eq!(linux_data_root(env(&[("HOME", "relative")])), None);
     }
 
+    // Keep child harness lines out of the parent's test report. A stale --exact
+    // name also exits successfully, so check that the directory probe actually ran.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    fn check_probe(output: std::process::Output) {
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
+            "{output:?}"
+        );
+    }
+
     /// Set HOME before SDL or Cocoa reads it. Each launch starts in its own working directory.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
@@ -197,16 +208,16 @@ mod tests {
         let launch = |from: &str, xdg: &str| {
             let cwd = home.join(from);
             std::fs::create_dir_all(&cwd).expect("working directory");
-            let status = std::process::Command::new(std::env::current_exe().expect("test program"))
+            let output = std::process::Command::new(std::env::current_exe().expect("test program"))
                 .args(["--exact", "dirs::tests::checks_the_user_directory_before_returning_it"])
                 .current_dir(&cwd)
                 .env("HOME", &home)
                 .env("CFFIXED_USER_HOME", &home)
                 .env("XDG_DATA_HOME", xdg)
                 .env(EXPECTED, &app)
-                .status()
+                .output()
                 .expect("launch");
-            assert!(status.success());
+            check_probe(output);
             assert!(!cwd.join("relative").exists());
         };
         for path in [&org, &app] {
@@ -272,11 +283,12 @@ mod tests {
                 .env("LOCALAPPDATA", &caches)
                 .env("APPDATA", home.join("data"))
                 .env(FIXTURE, &org)
+                .stdout(std::process::Stdio::piped())
                 .spawn()
                 .expect("launch")
         };
-        for mut child in [launch(), launch()] {
-            assert!(child.wait().expect("wait").success());
+        for child in [launch(), launch()] {
+            check_probe(child.wait_with_output().expect("wait"));
         }
         assert!(sibling.is_dir());
         std::fs::remove_dir_all(home).expect("remove private fixture");

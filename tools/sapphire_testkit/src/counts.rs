@@ -46,7 +46,6 @@ pub mod table;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use sapphire_time::Stopwatch;
@@ -54,7 +53,7 @@ use sapphire_time::Stopwatch;
 use self::differences::Differences;
 use self::table::{Counted, Key, Reading, Table};
 use crate::scale::log::{Log, fields, message};
-use crate::scenes::{CONTENT_DIR_ENV, Mode, log_tail, run_with_deadline};
+use crate::scenes::{Mode, log_tail, run_with_deadline};
 
 /// The preset the lane walks.
 pub const PRESET: &str = "ci";
@@ -470,11 +469,10 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
             true => paths.dev_sandbox.as_deref().expect("a dev walk's sandbox was checked above"),
             false => paths.sandbox.as_path(),
         };
-        let mut command = Command::new(sandbox);
         let content = walk.content(paths).expect("a phone walk's cook was checked above");
         let repository = paths.repository.as_deref().unwrap_or(Path::new(""));
+        let mut command = crate::scale::bench_command(sandbox, content);
         command
-            .env(CONTENT_DIR_ENV, content)
             .args(walk.args())
             .args(walk.file_args(repository))
             .arg("--bench-trace")

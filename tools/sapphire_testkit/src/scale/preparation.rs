@@ -8,6 +8,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use bevy_reflect::TypePath;
+use sapphire_core::log::{DEFAULT_FILTER, FILTER_ENV};
 use sapphire_reflect::Versioned;
 use serde::{Deserialize, Serialize};
 
@@ -106,7 +107,7 @@ impl Preparation {
 
     fn check_statuses(&self, manifest: &ScaleBench, out: &Path) -> Result<String, String> {
         let text = sapphire_serialize::to_ron(self).map_err(|e| e.to_string())?;
-        let stamp = format!("preparation={} ", blake3::hash(text.as_bytes()));
+        let stamp = format!("preparation={} {FILTER_ENV}={DEFAULT_FILTER} ", blake3::hash(text.as_bytes()));
         for unit in manifest.every_unit(None).into_iter().filter(|unit| unit.device.is_none()) {
             if let Some(status) = Status::read(out, &unit.name)
                 && !status.command.starts_with(&stamp)

@@ -25,7 +25,7 @@ fn document() -> BenchNature {
 
 #[test]
 fn sampled_land_keeps_exact_heights_and_gradients_across_edges() {
-    let land = Land::sampled();
+    let mut land = Land::DIRECT;
     let [w, h] = simulation::HALF_EXTENT;
     for at in [
         [-w, -h],
@@ -44,6 +44,8 @@ fn sampled_land_keeps_exact_heights_and_gradients_across_edges() {
         [-0.0, 0.0],
         [584.0, 520.0],
     ] {
+        let column = (at[0] / simulation::CELL_SIZE).floor() as i32;
+        land.sample_column(column.clamp(land::CELLS.min[0], land::CELLS.max[0]), 8);
         assert_eq!(land.height(at).to_bits(), land::height(at).to_bits(), "{at:?}");
         assert_eq!(crown(&land, at).to_bits(), crown(&Land::DIRECT, at).to_bits(), "{at:?}");
         for step in [SPACING, 4.0, 8.0] {
@@ -52,6 +54,26 @@ fn sampled_land_keeps_exact_heights_and_gradients_across_edges() {
                 Land::DIRECT.normal(at, step).map(f32::to_bits),
                 "{at:?} step {step}"
             );
+        }
+    }
+}
+
+#[test]
+fn adjacent_columns_keep_the_full_reach_of_the_mesh_and_tint_at_their_seam() {
+    for quads in [8, 16] {
+        let mut land = Land::DIRECT;
+        let step = simulation::CELL_SIZE / quads as f32;
+        let reach = CURVE_REACH.max(step) as i32;
+        for cell_x in [-1, 0] {
+            land.sample_column(cell_x, quads);
+            for x in -reach..=reach {
+                assert!(land.columns.contains(&x));
+                let half = simulation::HALF_EXTENT[1];
+                for z in [-half, -1.0, 0.0, 35.0, half] {
+                    let at = [x as f32, z];
+                    assert_eq!(land.height(at).to_bits(), land::height(at).to_bits(), "{at:?}");
+                }
+            }
         }
     }
 }

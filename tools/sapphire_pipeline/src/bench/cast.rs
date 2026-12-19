@@ -23,6 +23,7 @@
 
 use std::num::NonZeroU32;
 use std::path::Path;
+use std::sync::Arc;
 
 use bevy_reflect::TypePath;
 use sapphire_assets::material::{
@@ -32,10 +33,10 @@ use sapphire_assets::material::{
 use sapphire_reflect::Versioned;
 use serde::{Deserialize, Serialize};
 
-use super::{BenchError, Preset, Presets, Source, asset_id, document_bytes, read_document};
+use super::{BenchError, Preset, Presets, Shared, Source, asset_id, document_bytes, read_document};
 use crate::character_maps::MapKind;
 use crate::cook::Cook;
-use crate::figure::{self, Figure, FigureFile, FileKind, MaterialGroup, Surface};
+use crate::figure::{self, Figure, FileKind, MaterialGroup, Surface};
 use crate::import::vrm::{VrmSettings, VrmVersion};
 use crate::material::MaterialSettings;
 use crate::merge::MergeGroup;
@@ -165,30 +166,37 @@ impl CastMember {
 
 /// Generates the cast from the documents in `dir` (`bench/cast/`) at `preset`'s scale: the same for every cook.
 pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, BenchError> {
+    let sources = shared(members(dir, preset)?)?;
+    Ok(sources.into_iter().map(|source| source.map_bytes(Arc::unwrap_or_clone)).collect())
+}
+
+type Painted = (String, FileKind, Arc<Vec<u8>>);
+
+/// Copies differ in path, sidecar and material bindings. Share the model and maps up to publication.
+pub(super) fn shared(members: Vec<CastMember>) -> Result<Vec<Shared>, BenchError> {
     let mut sources = Vec::new();
-    for member in members(dir, preset)? {
-        // Copies differ only in their folder: build and paint the figure once.
+    for member in members {
         let mut figure = member.figure;
         figure.dir = folder(&figure.name, 0);
-        let prefix = figure.dir.len();
-        let mut originals = figure::figure_files(&figure)?;
-        // The last copy keeps the encoder's buffers. Drop their spare capacity before cloning.
-        for file in &mut originals {
-            file.bytes.shrink_to_fit();
-        }
+        let files = paint(&figure)?;
         for copy in 0..member.copies {
-            let mut files =
-                if copy + 1 == member.copies { std::mem::take(&mut originals) } else { originals.clone() };
-            if copy != 0 {
-                figure.dir = folder(&figure.name, copy);
-                for file in &mut files {
-                    file.path.replace_range(..prefix, &figure.dir);
-                }
-            }
-            figure_sources(&figure, files, &member.entry, member.skeleton, &member.spec, &mut sources)?;
+            figure.dir = folder(&figure.name, copy);
+            figure_sources(&figure, &files, &member.entry, member.skeleton, &member.spec, &mut sources)?;
         }
     }
     Ok(sources)
+}
+
+fn paint(figure: &Figure) -> Result<Vec<Painted>, BenchError> {
+    let files = figure::figure_files(figure)?;
+    Ok(files
+        .into_iter()
+        .map(|mut file| {
+            file.bytes.shrink_to_fit();
+            let suffix = file.path.strip_prefix(&figure.dir).expect("a figure file lives in its folder");
+            (suffix.to_owned(), file.kind, Arc::new(file.bytes))
+        })
+        .collect())
 }
 
 /// The figures `preset` makes of the cast in `dir`, in the document's order.
@@ -263,11 +271,11 @@ fn model_path(figure: &Figure, folder: &str) -> String {
 /// material documents.
 fn figure_sources(
     figure: &Figure,
-    files: Vec<FigureFile>,
+    files: &[Painted],
     entry: &CastFigure,
     skeleton: Option<sapphire_assets::AssetId>,
     spec: &Path,
-    sources: &mut Vec<Source>,
+    sources: &mut Vec<Shared>,
 ) -> Result<(), BenchError> {
     let groups = figure.material_groups()?;
     let in_dir = |name: String| format!("{}/{name}", figure.dir);
@@ -289,8 +297,9 @@ fn figure_sources(
         ..MeshSettings::default()
     };
     let mut masks: Vec<Vec<(f32, String)>> = vec![Vec::new(); groups.len()];
-    for file in files {
-        let importer = match file.kind {
+    for (suffix, kind, bytes) in files {
+        let path = format!("{}{suffix}", figure.dir);
+        let importer = match *kind {
             FileKind::Model if figure.character.is_some() => Some(ImportSettings::Vrm(VrmSettings {
                 mesh: mesh.clone(),
                 version: Some(VrmVersion::V1),
@@ -309,14 +318,16 @@ fn figure_sources(
             // The control map and the face's masks are documents' inputs, not textures of their own.
             FileKind::Control(_) => None,
             FileKind::FaceMask(group, angle) => {
-                let name = file.path.rsplit_once('/').map_or(file.path.as_str(), |(_, name)| name);
+                let name = path.rsplit_once('/').map_or(path.as_str(), |(_, name)| name);
                 masks[group].push((angle, name.to_owned()));
                 None
             }
         };
-        sources.push(match importer {
-            Some(importer) => Source::asset(file.path, file.bytes, importer),
-            None => Source::input(file.path, file.bytes),
+        sources.push(Shared {
+            path,
+            bytes: Arc::clone(bytes),
+            sidecar: importer.map(|importer| (importer, true)),
+            budget: None,
         });
     }
 
@@ -324,12 +335,12 @@ fn figure_sources(
         let file_name = |suffix: &str| format!("{}{suffix}", group.stem);
         let regions: Vec<&str> =
             group.regions.iter().map(|&region| figure.regions[region].name.as_str()).collect();
-        sources.push(Source::asset(
+        sources.push(Shared::asset(
             stem(group, ".ilm.ron"),
             ilm_document(&file_name("_control.png")),
             ImportSettings::CharacterMap(MapKind::Ilm.default_settings(), max_size),
         ));
-        sources.push(Source::asset(
+        sources.push(Shared::asset(
             stem(group, ".ramp.ron"),
             ramp_document(&regions),
             ImportSettings::CharacterMap(MapKind::Ramp.default_settings(), MaxSize::NONE),
@@ -338,7 +349,7 @@ fn figure_sources(
             Surface::Body => CharacterSurface::Body,
             Surface::Hair => CharacterSurface::Hair(HairShading::default()),
             Surface::Face => {
-                sources.push(Source::asset(
+                sources.push(Shared::asset(
                     stem(group, ".facesdf.ron"),
                     face_sdf_document(&masks[index]),
                     ImportSettings::CharacterMap(MapKind::FaceSdf.default_settings(), max_size),
@@ -372,7 +383,7 @@ fn figure_sources(
             path: spec.to_owned(),
             why: format!("material {:?}: {error:#}", group.name),
         })?;
-        sources.push(Source::asset(
+        sources.push(Shared::asset(
             stem(group, ".material.ron"),
             document_bytes(&material),
             ImportSettings::Material(MaterialSettings::default()),
@@ -455,6 +466,25 @@ mod tests {
     #[test]
     fn copies_have_ids_of_their_own() {
         assert_ne!(asset_id(PART, "a_00/a.glb"), asset_id(PART, "a_01/a.glb"));
+    }
+
+    #[test]
+    fn copies_share_painted_bytes_but_bind_their_own_materials() {
+        let mut enemy = member(Preset::Ci, "enemy");
+        enemy.copies = 2;
+        let sources = shared(vec![enemy]).unwrap();
+        let pair = |file: &str| {
+            ["enemy_00", "enemy_01"].map(|dir| {
+                let path = format!("{dir}/{file}");
+                sources.iter().find(|source| source.path == path).unwrap()
+            })
+        };
+        for file in ["enemy.glb", "enemy_palette.png", "enemy_control.png"] {
+            let [a, b] = pair(file);
+            assert!(Arc::ptr_eq(&a.bytes, &b.bytes), "{file}");
+        }
+        let [a, b] = pair("enemy.glb");
+        assert_ne!(a.sidecar, b.sidecar);
     }
 
     fn cast_dir() -> std::path::PathBuf {
@@ -588,11 +618,10 @@ mod tests {
 
     /// `member`'s first copy's sources under `root`, each with its sidecar as `bench::generate`
     /// writes it: its model's path.
-    fn write_member(root: &Path, member: &CastMember) -> std::path::PathBuf {
+    fn write_member(root: &Path, member: &CastMember, files: Vec<Painted>) -> std::path::PathBuf {
         let figure = member.copy(0);
-        let files = figure::figure_files(&figure).unwrap();
         let mut sources = Vec::new();
-        figure_sources(&figure, files, &member.entry, member.skeleton, &member.spec, &mut sources).unwrap();
+        figure_sources(&figure, &files, &member.entry, member.skeleton, &member.spec, &mut sources).unwrap();
         for source in sources {
             let path = root.join(&source.path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -602,7 +631,7 @@ mod tests {
                 let text = sapphire_serialize::to_ron(&meta).unwrap();
                 std::fs::write(crate::meta::sidecar_path(&path), text).unwrap();
             }
-            std::fs::write(&path, &source.bytes).unwrap();
+            std::fs::write(&path, source.bytes.as_slice()).unwrap();
         }
         root.join(model_path(&figure, &figure.dir))
     }
@@ -624,14 +653,14 @@ mod tests {
         let dir = crate::test_util::TempDir::new("cast_budget_rows");
         for member in members(&cast_dir(), Preset::Budget).unwrap() {
             let figure = member.copy(0);
-            let files = figure::figure_files(&figure).unwrap();
-            let model = &files[0];
-            let path = dir.path().join(model.path.rsplit_once('/').unwrap().1);
-            std::fs::write(&path, &model.bytes).unwrap();
+            let files = paint(&figure).unwrap();
+            let (suffix, _, bytes) = &files[0];
+            let path = dir.path().join(suffix.rsplit_once('/').unwrap().1);
+            std::fs::write(&path, bytes.as_slice()).unwrap();
             let maps: Vec<(u32, u32)> = files
                 .iter()
-                .filter(|file| matches!(file.kind, FileKind::Palette(_)))
-                .map(|file| png_size(&file.bytes))
+                .filter(|(_, kind, _)| matches!(kind, FileKind::Palette(_)))
+                .map(|(_, _, bytes)| png_size(bytes))
                 .collect();
             let (desktop, mobile) = (
                 cooked(&path, member.entry.lods.clone(), Cook::Desktop),
@@ -652,7 +681,7 @@ mod tests {
                     assert_eq!(maps, [(2048, 2048); 6], "{row}");
                     // By its sidecar, which merges on the mobile cook only: 6 on desktop, 4 on mobile, every
                     // triangle kept.
-                    let model = write_member(&dir.path().join("tree"), &member);
+                    let model = write_member(&dir.path().join("tree"), &member, files);
                     let in_tree = |cook| {
                         let mesh = crate::cook::cook_mesh_in(&dir.path().join("tree"), &model, cook).unwrap();
                         let triangles: u32 =
@@ -696,7 +725,7 @@ mod tests {
         // Each cooked file by its path under the output, with the hash of its bytes.
         let cook = |name: &str, member: &CastMember, cook: Cook| {
             let root = dir.path().join(name);
-            write_member(&root.join("source"), member);
+            write_member(&root.join("source"), member, paint(&member.copy(0)).unwrap());
             let options = CookOptions { cook, cache: None, locked: true, editor: false };
             let out = root.join("out");
             let report = cook_dir(&root.join("source"), &out, &options).unwrap();
@@ -747,9 +776,9 @@ mod tests {
         let mut capped = 0;
         for member in members(&cast_dir(), Preset::Budget).unwrap() {
             let figure = member.copy(0);
-            let files = figure::figure_files(&figure).unwrap();
+            let files = paint(&figure).unwrap();
             let mut sources = Vec::new();
-            figure_sources(&figure, files, &member.entry, member.skeleton, &member.spec, &mut sources)
+            figure_sources(&figure, &files, &member.entry, member.skeleton, &member.spec, &mut sources)
                 .unwrap();
             let size =
                 |path: &str| png_size(&sources.iter().find(|source| source.path == path).unwrap().bytes);

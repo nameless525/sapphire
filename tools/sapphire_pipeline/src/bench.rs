@@ -46,6 +46,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::Arc;
 
 use bevy_reflect::TypePath;
 use sapphire_assets::AssetId;
@@ -57,10 +58,9 @@ use serde::{Deserialize, Serialize};
 use crate::check::Budget;
 use crate::cook::Cook;
 use crate::figure::FigureError;
-use crate::generators::Output;
 use crate::meta::{self, AssetMeta, ImportSettings};
 use crate::parallel::parallel_map;
-use crate::samples::{Existing, Generated, write_files};
+use crate::samples::{Existing, Generated, write_prepared};
 use crate::tree::TreeError;
 
 pub mod cast;
@@ -84,7 +84,7 @@ pub const MARKER: &str = ".bench-source";
 /// Every part: its folder under `bench/` and in the output, and its generator.
 pub const PARTS: [(&str, Generator); 6] = [
     ("district", district::generate),
-    ("cast", cast::generate),
+    (cast::PART, cast::generate),
     (trees::PART, trees::generate),
     (cover::PART, cover::generate),
     (nature::PART, nature::generate),
@@ -210,32 +210,40 @@ impl<T> Presets<T> {
 }
 
 /// One generated file, relative to its part's folder in the output.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Source {
-    /// With `/` between parts.
-    pub path: String,
-    pub bytes: Vec<u8>,
-    /// Its sidecar's importer and whether it cooks, or none for a file only another source reads (a
-    /// control map an ILM document packs).
-    pub sidecar: Option<(ImportSettings, bool)>,
-    /// Its sidecar's `budget`: the role `sapphire_pipeline check` holds it to.
-    pub budget: Option<Budget>,
+pub type Source = file::Source<Vec<u8>>;
+type Shared = file::Source<Arc<Vec<u8>>>;
+
+// Keep the public source type concrete. Only the benchmark writer shares its buffers.
+mod file {
+    use super::{Budget, ImportSettings};
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Source<B> {
+        /// With `/` between parts.
+        pub path: String,
+        pub bytes: B,
+        /// Its sidecar's importer and whether it cooks, or none for a file only another source reads (a
+        /// control map an ILM document packs).
+        pub sidecar: Option<(ImportSettings, bool)>,
+        /// Its sidecar's `budget`: the role `sapphire_pipeline check` holds it to.
+        pub budget: Option<Budget>,
+    }
 }
 
-impl Source {
+impl<B: From<Vec<u8>>> file::Source<B> {
     /// A source that cooks, as `importer` reads it.
     pub fn asset(path: impl Into<String>, bytes: Vec<u8>, importer: ImportSettings) -> Self {
-        Self { path: path.into(), bytes, sidecar: Some((importer, true)), budget: None }
+        Self { path: path.into(), bytes: bytes.into(), sidecar: Some((importer, true)), budget: None }
     }
 
     /// A source that's only read by others: a prefab, which zones place.
     pub fn uncooked(path: impl Into<String>, bytes: Vec<u8>, importer: ImportSettings) -> Self {
-        Self { path: path.into(), bytes, sidecar: Some((importer, false)), budget: None }
+        Self { path: path.into(), bytes: bytes.into(), sidecar: Some((importer, false)), budget: None }
     }
 
     /// A file without a sidecar, read by another source.
     pub fn input(path: impl Into<String>, bytes: Vec<u8>) -> Self {
-        Self { path: path.into(), bytes, sidecar: None, budget: None }
+        Self { path: path.into(), bytes: bytes.into(), sidecar: None, budget: None }
     }
 
     /// The same source, its sidecar holding `budget`.
@@ -243,17 +251,22 @@ impl Source {
         Self { budget: Some(budget), ..self }
     }
 
+    fn map_bytes<C>(self, map: impl FnOnce(B) -> C) -> file::Source<C> {
+        let Self { path, bytes, sidecar, budget } = self;
+        file::Source { path, bytes: map(bytes), sidecar, budget }
+    }
+
     /// The files it is at `name`, a path with `/` between parts: its sidecar, with the ID `id`, if it has one,
     /// then itself.
-    pub(crate) fn into_outputs(self, name: String, id: AssetId) -> Vec<Output> {
+    pub(crate) fn into_outputs(self, name: String, id: AssetId) -> impl Iterator<Item = (String, B)> {
         let Self { bytes, sidecar, budget, .. } = self;
         let sidecar = sidecar.map(|(importer, cook)| {
             let meta = AssetMeta { id, importer, cook, budget };
             let text = sapphire_serialize::to_ron(&meta).expect("a sidecar serializes");
             let path = meta::sidecar_path(Path::new(&name)).to_string_lossy().replace('\\', "/");
-            Output::plain(path, move || text.into_bytes())
+            (path, B::from(text.into_bytes()))
         });
-        sidecar.into_iter().chain([Output::plain(name, move || bytes)]).collect()
+        sidecar.into_iter().chain([(name, bytes)])
     }
 }
 
@@ -340,7 +353,12 @@ pub fn generate_with(
     let workers = std::thread::available_parallelism().map_or(1, usize::from).min(3);
     let parts = parallel_map(workers, PARTS.len(), |index| {
         let (part, generator) = PARTS[index];
-        generator(&bench.join(part), preset, cook)
+        let dir = bench.join(part);
+        if part == cast::PART {
+            return cast::shared(cast::members(&dir, preset)?);
+        }
+        let sources = generator(&dir, preset, cook)?;
+        Ok(sources.into_iter().map(|source| source.map_bytes(Arc::new)).collect())
     });
     for ((part, _), sources) in PARTS.into_iter().zip(parts) {
         for mut source in sources? {
@@ -358,14 +376,14 @@ pub fn generate_with(
             }
             let id = asset_id(part, &source.path);
             for output in source.into_outputs(name, id) {
-                written.insert(output.name.clone());
+                written.insert(output.0.clone());
                 outputs.push(output);
             }
         }
     }
     fs::create_dir_all(out)?;
     meta::replace_file(&marker, marker_text_with(preset, cook, cells).as_bytes())?;
-    let generated = write_files(out, outputs, Existing::Replace)?;
+    let generated = write_prepared(out, outputs, Existing::Replace)?;
     remove_stale(out, out, &written)?;
     Ok(generated)
 }

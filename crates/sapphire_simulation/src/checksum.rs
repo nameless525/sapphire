@@ -8,7 +8,7 @@ use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_math::Vec3;
 use sapphire_moves::{HurtboxState, PathSample, RootSample, Shape};
-use xxhash_rust::xxh3::Xxh3;
+use xxhash_rust::xxh3::Xxh3Default;
 
 use crate::actions::{ActorActions, Controls};
 use crate::actors::{ActorId, ActorRequests, ActorTable};
@@ -62,18 +62,39 @@ const ASSISTED_CHECKSUM_LAYOUT: u32 = 11;
 /// Canonical means nothing depends on how the state lies in memory: integers are little-endian,
 /// floats go by their bits (one NaN for all, since Rust doesn't promise a NaN's payload), actors
 /// are in ID order and a struct's fields in the order the checksum writes them.
-pub struct StateHasher(Xxh3);
+pub struct StateHasher {
+    hash: Xxh3Default,
+    // Most writes are 1–8 bytes. Batch them on the stack so the streaming hasher handles
+    // whole blocks instead of a separate update and variable-size copy for each scalar.
+    pending: [u8; 256],
+    used: usize,
+}
 
 impl StateHasher {
     /// A hasher with nothing written. On the stack: no call here allocates.
     #[must_use]
     pub fn new() -> Self {
-        Self(Xxh3::new())
+        Self { hash: Xxh3Default::new(), pending: [0; 256], used: 0 }
     }
 
     /// Writes raw bytes.
+    #[inline]
     pub fn bytes(&mut self, bytes: &[u8]) {
-        self.0.update(bytes);
+        if self.used + bytes.len() > self.pending.len() {
+            self.flush();
+            if bytes.len() > self.pending.len() {
+                self.hash.update(bytes);
+                return;
+            }
+        }
+        let end = self.used + bytes.len();
+        self.pending[self.used..end].copy_from_slice(bytes);
+        self.used = end;
+    }
+
+    fn flush(&mut self) {
+        self.hash.update(&self.pending[..self.used]);
+        self.used = 0;
     }
 
     pub fn u8(&mut self, value: u8) {
@@ -112,7 +133,18 @@ impl StateHasher {
     /// The hash of everything written so far.
     #[must_use]
     pub fn finish(&self) -> u64 {
-        self.0.digest()
+        if self.used == 0 {
+            return self.hash.digest();
+        }
+        let mut hash = self.hash.clone();
+        hash.update(&self.pending[..self.used]);
+        hash.digest()
+    }
+
+    /// A complete state or table can flush in place instead of taking a snapshot.
+    fn finalize(&mut self) -> u64 {
+        self.flush();
+        self.hash.digest()
     }
 }
 
@@ -120,6 +152,20 @@ impl Default for StateHasher {
     fn default() -> Self {
         Self::new()
     }
+}
+
+#[test]
+fn batching_keeps_every_prefix_of_the_canonical_stream() {
+    let data: Vec<u8> = (0..2048).map(|i| (i * 37 + i / 7) as u8).collect();
+    let mut hasher = StateHasher::new();
+    let mut reference = xxhash_rust::xxh3::Xxh3::new();
+    for size in [0, 1, 255, 4, 8, 245, 256, 257, 2048, 8, 0] {
+        hasher.bytes(&data[..size]);
+        reference.update(&data[..size]);
+        assert_eq!(hasher.finish(), reference.digest());
+    }
+    assert_eq!(hasher.finalize(), reference.digest());
+    assert_eq!(hasher.finish(), reference.digest());
 }
 
 fn write_actions(hasher: &mut StateHasher, actions: ActorActions) {
@@ -444,7 +490,7 @@ pub(crate) fn state_checksum(world: &World) -> u64 {
         body.write_state(&mut hasher);
     }
     crate::hits::overhead::write_delivery_identity(world, &mut hasher);
-    hasher.finish()
+    hasher.finalize()
 }
 
 pub(crate) fn legacy_state(world: &World) -> StateHasher {
@@ -607,7 +653,7 @@ pub(crate) fn tables_hash(world: &World, standing_jump_actors: &[ActorId]) -> u6
         hasher.u32(set.raw());
         hasher.u64(hash);
     }
-    hasher.finish()
+    hasher.finalize()
 }
 
 #[cfg(test)]

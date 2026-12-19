@@ -1185,7 +1185,16 @@ fn an_install_refuses_what_it_cant_trust_or_finish() {
     let held = sapphire_patch::Staging::open(&app.staging).expect("opens");
     assert!(matches!(refused(app.install().unwrap_err()), InstallError::Staging(_)));
     drop(held);
+
+    // A previous attempt left a pack at its full size with intact tables. The final cue,
+    // after the sound's contiguous blocks and alignment padding, must be checked too.
+    let mut torn = second.packs["audio"].clone();
+    let target = app.root.join(pack_path(&header(&torn).hash()));
+    *torn.last_mut().unwrap() ^= 1;
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(&target, torn).unwrap();
     assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 1, to: 2 });
+    assert!(fs::read(target).unwrap() == second.packs["audio"], "the damaged cue must be replaced");
 }
 
 #[test]

@@ -441,7 +441,7 @@ impl<T: Transport> Patcher<T> {
         for pack in plan.packs() {
             let path = staging.table_path(&pack.header_hash);
             let toc = match staging.read_checked(&path, |bytes| table(pack, bytes))? {
-                Some(toc) => toc,
+                Some((_, toc)) => toc,
                 None => {
                     let (bytes, toc) = self.fetch_table(pack)?;
                     staging.write(&path, &bytes)?;

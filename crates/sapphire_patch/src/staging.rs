@@ -126,13 +126,13 @@ impl Staging {
         sapphire_platform::durable_replace(&path, bytes).map_err(|source| StagingError::Io { path, source })
     }
 
-    /// What `parse` makes of the bytes at `path`, if they're there and it takes them. Bytes it refuses are
-    /// removed, so they're fetched again.
+    /// The bytes at `path` and what `parse` makes of them, so an install can write the checked bytes
+    /// without copying them. Bytes it refuses are removed, so they're fetched again.
     pub(crate) fn read_checked<T>(
         &self,
         path: &Path,
         parse: impl FnOnce(&[u8]) -> Option<T>,
-    ) -> Result<Option<T>, StagingError> {
+    ) -> Result<Option<(Vec<u8>, T)>, StagingError> {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -144,7 +144,7 @@ impl Staging {
             tracing::warn!(target: "sapphire::patch", path = %shown, "a staged file isn't whole");
             fs::remove_file(path).map_err(|source| StagingError::Io { path: path.to_owned(), source })?;
         }
-        Ok(parsed)
+        Ok(parsed.map(|value| (bytes, value)))
     }
 
     /// Writes `bytes`, already checked, to `path`: beside it first, then renamed into place.
@@ -264,7 +264,10 @@ mod tests {
         assert!(!staging.block_path(&bad).with_added_extension(PART).exists());
         let check =
             |hash: [u8; 32]| move |bytes: &[u8]| (*blake3::hash(bytes).as_bytes() == hash).then_some(());
-        assert_eq!(staging.read_checked(&staging.block_path(&good), check(good)).expect("reads"), Some(()));
+        assert_eq!(
+            staging.read_checked(&staging.block_path(&good), check(good)).expect("reads"),
+            Some((b"good".to_vec(), ()))
+        );
         assert_eq!(staging.read_checked(&staging.block_path(&bad), check(bad)).expect("reads"), None);
         assert!(!staging.block_path(&bad).exists(), "a file that fails its hash goes");
 

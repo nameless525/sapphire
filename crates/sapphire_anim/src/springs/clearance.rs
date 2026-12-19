@@ -2067,8 +2067,14 @@ fn depth_of(
             if masks.is_some_and(|masks| masks[index] & 1 << arm == 0) {
                 continue;
             }
-            measures.limb_tests += 1;
             let reach = limb.radius + probe.radius + LIMB_GAP;
+            // The clamped projection stays between the rounded endpoints on z.
+            let a = limb.start.z;
+            let b = a + limb.axis.z;
+            if (point.z - a.max(b)).max(a.min(b) - point.z) >= reach {
+                continue;
+            }
+            measures.limb_tests += 1;
             let delta = point - limb.nearest(point);
             if delta.length_squared() < reach * reach {
                 deep = deep.max(reach - delta.length());
@@ -2338,6 +2344,32 @@ mod tests {
     use super::*;
     use crate::{Joint, JointTransform, Skeleton, SpringBones, SpringFrame, SpringPace, SpringQuality};
     use sapphire_assets::rig::{CharacterRig, Spring, SpringJoint, SpringTip};
+
+    #[test]
+    fn a_limb_keeps_the_same_contacts_right_up_to_either_end() {
+        let mut garment = Garment::new(&[], &[]);
+        garment.bound(&[]);
+        for (start, axis) in [(0.0_f32, 0.0_f32), (-0.1, 0.37), (0.27, -0.37)] {
+            let limb = Placed { start: Vec3::Z * start, axis: Vec3::Z * axis, radius: 0.03 };
+            let reach = limb.radius + 0.003;
+            let end = start + axis;
+            for edge in [start.min(end) - reach, start.max(end) + reach] {
+                for z in [edge.next_down(), edge, edge.next_up()] {
+                    let point = Vec3::Z * z;
+                    let probe = Probe { fixed: point, rotating: Vec3::ZERO, radius: 0.0 };
+                    let depth = (reach - point.distance(limb.nearest(point))).max(0.0);
+                    let actual = penetration(
+                        Quat::IDENTITY,
+                        &mut garment,
+                        &[limb],
+                        &[probe],
+                        &mut ClearanceMeasures::default(),
+                    );
+                    assert_eq!(actual, depth + (depth * depth).sqrt(), "{limb:?} at {z}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn garment_probe_sees_a_link_crossing_between_clear_ends() {

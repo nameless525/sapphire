@@ -250,7 +250,8 @@ const TILES: usize = GRID / TILE;
 
 /// The cell along a grid's axis that `x` falls in, clamped to the grid.
 fn cell_index(x: f32) -> usize {
-    (((x + HALF) / CELL).floor() as isize).clamp(0, GRID as isize - 1) as usize
+    // The unsigned cast truncates positive values and saturates negative ones to zero.
+    (((x + HALF) / CELL) as u32).min(GRID as u32 - 1) as usize
 }
 
 /// Adds to `grid`, across `axis`, the depth of the triangle `a`, `b`, `c` at the centre of each cell
@@ -271,14 +272,26 @@ fn cover(
         return;
     }
     let inverse = area.recip();
-    for y in ys.0..=ys.1 {
-        let dy = coordinate(y) - a[v];
-        for x in xs.0..=xs.1 {
-            let dx = coordinate(x) - a[u];
+    use sapphire_math::Vec4;
+    // Test adjacent cells in groups of four, preserving the scalar operation order.
+    let offsets = Vec4::new(0.5, 1.5, 2.5, 3.5);
+    for x in (xs.0..xs.1 + 1).step_by(4) {
+        let dx = (offsets + x as f32) * CELL - HALF - a[u];
+        let lanes = (1u32 << (xs.1 - x + 1).min(4)) - 1;
+        for y in ys.0..ys.1 + 1 {
+            let dy = coordinate(y) - a[v];
             let s = (dx * ac[v] - dy * ac[u]) * inverse;
-            let t = (ab[u] * dy - ab[v] * dx) * inverse;
-            if s >= 0.0 && t >= 0.0 && s + t <= 1.0 {
-                grid[y * GRID + x].add(a[axis] + s * ab[axis] + t * ac[axis]);
+            let t = (ab[u] * dy - dx * ab[v]) * inverse;
+            let inside = s.cmpge(Vec4::ZERO) & t.cmpge(Vec4::ZERO) & (s + t).cmple(Vec4::ONE);
+            let mut covered = inside.bitmask() & lanes;
+            if covered == 0 {
+                continue;
+            }
+            let depths = a[axis] + s * ab[axis] + t * ac[axis];
+            while covered != 0 {
+                let lane = covered.trailing_zeros() as usize;
+                grid[y * GRID + x + lane].add(depths[lane]);
+                covered &= covered - 1;
             }
         }
     }

@@ -54,10 +54,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::golden::Image;
-use crate::look::{Region, linear};
-
-static CODES: std::sync::LazyLock<[f32; 256]> =
-    std::sync::LazyLock::new(|| std::array::from_fn(|code| linear(code as u8)));
+use crate::look::{CODES, Region};
 
 /// Order a sandbox sequence by frame or tick (older captures can change width at tick 100000).
 /// External frames that don't share a numbered stem keep filename order.
@@ -95,7 +92,7 @@ pub const BLACK: f32 = 0.005;
 const FIELD_CELLS: u32 = 100;
 /// Fields to a capture's height.
 const FIELDS_HIGH: u32 = 3;
-/// The most frames a second it reads: a cell's transitions are a bit a frame in a `u128`.
+/// The most frames a second it reads: a field's transitions are a bit a frame in a `u128`.
 pub const MOST_FRAMES_A_SECOND: u32 = 128;
 /// How far apart, in seconds, two cells' transitions the same way still happen at once.
 pub const CONCURRENT: f32 = 1.0 / 30.0;
@@ -322,15 +319,14 @@ impl Colour {
 struct Cell {
     swing: Swing,
     colour: Colour,
-    /// A bit a frame, newest lowest, set where a transition got there: brightening and darkening, and to a
-    /// saturated red and from one.
-    general: [u128; 2],
-    red: [u128; 2],
 }
 
 /// One of the two tests over every place a field can stand, a cell apart, in rows.
 #[derive(Debug)]
 struct Fields {
+    /// Frames left in each cell's concurrency window, by direction. Only the newest
+    /// transition counts, so at most one of the two is nonzero.
+    recent: Vec<[u8; 2]>,
     /// Whether more than a quarter of the field was changing each way on the last frame.
     above: Vec<[bool; 2]>,
     /// A bit a frame, newest lowest, set where the field made a transition.
@@ -340,12 +336,25 @@ struct Fields {
 }
 
 impl Fields {
-    fn new(places: usize) -> Self {
+    fn new(tiles: &Tiles) -> Self {
+        let places = tiles.places();
         Self {
+            recent: vec![[0; 2]; tiles.count()],
             above: vec![[false; 2]; places],
             transitions: vec![0; places],
             verdict: Verdict::default(),
             trace: Vec::new(),
+        }
+    }
+
+    /// Record a transition at this cell, or age its last one by a frame.
+    fn step(&mut self, cell: usize, way: Option<usize>, concurrent: u8) {
+        let recent = &mut self.recent[cell];
+        if let Some(way) = way {
+            *recent = [0; 2];
+            recent[way] = concurrent;
+        } else {
+            *recent = recent.map(|left| left.saturating_sub(1));
         }
     }
 }
@@ -370,11 +379,10 @@ pub struct FlashAnalyser {
     second: u32,
     frames: u32,
     cells: Vec<Cell>,
-    /// Each cell's pixels, and this frame's linear light summed over them.
+    /// Each cell's number of pixels.
     pixels: Vec<u32>,
-    sums: Vec<[f32; 3]>,
     /// Frames apart that two transitions still happen at once ([`CONCURRENT`]).
-    concurrent: u32,
+    concurrent: u8,
     /// Summed-area tables over the cells: of the pixels changing each way lately, and of all of them.
     tables: [Vec<u64>; 2],
     area_table: Vec<u64>,
@@ -401,20 +409,18 @@ impl FlashAnalyser {
             }
         }
         let area_table = summed(&tiles, |cell| u64::from(pixels[cell]));
-        let places = tiles.places();
         Ok(Self {
             size: (width, height),
             second,
             frames: 0,
             cells: vec![Cell::default(); tiles.count()],
-            sums: vec![[0.0; 3]; tiles.count()],
-            concurrent: ((second as f32 * CONCURRENT).round() as u32).max(1),
+            concurrent: ((second as f32 * CONCURRENT).round() as u8).max(1),
             tables: [vec![0; area_table.len()], vec![0; area_table.len()]],
             area_table,
             pixels,
+            general: Fields::new(&tiles),
+            red: Fields::new(&tiles),
             tiles,
-            general: Fields::new(places),
-            red: Fields::new(places),
         })
     }
 
@@ -433,52 +439,55 @@ impl FlashAnalyser {
             return Err(FlashError::Bytes { width, height, bytes: image.rgba.len() });
         }
         let codes = &*CODES;
-        self.sums.fill([0.0; 3]);
-        let columns = self.tiles.columns as usize;
-        for row in 0..self.tiles.rows as usize {
-            let (top, bottom) = (self.tiles.y_edges[row], self.tiles.y_edges[row + 1]);
-            for column in 0..columns {
-                let (left, right) = (self.tiles.x_edges[column], self.tiles.x_edges[column + 1]);
-                let mut sum = [0.0; 3];
-                for y in top..bottom {
-                    let start = (y as usize * width as usize + left as usize) * 4;
-                    let end = (y as usize * width as usize + right as usize) * 4;
-                    for texel in image.rgba[start..end].as_chunks::<4>().0 {
-                        for channel in 0..3 {
-                            sum[channel] += codes[usize::from(texel[channel])];
-                        }
-                    }
-                }
-                self.sums[row * columns + column] = sum;
-            }
-        }
         let first = self.frames == 0;
-        for ((cell, sum), &pixels) in self.cells.iter_mut().zip(&self.sums).zip(&self.pixels) {
-            let rgb = sum.map(|light| light / pixels as f32);
+        let mut read = |at: usize, rgb: [f32; 3]| {
+            let cell = &mut self.cells[at];
             let luminance = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
             let hue = Hue::of(rgb);
-            let (general, red) = if first {
+            if first {
                 cell.swing = Swing::start(luminance);
                 cell.colour = Colour { start: hue, previous: hue };
-                (0, None)
             } else {
-                (cell.swing.step(luminance), cell.colour.step(hue))
-            };
-            cell.general = cell.general.map(|bits| bits << 1);
-            cell.red = cell.red.map(|bits| bits << 1);
-            match general {
-                1 => cell.general[0] |= 1,
-                -1 => cell.general[1] |= 1,
-                _ => {}
+                let general = match cell.swing.step(luminance) {
+                    1 => Some(0),
+                    -1 => Some(1),
+                    _ => None,
+                };
+                self.general.step(at, general, self.concurrent);
+                self.red.step(at, cell.colour.step(hue), self.concurrent);
             }
-            if let Some(way) = red {
-                cell.red[way] |= 1;
+        };
+        if (self.tiles.columns, self.tiles.rows) == self.size {
+            // One pixel per cell, including the fights' 480 × 270 captures.
+            for (at, &[r, g, b, _]) in image.rgba.as_chunks::<4>().0.iter().enumerate() {
+                read(at, [codes[usize::from(r)], codes[usize::from(g)], codes[usize::from(b)]]);
+            }
+        } else {
+            let columns = self.tiles.columns as usize;
+            for row in 0..self.tiles.rows as usize {
+                let (top, bottom) = (self.tiles.y_edges[row], self.tiles.y_edges[row + 1]);
+                for column in 0..columns {
+                    let (left, right) = (self.tiles.x_edges[column], self.tiles.x_edges[column + 1]);
+                    let mut sum = [0.0; 3];
+                    for y in top..bottom {
+                        let start = (y as usize * width as usize + left as usize) * 4;
+                        let end = (y as usize * width as usize + right as usize) * 4;
+                        for texel in image.rgba[start..end].as_chunks::<4>().0 {
+                            for channel in 0..3 {
+                                sum[channel] += codes[usize::from(texel[channel])];
+                            }
+                        }
+                    }
+                    let at = row * columns + column;
+                    read(at, sum.map(|light| light / self.pixels[at] as f32));
+                }
             }
         }
         let frame = self.frames;
         self.frames += 1;
-        self.judge(frame, Kind::General);
-        self.judge(frame, Kind::Red);
+        for fields in [&mut self.general, &mut self.red] {
+            fields.judge(frame, self.second, &self.tiles, &self.pixels, &mut self.tables, &self.area_table);
+        }
         Ok(())
     }
 
@@ -497,80 +506,85 @@ impl FlashAnalyser {
     pub fn trace(&self) -> [&[Traced]; 2] {
         [&self.general.trace, &self.red.trace]
     }
+}
 
-    /// Follows every field through `frame`, and updates its verdict with the second ending there.
-    fn judge(&mut self, frame: u32, kind: Kind) {
-        let Self { tiles, cells, pixels, tables, area_table, second, concurrent, .. } = self;
-        let fields = match kind {
-            Kind::General => &mut self.general,
-            Kind::Red => &mut self.red,
-        };
-        let window = if *second == 128 { u128::MAX } else { (1u128 << *second) - 1 };
-        let across = tiles.places_across();
-        let (wide, high) = tiles.field;
-        for transitions in &mut fields.transitions {
+impl Fields {
+    /// Mark each field's transitions this frame, and update the largest share seen so far.
+    fn judge(
+        &mut self,
+        frame: u32,
+        second: u32,
+        tiles: &Tiles,
+        pixels: &[u32],
+        tables: &mut [Vec<u64>; 2],
+        area_table: &[u64],
+    ) {
+        for transitions in &mut self.transitions {
             *transitions <<= 1;
         }
-        for (way, table) in tables.iter_mut().enumerate() {
-            fill_summed(tiles, table, |cell| {
-                let bits = match kind {
-                    Kind::General => cells[cell].general,
-                    Kind::Red => cells[cell].red,
-                };
-                // Its newest transition, if it was this way and lately.
-                let newest = bits[way].trailing_zeros();
-                if newest < *concurrent && newest < bits[1 - way].trailing_zeros() {
-                    u64::from(pixels[cell])
-                } else {
-                    0
-                }
-            });
-        }
         let mut traced = Traced::default();
+        if self.recent.iter().all(|&cell| cell == [0, 0]) {
+            // No cells changing either way. Still age and trace the full second.
+            self.above.fill([false; 2]);
+            self.record(frame, tiles, second, traced);
+            return;
+        }
+        let across = tiles.places_across();
+        let (wide, high) = tiles.field;
+        for (way, table) in tables.iter_mut().enumerate() {
+            fill_summed(
+                tiles,
+                table,
+                |cell| {
+                    if self.recent[cell][way] > 0 { u64::from(pixels[cell]) } else { 0 }
+                },
+            );
+        }
         for row in 0..=tiles.rows - high {
             for column in 0..=tiles.columns - wide {
                 let place = (row * across + column) as usize;
                 let changed = tables.each_ref().map(|table| rectangle(tiles, table, column, row));
-                if changed == [0, 0] && fields.above[place] == [false, false] {
+                if changed == [0, 0] && self.above[place] == [false, false] {
                     continue;
                 }
                 let area = rectangle(tiles, area_table, column, row) as f32;
                 for way in 0..2 {
                     // The share changing this way, less the share changing the other.
                     let share = (changed[way] as f32 - changed[1 - way] as f32) / area;
-                    let verdict = &mut fields.verdict;
+                    let verdict = &mut self.verdict;
                     if share > verdict.area {
                         (verdict.area, verdict.area_at) =
                             (share, Some((frame, tiles.field_region(column, row))));
                     }
                     let above = share > MOST_AREA;
-                    if above && !fields.above[place][way] {
-                        fields.transitions[place] |= 1;
+                    if above && !self.above[place][way] {
+                        self.transitions[place] |= 1;
                         traced.directions[way] = true;
                     }
-                    fields.above[place][way] = above;
+                    self.above[place][way] = above;
                 }
             }
         }
-        for (place, transitions) in fields.transitions.iter().enumerate() {
+        self.record(frame, tiles, second, traced);
+    }
+
+    /// Update the verdict with the second ending on this frame.
+    fn record(&mut self, frame: u32, tiles: &Tiles, second: u32, mut traced: Traced) {
+        let across = tiles.places_across();
+        let window = if second == 128 { u128::MAX } else { (1u128 << second) - 1 };
+        for (place, transitions) in self.transitions.iter().enumerate() {
             let rate = (transitions & window).count_ones();
             traced.most = traced.most.max(rate);
             traced.transition |= transitions & 1 != 0;
-            if rate > fields.verdict.rate {
+            if rate > self.verdict.rate {
                 let (column, row) = (place as u32 % across, place as u32 / across);
-                fields.verdict.rate = rate;
-                fields.verdict.rate_at = Some((frame, tiles.field_region(column, row)));
-                fields.verdict.rate_frames = transitions & window;
+                self.verdict.rate = rate;
+                self.verdict.rate_at = Some((frame, tiles.field_region(column, row)));
+                self.verdict.rate_frames = transitions & window;
             }
         }
-        fields.trace.push(traced);
+        self.trace.push(traced);
     }
-}
-
-#[derive(Clone, Copy)]
-enum Kind {
-    General,
-    Red,
 }
 
 /// A summed-area table over the cells, a row and a column of zeros before them.
@@ -605,6 +619,7 @@ fn rectangle(tiles: &Tiles, table: &[u64], column: u32, row: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::look::linear;
 
     const RATE: u32 = 60;
     /// A 4:3 capture of 120 × 90: a field of 40 × 30 cells, a cell a pixel.
@@ -648,6 +663,53 @@ mod tests {
 
     fn whole(_: u32, _: u32) -> bool {
         true
+    }
+
+    #[test]
+    fn a_cell_transition_expires_before_the_field_trace_for_that_second() {
+        let strip = |width: usize| {
+            let mut image = Image { width: 4, height: 9, rgba: vec![0; 4 * 9 * 4] };
+            for row in image.rgba.chunks_exact_mut(4 * 4) {
+                for pixel in row[..width * 4].chunks_exact_mut(4) {
+                    pixel[0] = 255;
+                }
+            }
+            image
+        };
+        let (black, one, two) = (strip(0), strip(1), strip(2));
+        // At 128 frames/s each strip counts for four frames. Only together do they
+        // cover more than a quarter of a field. The trace keeps a full second.
+        for second_strip in [4, 5] {
+            let mut analyser = FlashAnalyser::new(4, 9, 128).unwrap();
+            analyser.push(&black).unwrap();
+            for at in 1..=second_strip + 128 {
+                analyser.push(if at < second_strip { &one } else { &two }).unwrap();
+            }
+            for trace in analyser.trace() {
+                let expected = u32::from(second_strip == 4);
+                assert_eq!(trace[second_strip].most, expected);
+                assert_eq!(trace[second_strip + 127].most, expected);
+                assert_eq!(trace[second_strip + 128].most, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn cells_average_linear_light_and_count_all_their_pixels() {
+        // A single column of cells, two pixels tall except for the last three-pixel cell.
+        // The last 25 cells cover 51 of their field's 201 rows. A third of each is
+        // red, so the mean is saturated red but too dark for a general transition.
+        let mut image = Image { width: 3, height: 601, rgba: vec![0; 3 * 601 * 4] };
+        let mut analyser = FlashAnalyser::new(3, 601, 1).unwrap();
+        analyser.push(&image).unwrap();
+        for row in 550..601 {
+            image.rgba[row * 3 * 4] = 255;
+        }
+        analyser.push(&image).unwrap();
+        let report = analyser.report(None).unwrap();
+        assert_eq!(report.general, Verdict::default());
+        assert_eq!(report.red.area, 51.0 / 201.0);
+        assert_eq!(report.red.rate, 1);
     }
 
     #[test]

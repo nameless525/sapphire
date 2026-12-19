@@ -167,13 +167,25 @@ pub fn compare(golden: &Image, actual: &Image, thresholds: &Thresholds) -> Resul
         });
     }
     let (width, height) = (golden.width, golden.height);
-    let errors = if same_rgb(golden, actual) {
-        nv_flip::FlipImageFloat::new(width, height)
-    } else {
-        let reference = nv_flip::FlipImageRgb8::with_data(width, height, &golden.rgb());
-        let test = nv_flip::FlipImageRgb8::with_data(width, height, &actual.rgb());
-        nv_flip::flip(reference, test, nv_flip::DEFAULT_PIXELS_PER_DEGREE)
-    };
+    if same_rgb(golden, actual) {
+        // Every tile and rank is zero. Pool and color one such pixel to keep FLIP's
+        // exact max (the smallest positive float) and magma color, then repeat it.
+        let zero = nv_flip::FlipImageFloat::new(1, 1);
+        let pool = nv_flip::FlipPool::from_image(&zero);
+        let color = zero.apply_color_lut(&nv_flip::magma_lut()).to_vec();
+        let rgba = [color[0], color[1], color[2], 255].repeat(golden.rgba.len() / 4);
+        return Ok(Comparison {
+            mean: pool.mean(),
+            percentile: thresholds.percentile,
+            percentile_value: 0.0,
+            worst_tile: 0.0,
+            max: pool.max_value(),
+            error_map: Image { width, height, rgba },
+        });
+    }
+    let reference = nv_flip::FlipImageRgb8::with_data(width, height, &golden.rgb());
+    let test = nv_flip::FlipImageRgb8::with_data(width, height, &actual.rgb());
+    let errors = nv_flip::flip(reference, test, nv_flip::DEFAULT_PIXELS_PER_DEGREE);
     let pool = nv_flip::FlipPool::from_image(&errors);
     let colored = errors.apply_color_lut(&nv_flip::magma_lut()).to_vec();
     let mut values = errors.to_vec();

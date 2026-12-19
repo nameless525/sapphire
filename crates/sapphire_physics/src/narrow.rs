@@ -157,9 +157,35 @@ enum Measure {
 }
 
 fn measure(target: &Core, relative: &ParryPose, mover: &Core, max_distance: f32, start: Vec3) -> Measure {
+    // Dispatch once per distance query for controllers on terrain and attacks
+    // against capsules. Less common pairs share one copy of the GJK loop.
+    match (target, mover) {
+        (Core::Triangle { triangle }, Core::Segment { segment, .. }) => {
+            measure_supports(triangle, relative, segment, max_distance, start)
+        }
+        (Core::Box { cuboid }, Core::Segment { segment, .. }) => {
+            measure_supports(cuboid, relative, segment, max_distance, start)
+        }
+        (Core::Segment { segment: a, .. }, Core::Segment { segment: b, .. }) => {
+            measure_supports(a, relative, b, max_distance, start)
+        }
+        (Core::Segment { segment, .. }, Core::Point { point, .. }) => {
+            measure_supports(segment, relative, point, max_distance, start)
+        }
+        _ => measure_supports(target.support(), relative, mover.support(), max_distance, start),
+    }
+}
+
+fn measure_supports<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(
+    target: &A,
+    relative: &ParryPose,
+    mover: &B,
+    max_distance: f32,
+    start: Vec3,
+) -> Measure {
     let mut simplex = VoronoiSimplex::new();
-    simplex.reset(CsoPoint::from_shapes(relative, target.support(), mover.support(), start));
-    match gjk::closest_points(relative, target.support(), mover.support(), max_distance, true, &mut simplex) {
+    simplex.reset(CsoPoint::from_shapes(relative, target, mover, start));
+    match gjk::closest_points(relative, target, mover, max_distance, true, &mut simplex) {
         GJKResult::ClosestPoints(on_target, on_mover, normal) => {
             Measure::Closest { on_target, normal, distance: (on_mover - on_target).dot(normal) }
         }

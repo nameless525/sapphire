@@ -90,6 +90,7 @@ impl WaterWindow {
         // The first body holding a column wins even if its height encodes as open. Keep one mask
         // per row so later bodies, especially long rivers, never sample a covered column.
         let mut claimed = [0_u64; SIDE as usize];
+        let (rows, _) = map.heights.as_chunks_mut::<{ SIDE as usize }>();
         for (body, (min, max)) in twin.bounded_bodies() {
             // Clip to actual sample centres to preserve inclusive bounds at rounded edges.
             let columns =
@@ -97,7 +98,7 @@ impl WaterWindow {
             if columns == 0 {
                 continue;
             }
-            for (i, row) in map.heights.chunks_exact_mut(SIDE as usize).enumerate() {
+            for (i, row) in rows.iter_mut().enumerate() {
                 let mut available = columns & !claimed[i];
                 let z = origin[1] + (i as f32 + 0.5) * texel + stand.z;
                 if available == 0 || !(min[1] <= z && z <= max[1]) {

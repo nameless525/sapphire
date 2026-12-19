@@ -24,10 +24,11 @@
 //!   texels (`foliage_field::FieldImpostor::held_level`), past which a cell no longer holds a tree.
 //!
 //! One ray a texel, through its centre. Every step is `+ − × ÷ sqrt` in a fixed order on `f32`, and the
-//! ray caster's hits are the same on every target, so an atlas is the same bytes on every machine; rows
-//! are cast on several threads, each texel on its own.
+//! ray caster's hits are the same on every target, so an atlas is the same bytes on every machine.
+//! Workers cast and dilate one view at a time, sharing only the completed maps.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use glam::{Vec2, Vec3, Vec4};
 
@@ -176,12 +177,8 @@ fn sign(value: f32) -> f32 {
     if value < 0.0 { -1.0 } else { 1.0 }
 }
 
-/// What a ray from the viewer's side of view `direction` meets of `scene` at the cell point `(s, t)` in
-/// `[-1, 1]²` (right, up) of `frame`: `None` where it passes every covered point.
-fn cast(bvh: &Bvh, scene: &ImpostorScene, frame: Frame, direction: Vec3, s: f32, t: f32) -> Option<Texel> {
-    let (right, up) = view_basis(direction);
-    let r = frame.radius;
-    let origin = frame.center + direction * (2.0 * r) + right * (s * r) + up * (t * r);
+/// What a ray from `origin` toward the tree meets, or `None` where it passes every covered point.
+fn cast(bvh: &Bvh, scene: &ImpostorScene, origin: Vec3, direction: Vec3, r: f32) -> Option<Texel> {
     let accept = |hit: &Hit| {
         let triangle = &scene.triangles[hit.triangle as usize];
         let material = &scene.materials[triangle.material as usize];
@@ -253,35 +250,63 @@ pub fn bake(scene: &ImpostorScene, frame: Frame, size: u32) -> Result<Atlas, Bak
     }
     let corners = scene.triangles.iter().map(|triangle| triangle.positions).collect();
     let bvh = Bvh::new(corners);
-    let cell = cell_size(size);
+    let cell = cell_size(size) as usize;
     let texels = (size * size) as usize;
-    let mut hits: Vec<Option<Texel>> = vec![None; texels];
+    // Only view cells are written. Any remainder at the right and bottom stays clear.
+    let atlas =
+        Mutex::new(Atlas { size, albedo: vec![MISS.albedo; texels], surface: vec![MISS.surface; texels] });
+    let next = AtomicU32::new(0);
     let threads = std::thread::available_parallelism().map_or(1, usize::from).min(16);
-    let rows_each = (size as usize).div_ceil(threads).max(1);
     std::thread::scope(|scope| {
-        for (band, rows) in hits.chunks_mut(rows_each * size as usize).enumerate() {
-            let bvh = &bvh;
-            scope.spawn(move || {
-                for (offset, texel) in rows.iter_mut().enumerate() {
-                    let index = band * rows_each * size as usize + offset;
-                    let (x, y) = ((index % size as usize) as u32, (index / size as usize) as u32);
-                    let (i, j) = (x / cell, y / cell);
-                    if i >= VIEWS || j >= VIEWS {
-                        continue;
+        for _ in 0..threads {
+            scope.spawn(|| {
+                let mut hits = vec![None; cell * cell];
+                loop {
+                    let view = next.fetch_add(1, Ordering::Relaxed);
+                    if view >= VIEWS * VIEWS {
+                        break;
                     }
-                    let s = ((x - i * cell) as f32 + 0.5) / cell as f32 * 2.0 - 1.0;
-                    let t = 1.0 - ((y - j * cell) as f32 + 0.5) / cell as f32 * 2.0;
-                    *texel = cast(bvh, scene, frame, view_direction(i, j), s, t);
+                    let (i, j) = (view % VIEWS, view / VIEWS);
+                    cast_view(&bvh, scene, frame, view_direction(i, j), cell, &mut hits);
+                    dilate(&mut hits, cell);
+
+                    // Lock only for the copy. Each cell has exactly one writer.
+                    let mut atlas = atlas.lock().expect("copying a view");
+                    for (y, row) in hits.chunks_exact(cell).enumerate() {
+                        let start = (j as usize * cell + y) * size as usize + i as usize * cell;
+                        for (x, hit) in row.iter().enumerate() {
+                            let texel = hit.unwrap_or(MISS);
+                            atlas.albedo[start + x] = texel.albedo;
+                            atlas.surface[start + x] = texel.surface;
+                        }
+                    }
                 }
             });
         }
     });
-    let filled = dilate(&hits, size, cell);
-    Ok(Atlas {
-        size,
-        albedo: filled.iter().map(|texel| texel.albedo).collect(),
-        surface: filled.iter().map(|texel| texel.surface).collect(),
-    })
+    Ok(atlas.into_inner().expect("copying a view"))
+}
+
+/// Cast through a view's texel centres in `[-1, 1]²` (right, up) of `frame`.
+fn cast_view(
+    bvh: &Bvh,
+    scene: &ImpostorScene,
+    frame: Frame,
+    direction: Vec3,
+    cell: usize,
+    hits: &mut [Option<Texel>],
+) {
+    let (right, up) = view_basis(direction);
+    let r = frame.radius;
+    let center = frame.center + direction * (2.0 * r);
+    for (y, row) in hits.chunks_exact_mut(cell).enumerate() {
+        let t = 1.0 - (y as f32 + 0.5) / cell as f32 * 2.0;
+        for (x, texel) in row.iter_mut().enumerate() {
+            let s = (x as f32 + 0.5) / cell as f32 * 2.0 - 1.0;
+            let origin = center + right * (s * r) + up * (t * r);
+            *texel = cast(bvh, scene, origin, direction, r);
+        }
+    }
 }
 
 /// Renormalize after averaging, using +Z for exact or near cancellation as in other normal maps.
@@ -290,31 +315,23 @@ fn pack_surface(normal: Vec3, occlusion: f32, depth: f32) -> [f32; 4] {
     [packed.x, packed.y, occlusion, depth]
 }
 
-/// The hits, each texel no ray hit taking the mean colour and surface of its hit neighbours within its
-/// cell over [`DILATE`] steps (its coverage 0), or [`MISS`].
-fn dilate(hits: &[Option<Texel>], size: u32, cell: u32) -> Vec<Texel> {
-    let mut filled: Vec<Option<Texel>> = hits.to_vec();
+/// One cell's misses take their neighbours' mean colour and surface, with coverage zero.
+/// Defer writes to the end of the step so every neighbour is from the previous step.
+fn dilate(hits: &mut [Option<Texel>], cell: usize) {
+    let mut pending = Vec::new();
     for _ in 0..DILATE {
-        let before = filled.clone();
-        for y in 0..size {
-            for x in 0..size {
-                let index = (y * size + x) as usize;
-                if before[index].is_some() || x / cell >= VIEWS || y / cell >= VIEWS {
+        for y in 0..cell {
+            for x in 0..cell {
+                let index = y * cell + x;
+                if hits[index].is_some() {
                     continue;
                 }
                 let (mut albedo, mut normal) = (Vec3::ZERO, Vec3::ZERO);
                 let (mut occlusion, mut depth, mut count) = (0.0, 0.0, 0u32);
-                for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
-                    let (nx, ny) = (x as i64 + dx, y as i64 + dy);
-                    if nx < 0 || ny < 0 || nx >= i64::from(size) || ny >= i64::from(size) {
-                        continue;
-                    }
-                    let (nx, ny) = (nx as u32, ny as u32);
-                    // Within the same view's cell, so no view bleeds into its neighbour.
-                    if nx / cell != x / cell || ny / cell != y / cell {
-                        continue;
-                    }
-                    if let Some(texel) = before[(ny * size + nx) as usize] {
+                // Same row-major order at the edges. The centre itself is a miss.
+                for ny in y.saturating_sub(1)..(y + 2).min(cell) {
+                    let row = &hits[ny * cell + x.saturating_sub(1)..ny * cell + (x + 2).min(cell)];
+                    for texel in row.iter().flatten() {
                         albedo += Vec3::from_slice(&texel.albedo);
                         normal += surface_normal(texel.surface);
                         occlusion += texel.surface[2];
@@ -324,15 +341,23 @@ fn dilate(hits: &[Option<Texel>], size: u32, cell: u32) -> Vec<Texel> {
                 }
                 if count > 0 {
                     let n = count as f32;
-                    filled[index] = Some(Texel {
-                        albedo: (albedo / n).extend(0.0).to_array(),
-                        surface: pack_surface(normal / n, occlusion / n, depth / n),
-                    });
+                    pending.push((
+                        index,
+                        Texel {
+                            albedo: (albedo / n).extend(0.0).to_array(),
+                            surface: pack_surface(normal / n, occlusion / n, depth / n),
+                        },
+                    ));
                 }
             }
         }
+        if pending.is_empty() {
+            break;
+        }
+        for (index, texel) in pending.drain(..) {
+            hits[index] = Some(texel);
+        }
     }
-    filled.into_iter().map(|texel| texel.unwrap_or(MISS)).collect()
 }
 
 /// A map's `count` levels from its base `level0` (see the [module docs](self)), each view's cell alone.

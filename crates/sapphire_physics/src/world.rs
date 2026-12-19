@@ -176,13 +176,21 @@ pub(crate) struct BodyEntry {
 }
 
 impl BodyEntry {
-    /// A stationary hurtbox often republishes a placement we already validated. Extents
-    /// are strictly positive, but a pose can include signed zero, which a replay records.
-    fn matches(&self, desc: &BodyDesc) -> bool {
-        self.position.to_array().map(f32::to_bits) == desc.pose.position.to_array().map(f32::to_bits)
-            && self.rotation.to_array().map(f32::to_bits) == desc.pose.rotation.to_array().map(f32::to_bits)
-            && self.shape == desc.shape
-            && self.groups == desc.groups
+    /// Hurtboxes often move without turning. Reuse the validated rotation only when
+    /// every bit matches, since a replay records even the sign of zero.
+    fn update_pose(&mut self, pose: Pose) -> Result<(), WorldError> {
+        let same_rotation =
+            self.rotation.to_array().map(f32::to_bits) == pose.rotation.to_array().map(f32::to_bits);
+        if same_rotation
+            && self.position.to_array().map(f32::to_bits) == pose.position.to_array().map(f32::to_bits)
+        {
+            return Ok(());
+        }
+        let valid = if same_rotation { pose.position.is_finite() } else { pose.is_valid() };
+        if !valid {
+            return Err(WorldError::InvalidBody(self.id));
+        }
+        self.set_pose(pose)
     }
 
     pub(crate) fn pose(&self) -> Pose {
@@ -339,8 +347,11 @@ impl PhysicsWorld {
 
     fn place_body(&mut self, desc: BodyDesc, replace: bool) -> Result<(), WorldError> {
         let slot = self.body_slot(desc.id);
-        if replace && slot.is_ok_and(|slot| self.bodies[slot].matches(&desc)) {
-            return Ok(());
+        if replace && let Ok(at) = slot {
+            let body = &mut self.bodies[at];
+            if body.shape == desc.shape && body.groups == desc.groups {
+                return body.update_pose(desc.pose);
+            }
         }
         if !desc.shape.is_valid() || !desc.pose.is_valid() {
             return Err(WorldError::InvalidBody(desc.id));

@@ -55,6 +55,16 @@ class ContentTests(unittest.TestCase):
         value = "person" + "@" + "protonmail.com"
         self.assertIn("non-public-email", self.rules(b"\xff\0" + value.encode()))
 
+    def test_token_literals_in_text_and_wide_binary(self):
+        for prefix, size in (("ghp_", 30), ("gho_", 30), ("ghu_", 30), ("ghs_", 30), ("ghr_", 30),
+                             ("github_pat_", 40), ("AKIA", 16), ("ASIA", 16), ("AIza", 35),
+                             ("sk-", 32), ("sk-proj-", 32), ("xoxb-", 15)):
+            token = prefix + "A" * size
+            with self.subTest(prefix=prefix):
+                self.assertEqual(pg.content_findings(("\n" + token).encode()), [("access-token", 2)])
+                self.assertIn("access-token", self.rules(b"\xff\0 " + token.encode("utf-16-le")))
+                self.assertNotIn("access-token", self.rules(("word" + token).encode()))
+
     def test_fixture_exception_is_path_scoped(self):
         value = ("/ho" + "me/ana/.cache").encode()
         self.assertFalse(self.rules(value, b"crates/sapphire_platform/src/dirs.rs"))

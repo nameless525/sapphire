@@ -36,13 +36,17 @@ ENCODED_HOME = re.compile(rb"-(?:Users|home)-([A-Za-z0-9_.]+)", re.I)
 # Such a name opens with the root's own dash or a drive's `C--`. `my-home-page` and `--home-dir` don't.
 ENCODED_OPENING = re.compile(rb"(?:\A|[^A-Za-z0-9_.-])(?:-(?!-)[A-Za-z0-9_.-]+)?\Z|[A-Za-z0-9]-\Z")
 NOREPLY = re.compile(rb"(?:[0-9]+\+)?[A-Za-z0-9-]+(?:\[bot\])?@users\.noreply\.github\.com", re.I)
-SECRET_PATTERNS = (
-    ("private-key", re.compile(rb"-{4,5} ?BEGIN (?:[A-Z0-9]+ ){0,4}PRIVATE KEY(?: BLOCK)? ?-{4,5}")),
-    ("access-token", re.compile(rb"\b(?:gh[pousr]_[A-Za-z0-9]{30,255}|github_pat_[A-Za-z0-9_]{40,255}|"
-                                 rb"(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|"
-                                 rb"sk-(?:proj-)?[A-Za-z0-9_-]{32,255}|xox[baprs]-[A-Za-z0-9-]{15,255})\b")),
-    ("credential-url", re.compile(rb"\b[a-z][a-z0-9+.-]{1,20}://[^\s/:@\"']{1,80}:[^\s/@\"']{1,100}@", re.I)),
-)
+# Keep the required literals and the full token rules together. Most large assets contain none of them.
+TOKENS = {
+    **dict.fromkeys((b"ghp_", b"gho_", b"ghu_", b"ghs_", b"ghr_"), rb"[A-Za-z0-9]{30,255}"),
+    b"github_pat_": rb"[A-Za-z0-9_]{40,255}",
+    b"AKIA": rb"[A-Z0-9]{16}", b"ASIA": rb"[A-Z0-9]{16}", b"AIza": rb"[A-Za-z0-9_-]{35}",
+    b"sk-": rb"(?:proj-)?[A-Za-z0-9_-]{32,255}",
+    b"xox": rb"[baprs]-[A-Za-z0-9-]{15,255}",
+}
+PRIVATE_KEY = re.compile(rb"-{4,5} ?BEGIN (?:[A-Z0-9]+ ){0,4}PRIVATE KEY(?: BLOCK)? ?-{4,5}")
+ACCESS_TOKEN = re.compile(rb"\b(?:" + b"|".join(re.escape(k) + v for k, v in TOKENS.items()) + rb")\b")
+CREDENTIAL_URL = re.compile(rb"\b[a-z][a-z0-9+.-]{1,20}://[^\s/:@\"']{1,80}:[^\s/@\"']{1,100}@", re.I)
 PERSONAL_DOMAINS = {b"gmail.com", b"icloud.com", b"outlook.com", b"hotmail.com", b"yahoo.com",
                     b"protonmail.com", b"proton.me", b"me.com", b"live.com"}
 # In binary, any address on these providers or their subdomains, whatever bytes follow:
@@ -185,22 +189,31 @@ def content_findings(data, path=b"", metadata=False):
         found.add((rule, buf.count(b"\n", 0, match.start()) + 1 if text else 0))
 
     for buf in variants:
-        for rule, pattern in SECRET_PATTERNS:
-            for match in pattern.finditer(buf):
-                add(rule, buf, match)
-        for match in HOME.finditer(buf):
-            if personal_home(buf, match, path):
-                add("personal-home-path", buf, match)
-        for match in ENCODED_HOME.finditer(buf):
-            if encoded_home(buf, match):
-                add("personal-home-path", buf, match)
-        if notice:
+        # Test mandatory substrings in each representation before running the more expensive regexes.
+        if b"PRIVATE KEY" in buf:
+            for match in PRIVATE_KEY.finditer(buf):
+                add("private-key", buf, match)
+        if any(prefix in buf for prefix in TOKENS):
+            for match in ACCESS_TOKEN.finditer(buf):
+                add("access-token", buf, match)
+        if b"://" in buf:
+            for match in CREDENTIAL_URL.finditer(buf):
+                add("credential-url", buf, match)
+        lower = buf.lower()
+        if b"home" in lower or b"users" in lower or b"documents and settings" in lower:
+            for match in HOME.finditer(buf):
+                if personal_home(buf, match, path):
+                    add("personal-home-path", buf, match)
+            for match in ENCODED_HOME.finditer(buf):
+                if encoded_home(buf, match):
+                    add("personal-home-path", buf, match)
+        if notice or b"@" not in buf:
             continue
         if text or metadata:
             for match in EMAIL.finditer(buf):
                 if not ordinary_address(buf, match):
                     add("non-public-email", buf, match)
-        else:
+        elif any(domain in lower for domain in PERSONAL_DOMAINS):
             # Binary payloads produce random email-shaped sequences; restrict these to
             # common personal-email providers. Text/commit messages check all domains.
             for match in PERSONAL_EMAIL.finditer(buf):
@@ -218,6 +231,27 @@ def header_fields(header):
             name, _, value = line.partition(b" ")
             fields.append((name, [value]))
     return fields
+
+
+def objects(ids, kind):
+    """Read exact bytes, one object at a time, from a single Git process."""
+    if not ids:
+        return
+    with subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        for object_id in ids:
+            proc.stdin.write(object_id.encode() + b"\n")
+            proc.stdin.flush()
+            header = proc.stdout.readline().split()
+            if len(header) != 3 or header[:2] != [object_id.encode(), kind.encode()]:
+                raise GuardError("Missing Git object; privacy check is incomplete")
+            length = int(header[2])
+            data = proc.stdout.read(length)
+            if len(data) != length or proc.stdout.read(1) != b"\n":
+                raise GuardError("Incomplete Git object read")
+            yield object_id, data
+    if proc.returncode:
+        raise GuardError("Git object inspection failed")
 
 
 class Guard:
@@ -298,31 +332,11 @@ class Guard:
             # A blob used at multiple paths must not inherit a path's exemption.
             key = (object_id, path == b"crates/sapphire_platform/src/dirs.rs", third_party_notice(path))
             if key not in self.scanned:
-                pending.setdefault(object_id, []).append((path, key))
-        if not pending:
-            return
-        proc = subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        try:
-            for object_id, uses in pending.items():
-                proc.stdin.write(object_id.encode() + b"\n")
-                proc.stdin.flush()
-                header = proc.stdout.readline().split()
-                if len(header) != 3 or header[1] != b"blob":
-                    raise GuardError("Missing Git blob; privacy check is incomplete")
-                length = int(header[2])
-                data = proc.stdout.read(length)
-                if len(data) != length or proc.stdout.read(1) != b"\n":
-                    raise GuardError("Incomplete Git object read")
-                for path, key in uses:
-                    self.add_content("object " + object_id[:12], data, path)
-                    self.scanned.add(key)
-        finally:
-            proc.stdin.close()
-            proc.stdout.close()
-            if proc.poll() is None:
-                proc.terminate()
-            proc.wait()
+                pending.setdefault(object_id, {})[key] = path
+        for object_id, data in objects(pending, "blob"):
+            for key, path in pending[object_id].items():
+                self.add_content("object " + object_id[:12], data, path)
+                self.scanned.add(key)
 
     def staged(self):
         if git("ls-files", "--unmerged", "-z"):
@@ -342,20 +356,20 @@ class Guard:
         commits = git("rev-list", head, *exclusions, "--").decode().splitlines()
         # Scan the entire final tree even when only metadata changed.
         self.blobs(tree_entries(head))
-        for commit in commits:
-            if commit in self.commits:
-                continue
-            self.commits.add(commit)
-            raw = git("cat-file", "commit", commit)
+        commits = [c for c in commits if c not in self.commits]
+        for commit, raw in objects(commits, "commit"):
             header, _, message = raw.partition(b"\n\n")
             label = "commit " + commit[:12]
             self.header(label, header, {b"author", b"committer"})
             self.add_content(label + " message", message, metadata=True)
-            # diff against every parent catches merge-resolution content and
-            # transient secrets removed before the range's final tree.
+        # Diff every parent, including merge resolutions and transient files. Bound the number of
+        # diffs held at once, and share Git's tree and object caches across adjacent commits.
+        for i in range(0, len(commits), 64):
+            batch = "".join(c + "\n" for c in commits[i:i + 64]).encode()
             changed = git("diff-tree", "--root", "-m", "-r", "--no-renames", "--no-commit-id",
-                          "--raw", "--no-abbrev", "-z", commit, "--")
-            self.blobs(diff_entries(changed))
+                          "--raw", "--no-abbrev", "-z", "--stdin", "--", input=batch)
+            self.blobs(dict.fromkeys(diff_entries(changed)))
+        self.commits.update(commits)
 
     def pre_push(self, stream):
         # Deliberately do not trust remote-tracking refs. The remote's advertised

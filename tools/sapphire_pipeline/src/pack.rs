@@ -429,13 +429,15 @@ pub(crate) fn pack_cooked_in_parts(
     let mut folders: HashMap<&Path, PathBuf> = HashMap::new();
     for asset in &report.assets {
         let read_error = |source| PackError::Read { path: asset.output.clone(), source };
+        let name =
+            asset.output.file_name().ok_or_else(|| PackError::UnknownKind { path: asset.output.clone() })?;
         let parent =
             asset.output.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let folder = match folders.entry(parent) {
             Entry::Occupied(folder) => folder.into_mut(),
             Entry::Vacant(entry) => entry.insert(fs::canonicalize(parent).map_err(read_error)?),
         };
-        let input_location = folder.join(asset.output.file_name().expect("cooked outputs have file names"));
+        let input_location = folder.join(name);
         // Where the file itself leads: where it stands, unless it's a link.
         let link = fs::symlink_metadata(&asset.output).map_err(read_error)?.file_type().is_symlink();
         let resolved_input =

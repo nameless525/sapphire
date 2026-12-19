@@ -440,7 +440,7 @@ fn every_dependency_must_be_packed() {
 #[test]
 fn packs_never_share_a_directory_with_cooked_files_or_trust_changed_ones() {
     let scratch = Scratch::new("pack_overlap");
-    let report = scratch.cook(Cook::Desktop);
+    let mut report = scratch.cook(Cook::Desktop);
     let loose = scratch.dir.path().join("loose");
     let error = pack_cooked(&report, &loose, None).unwrap_err();
     assert!(matches!(error, PackError::Overlap { .. }), "{error:?}");
@@ -453,6 +453,12 @@ fn packs_never_share_a_directory_with_cooked_files_or_trust_changed_ones() {
     fs::write(&texture.output, bytes).unwrap();
     let error = pack_cooked(&report, &scratch.packs(Cook::Desktop), None).unwrap_err();
     assert!(matches!(error, PackError::Changed { .. }), "{error:?}");
+
+    // A public report may name a directory without a file name.
+    let directory = PathBuf::from(".");
+    report.assets[0].output = directory.clone();
+    let error = pack_cooked(&report, &scratch.packs(Cook::Desktop), None).unwrap_err();
+    assert!(matches!(error, PackError::UnknownKind { path } if path == directory));
 }
 
 /// A cooked file edited or gone since its cook is refused the same way however warm the cache: no pack

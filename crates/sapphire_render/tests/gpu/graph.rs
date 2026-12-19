@@ -63,7 +63,9 @@ fn reports_count_real_command_buffers_around_raw_passes() {
             executor.set_serial(serial);
             for workers in [1, MAX_ENCODERS] {
                 executor.set_max_encoders(workers);
-                for raw in [&[false, true, false][..], &[true, true, false, true, false, true, true, true]] {
+                for raw in
+                    [&[][..], &[false, true, false][..], &[true, true, false, true, false, true, true, true]]
+                {
                     let mut graph = FrameGraph::new();
                     graph.add_pass("unused").record(|_| {});
                     for &alone in raw {
@@ -75,7 +77,10 @@ fn reports_count_real_command_buffers_around_raw_passes() {
                     let report = executor.report().expect("on");
                     assert_eq!(report.passes[0].command_buffer, None);
                     // No two ordinary passes are adjacent, so every pass starts a buffer.
-                    assert_eq!(executor.stats().command_buffers, raw.len() as u32);
+                    // With every pass culled the normal path still submits one empty
+                    // encoder, while serial mode only submits running passes.
+                    let buffers = (raw.len() as u32).max(u32::from(!serial));
+                    assert_eq!(executor.stats().command_buffers, buffers);
                     assert!(
                         report.running().enumerate().all(|(i, pass)| pass.command_buffer == Some(i as u32))
                     );

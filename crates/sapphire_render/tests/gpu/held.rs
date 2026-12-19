@@ -314,6 +314,44 @@ fn a_long_hold_evicts_nothing_from_the_transient_pool() {
     assert_eq!(after.textures, before.textures, "and the frame after it made none");
 }
 
+/// A held frame's GPU work is timed whole where a bench asks (M6 Z2b, `GraphExecutor::set_time_held`): every held
+/// frame's timings come back with its interface's pass decoded and a span, where Apple GPUs otherwise resolve the
+/// lone pass's end-of-pass sample before it's written and drop most held frames' pairs (Z2's `hold-under-menus`).
+/// A device without timestamp queries times nothing, and the test says so and passes.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_held_frames_gpu_work_is_timed_whole_where_a_bench_asks() {
+    let ui = screen();
+    let mut held = Harness::new(RenderSettings::default());
+    if !held.graph.set_gpu_timing(&held.gpu, true) {
+        eprintln!("no timestamp queries on this device: nothing to time");
+        return;
+    }
+    held.graph.set_time_held(true);
+    held.draw(0.5, Some(&ui), false);
+    held.draw(0.8, Some(&ui), true);
+    let mut frames = Vec::new();
+    let mut timed = std::collections::BTreeMap::new();
+    for _ in 0..60 {
+        held.draw(1.2, Some(&ui), true);
+        assert!(held.renderer.stats().hold.held);
+        frames.push(held.graph.frames());
+        for timings in held.graph.gpu_timings_read() {
+            timed.insert(timings.frame, timings.clone());
+        }
+    }
+    // The last frame's come back at the next frame's begin.
+    frames.pop();
+    for frame in frames {
+        let timings = timed.get(&frame).unwrap_or_else(|| panic!("held frame {frame}'s timings came back"));
+        assert!(timings.every_timed_pass, "held frame {frame} has a span: {timings:?}");
+        let interface =
+            timings.get(UI_PASS).unwrap_or_else(|| panic!("its interface's pass is timed: {timings:?}"));
+        assert!(timings.span() >= interface.duration, "the span holds it: {timings:?}");
+        assert!(timings.get(MAIN_PASS).is_none(), "and nothing of the world's: {timings:?}");
+    }
+}
+
 /// A packet that asks with no interface to put the picture back through holds nothing until one draws; the arm
 /// off holds nothing at all, and builds nothing for it.
 #[test]

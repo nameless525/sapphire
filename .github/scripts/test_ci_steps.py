@@ -243,6 +243,29 @@ class CiStepsTests(unittest.TestCase):
             for tier in ("desktop_high", "mobile_low"):
                 self.assertEqual(selectors.count([f"{environment(text)[walk]}_on_{tier}"]), 1)
 
+    def test_each_app_bundle_carries_just_its_lanes_targets(self):
+        text = WORKFLOW.read_text()
+        built = {"shared": set(), "rest": set()}
+        archives = {}
+        log = None
+        for line in commands(job_body(text, "app-tests-build")):
+            if line.startswith("messages="):
+                log = Path(shlex.split(line)[0]).stem
+            elif line.startswith("tests "):
+                built[log].update(re.findall(r"--test (\w+)", line))
+            elif "app_tests_bundle.py create" in line:
+                args = shlex.split(line)
+                folder = Path(args[args.index("--archive") + 1]).parent.name
+                archives[folder] = args[args.index("--messages") + 1:]
+        self.assertEqual(archives, {name: [f"$RUNNER_TEMP/{name}.jsonl"] for name in built})
+
+        needed = {"shared": {target for target, _ in runs(job_body(text, "app-tests-flashes"))}, "rest": set()}
+        for step in re.split(r"^      - ", job_body(text, "app-tests"), flags=re.M):
+            group = "rest" if "matrix.lane == 'the-rest'" in step else "shared"
+            needed[group].update(target for target, _ in runs(step))
+        self.assertEqual(built, needed)
+        self.assertFalse(built["shared"] & built["rest"])
+
     def test_every_step_runs_a_built_target_and_names_tests_that_exist(self):
         text = WORKFLOW.read_text()
         # What the App tests' producer builds, not what another job's `cargo test` names.

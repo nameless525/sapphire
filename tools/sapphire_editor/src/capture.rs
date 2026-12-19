@@ -208,12 +208,29 @@ impl Canvas {
         let top = a.pos.y.min(b.pos.y).min(c.pos.y).max(clip.top()).max(0.0).floor() as u32;
         let bottom =
             a.pos.y.max(b.pos.y).max(c.pos.y).min(clip.bottom()).min(self.height as f32).ceil() as u32;
+        // egui's solid backgrounds sample the white texel at the origin.
+        let solid = area.is_finite()
+            && a.color.a() == 255
+            && a.color == b.color
+            && a.color == c.color
+            && a.uv == Pos2::ZERO
+            && b.uv == Pos2::ZERO
+            && c.uv == Pos2::ZERO
+            && texture.is_none_or(|atlas| atlas.pixels.first() == Some(&Color32::WHITE));
         for y in top..bottom {
             for x in left..right {
                 let at = Pos2::new(x as f32 + 0.5, y as f32 + 0.5);
                 let sides = [edge(b.pos, c.pos, at), edge(c.pos, a.pos, at), edge(a.pos, b.pos, at)];
                 let inside = |side: f32, owned: bool| side > 0.0 || (side == 0.0 && owned);
                 if !(inside(sides[0], owned[0]) && inside(sides[1], owned[1]) && inside(sides[2], owned[2])) {
+                    continue;
+                }
+                let pixel = &mut self.pixels[y as usize * self.width as usize + x as usize];
+                // With nonnegative sides summing to the finite area, interpolation of a constant
+                // and its opaque alpha can only differ by a few f32 ulps, well below half a byte.
+                // A thin triangle can lose that identity to cancellation in edge: blend it as usual.
+                if solid && sides[0] + sides[1] + sides[2] == area {
+                    *pixel = a.color.to_array();
                     continue;
                 }
                 let weights = sides.map(|side| side / area);
@@ -231,7 +248,6 @@ impl Canvas {
                         / 255.0
                 };
                 let source = [channel(0), channel(1), channel(2), channel(3)];
-                let pixel = &mut self.pixels[y as usize * self.width as usize + x as usize];
                 let keep = 1.0 - source[3] / 255.0;
                 for index in 0..3 {
                     pixel[index] =
@@ -375,6 +391,28 @@ mod tests {
                 assert_eq!(image.pixel(x, y)[0], want, "pixel {x}, {y}");
             }
         }
+    }
+
+    #[test]
+    fn opaque_fills_match_the_full_blend_even_on_a_thin_triangle() {
+        let texture = Atlas { size: [1, 1], pixels: vec![Color32::WHITE] };
+        let color = Color32::from_rgb(7, 153, 255);
+        let draw = |points: [Pos2; 3], uv| {
+            let [a, b, c] = points.map(|pos| Vertex { pos, uv, color });
+            let mut canvas = Canvas { width: 8, height: 8, pixels: vec![[0, 0, 0, 255]; 64] };
+            canvas.triangle(&a, &b, &c, Rect::EVERYTHING, Some(&texture));
+            canvas.pixels
+        };
+        let large = [Pos2::ZERO, Pos2::new(8.0, 0.0), Pos2::new(0.0, 8.0)];
+        // At (0.5, 0.5) the sides sum to 64 + d but the area rounds to 66.
+        let d = 1.0 / 128.0;
+        let thin = [Pos2::new(-4096.0, -4096.0 - d), Pos2::new(1.0, 1.0 - d), Pos2::new(1.0, 1.0 + d)];
+        for points in [large, thin] {
+            // The same white texel at nonzero UV goes through the full interpolation and blend.
+            assert_eq!(draw(points, Pos2::ZERO), draw(points, Pos2::new(0.5, 0.5)));
+        }
+        assert_eq!(draw(large, Pos2::ZERO)[0], color.to_array());
+        assert_ne!(draw(thin, Pos2::ZERO)[0], color.to_array());
     }
 
     /// A quad split along a diagonal that crosses pixel centres, in either winding and along either

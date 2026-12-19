@@ -772,25 +772,33 @@ pub(crate) fn fields(line: &str) -> Vec<(&str, &str)> {
 
 /// A trace's column `name` over the frames of `phase`, in order: what `--bench-trace` wrote.
 pub fn trace_column(text: &str, phase: &str, name: &str) -> Option<Vec<f64>> {
+    trace_samples(text, phase, name).map(Iterator::collect)
+}
+
+/// Read only the two fields needed from each frame. Callers that need the last
+/// reading can start at the end, skipping incomplete frames as on the way forward.
+pub(super) fn trace_samples(
+    text: &str,
+    phase: &str,
+    name: &str,
+) -> Option<impl DoubleEndedIterator<Item = f64>> {
     let mut lines = text.lines();
-    let header: Vec<&str> = lines.next()?.split(',').collect();
-    let (phase_at, at) =
-        (header.iter().position(|&h| h == "phase")?, header.iter().position(|&h| h == name)?);
-    Some(
-        lines
-            .map(|line| line.split(',').collect::<Vec<_>>())
-            .filter(|cells| cells.get(phase_at) == Some(&phase))
-            .filter_map(|cells| cells.get(at)?.parse().ok())
-            .collect(),
-    )
+    let header = lines.next()?;
+    let column = |name| header.split(',').position(|h| h == name);
+    let (phase_at, at) = (column("phase")?, column(name)?);
+    Some(lines.filter_map(move |line| {
+        if line.split(',').nth(phase_at)? != phase {
+            return None;
+        }
+        line.split(',').nth(at)?.parse().ok()
+    }))
 }
 
 /// The `share` percentile of `values` at floor(share × (n - 1)), as the bench's spreads take it.
 pub fn percentile(values: &[f64], share: f64) -> Option<f64> {
-    let mut sorted = values.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    let last = sorted.len().checked_sub(1)?;
-    Some(sorted[((share * last as f64).floor() as usize).min(last)])
+    let last = values.len().checked_sub(1)?;
+    let index = ((share * last as f64).floor() as usize).min(last);
+    Some(*values.to_vec().select_nth_unstable_by(index, f64::total_cmp).1)
 }
 
 #[cfg(test)]
@@ -1011,6 +1019,15 @@ mod tests {
         );
         assert_eq!(log.restart_us.get("cpu"), Some(&7546.1));
         assert!(!log.restart_us.contains_key("gpu"));
+    }
+
+    #[test]
+    fn trace_readings_keep_order_and_skip_missing_values_in_both_directions() {
+        let trace = "x,phase,y\r\n2,cpu,3\r\n4,cpu,5\r\n6,cpu,\r\n?,cpu\r\n7\r\n8,gpu,9\r\n";
+        assert_eq!(trace_column(trace, "cpu", "x").unwrap(), [2.0, 4.0, 6.0]);
+        assert_eq!(trace_samples(trace, "cpu", "y").unwrap().next_back(), Some(5.0));
+        assert_eq!(trace_samples(trace, "absent", "x").unwrap().next_back(), None);
+        assert!(trace_column("x,y\n1,2", "cpu", "x").is_none());
     }
 
     #[test]

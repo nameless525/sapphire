@@ -1232,7 +1232,13 @@ const PACE_FLAG: &str = "--bench-pace";
 const RUNNER_FLAGS: [&str; 4] = ["--bench", "--tier", "--size", "--bench-trace"];
 
 /// A unit's name: `<run>.<tier>[.<variant>][.<device>].r<round>`.
-fn unit_name(run: &Run, tier: &Tier, variant: Option<usize>, device: Option<&str>, round: u32) -> String {
+pub(super) fn unit_name(
+    run: &Run,
+    tier: &Tier,
+    variant: Option<usize>,
+    device: Option<&str>,
+    round: u32,
+) -> String {
     let mut name = format!("{}.{}", run.name, tier.name);
     for part in [variant.map(|index| run.variants[index].name.as_str()), device].into_iter().flatten() {
         name.push('.');

@@ -22,7 +22,7 @@ struct Profile {
 
 #[derive(Deserialize)]
 #[serde(tag = "reason", rename_all = "kebab-case")]
-enum Message {
+enum CargoEvent {
     CompilerArtifact { profile: Profile, manifest_path: PathBuf, executable: Option<PathBuf> },
     BuildScriptExecuted,
     CompilerMessage,
@@ -35,7 +35,7 @@ fn packages(messages: &str) -> anyhow::Result<BTreeMap<PathBuf, Vec<PathBuf>>> {
     for line in messages.lines() {
         ensure!(!finished, "unexpected output after Cargo finished");
         match serde_json::from_str(line).context("invalid Cargo message")? {
-            Message::CompilerArtifact { profile, manifest_path, executable } if profile.test => {
+            CargoEvent::CompilerArtifact { profile, manifest_path, executable } if profile.test => {
                 let exe = executable.context("Cargo reported a test without an executable")?;
                 ensure!(
                     exe.is_absolute() && manifest_path.is_absolute() && manifest_path.ends_with("Cargo.toml"),
@@ -44,11 +44,13 @@ fn packages(messages: &str) -> anyhow::Result<BTreeMap<PathBuf, Vec<PathBuf>>> {
                 let dir = manifest_path.parent().context("missing package directory")?;
                 tests.entry(dir.to_owned()).or_default().push(exe);
             }
-            Message::BuildFinished { success } => {
+            CargoEvent::BuildFinished { success } => {
                 ensure!(success, "test build failed");
                 finished = true;
             }
-            Message::CompilerArtifact { .. } | Message::CompilerMessage | Message::BuildScriptExecuted => {}
+            CargoEvent::CompilerArtifact { .. }
+            | CargoEvent::CompilerMessage
+            | CargoEvent::BuildScriptExecuted => {}
         }
     }
     ensure!(finished && !tests.is_empty(), "incomplete build or no test executables");

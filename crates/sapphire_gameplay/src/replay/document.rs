@@ -352,11 +352,26 @@ pub(super) fn baked_moves(kind: &str) -> Option<Result<MoveSet, MoveSetError>> {
     Some(MoveSet::from_cooked(&aligned))
 }
 
-/// The moves in `document`, cooked in advance if this build holds them that way.
-fn moves_of(document: &str) -> Result<MoveSet, ScenarioError> {
-    match baked_moves(kind_of(document)) {
-        Some(set) => Ok(set?),
-        None => Ok(MoveSetDocument::parse(named(document)?)?.compile()?),
+/// A roster entry for one setup. Moves and every kind of enemy on them read the same source.
+/// Baked or edited sets only need the source if a kind of enemy compiles against it.
+struct MoveSource<'a> {
+    path: &'a str,
+    parsed: Option<MoveSetDocument>,
+}
+
+impl MoveSource<'_> {
+    fn document(&mut self) -> Result<&MoveSetDocument, ScenarioError> {
+        if self.parsed.is_none() {
+            self.parsed = Some(MoveSetDocument::parse(named(self.path)?)?);
+        }
+        Ok(self.parsed.as_ref().expect("just read"))
+    }
+
+    fn load(&mut self) -> Result<MoveSet, ScenarioError> {
+        match baked_moves(kind_of(self.path)) {
+            Some(set) => Ok(set?),
+            None => Ok(self.document()?.compile()?),
+        }
     }
 }
 
@@ -794,14 +809,16 @@ impl ScenarioSetUp for ScenarioDocument {
         // Z5a): a second kind on the same moves names nothing they don't.
         let roster = self.roster()?;
         let first = sim.move_library().set_count();
-        let read = roster.moves.iter().enumerate().map(|(index, &path)| {
+        let mut sources: Vec<_> =
+            roster.moves.iter().map(|&path| MoveSource { path, parsed: None }).collect();
+        let read = sources.iter_mut().enumerate().map(|(index, source)| {
             let id = crate::MoveSetId::from_raw((first + index) as u32);
             let set = sim.resource_mut::<crate::MoveLibrary>().take_stand_in(id);
             Ok((
-                path,
+                source.path,
                 match set {
                     Some(edited) => edited,
-                    None => moves_of(path)?,
+                    None => source.load()?,
                 },
             ))
         });
@@ -814,11 +831,11 @@ impl ScenarioSetUp for ScenarioDocument {
         }
         let planned = roster.planned()?;
         for (path, plan) in roster.enemies.iter().zip(&planned) {
-            let moves = roster.moves[plan.moves];
-            let enemy = plan.document.compile(&MoveSetDocument::parse(named(moves)?)?)?;
+            let source = &mut sources[plan.moves];
+            let enemy = plan.document.compile(source.document()?)?;
             let set = match plan.again {
                 false => sets[plan.moves].1,
-                true => sim.add_move_set(moves_of(moves)?),
+                true => sim.add_move_set(source.load()?),
             };
             sim.add_enemy(set, enemy.mind)?;
             // A kind of enemy named as its moves are is those moves, already listed.
@@ -826,6 +843,7 @@ impl ScenarioSetUp for ScenarioDocument {
                 sets.push((kind_of(path), set));
             }
         }
+        drop(sources);
         sim.set_zone_cast(ZoneCast { moves: &sets, controller });
 
         let mut start = None;

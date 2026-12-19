@@ -12,7 +12,7 @@
 #![allow(clippy::print_stdout, reason = "the attack reports what it did")]
 
 use sapphire_gameplay::replay::{
-    LiveMoves, SCENARIOS, Scenario, compile_document, find_scenario, player_moves,
+    LiveMoves, PreparedFight, SCENARIOS, Scenario, compile_document, find_scenario, player_moves,
 };
 use sapphire_gameplay::{
     ActorActions, ActorId, ActorSpawn, Buttons, ControllerProfile, GroundMode, MoveSetId, SimConfig,
@@ -63,8 +63,19 @@ fn rewritten(text: &str, field: &str, value: &str) -> String {
     format!("{}{value}{}", &text[..start], &text[end..])
 }
 
-fn fights() -> [&'static Scenario; 2] {
-    ["arena-fight", "party"].map(|name| find_scenario(&SCENARIOS, name).expect("listed"))
+/// Only the unchanged inputs for mid-fight edits are shared. Every start builds its own world.
+fn fights() -> [(&'static Scenario, PreparedFight); 2] {
+    [("arena-fight", false), ("party", true)].map(|(name, party)| {
+        let scenario = find_scenario(&SCENARIOS, name).expect("listed");
+        let prepared = PreparedFight::new(party).expect("prepares");
+        let live = LiveMoves::default();
+        let (expected, cast) = live.start(scenario, scenario.config).expect("a fight sets up");
+        let (actual, actors) = prepared.start(scenario.config, &live).expect("a prepared fight sets up");
+        assert_eq!(actors, cast, "{name}");
+        assert_eq!(actual.tables_hash(), expected.tables_hash(), "{name}");
+        assert_eq!(actual.checksum(), expected.checksum(), "{name}");
+        (scenario, prepared)
+    })
 }
 
 /// What a set of a real document's name compiles against, as a running app has it.
@@ -125,19 +136,13 @@ fn hold_to_the_world(sim: &Simulation, cast: &[ActorId], was: &mut [Vec3], label
     assert_eq!(sim.stats().controllers_refused, 0, "{label}");
 }
 
-/// A fight on a scenario, from `from` if that's given, taking `edit` partway if that's given.
+/// A fresh fight, taking `edit` partway if that's given.
 fn play(
-    scenario: &Scenario,
-    from: Option<(&str, &MoveSet)>,
+    (mut sim, cast): (Simulation, Vec<ActorId>),
     edit: Option<(u64, MoveSetId, &MoveSet)>,
     seed: u64,
     label: &str,
 ) {
-    let mut live = LiveMoves::default();
-    if let Some((name, set)) = from {
-        live.remember(name, set.clone());
-    }
-    let (mut sim, cast) = live.start(scenario, scenario.config).expect("a fight sets up");
     let mut thumbs = Thumbs::new(seed);
     let mut was: Vec<Vec3> = cast.iter().map(|actor| sim.actor(*actor).expect("alive").position).collect();
     for tick in 0..FIGHT_TICKS {
@@ -218,13 +223,22 @@ fn gets_about(movement: ControllerProfile, label: &str) {
 
 /// Plays a document that compiled, as everything it can be: where a fight starts, and an edit partway
 /// through one, each landing somewhere different.
-fn play_everywhere(target: &Target, set: &MoveSet, salt: u64, label: &str) {
-    for (index, scenario) in fights().into_iter().enumerate() {
+fn play_everywhere(
+    fights: &[(&Scenario, PreparedFight)],
+    target: &Target,
+    set: &MoveSet,
+    salt: u64,
+    label: &str,
+) {
+    for (index, (scenario, prepared)) in fights.iter().enumerate() {
         let id = scenario.set_of(target.name).expect("it plays both");
         let seed = salt.wrapping_add(index as u64);
-        play(scenario, Some((target.name, set)), None, seed, label);
+        let mut live = LiveMoves::default();
+        live.remember(target.name, set.clone());
+        play(live.start(scenario, scenario.config).expect("a fight sets up"), None, seed, label);
         for at in [37 + salt % 90, 180 + salt % 200] {
-            play(scenario, None, Some((at, id, set)), seed, label);
+            let start = prepared.start(scenario.config, &LiveMoves::default()).expect("a fight sets up");
+            play(start, Some((at, id, set)), seed, label);
         }
     }
     let movement = *set.movement().expect("every document here has one");
@@ -234,6 +248,7 @@ fn play_everywhere(target: &Target, set: &MoveSet, salt: u64, label: &str) {
 /// Every number of both real documents, by a table of bad and good values and each end of its limits.
 #[test]
 fn every_number_of_a_document_is_refused_by_name_or_safe_to_play() {
+    let fights = fights();
     let (mut refused, mut played, mut unread) = (0, 0, 0);
     for target in &TARGETS {
         let running = running(target.name);
@@ -265,7 +280,7 @@ fn every_number_of_a_document_is_refused_by_name_or_safe_to_play() {
                     Err(MoveSetError::Document(_)) => unread += 1,
                     Err(other) => panic!("{label}: {other}"),
                     Ok(live) => {
-                        play_everywhere(target, &live.set, (index * 31 + place) as u64, &label);
+                        play_everywhere(&fights, target, &live.set, (index * 31 + place) as u64, &label);
                         played += 1;
                     }
                 }
@@ -344,6 +359,7 @@ fn random_movement(rng: &mut Pcg32) -> ControllerProfile {
 }
 
 fn random_sweep(profiles: u64, seed: u64) {
+    let fights = fights();
     let mut rng = Pcg32::new(seed, 23);
     for count in 0..profiles {
         for target in &TARGETS {
@@ -352,7 +368,7 @@ fn random_sweep(profiles: u64, seed: u64) {
             document.fighter.as_mut().expect("a fighter").movement = Some(movement);
             let set = document.compile_over(&running(target.name)).expect("inside the limits, it compiles");
             let label = format!("{} #{count}: {movement:?}", target.name);
-            play_everywhere(target, &set, count, &label);
+            play_everywhere(&fights, target, &set, count, &label);
         }
     }
 }

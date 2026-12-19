@@ -1039,6 +1039,29 @@ pub fn lake_crossings(outline: &[[f32; 2]], z: f32) -> impl Iterator<Item = f32>
     crossings(outline.len(), |index| outline[index], z)
 }
 
+/// The river's rest height at each X along a row at `z`. Only sample within the river's
+/// [bounds](WaterShape::bounds). A fall's foot can lie beyond this row, but its height here
+/// depends only on the nearest stretch, so the row can discard distant ends of the river.
+pub fn river_heights(points: &[RiverPoint], z: f32) -> impl Fn(f32) -> Option<f32> + '_ {
+    let mut reaches = points.array_windows().enumerate().filter(|(_, [a, b])| {
+        // Bound the interpolated endpoints as river_column rounds them, including at t = 1.
+        let first = a.at[2];
+        let last = first + (b.at[2] - first);
+        let gap = (z - last.max(first)).max(last.min(first) - z).max(0.0);
+        let end_width = a.width + (b.width - a.width);
+        let radius = a.width.abs().max(end_width.abs()) * 0.5;
+        gap * gap <= radius * radius
+    });
+    let near = match reaches.next() {
+        Some((start, _)) => {
+            let end = reaches.next_back().map_or(start, |(index, _)| index);
+            &points[start..=end + 1]
+        }
+        None => &[],
+    };
+    move |x| river_column(near.len(), |i| near[i], x, z).map(|column| column.surface_y)
+}
+
 /// Whether `(x, z)` lies inside a polygon, by the crossings of a ray toward +X: an odd count is inside. A point
 /// on an edge may count either way, the same way every time.
 pub(crate) fn inside(count: usize, point: impl Fn(usize) -> [f32; 2], x: f32, z: f32) -> bool {

@@ -18,7 +18,7 @@ use std::sync::Arc;
 use sapphire_math::Vec3;
 use sapphire_render::ShelterMap;
 use sapphire_render::precipitation::{SHELTER_OPEN, encode_height};
-use sapphire_zone::water::{WaterShape, lake_crossings};
+use sapphire_zone::water::{WaterShape, lake_crossings, river_heights};
 
 use crate::water::WaterTwin;
 
@@ -104,37 +104,44 @@ impl WaterWindow {
                 if available == 0 || !(min[1] <= z && z <= max[1]) {
                     continue;
                 }
-                let flat = match &body.shape {
-                    WaterShape::Ocean { height } => Some(encode_height(*height - stand.y)),
+                let height = match &body.shape {
+                    WaterShape::Ocean { height } => encode_height(*height - stand.y),
                     WaterShape::Lake { outline, height } => {
                         // Each crossing toggles every sample strictly to its left.
                         let mut inside = 0;
                         for crossing in lake_crossings(outline, z) {
-                            inside ^= prefix(xs.partition_point(|&x| x < crossing));
+                            if crossing > xs[xs.len() - 1] {
+                                inside ^= prefix(xs.len());
+                            } else if crossing > xs[0] {
+                                inside ^= prefix(xs.partition_point(|&x| x < crossing));
+                            }
                         }
                         available &= inside;
-                        Some(encode_height(*height - stand.y))
+                        encode_height(*height - stand.y)
                     }
-                    WaterShape::River { .. } => None,
+                    WaterShape::River { points } => {
+                        let height_at = river_heights(points, z);
+                        while available != 0 {
+                            let column = available.trailing_zeros() as usize;
+                            available &= available - 1;
+                            if let Some(y) = height_at(xs[column]) {
+                                row[column] = encode_height(y - stand.y);
+                                claimed[i] |= 1 << column;
+                            }
+                        }
+                        continue;
+                    }
                 };
-                if let Some(height) = flat
-                    && available == u64::MAX
-                {
+                claimed[i] |= available;
+                if available == u64::MAX {
                     row.fill(height);
-                    claimed[i] = available;
                     continue;
                 }
                 while available != 0 {
-                    let column = available.trailing_zeros() as usize;
-                    available &= available - 1;
-                    let height = flat.or_else(|| {
-                        let water = body.shape.water_column_in_bounds(xs[column], z)?;
-                        Some(encode_height(water.surface_y - stand.y))
-                    });
-                    if let Some(height) = height {
-                        row[column] = height;
-                        claimed[i] |= 1 << column;
-                    }
+                    let start = available.trailing_zeros() as usize;
+                    let end = start + (available >> start).trailing_ones() as usize;
+                    row[start..end].fill(height);
+                    available &= !prefix(end);
                 }
             }
         }
@@ -194,8 +201,10 @@ mod tests {
                 WaterShape::River { points: vec![point(-40.0, 2.0), point(40.0, -2.0)] },
             ]);
             let mut window = WaterWindow::default();
-            // The first stand puts texel centres exactly on corners and horizontal edges.
-            for stand in [Vec3::new(0.5, 1.25, 0.5), Vec3::new(-28.4, -0.0, 0.49999)] {
+            // Sample exact corners, a fractional edge, and a shore touching only the last column.
+            for stand in
+                [Vec3::new(0.5, 1.25, 0.5), Vec3::new(-28.4, -0.0, 0.49999), Vec3::new(-40.5, 0.0, 0.5)]
+            {
                 window.follow(&twin, Vec3::ZERO, stand);
                 let map = window.map().expect("the sea fills the window");
                 for (i, &height) in map.heights.iter().enumerate() {

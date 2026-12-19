@@ -2825,6 +2825,21 @@ mod tests {
     }
 
     #[test]
+    fn a_tied_turn_keeps_the_release_without_a_second_forecast() {
+        let mut forecasts = 0;
+        // 0.001 keeps the search open but costs less than the first four-degree turn.
+        let relief = choose(Relief::default(), Since::Cut, Vec3::NEG_Y, 1.0, 1.0, None, true, |_, loses| {
+            if loses.is_some_and(|loses| loses(0.001, 0.0)) {
+                return None;
+            }
+            forecasts += 1;
+            Some((0.001, 0.0))
+        });
+        assert_eq!(relief, Relief::default());
+        assert_eq!(forecasts, 1);
+    }
+
+    #[test]
     fn relief_uses_presented_time_and_releases_without_a_branch_pop() {
         let tip = Vec3::NEG_Y * 0.35;
         let forward = |q: Quat| ((0.060 - (q * tip).z).max(0.0), 0.0);

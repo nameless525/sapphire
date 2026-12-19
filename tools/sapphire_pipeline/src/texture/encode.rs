@@ -18,6 +18,7 @@
 //! Block formats take edge texels for the texels past a level's last whole block (a mip smaller
 //! than a block), as ctt's encoders did.
 
+use std::borrow::Cow;
 use std::sync::{PoisonError, RwLock};
 use std::thread;
 
@@ -201,11 +202,16 @@ fn rgb9e5([r, g, b, _]: [f32; 4]) -> u32 {
 }
 
 /// `texels` (tightly packed, `bytes_per_texel` each) grown to whole 4 × 4 blocks by repeating the
-/// last column and row, with its new size.
-fn pad_to_blocks(texels: &[u8], width: u32, height: u32, bytes_per_texel: usize) -> (Vec<u8>, u32, u32) {
+/// last column and row, with its new size. Whole blocks already have the layout the encoder reads.
+fn pad_to_blocks(
+    texels: &[u8],
+    width: u32,
+    height: u32,
+    bytes_per_texel: usize,
+) -> (Cow<'_, [u8]>, u32, u32) {
     let (padded_width, padded_height) = (width.next_multiple_of(4), height.next_multiple_of(4));
     if (padded_width, padded_height) == (width, height) {
-        return (texels.to_vec(), width, height);
+        return (Cow::Borrowed(texels), width, height);
     }
     let row = width as usize * bytes_per_texel;
     let mut out = Vec::with_capacity(padded_width as usize * padded_height as usize * bytes_per_texel);
@@ -217,7 +223,7 @@ fn pad_to_blocks(texels: &[u8], width: u32, height: u32, bytes_per_texel: usize)
             out.extend_from_slice(last);
         }
     }
-    (out, padded_width, padded_height)
+    (Cow::Owned(out), padded_width, padded_height)
 }
 
 /// The level through astcenc at its "medium" preset from RGBA8 texels, in strips of whole block
@@ -279,6 +285,17 @@ mod tests {
     use sapphire_assets::texture::AstcBlock;
 
     use super::*;
+
+    #[test]
+    fn whole_blocks_borrow_the_texels_and_partial_blocks_repeat_the_edges() {
+        let texels = [7u8; 16];
+        let (whole, width, height) = pad_to_blocks(&texels, 4, 4, 1);
+        assert_eq!((width, height), (4, 4));
+        assert_eq!(whole.as_ptr(), texels.as_ptr());
+        let (partial, width, height) = pad_to_blocks(&[1, 2, 3, 4], 2, 2, 1);
+        assert_eq!((width, height), (4, 4));
+        assert_eq!(partial.as_ref(), &[1, 2, 2, 2, 3, 4, 4, 4, 3, 4, 4, 4, 3, 4, 4, 4]);
+    }
 
     #[test]
     fn a_level_encodes_the_same_in_strips() {

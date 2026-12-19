@@ -440,9 +440,9 @@ pub(crate) fn pack_cooked_in_parts(
         let input_location = folder.join(name);
         // Where the file itself leads: where it stands, unless it's a link.
         let link = fs::symlink_metadata(&asset.output).map_err(read_error)?.file_type().is_symlink();
-        let resolved_input =
-            if link { fs::canonicalize(&asset.output).map_err(read_error)? } else { input_location.clone() };
-        if resolved_input.starts_with(&resolved_out) || input_location.starts_with(&resolved_out) {
+        if input_location.starts_with(&resolved_out)
+            || (link && fs::canonicalize(&asset.output).map_err(read_error)?.starts_with(&resolved_out))
+        {
             return Err(PackError::Overlap { packs: out.to_owned(), output: asset.output.clone() });
         }
     }

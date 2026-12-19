@@ -378,13 +378,29 @@ fn worker_results_keep_asset_order_when_a_later_failure_finishes_first() {
 fn an_aliased_pack_directory_is_rejected_before_pruning_inputs() {
     use std::os::unix::fs::symlink;
     let scratch = Scratch::new("pack_alias");
-    let report = scratch.cook(Cook::Desktop);
+    let mut report = scratch.cook(Cook::Desktop);
     let loose = report.assets[0].output.parent().unwrap();
     let alias = scratch.dir.path().join("alias");
-    symlink(loose, &alias).unwrap();
+    symlink(fs::canonicalize(loose).unwrap(), &alias).unwrap();
     let before = fs::read(&report.assets[0].output).unwrap();
     assert!(matches!(pack_cooked(&report, &alias, None), Err(PackError::Overlap { .. })));
     assert_eq!(fs::read(&report.assets[0].output).unwrap(), before);
+
+    // Next to a safe input, a link can point into the pack directory. In the pack directory,
+    // a link can point out. Both must be refused, by target and by directory entry respectively.
+    let safe = fs::canonicalize(scratch.source().join("albedo.png")).unwrap();
+    let outside = scratch.source().join("inside.smesh");
+    let inside = loose.join("outside.smesh");
+    symlink(fs::canonicalize(&report.assets[0].output).unwrap(), &outside).unwrap();
+    symlink(&safe, &inside).unwrap();
+    report.assets.truncate(2);
+    report.assets[0].output = safe;
+    for link in [outside, inside] {
+        report.assets[1].output = link.clone();
+        let error = pack_cooked(&report, &alias, None).unwrap_err();
+        assert!(matches!(error, PackError::Overlap { output, .. } if output == link));
+        assert!(link.is_symlink());
+    }
 }
 
 #[test]

@@ -89,8 +89,20 @@ impl Convex {
         }
     }
 
+    #[inline]
     pub(crate) fn aabb(&self, pose: &ParryPose) -> Aabb {
-        self.shape().compute_aabb(pose)
+        match self {
+            Self::Box(shape) => shape.aabb(pose),
+            Self::Sphere(shape) => shape.aabb(pose),
+            Self::Capsule(shape) => shape.aabb(pose),
+        }
+    }
+
+    /// Even valid components can overflow when combined.
+    #[inline]
+    pub(crate) fn checked_bounds(&self, pose: &ParryPose) -> Option<Aabb> {
+        let bounds = self.aabb(pose);
+        (bounds.mins.is_finite() && bounds.maxs.is_finite()).then_some(bounds)
     }
 
     /// This shape as a thin core and a radius around it.

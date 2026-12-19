@@ -10,6 +10,7 @@ use sapphire_colliders::{ArchivedColliderSet, ArchivedCookedShape, CollisionGrou
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::field::{Field, HeightField};
+use crate::query::Selector;
 use crate::shape::{Convex, Pose, Shape};
 use crate::stats::{Counters, PhysicsStats};
 
@@ -162,48 +163,78 @@ pub(crate) struct StaticEntry {
     pub(crate) aabb: Aabb,
 }
 
+/// Queries scan slices of bodies. Keep the bounds, but build parry's shape and pose only
+/// for candidates. Separate position and rotation also avoid a pose's trailing padding.
 #[derive(Clone, Copy)]
 pub(crate) struct BodyEntry {
     pub(crate) id: BodyId,
     pub(crate) shape: Shape,
-    pub(crate) convex: Convex,
-    pub(crate) pose: Pose,
-    pub(crate) parry_pose: ParryPose,
+    pub(crate) position: Vec3,
+    pub(crate) rotation: Quat,
     pub(crate) groups: CollisionGroups,
     pub(crate) aabb: Aabb,
 }
 
 impl BodyEntry {
-    pub(crate) fn accepts_position(&self, position: Vec3) -> bool {
-        if !position.is_finite() {
-            return false;
-        }
-        let pose = ParryPose::from_parts(position, self.parry_pose.rotation);
-        let aabb = self.convex.aabb(&pose);
-        aabb.mins.is_finite() && aabb.maxs.is_finite()
+    /// A stationary hurtbox often republishes a placement we already validated. Extents
+    /// are strictly positive, but a pose can include signed zero, which a replay records.
+    fn matches(&self, desc: &BodyDesc) -> bool {
+        self.position.to_array().map(f32::to_bits) == desc.pose.position.to_array().map(f32::to_bits)
+            && self.rotation.to_array().map(f32::to_bits) == desc.pose.rotation.to_array().map(f32::to_bits)
+            && self.shape == desc.shape
+            && self.groups == desc.groups
+    }
+
+    pub(crate) fn pose(&self) -> Pose {
+        Pose::new(self.position, self.rotation)
     }
 
     /// The caller validates the pose's components before deriving geometry. Commit all fields
     /// together only after the derived bounds are checked, reusing those bounds for storage.
     pub(crate) fn set_pose(&mut self, pose: Pose) -> Result<(), WorldError> {
-        let parry_pose = pose.to_parry();
-        let aabb = self.convex.aabb(&parry_pose);
-        if !aabb.mins.is_finite() || !aabb.maxs.is_finite() {
-            return Err(WorldError::InvalidBody(self.id));
-        }
-        self.pose = pose;
-        self.parry_pose = parry_pose;
-        self.aabb = aabb;
+        self.aabb = self
+            .shape
+            .to_convex()
+            .checked_bounds(&pose.to_parry())
+            .ok_or(WorldError::InvalidBody(self.id))?;
+        self.position = pose.position;
+        self.rotation = pose.rotation;
         Ok(())
+    }
+}
+
+/// A conservative bound on the body scan. A body with an empty filter can be queried but
+/// never blocks another body. In a fight these are the hurtboxes, sorted after the capsules.
+/// Group changes and removals can leave extra bits set or the prefix longer than necessary.
+/// Each candidate still takes the full filter test, so these only cost extra visits.
+#[derive(Default)]
+struct BodyIndex {
+    passive: GroupMask,
+    blocking: GroupMask,
+    /// All bodies with nonempty filters are in `bodies[..end]`, even after an insertion.
+    end: usize,
+}
+
+impl BodyIndex {
+    fn include(&mut self, slot: usize, groups: CollisionGroups) {
+        if groups.filter == GroupMask::NONE {
+            self.passive |= groups.memberships;
+        } else {
+            self.blocking |= groups.memberships;
+            self.end = self.end.max(slot + 1);
+        }
     }
 }
 
 /// The collision world: see the [crate docs](crate).
 pub struct PhysicsWorld {
     pub(crate) statics: Vec<StaticEntry>,
+    /// Height-field edits preserve membership, so this union holds for the life of the tree.
+    pub(crate) static_groups: GroupMask,
     pub(crate) tree: Bvh,
     /// Sorted by ID. Holds at most `body_capacity` entries, within its reserved space.
     pub(crate) bodies: Vec<BodyEntry>,
+    body_index: BodyIndex,
     pub(crate) counters: Counters,
     body_capacity: usize,
     statics_digest: u64,
@@ -233,9 +264,11 @@ impl PhysicsWorld {
 
         let mut digest = Xxh3::new();
         let mut entries = Vec::with_capacity(statics.len());
+        let mut static_groups = GroupMask::NONE;
         let mut aabbs = Vec::with_capacity(statics.len());
         for collider in statics {
             let entry = build_static(collider, &mut digest)?;
+            static_groups |= entry.memberships;
             aabbs.push(entry.aabb);
             entries.push(entry);
         }
@@ -252,8 +285,10 @@ impl PhysicsWorld {
 
         Ok(Self {
             statics: entries,
+            static_groups,
             tree,
             bodies: Vec::with_capacity(body_capacity),
+            body_index: BodyIndex::default(),
             counters: Counters::default(),
             body_capacity,
             statics_digest: digest.digest(),
@@ -292,31 +327,54 @@ impl PhysicsWorld {
 
     /// Adds a kinematic body. Allocates nothing: past [`Self::body_capacity`] it refuses instead.
     pub fn add_body(&mut self, desc: BodyDesc) -> Result<(), WorldError> {
+        self.place_body(desc, false)
+    }
+
+    /// Adds a body or replaces the body with this ID in place, even at capacity. An invalid
+    /// placement leaves the old body intact. A hurtbox can change shape, pose and groups in
+    /// the same step, so all three take one lookup and one bounds check.
+    pub fn set_body(&mut self, desc: BodyDesc) -> Result<(), WorldError> {
+        self.place_body(desc, true)
+    }
+
+    fn place_body(&mut self, desc: BodyDesc, replace: bool) -> Result<(), WorldError> {
+        let slot = self.body_slot(desc.id);
+        if replace && slot.is_ok_and(|slot| self.bodies[slot].matches(&desc)) {
+            return Ok(());
+        }
         if !desc.shape.is_valid() || !desc.pose.is_valid() {
             return Err(WorldError::InvalidBody(desc.id));
         }
-        let slot = match self.bodies.binary_search_by_key(&desc.id, |body| body.id) {
-            Ok(_) => return Err(WorldError::DuplicateBody(desc.id)),
-            Err(slot) => slot,
-        };
-        if self.bodies.len() >= self.body_capacity {
+        if slot.is_ok() && !replace {
+            return Err(WorldError::DuplicateBody(desc.id));
+        }
+        if slot.is_err() && self.bodies.len() >= self.body_capacity {
             return Err(WorldError::TooManyBodies { capacity: self.body_capacity });
         }
-        let convex = desc.shape.to_convex();
-        let parry_pose = desc.pose.to_parry();
+        let aabb = desc
+            .shape
+            .to_convex()
+            .checked_bounds(&desc.pose.to_parry())
+            .ok_or(WorldError::InvalidBody(desc.id))?;
         let entry = BodyEntry {
             id: desc.id,
             shape: desc.shape,
-            convex,
-            pose: desc.pose,
-            parry_pose,
+            position: desc.pose.position,
+            rotation: desc.pose.rotation,
             groups: desc.groups,
-            aabb: convex.aabb(&parry_pose),
+            aabb,
         };
-        if !entry.aabb.mins.is_finite() || !entry.aabb.maxs.is_finite() {
-            return Err(WorldError::InvalidBody(desc.id));
+        match slot {
+            Ok(slot) => {
+                self.bodies[slot] = entry;
+                self.body_index.include(slot, desc.groups);
+            }
+            Err(slot) => {
+                self.bodies.insert(slot, entry);
+                self.body_index.end += usize::from(slot < self.body_index.end);
+                self.body_index.include(slot, desc.groups);
+            }
         }
-        self.bodies.insert(slot, entry);
         Ok(())
     }
 
@@ -325,6 +383,10 @@ impl PhysicsWorld {
         match self.body_slot(id) {
             Ok(slot) => {
                 self.bodies.remove(slot);
+                self.body_index.end -= usize::from(slot < self.body_index.end);
+                if self.bodies.is_empty() {
+                    self.body_index = BodyIndex::default();
+                }
                 true
             }
             Err(_) => false,
@@ -333,7 +395,7 @@ impl PhysicsWorld {
 
     /// Where a body is.
     pub fn body_pose(&self, id: BodyId) -> Option<Pose> {
-        Some(self.bodies[self.body_slot(id).ok()?].pose)
+        Some(self.bodies[self.body_slot(id).ok()?].pose())
     }
 
     /// A body's shape.
@@ -350,6 +412,7 @@ impl PhysicsWorld {
     pub fn set_body_groups(&mut self, id: BodyId, groups: CollisionGroups) -> Result<(), WorldError> {
         let slot = self.body_slot(id).map_err(|_| WorldError::UnknownBody(id))?;
         self.bodies[slot].groups = groups;
+        self.body_index.include(slot, groups);
         Ok(())
     }
 
@@ -392,6 +455,7 @@ impl PhysicsWorld {
     /// two steps, which asks whatever's overlapping anything new to sort that out by moving. Allocates nothing.
     pub fn swap_statics(&mut self, other: &mut Self) {
         std::mem::swap(&mut self.statics, &mut other.statics);
+        std::mem::swap(&mut self.static_groups, &mut other.static_groups);
         std::mem::swap(&mut self.tree, &mut other.tree);
         std::mem::swap(&mut self.statics_digest, &mut other.statics_digest);
     }
@@ -406,8 +470,10 @@ impl PhysicsWorld {
     pub fn statics_copy(&self) -> Self {
         Self {
             statics: self.statics.clone(),
+            static_groups: self.static_groups,
             tree: self.tree.clone(),
             bodies: Vec::new(),
+            body_index: BodyIndex::default(),
             counters: Counters::default(),
             body_capacity: 0,
             statics_digest: self.statics_digest,
@@ -492,8 +558,8 @@ impl PhysicsWorld {
         for body in &self.bodies {
             sink(&body.id.0.to_le_bytes());
             write_shape(&body.shape, sink);
-            write_floats(&body.pose.position.to_array(), sink);
-            write_floats(&body.pose.rotation.to_array(), sink);
+            write_floats(&body.position.to_array(), sink);
+            write_floats(&body.rotation.to_array(), sink);
             sink(&body.groups.memberships.bits().to_le_bytes());
             sink(&body.groups.filter.bits().to_le_bytes());
         }
@@ -501,6 +567,20 @@ impl PhysicsWorld {
 
     pub(crate) fn body_slot(&self, id: BodyId) -> Result<usize, usize> {
         self.bodies.binary_search_by_key(&id, |body| body.id)
+    }
+
+    pub(crate) fn body_candidates(&self, selector: Selector) -> &[BodyEntry] {
+        let wanted = match selector {
+            Selector::Query(filter) => {
+                let wanted = GroupMask::from_bits(filter.groups.bits() & !filter.exclude_groups.bits());
+                if wanted.intersects(self.body_index.passive) {
+                    return &self.bodies;
+                }
+                wanted
+            }
+            Selector::Mover { groups, .. } => groups.filter,
+        };
+        if wanted.intersects(self.body_index.blocking) { &self.bodies[..self.body_index.end] } else { &[] }
     }
 }
 

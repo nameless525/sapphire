@@ -7,6 +7,8 @@
 //! stop sliding) is M2 G1's, built from these and the queries.
 
 use glam::Vec3;
+use parry3d::bounding_volume::Aabb;
+use parry3d::math::Pose as ParryPose;
 
 use crate::narrow::{GRAZE, SweepMode};
 use crate::query::{Penetration, Selector, ShapeHit, shape_hit};
@@ -160,7 +162,7 @@ impl PhysicsWorld {
             || !options.skin.is_finite()
             || !(total + extension + 2.0 * margin).is_finite()
             || !clearance.is_valid()
-            || !(body.pose.position + motion).is_finite()
+            || !(body.position + motion).is_finite()
         {
             return Err(WorldError::InvalidBody(id));
         }
@@ -169,7 +171,7 @@ impl PhysicsWorld {
         Counters::add(&self.counters.moves, 1);
 
         let selector = Selector::Mover { id, groups: body.groups };
-        let start = body.pose.position;
+        let start = body.position;
         let mut position = start;
         let mut outcome = MoveOutcome {
             position,
@@ -182,24 +184,29 @@ impl PhysicsWorld {
             hit_count: 0,
         };
 
-        let overlap_at = |position: Vec3| {
-            let at = with_position(&body.parry_pose, position);
-            self.deepest_overlap(&body.convex, &at, selector).filter(|overlap| overlap.depth >= MIN_OVERLAP)
+        let convex = body.shape.to_convex();
+        let overlap_at = |position, area: &Aabb| {
+            let at = ParryPose::from_parts(position, body.rotation);
+            self.deepest_overlap(&convex, &at, area, selector).filter(|overlap| overlap.depth >= MIN_OVERLAP)
         };
+        let mut area = body.aabb;
         let mut pushes = 0;
         while pushes < MAX_OVERLAP_PUSHES
-            && let Some(Penetration { normal, depth, .. }) = overlap_at(position)
+            && let Some(Penetration { normal, depth, .. }) = overlap_at(position, &area)
         {
             position += normal * (depth + skin);
-            if !body.accepts_position(position) {
+            if !position.is_finite() {
                 return Err(WorldError::InvalidBody(id));
             }
+            area = convex
+                .checked_bounds(&ParryPose::from_parts(position, body.rotation))
+                .ok_or(WorldError::InvalidBody(id))?;
             pushes += 1;
         }
         outcome.overlap_push = position - start;
         outcome.started_overlapping = pushes > 0;
         // Only a squeezed body looks again, so a move through open space pays nothing for this.
-        outcome.still_overlapping = pushes == MAX_OVERLAP_PUSHES && overlap_at(position).is_some();
+        outcome.still_overlapping = pushes == MAX_OVERLAP_PUSHES && overlap_at(position, &area).is_some();
         if outcome.still_overlapping {
             Counters::add(&self.counters.overlaps_unresolved, 1);
         } else if outcome.started_overlapping {
@@ -213,7 +220,12 @@ impl PhysicsWorld {
         let mut sweeps_made = 0;
         for sweep_index in 0..sweeps {
             let length = remaining.length();
-            if !length.is_finite() || !body.accepts_position(position) {
+            let at = ParryPose::from_parts(position, body.rotation);
+            // The world's stored bounds or the last overlap push already checked the first position.
+            if !length.is_finite()
+                || !position.is_finite()
+                || (sweep_index > 0 && convex.checked_bounds(&at).is_none())
+            {
                 return Err(WorldError::InvalidBody(id));
             }
             if length < MIN_MOTION {
@@ -222,12 +234,9 @@ impl PhysicsWorld {
             }
             sweeps_made += 1;
             let direction = remaining / length;
-            let at = with_position(&body.parry_pose, position);
-            let bounds = clearance.aabb(&at);
-            if !bounds.mins.is_finite() || !bounds.maxs.is_finite() {
-                return Err(WorldError::InvalidBody(id));
-            }
-            let contact = self.first_sweep(&clearance, &at, direction, length + extension, selector, mode);
+            let bounds = clearance.checked_bounds(&at).ok_or(WorldError::InvalidBody(id))?;
+            let contact =
+                self.first_sweep(&clearance, (&at, &bounds), direction, length + extension, selector, mode);
             let Some((target, hit, advance)) = contact.and_then(|(target, hit)| {
                 let advance = if legacy {
                     let approach = (-direction.dot(hit.normal)).max(GRAZE);
@@ -286,7 +295,7 @@ impl PhysicsWorld {
         {
             return Err(WorldError::InvalidBody(id));
         }
-        self.bodies[slot].set_pose(Pose::new(position, body.pose.rotation))?;
+        self.bodies[slot].set_pose(Pose::new(position, body.rotation))?;
         Ok(outcome)
     }
 
@@ -303,24 +312,28 @@ impl PhysicsWorld {
     ) -> Result<Option<ShapeHit>, WorldError> {
         let slot = self.body_slot(id).map_err(|_| WorldError::UnknownBody(id))?;
         let body = &self.bodies[slot];
-        let position = body.pose.position + offset;
-        if !body.accepts_position(position) {
+        let position = body.position + offset;
+        if !position.is_finite() {
             return Err(WorldError::InvalidBody(id));
         }
+        let start = ParryPose::from_parts(position, body.rotation);
+        let convex = body.shape.to_convex();
+        let bounds = convex.checked_bounds(&start).ok_or(WorldError::InvalidBody(id))?;
         let Some(direction) = direction.try_normalize() else {
             return Ok(None);
         };
         let selector = Selector::Mover { id, groups: body.groups };
-        let start = with_position(&body.parry_pose, position);
         Counters::add(&self.counters.shape_casts, 1);
-        let hit =
-            self.first_sweep(&body.convex, &start, direction, max_distance, selector, SweepMode::Blocking);
+        let hit = self.first_sweep(
+            &convex,
+            (&start, &bounds),
+            direction,
+            max_distance,
+            selector,
+            SweepMode::Blocking,
+        );
         Ok(hit.map(|(target, sweep)| shape_hit(target, sweep, max_distance)))
     }
-}
-
-fn with_position(pose: &parry3d::math::Pose, position: Vec3) -> parry3d::math::Pose {
-    parry3d::math::Pose::from_parts(position, pose.rotation)
 }
 
 /// What's left of `remaining` after sliding along a surface. In the crease with the last surface,

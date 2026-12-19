@@ -348,13 +348,13 @@ fn line_motion(uv: vec2<f32>, own: vec2<f32>, depth: f32, current: vec3<f32>) ->
     return best;
 }
 
-// The resolve's workgroups are GROUP × GROUP output pixels.
-const GROUP: u32 = 8u;
-// The scene pixels a workgroup's 3 × 3 neighborhoods cover, a side: the scene is never larger
-// than the output, so GROUP output pixels' nearest scene pixels span at most GROUP of them (one
-// more for rounding), with one more on each side for the neighborhood; even, for 2 × 2 gathers.
-const TILE: u32 = 12u;
-const TILE_PIXELS: u32 = 144u;
+// Output pixels per workgroup. The scene never exceeds the output. Allow one
+// extra scene pixel for rounding, a one-pixel border and even dimensions for gathers.
+const GROUP_X = 16u;
+const GROUP_Y = 8u;
+const GROUP = vec2<u32>(GROUP_X, GROUP_Y);
+const TILE = GROUP + 4u;
+const TILE_PIXELS = TILE.x * TILE.y;
 
 // The tile, from the scene pixel at `tile_origin` (clamped to the scene: rows and columns past its
 // edges repeat the edge's). xyz: color in the resolve's space (compressed, YCoCg); w: depth.
@@ -405,15 +405,15 @@ fn gather_block_masked(tile_origin: vec2<i32>, block: vec2<u32>) {
 fn store_block(block: vec2<u32>, corner: vec2<f32>, depth: vec4<f32>, responsive: vec4<f32>) {
     let half_texel = 0.5 * taa.input_size.zw;
     // A gather's components are its pixels (0, 1), (1, 1), (1, 0) and (0, 0), as x, y, z, w.
-    let i = block.y * TILE + block.x;
+    let i = block.y * TILE.x + block.x;
     tile_color[i] = tile_color_at(corner - half_texel, depth.w);
     tile_color[i + 1u] = tile_color_at(corner + vec2<f32>(half_texel.x, -half_texel.y), depth.z);
-    tile_color[i + TILE] = tile_color_at(corner + vec2<f32>(-half_texel.x, half_texel.y), depth.x);
-    tile_color[i + TILE + 1u] = tile_color_at(corner + half_texel, depth.y);
+    tile_color[i + TILE.x] = tile_color_at(corner + vec2<f32>(-half_texel.x, half_texel.y), depth.x);
+    tile_color[i + TILE.x + 1u] = tile_color_at(corner + half_texel, depth.y);
     tile_responsive[i] = responsive.w;
     tile_responsive[i + 1u] = responsive.z;
-    tile_responsive[i + TILE] = responsive.x;
-    tile_responsive[i + TILE + 1u] = responsive.y;
+    tile_responsive[i + TILE.x] = responsive.x;
+    tile_responsive[i + TILE.x + 1u] = responsive.y;
 }
 
 // What one pass over a pixel's 3 × 3 neighborhood gathers.
@@ -450,10 +450,10 @@ fn tile_origin_of(group: vec2<u32>) -> vec2<i32> {
 }
 
 // The 2 × 2 blocks the tile gathers, a side: it ends one scene pixel after the nearest of the
-// workgroup's last output pixel, so upsampled it takes fewer than TILE a side, and fewer blocks.
+// workgroup's last output pixel, so upsampled it takes fewer than TILE on each axis, and fewer blocks.
 fn tile_blocks(group: vec2<u32>, tile_origin: vec2<i32>) -> vec2<u32> {
     let tile_end = nearest_pixel(scene_position(group * GROUP + GROUP - 1u)) + 1;
-    return min(vec2<u32>(tile_end - tile_origin) / 2u + 1u, vec2<u32>(TILE / 2u));
+    return min(vec2<u32>(tile_end - tile_origin) / 2u + 1u, TILE / 2u);
 }
 
 // The top-left pixel of the block invocation `index` gathers, of `blocks` a side.
@@ -462,7 +462,7 @@ fn block_of(index: u32, blocks: vec2<u32>) -> vec2<u32> {
 }
 
 // The resolve, writing the history.
-@compute @workgroup_size(GROUP, GROUP)
+@compute @workgroup_size(GROUP_X, GROUP_Y)
 fn cs_temporal_resolve(
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(local_invocation_id) local: vec3<u32>,
@@ -482,7 +482,7 @@ fn cs_temporal_resolve(
 }
 
 // The resolve writing the display frame too, the history's twin that effects draw over.
-@compute @workgroup_size(GROUP, GROUP)
+@compute @workgroup_size(GROUP_X, GROUP_Y)
 fn cs_temporal_resolve_display(
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(local_invocation_id) local: vec3<u32>,
@@ -504,7 +504,7 @@ fn cs_temporal_resolve_display(
 }
 
 // The measurement arm's resolve, reading the reactivity its mask pass stored.
-@compute @workgroup_size(GROUP, GROUP)
+@compute @workgroup_size(GROUP_X, GROUP_Y)
 fn cs_temporal_resolve_masked(
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(local_invocation_id) local: vec3<u32>,
@@ -543,10 +543,10 @@ fn resolve_pixel(output: vec2<u32>, tile_origin: vec2<i32>) -> vec4<f32> {
 
     // One pass over the 3 × 3 scene pixels around it: the filter, the neighborhood's color
     // moments, its nearest surface and whether a character or a line covers it.
-    let tap = clamp(nearest - tile_origin, vec2<i32>(1), vec2<i32>(i32(TILE) - 2));
-    let center_index = u32(tap.y) * TILE + u32(tap.x);
-    let top = center_index - TILE;
-    let bottom = center_index + TILE;
+    let tap = clamp(nearest - tile_origin, vec2<i32>(1), vec2<i32>(TILE) - 2);
+    let center_index = u32(tap.y) * TILE.x + u32(tap.x);
+    let top = center_index - TILE.x;
+    let bottom = center_index + TILE.x;
     var neighborhood = Neighborhood(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), 0.0, 0u, 0.0);
     add_tap(&neighborhood, top - 1u, wx.x * wy.x);
     add_tap(&neighborhood, top, wx.y * wy.x);
@@ -577,7 +577,7 @@ fn resolve_pixel(output: vec2<u32>, tile_origin: vec2<i32>) -> vec4<f32> {
         source = neighborhood.closest;
         source_depth = neighborhood.closest_depth;
     }
-    let source_pixel = clamp(tile_origin + vec2<i32>(vec2<u32>(source % TILE, source / TILE)), vec2<i32>(0), last);
+    let source_pixel = clamp(tile_origin + vec2<i32>(vec2<u32>(source % TILE.x, source / TILE.x)), vec2<i32>(0), last);
 
     // Where no geometry is, the camera's motion at infinity.
     var velocity = textureSampleLevel(velocity_texture, nearest_clamp, (vec2<f32>(source_pixel) + 0.5) * taa.input_size.zw, 0.0).xy;

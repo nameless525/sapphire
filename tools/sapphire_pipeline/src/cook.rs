@@ -3162,9 +3162,16 @@ impl RigSource<'_> {
 pub(crate) fn read_cooked(
     asset: &CookedAsset,
 ) -> Result<sapphire_serialize::cooked::AlignedVec<16>, io::Error> {
-    let bytes = fs::read(&asset.output)?;
-    let mut aligned = sapphire_serialize::cooked::AlignedVec::<16>::with_capacity(bytes.len());
-    aligned.extend_from_slice(&bytes);
+    let mut file = fs::File::open(&asset.output)?;
+    // Length only sizes the first allocation. Always read to EOF, including if the file grew.
+    let size = match file.metadata() {
+        Ok(meta) if meta.is_file() && meta.len() <= sapphire_assets::pack::MAX_ASSET_SIZE => {
+            meta.len() as usize
+        }
+        _ => 0,
+    };
+    let mut aligned = sapphire_serialize::cooked::AlignedVec::<16>::with_capacity(size);
+    aligned.extend_from_reader(&mut file)?;
     Ok(aligned)
 }
 

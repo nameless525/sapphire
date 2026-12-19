@@ -501,15 +501,17 @@ fn a_cooked_file_changed_or_gone_is_refused_on_every_path() {
                 *bytes.last_mut().unwrap() ^= 1;
                 fs::write(&texture.output, bytes).unwrap();
             }
-            let error = again().unwrap_err();
-            let named = match &error {
-                PackError::Changed { path } => !gone && *path == texture.output,
-                PackError::Read { path, source } => {
-                    gone && *path == texture.output && source.kind() == io::ErrorKind::NotFound
-                }
-                _ => false,
-            };
-            assert!(named, "{route:?}, gone {gone}: {error:?}");
+            // Preflight can refuse the pack before any worker reads the file.
+            for error in [cooked_bytes(texture).unwrap_err(), again().unwrap_err()] {
+                let named = match &error {
+                    PackError::Changed { path } => !gone && *path == texture.output,
+                    PackError::Read { path, source } => {
+                        gone && *path == texture.output && source.kind() == io::ErrorKind::NotFound
+                    }
+                    _ => false,
+                };
+                assert!(named, "{route:?}, gone {gone}: {error:?}");
+            }
         }
     }
 }

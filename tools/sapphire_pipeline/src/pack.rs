@@ -553,7 +553,7 @@ fn fonts(report: &CookReport) -> Result<(FontPacks, BTreeSet<License>), PackErro
     let mut licenses = BTreeSet::new();
     for asset in &report.assets {
         if kind(&asset.output) == Some(AssetKind::Font) {
-            let bytes = read_cooked(asset)?;
+            let bytes = cooked_bytes(asset)?;
             let font = Font::read(&bytes)
                 .map_err(|source| PackError::Invalid { path: asset.output.clone(), source: source.into() })?;
             licenses.insert((font.family.to_string(), font.license.to_string()));
@@ -958,9 +958,7 @@ fn keys_of_rows(rows: &[u8]) -> Option<Vec<PipelineKey>> {
 /// The bytes of cooked `asset`, aligned as cooked files are read, if they're still what its cook wrote.
 fn cooked_bytes(asset: &CookedAsset) -> Result<AlignedVec<16>, PackError> {
     let path = &asset.output;
-    let read_error = |source| PackError::Read { path: path.clone(), source };
-    let mut bytes = AlignedVec::<16>::new();
-    bytes.extend_from_reader(&mut fs::File::open(path).map_err(read_error)?).map_err(read_error)?;
+    let bytes = cook::read_cooked(asset).map_err(|source| PackError::Read { path: path.clone(), source })?;
     if blake3::hash(&bytes) != asset.output_hash {
         return Err(PackError::Changed { path: path.clone() });
     }
@@ -1456,19 +1454,6 @@ fn check_unchanged(packing: &[Packing<'_>], workers: usize, files: &StatCache) -
     failures.into_iter().min_by_key(|(id, _)| *id).map_or(Ok(()), |(_, error)| Err(error))
 }
 
-/// The bytes of a cooked asset, as its cook wrote them.
-fn read_cooked(asset: &CookedAsset) -> Result<AlignedVec<16>, PackError> {
-    let path = &asset.output;
-    let read_error = |source| PackError::Read { path: path.clone(), source };
-    let mut file = fs::File::open(path).map_err(read_error)?;
-    let mut bytes = AlignedVec::<16>::new();
-    bytes.extend_from_reader(&mut file).map_err(read_error)?;
-    if blake3::hash(&bytes) != asset.output_hash {
-        return Err(PackError::Changed { path: path.clone() });
-    }
-    Ok(bytes)
-}
-
 /// Reads a cooked asset, checks it as the runtime will, and encodes it.
 fn encode(
     asset: &CookedAsset,
@@ -1477,7 +1462,7 @@ fn encode(
     workers: usize,
 ) -> Result<PackAsset, PackError> {
     let path = &asset.output;
-    let bytes = read_cooked(asset)?;
+    let bytes = cooked_bytes(asset)?;
     let dependencies =
         kind.references(&bytes).map_err(|source| PackError::Invalid { path: path.clone(), source })?;
     PackAsset::encode_on(asset.id, kind, codec, &bytes, dependencies, ZSTD_LEVEL, workers)

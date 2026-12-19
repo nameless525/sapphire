@@ -271,8 +271,8 @@ pub(crate) enum MeshPass {
     MaskedShadow,
     /// Foliage's main pass draws (M1 W6): the main pass's streams and the foliage stream.
     Foliage,
-    /// Foliage in the scene prepass: every stream, the surface stream for the alpha test's UVs
-    /// and the previous positions for velocity.
+    /// Foliage in the scene prepass: the same streams as the main pass. Its static meshes
+    /// move by their instance transform, wind and trail alone.
     FoliagePrepass,
     /// Foliage's shadow casters: positions, the surface stream's UVs and the foliage stream.
     FoliageShadow,
@@ -306,12 +306,7 @@ impl MeshPass {
     pub(crate) fn reads_previous(self) -> bool {
         matches!(
             self,
-            Self::ScenePrepass
-                | Self::MaskedScenePrepass
-                | Self::OutlinePrepass
-                | Self::MaskedOutlinePrepass
-                | Self::FoliagePrepass
-                | Self::FieldPrepass
+            Self::ScenePrepass | Self::MaskedScenePrepass | Self::OutlinePrepass | Self::MaskedOutlinePrepass
         )
     }
 

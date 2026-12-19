@@ -4266,11 +4266,7 @@ impl FieldPass<'_> {
 fn bind_streams(pass: &mut wgpu::RenderPass<'_>, meshes: &MeshPool, kind: MeshPass, draw: &FieldDraw) {
     let slab = meshes.slab(draw.format);
     let vertex = u64::from(draw.first_vertex);
-    let positions = slab.positions().slice(vertex * slab.position_stride()..);
-    pass.set_vertex_buffer(slot::POSITIONS, positions);
-    if kind.reads_previous() {
-        pass.set_vertex_buffer(slot::PREVIOUS_POSITIONS, positions);
-    }
+    pass.set_vertex_buffer(slot::POSITIONS, slab.positions().slice(vertex * slab.position_stride()..));
     if kind.reads_shading() {
         let stride = size_of::<VertexShading>() as u64;
         pass.set_vertex_buffer(slot::SHADING, slab.shading().slice(vertex * stride..));

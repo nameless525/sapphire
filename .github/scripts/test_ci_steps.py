@@ -266,6 +266,16 @@ class CiStepsTests(unittest.TestCase):
         self.assertEqual(built, needed)
         self.assertFalse(built["shared"] & built["rest"])
 
+    def test_app_lanes_download_their_own_bundles(self):
+        text = WORKFLOW.read_text()
+        matrix = "${{ matrix.lane != 'the-rest' && 'app-test-inputs-shared' || 'app-test-inputs-rest' }}"
+        for job, expected in (("app-tests", matrix), ("app-tests-flashes", "app-test-inputs-shared")):
+            steps = re.split(r"^      - ", job_body(text, job), flags=re.M)
+            downloads = [step for step in steps if "uses: actions/download-artifact@" in step
+                         and "/app-tests-download" in step]
+            self.assertEqual(len(downloads), 1, job)
+            self.assertEqual(re.findall(r"^          name: (.+)$", downloads[0], re.M), [expected], job)
+
     def test_every_step_runs_a_built_target_and_names_tests_that_exist(self):
         text = WORKFLOW.read_text()
         # What the App tests' producer builds, not what another job's `cargo test` names.

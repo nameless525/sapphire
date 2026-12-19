@@ -4808,6 +4808,7 @@ dependencies = [
  "profiling",
  "sapphire_colliders",
  "sapphire_core",
+ "sapphire_math",
  "sapphire_serialize",
  "sapphire_time",
  "thiserror 2.0.21",

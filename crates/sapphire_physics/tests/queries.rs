@@ -1528,7 +1528,7 @@ fn turning_a_capsule_updates_the_overlap_bounds() {
         |world: &PhysicsWorld, offset| world.overlap(&SPHERE, Pose::at(offset), &ALL, &mut []).found != 0;
     world.add_body(body).unwrap();
     assert!(hits(&world, Vec3::Y) && !hits(&world, Vec3::X));
-    body.pose.rotation = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    body.pose.rotation = sapphire_math::det::quat_from_rotation_z(std::f32::consts::FRAC_PI_2);
     world.set_body(body).unwrap();
     assert!(hits(&world, Vec3::X) && !hits(&world, Vec3::Y));
 }

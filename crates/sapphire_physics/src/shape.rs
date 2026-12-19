@@ -131,10 +131,12 @@ impl Convex {
 
 #[test]
 fn centred_capsule_bounds_match_both_rotated_caps() {
+    use sapphire_math::det;
+
     let shape = Shape::Capsule { half_height: 1.125, radius: 0.375 }.to_convex();
     for i in -32..=32 {
         let angle = i as f32 * 0.125;
-        let turn = Quat::from_rotation_z(angle) * Quat::from_rotation_x(angle * 0.75);
+        let turn = det::quat_from_rotation_z(angle) * det::quat_from_rotation_x(angle * 0.75);
         for centre in [Vec3::ZERO, Vec3::new(-1.0, 0.375, angle), Vec3::splat(4096.0)] {
             let pose = ParryPose::from_parts(centre, turn);
             let expected = shape.aabb(&pose);

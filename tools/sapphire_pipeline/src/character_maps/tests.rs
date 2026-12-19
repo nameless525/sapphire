@@ -742,6 +742,28 @@ fn a_map_is_capped_per_cook_as_a_texture_is() {
 }
 
 #[test]
+fn measuring_a_face_matches_generation_and_holds_even_the_last_vertical_mask() {
+    let tree = Tree::new("maps_measure");
+    tree.add_vertical();
+    let path = tree.source().join("face/face.facesdf.ron");
+    let settings = MapSettings::FaceSdf(FaceSdfSettings { mips: false, precision: SdfPrecision::Unorm8 });
+    let files = Sources::default();
+    for (vertical, edges) in [(false, Edges::Binary), (true, Edges::AntiAliased)] {
+        let document = FaceSdfMap { edges, ..face_document(vertical) };
+        let bytes = to_ron(&document).unwrap();
+        let measured = measure(&path, bytes.as_bytes(), &settings, &files).unwrap();
+        let generated = generate(&path, bytes.as_bytes(), &settings, &Sources::default()).unwrap();
+        assert_eq!(measured, ([generated.image.width, generated.image.height], generated.class));
+    }
+
+    let last = tree.source().join("face/masks/v_120.png");
+    write_png(&last, mask_image(|_, _| false));
+    let error = measure(&path, &fs::read(&path).unwrap(), &settings, &files).unwrap_err();
+    assert!(matches!(error, MapError::ReadInput { path, .. } if path == last));
+    assert_eq!(files.changed(), Some(last.as_path()));
+}
+
+#[test]
 fn bad_maps_fail_with_the_document_and_the_reason() {
     let tree = Tree::new("maps_errors");
     tree.cook(Cook::Desktop);
@@ -762,6 +784,10 @@ fn bad_maps_fail_with_the_document_and_the_reason() {
     let error = map_error(tree.try_cook(Cook::Desktop).unwrap_err());
     let message = error.to_string();
     assert!(matches!(error, MapError::FaceSdf(FaceSdfError::NotMonotonic { .. })), "{error:?}");
+    let measured = || {
+        measure(&face, &fs::read(&face).unwrap(), &MapKind::FaceSdf.default_settings(), &Sources::default())
+    };
+    assert_eq!(measured().unwrap_err().to_string(), message);
     assert!(
         message.contains("masks/h_060.png (60°) lights 16 texel(s) that masks/h_030.png (30°) shadows, within x 60..=63, y 0..=3"),
         "{message}"
@@ -770,6 +796,7 @@ fn bad_maps_fail_with_the_document_and_the_reason() {
     let mut document = face_document(false);
     document.allowed_violations = 16;
     tree.write_document(&face, &document);
+    measured().unwrap();
     tree.cook(Cook::Desktop);
     document.allowed_violations = 0;
     tree.write_document(&face, &document);
@@ -779,6 +806,7 @@ fn bad_maps_fail_with_the_document_and_the_reason() {
     write_png(&tree.source().join("face/masks/h_120.png"), image::GrayImage::new(32, 32).into());
     let error = map_error(tree.try_cook(Cook::Desktop).unwrap_err());
     assert!(matches!(&error, MapError::InputSize { found: [32, 32], expected: [64, 64], .. }), "{error:?}");
+    assert_eq!(measured().unwrap_err().to_string(), error.to_string());
 
     // A missing mask is named.
     let missing = tree.source().join("face/masks/h_120.png");

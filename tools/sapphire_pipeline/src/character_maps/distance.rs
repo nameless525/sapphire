@@ -1,83 +1,112 @@
 //! Exact Euclidean distance transforms of binary masks, after Felzenszwalb and Huttenlocher,
 //! "Distance Transforms of Sampled Functions" (Theory of Computing, 2012).
 //!
-//! The squared distance from every pixel center to the nearest feature pixel's center, in
-//! time linear in the pixel count: the 2D transform separates into a 1D transform of every
-//! column, then of every row, and each 1D transform is the lower envelope of one parabola
-//! per pixel. The result is exact, unlike chamfer, 8SSEDT or jump-flooding approximations,
-//! and computed in a fixed order in `f64` on integer inputs, so it is the same on every run
-//! and machine.
+//! Find the nearest feature vertically in each column, then the lower envelope of those
+//! squared distances along each row that needs an answer. Both passes consider the whole
+//! mask, even when the caller only asks about a narrow band of pixels. At equal distances
+//! the first column wins, then the first row in that column.
 
 /// Stands in for infinity inside the envelope: finite, so differences between two such
 /// values stay finite, and far above any squared distance in a texture (2 · 16384² ≈ 5.4e8).
 const FAR: f64 = 1e20;
 
-/// The squared distance, in pixels², from each pixel of a `width × height` grid (row-major) to
-/// the nearest pixel for which `is_feature` holds. `f64::INFINITY` everywhere if none does.
-pub(super) fn squared_distances(width: usize, height: usize, is_feature: impl Fn(usize) -> bool) -> Vec<f64> {
-    transform(width, height, is_feature, None)
-}
-
-/// The nearest pixel for which `is_feature` holds to each pixel of a `width × height` grid
-/// (row-major), by its index: the feature transform beside [`squared_distances`], from the same
-/// envelopes, so ties go the same way on every run. `None` everywhere if no pixel is a feature.
-pub(super) fn nearest_features(
+/// Squared distances in pixels² to the nearest feature, at `points` (row-major indices in
+/// increasing order). Infinite if no pixel is a feature.
+pub(super) fn squared_distances(
     width: usize,
     height: usize,
     is_feature: impl Fn(usize) -> bool,
-) -> Vec<Option<usize>> {
-    let mut nearest = vec![0; width * height];
-    let squared = transform(width, height, is_feature, Some(&mut nearest));
-    squared.iter().zip(nearest).map(|(squared, index)| squared.is_finite().then_some(index)).collect()
-}
-
-/// [`squared_distances`], and where `nearest` is given, each pixel's nearest feature's index in
-/// it.
-fn transform(
-    width: usize,
-    height: usize,
-    is_feature: impl Fn(usize) -> bool,
-    mut nearest: Option<&mut [usize]>,
+    points: &[usize],
 ) -> Vec<f64> {
-    let mut grid: Vec<f64> = (0..width * height).map(|i| if is_feature(i) { 0.0 } else { FAR }).collect();
-    let mut envelope = Envelope::new(width.max(height));
-    let (mut line, mut out) = (vec![0.0; height], vec![0.0; height]);
-    // The column pass's nearest feature row for each pixel, and a line's sources.
-    let mut rows = if nearest.is_some() { vec![0; width * height] } else { Vec::new() };
-    let mut sources = vec![0; width.max(height)];
-    for x in 0..width {
-        for (y, value) in line.iter_mut().enumerate() {
-            *value = grid[y * width + x];
-        }
-        let track = nearest.is_some().then_some(&mut sources[..height]);
-        envelope.transform(&line, &mut out, track);
-        for (y, &value) in out.iter().enumerate() {
-            grid[y * width + x] = value;
-            if nearest.is_some() {
-                rows[y * width + x] = sources[y];
-            }
-        }
-    }
-    let mut line = vec![0.0; width];
-    for (y, row) in grid.chunks_exact_mut(width.max(1)).enumerate() {
-        line.copy_from_slice(row);
-        let track = nearest.is_some().then_some(&mut sources[..width]);
-        envelope.transform(&line, row, track);
-        if let Some(nearest) = nearest.as_deref_mut() {
-            for (x, &column) in sources[..width].iter().enumerate() {
-                nearest[y * width + x] = rows[y * width + column] * width + column;
-            }
-        }
-    }
-    for value in &mut grid {
-        if *value >= FAR {
-            *value = f64::INFINITY;
-        }
-    }
-    grid
+    transform(width, height, is_feature, points, |distance, _| distance)
 }
 
-/// The distance, in pixels, from each pixel's center to the edge of an anti-aliased shape whose
+/// The feature indices for [`squared_distances`], or `None` if there are no features.
+fn nearest_features(
+    width: usize,
+    height: usize,
+    is_feature: impl Fn(usize) -> bool,
+    points: &[usize],
+) -> Vec<Option<usize>> {
+    transform(width, height, is_feature, points, |_, nearest| nearest)
+}
+
+/// The column pass starts with binary costs (zero or infinity), so two sweeps find exactly
+/// the rows the lower envelope would select. Sweep in row order for contiguous reads.
+fn feature_rows(width: usize, height: usize, is_feature: impl Fn(usize) -> bool) -> Vec<u16> {
+    // Two bytes per pixel. With masks limited to this height, ABSENT is farther from
+    // every pixel than any real row on either side.
+    const ABSENT: u16 = u16::MAX;
+    const _: () = assert!(super::MAX_TEXTURE_DIMENSION <= ABSENT as u32 / 2);
+    let mut rows = Vec::with_capacity(width * height);
+    let mut last = vec![ABSENT; width];
+    for y in 0..height {
+        for (x, above) in last.iter_mut().enumerate() {
+            if is_feature(y * width + x) {
+                *above = y as u16;
+            }
+        }
+        rows.extend_from_slice(&last);
+    }
+    last.fill(ABSENT);
+    for (y, row) in rows.chunks_exact_mut(width).enumerate().rev() {
+        let y = y as u16;
+        for (nearest, below) in row.iter_mut().zip(&mut last) {
+            if *nearest == y {
+                *below = y;
+            } else if y.abs_diff(*below) < y.abs_diff(*nearest) {
+                // The strict comparison preserves the earlier row on a tie.
+                *nearest = *below;
+            }
+        }
+    }
+    rows
+}
+
+/// Evaluate only the requested pixels, keeping every column as a candidate in each row.
+fn transform<T>(
+    width: usize,
+    height: usize,
+    is_feature: impl Fn(usize) -> bool,
+    points: &[usize],
+    sample: impl Fn(f64, Option<usize>) -> T,
+) -> Vec<T> {
+    if points.is_empty() {
+        return Vec::new();
+    }
+    let rows = feature_rows(width, height, is_feature);
+    let mut envelope = Envelope::new(width);
+    let mut costs = vec![0.0; width];
+    let mut out = Vec::with_capacity(points.len());
+    for band in points.chunk_by(|a, b| a / width == b / width) {
+        let y = band[0] / width;
+        let row = &rows[y * width..][..width];
+        for (cost, &source) in costs.iter_mut().zip(row) {
+            let source = usize::from(source);
+            let dy = y.abs_diff(source) as f64;
+            *cost = if source < height { dy * dy } else { FAR };
+        }
+        envelope.fit(&costs);
+        let mut k = 0;
+        for &i in band {
+            let x = i % width;
+            while envelope.boundaries[k + 1] < x as f64 {
+                k += 1;
+            }
+            let column = envelope.vertices[k];
+            let dx = x.abs_diff(column) as f64;
+            let source = usize::from(row[column]);
+            out.push(if source < height {
+                sample(dx * dx + costs[column], Some(source * width + column))
+            } else {
+                sample(f64::INFINITY, None)
+            });
+        }
+    }
+    out
+}
+
+/// The distance, in pixels, from each center in `points` (in row-major order) to a shape whose
 /// coverage of each pixel of a `width × height` grid (row-major) is `coverage`, 0 to 1, after
 /// Gustavson and Strand, "Anti-aliasing Euclidean distance transform" (Pattern Recognition
 /// Letters, 2011): the edge is where coverage crosses one half, and a gray pixel's value says
@@ -94,15 +123,22 @@ fn transform(
 /// pixels normal to the local gradient measured worse on a face map's edges (M6 C6: 0.069 texels
 /// against 0.020), the gradient being a few degrees off. Every step is a fixed sequence of `f64`
 /// operations on the inputs, so the result is the same on every run and machine.
-pub(super) fn anti_aliased_distances(width: usize, height: usize, coverage: &[f32]) -> Vec<f64> {
+pub(super) fn anti_aliased_distances(
+    width: usize,
+    height: usize,
+    coverage: &[f32],
+    points: &[usize],
+) -> Vec<f64> {
     let cover = |i: usize| f64::from(coverage[i]);
-    let nearest = nearest_features(width, height, |i| cover(i) >= 0.5);
-    (0..width * height)
-        .map(|p| {
+    let nearest = nearest_features(width, height, |i| cover(i) >= 0.5, points);
+    points
+        .iter()
+        .zip(nearest)
+        .map(|(&p, nearest)| {
             if cover(p) >= 0.5 {
                 return 0.0;
             }
-            let Some(closest) = nearest[p] else { return f64::INFINITY };
+            let Some(closest) = nearest else { return f64::INFINITY };
             let (px, py) = ((p % width) as i64, (p / width) as i64);
             let (cx, cy) = ((closest % width) as i64, (closest / width) as i64);
             let mut best = f64::INFINITY;
@@ -182,12 +218,8 @@ impl Envelope {
         Self { vertices: vec![0; len.max(1)], boundaries: vec![0.0; len + 1] }
     }
 
-    /// `out[q] = min over p of (q − p)² + f[p]`, and where `sources` is given, `sources[q]` that
-    /// `p`.
-    fn transform(&mut self, f: &[f64], out: &mut [f64], mut sources: Option<&mut [usize]>) {
-        if f.is_empty() {
-            return;
-        }
+    /// The lower envelope of the parabolas `(x − p)² + f[p]` for a nonempty row.
+    fn fit(&mut self, f: &[f64]) {
         let (vertices, boundaries) = (&mut self.vertices, &mut self.boundaries);
         // Where the parabolas rooted at `q` and `p` intersect.
         let intersection = |q: usize, p: usize| {
@@ -210,23 +242,16 @@ impl Envelope {
             boundaries[k] = s;
             boundaries[k + 1] = f64::INFINITY;
         }
-        k = 0;
-        for (q, value) in out.iter_mut().enumerate() {
-            while boundaries[k + 1] < q as f64 {
-                k += 1;
-            }
-            let offset = q.abs_diff(vertices[k]) as f64;
-            *value = offset * offset + f[vertices[k]];
-            if let Some(sources) = sources.as_deref_mut() {
-                sources[q] = vertices[k];
-            }
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn all(width: usize, height: usize) -> Vec<usize> {
+        (0..width * height).collect()
+    }
 
     /// A deterministic scatter of features over a `width × height` grid.
     fn scatter(width: usize, height: usize, seed: u64, density: u64) -> Vec<bool> {
@@ -261,7 +286,7 @@ mod tests {
         {
             for seed in 0..4 {
                 let features = scatter(width, height, seed, density);
-                let fast = squared_distances(width, height, |i| features[i]);
+                let fast = squared_distances(width, height, |i| features[i], &all(width, height));
                 assert_eq!(fast, brute_force(width, height, &features), "{width}x{height}, seed {seed}");
             }
         }
@@ -272,8 +297,8 @@ mod tests {
         for (width, height, density) in [(17, 9, 10), (9, 17, 3), (32, 32, 1), (1, 12, 20), (12, 1, 20)] {
             for seed in 0..4 {
                 let features = scatter(width, height, seed, density);
-                let squared = squared_distances(width, height, |i| features[i]);
-                let nearest = nearest_features(width, height, |i| features[i]);
+                let squared = squared_distances(width, height, |i| features[i], &all(width, height));
+                let nearest = nearest_features(width, height, |i| features[i], &all(width, height));
                 for (i, (nearest, squared)) in nearest.iter().zip(&squared).enumerate() {
                     let Some(j) = *nearest else {
                         assert_eq!(*squared, f64::INFINITY);
@@ -285,7 +310,27 @@ mod tests {
                 }
             }
         }
-        assert!(nearest_features(4, 4, |_| false).iter().all(Option::is_none));
+        assert!(nearest_features(4, 4, |_| false, &all(4, 4)).iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn sparse_queries_keep_distant_features_and_break_ties_by_column_then_row() {
+        let (width, height) = (17, 13);
+        // Four corners of a rectangle, all tied at the center. None of the feature
+        // rows are queried. The anti-aliased search sees a different edge at each.
+        let mut cover = vec![0.0; width * height];
+        for (x, y, a) in [(2, 1, 0.6), (14, 1, 0.7), (2, 11, 0.8), (14, 11, 1.0)] {
+            cover[y * width + x] = a;
+        }
+        let feature = |i: usize| cover[i] >= 0.5;
+        let points = [0, 6 * width + 8, 6 * width + 16, 9 * width + 8];
+        assert_eq!(
+            nearest_features(width, height, feature, &points),
+            [Some(width + 2), Some(width + 2), Some(width + 14), Some(11 * width + 2)]
+        );
+        let full = anti_aliased_distances(width, height, &cover, &all(width, height));
+        let sparse = anti_aliased_distances(width, height, &cover, &points);
+        assert_eq!(sparse, points.map(|i| full[i]));
     }
 
     /// A straight edge's coverage of each pixel of a `size`² grid: the share of a fine grid of
@@ -309,7 +354,7 @@ mod tests {
         // A vertical edge at x = 9.3 (pixel centers at whole numbers): every pixel right of it is
         // its distance from the edge, which binary distances would put at 9.5.
         let size = 24;
-        let distances = anti_aliased_distances(size, size, &coverage(size, |x, _| x < 9.3));
+        let distances = anti_aliased_distances(size, size, &coverage(size, |x, _| x < 9.3), &all(size, size));
         for x in 10..size {
             let error = (distances[8 * size + x] - (x as f64 - 9.3)).abs();
             assert!(error < 0.01, "x {x}: {}", distances[8 * size + x]);
@@ -321,8 +366,8 @@ mod tests {
         let (sin, cos) = 30f64.to_radians().sin_cos();
         let signed = |x: f64, y: f64| (x - 12.0) * cos - (y - 12.0) * sin;
         let cover = coverage(size, |x, y| signed(x, y) < 0.0);
-        let distances = anti_aliased_distances(size, size, &cover);
-        let binary = squared_distances(size, size, |i| cover[i] >= 0.5);
+        let distances = anti_aliased_distances(size, size, &cover, &all(size, size));
+        let binary = squared_distances(size, size, |i| cover[i] >= 0.5, &all(size, size));
         let (mut count, mut error, mut binary_error) = (0.0, 0.0, 0.0);
         for i in 0..size * size {
             let (x, y) = ((i % size) as f64, (i / size) as f64);
@@ -336,7 +381,7 @@ mod tests {
         }
         let (error, binary_error) = (error / count, binary_error / count);
         assert!(error < 0.05 && binary_error > 0.15, "{error} against binary's {binary_error}");
-        assert!(anti_aliased_distances(3, 3, &[0.0; 9]).iter().all(|d| *d == f64::INFINITY));
+        assert!(anti_aliased_distances(3, 3, &[0.0; 9], &all(3, 3)).iter().all(|d| *d == f64::INFINITY));
     }
 
     #[test]
@@ -344,10 +389,10 @@ mod tests {
         let mut step = [0.0; 24];
         step[16..].fill(1.0);
         step[15] = 0.25;
-        let clean = anti_aliased_distances(24, 1, &step);
+        let clean = anti_aliased_distances(24, 1, &step, &all(24, 1));
         assert_eq!(clean[15], 0.25);
         step[3] = 1.0 / 255.0;
-        assert_eq!(anti_aliased_distances(24, 1, &step), clean);
+        assert_eq!(anti_aliased_distances(24, 1, &step, &all(24, 1)), clean);
     }
 
     #[test]
@@ -365,10 +410,10 @@ mod tests {
 
     #[test]
     fn no_features_is_infinitely_far() {
-        assert!(squared_distances(5, 3, |_| false).iter().all(|d| *d == f64::INFINITY));
-        let one = squared_distances(5, 3, |i| i == 7);
+        assert!(squared_distances(5, 3, |_| false, &all(5, 3)).iter().all(|d| *d == f64::INFINITY));
+        let one = squared_distances(5, 3, |i| i == 7, &all(5, 3));
         assert_eq!(one[7], 0.0);
         assert_eq!(one[0], 4.0 + 1.0);
-        assert!(squared_distances(0, 0, |_| true).is_empty());
+        assert!(squared_distances(0, 0, |_| true, &[]).is_empty());
     }
 }

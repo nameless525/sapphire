@@ -24,9 +24,9 @@
 //! Each role mesh is cooked to memory on both cooks as a cook of its tree would cook it, merges included
 //! ([`cook::cook_mesh_in`]'s way), and measured there: LOD0's triangles, the skin's joints, and the material
 //! slots left after its merges. Its maps are every texture the materials its sidecar binds name, sized as
-//! [`texture::cooked_size`] plans each cook's top level under its sidecar's cap, with nothing encoded: a
-//! generated character map is generated to learn its size. A merge's atlases aren't sized here: the merge
-//! refuses one past its own limit when it plans.
+//! [`texture::cooked_size`] plans each cook's top level under its sidecar's cap, with nothing encoded.
+//! A face map's size follows from validating its masks. Other character maps are generated to learn their
+//! size. A merge's atlases aren't sized here: the merge refuses one past its own limit when it plans.
 //!
 //! # The rules
 //!
@@ -198,7 +198,7 @@ pub struct Work {
     pub meshes: Counted,
     /// VRMs' rigs read for their spring chains.
     pub rigs: Counted,
-    /// Generated maps generated for their size.
+    /// Generated maps measured for their size.
     pub maps: Counted,
 }
 
@@ -215,7 +215,7 @@ impl fmt::Display for Work {
         write!(
             f,
             "{} mesh cook(s) to memory and {} from the cache, {} rig(s) read and {} from the cache, {} map(s) \
-             generated and {} from the cache",
+             measured and {} from the cache",
             meshes.anew, meshes.kept, rigs.anew, rigs.kept, maps.anew, maps.kept
         )
     }
@@ -1047,10 +1047,9 @@ impl<'a> Checker<'a> {
             ImportSettings::CharacterMap(map, max_size) => {
                 let key = self.key(source, "map", &());
                 let Generated { width, height, class } = kept(key, &mut self.work.maps, || {
-                    let generated = character_maps::generate(path, &read()?, map, files)
+                    let ([width, height], class) = character_maps::measure(path, &read()?, map, files)
                         .map_err(|error| invalid(error.to_string()))?;
-                    let image = &generated.image;
-                    Ok(Generated { width: image.width, height: image.height, class: generated.class })
+                    Ok(Generated { width, height, class })
                 })?;
                 let settings = TextureSettings { class, max_size: *max_size };
                 let planned = Cook::ALL.map(|cook| texture::cooked_size(&settings, cook, width, height));

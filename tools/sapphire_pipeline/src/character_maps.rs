@@ -266,6 +266,22 @@ pub fn generate(
     }
 }
 
+/// The generated map's uncapped size and class. For a face map all checks are on the masks,
+/// so the size check can stop before interpolating their distance fields.
+pub(crate) fn measure(
+    path: &Path,
+    bytes: &[u8],
+    settings: &MapSettings,
+    files: &Sources,
+) -> Result<([u32; 2], TextureClass), MapError> {
+    if let MapSettings::FaceSdf(face) = settings {
+        let map = read_document(settings.kind(), bytes)?;
+        return face_sdf::read_masks(&map, face, &Inputs { document: path, files }, None);
+    }
+    let map = generate(path, bytes, settings, files)?;
+    Ok(([map.image.width, map.image.height], map.class))
+}
+
 /// Reads the face SDF document at `path` (`bytes`) and its masks, generates its map, and draws
 /// the sheet an artist judges it by at `angles`, in degrees: a row per angle and channel of three
 /// cells at the map's size, the face lit from the head's right (or from above), from its left as

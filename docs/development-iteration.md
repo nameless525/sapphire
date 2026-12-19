@@ -11,6 +11,11 @@ same `CARGO_TARGET_DIR`.
 
 - While editing one crate: `cargo test -p <crate> --lib --locked`.
 - Before handing off a change: `cargo test-fast --locked` runs workspace unit and integration tests.
+- For an unfiltered native run, `cargo --locked xtask --locked test-parallel` builds the same test targets
+  and runs up to four packages at once. Each package runs its executables in sequence. The command
+  launches binaries directly and divides the available cores among them unless you set
+  `RUST_TEST_THREADS` per binary. Use `test-fast` for Cargo target runners, filters or package-specific
+  runtime environment variables.
 - Full CPU coverage: `cargo test --workspace --locked --no-fail-fast`, including doctests. CI keeps this gate.
 - Moves, their documents and the simulation's determinism and allocation tests: `cargo test -p sapphire_moves -p sapphire_simulation -p sapphire_gameplay --locked`. They need no GPU. Its cost: `cargo run --release -p sapphire_gameplay --example step_bench`.
 - The recorded combat replays: `cargo xtask replay [--replay <name>]`. They need no GPU, and the suite itself takes under 0.2 s. See [Replays](#replays).

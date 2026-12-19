@@ -656,11 +656,17 @@ fn build_static(collider: StaticCollider, digest: &mut Xxh3) -> Result<StaticEnt
             sink(&shape.columns.to_le_bytes());
             sink(&shape.rows.to_le_bytes());
             write_floats(&[shape.height_min, shape.height_max], &mut sink);
-            for height in shape.heights.iter() {
-                sink(&height.to_le_bytes());
-            }
-            for word in shape.holes.iter() {
-                sink(&word.to_le_bytes());
+            // Feed the digest whole slices where the native values already match the replay format.
+            if cfg!(target_endian = "little") {
+                sink(bytemuck::cast_slice(&shape.heights));
+                sink(bytemuck::cast_slice(&shape.holes));
+            } else {
+                for height in shape.heights.iter() {
+                    sink(&height.to_le_bytes());
+                }
+                for word in shape.holes.iter() {
+                    sink(&word.to_le_bytes());
+                }
             }
             let aabb = field.aabb(&pose);
             (StaticGeometry::Field(Box::new(field)), aabb)

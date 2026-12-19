@@ -1369,13 +1369,11 @@ impl Digest {
             let [x, z] = cell.coord();
             self.u32(x as u32);
             self.u32(z as u32);
-            let heights: Vec<u8> =
-                cell.heights.iter().flat_map(|value| value.to_native().to_le_bytes()).collect();
-            self.bytes(&heights);
+            // Archived cells already carry the canonical little-endian bytes. Heights are
+            // length-prefixed in bytes, holes in words.
+            self.bytes(bytemuck::cast_slice::<rend::u16_le, _>(&cell.heights));
             self.u32(cell.holes.len() as u32);
-            for word in cell.holes.iter() {
-                self.u32(word.to_native());
-            }
+            self.0.update(bytemuck::cast_slice::<rend::u32_le, _>(&cell.holes));
         }
     }
 

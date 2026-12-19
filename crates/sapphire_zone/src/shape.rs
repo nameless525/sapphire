@@ -117,7 +117,7 @@ pub fn sum_of_squares([x, y, z]: [f32; 3]) -> f32 {
 impl ArchivedZoneShape {
     #[must_use]
     pub fn to_native(&self) -> ZoneShape {
-        let three = |values: &[rkyv::rend::f32_le; 3]| values.each_ref().map(|value| value.to_native());
+        let three = |values: &[rend::f32_le; 3]| values.each_ref().map(|value| value.to_native());
         match self {
             Self::Sphere { radius } => ZoneShape::Sphere { radius: radius.to_native() },
             Self::Box { half_extents, yaw } => {

@@ -168,17 +168,23 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
     let mut sources = Vec::new();
     for member in members(dir, preset)? {
         // Copies differ only in their folder: build and paint the figure once.
-        let first = member.copy(0);
-        let files = figure::figure_files(&first)?;
+        let mut figure = member.figure;
+        figure.dir = folder(&figure.name, 0);
+        let prefix = figure.dir.len();
+        let mut originals = figure::figure_files(&figure)?;
+        // The last copy keeps the encoder's buffers. Drop their spare capacity before cloning.
+        for file in &mut originals {
+            file.bytes.shrink_to_fit();
+        }
         for copy in 0..member.copies {
-            let figure = member.copy(copy);
-            let files: Vec<FigureFile> = files
-                .iter()
-                .map(|file| FigureFile {
-                    path: format!("{}{}", figure.dir, &file.path[first.dir.len()..]),
-                    ..file.clone()
-                })
-                .collect();
+            let mut files =
+                if copy + 1 == member.copies { std::mem::take(&mut originals) } else { originals.clone() };
+            if copy != 0 {
+                figure.dir = folder(&figure.name, copy);
+                for file in &mut files {
+                    file.path.replace_range(..prefix, &figure.dir);
+                }
+            }
             figure_sources(&figure, files, &member.entry, member.skeleton, &member.spec, &mut sources)?;
         }
     }

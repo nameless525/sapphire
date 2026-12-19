@@ -474,9 +474,17 @@ struct FoliageWeather {
 // The weather on a foliage point at `position` whose volume normal is `n`, of `albedo` (see the top of this file):
 // with wet on, the leaf darkened and richer by the frame's wetness where the sky reaches it; then, with snow on, snow
 // over it, cover.wgsl's on what the volume normal turns up, by the frame's snow share, past the shelter map. Called
-// in uniform control flow (`FOLIAGE_WEATHER` is a pipeline constant), for the patch mask's derivative.
+// in uniform control flow (`FOLIAGE_WEATHER` is a pipeline constant, the shares uniform), for the patch mask's derivative.
 fn foliage_weather(albedo: vec3<f32>, n: vec3<f32>, position: vec3<f32>) -> FoliageWeather {
-    let exposure = cover_exposure(shelter_map, frame.shelter, position, n);
+    // What lies nowhere isn't worked out (M6 G4c, as the cover's V5b): the snow's patches only at a snow share over
+    // 0, and the shelter only where snow or wet lies, each on the frame's uniform shares. At a share of 0 neither
+    // takes anything from the exposure, so 1 in its place draws the same to the bit.
+    let wet = (FOLIAGE_WEATHER & FOLIAGE_WET) != 0u && saturate(frame.weather.x) > 0.0;
+    let snowing = (FOLIAGE_WEATHER & FOLIAGE_SNOW) != 0u && saturate(frame.weather.z) > 0.0;
+    var exposure = 1.0;
+    if wet || snowing {
+        exposure = cover_exposure(shelter_map, frame.shelter, position, n);
+    }
     var weather: FoliageWeather;
     weather.albedo = albedo;
     if (FOLIAGE_WEATHER & FOLIAGE_WET) != 0u {
@@ -486,7 +494,7 @@ fn foliage_weather(albedo: vec3<f32>, n: vec3<f32>, position: vec3<f32>) -> Foli
         weather.albedo = richer * (1.0 - FOLIAGE_WET_DARKENING * soak);
     }
     weather.snow = 0.0;
-    if (FOLIAGE_WEATHER & FOLIAGE_SNOW) != 0u {
+    if snowing {
         let level = cover_level(position.xz);
         let share = saturate(frame.weather.z);
         weather.snow = cover_patch(level, fwidth(level), share) * cover_facing(n.y, COVER_SNOW_FACING) * exposure;

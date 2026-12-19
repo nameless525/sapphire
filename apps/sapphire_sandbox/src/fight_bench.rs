@@ -1126,6 +1126,7 @@ impl Run<'_> {
         stage.laps = FrameLaps::default();
         let cues_before =
             stage.show.fight.show.cue_show().map(game_combat::cues::CueShow::stats).unwrap_or_default();
+        let uploaded_before = stage.content.uploaded_total();
         let before = alloc::stats();
         let mut stopwatch = Stopwatch::start();
         let cpu = Stopwatch::start();
@@ -1253,7 +1254,8 @@ impl Run<'_> {
         let loads = sapphire_core::frame_loads::loads().total();
         let mut counted = counts::Counted {
             frame_thread_loads: if drawn { loads - std::mem::replace(&mut self.loads, loads) } else { 0 },
-            ..counts::Counted::of(&stats, &assets, &self.assets, &streaming).with_stage(stage)
+            ..counts::Counted::of(&stats, &assets, &self.assets, &streaming)
+                .with_stage(stage, stage.content.uploaded_total() - uploaded_before)
         };
         carry_ragdoll_events(&mut counted, &mut self.ragdoll_events, drawn);
         self.assets = assets;

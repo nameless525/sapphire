@@ -895,6 +895,7 @@ pub struct AssetServer {
     /// Hot reload's changes since the last [`Self::take_changes`].
     changes: Vec<AssetChange>,
     last_upload: UploadReport,
+    uploaded_total: u64,
     /// The meshes whose decode makes a CPU copy for the uploader ([`Self::keep_mesh_copy`]).
     mesh_copies: HashSet<AssetId>,
     loads: u64,
@@ -962,6 +963,7 @@ impl AssetServer {
             eviction_scratch: Vec::new(),
             changes: Vec::new(),
             last_upload: UploadReport::default(),
+            uploaded_total: 0,
             mesh_copies: HashSet::new(),
             loads: 0,
             unloads: 0,
@@ -973,6 +975,13 @@ impl AssetServer {
 
     pub fn budgets(&self) -> &AssetBudgets {
         &self.budgets
+    }
+
+    /// Bytes handed to the uploader since the server started. A frame may drain
+    /// several batches through [`Self::finish`], each replacing [`AssetStats::last_upload`].
+    #[must_use]
+    pub fn uploaded_total(&self) -> u64 {
+        self.uploaded_total
     }
 
     /// Bytes `kind`'s pool ([`AssetBudgets::pool`]) holds now, every asset in it from its load on, as the
@@ -1494,6 +1503,7 @@ impl AssetServer {
             }
         }
         report.pending = self.upload_queue.len() as u32;
+        self.uploaded_total += report.bytes;
         self.last_upload = report;
         // What went gave its bytes back.
         self.admit();

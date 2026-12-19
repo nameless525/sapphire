@@ -5901,6 +5901,12 @@ impl Content {
         self.server.stats()
     }
 
+    /// Bytes handed to the uploader, including loads finished within a frame.
+    #[must_use]
+    pub fn uploaded_total(&self) -> u64 {
+        self.server.uploaded_total()
+    }
+
     /// Unloads every asset nothing holds or pins and frees the textures uploaded for them at once,
     /// rather than at the next [`Self::update`]: the response to a system memory warning (review
     /// PA-004, spec §6.3). Only what no handle holds goes, so what either app draws stays: the

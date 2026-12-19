@@ -131,13 +131,12 @@ struct ZoneWalk {
 }
 
 impl ZoneWalk {
-    fn frame(&mut self, stage: &mut Stage) {
+    fn frame(&mut self, stage: &mut Stage, uploaded: u64) {
         // The laps add up until someone takes them, here as in a fight's bench.
         let laps = std::mem::take(&mut stage.laps);
         let Some(stream) = stage.scene.stream_stats() else { return };
         self.streaming.push(stream.time);
         self.uploads.push(laps.content.saturating_sub(stream.time));
-        let uploaded = stage.content.stats().last_upload.bytes;
         self.upload_bytes += uploaded;
         self.upload_most = self.upload_most.max(uploaded);
         self.upload_frames += u32::from(uploaded > 0);
@@ -582,6 +581,7 @@ pub(crate) fn run(
             trip.pace();
         }
         stage.lose_frames = draw_every.is_some_and(|every| !drawn_frame(frame, every, counting_walk));
+        let uploaded_before = stage.content.uploaded_total();
         let before = alloc::stats();
         let mut stopwatch = Stopwatch::start();
         spin_insets(&mut stage, spin);
@@ -602,17 +602,14 @@ pub(crate) fn run(
         if stage.content.textures_arriving() && stage.scene.zone_arrived(&stage.content) {
             stage.content.end_texture_arrival();
         }
-        zone_walk.frame(&mut stage);
+        let uploaded = stage.content.uploaded_total() - uploaded_before;
+        zone_walk.frame(&mut stage, uploaded);
         #[cfg(feature = "dev")]
         if let Some(trip) = &mut trip {
             trip.frame(&mut stage, options, frame)?;
         }
         if let Some(drawn) = &mut drawn {
-            let measured = frame >= u64::from(WARMUP_FRAMES);
-            if measured {
-                drawn.trace(&stage, frame, !stage.lose_frames);
-            }
-            drawn.frame(&stage, frame, measured && !stage.lose_frames);
+            drawn.frame(&stage, frame, frame >= u64::from(WARMUP_FRAMES), uploaded);
         }
         if holds_at_start(frame, counting_walk) {
             stage.scene.restart_zone_walk();

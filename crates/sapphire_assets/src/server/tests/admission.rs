@@ -173,9 +173,20 @@ fn a_capped_queue_never_stalls_an_asset_behind_what_it_waits_for() {
 
     // `finish`, a load screen's loop, gets through the queue on its own as well.
     server.reupload_all();
+    let before = server.uploaded_total();
+    let mut bytes = 0;
     for mesh in &meshes {
-        server.finish(mesh, |_| Ok(())).unwrap();
+        server
+            .finish(mesh, |upload| {
+                bytes += upload.bytes().len() as u64;
+                Ok(())
+            })
+            .unwrap();
     }
+    assert!(bytes > largest);
+    server.upload(|_| unreachable!("all meshes are ready"));
+    assert_eq!(server.stats().last_upload.bytes, 0);
+    assert_eq!(server.uploaded_total() - before, bytes);
 }
 
 /// An admitted asset read again from a new pack can come to depend on a texture already held back for

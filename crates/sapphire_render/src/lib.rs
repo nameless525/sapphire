@@ -177,9 +177,9 @@
 //! shaders therefore serve two submission strategies:
 //!
 //! - **CPU-driven (portable everywhere):** one `draw_indexed` per draw or instanced run.
-//!   Vertex-buffer offsets select the mesh's streams with `base_vertex = 0`. Where
-//!   `GpuCaps::base_vertex_first_instance` allows, `first_instance` selects the first draw
-//!   record in slot 0. On the iOS Simulator a buffer offset selects it and instances start at 0.
+//!   With `GpuCaps::base_vertex_first_instance`, `first_instance` selects the first draw record
+//!   in slot 0 and `base_vertex` selects a static mesh if its streams share one slab's numbering.
+//!   Buffer offsets select streams numbered apart and, on the iOS Simulator, every stream and record.
 //! - **GPU-driven (later, desktop first):** GPU culling writes multi-draw-indirect records
 //!   whose `base_vertex` is the mesh's first vertex in its slab and whose `first_instance` is
 //!   the draw record. One indirect batch per position format, since each format has its own

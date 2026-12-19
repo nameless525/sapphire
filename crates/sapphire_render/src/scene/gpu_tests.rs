@@ -68,7 +68,7 @@ fn environment(color: Vec3) -> Material {
 
 /// A 0.2 m square facing +z at the origin, its two triangles one submesh each when `split`, in
 /// two colors.
-fn quad(split: bool) -> Mesh {
+fn quad(split: bool, right: f32) -> Mesh {
     let corner = |x: f32, y: f32| Vertex {
         position: [x * 0.1, y * 0.1, 0.0],
         normal: [0.0, 0.0, 1.0],
@@ -77,7 +77,7 @@ fn quad(split: bool) -> Mesh {
         color: VERTEX_COLOR_NEUTRAL,
         flags: VertexFlags::NONE,
     };
-    let vertices = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)];
+    let vertices = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(right, 1.0), corner(-1.0, 1.0)];
     let submeshes = if split {
         vec![
             Submesh { first_index: 0, index_count: 3, material: 0 },
@@ -139,7 +139,11 @@ fn render(gpu: &GpuContext, count: u32, split: bool, limits: Option<Limits>) -> 
 
 /// The quad (`split` or not), uploaded to `renderer`.
 fn upload(renderer: &mut Renderer, split: bool) -> MeshHandle {
-    let mesh = quad(split).to_cooked().expect("cook");
+    upload_quad(renderer, quad(split, 1.0))
+}
+
+fn upload_quad(renderer: &mut Renderer, mesh: Mesh) -> MeshHandle {
+    let mesh = mesh.to_cooked().expect("cook");
     let mesh = Mesh::read(&mesh).expect("a valid mesh");
     let materials = renderer.upload_embedded_materials(mesh).expect("materials");
     renderer.upload_mesh(mesh, &materials).expect("upload")
@@ -246,7 +250,10 @@ fn first_instance_and_record_offsets_draw_the_same_mixed_runs() {
         }
         // The group draws two runs of A's triangles, B alone, two runs of C's triangles, then D
         // alone. Both buffers are revisited and the instances of a run have nonadjacent records.
-        let [a, b, c, d] = [true, false, true, false].map(|split| upload(&mut renderer, split));
+        // Move one corner so a wrong base vertex shows up for both runs and lone draws,
+        // even though all four meshes have identical quantization bounds.
+        let [a, b, c, d] = [(true, 1.0), (false, 0.5), (true, 0.0), (false, -0.5)]
+            .map(|(split, right)| upload_quad(&mut renderer, quad(split, right)));
         let mut grid = instances(a, 6);
         grid[1].mesh = b;
         grid[2].mesh = c;
@@ -264,8 +271,13 @@ fn first_instance_and_record_offsets_draw_the_same_mixed_runs() {
     };
     let (pixels, counts) = render(false);
     let (reference, expected) = render(true);
-    assert_eq!(counts, expected);
-    assert!(pixels == reference, "slot 0 selected different draw records");
+    let (passes, runs, changes) = counts;
+    let (expected_passes, expected_runs, offsets) = expected;
+    assert_eq!((passes, runs), (expected_passes, expected_runs));
+    assert_eq!(changes.materials, offsets.materials);
+    assert_eq!(changes.pipelines, offsets.pipelines);
+    assert!(changes.vertex_buffers < offsets.vertex_buffers);
+    assert!(pixels == reference, "the direct draw selected different vertices or records");
 }
 
 #[test]

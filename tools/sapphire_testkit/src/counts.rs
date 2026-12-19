@@ -76,9 +76,8 @@ pub const CEILINGS: [&str; 0] = [];
 /// follow the order cells arrived in, which is timing. The streamer places a place's entities once its meshes
 /// have landed, nearest first among those that have, within a frame's time budget, so the instance slots, and
 /// with them the order the main view and the prepasses draw a group's draws in, follow when each read
-/// finished, on the desktops at the load as on the phones mid-walk. A group binds a mesh's streams and a
-/// material only when the next draw's differ, so one more or one fewer run of the same mesh or material moves
-/// these rows with nothing else changed (one in 624 on the budget district's Mobile-Low). Draws, instances,
+/// finished, on the desktops at the load as on the phones mid-walk. Rebinding a material, mesh stream or
+/// offset depends on the preceding draw. Meshes in one slab can share bindings. Draws, instances,
 /// triangles and the pipelines set, once per group drawn, don't depend on the order, and are held.
 /// Eye adaptation's offset rows (M6 V4) are read back from the GPU one to three frames late, by when a map
 /// callback fires, so which frame each drawn frame's reading is follows timing too.

@@ -315,10 +315,11 @@ impl GraphExecutor {
 
     /// Times a held frame's GPU work whole (M6 Z2b; it is off by default): while GPU timing is on, a held frame's
     /// graph ([`FrameGraph::mark_held`]) is submitted and waited for before its timestamps resolve, in a submit of
-    /// their own. On Apple GPUs a held frame's one timed pass, the interface's over the held picture, often hasn't
-    /// written its end-of-pass sample when a resolve submitted right behind it reads the query set, which then
-    /// holds the frame before's: an end before its start, a pair dropped as invalid, a frame with no span (Z2's
-    /// `hold-under-menus` read 1,545 of Mobile-Low's 1,597 held frames so). A bench that times held frames sets it;
+    /// their own. On Apple GPUs a held frame's one timed pass, the interface's over the held picture, came back with
+    /// its end the frame before's, earlier than its start: a pair dropped as invalid, a frame with no span (Z2's
+    /// `hold-under-menus` read 1,545 of Mobile-Low's 1,597 held frames so), which waiting before the resolve
+    /// removes. That points to the resolve reading the query set before the pass's end sample is written; the cause
+    /// isn't isolated, nor why frames that draw the world never showed it. A bench that times held frames sets it;
     /// a game doesn't, since dynamic resolution reads no frame that holds the world and the wait would stall the
     /// frame's thread on the GPU. Frames that draw the world are submitted as before.
     pub fn set_time_held(&mut self, time_held: bool) {

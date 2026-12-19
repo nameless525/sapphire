@@ -315,8 +315,8 @@ fn a_long_hold_evicts_nothing_from_the_transient_pool() {
 }
 
 /// A held frame's GPU work is timed whole where a bench asks (M6 Z2b, `GraphExecutor::set_time_held`): every held
-/// frame's timings come back with its interface's pass decoded and a span, where Apple GPUs otherwise resolve the
-/// lone pass's end-of-pass sample before it's written and drop most held frames' pairs (Z2's `hold-under-menus`).
+/// frame's timings come back with its interface's pass decoded and a span, where without the wait Apple GPUs bring
+/// many held frames' lone pair back with a stale end and drop it (Z2's `hold-under-menus`: most of them).
 /// A device without timestamp queries times nothing, and the test says so and passes.
 #[test]
 #[ignore = "needs a GPU"]

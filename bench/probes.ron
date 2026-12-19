@@ -1217,9 +1217,11 @@
             // settings over pause, `--ui-under`). The shipped screens' roots are translucent, so every screen draws
             // either way and the arms differ by the world's passes alone. F7's kill line reads `gpu frame`'s p50, p95
             // and worst, on and off, at each depth. Since Z2b the bench times the held frames (Z2 found nearly none had
-            // a span: Apple GPUs resolved the lone interface pass's timestamps before its end was written), and
-            // `gpu held frame` reads them apart from the frames of the `on` arms that draw the world: F7's kill line
-            // compares its p50 on Mobile-Low with a quarter of the `off` arm's `gpu frame` p50.
+            // a span: on Apple GPUs their lone interface pass's pair came back with a stale end, which waiting for the
+            // frame before its resolve removes), and `gpu held frame` reads them apart from the frames of the `on`
+            // arms that draw the world. It is the interface pass's span: the held uploads' copies take no timestamps on
+            // Metal, as untimed copies are outside `gpu frame` too. F7's kill line compares its p50 on Mobile-Low with
+            // a quarter of the `off` arm's `gpu frame` p50.
             (
                 name: "hold-under-menus",
                 about: "the fight that ships under the pause, one and three screens deep, the scene held against drawn",

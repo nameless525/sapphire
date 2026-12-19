@@ -296,7 +296,7 @@ pub struct Upload<'a> {
     generation: u32,
     data: &'a Arc<AlignedVec>,
     /// The mesh's CPU copy its decode made ([`AssetServer::keep_mesh_copy`]), until the uploader takes it.
-    copy: &'a Cell<Option<Mesh>>,
+    copy: &'a Cell<Option<Box<Mesh>>>,
 }
 
 impl<'a> Upload<'a> {
@@ -349,7 +349,7 @@ impl<'a> Upload<'a> {
     /// its decode on the server's worker if [`AssetServer::keep_mesh_copy`] asked for the mesh before its read
     /// was issued; `None` otherwise, and once taken.
     pub fn take_mesh_copy(&self) -> Option<Mesh> {
-        self.copy.take()
+        self.copy.take().map(|mesh| *mesh)
     }
 }
 
@@ -567,7 +567,7 @@ struct Slot {
     /// Decoded bytes, while it has them.
     data: Option<Arc<AlignedVec>>,
     /// The mesh's CPU copy its decode made, until its upload hands it over ([`AssetServer::keep_mesh_copy`]).
-    copy: Option<Mesh>,
+    copy: Option<Box<Mesh>>,
     /// Its dependencies, kept loaded by these handles.
     children: Vec<UntypedHandle>,
     /// The assets that depend on it, which may be waiting for it, or bind it.
@@ -592,8 +592,9 @@ struct Slot {
     /// version or its own rebind succeeds.
     needs_rebind: bool,
     /// A new version on its way while the asset stays ready with the one it has (hot reload).
-    /// Only a ready asset has one.
-    next: Option<Next>,
+    /// Only a ready asset has one. Keep this and the optional CPU mesh out of the slots
+    /// walked every frame. Most assets never need either.
+    next: Option<Box<Next>>,
     /// A replacement could not resolve this dependency. Applies only to
     /// `entry`, cleared whenever that entry changes or disappears.
     retry_dependency: Option<AssetId>,
@@ -644,11 +645,6 @@ enum Version {
 }
 
 /// Something that finished off the server's thread.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "each crosses the completion channel once and is taken at once; since a mount's parts moved its \
-              tables behind `Arc`s (M6 K2) the decode result is the larger, and boxing it would allocate a load"
-)]
 enum Completion {
     /// A decode job's result.
     Asset { key: SlotKey, request: u32, result: Result<Decoded, LoadError> },
@@ -1000,16 +996,6 @@ impl AssetServer {
         self.slots
             .values()
             .any(|slot| slot.handle.kind() == AssetKind::TextureLevel && slot.resident_size() > 0)
-    }
-
-    /// [`Self::in_use`] by a walk of every slot: what the running sum must equal.
-    fn in_use_walked(&self, kind: AssetKind) -> u64 {
-        let pool = AssetBudgets::pool(kind);
-        self.slots
-            .values()
-            .filter(|slot| AssetBudgets::pool(slot.handle.kind()) == pool)
-            .map(Slot::resident_size)
-            .sum()
     }
 
     /// Keeps [`Self::in_use`] as the slot in `key`'s resident size goes from `before` to what it is now.
@@ -1451,7 +1437,7 @@ impl AssetServer {
         }
         let (send, result) = mpsc::sync_channel(1);
         self.read_entry(uploaded.0, true, move |decoded| {
-            let _ = send.send(decoded.map(|asset| asset.copy.expect("a mesh decoded with a copy")));
+            let _ = send.send(decoded.map(|asset| *asset.copy.expect("a mesh decoded with a copy")));
         });
         Ok(result)
     }
@@ -1938,7 +1924,6 @@ impl AssetServer {
     /// holds, whose bytes no pack would bring back, and trims each kind over budget, least recently
     /// used first.
     fn collect(&mut self) {
-        let mut resident = [0u64; AssetKind::ALL.len()];
         let mut failed = Vec::new();
         let mut has_candidates = false;
         for (key, slot) in &mut self.slots {
@@ -1949,55 +1934,43 @@ impl AssetServer {
             let evictable =
                 users == 0 && slot.pins == 0 && matches!(slot.state, SlotState::Ready | SlotState::Failed(_));
             has_candidates |= evictable;
-            match slot.state {
-                SlotState::Failed(_) if evictable => failed.push(key),
-                SlotState::Failed(_) => {}
-                _ if evictable && slot.entry.is_none() => failed.push(key),
-                _ => resident[AssetBudgets::pool(slot.handle.kind()).index()] += slot.resident_size(),
+            if evictable && (slot.entry.is_none() || matches!(slot.state, SlotState::Failed(_))) {
+                failed.push(key);
             }
         }
-        for (peak, &bytes) in self.resident_peak.iter_mut().zip(&resident) {
-            *peak = (*peak).max(bytes);
-        }
-        // Removal can drop the last dependency handle, which makes a candidate of what wasn't one, so
-        // any removal keeps the scans going. A handle dropped concurrently after the snapshot may
-        // instead be collected on the next update, just as one dropped after a kind's scan always was.
-        let mut removed = !failed.is_empty();
+        // Keep has_candidates true even if all candidates go here. A removal can release the
+        // last handle to a dependency. A concurrent drop after the scan can wait one update.
         for key in failed {
             self.remove(key);
         }
+        // Peaks exclude failed and unmounted assets that just went, but include any budget excess.
+        for (peak, &bytes) in self.resident_peak.iter_mut().zip(&self.in_use) {
+            *peak = (*peak).max(bytes);
+        }
         // Each pool once, by its own kind: texture levels go with the textures' pool.
         for kind in AssetKind::ALL.into_iter().filter(|&kind| AssetBudgets::pool(kind) == kind) {
-            // An earlier kind's eviction can also remove holders of this kind. Keep the
-            // initial one-pass snapshot on frames that have removed nothing.
-            if removed {
-                resident[kind.index()] = self
-                    .slots
-                    .values()
-                    .filter(|slot| AssetBudgets::pool(slot.handle.kind()) == kind)
-                    .map(Slot::resident_size)
-                    .sum();
-            }
-            let mut excess = resident[kind.index()].saturating_sub(self.budgets.resident(kind));
-            if excess > 0 && (removed || has_candidates) {
-                let (evicted, left) = self.evict(kind, excess);
-                removed |= evicted;
-                excess = left;
+            // Read after earlier pools' evictions, which can remove holders from this pool too.
+            let mut excess = self.in_use(kind).saturating_sub(self.budgets.resident(kind));
+            if excess > 0 && has_candidates {
+                excess = self.evict(kind, excess);
             }
             self.over_budget[kind.index()] = excess;
         }
         // The running sums each pool's streamer plans by are a walk's (M5 Z2).
         if cfg!(debug_assertions) {
+            let mut resident = [0u64; AssetKind::ALL.len()];
+            for slot in self.slots.values() {
+                resident[AssetBudgets::pool(slot.handle.kind()).index()] += slot.resident_size();
+            }
             for kind in AssetKind::ALL.into_iter().filter(|&kind| AssetBudgets::pool(kind) == kind) {
-                assert_eq!(self.in_use(kind), self.in_use_walked(kind), "{kind}'s pool's running sum");
+                assert_eq!(self.in_use(kind), resident[kind.index()], "{kind}'s pool's running sum");
             }
         }
     }
 
     /// Unloads unused assets in `kind`'s pool ([`AssetBudgets::pool`]), least recently used first, until
-    /// `excess` bytes are gone or none are left. Reports whether removing one could have released
-    /// dependencies, and the bytes of `excess` left.
-    fn evict(&mut self, kind: AssetKind, mut excess: u64) -> (bool, u64) {
+    /// `excess` bytes are gone or none are left. Returns the bytes of `excess` left.
+    fn evict(&mut self, kind: AssetKind, mut excess: u64) -> u64 {
         let mut candidates = std::mem::take(&mut self.eviction_scratch);
         candidates.clear();
         candidates.extend(
@@ -2007,7 +1980,6 @@ impl AssetServer {
                 .map(|(key, slot)| (slot.last_used, key)),
         );
         candidates.sort_unstable();
-        let mut removed = false;
         for &(_, key) in &candidates {
             if excess == 0 {
                 break;
@@ -2016,24 +1988,20 @@ impl AssetServer {
             self.evicted_bytes += bytes;
             excess = excess.saturating_sub(bytes);
             self.remove(key);
-            removed = true;
         }
         self.eviction_scratch = candidates;
         if excess > 0 {
-            let (holders, left) = self.evict_holders(kind, excess);
-            removed |= holders;
-            excess = left;
+            excess = self.evict_holders(kind, excess);
         }
-        (removed, excess)
+        excess
     }
 
     /// Unloads the unused assets that hold `kind`'s for nobody, least recently used first, with all they
     /// alone hold, until `excess` bytes of `kind`'s pool are gone or none are left. A cached mesh keeps its
     /// material in use, and that its textures, so without this a kind could stay over budget with nothing
     /// the app holds to blame. What the app holds or pins, and all that holds up, stays, and a cached
-    /// asset that shares only that isn't touched: it would free nothing. Reports whether it removed any,
-    /// and the bytes of `excess` left.
-    fn evict_holders(&mut self, kind: AssetKind, mut excess: u64) -> (bool, u64) {
+    /// asset that shares only that isn't touched: it would free nothing. Returns the bytes of `excess` left.
+    fn evict_holders(&mut self, kind: AssetKind, mut excess: u64) -> u64 {
         // The reverse edges are unique, but a pending version can hold
         // another handle to the same dependency as the current version.
         let mut internal = HashMap::new();
@@ -2073,7 +2041,6 @@ impl AssetServer {
             }
         }
         holders.sort_unstable();
-        let removed = !holders.is_empty();
         for (_, key) in holders {
             if excess == 0 {
                 break;
@@ -2085,7 +2052,7 @@ impl AssetServer {
                 excess = excess.saturating_sub(bytes);
             }
         }
-        (removed, excess)
+        excess
     }
 
     /// Unloads an asset nothing uses, and those it was the last user of. Returns how many bytes of
@@ -2138,7 +2105,7 @@ impl AssetServer {
 /// What a decode job makes: the asset's checked bytes, and a mesh's CPU copy if one was asked for.
 struct Decoded {
     data: Arc<AlignedVec>,
-    copy: Option<Mesh>,
+    copy: Option<Box<Mesh>>,
 }
 
 /// A decode job: blocks to asset, checked (see [the load pipeline](AssetServer#the-load-pipeline)), and with
@@ -2164,7 +2131,7 @@ fn decode(toc: &Toc, entry: &Entry, stored: &[u8], copy: bool) -> Result<Decoded
         .then(|| {
             // SAFETY: `references` just ran the mesh's full check on these bytes, unchanged since.
             let mesh = unsafe { <Mesh as Asset>::view(&bytes) };
-            mesh.to_mesh().map_err(|error| LoadError::Invalid {
+            mesh.to_mesh().map(Box::new).map_err(|error| LoadError::Invalid {
                 id: entry.id,
                 kind: entry.kind,
                 message: error_chain(&error),

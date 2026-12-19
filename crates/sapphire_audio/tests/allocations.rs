@@ -181,8 +181,8 @@ fn streams_play_loop_and_close_with_no_allocation() {
     assert_eq!(stats.open, streams - streams / 2, "the stopped and the played out gave their rings back");
     assert_eq!(mixing, 0, "the mix allocated with streams playing, which the audio callback must never do");
 
-    // The worker's own: decoding the file a packet at a time, as it does. Its first packet reads the headers, as
-    // each open and each seam into a region does; the rest are what a second of streaming costs.
+    // The worker's own: decoding the file a packet at a time, as it does. The first packet at open
+    // reads the headers and builds the codebooks. A loop in this stream keeps them at the seam.
     let mut packets = VorbisPackets::new(vorbis.as_slice());
     let (first, opening) = count_in_scope(|| packets.next_packet().unwrap().expect("a packet").len());
     let mut samples = 0;
@@ -193,6 +193,14 @@ fn streams_play_loop_and_close_with_no_allocation() {
     });
     assert_eq!(first + samples, sound.frames as usize * sound.channels as usize);
     let seconds = (samples / sound.channels as usize) as f64 / f64::from(sound.sample_rate);
+    let mut looping = VorbisPackets::new(vorbis.as_slice());
+    looping.next_packet().unwrap().expect("a packet");
+    let (repeated, seam) = count_in_scope(|| {
+        looping.rewind().unwrap();
+        looping.next_packet().unwrap().expect("a packet").len()
+    });
+    assert_eq!(repeated, first);
+    assert!(seam.allocations < opening.allocations, "a loop reuses the setup");
     #[allow(clippy::print_stdout, reason = "the measurement the plan's note reports")]
     {
         println!(
@@ -202,6 +210,11 @@ fn streams_play_loop_and_close_with_no_allocation() {
             opening.bytes / 1024,
             decoding.allocations as f64 / seconds,
             decoding.bytes as f64 / seconds / 1024.0
+        );
+        println!(
+            "the same first packet after rewind: {} allocations, {} KiB",
+            seam.allocations,
+            seam.bytes / 1024
         );
     }
 }

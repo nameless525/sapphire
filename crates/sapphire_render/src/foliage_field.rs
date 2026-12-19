@@ -1867,10 +1867,10 @@ impl FieldLists {
                     _ => mesh_list,
                 };
                 let (kind, first, count, near) = (chunk.kind, chunk.first, chunk.count, distance.to_bits());
-                // A ring grass chunk's ground (M6 G4d), taken once a terrain's turn, where the tier draws the edge.
-                // The edge's ground (M6 G4d), only for a chunk reaching the ring's last band: one whose farthest
-                // root falls short of it (with a quarter metre's room for rounding) stands whole at every blade,
-                // where `field_edge` reads no ground, so its runs keep 0 and still join their neighbours'.
+                // A ring grass chunk's ground (M6 G4d), taken once a terrain's turn where the tier draws the edge,
+                // and only for a chunk reaching the ring's last band: one whose farthest root falls short of it (with
+                // a quarter metre's room for rounding) stands whole at every blade, where `field_edge` reads no
+                // ground, so its runs keep 0 and still join their neighbours'.
                 let banded = self.grass_ring > 0.0 && {
                     let (low, high) = chunk.roots;
                     let far_x = (eye.x - low.x).abs().max((eye.x - high.x).abs());

@@ -857,14 +857,21 @@ fn turned(seed: u32) -> impl Fn(Vec3) -> Vec3 {
 
 /// `f` over `0..count` on up to `threads` threads, in index order whatever their number.
 fn parallel_map<T: Send>(threads: usize, count: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let chunk = count.div_ceil(threads.max(1)).max(1);
+    // A cube face full of sky finishes much sooner than one casting shadow rays. Divide each
+    // worker's share into smaller runs so a free worker can take another, still in output order.
+    let share = count.div_ceil(threads.max(1)).max(1);
+    let chunk = share.div_ceil(16);
     let mut out: Vec<Option<T>> = (0..count).map(|_| None).collect();
+    let runs = std::sync::Mutex::new(out.chunks_mut(chunk).enumerate());
+    // Release the lock before calling `f`. Each run owns disjoint output slots.
+    let next = || runs.lock().expect("only advances the chunk iterator").next();
     std::thread::scope(|scope| {
-        for (part, slots) in out.chunks_mut(chunk).enumerate() {
-            let f = &f;
-            scope.spawn(move || {
-                for (offset, slot) in slots.iter_mut().enumerate() {
-                    *slot = Some(f(part * chunk + offset));
+        for _ in 0..count.div_ceil(share) {
+            scope.spawn(|| {
+                while let Some((part, slots)) = next() {
+                    for (offset, slot) in slots.iter_mut().enumerate() {
+                        *slot = Some(f(part * chunk + offset));
+                    }
                 }
             });
         }

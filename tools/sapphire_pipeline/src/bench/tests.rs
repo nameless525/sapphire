@@ -352,3 +352,17 @@ fn the_districts_night_key_is_full_night() {
     let day = sapphire_tod::TodTimeline::from_ron(&fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(day.evaluate(23.0).day_night, 1.0);
 }
+
+#[test]
+fn the_first_bad_part_is_reported_before_publishing() {
+    let dir = TempDir::new("bench_bad_part");
+    let district = dir.path().join("district");
+    fs::create_dir(&district).unwrap();
+    let document = district.join("district.ron");
+    fs::write(&document, "(").unwrap();
+    // All later parts that read documents also fail, with missing files.
+    let out = dir.path().join("out");
+    let result = generate(dir.path(), Preset::Ci, Cook::Desktop, &out);
+    assert!(matches!(result, Err(BenchError::Document { path, .. }) if path == document));
+    assert!(!out.exists());
+}

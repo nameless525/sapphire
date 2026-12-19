@@ -10,6 +10,7 @@ use sapphire_assets::probes::{
 use sapphire_math::sh::{self, Projection, SkyTransfer};
 
 use super::bvh::{Bvh, Hit};
+use crate::parallel::parallel_map;
 use margin::Growth;
 
 pub mod cubes;
@@ -853,30 +854,6 @@ fn turned(seed: u32) -> impl Fn(Vec3) -> Vec3 {
     let tangent = Vec3::new(1.0 + sign * n.x * n.x * a, sign * b, -sign * n.x);
     let bitangent = Vec3::new(b, sign + n.y * n.y * a, -n.y);
     move |d: Vec3| tangent * d.x + bitangent * d.y + n * d.z
-}
-
-/// `f` over `0..count` on up to `threads` threads, in index order whatever their number.
-fn parallel_map<T: Send>(threads: usize, count: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    // A cube face full of sky finishes much sooner than one casting shadow rays. Divide each
-    // worker's share into smaller runs so a free worker can take another, still in output order.
-    let share = count.div_ceil(threads.max(1)).max(1);
-    let chunk = share.div_ceil(16);
-    let mut out: Vec<Option<T>> = (0..count).map(|_| None).collect();
-    let runs = std::sync::Mutex::new(out.chunks_mut(chunk).enumerate());
-    // Release the lock before calling `f`. Each run owns disjoint output slots.
-    let next = || runs.lock().expect("only advances the chunk iterator").next();
-    std::thread::scope(|scope| {
-        for _ in 0..count.div_ceil(share) {
-            scope.spawn(|| {
-                while let Some((part, slots)) = next() {
-                    for (offset, slot) in slots.iter_mut().enumerate() {
-                        *slot = Some(f(part * chunk + offset));
-                    }
-                }
-            });
-        }
-    });
-    out.into_iter().map(|value| value.expect("every slot was filled")).collect()
 }
 
 #[test]

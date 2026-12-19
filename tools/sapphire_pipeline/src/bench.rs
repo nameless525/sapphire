@@ -59,6 +59,7 @@ use crate::cook::Cook;
 use crate::figure::FigureError;
 use crate::generators::Output;
 use crate::meta::{self, AssetMeta, ImportSettings};
+use crate::parallel::parallel_map;
 use crate::samples::{Existing, Generated, write_files};
 use crate::tree::TreeError;
 
@@ -334,8 +335,15 @@ pub fn generate_with(
     }
     let mut outputs = Vec::new();
     let mut written = BTreeSet::new();
-    for (part, generator) in PARTS {
-        for mut source in generator(&bench.join(part), preset, cook)? {
+    // Parts read independent inputs. Bound simultaneous scratch allocations for painting and
+    // mesh generation, then check errors and names in declaration order before writing anything.
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).min(3);
+    let parts = parallel_map(workers, PARTS.len(), |index| {
+        let (part, generator) = PARTS[index];
+        generator(&bench.join(part), preset, cook)
+    });
+    for ((part, _), sources) in PARTS.into_iter().zip(parts) {
+        for mut source in sources? {
             if cells == CellLevels::Off
                 && let Some((ImportSettings::Zone(settings), _)) = &mut source.sidecar
             {

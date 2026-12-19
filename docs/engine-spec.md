@@ -935,8 +935,8 @@ Each later package's arms (W1's nature units, the G, H, Y, V and N probes) join 
 | J4 | `counted-streaming-cpu` | textures skipped 16.1% DL, 9.6% DH | 20% | crossed by the row's provisional reading; J4b |
 | W16c | `far-trees` | DH +0.049 / +0.050 (round 2 alone); ML +0.022 / +0.024 | 0.041; 0.108 | not judged on DH (over on its one valid round), W16e by the orchestrator's call; ML met |
 | G2 | the batch's `nature-forest`, `foliage-field` | cull 0.264 at p95; ML CPU frame +2.8 µs over entities | 0.281; as written | crossed by the letter on ML; not killed (ruling) |
-| Y5 | `storm-precipitation-blizzard`, `-sandstorm` | DH `gpu precipitation` +0.193 and +0.192 at p95 | 0.156 | over on DH, met elsewhere; a ruling owed |
-| V14a | `froxel-fog`, `froxel-fog-lamps` | the town DH `gpu froxels` +0.158; the walk at night DH +0.165 / +0.284 | 0.5 as written; 0.149 | the town met (DL not judged, every round void); the walk over on DH at p95, a ruling owed |
+| Y5 | `storm-precipitation-blizzard`, `-sandstorm` | DH `gpu precipitation` +0.193 and +0.192 at p95 | 0.156 | over on DH, met elsewhere; Y5b |
+| V14a | `froxel-fog`, `froxel-fog-lamps` | the town DH `gpu froxels` +0.158; the walk at night DH +0.165 / +0.284 | 0.5 as written; 0.149 | the town met (DL not judged, every round void); the walk over on DH at p95; V14c |
 | F3 | `mh-ao` | MH `gpu frame` −0.076 / −0.075 | 0.065 | met |
 | F5b | `main-depth-stencil-fight`, `-tour` | the fight's main falls 11.0% DH, 26.7% DL at p95 | 5% | met: a go |
 | E4 | `e4-probe-show` | show frames' `gpu clustering and ao` 2.14 median, 3.87 worst | 0.312 | met |

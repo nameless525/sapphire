@@ -4,8 +4,8 @@
 # Rewrite it with `cargo xtask counts --update` when a count moves on purpose, and say why in the change.
 #
 # preset: ci
-# sources: 8741b9bf6e8da2b8 (the generated benchmark, FNV-1a 64 over paths, lengths and bytes)
-# sources-mobile: 21237eb73a52323c (the phones' benchmark, which the phone tiers' walks read, the same digest)
+# sources: 15a7deed2c5661a9 (the generated benchmark, FNV-1a 64 over paths, lengths and bytes)
+# sources-mobile: c43a7f8292807275 (the phones' benchmark, which the phone tiers' walks read, the same digest)
 # walks: --bench 3720 --draw-every 7 --size 320x180 --zone district --zone-walk tour --compute-threads 3 --mount zone_proving_hub --ambient on --no-probe-grid --no-reflection-probes, at each tier's settings and cook
 # nature-walks: --bench 7980 --draw-every 7 --size 320x180 --zone nature --zone-walk walk --compute-threads 3, at each tier's settings and cook
 # nature-all-walks: --bench 8400 --draw-every 7 --size 320x180 --zone nature --zone-walk all:32 --compute-threads 3 --day-length 1440, at each tier's settings and cook
@@ -129,6 +129,7 @@ desktop-high-dusk | field draws over the cap | not exercised
 desktop-high-dusk | field fades over the cap | not exercised
 desktop-high-dusk | field far trees drawn | not exercised
 desktop-high-dusk | field far trees held | not exercised
+desktop-high-dusk | field grounds taken | not exercised
 desktop-high-dusk | field impostor draws | not exercised
 desktop-high-dusk | field impostors drawn | not exercised
 desktop-high-dusk | field impostors for the cap | not exercised
@@ -559,6 +560,7 @@ desktop-high-night | field draws over the cap | not exercised
 desktop-high-night | field fades over the cap | not exercised
 desktop-high-night | field far trees drawn | not exercised
 desktop-high-night | field far trees held | not exercised
+desktop-high-night | field grounds taken | not exercised
 desktop-high-night | field impostor draws | not exercised
 desktop-high-night | field impostors drawn | not exercised
 desktop-high-night | field impostors for the cap | not exercised
@@ -989,6 +991,7 @@ desktop-low-dusk | field draws over the cap | not exercised
 desktop-low-dusk | field fades over the cap | not exercised
 desktop-low-dusk | field far trees drawn | not exercised
 desktop-low-dusk | field far trees held | not exercised
+desktop-low-dusk | field grounds taken | not exercised
 desktop-low-dusk | field impostor draws | not exercised
 desktop-low-dusk | field impostors drawn | not exercised
 desktop-low-dusk | field impostors for the cap | not exercised
@@ -1419,6 +1422,7 @@ desktop-low-night | field draws over the cap | not exercised
 desktop-low-night | field fades over the cap | not exercised
 desktop-low-night | field far trees drawn | not exercised
 desktop-low-night | field far trees held | not exercised
+desktop-low-night | field grounds taken | not exercised
 desktop-low-night | field impostor draws | not exercised
 desktop-low-night | field impostors drawn | not exercised
 desktop-low-night | field impostors for the cap | not exercised
@@ -1849,6 +1853,7 @@ exit-desktop-high-day | field draws over the cap | not exercised
 exit-desktop-high-day | field fades over the cap | not exercised
 exit-desktop-high-day | field far trees drawn | p50 50 p95 680 worst 790 total 203937
 exit-desktop-high-day | field far trees held | p50 782 p95 790 worst 790 total 761769
+exit-desktop-high-day | field grounds taken | p50 2 p95 57 worst 85 total 7461
 exit-desktop-high-day | field impostor draws | p50 6 p95 7 worst 9 total 3530
 exit-desktop-high-day | field impostors drawn | p50 64 p95 694 worst 790 total 208407
 exit-desktop-high-day | field impostors for the cap | not exercised
@@ -1864,9 +1869,9 @@ exit-desktop-high-day | field plants at level 3 | p50 0 p95 23 worst 65 total 54
 exit-desktop-high-day | field plants cast as cards | p50 0 p95 813 worst 1326 total 166615
 exit-desktop-high-day | field plants cast as proxies | p50 0 p95 79 worst 111 total 20011
 exit-desktop-high-day | field repacks | not exercised
-exit-desktop-high-day | field resident bytes | p50 548864 p95 606208 worst 606208 total 540329984
-exit-desktop-high-day | field run tables | p50 10 p95 36 worst 43 total 12532
-exit-desktop-high-day | field runs | p50 170 p95 471 worst 675 total 223584
+exit-desktop-high-day | field resident bytes | p50 557056 p95 606208 worst 606208 total 541583360
+exit-desktop-high-day | field run tables | p50 10 p95 36 worst 43 total 12544
+exit-desktop-high-day | field runs | p50 200 p95 536 worst 675 total 269378
 exit-desktop-high-day | field spot chunks | not exercised
 exit-desktop-high-day | field spot draws | not exercised
 exit-desktop-high-day | field spot draws over the cap | not exercised
@@ -2279,6 +2284,7 @@ exit-mobile-low-day | field draws over the cap | p50 0 p95 0 worst 3 total 17
 exit-mobile-low-day | field fades over the cap | not exercised
 exit-mobile-low-day | field far trees drawn | p50 69 p95 693 worst 790 total 208521
 exit-mobile-low-day | field far trees held | p50 790 p95 790 worst 790 total 781802
+exit-mobile-low-day | field grounds taken | p50 0 p95 33 worst 53 total 3501
 exit-mobile-low-day | field impostor draws | p50 6 p95 6 worst 6 total 3378
 exit-mobile-low-day | field impostors drawn | p50 69 p95 698 worst 790 total 209876
 exit-mobile-low-day | field impostors for the cap | not exercised
@@ -2295,8 +2301,8 @@ exit-mobile-low-day | field plants cast as cards | p50 0 p95 114 worst 185 total
 exit-mobile-low-day | field plants cast as proxies | not exercised
 exit-mobile-low-day | field repacks | not exercised
 exit-mobile-low-day | field resident bytes | p50 143360 p95 172032 worst 172032 total 144920576
-exit-mobile-low-day | field run tables | p50 6 p95 16 worst 20 total 7136
-exit-mobile-low-day | field runs | p50 74 p95 350 worst 394 total 132676
+exit-mobile-low-day | field run tables | p50 6 p95 16 worst 20 total 7144
+exit-mobile-low-day | field runs | p50 78 p95 364 worst 416 total 148723
 exit-mobile-low-day | field spot chunks | not exercised
 exit-mobile-low-day | field spot draws | not exercised
 exit-mobile-low-day | field spot draws over the cap | not exercised
@@ -2706,6 +2712,7 @@ fight-effects-heavy-desktop-high-noon | field draws over the cap | not exercised
 fight-effects-heavy-desktop-high-noon | field fades over the cap | not exercised
 fight-effects-heavy-desktop-high-noon | field far trees drawn | not exercised
 fight-effects-heavy-desktop-high-noon | field far trees held | not exercised
+fight-effects-heavy-desktop-high-noon | field grounds taken | not exercised
 fight-effects-heavy-desktop-high-noon | field impostor draws | not exercised
 fight-effects-heavy-desktop-high-noon | field impostors drawn | not exercised
 fight-effects-heavy-desktop-high-noon | field impostors for the cap | not exercised
@@ -3128,6 +3135,7 @@ fight-effects-heavy-mobile-low-noon | field draws over the cap | not exercised
 fight-effects-heavy-mobile-low-noon | field fades over the cap | not exercised
 fight-effects-heavy-mobile-low-noon | field far trees drawn | not exercised
 fight-effects-heavy-mobile-low-noon | field far trees held | not exercised
+fight-effects-heavy-mobile-low-noon | field grounds taken | not exercised
 fight-effects-heavy-mobile-low-noon | field impostor draws | not exercised
 fight-effects-heavy-mobile-low-noon | field impostors drawn | not exercised
 fight-effects-heavy-mobile-low-noon | field impostors for the cap | not exercised
@@ -3553,6 +3561,7 @@ mobile-high-dusk | field draws over the cap | not exercised
 mobile-high-dusk | field fades over the cap | not exercised
 mobile-high-dusk | field far trees drawn | not exercised
 mobile-high-dusk | field far trees held | not exercised
+mobile-high-dusk | field grounds taken | not exercised
 mobile-high-dusk | field impostor draws | not exercised
 mobile-high-dusk | field impostors drawn | not exercised
 mobile-high-dusk | field impostors for the cap | not exercised
@@ -3983,6 +3992,7 @@ mobile-high-night | field draws over the cap | not exercised
 mobile-high-night | field fades over the cap | not exercised
 mobile-high-night | field far trees drawn | not exercised
 mobile-high-night | field far trees held | not exercised
+mobile-high-night | field grounds taken | not exercised
 mobile-high-night | field impostor draws | not exercised
 mobile-high-night | field impostors drawn | not exercised
 mobile-high-night | field impostors for the cap | not exercised
@@ -4413,6 +4423,7 @@ mobile-low-dusk | field draws over the cap | not exercised
 mobile-low-dusk | field fades over the cap | not exercised
 mobile-low-dusk | field far trees drawn | not exercised
 mobile-low-dusk | field far trees held | not exercised
+mobile-low-dusk | field grounds taken | not exercised
 mobile-low-dusk | field impostor draws | not exercised
 mobile-low-dusk | field impostors drawn | not exercised
 mobile-low-dusk | field impostors for the cap | not exercised
@@ -4843,6 +4854,7 @@ mobile-low-night | field draws over the cap | not exercised
 mobile-low-night | field fades over the cap | not exercised
 mobile-low-night | field far trees drawn | not exercised
 mobile-low-night | field far trees held | not exercised
+mobile-low-night | field grounds taken | not exercised
 mobile-low-night | field impostor draws | not exercised
 mobile-low-night | field impostors drawn | not exercised
 mobile-low-night | field impostors for the cap | not exercised
@@ -5273,6 +5285,7 @@ nature-all-desktop-high-dusk | field draws over the cap | not exercised
 nature-all-desktop-high-dusk | field fades over the cap | not exercised
 nature-all-desktop-high-dusk | field far trees drawn | p50 0 p95 639 worst 730 total 132672
 nature-all-desktop-high-dusk | field far trees held | p50 790 p95 790 worst 790 total 901805
+nature-all-desktop-high-dusk | field grounds taken | p50 1 p95 38 worst 104 total 7273
 nature-all-desktop-high-dusk | field impostor draws | p50 0 p95 8 worst 13 total 3504
 nature-all-desktop-high-dusk | field impostors drawn | p50 0 p95 686 worst 764 total 140055
 nature-all-desktop-high-dusk | field impostors for the cap | not exercised
@@ -5288,9 +5301,9 @@ nature-all-desktop-high-dusk | field plants at level 3 | p50 0 p95 34 worst 83 t
 nature-all-desktop-high-dusk | field plants cast as cards | p50 0 p95 2900 worst 3237 total 529139
 nature-all-desktop-high-dusk | field plants cast as proxies | p50 0 p95 234 worst 279 total 47990
 nature-all-desktop-high-dusk | field repacks | not exercised
-nature-all-desktop-high-dusk | field resident bytes | p50 688128 p95 688128 worst 688128 total 815333376
-nature-all-desktop-high-dusk | field run tables | p50 4 p95 73 worst 87 total 19421
-nature-all-desktop-high-dusk | field runs | p50 106 p95 948 worst 1105 total 276908
+nature-all-desktop-high-dusk | field resident bytes | p50 688128 p95 688128 worst 688128 total 815472640
+nature-all-desktop-high-dusk | field run tables | p50 4 p95 73 worst 87 total 19436
+nature-all-desktop-high-dusk | field runs | p50 171 p95 980 worst 1139 total 320657
 nature-all-desktop-high-dusk | field spot chunks | not exercised
 nature-all-desktop-high-dusk | field spot draws | not exercised
 nature-all-desktop-high-dusk | field spot draws over the cap | not exercised
@@ -5703,6 +5716,7 @@ nature-all-desktop-low-dusk | field draws over the cap | not exercised
 nature-all-desktop-low-dusk | field fades over the cap | not exercised
 nature-all-desktop-low-dusk | field far trees drawn | p50 0 p95 639 worst 730 total 132672
 nature-all-desktop-low-dusk | field far trees held | p50 790 p95 790 worst 790 total 901805
+nature-all-desktop-low-dusk | field grounds taken | p50 1 p95 25 worst 80 total 5109
 nature-all-desktop-low-dusk | field impostor draws | p50 0 p95 8 worst 13 total 3504
 nature-all-desktop-low-dusk | field impostors drawn | p50 0 p95 686 worst 764 total 140055
 nature-all-desktop-low-dusk | field impostors for the cap | not exercised
@@ -5718,9 +5732,9 @@ nature-all-desktop-low-dusk | field plants at level 3 | p50 0 p95 34 worst 83 to
 nature-all-desktop-low-dusk | field plants cast as cards | p50 0 p95 2370 worst 2645 total 428696
 nature-all-desktop-low-dusk | field plants cast as proxies | p50 0 p95 204 worst 256 total 41656
 nature-all-desktop-low-dusk | field repacks | not exercised
-nature-all-desktop-low-dusk | field resident bytes | p50 688128 p95 688128 worst 688128 total 805027840
-nature-all-desktop-low-dusk | field run tables | p50 4 p95 67 worst 82 total 18161
-nature-all-desktop-low-dusk | field runs | p50 75 p95 886 worst 1018 total 241964
+nature-all-desktop-low-dusk | field resident bytes | p50 688128 p95 688128 worst 688128 total 805265408
+nature-all-desktop-low-dusk | field run tables | p50 4 p95 67 worst 82 total 18170
+nature-all-desktop-low-dusk | field runs | p50 124 p95 911 worst 1045 total 275170
 nature-all-desktop-low-dusk | field spot chunks | not exercised
 nature-all-desktop-low-dusk | field spot draws | not exercised
 nature-all-desktop-low-dusk | field spot draws over the cap | not exercised
@@ -6100,8 +6114,8 @@ nature-all-mobile-high-dusk | culled by view | p50 104 p95 160 worst 205 total 1
 nature-all-mobile-high-dusk | culled past outline cutoff | not exercised
 nature-all-mobile-high-dusk | dark fog volumes drawn | p50 0 p95 1 worst 1 total 252
 nature-all-mobile-high-dusk | decals drawn | not exercised
-nature-all-mobile-high-dusk | draw calls | p50 119 p95 228 worst 242 total 156613
-nature-all-mobile-high-dusk | draw instances | p50 4448 p95 7283 worst 8046 total 5609511
+nature-all-mobile-high-dusk | draw calls | p50 119 p95 228 worst 242 total 156610
+nature-all-mobile-high-dusk | draw instances | p50 4047 p95 6137 worst 6841 total 4986424
 nature-all-mobile-high-dusk | draws past 64 m | p50 33 p95 65 worst 75 total 43144
 nature-all-mobile-high-dusk | draws proxies stood in for | not exercised
 nature-all-mobile-high-dusk | draws untested for unseen | not exercised
@@ -6124,33 +6138,34 @@ nature-all-mobile-high-dusk | field cascades restaled | not exercised
 nature-all-mobile-high-dusk | field caster chunks | p50 0 p95 420 worst 568 total 75165
 nature-all-mobile-high-dusk | field caster draws | p50 0 p95 104 worst 112 total 20783
 nature-all-mobile-high-dusk | field caster draws over the cap | p50 0 p95 12 worst 24 total 1360
-nature-all-mobile-high-dusk | field chunks culled | p50 737 p95 1508 worst 1758 total 884857
-nature-all-mobile-high-dusk | field chunks drawn | p50 141 p95 620 worst 764 total 206553
+nature-all-mobile-high-dusk | field chunks culled | p50 734 p95 1506 worst 1758 total 884028
+nature-all-mobile-high-dusk | field chunks drawn | p50 137 p95 618 worst 758 total 203463
 nature-all-mobile-high-dusk | field chunks fading | not exercised
-nature-all-mobile-high-dusk | field chunks lit again | p50 0 p95 0 worst 148 total 1820
-nature-all-mobile-high-dusk | field draws | p50 6 p95 54 worst 60 total 17691
+nature-all-mobile-high-dusk | field chunks lit again | p50 0 p95 0 worst 140 total 1762
+nature-all-mobile-high-dusk | field draws | p50 6 p95 54 worst 60 total 17688
 nature-all-mobile-high-dusk | field draws over the cap | p50 0 p95 0 worst 6 total 6
 nature-all-mobile-high-dusk | field fades over the cap | not exercised
 nature-all-mobile-high-dusk | field far trees drawn | p50 0 p95 688 worst 772 total 140689
 nature-all-mobile-high-dusk | field far trees held | p50 790 p95 790 worst 790 total 931102
+nature-all-mobile-high-dusk | field grounds taken | p50 1 p95 21 worst 74 total 4551
 nature-all-mobile-high-dusk | field impostor draws | p50 1 p95 6 worst 6 total 3228
 nature-all-mobile-high-dusk | field impostors drawn | p50 2 p95 694 worst 773 total 141923
 nature-all-mobile-high-dusk | field impostors for the cap | not exercised
 nature-all-mobile-high-dusk | field light lists | p50 0 p95 0 worst 1 total 60
 nature-all-mobile-high-dusk | field light lists over room | not exercised
-nature-all-mobile-high-dusk | field plant bytes uploaded | p50 0 p95 5520 worst 15808 total 709856
-nature-all-mobile-high-dusk | field plant hole bytes | p50 36976 p95 101248 worst 202512 total 50515872
-nature-all-mobile-high-dusk | field plant writes | p50 0 p95 1 worst 3 total 155
-nature-all-mobile-high-dusk | field plants at level 0 | p50 1575 p95 3711 worst 4321 total 2090502
+nature-all-mobile-high-dusk | field plant bytes uploaded | p50 0 p95 4176 worst 11888 total 535088
+nature-all-mobile-high-dusk | field plant hole bytes | p50 29472 p95 77584 worst 135168 total 39376192
+nature-all-mobile-high-dusk | field plant writes | p50 0 p95 1 worst 3 total 150
+nature-all-mobile-high-dusk | field plants at level 0 | p50 1230 p95 2769 worst 3248 total 1568857
 nature-all-mobile-high-dusk | field plants at level 1 | p50 0 p95 10 worst 20 total 1582
 nature-all-mobile-high-dusk | field plants at level 2 | p50 0 p95 16 worst 26 total 2973
 nature-all-mobile-high-dusk | field plants at level 3 | p50 0 p95 9 worst 27 total 2058
 nature-all-mobile-high-dusk | field plants cast as cards | p50 0 p95 727 worst 1011 total 130323
 nature-all-mobile-high-dusk | field plants cast as proxies | not exercised
 nature-all-mobile-high-dusk | field repacks | not exercised
-nature-all-mobile-high-dusk | field resident bytes | p50 606208 p95 606208 worst 606208 total 703651840
-nature-all-mobile-high-dusk | field run tables | p50 4 p95 32 worst 39 total 9872
-nature-all-mobile-high-dusk | field runs | p50 63 p95 500 worst 613 total 149149
+nature-all-mobile-high-dusk | field resident bytes | p50 344064 p95 344064 worst 344064 total 406904832
+nature-all-mobile-high-dusk | field run tables | p50 4 p95 32 worst 39 total 9876
+nature-all-mobile-high-dusk | field runs | p50 104 p95 516 worst 630 total 176359
 nature-all-mobile-high-dusk | field spot chunks | not exercised
 nature-all-mobile-high-dusk | field spot draws | not exercised
 nature-all-mobile-high-dusk | field spot draws over the cap | not exercised
@@ -6202,12 +6217,12 @@ nature-all-mobile-high-dusk | lightning flash | not exercised
 nature-all-mobile-high-dusk | lights | p50 0 p95 0 worst 3 total 123
 nature-all-mobile-high-dusk | lights dropped | not exercised
 nature-all-mobile-high-dusk | lights lifting darkness | p50 0 p95 2 worst 3 total 286
-nature-all-mobile-high-dusk | lod0 draws | p50 2900 p95 4626 worst 5391 total 2813614
+nature-all-mobile-high-dusk | lod0 draws | p50 2419 p95 3470 worst 4262 total 2190527
 nature-all-mobile-high-dusk | lod1+ draws | p50 4 p95 796 worst 931 total 187487
 nature-all-mobile-high-dusk | longest run | p50 3 p95 7 worst 39 total 3515
 nature-all-mobile-high-dusk | main character triangles | p50 42208 p95 42208 worst 42208 total 50649600
 nature-all-mobile-high-dusk | main control map draws | p50 2 p95 2 worst 2 total 2400
-nature-all-mobile-high-dusk | main draws | p50 75 p95 105 worst 112 total 90383
+nature-all-mobile-high-dusk | main draws | p50 75 p95 105 worst 112 total 90380
 nature-all-mobile-high-dusk | main draws above level 0 | p50 2 p95 722 worst 840 total 155133
 nature-all-mobile-high-dusk | main draws in cells past 128 m | p50 0 p95 10 worst 18 total 2875
 nature-all-mobile-high-dusk | main draws in cells past 32 m | p50 10 p95 24 worst 39 total 12412
@@ -6215,9 +6230,9 @@ nature-all-mobile-high-dusk | main draws in cells past 64 m | p50 8 p95 20 worst
 nature-all-mobile-high-dusk | main draws past 128 m | p50 19 p95 33 worst 52 total 23815
 nature-all-mobile-high-dusk | main draws past 32 m | p50 27 p95 46 worst 62 total 32693
 nature-all-mobile-high-dusk | main draws past 64 m | p50 25 p95 43 worst 62 total 30712
-nature-all-mobile-high-dusk | main instances | p50 3723 p95 7030 worst 7783 total 5117725
-nature-all-mobile-high-dusk | main mesh draws | p50 2449 p95 4708 worst 5814 total 2741370
-nature-all-mobile-high-dusk | main triangles | p50 786684 p95 1492052 worst 1688558 total 928590958
+nature-all-mobile-high-dusk | main instances | p50 3365 p95 5887 worst 6578 total 4494638
+nature-all-mobile-high-dusk | main mesh draws | p50 2100 p95 3569 worst 4511 total 2118283
+nature-all-mobile-high-dusk | main triangles | p50 651227 p95 1153566 worst 1307256 total 741747800
 nature-all-mobile-high-dusk | main triangles in cells past 128 m | p50 0 p95 22968 worst 51576 total 6667814
 nature-all-mobile-high-dusk | main triangles in cells past 32 m | p50 18257 p95 59179 worst 84093 total 28409843
 nature-all-mobile-high-dusk | main triangles in cells past 64 m | p50 15691 p95 51555 worst 84093 total 23532653
@@ -6235,7 +6250,7 @@ nature-all-mobile-high-dusk | pipelines built on first use | not exercised
 nature-all-mobile-high-dusk | pipelines built on the frame's thread | not exercised
 nature-all-mobile-high-dusk | pipelines prewarmed | p50 135 p95 135 worst 135 total 135
 nature-all-mobile-high-dusk | pipelines rebuilt | not exercised
-nature-all-mobile-high-dusk | pipelines set | p50 28 p95 159 worst 169 total 60202
+nature-all-mobile-high-dusk | pipelines set | p50 28 p95 159 worst 169 total 60204
 nature-all-mobile-high-dusk | planar characters | p50 0 p95 1 worst 1 total 79
 nature-all-mobile-high-dusk | planar frames | p50 0 p95 1 worst 1 total 79
 nature-all-mobile-high-dusk | poses evaluated | not exercised
@@ -6374,7 +6389,7 @@ nature-all-mobile-high-dusk | texture pool bytes | p50 44366324 p95 44630028 wor
 nature-all-mobile-high-dusk | texture tail bytes | p50 19465237 p95 19530853 worst 19530853 total 23361499584
 nature-all-mobile-high-dusk | textured sprites | not exercised
 nature-all-mobile-high-dusk | textures in debt | not exercised
-nature-all-mobile-high-dusk | triangles | p50 1220534 p95 1618899 worst 1818173 total 1118938301
+nature-all-mobile-high-dusk | triangles | p50 1022859 p95 1280889 worst 1436871 total 932095143
 nature-all-mobile-high-dusk | triangles past 64 m | p50 48182 p95 115817 worst 130803 total 63199985
 nature-all-mobile-high-dusk | ui draws | not exercised
 nature-all-mobile-high-dusk | ui quads | not exercised
@@ -6444,13 +6459,13 @@ nature-all-mobile-high-dusk | zone grass chunks let go | p50 0 p95 1 worst 3 tot
 nature-all-mobile-high-dusk | zone grass chunks queued | p50 0 p95 1 worst 4 total 227
 nature-all-mobile-high-dusk | zone grass chunks sent | p50 0 p95 1 worst 3 total 152
 nature-all-mobile-high-dusk | zone grass chunks started | p50 0 p95 1 worst 4 total 227
-nature-all-mobile-high-dusk | zone grass clumps held | p50 5087 p95 12365 worst 13587 total 7248924
+nature-all-mobile-high-dusk | zone grass clumps held | p50 3814 p95 9303 worst 10234 total 5435467
 nature-all-mobile-high-dusk | zone resident kinds | p50 12 p95 12 worst 12 total 14400
-nature-all-mobile-high-dusk | zone scatter bytes held | p50 118480 p95 212608 worst 230368 total 138016928
+nature-all-mobile-high-dusk | zone scatter bytes held | p50 97968 p95 163392 worst 178976 total 109001616
 nature-all-mobile-high-dusk | zone scatter cells held | p50 255 p95 259 worst 261 total 303389
 nature-all-mobile-high-dusk | zone scatter cells sent | p50 0 p95 1 worst 4 total 319
 nature-all-mobile-high-dusk | zone scatter cells taken out | p50 0 p95 0 worst 4 total 46
-nature-all-mobile-high-dusk | zone scatter plants held | p50 7405 p95 13288 worst 14398 total 8626058
+nature-all-mobile-high-dusk | zone scatter plants held | p50 6123 p95 10212 worst 11186 total 6812601
 
 nature-all-mobile-low-dusk | adaptation passes | not exercised
 nature-all-mobile-low-dusk | ambient characters in view | not exercised
@@ -6563,6 +6578,7 @@ nature-all-mobile-low-dusk | field draws over the cap | p50 0 p95 6 worst 14 tot
 nature-all-mobile-low-dusk | field fades over the cap | not exercised
 nature-all-mobile-low-dusk | field far trees drawn | p50 0 p95 688 worst 772 total 140674
 nature-all-mobile-low-dusk | field far trees held | p50 790 p95 790 worst 790 total 931102
+nature-all-mobile-low-dusk | field grounds taken | p50 0 p95 13 worst 52 total 3126
 nature-all-mobile-low-dusk | field impostor draws | p50 1 p95 6 worst 6 total 3285
 nature-all-mobile-low-dusk | field impostors drawn | p50 2 p95 700 worst 775 total 143284
 nature-all-mobile-low-dusk | field impostors for the cap | p50 0 p95 4 worst 11 total 544
@@ -6578,9 +6594,9 @@ nature-all-mobile-low-dusk | field plants at level 3 | p50 0 p95 12 worst 27 tot
 nature-all-mobile-low-dusk | field plants cast as cards | p50 0 p95 571 worst 777 total 103184
 nature-all-mobile-low-dusk | field plants cast as proxies | not exercised
 nature-all-mobile-low-dusk | field repacks | not exercised
-nature-all-mobile-low-dusk | field resident bytes | p50 180224 p95 180224 worst 180224 total 212328448
-nature-all-mobile-low-dusk | field run tables | p50 4 p95 27 worst 34 total 8902
-nature-all-mobile-low-dusk | field runs | p50 37 p95 472 worst 579 total 126648
+nature-all-mobile-low-dusk | field resident bytes | p50 180224 p95 180224 worst 180224 total 212353024
+nature-all-mobile-low-dusk | field run tables | p50 4 p95 27 worst 34 total 8932
+nature-all-mobile-low-dusk | field runs | p50 60 p95 482 worst 589 total 142508
 nature-all-mobile-low-dusk | field spot chunks | not exercised
 nature-all-mobile-low-dusk | field spot draws | not exercised
 nature-all-mobile-low-dusk | field spot draws over the cap | not exercised
@@ -6993,6 +7009,7 @@ nature-desktop-high-dusk | field draws over the cap | not exercised
 nature-desktop-high-dusk | field fades over the cap | not exercised
 nature-desktop-high-dusk | field far trees drawn | p50 0 p95 60 worst 67 total 14831
 nature-desktop-high-dusk | field far trees held | p50 779 p95 790 worst 790 total 887919
+nature-desktop-high-dusk | field grounds taken | p50 0 p95 3 worst 76 total 2150
 nature-desktop-high-dusk | field impostor draws | p50 0 p95 6 worst 6 total 1926
 nature-desktop-high-dusk | field impostors drawn | p50 0 p95 60 worst 67 total 14831
 nature-desktop-high-dusk | field impostors for the cap | not exercised
@@ -7009,8 +7026,8 @@ nature-desktop-high-dusk | field plants cast as cards | not exercised
 nature-desktop-high-dusk | field plants cast as proxies | p50 0 p95 0 worst 2 total 11
 nature-desktop-high-dusk | field repacks | not exercised
 nature-desktop-high-dusk | field resident bytes | p50 532480 p95 532480 worst 532480 total 607027200
-nature-desktop-high-dusk | field run tables | p50 4 p95 9 worst 10 total 5428
-nature-desktop-high-dusk | field runs | p50 97 p95 112 worst 119 total 106320
+nature-desktop-high-dusk | field run tables | p50 4 p95 9 worst 10 total 5431
+nature-desktop-high-dusk | field runs | p50 165 p95 177 worst 188 total 177521
 nature-desktop-high-dusk | field spot chunks | not exercised
 nature-desktop-high-dusk | field spot draws | not exercised
 nature-desktop-high-dusk | field spot draws over the cap | not exercised
@@ -7423,6 +7440,7 @@ nature-desktop-low-dusk | field draws over the cap | not exercised
 nature-desktop-low-dusk | field fades over the cap | not exercised
 nature-desktop-low-dusk | field far trees drawn | p50 0 p95 60 worst 67 total 14831
 nature-desktop-low-dusk | field far trees held | p50 779 p95 790 worst 790 total 887919
+nature-desktop-low-dusk | field grounds taken | p50 0 p95 2 worst 74 total 1417
 nature-desktop-low-dusk | field impostor draws | p50 0 p95 6 worst 6 total 1926
 nature-desktop-low-dusk | field impostors drawn | p50 0 p95 60 worst 67 total 14831
 nature-desktop-low-dusk | field impostors for the cap | not exercised
@@ -7438,9 +7456,9 @@ nature-desktop-low-dusk | field plants at level 3 | not exercised
 nature-desktop-low-dusk | field plants cast as cards | not exercised
 nature-desktop-low-dusk | field plants cast as proxies | not exercised
 nature-desktop-low-dusk | field repacks | p50 0 p95 0 worst 1 total 1
-nature-desktop-low-dusk | field resident bytes | p50 530432 p95 530432 worst 530432 total 520019968
-nature-desktop-low-dusk | field run tables | p50 4 p95 9 worst 10 total 5353
-nature-desktop-low-dusk | field runs | p50 67 p95 86 worst 95 total 74886
+nature-desktop-low-dusk | field resident bytes | p50 532480 p95 532480 worst 532480 total 522354688
+nature-desktop-low-dusk | field run tables | p50 4 p95 9 worst 10 total 5357
+nature-desktop-low-dusk | field runs | p50 119 p95 139 worst 155 total 129396
 nature-desktop-low-dusk | field spot chunks | not exercised
 nature-desktop-low-dusk | field spot draws | not exercised
 nature-desktop-low-dusk | field spot draws over the cap | not exercised
@@ -7820,8 +7838,8 @@ nature-mobile-high-dusk | culled by view | p50 138 p95 154 worst 156 total 15478
 nature-mobile-high-dusk | culled past outline cutoff | not exercised
 nature-mobile-high-dusk | dark fog volumes drawn | p50 0 p95 1 worst 1 total 170
 nature-mobile-high-dusk | decals drawn | not exercised
-nature-mobile-high-dusk | draw calls | p50 110 p95 133 worst 148 total 127590
-nature-mobile-high-dusk | draw instances | p50 5886 p95 6712 worst 7063 total 6711565
+nature-mobile-high-dusk | draw calls | p50 110 p95 133 worst 148 total 127586
+nature-mobile-high-dusk | draw instances | p50 5056 p95 5633 worst 5940 total 5766544
 nature-mobile-high-dusk | draws past 64 m | p50 35 p95 53 worst 68 total 40816
 nature-mobile-high-dusk | draws proxies stood in for | not exercised
 nature-mobile-high-dusk | draws untested for unseen | not exercised
@@ -7844,33 +7862,34 @@ nature-mobile-high-dusk | field cascades restaled | not exercised
 nature-mobile-high-dusk | field caster chunks | not exercised
 nature-mobile-high-dusk | field caster draws | not exercised
 nature-mobile-high-dusk | field caster draws over the cap | not exercised
-nature-mobile-high-dusk | field chunks culled | p50 799 p95 849 worst 874 total 904685
-nature-mobile-high-dusk | field chunks drawn | p50 138 p95 159 worst 168 total 150116
+nature-mobile-high-dusk | field chunks culled | p50 797 p95 846 worst 872 total 901788
+nature-mobile-high-dusk | field chunks drawn | p50 134 p95 155 worst 165 total 145044
 nature-mobile-high-dusk | field chunks fading | not exercised
-nature-mobile-high-dusk | field chunks lit again | p50 0 p95 2 worst 143 total 2890
-nature-mobile-high-dusk | field draws | p50 6 p95 12 worst 12 total 8410
+nature-mobile-high-dusk | field chunks lit again | p50 0 p95 2 worst 136 total 2813
+nature-mobile-high-dusk | field draws | p50 6 p95 12 worst 12 total 8406
 nature-mobile-high-dusk | field draws over the cap | not exercised
 nature-mobile-high-dusk | field fades over the cap | not exercised
 nature-mobile-high-dusk | field far trees drawn | p50 0 p95 60 worst 67 total 14831
 nature-mobile-high-dusk | field far trees held | p50 790 p95 790 worst 790 total 900600
+nature-mobile-high-dusk | field grounds taken | p50 0 p95 2 worst 68 total 1402
 nature-mobile-high-dusk | field impostor draws | p50 0 p95 6 worst 6 total 1926
 nature-mobile-high-dusk | field impostors drawn | p50 0 p95 60 worst 67 total 14831
 nature-mobile-high-dusk | field impostors for the cap | not exercised
-nature-mobile-high-dusk | field light lists | p50 3 p95 4 worst 6 total 3061
+nature-mobile-high-dusk | field light lists | p50 3 p95 4 worst 6 total 3052
 nature-mobile-high-dusk | field light lists over room | not exercised
-nature-mobile-high-dusk | field plant bytes uploaded | p50 0 p95 0 worst 18752 total 155552
-nature-mobile-high-dusk | field plant hole bytes | p50 34352 p95 58304 worst 79360 total 39198816
-nature-mobile-high-dusk | field plant writes | p50 0 p95 0 worst 2 total 32
-nature-mobile-high-dusk | field plants at level 0 | p50 2644 p95 3312 worst 3602 total 3039787
+nature-mobile-high-dusk | field plant bytes uploaded | p50 0 p95 0 worst 14032 total 117456
+nature-mobile-high-dusk | field plant hole bytes | p50 25248 p95 44912 worst 62128 total 28915856
+nature-mobile-high-dusk | field plant writes | p50 0 p95 0 worst 4 total 34
+nature-mobile-high-dusk | field plants at level 0 | p50 1968 p95 2429 worst 2678 total 2254243
 nature-mobile-high-dusk | field plants at level 1 | not exercised
 nature-mobile-high-dusk | field plants at level 2 | not exercised
 nature-mobile-high-dusk | field plants at level 3 | not exercised
 nature-mobile-high-dusk | field plants cast as cards | not exercised
 nature-mobile-high-dusk | field plants cast as proxies | not exercised
 nature-mobile-high-dusk | field repacks | not exercised
-nature-mobile-high-dusk | field resident bytes | p50 268288 p95 268288 worst 268288 total 305586176
-nature-mobile-high-dusk | field run tables | p50 4 p95 9 worst 10 total 5306
-nature-mobile-high-dusk | field runs | p50 79 p95 100 worst 108 total 86358
+nature-mobile-high-dusk | field resident bytes | p50 270336 p95 270336 worst 270336 total 295337984
+nature-mobile-high-dusk | field run tables | p50 4 p95 9 worst 10 total 5322
+nature-mobile-high-dusk | field runs | p50 109 p95 130 worst 140 total 119096
 nature-mobile-high-dusk | field spot chunks | not exercised
 nature-mobile-high-dusk | field spot draws | not exercised
 nature-mobile-high-dusk | field spot draws over the cap | not exercised
@@ -7922,12 +7941,12 @@ nature-mobile-high-dusk | lightning flash | not exercised
 nature-mobile-high-dusk | lights | p50 4 p95 5 worst 5 total 4229
 nature-mobile-high-dusk | lights dropped | not exercised
 nature-mobile-high-dusk | lights lifting darkness | not exercised
-nature-mobile-high-dusk | lod0 draws | p50 3276 p95 4129 worst 4526 total 3719631
+nature-mobile-high-dusk | lod0 draws | p50 2444 p95 3073 worst 3359 total 2774610
 nature-mobile-high-dusk | lod1+ draws | p50 0 p95 60 worst 67 total 14831
 nature-mobile-high-dusk | longest run | p50 2 p95 12 worst 12 total 3657
 nature-mobile-high-dusk | main character triangles | p50 42208 p95 42208 worst 42208 total 48117120
 nature-mobile-high-dusk | main control map draws | p50 2 p95 2 worst 2 total 2280
-nature-mobile-high-dusk | main draws | p50 79 p95 90 worst 92 total 90985
+nature-mobile-high-dusk | main draws | p50 79 p95 90 worst 92 total 90981
 nature-mobile-high-dusk | main draws above level 0 | p50 0 p95 60 worst 67 total 14831
 nature-mobile-high-dusk | main draws in cells past 128 m | p50 4 p95 12 worst 22 total 4563
 nature-mobile-high-dusk | main draws in cells past 32 m | p50 18 p95 33 worst 43 total 21864
@@ -7935,9 +7954,9 @@ nature-mobile-high-dusk | main draws in cells past 64 m | p50 14 p95 29 worst 37
 nature-mobile-high-dusk | main draws past 128 m | p50 20 p95 30 worst 36 total 23788
 nature-mobile-high-dusk | main draws past 32 m | p50 33 p95 46 worst 54 total 39331
 nature-mobile-high-dusk | main draws past 64 m | p50 30 p95 43 worst 50 total 35758
-nature-mobile-high-dusk | main instances | p50 5794 p95 6604 worst 6928 total 6601824
-nature-mobile-high-dusk | main mesh draws | p50 3268 p95 4107 worst 4509 total 3709437
-nature-mobile-high-dusk | main triangles | p50 1116655 p95 1326161 worst 1420240 total 1275366849
+nature-mobile-high-dusk | main instances | p50 4960 p95 5549 worst 5770 total 5656803
+nature-mobile-high-dusk | main mesh draws | p50 2443 p95 3049 worst 3344 total 2764416
+nature-mobile-high-dusk | main triangles | p50 874250 p95 1017078 worst 1098633 total 995397312
 nature-mobile-high-dusk | main triangles in cells past 128 m | p50 7493 p95 29165 worst 35509 total 10080969
 nature-mobile-high-dusk | main triangles in cells past 32 m | p50 33625 p95 61494 worst 75633 total 41270925
 nature-mobile-high-dusk | main triangles in cells past 64 m | p50 28265 p95 59736 worst 75633 total 34092193
@@ -7955,7 +7974,7 @@ nature-mobile-high-dusk | pipelines built on first use | not exercised
 nature-mobile-high-dusk | pipelines built on the frame's thread | not exercised
 nature-mobile-high-dusk | pipelines prewarmed | p50 135 p95 135 worst 135 total 135
 nature-mobile-high-dusk | pipelines rebuilt | not exercised
-nature-mobile-high-dusk | pipelines set | p50 26 p95 30 worst 32 total 30365
+nature-mobile-high-dusk | pipelines set | p50 26 p95 30 worst 32 total 30364
 nature-mobile-high-dusk | planar characters | not exercised
 nature-mobile-high-dusk | planar frames | not exercised
 nature-mobile-high-dusk | poses evaluated | not exercised
@@ -8094,7 +8113,7 @@ nature-mobile-high-dusk | texture pool bytes | p50 43586924 p95 43586924 worst 4
 nature-mobile-high-dusk | texture tail bytes | p50 19279365 p95 19279365 worst 19279365 total 21978476100
 nature-mobile-high-dusk | textured sprites | not exercised
 nature-mobile-high-dusk | textures in debt | not exercised
-nature-mobile-high-dusk | triangles | p50 1166820 p95 1369779 worst 1481439 total 1330096893
+nature-mobile-high-dusk | triangles | p50 920982 p95 1068151 worst 1161158 total 1050127356
 nature-mobile-high-dusk | triangles past 64 m | p50 46722 p95 87277 worst 124443 total 56884498
 nature-mobile-high-dusk | ui draws | not exercised
 nature-mobile-high-dusk | ui quads | not exercised
@@ -8164,13 +8183,13 @@ nature-mobile-high-dusk | zone grass chunks let go | p50 0 p95 0 worst 2 total 3
 nature-mobile-high-dusk | zone grass chunks queued | p50 0 p95 0 worst 2 total 40
 nature-mobile-high-dusk | zone grass chunks sent | p50 0 p95 0 worst 4 total 34
 nature-mobile-high-dusk | zone grass chunks started | p50 0 p95 0 worst 2 total 40
-nature-mobile-high-dusk | zone grass clumps held | p50 9861 p95 11557 worst 12704 total 11179458
+nature-mobile-high-dusk | zone grass clumps held | p50 7394 p95 8653 worst 9499 total 8393306
 nature-mobile-high-dusk | zone resident kinds | p50 12 p95 12 worst 12 total 13680
-nature-mobile-high-dusk | zone scatter bytes held | p50 170416 p95 197552 worst 215904 total 193280928
+nature-mobile-high-dusk | zone scatter bytes held | p50 130944 p95 151088 worst 164624 total 148702496
 nature-mobile-high-dusk | zone scatter cells held | p50 256 p95 259 worst 260 total 291994
 nature-mobile-high-dusk | zone scatter cells sent | p50 0 p95 1 worst 2 total 73
 nature-mobile-high-dusk | zone scatter cells taken out | p50 0 p95 0 worst 2 total 9
-nature-mobile-high-dusk | zone scatter plants held | p50 10651 p95 12347 worst 13494 total 12080058
+nature-mobile-high-dusk | zone scatter plants held | p50 8184 p95 9443 worst 10289 total 9293906
 
 nature-mobile-low-dusk | adaptation passes | not exercised
 nature-mobile-low-dusk | ambient characters in view | not exercised
@@ -8283,6 +8302,7 @@ nature-mobile-low-dusk | field draws over the cap | not exercised
 nature-mobile-low-dusk | field fades over the cap | not exercised
 nature-mobile-low-dusk | field far trees drawn | p50 0 p95 60 worst 67 total 14817
 nature-mobile-low-dusk | field far trees held | p50 790 p95 790 worst 790 total 900600
+nature-mobile-low-dusk | field grounds taken | p50 0 p95 2 worst 44 total 1038
 nature-mobile-low-dusk | field impostor draws | p50 0 p95 6 worst 6 total 1925
 nature-mobile-low-dusk | field impostors drawn | p50 0 p95 60 worst 67 total 14817
 nature-mobile-low-dusk | field impostors for the cap | not exercised
@@ -8300,7 +8320,7 @@ nature-mobile-low-dusk | field plants cast as proxies | not exercised
 nature-mobile-low-dusk | field repacks | p50 0 p95 0 worst 1 total 1
 nature-mobile-low-dusk | field resident bytes | p50 137216 p95 137216 worst 137216 total 136306688
 nature-mobile-low-dusk | field run tables | p50 4 p95 9 worst 10 total 5263
-nature-mobile-low-dusk | field runs | p50 40 p95 59 worst 73 total 46267
+nature-mobile-low-dusk | field runs | p50 57 p95 77 worst 90 total 64100
 nature-mobile-low-dusk | field spot chunks | not exercised
 nature-mobile-low-dusk | field spot draws | not exercised
 nature-mobile-low-dusk | field spot draws over the cap | not exercised
@@ -8713,6 +8733,7 @@ nature-moon-desktop-high-night | field draws over the cap | not exercised
 nature-moon-desktop-high-night | field fades over the cap | not exercised
 nature-moon-desktop-high-night | field far trees drawn | p50 26 p95 63 worst 67 total 13873
 nature-moon-desktop-high-night | field far trees held | p50 767 p95 776 worst 779 total 417397
+nature-moon-desktop-high-night | field grounds taken | p50 0 p95 3 worst 71 total 1036
 nature-moon-desktop-high-night | field impostor draws | p50 4 p95 6 worst 6 total 1773
 nature-moon-desktop-high-night | field impostors drawn | p50 26 p95 63 worst 67 total 13873
 nature-moon-desktop-high-night | field impostors for the cap | not exercised
@@ -8730,7 +8751,7 @@ nature-moon-desktop-high-night | field plants cast as proxies | p50 0 p95 0 wors
 nature-moon-desktop-high-night | field repacks | not exercised
 nature-moon-desktop-high-night | field resident bytes | p50 532480 p95 532480 worst 532480 total 289136640
 nature-moon-desktop-high-night | field run tables | p50 6 p95 9 worst 10 total 3171
-nature-moon-desktop-high-night | field runs | p50 101 p95 113 worst 118 total 54813
+nature-moon-desktop-high-night | field runs | p50 167 p95 178 worst 186 total 90483
 nature-moon-desktop-high-night | field spot chunks | not exercised
 nature-moon-desktop-high-night | field spot draws | not exercised
 nature-moon-desktop-high-night | field spot draws over the cap | not exercised
@@ -9143,6 +9164,7 @@ nature-moon-desktop-low-night | field draws over the cap | not exercised
 nature-moon-desktop-low-night | field fades over the cap | not exercised
 nature-moon-desktop-low-night | field far trees drawn | p50 26 p95 63 worst 67 total 13873
 nature-moon-desktop-low-night | field far trees held | p50 767 p95 776 worst 779 total 417397
+nature-moon-desktop-low-night | field grounds taken | p50 0 p95 2 worst 74 total 799
 nature-moon-desktop-low-night | field impostor draws | p50 4 p95 6 worst 6 total 1773
 nature-moon-desktop-low-night | field impostors drawn | p50 26 p95 63 worst 67 total 13873
 nature-moon-desktop-low-night | field impostors for the cap | not exercised
@@ -9158,9 +9180,9 @@ nature-moon-desktop-low-night | field plants at level 3 | not exercised
 nature-moon-desktop-low-night | field plants cast as cards | not exercised
 nature-moon-desktop-low-night | field plants cast as proxies | not exercised
 nature-moon-desktop-low-night | field repacks | p50 0 p95 0 worst 1 total 1
-nature-moon-desktop-low-night | field resident bytes | p50 268288 p95 530432 worst 530432 total 203352064
+nature-moon-desktop-low-night | field resident bytes | p50 270336 p95 532480 worst 532480 total 204464128
 nature-moon-desktop-low-night | field run tables | p50 6 p95 9 worst 10 total 3171
-nature-moon-desktop-low-night | field runs | p50 73 p95 87 worst 94 total 39794
+nature-moon-desktop-low-night | field runs | p50 123 p95 141 worst 154 total 67539
 nature-moon-desktop-low-night | field spot chunks | not exercised
 nature-moon-desktop-low-night | field spot draws | not exercised
 nature-moon-desktop-low-night | field spot draws over the cap | not exercised
@@ -9541,7 +9563,7 @@ nature-moon-mobile-high-night | culled past outline cutoff | not exercised
 nature-moon-mobile-high-night | dark fog volumes drawn | not exercised
 nature-moon-mobile-high-night | decals drawn | not exercised
 nature-moon-mobile-high-night | draw calls | p50 168 p95 192 worst 209 total 91937
-nature-moon-mobile-high-night | draw instances | p50 7861 p95 8833 worst 9599 total 4260591
+nature-moon-mobile-high-night | draw instances | p50 6181 p95 6890 worst 7420 total 3355739
 nature-moon-mobile-high-night | draws past 64 m | p50 64 p95 94 worst 115 total 36903
 nature-moon-mobile-high-night | draws proxies stood in for | not exercised
 nature-moon-mobile-high-night | draws untested for unseen | not exercised
@@ -9564,33 +9586,34 @@ nature-moon-mobile-high-night | field cascades restaled | not exercised
 nature-moon-mobile-high-night | field caster chunks | not exercised
 nature-moon-mobile-high-night | field caster draws | not exercised
 nature-moon-mobile-high-night | field caster draws over the cap | not exercised
-nature-moon-mobile-high-night | field chunks culled | p50 788 p95 839 worst 875 total 428125
-nature-moon-mobile-high-night | field chunks drawn | p50 143 p95 160 worst 168 total 78191
+nature-moon-mobile-high-night | field chunks culled | p50 784 p95 838 worst 874 total 426694
+nature-moon-mobile-high-night | field chunks drawn | p50 139 p95 155 worst 165 total 75573
 nature-moon-mobile-high-night | field chunks fading | not exercised
-nature-moon-mobile-high-night | field chunks lit again | p50 0 p95 2 worst 136 total 1388
+nature-moon-mobile-high-night | field chunks lit again | p50 0 p95 2 worst 130 total 1351
 nature-moon-mobile-high-night | field draws | p50 10 p95 12 worst 12 total 5031
 nature-moon-mobile-high-night | field draws over the cap | not exercised
 nature-moon-mobile-high-night | field fades over the cap | not exercised
 nature-moon-mobile-high-night | field far trees drawn | p50 26 p95 63 worst 67 total 13873
 nature-moon-mobile-high-night | field far trees held | p50 790 p95 790 worst 790 total 428970
+nature-moon-mobile-high-night | field grounds taken | p50 0 p95 2 worst 68 total 675
 nature-moon-mobile-high-night | field impostor draws | p50 4 p95 6 worst 6 total 1773
 nature-moon-mobile-high-night | field impostors drawn | p50 26 p95 63 worst 67 total 13873
 nature-moon-mobile-high-night | field impostors for the cap | not exercised
-nature-moon-mobile-high-night | field light lists | p50 3 p95 3 worst 3 total 1460
+nature-moon-mobile-high-night | field light lists | p50 3 p95 3 worst 3 total 1458
 nature-moon-mobile-high-night | field light lists over room | not exercised
-nature-moon-mobile-high-night | field plant bytes uploaded | p50 0 p95 0 worst 18752 total 80688
-nature-moon-mobile-high-night | field plant hole bytes | p50 26928 p95 46624 worst 58272 total 14258928
-nature-moon-mobile-high-night | field plant writes | p50 0 p95 0 worst 2 total 16
-nature-moon-mobile-high-night | field plants at level 0 | p50 2653 p95 3122 worst 3436 total 1445213
+nature-moon-mobile-high-night | field plant bytes uploaded | p50 0 p95 0 worst 14032 total 61056
+nature-moon-mobile-high-night | field plant hole bytes | p50 19872 p95 36304 worst 44912 total 10949888
+nature-moon-mobile-high-night | field plant writes | p50 0 p95 0 worst 4 total 18
+nature-moon-mobile-high-night | field plants at level 0 | p50 1971 p95 2310 worst 2530 total 1072497
 nature-moon-mobile-high-night | field plants at level 1 | not exercised
 nature-moon-mobile-high-night | field plants at level 2 | not exercised
 nature-moon-mobile-high-night | field plants at level 3 | not exercised
 nature-moon-mobile-high-night | field plants cast as cards | not exercised
 nature-moon-mobile-high-night | field plants cast as proxies | not exercised
 nature-moon-mobile-high-night | field repacks | not exercised
-nature-moon-mobile-high-night | field resident bytes | p50 268288 p95 268288 worst 268288 total 145418240
+nature-moon-mobile-high-night | field resident bytes | p50 270336 p95 270336 worst 270336 total 133947392
 nature-moon-mobile-high-night | field run tables | p50 6 p95 9 worst 10 total 3171
-nature-moon-mobile-high-night | field runs | p50 84 p95 100 worst 104 total 45493
+nature-moon-mobile-high-night | field runs | p50 114 p95 132 worst 143 total 62106
 nature-moon-mobile-high-night | field spot chunks | not exercised
 nature-moon-mobile-high-night | field spot draws | not exercised
 nature-moon-mobile-high-night | field spot draws over the cap | not exercised
@@ -9642,7 +9665,7 @@ nature-moon-mobile-high-night | lightning flash | p50 0 p95 0 worst 1 total 5
 nature-moon-mobile-high-night | lights | p50 4 p95 5 worst 5 total 2282
 nature-moon-mobile-high-night | lights dropped | not exercised
 nature-moon-mobile-high-night | lights lifting darkness | not exercised
-nature-moon-mobile-high-night | lod0 draws | p50 6520 p95 7597 worst 8357 total 3541750
+nature-moon-mobile-high-night | lod0 draws | p50 4854 p95 5635 worst 6189 total 2636898
 nature-moon-mobile-high-night | lod1+ draws | p50 26 p95 63 worst 67 total 13873
 nature-moon-mobile-high-night | longest run | p50 2 p95 3 worst 3 total 1150
 nature-moon-mobile-high-night | main character triangles | p50 42208 p95 42208 worst 42208 total 22918944
@@ -9655,9 +9678,9 @@ nature-moon-mobile-high-night | main draws in cells past 64 m | p50 15 p95 27 wo
 nature-moon-mobile-high-night | main draws past 128 m | p50 21 p95 30 worst 36 total 11854
 nature-moon-mobile-high-night | main draws past 32 m | p50 34 p95 45 worst 47 total 19120
 nature-moon-mobile-high-night | main draws past 64 m | p50 31 p95 43 worst 47 total 17441
-nature-moon-mobile-high-night | main instances | p50 4182 p95 4625 worst 4982 total 2264652
-nature-moon-mobile-high-night | main mesh draws | p50 3291 p95 3806 worst 4186 total 1783569
-nature-moon-mobile-high-night | main triangles | p50 1128491 p95 1263948 worst 1390762 total 608449109
+nature-moon-mobile-high-night | main instances | p50 3341 p95 3660 worst 3898 total 1812226
+nature-moon-mobile-high-night | main mesh draws | p50 2451 p95 2825 worst 3102 total 1331143
+nature-moon-mobile-high-night | main triangles | p50 883910 p95 976499 worst 1064011 total 476450503
 nature-moon-mobile-high-night | main triangles in cells past 128 m | p50 7493 p95 29539 worst 35509 total 4976747
 nature-moon-mobile-high-night | main triangles in cells past 32 m | p50 39959 p95 68543 worst 75633 total 23034583
 nature-moon-mobile-high-night | main triangles in cells past 64 m | p50 33625 p95 65242 worst 75633 total 19310158
@@ -9675,7 +9698,7 @@ nature-moon-mobile-high-night | pipelines built on first use | not exercised
 nature-moon-mobile-high-night | pipelines built on the frame's thread | not exercised
 nature-moon-mobile-high-night | pipelines prewarmed | p50 154 p95 154 worst 154 total 154
 nature-moon-mobile-high-night | pipelines rebuilt | not exercised
-nature-moon-mobile-high-night | pipelines set | p50 37 p95 40 worst 41 total 19897
+nature-moon-mobile-high-night | pipelines set | p50 37 p95 40 worst 41 total 19903
 nature-moon-mobile-high-night | planar characters | not exercised
 nature-moon-mobile-high-night | planar frames | not exercised
 nature-moon-mobile-high-night | poses evaluated | not exercised
@@ -9814,7 +9837,7 @@ nature-moon-mobile-high-night | texture pool bytes | p50 43586924 p95 43586924 w
 nature-moon-mobile-high-night | texture tail bytes | p50 19279365 p95 19279365 worst 19279365 total 10468695195
 nature-moon-mobile-high-night | textured sprites | not exercised
 nature-moon-mobile-high-night | textures in debt | not exercised
-nature-moon-mobile-high-night | triangles | p50 2254035 p95 2543061 worst 2812733 total 1213139321
+nature-moon-mobile-high-night | triangles | p50 1770740 p95 1961933 worst 2151685 total 949142109
 nature-moon-mobile-high-night | triangles past 64 m | p50 96628 p95 158830 worst 207437 total 55063736
 nature-moon-mobile-high-night | ui draws | not exercised
 nature-moon-mobile-high-night | ui quads | not exercised
@@ -9884,13 +9907,13 @@ nature-moon-mobile-high-night | zone grass chunks let go | p50 0 p95 0 worst 2 t
 nature-moon-mobile-high-night | zone grass chunks queued | p50 0 p95 0 worst 1 total 18
 nature-moon-mobile-high-night | zone grass chunks sent | p50 0 p95 0 worst 4 total 18
 nature-moon-mobile-high-night | zone grass chunks started | p50 0 p95 0 worst 1 total 18
-nature-moon-mobile-high-night | zone grass clumps held | p50 9488 p95 11029 worst 11863 total 5142446
+nature-moon-mobile-high-night | zone grass clumps held | p50 7131 p95 8232 worst 8880 total 3858801
 nature-moon-mobile-high-night | zone resident kinds | p50 12 p95 12 worst 12 total 6516
-nature-moon-mobile-high-night | zone scatter bytes held | p50 164448 p95 189104 worst 202448 total 89142656
+nature-moon-mobile-high-night | zone scatter bytes held | p50 126736 p95 144352 worst 154720 total 68604336
 nature-moon-mobile-high-night | zone scatter cells held | p50 256 p95 259 worst 260 total 138616
 nature-moon-mobile-high-night | zone scatter cells sent | p50 0 p95 1 worst 2 total 33
 nature-moon-mobile-high-night | zone scatter cells taken out | p50 0 p95 0 worst 2 total 6
-nature-moon-mobile-high-night | zone scatter plants held | p50 10278 p95 11819 worst 12653 total 5571416
+nature-moon-mobile-high-night | zone scatter plants held | p50 7921 p95 9022 worst 9670 total 4287771
 
 nature-moon-mobile-low-night | adaptation passes | not exercised
 nature-moon-mobile-low-night | ambient characters in view | not exercised
@@ -10003,6 +10026,7 @@ nature-moon-mobile-low-night | field draws over the cap | not exercised
 nature-moon-mobile-low-night | field fades over the cap | not exercised
 nature-moon-mobile-low-night | field far trees drawn | p50 26 p95 63 worst 67 total 13873
 nature-moon-mobile-low-night | field far trees held | p50 790 p95 790 worst 790 total 428970
+nature-moon-mobile-low-night | field grounds taken | p50 0 p95 1 worst 43 total 497
 nature-moon-mobile-low-night | field impostor draws | p50 4 p95 6 worst 6 total 1773
 nature-moon-mobile-low-night | field impostors drawn | p50 26 p95 63 worst 67 total 13873
 nature-moon-mobile-low-night | field impostors for the cap | not exercised
@@ -10020,7 +10044,7 @@ nature-moon-mobile-low-night | field plants cast as proxies | not exercised
 nature-moon-mobile-low-night | field repacks | p50 0 p95 0 worst 1 total 1
 nature-moon-mobile-low-night | field resident bytes | p50 71680 p95 137216 worst 137216 total 54388736
 nature-moon-mobile-low-night | field run tables | p50 6 p95 9 worst 10 total 3171
-nature-moon-mobile-low-night | field runs | p50 47 p95 62 worst 73 total 25351
+nature-moon-mobile-low-night | field runs | p50 63 p95 79 worst 88 total 34460
 nature-moon-mobile-low-night | field spot chunks | not exercised
 nature-moon-mobile-low-night | field spot draws | not exercised
 nature-moon-mobile-low-night | field spot draws over the cap | not exercised

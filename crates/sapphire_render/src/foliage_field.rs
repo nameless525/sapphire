@@ -190,6 +190,7 @@ use crate::shadows::plan::FieldCasters;
 use crate::shadows::spots::{Signature, SpotFit};
 use crate::shadows::{MAX_CASCADES, MAX_SPOT_SHADOWS};
 use crate::snow_press::PressInputs;
+use crate::terrain::TerrainFrame;
 use crate::view_cull::{Frustum, PAD_PIXELS};
 use crate::wind::WindBuffer;
 use crate::{CharacterInstance, MaterialHandle, MeshHandle, WindField};
@@ -762,6 +763,9 @@ pub struct FieldStats {
     /// The run tables written over every view (M6 W28e, [`FieldVertex::runs`]): one for each draw's group of runs
     /// with a table (three runs or more), which its draws share.
     pub run_tables: u32,
+    /// Ring grass chunks whose ground colour the main view took from the terrain this frame (M6 G4d): each chunk
+    /// once a terrain's turn, so 0 on most frames.
+    pub grounds_taken: u32,
     /// The CPU time culling and listing took this frame.
     pub cull_time: Duration,
 }
@@ -835,7 +839,8 @@ const _: () = assert!(size_of::<FieldDrawBlock>() == 80);
 /// A run of the plant buffer in a draw: its first plant, how many of the draw's plants come before
 /// it, the light list its plants take on the per-object path (M6 G2d; 0 on the clustered path), and
 /// the share of their sink its trees take at the last mesh level (M6 W16d, [`FieldLists::sink_ramp`]; an `f32`'s
-/// bits, 0 for every other run), as `foliage.wgsl` reads a `vec4<u32>`.
+/// bits), or a ring grass run's ground in the main view (M6 G4d, [`ground_word`]), 0 for every other run, as
+/// `foliage.wgsl` reads a `vec4<u32>`. Chunks join a run only with the same last word.
 type Run = [u32; 4];
 
 /// A placed chunk.
@@ -866,6 +871,10 @@ struct Chunk {
     /// Its plants' worst sink byte (M6 W28e, [`worst_sink`]), which grows its listing box down in the main view by
     /// [`deepest_sink`] ([`listing_box`]).
     sink: u8,
+    /// A ring grass chunk's ground word (M6 G4d, [`ground_word`]), taken from the terrain at its turn `ground_turn`
+    /// ([`FieldFrameInputs::ground`]); 0 until taken.
+    ground: u32,
+    ground_turn: u32,
 }
 
 /// What the cascades' maps hold of a chunk, as each was last drawn (M6 W28c), as the shadow plan's
@@ -989,6 +998,9 @@ struct Listed {
     near: u32,
     /// Its light list's index in the list buffer, on the per-object path (M6 G2d).
     list: u32,
+    /// Its chunk's ground word in the main view (M6 G4d, [`ground_word`]): a ring grass chunk's, where the tier draws
+    /// the ring's edge over terrain; 0 for every other.
+    ground: u32,
 }
 
 /// A kind's chunks at a level in a view's list, drawn together: its level, its nearest chunk's
@@ -1025,9 +1037,10 @@ pub(crate) struct FieldFrameInputs<'a> {
     /// Foliage's material blocks and the wind, which the field's group 2 binds.
     pub foliage_materials: &'a wgpu::Buffer,
     pub wind: &'a wgpu::Buffer,
-    /// The ground the grass ring's edge reads (M6 G4b): the zone's terrain's, else none, and the field binds its
-    /// stand-ins.
-    pub ground: Option<FieldGround<'a>>,
+    /// The ground the grass ring's edge takes its colour from (M6 G4d): the zone's terrain and its turn, which moves
+    /// whenever the renderer is given terrain or tiles again, so a ring grass chunk takes its ground once a turn
+    /// ([`TerrainFrame::ground_color`]); none where the zone has no terrain, whose grass keeps its own colour.
+    pub ground: Option<(&'a TerrainFrame, u32)>,
     /// The frame draws foliage weathered (M6 G4, [`Pipelines::foliage_weathered`]).
     pub weathered: bool,
     /// The terrain's coarsest grid a metre of distance from the eye (M6 W16d,
@@ -1036,66 +1049,13 @@ pub(crate) struct FieldFrameInputs<'a> {
     pub sink_grid: f32,
 }
 
-/// What the grass ring's edge reads of the ground (M6 G4b, `foliage.wgsl`'s `field_edge`), bound in the field's
-/// group 2 at 11 to 13: terrain's coarse map, its layers' albedo array and its draw's uniforms
-/// ([`TerrainGpu::ground`](crate::terrain::TerrainGpu::ground)).
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct FieldGround<'a> {
-    pub coarse: &'a wgpu::TextureView,
-    pub albedo: &'a wgpu::TextureView,
-    pub uniforms: &'a wgpu::Buffer,
-}
-
-/// The bytes of terrain's uniforms the grass ring's edge reads (`foliage.wgsl`'s `FieldGround`, M6 G4b): its
-/// terrain's placement, its sizes and cells, its slots, its tiling and the look's layer colours, and past the rest
-/// of the look the layers' stand-in colours (line 47's re-review), so all of them.
-pub(crate) const GROUND_BYTES: usize = 624;
-
-/// The field's stand-ins for the ground where the zone has no terrain (M6 G4b): a texel of coarse map, a texel of
-/// albedo and zeroed uniforms, whose table of no layers `field_edge` reads as no ground. Made once, 636 bytes.
-struct GroundStandIn {
-    coarse: wgpu::TextureView,
-    albedo: wgpu::TextureView,
-    uniforms: wgpu::Buffer,
-}
-
-impl GroundStandIn {
-    fn new(device: &wgpu::Device) -> Self {
-        let texel = |label, format, dimension| {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
-            texture.create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(dimension),
-                ..Default::default()
-            })
-        };
-        Self {
-            coarse: texel(
-                "foliage field ground",
-                wgpu::TextureFormat::Rgba16Uint,
-                wgpu::TextureViewDimension::D2,
-            ),
-            albedo: texel(
-                "foliage field ground albedo",
-                wgpu::TextureFormat::Rgba8UnormSrgb,
-                wgpu::TextureViewDimension::D2Array,
-            ),
-            uniforms: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("foliage field ground"),
-                size: GROUND_BYTES as u64,
-                usage: wgpu::BufferUsages::UNIFORM,
-                mapped_at_creation: false,
-            }),
-        }
-    }
+/// A ring grass chunk's ground word (M6 G4d), the last of its runs' words (`foliage.wgsl`'s `field_edge`): the
+/// ground's linear `color` as its square root (for the darks' precision) in RGB, eight bits each, and 255 in A, which
+/// says the run has a ground; 0 says none.
+#[must_use]
+pub fn ground_word(color: [f32; 3]) -> u32 {
+    let byte = |channel: f32| (channel.max(0.0).sqrt().min(1.0) * 255.0).round() as u8;
+    u32::from_le_bytes([byte(color[0]), byte(color[1]), byte(color[2]), 255])
 }
 
 /// What a frame's trail (M6 W15b) needs from the renderer's packet.
@@ -1244,12 +1204,9 @@ struct FieldGpu {
     /// Bytes between two draw blocks: the device's uniform offset alignment.
     block_stride: u64,
     group: Option<wgpu::BindGroup>,
-    /// The renderer's buffers the group binds (foliage's material blocks and the wind), the trail's generation and
-    /// the ground's uniforms (M6 G4b, none for the stand-ins): it is made again when one is replaced, as when one of
-    /// the field's own is.
-    bound: Option<(wgpu::Buffer, wgpu::Buffer, u64, Option<wgpu::Buffer>)>,
-    /// The ground's stand-ins (M6 G4b), bound where the zone has no terrain.
-    ground: GroundStandIn,
+    /// The renderer's buffers the group binds (foliage's material blocks and the wind) and the trail's generation:
+    /// it is made again when one is replaced, as when one of the field's own is.
+    bound: Option<(wgpu::Buffer, wgpu::Buffer, u64)>,
     /// The draw blocks' bytes, kept for their allocation.
     staging: Vec<u8>,
     /// The pipelines built, and the generation of the renderer's pipelines they were built from.
@@ -1326,14 +1283,16 @@ struct CullFrame<'a> {
     sink_grid: f32,
     /// Where the frame's trail can push a plant (M6 W28e), which grows a chunk's listing box there ([`listing_box`]).
     trail: &'a TrailArea,
+    /// [`FieldFrameInputs::ground`] (M6 G4d).
+    ground: Option<(&'a TerrainFrame, u32)>,
 }
 
 /// Group 2's bindings for the field's pipelines (`foliage.wgsl`): foliage's material blocks (1) and
 /// the wind (2), as foliage's scene group binds them, then the draw block (3), the runs (4) and the
 /// plants (5), and grass's interaction buffer (M6 W15b, `grass_trail.wgsl`): the trail (6), its
 /// uniforms (7) and last frame's copy (8), and deep snow's press in it (M6 V8a): the press (9) and its
-/// uniforms (10); and the ground the grass ring's edge reads (M6 G4b, [`FieldGround`]): terrain's coarse map (11),
-/// its layers' albedos (12) and its uniforms (13), all the vertex stage's.
+/// uniforms (10), all the vertex stage's. (M6 G4b's ground at 11 to 13 went with G4d: the ring's edge takes its
+/// ground a chunk at a time, in its runs.)
 pub(crate) fn group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     use wgpu::ShaderStages as S;
     let buffer = |binding, visibility, ty, dynamic, size: usize| wgpu::BindGroupLayoutEntry {
@@ -1349,13 +1308,6 @@ pub(crate) fn group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let storage = wgpu::BufferBindingType::Storage { read_only: true };
     let uniform = wgpu::BufferBindingType::Uniform;
     let [trail, trail_uniforms, trail_previous, press, press_uniforms] = grass_trail::group_entries();
-    let texture = |binding, sample_type, view_dimension| wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: S::VERTEX,
-        ty: wgpu::BindingType::Texture { sample_type, view_dimension, multisampled: false },
-        count: None,
-    };
-    let filterable = wgpu::TextureSampleType::Float { filterable: true };
     let entries = [
         buffer(1, S::VERTEX_FRAGMENT, storage, false, 0),
         buffer(FOLIAGE_WIND_BINDING, S::VERTEX, uniform, false, size_of::<WindBuffer>()),
@@ -1367,9 +1319,6 @@ pub(crate) fn group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         trail_previous,
         press,
         press_uniforms,
-        texture(11, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2),
-        texture(12, filterable, wgpu::TextureViewDimension::D2Array),
-        buffer(13, S::VERTEX, uniform, false, GROUND_BYTES),
     ];
     let label = Some("foliage field");
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label, entries: &entries })
@@ -1437,6 +1386,8 @@ impl FieldLists {
                 fade,
                 far,
                 sink,
+                ground: 0,
+                ground_turn: 0,
             });
         }
         let others: usize =
@@ -1777,6 +1728,7 @@ impl FieldLists {
                             count,
                             near,
                             list,
+                            ground: 0,
                         });
                     }
                 }
@@ -1841,6 +1793,32 @@ impl FieldLists {
                     _ => mesh_list,
                 };
                 let (kind, first, count, near) = (chunk.kind, chunk.first, chunk.count, distance.to_bits());
+                // A ring grass chunk's ground (M6 G4d), taken once a terrain's turn, where the tier draws the edge.
+                // The edge's ground (M6 G4d), only for a chunk reaching the ring's last band: one whose farthest
+                // root falls short of it (with a quarter metre's room for rounding) stands whole at every blade,
+                // where `field_edge` reads no ground, so its runs keep 0 and still join their neighbours'.
+                let banded = self.grass_ring > 0.0 && {
+                    let (low, high) = chunk.roots;
+                    let far_x = (eye.x - low.x).abs().max((eye.x - high.x).abs());
+                    let far_z = (eye.z - low.z).abs().max((eye.z - high.z).abs());
+                    let short = (self.grass_ring - GRASS_FADE - 0.25).max(0.0);
+                    far_x * far_x + far_z * far_z >= short * short
+                };
+                let ground = match frame.ground {
+                    Some((terrain, turn))
+                        if banded && settings.grass_edge && self.kinds[kind as usize].ring_grass =>
+                    {
+                        if chunk.ground_turn != turn {
+                            let (low, high) = chunk.roots;
+                            chunk.ground =
+                                ground_word(terrain.ground_color([low.x, low.z], [high.x, high.z]));
+                            chunk.ground_turn = turn;
+                            self.stats.grounds_taken += 1;
+                        }
+                        chunk.ground
+                    }
+                    _ => 0,
+                };
                 match fading {
                     Some((Fade { from, .. }, step)) => {
                         self.stats.chunks_fading += 1;
@@ -1855,6 +1833,7 @@ impl FieldLists {
                             count,
                             near,
                             list: into,
+                            ground,
                         });
                         self.listed.push(Listed {
                             level: from,
@@ -1865,6 +1844,7 @@ impl FieldLists {
                             count,
                             near,
                             list: out,
+                            ground,
                         });
                     }
                     None => self.listed.push(Listed {
@@ -1876,6 +1856,7 @@ impl FieldLists {
                         count,
                         near,
                         list: list(to),
+                        ground,
                     }),
                 }
             }
@@ -1975,6 +1956,7 @@ impl FieldLists {
                     count: chunk.count,
                     near,
                     list: 0,
+                    ground: 0,
                 });
             }
             let start = self.draws.len();
@@ -2004,7 +1986,18 @@ impl FieldLists {
                 self.stats.spot_chunks += 1;
                 let near = fit.position.clamp(min, max).distance(fit.position).to_bits();
                 let (kind, order, first, count) = (chunk.kind, order as u32, chunk.first, chunk.count);
-                self.listed.push(Listed { level, kind, crossfade: 0, order, first, count, near, list: 0 });
+                let ground = 0;
+                self.listed.push(Listed {
+                    level,
+                    kind,
+                    crossfade: 0,
+                    order,
+                    first,
+                    count,
+                    near,
+                    list: 0,
+                    ground,
+                });
             }
             let start = self.draws.len();
             // Cards, never the canopy proxies (M6 line 51): a lamp's receivers are a few metres from its
@@ -2097,7 +2090,9 @@ impl FieldLists {
                 && self.sink_grid > 0.0
                 && self.resolved[kind as usize].impostor.is_some();
             for listed in &self.listed[at..end] {
-                let ramp = if sinks { self.sink_ramp(f32::from_bits(listed.near)).to_bits() } else { 0 };
+                // A run's last word: an impostor kind's ramp share where it sinks, else its chunk's ground (M6 G4d).
+                let ramp =
+                    if sinks { self.sink_ramp(f32::from_bits(listed.near)).to_bits() } else { listed.ground };
                 // A chunk right after the last run's plants, taking its lights and its ramp, extends it.
                 let extends = self.runs.len() as u32 > first_run
                     && self.runs.last().is_some_and(|run| {
@@ -2466,7 +2461,6 @@ impl FoliageField {
                 block_stride,
                 group: None,
                 bound: None,
-                ground: GroundStandIn::new(device),
                 staging: Vec::new(),
                 pipelines: Vec::new(),
                 generation: 0,
@@ -2991,6 +2985,7 @@ impl FoliageField {
             lights,
             sink_grid: inputs.sink_grid,
             trail: self.trail.area(),
+            ground: inputs.ground,
         };
         lists.cull(&frame);
         lists.stats.cull_time = stopwatch.elapsed();
@@ -3065,9 +3060,8 @@ impl FoliageField {
             [&gpu.plants, &gpu.runs, &gpu.blocks].into_iter().flatten().map(wgpu::Buffer::size).sum();
         let trail = self.trail.bindings();
         let bound = (inputs.foliage_materials, inputs.wind);
-        let ground = inputs.ground.map(|ground| ground.uniforms);
-        let same = gpu.bound.as_ref().is_some_and(|(materials, wind, generation, bound_ground)| {
-            (materials, wind) == bound && *generation == trail.generation && bound_ground.as_ref() == ground
+        let same = gpu.bound.as_ref().is_some_and(|(materials, wind, generation)| {
+            (materials, wind) == bound && *generation == trail.generation
         });
         if gpu.group.is_some() && same && !replaced {
             return;
@@ -3082,18 +3076,7 @@ impl FoliageField {
             size: std::num::NonZeroU64::new(size_of::<FieldDrawBlock>() as u64),
         };
         // Made again when a buffer it binds was replaced.
-        gpu.bound =
-            Some((inputs.foliage_materials.clone(), inputs.wind.clone(), trail.generation, ground.cloned()));
-        let stand_in = &gpu.ground;
-        let ground = inputs.ground.unwrap_or(FieldGround {
-            coarse: &stand_in.coarse,
-            albedo: &stand_in.albedo,
-            uniforms: &stand_in.uniforms,
-        });
-        let view = |binding, view| wgpu::BindGroupEntry {
-            binding,
-            resource: wgpu::BindingResource::TextureView(view),
-        };
+        gpu.bound = Some((inputs.foliage_materials.clone(), inputs.wind.clone(), trail.generation));
         gpu.group = Some(
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("foliage field"),
@@ -3113,11 +3096,6 @@ impl FoliageField {
                 ]
                 .into_iter()
                 .chain(trail.entries())
-                .chain([
-                    view(11, ground.coarse),
-                    view(12, ground.albedo),
-                    wgpu::BindGroupEntry { binding: 13, resource: ground.uniforms.as_entire_binding() },
-                ])
                 .collect::<Vec<_>>(),
             }),
         );

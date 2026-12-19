@@ -1317,6 +1317,9 @@ pub struct Renderer {
     water: Box<Water>,
     /// A zone's terrain (M6 W13a, [`Self::set_terrain`]): nothing, and no pipeline, without one.
     terrain: Option<Box<TerrainDraw>>,
+    /// The terrain's turn (M6 G4d): moved whenever it is given terrain or tiles again, so the field's ring grass takes
+    /// its chunks' ground again ([`FieldFrameInputs::ground`]). Never 0, which a chunk not yet taken holds.
+    ground_turn: u32,
     /// Group 2 of every terrain pipeline (`TerrainGpu::group_layout`), made once, which a warm-up builds with.
     terrain_layout: wgpu::BindGroupLayout,
     /// Terrain's pipelines as last built, by a warm-up that declared terrain or by [`Self::set_terrain`], and what
@@ -1907,6 +1910,7 @@ impl Renderer {
             vfx,
             water: Box::new(water),
             terrain: None,
+            ground_turn: 1,
             terrain_layout,
             terrain_built: None,
             ice_built: None,
@@ -4241,6 +4245,7 @@ impl Renderer {
     /// Refused, keeping what it had, when a tile isn't its side's, the layers don't fit, or the tier's pages or the
     /// device's textures can't hold it.
     pub fn set_terrain(&mut self, tiles: Option<TerrainTiles>) -> Result<(), TerrainError> {
+        self.next_ground_turn();
         let Some(tiles) = tiles else {
             if self.terrain.is_some() {
                 self.shadows.forget_maps();
@@ -4259,6 +4264,11 @@ impl Renderer {
         self.stats.terrain_pipelines = self.terrain.as_ref().map_or(0, |terrain| terrain.pipelines.count());
         tracing::debug!(target: LOG_TARGET, "terrain set");
         Ok(())
+    }
+
+    /// Moves the terrain's turn (M6 G4d, [`Self::ground_turn`]), past 0.
+    fn next_ground_turn(&mut self) {
+        self.ground_turn = self.ground_turn.checked_add(1).unwrap_or(1);
     }
 
     /// Whether it draws a zone's terrain ([`Self::set_terrain`]).
@@ -4283,6 +4293,7 @@ impl Renderer {
             cells.push((cell, tile));
         }
         let (taken, texels) = terrain.replace_tiles(&self.queue, cells)?;
+        self.next_ground_turn();
         // Kept cascades cast the tiles as they were (W14c's review): each is drawn again on its turn.
         self.shadows.forget_maps();
         tracing::debug!(target: LOG_TARGET, tiles = taken, texels, "terrain tiles taken again");
@@ -7359,8 +7370,8 @@ impl Renderer {
             lights: self.lights.field_lights(),
             foliage_materials: self.materials.buffer(MaterialFamily::Foliage),
             wind: self.wind.buffer(),
-            // The ground the grass ring's edge reads (M6 G4b), where the zone has terrain.
-            ground: self.terrain.as_ref().map(|terrain| terrain.gpu.ground()),
+            // The ground the grass ring's edge takes its colour from (M6 G4d), where the zone has terrain.
+            ground: self.terrain.as_ref().map(|terrain| (&terrain.frame, self.ground_turn)),
             weathered: self.pipelines.foliage_weathered(),
             // An impostor tree sinks by the ground's error (M6 W16d) only where the zone has terrain, and the tier
             // sinks them (every tier's does; `--impostor-sink off` prices it).

@@ -28,6 +28,7 @@ use sapphire_editor::cooked::{Cook, sidecar_id};
 use sapphire_editor::foliage::CookedFoliage;
 use sapphire_render::quality::TierId;
 use sapphire_zone::grid::CellCoord;
+use sapphire_zone::terrain::TerrainLayers;
 use sapphire_zone::{FoliageDocument, ScatterSet};
 
 /// The walk's files, from the repository's root.
@@ -187,6 +188,15 @@ impl Scratch {
         self.0.join("target/content").join(cook)
     }
 
+    /// Each layer's albedo mean, linear, as the last cook took it from the layer's colour map (M6 G4d).
+    fn ground_means(&self) -> Vec<[f32; 3]> {
+        let path = self.0.join(ZONE).join("ember_wood.terrainlayers.ron");
+        let cook = Cook::open(&self.packs("editor")).expect("a cook");
+        let bytes = cook.read(sidecar_id(&path).expect("its ID")).expect("it reads").expect("it cooked");
+        let table = TerrainLayers::read(&bytes).expect("a layer table");
+        table.layers.iter().map(|layer| layer.mean.map(|channel| channel.to_native())).collect()
+    }
+
     /// The wood as the last cook has it.
     fn wood(&self) -> Wood {
         let path = self.0.join(ZONE).join("ember_wood.foliage.ron");
@@ -271,6 +281,14 @@ fn the_recipes_plant_and_forest_are_documents_and_commands_alone() {
         } else if command.contains("/grow.commands.ron") {
             let wood = scratch.wood();
             holds_a_wood(&wood);
+            // The ring's edge fades toward each layer's colour map's mean, the cook's (M6 G4d): the turf's green, the
+            // soil's brown, never white for a table that names no mean.
+            let [turf, soil] = scratch.ground_means()[..] else { panic!("two layers") };
+            assert!(
+                turf[1] > turf[0] && turf[1] > turf[2] && turf[1] < 0.5,
+                "the turf's mean is green: {turf:?}"
+            );
+            assert!(soil[0] > soil[2] && soil[0] < 0.5, "the soil's mean is brown: {soil:?}");
             grown = Some(wood);
         } else if command.contains("/stroke.commands.ron") {
             let wood = scratch.wood();

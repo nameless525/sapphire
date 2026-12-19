@@ -349,6 +349,11 @@ pub struct TerrainLayer {
     pub low_color: Option<[f32; 3]>,
 }
 
+/// Whether `color` is a [`CookedTerrainLayer::mean`]: each channel from 0 to 1.
+fn is_mean(color: [f32; 3]) -> bool {
+    color.iter().all(|channel| (0.0..=1.0).contains(channel))
+}
+
 /// The most a [`TerrainLayer::low_color`] channel multiplies its stand-in's colour by.
 pub const MAX_LOW_COLOR: f32 = 8.0;
 
@@ -417,26 +422,39 @@ impl TerrainLayersDocument {
     }
 
     /// The cooked table, with each slot's textures as the cook made them, every layer's whole
-    /// ([`TerrainLayers::albedo`]).
-    #[must_use]
-    pub fn cook(&self, albedo: LayerTextures, normal: LayerTextures) -> TerrainLayers {
-        TerrainLayers {
-            albedo,
-            normal,
-            layers: (self.layers.iter())
-                .map(|layer| CookedTerrainLayer {
+    /// ([`TerrainLayers::albedo`]), and each layer's albedo's mean as `mean` takes it from the albedo's source, by
+    /// the layer's index and the layer (M6 G4d: nobody authors it, so no table can lack it).
+    ///
+    /// # Errors
+    ///
+    /// The first error `mean` returns: the cook takes every layer's mean or refuses the table.
+    pub fn cook<E>(
+        &self,
+        albedo: LayerTextures,
+        normal: LayerTextures,
+        mut mean: impl FnMut(usize, &TerrainLayer) -> Result<[f32; 3], E>,
+    ) -> Result<TerrainLayers, E> {
+        let layers = (self.layers.iter().enumerate())
+            .map(|(index, layer)| {
+                Ok(CookedTerrainLayer {
                     name: layer.name.clone(),
                     albedo: layer.albedo,
                     normal: layer.normal,
                     tiling: layer.tiling,
                     low_color: layer.low_color.unwrap_or([1.0; 3]),
+                    mean: mean(index, layer)?,
                 })
-                .collect(),
+            })
+            .collect::<Result<_, E>>()?;
+        Ok(TerrainLayers {
+            albedo,
+            normal,
+            layers,
             low: (self.layers.iter().enumerate())
                 .map(|(index, layer)| layer.low.unwrap_or(index as u8))
                 .collect(),
             material: self.material,
-        }
+        })
     }
 }
 
@@ -463,8 +481,9 @@ pub struct TerrainLayers {
 
 impl Versioned for TerrainLayers {
     /// 1: M6 W12a. 2: each layer's plain colour (M6 W13a). 3: the colour gone to its material, which it names, and
-    /// its textures held whole (M6 W13b). 4: each layer's stand-in colour (line 47's review).
-    const VERSION: u32 = 4;
+    /// its textures held whole (M6 W13b). 4: each layer's stand-in colour (line 47's review). 5: each layer's
+    /// albedo's mean (M6 G4d).
+    const VERSION: u32 = 5;
 }
 
 /// One slot's textures of a table (its albedos or its normal maps), every layer's of one shape, as the cook made
@@ -494,6 +513,10 @@ pub struct CookedTerrainLayer {
     /// What Mobile-Low multiplies its stand-in's colour by where it draws this layer
     /// ([`TerrainLayer::low_color`]): white for the first [`MOBILE_LOW_LAYERS`] and a layer naming none.
     pub low_color: [f32; 3],
+    /// Its albedo's mean colour, linear RGB, each channel from 0 to 1 (M6 G4d): what the grass ring's edge takes of
+    /// this layer's ground, a chunk of grass at a time, on the CPU, which can't read the cooked texture. The cook
+    /// takes it from the albedo's source before compression; it is never authored.
+    pub mean: [f32; 3],
 }
 
 impl TerrainLayers {
@@ -549,6 +572,10 @@ impl ArchivedTerrainLayers {
             let color = layer.low_color.map(|channel| channel.to_native());
             if !is_low_color(color) || (index < MOBILE_LOW_LAYERS && color != [1.0; 3]) {
                 return Err(invalid(format!("layer {index}'s stand-in colour is {color:?}")));
+            }
+            let mean = layer.mean.map(|channel| channel.to_native());
+            if !is_mean(mean) {
+                return Err(invalid(format!("layer {index}'s mean colour is {mean:?}")));
             }
         }
         Ok(())

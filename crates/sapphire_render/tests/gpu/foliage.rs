@@ -1294,7 +1294,15 @@ fn plants_on(ground: TerrainTiles, held: Option<u32>, ring_grass: bool, ring: u3
     };
     harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
     harness.render();
-    harness.render()
+    // The chunk takes its ground once (M6 G4d), on the first frame, where it is the ring's grass, the edge drawn and
+    // the chunk reaching the ring's last band: its farthest root, under 4 m from the eye, does on the 5 and 8 m rings
+    // and doesn't on the 60 m ring, whose band begins past 51 m.
+    let taken = |harness: &Harness| harness.renderer.stats().foliage_field.grounds_taken;
+    let banded = ring <= 8;
+    assert_eq!(taken(&harness), u32::from(ring_grass && edge && banded), "the first frame takes the ground");
+    let frame = harness.render();
+    assert_eq!(taken(&harness), 0, "the second takes none");
+    frame
 }
 
 #[test]
@@ -1339,8 +1347,7 @@ fn grass_takes_the_grounds_colour_toward_the_rings_edge() {
 fn the_field_builds_the_edge_only_once_its_kinds_hold_grass() {
     // M6 G4b: the field's surfaces are built without the grass ring's edge until kinds holding grass (or a load
     // declaring it) come, where the tier draws the edge; from then on it stays, as the trail's read does, so later
-    // kinds without grass build nothing again. The tier's switch off builds none. The stand-ins stay bound in the
-    // group's layout (412 bytes, made once), read by no shader built without the edge.
+    // kinds without grass build nothing again. The tier's switch off builds none.
     let kinds = |harness: &mut Harness, ring_grass: bool| {
         let plant = plant(harness);
         let kind = FieldKind {

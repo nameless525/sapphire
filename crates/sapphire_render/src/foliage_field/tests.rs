@@ -136,6 +136,7 @@ fn frame(camera: &CameraData, settings: FieldSettings) -> CullFrame<'static> {
         lights: None,
         sink_grid: 0.0,
         trail: &NO_TRAIL,
+        ground: None,
     }
 }
 
@@ -2098,4 +2099,14 @@ fn a_change_of_level_the_trail_brings_into_a_kept_fit_leaves_it_stale() {
     let trail = trail_by(Vec3::new(x, 0.0, -10.0));
     cull(&mut lists, &CullFrame { kept, trail: &trail, ..frame(&camera, coarser) });
     assert_eq!(std::mem::take(&mut lists.cast_changed), 0b0001, "{:?}", lists.cells[&[0, 0]].chunks[0]);
+}
+
+/// A ring grass chunk's ground word (M6 G4d): its colour's square root a byte a channel, as `pack4x8unorm` rounds
+/// one, and 255 in A, so a black ground is still a ground; never 0, which says none.
+#[test]
+fn a_ground_word_holds_the_colours_square_root_and_says_it_is_one() {
+    assert_eq!(ground_word([0.0; 3]), 0xff00_0000);
+    assert_eq!(ground_word([1.0, 4.0, -1.0]), u32::from_le_bytes([255, 255, 0, 255]));
+    let word = ground_word([0.25, 0.04, 0.36]).to_le_bytes();
+    assert_eq!(word, [128, 51, 153, 255]);
 }

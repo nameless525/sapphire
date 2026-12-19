@@ -301,6 +301,14 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # Checkout fetches blobs on demand with sparse patterns. Omit golden PNGs where unused.
+        # Capture jobs keep their family and all other files (including scenes.ron and the dev
+        # sandbox's watched sources). Workspace tests still check every family's inventory.
+        with: &without-golden-pngs
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/tests/golden/*.png
       - name: Install Rust (job targets)
         uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -335,6 +343,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
       - name: Install SDL3 build dependencies
         run: |
           # The runners' Microsoft apt source answers 403 at times, failing the update (M6 line 44's
@@ -399,6 +408,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
       - name: Install Rust (job targets)
         uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -474,6 +484,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: golden-inputs-vulkan-lavapipe
@@ -499,6 +511,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: golden-inputs-vulkan-lavapipe
@@ -548,6 +562,12 @@ jobs:
       SAPPHIRE_GPU_DEBUG: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/tests/golden/*.png
+            /tests/golden/*.vulkan-lavapipe.png
       # No compiler/SDK/header install is needed to execute the verified binaries. The app links
       # ALSA's library, though no golden run opens a device.
       - name: Install the Vulkan runtime loader and ALSA's library
@@ -651,6 +671,11 @@ jobs:
       SAPPHIRE_GPU_DEBUG: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # The executable and cook come from the golden producer.
+        with:
+          sparse-checkout: |
+            .github
+            tests/counts
       - name: Install the Vulkan runtime loader and ALSA's library
         run: |
           # The runners' Microsoft apt source answers 403 at times, failing the update (M6 line 44's
@@ -718,6 +743,12 @@ jobs:
       SAPPHIRE_GPU_DEBUG: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/tests/golden/*.png
+            /tests/golden/*.dx12-warp.png
       - name: Golden images
         uses: ./.github/actions/golden-capture
         with:
@@ -777,6 +808,12 @@ jobs:
       SAPPHIRE_GPU_DEBUG: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/tests/golden/*.png
+            /tests/golden/*.metal.png
       - name: Select the macOS SDK
         run: echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
       - name: Install Rust (job targets)
@@ -876,6 +913,7 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
       - name: Install SDL3 build dependencies
         run: |
           # The runners' Microsoft apt source answers 403 at times, failing the update (M6 line 44's
@@ -946,6 +984,7 @@ jobs:
       SAPPHIRE_GPU_DEBUG: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
       # No compiler: the shards run the build's executables, which link SDL statically. Those that take
       # audio link ALSA's library, as the App tests' lanes say.
       - name: Install the Vulkan runtime loader and ALSA's library
@@ -1018,6 +1057,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
       - name: Install SDL3 build dependencies
         run: |
           # The runners' Microsoft apt source answers 403 at times, failing the update (M6 line 44's
@@ -1114,6 +1154,7 @@ jobs:
       EXIT_RUNS_DAY: the_exit_runs_day_plays_with_no_hitch_cold_and_warm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
       # No compiler: the lanes run the producer's executables. The app links ALSA's library.
       - name: Install the Vulkan runtime loader and ALSA's library
         run: |
@@ -1527,6 +1568,7 @@ jobs:
       SAPPHIRE_GPU_DEBUG: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
       - name: Install the Vulkan runtime loader and ALSA's library
         run: |
           # The runners' Microsoft apt source answers 403 at times, failing the update (M6 line 44's
@@ -1700,6 +1742,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
       - name: Install Rust (job targets)
         uses: ./.github/actions/setup-rust
         with:
@@ -1731,6 +1774,7 @@ jobs:
       SAPPHIRE_GRADLE_ONLINE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
       - name: Install Rust (job targets)
         uses: ./.github/actions/setup-rust
         with:

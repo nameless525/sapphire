@@ -915,6 +915,61 @@ Each later package's arms (W1's nature units, the G, H, Y, V and N probes) join 
 
 **The characters' planar reflection** (M6 W11, §5.12, "As built (M6 W11)"): the probe `planar-characters` joined the manifest in W11's pull request and hasn't run: the water garden's pond at noon on Mobile-High, the character at its north rim and the camera over the water looking back at her (the golden's shot, held still), `--planar-reflection on` against `off` (a `dev` flag), rows `gpu_frame_us`, `gpu_main_us` and `gpu_planar_us`. The kill line is W11's row's: over 0.3 ms, or over 5% of the frame; the figure is the orchestrator's sitting's.
 
+**Read at Z2 (3c48a7fb6).** The final run's probes on the Mac Studio, windows 2, 5 and 6 (2026-12-17 to 12-19), read every package kill line deferred to the timed run; window 1 at 908b4bf49 and two pairs of worktrees read W28d, W20 and W26 ([m6-exit-run.md](m6-exit-run.md), "Final run at 3c48a7fb6", has the rounds, the locks and "Kill lines read in the run"; each package's row its "Measured (Z2)" note). A line in ms is read through B0's factor for its unit, tier and row (§3.11), a scene no anchor draws (the water garden, the look-dev streets) as written; "any rise" is a rise beyond the pair's spread. Figures are ms of `gpu main` at p50 / p95, the difference between the arms on two valid rounds, unless named. The paragraphs above that say a probe hasn't run, and the notes in §5 that wait on the timed sitting, were written before Z2; this table is what Z2 read, and each of those §5 notes points here. Every crossed line but G2's has a follow-up package in M6 (the orchestrator's call: nothing reverted), Y5's and V14a's among them; W16c's, over on Desktop-High on one valid round and so not judged, takes W16e by the same call.
+
+| Package | Probe | Key figure on this Mac | Line here | Verdict |
+|---|---|---|---|---|
+| V5 | `weather-cover` | +0.206, +0.163, +0.096, +0.070 at p95 (ML one round) | 0.049, 0.049, 0.043, 0.022 | crossed on every tier; V5b |
+| G4 | `foliage-weather` | DH +0.167 in snow, +0.176 in rain, at p95 | 0.0136 | crossed; G4c |
+| W24 | `terrain-wet`, `weather-rim-fight` | wet DH +0.071 / +0.073, MH +0.035 / +0.036; rim DH +0.005 / +0.004, DL +0.007 at p50 | any rise | the wet crossed on DH and MH, the rim on DH and DL; W24b |
+| G11 | `meadow-grass` | MH +0.393 / +0.414 | 0.228 | crossed on MH; G11b |
+| G4b | `grass-ring-edge` | ML +0.016 / +0.017; DH walk-in +0.014 / +0.016 | 0.0072; 0.0136 | crossed on ML, at the line on DH; G4d |
+| Y1 | `wind-volumes` | DH +0.041 at p50; `gpu frame` +0.676 / +0.735 | 0.0135 | crossed; Y1c |
+| W21 | `terrain-look` | DH +0.021 / +0.020; ML +0.006 / +0.004 | 0.0081; any rise | crossed on both; W21b |
+| W22 | `nature-land` | DH +0.102 / +0.089; ML +0.019 / +0.018 | 0.0136; 0.0108 | crossed on both; W22c |
+| W13d | `terrain-object-lights` | ML +0.036 / +0.029; MH +0.083 / +0.075 | 0.011; MH 0.014, under its spread | crossed on ML, W13e; MH kills nothing (floor rule) |
+| H4 | `water-caustics`, `water-caustics-surface` | `gpu dive` 0.172 DH, 0.098 DL; the term at most +0.005 | 0.045; 0.008 | the pass crossed, H4b; the term met |
+| H8a | `water-look-coast`, `water-look` | coast DH +0.060 / +0.058, MH +0.075 / +0.085 | 0.027; 0.014 | crossed; H8c |
+| H6b | `water-interaction`, `rain-meets-water` | wading DH +0.071 / +0.065; the rain's end cheaper | 0.05 as written | part A crossed, H6c; part B met |
+| V17 | `late-fog-volumes` | DH `gpu beams` +0.012 / +0.061 | 0.0089 | crossed on DH, V17b; ML met |
+| J4 | `counted-streaming-cpu` | textures skipped 16.1% DL, 9.6% DH | 20% | crossed by the row's provisional reading; J4b |
+| W16c | `far-trees` | DH +0.049 / +0.050 (round 2 alone); ML +0.022 / +0.024 | 0.041; 0.108 | not judged on DH (over on its one valid round), W16e by the orchestrator's call; ML met |
+| G2 | the batch's `nature-forest`, `foliage-field` | cull 0.264 at p95; ML CPU frame +2.8 µs over entities | 0.281; as written | crossed by the letter on ML; not killed (ruling) |
+| Y5 | `storm-precipitation-blizzard`, `-sandstorm` | DH `gpu precipitation` +0.193 and +0.192 at p95 | 0.156 | over on DH, met elsewhere; a ruling owed |
+| V14a | `froxel-fog`, `froxel-fog-lamps` | the town DH `gpu froxels` +0.158; the walk at night DH +0.165 / +0.284 | 0.5 as written; 0.149 | the town met (DL not judged, every round void); the walk over on DH at p95, a ruling owed |
+| F3 | `mh-ao` | MH `gpu frame` −0.076 / −0.075 | 0.065 | met |
+| F5b | `main-depth-stencil-fight`, `-tour` | the fight's main falls 11.0% DH, 26.7% DL at p95 | 5% | met: a go |
+| E4 | `e4-probe-show` | show frames' `gpu clustering and ao` 2.14 median, 3.87 worst | 0.312 | met |
+| J1b | `fight-springs-worst` | DL worst secondary motion falls 0.736 / 0.765 | 0.479 | met; the done-when's bounds not met |
+| J7b | `far-proxies` | DL `gpu frame` p95 −0.634, −0.863 | 0.283 | met |
+| W11 | `planar-characters` | MH `gpu_frame_us` +0.018 (2.2%) | 0.3 and 5%, as written | met |
+| W13 | `terrain` | +0.112, +0.116, +0.100, +0.058 at p50 | 0.43, 0.38, 0.46, 0.43 | met |
+| G2d | `field-spot-lights` | DH `gpu_shadows_us` +0.023 | 0.024 | met |
+| N8 | `stateless` | ML +0.008 / +0.010 | 0.144 | met |
+| V14b | `froxel-lookups` | `gpu_frame_us` +0.104 DH, +0.082 DL | 0.5, 0.6 as written | met |
+| G2f | `mobile-low-far-trees` | ML `gpu frame` +0.010 / −0.002 | none | priced |
+| W16d | `far-trees-sink` | ML −0.002 / −0.004 | 0.018 | met |
+| G3 | `tree-proxies-forest` | DH `gpu shadows` +0.050 / +0.131 | 0.048 | met on DH, at the line at p50; the phones not seen |
+| W8b | `day-storm` | ML worst strike frame 2.69 | 10.07 | met |
+| V6 | `ice-pond` | DH −0.149 / −0.093 | 0.0136 | met |
+| V7 | `footprints` | DH −0.002 / −0.006; ML +0.001 / +0.005 (one round) | 0.0136; 0.0108 | met |
+| W4 | `water-refraction` | DH +0.052 / +0.052 at the probe's coverage, as the line reads (+0.100 at p95 scaled to its budget row's 40%: that row's context) | 0.054 | met, at the line |
+| W16 | `tree-impostors` | DH saves 1.511 / 1.573 of `gpu frame` (round 2 alone) | 0.089 | met |
+| F7 | `hold-under-menus` | no GPU sample of a held frame | a share | not judged; Z2b |
+| H8b | none at 3c48a7fb6 | `water-look` has no `falls` arm | H8a's | not judged; Z2b |
+| C11, K1 | none (cook timings) | no Z2 window timed them | a share; never | not judged; the orchestrator's, in a CPU window |
+| S1 | `running-hour` | DH `gpu frame` +0.067 / +0.242 | 0.144 | settled at B9; Z2 agrees |
+| C11b | none | shelter keying 73% and 83% of a no-op, loaded | 20% | settled before Z2 |
+| W17 | `metal-fx-4k` | DH MetalFX +1.846 / +7.309 over temporal AA at 4K | 0.149 | settled by the outline test; its cost half fails too |
+| A16 | `climb_bench` (not a probe) | a step 1.92 µs at the median (094031aef) | 20 µs | settled before Z2 |
+| H5b | the caps' worst crowd (window 4) | at most 44.2 µs at p95 | 0.05 ms | settled before Z2 |
+| Y3 | `fight-springs-wind` | DL worst secondary motion −0.012, −0.000 | 0.019 | settled at B9; Z2 agrees |
+| P6 | `light-sweep-fight` | DH −0.000 / −0.001 | 0.055 | killed at B9; Z2 agrees |
+| W28b, W28c, W28e | the nature and valley probes (window 2) | W28b saves 0.287 of DH's `gpu frame` at p50; W28c's forest redraws 41% fewer cascades, shadows −0.042 at p95; W28e saves 0.093 of the frame | 0.08; 25% and 0.04; 0.03 | met |
+| W28d | the batch at 908b4bf49 | the fights' `gpu shadows` up 0.09 to 0.24 at p50 | 0.03 saved | killed, out of line 55 |
+| W20 | `nature-walk`, W20's pair | at most +0.023 in one round | 0.05 | not killed |
+| W26 | `hud-look`, W26's pair | MH HUD cost +0.001 at p50 over six rounds | 0.02 | not killed |
+
 ### 3.10 The editor (M6 T12)
 
 **Measured** on the Mac Studio (M6 T12), by the orchestrator's sitting of 2026-12-16 at 8919d020c, line 52's top: the five timed rows and the budget walk's journal, headless, in the `tools` profile (`cargo build -p sapphire_editor --profile tools`), in a quiet window (`slot --all --load 8`), each run exiting 0. Two rows missed, a pass at rest and a gizmo edit drawn, and each is an M6 package by T12's rule, T12b and T12d ([m6-plan.md](m6-plan.md)); the other four are met. W0's sitting at 76a4bb1ee, 66 editor commits earlier, read the same within a few per cent but for two: a pick at 53 µs at p95 and worst against 31 (met either way), and the viewport test's first stand, which no row budgets, at 4.14 s against 2.10 (its viewport stand exited 101 once, run before the desktop cook existed, and was run again). The editor times its own work and keeps each measure's samples (`sapphire_editor::timing`; §5.28, "As built (M6 T12)"). A script that draws passes prints, when it ends, each measure's p50, p95 and worst by rank (never between two samples), then the most a pass at rest and a drag frame did of each count. `editor.pass_ms` is the passes at rest alone (no command, drag frame, open or cook waited on in them); `editor.pass_all_ms` is every pass. A window's session logs each measure's newest at the end of an open and of a save to the pixel (a drag frame's at debug). The counts are exact, and a test holds them. The times are the sitting's. T12b and T12d met the two missed rows, measured on the Mac Studio, 2026-12-16, each at its base and head (the rows below); both sittings read the others as before: a pick 34–44 µs at p95, a save to the pixel 772–794 ms at the median, a stand 126–131 ms. T12's rows stand at Z2 by the orchestrator's ruling: nothing under `tools/sapphire_editor` changed from 43dee61e0, T12d's head, to 3c48a7fb6, the final run's commit ([m6-exit-run.md](m6-exit-run.md), exit test 9).

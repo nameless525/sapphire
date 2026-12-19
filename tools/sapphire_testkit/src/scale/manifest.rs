@@ -2026,6 +2026,41 @@ mod tests {
             assert_eq!(off, variant.name.ends_with("off"), "{}", variant.name);
             assert_eq!(variant.args.iter().any(|arg| arg == "--ui-under"), variant.name.starts_with("three"));
         }
+        // F7's line reads the held frames' own row (M6 Z2b), beside the frame's.
+        assert!(probe.rows.iter().any(|row| row == "gpu held frame"), "{:?}", probe.rows);
+        assert!(probe.read.contains(&Read::Gpu));
+    }
+
+    /// M6 Z2b's probe for H8b: the river's fall in H8a's light, `water-look`'s arms and tiers on the `falls` walk at
+    /// its hour, which parses and plans, each tier's round's two arms in one sitting.
+    #[test]
+    fn the_falls_probe_is_the_water_looks_arms_at_the_river_fall() {
+        let probes = ScaleBench::parse(PROBES).unwrap();
+        let (falls, look) = (probes.run("water-look-falls").unwrap(), probes.run("water-look").unwrap());
+        let arms = |run: &Run| -> Vec<(String, Vec<String>)> {
+            run.variants.iter().map(|variant| (variant.name.clone(), variant.args.clone())).collect()
+        };
+        assert_eq!(arms(falls), arms(look));
+        assert_eq!(
+            (&falls.tiers, &falls.read, &falls.settles),
+            (&look.tiers, &look.read, &vec!["H8b".to_owned()])
+        );
+        assert!(falls.args.windows(2).any(|pair| pair == ["--zone-walk", "falls"]), "{:?}", falls.args);
+        let hour = |run: &Run| {
+            run.args.windows(2).find(|pair| pair[0] == "--time-of-day").map(|pair| pair[1].clone())
+        };
+        assert_eq!(hour(falls), hour(look));
+        assert!(falls.rows.iter().any(|row| row == "gpu main"), "H8a's lines read `gpu main`");
+        assert!(falls.stands.is_some(), "it stands at the fall");
+        let index = probes.runs.iter().position(|run| run.name == "water-look-falls").unwrap();
+        let units: Vec<Unit> = probes.units(None).into_iter().filter(|unit| unit.run == index).collect();
+        assert_eq!(units.len(), falls.tiers.len() * falls.variants.len() * probes.rounds as usize);
+        let sittings = probes.sittings(None);
+        for unit in &units {
+            let held = sittings.iter().find(|sitting| sitting.units.contains(unit)).expect("planned");
+            let arms = units.iter().filter(|arm| (arm.tier, arm.round) == (unit.tier, unit.round));
+            assert!(arms.into_iter().all(|arm| held.units.contains(arm)), "{}", unit.name);
+        }
     }
 
     /// Each probe of the party fight or the district's stands on the batch's unit by its exact arguments, so its

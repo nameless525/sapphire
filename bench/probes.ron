@@ -1216,7 +1216,12 @@
             // exact arguments with the pause open for the whole run: one screen deep, and three (graphics over
             // settings over pause, `--ui-under`). The shipped screens' roots are translucent, so every screen draws
             // either way and the arms differ by the world's passes alone. F7's kill line reads `gpu frame`'s p50, p95
-            // and worst, on and off, at each depth.
+            // and worst, on and off, at each depth. Since Z2b the bench times the held frames (Z2 found nearly none had
+            // a span: on Apple GPUs their lone interface pass's pair came back with a stale end, which waiting for the
+            // frame before its resolve removes), and `gpu held frame` reads them apart from the frames of the `on`
+            // arms that draw the world. It is the interface pass's span: the held uploads' copies take no timestamps on
+            // Metal, as untimed copies are outside `gpu frame` too. F7's kill line compares its p50 on Mobile-Low with
+            // a quarter of the `off` arm's `gpu frame` p50.
             (
                 name: "hold-under-menus",
                 about: "the fight that ships under the pause, one and three screens deep, the scene held against drawn",
@@ -1237,7 +1242,7 @@
                         args: ["--ui-game", "graphics", "--ui-under", "pause,settings", "--hold-under-menus", "off"],
                     ),
                 ],
-                rows: ["cpu frame", "gpu frame", "gpu ui", "render"],
+                rows: ["cpu frame", "gpu frame", "gpu held frame", "gpu ui", "render"],
                 settles: ["F7"],
                 seen: [(row: "ui draws", least: 3)],
             ),
@@ -4547,6 +4552,29 @@
                 rows: ["gpu frame", "gpu main", "gpu prepasses", "field runs", "field run tables", "field chunks drawn"],
                 settles: ["W28e"],
                 seen: [(row: "field run tables", arm: Some("runs"), least: 1)],
+            ),
+            // Z2b: H8b's falls in H8a's light (Z2 found `water-look` walking `nature-walk`'s rail, with no fall in
+            // view, so H8b's line went unread). The river's fall from the bank below it (`--zone-walk falls`, as
+            // `river-falls-close` stands, but at `water-look`'s 13:00), its sheet, its foot's foam and the rapids in
+            // view, with the water's look as it ships against without (`--water-look on|off`, `dev` builds). With the
+            // look off a fall draws no sheet, so the pair prices H8a's look and H8b's sheet together, as H8b's line
+            // reads them: "over H8a's lines, with H8a's", 0.1 ms of `gpu main` at 1440p on Desktop-High and 0.05 on
+            // Mobile-High. Mobile-Low draws one streak layer; its pair says what that costs, on no line.
+            (
+                name: "water-look-falls",
+                about: "the nature river's fall from the bank below it at midday, with the water's look as it ships and without",
+                args: [
+                    "--zone", "nature", "--zone-walk", "falls", "--time-of-day", "13", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(1800),
+                stands: Some("at the river's fall, the sheet and its foot in view"),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: ["--water-look", "on"]), (name: "off", args: ["--water-look", "off"])],
+                rows: ["gpu frame", "gpu main", "water look draws", "water bound pixels"],
+                settles: ["H8b"],
+                seen: [(row: "water look draws", arm: Some("on"), least: 1), (row: "water flowing", least: 1)],
             ),
         ],
     ),

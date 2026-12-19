@@ -936,6 +936,9 @@ fn gpu_times(
         return Ok(());
     }
     stage.measure_gpu = true;
+    // A held frame's timestamps resolve after its passes finish, so its GPU time reads (M6 Z2b); overlapping, no
+    // frame waits for its own.
+    stage.graph.set_time_held(!waits.overlaps());
     // Sums of (exclusive, duration) per group of passes, and the frames it ran in.
     type Sums = (Duration, Duration, u32);
     let zero: Sums = (Duration::ZERO, Duration::ZERO, 0);

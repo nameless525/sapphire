@@ -333,6 +333,9 @@ struct Traced {
     /// Which programs the renderer built in half precision (M6 P7, `--half-precision`): the arm asked for, or off on a
     /// device without `shader_f16`, so a timed run of an arm says it ran.
     half_precision: HalfPrecision,
+    /// Whether the renderer held the scene under a modal screen (M6 F7): the frame put the picture back and drew
+    /// its interface alone, nothing of the world's (`HoldStats::held`), so its GPU time reads in `gpu held frame`.
+    held: bool,
     gpu: GpuTimes,
     /// Post work of this submitted frame, used when its delayed timestamps arrive.
     bloom_chain: bool,
@@ -393,7 +396,7 @@ const fn low(desktop: u32, mobile: u32) -> [Option<u32>; 4] {
 const UNBUDGETED: [Option<u32>; 4] = [None; 4];
 
 /// What's logged, in the order of spec §3: the whole, §3.2's rows, what §3.2 has no row for, §3.3's.
-const ROWS: [Row; 60] = [
+const ROWS: [Row; 61] = [
     cpu_row("cpu frame", |t| Some(t.cpu), [Some(8_000), Some(12_000), Some(12_000), Some(22_000)]),
     cpu_row("game side", |t| Some(t.cpu.saturating_sub(t.laps.prepare + t.laps.record)), low(6_000, 13_600)),
     cpu_row("simulation", |t| Some(t.laps.simulation), low(1_000, 3_000)),
@@ -470,6 +473,12 @@ const ROWS: [Row; 60] = [
     cpu_row("record on core", |t| t.laps.record_on_core, UNBUDGETED),
     cpu_row("gpu wait on core", |t| t.wait_on_core, UNBUDGETED),
     gpu_row("gpu frame", |t| t.gpu.span, [Some(12_000), Some(14_000), Some(13_000), Some(26_000)]),
+    // The frames held under a modal screen alone (M6 Z2b): the interface over the held picture, nothing of the
+    // world's (M6 F7), so a hold's own GPU time reads apart from the frames that drew the world in the same run,
+    // which `gpu frame` mixes it with. F7's kill line reads it against the drawn frame's. Unbudgeted: §3.3 has no
+    // row for it. The bench waits for a held frame's passes before resolving their timestamps
+    // (`GraphExecutor::set_time_held`), or Apple GPUs drop nearly every held frame's pair (Z2).
+    gpu_row("gpu held frame", |t| t.gpu.span.filter(|_| t.held), UNBUDGETED),
     // A grouped row is held to the sum of its members' figures (M5 Z2): culling and the prepasses.
     gpu_row("gpu prepasses", |t| t.gpu.prepasses, low(1_500, 1_500)).proposing(1_200, 1_000),
     gpu_row("gpu shadows", |t| t.gpu.shadows, low(2_000, 3_000)).proposing(2_000, 1_600),
@@ -963,6 +972,9 @@ impl Run<'_> {
     /// Plays whole fights until it's measured `frames`. Returns how many it did.
     fn phase(&mut self, phase: Phase, frames: u32) -> Result<u32, AppInitError> {
         self.stage.measure_gpu = phase == Phase::Gpu;
+        // A held frame's timestamps resolve after its passes finish, so its GPU time reads (M6 Z2b); overlapping, no
+        // frame waits for its own.
+        self.stage.graph.set_time_held(phase == Phase::Gpu && !self.waits.overlaps());
         self.waits.drain(self.stage.gpu.device()).map_err(AppInitError::msg)?;
         self.first_graph_frame = self.stage.graph.frames() + 1;
         self.first_traced = self.trace.len();
@@ -1237,6 +1249,7 @@ impl Run<'_> {
             draws: stats.draws,
             main_depth_from_prepass: stats.main_depth == MainDepth::FromPrepass,
             half_precision: stats.half_precision,
+            held: stats.hold.held,
             gpu: GpuTimes::default(),
             bloom_chain: stats.post.bloom_chain,
             bloom_levels: self.bloom_levels,
@@ -1769,6 +1782,7 @@ mod tests {
             draws: 0,
             main_depth_from_prepass: false,
             half_precision: HalfPrecision::Off,
+            held: false,
             gpu: GpuTimes::default(),
             bloom_chain: false,
             bloom_levels: 0,
@@ -2016,6 +2030,24 @@ mod tests {
             ..frame
         };
         assert!(counts(gpu, &timed, Phase::Cpu));
+    }
+
+    /// `gpu held frame` reads the frames held under a modal screen alone (M6 Z2b), where `gpu frame` reads every
+    /// timed frame, held or drawn.
+    #[test]
+    fn the_held_frames_row_reads_the_held_frames_alone() {
+        let row = |name: &str| ROWS.iter().find(|row| row.name == name).expect(name);
+        let (held_row, frame_row) = (row("gpu held frame"), row("gpu frame"));
+        assert!(held_row.gpu && held_row.budget == UNBUDGETED);
+        let timed = GpuTimes { timed: true, span: Some(Duration::from_micros(40)), ..GpuTimes::default() };
+        let drawn = Traced { phase: Phase::Gpu, gpu: timed, ..traced(1, 10) };
+        let held = Traced { held: true, ..drawn };
+        assert!(counts(frame_row, &drawn, Phase::Gpu) && counts(frame_row, &held, Phase::Gpu));
+        assert!(!counts(held_row, &drawn, Phase::Gpu), "a frame that drew the world");
+        assert!(counts(held_row, &held, Phase::Gpu));
+        assert_eq!((held_row.read)(&held), Some(Duration::from_micros(40)));
+        let untimed = Traced { gpu: GpuTimes { timed: true, ..GpuTimes::default() }, ..held };
+        assert!(!counts(held_row, &untimed, Phase::Gpu), "a held frame with no span");
     }
 
     /// Every frame a row leaves out is a frame of a reason reported on its own (M6 B3): a restart in any phase, one

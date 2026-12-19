@@ -55,6 +55,8 @@ pub struct GraphExecutor {
     timer: Option<Box<dyn FrameTimer>>,
     /// Each pass submitted and waited for on its own ([`Self::set_serial`]).
     serial: bool,
+    /// A timed held frame's passes waited for before their timestamps resolve ([`Self::set_time_held`]).
+    time_held: bool,
     /// The last graph's submit, for a caller that waits for its own work alone ([`Self::submitted`]).
     submitted: Option<wgpu::SubmissionIndex>,
     /// The most encoders a frame records into ([`Self::set_max_encoders`]).
@@ -73,6 +75,7 @@ impl Default for GraphExecutor {
             report: None,
             timer: None,
             serial: false,
+            time_held: false,
             submitted: None,
             max_encoders: MAX_ENCODERS,
         }
@@ -228,7 +231,15 @@ impl GraphExecutor {
         }
         if timed && let Some(timer) = &mut self.timer {
             let mut passes = jobs.iter().map(|job| (job.pass.name, job.timed));
-            command_buffers.extend(timer.finish(gpu.device(), &mut passes));
+            let resolve = timer.finish(gpu.device(), &mut passes);
+            if held && self.time_held {
+                // The frame's passes finish on the GPU before their timestamps resolve (`set_time_held`).
+                gpu.queue().submit(std::mem::take(&mut command_buffers));
+                if let Err(error) = gpu.device().poll(wgpu::PollType::wait_indefinitely()) {
+                    tracing::warn!(target: LOG_TARGET, frame = self.frames, %error, "held frame: waiting for the GPU failed");
+                }
+            }
+            command_buffers.extend(resolve);
         }
         self.submitted = Some(gpu.queue().submit(command_buffers));
         if let Some(timer) = &mut self.timer {
@@ -300,6 +311,19 @@ impl GraphExecutor {
     /// frame. A serial frame's [`GpuTimings::span`] holds the CPU's waits between passes too.
     pub fn set_serial(&mut self, serial: bool) {
         self.serial = serial;
+    }
+
+    /// Times a held frame's GPU work whole (M6 Z2b; it is off by default): while GPU timing is on, a held frame's
+    /// graph ([`FrameGraph::mark_held`]) is submitted and waited for before its timestamps resolve, in a submit of
+    /// their own. On Apple GPUs a held frame's one timed pass, the interface's over the held picture, came back with
+    /// its end the frame before's, earlier than its start: a pair dropped as invalid, a frame with no span (Z2's
+    /// `hold-under-menus` read 1,545 of Mobile-Low's 1,597 held frames so), which waiting before the resolve
+    /// removes. That points to the resolve reading the query set before the pass's end sample is written; the cause
+    /// isn't isolated, nor why frames that draw the world never showed it. A bench that times held frames sets it;
+    /// a game doesn't, since dynamic resolution reads no frame that holds the world and the wait would stall the
+    /// frame's thread on the GPU. Frames that draw the world are submitted as before.
+    pub fn set_time_held(&mut self, time_held: bool) {
+        self.time_held = time_held;
     }
 
     /// Records each frame into at most `most` encoders (at least one): the tier's `max_encoders` (M6 J3), which

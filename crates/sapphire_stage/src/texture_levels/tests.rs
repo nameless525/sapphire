@@ -988,6 +988,18 @@ fn a_walk_skipping_idle_textures_decides_as_the_walk_over_every_one() {
     assert!(mean <= 4, "at rest the skip walk visits a handful, not {mean} of {}", ids.len());
 }
 
+/// The default walk visits every texture (M6 J4b): J4's skip, killed by its line at Z2, is the `skip` arm alone, and
+/// a streamer as it starts and as a new renderer takes it over walks as M5's did.
+#[test]
+fn the_default_walk_visits_every_texture() {
+    assert_eq!(StreamerWalk::default(), StreamerWalk::All);
+    let mut levels = TextureLevels::default();
+    assert_eq!(levels.walk, StreamerWalk::All);
+    levels.set_streaming(Some(TextureStreaming { pool: u64::MAX, raise: u64::MAX }));
+    assert!(!levels.skipping(), "streaming, the default walk skips nothing");
+    assert_eq!(levels.for_new_renderer().walk, StreamerWalk::All);
+}
+
 /// A texture that lowers and goes idle in the same update holds what it lowered to and nothing finer, whether its
 /// need went coarser or a level of its failed (M6 Z3): once the pool binds, the next update's starts are those of
 /// the walk over every texture, not short of the room it gave back.

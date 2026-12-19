@@ -89,15 +89,16 @@
 //!
 //! # The streamer's CPU (M6 J4)
 //!
-//! - **Idle textures are skipped** ([`StreamerWalk::Skip`], the default). A texture at its plan, out of debt,
-//!   with no level asked for, come, lost or being staged, whose choice another estimate like the last would leave
-//!   as it is (no lowering counting down, no pool's plan remembered), is idle: no update's walk visits it, and the
-//!   sums the plan and the count read keep its share. Whatever could change it wakes it first: an estimate that
-//!   reads it at other levels, or reads it now and didn't then or the other way round (the update's one pass over
-//!   the estimate's list against the last), a material binding it or letting it go, an ask, an arrival, a level or
-//!   tail unloaded or reshaped, its being held whole or let go, and a plan over the pool, which wakes every texture.
+//! - **Idle textures may be skipped** ([`StreamerWalk::Skip`], an arm: since M6 J4b the default walks every
+//!   texture, the skip killed by its line). A texture at its plan, out of debt, with no level asked for, come,
+//!   lost or being staged, whose choice another estimate like the last would leave as it is (no lowering counting
+//!   down, no pool's plan remembered), is idle: no update's walk visits it, and the sums the plan and the count
+//!   read keep its share. Whatever could change it wakes it first: an estimate that reads it at other levels, or
+//!   reads it now and didn't then or the other way round (the update's one pass over the estimate's list against
+//!   the last), a material binding it or letting it go, an ask, an arrival, a level or tail unloaded or reshaped,
+//!   its being held whole or let go, and a plan over the pool, which wakes every texture.
 //!   An unread idle texture's count of estimates unseen catches up as it wakes, the only field an estimate moves.
-//!   Every choice is the walk's over every texture ([`StreamerWalk::All`], the arm), update for update: a
+//!   Every choice is the walk's over every texture ([`StreamerWalk::All`], the default), update for update: a
 //!   recorded walk holds the two in step.
 //! - **A raise's copy is staged off the frame's thread** ([`RaiseStaging::Worker`], the default): an IO worker
 //!   writes the levels into staging ([`Renderer::stage_raise`]), and a later update raises the texture by them
@@ -218,12 +219,15 @@ pub struct WaitReasons {
 }
 
 /// Which textures the streamer's update walks (M6 J4; the sandbox's `--streamer-walk`, `dev` builds alone).
+/// Every texture is the default since M6 J4b: the skip was killed by its line (under 20% of the textures idle on
+/// the budget district's tour); it stays as the `skip` arm, held in step with the walk by the recorded walk's
+/// test, so a timed run can price it against the walk over every texture.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StreamerWalk {
-    /// Every texture, every update: M5's walk, which the arm keeps exactly.
+    /// Every texture, every update: M5's walk, and the default.
+    #[default]
     All,
     /// Only the textures with something to do, while streaming (the module docs, "The streamer's CPU").
-    #[default]
     Skip,
 }
 

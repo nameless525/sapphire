@@ -733,17 +733,26 @@ pub(crate) fn think(
         }
     }
     crowd.clear();
+    let mut any_on = false;
     for (id, entity) in table.iter() {
         let Ok((brain, ..)) = minds.get(entity) else { continue };
+        if !brain.on {
+            continue;
+        }
+        any_on = true;
         let Ok((transform, _, _, fighter)) = bodies.get(entity) else { continue };
-        if brain.on && !fighter.is_defeated() && !party.is_off_field(id) {
+        if !fighter.is_defeated() && !party.is_off_field(id) {
             crowd.add(id, transform.position);
         }
+    }
+    let candidates = &mut candidates.0;
+    // Even off-field brains that did not join the crowd may settle an encounter.
+    if !any_on {
+        return;
     }
 
     // Brains change neither bodies nor party membership. Consecutive choices for a faction
     // share its list in ID order, but each brain checks its own position, sight and current foe.
-    let candidates = &mut candidates.0;
     let mut listed = None;
     for (id, entity) in table.iter() {
         let Ok((mut brain, mut ring, mut controls, mut aim, mut controller, clock, mut path)) =

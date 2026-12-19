@@ -252,40 +252,58 @@ fn cell_index(x: f32) -> usize {
     (((x + HALF) / CELL) as u32).min(GRID as u32 - 1) as usize
 }
 
-/// Adds to `grid`, across `axis`, the depth of the triangle `a`, `b`, `c` at the centre of each cell
-/// of `cells` (its columns, then its rows, inclusive) that it covers.
+/// The centres of the grid cells, padded for a four-wide load at the last column.
+/// Only lanes within the triangle's clipped bounds can write to the grid.
+static CENTRES: [f32; GRID + 3] = {
+    let mut centres = [0.0; GRID + 3];
+    let mut i = 0;
+    while i < centres.len() {
+        centres[i] = (i as f32 + 0.5) * CELL - HALF;
+        i += 1;
+    }
+    centres
+};
+
+/// Adds to `grid`, across `axis`, the triangle's depth at the centre of each cell of `cells`
+/// (its columns, then its rows, inclusive) that it covers.
 fn cover(
     grid: &mut [Interval],
     axis: usize,
-    [a, b, c]: [Vec3; 3],
+    triangle: [Vec3; 3],
     (xs, ys): ((usize, usize), (usize, usize)),
 ) {
-    let u = (axis + 1) % 3;
-    let v = (axis + 2) % 3;
-    let coordinate = |i: usize| (i as f32 + 0.5) * CELL - HALF;
+    use sapphire_math::{Vec4, glam::Vec3Swizzles};
+    // Put column, row and depth in x, y and z once per triangle.
+    let [a, b, c] = match axis {
+        0 => triangle.map(Vec3Swizzles::yzx),
+        1 => triangle.map(Vec3Swizzles::zxy),
+        _ => triangle,
+    };
     let ab = b - a;
     let ac = c - a;
-    let area = ab[u] * ac[v] - ab[v] * ac[u];
+    let area = ab.x * ac.y - ab.y * ac.x;
     if area.abs() < 1.0e-9 {
         return;
     }
     let inverse = area.recip();
-    use sapphire_math::Vec4;
     // Test adjacent cells in groups of four, preserving the scalar operation order.
-    let offsets = Vec4::new(0.5, 1.5, 2.5, 3.5);
+    let rows = &CENTRES[ys.0..=ys.1];
     for x in (xs.0..xs.1 + 1).step_by(4) {
-        let dx = (offsets + x as f32) * CELL - HALF - a[u];
+        let dx = Vec4::from_slice(&CENTRES[x..]) - a.x;
+        let sx = dx * ac.y;
+        let tx = dx * ab.y;
         let lanes = (1u32 << (xs.1 - x + 1).min(4)) - 1;
-        for y in ys.0..ys.1 + 1 {
-            let dy = coordinate(y) - a[v];
-            let s = (dx * ac[v] - dy * ac[u]) * inverse;
-            let t = (ab[u] * dy - dx * ab[v]) * inverse;
+        for (row, &centre) in rows.iter().enumerate() {
+            let dy = centre - a.y;
+            let s = (sx - dy * ac.x) * inverse;
+            let t = (ab.x * dy - tx) * inverse;
             let inside = s.cmpge(Vec4::ZERO) & t.cmpge(Vec4::ZERO) & (s + t).cmple(Vec4::ONE);
             let mut covered = inside.bitmask() & lanes;
             if covered == 0 {
                 continue;
             }
-            let depths = a[axis] + s * ab[axis] + t * ac[axis];
+            let depths = a.z + s * ab.z + t * ac.z;
+            let y = ys.0 + row;
             while covered != 0 {
                 let lane = covered.trailing_zeros() as usize;
                 grid[y * GRID + x + lane].add(depths[lane]);
@@ -2454,12 +2472,14 @@ mod tests {
         }
     }
 
+    // A triangle covering every cell, so even an extra tile shows up in the grid.
+    const FULL_GRID: [Vec3; 3] =
+        [Vec3::new(-2.0, -2.0, 0.1), Vec3::new(4.0, -2.0, 0.1), Vec3::new(-2.0, 4.0, 0.1)];
+
     #[test]
     fn a_refit_rasters_exactly_the_tiles_read_even_across_gaps() {
-        // A triangle covering every cell, so even an extra tile shows up in the grid.
-        let vertices = [Vec3::new(-2.0, -2.0, 0.1), Vec3::new(4.0, -2.0, 0.1), Vec3::new(-2.0, 4.0, 0.1)];
-        let mut garment = Garment::new(&vertices, &[[0, 1, 2]]);
-        garment.bound(&vertices);
+        let mut garment = Garment::new(&FULL_GRID, &[[0, 1, 2]]);
+        garment.bound(&FULL_GRID);
         let mut read = [0; TILES];
         read[0..2].fill(u16::MAX);
         read[2..5].fill(0b1100_0111_1110_0011);
@@ -2472,6 +2492,17 @@ mod tests {
         for (i, &cell) in garment.grids[2].iter().enumerate() {
             let covered = read[i / GRID / TILE] & (1 << (i % GRID / TILE)) != 0;
             assert_eq!(cell, if covered { Interval { lo: 0.1, hi: 0.1 } } else { Interval::EMPTY });
+        }
+    }
+
+    #[test]
+    fn a_clipped_triangle_at_the_last_cell_only_writes_its_live_lanes() {
+        for width in 1..4 {
+            let mut grid = vec![Interval::EMPTY; GRID * GRID];
+            cover(&mut grid, 2, FULL_GRID, ((GRID - width, GRID - 1), (GRID - 1, GRID - 1)));
+            let (empty, written) = grid.split_at(grid.len() - width);
+            assert!(empty.iter().all(|&cell| cell == Interval::EMPTY));
+            assert!(written.iter().all(|&cell| cell == Interval { lo: 0.1, hi: 0.1 }));
         }
     }
 

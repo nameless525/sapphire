@@ -19,9 +19,17 @@ override BEAMS_AFTER_RESOLVE: bool = false;
 // those it crosses too. This pipeline never takes `FOG_VOLUMES`: `fog_ray` gives it the layers and the water alone.
 override BEAM_VOLUMES: u32 = 0u;
 
-// The sides of a beam's hull, and its vertices: a quad a side, and a triangle a side at each end.
+// The sides of a beam's hull, and its vertices: a quad a side for each segment along its length, and a triangle a
+// side at each end.
 const BEAM_SIDES: u32 = 24u;
-const BEAM_VERTICES: u32 = 288u;
+// The segments along a beam's length, between its rings, where it takes fog volumes (M6 V17b; one without): its
+// volumes are taken at each ring's middle on its axis, so an edge of a volume along the beam reads within a segment.
+// The nature zone's lamps' beams are 4 m, so half a metre a segment there, inside the volumes' soft edges. The sides
+// are flat, so the rings between cover the same pixels; the pipeline without volumes keeps its one segment and its
+// 288 vertices (`beams::vertices`), and a beam that names no volume its one segment, so both draw as they did, to the
+// bit.
+const BEAM_SEGMENTS: u32 = 8u;
+const BEAM_VERTICES: u32 = 1296u;
 // What the hull's radius is over the round cone's, so its flat sides hold the cone: 1 / cos(π / 24).
 const BEAM_HULL: f32 = 1.008629;
 // The steps a pixel marches through its beam.
@@ -58,6 +66,9 @@ struct BeamVaryings {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_position: vec3<f32>,
     @location(1) @interpolate(flat) beam: u32,
+    // The frame's fog volumes at the vertex's point on the beam's axis (M6 V17b, `beam_axis_volumes`), across the
+    // hull between: x, their depth from the eye; y, their extinction per metre there. Zero with `BEAM_VOLUMES` 0.
+    @location(2) volumes: vec2<f32>,
 }
 
 fn beam_clip(world: vec3<f32>) -> vec4<f32> {
@@ -80,33 +91,45 @@ fn vs_beam(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index: u
     let axis = beam.axis.xyz;
     let length = beam.axis.w;
     let basis = beam_basis(axis);
-    // Which side, and which of its corners: (around, along) in sides and ends.
+    // One segment for a beam no volume reaches, its hull's first 288 vertices as it drew before, the rest folded to
+    // a point (no triangle), so it draws to the bit as without volumes.
+    let segments = select(1u, BEAM_SEGMENTS, BEAM_VOLUMES > 0u && beam.color.a > 0.0);
+    let unused = vertex >= (segments + 1u) * BEAM_SIDES * 6u;
+    // Which side, and which of its corners: (around, along) in sides and rings.
     var corner = vec2<u32>(0u, 0u);
     var side = 0u;
     var cap = false;
-    if vertex < BEAM_SIDES * 6u {
-        side = vertex / 6u;
+    if vertex < segments * BEAM_SIDES * 6u {
+        let quad_index = vertex / 6u;
+        side = quad_index % BEAM_SIDES;
         let quad = array<vec2<u32>, 6>(
             vec2<u32>(0u, 0u), vec2<u32>(1u, 0u), vec2<u32>(1u, 1u),
             vec2<u32>(0u, 0u), vec2<u32>(1u, 1u), vec2<u32>(0u, 1u),
         );
-        corner = quad[vertex % 6u];
+        corner = quad[vertex % 6u] + vec2<u32>(0u, quad_index / BEAM_SIDES);
     } else {
         // The caps: a fan about each end's middle, wound to face out of the cone as its sides do.
-        let rest = vertex - BEAM_SIDES * 6u;
+        let rest = vertex - segments * BEAM_SIDES * 6u;
         let end = rest / (BEAM_SIDES * 3u);
         side = (rest % (BEAM_SIDES * 3u)) / 3u;
         let point = rest % 3u;
         let next = select(point == 0u, point == 1u, end == 1u);
-        corner = vec2<u32>(select(0u, 1u, next), end);
+        corner = vec2<u32>(select(0u, 1u, next), end * segments);
         cap = point == 2u;
     }
-    let along = f32(corner.y);
+    // Exactly 0 and 1 at the ends, as one ring's vertices are the same in every quad that meets it.
+    let along = f32(corner.y) / f32(segments);
     let radius = (beam.apex.w + along * length * beam.cone.x) * BEAM_HULL;
     let angle = f32((side + corner.x) % BEAM_SIDES) * (6.2831853 / f32(BEAM_SIDES));
     let ring = (basis[0] * cos(angle) + basis[1] * sin(angle)) * select(radius, 0.0, cap);
-    let world = beam.apex.xyz + axis * (along * length) + ring;
+    let world = select(beam.apex.xyz + axis * (along * length) + ring, beam.apex.xyz, unused);
     var out: BeamVaryings;
+    out.volumes = vec2<f32>(0.0);
+    if BEAM_VOLUMES > 0u {
+        if beam.color.a > 0.0 {
+            out.volumes = beam_axis_volumes(u32(beam.color.a), view.position.xyz, beam.apex.xyz + axis * (along * length));
+        }
+    }
     out.clip_position = beam_clip(world);
     out.world_position = world;
     out.beam = index;
@@ -208,16 +231,20 @@ fn beam_fog(p: vec3<f32>) -> f32 {
     return frame.fog.near.a + frame.fog.height.a * height;
 }
 
-// The frame's fog volumes over the beam's ray (M6 V17), in one walk of those the beam names, each by the one
-// intersection the fog's own walk takes (`fog_volume_span`, M6 Z3): x, their depth from the eye to the march's
-// `middle`, `fog_volume_path`'s to the bit (`fog_volume_over`); y, with `BEAM_VOLUMES` 2, their mean
-// extinction per metre over the march from `start` to `end`, each volume's density at the middle of its stretch of the
-// march by that stretch's share of it, so a beam half in a volume thickens by half of it and crossing an edge steps
-// nowhere. A volume the ray misses costs its intersection alone.
-fn beam_volumes(named: u32, eye: vec3<f32>, dir: vec3<f32>, start: f32, end: f32) -> vec2<f32> {
-    let middle = 0.5 * (start + end);
+// The frame's fog volumes at `point` on a beam's axis (M6 V17b), once a vertex rather than once a pixel: x, their
+// depth from the eye to `point`, `fog_volume_path`'s to the bit at that point (`fog_volume_over`); y, with
+// `BEAM_VOLUMES` 2, their extinction per metre at `point`. Each ring's vertices take its middle on the axis, and the
+// hull carries both linearly between rings, so a pixel takes the volumes at the stretch of axis its face covers, an
+// edge along the beam reading within a segment. Within one the blend is linear, so a volume thinner than a segment
+// between two rings is missed or caught in part, and a segment is an eighth of the beam; the depth runs from the eye to the
+// axis, not along the pixel's own ray, so with the eye inside the beam a sideways pixel mixes two directions. A volume
+// the line misses costs its intersection alone.
+fn beam_axis_volumes(named: u32, eye: vec3<f32>, point: vec3<f32>) -> vec2<f32> {
+    let to = point - eye;
+    let distance = length(to);
+    let dir = to / max(distance, 1e-4);
     var depth = 0.0;
-    var inside = 0.0;
+    var density = 0.0;
     var rest = named;
     let count = countOneBits(named);
     for (var i = 0u; i < count; i += 1u) {
@@ -225,26 +252,23 @@ fn beam_volumes(named: u32, eye: vec3<f32>, dir: vec3<f32>, start: f32, end: f32
         rest &= rest - 1u;
         let volume = frame.fog_volumes.volumes[index];
         let ray = fog_volume_span(volume, eye, dir);
-        depth += fog_volume_over(volume, ray, eye, dir, middle).depth;
+        depth += fog_volume_over(volume, ray, eye, dir, distance).depth;
         if BEAM_VOLUMES > 1u {
-            let first = max(ray.span.x, start);
-            let stretch = min(ray.span.y, end) - first;
-            if stretch > 0.0 {
-                let at = first + 0.5 * stretch;
-                var density = volume.center.w * fog_volume_soft(volume, ray.origin + ray.step * at);
+            if distance > ray.span.x && distance < ray.span.y {
+                var here = volume.center.w * fog_volume_soft(volume, ray.origin + ray.step * distance);
                 if FOG_VOLUME_FALLOFF {
-                    let falloff = volume.color.a;
-                    density *= exp(min(-falloff * ((eye.y - volume.center.y) + dir.y * at), FOG_MAX_EXPONENT));
+                    here *= exp(min(-volume.color.a * (point.y - volume.center.y), FOG_MAX_EXPONENT));
                 }
-                inside += density * stretch;
+                density += here;
             }
         }
     }
-    return vec2<f32>(depth, inside / max(end - start, 1e-4));
+    return vec2<f32>(depth, density);
 }
 
 // The light the beam gathers along the ray from `eye` along `dir` from `start` to `end` metres.
-fn beam_light(beam: GpuBeam, eye: vec3<f32>, dir: vec3<f32>, start: f32, end: f32) -> vec3<f32> {
+// `volumes` is the hull's `BeamVaryings::volumes` under the pixel.
+fn beam_light(beam: GpuBeam, eye: vec3<f32>, dir: vec3<f32>, start: f32, end: f32, volumes: vec2<f32>) -> vec3<f32> {
     let span = max(end - start, 0.0);
     let step = span / f32(BEAM_TAPS);
     var gathered = 0.0;
@@ -254,10 +278,8 @@ fn beam_light(beam: GpuBeam, eye: vec3<f32>, dir: vec3<f32>, start: f32, end: f3
     let middle = eye + dir * (0.5 * (start + end));
     var fog = beam_fog(middle);
     // Compiled out, and then a flat branch, so a beam no volume reaches draws as it did.
-    var volumes = vec2<f32>(0.0);
-    if BEAM_VOLUMES > 0u {
+    if BEAM_VOLUMES > 1u {
         if beam.color.a > 0.0 {
-            volumes = beam_volumes(u32(beam.color.a), eye, dir, start, end);
             fog += volumes.y;
         }
     }
@@ -294,7 +316,7 @@ fn beam_pixel(in: BeamVaryings, scene: f32) -> vec4<f32> {
     let end = min(span.y, scene);
     var light = vec3<f32>(0.0);
     if end > start {
-        light = beam_light(beam, eye, dir, start, end);
+        light = beam_light(beam, eye, dir, start, end, in.volumes);
     }
     return vec4<f32>(light, 0.0);
 }

@@ -4618,6 +4618,36 @@
                 settles: ["W13e"],
                 seen: [(row: "terrain patches lit", arm: Some("one"), least: 8)],
             ),
+            // V17b: the draws after the resolve as the tiers ship them (`tier`: the effects, the rain and the beams in
+            // their fog volumes, the beams walking them once a vertex, `beams.wgsl`'s `beam_axis_volumes`) against none of
+            // them in the volumes (`off`), on `late-fog-volumes`' exact arguments. V17's line is `tier` − `off` under
+            // +0.03 ms of the draws after the resolve on Desktop-High (0.0089 on the Mac Studio through B0's factor): read
+            // `gpu beams`, `gpu effects` and `gpu precipitation` at p95; the other tiers `late-fog-volumes` reads for the
+            // record (the rings walk there too; Mobile-Low's 0.02 ms line is read where V17 read it).
+            (
+                name: "late-fog-volumes-shipped",
+                about: "the valley walked at dusk in rain past lamps and embers, the draws after the resolve as the tiers ship them or on the layers' fog alone",
+                args: [
+                    "--zone", "nature", "--zone-walk", "valley:11", "--time-of-day", "19.75", "--walk-camps", "on",
+                    "--stateless", "on", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high"],
+                frames: Count(2000),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "tier", args: []),
+                    (name: "off", args: ["--late-fog-volumes", "off"]),
+                ],
+                rows: [
+                    "gpu frame", "gpu main", "gpu effects", "gpu precipitation", "gpu beams", "fog volumes drawn",
+                    "beams drawn", "effect sprites", "precipitation drops",
+                ],
+                settles: ["V17b"],
+                seen: [
+                    (row: "fog volumes drawn", arm: Some("tier"), least: 4),
+                    (row: "beams drawn", arm: Some("tier"), least: 4),
+                ],
+            ),
         ],
     ),
 )

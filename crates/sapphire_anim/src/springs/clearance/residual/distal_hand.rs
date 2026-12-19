@@ -3,9 +3,8 @@ use sapphire_math::Mat3;
 
 use super::{
     Affine3A, Angles, Bounds, CharacterPose, Contact, DrawSample, Field, Link, LockProfile, MAX_ANGLE,
-    MAX_RATE, Node, Patch, Point, Quat, Sample, SamplePart, Strand, SurfaceVertex, Triangle, Vec3,
-    WeightedPoint, Zone, affected_link, jacobian, layout, place_links, posed_sample, sample_levers,
-    sample_position,
+    MAX_RATE, Node, Patch, Point, Quat, Sample, SamplePart, Strand, Triangle, Vec3, WeightedPoint, Zone,
+    affected_link, jacobian, layout, patch_index, place_links, posed_sample, sample_levers, sample_position,
 };
 
 const FAMILIES: [&str; 5] =
@@ -242,10 +241,7 @@ impl Skin {
         for (out, p) in self.current.iter_mut().zip(&self.points) {
             *out = chest.transform_point3(p.model(pose.model()));
         }
-        self.field.refit(&self.nodes, &self.patches, |v| match v {
-            SurfaceVertex::Skin(i) => self.current[i],
-            SurfaceVertex::Tee(_) => unreachable!(),
-        });
+        self.field.refit(&self.nodes, &self.patches, &[], &self.current);
     }
 }
 
@@ -370,14 +366,14 @@ impl DistalHand {
                     return None;
                 }
                 let vertices = std::array::from_fn(|i| {
-                    SurfaceVertex::Skin(*map[face[i] as usize].get_or_insert_with(|| {
+                    *map[face[i] as usize].get_or_insert_with(|| {
                         let index = points.len();
                         points.push([a.1, b.1, c.1][i]);
                         index
-                    }))
+                    })
                 });
                 patches.push(Patch {
-                    vertices,
+                    vertices: vertices.map(patch_index),
                     rest_center: (a.0 + b.0 + c.0) / 3.0,
                     source: face,
                     zone: Zone::Arm,

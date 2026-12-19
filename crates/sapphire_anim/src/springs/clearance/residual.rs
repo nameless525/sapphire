@@ -9,17 +9,12 @@ use distal_hand::DistalHand;
 const LINKS: usize = 4;
 const DOFS: usize = LINKS * 3;
 const SAMPLES: usize = 100;
+const TEE_PATCHES: usize = 720;
 const FIND_RADIUS: f32 = 0.025;
 const MARGIN: f32 = 0.006;
 const HYSTERESIS: f32 = 0.002;
 const MAX_ANGLE: [f32; LINKS] = [4.0, 16.0, 12.0, 8.0];
 const MAX_RATE: [f32; LINKS] = [4.5, 2.5, 2.5, 2.0];
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum SurfaceVertex {
-    Tee(usize),
-    Skin(usize),
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct SamplePart {
@@ -50,10 +45,16 @@ struct LockProfile {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Patch {
-    vertices: [SurfaceVertex; 3],
+    /// All corners are on the same surface. The zone selects shirt or skin.
+    vertices: [u32; 3],
     rest_center: Vec3,
     source: [u32; 3],
     zone: Zone,
+}
+
+// Each dense index replaces one distinct u32 mesh index.
+fn patch_index(i: usize) -> u32 {
+    u32::try_from(i).expect("mesh indices fit u32")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -247,9 +248,10 @@ impl Field {
         Self { triangles: vec![Triangle::EMPTY; patches], bounds: vec![Bounds::EMPTY; nodes] }
     }
 
-    fn refit(&mut self, nodes: &[Node], patches: &[Patch], mut position: impl FnMut(SurfaceVertex) -> Vec3) {
+    fn refit(&mut self, nodes: &[Node], patches: &[Patch], tee: &[Vec3], skin: &[Vec3]) {
         for (out, patch) in self.triangles.iter_mut().zip(patches) {
-            *out = Triangle::new(patch.vertices.map(&mut position));
+            let points = if patch.zone == Zone::Tee { tee } else { skin };
+            *out = Triangle::new(patch.vertices.map(|i| points[i as usize]));
         }
         for (i, node) in nodes.iter().enumerate().rev() {
             self.bounds[i] = match *node {
@@ -393,6 +395,7 @@ pub(super) struct Residual {
     fields: [Field; 2],
     skin: Vec<Vec3>,
     previous_skin: Vec<Vec3>,
+    ahead_tee: Vec<Vec3>,
     history: bool,
     distal: Option<DistalHand>,
 }
@@ -465,6 +468,7 @@ impl Residual {
         fit: &super::Fit<'_>,
         strands: &[Strand],
         tee_map: &[Option<usize>],
+        tee_len: usize,
         vertex: impl Fn(usize) -> Option<(Vec3, Point)>,
     ) -> Option<Self> {
         let (mesh, skeleton, profile) = (fit.mesh, fit.skeleton, &fit.profile);
@@ -483,7 +487,7 @@ impl Residual {
         let mut skin_map = vec![None; mesh.streams.len()];
         let mut patches = Vec::new();
         for (material, limit, zone) in [
-            (profile.shirt_material, 720, Zone::Tee),
+            (profile.shirt_material, TEE_PATCHES, Zone::Tee),
             (profile.body_material, 240, Zone::Arm),
             (profile.body_material, 48, Zone::LeftLeg),
             (profile.body_material, 48, Zone::RightLeg),
@@ -500,23 +504,28 @@ impl Residual {
                 return None;
             }
             for face in spread(&candidates, limit) {
-                let mut out = [SurfaceVertex::Tee(0); 3];
+                let mut out = [0; 3];
                 let mut center = Vec3::ZERO;
                 for (&id, slot) in face.iter().zip(&mut out) {
                     let id = id as usize;
                     let (rest, point) = vertex(id)?;
                     center += rest / 3.0;
                     *slot = if zone == Zone::Tee {
-                        SurfaceVertex::Tee(tee_map[id]?)
+                        tee_map[id]?
                     } else {
-                        SurfaceVertex::Skin(*skin_map[id].get_or_insert_with(|| {
+                        *skin_map[id].get_or_insert_with(|| {
                             let i = skin.len();
                             skin.push(point);
                             i
-                        }))
+                        })
                     };
                 }
-                patches.push(Patch { vertices: out, rest_center: center, source: face, zone });
+                patches.push(Patch {
+                    vertices: out.map(patch_index),
+                    rest_center: center,
+                    source: face,
+                    zone,
+                });
             }
         }
         let mut locks = Vec::new();
@@ -606,6 +615,7 @@ impl Residual {
             fields,
             skin: posed.clone(),
             previous_skin: posed,
+            ahead_tee: vec![Vec3::ZERO; tee_len],
             history: false,
             distal,
         })
@@ -961,15 +971,27 @@ impl Residual {
         let [here, ahead] = &mut self.fields;
         let profile = &self.profile;
         if dt > 0.0 {
-            here.refit(&profile.nodes, &profile.patches, |vertex| match vertex {
-                SurfaceVertex::Tee(i) => tee[i],
-                SurfaceVertex::Skin(i) => self.skin[i],
-            });
+            here.refit(&profile.nodes, &profile.patches, tee, &self.skin);
             if horizon > 0.0 {
-                ahead.refit(&profile.nodes, &profile.patches, |vertex| match vertex {
-                    SurfaceVertex::Tee(i) => predict(tee[i], previous_tee[i], horizon),
-                    SurfaceVertex::Skin(i) => predict(self.skin[i], self.previous_skin[i], horizon),
-                });
+                // A dense pass reuses each shirt forecast across adjacent patches. On a
+                // large shirt stay within the original bound of three corners per patch.
+                let forecast = |i: usize| predict(tee[i], previous_tee[i], horizon);
+                if tee.len() <= TEE_PATCHES * 3 {
+                    for (i, out) in self.ahead_tee.iter_mut().enumerate() {
+                        *out = forecast(i);
+                    }
+                } else {
+                    for patch in profile.patches.iter().filter(|p| p.zone == Zone::Tee) {
+                        for i in patch.vertices.map(|i| i as usize) {
+                            self.ahead_tee[i] = forecast(i);
+                        }
+                    }
+                }
+                // Positive elapsed time advances history below, so the previous skin is free.
+                for (prior, &now) in self.previous_skin.iter_mut().zip(&self.skin) {
+                    *prior = predict(now, *prior, horizon);
+                }
+                ahead.refit(&profile.nodes, &profile.patches, &self.ahead_tee, &self.previous_skin);
             }
         }
         let mut wrote = false;
@@ -1050,7 +1072,7 @@ impl Residual {
             }
         }
         if dt > 0.0 || elapsed.is_none() || !self.history {
-            self.previous_skin.copy_from_slice(&self.skin);
+            std::mem::swap(&mut self.previous_skin, &mut self.skin);
         }
         self.history = true;
         if wrote {

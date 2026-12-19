@@ -1,5 +1,5 @@
 //! Current-pose cheek clearance for the heroine's three short front locks.
-use super::{Field, Node, Patch, Point, SurfaceVertex, Zone, layout, spread};
+use super::{Field, Node, Patch, Point, Zone, layout, patch_index, spread};
 use crate::springs::clearance::{
     Affine3A, CharacterPose, Frame, MorphPoint, Probe, Quat, Strand, Vec3, limited_turn,
 };
@@ -159,14 +159,19 @@ impl ShortFace {
             let vertices = std::array::from_fn(|i| {
                 let id = source[i] as usize;
                 let (rest, point) = [a, b, c][i];
-                SurfaceVertex::Skin(*mapped[id].get_or_insert_with(|| {
+                *mapped[id].get_or_insert_with(|| {
                     let slot = skin.len();
                     skin.push(point);
                     rest_skin.push(rest);
                     slot
-                }))
+                })
             });
-            patches.push(Patch { vertices, rest_center: center, source, zone: Zone::Arm });
+            patches.push(Patch {
+                vertices: vertices.map(patch_index),
+                rest_center: center,
+                source,
+                zone: Zone::Arm,
+            });
         }
         if patches.is_empty() || patches.len() > MAX_PATCHES {
             return None;
@@ -185,7 +190,7 @@ impl ShortFace {
         let mut nodes = Vec::new();
         layout(&mut patches, 0, &mut nodes);
         let mut field = Field::new(patches.len(), nodes.len());
-        field.refit(&nodes, &patches, |slot| rest_skin[skin_index(slot)]);
+        field.refit(&nodes, &patches, &[], &rest_skin);
         for lock in &mut locks {
             for (_, sample) in &mut lock.samples {
                 // Leave intentional rest crossings and near-attachment contact in place.
@@ -266,7 +271,7 @@ impl ShortFace {
                 }
                 self.posed[morph.shirt_point] += from_model.transform_vector3(delta) * weight;
             }
-            self.field.refit(&self.nodes, &self.patches, |slot| self.posed[skin_index(slot)]);
+            self.field.refit(&self.nodes, &self.patches, &[], &self.posed);
         }
         let mut offsets = [Quat::IDENTITY; LOCKS];
         for (i, (lock, dt)) in self.locks.iter_mut().zip(dts).enumerate() {
@@ -353,13 +358,6 @@ impl ShortFace {
     }
 }
 
-fn skin_index(vertex: SurfaceVertex) -> usize {
-    match vertex {
-        SurfaceVertex::Skin(index) => index,
-        SurfaceVertex::Tee(_) => unreachable!(),
-    }
-}
-
 fn feather(value: f32, low: f32, high: f32) -> f32 {
     let x = ((value - low) / (high - low)).clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
@@ -428,7 +426,7 @@ mod tests {
                 joint_offsets: [Vec3::new(0.0, 0.0, -0.04); 4],
             }],
             patches: vec![Patch {
-                vertices: [0, 1, 2].map(SurfaceVertex::Skin),
+                vertices: [0, 1, 2],
                 rest_center: Vec3::ZERO,
                 source: [0, 1, 2],
                 zone: Zone::Arm,

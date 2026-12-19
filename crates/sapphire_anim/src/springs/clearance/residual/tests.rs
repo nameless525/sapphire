@@ -12,26 +12,13 @@ fn nearest_winding_and_cached_patch_have_bounded_continuity() {
         Vec3::new(0.0, 0.1, 0.003),
     ];
     let mut patches = [
-        Patch {
-            vertices: [0, 1, 2].map(SurfaceVertex::Tee),
-            rest_center: Vec3::ZERO,
-            source: [0, 1, 2],
-            zone: Zone::Tee,
-        },
-        Patch {
-            vertices: [3, 4, 5].map(SurfaceVertex::Tee),
-            rest_center: Vec3::Z * 0.003,
-            source: [3, 4, 5],
-            zone: Zone::Tee,
-        },
+        Patch { vertices: [0, 1, 2], rest_center: Vec3::ZERO, source: [0, 1, 2], zone: Zone::Tee },
+        Patch { vertices: [3, 4, 5], rest_center: Vec3::Z * 0.003, source: [3, 4, 5], zone: Zone::Tee },
     ];
     let mut nodes = Vec::new();
     layout(&mut patches, 0, &mut nodes);
     let mut field = Field::new(patches.len(), nodes.len());
-    field.refit(&nodes, &patches, |v| match v {
-        SurfaceVertex::Tee(i) => positions[i],
-        _ => unreachable!(),
-    });
+    field.refit(&nodes, &patches, &positions, &[]);
     let (contact, cached) = field.contact(&nodes, None, Vec3::Z * 0.001, None);
     assert_eq!(cached, Some(0));
     assert!((contact.depth - 0.005).abs() < 1.0e-7);
@@ -109,12 +96,8 @@ fn single_sample_residual() -> (Residual, [Strand; 1]) {
     let mut sample = Sample { source: [0; 3], parts: [SamplePart::default(); 12] };
     sample.parts[0] = SamplePart { joint: 4, affected: Some(3), local: Vec3::NEG_Y * 0.1, weight: 1.0 };
     let lock = LockProfile { strand: 0, joints: [1, 2, 3, 4], samples: vec![sample] };
-    let patches = vec![Patch {
-        vertices: [0, 1, 2].map(SurfaceVertex::Tee),
-        rest_center: Vec3::ZERO,
-        source: [0, 1, 2],
-        zone: Zone::Tee,
-    }];
+    let patches =
+        vec![Patch { vertices: [0, 1, 2], rest_center: Vec3::ZERO, source: [0, 1, 2], zone: Zone::Tee }];
     let nodes = vec![Node::Leaf { start: 0, len: 1 }];
     let residual = Residual {
         profile: Profile { patches, nodes, leg_root: None, skin: Vec::new(), locks: vec![lock] },
@@ -122,6 +105,7 @@ fn single_sample_residual() -> (Residual, [Strand; 1]) {
         fields: [Field::new(1, 1), Field::new(1, 1)],
         skin: Vec::new(),
         previous_skin: Vec::new(),
+        ahead_tee: vec![Vec3::ZERO; 3],
         history: false,
         distal: None,
     };
@@ -150,6 +134,54 @@ fn the_last_link_carries_long_strands_without_wrapping() {
     assert_eq!(affected_link(&strand, 0), Some(0));
     assert_eq!(affected_link(&strand, 256), Some(3));
     assert_eq!(affected_link(&strand, 257), None);
+}
+
+#[test]
+fn current_and_predicted_patches_select_their_own_surface() {
+    let (mut residual, strands) = single_sample_residual();
+    let shirt = residual.profile.patches[0];
+    for zone in [Zone::Arm, Zone::LeftLeg, Zone::RightLeg] {
+        residual.profile.patches.push(Patch { zone, ..shirt });
+    }
+    residual.profile.nodes[0] = Node::Leaf { start: 0, len: 4 };
+    residual.fields = std::array::from_fn(|_| Field::new(4, 1));
+    let skin = tee_at(0.25);
+    for local in skin {
+        let mut p = Point::default();
+        p.parts[0].local = local;
+        p.parts[0].weight = 1.0;
+        residual.profile.skin.push(p);
+    }
+    residual.skin.resize(skin.len(), Vec3::ZERO);
+    residual.previous_skin.resize(skin.len(), Vec3::ZERO);
+    let step = || Step { elapsed: Some(1.0), draw_dt: 1.0 };
+    let prior = tee_at(-0.25);
+    let now = tee_at(-0.24);
+    let previous = Affine3A::from_translation(Vec3::Z * 0.01);
+    residual.apply(&mut test_pose(), previous, &strands, &tee_at(-0.30), &prior, step());
+    residual.apply(&mut test_pose(), Affine3A::IDENTITY, &strands, &now, &prior, step());
+    let forecast = std::array::from_fn(|i| predict(now[i], prior[i], 2.0));
+    let moving = skin.map(|p| predict(p, previous.transform_point3(p), 2.0));
+    for (field, (shirt, body)) in residual.fields.iter().zip([(now, skin), (forecast, moving)]) {
+        assert_eq!(field.triangles[0], Triangle::new(shirt));
+        assert_eq!(field.triangles[1..], [Triangle::new(body); 3]);
+    }
+
+    // Neither a prediction nor a zero-duration hold should advance skin history.
+    let hold = Step { elapsed: Some(0.0), draw_dt: 0.0 };
+    residual.apply(&mut test_pose(), previous, &strands, &now, &prior, hold);
+    residual.apply(&mut test_pose(), Affine3A::IDENTITY, &strands, &now, &now, step());
+    assert_eq!(residual.fields[1].triangles[1], Triangle::new(skin));
+
+    let mut large = vec![Vec3::ZERO; 3 * TEE_PATCHES + 1];
+    let last = large.len() - 1;
+    large[last] = now[2];
+    let mut before = large.clone();
+    before[last] = prior[2];
+    residual.profile.patches[0].vertices[2] = patch_index(last);
+    residual.ahead_tee.resize(large.len(), Vec3::ZERO);
+    residual.apply(&mut test_pose(), Affine3A::IDENTITY, &strands, &large, &before, step());
+    assert_eq!(residual.fields[1].triangles[0].f, forecast[2]);
 }
 
 #[test]
@@ -322,7 +354,7 @@ fn the_search_finds_what_a_scan_of_every_triangle_does() {
         (0..600).map(|_| Vec3::new(random(), random(), random() * 0.3) * 0.12 - Vec3::splat(0.06)).collect();
     let mut patches: Vec<_> = (0..200)
         .map(|i| Patch {
-            vertices: [3 * i, 3 * i + 1, 3 * i + 2].map(SurfaceVertex::Tee),
+            vertices: [3 * i, 3 * i + 1, 3 * i + 2].map(patch_index),
             rest_center: (positions[3 * i] + positions[3 * i + 1] + positions[3 * i + 2]) / 3.0,
             source: [3 * i, 3 * i + 1, 3 * i + 2].map(|v| v as u32),
             zone: Zone::Tee,
@@ -331,10 +363,7 @@ fn the_search_finds_what_a_scan_of_every_triangle_does() {
     let mut nodes = Vec::new();
     layout(&mut patches, 0, &mut nodes);
     let mut field = Field::new(patches.len(), nodes.len());
-    field.refit(&nodes, &patches, |v| match v {
-        SurfaceVertex::Tee(i) => positions[i],
-        SurfaceVertex::Skin(_) => unreachable!(),
-    });
+    field.refit(&nodes, &patches, &positions, &[]);
     let mut found = 0;
     for _ in 0..4000 {
         let point = Vec3::new(random(), random(), random()) * 0.16 - Vec3::splat(0.08);

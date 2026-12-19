@@ -442,6 +442,10 @@ impl Garment {
 
     /// Poses the envelope at `vertices`, which its axes are then refit from, and bounds it.
     fn bound(&mut self, vertices: &[Vec3]) {
+        self.bound_from(vertices.iter().copied());
+    }
+
+    fn bound_from(&mut self, vertices: impl ExactSizeIterator<Item = Vec3>) {
         // A change of interval can bring a starved strand due before an axis refits.
         // Its reads must raster the new pose, even on tiles ready for the previous one.
         self.posed = [true; 3];
@@ -449,7 +453,7 @@ impl Garment {
         assert_eq!(self.vertices.len(), vertices.len());
         self.min = Vec3::splat(f32::INFINITY);
         self.max = Vec3::splat(f32::NEG_INFINITY);
-        for (vertex, &point) in self.vertices.iter_mut().zip(vertices) {
+        for (vertex, point) in self.vertices.iter_mut().zip(vertices) {
             self.min = self.min.min(point);
             self.max = self.max.max(point);
             *vertex = ProjectedVertex { point, cell: point.to_array().map(|v| cell_index(v) as u8) };
@@ -650,7 +654,6 @@ pub(super) struct Clearance {
     ahead_garment: Garment,
     posed_shirt: Vec<Vec3>,
     previous_shirt: Vec<Vec3>,
-    ahead_shirt: Vec<Vec3>,
     posed_limbs: Vec<Placed>,
     previous_limbs: Vec<Placed>,
     ahead_limbs: Vec<Placed>,
@@ -1015,7 +1018,7 @@ impl Clearance {
                 Some(Limb { joint, offset, tail, radius })
             })
             .collect();
-        let residual = Residual::new(&fit, &strands, &mapped, point);
+        let residual = Residual::new(&fit, &strands, &mapped, shirt.len(), point);
 
         let short_face = {
             ShortFace::new(
@@ -1057,8 +1060,7 @@ impl Clearance {
             ahead_garment: garment.clone(),
             garment,
             posed_shirt: shirt_points.clone(),
-            previous_shirt: shirt_points.clone(),
-            ahead_shirt: shirt_points,
+            previous_shirt: shirt_points,
             posed_limbs: placed.clone(),
             previous_limbs: placed.clone(),
             ahead_limbs: placed,
@@ -1952,12 +1954,9 @@ impl Clearance {
         }
         self.garment.bound(&self.posed_shirt);
         if forecast > 0.0 {
-            for ((ahead, &now), &before) in
-                self.ahead_shirt.iter_mut().zip(&self.posed_shirt).zip(&self.previous_shirt)
-            {
-                *ahead = predict(now, before);
-            }
-            self.ahead_garment.bound(&self.ahead_shirt);
+            let ahead =
+                self.posed_shirt.iter().zip(&self.previous_shirt).map(|(&now, &before)| predict(now, before));
+            self.ahead_garment.bound_from(ahead);
         }
         for (out, limb) in self.posed_limbs.iter_mut().zip(&self.limbs) {
             let transform = chest_from_model * pose.model()[limb.joint];
@@ -3319,7 +3318,6 @@ mod tests {
             ahead_garment: Garment::new(&[], &[]),
             posed_shirt: Vec::new(),
             previous_shirt: Vec::new(),
-            ahead_shirt: Vec::new(),
             posed_limbs: Vec::new(),
             previous_limbs: Vec::new(),
             ahead_limbs: Vec::new(),
@@ -3963,7 +3961,6 @@ mod tests {
         clearance.triangles = triangles;
         clearance.posed_shirt = vec![Vec3::ZERO; rest.len()];
         clearance.previous_shirt = vec![Vec3::ZERO; rest.len()];
-        clearance.ahead_shirt = vec![Vec3::ZERO; rest.len()];
         (pose, clearance)
     }
 

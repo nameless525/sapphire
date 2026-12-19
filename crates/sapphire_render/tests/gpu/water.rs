@@ -2196,6 +2196,11 @@ fn refraction_copies_the_scene_only_with_a_surface_in_view() {
             let half = u64::from(SIDE.div_ceil(2));
             assert_eq!(frame.stats.water.refraction_bytes, u64::from(refracts) * half * half * 8);
             assert_eq!(frame.stats.water.pipelines, 2 + u32::from(refracts), "the copy's beside the pair");
+            // With its own depth the main pass splits for the copy alone (M6 H4b).
+            if frame.stats.main_depth == MainDepth::Own {
+                let split = frame.stats.passes.main.split_render_passes;
+                assert_eq!(split, u32::from(refracts), "{main_depth:?}: split for the copy alone");
+            }
             frames.push((frame.covered(), frame.light()));
 
             // Looking up at the empty sky: no surface drawn, no copy.
@@ -2223,6 +2228,9 @@ fn refraction_copies_the_scene_only_with_a_surface_in_view() {
             let below = harness.settle(1);
             assert_eq!((below.stats.water.draws, below.stats.water.underside_draws), (0, 1));
             assert_eq!(below.stats.water.refraction_copies, 0);
+            if below.stats.main_depth == MainDepth::Own {
+                assert_eq!(below.stats.passes.main.split_render_passes, 0, "no copy, no split");
+            }
         }
         let ((off_covered, off_light), (on_covered, on_light)) = (frames[0], frames[1]);
         assert!(off_covered > 100, "{frames:?}");

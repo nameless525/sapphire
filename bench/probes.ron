@@ -2951,7 +2951,10 @@
             // Desktop-High. The bend is outside that line, so `gpu effects` (its card and the copy it bends) and `gpu
             // post` (which bends the picture) stand beside it, on against off. The camera is under the sea for about a
             // quarter of the walk (1,009 of 3,799 frames on Mobile-High's `ci` walk, 505 of 1,899 on Mobile-Low's), so
-            // `water frames under water`, 1 on each such frame, reads 1 at p95 and 0 at the median.
+            // `water frames under water`, 1 on each such frame, reads 1 at p95 and 0 at the median. Since H4b the dive
+            // draws last in the main pass, in whichever render pass is current, with no pass of its own (`gpu dive`
+            // reads nothing but under MSAA): its line is `gpu main under water`, the main pass on the frames under
+            // water alone, `on` against `off`, the same frames in both arms.
             (
                 name: "water-caustics",
                 about: "the coast's dive in the midday sun with the caustics' pass and the wobble under water and without",
@@ -2965,10 +2968,10 @@
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: ["--caustics", "on"]), (name: "off", args: ["--caustics", "off"])],
                 rows: [
-                    "gpu frame", "gpu dive", "gpu effects", "gpu post", "gpu main", "cpu frame", "water dive passes",
-                    "water frames under water",
+                    "gpu frame", "gpu main under water", "gpu effects", "gpu post", "gpu main", "cpu frame",
+                    "water dive passes", "water frames under water",
                 ],
-                settles: ["H4"],
+                settles: ["H4", "H4b"],
                 seen: [(row: "water frames under water", least: 1, at: P95)],
             ),
             // And the lines through the surface, down the beach toward the sea at 13:00 (H1a's `coast_dive:3` for 1,600

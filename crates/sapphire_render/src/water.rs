@@ -108,11 +108,14 @@
 //!   pass** ([`WaterCaustics::Dive`], the desktops, [`DIVE_PASS`]): on a frame whose camera is under water by day,
 //!   short of a full storm, one triangle after the main pass multiplies what's drawn under the surface by one more
 //!   than the light there, its points rebuilt from the scene prepass's depth: no copy, no target, and scene colour's
-//!   alpha left alone. The light fades with the frame's fog (the water's, the layers' and the volumes'), as what it
-//!   falls on does. The pass's pipeline is built with the pairs, so a load that declares water and a tier change
-//!   bring it, and a crossing builds nothing. A tier that dives also bends the picture while under
-//!   (`Renderer::declares_bends`): the stage's one `Shimmer` in the bends' buffer ([`crate::vfx`]'s `distortion`),
-//!   whose pipelines a load with water declares.
+//!   alpha left alone. Since M6 H4b it is no pass of its own: it draws last in the main pass, in whichever render pass
+//!   is current (the first, beside the main pass's own depth, splitting nothing; the second where the frame takes one,
+//!   which holds the prepass's depth read-only), so the scene's colour is never loaded and stored again for it; under
+//!   MSAA alone it keeps its own pass, `DIVE_PASS`. Its fog is walked only where its light can show. The light fades
+//!   with the frame's fog (the water's, the layers' and the volumes'), as what it falls on does. The pass's pipeline
+//!   is built with the pairs, so a load that declares water and a tier change bring it, and a crossing builds
+//!   nothing. A tier that dives also bends the picture while under (`Renderer::declares_bends`): the stage's one
+//!   `Shimmer` in the bends' buffer ([`crate::vfx`]'s `distortion`), whose pipelines a load with water declares.
 //! - **The look** (M6 H8a, [`WaterSettings::look`], the `WATER_LOOK` override): what makes a body read as water rather
 //!   than as a pool, all of it in the surface's own pixels and vertices: no pass, pipeline or binding. Ripples calm to
 //!   their mean where a pixel outgrows them, so far water mirrors instead of glittering; foam lies only where the water
@@ -573,8 +576,8 @@ pub struct WaterStats {
     pub refraction_copies: u32,
     /// Bytes of that copy: a half-sized `Rgba16Float`.
     pub refraction_bytes: u64,
-    /// Dive passes this frame (M6 H4): 1 with the camera under water by day, not under ice (M6 Z3), on a tier that
-    /// dives, else 0.
+    /// The dive's draws this frame (M6 H4): 1 with the camera under water by day, not under ice (M6 Z3), on a tier
+    /// that dives, else 0. In the main pass since M6 H4b, a pass of its own only under MSAA.
     pub dive_passes: u32,
     /// The rain's ring layers the drawn water walked this frame (M6 H6): the tier's, at most the frame's, while
     /// rain rings and a body draws; 0 otherwise.
@@ -1106,8 +1109,10 @@ impl WaterBuilder {
         )
     }
 
-    /// The dive pass's pipeline (M6 H4): a triangle over the scene's colour, multiplying it, with the surface's
-    /// constants, its receivers' shadows among them.
+    /// The dive's pipeline (M6 H4): a triangle over the scene's colour, multiplying it, with the surface's
+    /// constants, its receivers' shadows among them. Its depth state is in the main depth's format, never tested
+    /// or written (M6 H4b), so it draws last in the main pass, in whichever render pass is current, or under MSAA
+    /// in its own pass over the scene prepass's depth held read-only.
     fn dive_pipeline(
         &self,
         module: &wgpu::ShaderModule,
@@ -1128,7 +1133,13 @@ impl WaterBuilder {
                     buffers: &[],
                 },
                 primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: self.depth_format,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
                 multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
                     module,

@@ -1789,8 +1789,9 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
     let diffuse = mix(shade, albedo, lit_share) * radiance;
     let ambient = albedo * vec3<h16>(character_gi(surface, rig, characters[in.character].ambient, in.world_position));
     // The layers' light first: zero without them, which leaves the sum as it was.
-    var color =
-        layer_light + diffuse + ambient + vec3<h16>(rim_light(rim, key_direction, surface.view_dir, lit)) * radiance;
+    // The key light's rim, once: the camera rim's difference below takes it again (M6 W24b).
+    let keyed_rim = rim_light(rim, key_direction, surface.view_dir, lit);
+    var color = layer_light + diffuse + ambient + vec3<h16>(keyed_rim) * radiance;
     // A uniform branch: frames without local lights skip them.
     if frame.lights.y != LIGHT_LISTS_NONE && !MEASURE_NO_LOCAL_LIGHTS {
         let list = light_list(in.clip_position, in.instance);
@@ -1820,8 +1821,7 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
     if characters[in.character].style.camera_rim.w > 0.0 && rim.mask > 0.0 {
         let camera_rim = characters[in.character].style.camera_rim;
         let held = rim_light(rim, camera_rim.xyz, surface.view_dir, camera_rim_lit(surface, camera_rim.xyz));
-        let keyed = rim_light(rim, key_direction, surface.view_dir, lit);
-        color += vec3<h16>(held - keyed) * radiance * h16(camera_rim.w);
+        color += vec3<h16>(held - keyed_rim) * radiance * h16(camera_rim.w);
     }
     // Light through thin hair (M1 C8), where the material gives it a strength: see the top of
     // this file. Added last, as above.

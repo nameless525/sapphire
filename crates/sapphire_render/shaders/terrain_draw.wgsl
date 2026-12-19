@@ -26,6 +26,7 @@
 // The weather's wet (M6 W24), in the same pipelines, which a wet frame draws through too on every tier but
 // Mobile-Low (`TERRAIN_WET`): under any cover, the ground darker by the frame's wetness where the sky reaches it, as
 // far as the environment's porous surfaces (TERRAIN_WET_DARKENING), pale ground soaking most (`terrain_porosity`).
+// A wet frame that lays no cover skips the cover's patches and shares, keeping the shelter's read (M6 W24b).
 // Mobile-Low takes the same darkening in every pipeline with no shelter read (`TERRAIN_WET_OPEN`), so its ground
 // under a roof darkens too. No gloss and no puddles: terrain has no highlight.
 //
@@ -625,28 +626,32 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
             let soak = terrain_porosity(ground.albedo) * saturate(frame.weather.x) * exposure;
             ground.albedo *= 1.0 - TERRAIN_WET_DARKENING * soak;
         }
-        // The patches' level where snow or sand lies, on the frame's uniform shares (M6 V5b): a frost alone lays none.
-        var level = 0.0;
-        var width = 0.0;
-        if cover_patches(shares) {
-            level = cover_level(in.world_position.xz);
-            width = fwidth(level);
-        }
-        cover = terrain_cover(shares, cover_up(geometric, ground.normal), level, width, exposure);
-        // Trenches in deep snow (M6 V8b).
-        if COVER_TRENCHES > 0u && cover.snow > 0.0 {
-            trench = trench_at(in.world_position, v, cover.snow, shares.x);
-            trenched = cover.snow;
-            cover.snow = trench_snow(cover.snow, shares.x, trench);
-        }
-        covered = cover_hides(cover);
-        if covered > 0.0 {
-            ground.albedo = cover_albedo(ground.albedo, cover);
-            ground.normal = cover_normal(ground.normal, geometric, cover);
-        }
-        if COVER_TRENCHES > 0u && trench.press > 0.0 {
-            ground.albedo *= trench_tint(cover.snow, trench);
-            ground.normal = trench_normal(ground.normal, trench);
+        // A frame that lays no cover (a wet frame alone, M6 W24) skips the cover's work, which would lay nothing
+        // (M6 W24b), on the frame's uniform shares; the wet above keeps the shelter.
+        if cover_lies(shares) {
+            // The patches' level where snow or sand lies (M6 V5b): a frost alone lays none.
+            var level = 0.0;
+            var width = 0.0;
+            if cover_patches(shares) {
+                level = cover_level(in.world_position.xz);
+                width = fwidth(level);
+            }
+            cover = terrain_cover(shares, cover_up(geometric, ground.normal), level, width, exposure);
+            // Trenches in deep snow (M6 V8b).
+            if COVER_TRENCHES > 0u && cover.snow > 0.0 {
+                trench = trench_at(in.world_position, v, cover.snow, shares.x);
+                trenched = cover.snow;
+                cover.snow = trench_snow(cover.snow, shares.x, trench);
+            }
+            covered = cover_hides(cover);
+            if covered > 0.0 {
+                ground.albedo = cover_albedo(ground.albedo, cover);
+                ground.normal = cover_normal(ground.normal, geometric, cover);
+            }
+            if COVER_TRENCHES > 0u && trench.press > 0.0 {
+                ground.albedo *= trench_tint(cover.snow, trench);
+                ground.normal = trench_normal(ground.normal, trench);
+            }
         }
     }
     let n = ground.normal;

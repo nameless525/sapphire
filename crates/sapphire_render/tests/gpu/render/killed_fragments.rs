@@ -24,7 +24,7 @@ const SIZE: (u32, u32) = (2, 2);
 
 /// The looped shapes of `x`'s computation the probe draws, by fragment entry point: a plain counted loop;
 /// a loop that continues and returns from inside a called function around a depth compare (the shape of the
-/// cascades' lookup, frame.wgsl's `cascade_visibility`); a loop whose count and terms are read from storage
+/// original cascade search), a loop whose count and terms are read from storage
 /// buffers, skipping some with `continue` (the shape of the local lights' walk, `local_lighting` over
 /// lights.wgsl's lists, M6 F5b); and a texture sampled at a coordinate the counted loop computes, by the
 /// quad's own derivatives, so its level reads the killed pixel's coordinate (the shape of a material's
@@ -106,12 +106,12 @@ fn counted(n: u32, p: vec2<f32>) -> f32 {{
     }}
     return x;
 }}
-// One lookup's visibility and how far it reaches, as `cascade_lookup` returns them.
+// The original cascade lookup returned visibility and distance together.
 fn lookup(index: u32, p: vec2<f32>) -> vec2<f32> {{
     let lit = textureSampleCompareLevel(probe_map, probe_sampler, vec2<f32>(0.5), 0.3 + 0.05 * f32(index));
     return vec2<f32>(0.25 + 0.5 * lit + term(index, p), f32(index));
 }}
-// The first lookup that holds the point, as `cascade_visibility` takes it.
+// Keep the texture read inside this loop so it still probes depth-killed lanes.
 fn shadowed(n: u32, p: vec2<f32>) -> f32 {{
     for (var index = 0u; index < 12u; index++) {{
         let found = lookup(index, p);

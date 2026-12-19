@@ -239,12 +239,12 @@ fn the_order_is_stable() {
             kind != ViewKind::CharacterPrepass
         );
     }
-    let ranks = list.orders.ranks(UNORM16, environment());
+    let mut firsts = FirstRecords::default();
+    firsts.mark(&list.commands[0][environment().index()]);
     let keys = |kind: ViewKind| {
         let mut keys: Vec<DrawKey> = list.commands[0][environment().index()]
             .iter()
-            .zip(ranks)
-            .filter_map(|(command, &rank)| kind.key(environment(), command, rank))
+            .filter_map(|command| kind.key(environment(), command, firsts.rank(command)))
             .map(|key| DrawKey { draw: 0, ..key })
             .collect();
         keys.sort();
@@ -703,6 +703,124 @@ fn district(instances: u32) -> (DrawList, Vec<SlotCull>, Vec<SlotCaster>) {
         })
         .collect();
     (list, culled, casters)
+}
+
+/// A level change alone needs no extra capacity, even if a full list first mixes levels.
+#[test]
+fn the_first_mix_of_levels_allocates_nothing() {
+    let mut mesh = mesh(slab(0), vec![submesh(0, 10)]);
+    mesh.lods.push(vec![submesh(3, 10)]);
+    let list = built(&[mesh], &slots(&[0; 256]));
+    let mut lists = ViewLists::default();
+    let mixed = SlotCull::at_levels(&[1, 0].repeat(128));
+    let frame = |lists: &mut ViewLists, levels: Option<Culled<'_>>| {
+        lists.begin_frame(DrawRuns::Off);
+        let world = ViewTests { levels, ..world(&[], &[], None) };
+        let casters = CasterTests {
+            stands: &[],
+            cascades: [true; 4],
+            maps: 0,
+            spots: [true; 4],
+            plan: |slot| {
+                let level = levels.map_or(0, |levels| levels.level(slot));
+                SlotCaster {
+                    cascades: 15,
+                    spots: 15,
+                    levels: [level; 4],
+                    spot_levels: [level; 4],
+                    ..SlotCaster::default()
+                }
+            },
+        };
+        lists.compact_world_as(&list, &world, &world, &casters, false, false);
+    };
+    frame(&mut lists, None);
+    let (_, allocated) =
+        sapphire_core::alloc::count_in_scope(|| frame(&mut lists, Some(Culled::new(&mixed))));
+    assert_eq!(allocated.allocations, 0, "{allocated:?}");
+}
+
+/// The in-frame level grouping must give the full key order, including ties in mesh, level
+/// and submesh across material overrides. Reuse the same lists across changes in visibility.
+#[test]
+fn mixed_levels_match_the_full_keys() {
+    let (mut list, _, _) = district(300);
+    let variant = environment();
+    let commands = &mut list.commands[0][variant.index()];
+    for command in commands.iter_mut() {
+        // First use orders both handles backwards, and some submeshes disappear at odd levels.
+        command.mesh = MeshHandle::from_raw(2 - command.mesh.index() as u32);
+        command.material = MaterialHandle::from_raw(19 - command.slot % 7);
+        command.levels = if command.submesh == 1 { 0x55 } else { u8::MAX };
+    }
+    list.orders.build(&list.commands);
+    let commands = &list.commands[0][variant.index()];
+    let ranks: Vec<_> = commands
+        .iter()
+        .map(|command| Rank {
+            mesh: commands.iter().find(|c| c.mesh == command.mesh).expect("itself").draw_id,
+            material: commands.iter().find(|c| c.material == command.material).expect("itself").draw_id,
+        })
+        .collect();
+    let mut lists = ViewLists::default();
+    for frame in 0..16u32 {
+        let visible = |slot: u32| !(slot + frame).is_multiple_of(5);
+        let level = |slot: u32| ((slot * (frame + 1) + frame) % 8) as u8;
+        let mut culls = SlotCull::at_levels(&(0..300).map(level).collect::<Vec<_>>());
+        for (slot, cull) in (0..).zip(&mut culls) {
+            if !visible(slot) {
+                cull.verdict = Verdict::Frustum;
+            }
+        }
+        let view = Some(Culled::new(&culls));
+        let tests = ViewTests { levels: view, ..world(&[], &[], view) };
+        let casters = CasterTests {
+            stands: &[],
+            cascades: [true, false, false, false],
+            maps: 0,
+            spots: [true, false, false, false],
+            plan: |slot| {
+                let mask = u8::from(visible(slot));
+                SlotCaster {
+                    cascades: mask,
+                    spots: mask,
+                    levels: [level(slot); 4],
+                    spot_levels: [level(slot); 4],
+                    ..SlotCaster::default()
+                }
+            },
+        };
+        let compact = |lists: &mut ViewLists| {
+            lists.begin_frame(DrawRuns::EveryView);
+            lists.compact_world_as(&list, &tests, &tests, &casters, false, false);
+        };
+        compact(&mut lists);
+        let (_, allocated) = sapphire_core::alloc::count_in_scope(|| compact(&mut lists));
+        assert_eq!(allocated.allocations, 0, "warm frame {frame}");
+        let mut expected: Vec<_> = commands
+            .iter()
+            .zip(0..)
+            .filter_map(|(command, at)| {
+                let level = level(command.slot);
+                (visible(command.slot) && has_level(command.levels, level)).then_some(Entry { at, level })
+            })
+            .collect();
+        for walk in [Walk::Main, Walk::ScenePrepass, Walk::Cascade(0), Walk::Spot(0)] {
+            expected.sort_unstable_by_key(|entry| {
+                let at = entry.at as usize;
+                match walk {
+                    Walk::Main | Walk::ScenePrepass => colour_key(&commands[at], entry.level, ranks[at]),
+                    _ => caster_key(&commands[at], entry.level),
+                }
+            });
+            let view = lists.list(walk).expect("listed");
+            assert_eq!(
+                view.group(Source::Static(UNORM16), variant, DrawSet::Surfaces),
+                expected,
+                "{walk:?}, frame {frame}"
+            );
+        }
+    }
 }
 
 /// Each view lists a draw at its level (M5 D4): the main view's family at its culling's, each

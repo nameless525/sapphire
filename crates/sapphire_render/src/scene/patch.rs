@@ -12,9 +12,8 @@
 //!   the changed slots' commands taken out, the fresh ones put in by record, the rest renumbered. A group with
 //!   nothing taken out or put in is renumbered in place, or left alone if no record moved.
 //! - **Orders are sorted again only where records were taken out or put in** ([`Orders::build_group`]). A group
-//!   only renumbered keeps its order: renumbering keeps every record's order, and a rank is a record
-//!   ([`Orders::renumber_ranks`]). Eyes' layers are sorted again by layer and record where they changed, as a
-//!   rebuild sorts them.
+//!   only renumbered keeps its order: renumbering keeps every record's order, and a rank is a record.
+//!   Eyes' layers are sorted again by layer and record where they changed, as a rebuild sorts them.
 //! - **Only the changed records are uploaded:** from the first change to the last when no record moved, else from
 //!   the first change to the list's end, since every record after it moved ([`DrawList::patch`]'s range).
 //!
@@ -27,7 +26,6 @@
 //! path before J6b exactly: every change rebuilds, and a mesh upload too.
 //!
 //! [`Orders::build_group`]: crate::draw::Orders::build_group
-//! [`Orders::renumber_ranks`]: crate::draw::Orders::renumber_ranks
 
 use std::iter;
 use std::ops::Range;
@@ -375,8 +373,6 @@ impl DrawList {
                 let Some(&variant) = SurfaceVariant::DEPTH_WRITING.get(variant) else { continue };
                 if touched {
                     orders.build_group(format, variant, commands);
-                } else if moved {
-                    orders.renumber_ranks(format, variant, |record| renumber(spans, record));
                 }
             }
         }

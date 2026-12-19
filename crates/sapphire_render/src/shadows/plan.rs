@@ -579,15 +579,14 @@ impl ShadowPlan {
             self.choose_kept_cascades(settings, slots, field, held);
         }
         self.receive(settings, light);
-        self.skip_empty(list, field.placed || terrain);
+        self.split_casters(slots, meshes);
+        self.finalize_draws(list, settings, field.placed || terrain);
         if keeps {
             self.settle_kept_cascades(slots);
         }
         self.record_culled(camera.position);
-        self.split_casters(slots, meshes);
         self.mark_read_changed(slots.len(), false);
         self.uniforms = self.pack(settings, camera, light, characters.count, atlas);
-        self.count_draws(list, settings);
     }
 
     /// The light the frame's shadows are cast along (M6 S1): the newest quantized key light,
@@ -1284,7 +1283,9 @@ impl ShadowPlan {
             let slot = slot as usize;
             let caster = &self.casters[slot];
             let kept = &mut self.kept[slot];
-            kept.maps = (kept.maps & !drawn) | (caster.fitted() & drawn);
+            // The second half commits the entire fit, including what its first half drew.
+            let fitted = caster.fitted() | self.split_out[slot];
+            kept.maps = (kept.maps & !drawn) | (fitted & drawn);
             for index in 0..MAX_CASCADES {
                 if drawn & (1 << index) != 0 {
                     kept.levels[index] = caster.levels[index];
@@ -1396,6 +1397,8 @@ impl ShadowPlan {
         // the tiles of the spots whose views they reach (M5 L16), each tile's signature folding
         // them in.
         let least = cull.least_texels;
+        // Held fits share this basis because take_light forgets every fit when the light changes.
+        debug_assert!(self.fits.iter().flatten().all(|fit| fit.light == light));
         let mut signatures = [Signature::default(); MAX_SPOT_SHADOWS];
         let mut moving = [false; MAX_SPOT_SHADOWS];
         for (slot, mesh, transform) in slots.live_transforms() {
@@ -1481,9 +1484,10 @@ impl ShadowPlan {
                         CasterReach::Every => self.fits.len(),
                         CasterReach::Fresh => (settings.cascades - settings.cached_cascades) as usize,
                     };
+                    let projected = sphere.map(|s| (light.point(s.center), s.radius));
                     for (index, fit) in self.fits.iter().enumerate().take(reach) {
                         let Some(fit) = fit else { continue };
-                        if !sphere.is_none_or(|sphere| fit.holds(&sphere)) {
+                        if projected.is_some_and(|(at, radius)| !fit.holds_projected(at, radius)) {
                             continue;
                         }
                         // A fresh cascade culling to the receivers in view leaves out what meets none (M6 S1g), after
@@ -1680,29 +1684,9 @@ impl ShadowPlan {
 
     /// Leaves out the cascades picked this frame that nothing casts into while their maps hold
     /// nothing already: an empty map reads the same under any fit, so the new fit is kept as if
-    /// it had been drawn. The others remember whether they hold anything.
-    /// `unslotted` is whether something with no slot casts: the foliage field's plants or terrain.
-    fn skip_empty(&mut self, list: &DrawList, unslotted: bool) {
-        // Slot bounds remain conservative, but only slots in the depth command stream can
-        // populate a map. Transparent-only and disowned instances cast no depth. The foliage
-        // field's casting plants (M6 G2a), which the field culls after the plan, and terrain's
-        // patches (M6 W13a), which the renderer chooses after it, may be in any.
-        let mut cast = if unslotted { u8::MAX } else { 0 };
-
-        let mut include = |slot: u32| {
-            // What the receivers in view left out of a cascade (M6 S1g) holds it, as the fit's cull would.
-            cast |= self.casters.get(slot as usize).map_or(0, SlotCaster::fitted);
-        };
-        for variant in SurfaceVariant::DEPTH_WRITING {
-            for commands in &list.commands {
-                for command in &commands[variant.index()] {
-                    include(command.slot);
-                }
-            }
-            for command in &list.deformed[variant.index()] {
-                include(command.slot);
-            }
-        }
+    /// it had been drawn. The others remember whether they hold anything. Bit `i` of `cast` means
+    /// cascade `i` has a potential caster.
+    fn skip_empty(&mut self, cast: u8) {
         for index in 0..MAX_CASCADES {
             if self.drawn[index].is_none() {
                 continue;
@@ -1803,20 +1787,26 @@ impl ShadowPlan {
         uniforms
     }
 
-    /// Counts the frame's caster draws, and the environment draws culled from cascades drawn.
-    fn count_draws(&mut self, list: &DrawList, settings: &ShadowSettings) {
-        let drawn = self.drawn_mask();
+    /// Finalizes the cascades and counts the frame's caster draws in one walk of the depth
+    /// commands. Unslotted casters (terrain and foliage) may reach any map.
+    fn finalize_draws(&mut self, list: &DrawList, settings: &ShadowSettings, unslotted: bool) {
+        let scheduled = self.drawn_mask();
         let spots = self.spots_drawn();
-        let (mut draws, mut culled, mut spot_draws) = (0, 0, 0);
+        let (mut draws, mut spot_draws) = (0, 0);
+        let (mut environment, mut visible) = (0, 0);
+        // A transparent-only or disowned slot cannot put depth in a map.
+        let mut cast = if unslotted { u8::MAX } else { 0 };
         let mut count = |slot: u32| {
             let caster = self.casters.get(slot as usize).copied().unwrap_or_default();
-            let cascades = (caster.cascades & drawn).count_ones();
+            let other_half = self.split_out.get(slot as usize).copied().unwrap_or_default();
+            cast |= caster.fitted() | other_half;
+            let cascades = (caster.cascades & scheduled).count_ones();
             draws += cascades + u32::from(caster.map.is_some());
             spot_draws += (caster.spots & spots).count_ones();
             if self.characters.get(slot as usize) == Some(&SlotCharacter::Environment) {
-                let other_half =
-                    self.split_out.get(slot as usize).map_or(0, |bits| (bits & drawn).count_ones());
-                culled += drawn.count_ones() - cascades - other_half;
+                environment += 1;
+                // The other half of a split refit draws these commands. They count as no cull.
+                visible += cascades + (other_half & scheduled).count_ones();
             }
         };
         for variant in SurfaceVariant::DEPTH_WRITING {
@@ -1829,6 +1819,9 @@ impl ShadowPlan {
                 count(draw.slot);
             }
         }
+        // Skipping an empty map drops no draws, only potential culls.
+        self.skip_empty(cast);
+        let drawn = self.drawn_mask();
         self.stats = ShadowStats {
             enabled: true,
             cascades: settings.cascades,
@@ -1837,7 +1830,7 @@ impl ShadowPlan {
             cascades_cached: settings.cascades - drawn.count_ones(),
             cascade_bounds: if settings.classify { drawn.count_ones() } else { 0 },
             caster_draws: draws,
-            culled_draws: culled,
+            culled_draws: environment * drawn.count_ones() - visible,
             spot_tiles: self.spots.len() as u32,
             spot_tiles_drawn: spots.count_ones(),
             spot_tiles_cached: self.spots.len() as u32 - spots.count_ones(),
@@ -2486,8 +2479,10 @@ mod tests {
         let mut plan = ShadowPlan::default();
         update(&mut plan, &SETTINGS, &packet(Vec::new()), &mut slots(&instances));
         assert_eq!(plan.drawn_mask(), 0b1111, "the first frame clears every map");
+        assert_eq!((plan.stats.caster_draws, plan.stats.culled_draws), (2, 2));
         update(&mut plan, &SETTINGS, &packet(Vec::new()), &mut slots(&instances));
         assert_eq!(plan.drawn_mask(), 0b0011);
+        assert_eq!((plan.stats.caster_draws, plan.stats.culled_draws), (2, 0));
         assert_eq!((plan.stats.cascades_drawn, plan.stats.cascades_cached), (2, 2));
         // Their fits are kept for the receivers all the same.
         assert!(plan.uniforms.cascades.iter().all(|cascade| cascade.area[2] > 0.0));
@@ -4535,6 +4530,11 @@ mod tests {
             let x = 0.1 * frame as f32;
             walk_frame(&mut plan, &SPLIT, x, &mut slots);
             walk_frame(&mut whole, &HELD, x, &mut whole_slots);
+            let drawn = plan.drawn_mask();
+            let draws: u32 = plan.casters.iter().map(|caster| (caster.cascades & drawn).count_ones()).sum();
+            let omitted: u32 = plan.split_out.iter().map(|bits| (bits & drawn).count_ones()).sum();
+            assert_eq!(plan.stats.caster_draws, draws, "frame {frame}");
+            assert_eq!(plan.stats.culled_draws + draws + omitted, slots.len() as u32 * drawn.count_ones());
             if let Some((index, drew, all)) = first.take() {
                 if plan.refits[index].is_none() {
                     // Between its halves.

@@ -391,10 +391,20 @@ impl Garment {
             self.tiles[axis].fill(0);
             self.raster_whole(axis);
         } else {
-            for (y, mut row) in reading.into_iter().enumerate() {
-                while row != 0 {
-                    self.raster(axis, row.trailing_zeros() as usize * TILE, y * TILE);
-                    row &= row - 1;
+            // Walk the tree once per rectangle. Extend each run down only while every
+            // tile in it was read, so no holes are rastered or tiles visited twice.
+            let mut pending = reading;
+            for y in 0..TILES {
+                while pending[y] != 0 {
+                    let x = pending[y].trailing_zeros() as usize;
+                    let width = (pending[y] >> x).trailing_ones();
+                    let run = (u16::MAX >> (u16::BITS - width)) << x;
+                    let mut end = y;
+                    while end < TILES && pending[end] & run == run {
+                        pending[end] &= !run;
+                        end += 1;
+                    }
+                    self.raster(axis, (x, y), (x + width as usize, end));
                 }
             }
             self.tiles[axis] = reading;
@@ -428,28 +438,28 @@ impl Garment {
 
     /// The depth range of cell `x`, `y` across `axis`, rastering its tile if needed for this pose.
     fn cell(&mut self, axis: usize, x: usize, y: usize) -> Interval {
-        let row = y / TILE;
-        let bit = 1 << (x / TILE);
+        let (col, row) = (x / TILE, y / TILE);
+        let bit = 1 << col;
         self.read[axis][row] |= bit;
         if self.tiles[axis][row] & bit == 0 {
-            self.raster(axis, x / TILE * TILE, row * TILE);
+            self.raster(axis, (col, row), (col + 1, row + 1));
             self.tiles[axis][row] |= bit;
         }
         self.grids[axis][y * GRID + x]
     }
 
-    /// Rasters across `axis` the tile whose first column is `x0` and first row `y0`: the depths along
-    /// it of the triangles covering each of its cells' centres, as a raster of the whole grid would.
-    fn raster(&mut self, axis: usize, x0: usize, y0: usize) {
+    /// Rasters the rectangle of tiles from `(left, top)` inclusive to `(right, bottom)` exclusive.
+    fn raster(&mut self, axis: usize, (left, top): (usize, usize), (right, bottom): (usize, usize)) {
         let Self { triangles, nodes, bounds, vertices, grids, .. } = self;
         let grid = &mut grids[axis];
-        let (x1, y1) = (x0 + TILE - 1, y0 + TILE - 1);
+        let (x0, y0) = (left * TILE, top * TILE);
+        let (x1, y1) = (right * TILE - 1, bottom * TILE - 1);
         for y in y0..=y1 {
             grid[y * GRID + x0..=y * GRID + x1].fill(Interval::EMPTY);
         }
         let u = (axis + 1) % 3;
         let v = (axis + 2) % 3;
-        // The columns and rows of the tile that `min` to `max` reach, if any.
+        // The columns and rows of the rectangle that `min` to `max` reach, if any.
         let reach = |min: Vec3, max: Vec3| {
             let x = (cell_index(min[u]).max(x0), cell_index(max[u]).min(x1));
             let y = (cell_index(min[v]).max(y0), cell_index(max[v]).min(y1));
@@ -2441,6 +2451,27 @@ mod tests {
             next.garment.refit_axis(0, false);
             next.garment.refit_axis(1, false);
             assert_eq!(next.garment.cell(2, mid, mid).lo, 0.06);
+        }
+    }
+
+    #[test]
+    fn a_refit_rasters_exactly_the_tiles_read_even_across_gaps() {
+        // A triangle covering every cell, so even an extra tile shows up in the grid.
+        let vertices = [Vec3::new(-2.0, -2.0, 0.1), Vec3::new(4.0, -2.0, 0.1), Vec3::new(-2.0, 4.0, 0.1)];
+        let mut garment = Garment::new(&vertices, &[[0, 1, 2]]);
+        garment.bound(&vertices);
+        let mut read = [0; TILES];
+        read[0..2].fill(u16::MAX);
+        read[2..5].fill(0b1100_0111_1110_0011);
+        read[5..7].fill(u16::MAX);
+        read[TILES - 1] = 1 << (TILES - 1);
+        garment.read[2] = read;
+        garment.refit_axis(2, false);
+        assert_eq!(garment.read[2], [0; TILES]);
+        assert_eq!(garment.tiles[2], read);
+        for (i, &cell) in garment.grids[2].iter().enumerate() {
+            let covered = read[i / GRID / TILE] & (1 << (i % GRID / TILE)) != 0;
+            assert_eq!(cell, if covered { Interval { lo: 0.1, hi: 0.1 } } else { Interval::EMPTY });
         }
     }
 

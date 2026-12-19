@@ -24,15 +24,20 @@ enum SurfaceVertex {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct SamplePart {
     joint: usize,
-    affected: Option<usize>,
+    affected: Option<u8>,
     local: Vec3,
     weight: f32,
 }
 
+fn affected_link(strand: &Strand, joint: usize) -> Option<u8> {
+    const _: () = assert!(LINKS <= u8::MAX as usize + 1);
+    strand.joints.iter().position(|&j| j == joint).map(|i| i.min(LINKS - 1) as u8)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Sample {
+struct Sample<const N: usize> {
     source: [u32; 3],
-    parts: [SamplePart; 12],
+    parts: [SamplePart; N],
 }
 type Angles = [Vec3; LINKS];
 
@@ -40,7 +45,7 @@ type Angles = [Vec3; LINKS];
 struct LockProfile {
     strand: usize,
     joints: [usize; LINKS],
-    samples: Vec<Sample>,
+    samples: Vec<Sample<12>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -549,11 +554,7 @@ impl Residual {
                         let p = points[i / 4].parts[i % 4];
                         SamplePart {
                             joint: p.joint,
-                            affected: strand
-                                .joints
-                                .iter()
-                                .position(|&j| j == p.joint)
-                                .map(|j| j.min(LINKS - 1)),
+                            affected: affected_link(strand, p.joint),
                             local: p.local,
                             weight: p.weight / 3.0,
                         }
@@ -647,13 +648,13 @@ impl Residual {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct WeightedPoint {
     position: Vec3,
-    affected: Option<usize>,
+    affected: Option<u8>,
     weight: f32,
 }
 
-type DrawSample = [WeightedPoint; 12];
+type DrawSample<const N: usize> = [WeightedPoint; N];
 
-fn posed_sample(sample: &Sample, model: &[Affine3A], chest: Affine3A) -> DrawSample {
+fn posed_sample<const N: usize>(sample: &Sample<N>, model: &[Affine3A], chest: Affine3A) -> DrawSample<N> {
     sample.parts.map(|p| WeightedPoint {
         position: if p.weight == 0.0 {
             Vec3::ZERO
@@ -711,27 +712,35 @@ fn place_links(links: &[Link; LINKS], angles: Angles) -> [PlacedLink; LINKS] {
     })
 }
 
-fn sample_position(sample: DrawSample, links: &[PlacedLink; LINKS]) -> (Vec3, [Vec3; LINKS]) {
-    let mut position = Vec3::ZERO;
-    let mut lever = [Vec3::ZERO; LINKS];
-    for part in sample {
-        if part.weight == 0.0 {
-            continue;
+fn placed_parts<const N: usize>(
+    sample: &DrawSample<N>,
+    links: &[PlacedLink; LINKS],
+) -> impl Iterator<Item = WeightedPoint> {
+    sample.iter().copied().filter(|p| p.weight != 0.0).map(|mut p| {
+        if let Some(last) = p.affected {
+            p.position = links[usize::from(last)].transform.transform_point3(p.position);
         }
-        if let Some(last) = part.affected {
-            let at = links[last].transform.transform_point3(part.position);
-            position += at * part.weight;
-            for i in 0..=last {
-                lever[i] += (at - links[i].pivot) * part.weight;
-            }
-        } else {
-            position += part.position * part.weight;
-        }
-    }
-    (position, lever)
+        p
+    })
 }
 
-fn base_position(sample: DrawSample) -> Vec3 {
+fn sample_position<const N: usize>(sample: &DrawSample<N>, links: &[PlacedLink; LINKS]) -> Vec3 {
+    placed_parts(sample, links).fold(Vec3::ZERO, |sum, part| sum + part.position * part.weight)
+}
+
+fn sample_levers<const N: usize>(sample: &DrawSample<N>, links: &[PlacedLink; LINKS]) -> [Vec3; LINKS] {
+    let mut lever = [Vec3::ZERO; LINKS];
+    for part in placed_parts(sample, links) {
+        if let Some(last) = part.affected {
+            for i in 0..=usize::from(last) {
+                lever[i] += (part.position - links[i].pivot) * part.weight;
+            }
+        }
+    }
+    lever
+}
+
+fn base_position<const N: usize>(sample: DrawSample<N>) -> Vec3 {
     sample.iter().fold(Vec3::ZERO, |sum, part| sum + part.position * part.weight)
 }
 
@@ -970,7 +979,7 @@ impl Residual {
             let prev_root = state.total_root.unwrap_or(p8);
             // Keep all weighted constituent points until after link placement. In particular,
             // averaging a triangle first would lose its blend across two different link pivots.
-            let samples: [DrawSample; SAMPLES] = std::array::from_fn(|i| {
+            let samples: [DrawSample<12>; SAMPLES] = std::array::from_fn(|i| {
                 lock.samples.get(i).map_or(
                     [WeightedPoint { position: Vec3::ZERO, affected: None, weight: 0.0 }; 12],
                     |sample| posed_sample(sample, pose.model(), chest),
@@ -995,29 +1004,25 @@ impl Residual {
                 for _ in 0..3 {
                     let links = place_links(&parents, target);
                     let mut fit = Fit::new();
-                    for (i, &sample) in samples.iter().take(lock.samples.len()).enumerate() {
-                        let (position, lever) = sample_position(sample, &links);
-                        let (contact, patch) =
+                    for (i, sample) in samples.iter().take(lock.samples.len()).enumerate() {
+                        let position = sample_position(sample, &links);
+                        let (current, patch) =
                             here.contact(&profile.nodes, profile.leg_root, position, state.patch[i]);
                         state.patch[i] = patch;
-                        if contact.depth > 0.0 {
-                            fit.push(
-                                false,
-                                Constraint { row: jacobian(contact, lever, &links), depth: contact.depth },
-                            );
-                        }
-                        if horizon > 0.0 {
-                            let predicted = position + offsets[i];
-                            let (contact, _) =
-                                ahead.contact(&profile.nodes, profile.leg_root, predicted, state.patch[i]);
-                            if contact.depth > 0.0 {
-                                fit.push(
-                                    true,
-                                    Constraint {
-                                        row: jacobian(contact, lever, &links),
-                                        depth: contact.depth,
-                                    },
-                                );
+                        let forecast = if horizon > 0.0 {
+                            ahead.contact(&profile.nodes, profile.leg_root, position + offsets[i], patch).0
+                        } else {
+                            Contact::default()
+                        };
+                        // Only samples inside the margin need lever arms. The forecast offsets the
+                        // position by a constant, so both contacts use the same levers.
+                        if current.depth > 0.0 || forecast.depth > 0.0 {
+                            let lever = sample_levers(sample, &links);
+                            for (predicted, contact) in [(false, current), (true, forecast)] {
+                                if contact.depth > 0.0 {
+                                    let row = jacobian(contact, lever, &links);
+                                    fit.push(predicted, Constraint { row, depth: contact.depth });
+                                }
                             }
                         }
                     }
@@ -1064,7 +1069,7 @@ impl Residual {
                         let posed = posed_sample(sample, pose.model(), chest);
                         let (before, _) =
                             here.contact(&profile.nodes, profile.leg_root, base_position(posed), None);
-                        let after = sample_position(posed, links).0;
+                        let after = sample_position(&posed, links);
                         let (after, _) = here.contact(&profile.nodes, profile.leg_root, after, None);
                         after.depth - (before.depth + 0.001)
                     })

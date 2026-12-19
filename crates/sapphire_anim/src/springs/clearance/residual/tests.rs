@@ -42,6 +42,30 @@ fn nearest_winding_and_cached_patch_have_bounded_continuity() {
 }
 
 #[test]
+fn a_ribbon_vertex_matches_the_same_influences_with_triangle_padding() {
+    let parts: [SamplePart; 4] = std::array::from_fn(|i| SamplePart {
+        affected: [None, Some(2), Some(3), Some(3)][i],
+        joint: 0,
+        local: Vec3::new(0.012 * i as f32, -0.43, 0.013),
+        weight: [0.1, 0.2, 0.3, 0.4][i],
+    });
+    let vertex = Sample { source: [0; 3], parts };
+    let mut padded = Sample { source: vertex.source, parts: [SamplePart::default(); 12] };
+    padded.parts[..4].copy_from_slice(&parts);
+    let links = place_links(
+        &[Link { pivot: Vec3::NEG_Y * 0.3, parent: Quat::IDENTITY }; LINKS],
+        [Vec3::Z * 0.04; LINKS],
+    );
+    let model = [Affine3A::IDENTITY];
+    let a = posed_sample(&vertex, &model, Affine3A::IDENTITY);
+    let b = posed_sample(&padded, &model, Affine3A::IDENTITY);
+    let bits = |v: Vec3| v.to_array().map(f32::to_bits);
+    assert_eq!(bits(base_position(a)), bits(base_position(b)));
+    assert_eq!(bits(sample_position(&a, &links)), bits(sample_position(&b, &links)));
+    assert_eq!(sample_levers(&a, &links).map(bits), sample_levers(&b, &links).map(bits));
+}
+
+#[test]
 fn weighted_link_jacobian_matches_a_finite_difference() {
     let links: [Link; LINKS] = std::array::from_fn(|i| Link {
         pivot: Vec3::new(0.01 * i as f32, -0.08 * i as f32, 0.015 * i as f32),
@@ -52,16 +76,17 @@ fn weighted_link_jacobian_matches_a_finite_difference() {
     let mut sample = [WeightedPoint { position: Vec3::ZERO, affected: None, weight: 0.0 }; 12];
     for (i, p) in sample.iter_mut().take(6).enumerate() {
         p.position = Vec3::new(i as f32 * 0.017, -0.42 + 0.012 * i as f32, -0.03);
-        p.affected = (i < 5).then_some(i.min(3));
+        p.affected = (i < 5).then_some(i.min(3) as u8);
         p.weight = 1.0 / 6.0;
     }
     let placed = place_links(&links, angles);
-    let (position, lever) = sample_position(sample, &placed);
+    let position = sample_position(&sample, &placed);
+    let lever = sample_levers(&sample, &placed);
     let measured = jacobian(Contact { normal, depth: 0.01 }, lever, &placed);
     for (i, derivative) in measured.into_iter().enumerate() {
         let mut nearby = angles;
         nearby[i / 3][i % 3] += 0.0005;
-        let other = sample_position(sample, &place_links(&links, nearby)).0;
+        let other = sample_position(&sample, &place_links(&links, nearby));
         let expected = normal.dot(other - position) / 0.0005;
         assert!((derivative - expected).abs() < 0.0003, "axis {i}: {derivative} vs {expected}");
     }
@@ -80,8 +105,7 @@ fn test_pose() -> CharacterPose {
     CharacterPose::new(Skeleton::read(&bytes).unwrap(), &[], &[], Vec::new())
 }
 
-#[test]
-fn full_apply_keeps_relief_across_frozen_lod_and_releases_at_fractional_time() {
+fn single_sample_residual() -> (Residual, [Strand; 1]) {
     let mut sample = Sample { source: [0; 3], parts: [SamplePart::default(); 12] };
     sample.parts[0] = SamplePart { joint: 4, affected: Some(3), local: Vec3::NEG_Y * 0.1, weight: 1.0 };
     let lock = LockProfile { strand: 0, joints: [1, 2, 3, 4], samples: vec![sample] };
@@ -92,7 +116,7 @@ fn full_apply_keeps_relief_across_frozen_lod_and_releases_at_fractional_time() {
         zone: Zone::Tee,
     }];
     let nodes = vec![Node::Leaf { start: 0, len: 1 }];
-    let mut residual = Residual {
+    let residual = Residual {
         profile: Profile { patches, nodes, leg_root: None, skin: Vec::new(), locks: vec![lock] },
         locks: vec![State::new(1)],
         fields: [Field::new(1, 1), Field::new(1, 1)],
@@ -101,7 +125,7 @@ fn full_apply_keeps_relief_across_frozen_lod_and_releases_at_fractional_time() {
         history: false,
         distal: None,
     };
-    let mut strands = [Strand {
+    let strands = [Strand {
         joints: vec![1, 2, 3, 4],
         tip: None,
         samples: Vec::new(),
@@ -112,7 +136,42 @@ fn full_apply_keeps_relief_across_frozen_lod_and_releases_at_fractional_time() {
         before_window: None,
         previous_probes: Vec::new(),
     }];
-    let close = [Vec3::new(-0.07, -0.50, 0.013), Vec3::new(0.07, -0.50, 0.013), Vec3::new(0.0, -0.30, 0.013)];
+    (residual, strands)
+}
+
+fn tee_at(z: f32) -> [Vec3; 3] {
+    [Vec3::new(-0.07, -0.50, z), Vec3::new(0.07, -0.50, z), Vec3::new(0.0, -0.30, z)]
+}
+
+#[test]
+fn the_last_link_carries_long_strands_without_wrapping() {
+    let (_, [mut strand]) = single_sample_residual();
+    strand.joints = (0..=256).collect();
+    assert_eq!(affected_link(&strand, 0), Some(0));
+    assert_eq!(affected_link(&strand, 256), Some(3));
+    assert_eq!(affected_link(&strand, 257), None);
+}
+
+#[test]
+fn a_zero_depth_patch_is_remembered_and_can_constrain_the_forecast_alone() {
+    let (mut residual, strands) = single_sample_residual();
+    let step = || Step { elapsed: Some(1.0), draw_dt: 1.0 };
+    let prior = tee_at(-0.010);
+    residual.apply(&mut test_pose(), Affine3A::IDENTITY, &strands, &prior, &prior, step());
+    assert_eq!(residual.locks[0].patch, [Some(0)]);
+    assert_eq!(residual.locks[0].angles, [Vec3::ZERO; LINKS]);
+
+    // The gap is still 7 mm now but closes to 1 mm at the two-tick horizon.
+    residual.apply(&mut test_pose(), Affine3A::IDENTITY, &strands, &tee_at(-0.007), &prior, step());
+    let angles = residual.locks[0].angles;
+    assert!(angles.iter().all(|angle| angle.is_finite()));
+    assert!(angles.iter().any(|angle| angle.length_squared() > 0.0));
+}
+
+#[test]
+fn full_apply_keeps_relief_across_frozen_lod_and_releases_at_fractional_time() {
+    let (mut residual, mut strands) = single_sample_residual();
+    let close = tee_at(0.013);
     let far = close.map(|p| p - Vec3::Z);
     let mut pose = test_pose();
     residual.apply(

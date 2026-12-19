@@ -22,6 +22,39 @@ fn document() -> BenchNature {
     read_document(&dir().join("nature.ron")).unwrap()
 }
 
+#[test]
+fn sampled_land_keeps_exact_heights_and_gradients_across_edges() {
+    let land = Land::sampled();
+    let [w, h] = simulation::HALF_EXTENT;
+    for at in [
+        [-w, -h],
+        [w, h],
+        [-w, h],
+        [w, -h],
+        [w - 1.0, 0.0],
+        [0.0, -h + 1.0],
+        [w + 1.0, -h],
+        [-w - 1.0, h],
+        [0.0, h + 1.0],
+        [0.0, -h - 1.0],
+        [64.0_f32.next_down(), -0.125],
+        [-w - 0.125, 4.5],
+        [0.0, 0.0],
+        [-0.0, 0.0],
+        [584.0, 520.0],
+    ] {
+        assert_eq!(land.height(at).to_bits(), land::height(at).to_bits(), "{at:?}");
+        assert_eq!(crown(&land, at).to_bits(), crown(&Land::DIRECT, at).to_bits(), "{at:?}");
+        for step in [SPACING, 4.0, 8.0] {
+            assert_eq!(
+                land.normal(at, step).map(f32::to_bits),
+                Land::DIRECT.normal(at, step).map(f32::to_bits),
+                "{at:?} step {step}"
+            );
+        }
+    }
+}
+
 /// What a preset generates, by path, and its zone read back.
 fn generated(preset: Preset) -> (BTreeMap<String, Source>, ZoneDocument) {
     let sources: BTreeMap<String, Source> = generate(&dir(), preset, Cook::Desktop)
@@ -173,7 +206,7 @@ fn every_body_keeps_its_texel_in_the_info_budget() {
 
 #[test]
 fn the_ground_is_flat_under_the_fight_and_sinks_under_the_water() {
-    let land = Land;
+    let land = Land::DIRECT;
     let [x, z] = simulation::CLEARING;
     let half = simulation::FLAT_HALF;
     for step in 0..=16 {
@@ -215,7 +248,7 @@ fn the_ground_is_flat_under_the_fight_and_sinks_under_the_water() {
 #[test]
 fn the_walks_keep_to_land_and_the_nature_walk_ends_in_the_clearing() {
     let nature = document();
-    let land = Land;
+    let land = Land::DIRECT;
     let (_, zone) = generated(Preset::Ci);
     let bodies = simulation::water();
     let reach = |at: [f32; 2], frozen: bool| {
@@ -334,7 +367,7 @@ fn each_walk_lamp_hangs_a_glowing_head_lit_by_night_alone() {
 fn each_walk_lamp_stands_on_a_post_beyond_its_light_from_the_walk() {
     let (sources, zone) = generated(Preset::Ci);
     let nature = document();
-    let land = Land;
+    let land = Land::DIRECT;
     let rail = &nature.walks.iter().find(|walk| walk.name == WALK).unwrap().points;
     // The nearest any point of `points` is to `at`, seen from above.
     let off = |points: &[[f32; 2]], at: [f32; 2]| {
@@ -480,7 +513,7 @@ fn the_walk_lamps_light_is_soft_warm_and_its_beams_as_bright_as_before() {
 #[test]
 fn a_preset_scatters_trees() {
     let nature = document();
-    let land = Land;
+    let land = Land::DIRECT;
     let count = |zone: &ZoneDocument, mesh: &dyn Fn(AssetId) -> bool| {
         zone.instances.iter().filter(|i| mesh(i.mesh)).count()
     };
@@ -748,7 +781,7 @@ fn the_meadows_cover_is_dense_and_keeps_clear() {
                 for i in (0..tile.side).step_by(4) {
                     let at = [x as f32 * 64.0 + i as f32 * SPACING, z as f32 * 64.0 + j as f32 * SPACING];
                     let [density, layer] = tile.cover[tile.index_of(i, j)];
-                    let slope = Land.normal(at, SPACING)[1].acos().to_degrees();
+                    let slope = Land::DIRECT.normal(at, SPACING)[1].acos().to_degrees();
                     // A named area grows none of the meadow's, though its ground be the meadow's (M6 W22's valley).
                     if !nature.dry_and_clear(at, &corridors)
                         || nature.ground_at(at) != nature.ground
@@ -963,7 +996,7 @@ fn each_tile_names_its_cells_mesh_as_its_stand_in() {
 #[test]
 fn the_valley_holds_its_mist() {
     let nature = document();
-    let land = Land;
+    let land = Land::DIRECT;
     let (_, zone) = generated(Preset::Ci);
     let valley = land::AREAS.iter().find(|area| area.name == "valley").unwrap();
     assert_eq!(zone.fog_volumes.len(), nature.fog_volumes.len());
@@ -997,7 +1030,7 @@ fn the_valley_holds_its_mist() {
 #[test]
 fn the_cave_holds_its_dark_and_its_torches() {
     let nature = document();
-    let land = Land;
+    let land = Land::DIRECT;
     let (sources, zone) = generated(Preset::Ci);
     let cave = land::AREAS.iter().find(|area| area.name == CAVE).unwrap();
     let prefabs: Vec<AssetId> = zone.placements.iter().map(|placement| placement.prefab).collect();
@@ -1249,7 +1282,7 @@ fn the_cut_quads_lerp_is_exact_at_its_ends() {
 fn the_pits_cell_mesh_leaves_the_cut_out() {
     let middle = [608.0, 544.0];
     for quads in [8, 16] {
-        let geometry = Land.tile_geometry(middle, 64.0, quads);
+        let geometry = Land::DIRECT.tile_geometry(middle, 64.0, quads);
         let mut area = 0.0;
         for &[a, b, c] in geometry.indices.as_chunks::<3>().0 {
             let [a, b, c] = [a, b, c].map(|at| geometry.positions[at as usize]);
@@ -1467,8 +1500,9 @@ fn the_macro_tint_keeps_each_grounds_range() {
     let (mut warm_crowns, mut warm_hollows) = ((0.0, 0), (0.0, 0));
     for step in 0..4_000 {
         let at = [-1000.0 + (step % 80) as f32 * 25.3, -620.0 + (step / 80) as f32 * 24.7];
+        let crown = crown(&Land::DIRECT, at);
         for ground in ["meadow", "forest_floor", "rock", "sand", "snow"] {
-            let [r, g, b, a] = macro_tint(at, ground);
+            let [r, g, b, a] = macro_tint(at, ground, crown);
             assert_eq!(a, 255);
             let value = unit(g);
             let range = TintRange::of(ground);
@@ -1487,7 +1521,6 @@ fn the_macro_tint_keeps_each_grounds_range() {
             let held = spread.entry(ground).or_insert((f32::MAX, f32::MIN));
             *held = (held.0.min(value), held.1.max(value));
             if ground == "meadow" {
-                let crown = crown(at);
                 let warmth = unit(r) - unit(b);
                 if crown > 0.5 {
                     warm_crowns = (warm_crowns.0 + warmth, warm_crowns.1 + 1);
@@ -1711,7 +1744,7 @@ fn no_tree_or_cover_stands_in_a_rock() {
     use sapphire_zone::foliage::{FoliageModel, GroundPoint, Region, Surroundings, place_rules};
     let nature = document();
     let ground = |x: f32, z: f32| {
-        Some(GroundPoint { height: land::height([x, z]), normal: Land.normal([x, z], SPACING) })
+        Some(GroundPoint { height: land::height([x, z]), normal: Land::DIRECT.normal([x, z], SPACING) })
     };
     for preset in [Preset::Ci, Preset::Budget] {
         let (sources, zone) = generated(preset);
@@ -1831,7 +1864,7 @@ fn mobile_low_leaves_out_the_far_rocks() {
 #[test]
 fn the_scale_cues_stand_clear_of_the_walks_and_the_lamps() {
     let nature = document();
-    let lamps = walk_lamps(&nature, &Land);
+    let lamps = walk_lamps(&nature, &Land::DIRECT);
     let cues = scale_cues(&nature, &lamps);
     let spots: Vec<[f32; 2]> = lamps
         .iter()
@@ -1849,7 +1882,7 @@ fn the_scale_cues_stand_clear_of_the_walks_and_the_lamps() {
         for spot in &spots {
             assert!(distance(at, *spot) - reach >= cues::LAMP_CLEAR, "{what} at a lamp, {spot:?}");
         }
-        assert!(Land.water_reach(at) > reach + WATER_CLEAR, "{what} in the water");
+        assert!(Land::DIRECT.water_reach(at) > reach + WATER_CLEAR, "{what} in the water");
         assert!(from_rocks(at) > reach, "{what} in a rock");
         assert!(distance(at, [227.8, -424.4]) > 7.0 + reach + 20.0, "{what} on the falls' shelf");
     };

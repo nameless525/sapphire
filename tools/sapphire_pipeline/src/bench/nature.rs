@@ -422,8 +422,6 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
     let scale = *nature.presets.get(preset);
     let invalid = |why: String| BenchError::Invalid { path: document_path.clone(), why };
     check(&nature, scale).map_err(|why| invalid(format!("{preset}: {why}")))?;
-    let land = Land;
-
     let mut sources = Vec::new();
     let grounds = grounds(&dir.join("surfaces"), scale.texture_size, &mut sources)?;
     let ground = |stem: &str| {
@@ -432,7 +430,7 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
             .map(|ground| ground.material)
             .ok_or_else(|| invalid(format!("no surface `surfaces/{stem}.ptex.ron`")))
     };
-    let terrain_id = terrain_sources(&nature, &grounds, &mut sources).map_err(invalid)?;
+    let (terrain_id, mut land) = terrain_sources(&nature, &grounds, &mut sources).map_err(invalid)?;
 
     // The cell meshes, a mesh a cell, each drawing its area's ground: what the probe grid bakes against, and
     // what the terrain is measured against.
@@ -471,6 +469,9 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
             instances.push(instance);
         }
     }
+
+    // The remaining lookups are sparse. Release the grid before building the rest of the zone.
+    land = Land::DIRECT;
 
     // The far ring (M6 W22, [`ring`]): its sectors and islands in the backdrop, over a palette of its own.
     ring_sources(&mut sources, &mut instances)?;
@@ -1016,14 +1017,20 @@ impl Area {
 }
 
 impl BenchNature {
+    /// [`check`] requires the document's areas in land order. Look up the rectangle directly,
+    /// without resolving each area's name again at every metre.
+    fn area_at(&self, at: [f32; 2]) -> Option<&Area> {
+        land::AREAS.iter().position(|area| area.contains(at)).map(|index| &self.areas[index])
+    }
+
     /// The ground at `at`: its area's, else the zone's.
     fn ground_at(&self, at: [f32; 2]) -> &str {
-        self.areas.iter().find(|area| area.contains(at)).map_or(&self.ground, |area| &area.ground)
+        self.area_at(at).map_or(&self.ground, |area| &area.ground)
     }
 
     /// Whether grass may grow at `at`: clear of the water and of `corridors`, the walks that keep one.
     fn dry_and_clear(&self, at: [f32; 2], corridors: &[&WalkRail]) -> bool {
-        Land.water_reach(at) > WATER_CLEAR
+        land::water_reach(at) > WATER_CLEAR
             && corridors.iter().all(|walk| from_polyline(at, &walk.points) >= self.corridor)
     }
 
@@ -1043,17 +1050,46 @@ fn corridors(nature: &BenchNature) -> Vec<&WalkRail> {
 }
 
 /// The land, as the simulation's code has it ([`land`]), and what the generator makes of it.
-struct Land;
+struct Land {
+    heights: Vec<f32>,
+}
 
 impl Land {
+    /// Sparse queries (a walk alone) need no grid.
+    const DIRECT: Self = Self { heights: Vec::new() };
+
+    /// The tiles, their tints and slopes, and the cell meshes repeatedly read the same heights.
+    /// Take each metre once per generation, before the tile's quantization would move a gradient.
+    fn sampled() -> Self {
+        let [w, h] = simulation::HALF_EXTENT.map(|half| half as i32);
+        let mut heights = Vec::with_capacity(((2 * w + 1) * (2 * h + 1)) as usize);
+        for z in -h..=h {
+            for x in -w..=w {
+                heights.push(land::height([x as f32, z as f32]));
+            }
+        }
+        Self { heights }
+    }
+
     /// How far `at` is outside the nearest water body's edge, in metres: negative inside one.
     fn water_reach(&self, at: [f32; 2]) -> f32 {
         land::water_reach(at)
     }
 
-    /// The terrain's height at `at`, in metres.
+    /// The terrain's height at `at`, in metres. Walks can fall between samples, and gradients
+    /// across the border need the land beyond it. Neither rounds to a grid point.
     fn height(&self, at: [f32; 2]) -> f32 {
-        land::height(at)
+        let [w, h] = simulation::HALF_EXTENT.map(|half| half as i32);
+        let [x, z] = at.map(|v| v as i32);
+        if !self.heights.is_empty()
+            && (-w..=w).contains(&x)
+            && (-h..=h).contains(&z)
+            && [x as f32, z as f32].map(f32::to_bits) == at.map(f32::to_bits)
+        {
+            self.heights[((z + h) * (2 * w + 1) + x + w) as usize]
+        } else {
+            land::height(at)
+        }
     }
 
     /// The terrain's normal at `at`, from the heights a step either side.
@@ -1127,7 +1163,7 @@ pub fn walk_points(dir: &Path, name: &str) -> Result<Vec<[f32; 3]>, BenchError> 
         nature.walks.iter().find(|walk| walk.name == name && walk.points.len() >= 2).ok_or_else(|| {
             BenchError::Invalid { path, why: format!("missing walk {name:?} or too few points") }
         })?;
-    Ok(Land.rail(&walk.points, walk.lift))
+    Ok(Land::DIRECT.rail(&walk.points, walk.lift))
 }
 
 /// A walk lamp (M6 V10): its light, and how its post's prefab turns about +Y so the post stands beyond the light
@@ -1430,20 +1466,22 @@ fn terrain_stems(nature: &BenchNature) -> Vec<&str> {
     stems
 }
 
-/// The zone's terrain (M6 W13a): a tile a cell from the land's code ([`land::tile`]), its control map naming
+/// The zone's terrain (M6 W13a): a tile a cell from the land's code ([`land::tile_with`]), its control map naming
 /// each sample's ground as a layer, its tint the grounds' macro tint (M6 W21, [`macro_tint`]), its cover the zone's
 /// grass ([`grass_cover`]), the layer table of the zone's grounds (in [`terrain_stems`]' order; a ground past the
 /// fourth stands in as the zone's own on Mobile-Low) and the terrain document naming them.
-/// Returns the document's ID, which the zone names.
+/// Returns the document's ID, which the zone names, and the sampled land for the cell meshes.
 fn terrain_sources(
     nature: &BenchNature,
     grounds: &BTreeMap<String, Ground>,
     sources: &mut Vec<Source>,
-) -> Result<AssetId, String> {
+) -> Result<(AssetId, Land), String> {
     let stems = terrain_stems(nature);
     // The legs of the walks whose treads wear a path (M6 W22b), each with its box grown by the path's reach: the
     // walks that keep a corridor, but the standpoints.
-    let treads: Vec<Tread> = (corridors(nature).iter())
+    let corridors = corridors(nature);
+    let treads: Vec<Tread> = corridors
+        .iter()
         .filter(|walk| {
             walk.points.windows(2).map(|leg| distance(leg[0], leg[1])).sum::<f32>() >= PATH_SHORTEST
         })
@@ -1503,35 +1541,44 @@ fn terrain_sources(
     table.check().map_err(|error| format!("its terrain's layers: {error}"))?;
     let layer =
         |stem: &str| stems.iter().position(|held| *held == stem).expect("every ground is a layer") as u8;
-    let corridors = corridors(nature);
+    let land = Land::sampled();
     let mut tiles = Vec::new();
+    let mut nearby = Vec::new();
     for cell in land::CELLS.iter() {
-        let mut tile = land::tile(cell);
+        let mut tile = land::tile_with(cell, |at| land.height(at));
         let corner = [cell.x as f32 * nature.cell_size, cell.z as f32 * nature.cell_size];
+        // Most cells have no path. Keep only treads whose expanded box touches the closed tile.
+        nearby.clear();
+        nearby.extend(treads.iter().filter(|tread| {
+            (0..2).all(|axis| {
+                tread.min[axis] <= corner[axis] + nature.cell_size && tread.max[axis] >= corner[axis]
+            })
+        }));
         for j in 0..tile.side {
             for i in 0..tile.side {
                 let at = [corner[0] + i as f32 * SPACING, corner[1] + j as f32 * SPACING];
                 let ground = nature.ground_at(at);
                 let base = layer(ground);
                 let edge = edge_blend(nature, at, ground);
-                let worn = if PATH_ON.contains(&ground) { worn(at, &treads) } else { 0.0 };
+                let worn = if PATH_ON.contains(&ground) { worn(at, &nearby) } else { 0.0 };
                 let (overlay, blend) =
                     overlaid(edge, worn).map_or((0, 0), |(other, blend)| (layer(other), blend));
                 // The land's holes stay (M6 W13c): they're the simulation's.
-                let land = tile.control(i, j);
+                let control = tile.control(i, j);
                 let index = tile.index_of(i, j);
-                tile.control[index] = Control { base, overlay, blend, ..land }.pack();
+                tile.control[index] = Control { base, overlay, blend, ..control }.pack();
                 // The tint across an edge as the layers are blended there, so it steps with neither.
-                let tint = macro_tint(at, ground);
+                let crown = crown(&land, at);
+                let tint = macro_tint(at, ground, crown);
                 tile.tint[index] = edge.map_or(tint, |(other, blend)| {
-                    let theirs = macro_tint(at, other);
+                    let theirs = macro_tint(at, other, crown);
                     let share = f32::from(blend) / 255.0;
                     std::array::from_fn(|c| {
                         let mixed = f32::from(tint[c]) + (f32::from(theirs[c]) - f32::from(tint[c])) * share;
                         mixed.round() as u8
                     })
                 });
-                tile.cover[index] = grass_cover(nature, &corridors, at);
+                tile.cover[index] = grass_cover(nature, &corridors, &land, at);
             }
         }
         let path = format!("{TERRAIN_DIR}/{PART}.{}.{}{TILE_SUFFIX}", cell.x, cell.z);
@@ -1559,7 +1606,7 @@ fn terrain_sources(
         ImportSettings::TerrainLayers(Default::default()),
     ));
     sources.push(Source::asset(path, document_bytes(&document), ImportSettings::Terrain(Default::default())));
-    Ok(id)
+    Ok((id, land))
 }
 
 /// The terrain's cover at `at`: how dense grass grows there and of which of the foliage document's layers (M6 W15a).
@@ -1567,8 +1614,8 @@ fn terrain_sources(
 /// [`meadow_cover`], easing into the fight's clearing, whose short grass is thinner ([`clearing_cover`]); none on any
 /// other ground, on a walk or by the water. All of it thins to nothing as the ground steepens ([`grass_slope`]) and
 /// toward a rock ([`grass_by_rocks`]). A function of the place alone, so neighbouring tiles agree on their shared edge.
-fn grass_cover(nature: &BenchNature, corridors: &[&WalkRail], at: [f32; 2]) -> [u8; 2] {
-    let (share, layer) = match nature.areas.iter().find(|area| area.contains(at)) {
+fn grass_cover(nature: &BenchNature, corridors: &[&WalkRail], land: &Land, at: [f32; 2]) -> [u8; 2] {
+    let (share, layer) = match nature.area_at(at) {
         Some(area) if area.forest => (1.0, forest::FOREST_LAYER),
         Some(_) => return [0, 0],
         None if !nature.dry_and_clear(at, corridors) => return [0, 0],
@@ -1581,7 +1628,7 @@ fn grass_cover(nature: &BenchNature, corridors: &[&WalkRail], at: [f32; 2]) -> [
             (share, if tuft < out { forest::MEADOW_LAYER } else { forest::CLEARING_LAYER })
         }
     };
-    [(share * grass_slope(at) * grass_by_rocks(at) * 255.0).round() as u8, layer]
+    [(share * grass_slope(land, at) * grass_by_rocks(at) * 255.0).round() as u8, layer]
 }
 
 /// How much of its grass the ground at `at` keeps for the rocks (M6 W22b): none within half of [`ROCK_CLEAR`] of a
@@ -1626,7 +1673,7 @@ const PATH_FRAY: f32 = 0.35;
 
 /// How worn the ground at `at` is (M6 W22b), from 1 within [`PATH_TREAD`]'s first of the nearest tread's rail to 0 past
 /// its second, the edge frayed by a noise of a metre or so ([`PATH_FRAY`]).
-fn worn(at: [f32; 2], treads: &[Tread]) -> f32 {
+fn worn(at: [f32; 2], treads: &[&Tread]) -> f32 {
     let near = treads
         .iter()
         .filter(|tread| (0..2).all(|axis| (tread.min[axis]..=tread.max[axis]).contains(&at[axis])))
@@ -1672,8 +1719,8 @@ const GRASS_THINS: f32 = 0.898_794;
 const GRASS_ENDS: f32 = 0.848_048;
 
 /// How much of its grass the ground at `at` keeps for its slope (M6 G11).
-fn grass_slope(at: [f32; 2]) -> f32 {
-    land::smoothstep(GRASS_ENDS, GRASS_THINS, Land.normal(at, SPACING)[1])
+fn grass_slope(land: &Land, at: [f32; 2]) -> f32 {
+    land::smoothstep(GRASS_ENDS, GRASS_THINS, land.normal(at, SPACING)[1])
 }
 
 /// Where the cell mesh of the cell `[column, row]` cells from the zone's north-west corner is written: the ground of
@@ -1746,13 +1793,13 @@ const CURVE_FULL: f32 = 0.003;
 
 /// The land's curvature at `at`, -1 (a hollow, at [`CURVE_FULL`] or more) to 1 (a crown): the heights' Laplacian
 /// [`CURVE_REACH`] either side, negated so that a crown is positive.
-fn crown(at: [f32; 2]) -> f32 {
+fn crown(land: &Land, at: [f32; 2]) -> f32 {
     let reach = CURVE_REACH;
-    let middle = land::height(at);
-    let around = land::height([at[0] + reach, at[1]])
-        + land::height([at[0] - reach, at[1]])
-        + land::height([at[0], at[1] + reach])
-        + land::height([at[0], at[1] - reach]);
+    let middle = land.height(at);
+    let around = land.height([at[0] + reach, at[1]])
+        + land.height([at[0] - reach, at[1]])
+        + land.height([at[0], at[1] + reach])
+        + land.height([at[0], at[1] - reach]);
     let laplacian = (around - 4.0 * middle) / (reach * reach);
     (-laplacian / CURVE_FULL).clamp(-1.0, 1.0)
 }
@@ -1767,9 +1814,8 @@ const PATCH_GAIN: f32 = 2.2;
 /// wide stretch of one ground reads as land, not as one repeat. The finer two weigh the most, so a view that stands
 /// whole in one broad patch keeps its own lights and darks. A function of the place and its ground alone, so
 /// neighbouring tiles agree on their shared edge.
-fn macro_tint(at: [f32; 2], ground: &str) -> [u8; 4] {
+fn macro_tint(at: [f32; 2], ground: &str, crown: f32) -> [u8; 4] {
     let range = TintRange::of(ground);
-    let crown = crown(at);
     let broad = land::value_noise(at[0] / 48.0, at[1] / 48.0, 0x7e47);
     let near = land::value_noise(at[0] / 12.0, at[1] / 12.0, 0x7e48);
     let close = land::value_noise(at[0] / 5.0, at[1] / 5.0, 0x7e49);

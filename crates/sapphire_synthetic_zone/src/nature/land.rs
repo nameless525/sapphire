@@ -7,7 +7,7 @@
 //!
 //! The land was the generator's while it was only drawn (M6 W1). Since the zone stands on terrain, its heights
 //! are the simulation's, so they live here, compiled in with the water and the clearing: the generator writes its
-//! tiles from [`tile`], and [`terrain_field`] builds the simulation's field from the same tiles, so the cooked
+//! tiles from [`tile_with`], and [`terrain_field`] uses [`tile`] with the same heights, so the cooked
 //! zone's field and this one are the same bytes (`sapphire_pipeline`'s nature tests hold them so).
 //!
 //! # Determinism
@@ -15,7 +15,7 @@
 //! Integer hashes, the four operations, `floor`, `round` and `sqrt` only, all on `f32`: every machine computes
 //! the same heights, so the same tiles.
 
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use sapphire_zone::grid::CellCoord;
 use sapphire_zone::terrain::{
@@ -620,6 +620,24 @@ fn whole_from(shaping: f32) -> f32 {
     PATH_KEPT + (1.5 * shaping.abs() / BANK_GRADE).max(PATH_FREE - PATH_KEPT)
 }
 
+/// Skip a whole path before testing its legs. In particular, the overlook's turn fits in two metres
+/// but has hundreds of legs. Growing the box by the same reach as each leg keeps every candidate.
+struct PathBounds {
+    min: [f32; 2],
+    max: [f32; 2],
+}
+
+static PATH_BOUNDS: LazyLock<[PathBounds; PATHS.len()]> = LazyLock::new(|| {
+    PATHS.map(|(_, path)| {
+        let mut bounds = PathBounds { min: [f32::MAX; 2], max: [f32::MIN; 2] };
+        for &[x, z] in path {
+            bounds.min = [bounds.min[0].min(x), bounds.min[1].min(z)];
+            bounds.max = [bounds.max[0].max(x), bounds.max[1].max(z)];
+        }
+        bounds
+    })
+});
+
 /// How far `at` is from the nearest path or from [`PROBED`], in metres, or any distance at `within` or more where
 /// none is nearer: 0 over the probes' ground.
 fn kept_distance(at: [f32; 2], within: f32) -> f32 {
@@ -629,7 +647,15 @@ fn kept_distance(at: [f32; 2], within: f32) -> f32 {
     if outside <= 0.0 {
         return 0.0;
     }
-    for (_, path) in &PATHS {
+    for ((_, path), bounds) in PATHS.iter().zip(PATH_BOUNDS.iter()) {
+        let reach = within.min(nearest);
+        if at[0] < bounds.min[0] - reach
+            || at[0] > bounds.max[0] + reach
+            || at[1] < bounds.min[1] - reach
+            || at[1] > bounds.max[1] + reach
+        {
+            continue;
+        }
         for leg in path.windows(2) {
             let (a, b) = (leg[0], leg[1]);
             // A leg's box, grown by the reach that counts: most legs are passed by here.
@@ -752,9 +778,12 @@ fn shaped(at: [f32; 2], reach: f32) -> f32 {
     }
     // The coast's points.
     for point in &POINTS {
+        if at[0] <= point.from || at[0] >= point.to {
+            continue;
+        }
         let ridge = point.z + POINT_WANDER * value_noise(at[0] / 60.0, 0.5, point.salt);
         let across = (at[1] - ridge).abs() / point.half_width;
-        if across >= 1.0 || at[0] <= point.from || at[0] >= point.to {
+        if across >= 1.0 {
             continue;
         }
         let u = (at[0] - point.from) / (point.to - point.from);
@@ -895,13 +924,20 @@ fn corner(cell: CellCoord) -> [f32; 2] {
 /// place's in the world.
 #[must_use]
 pub fn tile(cell: CellCoord) -> TileFile {
+    tile_with(cell, height)
+}
+
+/// As [`tile`], with [`height`] supplied by the caller so the generator can reuse the same
+/// unquantized samples for its meshes, slopes and tints.
+#[must_use]
+pub fn tile_with(cell: CellCoord, sample: impl Fn([f32; 2]) -> f32) -> TileFile {
     let mut tile = TileFile::filled(TILE_SIDE, Control::default(), [255; 4], 0, [0, 0]);
     let [x, z] = corner(cell);
     for j in 0..TILE_SIDE {
         for i in 0..TILE_SIDE {
             let at = (j * TILE_SIDE + i) as usize;
             let place = [x + i as f32 * SPACING, z + j as f32 * SPACING];
-            tile.heights[at] = quantize(height(place));
+            tile.heights[at] = quantize(sample(place));
             // A square's bits are its −X −Z sample's: a tile's last row and column start none.
             if i + 1 < TILE_SIDE && j + 1 < TILE_SIDE && PIT.cuts(place) {
                 tile.control[at] = Control { hole: true, ..Control::default() }.pack();

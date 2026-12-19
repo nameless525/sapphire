@@ -978,6 +978,8 @@ fn a_cells_shelter_tile_comes_and_goes_with_its_meshes() {
     let (mut server, mut streamer) = sheltered_streamer(&[[0, 0], [1, 0], [7, 7]]);
     let mut host = Ledger::default();
     settle(&mut streamer, [16.0, 0.0, 16.0], &mut server, &mut host);
+    // Optional tiles decode independently and never hold up the meshes that settle waits for.
+    while server.wait(Duration::from_secs(10)) {}
     let tile = streamer.shelter_tile([0, 0], &server).expect("near the focus: in");
     assert_eq!((tile.coord.map(|value| value.to_native()), tile.side.to_native()), ([0, 0], 8));
     assert_eq!(tile.at(3, 3), sapphire_zone::shelter::encode_height(Some(3.0)));
@@ -987,6 +989,7 @@ fn a_cells_shelter_tile_comes_and_goes_with_its_meshes() {
 
     // Across the zone: the near tiles are let go of with their cells, the far one comes in.
     settle(&mut streamer, [7.5 * 32.0, 0.0, 7.5 * 32.0], &mut server, &mut host);
+    while server.wait(Duration::from_secs(10)) {}
     assert!(streamer.shelter_tile([0, 0], &server).is_none(), "let go with its cell");
     assert!(streamer.shelter_tile([7, 7], &server).is_some());
 }

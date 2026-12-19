@@ -41,8 +41,8 @@ fn differences(first: &Path, second: &Path) -> Vec<String> {
 
 #[test]
 fn generating_twice_writes_the_same_bytes() {
-    let dir = TempDir::new("bench_twice");
     for preset in Preset::ALL {
+        let dir = TempDir::new("bench_twice");
         let (first, second) =
             (dir.path().join(format!("{preset}_a")), dir.path().join(format!("{preset}_b")));
         generate(&bench_dir(), preset, Cook::Desktop, &first).unwrap();

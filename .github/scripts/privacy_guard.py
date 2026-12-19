@@ -161,7 +161,7 @@ def utf16_as_utf8(data):
     # Without a BOM, only text that's at least half ASCII shows itself: zero high bytes on one
     # side and no control characters. Most other bytes decode too, into nonsense that hides
     # what's in them, so they stay raw.
-    if b"\0" in data and not len(data) % 2:
+    if not len(data) % 2 and b"\0" in data and data.count(0) * 4 >= len(data):
         little, big = data[1::2].count(0), data[0::2].count(0)
         if max(little, big) * 4 >= len(data):
             try:
@@ -173,22 +173,35 @@ def utf16_as_utf8(data):
     return data
 
 
+FOLD_WINDOW = 256 * 1024
+HOME_WORDS = (b"home", b"users", b"documents and settings")
+OVERLAP = max(map(len, (*HOME_WORDS, *PERSONAL_DOMAINS))) - 1
+
+
+def markers(buf, binary):
+    """Case-fold in overlapping windows. Only the literal checks use the windows."""
+    home = domain = False
+    for start in range(0, len(buf), FOLD_WINDOW):
+        lower = buf[start:start + FOLD_WINDOW + OVERLAP].lower()
+        home = home or any(word in lower for word in HOME_WORDS)
+        domain = domain or (binary and any(word in lower for word in PERSONAL_DOMAINS))
+        if home and (domain or not binary):
+            break
+    return home, domain
+
+
 def content_findings(data, path=b"", metadata=False):
     """Return rule/line only. Never return matching values or source snippets."""
     data = utf16_as_utf8(data)
     # One byte that isn't UTF-8 doesn't make a file binary (Latin-1 text, say); a NUL does.
     text = b"\0" not in data
-    # Raw binary paths/keys can be UTF-16 without a BOM (e.g. debug strings).
-    variants = [data]
-    if not text:
-        variants.append(data.replace(b"\0", b""))
     notice = third_party_notice(path)
     found = set()
 
     def add(rule, buf, match):
         found.add((rule, buf.count(b"\n", 0, match.start()) + 1 if text else 0))
 
-    for buf in variants:
+    def scan(buf):
         # Test mandatory substrings in each representation before running the more expensive regexes.
         if b"PRIVATE KEY" in buf:
             for match in PRIVATE_KEY.finditer(buf):
@@ -199,8 +212,8 @@ def content_findings(data, path=b"", metadata=False):
         if b"://" in buf:
             for match in CREDENTIAL_URL.finditer(buf):
                 add("credential-url", buf, match)
-        lower = buf.lower()
-        if b"home" in lower or b"users" in lower or b"documents and settings" in lower:
+        home, domain = markers(buf, not (text or metadata or notice) and b"@" in buf)
+        if home:
             for match in HOME.finditer(buf):
                 if personal_home(buf, match, path):
                     add("personal-home-path", buf, match)
@@ -208,16 +221,22 @@ def content_findings(data, path=b"", metadata=False):
                 if encoded_home(buf, match):
                     add("personal-home-path", buf, match)
         if notice or b"@" not in buf:
-            continue
+            return
         if text or metadata:
             for match in EMAIL.finditer(buf):
                 if not ordinary_address(buf, match):
                     add("non-public-email", buf, match)
-        elif any(domain in lower for domain in PERSONAL_DOMAINS):
+        elif domain:
             # Binary payloads produce random email-shaped sequences; restrict these to
             # common personal-email providers. Text/commit messages check all domains.
             for match in PERSONAL_EMAIL.finditer(buf):
                 add("non-public-email", buf, match)
+
+    # Finish each pass before allocating the next representation of a large file. Raw
+    # binary paths and keys can be UTF-16 without a BOM (for example in debug strings).
+    scan(data)
+    if not text:
+        scan(data.replace(b"\0", b""))
     return sorted(found)
 
 

@@ -37,6 +37,7 @@ use sapphire_zone::terrain::{
 use serde::{Deserialize, Serialize};
 
 use crate::cache::Stage;
+use crate::import::image::SourceImage;
 use crate::material::MaterialSettings;
 use crate::meta::{AssetMeta, ImportSettings, sidecar_path};
 use crate::texture::{ColorSettings, NormalSettings, TextureClass, TextureSettings};
@@ -85,6 +86,11 @@ pub enum LayersCookError {
     NotATerrainMaterial { id: AssetId, found: String },
     #[error("texture {id}'s level {level} as this cook made it doesn't read: {problem}")]
     Level { id: AssetId, level: u32, problem: String },
+    #[error(
+        "`{field}`: texture {id} has no source image this cook can take its mean from (a texture or a procedural \
+         texture): the grass ring's edge reads each layer's albedo's mean (M6 G4d)"
+    )]
+    NoAlbedoSource { field: String, id: AssetId },
     #[error("texture {id} as this cook made it doesn't read")]
     Cooked {
         id: AssetId,
@@ -145,6 +151,7 @@ fn shape(desc: &TextureDesc) -> String {
 pub fn cook_layers<'a>(
     bytes: &[u8],
     texture: impl Fn(AssetId) -> Option<(TextureDesc, &'a [u8])>,
+    mean: impl Fn(AssetId) -> Option<[f32; 3]>,
     material: impl Fn(AssetId) -> Option<MaterialFamily>,
 ) -> Result<Vec<u8>, LayersCookError> {
     let document = read_layers(bytes)?;
@@ -195,9 +202,31 @@ pub fn cook_layers<'a>(
         });
     }
     let [albedo, normal] = <[LayerTextures; 2]>::try_from(slots).expect("two slots");
-    let cooked = document.cook(albedo, normal).to_cooked()?;
+    // Each layer's albedo's mean (M6 G4d), as `mean` took it from the albedo's source: a layer without one is
+    // refused, never cooked white.
+    let cooked = document
+        .cook(albedo, normal, |index, layer| {
+            mean(layer.albedo).ok_or_else(|| LayersCookError::NoAlbedoSource {
+                field: format!("layers[{index}].albedo"),
+                id: layer.albedo,
+            })
+        })?
+        .to_cooked()?;
     TerrainLayers::read(&cooked)?;
     Ok(cooked.into_vec())
+}
+
+/// An albedo source's mean colour, linear RGB, each channel held to 0 to 1 (M6 G4d): what a terrain layer's
+/// [`sapphire_zone::terrain::CookedTerrainLayer::mean`] is, from the image before compression, whose colour pixels
+/// the import has already decoded from sRGB to linear.
+pub fn albedo_mean(image: &SourceImage) -> [f32; 3] {
+    let mut sum = [0.0f64; 3];
+    for pixel in &image.pixels {
+        for (total, channel) in sum.iter_mut().zip(pixel) {
+            *total += f64::from(*channel);
+        }
+    }
+    sum.map(|total| ((total / image.pixels.len().max(1) as f64) as f32).clamp(0.0, 1.0))
 }
 
 /// One file [`generate`] writes, and its sidecar's ID and importer, if it has one.
@@ -444,7 +473,8 @@ mod tests {
         let table =
             read_layers(&files.iter().find(|file| file.path.ends_with(".terrainlayers.ron")).unwrap().bytes)
                 .unwrap();
-        assert_eq!(table.cook(Default::default(), Default::default()).low, [0, 1, 2, 3, 1]);
+        let grey = |_: usize, _: &TerrainLayer| Ok::<_, std::convert::Infallible>([0.5; 3]);
+        assert_eq!(table.cook(Default::default(), Default::default(), grey).unwrap().low, [0, 1, 2, 3, 1]);
         assert!(table.material.is_some(), "it names its material");
         assert!(files.iter().any(|file| file.path.ends_with(".ground.material.ron")));
     }
@@ -464,7 +494,8 @@ mod tests {
         };
         let level = vec![5; 64 * 64];
         let terrain = Some(MaterialFamily::Terrain);
-        let cooked = cook_layers(table, |_| Some((desc(64), level.as_slice())), |_| terrain).unwrap();
+        let grey = |_| Some([0.5; 3]);
+        let cooked = cook_layers(table, |_| Some((desc(64), level.as_slice())), grey, |_| terrain).unwrap();
         // It holds each slot's every layer whole.
         let read = TerrainLayers::read(&cooked).unwrap();
         assert_eq!(read.albedo.layers.len(), document.layers.len());
@@ -474,6 +505,7 @@ mod tests {
         let error = cook_layers(
             table,
             |id| Some((desc(if id == odd { 128 } else { 64 }), level.as_slice())),
+            grey,
             |_| terrain,
         )
         .unwrap_err()
@@ -481,18 +513,63 @@ mod tests {
         assert!(error.contains("`layers[2].albedo`") && error.contains("`layers[0].albedo`"), "{error}");
         let missing = document.layers[1].normal;
         let error =
-            cook_layers(table, |id| (id != missing).then(|| (desc(64), level.as_slice())), |_| terrain)
+            cook_layers(table, |id| (id != missing).then(|| (desc(64), level.as_slice())), grey, |_| terrain)
                 .unwrap_err()
                 .to_string();
         assert!(error.contains("`layers[1].normal`"), "{error}");
         // Its material is the terrain family's.
-        let error =
-            cook_layers(table, |_| Some((desc(64), level.as_slice())), |_| Some(MaterialFamily::Environment))
-                .unwrap_err()
-                .to_string();
+        let error = cook_layers(
+            table,
+            |_| Some((desc(64), level.as_slice())),
+            grey,
+            |_| Some(MaterialFamily::Environment),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("`material`") && error.contains("environment"), "{error}");
-        let error =
-            cook_layers(table, |_| Some((desc(64), level.as_slice())), |_| None).unwrap_err().to_string();
+        let error = cook_layers(table, |_| Some((desc(64), level.as_slice())), grey, |_| None)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("no material"), "{error}");
+        // Each layer carries its albedo's mean as the cook took it (M6 G4d), and one without a source is refused.
+        let shade = |id: AssetId| Some([0.1, 0.2, f32::from(id.to_bytes()[0]) / 255.0]);
+        let cooked = cook_layers(table, |_| Some((desc(64), level.as_slice())), shade, |_| terrain).unwrap();
+        let read = TerrainLayers::read(&cooked).unwrap();
+        for (layer, authored) in read.layers.iter().zip(&document.layers) {
+            assert_eq!(layer.mean.map(|channel| channel.to_native()), shade(authored.albedo).unwrap());
+        }
+        let sourceless = document.layers[3].albedo;
+        let error = cook_layers(
+            table,
+            |_| Some((desc(64), level.as_slice())),
+            |id| (id != sourceless).then_some([0.5; 3]),
+            |_| terrain,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("`layers[3].albedo`") && error.contains("no source image"), "{error}");
+    }
+
+    /// An albedo's mean is the linear mean of its source's pixels (M6 G4d): a PNG's sRGB bytes decoded before the
+    /// average, never averaged and then decoded.
+    #[test]
+    fn an_albedos_mean_is_its_sources_linear_mean() {
+        use crate::texture::import;
+        // Two pixels: sRGB (255, 188, 0) and (0, 188, 64), so red 1.0 and 0.0, green 188 twice, blue 0 and 64.
+        let mut png = Vec::new();
+        image::RgbaImage::from_raw(2, 1, vec![255, 188, 0, 255, 0, 188, 64, 255])
+            .unwrap()
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let settings = TextureSettings::from(TextureClass::Color(Default::default()));
+        let source = import(Path::new("ground.png"), &png, &settings).unwrap();
+        let mean = albedo_mean(&source);
+        let linear = |byte: u8| crate::color::srgb_to_linear(f32::from(byte) / 255.0);
+        let expected = [0.5, linear(188), linear(64) / 2.0];
+        for (found, expected) in mean.iter().zip(expected) {
+            assert!((found - expected).abs() < 1e-6, "{mean:?} against {expected}");
+        }
+        // Not the sRGB bytes' mean decoded afterwards: (255 + 0) / 2 is 0.214 linear, not 0.5.
+        assert!((mean[0] - linear(128)).abs() > 0.2);
     }
 }

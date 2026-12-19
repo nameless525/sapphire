@@ -455,6 +455,7 @@ impl ZoneTerrain {
             low_color: (table.layers.iter())
                 .map(|layer| layer.low_color.map(|channel| channel.to_native()))
                 .collect(),
+            mean: (table.layers.iter()).map(|layer| layer.mean.map(|channel| channel.to_native())).collect(),
             albedo: layer_textures(&resident, &table.albedo)
                 .map_err(|error| format!("its albedos: {error}"))?,
             normal: layer_textures(&resident, &table.normal)

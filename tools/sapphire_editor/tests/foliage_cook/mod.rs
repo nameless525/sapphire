@@ -60,6 +60,7 @@ fn layer_table() -> Vec<u8> {
         normal: AssetId::from_text("0f011a9e-0000-4000-8000-0000000000d4"),
         tiling: 4.0,
         low_color: [1.0; 3],
+        mean: [1.0; 3],
     };
     let table = TerrainLayers {
         layers: vec![turf],

@@ -4088,7 +4088,9 @@ fn cook_source(
         ImportSettings::Variant(_) => cook_variant(path, bytes, assets),
         ImportSettings::Ambience(_) => ambience::cook(bytes)
             .map_err(|source| CookError::Ambience { path: path.to_owned(), source: Box::new(source) }),
-        ImportSettings::TerrainLayers(_) => cook_terrain_layers(path, bytes, assets).map(|(bytes, _)| bytes),
+        ImportSettings::TerrainLayers(_) => {
+            cook_terrain_layers(path, bytes, assets, true).map(|(bytes, _)| bytes)
+        }
         ImportSettings::Effects(_) => effects::cook(bytes)
             .map_err(|source| CookError::Effects { path: path.to_owned(), source: Box::new(source) }),
         ImportSettings::EffectSheet(_) => {
@@ -5110,7 +5112,9 @@ fn source_dependencies(
             variant_inputs(path, bytes()?, assets).map(|inputs| inputs.dependencies)
         }
         // Its textures as this cook made them, each slot's held to one shape (M6 W12a).
-        ImportSettings::TerrainLayers(_) => cook_terrain_layers(path, bytes()?, assets).map(|(_, keys)| keys),
+        ImportSettings::TerrainLayers(_) => {
+            cook_terrain_layers(path, bytes()?, assets, false).map(|(_, keys)| keys)
+        }
         // It names effects by name and assets not at all (M6 N1).
         // It names its sheets by their IDs, which must be sheets' (M6 N4a); it reads none of their output.
         ImportSettings::Effects(_) => {
@@ -5676,11 +5680,14 @@ fn cook_variant(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result<Vec<u8
 
 /// Cooks a terrain's layer table against its textures as this cook made them, each slot's held to one size, format
 /// and level count (M6 W12a), and held whole in the table, its tail's levels and every level above (M6 W13b): its
-/// bytes, and the textures', their levels' and its material's keys, which key it.
+/// bytes, and the textures', their levels' and its material's keys, which key it. Each layer's albedo's mean (M6
+/// G4d) is taken from its source before compression where `means` asks for it (the cook); keying asks only that
+/// each has a source to take it from, and the albedo's own key covers that source.
 fn cook_terrain_layers(
     path: &Path,
     bytes: &[u8],
     assets: &Assets<'_>,
+    means: bool,
 ) -> Result<(Vec<u8>, Vec<Dependency>), CookError> {
     let cook = assets.cook;
     let error = |source| CookError::TerrainLayers { path: path.to_owned(), cook, source: Box::new(source) };
@@ -5729,8 +5736,44 @@ fn cook_terrain_layers(
         keys.push(Dependency::Asset { id, key: cooked.key });
     }
     let texture = |id| shapes.get(&id).map(|(desc, whole): &(_, Vec<u8>)| (*desc, whole.as_slice()));
-    let cooked = terrain::cook_layers(bytes, texture, |_| family).map_err(error)?;
+    let mut taken = HashMap::new();
+    for id in document.layers.iter().map(|layer| layer.albedo) {
+        if let std::collections::hash_map::Entry::Vacant(slot) = taken.entry(id) {
+            slot.insert(albedo_mean(id, assets, means)?);
+        }
+    }
+    let mean = |id| taken.get(&id).copied().flatten();
+    let cooked = terrain::cook_layers(bytes, texture, mean, |_| family).map_err(error)?;
     Ok((cooked, keys))
+}
+
+/// The mean colour of texture `id`'s source, linear RGB (M6 G4d): its image imported or its procedural document
+/// rasterized as its texture cooks it, before compression, and averaged; mid-grey unread unless `read`, for a key,
+/// which only needs to know there is one. `None` if `id` is neither a texture nor a procedural texture of this tree.
+fn albedo_mean(id: AssetId, assets: &Assets<'_>, read: bool) -> Result<Option<[f32; 3]>, CookError> {
+    let Some(source) = assets.get(id).filter(|planned| planned.is_texture()).map(|planned| &planned.asset)
+    else {
+        return Ok(None);
+    };
+    let path = &source.path;
+    match &source.meta.importer {
+        ImportSettings::Texture(_) | ImportSettings::ProceduralTexture(_) if !read => Ok(Some([0.5; 3])),
+        ImportSettings::Texture(settings) => {
+            let bytes = look_at(path, assets.files)?;
+            let _held = assets.memory.hold(texture::cook_memory(path, &bytes));
+            let image = texture::import(path, &bytes, settings)
+                .map_err(|source| CookError::Texture { path: path.clone(), source: Box::new(source) })?;
+            Ok(Some(terrain::albedo_mean(&image)))
+        }
+        ImportSettings::ProceduralTexture(settings) => {
+            let bytes = look_at(path, assets.files)?;
+            let _held = assets.memory.hold(procedural::cook_memory(&bytes));
+            let document = procedural::ProceduralTexture::read(&bytes)
+                .map_err(|source| CookError::Procedural { path: path.clone(), source: Box::new(source) })?;
+            Ok(Some(terrain::albedo_mean(&document.rasterize(settings.map))))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// What a zone's part reads besides its own document, and the check of what it names, on every cook. A reference

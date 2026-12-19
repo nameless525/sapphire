@@ -702,6 +702,7 @@ impl RoomLook {
             normal: AssetId::from_bytes([0x7b; 16]),
             tiling: 4.0,
             low_color: [1.0; 3],
+            mean: [1.0; 3],
         };
         let layers = TerrainLayers {
             layers: vec![layer("meadow"), layer("rock")],

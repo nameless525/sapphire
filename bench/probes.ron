@@ -4219,10 +4219,12 @@
             // G4b: the grass ring's edge, its blades taking the ground's colour as they shrink over the ring's last
             // 8 m (`on`, the tiers'), against blades that keep their own (`off`, `--grass-edge off`, `dev` builds
             // alone), on `grass-ring-forest`'s walk into the forest block and from `nature-forest`'s overlook over it,
-            // by their exact arguments. The edge reads the ground in the field's vertex stage of the ring's draws
-            // alone: no draw, pass or pipeline more, so `main draws` match across the arms. The kill line (G4b's row):
-            // `on` over `off` by more than 0.05 ms of `gpu main` on Desktop-High, or 0.02 ms on Mobile-Low, in either
-            // place; then the per-chunk form on that tier.
+            // by their exact arguments. Since G4d the edge's ground is taken on the CPU once a chunk, into its runs'
+            // last word, which the field's vertex stage of the ring's draws reads beside the plant: no draw, pass or
+            // pipeline more, so `main draws` match across the arms, and `field runs` rise by the chunks whose grounds
+            // differ. The kill line (G4b's row): `on` over `off` by more than 0.05 ms of `gpu main` on Desktop-High,
+            // or 0.02 ms on Mobile-Low, in either place; G4d's per-chunk form is its step, and past it the phones fade
+            // untinted.
             (
                 name: "grass-ring-edge",
                 about: "the forest block walked into, its grass ring's blades taking the ground's colour toward its edge or keeping their own",
@@ -4235,7 +4237,7 @@
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: ["--grass-edge", "on"]), (name: "off", args: ["--grass-edge", "off"])],
                 rows: ["gpu frame", "gpu main", "main draws"],
-                settles: ["G4b"],
+                settles: ["G4b", "G4d"],
                 seen: [(row: "zone grass clumps held", least: 120, tier_least: {"desktop-high": 530})],
             ),
             (
@@ -4251,7 +4253,7 @@
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: ["--grass-edge", "on"]), (name: "off", args: ["--grass-edge", "off"])],
                 rows: ["gpu frame", "gpu main", "main draws"],
-                settles: ["G4b"],
+                settles: ["G4b", "G4d"],
                 seen: [(row: "zone grass clumps held", least: 40)],
             ),
             // The nature zone on a phone (M6 Z1): the batch's every-feature walk (`bench/scale.ron`'s `nature-all`) by

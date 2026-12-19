@@ -946,3 +946,49 @@ fn a_software_rasterizer_filters_the_layers_without_anisotropy() {
         assert_eq!(layer_anisotropy(gpu), 8, "{gpu:?}");
     }
 }
+
+/// The ground's colour a ring grass chunk takes for the ring's edge (M6 G4d): over ground of one layer, its slot's
+/// albedo mean times the look's colour of the slot, through its stand-in (times the layer's stand-in colour) on a
+/// tier holding fewer layers, as terrain draws it; over a blend of two, their mix by the blend; under a tint, times
+/// the tint's linear colour.
+#[test]
+fn the_grounds_colour_is_its_layers_means_as_terrain_draws_them() {
+    let close = |found: [f32; 3], expected: [f32; 3]| {
+        assert!(
+            found.iter().zip(expected).all(|(found, expected)| (found - expected).abs() < 1e-5),
+            "{found:?} against {expected:?}"
+        );
+    };
+    let mut tiles = terrain();
+    tiles.look = TerrainLook::plain(&[[60, 200, 60], [128; 3], [128; 3], [128; 3], [128; 3], [230, 60, 60]]);
+    tiles.look.low_color[5] = [2.0, 0.5, 0.5];
+    let layer = |look: &TerrainLook, slot: usize, by: [f32; 3]| -> [f32; 3] {
+        std::array::from_fn(|c| look.mean[slot][c] * look.params.layers[slot][c] * by[c])
+    };
+    let (min, max) = ([-20.0, -20.0], [20.0, 20.0]);
+    for tile in &mut tiles.tiles {
+        tile.control.fill(5);
+    }
+    let all = TerrainFrame::new(tiles.clone(), SETTINGS).expect("draws");
+    close(all.ground_color(min, max), layer(&tiles.look, 5, [1.0; 3]));
+    let low = TerrainFrame::new(tiles.clone(), TerrainSettings { layers: 4, ..SETTINGS }).expect("draws");
+    close(low.ground_color(min, max), layer(&tiles.look, 0, [2.0, 0.5, 0.5]));
+    // The first layer under the sixth at a blend of 51 / 255.
+    for tile in &mut tiles.tiles {
+        tile.control.fill(5 << 4 | 51 << 8);
+    }
+    let blended = TerrainFrame::new(tiles.clone(), SETTINGS).expect("draws");
+    let (base, overlay) = (layer(&tiles.look, 0, [1.0; 3]), layer(&tiles.look, 5, [1.0; 3]));
+    close(blended.ground_color(min, max), std::array::from_fn(|c| base[c] + (overlay[c] - base[c]) * 0.2));
+    // Under a tint of sRGB 188, a half in linear.
+    for tile in &mut tiles.tiles {
+        tile.control.fill(5);
+        tile.tint.fill([188, 188, 188, 255]);
+    }
+    let tinted = TerrainFrame::new(tiles.clone(), SETTINGS).expect("draws");
+    let half = sapphire_math::color::srgb_to_linear(188.0 / 255.0);
+    close(tinted.ground_color(min, max), layer(&tiles.look, 5, [half; 3]));
+    // A look whose means don't fit is refused.
+    tiles.look.mean[2] = [0.5, 1.5, 0.5];
+    assert!(TerrainFrame::new(tiles, SETTINGS).is_err(), "a mean past 1");
+}

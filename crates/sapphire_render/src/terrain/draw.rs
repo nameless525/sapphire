@@ -63,6 +63,9 @@ pub struct TerrainLook {
     /// What each layer's stand-in's colour is multiplied by where a tier draws the layer through it, linear RGB:
     /// the layer's mean albedo over the stand-in's (line 47's review); white for a layer the tier holds.
     pub low_color: Vec<[f32; 3]>,
+    /// Each layer's albedo's mean colour, linear RGB, each channel 0 to 1 (M6 G4d): what the grass ring's edge takes
+    /// of its ground on the CPU ([`TerrainFrame::ground_color`]); white for a layer whose table names none.
+    pub mean: Vec<[f32; 3]>,
     pub albedo: LayerTextures,
     pub normal: LayerTextures,
     /// The terrain material's GPU block (`sapphire_assets::material::TerrainMaterial::gpu_params`).
@@ -89,6 +92,10 @@ impl TerrainLook {
                 .map(|layer| if layer < super::LOW_LAYERS { layer as u8 } else { 0 })
                 .collect(),
             low_color: vec![[1.0; 3]; colors.len()],
+            mean: colors
+                .iter()
+                .map(|color| color.map(|code| sapphire_math::color::srgb_to_linear(f32::from(code) / 255.0)))
+                .collect(),
             albedo: LayerTextures::from_layers(
                 texel(TextureFormat::Rgba8UnormSrgb),
                 colors.iter().map(|&[r, g, b]| vec![r, g, b, 255]).collect(),
@@ -224,6 +231,11 @@ impl TerrainTiles {
         {
             return problem(format!("has stand-in colours {:?} for {count} layers", look.low_color));
         }
+        if look.mean.len() != count
+            || look.mean.iter().flatten().any(|channel| !(0.0..=1.0).contains(channel))
+        {
+            return problem(format!("has mean colours {:?} for {count} layers", look.mean));
+        }
         if look.tiling.iter().any(|tiling| !(tiling.is_finite() && *tiling > 0.0)) {
             return problem(format!("tiles its layers every {:?} m", look.tiling));
         }
@@ -237,9 +249,7 @@ impl TerrainTiles {
 }
 
 /// What group 2 of every terrain pipeline holds in its uniforms (WGSL `TerrainDraw` in
-/// `shaders/terrain_fetch.wgsl`, 624 bytes). The foliage field binds the same buffer for the grass ring's edge
-/// (M6 G4b) and reads it, [`GROUND_BYTES`](crate::foliage_field::GROUND_BYTES) of it (`FieldGround` in
-/// `foliage.wgsl`): its terrain, sizes, cells, slots, tiling, the look's layer colours and the stand-in colours.
+/// `shaders/terrain_fetch.wgsl`, 624 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct GpuTerrainDraw {
@@ -259,21 +269,6 @@ pub(crate) struct GpuTerrainDraw {
     /// ([`TerrainLook::low_color`]), in RGB, and 0; white for a layer it holds (line 47's review).
     pub stand_in: [[f32; 4]; MAX_LAYERS],
 }
-
-// The field's `FieldGround` reads this struct as one (M6 G4b): its terrain first, then sizes, cells, slots and
-// tiling, then the look's layer colours, and past the rest of the look the stand-in colours, which end its bytes
-// (line 47's re-review). `shaders.rs` holds `FieldGround`'s WGSL offsets to these, field by field.
-const _: () = {
-    use std::mem::offset_of;
-    assert!(offset_of!(GpuTerrainDraw, terrain) == 0);
-    assert!(offset_of!(GpuTerrainDraw, sizes) == size_of::<GpuTerrain>());
-    assert!(offset_of!(GpuTerrainDraw, cells) == offset_of!(GpuTerrainDraw, sizes) + 16);
-    assert!(offset_of!(GpuTerrainDraw, slots) == offset_of!(GpuTerrainDraw, cells) + 16);
-    assert!(offset_of!(GpuTerrainDraw, tiling) == offset_of!(GpuTerrainDraw, slots) + 4 * MAX_LAYERS);
-    assert!(offset_of!(GpuTerrainDraw, look) == offset_of!(GpuTerrainDraw, tiling) + 4 * MAX_LAYERS);
-    assert!(offset_of!(GpuTerrainDraw, stand_in) + 16 * MAX_LAYERS == crate::foliage_field::GROUND_BYTES);
-    assert!(crate::foliage_field::GROUND_BYTES == size_of::<GpuTerrainDraw>());
-};
 
 /// One instanced draw of the quarter mesh: its node's −X −Z sample, its level and which quarter (`x + 2 z`).
 pub(crate) type QuarterInstance = [u32; 4];
@@ -448,6 +443,55 @@ impl TerrainFrame {
     #[must_use]
     pub fn look(&self) -> &TerrainLook {
         &self.tiles.look
+    }
+
+    /// The ground's colour over the box `[min, max]` across it (`[x, z]` in metres, M6 G4d): the mean, in linear
+    /// RGB, of the coarse map's texels nearest some point of the box (the texels a blade rooted in it would read, at
+    /// least one), each its base and overlay layers' colours by its blend, under its tint. A layer's colour is its
+    /// slot's albedo mean ([`TerrainLook::mean`]) times the look's colour of the slot, times the layer's stand-in
+    /// colour where the tier draws it through one ([`Self::slots`], [`Self::stand_in_colors`]), as terrain draws a
+    /// layer from afar: terrain's albedo at a glance, without its textures' detail, its blend's heights or the slope
+    /// rule. What the grass ring's edge takes a chunk at a time.
+    #[must_use]
+    pub fn ground_color(&self, min: [f32; 2], max: [f32; 2]) -> [f32; 3] {
+        let shape = &self.tiles.shape;
+        let look = &self.tiles.look;
+        let corner = shape.corner();
+        let step = (1u32 << self.tree.settings().coarse_level) as f32;
+        let last = shape.samples().map(|samples| (samples - 1) as f32);
+        let size = self.coarse_size();
+        // The texel a point reads: its sample held to the terrain, then the nearest coarse one.
+        let at = |axis: usize, metres: f32| {
+            let local = ((metres - corner[axis]) / shape.spacing).clamp(0.0, last[axis]);
+            ((local / step).round() as u32).min(size[axis] - 1)
+        };
+        let (slots, stand_in) = (self.slots(), self.stand_in_colors());
+        let count = look.tiling.len().max(1);
+        let layer = |layer: u32| {
+            let held = (layer as usize).min(count - 1);
+            let slot = slots[held] as usize;
+            let (mean, color) = (look.mean[slot], look.params.layers[slot]);
+            std::array::from_fn::<f32, 3, _>(|c| mean[c] * color[c] * stand_in[held][c])
+        };
+        let mut sum = [0.0f32; 3];
+        let (first, end) = ([at(0, min[0]), at(1, min[1])], [at(0, max[0]), at(1, max[1])]);
+        for k in first[1]..=end[1] {
+            for i in first[0]..=end[0] {
+                let sample =
+                    [((i as f32) * step).min(last[0]) as u32, ((k as f32) * step).min(last[1]) as u32];
+                let [_, control, red_green, blue] = self.texel(sample);
+                let blend = f32::from((control >> 8) as u8) / 255.0;
+                let (base, overlay) = (layer(u32::from(control & 7)), layer(u32::from((control >> 4) & 7)));
+                let [red, green] = red_green.to_le_bytes();
+                let tint = [red, green, blue.to_le_bytes()[0]];
+                for c in 0..3 {
+                    let ground = base[c] + (overlay[c] - base[c]) * blend;
+                    sum[c] += ground * sapphire_math::color::srgb_to_linear(f32::from(tint[c]) / 255.0);
+                }
+            }
+        }
+        let texels = ((end[0] - first[0] + 1) * (end[1] - first[1] + 1)) as f32;
+        sum.map(|total| total / texels)
     }
 
     /// The coarse map's texels, row after row along +Z: texel `k` holds sample `k × 2^coarse_level`, the last
@@ -841,10 +885,6 @@ pub(crate) struct TerrainGpu {
     pages: wgpu::Texture,
     /// The coarse map, which an edited tile writes a rectangle of (M6 W14b).
     coarse: wgpu::Texture,
-    /// Views of the coarse map and the layers' albedos, and the uniforms, for the foliage field's grass ring's edge
-    /// (M6 G4b, [`Self::ground`]).
-    coarse_view: wgpu::TextureView,
-    albedo_view: wgpu::TextureView,
     table: wgpu::Texture,
     indices: wgpu::Buffer,
     index_count: u32,
@@ -1063,15 +1103,11 @@ impl TerrainGpu {
                 },
             ],
         });
-        let coarse_view = view(&coarse_map, wgpu::TextureViewDimension::D2);
-        let albedo_view = view(&albedo, wgpu::TextureViewDimension::D2Array);
         Ok(Self {
             bind_group,
             uniforms,
             pages,
             coarse: coarse_map,
-            coarse_view,
-            albedo_view,
             table,
             indices,
             index_count: quarter.len() as u32,
@@ -1082,16 +1118,6 @@ impl TerrainGpu {
             texels: Vec::new(),
             fixed_bytes,
         })
-    }
-
-    /// What the foliage field's grass ring's edge reads of the ground (M6 G4b): the coarse map, the layers' albedos
-    /// and the uniforms, whose front its `FieldGround` reads.
-    pub(crate) fn ground(&self) -> crate::foliage_field::FieldGround<'_> {
-        crate::foliage_field::FieldGround {
-            coarse: &self.coarse_view,
-            albedo: &self.albedo_view,
-            uniforms: &self.uniforms,
-        }
     }
 
     /// Copies in the last [`TerrainFrame::prepare`]'s pages (`uploads`), table, uniforms and quarters.

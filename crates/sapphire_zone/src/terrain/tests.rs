@@ -113,7 +113,7 @@ fn a_layer_table_cooks_with_mobile_lows_stand_ins_and_refuses_by_field() {
         swizzle: *b"rgba",
         layers: vec![vec![7; 84]; names.len()],
     };
-    let cooked = document.cook(textures.clone(), textures.clone());
+    let cooked = document.cook(textures.clone(), textures.clone(), grey).unwrap();
     assert_eq!(cooked.low, [0, 1, 2, 3, 1, 2]);
     let bytes = cooked.to_cooked().unwrap();
     let read = TerrainLayers::read(&bytes).unwrap();
@@ -122,16 +122,16 @@ fn a_layer_table_cooks_with_mobile_lows_stand_ins_and_refuses_by_field() {
     // A material is its one dependency.
     let material = AssetId::from_bytes([9; 16]);
     let named = TerrainLayersDocument { material: Some(material), ..document.clone() };
-    let bytes = named.cook(textures.clone(), textures.clone()).to_cooked().unwrap();
+    let bytes = named.cook(textures.clone(), textures.clone(), grey).unwrap().to_cooked().unwrap();
     assert_eq!(TerrainLayers::read(&bytes).unwrap().references(), [material]);
     // Its textures one for each layer, each of one size.
     let mut short = textures.clone();
     short.layers.pop();
-    let bytes = document.cook(short, textures.clone()).to_cooked().unwrap();
+    let bytes = document.cook(short, textures.clone(), grey).unwrap().to_cooked().unwrap();
     assert!(TerrainLayers::read(&bytes).unwrap_err().to_string().contains("albedo"));
     let mut torn = textures.clone();
     torn.layers[3].pop();
-    let bytes = document.cook(textures.clone(), torn).to_cooked().unwrap();
+    let bytes = document.cook(textures.clone(), torn, grey).unwrap().to_cooked().unwrap();
     assert!(TerrainLayers::read(&bytes).unwrap_err().to_string().contains("normal"));
 
     let error =
@@ -172,7 +172,7 @@ fn a_layers_stand_in_colour_cooks_past_the_first_four_and_refuses_by_field() {
         swizzle: *b"rgba",
         layers: vec![vec![7; 84]; 6],
     };
-    let bytes = document.cook(textures.clone(), textures).to_cooked().unwrap();
+    let bytes = document.cook(textures.clone(), textures, grey).unwrap().to_cooked().unwrap();
     let read = TerrainLayers::read(&bytes).unwrap();
     let colors: Vec<[f32; 3]> =
         read.layers.iter().map(|layer| layer.low_color.map(|channel| channel.to_native())).collect();
@@ -190,6 +190,50 @@ fn a_layers_stand_in_colour_cooks_past_the_first_four_and_refuses_by_field() {
             error(&wrong.iter().map(String::as_str).collect::<Vec<_>>()).contains("`layers[4].low_color`")
         );
     }
+}
+
+/// A mid-grey albedo mean for every layer, as the cook hands them over.
+fn grey(_: usize, _: &TerrainLayer) -> Result<[f32; 3], std::convert::Infallible> {
+    Ok([0.5; 3])
+}
+
+/// The given albedo means, layer by layer.
+fn given(
+    means: &[[f32; 3]],
+) -> impl FnMut(usize, &TerrainLayer) -> Result<[f32; 3], std::convert::Infallible> + '_ {
+    move |index, _| Ok(means[index])
+}
+
+/// A layer's albedo mean (M6 G4d): the cook's, layer by layer, and a table read back refuses one past 0 to 1.
+#[test]
+fn a_layers_mean_cooks_as_the_cook_took_it() {
+    let document =
+        TerrainLayersDocument::from_ron(&layers_text(&[&layer("meadow", None), &layer("soil", None)]))
+            .unwrap();
+    let textures = LayerTextures {
+        format: 43,
+        width: 4,
+        height: 4,
+        levels: 3,
+        swizzle: *b"rgba",
+        layers: vec![vec![7; 84]; 2],
+    };
+    let bytes = document
+        .cook(textures.clone(), textures.clone(), given(&[[0.2, 0.4, 0.1], [0.3, 0.2, 0.1]]))
+        .unwrap()
+        .to_cooked()
+        .unwrap();
+    let read = TerrainLayers::read(&bytes).unwrap();
+    let means: Vec<[f32; 3]> =
+        read.layers.iter().map(|layer| layer.mean.map(|channel| channel.to_native())).collect();
+    assert_eq!(means, [[0.2, 0.4, 0.1], [0.3, 0.2, 0.1]]);
+
+    let bytes = document
+        .cook(textures.clone(), textures, given(&[[0.2, 1.5, 0.1], [0.3, 0.2, 0.1]]))
+        .unwrap()
+        .to_cooked()
+        .unwrap();
+    assert!(TerrainLayers::read(&bytes).is_err(), "a mean past 1 doesn't read");
 }
 
 #[test]

@@ -44,6 +44,7 @@ use std::time::Duration;
 use sapphire_assets::{AssetId, AssetKind};
 use sapphire_body_pose::{GraphPlayer, GraphSnapshot};
 use sapphire_core::Name;
+use sapphire_serialize::whole_bytes;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -187,38 +188,6 @@ pub fn read_frame<T: DeserializeOwned>(reader: &mut impl Read) -> Result<T, Link
         return Err(LinkError::TrailingBytes);
     }
     Ok(message)
-}
-
-/// A `Vec<u8>` of a message, handed to postcard whole. On the wire it's what serde's own `Vec<u8>` is, a
-/// length and the bytes, which serde writes and reads one element at a time: that was 70% of a pack
-/// push's time over loopback.
-mod whole_bytes {
-    use std::fmt;
-
-    use serde::de::Visitor;
-    use serde::{Deserializer, Serializer};
-
-    pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_bytes(bytes)
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-        struct Bytes;
-
-        impl Visitor<'_> for Bytes {
-            type Value = Vec<u8>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("bytes")
-            }
-
-            fn visit_bytes<E>(self, bytes: &[u8]) -> Result<Vec<u8>, E> {
-                Ok(bytes.to_vec())
-            }
-        }
-
-        deserializer.deserialize_bytes(Bytes)
-    }
 }
 
 /// A request from the tool. The device answers it with a [`Reply`] of the same `id`, except a

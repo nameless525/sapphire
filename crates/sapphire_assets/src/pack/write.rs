@@ -48,7 +48,51 @@ pub struct StoredBlock {
     pub codec: Codec,
     /// blake3 of [`Self::bytes`].
     pub hash: [u8; 32],
+    /// Payload in the stored codec.
+    #[serde(with = "block_bytes")]
     pub bytes: Vec<u8>,
+}
+
+/// Postcard stores a byte string exactly as a sequence of u8, but can copy the entire block in one go.
+/// Keep the sequence representation in text formats, where byte strings have a different spelling.
+mod block_bytes {
+    use sapphire_serialize::whole_bytes;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            bytes.serialize(serializer)
+        } else {
+            whole_bytes::serialize(bytes, serializer)
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        if deserializer.is_human_readable() {
+            Vec::deserialize(deserializer)
+        } else {
+            whole_bytes::deserialize(deserializer)
+        }
+    }
+}
+
+#[test]
+fn cached_blocks_match_the_original_byte_sequence_encoding() {
+    use sapphire_serialize::{postcard, ron};
+
+    let block = StoredBlock { codec: Codec::None, hash: [0; 32], bytes: vec![1, 2, 3] };
+    let text = ron::to_string(&block).unwrap();
+    assert!(text.contains("bytes:[1,2,3]"));
+    assert_eq!(ron::from_str::<StoredBlock>(&text).unwrap(), block);
+
+    for len in [0, 1, 127, 128, BLOCK_SIZE] {
+        let bytes: Vec<_> = (0..len).map(|i| i as u8).collect();
+        let block = StoredBlock { codec: Codec::None, hash: *blake3::hash(&bytes).as_bytes(), bytes };
+        let original = postcard::to_allocvec(&(block.codec, block.hash, &block.bytes)).unwrap();
+        assert_eq!(postcard::to_allocvec(&block).unwrap(), original);
+        assert_eq!(postcard::from_bytes::<StoredBlock>(&original).unwrap(), block);
+        assert!(postcard::from_bytes::<StoredBlock>(&original[..original.len() - 1]).is_err());
+    }
 }
 
 impl PackAsset {

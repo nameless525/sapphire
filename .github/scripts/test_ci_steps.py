@@ -268,6 +268,13 @@ class CiStepsTests(unittest.TestCase):
 
     def test_app_lanes_download_their_own_bundles(self):
         text = WORKFLOW.read_text()
+        steps = re.split(r"^      - ", job_body(text, "app-tests-build"), flags=re.M)
+        uploads = [dict(re.findall(r"^          (name|path): (.+)$", step, re.M))
+                   for step in steps if "uses: actions/upload-artifact@" in step]
+        self.assertCountEqual(uploads, [
+            {"name": f"app-test-inputs-{group}", "path": "${{ runner.temp }}/" + group + "/app-tests.tar.gz"}
+            for group in ("rest", "shared")
+        ])
         matrix = "${{ matrix.lane != 'the-rest' && 'app-test-inputs-shared' || 'app-test-inputs-rest' }}"
         for job, expected in (("app-tests", matrix), ("app-tests-flashes", "app-test-inputs-shared")):
             steps = re.split(r"^      - ", job_body(text, job), flags=re.M)

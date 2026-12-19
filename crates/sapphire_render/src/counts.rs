@@ -110,6 +110,10 @@ pub struct PassCounts {
     pub cell_draws: [u32; FAR_METERS.len()],
     /// Their triangles, as [`Self::cell_draws`] counts them.
     pub cell_triangles: [u64; FAR_METERS.len()],
+    /// Render passes the pass began after its first (M6 H4b): the main pass's second, which loads the scene's
+    /// colour again and holds the scene prepass's depth read-only for what samples it (the refraction's water, the
+    /// cards, a dive over `MainDepth::FromPrepass`). 0 for every other pass.
+    pub split_render_passes: u32,
 }
 
 impl PassCounts {
@@ -214,6 +218,7 @@ impl PassCounts {
             far_triangles,
             cell_draws,
             cell_triangles,
+            split_render_passes: self.split_render_passes + other.split_render_passes,
         }
     }
 }
@@ -441,6 +446,7 @@ pub(crate) struct Counter {
     far_triangles: [AtomicU64; FAR_METERS.len()],
     cell_draws: [AtomicU32; FAR_METERS.len()],
     cell_triangles: [AtomicU64; FAR_METERS.len()],
+    split_render_passes: AtomicU32,
 }
 
 impl Counter {
@@ -468,6 +474,7 @@ impl Counter {
         }
         add(&self.control_draws, counts.control_draws);
         add(&self.outline_draws, counts.outline_draws);
+        add(&self.split_render_passes, counts.split_render_passes);
         add(&self.considered, counts.considered);
         add(&self.culled_by_frustum, counts.culled_by_frustum);
         add(&self.culled_by_pass, counts.culled_by_pass);
@@ -516,6 +523,7 @@ impl Counter {
             far_triangles: self.far_triangles.each_ref().map(|counter| counter.load(Ordering::Relaxed)),
             cell_draws: self.cell_draws.each_ref().map(read),
             cell_triangles: self.cell_triangles.each_ref().map(|counter| counter.load(Ordering::Relaxed)),
+            split_render_passes: read(&self.split_render_passes),
         }
     }
 
@@ -533,6 +541,7 @@ impl Counter {
             &self.culled_by_cutoff,
             &self.culled_by_distance,
             &self.culled_by_size,
+            &self.split_render_passes,
         ] {
             zero(counter);
         }

@@ -47,7 +47,12 @@ fn glowing(light: Vec3) -> EnvironmentMaterial {
 /// standing from the floor through the surface, a roof over the water whose shadow takes the right half, and the sky
 /// past them.
 fn pool(gpu: &Arc<GpuContext>, caustics: WaterCaustics, floor: Vec3) -> Harness {
-    let mut harness = Harness::on(gpu.clone(), drawing(caustics), SUN);
+    pool_drawn(gpu, drawing(caustics), floor)
+}
+
+/// [`pool`], drawn with `settings`.
+fn pool_drawn(gpu: &Arc<GpuContext>, settings: RenderSettings, floor: Vec3) -> Harness {
+    let mut harness = Harness::on(gpu.clone(), settings, SUN);
     harness.camera =
         CameraData::look_at(Vec3::new(0.0, -0.4, 2.4), Vec3::new(0.0, -0.9, -0.5), Vec3::Y, FOV, 1.0, 0.05);
     harness.underwater = Some(CLEAR);
@@ -130,6 +135,57 @@ fn a_dive_lights_what_the_sun_reaches_under_the_surface_and_nothing_else() {
     dusk.celestial.sun.direction = Vec3::new(0.8, 0.6, 0.0);
     dusk.celestial.moon.direction = SUN.key_direction;
     assert_eq!(dusk.settle(2).stats.water.dive_passes, 0, "the moon gathers none");
+}
+
+/// Without MSAA the dive draws in the main pass (M6 H4b), beside its own depth or after the scene prepass's: no pass
+/// of its own, the graph's passes as without it, and the main pass split in two only over the prepass's depth, whose
+/// stencil its first render pass writes (with its own depth, nothing here splits it: no surface, no copy).
+/// Under MSAA as well as temporal AA it draws in a pass of its own over the resolved scene, through the same
+/// pipeline: the floor lit, the shadow and the sky as they were.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_dive_takes_a_pass_of_its_own_only_under_msaa() {
+    let gpu = context();
+    for (msaa, main_depth) in
+        [(Msaa::Off, MainDepth::Own), (Msaa::Off, MainDepth::FromPrepass), (Msaa::X4, MainDepth::Own)]
+    {
+        let draw = |caustics| {
+            let settings = RenderSettings { msaa, main_depth, ..drawing(caustics) };
+            let mut harness = pool_drawn(&gpu, settings, Vec3::splat(0.2));
+            let frame = harness.settle(8);
+            (frame, harness.graph.stats().passes)
+        };
+        let ((plain, plain_passes), (lit, lit_passes)) =
+            (draw(WaterCaustics::Off), draw(WaterCaustics::Dive));
+        assert_eq!(
+            (plain.stats.water.dive_passes, lit.stats.water.dive_passes),
+            (0, 1),
+            "{msaa:?} {main_depth:?}"
+        );
+        assert_eq!(lit.stats.main_depth, main_depth, "{msaa:?}: the main depth asked for is the one taken");
+        assert_eq!(
+            lit_passes,
+            plain_passes + u32::from(msaa != Msaa::Off),
+            "{msaa:?} {main_depth:?}: the graph's passes"
+        );
+        let split = u32::from(main_depth == MainDepth::FromPrepass);
+        assert_eq!(
+            (plain.stats.passes.main.split_render_passes, lit.stats.passes.main.split_render_passes),
+            (0, split),
+            "{msaa:?} {main_depth:?}: the main pass's render passes after its first"
+        );
+        let floor = gains(&lit, &plain, &grid(Vec3::new(-0.8, -1.5, -1.3), Vec3::new(-0.2, -1.5, 0.6)));
+        let mean = floor.iter().sum::<f32>() / floor.len() as f32;
+        assert!((1.05..1.6).contains(&mean), "{msaa:?} {main_depth:?}: the floor lit: {mean}");
+        for (name, from, to) in [
+            ("the shadow", Vec3::new(0.2, -1.5, -1.3), Vec3::new(0.8, -1.5, 0.6)),
+            ("the sky", Vec3::new(1.0, 12.0, -60.0), Vec3::new(8.0, 14.0, -60.0)),
+        ] {
+            for gain in gains(&lit, &plain, &grid(from, to)) {
+                assert!((gain - 1.0).abs() < 0.02, "{msaa:?} {main_depth:?}: {name}: {gain}");
+            }
+        }
+    }
 }
 
 /// A storm takes the dive's caustics as it grows: half of them at half its share, and at a full one the pass isn't

@@ -6390,7 +6390,17 @@ impl Renderer {
         let card_depth = (card_depth_fade && !card_draws.is_empty()).then_some(targets.depth);
         // The water reads the same depth for its thickness where its tier does (M6 W3b).
         let water_depth = (water.reads_depth() && water.draws()).then_some(targets.depth);
+        // The dive's caustics (M6 H4) draw last in the main pass, in whichever of its render passes is current, the
+        // scene prepass's depth and normals sampled (M6 H4b): the scene's colour stays on the GPU's tiles, where a
+        // pass of their own loaded and stored all of it. Under MSAA, whose second render pass would draw over the
+        // resolved colour, they keep their own.
         let dive = water.dive_draw();
+        let (dive_in_main, dive_alone) = match dive {
+            Some(dive) if msaa_color.is_none() => (Some(dive), None),
+            dive => (None, dive),
+        };
+        let mut dive_group = Some(water_dive_group);
+        let dive_main_group = if dive_in_main.is_some() { dive_group.take() } else { None };
         let mut main = graph
             .add_pass(MAIN_PASS)
             .weight(pass_weight::SCENE)
@@ -6412,7 +6422,25 @@ impl Renderer {
         if let Some(sampled) = card_depth.or(water_depth).filter(|_| depth.is_some()) {
             main = main.read(sampled);
         }
+        if dive_in_main.is_some() {
+            main = main.read(targets.normals);
+            if depth.is_some() {
+                main = main.read(targets.depth);
+            }
+        }
         main.record(move |ctx| {
+            // The dive's group of the scene prepass's depth and normals (M6 H4b), made before the pass begins as the
+            // cards' is.
+            let dive_reads = dive_in_main.as_ref().zip(dive_main_group).map(|(dive, group)| {
+                let reads = group.get_at(
+                    device,
+                    labels.then_some(crate::water::DIVE_PASS),
+                    &dive.layout,
+                    &[ctx.view(targets.depth), ctx.view(targets.normals)],
+                    &crate::water::DIVE_BINDINGS,
+                );
+                (dive, reads)
+            });
             // Fog cards' scene group, with the depth they fade against where they read the
             // prepass's: made before the pass begins, since the depth's view borrows the context.
             let card_family = SurfaceVariant::FOG_CARD.shading.scene_group();
@@ -6447,7 +6475,10 @@ impl Renderer {
             let water_apart = water_draw.is_some()
                 && water_depth.is_some()
                 && (depth.is_none() || refraction_copy.is_some());
-            let apart = cards_apart || water_apart;
+            // And the dive's caustics where the first render pass attaches the scene prepass's depth, writing its
+            // stencil (M6 H4b): with the main pass's own depth they sample the prepass's in the first, and split
+            // nothing.
+            let apart = cards_apart || water_apart || (dive_reads.is_some() && depth.is_none());
             let timestamps = ctx.timestamp_writes().map(|writes| match apart {
                 true => {
                     let end = wgpu::RenderPassTimestampWrites {
@@ -6565,6 +6596,7 @@ impl Renderer {
             );
             if apart {
                 drop(pass);
+                view_draws.counter.add(&PassCounts { split_render_passes: 1, ..PassCounts::default() });
                 if let Some((copy, refraction)) = refraction_copy.as_ref().zip(refraction) {
                     let mut copy_pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: labels.then_some("water refraction copy"),
@@ -6618,10 +6650,18 @@ impl Renderer {
                 let drawn = draw.draw_main(&mut pass, groups.frame.get(FrameGroup::World));
                 view_draws.counter.add(&drawn);
             }
+            // Last, the dive's caustics (M6 H4b), multiplying all of it under the water's surface, in the render pass
+            // that is current: as their own pass after this one drew them, on the same colour.
+            if let Some((dive, reads)) = dive_reads {
+                bind(&mut pass);
+                let world = groups.frame.get(FrameGroup::World);
+                view_draws.counter.add(&dive.draw(&mut pass, world, reads));
+            }
         });
-        // The dive's caustics (M6 H4): a triangle multiplying what's drawn under the water's surface, before the
-        // resolve, its points from the scene prepass's depth and normals.
-        if let Some(dive) = dive {
+        // The dive's caustics in a pass of their own under MSAA (M6 H4): a triangle multiplying what's drawn under
+        // the water's surface, before the resolve, its points from the scene prepass's depth and normals, which it
+        // holds read-only as the main pass's second render pass does, so one pipeline draws in either.
+        if let Some((dive, water_dive_group)) = dive_alone.zip(dive_group.take()) {
             graph
                 .add_pass(crate::water::DIVE_PASS)
                 .read(targets.depth)
@@ -6644,6 +6684,11 @@ impl Renderer {
                             resolve_target: None,
                             ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
                         })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: ctx.attachment_view(targets.depth),
+                            depth_ops: None,
+                            stencil_ops: None,
+                        }),
                         timestamp_writes: ctx.timestamp_writes(),
                         ..Default::default()
                     });
@@ -6651,7 +6696,7 @@ impl Renderer {
                     let world = groups.frame.get(FrameGroup::World);
                     view_draws.counter.add(&dive.draw(&mut pass, world, reads));
                 });
-        } else {
+        } else if let Some(water_dive_group) = dive_group.take() {
             // As the character values' group: a frame that doesn't dive lets the pool's targets go.
             *water_dive_group = Default::default();
         }

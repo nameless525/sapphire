@@ -327,6 +327,9 @@ struct Traced {
     /// Post variants built on the frame they first drew, so far.
     post_first_use: u32,
     draws: u32,
+    /// Whether the camera was under water (M6 H4b, `FogStats::underwater`): what `gpu main under water` reads, the
+    /// dive's caustics drawing in the main pass since.
+    under_water: bool,
     /// Whether its main pass tested `Equal` against the scene prepass's depth (M5 D10, `--main-depth prepass`),
     /// which the renderer falls back from, saying nothing, where it can't (M6 B9: F5's probes read it).
     main_depth_from_prepass: bool,
@@ -396,7 +399,7 @@ const fn low(desktop: u32, mobile: u32) -> [Option<u32>; 4] {
 const UNBUDGETED: [Option<u32>; 4] = [None; 4];
 
 /// What's logged, in the order of spec §3: the whole, §3.2's rows, what §3.2 has no row for, §3.3's.
-const ROWS: [Row; 61] = [
+const ROWS: [Row; 62] = [
     cpu_row("cpu frame", |t| Some(t.cpu), [Some(8_000), Some(12_000), Some(12_000), Some(22_000)]),
     cpu_row("game side", |t| Some(t.cpu.saturating_sub(t.laps.prepare + t.laps.record)), low(6_000, 13_600)),
     cpu_row("simulation", |t| Some(t.laps.simulation), low(1_000, 3_000)),
@@ -492,6 +495,9 @@ const ROWS: [Row; 61] = [
     // §3.3's forward opaque, outlines, and hair, eyes and transparents all draw in the main pass: their sum,
     // 3.5 + 0.6 + 0.8 and 8.0 + 1.5 + 2.0 ms, and B4's 2.8 + 0.5 + 0.7 and 3.4 + 1.0 + 0.9.
     gpu_row("gpu main", |t| t.gpu.main, low(4_900, 11_500)).proposing(4_000, 5_300),
+    // The main pass on the frames whose camera was under water alone (M6 H4b): where the dive's caustics draw, last in
+    // it, since they took no pass of their own. `water-caustics` reads it `on` against `off`, the same frames.
+    gpu_row("gpu main under water", |t| t.gpu.main.filter(|_| t.under_water), UNBUDGETED),
     gpu_row("gpu effects", |t| t.gpu.vfx, low(1_200, 3_000)).proposing(800, 1_000),
     gpu_row("gpu taa", |t| t.gpu.taa, low(800, 1_000)).proposing(900, 600),
     gpu_row("gpu post", |t| t.gpu.post, low(700, 2_500)).proposing(800, 1_200),
@@ -1247,6 +1253,7 @@ impl Run<'_> {
             world_scale,
             post_first_use: stats.post.first_use_builds,
             draws: stats.draws,
+            under_water: stats.fog.underwater,
             main_depth_from_prepass: stats.main_depth == MainDepth::FromPrepass,
             half_precision: stats.half_precision,
             held: stats.hold.held,
@@ -1780,6 +1787,7 @@ mod tests {
             world_scale: 1.0,
             post_first_use: 0,
             draws: 0,
+            under_water: false,
             main_depth_from_prepass: false,
             half_precision: HalfPrecision::Off,
             held: false,
@@ -1909,6 +1917,7 @@ mod tests {
                                 || arg == "--ice"
                                 || arg == "--water-refraction"
                                 || arg == "--water-look"
+                                || arg == "--water-bank"
                                 || arg == "--ssr"
                                 || arg == "--planar-reflection"
                                 || arg == "--foliage-field"

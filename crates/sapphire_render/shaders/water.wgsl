@@ -377,6 +377,8 @@ struct WaterRingEvent {
 
 struct WaterRingEvents {
     count: vec4<u32>,
+    // The disc along the ground that holds every event's ring (M6 H6c): its centre's X and Z, and its radius, metres.
+    reach: vec4<f32>,
     events: array<WaterRingEvent, 32>,
 }
 
@@ -1193,7 +1195,10 @@ fn water_slope(
 fn water_event_rings(point: vec3<f32>, footprint: f32, lip: ptr<function, f32>) -> vec2<f32> {
     let count = min(water_ring_events.count.x, WATER_RING_EVENTS);
     let crests = select(event_ring_fade(footprint), event_ring_crest_fade(footprint), WATER_LOOK);
-    if count == 0u || crests <= 0.0 {
+    // Outside the disc that holds every event's ring none raises anything (M6 H6c): the loop's reads skipped there.
+    let reach = water_ring_events.reach;
+    let away = point.xz - reach.xy;
+    if count == 0u || crests <= 0.0 || dot(away, away) > reach.z * reach.z {
         return vec2<f32>(0.0);
     }
     var marks = vec3<f32>(0.0);

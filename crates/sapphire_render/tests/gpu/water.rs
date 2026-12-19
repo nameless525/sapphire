@@ -831,6 +831,22 @@ fn the_underside_draws_only_from_below() {
     assert_eq!((level.stats.water.draws, level.stats.water.underside_draws), (1, 1));
 }
 
+/// With the bank off (M6 H8c's `--water-bank off`, the arm that prices the copy alone) the surface draws one
+/// instance: no bank draw and half the triangles, through the same pipelines.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_bank_off_draws_the_surface_alone() {
+    let lake = Lake::new(OPEN, 4);
+    let bank_off = RenderSettings { water: WaterSettings { bank: false, ..settings().water }, ..settings() };
+    let mut harness = Harness::new(bank_off, AMBIENT);
+    harness.lake(&lake, None);
+    let frame = harness.settle(2);
+    assert_eq!((frame.stats.water.draws, frame.stats.water.bank_draws), (1, 0));
+    assert_eq!(frame.stats.water.triangles, lake.indices.len() as u64 / 3);
+    assert_eq!(frame.stats.water.pipelines, 2, "the surface's and the underside's, as with the bank");
+    assert!(frame.covered() > 100, "the surface drawn");
+}
+
 /// A renderer that never saw water has no water pipeline after its frames; a body's upload builds the two; a
 /// renderer whose load declared water built them then, and the body builds nothing. The body's info texture is
 /// its bytes in the stats; freed, it draws no more.
@@ -2196,6 +2212,11 @@ fn refraction_copies_the_scene_only_with_a_surface_in_view() {
             let half = u64::from(SIDE.div_ceil(2));
             assert_eq!(frame.stats.water.refraction_bytes, u64::from(refracts) * half * half * 8);
             assert_eq!(frame.stats.water.pipelines, 2 + u32::from(refracts), "the copy's beside the pair");
+            // With its own depth the main pass splits for the copy alone (M6 H4b).
+            if frame.stats.main_depth == MainDepth::Own {
+                let split = frame.stats.passes.main.split_render_passes;
+                assert_eq!(split, u32::from(refracts), "{main_depth:?}: split for the copy alone");
+            }
             frames.push((frame.covered(), frame.light()));
 
             // Looking up at the empty sky: no surface drawn, no copy.
@@ -2223,6 +2244,9 @@ fn refraction_copies_the_scene_only_with_a_surface_in_view() {
             let below = harness.settle(1);
             assert_eq!((below.stats.water.draws, below.stats.water.underside_draws), (0, 1));
             assert_eq!(below.stats.water.refraction_copies, 0);
+            if below.stats.main_depth == MainDepth::Own {
+                assert_eq!(below.stats.passes.main.split_render_passes, 0, "no copy, no split");
+            }
         }
         let ((off_covered, off_light), (on_covered, on_light)) = (frames[0], frames[1]);
         assert!(off_covered > 100, "{frames:?}");

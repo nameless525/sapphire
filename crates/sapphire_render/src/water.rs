@@ -108,11 +108,14 @@
 //!   pass** ([`WaterCaustics::Dive`], the desktops, [`DIVE_PASS`]): on a frame whose camera is under water by day,
 //!   short of a full storm, one triangle after the main pass multiplies what's drawn under the surface by one more
 //!   than the light there, its points rebuilt from the scene prepass's depth: no copy, no target, and scene colour's
-//!   alpha left alone. The light fades with the frame's fog (the water's, the layers' and the volumes'), as what it
-//!   falls on does. The pass's pipeline is built with the pairs, so a load that declares water and a tier change
-//!   bring it, and a crossing builds nothing. A tier that dives also bends the picture while under
-//!   (`Renderer::declares_bends`): the stage's one `Shimmer` in the bends' buffer ([`crate::vfx`]'s `distortion`),
-//!   whose pipelines a load with water declares.
+//!   alpha left alone. Since M6 H4b it is no pass of its own: it draws last in the main pass, in whichever render pass
+//!   is current (the first, beside the main pass's own depth, splitting nothing; the second where the frame takes one,
+//!   which holds the prepass's depth read-only), so the scene's colour is never loaded and stored again for it; under
+//!   MSAA alone it keeps its own pass, `DIVE_PASS`. Its fog is walked only where its light can show. The light fades
+//!   with the frame's fog (the water's, the layers' and the volumes'), as what it falls on does. The pass's pipeline
+//!   is built with the pairs, so a load that declares water and a tier change bring it, and a crossing builds
+//!   nothing. A tier that dives also bends the picture while under (`Renderer::declares_bends`): the stage's one
+//!   `Shimmer` in the bends' buffer ([`crate::vfx`]'s `distortion`), whose pipelines a load with water declares.
 //! - **The look** (M6 H8a, [`WaterSettings::look`], the `WATER_LOOK` override): what makes a body read as water rather
 //!   than as a pool, all of it in the surface's own pixels and vertices: no pass, pipeline or binding. Ripples calm to
 //!   their mean where a pixel outgrows them, so far water mirrors instead of glittering; foam lies only where the water
@@ -348,6 +351,11 @@ pub struct WaterSettings {
     /// The water's look as it ships (M6 H8a): ripples that calm with the pixel's footprint, foam only where the water
     /// moves, a current's streaks and the wet bank. Off only for a measurement (the sandbox's `--water-look off`).
     pub look: bool,
+    /// The bank's copy of each body's margin, with the look (M6 H8a): the wet film it draws up a bank and over the
+    /// sea's beach. Off, the look draws without it (M6 H8c): only for a measurement (the sandbox's
+    /// `--water-bank off`, the `bank-off` arm of `water-look-coast`, which prices the copy alone), or on a tier that
+    /// steps it down. No pipeline changes with it: the copy is the surface draw's second instance.
+    pub bank: bool,
 }
 
 impl Eq for WaterSettings {}
@@ -414,6 +422,7 @@ impl Default for WaterSettings {
             ring_events: MAX_RING_EVENTS as u8,
             caustics: WaterCaustics::Off,
             look: true,
+            bank: true,
         }
     }
 }
@@ -573,8 +582,8 @@ pub struct WaterStats {
     pub refraction_copies: u32,
     /// Bytes of that copy: a half-sized `Rgba16Float`.
     pub refraction_bytes: u64,
-    /// Dive passes this frame (M6 H4): 1 with the camera under water by day, not under ice (M6 Z3), on a tier that
-    /// dives, else 0.
+    /// The dive's draws this frame (M6 H4): 1 with the camera under water by day, not under ice (M6 Z3), on a tier
+    /// that dives, else 0. In the main pass since M6 H4b, a pass of its own only under MSAA.
     pub dive_passes: u32,
     /// The rain's ring layers the drawn water walked this frame (M6 H6): the tier's, at most the frame's, while
     /// rain rings and a body draws; 0 otherwise.
@@ -620,6 +629,13 @@ pub const RING_EVENT_LIFE: f32 = 2.0;
 /// surface swim's 2.5 m/s, as a boat's Kelvin wedge.
 pub const RING_EVENT_SPEED: f32 = 0.8;
 
+/// Half a ring event's packet's width about its crest as it starts, metres at size 1 (M6 W5; `rings.wgsl`'s
+/// `EVENT_RING_HALF_WIDTH`): with [`RING_EVENT_WIDENING`] and [`RING_EVENT_SPEED`], how far from where it started a
+/// ring reaches (`RingEvent::reach`, M6 H6c).
+pub const RING_EVENT_HALF_WIDTH: f32 = 0.12;
+/// How much a ring event's packet widens a second, metres at size 1 (M6 W5; `rings.wgsl`'s `EVENT_RING_WIDENING`).
+pub const RING_EVENT_WIDENING: f32 = 0.08;
+
 /// A ring spreading on the water from a point (M6 W5, [`FramePacket::ring_events`](crate::FramePacket::ring_events)):
 /// a swimmer's stroke, an entry, a dive, a leave, or one of the points a moving swimmer's wake leaves behind it.
 /// Every drawn body's surface reads it where it lies within a metre of `at`'s height (`rings.wgsl`'s
@@ -647,7 +663,34 @@ impl RingEvent {
         let [vx, vz] = self.velocity;
         [self.at.x, self.at.y, self.at.z, self.age, vx, vz, self.strength.clamp(0.0, 1.0), self.size.max(0.1)]
     }
+
+    /// How far from where it started, along the ground, its ring raises anything (M6 H6c), metres: its crest's
+    /// spread and its packet's half width at its age, both by its size as the GPU reads them; past that `event_ring`
+    /// is exactly 0. Its age is held to its life, past which it raises nothing.
+    fn reach(&self) -> f32 {
+        let age = self.age.clamp(0.0, RING_EVENT_LIFE);
+        self.size.max(0.1) * (RING_EVENT_HALF_WIDTH + (RING_EVENT_SPEED + RING_EVENT_WIDENING) * age)
+    }
 }
+
+/// The disc along the ground that holds every ring of `events` (M6 H6c), its centre's X and Z and its radius, metres:
+/// a water pixel outside it takes no event's ring, so it reads none. A little wider than the rings reach, so a
+/// rounding never leaves out a pixel one reaches; nothing reaches where there are none.
+fn ring_events_reach(events: &[RingEvent]) -> [f32; 4] {
+    let discs = events.iter().map(|event| (Vec2::new(event.at.x, event.at.z), event.reach()));
+    let Some((low, high)) = discs.clone().fold(None, |bounds: Option<(Vec2, Vec2)>, (at, reach)| {
+        let (low, high) = (at - Vec2::splat(reach), at + Vec2::splat(reach));
+        Some(bounds.map_or((low, high), |(min, max)| (min.min(low), max.max(high))))
+    }) else {
+        return [0.0; 4];
+    };
+    let centre = 0.5 * (low + high);
+    let radius = discs.map(|(at, reach)| at.distance(centre) + reach).fold(0.0, f32::max);
+    [centre.x, centre.y, radius * (1.0 + RING_REACH_SLACK) + RING_REACH_SLACK, 0.0]
+}
+
+/// How much wider than its rings the events' disc is drawn (M6 H6c): a share of its radius, and as many metres.
+const RING_REACH_SLACK: f32 = 1e-3;
 
 /// The frame's ring events (`water.wgsl`'s `WaterRingEvents`, group 2's binding 5, a read-only storage buffer):
 /// how many, then each.
@@ -657,6 +700,9 @@ struct GpuRingEvents {
     /// The events' count; then the characters' mirror's plane height and gate width (M6 W11, f32 bits,
     /// [`Water::set_mirror`]; width 0 reads none); the fourth word is free.
     count: [u32; 4],
+    /// The disc that holds every event's ring (M6 H6c, [`ring_events_reach`]): its centre's X and Z and its radius,
+    /// metres; w 0. A pixel outside it reads no event.
+    reach: [f32; 4],
     events: [[f32; 8]; MAX_RING_EVENTS],
 }
 
@@ -1069,8 +1115,10 @@ impl WaterBuilder {
         )
     }
 
-    /// The dive pass's pipeline (M6 H4): a triangle over the scene's colour, multiplying it, with the surface's
-    /// constants, its receivers' shadows among them.
+    /// The dive's pipeline (M6 H4): a triangle over the scene's colour, multiplying it, with the surface's
+    /// constants, its receivers' shadows among them. Its depth state is in the main depth's format, never tested
+    /// or written (M6 H4b), so it draws last in the main pass, in whichever render pass is current, or under MSAA
+    /// in its own pass over the scene prepass's depth held read-only.
     fn dive_pipeline(
         &self,
         module: &wgpu::ShaderModule,
@@ -1091,7 +1139,13 @@ impl WaterBuilder {
                     buffers: &[],
                 },
                 primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: self.depth_format,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
                 multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
                     module,
@@ -1700,6 +1754,7 @@ impl Water {
             *slot = event.gpu();
         }
         self.ring_events.count[0] = kept as u32;
+        self.ring_events.reach = ring_events_reach(&events[..kept]);
         self.ring_events_dropped = (events.len() - kept) as u32;
     }
 
@@ -2050,10 +2105,12 @@ impl Water {
             .create_view(&Default::default())
     }
 
-    /// Whether `surface` draws the bank's copy of its margin (M6 H8a): with the look, a cooked body's, and the sea's
+    /// Whether `surface` draws the bank's copy of its margin (M6 H8a): with the look and the bank (M6 H8c), a cooked
+    /// body's, and the sea's
     /// where it has a coast the tier draws; never on WARP ([`draws_no_bank`]).
     fn banks(&self, surface: &Surface) -> bool {
         self.settings.look
+            && self.settings.bank
             && !self.builder.no_bank
             && match *surface {
                 Surface::Mesh { .. } => true,
@@ -2395,7 +2452,7 @@ impl Water {
             let (min, max) = (bounds.0 - grow, bounds.1 + grow);
             // Its margin stands on the bank beside it (M6 H8a): in view while that is, where the bank draws.
             let climb = if sea.is_some() { BANK_CLIMB[1] } else { BANK_CLIMB[0] };
-            let banked = self.settings.look && !self.builder.no_bank;
+            let banked = self.settings.look && self.settings.bank && !self.builder.no_bank;
             let seen = max + Vec3::Y * if banked { climb } else { 0.0 };
             let pixels = bound_pixels(clip_from_world, min, seen, size);
             if pixels == 0 {
@@ -2483,7 +2540,8 @@ impl Water {
             // The ring events go up only while something reads them, and once more as they run out.
             let count = self.ring_events.count[0];
             if count > 0 || self.ring_events_written > 0 {
-                let bytes = size_of::<[u32; 4]>() + count as usize * size_of::<[f32; 8]>();
+                let bytes =
+                    size_of::<[u32; 4]>() + size_of::<[f32; 4]>() + count as usize * size_of::<[f32; 8]>();
                 queue.write_buffer(&self.ring_buffer, 0, &bytemuck::bytes_of(&self.ring_events)[..bytes]);
                 self.ring_events_written = count;
             }
@@ -3667,12 +3725,51 @@ fn ride(at: vec2<f32>, salt: u32, weights: vec2<f32>) -> vec2<f32> {
         for constant in [
             format!("const EVENT_RING_SPEED: f32 = {RING_EVENT_SPEED:?};"),
             format!("const EVENT_RING_LIFE: f32 = {RING_EVENT_LIFE:?};"),
+            format!("const EVENT_RING_HALF_WIDTH: f32 = {RING_EVENT_HALF_WIDTH:?};"),
+            format!("const EVENT_RING_WIDENING: f32 = {RING_EVENT_WIDENING:?};"),
         ] {
             assert!(source.contains(&constant), "{constant}");
         }
         let water = shaders::ShaderFile::Water.compiled_in();
         assert!(water.contains(&format!("events: array<WaterRingEvent, {MAX_RING_EVENTS}>,")));
-        assert_eq!(size_of::<GpuRingEvents>(), 16 + 32 * MAX_RING_EVENTS);
+        assert_eq!(size_of::<GpuRingEvents>(), 32 + 32 * MAX_RING_EVENTS);
+    }
+
+    /// The events' disc (M6 H6c) holds every ring they raise: a point just past an event's reach, on the side away
+    /// from the disc's centre, lies outside its ring's packet by `rings.wgsl`'s test, and inside the disc; none at all
+    /// is an empty disc.
+    #[test]
+    fn the_ring_events_disc_holds_every_ring() {
+        assert_eq!(ring_events_reach(&[]), [0.0; 4]);
+        let event = |x: f32, z: f32, age: f32, size: f32| RingEvent {
+            at: Vec3::new(x, 0.3, z),
+            age,
+            size,
+            strength: 1.0,
+            ..RingEvent::default()
+        };
+        let events = [
+            event(1.0, -2.0, 0.0, 1.0),
+            event(-3.5, 0.5, 1.2, 1.4),
+            event(0.2, 4.0, 1.99, 0.6),
+            event(2.5, 2.5, 3.0, 0.05),
+            event(-1.0, -1.0, -0.5, 1.0),
+        ];
+        let [x, z, radius, w] = ring_events_reach(&events);
+        assert_eq!(w, 0.0);
+        let centre = Vec2::new(x, z);
+        for event in &events {
+            let at = Vec2::new(event.at.x, event.at.z);
+            let reach = event.reach();
+            // `event_ring`'s packet: nothing at or past its crest's spread and its half width.
+            let [.., age, _, _, _, size] = event.gpu();
+            let age = age.clamp(0.0, RING_EVENT_LIFE);
+            let edge =
+                size * RING_EVENT_SPEED * age + size * (RING_EVENT_HALF_WIDTH + RING_EVENT_WIDENING * age);
+            assert!((reach - edge).abs() < 1e-5, "{event:?}: {reach} against {edge}");
+            let out = if at == centre { Vec2::X } else { (at - centre).normalize() };
+            assert!((at + out * reach).distance(centre) < radius, "{event:?} within {radius}");
+        }
     }
 
     #[test]

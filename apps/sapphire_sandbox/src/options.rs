@@ -181,6 +181,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --ice on|off                   Frozen water drawn as ice (the tier's: on), or not drawn
   --cloud-shadows on|off         The storm deck's shadow on the world, or none (the tier's)
   --water-look on|off            The water's calming ripples, moving foam, streaks and wet bank, or none of them
+  --water-bank on|off            The water's wet bank, its margin's copy, with the look (on), or the look without it
   --water-refraction on|off      The bed bent through the water from a half-sized copy, or not (the tier's)
   --rain-on-water on|off         Rain's rings and the storm's whitecaps on water, or neither (the tier's: on)
   --rain-meets-water on|off      Rain ending at the water's surface and none under it, or falling through (on)
@@ -1101,6 +1102,10 @@ pub(crate) struct Options {
     /// `WaterSettings::look`), or without its calming ripples, moving foam, streaks and wet bank: the `water-look`
     /// probe's arm.
     pub water_look_off: bool,
+    /// `--water-bank on|off` (a `dev` build): whether the water's look draws its wet bank, the copy of each body's
+    /// margin (M6 H8a), or the look without it (M6 H8c, `WaterSettings::bank`): the `water-look-coast` probe's
+    /// `bank-off` arm, which prices the copy alone.
+    pub water_bank_off: bool,
     /// `--rain-on-water on|off` (`dev` builds): `off` rings no water in the rain and breaks no whitecaps in a storm
     /// (M6 H6, `WaterSettings::rain_rings` at 0 and `whitecaps` off), the arm the `rain-on-water` probe prices the
     /// tier's two override constants against; `on` is the tier's, the default.
@@ -2005,6 +2010,7 @@ impl Options {
             water: WaterSettings {
                 refraction: tier.water.refraction && !self.water_refraction_off,
                 look: tier.water.look && !self.water_look_off,
+                bank: tier.water.bank && !self.water_bank_off,
                 caustics: if self.caustics == Some(false) {
                     sapphire_render::WaterCaustics::Off
                 } else {
@@ -3649,6 +3655,19 @@ impl Options {
                         ));
                     }
                     options.water_look_off = match value(name)?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
+                "--water-bank" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the water's wet bank against the look without it, which only `dev` builds \
+                             measure (`--features dev`)"
+                        ));
+                    }
+                    options.water_bank_off = match value(name)?.as_str() {
                         "on" => false,
                         "off" => true,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -6155,9 +6174,15 @@ mod tests {
             assert_eq!((water(&[]).look, water(&["--water-look", "on"]).look), (true, true));
             assert_eq!(WaterSettings { look: true, ..water(&["--water-look", "off"]) }, diving.water);
             assert!(parse(&["--water-look", "some"]).unwrap_err().contains("on or off"));
+            // And its wet bank alone (M6 H8c): as it ships unless a dev build says off, the rest the same.
+            assert_eq!((water(&[]).bank, water(&["--water-bank", "on"]).bank), (true, true));
+            assert_eq!(WaterSettings { bank: true, ..water(&["--water-bank", "off"]) }, diving.water);
+            assert!(parse(&["--water-bank", "some"]).unwrap_err().contains("on or off"));
         } else {
             assert!(water(&[]).look);
             assert!(parse(&["--water-look", "off"]).unwrap_err().contains("dev"));
+            assert!(water(&[]).bank);
+            assert!(parse(&["--water-bank", "off"]).unwrap_err().contains("dev"));
         }
         // Rain and snow (M6 W6): on unless it says off.
         assert_eq!(parse(&bench).unwrap().0.precipitation, None);
@@ -8293,11 +8318,11 @@ mod tests {
     /// `--water-look`, H6's `--rain-on-water`, W10's `--ssr`, H5's `--floaters`, H5b's `--floater-collisions`,
     /// W5's `--wakes`, H6b's `--wading` and `--rain-meets-water`, W11's
     /// `--planar-reflection`, N13's `--vfx-lights` and `--vfx-bends`, N6b's `--strip-bands`, and S3's three shadow
-    /// switches and `--shadow-classify`, and W28e's `--field-vertex`) sets its one switch in a dev build, the default
-    /// is the shipping pixel, and a build without `dev` refuses them all.
+    /// switches and `--shadow-classify`, W28e's `--field-vertex` and H8c's `--water-bank`) sets its one switch in a
+    /// dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 79] = [
+        let flags: [&[&str]; 80] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -8372,6 +8397,7 @@ mod tests {
             &["--vfx-mesh-particles", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--water-refraction", "off"],
             &["--water-look", "off"],
+            &["--water-bank", "off"],
             &["--rain-on-water", "off"],
             &["--rain-meets-water", "off"],
             &["--ssr", "off"],
@@ -8453,6 +8479,7 @@ mod tests {
                 && !plain.vfx_mesh_particles
                 && !plain.water_refraction_off
                 && !plain.water_look_off
+                && !plain.water_bank_off
                 && !plain.rain_on_water_off
                 && !plain.rain_meets_water_off
                 && !plain.ssr_off
@@ -8533,6 +8560,7 @@ mod tests {
                 + usize::from(options.vfx_mesh_particles)
                 + usize::from(options.water_refraction_off)
                 + usize::from(options.water_look_off)
+                + usize::from(options.water_bank_off)
                 + usize::from(options.rain_on_water_off)
                 + usize::from(options.rain_meets_water_off)
                 + usize::from(options.ssr_off)

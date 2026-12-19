@@ -1313,28 +1313,25 @@ fn vs_foliage_impostor(
     return out;
 }
 
-// What one view `cell` of the atlas holds where the card's point `card` falls in it: its albedo with coverage,
-// and its surface. `inside` reaches the cell's edge, so at the sampler's held level (a cell 10.6 texels on
-// every atlas) a bilinear tap there reads half a texel of the neighbouring view (M6 W16d): left so, since each view
-// frames the mesh's bounding sphere, whose disc meets the cell's side at its middle alone, so the ring a tap reaches
-// holds next to no coverage.
-struct ImpostorTexel {
-    albedo: vec4<f32>,
-    surface: vec4<f32>,
-}
-
-fn impostor_texel(cell: vec2<f32>, card: vec3<f32>, share: f32) -> ImpostorTexel {
+// Where the card's point `card` falls in one view `cell` of the atlas, as a texture coordinate. `inside` reaches the
+// cell's edge, so at the sampler's held level (a cell 10.6 texels on every atlas) a bilinear tap there reads half a
+// texel of the neighbouring view (M6 W16d): left so, since each view frames the mesh's bounding sphere, whose disc
+// meets the cell's side at its middle alone, so the ring a tap reaches holds next to no coverage.
+fn impostor_uv(cell: vec2<f32>, card: vec3<f32>, share: f32) -> vec2<f32> {
     let direction = impostor_direction((cell + 0.5) / IMPOSTOR_VIEWS * 2.0 - 1.0);
     let right = impostor_right(direction);
     let up = cross(direction, right);
     let inside = saturate(vec2<f32>(dot(card, right), -dot(card, up)) * 0.5 + 0.5);
-    let uv = (cell + inside) * share;
-    var texel: ImpostorTexel;
-    texel.albedo = textureSample(base_color_map, material_sampler, uv);
-    texel.surface = textureSample(mask_map, material_sampler, uv);
-    return texel;
+    return (cell + inside) * share;
 }
 
+// The card's pixel: its coverage from the four views' albedo, then, for a 2 × 2 quad with a pixel it keeps, their
+// surfaces and the shading (M6 W16e). The bounding sphere's square leaves most of a card uncovered (its corners,
+// beside the trunk, between the crown's lobes), and those quads now read four texels each, not eight, and shade
+// nothing; a kept pixel's shading is the same. The branch is uniform per quad (`quad_any`, frame.wgsl), which
+// WGSL's uniformity analysis can't prove: the filter lets the surfaces' samples and the light split's `fwidth`
+// through, as their derivatives stay well defined. Every pixel it cuts leaves at the one exit.
+@diagnostic(off, derivative_uniformity)
 @fragment
 fn fs_foliage_impostor(in: ImpostorVaryings) -> @location(0) vec4<f32> {
     // The four views around the eye's direction, at or above the horizon, and their weights.
@@ -1343,68 +1340,80 @@ fn fs_foliage_impostor(in: ImpostorVaryings) -> @location(0) vec4<f32> {
     let base = clamp(floor(at), vec2<f32>(0.0), vec2<f32>(IMPOSTOR_VIEWS - 2.0));
     let f = clamp(at - base, vec2<f32>(0.0), vec2<f32>(1.0));
     let card = in.card;
-    let t00 = impostor_texel(base, card, in.yaw.w);
-    let t10 = impostor_texel(base + vec2<f32>(1.0, 0.0), card, in.yaw.w);
-    let t01 = impostor_texel(base + vec2<f32>(0.0, 1.0), card, in.yaw.w);
-    let t11 = impostor_texel(base + vec2<f32>(1.0, 1.0), card, in.yaw.w);
+    let uv00 = impostor_uv(base, card, in.yaw.w);
+    let uv10 = impostor_uv(base + vec2<f32>(1.0, 0.0), card, in.yaw.w);
+    let uv01 = impostor_uv(base + vec2<f32>(0.0, 1.0), card, in.yaw.w);
+    let uv11 = impostor_uv(base + vec2<f32>(1.0, 1.0), card, in.yaw.w);
+    let a00 = textureSample(base_color_map, material_sampler, uv00);
+    let a10 = textureSample(base_color_map, material_sampler, uv10);
+    let a01 = textureSample(base_color_map, material_sampler, uv01);
+    let a11 = textureSample(base_color_map, material_sampler, uv11);
     let w = vec4<f32>((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
-    let covered = w * vec4<f32>(t00.albedo.a, t10.albedo.a, t01.albedo.a, t11.albedo.a);
+    let covered = w * vec4<f32>(a00.a, a10.a, a01.a, a11.a);
     let coverage = covered.x + covered.y + covered.z + covered.w;
-    let share = covered / max(coverage, 1e-4);
-    let baked = share.x * t00.albedo.rgb + share.y * t10.albedo.rgb + share.z * t01.albedo.rgb + share.w * t11.albedo.rgb;
-    let rgb = baked * in.tint;
-    let surface = share.x * t00.surface + share.y * t10.surface + share.z * t01.surface + share.w * t11.surface;
-    let object_normal = share.x * impostor_normal(t00.surface.xy) + share.y * impostor_normal(t10.surface.xy)
-        + share.z * impostor_normal(t01.surface.xy) + share.w * impostor_normal(t11.surface.xy);
-    let yaw = in.yaw.xy;
-    let o = safe_normalize(object_normal);
-    let n = vec3<f32>(yaw.x * o.x + yaw.y * o.z, o.y, yaw.x * o.z - yaw.y * o.x);
-    let occlusion = surface.z;
-
-    // Where the view's hit lies: off the card toward the eye by its depth, which the shadow and fog read.
-    let to_card = view.position.xyz - in.world_position;
-    let position = in.world_position + safe_normalize(to_card) * ((surface.w - 0.5) * 2.0 * in.yaw.z);
-    let to_camera = view.position.xyz - position;
-    let distance = length(to_camera);
-    let v = to_camera / max(distance, 1e-6);
-
-    // `shade_foliage`'s light split, from the atlas's albedo, normal and occlusion.
-    let material = in.material;
-    let shading = foliage_materials[material].shading;
-    let stylization = foliage_materials[material].distance;
-    var albedo = mix(rgb, vec3<f32>(dot(rgb, LUMINANCE)), stylization.z * distance_amount(distance, stylization));
-    var keep = frame.shadow_tint.rgb * foliage_materials[material].shadow_tint.rgb;
-    var thickness = 0.6;
-    // The weather (M6 G4), from the atlas's surface normal, as `shade_foliage` takes it.
-    if FOLIAGE_WEATHER != 0u {
-        let weather = foliage_weather(albedo, n, position);
-        albedo = weather.albedo;
-        keep = foliage_weather_shade(keep, weather);
-        thickness *= 1.0 - weather.snow;
-    }
-    let l = frame.sun_direction.xyz;
-    let n_dot_l = dot(n, l);
-    let shadow = shadow_visibility(position, n);
-    let x = occluded(n_dot_l, shadow * occlusion);
-    let width = shading.z + shading.w * distance;
-    let lit = light_step(0.0, max(width, 0.5 * fwidth(x)), x);
-    let key = frame.sun_radiance.rgb * mix(keep, vec3<f32>(1.0), lit * wrapped(n_dot_l, shading.y));
-    var point: FoliageVaryings;
-    point.clip_position = in.clip_position;
-    point.world_position = position;
-    point.probe = vec4<f32>(0.0);
-    var color = albedo * (key + foliage_ambient(point, n, v, albedo) * occlusion);
-    if FOLIAGE_TRANSLUCENCY {
-        let translucency = foliage_materials[material].translucency;
-        let through = pow(saturate(dot(-l, v)), max(translucency.a, 1e-3));
-        let away = saturate(0.5 - 0.5 * n_dot_l);
-        color += frame.sun_radiance.rgb * translucency.rgb * (through * away * thickness * shadow);
-    }
     // Cut where the atlas covers nothing, and where a crossfade leaves the pixel to the tree's last level, at
     // its one exit.
     let kept = coverage >= IMPOSTOR_CUTOFF && field_fade_covers(in.crossfade, vec2<u32>(in.clip_position.xy));
+    var shaded = vec3<f32>(0.0);
+    if quad_any(kept) {
+        let s00 = textureSample(mask_map, material_sampler, uv00);
+        let s10 = textureSample(mask_map, material_sampler, uv10);
+        let s01 = textureSample(mask_map, material_sampler, uv01);
+        let s11 = textureSample(mask_map, material_sampler, uv11);
+        let share = covered / max(coverage, 1e-4);
+        let baked = share.x * a00.rgb + share.y * a10.rgb + share.z * a01.rgb + share.w * a11.rgb;
+        let rgb = baked * in.tint;
+        let surface = share.x * s00 + share.y * s10 + share.z * s01 + share.w * s11;
+        let object_normal = share.x * impostor_normal(s00.xy) + share.y * impostor_normal(s10.xy)
+            + share.z * impostor_normal(s01.xy) + share.w * impostor_normal(s11.xy);
+        let yaw = in.yaw.xy;
+        let o = safe_normalize(object_normal);
+        let n = vec3<f32>(yaw.x * o.x + yaw.y * o.z, o.y, yaw.x * o.z - yaw.y * o.x);
+        let occlusion = surface.z;
+
+        // Where the view's hit lies: off the card toward the eye by its depth, which the shadow and fog read.
+        let to_card = view.position.xyz - in.world_position;
+        let position = in.world_position + safe_normalize(to_card) * ((surface.w - 0.5) * 2.0 * in.yaw.z);
+        let to_camera = view.position.xyz - position;
+        let distance = length(to_camera);
+        let v = to_camera / max(distance, 1e-6);
+
+        // `shade_foliage`'s light split, from the atlas's albedo, normal and occlusion.
+        let material = in.material;
+        let shading = foliage_materials[material].shading;
+        let stylization = foliage_materials[material].distance;
+        var albedo = mix(rgb, vec3<f32>(dot(rgb, LUMINANCE)), stylization.z * distance_amount(distance, stylization));
+        var keep = frame.shadow_tint.rgb * foliage_materials[material].shadow_tint.rgb;
+        var thickness = 0.6;
+        // The weather (M6 G4), from the atlas's surface normal, as `shade_foliage` takes it.
+        if FOLIAGE_WEATHER != 0u {
+            let weather = foliage_weather(albedo, n, position);
+            albedo = weather.albedo;
+            keep = foliage_weather_shade(keep, weather);
+            thickness *= 1.0 - weather.snow;
+        }
+        let l = frame.sun_direction.xyz;
+        let n_dot_l = dot(n, l);
+        let shadow = shadow_visibility(position, n);
+        let x = occluded(n_dot_l, shadow * occlusion);
+        let width = shading.z + shading.w * distance;
+        let lit = light_step(0.0, max(width, 0.5 * fwidth(x)), x);
+        let key = frame.sun_radiance.rgb * mix(keep, vec3<f32>(1.0), lit * wrapped(n_dot_l, shading.y));
+        var point: FoliageVaryings;
+        point.clip_position = in.clip_position;
+        point.world_position = position;
+        point.probe = vec4<f32>(0.0);
+        var color = albedo * (key + foliage_ambient(point, n, v, albedo) * occlusion);
+        if FOLIAGE_TRANSLUCENCY {
+            let translucency = foliage_materials[material].translucency;
+            let through = pow(saturate(dot(-l, v)), max(translucency.a, 1e-3));
+            let away = saturate(0.5 - 0.5 * n_dot_l);
+            color += frame.sun_radiance.rgb * translucency.rgb * (through * away * thickness * shadow);
+        }
+        shaded = fogged_pixel(color, position, 1.0);
+    }
     if !kept {
         discard;
     }
-    return vec4<f32>(fogged_pixel(color, position, 1.0), 1.0);
+    return vec4<f32>(shaded, 1.0);
 }

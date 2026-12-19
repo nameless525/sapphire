@@ -266,6 +266,43 @@ fn a_bad_spec_says_what_is_wrong() {
 }
 
 #[test]
+fn a_map_paints_only_regions_that_own_texels() {
+    let region = small().regions.remove(0);
+    let one = Some(Maps { size: 1, grain: 0.0 });
+    assert!(paint::control_png(&[], one).is_err());
+    assert!(paint::control_png(&[&region; 9], None).is_err());
+    // Only region zero has a texel. Unused cells need no material ID.
+    assert_eq!(paint::control_png(&[&region; 9], one).unwrap(), paint::control_png(&[&region], one).unwrap());
+}
+
+#[test]
+fn uneven_cells_keep_the_per_texel_gradient_and_grain() {
+    use crate::color::{linear_to_srgb, unorm8};
+    use crate::samples::noise::hash;
+
+    let mut light = small().regions.remove(0);
+    light.albedo = vec![(0.0, "#000000".into()), (1.0, "#ffffff".into())];
+    let mut dark = light.clone();
+    dark.albedo.truncate(1);
+    let regions = [&light, &dark, &light];
+    for grain in [0.0, 0.04] {
+        let maps = Maps { size: 64, grain };
+        let expected = image::RgbImage::from_fn(maps.size, maps.size, |x, y| {
+            let v = (y as f32 + 0.5) / maps.size as f32;
+            let srgb = if x * 3 / maps.size == 1 { 0.0 } else { linear_to_srgb(v) };
+            image::Rgb([1, 2, 3].map(|channel| {
+                let seed = hash(x.wrapping_mul(0x9e37_79b9) ^ hash(y.wrapping_add(channel << 28)));
+                unorm8(srgb + (seed as f32 / u32::MAX as f32 - 0.5) * grain)
+            }))
+        });
+        assert!(
+            paint::palette_png(&regions, Some(maps)).unwrap() == combat::png(expected).unwrap(),
+            "grain {grain}"
+        );
+    }
+}
+
+#[test]
 fn the_control_map_holds_each_region_s_id_and_the_mask_its_glow() {
     use sapphire_assets::character_maps::ilm::decode_material_id;
     let figure = small();

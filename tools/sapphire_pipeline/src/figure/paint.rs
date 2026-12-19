@@ -47,21 +47,24 @@ fn stops<T: Copy>(points: &[(f32, T)], at: f32, mix: impl Fn(T, T, f32) -> T) ->
 /// A region's colour stops: where along it, and the colour there.
 type Stops = Vec<(f32, [f32; 3])>;
 
+fn ascending<T>(stops: &[(f32, T)]) -> bool {
+    stops.windows(2).all(|pair| pair[0].0 <= pair[1].0)
+}
+
 fn check(regions: &[&Region]) -> Result<Vec<Stops>, FigureError> {
+    if regions.is_empty() {
+        return Err(FigureError::Spec("a map needs at least one region".to_owned()));
+    }
     regions
         .iter()
         .map(|region| {
-            let ascending = |values: &mut dyn Iterator<Item = f32>| {
-                let values: Vec<f32> = values.collect();
-                values.windows(2).all(|pair| pair[0] <= pair[1])
-            };
-            if region.albedo.is_empty() || !ascending(&mut region.albedo.iter().map(|stop| stop.0)) {
+            if region.albedo.is_empty() || !ascending(&region.albedo) {
                 return Err(FigureError::Region {
                     region: region.name.clone(),
                     why: "its albedo needs stops, by ascending v".to_owned(),
                 });
             }
-            if !ascending(&mut region.emission.iter().map(|stop| stop.0)) {
+            if !ascending(&region.emission) {
                 return Err(FigureError::Region {
                     region: region.name.clone(),
                     why: "its emission's stops go by ascending v".to_owned(),
@@ -76,53 +79,60 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [0, 1, 2].map(|channel| a[channel] + (b[channel] - a[channel]) * t)
 }
 
-/// A map's size, and the cell texel `x` falls in.
+/// A map's size and the number of regions across it.
 struct Layout {
     width: u32,
     height: u32,
     cells: u32,
-    /// Texels across a cell without `maps`; with them, cells share the width.
-    cell_width: Option<u32>,
 }
 
 impl Layout {
     fn new(cells: usize, maps: Option<Maps>, cell: (u32, u32)) -> Self {
         let cells = cells as u32;
         match maps {
-            None => Self { width: cell.0 * cells, height: cell.1, cells, cell_width: Some(cell.0) },
-            Some(maps) => Self { width: maps.size, height: maps.size, cells, cell_width: None },
+            None => Self { width: cell.0 * cells, height: cell.1, cells },
+            Some(maps) => Self { width: maps.size, height: maps.size, cells },
         }
     }
 
-    fn cell(&self, x: u32) -> usize {
-        match self.cell_width {
-            Some(width) => (x / width) as usize,
-            None => ((u64::from(x) * u64::from(self.cells)) / u64::from(self.width)) as usize,
-        }
+    /// The nonempty column spans of the regions. Texel x belongs to floor(x × cells / width),
+    /// so cell i starts at ceil(i × width / cells), even when the cells are uneven.
+    fn spans(&self) -> impl Iterator<Item = (usize, std::ops::Range<usize>)> {
+        let start = |i: u32| (u64::from(i) * u64::from(self.width)).div_ceil(u64::from(self.cells)) as usize;
+        (0..self.cells).filter_map(move |i| {
+            let span = start(i)..start(i + 1);
+            (!span.is_empty()).then_some((i as usize, span))
+        })
     }
-}
-
-/// A texel's grain: an offset in sRGB, within half of `grain` either way, by a hash of its place.
-fn grain(x: u32, y: u32, channel: u32, grain: f32) -> f32 {
-    let hash = noise::hash(x.wrapping_mul(0x9e37_79b9) ^ noise::hash(y.wrapping_add(channel << 28)));
-    (hash as f32 / u32::MAX as f32 - 0.5) * grain
 }
 
 /// The albedo of `regions`, one material's.
 pub fn palette_png(regions: &[&Region], maps: Option<Maps>) -> Result<Vec<u8>, FigureError> {
     let albedo = check(regions)?;
     let layout = Layout::new(regions.len(), maps, PALETTE_CELL);
-    let grained = maps.map_or(0.0, |maps| maps.grain);
-    let image = image::RgbImage::from_fn(layout.width, layout.height, |x, y| {
-        let v = (y as f32 + 0.5) / layout.height as f32;
-        let color = stops(&albedo[layout.cell(x)], v, lerp3);
-        let mut channel = 0;
-        image::Rgb(color.map(|c| {
-            let srgb = linear_to_srgb(c);
-            channel += 1;
-            unorm8(if grained > 0.0 { srgb + grain(x, y, channel, grained) } else { srgb })
-        }))
-    });
+    let grain = maps.map_or(0.0, |maps| maps.grain);
+    let mut image = image::RgbImage::new(layout.width, layout.height);
+    for (cell, span) in layout.spans() {
+        let rows = image.as_chunks_mut::<3>().0.chunks_exact_mut(layout.width as usize);
+        for (y, row) in (0u32..).zip(rows) {
+            let v = (y as f32 + 0.5) / layout.height as f32;
+            let srgb = stops(&albedo[cell], v, lerp3).map(linear_to_srgb);
+            let texels = &mut row[span.clone()];
+            if grain > 0.0 {
+                // Only the grain varies across the span. Keep its x coordinate in the whole map.
+                let seeds = [1, 2, 3].map(|channel| noise::hash(y.wrapping_add(channel << 28)));
+                for (x, texel) in (span.start as u32..).zip(texels) {
+                    let column = x.wrapping_mul(0x9e37_79b9);
+                    *texel = [0, 1, 2].map(|i| {
+                        let hash = noise::hash(column ^ seeds[i]);
+                        unorm8(srgb[i] + (hash as f32 / u32::MAX as f32 - 0.5) * grain)
+                    });
+                }
+            } else {
+                texels.fill(srgb.map(unorm8));
+            }
+        }
+    }
     Ok(png(image)?)
 }
 
@@ -131,13 +141,19 @@ pub fn palette_png(regions: &[&Region], maps: Option<Maps>) -> Result<Vec<u8>, F
 pub fn control_png(regions: &[&Region], maps: Option<Maps>) -> Result<Vec<u8>, FigureError> {
     check(regions)?;
     let layout = Layout::new(regions.len(), maps, MASK_CELL);
-    let image = image::RgbaImage::from_fn(layout.width, layout.height, |x, _| {
-        let index = layout.cell(x);
+    let mut image = image::RgbaImage::new(layout.width, layout.height);
+    for (index, span) in layout.spans() {
         let region = regions[index];
-        let id = MaterialId::new(index as u8).expect("fewer regions than IDs");
-        let id = ilm::encode_material_id(id);
-        image::Rgba([region.specular, region.shadow_bias, region.specular_size, id].map(unorm8))
-    });
+        let id = MaterialId::ALL.get(index).ok_or_else(|| FigureError::Region {
+            region: region.name.clone(),
+            why: "no material ID left for this region".to_owned(),
+        })?;
+        let id = ilm::encode_material_id(*id);
+        let pixel = [region.specular, region.shadow_bias, region.specular_size, id].map(unorm8);
+        for row in image.as_chunks_mut::<4>().0.chunks_exact_mut(layout.width as usize) {
+            row[span.clone()].fill(pixel);
+        }
+    }
     Ok(png(image)?)
 }
 
@@ -145,15 +161,19 @@ pub fn control_png(regions: &[&Region], maps: Option<Maps>) -> Result<Vec<u8>, F
 pub fn layers_png(regions: &[&Region], maps: Option<Maps>) -> Result<Vec<u8>, FigureError> {
     check(regions)?;
     let layout = Layout::new(regions.len(), maps, MASK_CELL);
-    let image = image::RgbaImage::from_fn(layout.width, layout.height, |x, y| {
-        let region = regions[layout.cell(x)];
-        let v = (y as f32 + 0.5) / layout.height as f32;
-        let emission = if region.emission.is_empty() {
-            0.0
-        } else {
-            stops(&region.emission, v, |a, b, t| a + (b - a) * t)
-        };
-        image::Rgba([region.matcap, 0.0, emission, 0.0].map(unorm8))
-    });
+    let mut image = image::RgbaImage::new(layout.width, layout.height);
+    for (cell, span) in layout.spans() {
+        let region = regions[cell];
+        let rows = image.as_chunks_mut::<4>().0.chunks_exact_mut(layout.width as usize);
+        for (y, row) in rows.enumerate() {
+            let v = (y as f32 + 0.5) / layout.height as f32;
+            let emission = if region.emission.is_empty() {
+                0.0
+            } else {
+                stops(&region.emission, v, |a, b, t| a + (b - a) * t)
+            };
+            row[span.clone()].fill([region.matcap, 0.0, emission, 0.0].map(unorm8));
+        }
+    }
     Ok(png(image)?)
 }

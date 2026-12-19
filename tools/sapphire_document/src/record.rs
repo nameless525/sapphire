@@ -50,30 +50,40 @@ impl Change {
 
 fn swapped(text: &str, at: usize, out: &str, into: &str) -> Option<String> {
     let end = at.checked_add(out.len())?;
-    (text.get(at..end)? == out).then(|| format!("{}{into}{}", &text[..at], &text[end..]))
+    if text.get(at..end)? != out {
+        return None;
+    }
+    let mut next = String::with_capacity(text.len() - out.len() + into.len());
+    next.push_str(&text[..at]);
+    next.push_str(into);
+    next.push_str(&text[end..]);
+    Some(next)
 }
 
 /// How far two byte strings start alike: a block at a time while the blocks are alike (a compare of memory), then
-/// a byte at a time (M6 T12d: a district's 3.9 MB a drag frame).
+/// a byte at a time (M6 T12d: a district's 3.9 MB a drag frame). Use smaller blocks within
+/// the last page too, leaving at most 63 matching bytes for the scalar loop.
 fn alike_from_start(a: &[u8], b: &[u8]) -> usize {
-    const BLOCK: usize = 4096;
     let both = a.len().min(b.len());
     let mut same = 0;
-    while same + BLOCK <= both && a[same..same + BLOCK] == b[same..same + BLOCK] {
-        same += BLOCK;
+    for block in [4096, 64] {
+        while same + block <= both && a[same..same + block] == b[same..same + block] {
+            same += block;
+        }
     }
     same + a[same..both].iter().zip(&b[same..both]).take_while(|(a, b)| a == b).count()
 }
 
 /// How far two byte strings end alike, as [`alike_from_start`] does from their starts.
 fn alike_from_end(a: &[u8], b: &[u8]) -> usize {
-    const BLOCK: usize = 4096;
     let both = a.len().min(b.len());
     let mut same = 0;
-    while same + BLOCK <= both
-        && a[a.len() - same - BLOCK..a.len() - same] == b[b.len() - same - BLOCK..b.len() - same]
-    {
-        same += BLOCK;
+    for block in [4096, 64] {
+        while same + block <= both
+            && a[a.len() - same - block..a.len() - same] == b[b.len() - same - block..b.len() - same]
+        {
+            same += block;
+        }
     }
     same + a[..a.len() - same]
         .iter()
@@ -320,6 +330,20 @@ mod tests {
         assert_eq!((change.at, change.removed.as_str(), change.inserted.as_str()), (8, "ö", "u"));
         assert_eq!(change.undo("héllo wurld").as_deref(), Some("héllo wörld"));
         assert_eq!(change.redo("héllo wörld").as_deref(), Some("héllo wurld"));
+    }
+
+    #[test]
+    fn a_change_crossing_blocks_keeps_both_character_edges() {
+        for size in [0, 62, 63, 64, 4094, 4095, 4096, 4159, 8191] {
+            let pad = "x".repeat(size);
+            // The first pair shares a leading byte, the last a trailing byte.
+            let old = format!("{pad}éâ{pad}");
+            let new = format!("{pad}èaĢ{pad}");
+            let change = Change::between(&old, &new);
+            assert_eq!((change.at, change.removed.as_str(), change.inserted.as_str()), (size, "éâ", "èaĢ"));
+            assert_eq!(change.undo(&new).as_ref(), Some(&old));
+            assert_eq!(change.redo(&old).as_ref(), Some(&new));
+        }
     }
 
     #[test]

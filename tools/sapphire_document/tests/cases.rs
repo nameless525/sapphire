@@ -906,6 +906,111 @@ fn text_that_stops_reading_keeps_its_last_reading_to_show() {
     assert_eq!(document.last_good(), Some(&value));
 }
 
+#[test]
+fn undo_rechecks_a_custom_parser_that_now_refuses_the_original_text() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static REFUSE: AtomicBool = AtomicBool::new(false);
+    let schema = Schema {
+        parse: |text| {
+            if text == LAID_OUT && REFUSE.load(Ordering::Relaxed) {
+                return Err("no longer valid".to_owned());
+            }
+            (sample_schema().parse)(text)
+        },
+        ..sample_schema()
+    };
+    let mut doc = Document::open(LAID_OUT.to_owned(), schema, Arc::new(registry_of::<Sample>()));
+    doc.set("edit", &path("count"), &12_u32).expect("set");
+    REFUSE.store(true, Ordering::Relaxed);
+    assert!(doc.undo());
+    assert_eq!(doc.text(), LAID_OUT);
+    assert_eq!(doc.failure(), Some(&ReadFailure::Parse("no longer valid".to_owned())));
+    assert_eq!(doc.last_good().expect("last read").count, 12);
+    assert!(doc.redo());
+    REFUSE.store(false, Ordering::Relaxed);
+    assert!(doc.undo());
+    assert_eq!(doc.value().expect("reads again").count, 3);
+}
+
+#[test]
+fn undo_and_redo_reuse_only_whole_reads_of_the_restored_bytes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static READS: AtomicUsize = AtomicUsize::new(0);
+    let schema = Schema {
+        parse: |text| {
+            READS.fetch_add(1, Ordering::Relaxed);
+            (sample_schema().parse)(text)
+        },
+        ..sample_schema()
+    };
+    let mut doc =
+        Document::open_deterministic(LAID_OUT.to_owned(), schema, Arc::new(registry_of::<Sample>()));
+    let count = path("count");
+    let before = doc.properties();
+    doc.set("edit", &count, &12_u32).expect("set");
+    let after = doc.properties();
+    let revision = doc.revision();
+    assert!(doc.undo());
+    assert_ne!(doc.revision(), revision);
+    assert_eq!(doc.properties(), before);
+    assert_eq!(doc.value().expect("reads").count, 3);
+    assert!(doc.redo());
+    assert_eq!(doc.properties(), after);
+    assert_eq!(doc.value().expect("reads").count, 12);
+    assert!(doc.undo());
+    assert_eq!(READS.load(Ordering::Relaxed), 2, "only the opening and the edit");
+
+    // Two undos in a row: the second destination differs from the previous read by just one byte.
+    assert!(doc.redo());
+    doc.set("next", &count, &4_u32).expect("another set");
+    assert!(doc.undo());
+    assert_eq!(doc.value().expect("reads").count, 12);
+    assert!(doc.undo());
+    assert_eq!(doc.value().expect("reads").count, 3);
+    assert_eq!(doc.properties(), before);
+
+    doc.set_literal("in place", &count, "7").expect("literal");
+    let reads = READS.load(Ordering::Relaxed);
+    doc.set("another edit", &count, &8_u32).expect("set");
+    assert!(doc.undo());
+    assert_eq!(doc.value().expect("reads").count, 7);
+    assert_eq!(READS.load(Ordering::Relaxed), reads + 2, "the edit and a whole read on undo");
+    doc.take_disk("broken", "(".to_owned());
+    assert!(doc.failure().is_some());
+    assert_eq!(doc.last_good().expect("last read").count, 7);
+    assert!(doc.undo());
+    assert_eq!(doc.value().expect("reads").count, 7);
+    assert!(doc.redo());
+    assert!(doc.failure().is_some());
+    assert_eq!(doc.last_good().expect("last read").count, 7);
+
+    // An oversized backing buffer must not stay live just because the text itself is short.
+    let mut text = String::with_capacity(128 * 1024);
+    text.push_str(LAID_OUT);
+    let mut doc = Document::open_deterministic(text, schema, Arc::new(registry_of::<Sample>()));
+    doc.set("edit", &count, &12_u32).expect("set");
+    let reads = READS.load(Ordering::Relaxed);
+    assert!(doc.undo());
+    assert_eq!(READS.load(Ordering::Relaxed), reads + 1);
+}
+
+#[test]
+fn dirty_tracks_a_gesture_and_disk_changes_even_when_the_text_stays_put() {
+    let mut doc = sample(LAID_OUT);
+    assert!(!doc.is_dirty());
+    doc.begin_gesture("drag");
+    doc.set_literal("drag", &path("count"), "4").expect("literal");
+    assert!(doc.is_dirty());
+    doc.cancel_gesture();
+    assert!(!doc.is_dirty());
+    doc.keep_mine(LAID_OUT.replace("count: 3", "count: 4"));
+    assert!(doc.is_dirty());
+    let revision = doc.revision();
+    doc.take_disk("same", LAID_OUT.to_owned());
+    assert_eq!(doc.revision(), revision);
+    assert!(!doc.is_dirty());
+}
+
 /// What a person would see as noise in a diff: a new value spells only what it has to.
 #[test]
 fn a_new_value_spells_only_what_it_has_to() {

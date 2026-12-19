@@ -51,7 +51,7 @@ impl<'a> RonPatch<'a> {
     }
 
     /// Descends a pair already known to differ canonically.
-    fn diff_changed(
+    pub(crate) fn diff_changed(
         &mut self,
         node: &Node,
         old: &dyn PartialReflect,

@@ -902,15 +902,29 @@ impl DocumentSet {
     where
         T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
     {
+        self.open_with(path, schema.importer, |text| Document::open(text, schema, registry))
+    }
+
+    /// Only a built-in kind can opt its files into deterministic reads. A document already
+    /// open under a caller's schema keeps that schema and its original undo behavior.
+    pub(crate) fn open_with<T>(
+        &mut self,
+        path: &Path,
+        importer: Option<&'static str>,
+        open: impl FnOnce(String) -> Document<T>,
+    ) -> Result<AssetId, SetError>
+    where
+        T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
+    {
         let bytes = fs::read(path).map_err(|source| SetError::Io { path: path.to_owned(), source })?;
         let text = String::from_utf8(bytes).map_err(|_| SetError::NotText { path: path.to_owned() })?;
-        let id = self.identify(path, schema.importer)?;
+        let id = self.identify(path, importer)?;
         if self.open_already(id, path, |open| {
-            open.importer == schema.importer && open.document.as_any().is::<Document<T>>()
+            open.importer == importer && open.document.as_any().is::<Document<T>>()
         })? {
             return Ok(id);
         }
-        self.insert(id, path, schema, registry, text);
+        self.insert_file(id, path, importer, Box::new(open(text)));
         Ok(id)
     }
 
@@ -993,7 +1007,8 @@ impl DocumentSet {
     {
         (schema.parse)(text).map_err(|why| SetError::DoesNotRead { path: path.to_owned(), why })?;
         let id = self.create_file(path, text.as_bytes(), schema.importer, id)?;
-        self.insert(id, path, schema, registry, text.to_owned());
+        let document = Document::open(text.to_owned(), schema, registry);
+        self.insert_file(id, path, schema.importer, Box::new(document));
         Ok(id)
     }
 
@@ -1051,19 +1066,6 @@ impl DocumentSet {
         }
         self.note(sidecar, id);
         Ok(id)
-    }
-
-    fn insert<T>(
-        &mut self,
-        id: AssetId,
-        path: &Path,
-        schema: Schema<T>,
-        registry: Arc<TypeRegistry>,
-        text: String,
-    ) where
-        T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
-    {
-        self.insert_file(id, path, schema.importer, Box::new(Document::open(text, schema, registry)));
     }
 
     fn insert_file(

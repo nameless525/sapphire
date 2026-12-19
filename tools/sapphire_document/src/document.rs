@@ -21,7 +21,7 @@ use bevy_reflect::{
     FromReflect, GetTypeRegistration, PartialReflect, Reflect, ReflectFromReflect, ReflectMut, ReflectRef,
     TypeInfo, TypeRegistry, Typed,
 };
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::blank;
 use crate::kinds::Schema;
@@ -246,10 +246,16 @@ pub struct Document<T> {
     registry: Arc<TypeRegistry>,
     text: String,
     parsed: Result<Parsed<T>, ReadFailure>,
+    /// Whether the schema permits reusing a previous read of the same bytes.
+    deterministic: bool,
+    /// One previous whole read, moved here on a checked edit. Never part of a step or a journal.
+    previous: Option<Box<(String, Parsed<T>)>>,
     /// The value as it last read, once the text stops reading.
     last_good: Option<T>,
     /// What the file held when last read, written or settled. Its bytes, since a file can stop being text.
     disk: Vec<u8>,
+    /// Exact comparison for this revision. Saving or taking the current bytes also resets it.
+    dirty: OnceLock<bool>,
     undo: Vec<Held>,
     redo: Vec<Held>,
     /// How many steps of undo there were when `disk` was the text. `None` once that can't be got back to.
@@ -278,8 +284,11 @@ where
             schema,
             registry,
             disk: text.clone().into_bytes(),
+            dirty: OnceLock::new(),
             text,
             parsed,
+            deterministic: false,
+            previous: None,
             undo: Vec::new(),
             redo: Vec::new(),
             saved_at: Some(0),
@@ -290,6 +299,18 @@ where
             opened,
             revision: opened,
         }
+    }
+
+    /// Like [`Self::open`] for a schema whose parse always gives the same answer for the same
+    /// bytes. An immediate undo or redo may reuse one previous successful read, including its
+    /// value and spans. The cache limits the source buffer to 64 KiB. Its parsed value
+    /// and spans may occupy more. Use [`Self::open`] if the parser consults changing state
+    /// or the value can change through a shared reference.
+    #[must_use]
+    pub fn open_deterministic(text: String, schema: Schema<T>, registry: Arc<TypeRegistry>) -> Self {
+        let mut document = Self::open(text, schema, registry);
+        document.deterministic = true;
+        document
     }
 
     /// A document as a journal kept it ([`crate::journal`]): `text` over `disk`, the bytes the file held, with
@@ -329,6 +350,13 @@ where
         self.revision
     }
 
+    /// The text or what it stands against changed. Dirty is asked every frame, even for
+    /// multi-megabyte documents. Compare their bytes at most once per revision.
+    fn changed(&mut self) {
+        self.revision = next_revision();
+        self.dirty = OnceLock::new();
+    }
+
     /// The schema version the text says it's written at, from the parse it holds: `None` if it doesn't read or
     /// says none (a document with no envelope).
     #[must_use]
@@ -364,13 +392,14 @@ where
     /// made and made back, leaves a document clean.
     #[must_use]
     pub fn is_dirty(&self) -> bool {
-        self.text.as_bytes() != self.disk
+        *self.dirty.get_or_init(|| self.text.as_bytes() != self.disk)
     }
 
     /// Says the file now holds the text.
     pub fn mark_saved(&mut self) {
         self.end_gesture();
         self.disk = self.text.clone().into_bytes();
+        self.dirty = OnceLock::from(false);
         self.saved_at = Some(self.undo.len());
     }
 
@@ -412,6 +441,9 @@ where
     /// or the next redo when there is no undo, stays even if it alone exceeds the cap.
     pub fn set_history_limit(&mut self, bytes: usize) {
         self.history_limit = bytes;
+        if bytes < HISTORY_LIMIT {
+            self.previous = None;
+        }
         self.forget_past_limit();
     }
 
@@ -555,15 +587,15 @@ where
         // A literal may change only its spelling. Keep the two spellings through gesture
         // compression and journal recovery. Its guard still compares canonical values.
         let old_text = node.text(&self.text).to_owned();
-        let guard = spans::timed(Part::Looks, || self.guard_at(path, &place))?;
+        let guard = spans::timed(Part::Looks, || self.guard_at(path, &place, None))?;
         let record = |comments_lost| ChangeRecord {
             path: path.clone(),
             op: Op::Set,
-            old: Some(old_text.clone()),
+            old: Some(old_text),
             new: Some(literal.to_owned()),
             comments_lost,
             rewrote_whole: false,
-            guard: guard.clone(),
+            guard,
             guard_absorbed: false,
         };
         let span = node.span.clone();
@@ -631,8 +663,11 @@ where
         let before = cfg!(debug_assertions).then(|| self.text.clone());
         let change = spans::timed(Part::InPlace, || {
             let Ok(parsed) = self.parsed.as_mut() else { unreachable!("it read a moment ago") };
-            text::respan(&mut parsed.tree, span.clone(), literal.len());
+            if span.len() != literal.len() {
+                text::respan(&mut parsed.tree, span.clone(), literal.len());
+            }
             let Change { at, removed, inserted } = Change::between(&self.text[span.clone()], literal);
+            self.previous = None;
             self.text.replace_range(span.clone(), literal);
             Change { at: span.start + at, removed, inserted }
         });
@@ -697,17 +732,26 @@ where
         if old_text == new_text {
             return Ok(Outcome::Unchanged);
         }
-        let guard = self.guard_at(path, place)?;
+        let guard = self.guard_at(path, place, Some(&old_text))?;
         // A field going to `None` leaves the file, which only the struct around it can do.
-        let plan_at = match place.split_last() {
-            Some((parent, Step::Field(_))) if walk::is_none(new) => parent,
-            _ => place.clone(),
+        let parent = match place.steps().last() {
+            Some(Step::Field(_)) if walk::is_none(new) => Some(place.prefix(place.steps().len() - 1)),
+            _ => None,
         };
-        let (node, taken) = walk::place(old_root, body(&parsed.tree), &self.text, &plan_at)?;
-        let written = plan_at.prefix(taken);
-        let (from, to) = (walk::get(old_root, &written)?, walk::get(new_root, &written)?);
+        let plan_at = parent.as_ref().unwrap_or(place);
+        let (node, taken) = walk::place(old_root, body(&parsed.tree), &self.text, plan_at)?;
         let mut patch = RonPatch::new(&self.text, &self.registry);
-        patch.diff(node, from, to)?;
+        let to = if taken > 0 && taken == place.steps().len() {
+            // A written child is already through any transparent wrapper. Its canonical
+            // spellings above established that it changed. A parent still needs a full diff.
+            patch.diff_changed(node, old, new)?;
+            new
+        } else {
+            let written = plan_at.prefix(taken);
+            let (from, to) = (walk::get(old_root, &written)?, walk::get(new_root, &written)?);
+            patch.diff(node, from, to)?;
+            to
+        };
         let fine = patch.into_splices();
         let rewrite = |document: &Self| -> Result<Vec<Splice>, Refused> {
             let mut patch = RonPatch::new(&document.text, &document.registry);
@@ -983,9 +1027,19 @@ where
 
     /// [`Self::guard_of`] of a set at `path`, its owner looked at by its place in `place`, which is `path` with its
     /// entries by their places: no keyed step looked up again.
-    fn guard_at(&self, path: &PropertyPath, place: &PropertyPath) -> Result<Guard, Refused> {
+    fn guard_at(
+        &self,
+        path: &PropertyPath,
+        place: &PropertyPath,
+        canonical: Option<&str>,
+    ) -> Result<Guard, Refused> {
         let parsed = self.ready()?;
         let owner = self.positional_zone_list(path).unwrap_or_else(|| path.owner());
+        if owner == *path
+            && let Some(old) = canonical
+        {
+            return Ok(Guard { owner, was: Some(old.to_owned()) });
+        }
         let at = walk::get(parsed.value.as_partial_reflect(), &place.prefix(owner.steps().len()))?;
         Ok(Guard { owner, was: Some(write::canonical(at, &self.registry)?) })
     }
@@ -1038,16 +1092,37 @@ where
         if next == self.text {
             return Outcome::Unchanged;
         }
-        let before = std::mem::replace(&mut self.text, next);
-        self.parsed = Ok(parsed);
-        let change = Change::between(&before, &self.text);
+        let change = Change::between(&self.text, &next);
+        self.exchange_checked(next, parsed);
         self.landed(label, change, record)
+    }
+
+    /// Keep the previous read for an immediate undo or redo. Never retain a second tree for a large
+    /// source (districts span megabytes), a gesture's intermediate texts, or a value touched in place.
+    /// A set in place always fills `selfsame` before changing anything.
+    fn exchange_checked(&mut self, text: String, parsed: Parsed<T>) {
+        const MAX_SOURCE: usize = 64 * 1024;
+        let before = std::mem::replace(&mut self.text, text);
+        let old = std::mem::replace(&mut self.parsed, Ok(parsed));
+        self.previous = match old {
+            Ok(old)
+                if self.deterministic
+                    && old.selfsame.is_none()
+                    && self.gesture.is_none()
+                    && self.history_limit >= HISTORY_LIMIT
+                    && before.capacity() <= MAX_SOURCE =>
+            {
+                Some(Box::new((before, old)))
+            }
+            _ => None,
+        };
+        self.last_good = None;
     }
 
     /// An edit's change of the text and its record, landed: a new revision, and the record absorbed into the gesture
     /// under way and its change logged, or a step of its own.
     fn landed(&mut self, label: &str, change: Change, record: ChangeRecord) -> Outcome {
-        self.revision = next_revision();
+        self.changed();
         match &mut self.gesture {
             Some(gesture) => {
                 let absorbed = absorb(&mut gesture.records, record);
@@ -1331,7 +1406,7 @@ where
     pub fn undo(&mut self) -> bool {
         self.end_gesture();
         let Some(held) = self.undo.pop() else { return false };
-        self.set_raw_text(held.step.change.undo(&self.text).expect("undo runs in the order it was done"));
+        self.restore_history(held.step.change.undo(&self.text).expect("undo runs in the order it was done"));
         self.redo.push(held);
         true
     }
@@ -1340,9 +1415,22 @@ where
     pub fn redo(&mut self) -> bool {
         self.end_gesture();
         let Some(held) = self.redo.pop() else { return false };
-        self.set_raw_text(held.step.change.redo(&self.text).expect("redo runs in the order it was done"));
+        self.restore_history(held.step.change.redo(&self.text).expect("redo runs in the order it was done"));
         self.undo.push(held);
         true
+    }
+
+    /// Undo and redo still apply the step to the actual text. Reuse its destination's whole read
+    /// only for identical bytes. A miss, including any failure, takes the ordinary parse path.
+    fn restore_history(&mut self, text: String) {
+        if let Some(previous) = self.previous.take()
+            && previous.0 == text
+        {
+            self.exchange_checked(text, previous.1);
+            self.changed();
+        } else {
+            self.replace_text(text);
+        }
     }
 
     /// Replaces the text, read again: a change a gesture under way logs ([`Gesture::logged`]).
@@ -1361,11 +1449,15 @@ where
     }
 
     fn install_text(&mut self, text: String, next: Result<Parsed<T>, ReadFailure>) {
-        if let Ok(parsed) = std::mem::replace(&mut self.parsed, next) {
+        self.previous = None;
+        let prior = std::mem::replace(&mut self.parsed, next);
+        if self.parsed.is_ok() {
+            self.last_good = None;
+        } else if let Ok(parsed) = prior {
             self.last_good = Some(parsed.value);
         }
         self.text = text;
-        self.revision = next_revision();
+        self.changed();
     }
 
     /// The file changed on disk to `disk`, and its text replaces what's here, as one step undo can take
@@ -1378,6 +1470,7 @@ where
             self.set_raw_text(disk.clone());
         }
         self.disk = disk.into_bytes();
+        self.dirty = OnceLock::from(false);
         self.saved_at = Some(self.undo.len());
     }
 
@@ -1437,6 +1530,7 @@ where
         self.push_step(external_step("the file changed on disk", &self.text, &disk));
         self.set_raw_text(disk.clone());
         self.disk = disk.into_bytes();
+        self.dirty = OnceLock::from(false);
         self.saved_at = Some(self.undo.len());
         let beneath = was_dirty && unsaved.is_empty();
         self.replay_steps(unsaved, beneath)
@@ -1495,7 +1589,7 @@ where
         self.disk = disk.into();
         self.saved_at = None;
         // The text's the same, but what it's unsaved against isn't: the journal's entry is written again.
-        self.revision = next_revision();
+        self.changed();
     }
 
     /// Does `record` again on the text as it is now, by its path and its values.

@@ -65,7 +65,10 @@ pub fn styled(
     };
     let mut one = written(one_line())?;
     let mut omitted = Vec::new();
-    if let Some(registration) = registration {
+    // No written field without a colon. Scalars and many tuples need no default trials.
+    if one.contains(':')
+        && let Some(registration) = registration
+    {
         one = without_defaults(one, registration, registry, &mut omitted);
     }
     if one.len() <= ONE_LINE {

@@ -506,6 +506,27 @@ fn each_kind_of_enemy_draws_as_itself() {
     if sapphire_core::alloc::PER_THREAD_COUNTS {
         assert_eq!(counts.allocations, 0, "{counts:?}");
     }
+
+    // A new recording on this stage reuses the captain's ID for the warrior, and the
+    // warrior's ID for a benched party member. Only the warrior should still be drawn.
+    let party = find_scenario(&SCENARIOS, crate::arena::PARTY_SCENARIO).expect("listed");
+    let (next, members) = party.start(party.config).expect("it starts");
+    assert_eq!(cast[1], members[1]);
+    assert!(next.party().slots().any(|slot| slot.actor == cast[2]));
+    scene.follow_simulation(&next, &members);
+    assert_eq!(scene.show.warriors.as_slice(), &[stood]);
+
+    // Replacing just the first kind must not move the second opponent ahead of it.
+    scene.follow_simulation(&sim, &cast);
+    let skirmish = find_scenario(&SCENARIOS, crate::arena::SKIRMISH_SCENARIO).expect("listed");
+    let (next, foes) = skirmish.start(skirmish.config).expect("it starts");
+    scene.follow_simulation(&next, &foes);
+    let arena = scene.show.arena.as_ref().expect("built");
+    assert_eq!(scene.show.warriors.len(), foes.len() - 1);
+    for (place, &id) in foes.iter().enumerate().skip(1) {
+        assert_eq!(arena.actor_of(place), Some(id));
+        assert_eq!(arena.kind(place), FighterKind::Enemy(0));
+    }
 }
 
 /// A fight's every actor draws: a warrior comes on for each, playing the graph, with a blade of its own at

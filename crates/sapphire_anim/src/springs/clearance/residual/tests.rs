@@ -293,3 +293,36 @@ fn the_search_finds_what_a_scan_of_every_triangle_does() {
     }
     assert!(found > 1000, "{found} points had a triangle within reach");
 }
+
+/// Grouping must retain the scalar winner even on edges, on collapsed patches, and when a
+/// lane ties or tightens the bound used by a later lane.
+#[test]
+fn four_patch_search_keeps_the_scalar_order_and_cutoff() {
+    let mut seed = 0x2c41_1237_u32;
+    let mut random = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as f32 / u32::MAX as f32 * 0.06 - 0.03
+    };
+    let mut point = || Vec3::new(random(), random(), random());
+    for _ in 0..512 {
+        let [a, b, c, d, probe] = [(); 5].map(|()| point());
+        let face = Triangle::new([a, b, c]);
+        let group = [face, Triangle::new([b, b, b]), Triangle::new([c, a, d]), face];
+        for p in [probe, a, (b + c) * 0.5, d] {
+            let tie = face.distance(p).0;
+            for seed in [(FIND_RADIUS * FIND_RADIUS, None), (tie, None), (tie, Some(3))] {
+                let mut scalar = seed;
+                for (i, &triangle) in group.iter().enumerate() {
+                    if !triangle.beyond(p, scalar.0) {
+                        Triangle::consider(i, triangle.distance(p).0, &mut scalar);
+                    }
+                }
+                let mut batched = seed;
+                Triangle::search_group(&group, 0, p, &mut batched);
+                assert_eq!(batched, scalar);
+            }
+        }
+    }
+}

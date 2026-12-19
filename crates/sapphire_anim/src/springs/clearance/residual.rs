@@ -112,17 +112,99 @@ impl Triangle {
         Bounds::EMPTY.with_point(self.a).with_point(self.a + self.e).with_point(self.a + self.f)
     }
 
+    fn plane_limit(limit: f32) -> f32 {
+        limit + limit * 1.0e-4 + 1.0e-9
+    }
+
     /// Whether `point` is farther from the triangle's plane than `limit`, a squared distance, by more
     /// than rounding could make up. A triangle is no nearer than its plane, so then [`Self::distance`]
     /// is past `limit` too, and the triangle can be passed over without changing which is nearest.
     fn beyond(self, point: Vec3, limit: f32) -> bool {
-        let plane = (point - self.a).dot(self.normal);
-        plane * plane > limit + limit * 1.0e-4 + 1.0e-9
+        let plane = self.signed(point);
+        plane * plane > Self::plane_limit(limit)
+    }
+
+    /// Test a leaf's first four triangles together, one triangle per lane.
+    #[inline]
+    fn search_group(group: &[Self], start: usize, point: Vec3, best: &mut (f32, Option<usize>)) {
+        use sapphire_math::Vec4;
+
+        debug_assert_eq!(group.len(), 4);
+        let batch = [&group[0], &group[1], &group[2], &group[3]];
+        let scalar = |get: fn(&Self) -> f32| Vec4::from_array(batch.map(get));
+        let vector = |get: fn(&Self) -> Vec3| {
+            let v = batch.map(get);
+            [
+                Vec4::from_array(v.map(|p| p.x)),
+                Vec4::from_array(v.map(|p| p.y)),
+                Vec4::from_array(v.map(|p| p.z)),
+            ]
+        };
+        let sub = |a: [Vec4; 3], b: [Vec4; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let dot = |a: [Vec4; 3], b: [Vec4; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+        // Keep every lane in the operation order of distance(), including the edge divisions.
+        let delta = sub(point.to_array().map(Vec4::splat), vector(|p| p.a));
+        let normal = vector(|p| p.normal);
+        let plane = dot(delta, normal);
+        let squared = plane * plane;
+        if squared.cmpgt(Vec4::splat(Self::plane_limit(best.0))).all() {
+            return;
+        }
+        let e = vector(|p| p.e);
+        let f = vector(|p| p.f);
+        let ee = scalar(|p| p.ee);
+        let ef = scalar(|p| p.ef);
+        let ff = scalar(|p| p.ff);
+        let inv = scalar(|p| p.inv_det);
+        let ed = dot(delta, e);
+        let fd = dot(delta, f);
+        let s = (ed * ff - fd * ef) * inv;
+        let t = (fd * ee - ed * ef) * inv;
+        let valid = normal[0].cmpne(Vec4::ZERO) | normal[1].cmpne(Vec4::ZERO) | normal[2].cmpne(Vec4::ZERO);
+        let inside = valid & s.cmpge(Vec4::ZERO) & t.cmpge(Vec4::ZERO) & (s + t).cmple(Vec4::ONE);
+        let edge = |d: [Vec4; 3], e: [Vec4; 3], ee: Vec4| {
+            // Some SIMD clamp instructions turn unordered inputs into an endpoint.
+            // Use the scalar comparisons explicitly, including for collapsed edges.
+            let floor = Vec4::splat(1.0e-14);
+            let fraction = dot(d, e) / Vec4::select(ee.cmpgt(floor), ee, floor);
+            let fraction = Vec4::select(fraction.cmplt(Vec4::ZERO), Vec4::ZERO, fraction);
+            let fraction = Vec4::select(fraction.cmpgt(Vec4::ONE), Vec4::ONE, fraction);
+            let v = sub(d, e.map(|x| x * fraction));
+            dot(v, v)
+        };
+        let ab = edge(delta, e, ee);
+        let ac = edge(delta, f, ff);
+        let bc = edge(sub(delta, e), sub(f, e), ff + ee - 2.0 * ef);
+        // Match scalar f32::min even on targets whose vector minimum propagates a NaN.
+        let min = |a: Vec4, b: Vec4| Vec4::select(a.cmple(b) | b.is_nan_mask(), a, b);
+        let distances = Vec4::select(inside, squared, min(min(ab, ac), bc));
+
+        // Visit candidates in index order and retest the plane against the running
+        // limit, which may have tightened since evaluating this group.
+        let mut candidates = distances.cmple(Vec4::splat(best.0)).bitmask();
+        while candidates != 0 {
+            let lane = candidates.trailing_zeros() as usize;
+            if squared[lane].is_nan() || squared[lane] <= Self::plane_limit(best.0) {
+                Self::consider(start + lane, distances[lane], best);
+            }
+            candidates &= candidates - 1;
+        }
+    }
+
+    fn consider(index: usize, distance: f32, best: &mut (f32, Option<usize>)) {
+        if distance < best.0 || (distance == best.0 && best.1.is_some_and(|old| index < old)) {
+            *best = (distance, Some(index));
+        }
+    }
+
+    fn signed(self, point: Vec3) -> f32 {
+        (point - self.a).dot(self.normal)
     }
 
     fn distance(self, point: Vec3) -> (f32, f32) {
         let delta = point - self.a;
-        let plane = delta.dot(self.normal);
+        let plane = self.signed(point);
         let ed = delta.dot(self.e);
         let fd = delta.dot(self.f);
         let s = (ed * self.ff - fd * self.ef) * self.inv_det;
@@ -202,14 +284,17 @@ impl Field {
                 }
             }
             Node::Leaf { start, len } => {
-                for index in start..start + usize::from(len) {
-                    let triangle = self.triangles[index];
-                    if triangle.beyond(point, best.0) {
-                        continue;
-                    }
-                    let distance = triangle.distance(point).0;
-                    if distance < best.0 || (distance == best.0 && best.1.is_some_and(|old| index < old)) {
-                        *best = (distance, Some(index));
+                let end = start + usize::from(len);
+                let tail = if len >= 4 {
+                    Triangle::search_group(&self.triangles[start..start + 4], start, point, best);
+                    start + 4
+                } else {
+                    start
+                };
+                for i in tail..end {
+                    let triangle = self.triangles[i];
+                    if !triangle.beyond(point, best.0) {
+                        Triangle::consider(i, triangle.distance(point).0, best);
                     }
                 }
             }
@@ -232,13 +317,21 @@ impl Field {
         {
             best = (distance, Some(i));
         }
-        self.search(nodes, 0, point, &mut best);
-        if let Some(root) = leg_root {
-            self.search(nodes, root, point, &mut best);
+        // Even a patch at distance zero cannot displace a remembered one inside the band.
+        if best.0.sqrt() > HYSTERESIS {
+            self.search(nodes, 0, point, &mut best);
+            if let Some(root) = leg_root {
+                self.search(nodes, root, point, &mut best);
+            }
         }
         let nearest = remembered
             .filter(|&(_, (distance, _))| distance.sqrt() <= best.0.sqrt() + HYSTERESIS)
-            .or_else(|| best.1.map(|i| (i, self.triangles[i].distance(point))));
+            .or_else(|| {
+                best.1.map(|i| {
+                    // The search already measured the distance. Recover only the signed projection.
+                    (i, (best.0, self.triangles[i].signed(point)))
+                })
+            });
         let Some((i, (distance, signed))) = nearest else { return (Contact::default(), None) };
         let triangle = self.triangles[i];
         let distance = distance.sqrt();
@@ -757,7 +850,9 @@ impl Fit {
                 for i in 0..DOFS {
                     let weighted = c.row[i] * weight;
                     rhs[i] += weighted * c.depth;
-                    for (entry, &component) in matrix[i][..=i].iter_mut().zip(&c.row[..=i]) {
+                    // A fixed row width allows vectorizing the outer product. Cholesky
+                    // reads the lower triangle, accumulated in the same constraint order.
+                    for (entry, &component) in matrix[i].iter_mut().zip(&c.row) {
                         *entry += weighted * component;
                     }
                 }
@@ -881,6 +976,18 @@ impl Residual {
                     |sample| posed_sample(sample, pose.model(), chest),
                 )
             });
+            // Forecast motion is measured from the uncorrected samples. It does not
+            // change as the solver iterates over possible link rotations.
+            let mut offsets = [Vec3::ZERO; SAMPLES];
+            if dt > 0.0 || elapsed.is_none() || !self.history {
+                for ((&sample, prior), offset) in samples.iter().zip(&mut state.previous).zip(&mut offsets) {
+                    let base = base_position(sample);
+                    if horizon > 0.0 {
+                        *offset = predict(base, *prior, horizon) - base;
+                    }
+                    *prior = base;
+                }
+            }
             let mut target = state.angles;
             if dt > 0.0 {
                 let release = (-dt / 4.0).exp2();
@@ -900,8 +1007,7 @@ impl Residual {
                             );
                         }
                         if horizon > 0.0 {
-                            let base = base_position(sample);
-                            let predicted = position + (predict(base, state.previous[i], horizon) - base);
+                            let predicted = position + offsets[i];
                             let (contact, _) =
                                 ahead.contact(&profile.nodes, profile.leg_root, predicted, state.patch[i]);
                             if contact.depth > 0.0 {
@@ -929,11 +1035,6 @@ impl Residual {
             }
             state.angles = project(target, state.angles, prev_root, parents[0].parent, p8, dt, draw_dt);
             state.total_root = Some(total_root(parents[0].parent, state.angles, p8));
-            if dt > 0.0 || elapsed.is_none() || !self.history {
-                for (&sample, prior) in samples.iter().zip(&mut state.previous) {
-                    *prior = base_position(sample);
-                }
-            }
             for (&joint, angle) in lock.joints.iter().zip(state.angles) {
                 if angle.length_squared() <= 1.0e-12 {
                     continue;

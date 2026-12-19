@@ -379,3 +379,82 @@ fn a_patched_draw_list_draws_what_a_rebuilt_one_does() {
         }
     }
 }
+
+/// A recorded frame whose graph never ran sent no run records. The next frame has to send
+/// them, and a later one can keep them even when its instances move.
+#[test]
+#[ignore = "needs a GPU"]
+fn only_an_executed_graph_leaves_run_records_to_keep() {
+    let gpu = gpu();
+    let settings = RenderSettings { draw_runs: crate::DrawRuns::EveryViewOpaque, ..Default::default() };
+    let mut renderer = Renderer::new(&gpu, FORMAT, settings).expect("renderer");
+    let mesh = upload(&mut renderer, true);
+    let mut grid = instances(mesh, 6);
+    let target = target(&gpu);
+    let view = target.create_view(&Default::default());
+    let mut executor = GraphExecutor::new();
+    let mut packets = FramePacketRing::new();
+    let packet = packets.begin();
+    packet.views.push(ViewData::new(CameraData::look_at(
+        Vec3::new(0.0, 0.0, 1.5),
+        Vec3::ZERO,
+        Vec3::Y,
+        0.8,
+        1.0,
+        0.05,
+    )));
+    packet.instances.changed.clone_from(&grid);
+    renderer.prepare(&gpu, packets.current());
+    {
+        let mut graph = FrameGraph::new();
+        let output = graph.import_texture("target", &view);
+        renderer.record(&mut graph, output).expect("a view and a target");
+    }
+    let bytes = renderer.stats().runs.record_bytes;
+    assert!(bytes > 0);
+    draw(&gpu, (&mut renderer, &mut executor, &mut packets), &view, Vec::new(), &[]);
+    let first = read(&gpu, &target);
+    assert_eq!(renderer.stats().runs.record_bytes, bytes);
+    draw(&gpu, (&mut renderer, &mut executor, &mut packets), &view, Vec::new(), &[]);
+    assert_eq!(renderer.stats().runs.record_bytes, 0);
+    assert!(read(&gpu, &target) == first);
+    grid[0].transform = Mat4::from_translation(Vec3::new(0.3, 0.3, 0.0));
+    draw(&gpu, (&mut renderer, &mut executor, &mut packets), &view, vec![grid[0]], &[]);
+    assert_eq!(renderer.stats().runs.record_bytes, 0);
+    assert!(read(&gpu, &target) != first);
+    draw(&gpu, (&mut renderer, &mut executor, &mut packets), &view, Vec::new(), &[0]);
+    let sent = renderer.stats().runs.record_bytes;
+    assert!(sent > 0 && sent < bytes);
+}
+
+/// An inset can extend the world's runs past the end of the current buffer. A replacement
+/// needs the whole prefix even when the previous frame's inset only needed the suffix.
+#[test]
+#[ignore = "needs a GPU"]
+fn extending_a_run_buffer_keeps_the_right_prefix_even_when_it_grows() {
+    use crate::{draw::RunRecords, gpu_types::DrawData};
+    let gpu = gpu();
+    let (device, queue) = (gpu.device(), gpu.queue());
+    let mut records = RunRecords::new(device);
+    let mut belt = wgpu::util::StagingBelt::new(device.clone(), 4096);
+    let draws: Vec<_> = (1..=2048)
+        .map(|instance| DrawData { instance, material: 0, dequantize: Default::default() })
+        .collect();
+    for (len, kept, written) in [(5, 0, 5), (7, 5, 2), (2048, 5, 2048)] {
+        assert_eq!(records.reserve(device, queue, len, kept), written);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let indices: Vec<_> = (0..len as u32).collect();
+        records.write(&mut belt, &mut encoder, &indices, &draws);
+        belt.finish();
+        queue.submit([encoder.finish()]);
+        belt.recall();
+        let expected: &[u8] = bytemuck::cast_slice(&draws[..len]);
+        let slice = records.buffer().slice(..expected.len() as u64);
+        let (tx, rx) = std::sync::mpsc::channel();
+        wgpu::util::DownloadBuffer::read_buffer(device, queue, &slice, move |data| {
+            tx.send(data.expect("read run records").to_vec()).expect("receiver");
+        });
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        assert!(rx.try_recv().expect("readback") == expected, "{len} records");
+    }
+}

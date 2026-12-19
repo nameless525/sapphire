@@ -482,7 +482,7 @@ fn the_colour_views_run_equal_draws_wherever_they_lie() {
     assert_eq!(counts, [3, 4]);
     assert_eq!(run_records(&lists, &scene), [vec![0, 1, 3], vec![2, 4, 5, 6]]);
     assert_eq!(lists.records(), [0, 1, 3, 2, 4, 5, 6]);
-    let stats = lists.run_stats();
+    let stats = lists.run_stats(lists.records().len());
     assert_eq!((stats.runs, stats.instances, stats.longest, stats.median), (2, 7, 4, 3), "{stats:?}");
     assert_eq!(stats.record_bytes, 7 * 48);
 
@@ -574,7 +574,7 @@ fn default_runs_and_calls_dont_follow_the_slot_order() {
                 runs => runs.len(),
             }
         });
-        let stats = lists.run_stats();
+        let stats = lists.run_stats(lists.records().len());
         (calls, (stats.runs, stats.instances, stats.longest, stats.median), stats.record_bytes)
     };
     let alternating = calls(&[2, 0, 1, 2, 0, 1, 0, 0]);
@@ -664,7 +664,7 @@ fn compacting_a_warm_frame_allocates_nothing() {
             plan: |slot| caster(0b1011, Some((slot % 8) as u8)),
         };
         lists.compact_casters(&list, &casters);
-        lists.run_stats()
+        lists.run_stats(lists.records().len())
     };
     compact(&mut lists);
     let (stats, allocated) = sapphire_core::alloc::count_in_scope(|| compact(&mut lists));
@@ -935,5 +935,71 @@ fn cull_cost_at_a_districts_scale() {
         }
         let micros = start.elapsed().as_secs_f64() * 1e6 / f64::from(rounds);
         eprintln!("{} draws, parallel {parallel}: {micros:.1} us a frame", list.draws.len());
+    }
+}
+
+/// Stable visibility keeps the world's lists even when the previous frame appended a mirror.
+/// A change to any of the tests must compare like a fresh compaction, including the counts.
+#[test]
+fn the_world_keeps_only_unchanged_lists_and_their_own_records() {
+    let (list, culled, casters) = district(180);
+    let original = world(&[], &[], Some(Culled::new(&culled)));
+    let listed = |slot: u32| slot % 3 == 2;
+    let runs = DrawRuns::EveryViewOpaque;
+    let levels = SlotCull::at_levels(&[1; 180]);
+    let mut stands = [0; 180];
+    stands[178] = 1;
+    for change in 0..12 {
+        let mut kept = ViewLists::default();
+        let plan = |slot: u32| casters[slot as usize];
+        let tests = CasterTests { stands: &[], cascades: [true; 4], maps: 8, spots: [false; 4], plan };
+        assert_eq!(kept.start_world(&list, &original, listed, &tests, false, runs), 0);
+        let len = kept.records().len();
+        assert!(len > 0);
+        let world_runs = kept.run_stats(0);
+        kept.compact_view(Walk::Mirror, &list, &original);
+        assert!(kept.records().len() > len);
+        assert_eq!(kept.start_world(&list, &original, listed, &tests, false, runs), len);
+        assert_eq!(kept.records().len(), len);
+        assert_eq!(kept.run_stats(0), world_runs, "the mirror's runs expired");
+        let mut view = original.with_instance(original.instance);
+        let mut next = tests;
+        let mut changed = casters.clone();
+        let mut mode = runs;
+        let mut shared = false;
+        match change {
+            0 => view.view = None,
+            1 => view.levels = Some(Culled::new(&levels)),
+            2 => view.stands = &stands,
+            3 => view.hulls = &[true],
+            4 => next.maps = 3,
+            5 => next.cascades[1] = false,
+            6 => next.spots[2] = true,
+            7 => changed[179].cascades = 0,
+            8 => mode = DrawRuns::Off,
+            9 => shared = true,
+            10 => kept.drop_runs(),
+            _ => kept.forget_world(),
+        }
+        let CasterTests { stands, cascades, maps, spots, .. } = next;
+        let next = CasterTests { stands, cascades, maps, spots, plan: |slot: u32| changed[slot as usize] };
+        assert_eq!(kept.start_world(&list, &view, listed, &next, shared, mode), 0, "{change}");
+        let mut fresh = ViewLists::default();
+        fresh.begin_frame(mode);
+        fresh.compact_world(&list, &view, &view.with_instance(listed), &next, shared);
+        assert_eq!(fresh.records(), kept.records(), "{change}");
+        assert_eq!(fresh.run_stats(fresh.records().len()), kept.run_stats(kept.records().len()), "{change}");
+        for walk in [
+            Walk::Main,
+            Walk::ScenePrepass,
+            Walk::CharacterPrepass,
+            Walk::Cascade(0),
+            Walk::CharacterMap(0),
+            Walk::CharacterMaps,
+            Walk::Spots,
+        ] {
+            assert_eq!(fresh.list(walk), kept.list(walk), "{change}: {walk:?}");
+            assert_eq!(fresh.left_out(walk), kept.left_out(walk), "{change}: {walk:?}");
+        }
     }
 }

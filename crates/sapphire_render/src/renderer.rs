@@ -1145,9 +1145,9 @@ pub struct RenderStats {
     /// The pipelines, materials and mesh streams the last frame's mesh passes set (M5 D1): what the
     /// order of each view's draw list decides.
     pub state_changes: StateChanges,
-    /// The runs the last recorded frame's view lists formed (M5 D2, [`RenderSettings::draw_runs`]):
-    /// those of more than one draw, their instances, the longest and the median, and the bytes of
-    /// records written for them.
+    /// Runs across all views of the last frame that recorded the world (M5 D2,
+    /// [`RenderSettings::draw_runs`]), including record bytes scheduled for upload.
+    /// A held frame keeps the previous reading.
     pub runs: RunStats,
     /// What the character pixel's counters counted (M6 B6, [`RenderSettings::measure_pixels`]): the newest frame
     /// read back, a few frames late. All zero where they aren't built.
@@ -1427,8 +1427,7 @@ pub struct Renderer {
     /// What each pass of the frame recorded last submits, added as its passes record
     /// ([`RenderStats::passes`]): zeroed at each [`Self::record`]. Boxed since its far cells' counts (M6 J7b).
     counts: Box<PassCounters>,
-    /// Each view's draw list (M5 D1, the `draw::lists` module), compacted at each
-    /// [`Self::record`]. Boxed: a few dozen lists.
+    /// Draw lists for the views (M5 D1). [`Self::record`] can reuse the world's lists.
     view_lists: Box<ViewLists>,
     /// The frame's run records (M5 D2): each run of more than one draw's records, side by side.
     run_records: RunRecords,
@@ -2122,6 +2121,8 @@ impl Renderer {
         // A held inset picture showing it shows the old payload, and a spot tile its old cutout.
         self.insets.redraw();
         self.shadows.forget_maps();
+        // The main list tests through-hair flags at record time, even for a late edit.
+        self.view_lists.forget_world();
         if family == MaterialFamily::Foliage {
             // A new sway, bend or flutter changes the reach even in the same wind.
             self.lights.bounds_changed();
@@ -4893,6 +4894,7 @@ impl Renderer {
                 })
         };
         if self.scene.build_draws(device, queue, self.meshes.records(), material, patch) {
+            self.view_lists.forget_world();
             // Edited shaders are checked here too: a variant first drawn now builds from them.
             self.checked_build(Self::prepare_drawn_pipelines);
         }
@@ -5977,7 +5979,6 @@ impl Renderer {
         let lists = {
             profiling::scope!("view lists");
             let lists = &mut **view_lists;
-            lists.begin_frame(draw_runs);
             let listed = |slot| character_slots.listed(slot);
             // Every view reads its instances' verdicts (M5 D3): the character prepass and the insets
             // too, each by the camera its instances stand in.
@@ -5990,10 +5991,8 @@ impl Renderer {
                 levels: Some(view_cull.levels()),
                 instance: |_| true,
             };
-            let characters = world.with_instance(listed);
-            // The world's views compact in parallel, each its own list.
             let casters = shadows.caster_tests(inset_frame.stands);
-            lists.compact_world(draw_list, &world, &characters, &casters, shared);
+            let kept = lists.start_world(draw_list, &world, listed, &casters, shared, draw_runs);
             for (index, draw) in inset_frame.draws.iter().enumerate() {
                 let Some(draw) = draw else { continue };
                 let inset = ViewTests { stand: draw.stand, ..world };
@@ -6016,8 +6015,8 @@ impl Renderer {
             if !run_records.fits(lists.records().len()) {
                 lists.drop_runs();
             }
-            run_records.reserve(device, queue, lists.records().len());
-            stats.runs = lists.run_stats();
+            let written = run_records.reserve(device, queue, lists.records().len(), kept);
+            stats.runs = lists.run_stats(written);
             &**view_lists
         };
         if let Some(views) = debug_views.as_deref_mut() {

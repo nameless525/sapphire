@@ -128,25 +128,9 @@ fn place_body(
         world.remove_body(id);
         return Ok(());
     };
-    if !shape.is_valid() {
-        return Err(WorldError::InvalidBody(id));
-    }
     let pose = volume_pose(root, local);
     let groups = CollisionGroups::new(Group::Hurtbox.mask() | faction.mark(), GroupMask::NONE);
-    match world.body_shape(id) {
-        Some(current) if current == shape => {
-            world.set_body_pose(id, pose)?;
-            world.set_body_groups(id, groups)
-        }
-        Some(_) => {
-            // Bodies keep their shapes, so a new one is a new body. Moving the old one first is what
-            // checks the pose while there's still something to leave as it was.
-            world.set_body_pose(id, pose)?;
-            world.remove_body(id);
-            world.add_body(BodyDesc { id, shape, pose, groups })
-        }
-        None => world.add_body(BodyDesc { id, shape, pose, groups }),
-    }
+    world.set_body(BodyDesc { id, shape, pose, groups })
 }
 
 /// The body an actor's perfect-dodge volume is while one's open, or `None` where a [`HurtboxId`] would
@@ -198,6 +182,24 @@ pub fn remove_hurtboxes(world: &mut PhysicsWorld, actor: ActorId) -> u32 {
         removed += u32::from(world.remove_body(id));
     }
     removed
+}
+
+#[test]
+fn an_overflowing_shape_change_keeps_the_old_hurtbox() {
+    use sapphire_math::Vec3;
+
+    let mut world = PhysicsWorld::new(vec![], 1).unwrap();
+    let hurtbox = HurtboxId::new(ActorId::from_raw(1).unwrap(), 0).unwrap();
+    let place = |world: &mut PhysicsWorld, radius, position| {
+        let root = ActorTransform { position, yaw: 0.0 };
+        hurtbox.set(world, Some(Shape::Sphere { radius }), root, PathSample::IDENTITY, Faction::NONE)
+    };
+    place(&mut world, 0.5, Vec3::ZERO).unwrap();
+    let original = world.bodies().next();
+    assert!(matches!(place(&mut world, f32::MAX, Vec3::X * f32::MAX), Err(WorldError::InvalidBody(_))));
+    assert_eq!(world.bodies().next(), original);
+    place(&mut world, 1.0, Vec3::Y).unwrap();
+    assert_eq!(world.body_shape(hurtbox.body()), Some(Shape::Sphere { radius: 1.0 }));
 }
 
 #[test]

@@ -4311,8 +4311,8 @@
             // density (`foliage_field.grass_density`). `on` is the tiers', `off` (`--grass off`) places and draws none,
             // so the arms' difference is the grass with its trail, its placement in `cpu frame`. The kill line (G11's
             // row: grass over spec §3.3's "Grass with its trail" on any tier, 1.0, 0.8, 0.8 and 0.4 ms) reads `gpu
-            // main`'s difference; past it the meadow thins by the same dial, Mobile-High at 75, then short clumps past
-            // 30 m. `nature-forest`'s twin is W15a's `grass-ring-forest`.
+            // main`'s difference; past it the meadow thins by the same dial: Mobile-High at 75 since G11b (Z2 read it
+            // 1.8 times its line), then short clumps past 30 m. `nature-forest`'s twin is W15a's `grass-ring-forest`.
             (
                 name: "meadow-grass",
                 about: "the nature walk's lap with the meadow's grass about the camera against none",
@@ -4325,9 +4325,9 @@
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: ["--grass", "on"]), (name: "off", args: ["--grass", "off"])],
                 rows: ["gpu frame", "gpu main", "cpu frame", "main draws", "field draws"],
-                settles: ["G11"],
+                settles: ["G11", "G11b"],
                 seen: [
-                    (row: "zone grass clumps held", arm: Some("on"), least: 9312, tier_least: {"desktop-low": 5937, "mobile-high": 4930, "mobile-low": 1252}),
+                    (row: "zone grass clumps held", arm: Some("on"), least: 9312, tier_least: {"desktop-low": 5937, "mobile-high": 3690, "mobile-low": 1252}),
                     (row: "field draws", arm: Some("on"), least: 3),
                 ],
             ),

@@ -1050,6 +1050,54 @@ fn gtao_leaves_scenes_too_small_for_its_mips_open() {
     }
 }
 
+/// Down a passage narrower than GTAO's reach, so everything in view is occluded, every edge of
+/// the frame included.
+fn passage(occlusion: AmbientOcclusion) -> Harness {
+    let mut harness = Harness::new(settings(occlusion));
+    for (center, half) in [
+        (Vec3::new(0.0, -0.7, 0.0), Vec3::new(0.8, 0.1, 30.0)),
+        (Vec3::new(0.0, 0.7, 0.0), Vec3::new(0.8, 0.1, 30.0)),
+        (Vec3::new(-0.7, 0.0, 0.0), Vec3::new(0.1, 0.8, 30.0)),
+        (Vec3::new(0.7, 0.0, 0.0), Vec3::new(0.1, 0.8, 30.0)),
+    ] {
+        harness.environment(cuboid(center, half));
+    }
+    harness.ambient = AmbientLight { sky: Vec3::ONE, ground: Vec3::ONE, intensity: 1.0 };
+    harness.camera = Harness::looking(Vec3::new(0.0, 0.0, 10.0), Vec3::new(0.0, 0.0, 0.0));
+    harness
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn gtao_upsamples_the_same_four_texels_as_clamped_loads() {
+    let mut loads = ShaderSources::compiled_in();
+    let file = ShaderFile::Ambient;
+    for (from, to) in [
+        (
+            "let difference = abs(depths[i] - depth)",
+            "let at_texel = clamp(corner + offset, vec2<f32>(0.0), ambient.occlusion_size.xy - 1.0);
+             let point = textureLoad(occlusion_map, vec2<i32>(at_texel), 0);
+             let difference = abs(point.y - depth)",
+        ),
+        ("sum += visibility[i] * weight", "sum += point.x * weight"),
+    ] {
+        assert_eq!(loads.get(file).matches(from).count(), 1, "one upsample edit site");
+        loads.set(file, loads.get(file).replace(from, to));
+    }
+    let occlusion = AmbientOcclusion { capsules: false, gtao: Some(GtaoSettings::DESKTOP) };
+    let (mut plain, mut reference) = (passage(occlusion), passage(occlusion));
+    reference.renderer.set_shader_sources(&loads).expect("the four loads");
+    // Both axes vary. The last pixel lies on a texel center or between texels.
+    for size in [(129, 97), (130, 98)] {
+        plain.target = Harness::target(&plain.gpu, size);
+        reference.target = Harness::target(&reference.gpu, size);
+        let frame = plain.render();
+        assert_eq!(frame.stats.ambient.gtao_size, (65, 49));
+        assert!(frame.pixels == reference.render().pixels, "upsampling changed at {size:?}");
+        assert!(reference.renderer.shader_sources() == &loads, "shader edit was lost");
+    }
+}
+
 /// The depth prefilter dispatches whole workgroups, so a side that isn't a multiple of 8 has threads
 /// past its edge. They repeat the edge's texels for the mips' reduction, and must leave storing them
 /// to the texel's own thread: more than one write to a texel in a dispatch is a data race, even of
@@ -1063,22 +1111,6 @@ fn gtao_threads_past_the_edge_store_nothing() {
     const MARKING: &str = "textureStore(gtao_depth_mip0, texel, \
         vec4<f32>(select(GTAO_FAR, distance, all(id.xy < size)), 0.0, 0.0, 0.0));";
     let occlusion = AmbientOcclusion { capsules: false, gtao: Some(GtaoSettings::DESKTOP) };
-    // Down a passage narrower than GTAO's reach, so everything in view is occluded, every edge of
-    // the frame included.
-    let scene = |occlusion| {
-        let mut harness = Harness::new(settings(occlusion));
-        for (center, half) in [
-            (Vec3::new(0.0, -0.7, 0.0), Vec3::new(0.8, 0.1, 30.0)),
-            (Vec3::new(0.0, 0.7, 0.0), Vec3::new(0.8, 0.1, 30.0)),
-            (Vec3::new(-0.7, 0.0, 0.0), Vec3::new(0.1, 0.8, 30.0)),
-            (Vec3::new(0.7, 0.0, 0.0), Vec3::new(0.1, 0.8, 30.0)),
-        ] {
-            harness.environment(cuboid(center, half));
-        }
-        harness.ambient = AmbientLight { sky: Vec3::ONE, ground: Vec3::ONE, intensity: 1.0 };
-        harness.camera = Harness::looking(Vec3::new(0.0, 0.0, 10.0), Vec3::new(0.0, 0.0, 0.0));
-        harness
-    };
     let sources = ShaderSources::compiled_in();
     let edit = sources.get(ShaderFile::Occlusion).replace(STORE, MARKING);
     assert_ne!(edit, sources.get(ShaderFile::Occlusion), "the store is where the edit expects");
@@ -1086,7 +1118,7 @@ fn gtao_threads_past_the_edge_store_nothing() {
     marking.set(ShaderFile::Occlusion, edit);
 
     let (mut plain, mut marked, mut open) =
-        (scene(occlusion), scene(occlusion), scene(AmbientOcclusion::OFF));
+        (passage(occlusion), passage(occlusion), passage(AmbientOcclusion::OFF));
     marked.renderer.set_shader_sources(&marking).expect("a valid edit");
     // Half sizes 65 × 49 (past both edges), 64 × 49 (the last row, as 960 × 540 is), 65 × 48 (the
     // last column), 9 × 9 (past both, one last texel taking 64 threads), and 64 × 48, which has no
@@ -1097,6 +1129,7 @@ fn gtao_threads_past_the_edge_store_nothing() {
         }
         let what = format!("{width} × {height}");
         let (frame, edited, unoccluded) = (plain.render(), marked.render(), open.render());
+        assert!(marked.renderer.shader_sources() == &marking, "shader edit was lost");
         assert_eq!(frame.stats.ambient.gtao_size, (width.div_ceil(2), height.div_ceil(2)), "{what}");
         let worst = frame
             .pixels
@@ -1120,15 +1153,15 @@ fn gtao_threads_past_the_edge_store_nothing() {
         );
     }
 
-    // Now isolate the denoiser. Feed it two bright edge columns with a depth step between
-    // paired texels 8 and 9. Show its visibility and depth directly in red and green, before
+    // Now isolate the denoiser. Light both edge columns and texel 8, just before the depth
+    // step inside the pair (8, 9). Show visibility and depth directly in red and green, before
     // the upsample can hide a missed store. Texel 16 has no partner in the last workgroup.
     let mut blur = sources;
     for (file, from, to) in [
         (
             ShaderFile::Occlusion,
             "vec4<f32>(visibility, center.z, 0.0, 0.0)",
-            "vec4<f32>(select(0.0, 1.0, texel.x == 0 || texel.x == 16), \
+            "vec4<f32>(select(0.0, 1.0, texel.x == 0 || texel.x == 8 || texel.x == 16), \
                 select(0.25, 0.75, texel.x >= 9), 0.0, 0.0)",
         ),
         (
@@ -1143,12 +1176,22 @@ fn gtao_threads_past_the_edge_store_nothing() {
     marked.renderer.set_shader_sources(&blur).expect("the blur's input and readback");
     marked.target = Harness::target(&marked.gpu, (34, 34));
     let frame = marked.render();
+    assert!(marked.renderer.shader_sources() == &blur, "shader edit was lost");
     assert_eq!(frame.stats.ambient.gtao_size, (17, 17));
     // Rows are identical. Clamping the 1, 2, 2, 2, 1 kernel puts 5, 3 then 1 of its 8 parts
-    // on the bright edge. The depth step is beyond its reach.
+    // on the bright edge. Near the step, each center discounts taps across it by its
+    // own depth tolerance. Column 8 stays bright while its partner 9 barely sees it.
     for (x, pixel) in frame.pixels[..34].iter().step_by(2).enumerate() {
-        let visibility = [5.0, 3.0, 1.0].get(x.min(16 - x)).copied().unwrap_or(0.0) / 8.0;
-        let depth = if x < 9 { 0.25 } else { 0.75 };
+        let depth: f32 = if x < 9 { 0.25 } else { 0.75 };
+        let across = 1.0 / (1.0 + (0.5 / (0.03 * depth)).powi(2));
+        let visibility = match x {
+            6 => 1.0 / 8.0,
+            7 => 2.0 / (7.0 + across),
+            8 => 2.0 / (5.0 + 3.0 * across),
+            9 => 2.0 * across / (5.0 + 3.0 * across),
+            10 => across / (7.0 + across),
+            _ => [5.0, 3.0, 1.0].get(x.min(16 - x)).copied().unwrap_or(0.0) / 8.0,
+        };
         let actual = Vec3::new(srgb_to_linear(pixel[0]), srgb_to_linear(pixel[1]), srgb_to_linear(pixel[2]));
         assert_near(actual, Vec3::new(visibility, depth, 0.0), &format!("blur texel {x}"));
     }

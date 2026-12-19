@@ -399,23 +399,25 @@ const GTAO_UPSAMPLE_TOLERANCE: f32 = 0.1;
 // occlusion never bleeds across a silhouette. Where none does (a surface GTAO's input doesn't
 // hold), open.
 fn gtao_visibility(pixel: vec2<f32>, depth: f32) -> f32 {
-    let size = ambient.occlusion_size.xy;
     let at = (pixel - 0.5) * 0.5;
     let corner = floor(at);
     let f = at - corner;
+    // Gather at the four texels' shared corner, clamping at the edges. A gather
+    // gives (0, 1), (1, 1), (1, 0), (0, 0); keep the sum in row order.
+    let uv = (corner + 1.0) * ambient.occlusion_size.zw;
+    let visibility = textureGather(0, occlusion_map, ambient_sampler, uv).wzxy;
+    let depths = textureGather(1, occlusion_map, ambient_sampler, uv).wzxy;
     var sum = 0.0;
     var weights = 0.0;
     for (var i = 0u; i < 4u; i++) {
         let offset = vec2<f32>(f32(i & 1u), f32(i >> 1u));
-        let texel = clamp(corner + offset, vec2<f32>(0.0), size - 1.0);
-        let sample = textureLoad(occlusion_map, vec2<i32>(texel), 0);
         // A texel at no bilinear weight still counts a little, so a pixel whose only match is
         // the farthest of the four keeps it.
         let bilinear = mix(1.0 - f, f, offset);
-        let difference = abs(sample.y - depth) / max(depth, 1e-3);
+        let difference = abs(depths[i] - depth) / max(depth, 1e-3);
         let similar = select(0.0, 1.0 / (1e-3 + difference), difference <= GTAO_UPSAMPLE_TOLERANCE);
         let weight = (bilinear.x * bilinear.y + 1e-3) * similar;
-        sum += sample.x * weight;
+        sum += visibility[i] * weight;
         weights += weight;
     }
     return select(1.0, sum / weights, weights > 0.0);

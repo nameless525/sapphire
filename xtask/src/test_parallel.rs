@@ -121,11 +121,13 @@ pub fn run() -> anyhow::Result<()> {
                     let Some((dir, mut bins)) = job else { break };
                     bins.sort_unstable();
                     for exe in bins {
-                        let result = run_one(&dir, &exe, &threads);
+                        let result = run_one(&dir, &exe, &threads)
+                            .map_err(|error| format!("{} failed: {error:#}", exe.display()))
+                            .inspect_err(|message| eprintln!("{message}"));
                         let mut totals = results.lock().expect("test results");
                         match result {
                             Ok(ran) => totals.1 |= ran,
-                            Err(error) => totals.0.push(format!("{} failed: {error:#}", exe.display())),
+                            Err(message) => totals.0.push(message),
                         }
                     }
                 }

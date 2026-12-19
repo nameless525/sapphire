@@ -270,7 +270,7 @@ mod tests {
         }
         // The include follows frame.wgsl in its programs, whose shelter read this one never reaches (no map).
         let wgsl = format!(
-            "fn shelter_height(map: texture_2d<u32>, shelter: vec4<f32>, xz: vec2<f32>) -> f32 {{ return -1.0e30; }}\n\
+            "fn shelter_open(map: texture_2d<u32>, shelter: vec4<f32>, probe: vec3<f32>) -> f32 {{ return 1.0; }}\n\
              {}\n{}",
             crate::shaders::ShaderFile::Cover.compiled_in(),
             "fn shares(kind: f32) -> vec3<f32> {

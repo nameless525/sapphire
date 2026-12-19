@@ -1900,20 +1900,39 @@ fn shelter_height(map: texture_2d<u32>, shelter: vec4<f32>, xz: vec2<f32>) -> f3
 
 // How open to the sky the point `probe` is, 1 open to 0 under an occluder, filtered across the map's four
 // texels nearest it so a roof's edge is a soft line rather than the map's steps: 1 everywhere with no map. The
-// rain's surfaces read it a little off a surface (M6 W7: the environment's along its face, water's above it).
+// rain's surfaces read it a little off a surface (M6 W7: the environment's along its face, water's above it), and
+// the cover off its face (cover.wgsl's `cover_exposure`). Each corner's texel is the filter's lowest texel plus its
+// step (M6 V5b), where the reads once found each again from its centre in the world through `shelter_height`: the
+// same texels, comparisons and weights, so the same value to the bit, at about half the arithmetic.
 fn shelter_open(map: texture_2d<u32>, shelter: vec4<f32>, probe: vec3<f32>) -> f32 {
     if shelter.w == 0.0 {
         return 1.0;
     }
     let texel = (probe.xz - shelter.xy) * shelter.z - 0.5;
     let low = floor(texel);
+    let high = low + 1.0;
     let t = texel - low;
-    var open: array<f32, 4>;
-    for (var corner = 0u; corner < 4u; corner++) {
-        let centre = shelter.xy + (low + vec2<f32>(f32(corner & 1u), f32(corner >> 1u)) + 0.5) / shelter.z;
-        open[corner] = select(1.0, 0.0, probe.y < shelter_height(map, shelter, centre));
+    // Which of the filter's two columns and two rows lie on the map: off it, a texel stands open.
+    let lows = low >= vec2<f32>(0.0) & low < vec2<f32>(shelter.w);
+    let highs = high >= vec2<f32>(0.0) & high < vec2<f32>(shelter.w);
+    let open = vec4<f32>(
+        shelter_texel_open(map, low, lows.x && lows.y, probe.y),
+        shelter_texel_open(map, vec2<f32>(high.x, low.y), highs.x && lows.y, probe.y),
+        shelter_texel_open(map, vec2<f32>(low.x, high.y), lows.x && highs.y, probe.y),
+        shelter_texel_open(map, high, highs.x && highs.y, probe.y),
+    );
+    return mix(mix(open.x, open.y, t.x), mix(open.z, open.w, t.x), t.y);
+}
+
+// Whether a point at height `y` stands open over the shelter map's texel `at`, 1 or 0, where `on` says the texel lies
+// on the map: `shelter_height`'s read, from the texel itself.
+fn shelter_texel_open(map: texture_2d<u32>, at: vec2<f32>, on: bool, y: f32) -> f32 {
+    var height = SHELTER_OPEN;
+    if on {
+        let units = textureLoad(map, vec2<u32>(at), 0).r;
+        height = select(SHELTER_OPEN, (f32(units) - SHELTER_ZERO) / SHELTER_UNITS_PER_METER, units != 0u);
     }
-    return mix(mix(open[0], open[1], t.x), mix(open[2], open[3], t.x), t.y);
+    return select(1.0, 0.0, y < height);
 }
 
 // Whether `position` is under the open sky (1) or below an occluder (0), along a fall of `slant`

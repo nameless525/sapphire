@@ -3902,10 +3902,11 @@
                 ],
             ),
             // W24: the rain's wet on terrain, on the batch's `nature-rain` storm arm by its exact arguments, whose
-            // plan's rain wets the ground. The pair prices the whole covered path on a wet frame, not the wet's few
-            // instructions: `on` (what the desktops and Mobile-High ship) draws terrain through V5's covered pipelines (the shelter
-            // map's four loads, the cover's patch noise and its shares, all at a cover of 0, and the wet albedo), `off`
-            // (`--terrain-wet off`, `dev` builds alone) through the bare ones, as before W24. It says nothing of a dry
+            // plan's rain wets the ground. `on` (what the desktops and Mobile-High ship) draws terrain through V5's
+            // covered pipelines, which since W24b skip the cover on a frame that lays none and darken the ground with
+            // no shelter read (about a dozen instructions a pixel; before it, the shelter map's four loads and the
+            // cover's patch noise and shares at a cover of 0), `off` (`--terrain-wet off`, `dev` builds alone) through
+            // the bare ones, as before W24. It says nothing of a dry
             // frame, which draws through the bare ones in both, nor of the rim, which both arms draw (`weather-rim-fight`).
             // `on` is what each tier ships, so on Mobile-Low it prices the wet without shelter (`wet_open`): a
             // pipeline constant in the bare pipelines, about ten instructions a pixel, against the same pipelines dry.
@@ -4673,6 +4674,39 @@
                 rows: ["gpu frame", "gpu main", "gpu prepasses", "gpu depth only", "gpu shadows", "field draws"],
                 settles: ["Y1c"],
                 seen: [(row: "field draws", least: 46)],
+            ),
+            // Z2's follow-ups, section A (the cover: V5b, G4c, W24b). V5b: `weather-cover`'s run and arms, with a third
+            // arm between them, `surfaces` (the cover on the environment's surfaces and terrain, foliage's weather
+            // off: `--foliage-weather off`, `dev` builds alone), so the cover's measured cost splits: `on` less
+            // `surfaces` is foliage's weather (G4's snow on the meadow walk, and its wet where the tier's foliage takes
+            // wet, the desktops' and Mobile-High's: the run's wetness of 0.1 weathers foliage in `off` too), `surfaces`
+            // less `off` the surfaces' and terrain's cover, less foliage's wet on those tiers, so a lower bound there.
+            // The kill line (V5's row: over 1.5 times spec §3.3's cover row, +0.12, 0.12, 0.10, 0.04 ms, on any tier)
+            // reads `gpu main` `on` less `off` through each tier's factor; `surfaces` less `off` says what V5b's cuts
+            // to the surfaces bought. `Q_COUNTS=1` walks read the same counts as `weather-cover`'s.
+            (
+                name: "weather-cover-split",
+                about: "the nature walk's first half in the snow, the cover on its surfaces and foliage, on its surfaces alone, or off",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "snow", "--weather", "0.1,0,0.8,0,0.2",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: []),
+                    (name: "surfaces", args: ["--foliage-weather", "off"]),
+                    (name: "off", args: ["--cover", "off"]),
+                ],
+                rows: [
+                    "cpu frame", "gpu frame", "gpu main", "cover frames", "cover glints", "cover snow", "foliage weather frames",
+                ],
+                settles: ["V5b"],
+                seen: [
+                    (row: "cover frames", arm: Some("surfaces"), least: 1),
+                    (row: "foliage weather frames", arm: Some("on"), least: 1),
+                ],
             ),
         ],
     ),

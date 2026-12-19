@@ -78,22 +78,11 @@ fn cover_hash(cell: vec3<i32>, salt: u32) -> f32 {
 // How open to the sky a surface at `position` facing `facing` (its geometric normal) is, 1 open and 0 under an
 // occluder, by the shelter map `map` laid at `place` (frame.wgsl's `shelter_height` and `FrameUniforms::shelter`,
 // M6 W6): read COVER_SHELTER_REACH off its face, past a roof's own top, and filtered across the map's four nearest
-// texels, so a roof's edge is a soft line. 1 everywhere with no map. The same read as the environment's wet
-// surfaces' (environment.wgsl's `surface_exposure`, M6 W7), for every program that takes cover.
+// texels, so a roof's edge is a soft line. 1 everywhere with no map. The environment's wet surfaces' read
+// (frame.wgsl's `shelter_open`, M6 W7, whose corners take no trip through world space since M6 V5b), for every
+// program that takes cover.
 fn cover_exposure(map: texture_2d<u32>, place: vec4<f32>, position: vec3<f32>, facing: vec3<f32>) -> f32 {
-    if place.w == 0.0 {
-        return 1.0;
-    }
-    let probe = position + facing * COVER_SHELTER_REACH;
-    let texel = (probe.xz - place.xy) * place.z - 0.5;
-    let low = floor(texel);
-    let t = texel - low;
-    var open: array<f32, 4>;
-    for (var corner = 0u; corner < 4u; corner++) {
-        let centre = place.xy + (low + vec2<f32>(f32(corner & 1u), f32(corner >> 1u)) + 0.5) / place.z;
-        open[corner] = select(1.0, 0.0, probe.y < shelter_height(map, place, centre));
-    }
-    return mix(mix(open[0], open[1], t.x), mix(open[2], open[3], t.x), t.y);
+    return shelter_open(map, place, position + facing * COVER_SHELTER_REACH);
 }
 
 // The facing a cover reads: the geometric normal's up, moved COVER_DETAIL of the way to the mapped normal's.
@@ -130,14 +119,32 @@ fn cover_patch(level: f32, width: f32, share: f32) -> f32 {
 
 // The covers on a surface facing `up` (`cover_up`) at a point whose patch level is `level` changing by `width`
 // across the pixel, under `shares` (snow, sand, frost) and `exposure` open to the sky (1 open, 0 under a roof).
-// Snow lies over sand.
+// Snow lies over sand. A cover whose share is 0 lies nowhere, so it's skipped on its uniform share (M6 V5b): the
+// same 0 it would have come to.
 fn surface_cover(shares: vec3<f32>, up: f32, level: f32, width: f32, exposure: f32) -> Cover {
     var cover: Cover;
-    cover.snow = cover_patch(level, width, shares.x) * cover_facing(up, COVER_SNOW_FACING) * exposure;
-    cover.sand = cover_patch(level, width, shares.y) * cover_facing(up, COVER_SAND_FACING) * exposure;
-    cover.sand *= 1.0 - cover.snow;
-    cover.frost = shares.z * cover_facing(up, COVER_FROST_FACING) * exposure;
+    if shares.x > 0.0 {
+        cover.snow = cover_patch(level, width, shares.x) * cover_facing(up, COVER_SNOW_FACING) * exposure;
+    }
+    if shares.y > 0.0 {
+        cover.sand = cover_patch(level, width, shares.y) * cover_facing(up, COVER_SAND_FACING) * exposure;
+        cover.sand *= 1.0 - cover.snow;
+    }
+    if shares.z > 0.0 {
+        cover.frost = shares.z * cover_facing(up, COVER_FROST_FACING) * exposure;
+    }
     return cover;
+}
+
+// Whether a frame whose shares are `shares` (snow, sand, frost) lays any cover, and whether any in patches (snow or
+// sand), whose mask's level only then needs taking (M6 V5b): each on the frame's uniform shares, so a caller may
+// branch on it and still take the level's screen derivative inside.
+fn cover_lies(shares: vec3<f32>) -> bool {
+    return any(shares > vec3<f32>(0.0));
+}
+
+fn cover_patches(shares: vec3<f32>) -> bool {
+    return shares.x > 0.0 || shares.y > 0.0;
 }
 
 // An albedo under `cover`: sand, then frost's rime, then snow over it.

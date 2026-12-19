@@ -654,6 +654,8 @@ struct WetSurface {
     puddle: f32,
     // How far the film glosses it: the frame's wetness and its streaks, past the shelter (M6 W7).
     gloss: f32,
+    // How open to the sky it is (M6 W7, `surface_exposure`), which the cover reads too (M6 V5b).
+    exposure: f32,
 }
 
 // How open to the sky a surface at `position` facing `facing` (its geometric normal) is (M6 W7): 1 open, 0
@@ -748,6 +750,7 @@ fn wet_surface(in: EnvironmentVaryings, material: u32, roughness: f32, footprint
     let geometric = safe_normalize(in.world_normal);
     let exposure = surface_exposure(in.world_position, geometric);
     var wet: WetSurface;
+    wet.exposure = exposure;
     wet.puddle = 0.0;
     if ENVIRONMENT_SPECULAR != ENVIRONMENT_SPECULAR_OFF {
         var share = 1.0;
@@ -853,11 +856,23 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
     var trenched = 0.0;
     if cover_frame {
         let geometric = safe_normalize(in.world_normal);
-        let level = cover_level(in.world_position.xz);
         let shares = vec3<f32>(frame.weather.z, frame.weather.w, frame.cover.x);
+        // The patches' level only where snow or sand lies, on the frame's uniform shares (M6 V5b).
+        var level = 0.0;
+        var width = 0.0;
+        if cover_patches(shares) {
+            level = cover_level(in.world_position.xz);
+            width = fwidth(level);
+        }
         let up = cover_up(geometric, surface.normal);
-        let exposure = cover_exposure(shelter_map, frame.shelter, in.world_position, geometric);
-        cover = surface_cover(shares, up, level, fwidth(level), exposure);
+        // A wet frame's surface has read its shelter already, the same read to the bit (M6 V5b).
+        var exposure: f32;
+        if wet_frame {
+            exposure = wet.exposure;
+        } else {
+            exposure = cover_exposure(shelter_map, frame.shelter, in.world_position, geometric);
+        }
+        cover = surface_cover(shares, up, level, width, exposure);
         // Trenches in deep snow (M6 V8b).
         if COVER_TRENCHES > 0u && cover.snow > 0.0 {
             trench = trench_at(in.world_position, surface.view_dir, cover.snow, shares.x);

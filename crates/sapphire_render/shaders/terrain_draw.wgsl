@@ -573,13 +573,19 @@ fn terrain_cover_patch(level: f32, width: f32, share: f32) -> f32 {
 }
 
 // The covers on the ground (M6 W21): cover.wgsl's `surface_cover`, feathered (`terrain_cover_facing`,
-// `terrain_cover_patch`).
+// `terrain_cover_patch`), each cover with a share of 0 skipped on its uniform share as there (M6 V5b).
 fn terrain_cover(shares: vec3<f32>, up: f32, level: f32, width: f32, exposure: f32) -> Cover {
     var cover: Cover;
-    cover.snow = terrain_cover_patch(level, width, shares.x) * terrain_cover_facing(up, COVER_SNOW_FACING) * exposure;
-    cover.sand = terrain_cover_patch(level, width, shares.y) * terrain_cover_facing(up, COVER_SAND_FACING) * exposure;
-    cover.sand *= 1.0 - cover.snow;
-    cover.frost = shares.z * terrain_cover_facing(up, COVER_FROST_FACING) * exposure;
+    if shares.x > 0.0 {
+        cover.snow = terrain_cover_patch(level, width, shares.x) * terrain_cover_facing(up, COVER_SNOW_FACING) * exposure;
+    }
+    if shares.y > 0.0 {
+        cover.sand = terrain_cover_patch(level, width, shares.y) * terrain_cover_facing(up, COVER_SAND_FACING) * exposure;
+        cover.sand *= 1.0 - cover.snow;
+    }
+    if shares.z > 0.0 {
+        cover.frost = shares.z * terrain_cover_facing(up, COVER_FROST_FACING) * exposure;
+    }
     return cover;
 }
 
@@ -612,7 +618,6 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
     // The snow the trench was pressed into, before its floor wears through: what the floor's shade scales by.
     var trenched = 0.0;
     if cover_frame {
-        let level = cover_level(in.world_position.xz);
         let shares = vec3<f32>(frame.weather.z, frame.weather.w, frame.cover.x);
         let exposure = cover_exposure(shelter_map, frame.shelter, in.world_position, geometric);
         if TERRAIN_WET {
@@ -620,7 +625,14 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
             let soak = terrain_porosity(ground.albedo) * saturate(frame.weather.x) * exposure;
             ground.albedo *= 1.0 - TERRAIN_WET_DARKENING * soak;
         }
-        cover = terrain_cover(shares, cover_up(geometric, ground.normal), level, fwidth(level), exposure);
+        // The patches' level where snow or sand lies, on the frame's uniform shares (M6 V5b): a frost alone lays none.
+        var level = 0.0;
+        var width = 0.0;
+        if cover_patches(shares) {
+            level = cover_level(in.world_position.xz);
+            width = fwidth(level);
+        }
+        cover = terrain_cover(shares, cover_up(geometric, ground.normal), level, width, exposure);
         // Trenches in deep snow (M6 V8b).
         if COVER_TRENCHES > 0u && cover.snow > 0.0 {
             trench = trench_at(in.world_position, v, cover.snow, shares.x);

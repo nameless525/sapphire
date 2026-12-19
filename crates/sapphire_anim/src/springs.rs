@@ -169,7 +169,7 @@ use std::sync::Arc;
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::rig::{ArchivedCharacterRig, ArchivedColliderShape, ArchivedSpringTip, HumanBone};
 use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT};
-use sapphire_math::{Affine3A, Quat, Vec3};
+use sapphire_math::{Affine3A, Quat, Vec3, Vec4};
 
 use sapphire_body_pose::{CharacterPose, JointLayout, model_of};
 
@@ -921,6 +921,101 @@ impl Placed {
     }
 }
 
+/// Four colliders side by side. Keep the scalar dot-product order within each lane.
+#[derive(Clone, Copy)]
+struct Axes {
+    start: [Vec4; 3],
+    axis: [Vec4; 3],
+    square: Vec4,
+}
+
+#[inline]
+fn dot4(a: [Vec4; 3], b: [Vec4; 3]) -> Vec4 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+impl Axes {
+    fn of(shapes: [Placed; 4]) -> Self {
+        let start = std::array::from_fn(|i| Vec4::from_array(shapes.map(|shape| shape.start[i])));
+        let axis = std::array::from_fn(|i| Vec4::from_array(shapes.map(|shape| shape.axis[i])));
+        Self { start, axis, square: dot4(axis, axis) }
+    }
+
+    /// `point - placed.nearest(point)`, including a sphere's zero-length axis. Keep the
+    /// addition before the subtraction and propagate unordered projections as `f32::clamp` does.
+    #[inline]
+    fn offset(&self, point: Vec3) -> [Vec4; 3] {
+        let delta = std::array::from_fn(|i| Vec4::splat(point[i]) - self.start[i]);
+        let sphere = self.square.cmpeq(Vec4::ZERO);
+        let along = dot4(delta, self.axis) / Vec4::select(sphere, Vec4::ONE, self.square);
+        let along = Vec4::select(along.cmplt(Vec4::ZERO), Vec4::ZERO, along);
+        let along = Vec4::select(along.cmpgt(Vec4::ONE), Vec4::ONE, along);
+        std::array::from_fn(|i| {
+            let nearest = self.start[i] + self.axis[i] * along;
+            Vec4::splat(point[i]) - Vec4::select(sphere, self.start[i], nearest)
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Sweep {
+    ids: [u16; 4],
+    was: Axes,
+    now: Axes,
+    radius: Vec4,
+}
+
+impl Sweep {
+    /// Reject only when all four paths miss in `contact` itself. If one might hit, run
+    /// the group in order: clearing it can move the tail into any of the later colliders.
+    #[inline]
+    fn clear(&self, from: Vec3, to: Vec3, hit_radius: f32, fixed: bool) -> bool {
+        let reach = self.radius + hit_radius;
+        let square = reach * reach;
+        let start = if fixed { &self.now } else { &self.was }.offset(from);
+        let end = self.now.offset(to);
+        let path = std::array::from_fn(|i| end[i] - start[i]);
+        let start_square = dot4(start, start);
+        let toward = dot4(start, path);
+        let along = dot4(path, path);
+        let discriminant = toward * toward - along * (start_square - square);
+        let first = (-toward - discriminant.sqrt()) / along;
+        (start_square.cmpge(square)
+            & (toward.cmpge(Vec4::ZERO) | discriminant.cmplt(Vec4::ZERO) | first.cmpgt(Vec4::ONE)))
+        .all()
+    }
+}
+
+/// A sub-step's chains often share the same collider lists. Keep about 1 KiB of
+/// transposed axes on the stack, using the scalar path beyond that or for short lists.
+#[derive(Default)]
+struct Sweeps {
+    groups: [Option<Sweep>; 4],
+    /// The springs saw the colliders move. Cloth sees both ends at their final places.
+    fixed: bool,
+}
+
+impl Sweeps {
+    #[inline]
+    fn group(&mut self, at: usize, ids: &[u16], springs: &SpringBones) -> Option<&Sweep> {
+        let slot = self.groups.get_mut(at)?;
+        let [a, b, c, rest @ ..] = ids else { return None };
+        // A fourth copy of the last test cannot turn a miss into a hit.
+        let ids = [*a, *b, *c, *rest.first().unwrap_or(c)];
+        if slot.as_ref().is_none_or(|group| group.ids != ids) {
+            let was = ids.map(|i| springs.colliders_was[usize::from(i)]);
+            let now = ids.map(|i| springs.colliders_now[usize::from(i)]);
+            *slot = Some(Sweep {
+                ids,
+                was: Axes::of(was),
+                now: Axes::of(now),
+                radius: Vec4::from_array(now.map(|x| x.radius)),
+            });
+        }
+        slot.as_ref()
+    }
+}
+
 /// Where a tail going from `from` to `to` belongs against a collider going from `was` to `now`, or
 /// `None` if it stayed clear: tested relative to the collider, so neither's speed can step over the
 /// other. A tail that ends on the side it came from goes out the nearest way, so it slides along the
@@ -1204,7 +1299,15 @@ impl SpringBones {
             collider_lists[first..].sort_by_key(|&collider| {
                 std::cmp::Reverse(depth(pose, rig.colliders[usize::from(collider)].joint.to_native()))
             });
-            let colliders = (first as u32, collider_lists.len() as u32);
+            // Consecutive chains often share the same ordered list.
+            let colliders = if let Some(previous) = swings.last().map(|s| s.colliders)
+                && collider_lists[previous.0 as usize..previous.1 as usize] == collider_lists[first..]
+            {
+                collider_lists.truncate(first);
+                previous
+            } else {
+                (first as u32, collider_lists.len() as u32)
+            };
             let center = spring.center.as_ref().map_or(NONE, |center| {
                 let center = (center.to_native(), true);
                 let index = center_joints.iter().position(|&known| known == center).unwrap_or_else(|| {
@@ -2101,6 +2204,7 @@ impl SpringBones {
             *was = now;
         }
 
+        let mut sweeps = Sweeps::default();
         let mut fastest = 0.0_f32;
         let locals = pose.locals();
         for (index, step) in self.steps.iter().enumerate() {
@@ -2147,7 +2251,7 @@ impl SpringBones {
                 let (first, end) = swing.colliders;
                 let hit_radius = swing.hit_radius * scale;
                 let bone = Bone { head: position, length, hit_radius, fallback: toward_pose };
-                let next = self.collide(swing.colliders, &self.colliders_was, &bone, tail.now, next);
+                let next = self.collide(swing.colliders, &mut sweeps, &bone, tail.now, next);
                 // Bound the dynamics before the final pose's surface contact. The swing goes first
                 // and the bend last to protect the curve of the strand.
                 let aim = (next - position).try_normalize().unwrap_or(toward_pose);
@@ -2220,7 +2324,8 @@ impl SpringBones {
         }
         if let Some(mut cloth) = cloth {
             if solving {
-                fastest = fastest.max(self.solve_cloth(&mut cloth, locals, between));
+                sweeps.fixed = true;
+                fastest = fastest.max(self.solve_cloth(&mut cloth, locals, between, &mut sweeps));
             }
             self.cloth = Some(cloth);
         }
@@ -2228,32 +2333,42 @@ impl SpringBones {
     }
 
     /// Where a tail going from `from` to `next` over a sub-step belongs against its chain's
-    /// `colliders`, which went from `was` to where they are now. See the module docs' "Colliders".
+    /// `colliders`, as placed this sub-step. See the module docs' "Colliders".
     fn collide(
         &self,
         colliders: (u32, u32),
-        was: &[Placed],
+        sweeps: &mut Sweeps,
         bone: &Bone,
         from: Vec3,
         mut next: Vec3,
     ) -> Vec3 {
         let Bone { head, length, hit_radius, fallback } = *bone;
+        let fixed = sweeps.fixed;
+        let was = if fixed { &self.colliders_now } else { &self.colliders_was };
         let (first, end) = colliders;
-        for &collider in &self.collider_lists[first as usize..end as usize] {
-            let was = &was[usize::from(collider)];
-            let now = &self.colliders_now[usize::from(collider)];
-            if let Some(out) = contact(from, next, was, now, hit_radius) {
-                let reach = now.radius + hit_radius;
-                let (out, reach) = if self.limited {
-                    // Likewise a bone whose own head it has overrun: nothing it can do reads.
-                    let began = from.distance(was.nearest(from));
-                    let overrun = head.distance(now.nearest(head));
-                    let give = overrun_give(began / reach) * overrun_give(overrun / reach);
-                    (next.lerp(out, give), began + (reach - began).max(0.0) * give)
-                } else {
-                    (out, reach)
-                };
-                next = clear_of(head, length, out, now, reach, fallback);
+        let list = &self.collider_lists[first as usize..end as usize];
+        for (at, ids) in list.chunks(4).enumerate() {
+            if let Some(group) = sweeps.group(at, ids, self)
+                && group.clear(from, next, hit_radius, fixed)
+            {
+                continue;
+            }
+            for &collider in ids {
+                let was = &was[usize::from(collider)];
+                let now = &self.colliders_now[usize::from(collider)];
+                if let Some(out) = contact(from, next, was, now, hit_radius) {
+                    let reach = now.radius + hit_radius;
+                    let (out, reach) = if self.limited {
+                        // Likewise a bone whose own head it has overrun: nothing it can do reads.
+                        let began = from.distance(was.nearest(from));
+                        let overrun = head.distance(now.nearest(head));
+                        let give = overrun_give(began / reach) * overrun_give(overrun / reach);
+                        (next.lerp(out, give), began + (reach - began).max(0.0) * give)
+                    } else {
+                        (out, reach)
+                    };
+                    next = clear_of(head, length, out, now, reach, fallback);
+                }
             }
         }
         match self.plane {

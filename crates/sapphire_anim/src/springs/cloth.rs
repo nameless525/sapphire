@@ -156,12 +156,13 @@ impl Cloth {
 
     /// Reads each link's rest length from a pose nothing has written over.
     pub(super) fn read_pose(&mut self, springs: &SpringBones, model: &[sapphire_math::Affine3A]) {
-        let tail_of = |point: u16| {
-            let swing = &springs.swings[usize::from(self.swings[usize::from(point)])];
-            model[usize::from(swing.joint)].transform_point3(swing.tail * swing.length)
-        };
+        // Links share their ends: transform a tail once in the scratch the solve will refill.
+        for (point, &at) in self.points.iter_mut().zip(&self.swings) {
+            let swing = &springs.swings[usize::from(at)];
+            *point = model[usize::from(swing.joint)].transform_point3(swing.tail * swing.length);
+        }
         for (rest, link) in self.rest_now.iter_mut().zip(&self.links) {
-            *rest = tail_of(link.a).distance(tail_of(link.b));
+            *rest = self.points[usize::from(link.a)].distance(self.points[usize::from(link.b)]);
         }
         if self.fresh {
             self.rest_was.copy_from_slice(&self.rest_now);
@@ -393,7 +394,13 @@ impl SpringBones {
     /// The cloth's part of a sub-step, `between` of the way from the last frame to this one, after the
     /// springs' own step: its links, then the walk from the roots, `iterations` times. Returns the
     /// square of the furthest a tail it moves went over the sub-step.
-    pub(super) fn solve_cloth(&mut self, cloth: &mut Cloth, locals: &[Transform], between: f32) -> f32 {
+    pub(super) fn solve_cloth(
+        &mut self,
+        cloth: &mut Cloth,
+        locals: &[Transform],
+        between: f32,
+        sweeps: &mut super::Sweeps,
+    ) -> f32 {
         for (point, &swing) in cloth.points.iter_mut().zip(&cloth.swings) {
             *point = self.tails[usize::from(swing)].now;
         }
@@ -430,7 +437,7 @@ impl SpringBones {
                 cloth.points[a] -= push;
                 cloth.points[b] += push;
             }
-            self.walk_cloth(cloth, locals, (iteration + 1 == cloth.iterations).then_some(share));
+            self.walk_cloth(cloth, locals, sweeps, (iteration + 1 == cloth.iterations).then_some(share));
         }
         cloth
             .points
@@ -443,22 +450,35 @@ impl SpringBones {
     /// colliders, inside its limits, at its bone's length. The last walk of a sub-step, given the
     /// `share` of the cloth's turn that it takes (1 unless easing), also writes the tails and their turns:
     /// part of the way from where the springs left each to where the cloth would have it.
-    fn walk_cloth(&mut self, cloth: &mut Cloth, locals: &[Transform], last: Option<f32>) {
+    fn walk_cloth(
+        &mut self,
+        cloth: &mut Cloth,
+        locals: &[Transform],
+        sweeps: &mut super::Sweeps,
+        last: Option<f32>,
+    ) {
         let anchors = self.anchors.len();
         for &index in &cloth.steps {
             let index = usize::from(index);
             let step = self.steps[index];
             let parent = self.slots[usize::from(step.parent)];
             let local = &locals[usize::from(step.joint)];
-            let position = parent.position + parent.rotation * (local.translation * parent.scale);
-            let scale = parent.scale * local.scale.x;
+            // Swinging never changes scale, nor does it move the anchor of a root.
+            let frame = self.slots[anchors + index];
+            let root = usize::from(step.parent) < anchors;
+            let position = if root {
+                frame.position
+            } else {
+                parent.position + parent.rotation * (local.translation * parent.scale)
+            };
+            let scale = frame.scale;
             let rotation = if step.swing == NONE {
                 parent.rotation * local.rotation
             } else {
                 let at = usize::from(step.swing);
                 let point = usize::from(cloth.point_of[at]);
                 let swing = &self.swings[at];
-                let pose_rotation = parent.rotation * self.targets[at];
+                let pose_rotation = if root { self.posed[index] } else { parent.rotation * self.targets[at] };
                 let toward_pose = pose_rotation * swing.tail;
                 let length = swing.length * scale;
                 let bone = Bone {
@@ -470,12 +490,10 @@ impl SpringBones {
                 let wanted = position
                     + (cloth.points[point] - position).try_normalize().unwrap_or(toward_pose) * length;
                 // From where the springs left it, against the colliders as they stand.
-                let next =
-                    self.collide(swing.colliders, &self.colliders_now, &bone, cloth.sprung[point], wanted);
+                let next = self.collide(swing.colliders, sweeps, &bone, cloth.sprung[point], wanted);
                 let aim = (next - position).try_normalize().unwrap_or(toward_pose);
-                let mut aim = self
-                    .bend_cone
-                    .hold(self.swing_cone.hold(aim, self.posed[index] * swing.tail), toward_pose);
+                let posed = if root { toward_pose } else { self.posed[index] * swing.tail };
+                let mut aim = self.bend_cone.hold(self.swing_cone.hold(aim, posed), toward_pose);
                 // The floor has the last word here too.
                 if let Some((up, level)) = self.plane {
                     let held =

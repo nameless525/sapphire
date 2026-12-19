@@ -233,6 +233,43 @@ fn read(gpu: &GpuContext, texture: &wgpu::Texture) -> Vec<u8> {
 
 #[test]
 #[ignore = "needs a GPU"]
+fn first_instance_and_record_offsets_draw_the_same_mixed_runs() {
+    let gpu = gpu();
+    if !gpu.caps().base_vertex_first_instance {
+        return;
+    }
+    let render = |offsets| {
+        let settings = RenderSettings { draw_runs: crate::DrawRuns::EveryViewOpaque, ..Default::default() };
+        let mut renderer = Renderer::new(&gpu, FORMAT, settings).expect("renderer");
+        if offsets {
+            renderer.use_record_offsets();
+        }
+        // The group draws two runs of A's triangles, B alone, two runs of C's triangles, then D
+        // alone. Both buffers are revisited and the instances of a run have nonadjacent records.
+        let [a, b, c, d] = [true, false, true, false].map(|split| upload(&mut renderer, split));
+        let mut grid = instances(a, 6);
+        grid[1].mesh = b;
+        grid[2].mesh = c;
+        grid[4].mesh = c;
+        grid[5].mesh = d;
+        let target = target(&gpu);
+        let view = target.create_view(&Default::default());
+        let mut executor = GraphExecutor::new();
+        let mut packets = FramePacketRing::new();
+        draw(&gpu, (&mut renderer, &mut executor, &mut packets), &view, grid, &[]);
+        let stats = renderer.stats();
+        let main = stats.passes.main;
+        assert_eq!(main.instances - main.draws, 4, "four pairs of draws");
+        (read(&gpu, &target), (stats.passes, stats.runs, stats.state_changes))
+    };
+    let (pixels, counts) = render(false);
+    let (reference, expected) = render(true);
+    assert_eq!(counts, expected);
+    assert!(pixels == reference, "slot 0 selected different draw records");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
 fn instances_past_the_instance_buffers_limit_dont_draw() {
     let gpu = gpu();
     // Each scene's instances fill the lists' limit too, as on any device: a list is 16 times

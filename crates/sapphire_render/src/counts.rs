@@ -368,7 +368,7 @@ pub struct StateChanges {
     /// Material groups (group 3) bound.
     pub materials: u32,
     /// Vertex buffers bound for meshes' streams (positions, shading, surface, foliage and previous
-    /// positions), but not each draw's record, which every draw binds.
+    /// positions), excluding the draw records in slot 0.
     pub vertex_buffers: u32,
 }
 

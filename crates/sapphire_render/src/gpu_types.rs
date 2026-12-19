@@ -353,8 +353,7 @@ impl InstanceData {
 
 /// One draw record: which instance and which material a draw uses, and how to decode its
 /// mesh's vertices. Read by the vertex shaders as instance-step vertex attributes (WGSL
-/// `DrawRecord`, locations 5–9) from a buffer bound at the draw's record; see the crate docs on
-/// submission paths. 48 bytes.
+/// `DrawRecord`, locations 5–9) from slot 0. See the crate docs on submission paths. 48 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct DrawData {

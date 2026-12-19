@@ -176,10 +176,10 @@
 //! material) as an instance-step vertex attribute, never through `instance_index`. The same
 //! shaders therefore serve two submission strategies:
 //!
-//! - **CPU-driven (M0, portable everywhere):** one `draw_indexed` per draw with
-//!   `base_vertex = 0` and instances `0..1`. The mesh's streams and the draw record are
-//!   selected by vertex-buffer offsets. It needs no base-vertex or first-instance support, so
-//!   it runs on the iOS Simulator.
+//! - **CPU-driven (portable everywhere):** one `draw_indexed` per draw or instanced run.
+//!   Vertex-buffer offsets select the mesh's streams with `base_vertex = 0`. Where
+//!   `GpuCaps::base_vertex_first_instance` allows, `first_instance` selects the first draw
+//!   record in slot 0. On the iOS Simulator a buffer offset selects it and instances start at 0.
 //! - **GPU-driven (later, desktop first):** GPU culling writes multi-draw-indirect records
 //!   whose `base_vertex` is the mesh's first vertex in its slab and whose `first_instance` is
 //!   the draw record. One indirect batch per position format, since each format has its own

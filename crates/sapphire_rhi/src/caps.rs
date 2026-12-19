@@ -13,9 +13,8 @@ use crate::metal_fx::{self, MetalFxSupport};
 /// and fragment shaders. Vulkan, Metal and DX12 always have them, including the iOS
 /// Simulator; an adapter without them is rejected instead of failing mid-frame.
 ///
-/// `BASE_VERTEX` is deliberately absent: the CPU-driven renderer path draws with
-/// `base_vertex = 0` and `first_instance = 0` so it runs on the iOS Simulator, which lacks
-/// both. It is reported as [`GpuCaps::base_vertex_first_instance`] instead.
+/// `BASE_VERTEX` is optional ([`GpuCaps::base_vertex_first_instance`]). The CPU-driven renderer
+/// keeps both `base_vertex` and `first_instance` at zero on the iOS Simulator, which lacks both.
 pub(crate) const REQUIRED_DOWNLEVEL: DownlevelFlags =
     DownlevelFlags::VERTEX_STORAGE.union(DownlevelFlags::FRAGMENT_STORAGE);
 

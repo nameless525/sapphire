@@ -23,10 +23,9 @@
 //!   buffer's are neither uploaded nor drawn, and the draw list takes whole instances, in slot
 //!   order, while their draws fit the records' ([`DrawLimits`]).
 //!
-//! The commands are for the CPU-driven submission path, which is portable everywhere: each
-//! draw binds the mesh's vertices and its draw record by buffer offset. The GPU-driven path
-//! (later) writes equivalent multi-draw-indirect records on the GPU, using `base_vertex` and
-//! `first_instance` instead (see the crate docs).
+//! The commands are for the portable CPU-driven submission path. Mesh vertices are selected by
+//! buffer offset, draw records by first instance where supported and by buffer offset elsewhere
+//! (see the crate docs).
 //!
 //! Draws of static meshes are grouped by position format, whose pipelines and stream slab
 //! differ, and within a format by surface variant ([`SurfaceVariant`]: the material's family and
@@ -75,7 +74,7 @@ pub(crate) struct GpuScene {
     slots: InstanceSlots,
     draw_list: DrawList,
     instances: GrowableBuffer,
-    /// Draw records, read as instance-step vertex data (vertex slot 1).
+    /// Draw records, read as instance-step vertex data (vertex slot 0).
     draws: GrowableBuffer,
     /// What the draw list must follow since it was built (M6 J6b).
     changes: ListChanges,
@@ -964,9 +963,9 @@ impl Hasher for IdHasher {
     }
 }
 
-/// One `draw_indexed` call on the CPU-driven path, with `base_vertex` 0 and instances `0..1`:
-/// the mesh's streams (vertex slots 1–3) are bound at `first_vertex` of their slab (indices are
-/// mesh-relative), slot 0 at draw record `draw_id`, and group 3 to `material`'s.
+/// A static draw on the CPU-driven path. Its mesh's streams are bound at `first_vertex` of
+/// their slab (indices are mesh-relative), slot 0 supplies record `draw_id` and group 3 binds
+/// `material`'s resources.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DrawCommand {
     pub indices: Range<u32>,

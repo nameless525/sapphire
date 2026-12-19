@@ -265,7 +265,7 @@ impl Renderer {
                 meshes, materials, fence, mip_streaming, warned_stale_mesh, scene, outlines, view_cull,
                 scene_bind_groups, skinning, ui, uploads, prepared, previous_clip_from_world, pending_cut,
                 settle_asked, pending_settle, frame_ran, trail_wanted, press_wanted, press_declared, scene_trail,
-                counts, view_lists, run_records, texture_coverage, coverage_views, recorded, pipeline_builds,
+                counts, view_lists, run_records, first_instance, texture_coverage, coverage_views, recorded, pipeline_builds,
                 prewarmed_keys, shaders, edited_shaders, device_lost, stats,
             }
         }

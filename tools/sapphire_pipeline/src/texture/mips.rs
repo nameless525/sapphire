@@ -57,26 +57,106 @@ pub fn chain(level0: Level, filter: MipFilter, count: u32) -> Vec<Level> {
 pub(super) fn chain_from(level0: Level, filter: MipFilter, first: u32, count: u32) -> Vec<Level> {
     let count = count.clamp(1, full_mip_count(level0.width, level0.height));
     assert!(first < count);
-    let mut levels = Vec::with_capacity((count - first) as usize);
-    // Every level samples level 0, and a color level samples it widened (`widen`): widen it once
-    // for the chain rather than once a level (112 MiB a level at 2048²). The footprints and their
-    // order of summation don't change, so the levels are bit for bit `downsample`'s.
-    let wide = (filter == MipFilter::Color && count > 1).then(|| widen(&level0));
-    for i in first.max(1)..count {
-        let width = (level0.width >> i).max(1);
-        let height = (level0.height >> i).max(1);
-        levels.push(match &wide {
-            Some(wide) => {
-                let pixels = narrow(resample(wide, (level0.width, level0.height), (width, height)));
-                Level { width, height, pixels }
-            }
-            None => downsample(&level0, width, height, filter),
-        });
-    }
+    let fast = match filter {
+        MipFilter::Data => power_of_two_chain(&level0, first, count, |p| p, |p| p),
+        MipFilter::Color => power_of_two_chain(&level0, first, count, wide_texel, narrow_texel),
+        MipFilter::Normal => None,
+    };
+    let mut levels = fast.unwrap_or_else(|| {
+        let mut levels = Vec::with_capacity((count - first) as usize);
+        // Every level samples level 0, and a color level samples it widened (`widen`): widen it once
+        // for the chain rather than once a level (112 MiB a level at 2048²). The footprints and their
+        // order of summation don't change, so the levels are bit for bit `downsample`'s.
+        let wide = (filter == MipFilter::Color && count > 1).then(|| widen(&level0));
+        for i in first.max(1)..count {
+            let width = (level0.width >> i).max(1);
+            let height = (level0.height >> i).max(1);
+            levels.push(match &wide {
+                Some(wide) => {
+                    let pixels = narrow(resample(wide, (level0.width, level0.height), (width, height)));
+                    Level { width, height, pixels }
+                }
+                None => downsample(&level0, width, height, filter),
+            });
+        }
+        levels
+    });
     if first == 0 {
         levels.insert(0, level0);
     }
     levels
+}
+
+/// Share unrounded horizontal sums across levels, keeping only one row of each in memory.
+/// With power-of-two widths each pair of adjacent sums feeds the next level exactly, provided
+/// the values pass the bound below. Vertical footprints can still be fractional.
+fn power_of_two_chain<const N: usize>(
+    source: &Level,
+    first: u32,
+    count: u32,
+    unpack: impl Fn([f32; 4]) -> [f32; N],
+    pack: impl Fn([f32; N]) -> [f32; 4],
+) -> Option<Vec<Level>> {
+    let (w, h) = (source.width as usize, source.height as usize);
+    if !w.is_power_of_two()
+        || w < 4
+        || h == 0
+        || count - first < 3
+        || w.checked_mul(h) != Some(source.pixels.len())
+    {
+        return None;
+    }
+    // A nonzero f32 of magnitude >= W * 2^-30 is a multiple of W * 2^-53. With each
+    // magnitude <= 1, every partial sum in a row fits exactly in f64. Test after widening.
+    let smallest = w as f32 / (1u32 << 30) as f32;
+    let exact = |x: f32| x == 0.0 || (smallest..=1.0).contains(&x.abs());
+    if !source.pixels.iter().all(|&p| unpack(p).into_iter().all(exact)) {
+        return None;
+    }
+    let mut levels = Vec::with_capacity((count - first) as usize);
+    let mut sums = Vec::new();
+    for i in first.max(1)..count {
+        let (width, height) = ((source.width >> i).max(1), (source.height >> i).max(1));
+        levels.push(Level { width, height, pixels: Vec::with_capacity(width as usize * height as usize) });
+        sums.push(vec![[0.0f64; N]; width as usize]);
+    }
+
+    let mut row = vec![[0.0f64; N]; w];
+    for (y, pixels) in source.pixels.chunks_exact(w).enumerate() {
+        for (entry, &pixel) in row.iter_mut().zip(pixels) {
+            *entry = unpack(pixel).map(f64::from);
+        }
+        let mut width = w;
+        for (level, sums) in levels.iter_mut().zip(&mut sums) {
+            while width > level.width as usize {
+                width /= 2;
+                for i in 0..width {
+                    row[i] = std::array::from_fn(|n| row[2 * i][n] + row[2 * i + 1][n]);
+                }
+            }
+            // Round the horizontal sample to f32 just as resample_by does. A source row
+            // overlaps at most two output rows, in the same scaled units as footprints.
+            let scale = width as f64 / w as f64;
+            let mut start = y as u64 * u64::from(level.height);
+            let end = start + u64::from(level.height);
+            while start < end {
+                let edge = (start / h as u64 + 1) * h as u64;
+                let until = end.min(edge);
+                let weight = (until - start) as f64 / h as f64;
+                for (sum, values) in sums.iter_mut().zip(&row) {
+                    for (s, &value) in sum.iter_mut().zip(values) {
+                        *s += f64::from((value * scale) as f32) * weight;
+                    }
+                }
+                if until == edge {
+                    level.pixels.extend(sums.iter().map(|sum| pack(sum.map(|s| s as f32))));
+                    sums.fill([0.0; N]);
+                }
+                start = until;
+            }
+        }
+    }
+    Some(levels)
 }
 
 /// [`chain`]'s levels of a square `level0` cut into tiles that never mix (M6 W16d: an impostor atlas's views):
@@ -156,19 +236,21 @@ fn renormalized(pixels: Vec<[f32; 4]>) -> Vec<[f32; 4]> {
 /// A color level's texels as [`MipFilter::Color`] averages them: premultiplied RGB, alpha, and
 /// plain RGB for footprints with no alpha at all.
 fn widen(source: &Level) -> Vec<[f32; 7]> {
-    source.pixels.iter().map(|&[r, g, b, a]| [r * a, g * a, b * a, a, r, g, b]).collect()
+    source.pixels.iter().copied().map(wide_texel).collect()
+}
+
+fn wide_texel([r, g, b, a]: [f32; 4]) -> [f32; 7] {
+    [r * a, g * a, b * a, a, r, g, b]
 }
 
 /// Averaged texels from [`widen`], as RGBA: premultiplied RGB divided by alpha, or a fully
 /// transparent footprint's plain average.
 fn narrow(wide: Vec<[f32; 7]>) -> Vec<[f32; 4]> {
-    wide.into_iter()
-        .map(
-            |[pr, pg, pb, a, r, g, b]| {
-                if a > TRANSPARENT { [pr / a, pg / a, pb / a, a] } else { [r, g, b, a] }
-            },
-        )
-        .collect()
+    wide.into_iter().map(narrow_texel).collect()
+}
+
+fn narrow_texel([pr, pg, pb, a, r, g, b]: [f32; 7]) -> [f32; 4] {
+    if a > TRANSPARENT { [pr / a, pg / a, pb / a, a] } else { [r, g, b, a] }
 }
 
 /// `v` scaled to unit length, or `+Z` if it has (almost) none: an average of opposing
@@ -368,7 +450,7 @@ mod tests {
 
     #[test]
     fn color_chains_are_bit_for_bit_each_level_downsampled_alone() {
-        // Chains widen level 0 once (review AP-007); every level must still be exactly what
+        // Even when levels share work (review AP-007), each level must be exactly what
         // averaging level 0 for that level alone gives, transparent footprints included.
         let texel = |x: u32, y: u32| {
             let alpha = if (x / 3 + y / 2).is_multiple_of(4) {
@@ -402,6 +484,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn shared_sums_match_independent_levels_even_at_fractional_rows_and_signed_zero() {
+        let bits = |level: &Level| level.pixels.iter().map(|p| p.map(f32::to_bits)).collect::<Vec<_>>();
+        for (w, h) in [(4, 0), (32, 1), (8, 255), (64, 37)] {
+            let source = level(w, h, |x, y| {
+                let v = ((x + 5 * y) % 19) as f32 / 9.0 - 1.0;
+                [v, -0.0, -v, if y % 3 == 0 { 0.0 } else { 0.7 }]
+            });
+            for filter in [MipFilter::Data, MipFilter::Color] {
+                for first in [0, 1, 2] {
+                    for (i, mip) in chain_from(source.clone(), filter, first, u32::MAX).iter().enumerate() {
+                        let n = first + i as u32;
+                        if n == 0 {
+                            continue;
+                        }
+                        let alone = downsample(&source, (w >> n).max(1), (h >> n).max(1), filter);
+                        assert_eq!(bits(mip), bits(&alone), "{w}x{h} at {n}, {filter:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_small_premultiplied_color_keeps_the_original_summation_order() {
+        // All inputs are large enough, but the product 2^-56 vanishes if paired with -1.
+        let tiny = 1.0 / (1u32 << 28) as f32;
+        let source = level(4, 1, |x, _| {
+            let r = [1.0, 0.0, -1.0, tiny][x as usize];
+            [r, 0.0, 0.0, if x == 3 { tiny } else { 1.0 }]
+        });
+        let expected = downsample(&source, 1, 1, MipFilter::Color);
+        assert!(expected.pixels[0][0] > 0.0);
+        assert_eq!(chain(source, MipFilter::Color, 3)[2], expected);
     }
 
     /// M6 W16d: tiles that never mix. Two tiles of a constant each, their border off every level's grid: each

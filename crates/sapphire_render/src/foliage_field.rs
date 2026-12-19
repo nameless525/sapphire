@@ -175,6 +175,7 @@ use crate::bounds::Sphere;
 use crate::counts::PassCounts;
 use crate::coverage::{FieldRead, FieldReads};
 use crate::draw::MeshDraws;
+use crate::foliage::WindPush;
 use crate::frame::CameraData;
 use crate::grass_trail::{self, GrassTrail, GrassTrailSettings, TrailArea, TrailRead, trail_shift};
 use crate::lights::{ObjectLightList, RoomLights, choose_lights};
@@ -825,7 +826,10 @@ pub(crate) struct FieldDrawBlock {
     /// Its runs' table (M6 W28e, [`FieldVertex::runs`]): the first of its rows among the runs, each four buckets'
     /// words ([`bucket_word`]), which every draw of its group shares; [`NO_TABLE`] where it has none.
     pub buckets: u32,
-    pub padding: u32,
+    /// The wind volumes that may reach its plants (M6 Y1c): its chunks' [`Chunk::air`] together, bits 0 to 7 this
+    /// frame's and 8 to 15 the last drawn frame's, so the vertex stage samples only those (`foliage_position`'s
+    /// mask); 0 where none does, and then a frame without turbulence skips the local air.
+    pub air: u32,
 }
 
 /// The band inside the grass ring's edge over which a grass kind's plants shrink into the ground,
@@ -875,6 +879,11 @@ struct Chunk {
     /// ([`FieldFrameInputs::ground`]); 0 until taken.
     ground: u32,
     ground_turn: u32,
+    /// The wind volumes that may reach its plants (M6 Y1c, [`FieldLists::follow_air`]): bits 0 to 7 this frame's,
+    /// 8 to 15 the last drawn frame's ([`WindPush::held_box`]), which its draws' blocks carry to the vertex stage.
+    air: u16,
+    /// How much farther than its kind's reach those volumes carry its plants, in metres: 0 where none reaches.
+    wind: f32,
 }
 
 /// What the cascades' maps hold of a chunk, as each was last drawn (M6 W28c), as the shadow plan's
@@ -1001,6 +1010,8 @@ struct Listed {
     /// Its chunk's ground word in the main view (M6 G4d, [`ground_word`]): a ring grass chunk's, where the tier draws
     /// the ring's edge over terrain; 0 for every other.
     ground: u32,
+    /// Its chunk's [`Chunk::air`] (M6 Y1c): a draw's block carries its chunks' together.
+    air: u16,
 }
 
 /// A kind's chunks at a level in a view's list, drawn together: its level, its nearest chunk's
@@ -1024,8 +1035,11 @@ pub(crate) struct FieldFrameInputs<'a> {
     pub settings: FieldSettings,
     /// An editor's preview, none in a game or a capture.
     pub preview: FieldPreview,
-    /// How far the frame's wind can carry a plant of a mesh past its bounds.
-    pub margin: &'a dyn Fn(&MeshRecord) -> f32,
+    /// How far a plant of a mesh reaches at unit wind (`foliage::wind_reach` of its materials), and how hard the
+    /// frame's wind pushes it there: its margin past its bounds, padded by the volumes that reach each chunk alone
+    /// (M6 Y1c).
+    pub air: &'a dyn Fn(&MeshRecord) -> f32,
+    pub push: &'a WindPush,
     /// The cascades this frame draws.
     pub cascades: [Option<CascadeFit>; MAX_CASCADES],
     /// Every cascade's fit this frame, drawn or held (M6 W28c, the shadow plan's): which kept maps a chunk's
@@ -1117,6 +1131,13 @@ struct FieldLists {
     /// Per kind, as [`FoliageField::casters`] last found it: how far a plant reaches past its root and
     /// whether it moves in the frame's wind, or `None` where it casts no shadow or its mesh is gone.
     cast_reach: Vec<Option<(f32, bool)>>,
+    /// What [`Self::follow_air`] last worked the chunks' wind volumes out from (M6 Y1c): per kind its mesh's reach
+    /// at [`MAX_SCALE`] and its materials' at unit wind, the frame's push, whether a cell changed since, and
+    /// whether any chunk may hold a volume.
+    air_reaches: Vec<[f32; 2]>,
+    air_push: WindPush,
+    air_stale: bool,
+    air_held: bool,
     /// Whether a frame's draws past the cap were logged: once a field.
     warned: bool,
     /// Times a texture a casting kind's draws read was raised, lowered or rewritten (M6 G2d): what a
@@ -1388,6 +1409,8 @@ impl FieldLists {
                 sink,
                 ground: 0,
                 ground_turn: 0,
+                air: 0,
+                wind: 0.0,
             });
         }
         let others: usize =
@@ -1412,7 +1435,54 @@ impl FieldLists {
         }
         self.cells.insert(cell, placed);
         self.cells_changed = true;
+        self.air_stale = true;
         Ok(changed)
+    }
+
+    /// Which of the frame's wind volumes may reach each chunk's plants, and how much farther they carry them (M6
+    /// Y1c, [`Chunk::air`] and [`Chunk::wind`]): each volume whose sphere meets the box its plants sample the air in,
+    /// its roots grown by its kind's mesh at [`MAX_SCALE`] and down by its deepest sink. A volume adds a plant
+    /// exactly no air past its sphere, so a chunk none meets is padded, culled, levelled and drawn as with no
+    /// volumes at all. Worked out again only when the volumes, the kinds' reach or the cells change; a field with
+    /// no volumes about walks no chunk.
+    fn follow_air(&mut self, meshes: &MeshPool, air: &dyn Fn(&MeshRecord) -> f32, push: &WindPush) {
+        let mut reaches = std::mem::take(&mut self.air_reaches);
+        reaches.clear();
+        reaches.extend(self.kinds.iter().map(|kind| {
+            let record = meshes.records().get(kind.mesh.index()).filter(|_| meshes.is_current(kind.mesh));
+            record.map_or([0.0; 2], |record| [cast_reach(record), air(record)])
+        }));
+        self.follow_air_by(reaches, push);
+    }
+
+    /// [`Self::follow_air`] with each kind's `reaches` found: its mesh's reach at [`MAX_SCALE`] and its materials'
+    /// at unit wind.
+    fn follow_air_by(&mut self, reaches: Vec<[f32; 2]>, push: &WindPush) {
+        let same = !self.air_stale && self.air_push == *push && reaches == self.air_reaches;
+        self.air_reaches = reaches;
+        if same {
+            return;
+        }
+        self.air_stale = false;
+        self.air_push = *push;
+        if !push.has_volumes() && !self.air_held {
+            return;
+        }
+        self.air_held = push.has_volumes();
+        for chunk in self.cells.values_mut().flat_map(|cell| cell.chunks.iter_mut()) {
+            let [extent, air] = self.air_reaches.get(chunk.kind as usize).copied().unwrap_or_default();
+            if air <= 0.0 || !push.has_volumes() {
+                (chunk.air, chunk.wind) = (0, 0.0);
+                continue;
+            }
+            let step = f32::from(chunk.sink & 31) / 31.0;
+            let sink = 16.0 * step * step;
+            let (low, high) = chunk.roots;
+            let held =
+                push.held_box(low - Vec3::new(extent, extent + sink, extent), high + Vec3::splat(extent));
+            chunk.air = held;
+            chunk.wind = push.volume_margin(air, held as u8);
+        }
     }
 
     /// What casts into the spot tile `fit` looks through (M6 G2d), by [`Self::cast_reach`] and the trail's furthest
@@ -1427,6 +1497,7 @@ impl FieldLists {
             for (index, chunk) in cell.chunks.iter().enumerate() {
                 let reach = self.cast_reach.get(chunk.kind as usize).copied().flatten();
                 let Some((reach, moves)) = reach.filter(|_| chunk.count > 0 && !chunk.far) else { continue };
+                let reach = reach + chunk.wind;
                 // Wherever the trail may push it (M6 W28e): this runs before the frame's trail is prepared, so it
                 // signs every chunk the tile's listing box could take, the trail's push or not.
                 let reach = reach + trail_shift(reach);
@@ -1514,6 +1585,7 @@ impl FieldLists {
             self.plants.free(chunk.first, chunk.count);
         }
         self.cells_changed = true;
+        self.air_stale = true;
         Some(Self::cast_plants(&self.kinds, &removed).next().is_some())
     }
 
@@ -1661,7 +1733,8 @@ impl FieldLists {
             let order = order as u32;
             self.stats.chunks_tested += 1;
             let kind = &self.resolved[chunk.kind as usize];
-            let (min, max) = (chunk.roots.0 - kind.reach, chunk.roots.1 + kind.reach);
+            let (min, max) =
+                (chunk.roots.0 - (kind.reach + chunk.wind), chunk.roots.1 + (kind.reach + chunk.wind));
             let distance = eye.clamp(min, max).distance(eye);
             // A tier's vine reach (M6 G10): a vine's chunk past it neither draws nor casts.
             let vine = self.kinds[chunk.kind as usize].vine;
@@ -1729,6 +1802,7 @@ impl FieldLists {
                             near,
                             list,
                             ground: 0,
+                            air: chunk.air,
                         });
                     }
                 }
@@ -1834,6 +1908,7 @@ impl FieldLists {
                             near,
                             list: into,
                             ground,
+                            air: chunk.air,
                         });
                         self.listed.push(Listed {
                             level: from,
@@ -1845,6 +1920,7 @@ impl FieldLists {
                             near,
                             list: out,
                             ground,
+                            air: chunk.air,
                         });
                     }
                     None => self.listed.push(Listed {
@@ -1857,6 +1933,7 @@ impl FieldLists {
                         near,
                         list: list(to),
                         ground,
+                        air: chunk.air,
                     }),
                 }
             }
@@ -1934,7 +2011,8 @@ impl FieldLists {
                 if kind.format.is_none() || chunk.count == 0 || chunk.far {
                     continue;
                 }
-                let (min, max) = (chunk.roots.0 - kind.reach, chunk.roots.1 + kind.reach);
+                let (min, max) =
+                    (chunk.roots.0 - (kind.reach + chunk.wind), chunk.roots.1 + (kind.reach + chunk.wind));
                 if !holds(&box_sphere_of(listing_box(chunk, kind, (false, 0.0), frame.trail))) {
                     continue;
                 }
@@ -1957,6 +2035,7 @@ impl FieldLists {
                     near,
                     list: 0,
                     ground: 0,
+                    air: chunk.air,
                 });
             }
             let start = self.draws.len();
@@ -1979,7 +2058,8 @@ impl FieldLists {
                 let Some(level) = chunk.cast.filter(|_| kind.format.is_some() && chunk.count > 0) else {
                     continue;
                 };
-                let (min, max) = (chunk.roots.0 - kind.reach, chunk.roots.1 + kind.reach);
+                let (min, max) =
+                    (chunk.roots.0 - (kind.reach + chunk.wind), chunk.roots.1 + (kind.reach + chunk.wind));
                 if !fit.holds(&box_sphere_of(listing_box(chunk, kind, (false, 0.0), frame.trail))) {
                     continue;
                 }
@@ -1997,6 +2077,7 @@ impl FieldLists {
                     near,
                     list: 0,
                     ground,
+                    air: chunk.air,
                 });
             }
             let start = self.draws.len();
@@ -2081,6 +2162,7 @@ impl FieldLists {
             let (level, near, ref range) = self.groups[index];
             let (at, end) = (range.start, range.end);
             let Listed { kind, crossfade, .. } = self.listed[at];
+            let air = self.listed[at..end].iter().fold(0, |air, listed| air | u32::from(listed.air));
             let first_run = self.runs.len() as u32;
             let mut before = 0u32;
             // The main view's mesh levels of a kind whose impostors draw sink toward its cards (M6 W16d).
@@ -2141,7 +2223,7 @@ impl FieldLists {
                         .map_or_else(|| self.kinds[kind as usize].palette_of(submesh.mesh_slot), u32::from),
                     sink_grid: 0.0,
                     buckets,
-                    padding: 0,
+                    air,
                 });
                 self.draws.push(FieldDraw {
                     block,
@@ -2198,7 +2280,7 @@ impl FieldLists {
                         .map_or_else(|| self.kinds[kind as usize].palette_of(submesh.mesh_slot), u32::from),
                     sink_grid: if sinks { self.sink_grid } else { 0.0 },
                     buckets,
-                    padding: 0,
+                    air,
                 });
                 // A fading level's dither discards, which only the alpha-tested variants do.
                 let faded = crossfade != 0 && submesh.coverage == Coverage::Opaque;
@@ -2503,6 +2585,7 @@ impl FoliageField {
         self.trail.reset();
         self.lists.repack();
         self.lists.cells_changed = true;
+        self.lists.air_stale = true;
         self.gpu.atlases_stale = true;
         Ok(())
     }
@@ -2588,8 +2671,9 @@ impl FoliageField {
     }
 
     /// What the field casts into the cascades and the spot tiles this frame, before the shadow plan
-    /// keeps their maps by it (`enabled`, the tier's setting; `margin`, how far the frame's wind
-    /// carries a mesh's vertices; `spots`, the frame's chosen spots' tiles and fits): whether it has
+    /// keeps their maps by it (`enabled`, the tier's setting; `air` and `push`, how far a mesh's plants reach at unit
+    /// wind and how hard the frame's wind pushes them, [`FieldFrameInputs::air`]; `spots`, the frame's chosen
+    /// spots' tiles and fits): whether it has
     /// plants placed of a kind that casts, whether any of them moves in the wind, the cascades stale
     /// for the level changes the last frame found, and what casts into each spot tile (M6 G2d). A
     /// tile signs its chunks by the levels the last frame chose, so a chunk that changes level redraws
@@ -2598,7 +2682,7 @@ impl FoliageField {
         &mut self,
         enabled: bool,
         meshes: &MeshPool,
-        margin: &dyn Fn(&MeshRecord) -> f32,
+        (air, push): (&dyn Fn(&MeshRecord) -> f32, &WindPush),
         spots: impl Iterator<Item = (u8, SpotFit)>,
     ) -> FieldCasters {
         let lists = &mut self.lists;
@@ -2608,12 +2692,16 @@ impl FoliageField {
         if !enabled || self.gpu.pipelines.is_empty() {
             return casters;
         }
+        lists.follow_air(meshes, air, push);
         lists.cast_reach.clear();
         for (kind, &plants) in lists.kinds.iter().zip(&lists.placed) {
             let record = meshes.records().get(kind.mesh.index()).filter(|_| meshes.is_current(kind.mesh));
             let reach = record.filter(|_| kind.casts_shadows).map(|record| {
-                let margin = margin(record);
-                (cast_reach(record) + margin, margin > 0.0)
+                // Padded everywhere by the global wind and turbulence; the volumes pad only the chunks they reach
+                // (`Chunk::wind`), and any plant in the frame that a volume pushes counts as moving (M6 Y1c).
+                let air = air(record);
+                let margin = push.margin(air, 0);
+                (cast_reach(record) + margin, margin > 0.0 || (air > 0.0 && push.has_volumes()))
             });
             lists.cast_reach.push(reach);
             if !kind.casts_shadows || plants == 0 {
@@ -2951,7 +3039,7 @@ impl FoliageField {
                 Some(record) => {
                     resolve(record, inputs.materials, resolved);
                     resolved.mesh = kind.mesh.index() as u32;
-                    resolved.reach += (inputs.margin)(record);
+                    resolved.reach += inputs.push.margin((inputs.air)(record), 0);
                     // Drawn through its cards' material, framed by its bounds' sphere, once its pipeline is in.
                     let cards = resolved.levels.first().and_then(|level| {
                         let cut = level.iter().find(|submesh| submesh.coverage == Coverage::AlphaTest);
@@ -2963,6 +3051,7 @@ impl FoliageField {
                 None => resolved.format = None,
             }
         }
+        lists.follow_air(inputs.meshes, inputs.air, inputs.push);
         let tests = inputs.cascades.map(|fit| fit.map(|fit| move |sphere: &Sphere| fit.holds(sphere)));
         let kept = inputs.kept.map(|fit| fit.map(|fit| move |sphere: &Sphere| fit.holds(sphere)));
         let (spots, lights) = (inputs.spots, inputs.lights);
@@ -3293,7 +3382,8 @@ fn deepest_sink(worst: u8, roots: (Vec3, Vec3), eye: Vec3, sink_grid: f32) -> f3
 }
 
 /// The box a view lists `chunk` by (M6 W28e): every vertex of its plants lies in it. Its roots grown by its kind's
-/// reach (its mesh's bounds at [`MAX_SCALE`] and the frame's wind margin), across the ground by the trail's furthest
+/// reach (its mesh's bounds at [`MAX_SCALE`] and the frame's wind margin) and by what the volumes reaching it add
+/// ([`Chunk::wind`], M6 Y1c), across the ground by the trail's furthest
 /// push where the frame's trail can push its roots ([`TrailArea`], [`trail_shift`]: the trail lowers a vertex and never
 /// below the lower of it and its root), and in the main view an impostor kind's (`main`: whether it draws as its
 /// cards or may fade from them, and how deep its plants sink this frame at most, [`deepest_sink`]) by its cards'
@@ -3302,7 +3392,7 @@ fn deepest_sink(worst: u8, roots: (Vec3, Vec3), eye: Vec3, sink_grid: f32) -> f3
 fn listing_box(chunk: &Chunk, kind: &KindDraws, main: (bool, f32), trail: &TrailArea) -> (Vec3, Vec3) {
     let (cards, sink) = main;
     let card = kind.impostor.filter(|_| cards).map_or(0.0, |(_, bounds)| bounds.radius);
-    let reach = kind.reach + (std::f32::consts::SQRT_2 - 1.0) * card * MAX_SCALE;
+    let reach = kind.reach + chunk.wind + (std::f32::consts::SQRT_2 - 1.0) * card * MAX_SCALE;
     let (low, high) = chunk.roots;
     let pushed = trail.meets(Vec2::new(low.x, low.z), Vec2::new(high.x, high.z));
     let across = reach + if pushed { trail_shift(reach) } else { 0.0 };

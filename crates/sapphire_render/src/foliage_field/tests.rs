@@ -2110,3 +2110,69 @@ fn a_ground_word_holds_the_colours_square_root_and_says_it_is_one() {
     let word = ground_word([0.25, 0.04, 0.36]).to_le_bytes();
     assert_eq!(word, [128, 51, 153, 255]);
 }
+
+/// The frame's wind with one draught of radius `radius` at `at`, as a desktop tier's culling takes it, beside the
+/// last drawn frame's `before`.
+fn push_at(at: Vec3, radius: f32, before: Option<&WindField>) -> WindPush {
+    let settings = crate::RenderSettings::default();
+    let mut field = WindField::CALM;
+    assert!(field.push(crate::WindVolume::directional(at, radius, Vec3::X * 3.0)));
+    let previous = before.map(|before| before.resolve(0.0));
+    WindPush::new(&field, &settings).with_previous(previous.as_ref(), &settings)
+}
+
+/// A wind volume reaches only the chunks whose sampled box its sphere meets (M6 Y1c, `follow_air`): those take
+/// its bit, for this frame and the last drawn one, and its reach on top of their kind's, which the draws' blocks
+/// carry to the vertex stage; the rest take nothing, as with no volumes. Moving the volume moves them, the chunk
+/// it left keeping the last frame's bit alone, and a frame without volumes clears every chunk.
+#[test]
+fn a_wind_volume_reaches_only_the_chunks_its_sphere_meets_and_their_draws_carry_it() {
+    let mut lists = lists(&[true], vec![kind(1)]);
+    let (near, far) = (chunk_plants(-3.0, -10.0, 3), chunk_plants(-3.0, -30.0, 3));
+    lists.place([0, 0], &[chunk(0, &near)]).unwrap();
+    lists.place([0, 1], &[chunk(0, &far)]).unwrap();
+    let chunk_at = |lists: &FieldLists, cell: [i32; 2]| {
+        let chunk = lists.cells[&cell].chunks[0];
+        (chunk.air, chunk.wind)
+    };
+    // Each kind reaches 1 m past its roots and sways 0.5 m at unit wind.
+    let reaches = || vec![[1.0, 0.5]];
+
+    // A draught of 2 m over the near row, 1.5 m off its line: within the kind's reach of it, far from the other.
+    let over_near = push_at(Vec3::new(-2.0, 0.0, -11.5), 2.0, None);
+    lists.follow_air_by(reaches(), &over_near);
+    let (air, wind) = chunk_at(&lists, [0, 0]);
+    assert_eq!(air, 0x0101, "this frame's bit, and the last frame's, which takes this one's before any");
+    assert!(wind > 0.0, "padded by the draught: {wind}");
+    assert_eq!(chunk_at(&lists, [0, 1]), (0, 0.0), "the far row: as with no volumes");
+    let camera = camera();
+    cull(&mut lists, &frame(&camera, FieldSettings::default()));
+    let blocks: Vec<u32> =
+        lists.draws[lists.main.clone()].iter().map(|draw| lists.blocks[draw.block as usize].air).collect();
+    assert!(
+        !blocks.is_empty() && blocks.iter().all(|&air| air == 0x0101),
+        "every draw holds the near row: {blocks:?}"
+    );
+
+    // Just out of reach of the near row's box (its roots 1 m out, then 2 m of sphere): nothing.
+    lists.follow_air_by(reaches(), &push_at(Vec3::new(-2.0, 0.0, -13.01), 2.0, None));
+    assert_eq!(chunk_at(&lists, [0, 0]), (0, 0.0), "a sphere missing the box adds nothing");
+
+    // The draught moves to the far row: it takes the bit, the near row keeps the last frame's alone.
+    let before = {
+        let mut field = WindField::CALM;
+        assert!(field.push(crate::WindVolume::directional(Vec3::new(-2.0, 0.0, -11.5), 2.0, Vec3::X * 3.0)));
+        field
+    };
+    lists.follow_air_by(reaches(), &push_at(Vec3::new(-2.0, 0.0, -30.0), 2.0, Some(&before)));
+    assert_eq!(chunk_at(&lists, [0, 0]).0, 0x0100, "the last frame's volume still reaches its velocity");
+    assert_eq!(chunk_at(&lists, [0, 0]).1, 0.0, "but not this frame's pad");
+    assert_eq!(chunk_at(&lists, [0, 1]).0, 0x0101);
+
+    // No volume now or before: every chunk clears, and the next frame without walks none.
+    lists.follow_air_by(reaches(), &WindPush::new(&WindField::CALM, &crate::RenderSettings::default()));
+    assert_eq!((chunk_at(&lists, [0, 0]), chunk_at(&lists, [0, 1])), ((0, 0.0), (0, 0.0)));
+    assert!(!lists.air_held);
+    cull(&mut lists, &frame(&camera, FieldSettings::default()));
+    assert!(lists.draws[lists.main.clone()].iter().all(|draw| lists.blocks[draw.block as usize].air == 0));
+}

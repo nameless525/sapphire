@@ -195,6 +195,8 @@
 //! - `--wind-volumes <0..8>`: that many of the wind field's local volumes (draughts, vortices and
 //!   bursts over the grove, M6 Y1), as many as the tier's CPU takes; the GPU loops over as many
 //!   as its tier's `wind.volumes`. A bench's switch between none and the field's most.
+//! - `--wind-volumes-follow`: those volumes ride on the camera, about the ground under it, so the
+//!   walk's nearest plants stand in them (M6 Y1c, the `wind-volumes` probe's worst arm).
 //! - `--local-air off|vertex|root`: whether and where foliage sways in the wind field's local air
 //!   (M6 Y1), instead of the tier's (at each vertex where the GPU takes volumes, off on
 //!   Mobile-Low). Golden scenes made before the field pin it off; `root` is the Y1 row's

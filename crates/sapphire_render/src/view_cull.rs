@@ -680,7 +680,8 @@ pub(crate) struct CullInputs<'a, M> {
     pub list: &'a DrawList,
     pub slots: &'a InstanceSlots,
     pub meshes: &'a [MeshRecord],
-    /// How far the wind carries a foliage mesh's vertices past its bounds.
+    /// How far the wind carries a foliage mesh's vertices past its bounds, given a sphere holding every point its
+    /// plant samples the local air at.
     pub margin: M,
     /// Per instance slot, its hulls' and eyes' reach ([`CharacterReach`]).
     pub reach: &'a [CharacterReach],
@@ -919,7 +920,7 @@ impl ViewCull {
 
     /// Works out each instance's verdict for the view it stands in (see the module docs), from
     /// `inputs`, in parallel over chunks of slots.
-    pub(crate) fn record<M: Fn(&MeshRecord) -> f32 + Sync>(&mut self, inputs: &CullInputs<'_, M>) {
+    pub(crate) fn record<M: Fn(&MeshRecord, &Sphere) -> f32 + Sync>(&mut self, inputs: &CullInputs<'_, M>) {
         profiling::scope!("ViewCull::record");
         let (mode, thresholds) = (self.mode, self.thresholds);
         let tested = AtomicU32::new(0);
@@ -1187,7 +1188,7 @@ impl Sizing {
 /// level of detail if the main view draws it, from `held`, the level it drew last frame (the
 /// `levels` module); `None` where it isn't tested (no view, a projective transform, no bounds),
 /// which draws level 0.
-fn verdict<M: Fn(&MeshRecord) -> f32>(
+fn verdict<M: Fn(&MeshRecord, &Sphere) -> f32>(
     inputs: &CullInputs<'_, M>,
     (frustum, sizing): (bool, Sizing),
     candidate: &CullCandidate,
@@ -1214,7 +1215,9 @@ fn verdict<M: Fn(&MeshRecord) -> f32>(
     let stretch = max_stretch(transform);
     let mut sphere = bounds;
     if candidate.foliage && record.foliage.is_some() {
-        sphere.radius += (inputs.margin)(record);
+        // Padded by the volumes that may reach the points its plant samples: its bounds and its root (M6 Y1c).
+        let root = Sphere { center: transform.w_axis.truncate(), radius: 0.0 };
+        sphere.radius += (inputs.margin)(record, &sphere.union(root));
     }
     if candidate.fog_card {
         // A facing card's vertices turn about the origin, each as far from it as its scaled

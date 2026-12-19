@@ -124,6 +124,12 @@ impl GpuWind {
     pub(crate) fn frame_lost(&mut self) {
         self.history.frame_lost();
     }
+
+    /// The last recorded frame's wind, which the next recorded frame's velocity compares with unless a cut holds
+    /// it still (then this frame's): `None` before any.
+    pub(crate) fn last_drawn(&self) -> Option<&ResolvedWind> {
+        self.history.drawn.as_ref()
+    }
 }
 
 /// The prepared frame's wind and the last recorded frame's, which velocity compares with.

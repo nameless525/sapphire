@@ -745,7 +745,7 @@ fn a_deferred_or_lost_shrink_keeps_the_bounds_of_the_pose_still_drawn() {
     skinner.frame(&[], &[]);
     skinner.prepare(&[], &[(0, &compact), (1, &compact)]);
     let bounds = |skinner: &Skinner| {
-        let state = skinner.renderer.skinning().instances[1].as_ref().expect("instance 1");
+        let state = skinner.renderer.skinning().instances.get(1).expect("instance 1");
         (state.drawn_bounds, state.pending_bounds, state.pending.is_some())
     };
     let (old, pending, queued) = bounds(&skinner);

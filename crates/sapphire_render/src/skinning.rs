@@ -380,7 +380,7 @@ struct Deformed {
     /// The last skin a record took from it, skinned or kept, was a pose (M6 B8): not the bind pose,
     /// and not before any.
     taken_pose: bool,
-    /// Which of its two copies of [`Skinning::joint_hashes`] and of [`Self::weight_hashes`] holds that
+    /// Which of its two copies of [`Skin::joint_hashes`] and of [`Self::weight_hashes`] holds that
     /// pose's: the other holds the pending pose's.
     joints_taken: usize,
     /// Two copies of a 64-bit hash of a pose's dense morph weights (M6 B8), as for its joints.
@@ -493,21 +493,88 @@ fn prefix(record: &MeshRecord, level: u8) -> u32 {
     vertices.get(usize::from(level)).or(vertices.last()).copied().unwrap_or(0)
 }
 
+/// All pose storage belongs to its scene slot, even when the mesh changes. Otherwise replacing
+/// a big skin could leave its large allocations with a different, smaller one every time.
+#[derive(Debug, Default)]
+struct Skin {
+    state: Option<Deformed>,
+    held: Held,
+    /// A fingerprint per joint of the last pose and the pending one (M6 B8).
+    joint_hashes: [Vec<u64>; 2],
+    /// Scratch for [`Skins::retain_once`].
+    seen: bool,
+}
+
+/// A character can follow thousands of static instances. Allocate a page on its first skin
+/// and reuse it for the renderer's lifetime. Four slots match a small cast's initial capacity.
+const PAGE: usize = 4;
+
+#[derive(Debug, Default)]
+struct Skins {
+    pages: Vec<Option<Box<[Skin; PAGE]>>>,
+}
+
+impl Skins {
+    fn get(&self, slot: u32) -> Option<&Deformed> {
+        let slot = slot as usize;
+        self.pages.get(slot / PAGE)?.as_ref()?[slot % PAGE].state.as_ref()
+    }
+
+    fn slot_mut(&mut self, slot: u32) -> Option<&mut Skin> {
+        let slot = slot as usize;
+        Some(&mut self.pages.get_mut(slot / PAGE)?.as_mut()?[slot % PAGE])
+    }
+
+    fn state_mut(&mut self, slot: u32) -> Option<&mut Deformed> {
+        self.slot_mut(slot)?.state.as_mut()
+    }
+
+    fn insert(&mut self, slot: u32, state: Deformed) {
+        let slot = slot as usize;
+        let index = slot / PAGE;
+        if self.pages.len() <= index {
+            self.pages.resize_with(index + 1, || None);
+        }
+        let page = self.pages[index].get_or_insert_with(Box::default);
+        let skin = &mut page[slot % PAGE];
+        debug_assert!(skin.state.is_none());
+        skin.state = Some(state);
+        for copy in &mut skin.joint_hashes {
+            copy.clear();
+            copy.resize(state.palette_len as usize, 0);
+        }
+    }
+
+    fn remove(&mut self, slot: u32) -> Option<Deformed> {
+        let skin = self.slot_mut(slot)?;
+        let state = skin.state.take()?;
+        (skin.held.active, skin.held.drawn) = (false, false);
+        Some(state)
+    }
+
+    /// Visit each live skin once in queue order, skipping stale and repeated slots without
+    /// allocating a scene-sized bitmap.
+    fn retain_once(&mut self, queue: &mut Vec<u32>, mut keep: impl FnMut(u32, &mut Deformed) -> bool) {
+        for &slot in queue.iter() {
+            if let Some(skin) = self.slot_mut(slot) {
+                skin.seen = false;
+            }
+        }
+        queue.retain(|&slot| {
+            let Some(Skin { state: Some(state), seen, .. }) = self.slot_mut(slot) else { return false };
+            !std::mem::replace(seen, true) && keep(slot, state)
+        });
+    }
+}
+
 /// The deformed instances, their output buffer and the skinning pass.
 #[derive(Debug)]
 pub(crate) struct Skinning {
     /// Created with the first skinned or morphed mesh, so apps without any never compile it.
     pass: Option<SkinningPipeline>,
-    /// Per instance slot.
-    instances: Vec<Option<Deformed>>,
+    instances: Skins,
     /// Slots with a deformed instance.
     live: Vec<u32>,
-    /// Per instance slot: the pose it took while no view drew it (M5 D3).
-    held: Vec<Held>,
-    /// Per instance slot, two copies (M6 B8): a 64-bit hash of each palette matrix of the last pose a
-    /// record took and of the pending pose, which [`Deformed::joints_taken`] tells apart. Sized at
-    /// [`Self::add`], so counting allocates nothing a frame.
-    joint_hashes: Vec<[Vec<u64>; 2]>,
     /// The recorded frame's kept poses being skinned again: their palettes and weights, uploaded
     /// after the frame's own.
     held_rows: Vec<PaletteRows>,
@@ -566,7 +633,7 @@ impl Skinning {
         let max_storage = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
         Self {
             pass: None,
-            instances: Vec::new(),
+            instances: Skins::default(),
             live: Vec::new(),
             queued: Vec::new(),
             waiting: Vec::new(),
@@ -579,8 +646,6 @@ impl Skinning {
             recorded: false,
             jobs: Vec::new(),
             taken: Vec::new(),
-            held: Vec::new(),
-            joint_hashes: Vec::new(),
             held_rows: Vec::new(),
             held_weights: Vec::new(),
             workgroups: 0,
@@ -673,10 +738,8 @@ impl Skinning {
             self.palettes.drain(..palettes);
             self.weights.drain(..weights);
             for &slot in &self.queued {
-                if let Some(Some(Deformed {
-                    pending: Some(Pending::Pose { palette, weights: first, .. }),
-                    ..
-                })) = self.instances.get_mut(slot as usize)
+                if let Some(state) = self.instances.state_mut(slot)
+                    && let Some(Pending::Pose { palette, weights: first, .. }) = &mut state.pending
                 {
                     *palette -= palettes as u32;
                     *first -= weights as u32;
@@ -704,11 +767,8 @@ impl Skinning {
             for taken in &self.taken {
                 // Removed/remeshed/reused slots have just lost their old state. A new state
                 // has never drawn, even if it happens to name the same mesh in the same slot.
-                if let Some(state) = self
-                    .instances
-                    .get_mut(taken.slot as usize)
-                    .and_then(Option::as_mut)
-                    .filter(|state| state.drawn)
+                if let Some(state) = self.instances.state_mut(taken.slot)
+                    && state.drawn
                 {
                     state.drawn_bounds = taken.bounds;
                     let bounds = if state.pending.is_some() {
@@ -736,7 +796,7 @@ impl Skinning {
         let (mut skinned, mut vertices, mut joints, mut past_bounds) = (0, 0, 0, 0);
         for &slot in &self.live {
             past_bounds += u32::from(slots.posed(slot).is_some());
-            let state = self.instances[slot as usize].as_ref().expect("live slots are deformed");
+            let state = self.instances.get(slot).expect("live slots are deformed");
             let Some(pending) = state.pending else { continue };
             let record = &meshes[state.mesh.index()];
             skinned += 1;
@@ -797,10 +857,7 @@ impl Skinning {
             return;
         }
         self.stale |= self.outputs.reserve(device, queue, needed, used);
-        if self.instances.len() <= slot as usize {
-            self.instances.resize(slot as usize + 1, None);
-        }
-        self.instances[slot as usize] = Some(Deformed {
+        let state = Deformed {
             mesh,
             first,
             vertex_count,
@@ -817,14 +874,8 @@ impl Skinning {
             weight_hashes: [0; 2],
             drawn_bounds: None,
             pending_bounds: None,
-        });
-        if self.joint_hashes.len() <= slot as usize {
-            self.joint_hashes.resize_with(slot as usize + 1, Default::default);
-        }
-        for copy in &mut self.joint_hashes[slot as usize] {
-            copy.clear();
-            copy.resize(source.palette_len() as usize, 0);
-        }
+        };
+        self.instances.insert(slot, state);
         self.live.push(slot);
         self.queued.push(slot);
     }
@@ -832,10 +883,7 @@ impl Skinning {
     /// Frees the outputs of the instance in `slot`, if it has any.
     fn remove(&mut self, slot: u32) {
         self.unplaced.retain(|&unplaced| unplaced != slot);
-        let Some(state) = self.instances.get_mut(slot as usize).and_then(Option::take) else { return };
-        if let Some(held) = self.held.get_mut(slot as usize) {
-            (held.active, held.drawn) = (false, false);
-        }
+        let Some(state) = self.instances.remove(slot) else { return };
         self.ranges.free(state.first, state.vertex_count);
         let index = self.live.iter().position(|&live| live == slot).expect("deformed slots are live");
         self.live.swap_remove(index);
@@ -849,15 +897,10 @@ impl Skinning {
             self.weights.clear();
             return;
         }
-        let mut seen = vec![false; self.instances.len()];
         // Reuse the record scratch, idle between frames.
         self.held_rows.clear();
         self.held_weights.clear();
-        self.queued.retain(|&slot| {
-            let Some(state) = self.instances[slot as usize].as_mut() else { return false };
-            if std::mem::replace(&mut seen[slot as usize], true) {
-                return false;
-            }
+        self.instances.retain_once(&mut self.queued, |_, state| {
             if let Some(Pending::Pose { palette, weights, .. }) = &mut state.pending {
                 let rows = &self.palettes[*palette as usize..][..state.palette_len as usize];
                 let words = &self.weights[*weights as usize..][..state.morph_targets as usize];
@@ -883,7 +926,7 @@ impl Skinning {
         meshes: &[MeshRecord],
     ) -> bool {
         let Some(slot) = slots.slot(skinned.id) else { return false };
-        let Some(state) = self.instances.get_mut(slot as usize).and_then(Option::as_mut) else {
+        let Some(Skin { state: Some(state), joint_hashes, .. }) = self.instances.slot_mut(slot) else {
             return false;
         };
         let record = &meshes[state.mesh.index()];
@@ -937,7 +980,7 @@ impl Skinning {
             *rows = palette_rows(matrix);
         }
         // Its joints' fingerprints, in the copy the last pose taken isn't in (M6 B8).
-        let hashes = &mut self.joint_hashes[slot as usize][state.joints_taken ^ 1];
+        let hashes = &mut joint_hashes[state.joints_taken ^ 1];
         for (hash, rows) in hashes.iter_mut().zip(rows.iter()) {
             *hash = fingerprint(std::slice::from_ref(rows));
         }
@@ -971,13 +1014,10 @@ impl Skinning {
         self.held_weights.clear();
         self.workgroups = 0;
         for &slot in &self.live {
-            if let Some(state) = self.instances[slot as usize].as_mut() {
+            if let Some(state) = self.instances.state_mut(slot) {
                 state.moved = false;
                 state.deferred_return = false;
             }
-        }
-        if self.held.len() < self.instances.len() {
-            self.held.resize_with(self.instances.len(), Held::default);
         }
         let records = meshes.records();
         self.keep_undrawn(records, &drawn);
@@ -990,8 +1030,7 @@ impl Skinning {
         let mut returning = (0, 0, 0);
         let mut deferred = 0;
         for &slot in &self.live {
-            let held = &self.held[slot as usize];
-            let Some(state) = self.instances[slot as usize].as_mut() else { continue };
+            let Some(Skin { state: Some(state), held, .. }) = self.instances.slot_mut(slot) else { continue };
             let Some(vertex_count) = needs(state, slot) else { continue };
             if held.active || (held.drawn && state.drawn && vertex_count > state.prefix) {
                 let jobs = returning.0 + 1;
@@ -1010,7 +1049,8 @@ impl Skinning {
         let (mut same_pose, mut same_pose_vertices) = (0, 0);
         let (mut still_vertices, mut still_instances) = (0, 0);
         for &slot in &self.queued {
-            let Some(state) = self.instances.get_mut(slot as usize).and_then(Option::as_mut) else {
+            let Some(Skin { state: Some(state), held, joint_hashes, .. }) = self.instances.slot_mut(slot)
+            else {
                 continue;
             };
             let Some(pending) = state.pending.take() else { continue };
@@ -1018,7 +1058,6 @@ impl Skinning {
             let record = &records[state.mesh.index()];
             // `keep_undrawn` took the pending skins of those no view draws.
             let vertex_count = drawn(slot).map_or(prefix(record, 0), |level| prefix(record, level));
-            let held = &mut self.held[slot as usize];
             let kept = std::mem::replace(&mut held.active, false);
             // Its prefix grows past the last pose skinned: that pose's kept copy fills it in.
             let grown = !kept && held.drawn && state.drawn && vertex_count > state.prefix;
@@ -1071,7 +1110,7 @@ impl Skinning {
                 if state.taken_pose
                     && let Some(level) = counted_level
                 {
-                    let [first, second] = &self.joint_hashes[slot as usize];
+                    let [first, second] = joint_hashes;
                     let (taken, posed) =
                         if state.joints_taken == 0 { (first, second) } else { (second, first) };
                     let weights_held = state.weight_hashes[0] == state.weight_hashes[1];
@@ -1096,10 +1135,7 @@ impl Skinning {
         // Drawn again without a new pose, or over a longer prefix than its outputs hold: the kept
         // one alone, drawn still, as it would have been.
         for &slot in &self.live {
-            let held = &mut self.held[slot as usize];
-            let Some(state) = self.instances.get_mut(slot as usize).and_then(Option::as_mut) else {
-                continue;
-            };
+            let Some(Skin { state: Some(state), held, .. }) = self.instances.slot_mut(slot) else { continue };
             let Some(level) = drawn(slot) else { continue };
             let record = &records[state.mesh.index()];
             let vertex_count = prefix(record, level);
@@ -1198,10 +1234,11 @@ impl Skinning {
     /// frame left waiting, and the kept poses (M5 D3).
     pub(crate) fn frame_lost(&mut self) {
         self.recorded = false;
-        let Self { taken, instances, queued, held, palettes, weights, repacked, .. } = self;
+        let Self { taken, instances, queued, palettes, weights, repacked, .. } = self;
         for taken in taken.iter_mut() {
-            let state = instances[taken.slot as usize].as_mut().expect("only `prepare` removes instances");
-            let held = &mut held[taken.slot as usize];
+            let Some(Skin { state: Some(state), held, .. }) = instances.slot_mut(taken.slot) else {
+                unreachable!("only `prepare` removes instances")
+            };
             if taken.kept {
                 // Compaction omitted this pose once it went offscreen. Restore the
                 // omitted data and offsets before winding back the held copy.
@@ -1235,15 +1272,14 @@ impl Skinning {
     /// kept copies, with no job (M5 D3; the module docs): their outputs keep the last pose drawn,
     /// and the pose waits for the frame they're drawn again. Their bounds move on as a skin's do.
     fn keep_undrawn(&mut self, records: &[MeshRecord], drawn: &impl Fn(u32) -> Option<u8>) {
-        let Self { queued, instances, held, palettes, weights, taken, .. } = self;
+        let Self { queued, instances, palettes, weights, taken, .. } = self;
         for &slot in queued.iter() {
-            let Some(state) = instances.get_mut(slot as usize).and_then(Option::as_mut) else { continue };
+            let Some(Skin { state: Some(state), held, .. }) = instances.slot_mut(slot) else { continue };
             if state.pending.is_none() || drawn(slot).is_some() {
                 continue;
             }
             let Some(pending) = state.pending else { continue };
             let Some(source) = state.source(records) else { continue };
-            let held = &mut held[slot as usize];
             taken.push(Taken {
                 slot,
                 pending: Some(pending),
@@ -1280,11 +1316,7 @@ impl Skinning {
     fn admit(&mut self, records: &[MeshRecord], returning: (usize, usize, usize), deferred: u32) {
         let Self { queued, waiting, instances, palettes, weights, frame, .. } = self;
         waiting.clear();
-        let pending = |slot: &u32| {
-            instances
-                .get(*slot as usize)
-                .is_some_and(|state| state.as_ref().is_some_and(|state| state.pending.is_some()))
-        };
+        let pending = |slot: &u32| instances.get(*slot).is_some_and(|skin| skin.pending.is_some());
         // Repeated slots count twice here, which only errs toward taking the path below.
         let jobs = queued.iter().filter(|slot| pending(slot)).count();
         let (held_jobs, held_rows, held_words) = returning;
@@ -1300,13 +1332,10 @@ impl Skinning {
             return;
         }
         // Each slot once, in the order queued.
-        let mut seen = vec![false; instances.len()];
-        queued.retain(|&slot| seen.get_mut(slot as usize).is_some_and(|seen| !std::mem::replace(seen, true)));
         let (mut taken_palettes, mut taken_weights) = (Vec::new(), Vec::new());
         let (mut waiting_palettes, mut waiting_weights) = (Vec::new(), Vec::new());
         let (mut jobs, mut rows, mut words) = returning;
-        queued.retain(|&slot| {
-            let Some(state) = instances[slot as usize].as_mut() else { return false };
+        instances.retain_once(queued, |slot, state| {
             let Some(pending) = state.pending else { return false };
             let Some(source) = state.source(records) else {
                 state.pending = None;
@@ -1336,8 +1365,8 @@ impl Skinning {
         // The waiting poses' palettes and weights follow the frame's.
         let uploaded = (taken_palettes.len(), taken_weights.len());
         for &slot in waiting.iter() {
-            if let Some(Deformed { pending: Some(Pending::Pose { palette, weights: first, .. }), .. }) =
-                instances[slot as usize].as_mut()
+            if let Some(state) = instances.state_mut(slot)
+                && let Some(Pending::Pose { palette, weights: first, .. }) = &mut state.pending
             {
                 *palette += uploaded.0 as u32;
                 *first += uploaded.1 as u32;
@@ -1481,7 +1510,7 @@ fn dispatch_size(workgroups: u32) -> (u32, u32) {
 #[derive(Clone, Copy)]
 pub(crate) struct SkinnedOutputs<'a> {
     buffer: &'a wgpu::Buffer,
-    instances: &'a [Option<Deformed>],
+    instances: &'a Skins,
 }
 
 impl SkinnedOutputs<'_> {
@@ -1492,11 +1521,8 @@ impl SkinnedOutputs<'_> {
     /// The instance in `slot`'s streams, if it is deformed and has been skinned: one whose first
     /// skin waits for room in a frame's data (review RA-004) has nothing to draw yet.
     pub(crate) fn get(&self, slot: u32) -> Option<InstanceOutputs> {
-        self.instances
-            .get(slot as usize)?
-            .as_ref()
-            .filter(|state| state.drawn && !state.deferred_return)
-            .map(Deformed::outputs)
+        let state = self.instances.get(slot)?;
+        (state.drawn && !state.deferred_return).then(|| state.outputs())
     }
 }
 
@@ -1841,9 +1867,8 @@ mod tests {
         assert!(x * y >= 300_000 && x * (y - 1) < 300_000);
     }
 
-    #[test]
-    fn instances_alternate_halves_and_draw_still_when_not_skinned() {
-        let mut state = Deformed {
+    fn unposed() -> Deformed {
+        Deformed {
             mesh: MeshHandle::from_raw(0),
             first: 10,
             vertex_count: 100,
@@ -1860,7 +1885,48 @@ mod tests {
             weight_hashes: [0; 2],
             drawn_bounds: None,
             pending_bounds: None,
-        };
+        }
+    }
+
+    #[test]
+    fn sparse_skins_reuse_their_own_pose_storage_and_keep_queue_order() {
+        let mut skins = Skins::default();
+        let high = PAGE as u32 * 1500;
+        let (large, small) = (high + PAGE as u32 - 1, high);
+        let state = |palette_len| Deformed { palette_len, ..unposed() };
+        skins.insert(large, state(512));
+        skins.insert(small, state(2));
+        skins.insert(large + 1, state(4));
+        assert_eq!(skins.pages.iter().flatten().count(), 2, "only the pages with skins");
+        let skin = skins.slot_mut(large).expect("placed");
+        skin.held.active = true;
+        skin.held.drawn = true;
+        skin.held.weights[0].resize(512, 1.0);
+        skin.joint_hashes[0][0] = 5;
+        let mut queue = vec![small, 10, small, large, high + 1, large, large + 1];
+        let (_, allocated) = sapphire_core::alloc::count_in_scope(|| {
+            // Reuse in removal order, so a stack of spare rows would exchange the allocations.
+            assert!(skins.remove(large).is_some());
+            assert!(skins.remove(small).is_some());
+            assert!(skins.remove(large).is_none());
+            assert!(skins.get(large).is_none());
+            skins.insert(large, state(512));
+            skins.insert(small, state(2));
+            skins.retain_once(&mut queue, |slot, _| slot != large + 1);
+            skins.retain_once(&mut queue, |_, _| true);
+        });
+        assert_eq!(allocated.allocations, 0, "each slot reused its own buffers");
+        assert_eq!(queue, [small, large]);
+        let skin = skins.slot_mut(large).expect("reused");
+        assert!(!skin.held.active && !skin.held.drawn);
+        assert_eq!(skin.joint_hashes[0][0], 0);
+        assert!(skin.held.weights[0].capacity() >= 512);
+        assert_eq!(skins.slot_mut(small).expect("reused").held.weights[0].capacity(), 0);
+    }
+
+    #[test]
+    fn instances_alternate_halves_and_draw_still_when_not_skinned() {
+        let mut state = unposed();
         let base = 10 * OUTPUT_VERTEX_BYTES;
         let skin = |state: &mut Deformed| {
             state.current ^= 1;

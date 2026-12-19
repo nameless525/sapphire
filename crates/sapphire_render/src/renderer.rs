@@ -7841,7 +7841,14 @@ impl Renderer {
     /// unless a load declared them. Show at most [`MAX_BODIES`](crate::water::MAX_BODIES) per frame.
     /// If more are shown, only the first in slot order draw.
     pub fn set_water_look(&mut self, handle: WaterHandle, look: WaterLook) {
-        if self.water.set_look(handle, look) {
+        self.set_ordered_water_look(handle, look, 0);
+    }
+
+    /// Like [`Self::set_water_look`], with an explicit draw order for overlapping meshes.
+    /// For each side in a pass, lower orders draw first among meshes. Ties keep slot order.
+    /// The default order is zero.
+    pub fn set_ordered_water_look(&mut self, handle: WaterHandle, look: WaterLook, order: u32) {
+        if self.water.set_look(handle, look, order) {
             self.follow_frozen(look);
         }
     }

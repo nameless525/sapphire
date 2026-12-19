@@ -845,6 +845,7 @@ enum Surface {
 #[derive(Debug)]
 struct Body {
     generation: u32,
+    order: u32,
     surface: Surface,
     /// The info texture's view: kept to make its group again when the depth it reads changes.
     info: wgpu::TextureView,
@@ -2102,6 +2103,7 @@ impl Water {
         let generation = self.generations[slot];
         self.bodies[slot] = Some(Body {
             generation,
+            order: 0,
             surface,
             info,
             uniforms,
@@ -2353,9 +2355,10 @@ impl Water {
 
     /// Sets how a body draws from the next frame. Whether `handle` names a lake's or a river's cooked mesh: `false`
     /// for the sea (which never freezes, M6 V6) or a stale handle.
-    pub(crate) fn set_look(&mut self, handle: WaterHandle, look: WaterLook) -> bool {
+    pub(crate) fn set_look(&mut self, handle: WaterHandle, look: WaterLook, order: u32) -> bool {
         let Some(body) = self.body_mut(handle) else { return false };
         body.look = look;
+        body.order = order;
         matches!(body.surface, Surface::Mesh { .. })
     }
 
@@ -2571,6 +2574,11 @@ impl Water {
             };
             queue.write_buffer(&body.uniforms, 0, bytemuck::bytes_of(&uniforms));
         }
+        // A river mouth and its lake overlap. Blend in presentation order, since asynchronous
+        // uploads can change slot order between loads. Keep the slot-based visibility cap.
+        let key = |slot: u32| (self.bodies[slot as usize].as_ref().expect("a drawn body").order, slot);
+        self.drawn.sort_unstable_by_key(|draw| key(draw.slot));
+        self.iced.sort_unstable_by_key(|&(slot, _)| key(slot));
         if self.refracts() {
             let (width, height) = refraction_size(size);
             let texel = REFRACTION_FORMAT.block_copy_size(None).unwrap_or(8);

@@ -1013,12 +1013,15 @@
                 settles: ["F4"],
                 seen: [(row: "character prepass draws", least: 10)],
             ),
-            // J4: the streamer's CPU, its walk skipping idle textures and its raises staged on an IO worker
-            // (`new`, the defaults) against the walk over every texture and the staging on the frame's thread
-            // (`old`, the paths before J4; `--streamer-walk` and `--raise-staging`, `dev` builds alone). The batch's
-            // `counted-streaming` by its exact arguments and pools, paced at the tier's frame rate, on the two
-            // desktops; its `texture streaming cpu` line has the walk's counts (textures walked and skipped) and the
-            // raises staged and landed. The kill line is J4's own count, the share skipped; this run prices it.
+            // J4: the streamer's CPU, its walk over every texture and its raises staged on an IO worker (`new`, the
+            // defaults since J4b), the walk skipping idle textures with the same staging (`skip`, J4's walk, killed
+            // by its line at Z2), and the walk over every texture with the staging on the frame's thread (`old`, the
+            // paths before J4; `--streamer-walk` and `--raise-staging`, `dev` builds alone). So `new` against `old`
+            // prices the staging alone and `skip` against `new` the skip alone. The batch's `counted-streaming` by
+            // its exact arguments and pools, paced at the tier's frame rate, on the two desktops; its `texture
+            // streaming cpu` line has the walk's counts (textures walked and skipped) and the raises staged and
+            // landed. J4's kill line is its own count, the share skipped (`skip`'s `skipped_pct`); J4b's reading is
+            // `new`'s `choosing_us_p50` at its head against `old`'s, and `raising_us_p99` against `old`'s.
             (
                 name: "counted-streaming-cpu",
                 about: "the tour's streamer CPU, a frame in seven drawn, its J4 walk and staging against the paths before",
@@ -1039,10 +1042,11 @@
                 timed: false,
                 variants: [
                     (name: "new", args: []),
+                    (name: "skip", args: ["--streamer-walk", "skip"]),
                     (name: "old", args: ["--streamer-walk", "all", "--raise-staging", "frame"]),
                 ],
-                rows: ["total_us_p50", "coverage_us_p50", "raising_us_p50", "skipped_pct"],
-                settles: ["J4"],
+                rows: ["total_us_p50", "coverage_us_p50", "choosing_us_p50", "raising_us_p50", "raising_us_p99", "skipped_pct"],
+                settles: ["J4", "J4b"],
                 seen: [(row: "streamed texture bytes", least: 24000000)],
             ),
             // E1: the effects' view test (`on`, the default: a live effect whose bound misses the main view draws

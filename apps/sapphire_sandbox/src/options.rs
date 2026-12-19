@@ -189,7 +189,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --planar-reflection on|off     Characters mirrored in water, or none (Mobile-High's: on)
 
 The texture streamer's CPU (dev builds; M6 J4):
-  --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (skip)
+  --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (all)
   --raise-staging frame|worker   Write a raise's staging on the frame's thread, or a worker (worker)
 
 The renderer's draw list (dev builds; M6 J6b):
@@ -1417,8 +1417,8 @@ pub(crate) struct Options {
     /// side-by-side compares. Only `dev` builds take it.
     pub powered_reactions_off: bool,
     /// `--streamer-walk all|skip` (`dev` builds, M6 J4): whether the texture streamer's walk visits every
-    /// texture a frame (`all`, the walk before J4) or skips the idle ones (`skip`, the default), each choice
-    /// the same either way. Unset is the default.
+    /// texture a frame (`all`, the walk before J4 and the default since J4b) or skips the idle ones (`skip`),
+    /// each choice the same either way. Unset is the default.
     pub streamer_walk: Option<StreamerWalk>,
     /// `--raise-staging frame|worker` (`dev` builds, M6 J4): whether a texture's raise writes its staging on
     /// the frame's thread (`frame`, the path before J4) or on an IO worker across frames (`worker`, the

@@ -188,7 +188,11 @@ impl PackAsset {
                 (None, Codec::Zstd) => unreachable!("made above for zstd"),
             };
             let (codec, bytes) = match compressed {
-                Some(compressed) if saves_enough(compressed.len(), chunk.len()) => (codec, compressed),
+                Some(mut compressed) if saves_enough(compressed.len(), chunk.len()) => {
+                    // zstd reserves for the worst case. The packer holds every block until layout.
+                    compressed.shrink_to_fit();
+                    (codec, compressed)
+                }
                 _ => (Codec::None, chunk.to_vec()),
             };
             blocks.push(StoredBlock { codec, hash: *blake3::hash(&bytes).as_bytes(), bytes });

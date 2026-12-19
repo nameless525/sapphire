@@ -828,10 +828,20 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
     /// if it plays any (M6 U1), and the ground's layers its scene holds within the terrain's CPU row (M6 W13c,
     /// `Scene::ground_layer_bytes`).
     pub fn memory_ledger(&self, audio: Option<&AudioStats>) -> MemoryLedger {
+        self.memory_ledger_from(&self.renderer.stats(), &self.content.stats(), audio)
+    }
+
+    /// Like [`Self::memory_ledger`], reusing renderer and asset counters read for the same frame.
+    pub fn memory_ledger_from(
+        &self,
+        render: &sapphire_render::RenderStats,
+        assets: &sapphire_assets::AssetStats,
+        audio: Option<&AudioStats>,
+    ) -> MemoryLedger {
         memory_ledger(
-            &self.renderer.stats(),
+            render,
             &self.graph.stats().pool,
-            &self.content.stats(),
+            assets,
             self.content.texture_bytes(),
             audio,
             sapphire_platform::process_memory().map_or(0, |memory| memory.now),

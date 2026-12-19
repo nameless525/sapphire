@@ -987,7 +987,7 @@ pub(crate) struct Timed {
 
 impl Timed {
     /// A frame's readings: the texture streamer's `streaming`, and the stage's renderer's spans in its last frame.
-    pub(crate) fn of(streaming: &TextureStreamingStats, stage: &Stage) -> Self {
+    pub(crate) fn of(streaming: &TextureStreamingStats, stage: &Stage, render: &RenderStats) -> Self {
         let timings = stage.renderer.timings(&stage.graph);
         let grass = stage.content.zone_field_stats();
         Self {
@@ -998,8 +998,8 @@ impl Timed {
             graph_compile: (!stage.lose_frames).then_some(timings.graph_compile),
             draw_list: timings.draw_list,
             draw_list_change: timings.draw_list_change,
-            terrain_quadtree: Duration::from_micros(u64::from(stage.renderer.stats().terrain.quadtree_us)),
-            field_cull: stage.renderer.stats().foliage_field.cull_time,
+            terrain_quadtree: Duration::from_micros(u64::from(render.terrain.quadtree_us)),
+            field_cull: render.foliage_field.cull_time,
             grass_placing: Duration::from_micros(u64::from(grass.grass_place_micros)),
             grass_wait: Duration::from_micros(u64::from(grass.grass_wait_micros)),
             water_twin: {
@@ -2062,12 +2062,12 @@ impl DrawnCounts {
             return;
         }
         let streaming = stage.content.texture_streaming_stats();
-        let mut counted = Counted::of(&stage.renderer.stats(), &self.assets, &before, &streaming)
-            .with_stage(stage, uploaded);
+        let render = stage.renderer.stats();
+        let mut counted = Counted::of(&render, &self.assets, &before, &streaming).with_stage(stage, uploaded);
         let walked = stage.scene.zone_walked();
         if let Some(trace) = &mut self.trace {
             let _ = write!(trace, "{frame},{}", u8::from(drawn));
-            counted_into(walked, None, &counted, &Timed::of(&streaming, stage), trace);
+            counted_into(walked, None, &counted, &Timed::of(&streaming, stage, &render), trace);
             trace.push('\n');
         }
         if drawn {

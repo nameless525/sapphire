@@ -15,9 +15,9 @@
 
 use std::time::Duration;
 
-use sapphire_assets::AssetKind;
+use sapphire_assets::{AssetKind, AssetStats};
 use sapphire_audio::AudioStats;
-use sapphire_render::{LEDGER_ROWS, MemoryLedger};
+use sapphire_render::{LEDGER_ROWS, MemoryLedger, RenderStats};
 
 use super::{Phase, Traced, spread};
 use crate::LOG_TARGET;
@@ -40,10 +40,15 @@ const FIELDS: usize = LEDGER_ROWS.len() + 5;
 
 impl Held {
     /// What `stage` holds, and the bench's mixer if it plays the fight's sound (`audio`, its counters).
-    pub(super) fn of(stage: &Stage, audio: Option<&AudioStats>, heap: usize) -> Self {
-        let render = stage.renderer.stats();
+    pub(super) fn of(
+        stage: &Stage,
+        render: &RenderStats,
+        assets: &AssetStats,
+        audio: Option<&AudioStats>,
+        heap: usize,
+    ) -> Self {
         Self {
-            ledger: stage.memory_ledger(audio),
+            ledger: stage.memory_ledger_from(render, assets, audio),
             meshes: render.meshes,
             materials: render.materials,
             entities: stage.scene.world().entities().len(),

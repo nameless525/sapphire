@@ -1245,8 +1245,8 @@ impl Run<'_> {
         let script = stage.show.fight.combat.as_ref().and_then(Combat::script_time);
         let script = script.map(|after| after.saturating_sub(script_before.unwrap_or(Duration::ZERO)));
         let audio = self.audio.as_ref().map(OfflineAudio::stats);
-        let memory = zone::Held::of(stage, audio.as_ref(), after.live_bytes);
         let assets = stage.content.stats();
+        let memory = zone::Held::of(stage, &stats, &assets, audio.as_ref(), after.live_bytes);
         let streaming = stage.content.texture_streaming_stats();
         // Under `--draw-every` only drawn frames' counts are logged ([`counts::report_drawn`]): one takes the loads
         // since the last, so none on a frame that wasn't drawn goes uncounted.
@@ -1320,7 +1320,7 @@ impl Run<'_> {
             walked: stage.scene.zone_walked(),
             core,
             counted,
-            timed: counts::Timed::of(&streaming, stage),
+            timed: counts::Timed::of(&streaming, stage, &stats),
         })
     }
 

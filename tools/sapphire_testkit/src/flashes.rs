@@ -668,13 +668,11 @@ mod tests {
     #[test]
     fn a_cell_transition_expires_before_the_field_trace_for_that_second() {
         let strip = |width: usize| {
-            let mut image = Image { width: 4, height: 9, rgba: vec![0; 4 * 9 * 4] };
-            for row in image.rgba.chunks_exact_mut(4 * 4) {
-                for pixel in row[..width * 4].chunks_exact_mut(4) {
-                    pixel[0] = 255;
-                }
+            let mut row = [0; 4 * 4];
+            for x in 0..width {
+                row[x * 4] = 255;
             }
-            image
+            Image { width: 4, height: 9, rgba: row.repeat(9) }
         };
         let (black, one, two) = (strip(0), strip(1), strip(2));
         // At 128 frames/s each strip counts for four frames. Only together do they

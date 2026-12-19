@@ -52,15 +52,23 @@
 //! # Fog volumes (M6 V17)
 //!
 //! The frame's fog volumes in front of a beam dim it, as they dim what stands beside it, and those it crosses thicken
-//! it. A pixel pays for that once for each beam over it, so beams are the costly one of the draws after the resolve,
-//! and walk the volumes themselves rather than through `fog_ray`:
+//! it. Beams walk the volumes themselves rather than through `fog_ray`, and **once a vertex, not once a pixel**
+//! (M6 V17b): per pixel the walk cost more than V17's kill line on Desktop-High at 1440p, a pixel walking the 1.7
+//! volumes its beam names on the valley's walk and its ray crossing 88% of them, so no early-out could pay for it.
 //!
-//! - **One walk for both** (`beam_volumes` in `beams.wgsl`): each volume is met once, and its one crossing gives its
-//!   depth from the eye to the march's middle, `fog_volume_path`'s, and its density over the march, taken at the middle
-//!   of its stretch of it.
+//! - **At the axis, ring by ring** (`beam_axis_volumes` in `beams.wgsl`): the hull has 9 rings, 8 segments along its
+//!   length, and each vertex meets each volume once at its ring's middle on the beam's axis: their depth from the eye
+//!   to that point (`fog_volume_path`'s to the bit at that point) and their density there. The hull carries both
+//!   linearly between rings, so a pixel dims and thickens by the stretch of axis its face covers, an edge along the
+//!   beam reading within a segment (half a metre on the nature zone's 4 m lamps); a pixel pays one interpolated pair
+//!   and an exponential. Within a segment the blend is linear, so a volume thinner than a segment that falls between
+//!   two rings is missed or caught in part; the count is fixed, so a segment is an eighth of the beam (2.5 m on a
+//!   20 m beam). The depth runs from the eye to the axis rather than along the pixel's ray, so with the eye inside the
+//!   beam a sideways pixel mixes two directions.
 //! - **Only the volumes a beam names.** Each beam carries a bit for every drawn volume that reaches the hull of the eye
 //!   and its cone (`named`); a beam with none skips the walk, and draws as without volumes, to the bit.
 //! - **How much a tier takes** is [`BeamFogVolumes`](crate::BeamFogVolumes): off, dimmed alone, or thickened too.
+//!   Every tier takes them in full.
 //!
 //! Darkness (M6 V3) takes the fog's light and no light through it, so a lantern's beam in a cave's dark reads as the
 //! lantern does. The pipeline is built with the constants where a load declares volumes, otherwise again on the first
@@ -101,8 +109,12 @@ const AFTER_RESOLVE_CONSTANT: &str = "BEAMS_AFTER_RESOLVE";
 /// The largest cap on any tier, in slots of view; a frame can draw more beams than its cap (at most 16, `choose`).
 pub const MAX_CAP: usize = 8;
 
-/// A beam's vertices (`beams.wgsl`'s `BEAM_VERTICES`): 24 sides of two triangles and two caps of 24.
-const VERTICES: u32 = 288;
+/// A beam's vertices where its pipeline takes fog volumes (`beams.wgsl`'s `BEAM_VERTICES`): 24 sides of two triangles in
+/// each of 8 segments along its length (M6 V17b: its volumes are taken at each ring), and two caps of 24.
+const VERTICES: u32 = 1296;
+/// A beam's vertices where its pipeline takes none: one segment, as it drew before M6 V17b. (Where it takes them, a
+/// beam that names none also draws one segment, its other vertices folded to a point.)
+const VERTICES_WITHOUT_VOLUMES: u32 = 288;
 
 /// The widest half angle a beam draws at, radians: past it the cone reads as no beam.
 pub const MAX_HALF_ANGLE: f32 = 1.4;
@@ -550,6 +562,16 @@ impl BeamDraw {
         Box::new(move |sources, _| build_pipeline(&device, &layout, &key, sources, &builds))
     }
 
+    /// A beam's vertices in its pipeline (M6 V17b): the rings along its length only where it takes fog volumes.
+    fn vertices(&self) -> u32 {
+        let volumes = self
+            .key
+            .fog
+            .iter()
+            .any(|&(name, level)| name == crate::fog::override_constant::BEAM_VOLUMES && level > 0.0);
+        if volumes { VERTICES } else { VERTICES_WITHOUT_VOLUMES }
+    }
+
     /// The fog's constants its pipeline takes (M6 V17).
     pub(crate) fn fog(&self) -> &[(&'static str, f64)] {
         &self.key.fog
@@ -604,8 +626,9 @@ impl BeamDraw {
     fn draw_beams(&self, pass: &mut wgpu::RenderPass<'_>, group: &wgpu::BindGroup) -> PassCounts {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(2, group, &[]);
-        pass.draw(0..VERTICES, 0..self.drawn);
-        PassCounts::call(self.drawn, u64::from(VERTICES / 3))
+        let vertices = self.vertices();
+        pass.draw(0..vertices, 0..self.drawn);
+        PassCounts::call(self.drawn, u64::from(vertices / 3))
     }
 
     /// Draws at the end of the main pass, its view group bound as group 1: without temporal AA.
@@ -739,10 +762,10 @@ mod tests {
         }
     }
 
-    /// Z3 2b (pillar 14): the beams' walk through the frame's fog volumes takes their depth from the eye to the
-    /// march's middle as `fog_volume_path` does, equal to the bit, over random volumes, boxes and ellipsoids,
-    /// turned and not, and random rays: each case is two inputs, the eye and the march's start, then the
-    /// direction and its end.
+    /// Z3 2b (pillar 14): the beams' walk through the frame's fog volumes takes their depth from the eye to a point
+    /// on the beam's axis (M6 V17b, `beam_axis_volumes`) as `fog_volume_path` does, equal to the bit, over random
+    /// volumes, boxes and ellipsoids, turned and not, and random points: each case is two inputs, the eye and a
+    /// start, then a direction and an end, the point lying halfway between.
     #[test]
     #[ignore = "needs a GPU"]
     fn the_beams_depth_through_the_volumes_is_the_fogs_to_the_bit() {
@@ -755,11 +778,14 @@ mod tests {
             "{program}
 fn evaluate_volumes(eye: vec4<f32>, toward: vec4<f32>) -> vec4<f32> {{
     let count = frame.fog_volumes.count.x;
-    let beams = beam_volumes((1u << count) - 1u, eye.xyz, toward.xyz, eye.w, toward.w);
-    let middle = 0.5 * (eye.w + toward.w);
+    let point = eye.xyz + toward.xyz * (0.5 * (eye.w + toward.w));
+    let beams = beam_axis_volumes((1u << count) - 1u, eye.xyz, point);
+    let to = point - eye.xyz;
+    let distance = length(to);
+    let dir = to / max(distance, 1e-4);
     var depth = 0.0;
     for (var i = 0u; i < count; i += 1u) {{
-        depth += fog_volume_path(frame.fog_volumes.volumes[i], eye.xyz, toward.xyz, middle).depth;
+        depth += fog_volume_path(frame.fog_volumes.volumes[i], eye.xyz, dir, distance).depth;
     }}
     return vec4<f32>(beams.x, depth, 0.0, 0.0);
 }}
@@ -815,6 +841,128 @@ fn evaluate_volumes(eye: vec4<f32>, toward: vec4<f32>) -> vec4<f32> {{
             assert!(reached > 16, "set {set}: only {reached} rays reach a volume");
         }
         assert_eq!(differ, 0, "rays whose depth differs");
+    }
+
+    /// M6 V17b: the hull's rings take a beam's fog volumes along its length closely enough. Down a 4 m beam, at 256
+    /// points, the value a pixel takes (each ring's depth and density at its middle on the axis, linear between rings)
+    /// against the point's own walk (`fog_volume_path`'s depth to the bit at that point, and the volumes' density
+    /// there): a box whose top face crosses the beam 3.2 m down, between two rings, from an eye outside it and one
+    /// inside, and a 1 m ball wholly between the beam's ends, which both ends miss. The shader's 8 segments keep every
+    /// gap inside its bound; 4 and 2 segments, the same walk with fewer rings, break at least one, so the bounds hold
+    /// the rings' count and not only that a blend lies between its two ends.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_rings_take_a_beams_volumes_within_a_segment() {
+        use crate::fog::GpuFogVolume;
+        use crate::gpu_types::FrameUniforms;
+        use crate::shaders::{Program, ShaderSources, evaluate_on_gpu};
+
+        const SEGMENTS: &str = "const BEAM_SEGMENTS: u32 = 8u;";
+        const STEPS: usize = 256;
+        let source = ShaderSources::compiled_in()
+            .program(Program::Beams)
+            .replace("override BEAM_VOLUMES: u32 = 0u;", "override BEAM_VOLUMES: u32 = 2u;");
+        assert!(source.contains(SEGMENTS), "the shader's segments are 8");
+        let apex = [0.0, 6.0, 0.0, 4.0];
+        let down = [0.0, -1.0, 0.0];
+        // Each case's bounds on the gap from the point's own value: depth, then density, a share of the densest.
+        let cases = [
+            // A box from y -2.8 to 2.8, its top face 3.2 m down the beam, between two rings, soft over half a metre.
+            (
+                "box, eye outside",
+                [0.0, 0.0, 0.0, 0.08],
+                [10.0, 2.8, 10.0, 0.5],
+                1.0,
+                [8.0, 4.0, 5.0],
+                [0.03, 0.27],
+            ),
+            (
+                "box, eye inside",
+                [0.0, 0.0, 0.0, 0.08],
+                [10.0, 2.8, 10.0, 0.5],
+                1.0,
+                [0.5, 1.0, 0.5],
+                [0.015, 0.27],
+            ),
+            // A ball of 1 m about the beam's middle, soft over 0.3 m.
+            (
+                "ball between the ends",
+                [0.0, 4.0, 0.0, 0.08],
+                [1.0, 1.0, 1.0, 0.3],
+                0.0,
+                [8.0, 4.0, 5.0],
+                [0.012, 0.45],
+            ),
+        ];
+        for segments in [8_u32, 4, 2] {
+            let program = source.replace(SEGMENTS, &format!("const BEAM_SEGMENTS: u32 = {segments}u;"));
+            let wgsl = format!(
+                "{program}
+fn evaluate_rings(eye: vec4<f32>, beam: vec4<f32>, at: vec4<f32>) -> vec4<f32> {{
+    let named = (1u << frame.fog_volumes.count.x) - 1u;
+    let segments = f32(BEAM_SEGMENTS);
+    let ring = min(floor(at.w * segments), segments - 1.0);
+    let near = beam_axis_volumes(named, eye.xyz, beam.xyz + at.xyz * (ring / segments * beam.w));
+    let far = beam_axis_volumes(named, eye.xyz, beam.xyz + at.xyz * ((ring + 1.0) / segments * beam.w));
+    let taken = mix(near, far, at.w * segments - ring);
+    let own = beam_axis_volumes(named, eye.xyz, beam.xyz + at.xyz * (at.w * beam.w));
+    return vec4<f32>(taken, own);
+}}
+"
+            );
+            let mut broken = Vec::new();
+            for (name, center, extents, box_shape, eye, bound) in cases {
+                let mut volumes = GpuFogVolumes::default();
+                volumes.count[0] = 1;
+                volumes.volumes[0] = GpuFogVolume {
+                    center,
+                    extents,
+                    color: [0.6, 0.7, 0.8, 0.0],
+                    turn: [1.0, 0.0, box_shape, 0.0],
+                };
+                let frame = <FrameUniforms as Zeroable>::zeroed().with_fog_volumes(volumes);
+                let mut inputs = Vec::new();
+                for step in 0..=STEPS {
+                    inputs.push([eye[0], eye[1], eye[2], 0.0]);
+                    inputs.push(apex);
+                    inputs.push([down[0], down[1], down[2], step as f32 / STEPS as f32]);
+                }
+                let results = evaluate_on_gpu(
+                    &wgsl,
+                    Some(bytemuck::bytes_of(&frame)),
+                    "evaluate_rings(evaluate_inputs[id.x - id.x % 3u], evaluate_inputs[id.x - id.x % 3u + 1u], \
+                     evaluate_inputs[id.x - id.x % 3u + 2u])",
+                    &inputs,
+                );
+                let points: Vec<[f32; 4]> = results.iter().step_by(3).copied().collect();
+                let densest = points.iter().map(|p| p[3]).fold(0.0_f32, f32::max);
+                assert!(densest > 0.05, "{name}: the beam meets the volume ({densest})");
+                if name.starts_with("ball") {
+                    assert!(points[0][3] == 0.0 && points[STEPS][3] == 0.0, "{name}: both ends miss it");
+                }
+                let gap = |value: usize| {
+                    points.iter().map(|p| (p[value] - p[2 + value]).abs()).fold(0.0_f32, f32::max)
+                };
+                let (depth, density) = (gap(0), gap(1) / densest);
+                eprintln!(
+                    "{segments} segments, {name}: largest gap, depth {depth} m, density {density} of the densest"
+                );
+                if depth > bound[0] || density > bound[1] {
+                    broken.push(format!(
+                        "{name}: depth {depth} (bound {}), density {density} (bound {})",
+                        bound[0], bound[1]
+                    ));
+                }
+            }
+            if segments == 8 {
+                assert!(broken.is_empty(), "8 segments: {broken:?}");
+            } else {
+                assert!(
+                    !broken.is_empty(),
+                    "{segments} segments meet every bound, so the bounds don't hold the count"
+                );
+            }
+        }
     }
 
     fn wide_view() -> Frustum {

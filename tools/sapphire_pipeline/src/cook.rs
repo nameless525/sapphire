@@ -3633,6 +3633,9 @@ fn asset_key(
         }
         Part::Water(body) => assets.zones[path].water_recipe(*body, cook).map_err(zone_error(path))?,
         Part::Shelter(cell) => assets.zones[path].shelter_recipe(*cell, cook),
+        // The document selects the mesh. Its cooked geometry, materials and maps are dependencies,
+        // so edits to placement rules or trunks leave the atlas and its split levels alone.
+        Part::Impostor { mesh, .. } | Part::ImpostorLevel { mesh, .. } => blake3::hash(&mesh.to_bytes()),
         Part::Terrain(cell) => {
             assets.zones[path].terrain().expect("only a zone with terrain plans tiles").recipe(*cell)
         }

@@ -2740,6 +2740,21 @@ fn only_the_foliage_or_the_colliders_recook_a_zones_sets() {
         .map(|cell| cell.scatter)
         .collect::<Vec<_>>();
     assert!(named.contains(&scatter_id(3, 0)), "and it names its set");
+
+    // The atlas follows the shape of the oak, independent of where the wood grows.
+    tree.write("plants/oak.glb", &piece_glb(2.0));
+    let taller = tree.cook();
+    assert_eq!(by_id(&taller, set).status, CookStatus::UpToDate, "the oaks stand in the same places");
+    let oak = sapphire_zone::foliage::ImpostorAtlas::of(FOLIAGE, "oak");
+    for texture in [oak.albedo, oak.surface] {
+        for id in [texture, TextureLevel::id(texture, 0)] {
+            let before = by_id(&report, id);
+            let after = by_id(&taller, id);
+            assert_eq!(before.status, CookStatus::UpToDate, "a wider wood, {id}");
+            assert_eq!(after.status, CookStatus::Cooked, "a taller oak, {id}");
+            assert_ne!(before.output_hash, after.output_hash, "a taller oak changes {id}");
+        }
+    }
 }
 
 /// The tile of strokes [`stroked_grove`] names for cell (0, 0).

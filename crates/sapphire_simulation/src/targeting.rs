@@ -257,9 +257,9 @@ impl SoftLock {
     }
 }
 
-/// Room for one actor's candidates, so choosing allocates nothing: the pool's size bounds it.
+/// Scratch for soft locks and then brains. One candidate per actor fits the pool's size.
 #[derive(Resource, Debug)]
-pub(crate) struct LockCandidates(Vec<TargetCandidate>);
+pub(crate) struct LockCandidates(pub(crate) Vec<TargetCandidate>);
 
 impl LockCandidates {
     pub(crate) fn with_capacity(capacity: usize) -> Self {

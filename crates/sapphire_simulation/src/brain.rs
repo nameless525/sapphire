@@ -102,6 +102,7 @@ use crate::party::Party;
 use crate::patrol::{PatrolWalk, Patrols};
 use crate::resolve::Fighter;
 use crate::simulation::SimRng;
+use crate::targeting::{LockCandidates, TargetCandidate};
 
 /// Under this many metres across the ground, two roots give no direction: it stands where it is.
 const MIN_SEPARATION: f32 = 1e-4;
@@ -653,25 +654,21 @@ fn ground_distance(from: Vec3, to: Vec3) -> f32 {
 
 /// The foe a brain should have: see the [module docs](self#who-it-fights). `None` when there's nobody.
 /// Reads no angle and draws nothing, and the lower ID takes a tie. Only someone `in_sight` can be it.
-#[allow(clippy::too_many_arguments, reason = "each is one thing the choice reads")]
 fn choose_foe(
     actor: ActorId,
     position: Vec3,
-    faction: Faction,
     current: Option<ActorId>,
-    table: &ActorTable,
-    party: &Party,
-    bodies: &Query<'_, '_, (&ActorTransform, &MoveRunner, &MoveOutput, &Fighter)>,
+    candidates: &[TargetCandidate],
     in_sight: impl Fn(Vec3, f32) -> bool,
 ) -> Option<ActorId> {
     let mut best: Option<(f32, ActorId)> = None;
-    for (id, entity) in table.iter() {
-        let Ok((transform, _, _, fighter)) = bodies.get(entity) else { continue };
-        if id == actor || !can_fight(id, fighter, faction, party) {
+    for &TargetCandidate { id, position: there } in candidates {
+        // Faction::NONE can fight everyone, including others with no faction.
+        if id == actor {
             continue;
         }
-        let metres = ground_distance(position, transform.position);
-        if !transform.position.is_finite() || !metres.is_finite() || !in_sight(transform.position, metres) {
+        let metres = ground_distance(position, there);
+        if !there.is_finite() || !metres.is_finite() || !in_sight(there, metres) {
             continue;
         }
         let score = if current == Some(id) { metres - STAY_ON_FOE } else { metres };
@@ -712,6 +709,7 @@ pub(crate) fn think(
     patrols: Res<'_, Patrols>,
     legacy: Option<Res<'_, crate::simulation::LegacyTiming>>,
     mut crowd: ResMut<'_, Crowd>,
+    mut candidates: ResMut<'_, LockCandidates>,
     mut navigation: Option<ResMut<'_, SimNavigation>>,
     mut minds: Query<
         '_,
@@ -743,6 +741,10 @@ pub(crate) fn think(
         }
     }
 
+    // Brains change neither bodies nor party membership. Consecutive choices for a faction
+    // share its list in ID order, but each brain checks its own position, sight and current foe.
+    let candidates = &mut candidates.0;
+    let mut listed = None;
     for (id, entity) in table.iter() {
         let Ok((mut brain, mut ring, mut controls, mut aim, mut controller, clock, mut path)) =
             minds.get_mut(entity)
@@ -775,6 +777,26 @@ pub(crate) fn think(
         });
         let free = matches!(brain.state, BrainState::Pacing | BrainState::Resting { .. });
         let position = transform.position;
+        let mut choose = |current, watch: Option<&BrainWatch>| {
+            if listed != Some(faction) {
+                candidates.clear();
+                for (other, entity) in table.iter() {
+                    let Ok((there, _, _, fighter)) = bodies.get(entity) else { continue };
+                    if can_fight(other, fighter, faction, &party) {
+                        candidates.push(TargetCandidate { id: other, position: there.position });
+                    }
+                }
+                listed = Some(faction);
+            }
+            choose_foe(id, position, current, candidates, |foe, metres| {
+                watch.is_none_or(|watch| {
+                    metres <= watch.sight
+                        && navigation
+                            .as_deref()
+                            .is_none_or(|nav| nav.navigation().line(position, foe) != Some(false))
+                })
+            })
+        };
         if let (Some(watch), true) = (def.watch.as_ref(), brain.patrol.is_some()) {
             // On patrol it has one foe at a time, whom it notices and may lose.
             let foe_at =
@@ -786,20 +808,14 @@ pub(crate) fn think(
                 path.0.clear();
             }
             if !fighter.is_defeated() && brain.target.is_none() && brain.state == BrainState::Watching {
-                let walks = navigation.as_deref().map(SimNavigation::navigation);
-                let in_sight = |foe: Vec3, metres: f32| {
-                    metres <= watch.sight
-                        && walks.is_none_or(|walks| walks.line(position, foe) != Some(false))
-                };
-                brain.target = choose_foe(id, position, faction, None, &table, &party, &bodies, in_sight);
+                brain.target = choose(None, Some(watch));
                 if brain.target.is_some() {
                     path.0.clear();
                 }
             }
         } else if !fighter.is_defeated()
             && (!foe_is_there || free)
-            && let Some(foe) =
-                choose_foe(id, position, faction, brain.target, &table, &party, &bodies, |_, _| true)
+            && let Some(foe) = choose(brain.target, None)
         {
             brain.target = Some(foe);
         }
@@ -904,6 +920,28 @@ mod numeric_tests {
         assert!(sim.give_brain(watcher));
         sim.step(&TickActions::NEUTRAL);
         assert_eq!(sim.actor(watcher).unwrap().brain.target(), Some(near));
+    }
+
+    #[test]
+    fn each_brain_picks_its_own_nearest_foe_as_sides_change() {
+        use crate::{ActorSpawn, Simulation, TickActions, fixtures};
+        let mut sim = Simulation::new(Default::default());
+        let doc = fixtures::slice();
+        let set = sim.add_move_set(doc.compile().unwrap());
+        sim.add_enemy(set, fixtures::enemy().compile(&doc).unwrap().mind).unwrap();
+        let (a, b) = (Faction::new(1).unwrap(), Faction::new(2).unwrap());
+        let sides = [(Faction::NONE, 0.0), (Faction::NONE, 0.1), (a, 2.0), (a, 2.1), (b, 3.0), (b, 3.1)];
+        let actors = sides.map(|(faction, x)| {
+            let spawn =
+                ActorSpawn { moves: Some(set), faction, position: Vec3::X * x, ..ActorSpawn::default() };
+            let id = sim.spawn(spawn).unwrap();
+            assert!(sim.give_brain(id));
+            id
+        });
+        sim.step(&TickActions::NEUTRAL);
+        for (id, foe) in actors.into_iter().zip([1, 0, 4, 4, 3, 3]) {
+            assert_eq!(sim.actor(id).unwrap().brain.target(), Some(actors[foe]), "{id:?}");
+        }
     }
 
     #[test]

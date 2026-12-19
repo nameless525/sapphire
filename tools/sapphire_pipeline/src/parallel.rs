@@ -1,4 +1,4 @@
-//! Ordered work shared by the probe baker and benchmark source generation.
+//! Run independent work on a bounded number of threads and collect in input order.
 
 /// `f` over `0..count` on up to `threads` threads, in index order whatever their number.
 pub(crate) fn parallel_map<T: Send>(threads: usize, count: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
@@ -13,16 +13,19 @@ pub(crate) fn parallel_map<T: Send>(threads: usize, count: usize, f: impl Fn(usi
     let runs = std::sync::Mutex::new(out.chunks_mut(chunk).enumerate());
     // Release the lock before calling `f`. Each run owns disjoint output slots.
     let next = || runs.lock().expect("only advances the chunk iterator").next();
+    // Use the calling thread for one share.
     std::thread::scope(|scope| {
-        for _ in 0..count.div_ceil(share) {
-            scope.spawn(|| {
-                while let Some((part, slots)) = next() {
-                    for (offset, slot) in slots.iter_mut().enumerate() {
-                        *slot = Some(f(part * chunk + offset));
-                    }
+        let run = || {
+            while let Some((part, slots)) = next() {
+                for (offset, slot) in slots.iter_mut().enumerate() {
+                    *slot = Some(f(part * chunk + offset));
                 }
-            });
+            }
+        };
+        for _ in 1..count.div_ceil(share) {
+            scope.spawn(run);
         }
+        run();
     });
     out.into_iter().map(|value| value.expect("every slot was filled")).collect()
 }

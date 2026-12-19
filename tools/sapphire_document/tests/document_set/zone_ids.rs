@@ -1,8 +1,6 @@
 //! A zone's IDs (M6 T8a): what a migration writes, what a path calls a placement, and what a version 1 zone
 //! refuses so its IDs, its entries' places, can't shift under a selection.
 
-mod support;
-
 use std::sync::Arc;
 
 use sapphire_document::zone::{self, add_entry, migrate, version_of};
@@ -10,7 +8,8 @@ use sapphire_document::{
     Document, DocumentSet, Kind, Outcome, PropertyPath, edit_with_colliders, kinds, registry_of, walk,
 };
 use sapphire_zone::{IdList, Placement, ZoneDocument};
-use support::read;
+
+use crate::support::read;
 
 /// A version 1 zone with what a migration must keep: comments, a placement of one line and one of several, one
 /// written with its type's name, one that writes an ID of its own (which version 1 reads past), strings holding

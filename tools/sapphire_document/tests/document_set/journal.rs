@@ -3,8 +3,6 @@
 //! moved on, through the rebase. Nothing here writes a source. A binary document's bytes (M6 T13a) are kept whole
 //! beside its entry, and come back as they stood, or as a conflict settled whole.
 
-mod support;
-
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,7 +20,8 @@ use sapphire_document::{
     registry_of,
 };
 use sapphire_moves::MoveSetDocument;
-use support::{read, tile};
+
+use crate::support::{self, read, tile};
 
 const PLAYER: &str = "content/combat/player/player.moves.ron";
 

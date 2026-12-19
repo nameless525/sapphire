@@ -311,32 +311,53 @@ fn parallel_encoding_reports_the_first_error_in_asset_order() {
     }
 }
 
+fn worker_input(asset: &CookedAsset, codec: Codec) -> Packing<'_> {
+    let kind = kind(&asset.output).unwrap();
+    Packing {
+        asset,
+        kind,
+        codec,
+        key: CacheKey::packed(&asset.output_hash, kind, PACKER, codec, ZSTD_LEVEL),
+        pipeline_keys: Vec::new(),
+    }
+}
+
+#[test]
+fn only_a_dominant_zstd_job_takes_the_worker_budget_before_the_rest() {
+    let scratch = Scratch::new("pack_worker_budget");
+    let report = scratch.cook(Cook::Desktop);
+    let packing: Vec<_> = report.assets.iter().map(|asset| worker_input(asset, Codec::Zstd)).collect();
+    // Of 6 MiB, the middle job exceeds 1.5 workers' shares with four workers, but not two.
+    for (item, mib) in packing.iter().zip([1u64, 4, 1]) {
+        fs::File::create(&item.asset.output).unwrap().set_len(mib << 20).unwrap();
+    }
+    for (workers, budgets) in [(1, [1, 1, 1]), (2, [1, 1, 1]), (4, [1, 4, 1])] {
+        let started = AtomicUsize::new(0);
+        let results = encode_jobs_with(&packing, &[0, 1, 2], workers, |job, budget| {
+            assert_eq!(budget, budgets[job]);
+            if started.fetch_add(1, Ordering::Relaxed) == 0 && workers == 4 {
+                assert_eq!(job, 1);
+            }
+            Err(PackError::Changed { path: packing[job].asset.output.clone() })
+        });
+        assert_eq!(started.into_inner(), 3);
+        for (item, result) in packing.iter().zip(results) {
+            assert!(matches!(result.unwrap(), Err(PackError::Changed { path }) if path == item.asset.output));
+        }
+    }
+}
+
 #[test]
 fn worker_results_keep_asset_order_when_a_later_failure_finishes_first() {
     let scratch = Scratch::new("pack_worker_order");
     let report = scratch.cook(Cook::Desktop);
     let mut assets: Vec<_> = report.assets.iter().take(2).collect();
     assets.sort_by_key(|asset| asset.id);
-    let packing: Vec<_> = assets
-        .iter()
-        .map(|&asset| Packing {
-            asset,
-            kind: kind(&asset.output).unwrap(),
-            codec: Codec::None,
-            key: CacheKey::packed(
-                &asset.output_hash,
-                kind(&asset.output).unwrap(),
-                PACKER,
-                Codec::None,
-                ZSTD_LEVEL,
-            ),
-            pipeline_keys: Vec::new(),
-        })
-        .collect();
+    let packing: Vec<_> = assets.iter().map(|&asset| worker_input(asset, Codec::None)).collect();
     let (sent, received) = std::sync::mpsc::channel();
     let received = std::sync::Mutex::new(received);
     let completion = std::sync::Mutex::new(Vec::new());
-    let results = encode_jobs_with(&packing, &[0, 1], 2, |job| {
+    let results = encode_jobs_with(&packing, &[0, 1], 2, |job, _| {
         if job == 0 {
             received.lock().unwrap().recv_timeout(std::time::Duration::from_secs(1)).unwrap();
             completion.lock().unwrap().push(job);

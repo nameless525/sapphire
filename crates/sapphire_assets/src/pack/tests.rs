@@ -114,6 +114,29 @@ fn any_block_decodes_on_its_own() {
 }
 
 #[test]
+fn splitting_a_zstd_asset_between_workers_preserves_every_block() {
+    let mut bytes = data(16 * BLOCK_SIZE + 313, 31, true);
+    bytes[BLOCK_SIZE..2 * BLOCK_SIZE].copy_from_slice(&data(BLOCK_SIZE, 22, false));
+    let sample = Sample { id: id(1), codec: Codec::Zstd, bytes, dependencies: vec![id(3), id(2), id(3)] };
+    let expected = encode(&sample);
+    assert_eq!(expected.blocks[0].codec, Codec::Zstd);
+    assert_eq!(expected.blocks[1].codec, Codec::None);
+    for workers in [2, 3, 4] {
+        let actual = PackAsset::encode_on(
+            sample.id,
+            AssetKind::Mesh,
+            sample.codec,
+            &sample.bytes,
+            sample.dependencies.clone(),
+            ZSTD_LEVEL,
+            workers,
+        )
+        .unwrap();
+        assert!(actual == expected, "same encoding with {workers} workers");
+    }
+}
+
+#[test]
 fn packing_is_deterministic() {
     let mut reversed: Vec<PackAsset> = samples().iter().map(encode).collect();
     reversed.reverse();

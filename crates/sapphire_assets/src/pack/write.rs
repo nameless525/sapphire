@@ -106,8 +106,23 @@ impl PackAsset {
         kind: AssetKind,
         codec: Codec,
         bytes: &[u8],
+        dependencies: Vec<AssetId>,
+        zstd_level: i32,
+    ) -> Result<Self, PackError> {
+        Self::encode_on(id, kind, codec, bytes, dependencies, zstd_level, 1)
+    }
+
+    /// [`Self::encode`] with up to four threads from the cooker's `workers` budget for a zstd asset
+    /// of at least 16 blocks. A budget of zero or one always runs on the calling thread.
+    /// Each block is a separate frame, so the cuts between workers change no compressed byte.
+    pub fn encode_on(
+        id: AssetId,
+        kind: AssetKind,
+        codec: Codec,
+        bytes: &[u8],
         mut dependencies: Vec<AssetId>,
         zstd_level: i32,
+        workers: usize,
     ) -> Result<Self, PackError> {
         if bytes.is_empty() || bytes.len() as u64 > MAX_ASSET_SIZE {
             return Err(PackError::Invalid { id, reason: "it is empty or larger than 1 GiB" });
@@ -117,6 +132,44 @@ impl PackAsset {
         if dependencies.contains(&id) {
             return Err(PackError::Invalid { id, reason: "it depends on itself" });
         }
+        let count = bytes.len().div_ceil(BLOCK_SIZE);
+        let blocks = if workers <= 1 || codec != Codec::Zstd || count < 16 {
+            Self::encode_blocks(id, codec, bytes, zstd_level)?
+        } else {
+            // One compressor per run, one shared source buffer. Join in block order, including
+            // on failure, as a serial encoder reports the first block it couldn't compress.
+            let run = count.div_ceil(workers.min(4)) * BLOCK_SIZE;
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = bytes
+                    .chunks(run)
+                    .map(|slice| scope.spawn(move || Self::encode_blocks(id, codec, slice, zstd_level)))
+                    .collect();
+                let mut blocks = Vec::with_capacity(count);
+                for handle in handles {
+                    blocks.extend(handle.join().expect("a pack encoding worker panicked")?);
+                }
+                Ok::<_, PackError>(blocks)
+            })?
+        };
+        Ok(Self {
+            id,
+            kind,
+            codec,
+            dependencies,
+            size: bytes.len() as u64,
+            hash: *blake3::hash(bytes).as_bytes(),
+            blocks,
+            pipeline_keys: Vec::new(),
+            name: None,
+        })
+    }
+
+    fn encode_blocks(
+        id: AssetId,
+        codec: Codec,
+        bytes: &[u8],
+        zstd_level: i32,
+    ) -> Result<Vec<StoredBlock>, PackError> {
         let encode_error = |reason: String| PackError::Encode { id, codec, reason };
         let mut zstd = match codec {
             Codec::Zstd => {
@@ -140,17 +193,7 @@ impl PackAsset {
             };
             blocks.push(StoredBlock { codec, hash: *blake3::hash(&bytes).as_bytes(), bytes });
         }
-        Ok(Self {
-            id,
-            kind,
-            codec,
-            dependencies,
-            size: bytes.len() as u64,
-            hash: *blake3::hash(bytes).as_bytes(),
-            blocks,
-            pipeline_keys: Vec::new(),
-            name: None,
-        })
+        Ok(blocks)
     }
 
     /// Bytes its blocks take in a pack, without alignment padding.

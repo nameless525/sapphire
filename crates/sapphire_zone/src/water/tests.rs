@@ -270,6 +270,15 @@ fn the_floor_is_asked_once_for_each_height_over_a_point() {
     assert_eq!(answers(&volumes, &asked, [5.0, 1.5, 5.0]).1, 1);
 }
 
+#[test]
+fn empty_shapes_have_no_column_even_if_a_caller_kept_the_old_bounds() {
+    let lake = WaterShape::Lake { outline: Vec::new(), height: 0.0 };
+    let river = WaterShape::River { points: Vec::new() };
+    for shape in [lake, river] {
+        assert!(shape.water_column_in_bounds(0.0, 0.0).is_none());
+    }
+}
+
 /// A point that isn't a number is in no water, and asks no floor, wherever the bodies are.
 #[test]
 fn a_point_that_isnt_a_number_is_in_no_water() {

@@ -279,6 +279,13 @@ impl WaterShape {
         if !(min[0] <= x && x <= max[0] && min[1] <= z && z <= max[1]) {
             return None;
         }
+        self.water_column_in_bounds(x, z)
+    }
+
+    /// As [`Self::water_column`] for repeated queries. The caller must first check that `(x, z)` lies
+    /// inside this shape's current [`Self::bounds`], inclusive. Outside, even the sea would answer.
+    #[must_use]
+    pub fn water_column_in_bounds(&self, x: f32, z: f32) -> Option<WaterColumn> {
         match self {
             Self::Lake { outline, height } => {
                 inside(outline.len(), |index| outline[index], x, z).then_some(WaterColumn::still(*height))
@@ -917,13 +924,7 @@ impl WaterVolume for CookedWaterVolume {
         if !(min_x <= x && x <= max_x && min_z <= z && z <= max_z) {
             return None;
         }
-        match &self.shape {
-            WaterShape::Lake { outline, height } => {
-                inside(outline.len(), |index| outline[index], x, z).then_some(WaterColumn::still(*height))
-            }
-            WaterShape::River { points } => river_column(points.len(), |index| points[index], x, z),
-            WaterShape::Ocean { height } => Some(WaterColumn::still(*height)),
-        }
+        self.shape.water_column_in_bounds(x, z)
     }
 
     fn kind(&self) -> WaterKind {
@@ -1032,23 +1033,26 @@ fn crossing(p: [f32; 2], q: [f32; 2], a: [f32; 2], b: [f32; 2]) -> Option<f32> {
     ((0.0..=1.0 + 1e-4).contains(&t) && (0.0..=1.0).contains(&u)).then_some(t)
 }
 
+/// Where the line at `z` crosses a lake's outline, in outline order. A sample is inside when an odd
+/// number of crossings lie strictly to its right, just as for [`WaterShape::column`].
+pub fn lake_crossings(outline: &[[f32; 2]], z: f32) -> impl Iterator<Item = f32> {
+    crossings(outline.len(), |index| outline[index], z)
+}
+
 /// Whether `(x, z)` lies inside a polygon, by the crossings of a ray toward +X: an odd count is inside. A point
 /// on an edge may count either way, the same way every time.
 pub(crate) fn inside(count: usize, point: impl Fn(usize) -> [f32; 2], x: f32, z: f32) -> bool {
-    let mut odd = false;
-    let mut previous = point(count - 1);
-    for index in 0..count {
+    crossings(count, point, z).fold(false, |odd, crossing| odd ^ (x < crossing))
+}
+
+fn crossings(count: usize, point: impl Fn(usize) -> [f32; 2], z: f32) -> impl Iterator<Item = f32> {
+    let mut last = if count == 0 { [0.0; 2] } else { point(count - 1) };
+    (0..count).filter_map(move |index| {
         let next = point(index);
-        if (previous[1] > z) != (next[1] > z) {
-            let crossing =
-                previous[0] + (z - previous[1]) * (next[0] - previous[0]) / (next[1] - previous[1]);
-            if x < crossing {
-                odd = !odd;
-            }
-        }
-        previous = next;
-    }
-    odd
+        let previous = std::mem::replace(&mut last, next);
+        ((previous[1] > z) != (next[1] > z))
+            .then(|| previous[0] + (z - previous[1]) * (next[0] - previous[0]) / (next[1] - previous[1]))
+    })
 }
 
 /// The surface and current over `(x, z)` from the river's stretch nearest it whose banks hold it, the first such
@@ -1059,6 +1063,9 @@ pub(crate) fn inside(count: usize, point: impl Fn(usize) -> [f32; 2], x: f32, z:
 /// too; past any other end, where a stretch's surface stands level at its end's height, it stands on its floor, as
 /// along any other stretch.
 fn river_column(count: usize, point: impl Fn(usize) -> RiverPoint, x: f32, z: f32) -> Option<WaterColumn> {
+    if count < 2 {
+        return None;
+    }
     // The nearest stretch's distance, its column, and the point it runs to.
     let mut best: Option<(f32, WaterColumn, usize)> = None;
     let mut from = point(0);

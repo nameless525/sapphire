@@ -204,7 +204,7 @@ impl Interval {
 /// Orthographic depth ranges along the chest's local axes. A point must lie inside all
 /// three projections to belong to the garment envelope.
 ///
-/// An axis's cells are kept by tiles, each rastered for the refit it was last rastered for. Where the
+/// An axis's cells are kept by tiles, each valid only for the current garment pose. Where the
 /// strands read an axis in the same update it refits in, it rasters as it refits the tiles read since
 /// it last did, and any other when one of its cells is first read, from the triangles whose bounds
 /// reach it, so only the tiles read are rastered. Where they read it on a later tick of the interval,
@@ -223,7 +223,7 @@ struct Garment {
     vertices: Vec<Vec3>,
     /// Per axis, each cell's depth range.
     grids: [Vec<Interval>; 3],
-    /// One bit per tile in each row. The first mask tracks rastered tiles this refit,
+    /// One bit per tile in each row. The first mask tracks tiles rastered for this pose,
     /// the second those read by the strands and worth rastering on the next refit.
     tiles: [[u16; TILES]; 3],
     read: [[u16; TILES]; 3],
@@ -354,7 +354,10 @@ impl Garment {
 
     /// Poses the envelope at `vertices`, which its axes are then refit from, and bounds it.
     fn bound(&mut self, vertices: &[Vec3]) {
+        // A change of interval can bring a starved strand due before an axis refits.
+        // Its reads must raster the new pose, even on tiles ready for the previous one.
         self.posed = [true; 3];
+        self.tiles = [[0; TILES]; 3];
         self.vertices.copy_from_slice(vertices);
         self.min = vertices.iter().copied().fold(Vec3::splat(f32::INFINITY), Vec3::min);
         self.max = vertices.iter().copied().fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
@@ -374,10 +377,8 @@ impl Garment {
         }
     }
 
-    /// A fractional draw can query a cut's garment before every axis is scheduled.
-    /// Let those reads raster the new pose lazily, preserving the scheduled whole refit.
-    fn invalidate(&mut self) {
-        self.tiles = [[0; TILES]; 3];
+    /// Reads before a cut or reload no longer predict which tiles a strand will need.
+    fn forget_reads(&mut self) {
         self.read = [[0; TILES]; 3];
     }
 
@@ -425,8 +426,7 @@ impl Garment {
         tiles[axis][ys.0..=ys.1].fill(row);
     }
 
-    /// The depth range of cell `x`, `y` across `axis`, its tile rastered if it hasn't been since the
-    /// axis refit.
+    /// The depth range of cell `x`, `y` across `axis`, rastering its tile if needed for this pose.
     fn cell(&mut self, axis: usize, x: usize, y: usize) -> Interval {
         let row = y / TILE;
         let bit = 1 << (x / TILE);
@@ -1366,8 +1366,8 @@ impl Clearance {
         // This one's garment has no envelope yet, so its next update begins an interval (or, settled by
         // solving, solves every part), the garment's motion measured from where the old one last posed it.
         self.last = None;
-        self.garment.invalidate();
-        self.ahead_garment.invalidate();
+        self.garment.forget_reads();
+        self.ahead_garment.forget_reads();
         self.posed_shirt.copy_from_slice(&old.posed_shirt);
         self.posed_limbs.copy_from_slice(&old.posed_limbs);
         for (new, old) in self.strands.iter_mut().zip(&old.strands) {
@@ -1817,8 +1817,8 @@ impl Clearance {
             underarm.solve(pose, chest_from_model, &self.shirt, &mut self.posed_shirt, elapsed);
         }
         if !self.has_history {
-            self.garment.invalidate();
-            self.ahead_garment.invalidate();
+            self.garment.forget_reads();
+            self.ahead_garment.forget_reads();
         }
         self.garment.bound(&self.posed_shirt);
         if forecast > 0.0 {
@@ -2403,6 +2403,12 @@ mod tests {
             assert!(next.has_history);
             next.garment.bound(&triangle.map(|p| p + Vec3::Z * 0.03));
             assert_eq!(next.garment.cell(2, mid, mid).lo, 0.03);
+
+            // An interval change can force a starved strand before the last axis is due.
+            next.garment.bound(&triangle.map(|p| p + Vec3::Z * 0.06));
+            next.garment.refit_axis(0, false);
+            next.garment.refit_axis(1, false);
+            assert_eq!(next.garment.cell(2, mid, mid).lo, 0.06);
         }
     }
 
@@ -2458,7 +2464,7 @@ mod tests {
             // On first entry and a later cut, axis 2 is still pending at the fractional draw.
             let entry = pose == 0 || pose == 3;
             if entry {
-                garment.invalidate();
+                garment.forget_reads();
             }
             garment.bound(&vertices);
             for axis in 0..3 {

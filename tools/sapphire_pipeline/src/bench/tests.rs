@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use super::*;
 use crate::test_util::TempDir;
@@ -6,6 +7,21 @@ use crate::test_util::TempDir;
 /// The repository's `bench/`.
 fn bench_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench")
+}
+
+/// Share a complete desktop tree only among concurrent readers. The last reader drops its
+/// scratch directory. Tests that regenerate, compare runs or modify a tree own theirs.
+fn read_only_tree(preset: Preset) -> Arc<TempDir> {
+    static TREES: [Mutex<Weak<TempDir>>; Preset::ALL.len()] =
+        [const { Mutex::new(Weak::new()) }; Preset::ALL.len()];
+    let mut held = TREES[preset as usize].lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(dir) = held.upgrade() {
+        return dir;
+    }
+    let dir = Arc::new(TempDir::new(&format!("bench_{preset}")));
+    generate(&bench_dir(), preset, Cook::Desktop, dir.path()).unwrap();
+    *held = Arc::downgrade(&dir);
+    dir
 }
 
 /// Every file under `dir` in portable name order. Keep its native path for reading on demand.
@@ -100,8 +116,7 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("trees/conifer", "c8759cc52dc43015ea04e65ad94ea8fed885c0bc52dfa088d097a3ff301cd4b7"),
         ("trees/willow", "ed9ae508e9b0405e741bb2a155299099d3e41f659e9e96071403166716f1478d"),
     ];
-    let dir = TempDir::new("bench_pinned");
-    generate(&bench_dir(), Preset::Ci, Cook::Desktop, dir.path()).unwrap();
+    let dir = read_only_tree(Preset::Ci);
     let mut folders: BTreeMap<String, blake3::Hasher> = BTreeMap::new();
     for (path, file) in tree(dir.path()) {
         let bytes = fs::read(file).unwrap();
@@ -148,7 +163,6 @@ fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
              2395cdc9227035e006367fc98d2ea5059c36745a5ef0f6be588b39515aa6b7a2",
         ),
     ];
-    let dir = TempDir::new("bench_nature");
     let mut found = Vec::new();
     for &(preset, _) in PINNED {
         let mut hasher = blake3::Hasher::new();
@@ -157,10 +171,9 @@ fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
             hasher.update(&(source.bytes.len() as u64).to_le_bytes());
             hasher.update(&source.bytes);
         }
-        let out = dir.path().join(preset.name());
-        generate(&bench_dir(), preset, Cook::Desktop, &out).unwrap();
+        let dir = read_only_tree(preset);
         let mut written = blake3::Hasher::new();
-        for (path, file) in tree(&out).into_iter().filter(|(path, _)| path.starts_with("nature/")) {
+        for (path, file) in tree(dir.path()).into_iter().filter(|(path, _)| path.starts_with("nature/")) {
             let bytes = fs::read(file).unwrap();
             written.update(path.as_bytes());
             written.update(&(bytes.len() as u64).to_le_bytes());
@@ -175,22 +188,21 @@ fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
 
 #[test]
 fn a_preset_scales_the_district_and_the_cast() {
-    let dir = TempDir::new("bench_presets");
     // The district's sets plus five grounds and a path in the nature zone, and the cast plus the common meshes
     // (four trees at three ages, seventeen cover variants, 32 × 20 terrain cells,
     // four floaters and the far ring's pieces).
     let common = 12 + 17 + 32 * 20 + 4 + nature::ring::pieces().len();
     let inventory = |preset: Preset, sets: usize, vrms: usize, models: usize| {
-        let out = dir.path().join(preset.name());
-        generate(&bench_dir(), preset, Cook::Desktop, &out).unwrap();
-        let files = tree(&out);
+        let dir = read_only_tree(preset);
+        let files = tree(dir.path());
         let count = |pattern: &str| files.keys().filter(|path| path.ends_with(pattern)).count();
         assert_eq!(count(".ptex.ron"), (sets + 6) * 3, "{preset}");
         assert_eq!((count(".vrm"), count(".glb")), (vrms, models + common), "{preset}");
-        files
+        (dir, files)
     };
     inventory(Preset::Ci, 4, 1, 3);
-    let files = inventory(Preset::Budget, 160, 3, 3 + 6);
+    // Keep the directory alive while reading the sidecars by path.
+    let (_dir, files) = inventory(Preset::Budget, 160, 3, 3 + 6);
 
     // Every source but the control maps, the face's threshold masks, the district's day and the nature zone's
     // day and weather states has a sidecar, every sidecar's ID is its own, and the zone reaches every material.
@@ -314,12 +326,10 @@ fn the_districts_simulation_half_is_m5s() {
         (Preset::Ci, "2fa0870f09a0d7c61e42c01ad8d3314cbee28088c10afad970e53636efc3d4bf"),
         (Preset::Budget, "cd63c60e8446c5b988cb27a5c08eb11fb7c1e790ff1fc9aef61859a8f484a12b"),
     ];
-    let dir = TempDir::new("bench_simulation");
     let mut found = Vec::new();
     for &(preset, _) in PINNED {
-        let out = dir.path().join(preset.name());
-        generate(&bench_dir(), preset, Cook::Desktop, &out).unwrap();
-        let district_dir = out.join("district");
+        let dir = read_only_tree(preset);
+        let district_dir = dir.path().join("district");
         let text = fs::read_to_string(district_dir.join("district.zone.ron")).unwrap();
         let zone: sapphire_zone::document::ZoneDocument = sapphire_serialize::from_ron(&text).unwrap();
         let half = (

@@ -137,7 +137,7 @@ pub fn on_threads<T: Send, E: Send>(
     encode: impl Fn(T) -> Result<Vec<u8>, E> + Sync,
 ) -> Result<Vec<u8>, E> {
     if strips.len() <= 1 {
-        return strips.into_iter().map(&encode).collect::<Result<Vec<_>, _>>().map(|bytes| bytes.concat());
+        return strips.into_iter().next().map_or_else(|| Ok(Vec::new()), encode);
     }
     thread::scope(|scope| {
         let encode = &encode;

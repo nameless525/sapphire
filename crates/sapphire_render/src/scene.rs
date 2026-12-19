@@ -963,9 +963,9 @@ impl Hasher for IdHasher {
     }
 }
 
-/// A static draw on the CPU-driven path. Its mesh's streams are bound at `first_vertex` of
-/// their slab (indices are mesh-relative), slot 0 supplies record `draw_id` and group 3 binds
-/// `material`'s resources.
+/// A static draw on the CPU-driven path. A base vertex or stream offset maps mesh-relative
+/// indices to the slab starting at `first_vertex`. Slot 0 supplies record `draw_id` and group 3
+/// binds `material`'s resources.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DrawCommand {
     pub indices: Range<u32>,

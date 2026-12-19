@@ -66,7 +66,7 @@ fn job_apis_allocate_about_three_plus_one_per_task() {
 
     assert!(join <= 4.5, "join: {join}");
     assert!(four_chunks <= 7.5, "4 chunks: {four_chunks}");
-    assert!(two_chunks <= 5.5, "2 chunks: {two_chunks}");
+    assert!(two_chunks <= 4.5, "one chunk on the caller, one spawned: {two_chunks}");
     assert!(four_each <= 7.5, "scope_each, 4 tasks: {four_each}");
     assert!(four_vecs <= 8.5, "scope, 4 tasks: {four_vecs}, their results' `Vec` the one more");
     assert_eq!(inline, 0.0, "a single chunk runs inline");

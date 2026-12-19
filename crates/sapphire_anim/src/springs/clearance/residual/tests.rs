@@ -154,6 +154,7 @@ fn current_and_predicted_patches_select_their_own_surface() {
     }
     residual.skin.resize(skin.len(), Vec3::ZERO);
     residual.previous_skin.resize(skin.len(), Vec3::ZERO);
+    let mut reloaded = residual.clone();
     let step = || Step { elapsed: Some(1.0), draw_dt: 1.0 };
     let prior = tee_at(-0.25);
     let now = tee_at(-0.24);
@@ -170,8 +171,11 @@ fn current_and_predicted_patches_select_their_own_surface() {
     // Neither a prediction nor a zero-duration hold should advance skin history.
     let hold = Step { elapsed: Some(0.0), draw_dt: 0.0 };
     residual.apply(&mut test_pose(), previous, &strands, &now, &prior, hold);
-    residual.apply(&mut test_pose(), Affine3A::IDENTITY, &strands, &now, &now, step());
-    assert_eq!(residual.fields[1].triangles[1], Triangle::new(skin));
+    reloaded.continue_from(&residual);
+    for state in [&mut residual, &mut reloaded] {
+        state.apply(&mut test_pose(), Affine3A::IDENTITY, &strands, &now, &now, step());
+        assert_eq!(state.fields[1].triangles[1], Triangle::new(skin));
+    }
 
     let mut large = vec![Vec3::ZERO; 3 * TEE_PATCHES + 1];
     let last = large.len() - 1;

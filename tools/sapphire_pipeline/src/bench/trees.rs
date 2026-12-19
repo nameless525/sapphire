@@ -124,6 +124,8 @@ pub(crate) fn species_sources_as(
     let id = |name: &str| id_of(&path(species, name));
     let atlas_id = id("leaves.png");
     let materials = [(BARK_SLOT, id("bark.material.ron")), (LEAVES_SLOT, id("leaves.material.ron"))];
+    // All ages draw from the same atlas and cut their cards to the same outlines.
+    let outlines = tree::atlas::outlines(species);
     for age in 0..species.ages.len() {
         let skeleton = tree::grow::grow(species, age);
         let mesh = MeshSettings {
@@ -134,7 +136,7 @@ pub(crate) fn species_sources_as(
         };
         let model = plant_model(
             model_path(species, age),
-            tree::mesh::tree_glb(species, age, &skeleton)?,
+            tree::mesh::tree_glb_with_outlines(species, age, &skeleton, &outlines)?,
             mesh,
             "increase leaves.cards or reduce the age's clumps or card size",
         )?;

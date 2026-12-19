@@ -116,6 +116,15 @@ impl Stroke {
             return 0.0;
         }
         let across = offset.perp_dot(self.direction).abs();
+        // Every profile peaks at 1. The bounds allow twice the wobble, and a
+        // full texel here covers the 0.75-texel fringe before computing noise.
+        if across > self.width * (0.5 + self.wobble) + texel {
+            return 0.0;
+        }
+        self.soft_edge(t, across, texel)
+    }
+
+    fn soft_edge(&self, t: f32, across: f32, texel: f32) -> f32 {
         let wobble = 1.0
             + self.wobble
                 * (value_noise(Vec2::new(t * 5.0, 0.5), (NO_PERIOD, NO_PERIOD), self.seed) - 0.5)
@@ -136,14 +145,15 @@ impl Stroke {
 pub(super) struct Cell {
     width: u32,
     height: u32,
-    color: Vec<Vec3>,
+    /// Absent when cutting cards, which only needs the strokes' coverage.
+    color: Option<Vec<Vec3>>,
     coverage: Vec<f32>,
 }
 
 impl Cell {
-    fn new(width: u32, height: u32, ground: Vec3) -> Self {
+    fn new(width: u32, height: u32, ground: Option<Vec3>) -> Self {
         let texels = (width * height) as usize;
-        Self { width, height, color: vec![ground; texels], coverage: vec![0.0; texels] }
+        Self { width, height, color: ground.map(|color| vec![color; texels]), coverage: vec![0.0; texels] }
     }
 
     fn texel(&self) -> f32 {
@@ -158,7 +168,9 @@ impl Cell {
     /// Paints `stroke` in `color` only where `within` covers, laying down no coverage of its own: a leaf's
     /// lit side stays on the leaf.
     pub(super) fn paint_on(&mut self, stroke: &Stroke, within: &Stroke, color: Vec3) {
-        self.paint_within(stroke, Some(within), color);
+        if self.color.is_some() {
+            self.paint_within(stroke, Some(within), color);
+        }
     }
 
     fn paint_within(&mut self, stroke: &Stroke, within: Option<&Stroke>, color: Vec3) {
@@ -171,14 +183,18 @@ impl Cell {
             for x in x0..x1.min(self.width) {
                 let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) * texel;
                 let mut amount = stroke.coverage(p, texel);
-                if let Some(within) = within {
+                if amount > 0.0
+                    && let Some(within) = within
+                {
                     amount = amount.min(within.coverage(p, texel));
                 }
                 if amount <= 0.0 {
                     continue;
                 }
                 let index = (y * self.width + x) as usize;
-                self.color[index] = self.color[index].lerp(color, amount);
+                if let Some(colors) = &mut self.color {
+                    colors[index] = colors[index].lerp(color, amount);
+                }
                 if within.is_none() {
                     self.coverage[index] = self.coverage[index].max(amount);
                 }
@@ -239,7 +255,7 @@ const OUTLINE_SIDES: [u32; 2] = [64, 512];
 /// of the cell's edges and diagonals about every texel with any alpha at [`OUTLINE_SIDES`], out by a texel of
 /// the smallest so its filtered edge stays inside, and clipped to the cell. Its corners run as a card's do,
 /// the top left's way first and down the left side, so a card cut to it winds the same. A stroke's coverage
-/// doesn't depend on its colour, so the cells are painted in black.
+/// doesn't depend on its colour, so these cells hold coverage alone.
 pub(crate) fn outlines(species: &TreeSpecies) -> Vec<Vec<Vec2>> {
     let brush = species.leaves.brush;
     let (columns, rows) = cells(brush);
@@ -249,7 +265,7 @@ pub(crate) fn outlines(species: &TreeSpecies) -> Vec<Vec<Vec2>> {
         let (width, height) = (side / columns, side / rows);
         for (index, slabs) in (0..).zip(&mut slabs) {
             let mut painter = |_: u32, cell: &mut Cell, rng: &mut Rng| paint_leaves(brush, cell, &black, rng);
-            let cell = painted(species.seed, index, (width, height), Vec3::ZERO, &mut painter);
+            let cell = painted(species.seed, index, (width, height), None, &mut painter);
             for y in 0..height {
                 for x in 0..width {
                     if unorm8(alpha(&cell, x, y)) == 0 {
@@ -363,12 +379,20 @@ pub(super) fn paint(
     }
     let mut image = image::RgbaImage::new(size, size);
     for index in 0..columns * rows {
-        let cell = painted(seed, index, (cell_width, cell_height), ground(index), &mut painter);
+        let cell = painted(seed, index, (cell_width, cell_height), Some(ground(index)), &mut painter);
+        let colors = cell.color.as_ref().expect("the atlas has a ground colour");
         let (left, top) = ((index % columns) * cell_width, (index / columns) * cell_height);
+        // The ground and the interiors of strokes are flat. Encode each run's colour once.
+        let mut previous = Vec3::ZERO;
+        let mut rgb = [0; 3];
         for y in 0..cell_height {
             for x in 0..cell_width {
                 let i = (y * cell_width + x) as usize;
-                let [r, g, b] = cell.color[i].to_array().map(|c| unorm8(linear_to_srgb(c)));
+                if colors[i] != previous {
+                    previous = colors[i];
+                    rgb = previous.to_array().map(|c| unorm8(linear_to_srgb(c)));
+                }
+                let [r, g, b] = rgb;
                 image.put_pixel(left + x, top + y, image::Rgba([r, g, b, unorm8(alpha(&cell, x, y))]));
             }
         }
@@ -383,7 +407,7 @@ fn painted(
     seed: u32,
     index: u32,
     (width, height): (u32, u32),
-    ground: Vec3,
+    ground: Option<Vec3>,
     painter: &mut impl FnMut(u32, &mut Cell, &mut Rng),
 ) -> Cell {
     let mut cell = Cell::new(width, height, ground);
@@ -544,6 +568,26 @@ fn strands(cell: &mut Cell, palette: &Palette, rng: &mut Rng) {
                 Stroke::new(at, direction, rng.range(0.26, 0.36), rng.range(0.1, 0.13), Profile::Leaf, rng.0);
             cell.paint(&leaf, tone(palette, 0.2 + 0.8 * t, rng));
             cell.paint_on(&leaf.rim(), &leaf, palette.light);
+        }
+    }
+}
+
+#[test]
+fn the_stroke_bounds_keep_the_whole_soft_edge() {
+    for profile in [Profile::Leaf, Profile::Needle, Profile::Petal, Profile::Stem] {
+        for texel in [1.0 / 16.0, 1.0 / 256.0, 1.0 / 1024.0] {
+            let stroke = Stroke::new(Vec2::ZERO, Vec2::X, 1.0, 0.1, profile, 917);
+            for i in 0..=64 {
+                let t = i as f32 / 64.0;
+                for j in 0..=64 {
+                    let across = j as f32 / 400.0;
+                    assert_eq!(
+                        stroke.coverage(Vec2::new(t, across), texel),
+                        stroke.soft_edge(t, across, texel),
+                        "{profile:?} at {t}, {across}, texel {texel}"
+                    );
+                }
+            }
         }
     }
 }

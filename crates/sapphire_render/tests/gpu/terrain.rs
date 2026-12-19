@@ -1691,9 +1691,20 @@ fn ground_by_a_lamp(path: LightPath, on: bool, lamp: bool) -> [(super::vfx::Fram
 
 /// [`ground_by_a_lamp`]'s ground and view, lit by `lights`.
 fn ground_by(path: LightPath, on: bool, lights: Vec<LocalLight>) -> [(super::vfx::Frame, RenderStats); 2] {
+    ground_capped(path, on, 4, lights)
+}
+
+/// [`ground_by`], each quarter's list holding at most `cap` lights (M6 W13e).
+fn ground_capped(
+    path: LightPath,
+    on: bool,
+    cap: u32,
+    lights: Vec<LocalLight>,
+) -> [(super::vfx::Frame, RenderStats); 2] {
     let mut settings = flat_settings();
     settings.light_path = path;
     settings.terrain.object_lights = on;
+    settings.terrain.object_light_cap = cap;
     let mut harness = Harness::new(settings);
     let tiles = painted(&[[160, 160, 160]], |_| 0.0, |_| 0);
     harness.renderer.set_terrain(Some(tiles)).expect("the test terrain draws");
@@ -1796,6 +1807,38 @@ fn a_quarter_keeps_its_four_most_influential_lights() {
         }
     }
     assert!(brighter > 30, "{brighter} pixels take the fifth by cluster");
+}
+
+/// Mobile-Low's cap (M6 W13e): a quarter takes its one most influential light. Four lamps over the middle each light
+/// the ground under them, but where their pools overlap a pixel takes one alone, so the capped ground is nowhere
+/// brighter than the four lists' and darker where the pools meet; the same quarters are lit.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_capped_quarter_takes_its_one_most_influential_light() {
+    let lamps: Vec<_> = [[-3.0, -3.0], [3.0, -3.0], [-3.0, 3.0], [3.0, 3.0]]
+        .map(|[x, z]| LocalLight { position: Vec3::new(x, 2.0, z), intensity: 0.4, ..LAMP })
+        .to_vec();
+    let [(four, four_stats), _] = ground_capped(LightPath::PerObject, true, 4, lamps.clone());
+    let [(one, one_stats), _] = ground_capped(LightPath::PerObject, true, 1, lamps);
+    let [(dark, _), _] = ground_by_a_lamp(LightPath::PerObject, true, false);
+    assert_eq!(one_stats.terrain.patches_lit, four_stats.terrain.patches_lit, "{:?}", one_stats.terrain);
+    let camera = looking_down([0.0, 0.0], 24.0);
+    for lamp in [[-3.0, -3.0], [3.0, -3.0], [-3.0, 3.0], [3.0, 3.0]] {
+        let foot = pixel_from(&camera, Vec3::new(lamp[0], 0.0, lamp[1]));
+        assert!(
+            one.linear(foot).x > dark.linear(foot).x + 0.05,
+            "each lamp still lights the ground under it"
+        );
+    }
+    let mut darker = 0;
+    for y in (2..SIDE - 2).step_by(3) {
+        for x in (2..SIDE - 2).step_by(3) {
+            let (capped, whole) = (one.linear((x, y)), four.linear((x, y)));
+            assert!(capped.x <= whole.x + 0.004, "({x}, {y}) brighter capped: {capped} {whole}");
+            darker += u32::from(capped.x + 0.01 < whole.x);
+        }
+    }
+    assert!(darker > 30, "{darker} pixels where the pools meet take one lamp alone");
 }
 
 /// A shadowed spot over the ground lights it on the per-object path as the clustered path does (M6 W13d).

@@ -96,7 +96,7 @@ use crate::{CameraData, FramePacket, LightKind, LocalLight, MeshHandle, RenderSe
 use capsule_bins::CapsuleBins;
 use clusters::{ClusterPass, ClusterPipelines};
 use objects::{LIGHTS_PER_OBJECT, LIST_BYTES, ObjectLists};
-pub(crate) use objects::{ObjectLightList, choose as choose_lights};
+pub(crate) use objects::{ObjectLightList, choose as choose_lights, choose_most as choose_most_lights};
 
 /// The most local lights any frame can draw, whatever
 /// [`RenderSettings::max_lights`](crate::RenderSettings::max_lights) says: the cluster pass

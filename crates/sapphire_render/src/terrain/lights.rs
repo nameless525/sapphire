@@ -2,7 +2,8 @@
 //! so each quarter the main view draws takes its own list, in the list buffer's room after the foliage field's
 //! (`lights::ListRoom`), a quarter each in draw order, so its pixels find it at the room's base plus their
 //! `instance_index` (`terrain_draw.wgsl`'s `TERRAIN_OBJECT_LIGHTS`). A list is chosen as an object's is
-//! (`lights::objects::choose`: at most four, by influence) over the quarter's bound, its square and the heights its
+//! (`lights::objects::choose`: at most four, by influence, or fewer by
+//! `TerrainSettings::object_light_cap`, M6 W13e) over the quarter's bound, its square and the heights its
 //! node spans, and chosen again only for a quarter not drawn the frame before, or for all of them when the frame's
 //! lights change. Shadow cascades, the scene prepass and the insets take none. The walk is compiled only into a
 //! second set of the main pass's pipelines (`pipelines::TerrainMain::lit`), which a frame draws through only when
@@ -15,7 +16,7 @@ use glam::Vec3;
 use super::TerrainFrame;
 use super::draw::QuarterInstance;
 use crate::bounds::Sphere;
-use crate::lights::{GpuLight, ObjectLightList, RoomLights, choose_lights};
+use crate::lights::{GpuLight, ObjectLightList, RoomLights, choose_most_lights};
 
 /// The main view's quarters' lists, kept from frame to frame (so a frame allocates only as they grow).
 #[derive(Clone, Debug, Default)]
@@ -54,11 +55,14 @@ impl TerrainFrame {
 
     /// Chooses the main view's quarters' light lists for the last prepared frame (M6 W13d), by `lights` (the
     /// frame's on the per-object path, and the room it has in the list buffer), as many quarters as the room
-    /// holds in draw order; with none (`None`: the clustered path, no lights, or the tier's
+    /// holds in draw order, each at most the tier's
+    /// [`TerrainSettings::object_light_cap`](super::TerrainSettings::object_light_cap) (M6 W13e); with none
+    /// (`None`: the clustered path, no lights, or the tier's
     /// [`TerrainSettings::object_lights`](super::TerrainSettings::object_lights) off), no quarter has a list.
     /// Counts the lists chosen and the quarters lit in the frame's stats.
     pub(crate) fn choose_lights(&mut self, lights: Option<RoomLights<'_>>) {
         let quarters = self.main_quarters() as usize;
+        let most = self.tree().settings().object_light_cap;
         let mut chosen = 0;
         let mut lit = 0;
         let mut taken = std::mem::take(&mut self.lights);
@@ -77,7 +81,7 @@ impl TerrainFrame {
                     Some(&list) => list,
                     None => {
                         chosen += 1;
-                        choose_lights(lights, &self.quarter_sphere(instance))
+                        choose_most_lights(lights, &self.quarter_sphere(instance), most)
                     }
                 };
                 lit += u32::from(!list.is_empty());
@@ -118,15 +122,21 @@ impl TerrainFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lights::choose_lights;
+    use crate::terrain::TerrainSettings;
     use crate::terrain::draw_tests::tile;
     use crate::terrain::tests::{SETTINGS, SHAPE, raw, tiles};
     use crate::terrain::{TerrainLook, TerrainTiles};
     use crate::{LightKind, LocalLight};
 
     fn frame() -> TerrainFrame {
+        frame_with(SETTINGS)
+    }
+
+    fn frame_with(settings: TerrainSettings) -> TerrainFrame {
         let tiles = tiles(&SHAPE, raw).into_iter().map(|heights| tile(heights, 0)).collect();
         let tiles = TerrainTiles { shape: SHAPE, tiles, look: TerrainLook::plain(&[[90, 140, 60]]) };
-        TerrainFrame::new(tiles, SETTINGS).expect("the test terrain draws")
+        TerrainFrame::new(tiles, settings).expect("the test terrain draws")
     }
 
     /// A lamp of `range` metres hung 2 m over the ground at sample `[x, z]`.
@@ -218,5 +228,36 @@ mod tests {
         assert!(frame.light_lists().is_empty());
         assert_eq!((frame.stats().light_lists, frame.stats().patches_lit), (0, 0));
         assert_eq!(frame.uniforms().terrain.lists, [0, 0]);
+    }
+
+    #[test]
+    fn a_capped_quarter_holds_the_lamp_that_leads_its_four() {
+        // M6 W13e: a cap of one takes the light a list of four would lead.
+        let eye = [0.0, 40.0, 0.0];
+        let mut four = frame();
+        let mut one = frame_with(TerrainSettings { object_light_cap: 1, ..SETTINGS });
+        four.prepare(eye, None);
+        one.prepare(eye, None);
+        // Six lamps close together, so several reach each quarter near them.
+        let lamps: Vec<GpuLight> = [[60, 30], [64, 32], [66, 36], [70, 30], [62, 40], [68, 28]]
+            .map(|at| lamp(&four, at, 12.0))
+            .to_vec();
+        four.choose_lights(room(&lamps, 1000));
+        one.choose_lights(room(&lamps, 1000));
+        assert_eq!(one.light_lists().len(), four.light_lists().len());
+        let mut crowded = 0;
+        for (&instance, (capped, whole)) in
+            one.instances().iter().zip(one.light_lists().iter().zip(four.light_lists()))
+        {
+            assert_eq!(*capped, choose_most_lights(&lamps, &one.quarter_sphere(instance), 1));
+            assert_eq!(capped.is_empty(), whole.is_empty(), "lit where four would light it: {instance:?}");
+            assert!(capped.lights().len() <= 1);
+            if let Some(&led) = capped.lights().first() {
+                assert!(whole.lights().contains(&led), "{instance:?}: {led} among {:?}", whole.lights());
+            }
+            crowded += usize::from(whole.lights().len() > 1);
+        }
+        assert!(crowded > 0, "some quarter has more than one lamp to choose from");
+        assert_eq!(one.stats().patches_lit, four.stats().patches_lit);
     }
 }

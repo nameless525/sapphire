@@ -809,10 +809,11 @@
 //! - `--terrain-broad-slope on|off`: whether terrain's slope rule reads the ground's broad slope, four samples
 //!   either side at the two finest levels (M6 W21, `on`), or each vertex's own normal (`off`). Unset, the tier's: on
 //!   every tier. The `terrain-look` probe's two arms.
-//! - `--terrain-object-lights on|off`: whether, on the per-object light path (the phones'), each quarter terrain draws
-//!   takes a list of its most influential local lights and its pixels walk them (M6 W13d, `on`), or the ground takes
-//!   no local light there (`off`, as before W13d). Unset, the tier's: on. The `terrain-object-lights` probe's two
-//!   arms.
+//! - `--terrain-object-lights on|off|<n>`: whether, on the per-object light path (the phones'), each quarter terrain
+//!   draws takes a list of its most influential local lights and its pixels walk them (M6 W13d, `on`), or the ground
+//!   takes no local light there (`off`, as before W13d); a number from 1 to 4 is `on` with at most that many a
+//!   quarter in place of the tier's 4 (M6 W13e). Unset, the tier's: on, four a quarter. The `terrain-object-lights`
+//!   and `terrain-object-lights-cap` probes' arms.
 //! - `--terrain-wet on|off`: whether a wet frame darkens terrain where the sky reaches it (M6 W24, `on`), drawing it
 //!   through its covered pipelines, or the ground stays dry in the rain and draws through its bare ones (`off`, as
 //!   before W24). Unset, the tier's: on but on Mobile-Low, whose ground darkens in the plain pipelines with no

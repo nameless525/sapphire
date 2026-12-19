@@ -153,7 +153,8 @@ Measuring the character pixel (dev builds; never a shipping look):
   --terrain draw|meshes          A zone's ground as its terrain (default) or as cell meshes
   --terrain-broad on|off         Terrain's broader sample against a layer's repeat (the tier's), or none
   --terrain-broad-slope on|off   Terrain's slope rule from the broad slope (the tier's), or each vertex's normal
-  --terrain-object-lights on|off Terrain's local lights on the per-object path (the tier's), or none
+  --terrain-object-lights on|off|<n> Terrain's local lights on the per-object path (the tier's), none,
+                                 or at most n (1 to 4) a quarter
   --terrain-wet on|off           The rain's wet on terrain in a wet frame (the tier's), or none
   --tree-proxies on|off|<m>      Field trees cast their canopy proxies into the cascades from the tier's
                                  distance, from <m> metres (0: every cascade), or their cards (off)
@@ -991,6 +992,9 @@ pub(crate) struct Options {
     /// `TerrainSettings::object_lights`), the `terrain-object-lights` probe's two arms. `None`, the default, is the
     /// tier's (on).
     pub terrain_object_lights: Option<bool>,
+    /// `--terrain-object-lights <1-4>` (`dev` builds): on, with at most that many lights a quarter in place of the
+    /// tier's (M6 W13e, `TerrainSettings::object_light_cap`, 4 on every tier).
+    pub terrain_object_light_cap: Option<u32>,
     /// `--terrain-wet on|off` (`dev` builds): whether a wet frame darkens terrain, drawing it through its covered
     /// pipelines (M6 W24, `TerrainSettings::wet`), the `terrain-wet` probe's two arms; either clears Mobile-Low's
     /// wet without shelter (`TerrainSettings::wet_open`). `None`, the default, is the tier's (the covered wet but on
@@ -1998,6 +2002,7 @@ impl Options {
                 broad: self.terrain_broad.unwrap_or(tier.terrain.broad),
                 broad_slope: self.terrain_broad_slope.unwrap_or(tier.terrain.broad_slope),
                 object_lights: self.terrain_object_lights.unwrap_or(tier.terrain.object_lights),
+                object_light_cap: self.terrain_object_light_cap.unwrap_or(tier.terrain.object_light_cap),
                 wet: self.terrain_wet.unwrap_or(tier.terrain.wet),
                 // The flag picks the covered wet or none, so Mobile-Low's `off` arm is dry too.
                 wet_open: tier.terrain.wet_open && self.terrain_wet.is_none(),
@@ -3812,10 +3817,16 @@ impl Options {
                              measure (`--features dev`)"
                         ));
                     }
-                    options.terrain_object_lights = Some(match value(name)?.as_str() {
+                    let value = value(name)?;
+                    options.terrain_object_light_cap = None;
+                    options.terrain_object_lights = Some(match value.as_str() {
                         "on" => true,
                         "off" => false,
-                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                        cap @ ("1" | "2" | "3" | "4") => {
+                            options.terrain_object_light_cap = cap.parse().ok();
+                            true
+                        }
+                        other => return Err(format!("{name} expects on, off or 1 to 4, got {other:?}")),
                     });
                 }
                 "--terrain-wet" => {
@@ -8322,7 +8333,7 @@ mod tests {
     /// dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 80] = [
+        let flags: [&[&str]; 81] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -8353,6 +8364,7 @@ mod tests {
             &["--terrain-broad", "off"],
             &["--terrain-broad-slope", "off"],
             &["--terrain-object-lights", "off"],
+            &["--terrain-object-lights", "4"],
             &["--terrain-wet", "off"],
             &["--tree-proxies", "off"],
             &["--tree-proxies", "0"],
@@ -8446,6 +8458,7 @@ mod tests {
                 && plain.terrain_broad.is_none()
                 && plain.terrain_broad_slope.is_none()
                 && plain.terrain_object_lights.is_none()
+                && plain.terrain_object_light_cap.is_none()
                 && plain.terrain_wet.is_none()
                 && plain.tree_proxies.is_none()
                 && plain.grass.is_none()

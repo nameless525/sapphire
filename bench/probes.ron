@@ -4591,6 +4591,33 @@
                 settles: ["H8b"],
                 seen: [(row: "water look draws", arm: Some("on"), least: 1), (row: "water flowing", least: 1)],
             ),
+            // W13e (Z2's follow-ups, D): Mobile-Low's terrain quarters taking one light each, the one that would
+            // lead a list of four, against four (W13d's lists, as every tier ships them) and none, on
+            // `terrain-object-lights`' walk (its exact arguments); Mobile-Low's step to `one`, and then to none,
+            // waits on this timing. The kill line (W13d's row): `four` over `off` by more than 0.03 ms of
+            // Mobile-Low's `gpu main` (0.011 through `nature-walk`'s factor) calls for `one`; `one` over it too calls
+            // for none (`object_lights: false`), each a look the orchestrator rules on (W13e's row). Counted, one
+            // light a quarter lists 5% fewer lights than four (113,142 against 119,130 over 113,142 lit quarters),
+            // so `four` against `one` is expected near even and `one` near the base's +0.029 at p95.
+            (
+                name: "terrain-object-lights-cap",
+                about: "the nature walk at night with its lamps lit, Mobile-Low's terrain quarters taking one light, four or none",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "23", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["mobile-low"],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "one", args: ["--terrain-object-lights", "1"]),
+                    (name: "four", args: ["--terrain-object-lights", "4"]),
+                    (name: "off", args: ["--terrain-object-lights", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "terrain light lists", "terrain patches lit"],
+                settles: ["W13e"],
+                seen: [(row: "terrain patches lit", arm: Some("one"), least: 8)],
+            ),
         ],
     ),
 )

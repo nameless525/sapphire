@@ -100,7 +100,15 @@ pub(crate) fn influence(light: &GpuLight, sphere: &Sphere) -> f32 {
 /// The lights with the most influence on `sphere`, at most four, ties to the lower index, listed
 /// in index order.
 pub(crate) fn choose(lights: &[GpuLight], sphere: &Sphere) -> ObjectLightList {
+    choose_most(lights, sphere, LIGHTS_PER_OBJECT)
+}
+
+/// The lights with the most influence on `sphere`, at most `most` (held to 1 to four), ties to the lower index,
+/// listed in index order: [`choose`]'s first `most`, so a list of one holds the light that would lead a list of
+/// four (M6 W13e, terrain's quarters by `TerrainSettings::object_light_cap`).
+pub(crate) fn choose_most(lights: &[GpuLight], sphere: &Sphere, most: u32) -> ObjectLightList {
     const SLOTS: usize = LIGHTS_PER_OBJECT as usize;
+    let most = most.clamp(1, LIGHTS_PER_OBJECT) as usize;
     // A degenerate transform's sphere isn't finite, and its instance draws nothing. `influence`
     // can't tell: `max` ignores NaN, so a NaN sphere's gap comes out 0 and every light in range
     // of nothing would reach it at full strength.
@@ -118,12 +126,12 @@ pub(crate) fn choose(lights: &[GpuLight], sphere: &Sphere) -> ObjectLightList {
         }
         // After every light at least as influential: earlier lights win ties.
         let at = best[..len].iter().position(|&(other, _)| influence > other).unwrap_or(len);
-        if at == SLOTS {
+        if at == most {
             continue;
         }
-        best.copy_within(at..SLOTS - 1, at + 1);
+        best.copy_within(at..most - 1, at + 1);
         best[at] = (influence, index as u32);
-        len = (len + 1).min(SLOTS);
+        len = (len + 1).min(most);
     }
     let mut chosen = best.map(|(_, index)| index);
     chosen[..len].sort_unstable();
@@ -316,6 +324,12 @@ mod tests {
         assert_eq!(choose(&lights, &UNIT).lights(), [2, 3, 5, 7]);
         assert_eq!(choose(&lights[..3], &UNIT).lights(), [0, 2], "fewer than four in reach");
         assert_eq!(choose(&[], &UNIT).lights(), Vec::<u32>::new());
+        // M6 W13e: fewer slots keep the most influential of them (here the nearest, every light outside the sphere).
+        assert_eq!(choose_most(&lights, &UNIT, 1).lights(), [7]);
+        assert_eq!(choose_most(&lights, &UNIT, 2).lights(), [3, 7]);
+        assert_eq!(choose_most(&lights, &UNIT, 4), choose(&lights, &UNIT));
+        assert_eq!(choose_most(&lights, &UNIT, 0).lights(), [7], "held to one at least");
+        assert_eq!(choose_most(&lights, &UNIT, 9), choose(&lights, &UNIT), "and to four at most");
     }
 
     #[test]

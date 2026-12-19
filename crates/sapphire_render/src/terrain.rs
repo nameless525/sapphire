@@ -156,6 +156,13 @@ pub struct TerrainSettings {
     /// W13d); off, the ground there takes no local light. The clustered path lights it by cluster whatever this
     /// says. On every tier.
     pub object_lights: bool,
+    /// The most lights a quarter's list holds with [`Self::object_lights`], 1 to 4 (M6 W13e): the ones a list of
+    /// four would lead, by influence at the quarter's bound (a lamp reaching into it weighs its luminance) and the
+    /// lower light index on a tie, so deterministic, though not the nearest of two equal lamps over the quarter.
+    /// 4 on every tier, the most a list holds; Mobile-Low's 1 is held for the timing (the
+    /// `terrain-object-lights-cap` probe), and if it's ruled in, a tie broken by distance to the bound's centre
+    /// would make its one light the nearer lamp and keep a tie from flipping when the lights' order changes.
+    pub object_light_cap: u32,
     /// Whether a wet frame darkens the ground where the sky reaches it (M6 W24): drawn through the covered
     /// pipelines, so only where the tier draws the weather's cover ([`crate::CoverSurfaceSettings::cover`]); a
     /// load whose weather rains builds them with the rest (`Renderer::weathers_terrain`). Off on Mobile-Low, whose
@@ -175,7 +182,7 @@ impl Default for TerrainSettings {
     /// The desktop tiers': 16-square patches, the finest level out to five patches (80 m at 1 m), seven
     /// levels, a fifth of each range to morph over, and pages for levels 0 and 1, at most 512 of them; the look
     /// whole, eight layers with noise, normal maps, the slope rule's second sample and the broader sample;
-    /// local lights by quarter on the per-object path; and the rain's wet.
+    /// local lights by quarter on the per-object path, four a quarter; and the rain's wet.
     fn default() -> Self {
         Self {
             patch: 16,
@@ -191,6 +198,7 @@ impl Default for TerrainSettings {
             broad: true,
             broad_slope: true,
             object_lights: true,
+            object_light_cap: 4,
             wet: true,
             wet_open: false,
         }
@@ -238,6 +246,9 @@ impl TerrainSettings {
         }
         if self.pages == 0 {
             return Err(("terrain.pages", "must be at least 1"));
+        }
+        if !(1..=4).contains(&self.object_light_cap) {
+            return Err(("terrain.object_light_cap", "must be within 1..=4, the most a list holds"));
         }
         if self.wet && self.wet_open {
             return Err(("terrain.wet_open", "is the wet of a tier without the covered one: not with wet"));

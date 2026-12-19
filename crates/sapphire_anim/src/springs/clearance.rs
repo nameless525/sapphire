@@ -1646,6 +1646,7 @@ impl Clearance {
         };
         let chest = Frame::of(&pose.model()[self.chest]);
         let forecast = self.forecast;
+        let mut limb_bins = None;
         let predict = |now: Vec3, before: Vec3| now + ((now - before) * forecast).clamp_length_max(0.07);
         let mut wrote = false;
         for (index, strand) in self.strands.iter_mut().enumerate() {
@@ -1715,6 +1716,12 @@ impl Clearance {
                     let fore = ((middle.z - pivot(arm).z - 0.04) / 0.06).clamp(-0.8, 0.8);
                     Vec3::new(strand.side, 0.3, fore)
                 });
+                let (current_limbs, ahead_limbs) = limb_bins.get_or_insert_with(|| {
+                    (
+                        LimbBins::new(&self.posed_limbs, bounded),
+                        LimbBins::new(if forecast > 0.0 { &self.ahead_limbs } else { &[] }, bounded),
+                    )
+                });
                 // The bounded search tests a probe only against the arms its solve's turns can bring it within
                 // reach of, found once the solve measures a second turn: every turn it measures lies within
                 // its limit of what the strand held.
@@ -1754,7 +1761,7 @@ impl Clearance {
                         let current = depth_of(
                             rotation,
                             &mut self.garment,
-                            &self.posed_limbs,
+                            current_limbs,
                             &self.probes,
                             masked.then_some(&self.masks[..]),
                             &mut self.measures,
@@ -1763,7 +1770,7 @@ impl Clearance {
                         let ahead = depth_of(
                             rotation,
                             &mut self.ahead_garment,
-                            &self.ahead_limbs,
+                            ahead_limbs,
                             &self.ahead_probes,
                             masked.then_some(&self.ahead_masks[..]),
                             &mut self.measures,
@@ -1823,6 +1830,7 @@ impl Clearance {
     ) -> (u32, [f32; 32]) {
         let count = self.strands.len();
         let mut depths = [0.0; 32];
+        let current_limbs = LimbBins::new(&self.posed_limbs, bounded);
         let mut cut = 0;
         for (index, strand) in self.strands.iter().enumerate() {
             if self.pending[Self::strand_part(index)] < CUT {
@@ -1834,7 +1842,7 @@ impl Clearance {
                 depths[index] = penetration(
                     strand.relief.rotation,
                     &mut self.garment,
-                    &self.posed_limbs,
+                    &current_limbs,
                     &built.probes,
                     &mut self.measures,
                 );
@@ -1870,6 +1878,7 @@ impl Clearance {
         depths: Option<&[f32; 32]>,
         bounded: bool,
     ) -> u32 {
+        let current_limbs = LimbBins::new(&self.posed_limbs, bounded);
         let mut lying = 0;
         for (index, strand) in self.strands.iter().enumerate() {
             let part = Self::strand_part(index);
@@ -1887,7 +1896,7 @@ impl Clearance {
                         penetration(
                             strand.relief.rotation,
                             &mut self.garment,
-                            &self.posed_limbs,
+                            &current_limbs,
                             &built.probes,
                             &mut self.measures,
                         )
@@ -2005,7 +2014,7 @@ fn strand_probes(
     for (a, b) in pivots().zip(pivots().skip(1)) {
         for sample in 1..=6 {
             let at = a.lerp(b, sample as f32 / 6.0);
-            probes.push(Probe { fixed: root, rotating: at - root, radius: 0.002 });
+            probes.push(Probe { fixed: root, rotating: at - root, radius: LINK_RADIUS });
         }
     }
     Some(along)
@@ -2116,6 +2125,92 @@ fn spread(candidates: &[(Vec3, Point)], spacing: f32) -> Vec<Point> {
     result
 }
 
+/// The largest probe is a sample along a link. Skin samples are points.
+const LINK_RADIUS: f32 = 0.002;
+
+/// Project each arm capsule onto three short rows. Intersecting the rows rejects distant
+/// limbs before projecting a probe onto any of their axes. The end bins extend to infinity.
+struct LimbBins<'a> {
+    limbs: &'a [Placed],
+    rows: Option<[[u16; 32]; 3]>,
+}
+
+impl<'a> LimbBins<'a> {
+    // Cover a metre around the chest in 1/32 m steps. Clamping only adds candidates.
+    fn cell(x: f32) -> usize {
+        (((x + 0.5) * 32.0) as u32).min(31) as usize
+    }
+
+    fn new(limbs: &'a [Placed], bounded: bool) -> Self {
+        if !bounded {
+            return Self { limbs, rows: None };
+        }
+        let mut rows = [[0; 32]; 3];
+        for (i, limb) in limbs.iter().take(u16::BITS as usize).enumerate() {
+            let reach = limb.radius + LINK_RADIUS + LIMB_GAP;
+            let start = limb.start;
+            // The clamped projection in nearest() stays between these rounded endpoints.
+            let end = start + limb.axis;
+            for (axis, row) in rows.iter_mut().enumerate() {
+                let lo = Self::cell(start[axis].min(end[axis]) - reach);
+                let hi = Self::cell(start[axis].max(end[axis]) + reach);
+                for slot in &mut row[lo..=hi] {
+                    *slot |= 1 << i;
+                }
+            }
+        }
+        Self { limbs, rows: Some(rows) }
+    }
+
+    fn depth(
+        &self,
+        point: Vec3,
+        radius: f32,
+        reachable: Option<u32>,
+        measures: &mut ClearanceMeasures,
+    ) -> f32 {
+        let mut depth = 0.0_f32;
+        let mut test = |limb: &Placed| {
+            measures.limb_tests += 1;
+            let reach = limb.radius + radius + LIMB_GAP;
+            let delta = point - limb.nearest(point);
+            if delta.length_squared() < reach * reach {
+                depth = depth.max(reach - delta.length());
+            }
+        };
+        // Full searches test every limb. A probe larger than the bins allow
+        // still uses its reach mask, but must skip the spatial cull.
+        let Some(rows) = self.rows.as_ref().filter(|_| radius <= LINK_RADIUS) else {
+            for (arm, limb) in self.limbs.iter().enumerate() {
+                if reachable.is_none_or(|mask| mask & 1 << arm != 0) {
+                    test(limb);
+                }
+            }
+            return depth;
+        };
+        let mut mask = rows[0][Self::cell(point.x)]
+            & rows[1][Self::cell(point.y)]
+            & rows[2][Self::cell(point.z)]
+            & reachable.unwrap_or(u32::MAX) as u16;
+        while mask != 0 {
+            test(&self.limbs[mask.trailing_zeros() as usize]);
+            mask &= mask - 1;
+        }
+        // Reach masks cover at most 32 limbs. Larger rigs use the z rejection alone here.
+        for (arm, limb) in self.limbs.iter().enumerate().skip(u16::BITS as usize) {
+            if reachable.is_some_and(|mask| mask & 1 << arm == 0) {
+                continue;
+            }
+            let a = limb.start.z;
+            let b = a + limb.axis.z;
+            if (point.z - a.max(b)).max(a.min(b) - point.z) < limb.radius + radius + LIMB_GAP {
+                test(limb);
+            }
+        }
+        depth
+    }
+}
+
 /// How far past an arm's radius and a probe's a probe still counts as lying in the arm, in meters.
 const LIMB_GAP: f32 = 0.003;
 /// What [`reach_masks`] widens a solve's turn limit by, as a share of it and in degrees, and the reach it
@@ -2148,7 +2243,7 @@ fn build(
 fn penetration(
     rotation: Quat,
     garment: &mut Garment,
-    limbs: &[Placed],
+    limbs: &LimbBins<'_>,
     probes: &[Probe],
     measures: &mut ClearanceMeasures,
 ) -> f32 {
@@ -2164,7 +2259,7 @@ fn penetration(
 fn depth_of(
     rotation: Quat,
     garment: &mut Garment,
-    limbs: &[Placed],
+    limbs: &LimbBins<'_>,
     probes: &[Probe],
     masks: Option<&[u32]>,
     measures: &mut ClearanceMeasures,
@@ -2183,24 +2278,12 @@ fn depth_of(
     for (index, probe) in probes.iter().enumerate() {
         let point = probe.fixed + rotation * probe.rotating;
         measures.probe_reads += 1;
-        let mut deep = garment.depth(point, probe.radius, measures);
-        for (arm, limb) in limbs.iter().enumerate() {
-            if masks.is_some_and(|masks| masks[index] & 1 << arm == 0) {
-                continue;
-            }
-            let reach = limb.radius + probe.radius + LIMB_GAP;
-            // The clamped projection stays between the rounded endpoints on z.
-            let a = limb.start.z;
-            let b = a + limb.axis.z;
-            if (point.z - a.max(b)).max(a.min(b) - point.z) >= reach {
-                continue;
-            }
-            measures.limb_tests += 1;
-            let delta = point - limb.nearest(point);
-            if delta.length_squared() < reach * reach {
-                deep = deep.max(reach - delta.length());
-            }
-        }
+        let deep = garment.depth(point, probe.radius, measures).max(limbs.depth(
+            point,
+            probe.radius,
+            masks.map(|masks| masks[index]),
+            measures,
+        ));
         worst = worst.max(deep);
         sum += deep * deep;
         if deep > 0.0
@@ -2482,12 +2565,33 @@ mod tests {
                     let actual = penetration(
                         Quat::IDENTITY,
                         &mut garment,
-                        &[limb],
+                        &LimbBins::new(&[limb], true),
                         &[probe],
                         &mut ClearanceMeasures::default(),
                     );
                     assert_eq!(actual, depth + (depth * depth).sqrt(), "{limb:?} at {z}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn limb_bins_keep_link_contacts_across_cell_boundaries_and_beyond_the_mask() {
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            let mut limbs = [Placed::default(); u16::BITS as usize + 1];
+            let last = limbs.len() - 1;
+            // Only the extra link radius reaches the next cell at 0.125.
+            limbs[last - 1] = Placed { start: axis * 0.121, axis: -axis * 1.5, radius: 0.0 };
+            limbs[last].start = axis * 2.0;
+            let bins = LimbBins::new(&limbs, true);
+            for p in [0.125, -1.38, 2.0] {
+                let point = axis * p;
+                let expected = limbs
+                    .iter()
+                    .map(|limb| LINK_RADIUS + LIMB_GAP - point.distance(limb.nearest(point)))
+                    .fold(0.0, f32::max);
+                assert!(expected > 0.0);
+                assert_eq!(bins.depth(point, LINK_RADIUS, None, &mut ClearanceMeasures::default()), expected);
             }
         }
     }
@@ -2959,7 +3063,7 @@ mod tests {
                     depth_of(
                         rotation,
                         garment,
-                        &limbs,
+                        &LimbBins::new(&limbs, masks.is_some()),
                         &probes,
                         masks,
                         &mut ClearanceMeasures::default(),
@@ -3462,7 +3566,7 @@ mod tests {
             penetration(
                 held.relief.rotation,
                 &mut clearance.garment,
-                &clearance.posed_limbs,
+                &LimbBins::new(&clearance.posed_limbs, true),
                 &clearance.probes,
                 &mut ClearanceMeasures::default(),
             )
@@ -3986,7 +4090,13 @@ mod tests {
         let held = clearance.strands[strand].clone();
         strand_probes(&held, pose.model(), chest_from_model, &mut clearance.probes).expect("a strand");
         let measures = &mut ClearanceMeasures::default();
-        penetration(rotation, &mut clearance.garment, &clearance.posed_limbs, &clearance.probes, measures)
+        penetration(
+            rotation,
+            &mut clearance.garment,
+            &LimbBins::new(&clearance.posed_limbs, false),
+            &clearance.probes,
+            measures,
+        )
     }
 
     /// The swap back's cut on each tier (M6 J1c), with six of the twelve strands through the shirt: the

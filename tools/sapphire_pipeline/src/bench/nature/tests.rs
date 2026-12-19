@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use sapphire_synthetic_zone::nature::land::from_outline;
 use sapphire_zone::terrain::{CookedTerrainField, TileFile};
@@ -55,8 +56,18 @@ fn sampled_land_keeps_exact_heights_and_gradients_across_edges() {
     }
 }
 
+type Fixture = (BTreeMap<String, Source>, ZoneDocument);
+
+/// Read-only checks share the repository's full terrain and zone for each preset. Tests of
+/// repeatability use [`generate_fresh`] for an independent second run.
+fn generated(preset: Preset) -> (&'static BTreeMap<String, Source>, &'static ZoneDocument) {
+    static FIXTURES: [OnceLock<Fixture>; Preset::ALL.len()] = [const { OnceLock::new() }; Preset::ALL.len()];
+    let (sources, zone) = FIXTURES[preset as usize].get_or_init(|| generate_fresh(preset));
+    (sources, zone)
+}
+
 /// What a preset generates, by path, and its zone read back.
-fn generated(preset: Preset) -> (BTreeMap<String, Source>, ZoneDocument) {
+fn generate_fresh(preset: Preset) -> Fixture {
     let sources: BTreeMap<String, Source> = generate(&dir(), preset, Cook::Desktop)
         .unwrap()
         .into_iter()
@@ -101,7 +112,7 @@ fn the_zones_simulation_is_the_codes() {
         // The terrain's field is the cook's, and the surfaces (presentation) name its layers, so both go.
         let mut document =
             ZoneDocument { terrain: None, surfaces: None, ..zone.clone() }.simulation().unwrap();
-        let cooked = cooked_field(&sources, &zone);
+        let cooked = cooked_field(sources, zone);
         assert!(cooked == field, "{preset}: the cook's field isn't the code's");
         document.terrain = Some(cooked);
         assert!(document == code, "{preset}: the simulation half isn't the code's");
@@ -530,7 +541,7 @@ fn a_preset_scatters_trees() {
         let tiles =
             sources.keys().filter(|path| path.starts_with("terrain/") && path.ends_with(".glb")).count();
         assert_eq!(tiles, 32 * 20, "{preset}");
-        let tree_count = count(&zone, &|mesh| trees.contains(&mesh));
+        let tree_count = count(zone, &|mesh| trees.contains(&mesh));
         let floating = zone.instances.iter().filter(|instance| instance.floats.is_some()).count();
         // The far ring's sectors and the rocks (M6 W22), each placed once.
         let ring = ring::pieces().len();
@@ -616,7 +627,7 @@ fn the_forest_is_a_foliage_document_the_zone_names() {
     assert_eq!(zone.foliage, Some(asset_id(PART, forest::FOREST)));
     let source = &sources[forest::FOREST];
     assert!(matches!(source.sidecar, Some((ImportSettings::Foliage(_), true))));
-    assert_eq!(source.bytes, generated(Preset::Ci).0[forest::FOREST].bytes, "the same bytes again");
+    assert_eq!(source.bytes, generate_fresh(Preset::Ci).0[forest::FOREST].bytes, "the same bytes again");
     let read: FoliageDocument =
         sapphire_serialize::from_ron(std::str::from_utf8(&source.bytes).unwrap()).unwrap();
     assert_eq!(read, forest::document(&nature, *nature.presets.get(Preset::Ci)));
@@ -1257,7 +1268,7 @@ fn the_zone_names_a_kind_for_each_layer_its_ground_draws() {
     assert_eq!(named.len(), table.layers.len(), "a row names a layer the table lacks");
     assert_eq!((named["meadow"], named["rock"]), ("grass", "stone"));
 
-    let field = cooked_field(&sources, &zone);
+    let field = cooked_field(sources, zone);
     let holes: u32 = field.cells.iter().flat_map(|cell| &cell.holes).map(|word| word.count_ones()).sum();
     assert_eq!(holes, 64, "the pit's 8 m square, and nothing else");
 }
@@ -1400,8 +1411,8 @@ fn the_floaters_lie_on_their_water() {
         let floating = zone.instances.iter().filter(|instance| instance.floats.is_some());
         floating.map(|instance| Instance { id: String::new(), ..instance.clone() }).collect()
     };
-    assert_eq!(floaters(&ci), floaters(&budget), "every preset's");
-    let floaters = floaters(&ci);
+    assert_eq!(floaters(ci), floaters(budget), "every preset's");
+    let floaters = floaters(ci);
     let on = |shape: &WaterShape, instance: &Instance| shape.column(instance.at[0], instance.at[2]);
     let mut counts = [0; 3];
     for instance in &floaters {
@@ -1474,7 +1485,7 @@ fn terrain_tiles(
 #[test]
 fn mobile_lows_layers_keep_the_snow_and_the_forest_floor_stands_in_as_the_meadow() {
     let (sources, zone) = generated(Preset::Ci);
-    let (table, _) = terrain_tiles(&sources, &zone);
+    let (table, _) = terrain_tiles(sources, zone);
     let names: Vec<&str> = table.layers.iter().map(|layer| layer.name.as_str()).collect();
     assert_eq!(names, ["meadow", "sand", "rock", "snow", "forest_floor", "path"]);
     let lows: Vec<Option<u8>> = table.layers.iter().map(|layer| layer.low).collect();
@@ -1542,7 +1553,7 @@ fn the_macro_tint_keeps_each_grounds_range() {
 #[test]
 fn each_tiles_tint_agrees_with_its_neighbours_on_their_edge() {
     let (sources, zone) = generated(Preset::Ci);
-    let (_, tiles) = terrain_tiles(&sources, &zone);
+    let (_, tiles) = terrain_tiles(sources, zone);
     let mut edges = 0;
     for (&[x, z], tile) in &tiles {
         let last = tile.side - 1;

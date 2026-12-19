@@ -270,13 +270,23 @@ fn terrain_drawn(layer: u32) -> u32 {
 // across both faces, and reads a ridge between two cliffs as level. As the surface coarsens (`coarse`, 0 to 1,
 // `TerrainVaryings::slope`'s y) it's the drawn triangle's, from the pixel's span `position_dx` and `position_dy`: a
 // coarser level draws a ledge wider than the samples have it, and its square's face would leave ground up the drawn
-// cliff. No texel is read for either.
+// cliff. No texel is read for either. The drawn triangle's is worked out only where it weighs (M6 W21b): not at all
+// at level 0 short of its morph (`coarse` 0, most of the ground's pixels up close), where its share is 0 and the mix
+// leaves the square's exactly; a branch on a varying that's the same over the whole of a level's patch but the
+// morph's band. The square's is always worked out: skipping it where the share is 1 wouldn't be exact, since a
+// varying's 1 may arrive a bit short of it.
 fn terrain_face(square: TerrainSquare, coarse: f32, position_dx: vec3<f32>, position_dy: vec3<f32>) -> vec3<f32> {
-    // Each made a unit first: a close pixel spans under a millimetre, whose cross product is too short to measure.
-    let across = cross(safe_normalize(position_dx), safe_normalize(position_dy));
-    let drawn = safe_normalize(select(across, -across, across.y < 0.0));
-    // A span that measures no face (no ground stands upright) leaves the square's.
-    return normalize(mix(terrain_square_face(square), drawn, select(coarse, 0.0, drawn.y <= 0.0)));
+    var drawn = vec3<f32>(0.0, 1.0, 0.0);
+    var share = 0.0;
+    if coarse > 0.0 {
+        // Each made a unit first: a close pixel spans under a millimetre, whose cross product is too short to
+        // measure.
+        let across = cross(safe_normalize(position_dx), safe_normalize(position_dy));
+        drawn = safe_normalize(select(across, -across, across.y < 0.0));
+        // A span that measures no face (no ground stands upright) leaves the square's.
+        share = select(coarse, 0.0, drawn.y <= 0.0);
+    }
+    return normalize(mix(terrain_square_face(square), drawn, share));
 }
 
 // How much of the broad slope's layer a pixel on `face` takes (M6 W21): none where the face is level, so the ground
@@ -453,9 +463,15 @@ fn terrain_ground(
     let face = terrain_face(square, slope.y, position_dx, position_dy);
     var steep = 0.0;
     if look.modes.z != 0u {
-        steep = terrain_steep(slope.x, xz);
         if TERRAIN_BROAD_SLOPE {
-            steep = terrain_face_steep(steep, face);
+            // A face within TERRAIN_FACE_LEVEL of level takes none of the rule's layer whatever the broad slope says
+            // (`terrain_face_steep`'s share and cliff both 0 there), so most of open ground skips the rule's noise
+            // (M6 W21b).
+            if face.y < TERRAIN_FACE_LEVEL {
+                steep = terrain_face_steep(terrain_steep(slope.x, xz), face);
+            }
+        } else {
+            steep = terrain_steep(slope.x, xz);
         }
     }
     let weights = terrain_weights(blend, at, steep);

@@ -264,6 +264,10 @@ fn grid_lookup_by_class(position: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f
     let axis = max(kind & 3u, 1u) - 1u;
     let side = (kind >> 2u) & 1u;
     let classed = !open_cell && (kind & 3u) != 0u && abs(f32(side) - f[axis]) <= f32(kind >> 3u) / 31.0;
+    // Corner bits 0, 1 and 2 are its x, y and z offsets. Test the wall's axis
+    // directly in the corner number. With no class, a zero mask admits every corner.
+    let face_bit = select(0u, 1u << axis, classed);
+    let face_value = side * face_bit;
     var weights = 0.0;
     var centroid = vec3<f32>(0.0);
     var inside = select(0.0, 1.0, open_cell);
@@ -276,7 +280,7 @@ fn grid_lookup_by_class(position: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f
         let share = trilinear.x * trilinear.y * trilinear.z;
         // A classed cell's far four weigh exactly 0, so their facing isn't worked out.
         var weight = 0.0;
-        if !classed || offset[axis] == side {
+        if (corner & face_bit) == face_value {
             let facing = (dot(safe_normalize(at - f), normal) + 1.0) * 0.5;
             weight = share * (facing * facing + 0.2);
         }

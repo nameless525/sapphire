@@ -654,7 +654,8 @@ where
     kept.reraise(None);
 }
 
-/// Like [`par_for_each_chunk`], but each call gets exclusive access to its chunk.
+/// Like [`par_for_each_chunk`], with exclusive access to each chunk. The first chunk runs on
+/// the calling thread after the rest have been queued, or all run inline at the nesting limit.
 ///
 /// # Panics
 ///
@@ -678,11 +679,15 @@ where
     let kept = Kept::new();
     let id = kept.0;
     system().pool_here().scope(|s| {
-        for (index, chunk) in slice.chunks_mut(chunk_size).enumerate() {
+        // More than one chunk. Keep the first on the caller across frames and save a task.
+        // Catch its panic here too, so the scope always waits for the other chunks.
+        let (first, rest) = slice.split_at_mut(chunk_size);
+        for (index, chunk) in rest.chunks_mut(chunk_size).enumerate() {
             s.spawn(async move {
-                id.caught(|| f(index * chunk_size, chunk));
+                id.caught(|| f((index + 1) * chunk_size, chunk));
             });
         }
+        id.caught(|| f(0, first));
     });
     kept.reraise(None);
 }
@@ -737,6 +742,24 @@ mod tests {
             });
             assert!(items.iter().enumerate().all(|(index, &item)| item == index), "chunk size {chunk_size}");
         }
+    }
+
+    #[test]
+    fn the_first_chunk_runs_here_and_its_panic_waits_for_the_others() {
+        let caller = std::thread::current().id();
+        let mut items = [0; 7];
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            par_for_each_chunk_mut(&mut items, 3, |start, chunk| {
+                if start == 0 {
+                    assert_eq!(std::thread::current().id(), caller);
+                    panic!("first chunk");
+                }
+                chunk.fill(start);
+            });
+        }));
+        let panic = failed.expect_err("the first chunk failed");
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"first chunk"));
+        assert_eq!(items, [0, 0, 0, 3, 3, 3, 6]);
     }
 
     #[test]
@@ -830,6 +853,16 @@ mod tests {
                 assert_eq!(results, [2, 1, 3], "inline tasks finish children first");
                 par_for_each_chunk(&[0u8; 8], 1, |_, _| on_caller());
                 par_for_each_chunk_mut(&mut [0u8; 8], 1, |_, _| on_caller());
+
+                let mut order = [0; 3];
+                let failed = catch_unwind(AssertUnwindSafe(|| {
+                    par_for_each_chunk_mut(&mut order, 1, |start, chunk| {
+                        chunk[0] = start + 1;
+                        assert_ne!(start, 1, "inline panic");
+                    });
+                }));
+                assert!(failed.is_err());
+                assert_eq!(order, [1, 2, 0], "inline work stops at the panic");
 
                 let panicked = catch_unwind(|| join(|| (), || panic!("inline b")));
                 assert!(panicked.is_err());

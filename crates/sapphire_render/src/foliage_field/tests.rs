@@ -1024,6 +1024,17 @@ fn each_chunk_drawn_takes_its_lights_and_runs_part_where_their_lists_differ() {
     assert_eq!((lists.stats.lights_chosen, lists.stats.light_lists), (0, 2));
     assert_eq!(runs(&lists), [[0, 101], [2, 100]]);
 
+    // A gust brings only the middle chunk into the lamp's range, then moves away. The lamp stays put.
+    for (z, reaches_lamp) in [(-20.0, true), (-40.0, false)] {
+        lists.follow_air_by(|_| [1.0, 1.5], &push_at(Vec3::new(0.0, 0.0, z), 0.5, None));
+        cull(
+            &mut lists,
+            &CullFrame { lights: Some(lit(false, 8)), ..frame(&camera, FieldSettings::default()) },
+        );
+        assert_eq!(lists.stats.lights_chosen, 1);
+        assert_eq!(!lists.cells[&[0, 0]].chunks[1].lights.is_empty(), reaches_lamp);
+    }
+
     // No room past the empty list: the lamp's chunk is lit by none, counted, and the three merge.
     cull(&mut lists, &CullFrame { lights: Some(lit(false, 1)), ..frame(&camera, FieldSettings::default()) });
     assert_eq!((lists.stats.light_lists, lists.stats.light_lists_over_room), (1, 1));
@@ -2443,11 +2454,11 @@ fn a_wind_volume_reaches_only_the_chunks_its_sphere_meets_and_their_draws_carry_
         (chunk.air, chunk.wind)
     };
     // Each kind reaches 1 m past its roots and sways 0.5 m at unit wind.
-    let reaches = || vec![[1.0, 0.5]];
+    let reaches = |_| [1.0, 0.5];
 
     // A draught of 2 m over the near row, 1.5 m off its line: within the kind's reach of it, far from the other.
     let over_near = push_at(Vec3::new(-2.0, 0.0, -11.5), 2.0, None);
-    lists.follow_air_by(reaches(), &over_near);
+    lists.follow_air_by(reaches, &over_near);
     let (air, wind) = chunk_at(&lists, [0, 0]);
     assert_eq!(air, 0x0101, "this frame's bit, and the last frame's, which takes this one's before any");
     assert!(wind > 0.0, "padded by the draught: {wind}");
@@ -2461,8 +2472,14 @@ fn a_wind_volume_reaches_only_the_chunks_its_sphere_meets_and_their_draws_carry_
         "every draw holds the near row: {blocks:?}"
     );
 
+    // A material can stop swaying while the volume stays in place.
+    lists.follow_air_by(|_| [1.0, 0.0], &over_near);
+    assert_eq!(chunk_at(&lists, [0, 0]), (0, 0.0));
+    lists.follow_air_by(reaches, &over_near);
+    assert_eq!(chunk_at(&lists, [0, 0]), (air, wind));
+
     // Just out of reach of the near row's box (its roots 1 m out, then 2 m of sphere): nothing.
-    lists.follow_air_by(reaches(), &push_at(Vec3::new(-2.0, 0.0, -13.01), 2.0, None));
+    lists.follow_air_by(reaches, &push_at(Vec3::new(-2.0, 0.0, -13.01), 2.0, None));
     assert_eq!(chunk_at(&lists, [0, 0]), (0, 0.0), "a sphere missing the box adds nothing");
 
     // The draught moves to the far row: it takes the bit, the near row keeps the last frame's alone.
@@ -2471,13 +2488,13 @@ fn a_wind_volume_reaches_only_the_chunks_its_sphere_meets_and_their_draws_carry_
         assert!(field.push(crate::WindVolume::directional(Vec3::new(-2.0, 0.0, -11.5), 2.0, Vec3::X * 3.0)));
         field
     };
-    lists.follow_air_by(reaches(), &push_at(Vec3::new(-2.0, 0.0, -30.0), 2.0, Some(&before)));
+    lists.follow_air_by(reaches, &push_at(Vec3::new(-2.0, 0.0, -30.0), 2.0, Some(&before)));
     assert_eq!(chunk_at(&lists, [0, 0]).0, 0x0100, "the last frame's volume still reaches its velocity");
     assert_eq!(chunk_at(&lists, [0, 0]).1, 0.0, "but not this frame's pad");
     assert_eq!(chunk_at(&lists, [0, 1]).0, 0x0101);
 
     // No volume now or before: every chunk clears, and the next frame without walks none.
-    lists.follow_air_by(reaches(), &WindPush::new(&WindField::CALM, &crate::RenderSettings::default()));
+    lists.follow_air_by(reaches, &WindPush::new(&WindField::CALM, &crate::RenderSettings::default()));
     assert_eq!((chunk_at(&lists, [0, 0]), chunk_at(&lists, [0, 1])), ((0, 0.0), (0, 0.0)));
     assert!(!lists.air_held);
     cull(&mut lists, &frame(&camera, FieldSettings::default()));

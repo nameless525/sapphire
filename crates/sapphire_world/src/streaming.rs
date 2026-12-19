@@ -97,8 +97,6 @@ use sapphire_zone::{
 };
 
 const LOG_TARGET: &str = "sapphire_world::streaming";
-/// Meshes' place in the server's list of what's resident.
-const MESH_KIND: usize = AssetKind::Mesh.index();
 
 /// How much activation may do in a frame: whichever runs out first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -652,9 +650,8 @@ impl<P> Streamer<P> {
             self.rescan(focus, [None; AHEAD]);
         }
         let mut left = if hurried { usize::MAX } else { self.settings.budget.entities as usize };
-        let stats = server.stats();
-        let (resident, limit) = (stats.resident[MESH_KIND], stats.budgets.resident[MESH_KIND]);
-        let room = hurried || resident < limit / 10 * 9;
+        let room =
+            hurried || server.in_use(AssetKind::Mesh) < server.budgets().resident(AssetKind::Mesh) / 10 * 9;
         let priority = if hurried { LoadPriority::High } else { LoadPriority::Prefetch };
         // Nearest first. Keep polling in-flight loads after the request budget runs out.
         for &index in &self.pending {
@@ -673,9 +670,16 @@ impl<P> Streamer<P> {
     #[must_use]
     pub fn near_is_loaded(&self) -> bool {
         self.scanned.is_some()
-            && self.places.iter().all(|place| {
-                place.want != Want::Active || matches!(place.meshes, Meshes::Loaded(_) | Meshes::Failed)
-            })
+            && self.pending_active().all(|place| matches!(place.meshes, Meshes::Loaded(_) | Meshes::Failed))
+    }
+
+    /// After a scan, active places outside `pending` are settled, so their loads have also finished.
+    /// Preloading can finish a pending place before the next update takes it off the list.
+    fn pending_active(&self) -> impl Iterator<Item = &StreamPlace<P>> {
+        self.pending
+            .iter()
+            .map(|&index| &self.places[index as usize])
+            .filter(|place| place.want == Want::Active)
     }
 
     /// Whether it has scanned its zone, which it does at its first update once the zone is ready, or at a preload
@@ -690,8 +694,7 @@ impl<P> Streamer<P> {
     /// are in, and a wipe can lift. Nothing else need have landed.
     #[must_use]
     pub fn first_cells_in(&self) -> bool {
-        self.scanned.is_some()
-            && self.places.iter().all(|place| place.want != Want::Active || place.settled())
+        self.scanned.is_some() && self.pending_active().all(StreamPlace::settled)
     }
 
     /// Loads until what the streamer holds is ready again, sending it through `upload`: a new renderer's
@@ -930,7 +933,8 @@ impl<P> Streamer<P> {
         self.scanned = Some(focus);
         self.scanned_ahead = ahead;
         let StreamSettings { activate, load, release, .. } = self.settings;
-        for place in &mut self.places {
+        self.pending.clear();
+        for (index, place) in self.places.iter_mut().enumerate() {
             let from = |point: [f32; 2]| {
                 if place.index == BACKDROP {
                     return 0.0;
@@ -960,15 +964,10 @@ impl<P> Streamer<P> {
                 place.meshes = Meshes::None;
                 place.shelter_handle = None;
             }
+            if !place.settled() {
+                self.pending.push(index as u32);
+            }
         }
-        self.pending.clear();
-        self.pending.extend(
-            self.places
-                .iter()
-                .enumerate()
-                .filter(|(_, place)| !place.settled())
-                .map(|(index, _)| index as u32),
-        );
         let places = &self.places;
         self.pending
             .sort_unstable_by(|&a, &b| places[a as usize].distance.total_cmp(&places[b as usize].distance));

@@ -91,7 +91,7 @@ fn full_apply_keeps_relief_across_frozen_lod_and_releases_at_fractional_time() {
         source: [0, 1, 2],
         zone: Zone::Tee,
     }];
-    let nodes = vec![Node { start: 0, end: 1, right: None }];
+    let nodes = vec![Node::Leaf { start: 0, len: 1 }];
     let mut residual = Residual {
         profile: Profile { patches, nodes, leg_root: None, skin: Vec::new(), locks: vec![lock] },
         locks: vec![State::new(1)],
@@ -224,6 +224,28 @@ fn combined_projection_preserves_global_extent_and_root_supplement_after_rate_li
             }
         }
     }
+}
+
+#[test]
+fn a_deferred_tie_prefers_the_lower_index_but_the_radius_is_exclusive() {
+    let point = Vec3::new(0.25, 0.25, 0.0);
+    let triangle = |z: f32| Triangle::new([Vec3::ZERO, Vec3::X, Vec3::Y].map(|p| p + Vec3::Z * z));
+    let (a, b) = (triangle(0.01), triangle(-0.01));
+    // The right bounds contain the point, so the left leaf is deferred until the
+    // search already has a hit exactly as close as the left bounds.
+    let wide = a.bounds().union(b.bounds());
+    let nodes = [Node::Branch { right: 2 }, Node::Leaf { start: 0, len: 1 }, Node::Leaf { start: 1, len: 2 }];
+    let field = Field { triangles: vec![a, a, b], bounds: vec![wide, a.bounds(), wide] };
+    let mut best = (FIND_RADIUS * FIND_RADIUS, None);
+    field.search(&nodes, 0, point, &mut best);
+    assert_eq!(best, (0.01 * 0.01, Some(0)));
+    let mut seeded = (best.0, Some(2));
+    field.search(&nodes, 0, point, &mut seeded);
+    assert_eq!(seeded, best);
+    let mut exact = (best.0, None);
+    field.search(&nodes, 0, point, &mut exact);
+    assert_eq!(exact.1, None);
+    assert_eq!(field.contact(&nodes, None, point, Some(2)).1, Some(2));
 }
 
 /// The search passes over nodes and triangles it can tell are no nearer than the best so far, and must

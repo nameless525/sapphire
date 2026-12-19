@@ -216,7 +216,7 @@ struct Garment {
     /// The garment's triangles, in the order of `nodes`' leaves.
     triangles: Vec<[usize; 3]>,
     /// A tree over `triangles`, grouped as they lie at rest: each node's left child follows it.
-    nodes: Vec<RasterNode>,
+    nodes: Vec<Node>,
     /// Per node, the bounds of its triangles where the garment was last posed.
     bounds: Vec<(Vec3, Vec3)>,
     /// Where the garment was last posed, which its axes raster.
@@ -233,12 +233,54 @@ struct Garment {
     max: Vec3,
 }
 
-/// A node of [`Garment::nodes`]: its triangles, and its right child if it has children.
+/// A tree of triangles split down the widest axis of their rest centers.
+/// Children follow their parent, the left child immediately after it. Only leaves
+/// need a triangle range, and hold at most eight entries.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct RasterNode {
-    start: usize,
-    end: usize,
-    right: Option<usize>,
+enum Node {
+    Branch { right: usize },
+    Leaf { start: usize, len: u8 },
+}
+
+impl Node {
+    fn layout<T, K: Ord>(
+        items: &mut [T],
+        start: usize,
+        nodes: &mut Vec<Self>,
+        leaf_size: u8,
+        key: impl Fn(&T) -> (Vec3, K) + Copy,
+    ) {
+        debug_assert!(leaf_size > 0);
+        if items.len() <= usize::from(leaf_size) {
+            nodes.push(Self::Leaf { start, len: items.len() as u8 });
+            return;
+        }
+        let (lo, hi) = items.iter().fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(lo, hi), item| {
+                let center = key(item).0;
+                (lo.min(center), hi.max(center))
+            },
+        );
+        let extent = hi - lo;
+        let axis = if extent.x >= extent.y && extent.x >= extent.z {
+            0
+        } else if extent.y >= extent.z {
+            1
+        } else {
+            2
+        };
+        items.sort_unstable_by(|a, b| {
+            let (a, b) = (key(a), key(b));
+            a.0[axis].total_cmp(&b.0[axis]).then(a.1.cmp(&b.1))
+        });
+        let at = nodes.len();
+        nodes.push(Self::Branch { right: 0 });
+        let (left, right) = items.split_at_mut(items.len() / 2);
+        Self::layout(left, start, nodes, leaf_size, key);
+        nodes[at] = Self::Branch { right: nodes.len() };
+        Self::layout(right, start + left.len(), nodes, leaf_size, key);
+    }
 }
 
 /// The side of a tile of a garment's grid, in cells, which rasters as one.
@@ -319,7 +361,7 @@ impl Garment {
         let mut ordered: Vec<_> =
             triangles.iter().map(|&t| ((rest[t[0]] + rest[t[1]] + rest[t[2]]) / 3.0, t)).collect();
         let mut nodes = Vec::new();
-        Self::layout(&mut ordered, 0, &mut nodes);
+        Node::layout(&mut ordered, 0, &mut nodes, 8, |&item| item);
         Self {
             triangles: ordered.into_iter().map(|(_, t)| t).collect(),
             bounds: vec![(Vec3::ZERO, Vec3::ZERO); nodes.len()],
@@ -332,34 +374,6 @@ impl Garment {
             min: Vec3::ZERO,
             max: Vec3::ZERO,
         }
-    }
-
-    /// Splits `triangles` at the middle of their widest axis until a leaf holds 8 or fewer.
-    fn layout(triangles: &mut [(Vec3, [usize; 3])], start: usize, nodes: &mut Vec<RasterNode>) {
-        let at = nodes.len();
-        nodes.push(RasterNode { start, end: start + triangles.len(), right: None });
-        if triangles.len() <= 8 {
-            return;
-        }
-        let (lo, hi) = triangles
-            .iter()
-            .fold((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)), |(lo, hi), (c, _)| {
-                (lo.min(*c), hi.max(*c))
-            });
-        let extent = hi - lo;
-        let axis = if extent.x >= extent.y && extent.x >= extent.z {
-            0
-        } else if extent.y >= extent.z {
-            1
-        } else {
-            2
-        };
-        triangles.sort_unstable_by(|a, b| a.0[axis].total_cmp(&b.0[axis]).then(a.1.cmp(&b.1)));
-        let middle = triangles.len() / 2;
-        let (left, right) = triangles.split_at_mut(middle);
-        Self::layout(left, start, nodes);
-        nodes[at].right = Some(nodes.len());
-        Self::layout(right, start + middle, nodes);
     }
 
     #[cfg(test)]
@@ -380,17 +394,18 @@ impl Garment {
         self.min = vertices.iter().copied().fold(Vec3::splat(f32::INFINITY), Vec3::min);
         self.max = vertices.iter().copied().fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
         for (i, node) in self.nodes.iter().enumerate().rev() {
-            self.bounds[i] = if let Some(right) = node.right {
-                let (a, b) = (self.bounds[i + 1], self.bounds[right]);
-                (a.0.min(b.0), a.1.max(b.1))
-            } else {
-                self.triangles[node.start..node.end].iter().fold(
+            self.bounds[i] = match *node {
+                Node::Branch { right } => {
+                    let (a, b) = (self.bounds[i + 1], self.bounds[right]);
+                    (a.0.min(b.0), a.1.max(b.1))
+                }
+                Node::Leaf { start, len } => self.triangles[start..start + usize::from(len)].iter().fold(
                     (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
                     |(lo, hi), triangle| {
                         let [a, b, c] = triangle.map(|i| vertices[i]);
                         (lo.min(a).min(b).min(c), hi.max(a).max(b).max(c))
                     },
-                )
+                ),
             };
         }
     }
@@ -492,14 +507,16 @@ impl Garment {
             if reach(min, max).is_none() {
                 continue;
             }
-            let node = nodes[i];
-            if let Some(right) = node.right {
-                stack[depth] = right;
-                stack[depth + 1] = i + 1;
-                depth += 2;
-                continue;
-            }
-            for triangle in &triangles[node.start..node.end] {
+            let range = match nodes[i] {
+                Node::Branch { right } => {
+                    stack[depth] = right;
+                    stack[depth + 1] = i + 1;
+                    depth += 2;
+                    continue;
+                }
+                Node::Leaf { start, len } => start..start + usize::from(len),
+            };
+            for triangle in &triangles[range] {
                 let [a, b, c] = triangle.map(|i| vertices[i]);
                 if let Some(cells) = reach(a.min(b).min(c), a.max(b).max(c)) {
                     cover(grid, axis, [a, b, c], cells);

@@ -422,12 +422,12 @@ jobs:
             "$RUNNER_TEMP/macos" --across-architectures
 
   golden-linux:
-    name: Golden images (vulkan-lavapipe ${{ matrix.shard }}/12)
+    name: Golden images (vulkan-lavapipe ${{ matrix.shard }}/14)
     needs: golden-build-linux
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     runs-on: ubuntu-24.04
     # Lavapipe is the runner's CPU, and runners differ: on run 43539383630 every scene took 0.81, 1.70
     # and 1.46 times main's time on the three shards' runners, and two were cancelled here with scenes
@@ -438,6 +438,11 @@ jobs:
     # Ten come to about 24 a shard, back under two thirds of it. Twelve since M6 line 45 (2026-12-12):
     # scenes run about 1.09 times their table, and main's green run at a73ae4fcc reached 37.9 of 45. Ten
     # would deal 24.2 a shard by the table, 28.5 on run 48918404902's times; twelve deal 20.2 and 24.0.
+    # Fourteen since M6 X7 (2026-12-20): the deal was even by the table (25.5 minutes a shard in twelve) and
+    # 1.06 at its worst in the scenes' own times, but runners ran 0.76 to 1.47 times the table on one commit,
+    # the same for every scene a runner draws, so the slow ones took 36 to 39 minutes. With the times
+    # refreshed (`golden_shards.py refresh`) fourteen deal 20.9 a shard, 35.5 at 1.7 times;
+    # `test_golden_shards.py` fails when the table outgrows the count.
     timeout-minutes: 45
     env:
       SAPPHIRE_GPU_BACKEND: vulkan
@@ -459,7 +464,7 @@ jobs:
         with:
           family: vulkan-lavapipe
           shard: ${{ matrix.shard }}
-          shards: '12'
+          shards: '14'
           artifact: golden-inputs-vulkan-lavapipe
       - name: Gather crash diagnostics
         if: failure() || cancelled()
@@ -479,7 +484,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: golden-vulkan-lavapipe-${{ matrix.shard }}of12
+          name: golden-vulkan-lavapipe-${{ matrix.shard }}of14
           path: target/golden/
           if-no-files-found: ignore
           retention-days: 7

@@ -995,8 +995,8 @@ mod tests {
         }
     }
 
-    /// The shard counts CI runs (lavapipe 12, WARP 20, Metal 2), one, and a few more.
-    const SHARD_COUNTS: [usize; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16, 18, 20];
+    /// The shard counts CI runs (lavapipe 14, WARP 20, Metal 2), one, and a few more.
+    const SHARD_COUNTS: [usize; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20];
 
     /// `.github/scripts/golden_shards.py` deals as `split` does, to check the workflow's shard counts against the
     /// table without a build (M6 X7): its test holds the same costs to the same slices.

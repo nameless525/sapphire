@@ -568,13 +568,14 @@ fn no_sunk_card_stands_above_the_drawn_ground_at_its_distance() {
     assert!(floated > checked / 20, "{floated} of {checked} roots would float unsunk");
 }
 
-/// Every tier ships its quarters' lists at four lights (M6 W13e): the cap changes no shipped frame, and Mobile-Low's
-/// step down waits on the timing.
+/// Every tier but Mobile-Low ships its quarters' lists at four lights (M6 W13e), so the cap changes no shipped frame;
+/// Mobile-Low's ground goes without them since W13e's step (its lists over W13d's line, the cap of one untimed).
 #[test]
-fn every_tier_ships_four_lights_a_quarter() {
+fn every_tier_but_mobile_low_ships_four_lights_a_quarter() {
     let table = crate::quality::TierTable::shipped();
     for tier in table.tiers() {
         let terrain = tier.render_settings().terrain;
-        assert!(terrain.object_lights && terrain.object_light_cap == 4, "{:?}", tier.id);
+        assert_eq!(terrain.object_light_cap, 4, "{:?}", tier.id);
+        assert_eq!(terrain.object_lights, tier.id != crate::quality::TierId::MobileLow, "{:?}", tier.id);
     }
 }

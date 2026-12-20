@@ -148,6 +148,10 @@
 //   where two layers meet, `normal_maps` the layers' normal maps, `slope_side` the slope rule's second sample
 //   (its layer seen side-on on steep ground), `broad` each layer's broader sample against its repeat (M6
 //   W13c). The desktops draw all of it; Mobile-High drops the side-on sample; Mobile-Low drops all four.
+//   `object_lights` (M6 W13d): on the per-object light path (the phones'), each quarter of ground walks a list of
+//   its most influential local lights, at most `object_light_cap` (4 on every tier). Mobile-Low goes without
+//   since M6 W13e's step (its lists read +0.035 and +0.030 ms of `gpu main`, p50 and p95, against 0.0108): its
+//   ground under a lamp takes no local light, though the walls beside it do. Mobile-High keeps its four.
 //   `wet` (M6 W24): a wet frame darkens the ground where the sky reaches it, through the covered pipelines;
 //   every tier but Mobile-Low. `wet_open`, Mobile-Low's in its place: the same darkening in the plain pipelines,
 //   with no shelter read, so its ground under a roof darkens too.
@@ -694,7 +698,7 @@
                 grass_trail: (texels: 0, extent: 32, near_bodies: 4),
                 snow_press: (texels: 0, relief: 0),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
-                          layers: 4, noise: false, normal_maps: false, slope_side: false, broad: false, broad_slope: true, object_lights: true, object_light_cap: 4, wet: false, wet_open: true),
+                          layers: 4, noise: false, normal_maps: false, slope_side: false, broad: false, broad_slope: true, object_lights: false, object_light_cap: 4, wet: false, wet_open: true),
                 fog_volumes: (volumes: 4, falloff: false, lifts: 2),
                 rain_surfaces: (ripples: 0, streaks: false),
                 cover_surfaces: (cover: true, glints: Off),

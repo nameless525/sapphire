@@ -154,14 +154,15 @@ pub struct TerrainSettings {
     /// Whether, on the per-object light path (the phones'), each quarter the main view draws takes a list of its
     /// most influential local lights, at most four, chosen as an object's are, and its pixels walk them (M6
     /// W13d); off, the ground there takes no local light. The clustered path lights it by cluster whatever this
-    /// says. On every tier.
+    /// says. On every tier but Mobile-Low, which went without at M6 W13e's step (the lists over its line).
     pub object_lights: bool,
     /// The most lights a quarter's list holds with [`Self::object_lights`], 1 to 4 (M6 W13e): the ones a list of
     /// four would lead, by influence at the quarter's bound (a lamp reaching into it weighs its luminance) and the
     /// lower light index on a tie, so deterministic, though not the nearest of two equal lamps over the quarter.
-    /// 4 on every tier, the most a list holds; Mobile-Low's 1 is held for the timing (the
-    /// `terrain-object-lights-cap` probe), and if it's ruled in, a tie broken by distance to the bound's centre
-    /// would make its one light the nearer lamp and keep a tie from flipping when the lights' order changes.
+    /// 4 on every tier, the most a list holds. Mobile-Low's 1 couldn't be timed (the `terrain-object-lights-cap`
+    /// probe's `off` arm locked every round), so Mobile-Low dropped its lists instead ([`Self::object_lights`] off,
+    /// M6 W13e); were a cap of 1 ruled in, a tie broken by distance to the bound's centre would make its one light
+    /// the nearer lamp and keep a tie from flipping when the lights' order changes.
     pub object_light_cap: u32,
     /// Whether a wet frame darkens the ground where the sky reaches it (M6 W24): drawn through the covered
     /// pipelines, so only where the tier draws the weather's cover ([`crate::CoverSurfaceSettings::cover`]); a

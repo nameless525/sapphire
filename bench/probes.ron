@@ -3981,14 +3981,14 @@
                 seen: [(row: "glare frames", arm: Some("on"), least: 1)],
             ),
             // W13d: terrain's local lights on the phones, on V10's lamp-lit nature walk an hour later (23:00, its lamps
-            // at their night strength), on both phone tiers, which list their lights by object. `on` (the tiers'
-            // default) gives each quarter terrain draws a list of its most influential lights, chosen on the CPU when
-            // the frame's lights or the drawn quarters change, and its pixels walk it inside `gpu main`; `off`
-            // (`--terrain-object-lights off`, `dev` builds alone) leaves the ground there unlit by the lamps, as
-            // before W13d, through terrain's pipelines as they were. The count rows say how many lists each frame
-            // chose and how many quarters a lamp reaches. The kill line (W13d's row): `on` over `off` by more than
-            // 0.05 ms of `gpu main` on Mobile-High or 0.03 ms on Mobile-Low; then Mobile-Low's quarters take their
-            // nearest light alone, and if that's over too, none.
+            // at their night strength), on both phone tiers, which list their lights by object. `on` (Mobile-High's
+            // default, and Mobile-Low's until W13e's step) gives each quarter terrain draws a list of its most
+            // influential lights, chosen on the CPU when the frame's lights or the drawn quarters change, and its
+            // pixels walk it inside `gpu main`; `off` (`--terrain-object-lights off`, `dev` builds alone) leaves the
+            // ground there unlit by the lamps, as before W13d, through terrain's pipelines as they were. The count
+            // rows say how many lists each frame chose and how many quarters a lamp reaches. The kill line (W13d's
+            // row): `on` over `off` by more than 0.05 ms of `gpu main` on Mobile-High or 0.03 ms on Mobile-Low; then
+            // Mobile-Low's quarters take their nearest light alone, and if that's over too, none.
             (
                 name: "terrain-object-lights",
                 about: "the nature walk at night with its lamps lit, the phones' terrain taking their light by quarter or none",
@@ -4591,9 +4591,10 @@
                 seen: [(row: "water look draws", arm: Some("on"), least: 1), (row: "water flowing", least: 1)],
             ),
             // W13e (Z2's follow-ups, D): Mobile-Low's terrain quarters taking one light each, the one that would
-            // lead a list of four, against four (W13d's lists, as every tier ships them) and none, on
-            // `terrain-object-lights`' walk (its exact arguments); Mobile-Low's step to `one`, and then to none,
-            // waits on this timing. The kill line (W13d's row): `four` over `off` by more than 0.03 ms of
+            // lead a list of four, against four (W13d's lists, as Mobile-High ships them) and none, on
+            // `terrain-object-lights`' walk (its exact arguments). Its `off` arm locked every round of the timed run
+            // at 2f5d48eb0, so `one` went untimed and Mobile-Low took the row's last step, none (`off` is what it
+            // ships since). The kill line (W13d's row): `four` over `off` by more than 0.03 ms of
             // Mobile-Low's `gpu main` (0.011 through `nature-walk`'s factor) calls for `one`; `one` over it too calls
             // for none (`object_lights: false`), each a look the orchestrator rules on (W13e's row). Counted, one
             // light a quarter lists 5% fewer lights than four (113,142 against 119,130 over 113,142 lit quarters),

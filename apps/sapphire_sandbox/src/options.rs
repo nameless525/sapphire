@@ -993,7 +993,7 @@ pub(crate) struct Options {
     /// `--terrain-object-lights on|off` (`dev` builds): whether, on the per-object light path (the phones'), each
     /// quarter terrain draws takes its own light list and its pixels walk it (M6 W13d,
     /// `TerrainSettings::object_lights`), the `terrain-object-lights` probe's two arms. `None`, the default, is the
-    /// tier's (on).
+    /// tier's: on, but off on Mobile-Low since M6 W13e's step.
     pub terrain_object_lights: Option<bool>,
     /// `--terrain-object-lights <1-4>` (`dev` builds): on, with at most that many lights a quarter in place of the
     /// tier's (M6 W13e, `TerrainSettings::object_light_cap`, 4 on every tier).

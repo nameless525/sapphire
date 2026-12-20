@@ -13,7 +13,8 @@
 # Desktop-High, put down to the last bits of x86-64's arithmetic; it was the streamer's clock, which on CI's runners
 # ran out on a frame and spawned a world effect a frame late. Since a counting walk streams by steps (the
 # counting-stream fix, M6), lavapipe counts the table on every row of all six walks (CI run 48601191295), and no
-# difference is left but the foliage field's buffer below, which differs by design.
+# difference is left but the foliage field's buffer and the Apple family's depth-equal main pass below, which
+# differ by design.
 #
 # A change that moves a row the same on both machines is written in the table alone. Refresh this file from CI's
 # artifacts (each `scale-lane-<walk>` folder holds the run's counts.txt), walking nothing, with one
@@ -52,3 +53,25 @@ nature-moon-desktop-high-night | field resident bytes | total -1112064 worst -20
 # with line 49, so no commit moved it. Line 50 moved the table's row by 16 KiB: its run buffer grew from 16 KiB to
 # 32 KiB (the only one of the three whose step is 16 KiB here), which both machines size alike, 16 bytes a run.
 nature-all-desktop-low-dusk | field resident bytes | total -75141120 worst -65536 p95 -65536 p50 -65536
+
+# The desktops' depth-equal main pass is the Apple family's (M6 F5c: `tiers.ron`'s `by_gpu`, an integrated GPU on
+# Metal), so the table, which Metal counts, builds and prewarms each pass's `Equal` twins beside its own pipelines
+# (sapphire_render's crate docs, "A depth-equal main pass"), and lavapipe, a CPU adapter on Vulkan, builds none: 19
+# pipelines fewer on the district's desktop walks, and on the nature walks 26, two of them foliage's weather
+# variants' twins and one ice's, on every frame. No other row moves: the pass draws the same draws.
+desktop-high-dusk | pipelines prewarmed | total -19 worst -19 p95 -19 p50 -19
+desktop-high-night | pipelines prewarmed | total -19 worst -19 p95 -19 p50 -19
+desktop-low-dusk | pipelines prewarmed | total -19 worst -19 p95 -19 p50 -19
+desktop-low-night | pipelines prewarmed | total -19 worst -19 p95 -19 p50 -19
+nature-desktop-high-dusk | foliage weather pipelines | total -2280 worst -2 p95 -2 p50 -2
+nature-desktop-high-dusk | ice pipelines | total -1140 worst -1 p95 -1 p50 -1
+nature-desktop-high-dusk | pipelines prewarmed | total -26 worst -26 p95 -26 p50 -26
+nature-desktop-low-dusk | foliage weather pipelines | total -2280 worst -2 p95 -2 p50 -2
+nature-desktop-low-dusk | ice pipelines | total -1140 worst -1 p95 -1 p50 -1
+nature-desktop-low-dusk | pipelines prewarmed | total -26 worst -26 p95 -26 p50 -26
+nature-moon-desktop-high-night | foliage weather pipelines | total -1086 worst -2 p95 -2 p50 -2
+nature-moon-desktop-high-night | ice pipelines | total -543 worst -1 p95 -1 p50 -1
+nature-moon-desktop-high-night | pipelines prewarmed | total -26 worst -26 p95 -26 p50 -26
+nature-all-desktop-low-dusk | foliage weather pipelines | total -2400 worst -2 p95 -2 p50 -2
+nature-all-desktop-low-dusk | ice pipelines | total -1200 worst -1 p95 -1 p50 -1
+nature-all-desktop-low-dusk | pipelines prewarmed | total -26 worst -26 p95 -26 p50 -26

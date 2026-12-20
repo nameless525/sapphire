@@ -230,7 +230,7 @@ desktop-high-dusk | moving shadow casters | not exercised
 desktop-high-dusk | outline draws | p50 36 p95 78 worst 86 total 21428
 desktop-high-dusk | pipelines built on first use | not exercised
 desktop-high-dusk | pipelines built on the frame's thread | not exercised
-desktop-high-dusk | pipelines prewarmed | p50 86 p95 86 worst 86 total 86
+desktop-high-dusk | pipelines prewarmed | p50 105 p95 105 worst 105 total 105
 desktop-high-dusk | pipelines rebuilt | not exercised
 desktop-high-dusk | pipelines set | p50 34 p95 34 worst 36 total 17483
 desktop-high-dusk | planar characters | not exercised
@@ -660,7 +660,7 @@ desktop-high-night | moving shadow casters | not exercised
 desktop-high-night | outline draws | p50 36 p95 78 worst 86 total 21428
 desktop-high-night | pipelines built on first use | not exercised
 desktop-high-night | pipelines built on the frame's thread | not exercised
-desktop-high-night | pipelines prewarmed | p50 86 p95 86 worst 86 total 86
+desktop-high-night | pipelines prewarmed | p50 105 p95 105 worst 105 total 105
 desktop-high-night | pipelines rebuilt | not exercised
 desktop-high-night | pipelines set | p50 32 p95 35 worst 36 total 17349
 desktop-high-night | planar characters | not exercised
@@ -1090,7 +1090,7 @@ desktop-low-dusk | moving shadow casters | not exercised
 desktop-low-dusk | outline draws | p50 42 p95 78 worst 86 total 22276
 desktop-low-dusk | pipelines built on first use | not exercised
 desktop-low-dusk | pipelines built on the frame's thread | not exercised
-desktop-low-dusk | pipelines prewarmed | p50 86 p95 86 worst 86 total 86
+desktop-low-dusk | pipelines prewarmed | p50 105 p95 105 worst 105 total 105
 desktop-low-dusk | pipelines rebuilt | not exercised
 desktop-low-dusk | pipelines set | p50 32 p95 36 worst 36 total 17521
 desktop-low-dusk | planar characters | not exercised
@@ -1520,7 +1520,7 @@ desktop-low-night | moving shadow casters | not exercised
 desktop-low-night | outline draws | p50 42 p95 78 worst 86 total 22276
 desktop-low-night | pipelines built on first use | not exercised
 desktop-low-night | pipelines built on the frame's thread | not exercised
-desktop-low-night | pipelines prewarmed | p50 86 p95 86 worst 86 total 86
+desktop-low-night | pipelines prewarmed | p50 105 p95 105 worst 105 total 105
 desktop-low-night | pipelines rebuilt | not exercised
 desktop-low-night | pipelines set | p50 32 p95 35 worst 36 total 17366
 desktop-low-night | planar characters | not exercised
@@ -1883,7 +1883,7 @@ exit-desktop-high-day | fog volumes drawn | p50 2 p95 8 worst 8 total 2512
 exit-desktop-high-day | fog volumes in the zone | p50 11 p95 11 worst 11 total 11000
 exit-desktop-high-day | fog volumes in view | p50 0 p95 4 worst 8 total 783
 exit-desktop-high-day | foliage weather frames | p50 1 p95 1 worst 1 total 931
-exit-desktop-high-day | foliage weather pipelines | p50 5 p95 5 worst 5 total 5000
+exit-desktop-high-day | foliage weather pipelines | p50 7 p95 7 worst 7 total 7000
 exit-desktop-high-day | frame thread loads | not exercised
 exit-desktop-high-day | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1056000
 exit-desktop-high-day | frames waiting on a pipeline | not exercised
@@ -1904,7 +1904,7 @@ exit-desktop-high-day | hull pixels | not exercised
 exit-desktop-high-day | ice bound pixels | p50 0 p95 16188 worst 57600 total 3009923
 exit-desktop-high-day | ice draws | p50 0 p95 1 worst 1 total 440
 exit-desktop-high-day | ice frames | p50 0 p95 1 worst 1 total 440
-exit-desktop-high-day | ice pipelines | p50 2 p95 2 worst 2 total 2000
+exit-desktop-high-day | ice pipelines | p50 3 p95 3 worst 3 total 3000
 exit-desktop-high-day | inset drawn bytes | not exercised
 exit-desktop-high-day | inset draws | not exercised
 exit-desktop-high-day | inset held bytes | not exercised
@@ -1950,7 +1950,7 @@ exit-desktop-high-day | moving shadow casters | not exercised
 exit-desktop-high-day | outline draws | p50 14 p95 14 worst 14 total 14000
 exit-desktop-high-day | pipelines built on first use | not exercised
 exit-desktop-high-day | pipelines built on the frame's thread | not exercised
-exit-desktop-high-day | pipelines prewarmed | p50 173 p95 173 worst 173 total 173
+exit-desktop-high-day | pipelines prewarmed | p50 205 p95 205 worst 205 total 205
 exit-desktop-high-day | pipelines rebuilt | not exercised
 exit-desktop-high-day | pipelines set | p50 47 p95 170 worst 208 total 73041
 exit-desktop-high-day | planar characters | not exercised
@@ -2761,7 +2761,7 @@ fight-effects-heavy-desktop-high-noon | ice bound pixels | not exercised
 fight-effects-heavy-desktop-high-noon | ice draws | not exercised
 fight-effects-heavy-desktop-high-noon | ice frames | not exercised
 fight-effects-heavy-desktop-high-noon | ice pipelines | not exercised
-fight-effects-heavy-desktop-high-noon | inset drawn bytes | p50 0 p95 0 worst 1382400 total 9676800
+fight-effects-heavy-desktop-high-noon | inset drawn bytes | p50 0 p95 0 worst 1843200 total 12902400
 fight-effects-heavy-desktop-high-noon | inset draws | p50 0 p95 0 worst 35 total 245
 fight-effects-heavy-desktop-high-noon | inset held bytes | p50 0 p95 0 worst 1036800 total 7257600
 fight-effects-heavy-desktop-high-noon | instances proxies stood in for | not exercised
@@ -5307,7 +5307,7 @@ nature-all-desktop-high-dusk | fog volumes drawn | p50 2 p95 8 worst 8 total 373
 nature-all-desktop-high-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 total 13200
 nature-all-desktop-high-dusk | fog volumes in view | p50 0 p95 8 worst 8 total 1569
 nature-all-desktop-high-dusk | foliage weather frames | p50 1 p95 1 worst 1 total 951
-nature-all-desktop-high-dusk | foliage weather pipelines | p50 5 p95 5 worst 5 total 6000
+nature-all-desktop-high-dusk | foliage weather pipelines | p50 7 p95 7 worst 7 total 8400
 nature-all-desktop-high-dusk | frame thread loads | not exercised
 nature-all-desktop-high-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1267200
 nature-all-desktop-high-dusk | frames waiting on a pipeline | not exercised
@@ -5328,7 +5328,7 @@ nature-all-desktop-high-dusk | hull pixels | not exercised
 nature-all-desktop-high-dusk | ice bound pixels | p50 0 p95 3990 worst 57600 total 2671640
 nature-all-desktop-high-dusk | ice draws | p50 0 p95 1 worst 1 total 265
 nature-all-desktop-high-dusk | ice frames | p50 0 p95 1 worst 1 total 265
-nature-all-desktop-high-dusk | ice pipelines | p50 2 p95 2 worst 2 total 2400
+nature-all-desktop-high-dusk | ice pipelines | p50 3 p95 3 worst 3 total 3600
 nature-all-desktop-high-dusk | inset drawn bytes | not exercised
 nature-all-desktop-high-dusk | inset draws | not exercised
 nature-all-desktop-high-dusk | inset held bytes | not exercised
@@ -5374,7 +5374,7 @@ nature-all-desktop-high-dusk | moving shadow casters | p50 0 p95 0 worst 10 tota
 nature-all-desktop-high-dusk | outline draws | p50 14 p95 14 worst 14 total 16800
 nature-all-desktop-high-dusk | pipelines built on first use | not exercised
 nature-all-desktop-high-dusk | pipelines built on the frame's thread | not exercised
-nature-all-desktop-high-dusk | pipelines prewarmed | p50 146 p95 146 worst 146 total 146
+nature-all-desktop-high-dusk | pipelines prewarmed | p50 172 p95 172 worst 172 total 172
 nature-all-desktop-high-dusk | pipelines rebuilt | not exercised
 nature-all-desktop-high-dusk | pipelines set | p50 44 p95 299 worst 340 total 107586
 nature-all-desktop-high-dusk | planar characters | not exercised
@@ -5737,7 +5737,7 @@ nature-all-desktop-low-dusk | fog volumes drawn | p50 2 p95 8 worst 8 total 3734
 nature-all-desktop-low-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 total 13200
 nature-all-desktop-low-dusk | fog volumes in view | p50 0 p95 8 worst 8 total 1569
 nature-all-desktop-low-dusk | foliage weather frames | p50 1 p95 1 worst 1 total 951
-nature-all-desktop-low-dusk | foliage weather pipelines | p50 5 p95 5 worst 5 total 6000
+nature-all-desktop-low-dusk | foliage weather pipelines | p50 7 p95 7 worst 7 total 8400
 nature-all-desktop-low-dusk | frame thread loads | not exercised
 nature-all-desktop-low-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1267200
 nature-all-desktop-low-dusk | frames waiting on a pipeline | not exercised
@@ -5758,7 +5758,7 @@ nature-all-desktop-low-dusk | hull pixels | not exercised
 nature-all-desktop-low-dusk | ice bound pixels | p50 0 p95 3990 worst 57600 total 2671640
 nature-all-desktop-low-dusk | ice draws | p50 0 p95 1 worst 1 total 265
 nature-all-desktop-low-dusk | ice frames | p50 0 p95 1 worst 1 total 265
-nature-all-desktop-low-dusk | ice pipelines | p50 2 p95 2 worst 2 total 2400
+nature-all-desktop-low-dusk | ice pipelines | p50 3 p95 3 worst 3 total 3600
 nature-all-desktop-low-dusk | inset drawn bytes | not exercised
 nature-all-desktop-low-dusk | inset draws | not exercised
 nature-all-desktop-low-dusk | inset held bytes | not exercised
@@ -5804,7 +5804,7 @@ nature-all-desktop-low-dusk | moving shadow casters | p50 0 p95 0 worst 9 total 
 nature-all-desktop-low-dusk | outline draws | p50 14 p95 14 worst 14 total 16800
 nature-all-desktop-low-dusk | pipelines built on first use | not exercised
 nature-all-desktop-low-dusk | pipelines built on the frame's thread | not exercised
-nature-all-desktop-low-dusk | pipelines prewarmed | p50 146 p95 146 worst 146 total 146
+nature-all-desktop-low-dusk | pipelines prewarmed | p50 172 p95 172 worst 172 total 172
 nature-all-desktop-low-dusk | pipelines rebuilt | not exercised
 nature-all-desktop-low-dusk | pipelines set | p50 43 p95 292 worst 336 total 105080
 nature-all-desktop-low-dusk | planar characters | not exercised
@@ -7027,7 +7027,7 @@ nature-desktop-high-dusk | fog volumes drawn | p50 6 p95 7 worst 8 total 5839
 nature-desktop-high-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 total 12540
 nature-desktop-high-dusk | fog volumes in view | p50 0 p95 0 worst 7 total 27
 nature-desktop-high-dusk | foliage weather frames | p50 1 p95 1 worst 1 total 1140
-nature-desktop-high-dusk | foliage weather pipelines | p50 5 p95 5 worst 5 total 5700
+nature-desktop-high-dusk | foliage weather pipelines | p50 7 p95 7 worst 7 total 7980
 nature-desktop-high-dusk | frame thread loads | not exercised
 nature-desktop-high-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1203840
 nature-desktop-high-dusk | frames waiting on a pipeline | not exercised
@@ -7048,7 +7048,7 @@ nature-desktop-high-dusk | hull pixels | not exercised
 nature-desktop-high-dusk | ice bound pixels | p50 0 p95 1 worst 11 total 342
 nature-desktop-high-dusk | ice draws | p50 0 p95 1 worst 1 total 60
 nature-desktop-high-dusk | ice frames | p50 0 p95 1 worst 1 total 60
-nature-desktop-high-dusk | ice pipelines | p50 2 p95 2 worst 2 total 2280
+nature-desktop-high-dusk | ice pipelines | p50 3 p95 3 worst 3 total 3420
 nature-desktop-high-dusk | inset drawn bytes | not exercised
 nature-desktop-high-dusk | inset draws | not exercised
 nature-desktop-high-dusk | inset held bytes | not exercised
@@ -7094,7 +7094,7 @@ nature-desktop-high-dusk | moving shadow casters | p50 0 p95 10 worst 13 total 7
 nature-desktop-high-dusk | outline draws | p50 14 p95 14 worst 14 total 15960
 nature-desktop-high-dusk | pipelines built on first use | not exercised
 nature-desktop-high-dusk | pipelines built on the frame's thread | not exercised
-nature-desktop-high-dusk | pipelines prewarmed | p50 146 p95 146 worst 146 total 146
+nature-desktop-high-dusk | pipelines prewarmed | p50 172 p95 172 worst 172 total 172
 nature-desktop-high-dusk | pipelines rebuilt | not exercised
 nature-desktop-high-dusk | pipelines set | p50 41 p95 47 worst 51 total 47538
 nature-desktop-high-dusk | planar characters | not exercised
@@ -7457,7 +7457,7 @@ nature-desktop-low-dusk | fog volumes drawn | p50 6 p95 7 worst 8 total 5839
 nature-desktop-low-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 total 12540
 nature-desktop-low-dusk | fog volumes in view | p50 0 p95 0 worst 7 total 27
 nature-desktop-low-dusk | foliage weather frames | p50 1 p95 1 worst 1 total 1140
-nature-desktop-low-dusk | foliage weather pipelines | p50 5 p95 5 worst 5 total 5700
+nature-desktop-low-dusk | foliage weather pipelines | p50 7 p95 7 worst 7 total 7980
 nature-desktop-low-dusk | frame thread loads | not exercised
 nature-desktop-low-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1203840
 nature-desktop-low-dusk | frames waiting on a pipeline | not exercised
@@ -7478,7 +7478,7 @@ nature-desktop-low-dusk | hull pixels | not exercised
 nature-desktop-low-dusk | ice bound pixels | p50 0 p95 1 worst 11 total 342
 nature-desktop-low-dusk | ice draws | p50 0 p95 1 worst 1 total 60
 nature-desktop-low-dusk | ice frames | p50 0 p95 1 worst 1 total 60
-nature-desktop-low-dusk | ice pipelines | p50 2 p95 2 worst 2 total 2280
+nature-desktop-low-dusk | ice pipelines | p50 3 p95 3 worst 3 total 3420
 nature-desktop-low-dusk | inset drawn bytes | not exercised
 nature-desktop-low-dusk | inset draws | not exercised
 nature-desktop-low-dusk | inset held bytes | not exercised
@@ -7524,7 +7524,7 @@ nature-desktop-low-dusk | moving shadow casters | not exercised
 nature-desktop-low-dusk | outline draws | p50 14 p95 14 worst 14 total 15960
 nature-desktop-low-dusk | pipelines built on first use | not exercised
 nature-desktop-low-dusk | pipelines built on the frame's thread | not exercised
-nature-desktop-low-dusk | pipelines prewarmed | p50 146 p95 146 worst 146 total 146
+nature-desktop-low-dusk | pipelines prewarmed | p50 172 p95 172 worst 172 total 172
 nature-desktop-low-dusk | pipelines rebuilt | not exercised
 nature-desktop-low-dusk | pipelines set | p50 42 p95 47 worst 51 total 47386
 nature-desktop-low-dusk | planar characters | not exercised
@@ -8747,7 +8747,7 @@ nature-moon-desktop-high-night | fog volumes drawn | p50 7 p95 7 worst 8 total 3
 nature-moon-desktop-high-night | fog volumes in the zone | p50 11 p95 11 worst 11 total 5973
 nature-moon-desktop-high-night | fog volumes in view | p50 0 p95 0 worst 7 total 26
 nature-moon-desktop-high-night | foliage weather frames | p50 1 p95 1 worst 1 total 543
-nature-moon-desktop-high-night | foliage weather pipelines | p50 5 p95 5 worst 5 total 2715
+nature-moon-desktop-high-night | foliage weather pipelines | p50 7 p95 7 worst 7 total 3801
 nature-moon-desktop-high-night | frame thread loads | not exercised
 nature-moon-desktop-high-night | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 573408
 nature-moon-desktop-high-night | frames waiting on a pipeline | not exercised
@@ -8768,7 +8768,7 @@ nature-moon-desktop-high-night | hull pixels | not exercised
 nature-moon-desktop-high-night | ice bound pixels | not exercised
 nature-moon-desktop-high-night | ice draws | not exercised
 nature-moon-desktop-high-night | ice frames | not exercised
-nature-moon-desktop-high-night | ice pipelines | p50 2 p95 2 worst 2 total 1086
+nature-moon-desktop-high-night | ice pipelines | p50 3 p95 3 worst 3 total 1629
 nature-moon-desktop-high-night | inset drawn bytes | not exercised
 nature-moon-desktop-high-night | inset draws | not exercised
 nature-moon-desktop-high-night | inset held bytes | not exercised
@@ -8814,7 +8814,7 @@ nature-moon-desktop-high-night | moving shadow casters | not exercised
 nature-moon-desktop-high-night | outline draws | p50 14 p95 14 worst 14 total 7602
 nature-moon-desktop-high-night | pipelines built on first use | not exercised
 nature-moon-desktop-high-night | pipelines built on the frame's thread | not exercised
-nature-moon-desktop-high-night | pipelines prewarmed | p50 165 p95 165 worst 165 total 165
+nature-moon-desktop-high-night | pipelines prewarmed | p50 191 p95 191 worst 191 total 191
 nature-moon-desktop-high-night | pipelines rebuilt | not exercised
 nature-moon-desktop-high-night | pipelines set | p50 42 p95 45 worst 50 total 22589
 nature-moon-desktop-high-night | planar characters | not exercised
@@ -9177,7 +9177,7 @@ nature-moon-desktop-low-night | fog volumes drawn | p50 7 p95 7 worst 8 total 36
 nature-moon-desktop-low-night | fog volumes in the zone | p50 11 p95 11 worst 11 total 5973
 nature-moon-desktop-low-night | fog volumes in view | p50 0 p95 0 worst 7 total 26
 nature-moon-desktop-low-night | foliage weather frames | p50 1 p95 1 worst 1 total 543
-nature-moon-desktop-low-night | foliage weather pipelines | p50 5 p95 5 worst 5 total 2715
+nature-moon-desktop-low-night | foliage weather pipelines | p50 7 p95 7 worst 7 total 3801
 nature-moon-desktop-low-night | frame thread loads | not exercised
 nature-moon-desktop-low-night | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 573408
 nature-moon-desktop-low-night | frames waiting on a pipeline | not exercised
@@ -9198,7 +9198,7 @@ nature-moon-desktop-low-night | hull pixels | not exercised
 nature-moon-desktop-low-night | ice bound pixels | not exercised
 nature-moon-desktop-low-night | ice draws | not exercised
 nature-moon-desktop-low-night | ice frames | not exercised
-nature-moon-desktop-low-night | ice pipelines | p50 2 p95 2 worst 2 total 1086
+nature-moon-desktop-low-night | ice pipelines | p50 3 p95 3 worst 3 total 1629
 nature-moon-desktop-low-night | inset drawn bytes | not exercised
 nature-moon-desktop-low-night | inset draws | not exercised
 nature-moon-desktop-low-night | inset held bytes | not exercised
@@ -9244,7 +9244,7 @@ nature-moon-desktop-low-night | moving shadow casters | not exercised
 nature-moon-desktop-low-night | outline draws | p50 14 p95 14 worst 14 total 7602
 nature-moon-desktop-low-night | pipelines built on first use | not exercised
 nature-moon-desktop-low-night | pipelines built on the frame's thread | not exercised
-nature-moon-desktop-low-night | pipelines prewarmed | p50 165 p95 165 worst 165 total 165
+nature-moon-desktop-low-night | pipelines prewarmed | p50 191 p95 191 worst 191 total 191
 nature-moon-desktop-low-night | pipelines rebuilt | not exercised
 nature-moon-desktop-low-night | pipelines set | p50 41 p95 46 worst 49 total 22553
 nature-moon-desktop-low-night | planar characters | not exercised

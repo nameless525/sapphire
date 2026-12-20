@@ -1187,11 +1187,11 @@ struct ImpostorVaryings {
     @builtin(position) clip_position: vec4<f32>,
     // The card's point in world space.
     @location(0) world_position: vec3<f32>,
-    // The card's point about the frame's centre and the direction to the eye, in the plant's object axes (its yaw
-    // undone), the point over the frame's radius.
+    // The card's point about the frame's centre, in the plant's object axes (its yaw undone), over the frame's
+    // radius.
     @location(1) card: vec3<f32>,
-    // The eye's direction is the card centre's, the same at every corner.
-    @location(2) @interpolate(flat) eye: vec3<f32>,
+    // The four views' weights (`ImpostorViews`), per card, as the eye's direction is the card centre's.
+    @location(2) @interpolate(flat) weights: vec4<f32>,
     // The plant's yaw's cosine and sine, the frame's radius in metres and a view's share of the atlas's side.
     @location(3) @interpolate(flat) yaw: vec4<f32>,
     @location(4) @interpolate(flat) material: u32,
@@ -1200,11 +1200,22 @@ struct ImpostorVaryings {
     @location(5) @interpolate(flat) crossfade: u32,
     // The plant's palette tint (M6 G4b, `field_tint`), as its last level takes it: the atlas bakes untinted.
     @location(6) @interpolate(flat) tint: vec3<f32>,
+    // The first of the four views' cells (`ImpostorViews`).
+    @location(7) @interpolate(flat) cell: vec2<f32>,
+    // The four views' screen axes (`impostor_frame`), each axis's x, y and z across the views in `ImpostorViews`'
+    // order: per card, so the vertex stage works them out and a pixel only projects its point onto them (M6 W16f).
+    // The right axes' y, always 0, is kept as data, as the old code's was, so the projections keep their old shape; the
+    // Metal captures hold the bits.
+    @location(8) @interpolate(flat) right_x: vec4<f32>,
+    @location(9) @interpolate(flat) right_y: vec4<f32>,
+    @location(10) @interpolate(flat) right_z: vec4<f32>,
+    @location(11) @interpolate(flat) up_x: vec4<f32>,
+    @location(12) @interpolate(flat) up_y: vec4<f32>,
+    @location(13) @interpolate(flat) up_z: vec4<f32>,
 }
 
 // A view's screen axes, right (level) and up, looking along `-direction`
-// (`bake::foliage::impostor::view_basis`).
-// Chosen without a branch, so the atlas's samples after it stay in uniform control flow.
+// (`bake::foliage::impostor::view_basis`). The vertex stage works out each view's (`impostor_frame`).
 fn impostor_right(direction: vec3<f32>) -> vec3<f32> {
     let level = length(direction.xz);
     let right = vec3<f32>(direction.z, 0.0, -direction.x) / max(level, 1e-4);
@@ -1253,6 +1264,38 @@ fn impostor_sink(byte: u32, distance: f32, grid_per_metre: f32) -> f32 {
     return 16.0 * step * step * min(grid_per_metre * distance / knee, 1.0);
 }
 
+// The four views of the atlas around the eye's direction `eye_direction` (in the plant's object axes), at or above the
+// horizon: the cells `cell`, `cell + (1, 0)`, `cell + (0, 1)` and `cell + (1, 1)`, and their weights by nearness.
+struct ImpostorViews {
+    cell: vec2<f32>,
+    weights: vec4<f32>,
+}
+
+fn impostor_views(eye_direction: vec3<f32>) -> ImpostorViews {
+    let eye = normalize(vec3<f32>(eye_direction.x, max(eye_direction.y, 0.0), eye_direction.z));
+    let at = (impostor_encode(eye) * 0.5 + 0.5) * IMPOSTOR_VIEWS - 0.5;
+    let base = clamp(floor(at), vec2<f32>(0.0), vec2<f32>(IMPOSTOR_VIEWS - 2.0));
+    let f = clamp(at - base, vec2<f32>(0.0), vec2<f32>(1.0));
+    var views: ImpostorViews;
+    views.cell = base;
+    views.weights = vec4<f32>((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    return views;
+}
+
+// A view's screen axes, right and up: those of the direction at the centre of its cell `cell`.
+struct ImpostorFrame {
+    right: vec3<f32>,
+    up: vec3<f32>,
+}
+
+fn impostor_frame(cell: vec2<f32>) -> ImpostorFrame {
+    let direction = impostor_direction((cell + 0.5) / IMPOSTOR_VIEWS * 2.0 - 1.0);
+    var frame: ImpostorFrame;
+    frame.right = impostor_right(direction);
+    frame.up = cross(direction, frame.right);
+    return frame;
+}
+
 @vertex
 fn vs_foliage_impostor(
     @builtin(vertex_index) index: u32,
@@ -1283,22 +1326,34 @@ fn vs_foliage_impostor(
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     out.world_position = world;
     out.card = impostor_unturn(across, yaw);
-    out.eye = impostor_unturn(to_eye, yaw);
     out.yaw = vec4<f32>(yaw, radius * scale, field_draw.position_scale.y);
     out.material = field_draw.material;
     out.crossfade = field_draw.crossfade;
     out.tint = unpack4x8unorm(field_tint(plant)).rgb;
+    // The views and their frames: the eye's direction is the card centre's, the same at every corner, so they are
+    // the card's (M6 W16f).
+    let views = impostor_views(impostor_unturn(to_eye, yaw));
+    let f00 = impostor_frame(views.cell);
+    let f10 = impostor_frame(views.cell + vec2<f32>(1.0, 0.0));
+    let f01 = impostor_frame(views.cell + vec2<f32>(0.0, 1.0));
+    let f11 = impostor_frame(views.cell + vec2<f32>(1.0, 1.0));
+    out.weights = views.weights;
+    out.cell = views.cell;
+    out.right_x = vec4<f32>(f00.right.x, f10.right.x, f01.right.x, f11.right.x);
+    out.right_y = vec4<f32>(f00.right.y, f10.right.y, f01.right.y, f11.right.y);
+    out.right_z = vec4<f32>(f00.right.z, f10.right.z, f01.right.z, f11.right.z);
+    out.up_x = vec4<f32>(f00.up.x, f10.up.x, f01.up.x, f11.up.x);
+    out.up_y = vec4<f32>(f00.up.y, f10.up.y, f01.up.y, f11.up.y);
+    out.up_z = vec4<f32>(f00.up.z, f10.up.z, f01.up.z, f11.up.z);
     return out;
 }
 
-// Where the card's point `card` falls in one view `cell` of the atlas, as a texture coordinate. `inside` reaches the
-// cell's edge, so at the sampler's held level (a cell 10.6 texels on every atlas) a bilinear tap there reads half a
-// texel of the neighbouring view (M6 W16d): left so, since each view frames the mesh's bounding sphere, whose disc
-// meets the cell's side at its middle alone, so the ring a tap reaches holds next to no coverage.
-fn impostor_uv(cell: vec2<f32>, card: vec3<f32>, share: f32) -> vec2<f32> {
-    let direction = impostor_direction((cell + 0.5) / IMPOSTOR_VIEWS * 2.0 - 1.0);
-    let right = impostor_right(direction);
-    let up = cross(direction, right);
+// Where the card's point `card` falls in one view `cell` of the atlas, whose screen axes are `right` and `up`
+// (`impostor_frame`), as a texture coordinate. `inside` reaches the cell's edge, so at the sampler's held level (a
+// cell 10.6 texels on every atlas) a bilinear tap there reads half a texel of the neighbouring view (M6 W16d): left
+// so, since each view frames the mesh's bounding sphere, whose disc meets the cell's side at its middle alone, so the
+// ring a tap reaches holds next to no coverage.
+fn impostor_uv(cell: vec2<f32>, card: vec3<f32>, right: vec3<f32>, up: vec3<f32>, share: f32) -> vec2<f32> {
     let inside = saturate(vec2<f32>(dot(card, right), -dot(card, up)) * 0.5 + 0.5);
     return (cell + inside) * share;
 }
@@ -1306,28 +1361,34 @@ fn impostor_uv(cell: vec2<f32>, card: vec3<f32>, share: f32) -> vec2<f32> {
 // The card's pixel: its coverage from the four views' albedo, then, for a 2 × 2 quad with a pixel it keeps, their
 // surfaces and the shading (M6 W16e). The bounding sphere's square leaves most of a card uncovered (its corners,
 // beside the trunk, between the crown's lobes), and those quads now read four texels each, not eight, and shade
-// nothing; a kept pixel's shading is the same. The branch is uniform per quad (`quad_any`, frame.wgsl), which
-// WGSL's uniformity analysis can't prove: the filter lets the surfaces' samples and the light split's `fwidth`
-// through, as their derivatives stay well defined. Every pixel it cuts leaves at the one exit.
+// nothing; a kept pixel's shading is the same. The views, their weights and their frames are the card's, from the
+// vertex stage (M6 W16f), so every pixel only projects its point onto each view's axes. The branch is uniform per
+// quad (`quad_any`, frame.wgsl), which WGSL's uniformity analysis can't prove: the filter lets the surfaces' samples
+// and the light split's `fwidth` through, as their derivatives stay well defined. Every pixel it cuts leaves at the
+// one exit.
 @diagnostic(off, derivative_uniformity)
 @fragment
 fn fs_foliage_impostor(in: ImpostorVaryings) -> @location(0) vec4<f32> {
-    // The four views around the eye's direction, at or above the horizon, and their weights.
-    let eye = normalize(vec3<f32>(in.eye.x, max(in.eye.y, 0.0), in.eye.z));
-    let at = (impostor_encode(eye) * 0.5 + 0.5) * IMPOSTOR_VIEWS - 0.5;
-    let base = clamp(floor(at), vec2<f32>(0.0), vec2<f32>(IMPOSTOR_VIEWS - 2.0));
-    let f = clamp(at - base, vec2<f32>(0.0), vec2<f32>(1.0));
+    // The four views around the eye's direction, at or above the horizon (`impostor_views`).
+    let base = in.cell;
     let card = in.card;
-    let uv00 = impostor_uv(base, card, in.yaw.w);
-    let uv10 = impostor_uv(base + vec2<f32>(1.0, 0.0), card, in.yaw.w);
-    let uv01 = impostor_uv(base + vec2<f32>(0.0, 1.0), card, in.yaw.w);
-    let uv11 = impostor_uv(base + vec2<f32>(1.0, 1.0), card, in.yaw.w);
+    let right00 = vec3<f32>(in.right_x.x, in.right_y.x, in.right_z.x);
+    let right10 = vec3<f32>(in.right_x.y, in.right_y.y, in.right_z.y);
+    let right01 = vec3<f32>(in.right_x.z, in.right_y.z, in.right_z.z);
+    let right11 = vec3<f32>(in.right_x.w, in.right_y.w, in.right_z.w);
+    let up00 = vec3<f32>(in.up_x.x, in.up_y.x, in.up_z.x);
+    let up10 = vec3<f32>(in.up_x.y, in.up_y.y, in.up_z.y);
+    let up01 = vec3<f32>(in.up_x.z, in.up_y.z, in.up_z.z);
+    let up11 = vec3<f32>(in.up_x.w, in.up_y.w, in.up_z.w);
+    let uv00 = impostor_uv(base, card, right00, up00, in.yaw.w);
+    let uv10 = impostor_uv(base + vec2<f32>(1.0, 0.0), card, right10, up10, in.yaw.w);
+    let uv01 = impostor_uv(base + vec2<f32>(0.0, 1.0), card, right01, up01, in.yaw.w);
+    let uv11 = impostor_uv(base + vec2<f32>(1.0, 1.0), card, right11, up11, in.yaw.w);
     let a00 = textureSample(base_color_map, material_sampler, uv00);
     let a10 = textureSample(base_color_map, material_sampler, uv10);
     let a01 = textureSample(base_color_map, material_sampler, uv01);
     let a11 = textureSample(base_color_map, material_sampler, uv11);
-    let w = vec4<f32>((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
-    let covered = w * vec4<f32>(a00.a, a10.a, a01.a, a11.a);
+    let covered = in.weights * vec4<f32>(a00.a, a10.a, a01.a, a11.a);
     let coverage = covered.x + covered.y + covered.z + covered.w;
     // Cut where the atlas covers nothing, and where a crossfade leaves the pixel to the tree's last level, at
     // its one exit.

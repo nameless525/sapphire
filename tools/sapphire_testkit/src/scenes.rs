@@ -186,7 +186,8 @@ impl std::str::FromStr for Shard {
 
 /// Which of `count` slices (from 0) each scene goes to, by position, given each scene's cost:
 /// costliest first (equal costs in list order), each to the slice with the least cost so far (the
-/// first of equals). Equal costs deal the scenes out in turn.
+/// first of equals). Equal costs deal the scenes out in turn. `.github/scripts/golden_shards.py` deals the same
+/// way, to hold CI's shard counts to the table and to refresh the table's times from CI's logs (M6 X7).
 fn split(costs: &[u32], count: usize) -> Vec<usize> {
     let mut order: Vec<usize> = (0..costs.len()).collect();
     order.sort_by_key(|&position| (std::cmp::Reverse(costs[position]), position));
@@ -996,6 +997,14 @@ mod tests {
 
     /// The shard counts CI runs (lavapipe 12, WARP 20, Metal 2), one, and a few more.
     const SHARD_COUNTS: [usize; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16, 18, 20];
+
+    /// `.github/scripts/golden_shards.py` deals as `split` does, to check the workflow's shard counts against the
+    /// table without a build (M6 X7): its test holds the same costs to the same slices.
+    #[test]
+    fn split_deals_costliest_first_to_the_lightest_shard() {
+        assert_eq!(split(&[30, 10, 50, 10, 20, 20, 40, 5], 3), [2, 0, 0, 2, 2, 1, 1, 0]);
+        assert_eq!(split(&[1, 1, 1, 1, 1], 2), [0, 1, 0, 1, 0], "equal costs deal in turn");
+    }
     const ADAPTERS: [Adapter; 3] = [METAL, LAVAPIPE, WARP];
 
     /// Each shard's scenes, by name, as `select` picks them for an adapter to draw.

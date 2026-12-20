@@ -161,6 +161,7 @@ impl App for SandboxApp {
         content.set_texture_pool(options.texture_pool_mib.map(|mib| u64::from(mib) << 20));
         content.set_texture_streaming(options.texture_streaming.unwrap_or(true));
         content.set_raise_staging(options.raise_staging.unwrap_or_default());
+        content.set_texture_lowers(options.texture_lowers.unwrap_or_default());
         if options.keeps_character_mesh() {
             content.keep_character_mesh();
         }

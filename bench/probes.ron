@@ -4706,6 +4706,61 @@
                     (row: "foliage weather frames", arm: Some("on"), least: 1),
                 ],
             ),
+            // J4c: the streamer's lowers, only for the pool (`pool`, the default: a texture the views read more coarsely
+            // keeps its levels while the pool has room, and past a high-water mark a fifth of the pool under it the
+            // coldest go back, at most 8 textures a frame unless the pool binds) against M5's schedule (`lazy`,
+            // `--texture-lowers lazy`, `dev` builds alone: lowered 90 estimates later whatever the pool holds, up to 32
+            // a frame). Survey C's reading of the final batch: on Desktop-High the fight that ships raised 1.58 GB into
+            // its 2,560 MiB pool in its `gpu` phase, never over budget, and most of its slow GPU frames were raise
+            // frames; Desktop-Low's worst `texture streaming` frames in exit test 4 were bulk lowers. Each sitting is a
+            // new process, so every unit starts with a cold pool and `first` raises the fight's textures from their
+            // tails, in both arms; on `pool` the `cpu` and `gpu` phases then replay the fight over what `first` kept,
+            // as a game's cache with room does. `fight-ships-lowers` is the batch's `fight-ships` by its exact
+            // arguments, read at p95 (`gpu frame`, `cpu frame`) and at the worst frame (`texture streaming`);
+            // `district-fight-lowers` is the batch's `district-fight` on Desktop-Low, exit test 4's `texture streaming`
+            // row at its worst frame. The counts say what each arm did: `texture levels raised` and `lowered`.
+            (
+                name: "fight-ships-lowers",
+                about: "the fight that ships with its textures lowered only for the pool against on M5's schedule",
+                args: [
+                    "--arena", "--replay", "{replays}/district-ultimate.sreplay", "--party", "--time-of-day", "13",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--cues", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                trace: true,
+                variants: [
+                    (name: "pool", args: []),
+                    (name: "lazy", args: ["--texture-lowers", "lazy"]),
+                ],
+                rows: [
+                    "gpu frame", "cpu frame", "texture streaming", "texture levels raised", "texture levels lowered",
+                ],
+                settles: ["J4c"],
+                seen: [(row: "streamed texture bytes", least: 400000000)],
+            ),
+            (
+                name: "district-fight-lowers",
+                about: "the district's encounter at night with its textures lowered only for the pool against on M5's schedule",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes",
+                ],
+                tiers: ["desktop-low"],
+                frames: Count(1600),
+                read: [Cpu, Counts],
+                trace: true,
+                variants: [
+                    (name: "pool", args: []),
+                    (name: "lazy", args: ["--texture-lowers", "lazy"]),
+                ],
+                rows: ["cpu frame", "texture streaming", "texture levels raised", "texture levels lowered"],
+                settles: ["J4c"],
+                seen: [(row: "streamed texture bytes", least: 400000000)],
+            ),
         ],
     ),
 )

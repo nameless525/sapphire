@@ -47,7 +47,7 @@ use sapphire_stage::rims::RimLayout;
 use sapphire_stage::scene::{self, CharacterLods, Fade, Scene};
 use sapphire_stage::studio::StudioLayout;
 use sapphire_stage::vfx::VfxShow;
-use sapphire_stage::{SeaDraw, ZoneGround};
+use sapphire_stage::{SeaDraw, TextureLowers, ZoneGround};
 
 pub(crate) const USAGE: &str = "\
 Usage: sapphire_sandbox [options]
@@ -189,8 +189,9 @@ Measuring the character pixel (dev builds; never a shipping look):
   --ssr on|off                   Screen-space reflections, or none (the desktop tiers': on)
   --planar-reflection on|off     Characters mirrored in water, or none (Mobile-High's: on)
 
-The texture streamer's CPU (dev builds; M6 J4):
+The texture streamer (dev builds; M6 J4, J4c):
   --raise-staging frame|worker   Write a raise's staging on the frame's thread, or a worker (worker)
+  --texture-lowers lazy|pool     Lower textures on M5's schedule, or only for the pool (pool; M6 J4c)
 
 The renderer's draw list (dev builds; M6 J6b):
   --draw-list patch|rebuild      Patch the draw list for each change, or rebuild it whole (patch)
@@ -1427,6 +1428,10 @@ pub(crate) struct Options {
     /// the frame's thread (`frame`, the path before J4) or on an IO worker across frames (`worker`, the
     /// default). Unset is the default.
     pub raise_staging: Option<RaiseStaging>,
+    /// `--texture-lowers lazy|pool` (`dev` builds, M6 J4c): whether the streamer lowers a texture the views read
+    /// more coarsely on M5's schedule (`lazy`, the path before J4c) or only for the pool, keeping its levels while the
+    /// pool has room (`pool`, the default). Unset is the default.
+    pub texture_lowers: Option<TextureLowers>,
 }
 
 /// How live link takes connections (`--live-link`), in `dev` builds.
@@ -4335,6 +4340,19 @@ impl Options {
                         ));
                     }
                     options.raise_staging = Some(staging);
+                }
+                "--texture-lowers" => {
+                    let lowers = match value(name)?.as_str() {
+                        "lazy" => TextureLowers::Lazy,
+                        "pool" => TextureLowers::Pool,
+                        other => return Err(format!("{name} expects lazy or pool, got {other:?}")),
+                    };
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} measures the streamer's lowers, which only `dev` builds change (`--features dev`)"
+                        ));
+                    }
+                    options.texture_lowers = Some(lowers);
                 }
                 _ => {
                     unknown.push(arg.clone());
@@ -8785,6 +8803,21 @@ mod tests {
             assert!(parse(&["--raise-staging", "gpu"]).unwrap_err().contains("frame or worker"));
         } else {
             assert!(old.unwrap_err().contains("dev"));
+        }
+    }
+
+    /// `--texture-lowers` takes its two values, in `dev` builds only, and is the default when not given (M6 J4c).
+    #[test]
+    fn the_streamers_lowers_are_the_default_unless_a_dev_build_says() {
+        assert_eq!(parse(&["--bench", "1"]).unwrap().0.texture_lowers, None);
+        let lazy = parse(&["--bench", "1", "--texture-lowers=lazy"]);
+        if cfg!(feature = "dev") {
+            assert_eq!(lazy.unwrap().0.texture_lowers, Some(TextureLowers::Lazy));
+            let pool = parse(&["--bench", "1", "--texture-lowers", "pool"]).unwrap().0;
+            assert_eq!(pool.texture_lowers, Some(TextureLowers::Pool));
+            assert!(parse(&["--texture-lowers", "eager"]).unwrap_err().contains("lazy or pool"));
+        } else {
+            assert!(lazy.unwrap_err().contains("dev"));
         }
     }
 }

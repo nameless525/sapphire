@@ -561,6 +561,10 @@
 //!   staging on the frame's thread (`frame`, the path before J4, for its probe's old arm) or on an IO worker,
 //!   landing a frame or more later (`worker`, the default; `Content::set_raise_staging`). J4's skip of idle
 //!   textures in the streamer's walk, and its `--streamer-walk`, were removed at M6 J4b.
+//! - `--texture-lowers lazy|pool` (`dev` builds alone, M6 J4c): whether the streamer lowers a texture the views read
+//!   more coarsely on M5's schedule, 90 estimates later whatever the pool holds (`lazy`, the path before J4c, for its
+//!   probe's arm), or only for the pool, keeping its levels while the pool has room (`pool`, the default;
+//!   `Content::set_texture_lowers`).
 //! - `--main-depth own|prepass`: where the main pass takes its depth from (M5 D10,
 //!   `RenderSettings::main_depth`): `own`, the tiers', draws its own depth, as before; `prepass` loads the
 //!   scene prepass's and tests `Equal`, so it shades each opaque pixel once, for benches that compare them

@@ -1905,6 +1905,7 @@ mod tests {
                                 || arg == "--foliage-weather"
                                 || arg == "--max-encoders"
                                 || arg == "--raise-staging"
+                                || arg == "--texture-lowers"
                                 || arg == "--spring-schedule"
                                 || arg.starts_with("--probe-cell-classes")
                                 || arg.starts_with("--probe-show")

@@ -68,8 +68,9 @@
 // map's mip level so distant canopies keep their fullness (Golus, "Anti-aliased Alpha Test",
 // 2017). That is the desktop path, where temporal AA's jittered history resolves the edges, and
 // the prepass and the shadow casters test alike, so every depth matches and shadows cut out.
-// Each stage cuts at its one exit (docs/conventions.md), with nothing after the test worth
-// skipping.
+// Each stage cuts at its one exit (docs/conventions.md). The main pass's stages decide the cut
+// from the coverage before the shading, and skip the shading for 2 × 2 quads with no pixel kept
+// (M6 W28f, `fs_foliage`); the prepass and the casters have nothing after the test worth skipping.
 // Under MSAA (the phones) the main pass writes alpha-to-coverage instead (the tier's
 // `alpha_to_coverage`, through `fs_foliage_coverage`): the coverage sharpened to a pixel,
 // `(alpha - cutoff) / fwidth(alpha) + 0.5`, covers that share of the pixel's samples through the
@@ -510,25 +511,20 @@ fn foliage_weather_shade(keep: vec3<f32>, weather: FoliageWeather) -> vec3<f32> 
     return cover_shade(keep, Cover(weather.snow, 0.0, 0.0));
 }
 
-// A foliage pixel: its lit color and its coverage, before the alpha test.
-struct FoliageShade {
-    color: vec3<f32>,
-    // Alpha, mip-scaled; the test compares it with the cutoff.
-    alpha: f32,
-    // The coverage sharpened to a pixel: 0.5 at the cutoff, ramping over one pixel's change.
-    coverage: f32,
+// A foliage pixel's texture coordinate and its derivatives, which its coverage and its shading read.
+fn foliage_uv(in: FoliageVaryings) -> MaterialUv {
+    return MaterialUv(in.uv, dpdx(in.uv), dpdy(in.uv));
 }
 
-// Shades `in` (see the top of this file). Every derivative is taken here, in uniform control
-// flow, before the entry points test coverage.
-fn shade_foliage(in: FoliageVaryings) -> FoliageShade {
+// Shades `in` (see the top of this file), at `uv` (`foliage_uv`) with its material's color and coverage `base`
+// (`foliage_base`): its lit, fogged color. The main pass's entry points take its coverage first, and call this
+// only for 2 × 2 quads with a pixel they keep (M6 W28f), so its derivatives stay well defined.
+fn shade_foliage(in: FoliageVaryings, uv: MaterialUv, base: vec4<f32>) -> vec3<f32> {
     let material = in.material;
     let modes = foliage_materials[material].modes;
     let swizzles = foliage_materials[material].swizzles;
-    let uv = MaterialUv(in.uv, dpdx(in.uv), dpdy(in.uv));
     let position_dx = dpdx(in.world_position);
     let position_dy = dpdy(in.world_position);
-    let base = foliage_base(material, uv);
     let shading = foliage_materials[material].shading;
     var mask = vec4<f32>(1.0);
     if material_has_texture(modes, FOLIAGE_MASK) {
@@ -600,13 +596,9 @@ fn shade_foliage(in: FoliageVaryings) -> FoliageShade {
         );
         color += albedo * local * occlusion;
     }
-    var shaded: FoliageShade;
     // The surface's final color, with the frame's fog over it (M1 W3, `fogged_pixel` in frame.wgsl,
     // which every world pass shares): the one place it is produced.
-    shaded.color = fogged_pixel(color, in.world_position, 1.0);
-    shaded.alpha = base.a;
-    shaded.coverage = saturate((base.a - shading.x) / max(fwidth(base.a), 1e-4) + 0.5);
-    return shaded;
+    return fogged_pixel(color, in.world_position, 1.0);
 }
 
 // A pixel's rank in a 4 × 4 ordered dither (Bayer's), 0 to 15: `foliage_field`'s tests mirror it.
@@ -626,14 +618,28 @@ fn field_fade_covers(crossfade: u32, pixel: vec2<u32>) -> bool {
 }
 
 // Opaque foliage, and alpha-tested foliage without MSAA: cuts below the cutoff, and where a field draw's
-// crossfade leaves the pixel to its other level, at its one exit. Scene color's alpha is 1, the world's.
+// crossfade leaves the pixel to its other level. Scene color's alpha is 1, the world's.
+//
+// The cut is decided from the coverage alone, before the shading (M6 W28f): a 2 × 2 quad with no pixel kept leaves
+// here whole (`quad_any`, frame.wgsl), so a cut-out card's texel, which the main pass's own depth (`MainDepth::Own`)
+// can't reject, pays for its coverage's two texel reads and not the light, shadow and fog. Every other pixel cut
+// leaves at the one exit (docs/conventions.md). A kept quad shades as before, all four pixels, so the shading's derivatives stay
+// well defined; the diagnostic filter lets the validator accept control flow it can't prove uniform, but which is
+// uniform per quad (as `fs_foliage_impostor`'s and the character's `through_hair`).
+@diagnostic(off, derivative_uniformity)
 @fragment
 fn fs_foliage(in: FoliageVaryings) -> @location(0) vec4<f32> {
-    let shaded = shade_foliage(in);
+    let uv = foliage_uv(in);
+    let base = foliage_base(in.material, uv);
     let pixel = vec2<u32>(in.clip_position.xy);
-    let kept = shaded.alpha >= foliage_materials[in.material].shading.x && field_fade_covers(in.crossfade, pixel);
+    let kept = base.a >= foliage_materials[in.material].shading.x && field_fade_covers(in.crossfade, pixel);
+    if PERMUTATION_ALPHA_TEST {
+        if !quad_any(kept) {
+            discard;
+        }
+    }
     // A counted run's pixels carry their grid lookup's path in alpha (M6 E3, `measure.wgsl`).
-    var color = vec4<f32>(shaded.color, 1.0);
+    var color = vec4<f32>(shade_foliage(in, uv, base), 1.0);
     if MEASURE_PROBE_PATHS {
         color.a = 1.0 + f32(probe_lookup_path);
     } else if MEASURE_SHADOW_PATHS {
@@ -681,14 +687,28 @@ fn coverage_mask(coverage: f32, samples: u32, pixel: vec2<u32>, card: u32) -> u3
 // Alpha-tested foliage under MSAA (the tier's `alpha_to_coverage`): alpha-to-coverage through the
 // sample mask (`coverage_mask`), so a card's edge covers the share of the pixel it covers and
 // resolves smoothly. A field draw's crossfade cuts whole pixels, as without MSAA, at its one exit.
+//
+// The mask is decided from the coverage alone, before the shading (M6 W28f, as `fs_foliage`): a 2 × 2 quad that
+// covers no sample and keeps no pixel (`quad_any`) writes nothing whatever its color, so it skips the shading and
+// writes its mask of 0. It doesn't leave by a discard, so the entities' variants keep none; a kept quad shades as
+// before.
+@diagnostic(off, derivative_uniformity)
 @fragment
 fn fs_foliage_coverage(in: FoliageVaryings) -> FoliageCoverage {
-    let shaded = shade_foliage(in);
+    let uv = foliage_uv(in);
+    let base = foliage_base(in.material, uv);
     let pixel = vec2<u32>(in.clip_position.xy);
+    // The coverage sharpened to a pixel: 0.5 at the cutoff, ramping over one pixel's change.
+    let cutoff = foliage_materials[in.material].shading.x;
+    let coverage = saturate((base.a - cutoff) / max(fwidth(base.a), 1e-4) + 0.5);
     var out: FoliageCoverage;
-    out.color = vec4<f32>(shaded.color, 1.0);
-    out.mask = coverage_mask(shaded.coverage, FOLIAGE_SAMPLES, pixel, in.card);
+    out.mask = coverage_mask(coverage, FOLIAGE_SAMPLES, pixel, in.card);
     let kept = field_fade_covers(in.crossfade, pixel);
+    let shades = quad_any(out.mask != 0u && kept);
+    out.color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    if !PERMUTATION_ALPHA_TEST || shades {
+        out.color = vec4<f32>(shade_foliage(in, uv, base), 1.0);
+    }
     // Only a field draw's crossfade cuts here, so the entities' variants keep no discard.
     if PERMUTATION_ALPHA_TEST && FOLIAGE_FIELD && !kept {
         discard;

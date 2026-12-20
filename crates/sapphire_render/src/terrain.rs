@@ -185,8 +185,8 @@ impl Default for TerrainSettings {
     /// The desktop tiers': 16-square patches, the finest level out to five patches (80 m at 1 m), seven
     /// levels, a fifth of each range to morph over, and pages for levels 0 and 1, at most 512 of them; the look
     /// whole, eight layers with noise, normal maps, the slope rule's second sample and the broader sample;
-    /// local lights by quarter on the per-object path, four a quarter; and the rain's covered wet, though every
-    /// tier draws the open wet ([`Self::wet_open`]) since M6 W24b's step.
+    /// local lights by quarter on the per-object path, four a quarter; and the rain's wet without shelter
+    /// ([`Self::wet_open`]), not the covered one, as every tier draws since M6 W24b's step (M6 W24c).
     fn default() -> Self {
         Self {
             patch: 16,
@@ -203,8 +203,8 @@ impl Default for TerrainSettings {
             broad_slope: true,
             object_lights: true,
             object_light_cap: 4,
-            wet: true,
-            wet_open: false,
+            wet: false,
+            wet_open: true,
         }
     }
 }

@@ -1475,6 +1475,14 @@ fn snow_lies_on_terrain_through_its_covered_pipelines_and_a_bare_frame_draws_as_
     assert_eq!(harness.renderer.stats().terrain_pipelines, plain + 2);
 }
 
+/// The test's settings with the covered wet in place of the default's open one (M6 W24c): `wet` picks the covered
+/// wet or none.
+fn covered_wet(wet: bool) -> RenderSettings {
+    let mut settings = flat_settings();
+    (settings.terrain.wet, settings.terrain.wet_open) = (wet, false);
+    settings
+}
+
 /// The test's view in full rain, wet and puddled.
 fn rained(packet: &mut FramePacket) {
     view(packet);
@@ -1488,7 +1496,7 @@ fn rained(packet: &mut FramePacket) {
 #[test]
 #[ignore = "needs a GPU"]
 fn rain_darkens_terrain_where_the_sky_reaches_it_and_a_dry_frame_draws_as_before() {
-    let mut harness = Harness::new(flat_settings());
+    let mut harness = Harness::new(covered_wet(true));
     let declared = PipelineInventory { terrain: true, wet_surfaces: true, ..PipelineInventory::default() };
     harness.render(view);
     assert!(harness.renderer.prewarm(&declared) > 0);
@@ -1528,7 +1536,7 @@ fn rain_darkens_terrain_where_the_sky_reaches_it_and_a_dry_frame_draws_as_before
     assert_eq!(harness.render(view).pixels, dry.pixels, "a dry frame after the rain draws as before");
 
     // Built bare, and dry: the plain pipelines alone, which draw the same.
-    let mut bare = Harness::new(flat_settings());
+    let mut bare = Harness::new(covered_wet(true));
     bare.render(view);
     bare.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
     assert_eq!(bare.render(view).pixels, dry.pixels, "declared or not, a dry frame is the plain pipelines'");
@@ -1545,8 +1553,7 @@ fn rain_darkens_terrain_where_the_sky_reaches_it_and_a_dry_frame_draws_as_before
         assert!(!tier.render_settings().terrain.wet, "{:?}", tier.id);
     }
     for wet in [false, true] {
-        let mut settings = flat_settings();
-        settings.terrain.wet = wet;
+        let mut settings = covered_wet(wet);
         settings.cover_surfaces.cover = !wet;
         let mut harness = Harness::new(settings);
         harness.render(view);
@@ -1556,13 +1563,13 @@ fn rain_darkens_terrain_where_the_sky_reaches_it_and_a_dry_frame_draws_as_before
         assert_eq!(harness.renderer.stats().terrain_pipelines, plain, "through the plain pipelines");
     }
 
-    // The wet without shelter, every tier's since M6 W24b's step (Mobile-Low's from W24): as dark in the rain
-    // through the plain pipelines, under the roof too, and dry as before when it stops.
+    // The wet without shelter, every tier's since M6 W24b's step (Mobile-Low's from W24) and the default's since
+    // W24c: as dark in the rain through the plain pipelines, under the roof too, and dry as before when it stops.
     for tier in TierTable::shipped().tiers() {
         assert!(tier.render_settings().terrain.wet_open, "{:?}", tier.id);
     }
-    let mut settings = flat_settings();
-    (settings.terrain.wet, settings.terrain.wet_open) = (false, true);
+    let settings = flat_settings();
+    assert!(settings.terrain.wet_open && !settings.terrain.wet, "the default's wet is the tiers'");
     let mut open = Harness::new(settings);
     open.render(view);
     open.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");

@@ -474,16 +474,31 @@ struct FoliageWeather {
 
 // The weather on a foliage point at `position` whose volume normal is `n`, of `albedo` (see the top of this file):
 // with wet on, the leaf darkened and richer by the frame's wetness where the sky reaches it; then, with snow on, snow
-// over it, cover.wgsl's on what the volume normal turns up, by the frame's snow share, past the shelter map. Called
-// in uniform control flow (`FOLIAGE_WEATHER` is a pipeline constant, the shares uniform), for the patch mask's derivative.
-fn foliage_weather(albedo: vec3<f32>, n: vec3<f32>, position: vec3<f32>) -> FoliageWeather {
+// over it, cover.wgsl's on what the volume normal turns up, by the frame's snow share, past the shelter map. `shown`
+// says whether the pixel's colour is written: a pixel its draw cuts, in a 2 × 2 quad that keeps another, still runs
+// this for its quad's derivatives, but its colour goes nowhere. `patched` is `foliage_patched`'s, which the caller
+// asks at its entry point's top level: the snow's patch level is taken only where it holds. Called by all four
+// pixels of a quad together (`FOLIAGE_WEATHER` is a pipeline constant, the shares uniform, the callers' cut per quad),
+// for the patch mask's derivative.
+fn foliage_weather(albedo: vec3<f32>, n: vec3<f32>, position: vec3<f32>, shown: bool, patched: bool) -> FoliageWeather {
     // What lies nowhere isn't worked out (M6 G4c, as the cover's V5b): the snow's patches only at a snow share over
-    // 0, and the shelter only where snow or wet lies, each on the frame's uniform shares. At a share of 0 neither
-    // takes anything from the exposure, so 1 in its place draws the same to the bit.
+    // 0, each on the frame's uniform shares.
     let wet = (FOLIAGE_WEATHER & FOLIAGE_WET) != 0u && saturate(frame.weather.x) > 0.0;
     let snowing = (FOLIAGE_WEATHER & FOLIAGE_SNOW) != 0u && saturate(frame.weather.z) > 0.0;
+    // The snow out in the open, before the shelter (cover.wgsl's `open_cover` for snow alone). Its patches' level
+    // only for a quad facing up far enough to hold one (`patched`, M6 G4e, the environment's V5c gate): at or under
+    // that floor snow's facing is 0, so the snow is 0 whatever the level, and a level of 0 in its place draws the
+    // same to the bit. Undersides, trunks and a crown's sides take none.
+    var open_snow = 0.0;
+    if snowing {
+        let share = saturate(frame.weather.z);
+        let mask = cover_patch_level(position.xz, patched);
+        open_snow = cover_patch(mask.x, mask.y, share) * cover_facing(n.y, COVER_SNOW_FACING);
+    }
+    // The shelter only where wet or open snow lies on a shown pixel (M6 G4c, G4e): anywhere else it multiplies a 0,
+    // or a colour no one sees, so 1 in its place draws the same to the bit.
     var exposure = 1.0;
-    if wet || snowing {
+    if shown && (wet || open_snow > 0.0) {
         exposure = cover_exposure(shelter_map, frame.shelter, position, n);
     }
     var weather: FoliageWeather;
@@ -496,14 +511,25 @@ fn foliage_weather(albedo: vec3<f32>, n: vec3<f32>, position: vec3<f32>) -> Foli
     }
     weather.snow = 0.0;
     if snowing {
-        let level = cover_level(position.xz);
-        let share = saturate(frame.weather.z);
-        weather.snow = cover_patch(level, fwidth(level), share) * cover_facing(n.y, COVER_SNOW_FACING) * exposure;
+        // The open snow past the shelter, multiplied in the order the cover always took (`cover_sheltered`).
+        weather.snow = open_snow * exposure;
         // Snow's line of `cover_albedo` alone: leaves take no sand or frost, and mixing those in at 0 would be
         // more work for the same colour.
         weather.albedo = mix(weather.albedo, SNOW_ALBEDO, weather.snow);
     }
     return weather;
+}
+
+// Whether any pixel of this 2 × 2 quad has a volume normal `n` facing up far enough to hold snow's patches (M6 G4e):
+// `quad_any` (frame.wgsl) past cover.wgsl's `cover_patch_floor` for snow, V5c's gate on the environment, which
+// `foliage_weather` reads through `cover_patch_level`. A derivative-based quad test, so a caller asks it at its entry
+// point's top level, never inside a branch (an Apple GPU pays for it there); false in pipelines without snow.
+fn foliage_patched(n: vec3<f32>) -> bool {
+    var patched = false;
+    if (FOLIAGE_WEATHER & FOLIAGE_SNOW) != 0u {
+        patched = quad_any(n.y > cover_patch_floor(vec3<f32>(1.0, 0.0, 0.0), COVER_SOFT));
+    }
+    return patched;
 }
 
 // The key light's share a shaded side keeps under `weather`'s snow: the cover's cool shade, `cover_shade`'s.
@@ -518,8 +544,10 @@ fn foliage_uv(in: FoliageVaryings) -> MaterialUv {
 
 // Shades `in` (see the top of this file), at `uv` (`foliage_uv`) with its material's color and coverage `base`
 // (`foliage_base`): its lit, fogged color. The main pass's entry points take its coverage first, and call this
-// only for 2 × 2 quads with a pixel they keep (M6 W28f), so its derivatives stay well defined.
-fn shade_foliage(in: FoliageVaryings, uv: MaterialUv, base: vec4<f32>) -> vec3<f32> {
+// only for 2 × 2 quads with a pixel they keep (M6 W28f), so its derivatives stay well defined; `shown` says whether
+// this pixel's colour is written, and `patched` is `foliage_patched`'s on its volume normal, asked at the caller's top
+// level (`foliage_weather`).
+fn shade_foliage(in: FoliageVaryings, uv: MaterialUv, base: vec4<f32>, shown: bool, patched: bool) -> vec3<f32> {
     let material = in.material;
     let modes = foliage_materials[material].modes;
     let swizzles = foliage_materials[material].swizzles;
@@ -554,7 +582,7 @@ fn shade_foliage(in: FoliageVaryings, uv: MaterialUv, base: vec4<f32>) -> vec3<f
     var thickness = mask.r * mix(0.35, 1.0, gradient);
     // The weather (M6 G4): only in the pipelines a weathered frame draws through.
     if FOLIAGE_WEATHER != 0u {
-        let weather = foliage_weather(albedo, n, in.world_position);
+        let weather = foliage_weather(albedo, n, in.world_position, shown, patched);
         albedo = weather.albedo;
         keep = foliage_weather_shade(keep, weather);
         thickness *= 1.0 - weather.snow;
@@ -638,8 +666,10 @@ fn fs_foliage(in: FoliageVaryings) -> @location(0) vec4<f32> {
             discard;
         }
     }
+    // The snow's patch gate, at the top level (`foliage_patched`).
+    let patched = foliage_patched(safe_normalize(in.world_normal));
     // A counted run's pixels carry their grid lookup's path in alpha (M6 E3, `measure.wgsl`).
-    var color = vec4<f32>(shade_foliage(in, uv, base), 1.0);
+    var color = vec4<f32>(shade_foliage(in, uv, base, kept || !PERMUTATION_ALPHA_TEST, patched), 1.0);
     if MEASURE_PROBE_PATHS {
         color.a = 1.0 + f32(probe_lookup_path);
     } else if MEASURE_SHADOW_PATHS {
@@ -705,9 +735,13 @@ fn fs_foliage_coverage(in: FoliageVaryings) -> FoliageCoverage {
     out.mask = coverage_mask(coverage, FOLIAGE_SAMPLES, pixel, in.card);
     let kept = field_fade_covers(in.crossfade, pixel);
     let shades = quad_any(out.mask != 0u && kept);
+    // The snow's patch gate, at the top level (`foliage_patched`).
+    let patched = foliage_patched(safe_normalize(in.world_normal));
     out.color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     if !PERMUTATION_ALPHA_TEST || shades {
-        out.color = vec4<f32>(shade_foliage(in, uv, base), 1.0);
+        // A pixel of an alpha-tested quad that covers no sample, or that a crossfade cuts, writes nothing.
+        let shown = !PERMUTATION_ALPHA_TEST || (out.mask != 0u && kept);
+        out.color = vec4<f32>(shade_foliage(in, uv, base, shown, patched), 1.0);
     }
     // Only a field draw's crossfade cuts here, so the entities' variants keep no discard.
     if PERMUTATION_ALPHA_TEST && FOLIAGE_FIELD && !kept {
@@ -1426,7 +1460,9 @@ fn fs_foliage_impostor(in: ImpostorVaryings) -> @location(0) vec4<f32> {
         var thickness = 0.6;
         // The weather (M6 G4), from the atlas's surface normal, as `shade_foliage` takes it.
         if FOLIAGE_WEATHER != 0u {
-            let weather = foliage_weather(albedo, n, position);
+            // The snow's patch gate on the atlas's normal, which only a kept quad reads: so asked inside the cut's
+            // `quad_any(kept)`, the one quad test here not at the top level.
+            let weather = foliage_weather(albedo, n, position, kept, foliage_patched(n));
             albedo = weather.albedo;
             keep = foliage_weather_shade(keep, weather);
             thickness *= 1.0 - weather.snow;

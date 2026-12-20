@@ -5085,6 +5085,34 @@
                     (row: "cloud deck texels baked", arm: Some("storm-baked-deck"), least: 64, at: Worst),
                 ],
             ),
+            // G11c: the grass ring's far levels (`--grass-levels on`: a half of a clump's blades from about 20 m, twice as
+            // wide, a third from about 40 m, three times as wide, and the ring's last band thinned clump by clump rather
+            // than shrunk) against the ring as it ships (`off`, which since G11c lists only a straddling chunk's plants
+            // inside the ring). `on` less `off` in `gpu main` (and on the desktops `gpu prepasses`) is what the levels
+            // save; `meadow-grass`'s `off` arm (`--grass off`) gives the grass's whole cost beside it, and read at
+            // G11c's base and head prices the sub-runs (the same pictures). A look change, off on every tier: this run
+            // prices it; its default is the maintainer's held look call, made in motion.
+            (
+                name: "grass-levels",
+                about: "the nature walk's lap with the grass ring's far levels and thinned edge, and as it ships",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "mobile-high"],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--grass-levels", "on"]),
+                    (name: "off", args: ["--grass-levels", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu prepasses", "main triangles", "field draws", "cpu frame"],
+                settles: ["G11c"],
+                seen: [
+                    (row: "field plants at level 2", arm: Some("on"), least: 1),
+                    (row: "field ring plants left out", arm: Some("off"), least: 1),
+                ],
+            ),
         ],
     ),
 )

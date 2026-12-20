@@ -257,13 +257,147 @@ fn a_chunk_reaching_past_the_ring_lists_only_its_plants_inside_it() {
         .map(|index| lists.plants.image()[plant_of(&lists.runs, block, index) as usize].position)
         .collect();
     let near_roots: Vec<[f32; 3]> = near.iter().map(|plant| plant.position).collect();
-    assert_eq!(found, [inside, near_roots].concat(), "the inside plants in their order, then the near chunk's");
+    assert_eq!(
+        found,
+        [inside, near_roots].concat(),
+        "the inside plants in their order, then the near chunk's"
+    );
     // Runs: plants 1 and 2, 4, 6, then the near chunk's four, after plant 7 left out.
     assert_eq!(block.run_count, 4);
     // Every plant inside the ring's room: one run, nothing left out.
     cull(&mut lists, &frame(&camera, FieldSettings { grass_ring: 23, ..FieldSettings::default() }));
     assert_eq!((lists.stats.ring_plants_left_out, lists.stats.plants_by_level[0]), (0, 12));
     assert_eq!(lists.blocks[lists.draws[lists.main.clone()][0].block as usize].run_count, 1);
+}
+
+/// M6 G11c: under the grass levels a ring grass plant draws at its own level by its root's distance, each far level
+/// its kind's one mesh level's first blades grown across the ground; the ring's last band thins its plants by their
+/// hashes, all past the ring gone, and no draw shrinks toward the ring. Off, as it ships.
+#[test]
+fn the_grass_levels_draw_each_plant_at_its_own_level_and_thin_the_rings_edge() {
+    let mut lists = lists(&[false, false], vec![kind(1), kind(1)]);
+    lists.kinds[0].ring_grass = true;
+    for resolved in &mut lists.resolved {
+        resolved.dequantize.position_scale = [0.5, 0.25, 0.5];
+        resolved.dequantize.position_offset = [-0.1, 0.0, 0.2];
+    }
+    // A row down −Z at x = 0: 4 m apart from 6 to 58 m, a plant every 0.25 m in the band from 52 to 60, more past it.
+    let mut roots: Vec<f32> = (0..14).map(|i| 6.0 + 4.0 * i as f32).collect();
+    roots.extend((0..48).map(|i| 52.0 + 0.25 * i as f32));
+    let plants: Vec<FieldInstance> =
+        roots.iter().map(|&z| FieldInstance::new(Vec3::new(0.0, 0.0, -z), 0, 127, 0, 0)).collect();
+    // A stand's grass, no kind of the ring's: whole at its own level.
+    let other = chunk_plants(-2.0, -30.0, 4);
+    lists.place([0, 0], &[chunk(0, &plants), chunk(1, &other)]).unwrap();
+    let camera = camera();
+    let on = FieldSettings { grass_ring: 60, grass_levels: true, ..FieldSettings::default() };
+    cull(&mut lists, &frame(&camera, on));
+    // Each plant drawn once, at the level its distance says; none past the ring.
+    let expected: Vec<(u8, u32)> = (0u32..)
+        .zip(&plants)
+        .filter_map(|(at, plant)| grass_level(plant, camera.position, 60.0).map(|level| (level, at)))
+        .collect();
+    assert!(expected.iter().all(|&(_, at)| roots[at as usize] < 60.0), "nothing past the ring");
+    let band: Vec<&(u8, u32)> = expected.iter().filter(|&&(_, at)| roots[at as usize] >= 52.0).collect();
+    let in_band = roots.iter().filter(|&&root| (52.0..60.0).contains(&root)).count();
+    assert!(!band.is_empty() && band.len() < in_band, "the band thinned, {} of {in_band}", band.len());
+    let levels = |near: f32, far: f32| {
+        let picked = expected.iter().filter(|&&(_, at)| (near..far).contains(&roots[at as usize]));
+        picked.map(|&(level, _)| level).collect::<Vec<_>>()
+    };
+    assert!(levels(0.0, 18.0).iter().all(|&level| level == 0), "near: whole clumps");
+    assert!(levels(22.0, 38.0).iter().all(|&level| level == 1), "past 20 m: level 1");
+    assert!(levels(42.0, 60.0).iter().all(|&level| level == 2), "past 40 m: level 2");
+    let mut drawn: Vec<(u8, u32)> = Vec::new();
+    for draw in &lists.draws[lists.main.clone()] {
+        let block = &lists.blocks[draw.block as usize];
+        // The ring's chunk was placed first: its plants are the buffer's first.
+        let ats: Vec<usize> =
+            (0..draw.plants).map(|index| plant_of(&lists.runs, block, index) as usize).collect();
+        if ats.iter().all(|&at| at >= plants.len()) {
+            // The stand's: as it ships.
+            assert_eq!((block.position_scale, block.ring), ([0.5, 0.25, 0.5], 0.0));
+            assert_eq!(draw.indices, 0..300);
+            continue;
+        }
+        assert!(ats.iter().all(|&at| at < plants.len()), "a draw of one kind");
+        drawn.extend(ats.iter().map(|&at| (draw.level, at as u32)));
+        assert_eq!(block.ring, 0.0, "the ring's draws thin; none shrinks");
+        let far = draw.level.checked_sub(1).map(|far| GRASS_LEVELS[usize::from(far)]);
+        let (grow, blades) = far.map_or((1.0, 300), |far| (far.grow, grass_blades(300, far.blades)));
+        assert_eq!(block.position_scale, [0.5 * grow, 0.25, 0.5 * grow], "level {}", draw.level);
+        assert_eq!(block.position_offset, [-0.1 * grow, 0.0, 0.2 * grow], "about the root");
+        assert_eq!(draw.indices, 0..blades, "its one mesh level's first blades");
+    }
+    drawn.sort_by_key(|&(_, at)| at);
+    assert_eq!(drawn, expected);
+    assert_eq!(lists.stats.ring_plants_left_out as usize, plants.len() - expected.len());
+    assert_eq!(grass_blades(300, 0.5), 150);
+    assert_eq!(grass_blades(300, 1.0 / 3.0), 96);
+    // Off: one level, every plant inside the ring whole and shrinking toward it in the shader.
+    cull(&mut lists, &frame(&camera, FieldSettings { grass_levels: false, ..on }));
+    let inside = roots.iter().filter(|&&root| root < 60.0 + RING_ROOM).count() as u32;
+    assert_eq!(lists.stats.plants_by_level, [inside + 4, 0, 0, 0]);
+    let rings: Vec<f32> =
+        lists.draws[lists.main.clone()].iter().map(|draw| lists.blocks[draw.block as usize].ring).collect();
+    assert_eq!(rings, [60.0, 0.0], "the ring's grass shrinks toward it, the stand's doesn't");
+}
+
+#[test]
+fn the_grass_levels_leave_out_a_kind_with_impostors_and_a_fade_held_from_before_them() {
+    // M6 G11c's review: either listed a plant past the levels' table. One plant straight ahead, the camera `d` off.
+    let at = |d: f32| {
+        let z = d + 1.0;
+        CameraData::look_at(Vec3::new(0.0, 0.0, z), Vec3::new(0.0, 0.0, z - 1.0), Vec3::Y, 1.0, 1.0, 0.1)
+    };
+    let plants = chunk_plants(0.0, 0.0, 1);
+    let settings = FieldSettings { grass_ring: 400, grass_levels: true, ..FieldSettings::default() };
+    let [first, _, last] = settings.level_distances.map(|distance| distance as f32);
+    // Each main-view draw: whether it's the impostor's, its level, crossfade word and its block's scale across.
+    let main = |lists: &FieldLists| -> Vec<(bool, u8, u32, f32)> {
+        (lists.draws[lists.main.clone()].iter())
+            .map(|draw| {
+                let block = &lists.blocks[draw.block as usize];
+                (draw.impostor.is_some(), draw.level, draw.crossfade, block.position_scale[0])
+            })
+            .collect()
+    };
+    let grass = |resolved: KindDraws| {
+        let mut grass = lists(&[false], vec![resolved]);
+        grass.kinds[0].ring_grass = true;
+        grass.resolved[0].dequantize.position_scale = [0.5, 0.25, 0.5];
+        grass.place([0, 0], &[chunk(0, &plants)]).unwrap();
+        grass
+    };
+
+    // A ring grass kind with impostors draws at the tier's levels and its cards, the grass levels aside.
+    let mut trees = grass(tree(2));
+    let pop = FieldSettings { crossfade: false, ..settings };
+    cull(&mut trees, &CullFrame { time: 1.0, ..frame(&at(last + 5.0), pop) });
+    let drawn: Vec<(bool, u8)> = main(&trees).iter().map(|&(cards, level, ..)| (cards, level)).collect();
+    assert_eq!(drawn, [(true, 3)], "its impostor");
+    cull(&mut trees, &CullFrame { time: 2.0, ..frame(&at(first + 5.0), pop) });
+    assert_eq!(main(&trees), [(false, 1, 0, 0.5)], "its mesh's level 1, as without the grass levels");
+
+    // A grass mesh of three levels held at its level 1 when the grass levels come on: no fade from it, its plant at
+    // its own grass level (past 40 m, the second far one) on its first mesh level.
+    let mut meadow = grass(kind(3));
+    let off = FieldSettings { grass_levels: false, ..settings };
+    cull(&mut meadow, &CullFrame { time: 10.0, ..frame(&at(first + 5.0), off) });
+    assert_eq!(main(&meadow), [(false, 1, 0, 0.5)]);
+    cull(&mut meadow, &CullFrame { time: 10.1, ..frame(&at(first + 5.0), settings) });
+    let grown = 0.5 * GRASS_LEVELS[1].grow;
+    assert_eq!((main(&meadow), meadow.stats.chunks_fading), (vec![(false, 2, 0, grown)], 0));
+    let draw = &meadow.draws[meadow.main.clone()][0];
+    assert_eq!(
+        draw.indices,
+        0..grass_blades(300, GRASS_LEVELS[1].blades),
+        "its first mesh level's first blades"
+    );
+    // And off again: its mesh's level 1, fading in from the grass levels' level 0 (its first mesh level, whole).
+    cull(&mut meadow, &CullFrame { time: 10.2, ..frame(&at(first + 5.0), off) });
+    let levels: Vec<(u8, f32)> = main(&meadow).iter().map(|&(_, level, _, scale)| (level, scale)).collect();
+    assert_eq!(levels, [(0, 0.5), (1, 0.5)]);
 }
 
 #[test]

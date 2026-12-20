@@ -527,6 +527,14 @@ pub struct FieldSettings {
     /// Every tier's is [`FieldVertex::LEAN`].
     #[serde(skip_serializing_if = "FieldVertex::is_lean")]
     pub vertex: FieldVertex,
+    /// Whether the grass ring draws its far clumps coarser (M6 G11c, the sandbox's `--grass-levels`, any build, so a
+    /// golden can pin it): past about 20 and 40 m ([`GRASS_LEVELS`], each plant's switch moved by its hash within
+    /// [`GRASS_LEVEL_BAND`]) a clump draws a half and then a third of its blades, grown across the ground about its
+    /// root to keep its cover, and the ring's last [`GRASS_FADE`] metres thin its clumps by their hashes, each drawn
+    /// whole or not at all, where off shrinks every blade toward its root (and its colour toward the ground's,
+    /// G4b's edge, which a thinned clump doesn't take). It moves the look: off on every tier.
+    #[serde(skip_serializing_if = "is_off")]
+    pub grass_levels: bool,
 }
 
 /// The field's vertex work (M6 W28e, [`FieldSettings::vertex`]): two halves, each exact, so a plant's every vertex
@@ -577,6 +585,10 @@ fn is_on(value: &bool) -> bool {
     *value
 }
 
+fn is_off(value: &bool) -> bool {
+    !*value
+}
+
 impl Default for FieldSettings {
     /// Desktop-High's: on, levels from 40, 90 and 160 m, 150 draws, proxies cast into the cascades from 20 m,
     /// impostors past 160 m, grass to 60 m, the spot tiles cast into, switches crossfaded, and vines as far as the
@@ -602,6 +614,7 @@ impl Default for FieldSettings {
             palette: None,
             cast_masks: true,
             vertex: FieldVertex::LEAN,
+            grass_levels: false,
         }
     }
 }
@@ -845,6 +858,31 @@ pub const GRASS_FADE: f32 = 8.0;
 /// distance from the eye, in its own `f32` sums, can fall a few millionths of the ring nearer than the CPU's, and a
 /// plant it finds inside stands, so the CPU leaves out only those clearly past it.
 const RING_ROOM: f32 = 1.0 / 64.0;
+
+/// A far level of the grass ring's clumps (M6 G11c, [`FieldSettings::grass_levels`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GrassLevel {
+    /// From how far a plant draws it, in metres from the eye to its root across the ground, give or take half
+    /// [`GRASS_LEVEL_BAND`] by the plant's hash.
+    pub from: f32,
+    /// The share of its mesh's triangles it draws, the first of them: a grass bake's blades lie one after another,
+    /// a golden angle apart about the clump, so the first of them stand all round it.
+    pub blades: f32,
+    /// How much wider across the ground it draws, about its root: its blades, their spread and their lean, so the
+    /// blades it draws cover about what all of them did (`blades · grow` is 1), at their own height.
+    pub grow: f32,
+}
+
+/// The grass ring's far levels, level 1 and 2 (M6 G11c): a half of a clump's blades from 20 m, twice as wide, and a
+/// third of them from 40 m, three times as wide.
+pub const GRASS_LEVELS: [GrassLevel; 2] = [
+    GrassLevel { from: 20.0, blades: 0.5, grow: 2.0 },
+    GrassLevel { from: 40.0, blades: 1.0 / 3.0, grow: 3.0 },
+];
+
+/// The band about each of [`GRASS_LEVELS`]' distances over which a plant's switch falls by its hash, in metres (M6
+/// G11c): no ring where a level begins, only clumps changing one by one as the eye moves.
+pub const GRASS_LEVEL_BAND: f32 = 4.0;
 
 const _: () = assert!(size_of::<FieldDrawBlock>() == 80);
 
@@ -1182,8 +1220,11 @@ struct FieldLists {
     vines_near: bool,
     // A frame's lists, kept for their allocations.
     listed: Vec<Listed>,
-    /// A chunk's runs of plants the main view lists (M6 G11c, [`ring_spans`]): each its first plant and count.
-    spans: Vec<[u32; 2]>,
+    /// A chunk's runs of plants the main view lists (M6 G11c, [`ring_spans`], [`grass_spans`]): each its levels past
+    /// its chunk's (the grass levels', or 0) and its first plant and count.
+    spans: Vec<(u8, [u32; 2])>,
+    /// Whether the frame draws the grass ring's far levels (M6 G11c, [`FieldSettings::grass_levels`]).
+    grass_levels: bool,
     /// The main view's chunks at a mesh level only their kind's cards reach into the view by (M6 W28e): each joins
     /// its level group's cards where the cap turns the group to them ([`Self::fit_impostors`]), and is culled
     /// otherwise, so it never weighs in the cap's ranking.
@@ -1447,6 +1488,16 @@ impl FieldLists {
         self.cells_changed = true;
         self.air_stale = true;
         Ok(changed)
+    }
+
+    /// Whether `kind`'s plants draw at the grass levels this frame (M6 G11c, [`FieldSettings::grass_levels`]): a ring
+    /// grass kind's, on a frame that draws them, unless it has impostors, whose levels are the tier's and its cards'.
+    /// Such a kind draws at its first mesh level and never crossfades, so its plants list at levels 0 to
+    /// [`GRASS_LEVELS`]' length and no further. Its fields apart, so the cull may ask with its chunks borrowed.
+    fn grass_levelled_in(on: bool, kinds: &[FieldKind], resolved: &[KindDraws], kind: u32) -> bool {
+        let kind = kind as usize;
+        on && kinds.get(kind).is_some_and(|kind| kind.ring_grass)
+            && resolved.get(kind).is_some_and(|resolved| resolved.impostor.is_none())
     }
 
     /// Which of the frame's wind volumes may reach each chunk's plants, and how much farther they carry them (M6
@@ -1715,6 +1766,7 @@ impl FieldLists {
     fn cull(&mut self, frame: &CullFrame<'_>) {
         let (eye, settings, preview) = (frame.eye, frame.settings, frame.preview);
         self.grass_ring = settings.grass_ring as f32;
+        self.grass_levels = settings.grass_levels && self.grass_ring > 0.0;
         self.sink_grid = frame.sink_grid;
         let distances = settings.level_distances;
         self.sink_band = [distances[LEVELS - 3] as f32, distances[LEVELS - 2] as f32 * LEVEL_RETURN];
@@ -1772,7 +1824,16 @@ impl FieldLists {
             // A kind drawn as impostors (M6 W16) chooses among every level the tier has, its last the
             // impostor's, whatever levels its mesh has.
             let impostor = settings.impostors && kind.impostor.is_some();
-            let levels = if impostor { LEVELS } else { kind.levels.len() };
+            // A ring grass kind under the grass levels (M6 G11c) chooses them by plant, below, at its one mesh level.
+            let grass_levels =
+                Self::grass_levelled_in(self.grass_levels, &self.kinds, &self.resolved, chunk.kind);
+            let levels = if impostor {
+                LEVELS
+            } else if grass_levels {
+                1
+            } else {
+                kind.levels.len()
+            };
             // Far trees always draw as the kind's last: its impostor, else its coarsest level, whatever their
             // distance or a preview's level, so a far chunk the streamer hasn't yet handed over leaves no hole.
             let level = if near_vines || far {
@@ -1802,7 +1863,20 @@ impl FieldLists {
             };
             let ramp = if self.ramps { sink_ramp(self.sink_band, distance) } else { 0.0 };
             let main = |cards: bool| (cards, if cards { deepest } else { deepest * ramp });
-            let (low, high) = listing_box(chunk, kind, main(carded), frame.trail);
+            // Its far levels grow across the ground (M6 G11c): its box by the most the farthest level its plants may
+            // take grows, which its farthest root says.
+            let grown = grass_levels.then(|| {
+                let (low, high) = chunk.roots;
+                let far_x = (eye.x - low.x).abs().max((eye.x - high.x).abs());
+                let far = far_x.hypot((eye.z - low.z).abs().max((eye.z - high.z).abs()));
+                let reached =
+                    GRASS_LEVELS.iter().rev().find(|level| far > level.from - 0.5 * GRASS_LEVEL_BAND);
+                KindDraws {
+                    reach: kind.reach * reached.map_or(1.0, |level| level.grow),
+                    ..KindDraws::default()
+                }
+            });
+            let (low, high) = listing_box(chunk, grown.as_ref().unwrap_or(kind), main(carded), frame.trail);
             if !drawable || frame.frustum.excludes_box(low, high) {
                 // A mesh level the cap may turn to its cards, which alone reach into the view: kept aside for it.
                 if drawable && impostor && !carded && self.cap_impostors.is_some() {
@@ -1838,6 +1912,9 @@ impl FieldLists {
                 // A switch from a held level that draws otherwise starts a crossfade from what it drew, afresh
                 // where one ran: between two of the mesh's levels, or from its last to its impostor and back.
                 chunk.fade = match held.map(drawn_as) {
+                    // Under the grass levels each plant switches alone, and a fade from a mesh level held from before
+                    // they came on would list its plants past the levels' table (M6 G11c).
+                    _ if grass_levels => None,
                     _ if far || !settings.crossfade || preview.level.is_some() || preview.still => None,
                     Some(from) if from != to => Some(Fade { from, since: frame.time }),
                     // A fade from an impostor the tier no longer draws has nothing to fade from.
@@ -1895,16 +1972,25 @@ impl FieldLists {
                 // What it lists (M6 G11c): all of its plants, or a ring grass chunk reaching past the ring only those
                 // rooted inside it, in runs of neighbours in their order, since `field_grass_share` shrinks each plant
                 // past it to its root, which draws nothing for its whole vertex stage. Taking one out moves no pixel.
+                // Under the grass levels (M6 G11c) each plant at its own level, and in the ring's last band only
+                // those its hash keeps.
                 let spans = &mut self.spans;
                 spans.clear();
                 let inside = self.grass_ring + RING_ROOM;
-                if ring_grass && farthest >= inside * inside {
+                if grass_levels {
+                    let nearest = eye.clamp(chunk.roots.0, chunk.roots.1) - eye;
+                    let across = [nearest.x.hypot(nearest.z), farthest.sqrt()];
+                    let left_out = grass_spans(plants, eye, self.grass_ring, across, chunk.first, spans);
+                    self.stats.ring_plants_left_out += left_out;
+                } else if ring_grass && farthest >= inside * inside {
                     self.stats.ring_plants_left_out += ring_spans(plants, eye, inside, chunk.first, spans);
                 } else {
-                    spans.push([chunk.first, chunk.count]);
+                    spans.push((0, [chunk.first, chunk.count]));
                 }
                 if to != IMPOSTOR_LEVEL {
-                    self.stats.plants_by_level[usize::from(to)] += spans.iter().map(|&[_, count]| count).sum::<u32>();
+                    for &(past, [_, count]) in spans.iter() {
+                        self.stats.plants_by_level[usize::from(to + past)] += count;
+                    }
                 }
                 // A ring grass chunk's ground (M6 G4d), taken once a terrain's turn where the tier draws the edge,
                 // and only for a chunk reaching the ring's last band: one whose farthest root falls short of it (with
@@ -1940,8 +2026,8 @@ impl FieldLists {
                 };
                 for (level, crossfade) in levels.into_iter().flatten() {
                     let list = list(level);
-                    self.listed.extend(self.spans.iter().map(|&[first, count]| Listed {
-                        level,
+                    self.listed.extend(self.spans.iter().map(|&(past, [first, count])| Listed {
+                        level: level + past,
                         kind,
                         crossfade,
                         order,
@@ -2259,7 +2345,14 @@ impl FieldLists {
                 });
                 continue;
             }
-            let submeshes = resolved.levels.get(usize::from(level)).map_or(&[][..], Vec::as_slice);
+            // A ring grass kind under the grass levels (M6 G11c): every level its one mesh level, the far ones its first
+            // blades grown across the ground, and none shrinking toward the ring, which its plants thin toward.
+            let ring_grass = self.kinds[kind as usize].ring_grass;
+            // The cull lists such a kind at its levels alone (no impostor, no fade), so `level` is one of them.
+            let grass_level = Self::grass_levelled_in(self.grass_levels, &self.kinds, &self.resolved, kind)
+                .then(|| level.checked_sub(1).and_then(|far| GRASS_LEVELS.get(usize::from(far)).copied()));
+            let mesh_level = if grass_level.is_some() { 0 } else { usize::from(level) };
+            let submeshes = resolved.levels.get(mesh_level).map_or(&[][..], Vec::as_slice);
             let (ListView::Main { proxies } | ListView::Cascade { proxies }) = view;
             let proxy = resolved.proxy.filter(|_| proxies);
             match (view, proxy) {
@@ -2282,14 +2375,24 @@ impl FieldLists {
                     table_of(self.vertex, runs, before, &mut self.tables, &mut self.stats.run_tables)
                 });
                 let block = self.blocks.len() as u32;
+                let (mut position_offset, mut position_scale) =
+                    (resolved.dequantize.position_offset, resolved.dequantize.position_scale);
+                let mut indices = submesh.indices.0..submesh.indices.0 + submesh.indices.1;
+                if let Some(Some(far)) = grass_level {
+                    for axis in [0, 2] {
+                        position_offset[axis] *= far.grow;
+                        position_scale[axis] *= far.grow;
+                    }
+                    indices.end = indices.start + grass_blades(submesh.indices.1, far.blades);
+                }
                 self.blocks.push(FieldDrawBlock {
-                    position_offset: resolved.dequantize.position_offset,
+                    position_offset,
                     material: submesh.slot,
-                    position_scale: resolved.dequantize.position_scale,
+                    position_scale,
                     first_run,
                     uv_transform: resolved.dequantize.uv_transform,
                     run_count,
-                    ring: if self.kinds[kind as usize].ring_grass { self.grass_ring } else { 0.0 },
+                    ring: if ring_grass && grass_level.is_none() { self.grass_ring } else { 0.0 },
                     fade: GRASS_FADE,
                     crossfade,
                     palette: self
@@ -2308,7 +2411,7 @@ impl FieldLists {
                     material: submesh.material,
                     first_vertex: resolved.first_vertex,
                     foliage: resolved.foliage,
-                    indices: submesh.indices.0..submesh.indices.0 + submesh.indices.1,
+                    indices,
                     plants: before,
                     level,
                     mesh: resolved.mesh,
@@ -3358,7 +3461,13 @@ fn bucket_word(runs: &[Run], plants: u32, bucket: u32, run: &mut usize) -> u32 {
 /// Into `spans`, the runs of `plants` (a chunk's, the first of them `first` in the plant buffer) rooted nearer `eye`
 /// across the ground than `reach`, each its first plant and count, in their order (M6 G11c); returns how many it left
 /// out.
-fn ring_spans(plants: &[FieldInstance], eye: Vec3, reach: f32, first: u32, spans: &mut Vec<[u32; 2]>) -> u32 {
+fn ring_spans(
+    plants: &[FieldInstance],
+    eye: Vec3,
+    reach: f32,
+    first: u32,
+    spans: &mut Vec<(u8, [u32; 2])>,
+) -> u32 {
     let mut left_out = 0;
     for (at, plant) in (first..).zip(plants) {
         let (x, z) = (plant.position[0] - eye.x, plant.position[2] - eye.z);
@@ -3366,12 +3475,82 @@ fn ring_spans(plants: &[FieldInstance], eye: Vec3, reach: f32, first: u32, spans
             left_out += 1;
             continue;
         }
-        match spans.last_mut() {
-            Some([start, count]) if *start + *count == at => *count += 1,
-            _ => spans.push([at, 1]),
+        add_span(spans, 0, at);
+    }
+    left_out
+}
+
+/// Plant `at` into `spans` at grass level `level`: the last span's next plant at its level extends it.
+fn add_span(spans: &mut Vec<(u8, [u32; 2])>, level: u8, at: u32) {
+    match spans.last_mut() {
+        Some((held, [start, count])) if *held == level && *start + *count == at => *count += 1,
+        _ => spans.push((level, [at, 1])),
+    }
+}
+
+/// Into `spans`, a ring grass chunk's `plants` (the first of them `first` in the plant buffer) under the grass levels
+/// (M6 G11c, [`FieldSettings::grass_levels`]), each at its level by its root's distance from `eye` across the ground
+/// ([`grass_level`]), in runs of neighbours at one level in their order, leaving out those the ring's last band thins
+/// (a plant whose hash isn't under its share there, all of them past the ring of `ring` metres); returns how many it
+/// left out. `across` is the nearest and farthest its roots' box comes: a chunk whose plants all stand at one level
+/// short of the band lists whole.
+fn grass_spans(
+    plants: &[FieldInstance],
+    eye: Vec3,
+    ring: f32,
+    across: [f32; 2],
+    first: u32,
+    spans: &mut Vec<(u8, [u32; 2])>,
+) -> u32 {
+    let [near, far] = across;
+    let half = 0.5 * GRASS_LEVEL_BAND;
+    let whole = far < ring - GRASS_FADE
+        && GRASS_LEVELS.iter().all(|level| near > level.from + half || far <= level.from - half);
+    if whole {
+        let level = GRASS_LEVELS.iter().filter(|level| near > level.from + half).count() as u8;
+        spans.push((level, [first, plants.len() as u32]));
+        return 0;
+    }
+    let mut left_out = 0;
+    for (at, plant) in (first..).zip(plants) {
+        match grass_level(plant, eye, ring) {
+            Some(level) => add_span(spans, level, at),
+            None => left_out += 1,
         }
     }
     left_out
+}
+
+/// A ring grass plant's level under the grass levels (M6 G11c): how many of [`GRASS_LEVELS`]' distances its root lies
+/// past from `eye` across the ground, each moved by its hash within [`GRASS_LEVEL_BAND`]; `None` where the ring's last
+/// [`GRASS_FADE`] metres before `ring` thin it out (its other hash at or over its share there, the one
+/// `field_grass_share` would shrink it by), which is every plant past the ring.
+fn grass_level(plant: &FieldInstance, eye: Vec3, ring: f32) -> Option<u8> {
+    let distance = (plant.position[0] - eye.x).hypot(plant.position[2] - eye.z);
+    let (thin, shift) = plant_hashes(plant);
+    if thin >= (ring - distance) / GRASS_FADE {
+        return None;
+    }
+    let past = |level: &&GrassLevel| distance > level.from + (shift - 0.5) * GRASS_LEVEL_BAND;
+    Some(GRASS_LEVELS.iter().filter(past).count() as u8)
+}
+
+/// A plant's two hashes, each from 0 to under 1 (M6 G11c), by its root's bits alone, so it draws the same on every
+/// frame and from every eye.
+fn plant_hashes(plant: &FieldInstance) -> (f32, f32) {
+    let [x, _, z] = plant.position.map(f32::to_bits);
+    let mut hash = (u64::from(x) << 32 | u64::from(z)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    hash ^= hash >> 29;
+    hash = hash.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    hash ^= hash >> 32;
+    let unit = |bits: u64| (bits & 0xff_ffff) as f32 / (1u32 << 24) as f32;
+    (unit(hash >> 40), unit(hash >> 8))
+}
+
+/// How many of a grass submesh's `indices` a far level drawing `share` of its blades draws (M6 G11c): the first,
+/// whole triangles wound both ways (six indices each, as the grass bake winds them), at least one.
+fn grass_blades(indices: u32, share: f32) -> u32 {
+    ((indices as f32 * share) as u32 / 6 * 6).clamp(6.min(indices), indices)
 }
 
 /// How far a plant of `record`'s mesh reaches past its root: its bounds at the largest scale.

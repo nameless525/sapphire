@@ -172,6 +172,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --field-vertex <how>           The field's vertex work: shipped, lean (the tiers'), or a half alone (trail, runs)
   --vines on|off                 The vines wall strokes hang drawn (the tier's), or none
   --grass-edge on|off            Ring grass takes the ground's colour toward the ring's edge (on), or not
+  --grass-levels on|off          Ring grass far out draws fewer, wider blades and thins at the edge, or not (the tier's)
   --far-land on|off              A zone's backdrop placed (on: the nature zone's far ring and outcrops), or not
   --foliage-palette <n>          Every field kind draws its materials' palette n, not the zone's choice
   --foliage-weather on|off       Snow and wet on foliage in a weathered frame (the tier's), or none
@@ -1086,6 +1087,10 @@ pub(crate) struct Options {
     /// `--grass-edge on|off` (`dev` builds): whether the grass ring's blades take the ground's colour toward its
     /// edge (M6 G4b, `FieldSettings::grass_edge`), the edge's timed arms. `None`, the default, is the tier's (on).
     pub grass_edge: Option<bool>,
+    /// `--grass-levels on|off` (any build, so a golden can pin it): whether the grass ring draws its far clumps with
+    /// fewer, wider blades and thins its edge rather than shrinking it (M6 G11c, `FieldSettings::grass_levels`), the
+    /// `grass-levels` probe's arms. `None`, the default, is the tier's (off on every tier).
+    pub grass_levels: Option<bool>,
     /// `--far-land on|off` (`dev` builds): whether a zone's backdrop is placed (M6 W22: the nature zone's far ring and
     /// its outcrops), the `nature-land` probe's two arms. `None`, the default, places it.
     pub far_land: Option<bool>,
@@ -2020,6 +2025,7 @@ impl Options {
                 cast_masks: self.field_cast_masks.unwrap_or(tier.foliage_field.cast_masks),
                 vertex: self.field_vertex.unwrap_or(tier.foliage_field.vertex),
                 grass_edge: self.grass_edge.unwrap_or(tier.foliage_field.grass_edge),
+                grass_levels: self.grass_levels.unwrap_or(tier.foliage_field.grass_levels),
                 palette: self.foliage_palette.or(tier.foliage_field.palette),
                 ..tier.foliage_field
             },
@@ -4101,6 +4107,13 @@ impl Options {
                         ));
                     }
                     options.grass_edge = Some(match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    });
+                }
+                "--grass-levels" => {
+                    options.grass_levels = Some(match value(name)?.as_str() {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -6938,6 +6951,24 @@ mod tests {
         for bad in ["0,0.5", "0.5,0", "0.5,1.5", "0.5", "0.5,0.5,1,1", "0.5,0.5,-1,1,1", "a,b", "NaN,0.5"] {
             assert!(parse(&["--shafts-look", bad]).is_err(), "{bad:?}");
         }
+    }
+
+    /// `--grass-levels` (M6 G11c) is any build's: on and off over the tier's, the tier's without it, nonsense refused.
+    #[test]
+    fn grass_levels_take_on_or_off_over_the_tiers() {
+        let levels = |args: &[&str], tier: bool| {
+            let mut settings = RenderSettings::default();
+            settings.foliage_field.grass_levels = tier;
+            parse(args).expect("good arguments").0.render_settings(settings).foliage_field.grass_levels
+        };
+        assert!(levels(&["--grass-levels", "on"], false));
+        assert!(!levels(&["--grass-levels", "off"], true));
+        assert!(!levels(&[], false) && levels(&[], true), "the tier's");
+        for bad in ["yes", "", "On"] {
+            let refused = parse(&["--grass-levels", bad]).unwrap_err();
+            assert!(refused.contains("--grass-levels expects on or off"), "{bad:?}: {refused}");
+        }
+        assert!(parse(&["--grass-levels"]).is_err(), "a value");
     }
 
     #[test]

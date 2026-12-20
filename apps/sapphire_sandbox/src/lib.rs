@@ -868,6 +868,9 @@
 //!   `nature-field-vertex` and `nature-field-vertex-halves` probes' arms.
 //! - `--grass-edge on|off`: whether the grass ring's blades take the ground's colour as they shrink toward its
 //!   edge (M6 G4b, `on`), or keep their own (`off`). Unset, the tier's: on. The `grass-ring-edge` probe's arms.
+//! - `--grass-levels on|off` (any build): whether the grass ring draws its clumps past about 20 and 40 m with a half
+//!   and a third of their blades, grown across the ground, and thins its last band clump by clump rather than
+//!   shrinking every blade (M6 G11c, `on`). Unset, the tier's: off on every tier. The `grass-levels` probe's arms.
 //! - `--far-land on|off`: whether a zone's backdrop is placed (M6 W22, `on`): the nature zone's far ring and its
 //!   outcrops; `off` leaves them out. The `nature-land` probe's two arms.
 //! - `--foliage-palette <n>`: every field kind draws palette `n` (0 to 3) of its materials in place of its zone's

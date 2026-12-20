@@ -1153,7 +1153,9 @@ pub use sapphire_look::{
 pub use scene::{DrawListChange, DrawListRebuild};
 pub use shader_builds::{ShaderBuildStats, ShaderOutcome, ShaderRequest};
 pub use shaders::{ShaderError, ShaderFile, ShaderSources};
-pub use shadows::{CascadeCache, HOLD_SHARE, LightLatch, ShadowFilter, ShadowSettings, ShadowStats};
+pub use shadows::{
+    CascadeCache, CascadeRefit, HOLD_SHARE, LightLatch, ShadowFilter, ShadowSettings, ShadowStats,
+};
 pub use skinning::SkinningStats;
 pub use sky::{SkySettings, SkyStats};
 pub use temporal::{HistoryReset, ResolveOutputs, TemporalStats, TemporalUpscaler, UpscalerFallback};

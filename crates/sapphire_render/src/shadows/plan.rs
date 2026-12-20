@@ -177,6 +177,64 @@ impl FieldCasters {
     };
 }
 
+/// Which half of a held cascade's refit a frame draws (M6 S1b, [`ShadowPlan::refits`]; the `shadows` module
+/// docs' "Refits over two frames").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RefitHalf {
+    /// The first half of its casters into the refit map, cleared, while receivers read the old fit and map.
+    First,
+    /// On its next turn: the refit map copied into the cascade's layer, then the rest of its casters into that
+    /// layer, the foliage field's and terrain's among them; receivers read the new fit from this frame.
+    Second,
+}
+
+/// A held cascade whose refit's first half a frame drew into the refit map (M6 S1b): its next turn draws the
+/// second.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Refitting {
+    cascade: usize,
+    fit: CascadeFit,
+    /// What its first half drew may no longer be what its casters draw (an instance it drew moved, left or took
+    /// another mesh between its halves, or every kept map was forgotten): its second turn draws it whole.
+    spoiled: bool,
+}
+
+/// Where an instance stands, as a key (M6 S1b, [`ShadowPlan::split_casters`]): its world bounds' centre and radius,
+/// each as the unsigned integer that orders as the f32's total order. Unlike its slot and its mesh's handle, which
+/// follow the order streaming hands them out in, it is the same from run to run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Place([u32; 4]);
+
+impl Place {
+    const MAX: Place = Place([u32::MAX; 4]);
+
+    /// The live instance in `slot`'s: by its world bounds, or its origin where its mesh isn't in `meshes`.
+    fn of(slots: &InstanceSlots, slot: u32, meshes: &[MeshRecord]) -> Place {
+        let sphere = slots.world_bounds(slot, meshes).unwrap_or_else(|| Sphere {
+            center: slots.transform(slot).map_or(Vec3::ZERO, |transform| transform.w_axis.truncate()),
+            radius: 0.0,
+        });
+        let key = |value: f32| {
+            let bits = value.to_bits();
+            if bits >> 31 == 1 { !bits } else { bits | 1 << 31 }
+        };
+        Place([key(sphere.center.x), key(sphere.center.y), key(sphere.center.z), key(sphere.radius)])
+    }
+}
+
+/// A caster of a refit's first half, with what its halves are taken by (M6 S1b, [`ShadowPlan::split_casters`]).
+#[derive(Clone, Copy, Debug)]
+struct SplitCaster {
+    slot: u32,
+    /// Its mesh's index, a mesh past the table's end as the last.
+    mesh: usize,
+    /// At its level in the cascade.
+    triangles: u64,
+    place: Place,
+    /// Its mesh's: the least place among the mesh's casters in the cascade, then their triangles.
+    mesh_key: (Place, u64),
+}
+
 /// Whether an instance slot is a character this frame (it has an entry in the character
 /// buffer), and the character group it belongs to if that casts a shadow of its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -227,8 +285,23 @@ pub(crate) struct ShadowPlan {
     empty: [bool; MAX_CASCADES],
     /// Frames planned since the renderer was created: whose turn it is.
     turn: u64,
-    /// Per cascade: drawn this frame.
+    /// Per cascade: drawn this frame, under this fit (a refit's half into the refit map among them, M6 S1b).
     pub drawn: [Option<CascadeFit>; MAX_CASCADES],
+    /// Per cascade drawn this frame: the half of a held cascade's refit it draws (M6 S1b), or `None` drawn whole
+    /// into its layer. At most one half a frame.
+    pub refits: [Option<RefitHalf>; MAX_CASCADES],
+    /// The refit whose first half an earlier frame drew (M6 S1b), till its second half: one at a time.
+    refitting: Option<Refitting>,
+    /// Per instance slot, for `refitting`: 1 + the level its first half drew the instance at, 0 where it didn't.
+    first_half: Vec<u8>,
+    /// Per instance slot, this frame, bit `i`: it casts into cascade `i` under its new fit, but in the other half
+    /// of its refit (M6 S1b): left out of its list, and counted as no cull.
+    split_out: Vec<u8>,
+    /// Per mesh, a first half's scratch: its casters' triangles in the cascade and the least place among them (M6
+    /// S1b).
+    split_meshes: Vec<(u64, Place)>,
+    /// A first half's scratch: the cascade's casters, in the order its halves take them (M6 S1b).
+    split_order: Vec<SplitCaster>,
     /// Per cascade: where its slice of the view begins this frame, in metres from the eye along it (M6 line 51),
     /// what the foliage field chooses a cascade's canopy proxies by.
     pub starts: [f32; MAX_CASCADES],
@@ -326,6 +399,7 @@ impl ShadowPlan {
     ) {
         profiling::scope!("ShadowPlan::update");
         self.drawn = [None; MAX_CASCADES];
+        self.refits = [None; MAX_CASCADES];
         self.field_restaled = 0;
         self.maps.clear();
         let Some(view) = packet.main_view() else {
@@ -333,6 +407,7 @@ impl ShadowPlan {
             // with a view draws every cascade.
             self.active = false;
             self.cached = [None; MAX_CASCADES];
+            self.refitting = None;
             self.unseen = true;
             self.received.clear();
             self.spots.clear();
@@ -365,6 +440,7 @@ impl ShadowPlan {
         if keeps {
             self.settle_kept_cascades(slots);
         }
+        self.split_casters(slots, meshes);
         self.mark_read_changed(slots.len(), false);
         self.uniforms = self.pack(settings, camera, light, characters.count, atlas);
         self.count_draws(list, settings);
@@ -383,6 +459,7 @@ impl ShadowPlan {
         let step = take && self.light.is_some_and(|held| held != newest);
         if take {
             self.cached = [None; MAX_CASCADES];
+            self.refitting = None;
             self.light = Some(newest);
             self.since_taken = 0;
         }
@@ -425,6 +502,10 @@ impl ShadowPlan {
     /// in its casters.
     pub(crate) fn forget_kept(&mut self) {
         self.stale = [true; MAX_CASCADES];
+        // A refit's first half drew what its casters were (M6 S1b): its second draws it whole.
+        if let Some(refitting) = &mut self.refitting {
+            refitting.spoiled = true;
+        }
     }
 
     /// Notes that a texture material `material` (its index) binds was raised, lowered or rewritten
@@ -529,6 +610,13 @@ impl ShadowPlan {
             self.empty[index] = false;
             self.cached[index] = None;
         }
+        // A refit's first half it drew into the refit map is lost with it, and the fit drawn again whole (M6 S1b).
+        // A frame between the halves drew nothing of it: the refit map still holds the first half, so the second
+        // comes on its turn (frames lost one in several, as the counted walks lose them, would otherwise never
+        // see one through).
+        if self.refitting.is_some_and(|refitting| self.refits[refitting.cascade] == Some(RefitHalf::First)) {
+            self.refitting = None;
+        }
         // The spot tiles it drew hold what they held, and a cleared layer what it held before.
         if self.spot_clear {
             self.forget_spots();
@@ -585,6 +673,13 @@ impl ShadowPlan {
     /// width across the light or along it (M5 Z3a: along it, the held fit's depth range trails the
     /// view's). [`Self::choose_kept_cascades`] then draws the others whose casters changed, on their
     /// turns.
+    ///
+    /// Where held cascades split their refits (M6 S1b, [`ShadowSettings::splits_refits`]), a held one that takes
+    /// the view's place on its turn, at its size, draws its first half into the refit map, its casters tested in
+    /// the new fit while receivers keep the old ([`RefitHalf::First`]); its next turn draws the second half under
+    /// that fit and receivers take it ([`RefitHalf::Second`]), unless the view has jumped a quarter of its radius
+    /// from it since, which draws the view's fit whole at once. One refit at a time: a held refit due while
+    /// another's waits for its second half waits for its own next turn (or a quarter radius, drawn whole).
     fn fit_kept_cascades(&mut self, settings: &ShadowSettings, camera: &CameraData, light: LightSpace) {
         let cascades = settings.cascades as usize;
         let frustum = Frustum::of(camera);
@@ -594,22 +689,42 @@ impl ShadowPlan {
         let turn = self.turn;
         self.turn += 1;
         self.fits = [None; MAX_CASCADES];
+        let split = settings.splits_refits();
+        let pending = self.refitting;
         let mut from = frustum.near;
         for (index, &to) in splits.iter().enumerate().take(cascades) {
             let sphere = fit::slice_sphere(camera, &frustum, from, to);
             self.starts[index] = from;
             from = to;
             let desired = CascadeFit::new(light, sphere, settings.resolution);
-            let refit = match self.cached[index] {
-                None => true,
-                Some(cached) if index < fresh => cached != desired,
+            if let Some(refitting) = pending.filter(|pending| pending.cascade == index) {
+                // The second half on its next turn: receivers take the fit with it, drawn whole where the view
+                // jumped from it (at once, turn or not). Between, receivers keep the old fit and map.
+                let moved = (refitting.fit.center.truncate() - desired.center.truncate()).abs().max_element();
+                let jumped = moved > 0.25 * refitting.fit.radius;
+                let on_turn = turn % period == (index - fresh) as u64;
+                if !jumped && !on_turn && split {
+                    self.fits[index] = self.cached[index];
+                    continue;
+                }
+                let fit = if jumped || !split { desired } else { refitting.fit };
+                if !jumped && split && !refitting.spoiled {
+                    self.refits[index] = Some(RefitHalf::Second);
+                }
+                self.refitting = None;
+                (self.cached[index], self.drawn[index], self.fits[index]) = (Some(fit), Some(fit), Some(fit));
+                continue;
+            }
+            let (refit, halves) = match self.cached[index] {
+                None => (true, false),
+                Some(cached) if index < fresh => (cached != desired, false),
                 Some(cached) => {
                     let moved = (cached.center.truncate() - desired.center.truncate()).abs().max_element();
                     let on_turn = turn % period == (index - fresh) as u64;
                     // Held, only its place is held, along the light as across it, where its
                     // depth range trails the view's as its square does: a new size or resolution
                     // refits it on its turn as in turns (a new light forgets every fit).
-                    let behind = if settings.cache.holds() {
+                    let (behind, sized) = if settings.cache.holds() {
                         let same = CascadeFit {
                             center: desired.center,
                             near: desired.near,
@@ -617,19 +732,172 @@ impl ShadowPlan {
                             ..cached
                         };
                         let along = (cached.center.z - desired.center.z).abs();
-                        same != desired || moved.max(along) > HOLD_SHARE * 2.0 * cached.radius
+                        (
+                            same != desired || moved.max(along) > HOLD_SHARE * 2.0 * cached.radius,
+                            same == desired,
+                        )
                     } else {
-                        cached != desired
+                        (cached != desired, false)
                     };
-                    moved > 0.25 * cached.radius || (on_turn && behind)
+                    let early = moved > 0.25 * cached.radius;
+                    // Only a held place taken on its turn splits, its halves on two of its turns, so each held
+                    // cascade's work stays on its own turns: the old fit covers what the view sees for the turn
+                    // it waits (the `shadows` module docs' "Refits over two frames"). One refit at a time: one
+                    // due while another's waits for its second half waits for its own next turn.
+                    let splits = split && sized && !early;
+                    let waits = splits && pending.is_some();
+                    (early || (on_turn && behind && !waits), splits && !waits)
                 }
             };
+            if refit && halves {
+                self.refits[index] = Some(RefitHalf::First);
+                self.refitting = Some(Refitting { cascade: index, fit: desired, spoiled: false });
+                (self.drawn[index], self.fits[index]) = (Some(desired), Some(desired));
+                continue;
+            }
             if refit {
                 self.cached[index] = Some(desired);
                 self.drawn[index] = Some(desired);
             }
             self.fits[index] = self.cached[index];
         }
+    }
+
+    /// Draws cascade `index`'s refit whole after all (M6 S1b): its first half can't stand (something in it moves
+    /// by itself, or nothing casts into it), so receivers take the new fit now, its map drawn whole into its layer.
+    fn refit_whole(&mut self, index: usize) {
+        if self.refits[index] == Some(RefitHalf::First) {
+            self.cached[index] = self.drawn[index];
+            self.refitting = None;
+        }
+        self.refits[index] = None;
+    }
+
+    /// Bit `i`: cascade `i` draws its refit's first half this frame (M6 S1b), into the refit map: its layer, its
+    /// kept casters and its receivers' fit stay as they were.
+    pub(crate) fn first_half_mask(&self) -> u8 {
+        self.refit_mask(RefitHalf::First)
+    }
+
+    /// Bit `i`: cascade `i` draws `half` of its refit this frame (M6 S1b).
+    fn refit_mask(&self, half: RefitHalf) -> u8 {
+        (0..MAX_CASCADES)
+            .filter(|&index| self.drawn[index].is_some() && self.refits[index] == Some(half))
+            .fold(0, |bits, index| bits | 1 << index)
+    }
+
+    /// The fit cascade `index`'s map holds this frame, drawn or held (M6 S1b): [`Self::fit`], but the old one
+    /// while a first half draws the new into the refit map.
+    pub(crate) fn kept_fit(&self, index: usize) -> Option<CascadeFit> {
+        if self.first_half_mask() & (1 << index) != 0 { self.cached[index] } else { self.fit(index) }
+    }
+
+    /// The half of each refit drawn this frame takes its share of the casters (M6 S1b): a first half the casters of
+    /// its first meshes, then of the mesh that crosses the line, whose triangles at their levels make up half its
+    /// whole, remembered per slot; a second half those the first didn't draw. Each leaves the rest out of its list, so
+    /// the two together draw each caster once. The foliage field's and terrain's casters draw in the second half (the
+    /// renderer's). The order is where the casters stand ([`Place`]): meshes by the least place among their casters,
+    /// a mesh's casters by place. Slots and mesh handles follow the order streaming hands them out in, which varies
+    /// from run to run, so an order by them split the same refit differently each run (the counted walks disagreed).
+    fn split_casters(&mut self, slots: &InstanceSlots, meshes: &[MeshRecord]) {
+        self.split_out.clear();
+        self.split_out.resize(slots.len(), 0);
+        let (first, second) = (self.refit_mask(RefitHalf::First), self.refit_mask(RefitHalf::Second));
+        if first | second == 0 {
+            return;
+        }
+        if let Some(index) = (0..MAX_CASCADES).find(|&index| second & (1 << index) != 0) {
+            let bit = 1 << index;
+            for (slot, _) in slots.live() {
+                let slot = slot as usize;
+                if self.casters[slot].cascades & bit != 0
+                    && self.first_half.get(slot).is_some_and(|&drawn| drawn != 0)
+                {
+                    self.leave_out(slot, bit);
+                }
+            }
+        }
+        let Some(index) = (0..MAX_CASCADES).find(|&index| first & (1 << index) != 0) else { return };
+        self.first_half.clear();
+        self.first_half.resize(slots.len(), 0);
+        let bit = 1 << index;
+        let triangles = |slot: u32, mesh: crate::MeshHandle, casters: &[SlotCaster]| -> u64 {
+            let level = usize::from(casters[slot as usize].levels[index]);
+            let submeshes = meshes.get(mesh.index()).and_then(|record| record.lods.get(level));
+            submeshes
+                .map_or(0, |submeshes| submeshes.iter().map(|draw| u64::from(draw.index_count / 3)).sum())
+                .max(1)
+        };
+        // Its casters with their triangles, and each mesh's (a mesh past the table's end with the last) with the
+        // least place among its casters.
+        let last = meshes.len();
+        self.split_meshes.clear();
+        self.split_meshes.resize(last + 1, (0, Place::MAX));
+        self.split_order.clear();
+        let mut whole = 0;
+        for (slot, mesh) in slots.live() {
+            if self.casters[slot as usize].cascades & bit == 0 {
+                continue;
+            }
+            let triangles = triangles(slot, mesh, &self.casters);
+            let at = mesh.index().min(last);
+            let place = Place::of(slots, slot, meshes);
+            let (mesh_triangles, least) = &mut self.split_meshes[at];
+            *mesh_triangles += triangles;
+            *least = (*least).min(place);
+            whole += triangles;
+            self.split_order.push(SplitCaster {
+                slot,
+                mesh: at,
+                triangles,
+                place,
+                mesh_key: (Place::MAX, 0),
+            });
+        }
+        // Meshes by the least place among their casters, then their triangles, and a mesh's casters by place. Only two
+        // meshes alike in both to the bit fall back to their handles, and two casters of one mesh in one place (which
+        // count the same whichever comes first) to their slots.
+        for caster in &mut self.split_order {
+            let (triangles, least) = self.split_meshes[caster.mesh];
+            caster.mesh_key = (least, triangles);
+        }
+        self.split_order
+            .sort_unstable_by_key(|caster| (caster.mesh_key, caster.mesh, caster.place, caster.slot));
+        // The first half takes whole meshes in that order, so a mesh's instances draw in one half and the halves draw
+        // about the draws a whole map does, and splits the mesh that crosses half its triangles by place.
+        let (mut cut, mut drawn, mut at) = (self.split_order.len(), 0, 0);
+        while let Some(caster) = self.split_order.get(at) {
+            let mesh_triangles = caster.mesh_key.1;
+            if (drawn + mesh_triangles) * 2 >= whole {
+                cut = at;
+                break;
+            }
+            drawn += mesh_triangles;
+            at += self.split_order[at..].iter().take_while(|next| next.mesh == caster.mesh).count();
+        }
+        let cut_mesh = self.split_order.get(cut).map(|caster| caster.mesh);
+        for rank in 0..self.split_order.len() {
+            let caster = self.split_order[rank];
+            let first = rank < cut || Some(caster.mesh) == cut_mesh && drawn * 2 < whole;
+            if rank >= cut && first {
+                drawn += caster.triangles;
+            }
+            let slot = caster.slot as usize;
+            if first {
+                self.first_half[slot] = self.casters[slot].levels[index].saturating_add(1);
+            } else {
+                self.leave_out(slot, bit);
+            }
+        }
+    }
+
+    /// Leaves the instance in `slot` out of the cascades of `bit` this frame (M6 S1b): the other half of their
+    /// refits draws it. Out of their volumes as far as their lists tell ([`SlotCaster::left_out`]).
+    fn leave_out(&mut self, slot: usize, bit: u8) {
+        let caster = &mut self.casters[slot];
+        caster.cascades &= !bit;
+        caster.held &= !bit;
+        self.split_out[slot] |= bit;
     }
 
     /// With a cache that keeps (M5 D8), once the casters are classified: marks each cascade's map
@@ -683,6 +951,7 @@ impl ShadowPlan {
             };
             changed |= differs | moved;
         }
+        self.check_refits(slots);
         self.redrawn = 0;
         for index in 0..cascades {
             self.stale[index] |= changed & (1 << index) != 0;
@@ -696,10 +965,53 @@ impl ShadowPlan {
         }
     }
 
+    /// Once the casters are classified (M6 S1b): a refit's first half stands only where nothing in its new fit
+    /// moves by itself, which would leave the half drawn stale; a second half only where what its first drew
+    /// stands, each instance in it still there, at the level it drew, unmoved and not left or remeshed since (a
+    /// slot freed or given a mesh, checked on the frames between too), and no kept map forgotten. Else the frame
+    /// draws the fit whole.
+    fn check_refits(&mut self, slots: &InstanceSlots) {
+        let (first, second) = (self.refit_mask(RefitHalf::First), self.refit_mask(RefitHalf::Second));
+        if let Some(index) = (0..MAX_CASCADES).find(|&index| first & (1 << index) != 0) {
+            let bit = 1 << index;
+            let moves = slots.live().any(|(slot, _)| {
+                self.moving[slot as usize] && self.casters[slot as usize].cascades & bit != 0
+            });
+            if moves {
+                self.refit_whole(index);
+            }
+        }
+        if let Some(index) = (0..MAX_CASCADES).find(|&index| second & (1 << index) != 0) {
+            let bit = 1 << index;
+            let drew = |slot: u32| self.first_half.get(slot as usize).copied().unwrap_or(0);
+            let gone = slots.freed().iter().chain(slots.meshed()).any(|&slot| drew(slot) != 0);
+            let changed = slots.live().any(|(slot, _)| {
+                let (drew, caster) = (drew(slot), &self.casters[slot as usize]);
+                drew != 0
+                    && (caster.cascades & bit == 0
+                        || caster.levels[index].saturating_add(1) != drew
+                        || self.moving[slot as usize])
+            });
+            if gone || changed {
+                self.refit_whole(index);
+            }
+        }
+        // Between its halves: an instance its first half drew that moved, left or took another mesh spoils it.
+        if let Some(refitting) = self.refitting.filter(|refitting| self.refits[refitting.cascade].is_none()) {
+            let drew = |slot: u32| self.first_half.get(slot as usize).is_some_and(|&drew| drew != 0);
+            let gone = slots.freed().iter().chain(slots.meshed()).any(|&slot| drew(slot));
+            let moved =
+                slots.live().any(|(slot, _)| drew(slot) && (slots.moved(slot) || self.moving[slot as usize]));
+            if gone || moved {
+                self.refitting = Some(Refitting { spoiled: true, ..refitting });
+            }
+        }
+    }
+
     /// With a cache that keeps (M5 D8), once the cascades drawn are final: what each one drawn now
-    /// holds of every slot.
+    /// holds of every slot. A refit's first half (M6 S1b) leaves its cascade's map as it was.
     fn settle_kept_cascades(&mut self, slots: &InstanceSlots) {
-        let drawn = self.drawn_mask();
+        let drawn = self.drawn_mask() & !self.first_half_mask();
         self.redrawn &= drawn;
         if drawn == 0 {
             return;
@@ -1071,13 +1383,23 @@ impl ShadowPlan {
                 include(command.slot);
             }
         }
-        for (index, drawn) in self.drawn.iter_mut().enumerate() {
-            if drawn.is_none() {
+        for index in 0..MAX_CASCADES {
+            if self.drawn[index].is_none() {
                 continue;
             }
             let holds = cast & 1 << index != 0;
+            if self.refits[index] == Some(RefitHalf::First) {
+                // Its map stays live a frame (M6 S1b): an empty one under a fit nothing casts into needs no
+                // drawing, so receivers take the fit at once.
+                if !holds && self.empty[index] {
+                    self.refit_whole(index);
+                } else {
+                    continue;
+                }
+            }
             if !holds && self.empty[index] {
-                *drawn = None;
+                self.drawn[index] = None;
+                self.refits[index] = None;
             }
             self.empty[index] = !holds;
         }
@@ -1172,7 +1494,9 @@ impl ShadowPlan {
             draws += cascades + u32::from(caster.map.is_some());
             spot_draws += (caster.spots & spots).count_ones();
             if self.characters.get(slot as usize) == Some(&SlotCharacter::Environment) {
-                culled += drawn.count_ones() - cascades;
+                let other_half =
+                    self.split_out.get(slot as usize).map_or(0, |bits| (bits & drawn).count_ones());
+                culled += drawn.count_ones() - cascades - other_half;
             }
         };
         for variant in SurfaceVariant::DEPTH_WRITING {
@@ -1201,6 +1525,9 @@ impl ShadowPlan {
             spot_clear: self.spot_clear,
             // A loaded layer is read whole; a depth texel is 4 bytes.
             cached_redrawn: (self.redrawn & drawn).count_ones(),
+            refit_halves: (self.refit_mask(RefitHalf::First) | self.refit_mask(RefitHalf::Second))
+                .count_ones(),
+            refits_split: self.stats.refits_split + self.refit_mask(RefitHalf::Second).count_ones(),
             field_restaled: self.field_restaled.count_ones(),
             moving_casters: self.moving_casters(),
             spot_load_bytes: if spots != 0 && !self.spot_clear {
@@ -1357,6 +1684,7 @@ mod tests {
     use crate::characters::CharacterList;
     use crate::gpu_types::Dequantize;
     use crate::mesh_pool::{DeformSource, Placement};
+    use crate::shadows::CascadeRefit;
     use crate::{
         CharacterFace, CharacterInstance, CharacterLighting, DirectionalLight, InstanceDeltas, InstanceId,
         LightKind, LocalLight, MaterialDrive, MeshHandle, MeshInstance, ViewData,
@@ -1377,9 +1705,10 @@ mod tests {
         light_latch: LightLatch::OFF,
         clouds: false,
         classify: false,
+        refit: CascadeRefit::Whole,
     };
 
-    /// A static unit cube (mesh 0) and a deformable one (mesh 1).
+    /// A static unit cube (mesh 0), a deformable one (mesh 1), and two more static ones (meshes 2 and 3).
     fn meshes() -> Vec<MeshRecord> {
         let record = |streams| MeshRecord {
             streams,
@@ -1397,12 +1726,13 @@ mod tests {
             morph_reach: Vec::new(),
             foliage: None,
         };
+        let slab =
+            || MeshStreams::Slab { format: sapphire_assets::mesh::PositionFormat::Unorm16, first_vertex: 0 };
         vec![
-            record(MeshStreams::Slab {
-                format: sapphire_assets::mesh::PositionFormat::Unorm16,
-                first_vertex: 0,
-            }),
+            record(slab()),
             record(MeshStreams::Deformable(DeformSource::default())),
+            record(slab()),
+            record(slab()),
         ]
     }
 
@@ -3315,5 +3645,311 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Held, a held cascade's refit split over two frames (M6 S1b).
+    const SPLIT: ShadowSettings = ShadowSettings { refit: CascadeRefit::Split, ..HELD };
+
+    /// A street of static cubes along the walk's view, out into the far cascades.
+    fn street() -> InstanceSlots {
+        let cubes: Vec<MeshInstance> = (0..24)
+            .map(|index| {
+                instance(index, 0, Vec3::new((index % 3) as f32 * 4.0, 0.0, -6.0 - 4.0 * index as f32))
+            })
+            .collect();
+        slots(&cubes)
+    }
+
+    /// One frame of a walk, as the renderer plans it: its packet, its slots settled after and the next
+    /// frame's empty deltas applied.
+    fn walk_frame(plan: &mut ShadowPlan, settings: &ShadowSettings, x: f32, slots: &mut InstanceSlots) {
+        update(plan, settings, &walked(x), slots);
+        slots.settle_drawn();
+        slots.apply(&InstanceDeltas::default());
+    }
+
+    /// Bit `i`: cascade `i` casts the instance in `slot` this frame, its share of a refit's half alone.
+    fn casting(plan: &ShadowPlan, slot: usize) -> u8 {
+        plan.casters[slot].cascades & plan.drawn_mask()
+    }
+
+    #[test]
+    fn a_held_cascades_refit_spans_two_frames_and_receivers_read_the_old_fit_until_the_swap() {
+        // The walk of `a_held_cascade_keeps_its_fit_until_the_view_has_moved_a_64th_of_its_width`, split: each
+        // held refit draws its first half into the refit map with receivers on the old fit, and its next turn its
+        // second, receivers taking the new fit with it, the old fit and map read till then; one refit at a time. A
+        // held fit then trails the view by a turn more than whole, two where its turn waited for another's.
+        let (mut slots, mut whole_slots) = (street(), street());
+        let (mut plan, mut whole) = (ShadowPlan::default(), ShadowPlan::default());
+        let step = 0.1;
+        let (mut firsts, mut seconds) = (0, 0);
+        let mut pending: Option<(usize, CascadeFit, usize)> = None;
+        let mut before = [GpuCascade::default(); MAX_CASCADES];
+        for frame in 0..300 {
+            let x = step * frame as f32;
+            walk_frame(&mut plan, &SPLIT, x, &mut slots);
+            walk_frame(&mut whole, &HELD, x, &mut whole_slots);
+            assert!(whole.refits.iter().all(Option::is_none), "drawn whole, no halves");
+            let halves_now = plan.refits.iter().flatten().count();
+            assert!(halves_now <= 1, "frame {frame}: one half a frame, {:?}", plan.refits);
+            if let Some((index, fit, since)) = pending.take() {
+                if plan.refits[index] == Some(RefitHalf::Second) {
+                    assert_eq!(since, 2, "frame {frame}: on its next turn");
+                    assert_eq!(plan.drawn[index], Some(fit), "frame {frame}: under the first half's fit");
+                    assert_eq!(plan.cached[index], Some(fit), "frame {frame}: receivers take it");
+                    assert_eq!(plan.uniforms.cascades[index].area, area(&fit), "frame {frame}");
+                    seconds += 1;
+                } else {
+                    assert!(since < 2, "frame {frame}: the second half follows on its next turn");
+                    assert_eq!(plan.drawn[index], None, "frame {frame}: not its turn");
+                    assert_ne!(plan.cached[index], Some(fit), "frame {frame}: receivers keep the old fit");
+                    assert_eq!(plan.uniforms.cascades[index], before[index], "frame {frame}: as before");
+                    assert_eq!(plan.refits.iter().flatten().count(), 0, "frame {frame}: one refit at a time");
+                    pending = Some((index, fit, since + 1));
+                }
+            }
+            for index in 0..4 {
+                if plan.refits[index] == Some(RefitHalf::First) {
+                    let fit = plan.drawn[index].expect("drawn");
+                    assert_ne!(plan.cached[index], Some(fit), "frame {frame}: receivers keep the old fit");
+                    assert_eq!(
+                        plan.uniforms.cascades[index], before[index],
+                        "frame {frame}: as last frame read it"
+                    );
+                    assert_eq!(
+                        plan.kept_fit(index),
+                        plan.cached[index],
+                        "frame {frame}: the map holds the old"
+                    );
+                    assert!(index >= 2, "a held cascade alone");
+                    assert_eq!(pending, None, "frame {frame}: one refit at a time");
+                    pending = Some((index, fit, 1));
+                    firsts += 1;
+                }
+                if frame > 0 {
+                    let held = plan.cached[index].expect("fitted");
+                    let fits = view_fits(&SPLIT, &walked(x));
+                    let behind = (held.center.truncate() - fits[index].center.truncate()).abs().max_element();
+                    let most = HOLD_SHARE * 2.0 * held.radius + 7.0 * step + held.texel();
+                    assert!(
+                        behind <= most,
+                        "frame {frame}, cascade {index}: {behind} m behind, at most {most}"
+                    );
+                }
+            }
+            assert_eq!(plan.stats.refit_halves, plan.refits.iter().flatten().count() as u32, "frame {frame}");
+            before = plan.uniforms.cascades;
+        }
+        assert!(firsts > 10, "{firsts} refits split");
+        assert_eq!(plan.stats.refits_split, seconds);
+        assert!(firsts - seconds <= 1, "{firsts} first halves, {seconds} second");
+    }
+
+    #[test]
+    fn a_refits_two_halves_draw_each_caster_once_about_half_each() {
+        // Every first half and its second: what each casts into the cascade apart, together what the new fit holds,
+        // which a plan drawing it whole on the first half's frame draws where it drew the same fit; the first about
+        // half of it.
+        let (mut slots, mut whole_slots) = (street(), street());
+        let (mut plan, mut whole) = (ShadowPlan::default(), ShadowPlan::default());
+        let mut first: Option<(usize, Vec<bool>, Vec<bool>)> = None;
+        let (mut checked, mut matched) = (0, 0);
+        for frame in 0..300 {
+            let x = 0.1 * frame as f32;
+            walk_frame(&mut plan, &SPLIT, x, &mut slots);
+            walk_frame(&mut whole, &HELD, x, &mut whole_slots);
+            if let Some((index, drew, all)) = first.take() {
+                if plan.refits[index].is_none() {
+                    // Between its halves.
+                    first = Some((index, drew, all));
+                    continue;
+                }
+                let bit = 1 << index;
+                assert_eq!(plan.refits[index], Some(RefitHalf::Second));
+                let second: Vec<bool> =
+                    (0..slots.len()).map(|slot| casting(&plan, slot) & bit != 0).collect();
+                for slot in 0..slots.len() {
+                    assert!(!(drew[slot] && second[slot]), "frame {frame}: slot {slot} drawn twice");
+                    assert_eq!(drew[slot] || second[slot], all[slot], "frame {frame}: slot {slot}");
+                }
+                checked += 1;
+            }
+            let Some(index) = (0..4).find(|&index| plan.refits[index] == Some(RefitHalf::First)) else {
+                continue;
+            };
+            let bit = 1 << index;
+            let drew: Vec<bool> = (0..slots.len()).map(|slot| casting(&plan, slot) & bit != 0).collect();
+            // What the new fit holds: as the whole plan casts it where that drew the same fit this frame (its turn
+            // didn't wait for another's half), else the first half and what it left out.
+            let all: Vec<bool> = if whole.drawn[index] == plan.drawn[index] {
+                matched += 1;
+                (0..slots.len()).map(|slot| whole.casters[slot].cascades & bit != 0).collect()
+            } else {
+                (0..slots.len()).map(|slot| drew[slot] || plan.split_out[slot] & bit != 0).collect()
+            };
+            let (half, whole_count) =
+                (drew.iter().filter(|&&d| d).count(), all.iter().filter(|&&a| a).count());
+            assert!(
+                whole_count >= 2 && half * 2 >= whole_count && half * 2 <= whole_count + 1,
+                "{half} of {whole_count}"
+            );
+            first = Some((index, drew, all));
+        }
+        assert!(checked > 10, "{checked} refits checked");
+        assert!(matched > 5, "{matched} against the whole plan's");
+    }
+
+    #[test]
+    fn a_refits_halves_take_the_same_casters_whatever_slots_and_mesh_handles_they_took() {
+        // The street of three meshes, built twice: once in order, once with its instances added the other way round
+        // (other slots) and its two last meshes' handles swapped, as streaming that lands in another order gives
+        // them. Each frame's halves take the same casters, by where they stand.
+        let street = |swapped: bool| {
+            let mut cubes: Vec<MeshInstance> = (0..24u64)
+                .map(|index| {
+                    let meshes = if swapped { [0, 3, 2] } else { [0, 2, 3] };
+                    let at = Vec3::new((index % 3) as f32 * 4.0, 0.0, -6.0 - 4.0 * index as f32);
+                    instance(index, meshes[index as usize % 3], at)
+                })
+                .collect();
+            if swapped {
+                cubes.reverse();
+            }
+            slots(&cubes)
+        };
+        let (mut slots, mut other_slots) = (street(false), street(true));
+        let (mut plan, mut other) = (ShadowPlan::default(), ShadowPlan::default());
+        // Per cascade, where the instances it casts this frame stand.
+        let cast = |plan: &ShadowPlan, slots: &InstanceSlots| -> Vec<Vec<[i32; 3]>> {
+            (0..MAX_CASCADES)
+                .map(|index| {
+                    let mut places: Vec<[i32; 3]> = slots
+                        .live()
+                        .filter(|&(slot, _)| casting(plan, slot as usize) & (1 << index) != 0)
+                        .map(|(slot, _)| {
+                            let at = slots.transform(slot).expect("live").w_axis;
+                            [at.x as i32, at.y as i32, at.z as i32]
+                        })
+                        .collect();
+                    places.sort_unstable();
+                    places
+                })
+                .collect()
+        };
+        let (mut firsts, mut seconds) = (0, 0);
+        for frame in 0..300 {
+            let x = 0.1 * frame as f32;
+            walk_frame(&mut plan, &SPLIT, x, &mut slots);
+            walk_frame(&mut other, &SPLIT, x, &mut other_slots);
+            assert_eq!(plan.refits, other.refits, "frame {frame}");
+            assert_eq!(cast(&plan, &slots), cast(&other, &other_slots), "frame {frame}: {:?}", plan.refits);
+            firsts += plan.refits.iter().filter(|&&half| half == Some(RefitHalf::First)).count();
+            seconds += plan.refits.iter().filter(|&&half| half == Some(RefitHalf::Second)).count();
+        }
+        assert!(firsts > 10 && seconds > 10, "{firsts} first halves, {seconds} second");
+    }
+
+    #[test]
+    fn a_change_in_a_refits_first_half_draws_its_second_whole() {
+        // A first half's instance moved or left, between its halves or on its second's frame, or every kept map
+        // forgotten before the second: its second turn draws the fit whole into its layer. A lost frame forgets the
+        // refit with the cascades it drew, its first half among them, and keeps it when it drew none of it.
+        // Something moving by itself in the new fit draws it whole at once.
+        let first_frame = |plan: &mut ShadowPlan, slots: &mut InstanceSlots| {
+            for frame in 0..300 {
+                walk_frame(plan, &SPLIT, 0.1 * frame as f32, slots);
+                if let Some(index) = (0..4).find(|&index| plan.refits[index] == Some(RefitHalf::First)) {
+                    return (frame, index);
+                }
+            }
+            panic!("no refit split");
+        };
+        let next =
+            |plan: &mut ShadowPlan, slots: &mut InstanceSlots, frame: usize, deltas: InstanceDeltas| {
+                slots.apply(&deltas);
+                update(plan, &SPLIT, &walked(0.1 * (frame + 1) as f32), slots);
+            };
+        // As it was: nothing between, then the second half on its next turn.
+        let (mut plan, mut slots) = (ShadowPlan::default(), street());
+        let (frame, index) = first_frame(&mut plan, &mut slots);
+        next(&mut plan, &mut slots, frame, InstanceDeltas::default());
+        assert_eq!((plan.refits[index], plan.drawn[index]), (None, None), "between its halves");
+        next(&mut plan, &mut slots, frame + 1, InstanceDeltas::default());
+        assert_eq!(plan.refits[index], Some(RefitHalf::Second));
+        // A first half's instance moved, or gone, between its halves or on its second's frame.
+        for (gone, between) in [(false, true), (true, true), (false, false), (true, false)] {
+            let (mut plan, mut slots) = (ShadowPlan::default(), street());
+            let (frame, index) = first_frame(&mut plan, &mut slots);
+            let slot = (0..slots.len())
+                .find(|&slot| casting(&plan, slot) & (1 << index) != 0)
+                .expect("a first half");
+            let id = InstanceId(slot as u64);
+            let deltas = if gone {
+                InstanceDeltas { removed: vec![id], ..InstanceDeltas::default() }
+            } else {
+                let moved = instance(slot as u64, 0, Vec3::new(1.0, 0.0, -6.0 - 4.0 * slot as f32));
+                InstanceDeltas { changed: vec![moved], ..InstanceDeltas::default() }
+            };
+            let (now, then) = if between {
+                (deltas, InstanceDeltas::default())
+            } else {
+                (InstanceDeltas::default(), deltas)
+            };
+            next(&mut plan, &mut slots, frame, now);
+            next(&mut plan, &mut slots, frame + 1, then);
+            let case = format!("gone {gone}, between {between}");
+            assert_eq!(plan.refits[index], None, "{case}: drawn whole");
+            assert!(plan.drawn[index].is_some(), "{case}");
+            assert_eq!(plan.cached[index], plan.drawn[index], "{case}: receivers take it");
+            assert_eq!(plan.stats.refit_halves, 0, "{case}");
+        }
+        // Every kept map forgotten.
+        let (mut plan, mut slots) = (ShadowPlan::default(), street());
+        let (frame, index) = first_frame(&mut plan, &mut slots);
+        plan.forget_kept();
+        next(&mut plan, &mut slots, frame, InstanceDeltas::default());
+        next(&mut plan, &mut slots, frame + 1, InstanceDeltas::default());
+        assert_eq!((plan.refits[index], plan.drawn[index].is_some()), (None, true), "forgotten: whole");
+        // A lost frame: the cascade drawn whole on the next.
+        let (mut plan, mut slots) = (ShadowPlan::default(), street());
+        let (frame, index) = first_frame(&mut plan, &mut slots);
+        plan.not_drawn();
+        next(&mut plan, &mut slots, frame, InstanceDeltas::default());
+        assert_eq!((plan.refits[index], plan.drawn[index].is_some()), (None, true), "lost: whole");
+        // A lost frame between the halves drew nothing of the refit: the second half still comes on its turn.
+        let (mut plan, mut slots) = (ShadowPlan::default(), street());
+        let (frame, index) = first_frame(&mut plan, &mut slots);
+        next(&mut plan, &mut slots, frame, InstanceDeltas::default());
+        plan.not_drawn();
+        next(&mut plan, &mut slots, frame + 1, InstanceDeltas::default());
+        assert_eq!(plan.refits[index], Some(RefitHalf::Second), "lost between: the second half");
+        // Something moving by itself in the new fit: whole at once, on the first half's frame.
+        let mut slots = street();
+        let deformed = slots.len() as u32;
+        slots.apply(&InstanceDeltas {
+            changed: vec![instance(99, 1, Vec3::ZERO)],
+            ..InstanceDeltas::default()
+        });
+        slots.set_posed(deformed, Some(Sphere { center: Vec3::ZERO, radius: 500.0 }));
+        let mut plan = ShadowPlan::default();
+        for frame in 0..300 {
+            walk_frame(&mut plan, &SPLIT, 0.1 * frame as f32, &mut slots);
+            assert!(plan.refits.iter().all(Option::is_none), "frame {frame}: {:?}", plan.refits);
+        }
+    }
+
+    #[test]
+    fn whole_refits_and_the_cache_short_of_held_never_split() {
+        // `Whole` draws as before (the probe's before); a cache that doesn't hold never splits, whatever it says.
+        for settings in [HELD, ShadowSettings { refit: CascadeRefit::Split, ..KEPT }] {
+            let (mut plan, mut slots) = (ShadowPlan::default(), street());
+            for frame in 0..300 {
+                walk_frame(&mut plan, &settings, 0.1 * frame as f32, &mut slots);
+                assert!(plan.refits.iter().all(Option::is_none), "{:?}, frame {frame}", settings.cache);
+            }
+            assert_eq!(plan.stats.refits_split, 0);
+        }
+        assert_eq!(SPLIT.refit_bytes(), 2048 * 2048 * 4);
+        assert_eq!(HELD.refit_bytes(), 0);
     }
 }

@@ -92,6 +92,25 @@
 //!   golden scenes from before it that move (the sandbox's `--shadow-cache`). An instance the packet
 //!   names as casting into the fresh cascades alone (M6 H5, [`CasterReach::Fresh`](crate::CasterReach::Fresh), a floater riding
 //!   the waves) is none of a cached cascade's casters, so its motion never draws a cached one again.
+//! - **Refits over two frames** (M6 S1b, [`ShadowSettings::refit`], [`CascadeRefit`]; `Split` on both desktop tiers).
+//!   Held, a cached cascade that takes the view's place on its turn draws its whole map again on that frame, the frames
+//!   where a walk's shadows cost most. Split, it draws it on two of its turns: the first draws the casters of its first
+//!   meshes, half its triangles at their levels (the mesh crossing the line split, so the halves draw about the draws a
+//!   whole map does; meshes and casters in order of where they stand, slot and handle, which follow streaming's order
+//!   and vary run to run, breaking only exact ties), into the refit map (one more map of a cascade's size, a texture of
+//!   its own, 16 MiB at 2048²), while receivers read the old fit and its map; its next turn copies the refit map into
+//!   the cascade's layer and draws the rest there, the foliage field's and terrain's casters with them, and receivers
+//!   read the new fit from that frame. So no receiver reads a half-drawn map, and depth being the nearest of what
+//!   draws, in any order, the map is the one drawing it whole writes, texel for texel, for casters that don't sway.
+//!   Each held cascade's work stays on its own turns, as drawn whole, so no frame draws more of the held cascades than
+//!   before. One refit is in flight at a time: one due while another's waits for its second half waits for its own next
+//!   turn. The old fit covers the turns it waits: it trails the view by the hold share and a few frames, inside the
+//!   eighth an early refit allows. Only a held place taken on its turn, at its size, splits; a new light, a cut, an
+//!   early refit, a new size and a fit anything moves in by itself draw whole. A second half whose first no longer
+//!   stands (an instance it drew moved, left, changed level or mesh since, or every kept map was forgotten) and a refit
+//!   the view jumped a quarter radius from draw whole (the jump at once); a lost frame that drew its first half forgets
+//!   the refit, and one between its halves keeps it, since the refit map holds what it held. A still view never refits,
+//!   so a still picture is drawn as before. [`ShadowStats::refit_halves`] and [`ShadowStats::refits_split`] count them.
 //! - **Casters** are the depth-writing surfaces of environment instances (opaque and
 //!   alpha-tested, drawn solid but for the anime character family's, below; transparent ones cast
 //!   nothing, as in the prepasses), culled per
@@ -386,7 +405,7 @@ use crate::shader_builds::Step;
 use crate::shaders::{self, Program, ShaderSources};
 use crate::shadows::plan::{KeptCaster, SlotCaster};
 use crate::{FramePacket, RenderError};
-use plan::{ShadowPlan, WindMargin};
+use plan::{RefitHalf, ShadowPlan, WindMargin};
 
 /// The most cascades a tier may have (spec §5.12: 4 on desktop, 2 on phones).
 pub const MAX_CASCADES: usize = 4;
@@ -540,6 +559,24 @@ pub struct ShadowSettings {
     /// array and two small passes after the cascades a frame draws. A table without it doesn't.
     #[serde(default)]
     pub classify: bool,
+    /// How a held cascade takes a new fit (M6 S1b, [`CascadeRefit`]): drawn whole on its frame, or over two
+    /// frames into a second map while receivers read the old one. Only where the cache holds
+    /// ([`CascadeCache::Held`]). A table without it draws whole.
+    #[serde(default)]
+    pub refit: CascadeRefit,
+}
+
+/// How a held cascade takes a new fit (M6 S1b; the module docs' "Refits over two frames").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+pub enum CascadeRefit {
+    /// Its whole map drawn again under the new fit on the frame it takes it, as before.
+    #[default]
+    Whole,
+    /// Drawn over two frames into the refit map, a second map of the cascades' size, while receivers
+    /// read the old fit and its map; the second frame copies it into the cascade and receivers take the
+    /// new fit with it. It costs that map: `resolution`² of 4-byte depth.
+    Split,
 }
 
 /// How the shadows latch the quantized key light (M6 S1; the module docs' "And latched"): a step
@@ -659,6 +696,7 @@ impl Default for ShadowSettings {
             light_latch: LightLatch::OFF,
             clouds: false,
             classify: false,
+            refit: CascadeRefit::Whole,
         }
     }
 }
@@ -743,6 +781,17 @@ impl ShadowSettings {
         }
         let squares = u64::from(self.bound_squares());
         u64::from(self.resolution).pow(2) * 4 + MAX_CASCADES as u64 * squares * squares * 8
+    }
+
+    /// Held cascades take a new fit over two frames (M6 S1b): [`CascadeRefit::Split`] where the cache holds.
+    pub(crate) fn splits_refits(&self) -> bool {
+        self.refit == CascadeRefit::Split && self.cache.holds() && self.cached_cascades > 0
+    }
+
+    /// The bytes the refit map adds (M6 S1b): a cascade's size of 4-byte depth where held cascades split their
+    /// refits, else 0. 16 MiB at 2048², 4 MiB at 1024².
+    pub fn refit_bytes(&self) -> u64 {
+        if self.splits_refits() { u64::from(self.resolution).pow(2) * 4 } else { 0 }
     }
 
     /// A spot tile's texels across: a quarter of the spot layer, 2 × 2 tiles of a cascade's size.
@@ -838,6 +887,11 @@ pub struct ShadowStats {
     /// changed after they drew: a caster moved, came, left or changed its level (M5 D8, a cache that
     /// keeps; drawing in turns, those drawn on their turn without a new fit).
     pub cached_redrawn: u32,
+    /// Halves of held cascades' refits drawn this frame (M6 S1b, [`ShadowSettings::refit`]): a first into the
+    /// refit map, a second into its cascade, at most one of each; a refit drawn whole counts none.
+    pub refit_halves: u32,
+    /// Refits drawn over two frames since the renderer was created (M6 S1b): each counted on its second.
+    pub refits_split: u32,
     /// Cascades the foliage field's chunks left stale this frame by changing their casting level (M6 W28c, a
     /// cache that keeps): with `FieldSettings::cast_masks` on, those whose kept maps the change reaches; off,
     /// every cascade on any frame a casting chunk changed. Each is drawn again on its turn, a fresh one at once.
@@ -1003,6 +1057,11 @@ struct ShadowTextures {
     /// The squares' scratch target (M6 S3), where receivers classify: each cascade's column of
     /// [`BOUND_SQUARE`]-texel squares across, each square's nearest and farthest depth.
     squares: Option<wgpu::TextureView>,
+    /// The refit map (M6 S1b), where held cascades split their refits: a cascade's size, which a refit's first
+    /// half draws into and its second copies into the cascade's layer.
+    refit: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// A cascade's texels across.
+    side: u32,
 }
 
 /// What the cascades' bounds passes bind (M6 S3), where receivers classify: each cascade's layer, for
@@ -1833,11 +1892,12 @@ impl Shadows {
     }
 
     /// Each cascade this frame draws, by its index, with its view-projection and its texel in metres: what terrain
-    /// chooses each cascade's patches by (M6 W13a).
+    /// chooses each cascade's patches by (M6 W13a). A refit's first half (M6 S1b) isn't one: terrain casts in its
+    /// second.
     pub(crate) fn drawn_cascades(&self) -> impl Iterator<Item = (usize, Mat4, f32)> + '_ {
-        let active = self.pipelines.is_some() && self.plan.active;
-        self.plan.drawn.iter().enumerate().filter(move |_| active).filter_map(|(index, fit)| {
-            let fit = fit.as_ref()?;
+        let fits = self.drawn_fits();
+        fits.into_iter().enumerate().filter_map(|(index, fit)| {
+            let fit = fit?;
             let camera = fit.camera();
             Some((index, camera.proj * camera.view, fit.texel()))
         })
@@ -1901,9 +1961,13 @@ impl Shadows {
 
     /// The fits of the cascades drawn this frame (none while the plan draws nothing): what the
     /// foliage field (M6 G2a) tests its chunks against, a held cascade keeping the field's casters it
-    /// was drawn with.
+    /// was drawn with. A refit's first half (M6 S1b) isn't one: what has no slot casts in its second.
     pub(crate) fn drawn_fits(&self) -> [Option<fit::CascadeFit>; MAX_CASCADES] {
-        if self.pipelines.is_none() || !self.plan.active { [None; MAX_CASCADES] } else { self.plan.drawn }
+        if self.pipelines.is_none() || !self.plan.active {
+            return [None; MAX_CASCADES];
+        }
+        let first = self.plan.first_half_mask();
+        std::array::from_fn(|index| self.plan.drawn[index].filter(|_| first & (1 << index) == 0))
     }
 
     /// Every cascade's fit this frame, drawn or held (none while the plan draws nothing; drawing in turns, only those
@@ -1913,7 +1977,7 @@ impl Shadows {
         if self.pipelines.is_none() || !self.plan.active {
             [None; MAX_CASCADES]
         } else {
-            std::array::from_fn(|index| self.plan.fit(index))
+            std::array::from_fn(|index| self.plan.kept_fit(index))
         }
     }
 
@@ -1961,22 +2025,54 @@ impl Shadows {
             return;
         }
         let offset = move |index: usize| stride * (first + self.view_index(index));
-        for (index, fit) in self.plan.drawn.iter().enumerate() {
-            if fit.is_none() {
+        // A refit's second half first (M6 S1b): it copies the refit map into its cascade, so a first half this
+        // frame may clear it after.
+        let second = (0..MAX_CASCADES).filter(|&index| self.plan.refits[index] == Some(RefitHalf::Second));
+        let rest = (0..MAX_CASCADES).filter(|&index| self.plan.refits[index] != Some(RefitHalf::Second));
+        for index in second.chain(rest) {
+            if self.plan.drawn[index].is_none() {
                 continue;
             }
-            let layer = &self.textures.layers[index];
+            let half = self.plan.refits[index];
+            let (layer, load) = match (half, &self.textures.refit) {
+                (Some(RefitHalf::First), Some((_, refit))) => (refit, wgpu::LoadOp::Clear(0.0)),
+                (Some(RefitHalf::Second), Some(_)) => (&self.textures.layers[index], wgpu::LoadOp::Load),
+                _ => (&self.textures.layers[index], wgpu::LoadOp::Clear(0.0)),
+            };
+            let (refit, cascades, side) = (&self.textures.refit, &self.textures.texture, self.textures.side);
             let counter = counts.get(Counted::Cascade(index));
             let draws = MeshDraws { counter, walk: Walk::Cascade(index), ..draws };
             graph.add_pass(CASCADE_PASSES[index]).side_effect().weight(pass_weight::MAP).record(move |ctx| {
+                if let (Some(RefitHalf::Second), Some((refit, _))) = (half, refit) {
+                    // Copy the first half into the layer; receivers read the layer from this frame on.
+                    ctx.encoder.copy_texture_to_texture(
+                        refit.as_image_copy(),
+                        wgpu::TexelCopyTextureInfo {
+                            texture: cascades,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d { x: 0, y: 0, z: index as u32 },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+                    );
+                }
                 let timestamps = ctx.timestamp_writes();
-                let mut pass =
-                    begin_depth_pass(ctx.encoder, CASCADE_PASSES[index], layer, timestamps, labels);
+                let mut pass = begin_depth_pass_with(
+                    ctx.encoder,
+                    CASCADE_PASSES[index],
+                    layer,
+                    timestamps,
+                    labels,
+                    load,
+                );
                 pass.set_bind_group(1, view_group, &[offset(index)]);
                 pass.set_index_buffer(draws.meshes.index_buffer().slice(..), wgpu::IndexFormat::Uint32);
                 draws.count_left_out();
-                // The cascade's list holds its casters alone.
+                // The cascade's list holds its casters alone (a refit's half its share of them).
                 draw_casters(&mut pass, pipelines, casters, &draws);
+                if half == Some(RefitHalf::First) {
+                    return;
+                }
                 // Then the foliage field's (M6 G2a), which it culled for this cascade.
                 casters.field.view(FieldView::Cascade(index)).record(&mut pass, None, &draws);
                 // Then terrain's patches for this cascade (M6 W13a), binding its own group 2 and index buffer.
@@ -2041,8 +2137,12 @@ impl Shadows {
         else {
             return;
         };
-        let drawn =
-            || self.plan.drawn.iter().enumerate().filter(|(_, fit)| fit.is_some()).map(|(index, _)| index);
+        // A refit's first half (M6 S1b) leaves its cascade's layer as it was.
+        let first = self.plan.first_half_mask();
+        let drawn = move || {
+            let drawn = self.plan.drawn.iter().enumerate().filter(|(_, fit)| fit.is_some());
+            drawn.map(|(index, _)| index).filter(move |&index| first & (1 << index) == 0)
+        };
         if drawn().next().is_none() {
             return;
         }
@@ -2278,9 +2378,20 @@ impl ShadowTextures {
         };
         let (resolution, layers) =
             settings.map_or((1, 1), |settings| (settings.resolution, settings.layers()));
-        // Copied out of only by tests that compare what kept cascades hold (M5 D8).
-        let cascades =
-            depth("shadow cascades", resolution, resolution, layers, wgpu::TextureUsages::COPY_SRC);
+        // Copied out of only by tests that compare what kept cascades hold (M5 D8), and into from the refit map
+        // where held cascades split their refits (M6 S1b), which is built only there.
+        let splits = settings.is_some_and(ShadowSettings::splits_refits);
+        let copies = if splits {
+            wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST
+        } else {
+            wgpu::TextureUsages::COPY_SRC
+        };
+        let cascades = depth("shadow cascades", resolution, resolution, layers, copies);
+        let refit = splits.then(|| {
+            let texture = depth("shadow refit", resolution, resolution, 1, wgpu::TextureUsages::COPY_SRC);
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            (texture, view)
+        });
         let layer_views = (0..layers)
             .map(|layer| {
                 cascades.create_view(&wgpu::TextureViewDescriptor {
@@ -2324,6 +2435,8 @@ impl ShadowTextures {
             atlas: atlas.create_view(&wgpu::TextureViewDescriptor::default()),
             atlas_size,
             squares,
+            refit,
+            side: resolution,
         }
     }
 }

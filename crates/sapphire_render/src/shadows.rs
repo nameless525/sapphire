@@ -466,6 +466,9 @@ const BOUNDS_PASS: &str = "cascade bounds";
 pub(crate) const BOUND_SQUARE: u32 = 8;
 /// The squares' scratch target's format: each square's nearest and farthest depth.
 const SQUARES_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
+/// Bytes a texel of the maps' [`DEPTH_FORMAT`] and of [`SQUARES_FORMAT`], as the memory row counts them (M6 S1c).
+const DEPTH_TEXEL: u64 = 4;
+const SQUARE_TEXEL: u64 = 8;
 
 /// Threads per workgroup of the face pass (`FACE_SHADOW_WORKGROUP` in `shadows.wgsl`).
 pub(crate) const FACE_WORKGROUP: u32 = 64;
@@ -779,8 +782,22 @@ impl ShadowSettings {
         if !self.classify {
             return 0;
         }
+        self.layer_bytes() + self.squares_bytes()
+    }
+
+    /// A layer of the cascades' array, or the refit map: `resolution`² texels of 4-byte depth.
+    fn layer_bytes(&self) -> u64 {
+        u64::from(self.resolution).pow(2) * DEPTH_TEXEL
+    }
+
+    /// The squares' scratch target (M6 S3): a column of squares for each cascade there can be, of 8-byte texels,
+    /// where receivers classify, else 0.
+    fn squares_bytes(&self) -> u64 {
+        if !self.classify {
+            return 0;
+        }
         let squares = u64::from(self.bound_squares());
-        u64::from(self.resolution).pow(2) * 4 + MAX_CASCADES as u64 * squares * squares * 8
+        MAX_CASCADES as u64 * squares * squares * SQUARE_TEXEL
     }
 
     /// Held cascades take a new fit over two frames (M6 S1b): [`CascadeRefit::Split`] where the cache holds.
@@ -791,7 +808,25 @@ impl ShadowSettings {
     /// The bytes the refit map adds (M6 S1b): a cascade's size of 4-byte depth where held cascades split their
     /// refits, else 0. 16 MiB at 2048², 4 MiB at 1024².
     pub fn refit_bytes(&self) -> u64 {
-        if self.splits_refits() { u64::from(self.resolution).pow(2) * 4 } else { 0 }
+        if self.splits_refits() { self.layer_bytes() } else { 0 }
+    }
+
+    /// The bytes every shadow map these settings make holds on the GPU (M6 S1c, the memory ledger's
+    /// `shadows_mib`), from the first frame to the renderer's last, as `ShadowTextures::new` makes them:
+    /// - the cascades' array: a layer of `resolution`² 4-byte depth for each cascade, the spot layer where spots
+    ///   cast (M5 L16) and the bounds layer where receivers classify (M6 S3);
+    /// - the character atlas, [`MAX_CHARACTER_MAPS`] tiles of `character_resolution`², or its 1 × 1 stand-in where
+    ///   characters cast capsules alone (the phones);
+    /// - the bounds' squares' scratch target where receivers classify (with the bounds layer,
+    ///   [`Self::bounds_bytes`]);
+    /// - the refit map where held cascades split their refits (M6 S1b, [`Self::refit_bytes`]).
+    ///
+    /// Desktop-High's: 80 MiB of array (four cascades and the spot layer), the atlas's 32 and the refit map's 16,
+    /// 128 MiB; Desktop-Low's 20, 8 and 4, 32 MiB; each phone's two cascades' 8 MiB and the stand-in's 4 bytes.
+    pub fn map_bytes(&self) -> u64 {
+        let (width, height) = self.atlas_size().unwrap_or((1, 1));
+        let atlas = u64::from(width) * u64::from(height) * DEPTH_TEXEL;
+        self.layer_bytes() * u64::from(self.layers()) + atlas + self.squares_bytes() + self.refit_bytes()
     }
 
     /// A spot tile's texels across: a quarter of the spot layer, 2 × 2 tiles of a cascade's size.
@@ -850,9 +885,14 @@ impl ShadowSettings {
 }
 
 /// Shadow counters for the stats overlay and Tracy (rule R9), from the last prepared frame with a
-/// view. All zero while shadows are off.
+/// view. All zero while shadows are off, but [`Self::bytes`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShadowStats {
+    /// The bytes the shadows hold on the GPU (M6 S1c, the memory ledger's `shadows_mib`), whether or not a frame
+    /// has a view: every map ([`ShadowSettings::map_bytes`]: the cascades' array with its spot and bounds layers,
+    /// the character atlas, the bounds' squares and the refit map) and the receivers' two uniform buffers, the
+    /// world's and the insets'. While shadows are off, the 1 × 1 stand-ins and the uniforms.
+    pub bytes: u64,
     pub enabled: bool,
     /// The tier's cascades and their resolution.
     pub cascades: u32,
@@ -1062,6 +1102,8 @@ struct ShadowTextures {
     refit: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// A cascade's texels across.
     side: u32,
+    /// The bytes of every texture here, as made ([`held_bytes`] less the uniforms).
+    bytes: u64,
 }
 
 /// What the cascades' bounds passes bind (M6 S3), where receivers classify: each cascade's layer, for
@@ -1798,9 +1840,9 @@ impl Shadows {
         self.plan.stats.clouds = self.plan.active && clouds[3] > 0.0;
     }
 
-    /// Counters from the last frame with a view.
+    /// Counters from the last frame with a view, and the bytes the shadows hold.
     pub(crate) fn stats(&self) -> ShadowStats {
-        self.plan.stats
+        ShadowStats { bytes: self.textures.bytes + 2 * UNIFORM_BYTES, ..self.plan.stats }
     }
 
     /// The capsules receivers read this frame, in their order, `(base, top, radius)`, and the
@@ -2426,19 +2468,47 @@ impl ShadowTextures {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
-            texture.create_view(&wgpu::TextureViewDescriptor::default())
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            (texture, view)
         });
+        let made = |map: &Option<(wgpu::Texture, wgpu::TextureView)>| {
+            map.as_ref().map_or(0, |(texture, _)| texture_bytes(texture))
+        };
+        let bytes = texture_bytes(&cascades) + texture_bytes(&atlas) + made(&squares) + made(&refit);
+        debug_assert_eq!(
+            bytes + 2 * UNIFORM_BYTES,
+            held_bytes(settings),
+            "the memory row counts what's made"
+        );
         Self {
             texture: cascades,
             layers: layer_views,
             cascades: sampled,
             atlas: atlas.create_view(&wgpu::TextureViewDescriptor::default()),
             atlas_size,
-            squares,
+            squares: squares.map(|(_, view)| view),
             refit,
             side: resolution,
+            bytes,
         }
     }
+}
+
+/// A receivers' uniform buffer's bytes: the world's and the insets' are each one.
+const UNIFORM_BYTES: u64 = size_of::<ShadowUniforms>() as u64;
+
+/// What the shadows hold on the GPU for `settings` (`None`: off), [`ShadowStats::bytes`]: the maps
+/// ([`ShadowSettings::map_bytes`], or the two 1 × 1 stand-ins while off) and the two uniform buffers.
+fn held_bytes(settings: Option<&ShadowSettings>) -> u64 {
+    settings.map_or(2 * DEPTH_TEXEL, ShadowSettings::map_bytes) + 2 * UNIFORM_BYTES
+}
+
+/// A single-level texture's bytes, as made: its texels across, down and through its layers, at its format's
+/// size.
+fn texture_bytes(texture: &wgpu::Texture) -> u64 {
+    let size = texture.size();
+    let texel = texture.format().block_copy_size(None).expect("an uncompressed format of one aspect");
+    u64::from(size.width) * u64::from(size.height) * u64::from(size.depth_or_array_layers) * u64::from(texel)
 }
 
 /// The cascades' bounds passes' pipeline layouts (M6 S3), the squares' then the bounds', and their groups
@@ -2542,6 +2612,7 @@ fn face_layouts(device: &wgpu::Device) -> [wgpu::BindGroupLayout; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quality::{TierId, TierTable};
 
     /// The receivers' constants hold `CLOUD_SHADOWS` off until a load may storm (M6 V12 r4), and turn it on then
     /// only on a tier that casts it: a load that can't storm builds every receiver as before cloud shadows.
@@ -2603,6 +2674,48 @@ mod tests {
             let too_large = Some(("cascades", 8192, 8192));
             assert_eq!(check(8192, 128, character_shadow, 4096), too_large);
         }
+    }
+
+    /// The memory row (M6 S1c) is every texture `ShadowTextures::new` makes for a tier, summed by hand here, and
+    /// the two uniform buffers: the cascades' array (four cascades and the spot layer on the desktops, two
+    /// cascades on the phones), the character atlas (its 1 × 1 stand-in on the phones) and, on the desktops, the
+    /// refit map, which drawing refits whole (M6 S1b's `Whole`) leaves out.
+    #[test]
+    fn the_memory_row_sums_every_map_a_tier_makes() {
+        const MIB: u64 = 1 << 20;
+        let uniforms = 2 * size_of::<ShadowUniforms>() as u64;
+        let layer = |side: u64| side * side * 4;
+        let table = TierTable::shipped();
+        let expected = [
+            // (tier, the array, the atlas, the refit map)
+            (TierId::DesktopHigh, 5 * layer(2048), 4096 * 2048 * 4, layer(2048)),
+            (TierId::DesktopLow, 5 * layer(1024), 2048 * 1024 * 4, layer(1024)),
+            (TierId::MobileHigh, 2 * layer(1024), 4, 0),
+            (TierId::MobileLow, 2 * layer(1024), 4, 0),
+        ];
+        assert_eq!(table.tiers().len(), expected.len());
+        for (tier, (id, array, atlas, refit)) in table.tiers().iter().zip(expected) {
+            assert_eq!(tier.id, id);
+            let settings = tier.shadows;
+            assert_eq!(settings.refit_bytes(), refit, "{id:?}");
+            assert_eq!(settings.bounds_bytes(), 0, "{id:?}: no tier classifies yet");
+            assert_eq!(settings.map_bytes(), array + atlas + refit, "{id:?}");
+            assert_eq!(held_bytes(Some(&settings)), array + atlas + refit + uniforms, "{id:?}");
+            // Whole refits build no map; the phones draw whole already.
+            let whole = ShadowSettings { refit: CascadeRefit::Whole, ..settings };
+            assert_eq!(whole.map_bytes(), array + atlas, "{id:?}");
+        }
+        let desktop = |id| table.tiers().iter().find(|tier| tier.id == id).expect("shipped").shadows;
+        let (high, low) = (desktop(TierId::DesktopHigh), desktop(TierId::DesktopLow));
+        assert_eq!((high.map_bytes(), low.map_bytes()), (128 * MIB, 32 * MIB));
+        let whole = |settings| ShadowSettings { refit: CascadeRefit::Whole, ..settings }.map_bytes();
+        assert_eq!((whole(high), whole(low)), (112 * MIB, 28 * MIB));
+        // Classifying adds the bounds layer and the squares, which `bounds_bytes` counts.
+        let classified = ShadowSettings { classify: true, ..high };
+        assert_eq!(classified.map_bytes() - high.map_bytes(), classified.bounds_bytes());
+        assert_eq!(classified.bounds_bytes(), 18 * MIB);
+        // Off, the two 1 × 1 stand-ins.
+        assert_eq!(held_bytes(None), 8 + uniforms);
     }
 
     /// Past any limit the atlas's size can't wrap around to one that fits, however it was asked for.

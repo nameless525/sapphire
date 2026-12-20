@@ -6,7 +6,8 @@
 //!   M6 X2, the bytes on their way in or out that no pool counts: textures a raise replaced still waiting for
 //!   the last frame that may read them, the raises' staging the GPU may not have copied yet, and what the
 //!   asset server decoded and holds for the GPU. Since the M6 backfill, the decoded sound the mixer holds
-//!   (M6 U1's counter, given to the ledger as a number: the renderer knows nothing of audio). The process's
+//!   (M6 U1's counter, given to the ledger as a number: the renderer knows nothing of audio). Since M6 S1c, the
+//!   shadow maps, which no pool counts: persistent textures, not the graph's transients. The process's
 //!   footprint comes last.
 //! - **Memoryless attachments count as nothing** where the adapter says they save memory (the transient
 //!   pool's `TransientStats::bytes`), and their estimate stands in a row of its own.
@@ -92,6 +93,13 @@ pub struct MemoryLedger {
     /// Froxel fog's grid (M6 V14a, [`FroxelStats::bytes`](crate::FroxelStats::bytes)): its two 3D textures, 9 MiB
     /// against spec §3.4's 14 on the desktops, from the first frame a zone that opts in lights it; 0 elsewhere.
     pub froxels: u64,
+    /// The shadows (M6 S1c, [`ShadowStats::bytes`](crate::ShadowStats::bytes)), held from the renderer's creation to
+    /// its end: the cascades' array, a layer of `resolution`² 4-byte depth for each cascade, the spot layer where
+    /// spots cast and the bounds layer where receivers classify; the character atlas (a 1 × 1 stand-in on the
+    /// phones); the bounds' squares where receivers classify; the refit map where held cascades split their refits
+    /// (M6 S1b); and the receivers' two uniform buffers. Desktop-High's maps are 128 MiB (80 of array, 32 of
+    /// atlas, 16 of refit map), Desktop-Low's 32 (20, 8 and 4), each phone's 8 ([`ShadowSettings::map_bytes`](crate::ShadowSettings::map_bytes)).
+    pub shadows: u64,
     /// The process, as its OS counts it (`sapphire_platform::process_memory`): 0 where it isn't read.
     pub process: u64,
 }
@@ -134,6 +142,7 @@ impl MemoryLedger {
             grass_trail: render.grass_trail.bytes,
             snow_press: render.grass_trail.press.bytes,
             froxels: render.froxels.bytes,
+            shadows: render.shadows.bytes,
             process,
         }
     }
@@ -156,7 +165,7 @@ pub struct LedgerRow {
 }
 
 /// Every row, in the order both readers show them.
-pub const LEDGER_ROWS: [LedgerRow; 23] = [
+pub const LEDGER_ROWS: [LedgerRow; 24] = [
     LedgerRow { field: "resident_mib", name: "Asset server, all", read: |ledger| ledger.resident },
     LedgerRow { field: "resident_meshes_mib", name: "  meshes", read: |ledger| ledger.resident_meshes },
     LedgerRow { field: "resident_textures_mib", name: "  textures", read: |ledger| ledger.resident_textures },
@@ -195,6 +204,7 @@ pub const LEDGER_ROWS: [LedgerRow; 23] = [
     LedgerRow { field: "grass_trail_mib", name: "Grass trail", read: |ledger| ledger.grass_trail },
     LedgerRow { field: "snow_press_mib", name: "Snow press", read: |ledger| ledger.snow_press },
     LedgerRow { field: "froxels_mib", name: "Froxel fog", read: |ledger| ledger.froxels },
+    LedgerRow { field: "shadows_mib", name: "Shadow maps", read: |ledger| ledger.shadows },
     LedgerRow { field: "process_mib", name: "Process", read: |ledger| ledger.process },
 ];
 
@@ -234,6 +244,7 @@ mod tests {
                 ..Default::default()
             },
             froxels: crate::FroxelStats { bytes: 61_000, ..Default::default() },
+            shadows: crate::ShadowStats { bytes: 71_000, ..Default::default() },
             mip_streaming: MipStreamingStats {
                 retiring_bytes: 13_000,
                 staging_bytes: 17_000,
@@ -272,6 +283,7 @@ mod tests {
                 ("grass_trail_mib", 61_000),
                 ("snow_press_mib", 67_000),
                 ("froxels_mib", 61_000),
+                ("shadows_mib", 71_000),
                 ("process_mib", 31_000),
             ]
         );

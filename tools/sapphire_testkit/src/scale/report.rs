@@ -115,7 +115,7 @@ const SPANS: [(&str, &str); 3] =
 
 /// The memory line's fields the report shows, in MiB, and the names it gives them: the memory ledger's rows
 /// (`sapphire_render::LEDGER_ROWS`), those since M6 X2 last, and the heap.
-const MEMORY: [(&str, &str); 24] = [
+const MEMORY: [(&str, &str); 25] = [
     ("process_mib", "Process"),
     ("textures_mib", "Textures"),
     ("resident_textures_mib", "Textures resident in the asset server"),
@@ -143,6 +143,7 @@ const MEMORY: [(&str, &str); 24] = [
     ("grass_trail_mib", "Grass's interaction buffer"),
     ("snow_press_mib", "Deep snow's press in that buffer"),
     ("froxels_mib", "Froxel fog's grid"),
+    ("shadows_mib", "Shadow maps: the cascades' array, the character atlas, the refit map"),
 ];
 
 /// What the report reads: the manifest, the commit's folder of logs and statuses, and the baseline's folder,

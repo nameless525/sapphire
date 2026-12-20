@@ -1193,6 +1193,9 @@ fn a_field_plant_draws_the_pixels_of_an_entity_of_its_mesh() {
     assert_eq!((counters.chunks_drawn, counters.plants_by_level[0]), (1, 2), "{counters:?}");
     assert_eq!(counters.draws, 2, "bark and leaves, one draw each: {counters:?}");
     assert!(counters.caster_draws >= 2, "both cast into a cascade: {counters:?}");
+    for (name, pass) in stats.passes.passes() {
+        assert_eq!(pass.considered, pass.mesh_instances() + pass.culled(), "{name}");
+    }
     assert_eq!(stats.foliage_instances, 0, "no entity of foliage: {stats:?}");
     // The plants, their shadows on the ground, and the ground: the same pixels.
     let drawn = (0..SIDE * SIDE).filter(|&i| entities.drawn(i % SIDE, i / SIDE)).count();
@@ -3011,7 +3014,12 @@ fn draw_far_tree(
     let mut harness = far_tree_scene(harness, atlas, tint);
     harness.render();
     let frame = harness.render();
-    (frame, harness.renderer.stats().foliage_field)
+    let stats = harness.renderer.stats();
+    let main = &stats.passes.main;
+    // One sky triangle plus a quad for the impostor or one each for bark and leaves.
+    assert_eq!(main.triangles, if atlas { 3 } else { 5 });
+    assert_eq!(main.considered, main.mesh_instances() + main.culled());
+    (frame, stats.foliage_field)
 }
 
 fn far_tree_scene(mut harness: Harness, atlas: bool, tint: Option<[f32; 3]>) -> Harness {
@@ -4212,6 +4220,10 @@ fn an_impostor_writes_the_scene_prepass_s_depth_where_its_card_covers() {
         let depths = depths.texels(&harness.gpu);
         let stats = harness.renderer.stats().foliage_field;
         assert_eq!((stats.impostors, stats.impostor_draws), (1, 1), "{stats:?}");
+        let prepass = harness.renderer.stats().passes.scene_prepass;
+        let cards = u32::from(impostor_prepass && ties);
+        assert_eq!(prepass.considered, cards);
+        assert_eq!(prepass.triangles, u64::from(cards) * 2);
         let (mut drawn, mut covered, mut mismatched) = (0, 0, 0);
         for y in 0..SIDE {
             for x in 0..SIDE {

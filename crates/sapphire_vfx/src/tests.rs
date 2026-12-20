@@ -1117,8 +1117,8 @@ fn world_aged_after(world: &mut VfxWorld, ticks: u32) -> Vec<sapphire_look::Stat
     frame_of(world).stateless.iter().map(|instance| instance.of_emitter(0)).collect()
 }
 
-/// Z3's D3: a world started over starts its clock over too, so a world-aged effect laid then writes the instances
-/// a fresh world's does; before, it aged by the seconds stepped before the start over.
+/// After M6 Z3's review: a world started over starts its clock over too, so a world-aged effect laid then writes the
+/// instances a fresh world's does; before, it aged by the seconds stepped before the start over.
 #[test]
 fn starting_over_starts_the_worlds_clock_over() {
     let mut world = world_of(vec![endless_motes()], VfxBudget::WORLD_DESKTOP_HIGH);
@@ -1128,8 +1128,8 @@ fn starting_over_starts_the_worlds_clock_over() {
     assert_eq!(world_aged_after(&mut world, 30), world_aged_after(&mut fresh, 30));
 }
 
-/// Z3's D4: a budget's change keeps the world's clock, so a world-aged effect laid after it draws as one laid at the
-/// same step in a world that had the new budget from the start; before, its clock restarted at 0.
+/// After M6 Z3's review: a budget's change keeps the world's clock, so a world-aged effect laid after it draws as one
+/// laid at the same step in a world that had the new budget from the start; before, its clock restarted at 0.
 #[test]
 fn a_budgets_change_keeps_the_worlds_clock() {
     let mut world = world_of(vec![endless_motes()], VfxBudget::WORLD_DESKTOP_HIGH);

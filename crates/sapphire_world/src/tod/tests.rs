@@ -1090,10 +1090,9 @@ fn probe_keys_follow_the_hour_and_cutscenes() {
     assert!((keys.iter().map(|(_, w)| w).sum::<f32>() - 1.0).abs() < 1e-6);
 }
 
-/// M6 Z3 (the area 12 read's F2): the grid's bounce and the reflection cubes' scene were baked under the clear
-/// day's sun, so a lid takes the same share of them as of the key light: under the storm the summed bounce falls
-/// with `key_light_over`, and the shade is no brighter than the lit ground. A clear sky keeps the weights to the
-/// bit.
+/// M6 Z3 (from its review of the world's look): the grid's bounce and the reflection cubes' scene were baked under the
+/// clear day's sun, so a lid takes the same share of them as of the key light: under the storm the summed bounce falls
+/// with `key_light_over`, and the shade is no brighter than the lit ground. A clear sky keeps the weights to the bit.
 #[test]
 fn probe_keys_take_the_weathers_share_of_the_key_light() {
     use weather::WeatherBlend;
@@ -1554,7 +1553,7 @@ fn a_lidded_preset_dims_the_characters_key_less_than_the_world_and_the_moon_too(
             let share = character.intensity / clear_packet.character_light.intensity;
             let world = lid.look.key_light().intensity / clear_key;
             assert!(share < 0.9 && share > world, "{name} at {hours}: characters {share}, the world {world}");
-            // A rig's resolve takes the same share as the frame's character key (Y6's third review, N6).
+            // A rig's resolve takes the same share as the frame's character key (as Y6's third review found).
             let rig = character_lighting(&lid).key.intensity / clear_rig;
             assert!((rig - share).abs() < 1e-4, "{name} at {hours}: the rig's {rig}, the frame's {share}");
             // The zone's own key in the lid's hue (M6 W24), and the shadows' contrast faded by the lid's share.

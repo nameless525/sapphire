@@ -15,12 +15,12 @@
 //!
 //! `SAPPHIRE_FLASH_WEATHER=<state>` plays each fight under that weather state (`--weather-state`, M6 Z3): `storm`
 //! strikes lightning through the fight, whose flash over the whole frame the cues' flash limiter rules as one
-//! ordinary flash a strike, and holds under the flash threshold at reduced flashes (the particles review's R2).
-//! `SAPPHIRE_FLASH_STRIKE=<seconds>` forces a strike then too (`--strike <seconds>,0,300`, the nearest), and prints
-//! the transitions the general test found in its second: a strike let through, its stroke and return stroke
-//! together, measures as one flash (two transitions, its rise and its fall), which is how the limiter counts it.
-//! A rain state judges each fight in rain too (M6 N16). Nothing here checks it rained: the sandbox refuses a
-//! state its weather lacks, and the ward's walk (`flashes_in_the_ward`) counts the frames that did.
+//! ordinary flash a strike, and holds under the flash threshold at reduced flashes (a strike's flash had bypassed the
+//! limiter). `SAPPHIRE_FLASH_STRIKE=<seconds>` forces a strike then too (`--strike <seconds>,0,300`, the nearest), and
+//! prints the transitions the general test found in its second: a strike let through, its stroke and return stroke
+//! together, measures as one flash (two transitions, its rise and its fall), which is how the limiter counts it. A rain
+//! state judges each fight in rain too (M6 N16). Nothing here checks it rained: the sandbox refuses a state its weather
+//! lacks, and the ward's walk (`flashes_in_the_ward`) counts the frames that did.
 
 use std::fs;
 use std::path::{Path, PathBuf};

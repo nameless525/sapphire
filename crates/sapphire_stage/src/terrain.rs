@@ -895,9 +895,9 @@ mod tests {
         (cell == [0, 0] || cell == [1, 0]).then(cooked)
     }
 
-    /// M6 W14b's review S1: a push is laid on the tiles as the pushes left them, never on the tile the renderer
-    /// draws now, so the cook's tiles given again between two pushes (a pack landing from an older save, a tier
-    /// change) lose no dab, from the drawing (laid again) or from the fight (each cell's ground has both).
+    /// M6 W14b, a fix after its review: a push is laid on the tiles as the pushes left them, never on the tile the
+    /// renderer draws now, so the cook's tiles given again between two pushes (a pack landing from an older save, a
+    /// tier change) lose no dab, from the drawing (laid again) or from the fight (each cell's ground has both).
     #[cfg(feature = "dev")]
     #[test]
     fn a_push_is_laid_on_the_live_tiles_and_laid_again_over_an_older_cook() {
@@ -931,9 +931,9 @@ mod tests {
         assert!(live.is_empty());
     }
 
-    /// M6 W14b's review S3: refused whole, before anything is laid, for another side, more tiles than the terrain
-    /// has, a cell named twice (each would start from the same tile, and a frame of them could hold any number),
-    /// a cell the terrain lacks, and a run past its tile.
+    /// M6 W14b, a fix after its review: refused whole, before anything is laid, for another side, more tiles than the
+    /// terrain has, a cell named twice (each would start from the same tile, and a frame of them could hold any
+    /// number), a cell the terrain lacks, and a run past its tile.
     #[cfg(feature = "dev")]
     #[test]
     fn a_push_is_refused_whole_for_a_repeated_cell_or_more_tiles_than_the_terrain() {
@@ -995,8 +995,8 @@ mod tests {
         assert!(span(&[[0, 0], [1, 1]]).unwrap_err().contains("don't fill"));
     }
 
-    /// M6 W14d (the r1 review's R4): a terrain's follow says it took a later version once, when its versions move
-    /// (a cooked pack landing), and never for the first give, the same versions given again to a renderer that
+    /// M6 W14d (a fix after its first review): a terrain's follow says it took a later version once, when its versions
+    /// move (a cooked pack landing), and never for the first give, the same versions given again to a renderer that
     /// lost its terrain (a new device), or versions it holds or refused.
     #[test]
     fn a_later_version_is_said_once_and_a_new_device_is_not_a_later_version() {

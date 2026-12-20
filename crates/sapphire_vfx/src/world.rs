@@ -886,8 +886,8 @@ impl VfxWorld {
     /// earlier would at the same step, as a placement whose cell streams in a frame later does. Such an emitter is
     /// withheld until the effect's own age passes its delay, and its particles are born by the world's clock. A
     /// finite emitter counts its delay, births and end from the effect's start, as without it, so a looped
-    /// placement's draws every loop from that loop's start (Z3's W1). Set it with [`Self::set_key`], as the effect
-    /// begins; unset, as until then, changes no bit.
+    /// placement's draws every loop from that loop's start (after M6 Z3's review). Set it with [`Self::set_key`], as
+    /// the effect begins; unset, as until then, changes no bit.
     pub fn set_world_aged(&mut self, handle: EffectHandle) {
         let clock = self.world_clock;
         if let Some(slot) = self.slot_mut(handle) {
@@ -962,9 +962,9 @@ impl VfxWorld {
         }
     }
 
-    /// Starts `handle`'s effect emitting again after a [`Self::stop`], while what it put out still plays (Z3's W2):
-    /// it goes on as if never stopped, so a world-aged stateless one draws the motes one never stopped would, where a
-    /// new play of its key would draw each of its live motes twice. Whether it did: not for an effect that has
+    /// Starts `handle`'s effect emitting again after a [`Self::stop`], while what it put out still plays (after M6 Z3's
+    /// review): it goes on as if never stopped, so a world-aged stateless one draws the motes one never stopped would,
+    /// where a new play of its key would draw each of its live motes twice. Whether it did: not for an effect that has
     /// ended. Allocates nothing.
     pub fn resume(&mut self, handle: EffectHandle) -> bool {
         let Some(slot) = self.slot_mut(handle) else { return false };
@@ -1686,14 +1686,15 @@ impl VfxWorld {
     }
 
     /// The live effects' strips (M6 N6), after their trails, their effects nearest the eye first
-    /// ([`Self::set_wrap_center`]; M6 W27, Z3's R4, the stateless cap's rule), then in the order they started: each
-    /// ribbon emitter's particles joined in the order they were born, and each of a beam emitter's particles a beam, as
-    /// [`crate::Render`] says, under the budget's cap on ribbon points past `first`, where this world's begin, which
-    /// the trails share. A ribbon and a beam each draw whole or not at all, so a far one never takes a near one's
-    /// room and none is cut short. Combat's world writes first and the world's after, each under its own cap, so
-    /// the world's never take combat's. What doesn't fit is counted in `dropped_ribbon_points`. A stopped effect's strips draw nothing, as its
-    /// quads don't (M6 N10), only growing what it reaches; a thinned one's join the particles it fired. Returns the
-    /// strips drawn and their points; allocates nothing once the frame has held as many.
+    /// ([`Self::set_wrap_center`]; M6 W27, after M6 Z3's review, the stateless cap's rule), then in the order they
+    /// started: each ribbon emitter's particles joined in the order they were born, and each of a beam emitter's
+    /// particles a beam, as [`crate::Render`] says, under the budget's cap on ribbon points past `first`, where this
+    /// world's begin, which the trails share. A ribbon and a beam each draw whole or not at all, so a far one never
+    /// takes a near one's room and none is cut short. Combat's world writes first and the world's after, each under its
+    /// own cap, so the world's never take combat's. What doesn't fit is counted in `dropped_ribbon_points`. A stopped
+    /// effect's strips draw nothing, as its quads don't (M6 N10), only growing what it reaches; a thinned one's join
+    /// the particles it fired. Returns the strips drawn and their points; allocates nothing once the frame has held as
+    /// many.
     fn write_strips(&mut self, frame: &mut VfxFrame, unplayed: f32, first: usize) -> (u32, u32) {
         // No live effect with a strip emitter, no particle to walk: the shipped library holds strips, but most frames
         // play none.
@@ -1783,7 +1784,7 @@ impl VfxWorld {
                 let emitter = &stateless[usize::from(entry)];
                 // What the instance ages by: the world's clock for a world-aged effect's endless emitter, read whole
                 // every frame so a step's sum never differs with when it began; else its own, as a finite emitter
-                // counts from its effect's start (a looped placement's from its loop's, Z3's W1).
+                // counts from its effect's start (a looped placement's from its loop's, after M6 Z3's review).
                 let aged = match slot.world_aged {
                     Some(begun) if emitter.is_endless() => {
                         (clock - f64::from(unplayed * slot.step), stopped.map(|stop| begun + f64::from(stop)))

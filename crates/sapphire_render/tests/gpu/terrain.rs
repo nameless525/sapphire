@@ -704,13 +704,13 @@ fn modelled(
 }
 
 /// The blend's weights are continuous across a square's edge, at the desktop cook's 1 m and the phones' 2 m (M6
-/// Z3, the area 12 read's F3): the noise moves the point the samples are weighed at in metres before its square is
-/// picked, so the squares either side of an edge weigh the same point. Moved after the pick, inside each square
-/// and clamped there, the weights jumped by up to a quarter at every sample line, the grid the noise was meant to
-/// hide. Walked across every edge near the middle, along X and along Z, between samples painted three ways, a
-/// millimetre either side: no weight changes by more than the model's slope allows (a corner's weight moves at
-/// most 1 a square, the noise's shift at most `1.5 × noise ÷ noise_scale` a metre, two corners a layer), and the
-/// noise moves the weights somewhere.
+/// Z3, from its review of the world's look): the noise moves the point the samples are weighed at in metres before its
+/// square is picked, so the squares either side of an edge weigh the same point. Moved after the pick, inside each
+/// square and clamped there, the weights jumped by up to a quarter at every sample line, the grid the noise was meant
+/// to hide. Walked across every edge near the middle, along X and along Z, between samples painted three ways, a
+/// millimetre either side: no weight changes by more than the model's slope allows (a corner's weight moves at most 1 a
+/// square, the noise's shift at most `1.5 × noise ÷ noise_scale` a metre, two corners a layer), and the noise moves the
+/// weights somewhere.
 #[test]
 fn the_blends_weights_are_continuous_across_a_squares_edge_at_both_spacings() {
     for shape in [SHAPE, WIDE_SHAPE] {

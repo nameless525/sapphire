@@ -557,9 +557,10 @@ impl<O: Output> Audition<O> {
     }
 
     /// One use over every cue the audition holds, `reading` in place of its old version, and the score (`score` in
-    /// place of the one held), by the stage's one rule (M6 U12b, carried N1; one rule since line 29's review): a
-    /// stinger is an effect's, a cue a cooked zone's sounds name a zone's, one a cooked voice lines table names a
-    /// line's, any other an effect's, and an effect wins wherever its sound is a line's, a stem's or a loop's too.
+    /// place of the one held), by the stage's one rule (M6 U12b, carried from a review; one rule since line 29's
+    /// review): a stinger is an effect's, a cue a cooked zone's sounds name a zone's, one a cooked voice lines table
+    /// names a line's, any other an effect's, and an effect wins wherever its sound is a line's, a stem's or a loop's
+    /// too.
     fn sound_uses(&self, reading: Option<(AssetId, &Cue)>, score: Option<&Score>) -> SoundUses {
         let score = score.or(self.score.as_ref().map(|(_, score)| score));
         let stingers: Vec<AssetId> = score.iter().flat_map(|score| score.stingers()).collect();

@@ -581,10 +581,10 @@ struct RoomLook {
     water: bool,
     /// Its pond is frozen (M6 V6): it draws as ice.
     frozen: bool,
-    /// In place of a pond, a river with a fall ([`falls`], Z3's Q7): its surface drawn as the pond's.
+    /// In place of a pond, a river with a fall ([`falls`], after M6 Z3's review): its surface drawn as the pond's.
     falls: bool,
     /// In place of a pond, the nature zone's river round its fall on that zone's own land there, as its terrain
-    /// ([`nature_falls`], Z3's routed S1).
+    /// ([`nature_falls`]; M6 Z3 found the reach's end over a hollow there).
     nature_falls: bool,
     /// Its pond names a water material its pack doesn't hold (M6 H7's review): a layout with its water fails to
     /// mount partway.
@@ -662,7 +662,8 @@ impl RoomLook {
 
     /// A room's terrain (M6 W13c): one cell at the zone's origin, flat at 0, its −X half the first of two layers and
     /// its +X half the second, each a white texel; and its field, which the simulation stands on. With `nature`,
-    /// its heights are the nature zone's land from [`NATURE_CORNER`] as its tiles hold them (Z3's routed S1).
+    /// its heights are the nature zone's land from [`NATURE_CORNER`] as its tiles hold them (M6 Z3's fall on its own
+    /// land).
     fn terrain(cell_size: f32, nature: bool) -> (TerrainLayers, TerrainTile, CookedTerrainField) {
         use sapphire_synthetic_zone::nature::land;
         let side = cell_size as u32 + 1;
@@ -997,7 +998,8 @@ fn pond(frozen: bool) -> (sapphire_zone::CookedWaterVolume, sapphire_zone::Water
 }
 
 /// A river along z = 8 with a fall at x = 28 to 29, 5 m down from its upper reach to its lower, at 0 m, and its
-/// drawn surface: one triangle over its lower reach (Z3's Q7). The stage's twin's `falls` shape, moved into the room.
+/// drawn surface: one triangle over its lower reach (after M6 Z3's review). The stage's twin's `falls` shape, moved
+/// into the room.
 fn falls() -> (sapphire_zone::CookedWaterVolume, sapphire_zone::WaterMesh) {
     use sapphire_zone::water::{InfoTexture, RiverPoint, WaterVertex};
     let point = |x: f32, y: f32, speed| RiverPoint { at: [x, y, 8.0], width: 4.0, speed };
@@ -1043,8 +1045,8 @@ fn falls() -> (sapphire_zone::CookedWaterVolume, sapphire_zone::WaterMesh) {
 /// 12 m north of the fall's lip, so its first cell holds the lip, the step, the reach's last metres and the pool.
 const NATURE_CORNER: [f32; 2] = [210.0, -440.0];
 
-/// The nature zone's river moved into a room by [`NATURE_CORNER`] (Z3's routed S1), and its drawn surface: one
-/// triangle over its plunge pool, as [`falls`] draws its own.
+/// The nature zone's river moved into a room by [`NATURE_CORNER`] (M6 Z3's fall on its own land), and its drawn
+/// surface: one triangle over its plunge pool, as [`falls`] draws its own.
 fn nature_falls() -> (sapphire_zone::CookedWaterVolume, sapphire_zone::WaterMesh) {
     use sapphire_zone::water::{InfoTexture, WaterVertex};
     let [x, z] = NATURE_CORNER;
@@ -1185,8 +1187,9 @@ fn content_over_room(look: &RoomLook) -> Content {
     Content::over_server(server, CHARACTER, character, SKY, live_packs)
 }
 
-/// `--footprints off` is off (M6 V7, review r2 S2): a zone whose ground takes a print declares the footprints'
-/// pipeline (and so their atlas) as it loads, unless the stage lays none; a zone whose ground takes none never.
+/// `--footprints off` is off (M6 V7, a fix after its second review): a zone whose ground takes a print declares the
+/// footprints' pipeline (and so their atlas) as it loads, unless the stage lays none; a zone whose ground takes none
+/// never.
 #[test]
 fn a_zone_whose_ground_takes_a_print_declares_footprints_unless_they_are_off() {
     let printing = RoomLook { prints: true, ..RoomLook::default() };
@@ -1202,10 +1205,10 @@ fn a_zone_whose_ground_takes_a_print_declares_footprints_unless_they_are_off() {
     assert!(!declares(&RoomLook::default(), false), "ground that takes none");
 }
 
-/// The zone walk's character prints by the layer under each step (M6 V7 on W13c's layer kinds, review r2 S1): on
-/// terrain whose rock layer's kind takes a print and whose own kind, the meadow's, takes none, a step on the rock
-/// prints and one on the meadow doesn't; with no layers read, every step is on the terrain's one kind and prints
-/// nothing.
+/// The zone walk's character prints by the layer under each step (M6 V7 on W13c's layer kinds, after its second
+/// review): on terrain whose rock layer's kind takes a print and whose own kind, the meadow's, takes none, a step on
+/// the rock prints and one on the meadow doesn't; with no layers read, every step is on the terrain's one kind and
+/// prints nothing.
 #[test]
 fn the_zone_walks_prints_go_by_the_layer_under_each_step() {
     let look = RoomLook { terrain: true, prints: true, ..RoomLook::default() };
@@ -1231,8 +1234,8 @@ fn the_zone_walks_prints_go_by_the_layer_under_each_step() {
     assert_eq!((one_kind(rock), one_kind(meadow)), (None, None), "no layers read: the terrain's one kind");
 }
 
-/// A zone closed with no arrival lets its prints go (M6 V7, review r2): they lay on its ground, and nothing of
-/// them is declared after it.
+/// A zone closed with no arrival lets its prints go (M6 V7, after its second review): they lay on its ground, and
+/// nothing of them is declared after it.
 #[test]
 fn closing_a_zone_clears_its_prints() {
     let mut content = content_over_room(&RoomLook::default());
@@ -2199,11 +2202,11 @@ fn a_camera_going_under_a_ponds_surface_draws_the_water_and_builds_nothing() {
     assert_eq!(drawn(&mut walk), (false, false, 0), "off on a desktop");
 }
 
-/// A camera at a fall and under ice (Z3's Q7 and S4), at exact points rather than a sandbox's run: behind the fall's
-/// curtain, over the pool's reach, it's in no water, so no fog and no dive; in the fall's sheet it's in the river at
-/// the sheet's surface, and in the pool under the fall at the foot's, each with the water's fog and, by day on
-/// Desktop-Low, the dive's caustics. Under a frozen pond it's in the pond's water, its fog drawn, but no sun's
-/// caustics reach through the ice: no dive pass and no wobble.
+/// A camera at a fall and under ice (after M6 Z3's review), at exact points rather than a sandbox's run: behind the
+/// fall's curtain, over the pool's reach, it's in no water, so no fog and no dive; in the fall's sheet it's in the
+/// river at the sheet's surface, and in the pool under the fall at the foot's, each with the water's fog and, by day on
+/// Desktop-Low, the dive's caustics. Under a frozen pond it's in the pond's water, its fog drawn, but no sun's caustics
+/// reach through the ice: no dive pass and no wobble.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_camera_at_a_fall_and_under_ice_dives_where_the_water_holds_it_and_the_sun_reaches() {
@@ -2269,7 +2272,7 @@ fn a_camera_at_a_fall_and_under_ice_dives_where_the_water_holds_it_and_the_sun_r
     }
 }
 
-/// A camera at the nature zone's fall on its own land (Z3's routed S1), at exact points, the stage standing on the
+/// A camera at the nature zone's fall on its own land (M6 Z3), at exact points, the stage standing on the
 /// zone's statics as a trip's fight stands it: where the land once left a hollow under the upper reach's last 2 m,
 /// a camera 2 m behind a player under the sheet is under the reach's bed, in no water, so no fog and no dive; behind
 /// the curtain, over the plunge pool and under the sheet, in none either; in the sheet and in the pool, the water's
@@ -2545,9 +2548,9 @@ fn the_tools_weather_plan_holds_over_a_zones_and_gives_it_back() {
     assert_eq!(walk.scene.weather_system().stats().state, mist, "the zone's own plan, back at once");
 }
 
-/// A tier change reaches a zone already coming (Z3 area 15's fixes): asked for under one tier's streaming and ready,
-/// then asked again under another's, as the trip after a tier change at a pause asks for an exit prefetched before
-/// it, it arrives streaming the new tier's way.
+/// A tier change reaches a zone already coming (fixes after M6 Z3's review): asked for under one tier's streaming and
+/// ready, then asked again under another's, as the trip after a tier change at a pause asks for an exit prefetched
+/// before it, it arrives streaming the new tier's way.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_zone_already_coming_streams_as_the_tier_it_arrives_under() {
@@ -2570,9 +2573,9 @@ fn a_zone_already_coming_streams_as_the_tier_it_arrives_under() {
     assert_eq!(walk.scene.stream_settings(), Some(after), "the tier it arrived under");
 }
 
-/// `--precipitation off` takes only what falls (Z3 area 15's L1): a trip into a roofed zone in the snow, with the
-/// rain and snow off on the content and the scene, still lays the zone's shelter in the frame, which the wet
-/// surfaces, the cover and the characters' weather read, so the snow lying in the open leaves the roofed ground
+/// `--precipitation off` takes only what falls (M6 Z3; it had taken the roofs too): a trip into a roofed zone in the
+/// snow, with the rain and snow off on the content and the scene, still lays the zone's shelter in the frame, which the
+/// wet surfaces, the cover and the characters' weather read, so the snow lying in the open leaves the roofed ground
 /// bare; and nothing falls.
 #[test]
 #[ignore = "needs a GPU"]
@@ -3785,9 +3788,9 @@ fn lighting_a_zone_stood_in_waits_for_no_read() {
         .expect("the zone stood in");
 }
 
-/// A tool's weather stays declared once the zone it was declared with opens (M6 Z1c's review, R2): the zone's load
-/// said it again without, so a renderer made anew under a tool's storm (a lost device) built every receiver without
-/// the deck's shadow, and its first frame with a deck built them all again.
+/// A tool's weather stays declared once the zone it was declared with opens (a fix after M6 Z1c's review): the zone's
+/// load said it again without, so a renderer made anew under a tool's storm (a lost device) built every receiver
+/// without the deck's shadow, and its first frame with a deck built them all again.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_tools_weather_stays_declared_once_its_zone_opens() {
@@ -4187,7 +4190,7 @@ fn a_tier_change_takes_the_impostor_atlases_to_its_top_and_builds_nothing() {
     }
 }
 
-/// An atlas's level that lands draws through the field in the frame it lands (M6 W16b's review, R1): the field
+/// An atlas's level that lands draws through the field in the frame it lands (a fix after M6 W16b's review): the field
 /// takes the kinds' atlases again after the stage's texture levels follow, so every frame's atlas bytes are those
 /// of the textures' tops on the GPU that frame, through Desktop-Low's lowering and Desktop-High's raise.
 #[test]
@@ -4228,7 +4231,7 @@ fn a_raised_impostor_atlas_draws_in_the_frame_its_level_lands() {
     assert!(raised > 0, "a raise was drawn");
 }
 
-/// A capture's raise reaches the field before the capture's frame (W16b's review, R2-2): from Desktop-Low, a
+/// A capture's raise reaches the field before the capture's frame (a fix after W16b's review): from Desktop-Low, a
 /// settle's update on Desktop-High binds the atlases and asks for their levels, and the capture's
 /// `finish_texture_levels` raises them and gives the field the whole atlases, so a one-frame capture draws them.
 #[test]
@@ -4253,7 +4256,7 @@ fn a_captures_raise_gives_the_field_the_whole_impostor_atlases() {
 }
 
 /// The prefetched levels above the atlases' tails are let go once the stage's texture levels hold the atlases
-/// (W16b's review, R2-1), so a level they give back leaves the server and comes again: each atlas asked down to
+/// (a fix after W16b's review), so a level they give back leaves the server and comes again: each atlas asked down to
 /// its tail and back to the stage's choice rises whole again.
 #[test]
 #[ignore = "needs a GPU"]

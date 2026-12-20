@@ -430,7 +430,7 @@ fn a_zone_walk_plays_its_ambience_by_the_hour_the_wetness_and_the_weather() {
     }
 }
 
-/// Y3's review (N5): the gust is weighted by the air's speed up to a breeze, so a gust front in calm air sets
+/// As Y3's review found: the gust is weighted by the air's speed up to a breeze, so a gust front in calm air sets
 /// nothing, and the indoors parameter moves over the room's fade, never stepping.
 #[test]
 fn a_gust_in_calm_air_is_none_and_indoors_moves_over_the_fade() {

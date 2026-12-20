@@ -28,7 +28,7 @@
 //!   ([`TimeOfDay::set_lightning_flash`](crate::tod::TimeOfDay::set_lightning_flash)), so a cave's volume keeps
 //!   it out. The flash's weight is also what V3's darkness is lifted by
 //!   ([`TimeOfDay::lightning_flash`](crate::tod::TimeOfDay::lightning_flash)).
-//! - **Its screen flash and the flash limiter** (M6 Z3, the particles review's R2): the flash over the whole frame
+//! - **Its screen flash and the flash limiter** (M6 Z3, as it had bypassed the limiter): the flash over the whole frame
 //!   is a full-screen flash, so a fight's flash limiter rules it as it rules the cues' (WCAG 2.3.1, M4 A3). A stage
 //!   whose fight limits flashes sets a [`ScreenRule`] each frame ([`Lightning::set_screen_rule`]): each strike
 //!   that falls under it waits ([`Lightning::unruled`]) for the limiter to take it as one ordinary flash, its
@@ -358,8 +358,8 @@ impl Lightning {
     }
 
     /// Forgets every strike flashing, every thunder on its way and a strike laid, and the clock the last frame read,
-    /// as a stage freshly stood has none (a game's run started over, Z3 area 15): the last run's storm neither
-    /// flashes nor sounds in the new run. Its stats go on. Allocates nothing.
+    /// as a stage freshly stood has none (a game's run started over, after M6 Z3's review): the last run's storm
+    /// neither flashes nor sounds in the new run. Its stats go on. Allocates nothing.
     pub fn forget(&mut self) {
         let stats = self.stats;
         *self = Self { stats, ..Self::default() };

@@ -455,7 +455,7 @@ const LOAD_LIMITS: &str = "load-limits.ron";
 mod tests {
     use super::*;
 
-    /// Writing the load limits moves neither the commit nor its folder (M6 Z3's review, R12): the file goes in the
+    /// Writing the load limits moves neither the commit nor its folder (after M6 Z3's review): the file goes in the
     /// logs' folder under `target/`, which git ignores, so the tree's key is the same after it is written, and
     /// `run` and `report` find what the window's first sittings left.
     #[test]

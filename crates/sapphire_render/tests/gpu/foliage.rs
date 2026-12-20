@@ -1588,9 +1588,9 @@ fn trail_trip(
     (last.expect("a frame drawn"), velocities.texels(&harness.gpu), harness.renderer.stats())
 }
 
-/// M6 W15b, review R2: a frame prepared and lost (a lost surface, `--draw-every`, a capture streaming textures)
-/// leaves no trace in grass's interaction buffer: a body walking through the field's grass at 6 m/s, one frame
-/// lost on the way with the body off its path by the right plant (as that frame's place, it would sweep the next
+/// M6 W15b, a fix after its review: a frame prepared and lost (a lost surface, `--draw-every`, a capture streaming
+/// textures) leaves no trace in grass's interaction buffer: a body walking through the field's grass at 6 m/s, one
+/// frame lost on the way with the body off its path by the right plant (as that frame's place, it would sweep the next
 /// frame's footprint over that plant), draws the last frame and its velocity exactly as the same walk that never
 /// prepared that frame. And the buffer's first frame gives its plants no velocity: nothing it reads is last frame's.
 #[test]
@@ -1634,9 +1634,9 @@ fn a_lost_frame_leaves_no_trace_in_the_trail_and_its_first_frame_no_velocity() {
     );
 }
 
-/// M6 W15b, review N2: a zone trip starts grass's interaction buffer over. A body walks through the field's grass,
-/// then the field's kinds are set again (a trip whose eye lands where the last zone's was) and the body stands
-/// well away: the frame draws exactly as a renderer's first frame with the body there, none of the walk's lane
+/// M6 W15b, a fix after its review: a zone trip starts grass's interaction buffer over. A body walks through the
+/// field's grass, then the field's kinds are set again (a trip whose eye lands where the last zone's was) and the body
+/// stands well away: the frame draws exactly as a renderer's first frame with the body there, none of the walk's lane
 /// left; without the trip, the lane still bends the grass.
 #[test]
 #[ignore = "needs a GPU"]
@@ -1653,9 +1653,9 @@ fn a_zone_trip_starts_the_trail_clean() {
     assert_ne!(stayed.pixels, fresh.pixels, "without a trip the lane stays");
 }
 
-/// M6 W15b, review R3: entity foliage (the nature zone's meadow and clearing tufts) reads grass's interaction
-/// buffer where a load declares it: a body in front of the right plant bends it, and its shadow, which falls to
-/// the right, and leaves the left one as without the trail; undeclared, entities read nothing, and draw the
+/// M6 W15b, a fix after its review: entity foliage (the nature zone's meadow and clearing tufts) reads grass's
+/// interaction buffer where a load declares it: a body in front of the right plant bends it, and its shadow, which
+/// falls to the right, and leaves the left one as without the trail; undeclared, entities read nothing, and draw the
 /// pixels of no trail.
 #[test]
 #[ignore = "needs a GPU"]
@@ -1680,9 +1680,9 @@ fn entity_foliage_bends_in_the_trail_a_load_declares() {
     assert_eq!(undeclared.pixels, unpushed.pixels, "undeclared, entities read no trail");
 }
 
-/// M6 W15b, review R5: a load that declares grass's interaction buffer builds foliage's pipelines reading it,
-/// and kinds without grass set after it (trees and cover alone) leave it so: nothing is built again, on the
-/// load's thread or the frame's, and the trail goes on drawing for the entities that read it.
+/// M6 W15b, a fix after its review: a load that declares grass's interaction buffer builds foliage's pipelines reading
+/// it, and kinds without grass set after it (trees and cover alone) leave it so: nothing is built again, on the load's
+/// thread or the frame's, and the trail goes on drawing for the entities that read it.
 #[test]
 #[ignore = "needs a GPU"]
 fn kinds_without_grass_leave_a_declared_trail_as_it_is() {
@@ -4197,9 +4197,9 @@ fn the_press_after_a_walk_matches_its_twin_and_a_still_frame_writes_nothing() {
     assert_eq!(walked.pixels, unpressed.pixels);
 }
 
-/// M6 V8b, review R5: the trenches read the press the last refill that ran left, when the walk's last frame is the one
-/// lost: the buffer holds the frame before it (the twin's, which skipped it), not what the lost frame would have
-/// pressed (the same walk with that frame drawn).
+/// M6 V8b, a fix after its review: the trenches read the press the last refill that ran left, when the walk's last
+/// frame is the one lost: the buffer holds the frame before it (the twin's, which skipped it), not what the lost frame
+/// would have pressed (the same walk with that frame drawn).
 #[test]
 #[ignore = "needs a GPU"]
 fn a_lost_last_frame_leaves_the_trenches_the_refill_before_it() {

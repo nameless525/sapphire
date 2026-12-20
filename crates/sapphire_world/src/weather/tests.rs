@@ -737,7 +737,7 @@ fn a_jump_of_the_hour_shows_its_weather_and_rewarms_the_shares() {
     assert_eq!(system.stats().rewarms, 2, "time of day standing still");
 }
 
-/// A preview that moves the hour and puts it back, as photo mode does (M6 Z3, the weather fixes' review S3), keeps
+/// A preview that moves the hour and puts it back, as photo mode does (M6 Z3, a fix after its review), keeps
 /// the world's weather with `hold` and puts it back with `restore`: a change in flight runs on, and the blend and
 /// the shares a frame on are a system's that never jumped. Without, the way back is a jump too.
 #[test]
@@ -780,8 +780,8 @@ fn a_preview_of_another_hour_puts_the_weather_back_as_it_found_it() {
     assert_ne!(jumped.shares(), never.shares(), "and re-warms the shares");
 }
 
-/// A plan laid while a preview holds the weather, as a trip's arrival lays one under photo mode (M6 Z3, the stage
-/// and game review's S1), is kept when the preview puts the weather back: the new zone arrives in its own weather,
+/// A plan laid while a preview holds the weather, as a trip's arrival lays one under photo mode (M6 Z3, from its review
+/// of the stage and game), is kept when the preview puts the weather back: the new zone arrives in its own weather,
 /// re-warmed at the hour, as a fresh system with its plan does, whether a frame drew between or none did.
 #[test]
 fn a_restore_after_a_new_plan_keeps_the_arrival() {
@@ -1516,9 +1516,9 @@ fn the_exit_runs_day_follows_the_reference_and_takes_each_state_in_turn() {
     }
 }
 
-/// Starting the weather over in place (Z3 area 15, a game's run started over) resolves as laying the same document and
-/// plan again does: the plan's state at once and its shares re-warmed, an override held taken at once, beat to plan
-/// and plan to beat alike.
+/// Starting the weather over in place (after M6 Z3's review, a game's run started over) resolves as laying the same
+/// document and plan again does: the plan's state at once and its shares re-warmed, an override held taken at once,
+/// beat to plan and plan to beat alike.
 #[test]
 fn starting_over_resolves_as_the_same_plan_laid_again() {
     let document = default_weather();
@@ -1548,8 +1548,8 @@ fn starting_over_resolves_as_the_same_plan_laid_again() {
     }
 }
 
-/// Forgetting the lightning (Z3 area 15, a game's run started over) drops a thunder on its way: a strike 1,600 m off,
-/// heard seconds after it falls, never sounds once forgotten, though the clock runs on past it.
+/// Forgetting the lightning (after M6 Z3's review, a game's run started over) drops a thunder on its way: a strike
+/// 1,600 m off, heard seconds after it falls, never sounds once forgotten, though the clock runs on past it.
 #[test]
 fn forgotten_lightning_sounds_no_thunder_on_its_way() {
     let view = |seconds: f64| lightning::LightningView {

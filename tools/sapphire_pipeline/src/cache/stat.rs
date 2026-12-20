@@ -533,7 +533,7 @@ mod tests {
 
     /// A file modified within [`RACY_SECONDS`] of the cook's start isn't recorded, by this cook or the stat file:
     /// a save after its hash, within its time's resolution, keeping its size and time, is hashed again, even
-    /// though the stat file is written later (M6 C11's review, finding 1).
+    /// though the stat file is written later (a fix after M6 C11's review).
     #[test]
     fn a_file_modified_just_before_the_cook_began_is_never_recorded() {
         let dir = TempDir::new("stat_cache_began");

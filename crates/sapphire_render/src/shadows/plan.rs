@@ -3278,7 +3278,7 @@ mod tests {
         assert_eq!(least, 0.0, "they trade at weight 0");
     }
 
-    /// M6 P1 at the capsules' limit (review findings 2 and 3): where those that cast fill all 64, as in
+    /// M6 P1 at the capsules' limit (fixes after its review): where those that cast fill all 64, as in
     /// the district fight, a caster past the cap is still read by its capsule in the tail, at the
     /// weight it has with room, and the casting count moving changes no receiver's slots.
     #[test]
@@ -3310,7 +3310,7 @@ mod tests {
         }
     }
 
-    /// M6 P1, review finding 1: on Desktop-High's shape (two maps of four slots), each caster fades
+    /// M6 P1, a fix after its review: on Desktop-High's shape (two maps of four slots), each caster fades
     /// against the cap's edge, never by its place among those drawing maps, so no weight pops as map
     /// casters pass each other near the edge, or as a caster crosses the slots' end with capsules
     /// between it and the cap. Each walk holds every weight, by map and capsule together, to a smooth

@@ -253,9 +253,9 @@ fn hail_and_dust_draw_and_the_w6_arm_draws_neither() {
     }
 }
 
-/// M6 Y5 (S10): a far sheet's pattern moves with the wind. Snow's one sheet, alone (the frame with it less the
-/// frame without), drawn twice in a wind toward +X a second and a half apart, inside one carry's fuller half:
-/// the shift that best lines the two up is toward screen right, +X, by about the carry's 3.6 m at the sheet's
+/// M6 Y5 (a fix after its review): a far sheet's pattern moves with the wind. Snow's one sheet, alone (the frame with
+/// it less the frame without), drawn twice in a wind toward +X a second and a half apart, inside one carry's fuller
+/// half: the shift that best lines the two up is toward screen right, +X, by about the carry's 3.6 m at the sheet's
 /// 67 m.
 #[test]
 #[ignore = "needs a GPU"]
@@ -310,11 +310,10 @@ fn a_far_sheet_moves_with_the_wind() {
     );
 }
 
-/// M6 Y5 (S11): a layer's drops blend over its far sheets, as the nearer over the farther. Snow and its one
-/// sheet in a red fog, which takes all of the sky, three quarters of the sheet at 67 m and little of the near
-/// flakes' white: where a flake covers the sky, the sheet behind it changes the pixel by no more than it
-/// changes the open sky (drawn after the drops, it veiled them, and moved a flake's pixel by 31 levels to the
-/// sky's 5).
+/// M6 Y5 (a fix after its review): a layer's drops blend over its far sheets, as the nearer over the farther. Snow and
+/// its one sheet in a red fog, which takes all of the sky, three quarters of the sheet at 67 m and little of the near
+/// flakes' white: where a flake covers the sky, the sheet behind it changes the pixel by no more than it changes the
+/// open sky (drawn after the drops, it veiled them, and moved a flake's pixel by 31 levels to the sky's 5).
 #[test]
 #[ignore = "needs a GPU"]
 fn the_drops_blend_over_their_far_sheets() {
@@ -355,7 +354,7 @@ fn the_drops_blend_over_their_far_sheets() {
     }
 }
 
-/// M6 Y6 (Y5's review, N26): every layer's far sheets draw before any layer's drops, so in a blend of two kinds
+/// M6 Y6 (as Y5's review found): every layer's far sheets draw before any layer's drops, so in a blend of two kinds
 /// the later layer's sheets never veil the earlier layer's drops. Blizzard into sandstorm at its midpoint (snow
 /// at half its density, size and speed, then dust at half its), Desktop-High's three sheets a layer, in the red
 /// fog of the test above: where a snow flake covers the sky and no mote covers the flake, both layers' sheets

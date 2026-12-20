@@ -200,7 +200,7 @@ fn a_stepped_beam_holds_its_drawing() {
 }
 
 /// The strips share the frame's cap on ribbon points with the trails: a ribbon or a beam that doesn't fit whole draws
-/// none (M6 W27, Z3's R4), and what's left out is counted.
+/// none (M6 W27, after M6 Z3's review), and what's left out is counted.
 #[test]
 fn strips_share_the_ribbon_cap_and_count_what_doesnt_fit() {
     let budget = VfxBudget { max_ribbon_points: 10, ..VfxBudget::DESKTOP_HIGH };
@@ -287,9 +287,9 @@ fn a_banded_strip_moves_nothing_and_an_older_library_plays_as_before() {
     assert_eq!(four, five);
 }
 
-/// A filled ribbon cap (M6 W27, Z3's R4): within a world the effects nearest the eye draw first, each ribbon whole or
-/// not at all, so a far ribbon started first never takes a near one's room and none is cut short; and combat's world,
-/// which writes first, keeps every point of its own whatever the world's after it hold.
+/// A filled ribbon cap (M6 W27, after M6 Z3's review): within a world the effects nearest the eye draw first, each
+/// ribbon whole or not at all, so a far ribbon started first never takes a near one's room and none is cut short; and
+/// combat's world, which writes first, keeps every point of its own whatever the world's after it hold.
 #[test]
 fn a_filled_ribbon_cap_keeps_combats_and_never_cuts_a_ribbon() {
     let lone = |at: Vec3| {

@@ -923,11 +923,11 @@ fn a_body_draws_apart_where_the_main_pass_loads_the_prepass_depth() {
 }
 
 /// An opaque wall standing in a deep lake, drawn in the same frame under temporal AA, where the water reads the
-/// scene prepass's depth (review R4): above the waterline the wall is untouched, and below it each pixel is the
-/// CPU model's water over the wall, its depth the water's thickness down to the wall (`through`, the drop from
-/// where the ray meets the surface to where it meets the wall), within 0.03. So the water's edge meets the wall
-/// where its depth says, and fades in from it without a seam. Pixels within 0.06 m of the waterline (about two
-/// pixels) aren't judged: the temporal filter's jitter spans them.
+/// scene prepass's depth (a fix after its review): above the waterline the wall is untouched, and below it each pixel
+/// is the CPU model's water over the wall, its depth the water's thickness down to the wall (`through`, the drop from
+/// where the ray meets the surface to where it meets the wall), within 0.03. So the water's edge meets the wall where
+/// its depth says, and fades in from it without a seam. Pixels within 0.06 m of the waterline (about two pixels) aren't
+/// judged: the temporal filter's jitter spans them.
 #[test]
 #[ignore = "needs a GPU"]
 fn water_meets_an_opaque_wall_where_the_scene_depth_says() {
@@ -2255,10 +2255,10 @@ fn refraction_copies_the_scene_only_with_a_surface_in_view() {
     }
 }
 
-/// The environment's alpha-tested surfaces in the scene prepass (M6 Z3, the frame review's F12): where the water
-/// refracts it draws, and the fog cards with it, in a pass of their own that tests the scene prepass's depth, which drew
-/// those surfaces uncut, so in their holes the water failed its test and the dry bed showed. A card cut wholly away
-/// (its alpha under its cutoff everywhere) a metre over a refracting lake leaves the frame and the scene prepass's
+/// The environment's alpha-tested surfaces in the scene prepass (M6 Z3, from its review of the frame): where the water
+/// refracts it draws, and the fog cards with it, in a pass of their own that tests the scene prepass's depth, which
+/// drew those surfaces uncut, so in their holes the water failed its test and the dry bed showed. A card cut wholly
+/// away (its alpha under its cutoff everywhere) a metre over a refracting lake leaves the frame and the scene prepass's
 /// depth those of the lake alone, byte for byte. Asked for the prepass's depth on a device that can take it, the lake
 /// alone takes it and the frame with the card keeps its own, as the card's variant has no `Equal` twin.
 #[test]
@@ -3063,7 +3063,7 @@ fn the_mirror_draws_nothing_and_holds_nothing_where_it_has_nothing_to_mirror() {
     }
 }
 
-/// The mirror covers what the water reflects (M6 W11's review, R1): a black ball's image darkens the sky's
+/// The mirror covers what the water reflects (a fix after M6 W11's review): a black ball's image darkens the sky's
 /// reflection where it lies, rather than adding nothing to it.
 #[test]
 #[ignore = "needs a GPU"]
@@ -3077,8 +3077,8 @@ fn a_black_character_darkens_the_waters_reflection() {
     assert!(dark.element_sum() < sky.element_sum() - 0.05, "the black ball in the water: {dark} under {sky}");
 }
 
-/// Only the mirrored body's water reads the mirror (M6 W11's review, R2): the pond nearest the eye mirrors, and a
-/// second body 0.3 m lower beside it, where the ball's image through the pond's plane lies on screen, reads none,
+/// Only the mirrored body's water reads the mirror (a fix after M6 W11's review): the pond nearest the eye mirrors, and
+/// a second body 0.3 m lower beside it, where the ball's image through the pond's plane lies on screen, reads none,
 /// drawing as without the mirror to the byte.
 #[test]
 #[ignore = "needs a GPU"]

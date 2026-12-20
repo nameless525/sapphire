@@ -1851,7 +1851,7 @@ impl Content {
 
     /// Lets no rain or snow fall from here on (`--precipitation off`, M6 W6, beside
     /// `Scene::set_precipitation`): no zone declares their pipeline. Its shelter still streams: the wet surfaces,
-    /// the cover and the characters' weather read it (Z3 area 15's L1).
+    /// the cover and the characters' weather read it (M6 Z3: off had taken the roofs too).
     pub fn without_precipitation(&mut self) {
         self.precipitation = false;
     }
@@ -6780,8 +6780,8 @@ mod tests {
             .collect()
     }
 
-    /// IK on a ground stands the stage on it (Z3's S3): a fight stood in its first zone hands its ground to
-    /// `Scene::ik_on` alone, and the floaters and the water twin's floor stand on it too, as a trip's
+    /// IK on a ground stands the stage on it (after M6 Z3's review): a fight stood in its first zone hands its ground
+    /// to `Scene::ik_on` alone, and the floaters and the water twin's floor stand on it too, as a trip's
     /// `Scene::stand_on` stands them.
     #[test]
     #[ignore = "needs a GPU"]
@@ -6955,9 +6955,9 @@ mod tests {
     /// A game's tier change in place (`Stage::take_tier_change`, at a pause or a wipe) takes the whole motion tier with
     /// the renderer's (M6 V9, `Scene::set_motion_tier`): the springs' quality and the ragdolls' cap move, beside the
     /// world's effects' row and ambient motes, where before only the sandbox's window moved them. And the show hears
-    /// how the new tier's zones stream, as a load's do (Z3 area 15's L2): between a tier that draws far cells as
-    /// proxies (Desktop-High here, set in the test, as J7b's sitting may set it) and one that doesn't, the zones a
-    /// trip brings from then on stream the new tier's way.
+    /// how the new tier's zones stream, as a load's do (M6 Z3; before, only a load's did): between a tier that draws
+    /// far cells as proxies (Desktop-High here, set in the test, as J7b's sitting may set it) and one that doesn't, the
+    /// zones a trip brings from then on stream the new tier's way.
     #[test]
     #[ignore = "needs a GPU"]
     fn a_games_tier_change_takes_the_motion_tier_and_the_zones_streaming() {
@@ -9497,7 +9497,7 @@ pub(crate) struct TwinWater {
     pub(crate) material: Option<AssetId>,
     /// Its `.swater`: the sea's coast (M6 H2).
     pub(crate) surface: Option<AssetId>,
-    /// Its surface is frozen, as its volume is (M6 V6): the twin reads it as flat ice (Z3's F2).
+    /// Its surface is frozen, as its volume is (M6 V6): the twin reads it as flat ice (after M6 Z3's review).
     pub(crate) frozen: bool,
 }
 

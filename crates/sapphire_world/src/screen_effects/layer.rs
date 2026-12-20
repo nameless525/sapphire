@@ -626,10 +626,11 @@ impl Default for CrtEffect {
 /// it into the flashes' limiter.
 pub const MIN_TINT_START: f32 = 0.75;
 
-/// The most a vignette's tint may be and still be no flash anywhere (M6 W27, Z3's R1): drawn over every shipped day's
-/// vignette, a tint this strong leaves three quarters of a corner field, the flash analyser's 10° field, within a tenth
-/// of its light, from an upright phone to 21:9 (the screen effects' tests measure it). A stronger one can be a flash on
-/// a pale frame, so the cue dispatcher counts it into the flashes' limiter, and draws one the limiter holds at this.
+/// The most a vignette's tint may be and still be no flash anywhere (M6 W27, after M6 Z3's review): drawn over every
+/// shipped day's vignette, a tint this strong leaves three quarters of a corner field, the flash analyser's 10° field,
+/// within a tenth of its light, from an upright phone to 21:9 (the screen effects' tests measure it). A stronger one
+/// can be a flash on a pale frame, so the cue dispatcher counts it into the flashes' limiter, and draws one the limiter
+/// holds at this.
 pub const UNDER_FLASH_TINT: f32 = 0.3;
 
 /// A tint at the frame's corners over the day's vignette ([`VignetteTint`], M6 W27): the color is linear RGB.

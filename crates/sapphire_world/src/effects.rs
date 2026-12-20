@@ -113,8 +113,8 @@ struct Resident {
     /// What its plays' stateless emitters seed from ([`VfxWorld::set_key`], M6 N16): its cooked placement's, so
     /// the slot a play takes, and so the order and the frame its cell streamed in, never moves what it draws.
     key: u32,
-    /// Its sheets drawn thinned however near on the smallest tier: its effect's own field (M6 N16, Z3's R5,
-    /// `Effect::thinned_on_mobile_low`), as a ground mist's are, so an author's mist needs no code.
+    /// Its sheets drawn thinned however near on the smallest tier: its effect's own field (M6 N16, after M6 Z3's
+    /// review, `Effect::thinned_on_mobile_low`), as a ground mist's are, so an author's mist needs no code.
     thinned: bool,
 }
 
@@ -211,7 +211,7 @@ impl WorldEffects {
     }
 
     /// Starts `handle`'s stopped effect emitting again while what it put out still plays ([`VfxWorld::resume`]):
-    /// an ambient kind chosen again while its copy fades (Z3's W2). Whether it did.
+    /// an ambient kind chosen again while its copy fades (after M6 Z3's review). Whether it did.
     pub fn resume(&mut self, handle: EffectHandle) -> bool {
         self.world.resume(handle)
     }

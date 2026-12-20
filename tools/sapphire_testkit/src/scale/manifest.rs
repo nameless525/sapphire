@@ -594,7 +594,7 @@ impl ScaleBench {
                     return Err(format!("{what}: its `seen` {:?} names an arm it doesn't have", seen.row));
                 }
                 // A run of one arm is read on its own rounds alone, so a counted row would be read nowhere and pass
-                // unseen (M6 Z3's review, R8): only a pair's report reads its counting run.
+                // unseen (after M6 Z3's review): only a pair's report reads its counting run.
                 if seen.counted && run.variants.is_empty() {
                     return Err(format!(
                         "{what}: its `seen` {:?} is counted, which only a pair reads; a run of one arm proves its \

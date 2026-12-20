@@ -11,13 +11,13 @@
 //!   two overlap, the readers given no eye height ([`WaterTwin::height`], [`WaterTwin::surface`],
 //!   [`WaterTwin::column`], [`WaterTwin::open_water`]) take the first in the zone's order, a sea (M6 H1b) after
 //!   every other body wherever it is listed, as the swim keeps a swimmer in a lake over the sea's column; while
-//!   [`WaterTwin::under`] takes the highest surface over the eye, as the simulation does (Z3's F1), a sea after the
-//!   others only on a tie, so a lake in a basin under the sea's level with no floor between reads as the sea to the
-//!   camera and as the lake to the rest. So an aqueduct listed over a lake gives a wader and a floater under it the
-//!   aqueduct's water, and a frozen pond listed before a lake it overlaps keeps marks off the lake there: no shipped
-//!   zone has any of these. A river's fall is W2b's (Z3's F1): over its foot's level only its sheet holds water,
-//!   so a column over it ([`WaterTwin::column`]) is its foot's, the plunge pool standing on its floor under the
-//!   sheet and behind it, which floaters and waders ride.
+//!   [`WaterTwin::under`] takes the highest surface over the eye, as the simulation does (after M6 Z3's review), a sea
+//!   after the others only on a tie, so a lake in a basin under the sea's level with no floor between reads as the sea
+//!   to the camera and as the lake to the rest. So an aqueduct listed over a lake gives a wader and a floater under it
+//!   the aqueduct's water, and a frozen pond listed before a lake it overlaps keeps marks off the lake there: no
+//!   shipped zone has any of these. A river's fall is W2b's (after M6 Z3's review): over its foot's level only its
+//!   sheet holds water, so a column over it ([`WaterTwin::column`]) is its foot's, the plunge pool standing on its
+//!   floor under the sheet and behind it, which floaters and waders ride.
 //! - **The sea's count (M6 H1b):** a sea sums the tier's count where its grid draws waves and none where the
 //!   tier's sea lies flat (`OceanSettings::waves`, Mobile-Low's), so a swimmer never bobs on a flat sea.
 //!   It doesn't fade the waves with distance as the grid does (whole to `cells / 16` wavelengths from the eye,
@@ -26,8 +26,8 @@
 //!   its coast's info texture adds its breakers and swash as its grid does, reading the same texels
 //!   ([`ResolvedWaves::height_at_coast`]), so a swimmer bobs on a breaker as it's drawn; open water sums as
 //!   before, byte for byte. Like the waves, it doesn't fade with distance as the grid does.
-//! - **Ice** (M6 V6, Z3's F2): a frozen body draws as flat ice, so the twin reads it flat: no waves, no coast and
-//!   no current, its rest surface the eye is under only beneath it ([`TwinBody::frozen`]); nothing rings or
+//! - **Ice** (M6 V6, after M6 Z3's review): a frozen body draws as flat ice, so the twin reads it flat: no waves, no
+//!   coast and no current, its rest surface the eye is under only beneath it ([`TwinBody::frozen`]); nothing rings or
 //!   splashes on it ([`WaterTwin::open_water`]).
 //! - **One clock:** the caller passes the time, which is the shaders' `frame.time.x`: the scene's `WorldClock`
 //!   presented at the frame's alpha (`FramePacket::time_seconds`), wrapped by `shader_time`.
@@ -35,18 +35,18 @@
 //!   to the arena follows the scene's frame without being handed again. Its bodies change only with the zone's
 //!   water ([`WaterTwin::same_bodies`] says when to hand a new one).
 //! - **Under water** (M6 W4, [`WaterTwin::under`]): the body whose water holds the eye by the simulation's rule
-//!   (`WaterVolumes::at`, Z3's F1), and its surface there with the frame's waves, so a crest crossing the lens
-//!   counts, while the eye stands under it or within the near plane's reach over it; the scene hands it to the
-//!   renderer as `FramePacket::underwater`, whose fog draws the water around the camera. Over a river's fall the
-//!   eye is in its sheet, in no water behind the curtain, or at or under its foot's level in the pool; where bodies
-//!   overlap, the highest surface over the eye answers first, past one whose floor stands over the eye or whose
-//!   surface lies under ground, by the stage's ground's rays ([`GroundFloor`]: the zone's statics the stage stands
-//!   on, which a trip hands it, or IK's ground, as a fight's stand gives it). A body's look from inside is its
-//!   material's ([`UnderLook`]), and whether it's ice, under which the renderer takes no dive pass and the picture
-//!   doesn't wobble (Z3's S4). With no ground on the stage (a capture's walk) it reads the bodies' shapes alone: a
-//!   camera in a cellar under a lake's column would read as in the lake, and a sea covers every column, so ground
-//!   lower than a zone's sea away from its coast would read as under it. No zone has either: the nature zone's sea
-//!   lies under every low but the coast's.
+//!   (`WaterVolumes::at`, after M6 Z3's review), and its surface there with the frame's waves, so a crest crossing the
+//!   lens counts, while the eye stands under it or within the near plane's reach over it; the scene hands it to the
+//!   renderer as `FramePacket::underwater`, whose fog draws the water around the camera. Over a river's fall the eye is
+//!   in its sheet, in no water behind the curtain, or at or under its foot's level in the pool; where bodies overlap,
+//!   the highest surface over the eye answers first, past one whose floor stands over the eye or whose surface lies
+//!   under ground, by the stage's ground's rays ([`GroundFloor`]: the zone's statics the stage stands on, which a trip
+//!   hands it, or IK's ground, as a fight's stand gives it). A body's look from inside is its material's
+//!   ([`UnderLook`]), and whether it's ice, under which the renderer takes no dive pass and the picture doesn't wobble
+//!   (after M6 Z3's review). With no ground on the stage (a capture's walk) it reads the bodies' shapes alone: a camera
+//!   in a cellar under a lake's column would read as in the lake, and a sea covers every column, so ground lower than a
+//!   zone's sea away from its coast would read as under it. No zone has either: the nature zone's sea lies under every
+//!   low but the coast's.
 //! - **Presentation only:** nothing the simulation steps reads it, so no checksum moves.
 
 use std::sync::Arc;
@@ -69,7 +69,7 @@ pub struct TwinBody {
     pub under: UnderLook,
     /// Its surface is frozen, as its volume in the zone's simulation is (M6 V6): it draws as flat ice with no waves,
     /// so the twin sums none of its material's, nor a coast's, carries no current over it, and holds the eye under
-    /// it only beneath its surface, never within [`UNDER_REACH`] over the ice (Z3's F2).
+    /// it only beneath its surface, never within [`UNDER_REACH`] over the ice (after M6 Z3's review).
     pub frozen: bool,
 }
 
@@ -127,7 +127,7 @@ pub struct UnderSample {
     /// The surface over the eye's column at the time asked, its waves included, metres in the zone.
     pub surface_y: f32,
     pub look: UnderLook,
-    /// It's a frozen body's (M6 V6): the eye is under ice, where no sun's caustics reach (Z3's S4).
+    /// It's a frozen body's (M6 V6): the eye is under ice, where no sun's caustics reach (after M6 Z3's review).
     pub frozen: bool,
 }
 
@@ -144,9 +144,10 @@ impl TwinBody {
     }
 }
 
-/// The stage's ground as the twin's floor (Z3's F1): the zone's statics the stage stands on (`Scene::stand_on` and
-/// `Scene::ik_on`, presentation's copy), asked with the simulation's rays (`PhysicsWorld::floor_below` and
-/// `ground_over`), or none, which finds no floor under any surface and no ground over one.
+/// The stage's ground as the twin's floor (after M6 Z3's review): the zone's statics the stage stands on
+/// (`Scene::stand_on` and `Scene::ik_on`, presentation's copy), asked with the simulation's rays
+/// (`PhysicsWorld::floor_below` and `ground_over`), or none, which finds no floor under any surface and no ground over
+/// one.
 #[derive(Clone, Copy, Debug)]
 pub struct GroundFloor<'a>(pub Option<&'a PhysicsWorld>);
 
@@ -227,7 +228,7 @@ impl WaterTwin {
 
     /// Whether `other`'s bodies have this twin's shapes, in the same order, each frozen or not alike: all a
     /// [`Self::column`] reads, so a twin made anew for a water material or a coast map, its shapes kept, rests and
-    /// flows the same (M6 H5b; ice carries nothing, Z3's F2).
+    /// flows the same (M6 H5b; ice carries nothing, after M6 Z3's review).
     #[must_use]
     pub fn same_shapes(&self, other: &Self) -> bool {
         self.bodies.len() == other.bodies.len()
@@ -314,7 +315,7 @@ impl WaterTwin {
     }
 
     /// The water the eye at `eye` (the zone's space) is in at `seconds` on the shaders' clock (M6 W4), by the
-    /// simulation's rule (`WaterVolumes::at`, Z3's F1), each body's surface with its waves there and with
+    /// simulation's rule (`WaterVolumes::at`, after M6 Z3's review), each body's surface with its waves there and with
     /// [`UNDER_REACH`] over it:
     /// - over a river's fall (M6 W2b), at or under its foot's level the eye is in the river at its foot's surface
     ///   (the plunge pool, behind the curtain as past it); over that, within the sheet it is in the river at the
@@ -391,8 +392,9 @@ impl WaterTwin {
     /// The column at `x`, `z` (M6 H5): its body's water standing on its floor there (metres, in the world; a river's
     /// slopes along its stretches) and the current over it (metres a second along X and Z, zero over a lake or the
     /// sea); `None` where no body's shape holds the point. Over a river's fall (M6 W2b) it is the fall's foot's, the
-    /// pool under the sheet and behind it, at the foot's current, as the simulation holds it there (Z3's F1): nothing
-    /// rides or wades in a falling sheet. Ice carries nothing (Z3's F2). No evaluation: it sums no wave.
+    /// pool under the sheet and behind it, at the foot's current, as the simulation holds it there (after M6 Z3's
+    /// review): nothing rides or wades in a falling sheet. Ice carries nothing (after M6 Z3's review). No evaluation:
+    /// it sums no wave.
     #[must_use]
     pub fn column(&self, x: f32, z: f32) -> Option<(f32, Vec2)> {
         self.bodies.iter().find_map(|body| {
@@ -402,8 +404,8 @@ impl WaterTwin {
         })
     }
 
-    /// Whether a body holds the column at `x`, `z` and its surface is open water, not ice (Z3's F2): where a swim's
-    /// marks, a swimmer's wake and a wader's rings and splashes show. The body is [`Self::column`]'s.
+    /// Whether a body holds the column at `x`, `z` and its surface is open water, not ice (after M6 Z3's review): where
+    /// a swim's marks, a swimmer's wake and a wader's rings and splashes show. The body is [`Self::column`]'s.
     #[must_use]
     pub fn open_water(&self, x: f32, z: f32) -> bool {
         let ground = Vec2::new(x, z);
@@ -769,9 +771,9 @@ mod tests {
         assert_eq!(twin.take_evaluations(), 0, "the camera's own aren't counted");
     }
 
-    /// A frozen body (M6 V6) draws as flat ice, so the twin reads it flat in a storm (Z3's F2): no height, slope,
-    /// current or amplitude over it, the eye over the ice out of the water however near, and under it in the water at
-    /// the ice's surface; and it isn't open water, where marks show. The same bodies thawed move.
+    /// A frozen body (M6 V6) draws as flat ice, so the twin reads it flat in a storm (after M6 Z3's review): no height,
+    /// slope, current or amplitude over it, the eye over the ice out of the water however near, and under it in the
+    /// water at the ice's surface; and it isn't open water, where marks show. The same bodies thawed move.
     #[test]
     fn a_frozen_body_is_flat_still_ice_in_a_storm() {
         let outline = vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
@@ -860,11 +862,12 @@ mod tests {
         }
     }
 
-    /// The twin answers a fall as the simulation does (M6 W2b; Z3's F1): behind its curtain, over its foot's level,
-    /// the eye is in no water; in its sheet, in the river at the sheet's surface; under its foot's level, behind the
-    /// curtain as past it, in the plunge pool at the foot's height. Wherever the simulation finds water the twin
-    /// answers the same surface, and wherever the twin answers past it the eye is within the reach over that surface.
-    /// A column over the fall is the pool's, standing on its floor at the foot, as a floater or a wader rides it.
+    /// The twin answers a fall as the simulation does (M6 W2b; after M6 Z3's review): behind its curtain, over its
+    /// foot's level, the eye is in no water; in its sheet, in the river at the sheet's surface; under its foot's level,
+    /// behind the curtain as past it, in the plunge pool at the foot's height. Wherever the simulation finds water the
+    /// twin answers the same surface, and wherever the twin answers past it the eye is within the reach over that
+    /// surface. A column over the fall is the pool's, standing on its floor at the foot, as a floater or a wader rides
+    /// it.
     #[test]
     fn a_falls_curtain_is_dry_behind_and_its_sheet_and_pool_are_water() {
         let shape = falls();
@@ -916,7 +919,7 @@ mod tests {
         }
     }
 
-    /// The nature zone's fall on its own land (Z3's routed S1): the cliff steps down at the lip, so the upper reach
+    /// The nature zone's fall on its own land (M6 Z3): the cliff steps down at the lip, so the upper reach
     /// stands on its bed to the brink and none of it hangs over air. Where the land once left a hollow under the
     /// reach's last 2 m, an eye (an orbit camera behind a player under the sheet) is under ground, in no water;
     /// behind the curtain, over the plunge pool's surface and under the sheet, in none either; and across the fall
@@ -982,8 +985,9 @@ mod tests {
         );
     }
 
-    /// Where bodies overlap, the eye is in the one the simulation answers (Z3's F1): the highest surface over it
-    /// first, whatever the zone's order, unless the eye is under that body's floor (an aqueduct's bed over a lake).
+    /// Where bodies overlap, the eye is in the one the simulation answers (after M6 Z3's review): the highest surface
+    /// over it first, whatever the zone's order, unless the eye is under that body's floor (an aqueduct's bed over a
+    /// lake).
     #[test]
     fn overlapping_bodies_answer_the_highest_surface_first() {
         let square = |height| WaterShape::Lake {

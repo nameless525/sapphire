@@ -63,7 +63,7 @@
 //!   [`Placement::target`]) in segments jittered by curl noise on the effect's clock, held on twos under `step`.
 //!   Both write ribbon points, after the trails, under the same [`VfxBudget::max_ribbon_points`], their effects
 //!   nearest the eye first: a ribbon or a beam draws whole or not at all, and what's left out is counted. Combat's
-//!   world writes first and the world's after, each under its own cap (M6 W27, Z3's R4).
+//!   world writes first and the world's after, each under its own cap (M6 W27, after M6 Z3's review).
 //! - **Mesh particles** (M6 N7, [`Render::Mesh`]): an emitter whose particles each draw as a generated shape, an
 //!   effect mesh's or a small solid's ([`MeshShape`]), at twice its size, tumbling about an axis of its own or
 //!   pointing along its velocity ([`MeshAlign`]), unlit or banded. Its particles draw from streams of their own, so

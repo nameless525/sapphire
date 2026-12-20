@@ -428,9 +428,9 @@ fn neither_the_eye_the_step_nor_the_slot_that_laid_them_moves_a_mote() {
     }
 }
 
-/// Z3's W2: a kind chosen again while its copies fade takes them back rather than lay copies of their keys, so no
-/// mote draws twice. The pollen plays in the open, stops for a step in the cave, and is chosen again back in the
-/// open: no two instances of one emitter share a seed, and its six copies play. Laid anew, its first copy took
+/// After M6 Z3's review: a kind chosen again while its copies fade takes them back rather than lay copies of their
+/// keys, so no mote draws twice. The pollen plays in the open, stops for a step in the cave, and is chosen again back
+/// in the open: no two instances of one emitter share a seed, and its six copies play. Laid anew, its first copy took
 /// the key of a fading one and drew each of its live motes twice, at double brightness.
 #[test]
 fn a_kind_chosen_again_while_it_fades_takes_its_copies_back() {

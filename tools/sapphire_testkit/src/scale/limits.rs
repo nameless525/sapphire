@@ -132,7 +132,7 @@ pub fn bounds(
     (start, limit)
 }
 
-/// What makes `unit` one the report's stop rule names (M6 Z3's review, S9 and R16): its round in `out` and its copy
+/// What makes `unit` one the report's stop rule names (after M6 Z3's review): its round in `out` and its copy
 /// in `out/void/` both complete, both starts within their bound (8 where it opened its sitting, else `limit`) and
 /// both ends over `limit`, its tier and kind's. Returns the two ends, the folder's then `void/`'s, or why not.
 pub fn voided_twice_by_its_end(
@@ -168,13 +168,13 @@ pub fn voided_twice_by_its_end(
 /// Reads the end loads of each tier and kind's calibrating sitting in `out` and writes `<out>/load-limits.ron`
 /// (`bench-scale calibrate`). Returns what it wrote, a line each, and the tiers and kinds left uncalibrated, each
 /// with why: its sitting hasn't run whole, the OS read no end load, or the unit that opened it started over the
-/// manifest's bound or with no load read (M6 Z3's review, R15), so its ends say nothing of a quiet machine: that
+/// manifest's bound or with no load read (after M6 Z3's review), so its ends say nothing of a quiet machine: that
 /// sitting goes to `void/` and runs again.
 ///
-/// Each unit `with` names (`calibrate --with`), and each the file already holds, raises its tier and kind's limit
-/// to its end plus 2 where [`voided_twice_by_its_end`] holds against the sitting's own limit (M6 Z3's review,
-/// R16). One named here that doesn't is refused, with why; one carried from the file that no longer does is
-/// dropped, said. Fails where no tier and kind is calibrated.
+/// Each unit `with` names (`calibrate --with`), and each the file already holds, raises its tier and kind's limit to
+/// its end plus 2 where [`voided_twice_by_its_end`] holds against the sitting's own limit (after M6 Z3's review). One
+/// named here that doesn't is refused, with why; one carried from the file that no longer does is dropped, said. Fails
+/// where no tier and kind is calibrated.
 pub fn calibrate(
     manifest: &ScaleBench,
     out: &Path,
@@ -307,7 +307,7 @@ mod tests {
 
     /// The plan puts each tier and kind's first sitting ahead of the rest, one each, and `calibrate` writes each one's
     /// limit as its units' highest end plus 2, never under 8; a tier and kind whose sitting hasn't run keeps none, so
-    /// its ends only warn (M6 Z3's review, R12).
+    /// its ends only warn (after M6 Z3's review).
     #[test]
     fn calibrating_writes_a_limit_a_tier_and_kind_from_their_first_sitting() {
         let manifest = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
@@ -379,7 +379,7 @@ mod tests {
         }
     }
 
-    /// Calibration doesn't trust a busy sitting (M6 Z3's review, R15): one whose first unit started over 8, or with
+    /// Calibration doesn't trust a busy sitting (after M6 Z3's review): one whose first unit started over 8, or with
     /// no load read, sets no limit and says why; one that started quiet but ended over the ceiling (13, what a build
     /// reads) sets a limit marked suspect, which fails the report.
     #[test]
@@ -413,7 +413,7 @@ mod tests {
     }
 
     /// Each tier and kind's heaviest run is in its calibrating sitting, and every unit an exit test judges or reads
-    /// opens its sitting, on every tier, in both manifests (M6 Z3's review, S9 and its third and fourth rulings):
+    /// opens its sitting, on every tier, in both manifests (after M6 Z3's review and its third and fourth rulings):
     /// `nature-fight` opens a fights sitting of its own, held to the manifest's bound, and so do exit test 3's
     /// `fight-ships` and its cut-in's pair (M6 B10c).
     #[test]
@@ -476,7 +476,7 @@ mod tests {
     }
 
     /// `calibrate --with` takes only a unit the report's stop rule names, and trusts its end past the ceiling; a
-    /// later `calibrate` keeps it, checked again (M6 Z3's review, R16).
+    /// later `calibrate` keeps it, checked again (after M6 Z3's review).
     #[test]
     fn calibrating_with_a_unit_checks_it_trusts_it_and_keeps_it() {
         let manifest = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();

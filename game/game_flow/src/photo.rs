@@ -789,10 +789,10 @@ mod tests {
         assert_eq!(picture_render_scale((5120, 2880), picture_budget(Os::MacOs, 0)), 0.75, "5K at its size");
     }
 
-    /// A trip goes on while the game is paused, so it may arrive under photo mode (M6 Z3, the stage and game
-    /// review's S1). The new zone's weather plan, laid as an arrival lays one (`set_plan`, here through the tool's
-    /// plan, since a zone's cooked look needs content), is the weather once photo mode leaves: the new zone's
-    /// settled state at the found hour and its shares re-warmed there, never the last zone's put back over it.
+    /// A trip goes on while the game is paused, so it may arrive under photo mode (M6 Z3, from its review of the stage
+    /// and game). The new zone's weather plan, laid as an arrival lays one (`set_plan`, here through the tool's plan,
+    /// since a zone's cooked look needs content), is the weather once photo mode leaves: the new zone's settled state
+    /// at the found hour and its shares re-warmed there, never the last zone's put back over it.
     #[test]
     fn a_trip_that_arrives_under_photo_mode_keeps_its_weather_when_it_leaves() {
         use std::sync::Arc;
@@ -837,8 +837,8 @@ mod tests {
         assert_eq!(scene.weather_system().shares(), fresh.shares(), "re-warmed as it arrived");
     }
 
-    /// The hour row stepped away and round to "now" shows the world as photo mode found it (M6 Z3, the weather
-    /// fixes' second review S1): a change in flight and the shares as they were, as a scene that never opened
+    /// The hour row stepped away and round to "now" shows the world as photo mode found it (M6 Z3, a fix after
+    /// its second review): a change in flight and the shares as they were, as a scene that never opened
     /// photo mode draws them, not the found hour arrived at again as a jump.
     #[test]
     fn the_hour_round_to_now_shows_the_weather_as_found() {

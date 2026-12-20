@@ -324,7 +324,7 @@ pub struct CueDispatcher {
     /// When the last tint at the frame's edge started, in real seconds (M6 W27): tints come once a second at most. One
     /// strong enough to be a flash on a pale frame (over [`UNDER_FLASH_TINT`]; it can change most of a corner field)
     /// also counts into [`Self::flashes`] as an ordinary flash, and one the flashes hold is drawn at
-    /// [`UNDER_FLASH_TINT`] rather than dropped, so a blow taken still reads (Z3's R1).
+    /// [`UNDER_FLASH_TINT`] rather than dropped, so a blow taken still reads (after M6 Z3's review).
     last_tint: Option<f64>,
     /// Real seconds since it was made, from [`Self::end_frame`]'s.
     seconds: f64,
@@ -1296,12 +1296,12 @@ mod tests {
         assert!(shown.contains(&("defeated", true)), "the finish: {shown:?}");
     }
 
-    /// Flashes and tints at the frame's edge together never make a third flash in a second (M6 W27, Z3's R1): a heavy
-    /// hit's lines and a finish, then a light blow taken and a heavy one, all within a second. A tint shown at full can
-    /// be a flash on a pale frame, so it counts into the flashes' limiter; one the limiter holds is drawn under the
-    /// flash threshold instead, so the blow still reads, and tints come once a second at most. The dispatcher holds
-    /// alike at every setting (reduced flashes only halve what post draws, `PostEffects::scaled`), so this covers
-    /// Normal and Reduced.
+    /// Flashes and tints at the frame's edge together never make a third flash in a second (M6 W27, after M6 Z3's
+    /// review): a heavy hit's lines and a finish, then a light blow taken and a heavy one, all within a second. A tint
+    /// shown at full can be a flash on a pale frame, so it counts into the flashes' limiter; one the limiter holds is
+    /// drawn under the flash threshold instead, so the blow still reads, and tints come once a second at most. The
+    /// dispatcher holds alike at every setting (reduced flashes only halve what post draws, `PostEffects::scaled`), so
+    /// this covers Normal and Reduced.
     #[test]
     fn flashes_and_tints_together_never_make_a_third_flash_in_a_second() {
         let pushing = |cue: &str, rank: FlashRank| CueRow {
@@ -1335,9 +1335,9 @@ mod tests {
         assert_eq!(full, ["heavy_hit", "finish"]);
     }
 
-    /// A tint at the frame's edge comes once a second at most (M6 W27, Z3's R1): a string of blows taken a quarter of a
-    /// second apart shows the first and the one a second on, a heavier one between them included. A tint that can be a
-    /// flash counts into the flashes' limiter, so a blow landed just after one draws no lines of its own.
+    /// A tint at the frame's edge comes once a second at most (M6 W27, after M6 Z3's review): a string of blows taken a
+    /// quarter of a second apart shows the first and the one a second on, a heavier one between them included. A tint
+    /// that can be a flash counts into the flashes' limiter, so a blow landed just after one draws no lines of its own.
     #[test]
     fn a_string_of_blows_taken_tints_the_edge_once_a_second() {
         let pushing = |cue: &str, preset: &str| CueRow {
@@ -2144,9 +2144,9 @@ mod tests {
         assert!(shipped.iter().flatten().count() >= 2, "the shipped ladder has flashes: {shipped:?}");
     }
 
-    /// A lightning strike asked of the limiter as an ordinary flash (M6 Z3, the particles review's R2): a strike
-    /// alone shows; within a second of a flash shown it shows only if it's longer or blends into it; and near two
-    /// it's held, so a storm in a fight never makes a third flash in a second.
+    /// A lightning strike asked of the limiter as an ordinary flash (M6 Z3, as the strike's flash had bypassed it): a
+    /// strike alone shows; within a second of a flash shown it shows only if it's longer or blends into it; and near
+    /// two it's held, so a storm in a fight never makes a third flash in a second.
     #[test]
     fn lightning_asks_the_limiter_as_an_ordinary_flash() {
         let run = |dispatcher: &mut CueDispatcher, seconds: f32| {

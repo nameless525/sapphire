@@ -2247,10 +2247,10 @@ fn contact(at: Vec3, foot: bool, ground: Option<sapphire_zone::Ground>) -> sapph
     }
 }
 
-/// The fight's feet into the stage's footprints (M6 V7, review r2): of a frame's contacts, each foot's on ground
-/// that takes a print lays one where it landed; a clip's own event, ground with no print and ground no row names
-/// lay none; and the stage's pool holds what's offered. It draws none here: the stock arena's ground takes no
-/// print (`Scene::may_print`), and the stage's own tests draw them on a zone whose ground does.
+/// The fight's feet into the stage's footprints (M6 V7, after its second review): of a frame's contacts, each foot's on
+/// ground that takes a print lays one where it landed; a clip's own event, ground with no print and ground no row names
+/// lay none; and the stage's pool holds what's offered. It draws none here: the stock arena's ground takes no print
+/// (`Scene::may_print`), and the stage's own tests draw them on a zone whose ground does.
 #[test]
 fn a_foots_contact_on_ground_that_takes_a_print_lays_one() {
     let stone = sapphire_zone::Ground { name: sapphire_core::Name::new("stone"), print: None };
@@ -2271,8 +2271,8 @@ fn a_foots_contact_on_ground_that_takes_a_print_lays_one() {
     assert_eq!(scene.footprint_stats().live, 1, "the pool holds it");
 }
 
-/// A run started over in the same place lets the last run's prints go (M6 V7, review r2): a game's restart with no
-/// trip, whose ground is the same but whose steps aren't. Following the same run keeps them.
+/// A run started over in the same place lets the last run's prints go (M6 V7, after its second review): a game's
+/// restart with no trip, whose ground is the same but whose steps aren't. Following the same run keeps them.
 #[test]
 fn a_run_started_over_clears_the_last_runs_prints() {
     use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
@@ -2316,10 +2316,11 @@ fn zone_with_a_beat(beat: &str) -> sapphire_world::weather::WeatherSetup {
     sapphire_world::weather::WeatherSetup::read(&plan).expect("the stage reads it")
 }
 
-/// A run started over in the same zone arrives in its weather as a load does (Z3 area 15's M1), each way round: the
-/// last run's story beat doesn't linger and fade out after the wipe (a retry, a new game), nor does the new run's fade
-/// in (a continue whose save set it); and the characters' snow and breath from the last run go, a breath in flight
-/// among them, so the first frame is a freshly stood stage's at that hour. Following the same run keeps the beat.
+/// A run started over in the same zone arrives in its weather as a load does (M6 Z3; it had kept the last run's), each
+/// way round: the last run's story beat doesn't linger and fade out after the wipe (a retry, a new game), nor does the
+/// new run's fade in (a continue whose save set it); and the characters' snow and breath from the last run go, a breath
+/// in flight among them, so the first frame is a freshly stood stage's at that hour. Following the same run keeps the
+/// beat.
 #[test]
 fn a_run_started_over_arrives_in_its_zones_weather() {
     use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
@@ -2409,8 +2410,8 @@ fn a_kind_that_doesnt_breathe_stands_breathless() {
     }
 }
 
-/// A tier change reaches the zones a trip brings (Z3 area 15's L2): the fight's show streams them as the new tier
-/// does, its proxies where that tier draws them, as a load's do.
+/// A tier change reaches the zones a trip brings (M6 Z3; they kept the old tier's way): the fight's show streams them
+/// as the new tier does, its proxies where that tier draws them, as a load's do.
 #[test]
 fn a_tier_change_reaches_the_trips_streaming() {
     let mut scene = scene();
@@ -2421,7 +2422,7 @@ fn a_tier_change_reaches_the_trips_streaming() {
 }
 
 /// A lightning strike in a fight at reduced flashes is held as it falls and never asks the cues' flash limiter
-/// (M6 Z3, the weather fixes' review S1), so a flash of the fight's own 0.3 s later still shows; at the default
+/// (M6 Z3, a fix after its review), so a flash of the fight's own 0.3 s later still shows; at the default
 /// the strike, let through, is a flash of the fight's, and a shorter one of the cues' near it is held. Either way
 /// a held strike weighs no more than `HELD_FLASH` on the frame.
 #[test]

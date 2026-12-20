@@ -5890,7 +5890,7 @@ mod foliage {
     }
 
     /// A stroke undone leaves its new tile's file, which the same stroke again takes up rather than refusing: one
-    /// step, the tile back to new and painted, named again (review item 1).
+    /// step, the tile back to new and painted, named again (a fix after its review).
     #[test]
     fn a_stroke_undone_and_stroked_again_takes_up_its_tile() {
         let dir = TestDir::new("foliage_again");
@@ -5921,7 +5921,7 @@ mod foliage {
     }
 
     /// A number typed while a stroke into a named tile is the newest step: undo takes the typing, and the stroke
-    /// stays (review item 2).
+    /// stays (a fix after its review).
     #[test]
     fn undo_while_typing_takes_the_typing_not_an_older_stroke() {
         let dir = TestDir::new("foliage_typing");
@@ -5936,7 +5936,7 @@ mod foliage {
 
     /// A stroke refused part way, by a cell whose tile's place holds a file that isn't one, leaves the tile it made
     /// in the cell before; the same stroke into that cell alone takes the file up, painted as a new tile would be,
-    /// and the file in the way is untouched (review item 1).
+    /// and the file in the way is untouched (a fix after its review).
     #[test]
     fn a_stroke_refused_part_way_leaves_a_tile_the_next_takes_up() {
         let dir = TestDir::new("foliage_refused");
@@ -5965,7 +5965,7 @@ mod foliage {
 
     /// A stroke into a tile the document already names, saved by Save and push (Cmd+S) rather than Save all,
     /// writes the tile too: the step is the tile's alone, and a save of the document takes its tiles with it
-    /// (round 2 review item 1). Closed, the tiles go with the document.
+    /// (a fix after its second review). Closed, the tiles go with the document.
     #[test]
     fn save_and_push_writes_the_tiles_a_stroke_painted() {
         let dir = TestDir::new("foliage_save_push");
@@ -6067,7 +6067,7 @@ mod foliage {
 
     /// A tile file under the cell's name that holds strokes (here one the document named until its entry was taken
     /// out) is never taken up and painted over: the stroke makes a new tile under a free name, and the old file
-    /// keeps its bytes (round 2 review item 4).
+    /// keeps its bytes (a fix after its second review).
     #[test]
     fn a_tile_holding_strokes_is_not_taken_up_and_a_new_one_takes_a_free_name() {
         let dir = TestDir::new("foliage_free_name");
@@ -6085,8 +6085,8 @@ mod foliage {
         assert_ne!(fs::read(&second).expect("made"), edit::new_tile(GRID, CellCoord { x: 0, z: 0 }));
     }
 
-    /// A stroke that would make more tiles than one stroke may is refused before any file is written (round 2
-    /// review item 8).
+    /// A stroke that would make more tiles than one stroke may is refused before any file is written (a fix
+    /// after its second review).
     #[test]
     fn a_stroke_making_too_many_tiles_is_refused_before_any_is_written() {
         let dir = TestDir::new("foliage_too_many");
@@ -6099,8 +6099,8 @@ mod foliage {
         assert_eq!(tiles.filter(|file| file.path().to_string_lossy().ends_with(".foliagetile")).count(), 0);
     }
 
-    /// Across the document and its tiles, history is one line (review item 3): a step taken after an undo drops
-    /// what waited to be redone, in either order.
+    /// Across the document and its tiles, history is one line (a fix after its review): a step taken after an undo
+    /// drops what waited to be redone, in either order.
     #[test]
     fn a_new_step_drops_what_waited_across_the_document_and_its_tiles() {
         // A stroke into a named tile undone, then a rule's edit: redo has nothing.

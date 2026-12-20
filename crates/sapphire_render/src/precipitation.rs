@@ -54,7 +54,7 @@
 //! (8,000, 6,000, 3,000 and 1,200, Mobile-Low without splashes or hops), of which a layer draws its density's
 //! share; far sheets a layer (3, 3, 2 and 1); and whether drops curl (all but Mobile-Low). The
 //! [`PrecipitationKinds::RainSnow`] arm is W6's draw but for M6 Z3's fixes: no hail, dust, sheets or curl. Since
-//! Z3 (review 11) a layer's seed and its `SheetPhase` go by its kind, never its slot, so a change of kinds
+//! M6 Z3's review a layer's seed and its `SheetPhase` go by its kind, never its slot, so a change of kinds
 //! ending or turned back moves no layer; a drop's fall is a phase the CPU sums in `f64` over whole cycles, so a
 //! change of speed changes its rate and never its place; and the tier's splashes are the pipeline constant
 //! `PRECIPITATION_SPLASHES` (pillar 15), so a layer packs the same on every tier.

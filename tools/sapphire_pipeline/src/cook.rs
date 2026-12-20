@@ -9456,7 +9456,7 @@ mod tests {
     }
     /// A save between a key and its cook that keeps the file's size and modification time, which the stat cache
     /// can't see, fails the cook rather than storing the new bytes under the old key: the miss path hashes what
-    /// it cooks (M6 C11's review, finding 1b).
+    /// it cooks (a fix after M6 C11's review).
     #[test]
     fn a_save_keeping_size_and_time_between_a_key_and_its_cook_fails_rather_than_poisons_the_cache() {
         let scratch = Scratch::new("cook_same_stat_changed");

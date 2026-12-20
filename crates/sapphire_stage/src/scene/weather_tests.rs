@@ -121,8 +121,9 @@ fn a_story_flag_brings_its_weather_holds_across_a_load_and_clears() {
     assert_eq!(scene.weather_system().override_state(), None, "the beat is its zone's");
 }
 
-/// Starting a run over allocates nothing (rule R6; Z3 area 15's fixes): the sandbox's restarts (the fight bench's, the
-/// window's restart key) reach it inside a fixed step, under a plan with a beat held and the cold's breath.
+/// Starting a run over allocates nothing (rule R6; fixes after M6 Z3's review): the sandbox's restarts (the fight
+/// bench's, the window's restart key) reach it inside a fixed step, under a plan with a beat held and the cold's
+/// breath.
 #[test]
 fn starting_a_run_over_allocates_nothing() {
     assert!(sapphire_core::alloc::is_installed());

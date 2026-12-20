@@ -32,7 +32,7 @@
 //! tier's motes until then, new copies laid only in what's spare: the motes drawn never pass the tier's, a kind
 //! that still ranks keeps its copies, and a kind arriving as another leaves fills in as the old one drains. A kind
 //! chosen again while its copies fade takes them back, emitting again ([`WorldEffects::resume`]), rather than lay
-//! copies of their keys, which would draw each of their live motes twice (Z3's W2). A kind
+//! copies of their keys, which would draw each of their live motes twice (after M6 Z3's review). A kind
 //! whose effect the library hasn't, or whose effect has no stateless emitter, takes no place among the three and
 //! is counted missing.
 //!
@@ -273,7 +273,7 @@ struct Fading {
     slots: u32,
     effect: EffectId,
     /// Its key ([`WorldEffects::set_key`]): a kind chosen again takes it back rather than lay a copy of its key,
-    /// which would draw each of its live motes twice (Z3's W2).
+    /// which would draw each of its live motes twice (after M6 Z3's review).
     key: u32,
 }
 

@@ -61,8 +61,8 @@ impl Strip<'_> {
     }
 
     /// The ribbon `particles` join, oldest first, its newest the head: whole, or not at all if the cap's room is short,
-    /// counted dropped (M6 W27, Z3's R4: a ribbon cut short reads as a different stroke). One particle is no strip.
-    /// Says whether it drew.
+    /// counted dropped (M6 W27, after M6 Z3's review: a ribbon cut short reads as a different stroke). One particle is
+    /// no strip. Says whether it drew.
     fn ribbon<'p>(
         &mut self,
         particles: impl ExactSizeIterator<Item = &'p Particle> + Clone,

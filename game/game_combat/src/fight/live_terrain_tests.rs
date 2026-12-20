@@ -234,8 +234,8 @@ fn a_fight_on_terrain_meets_a_pushed_height_and_hole_the_step_after() {
     assert_ne!(combat.simulation().physics().floor_below(over, 80.0), before, "through the hole");
 }
 
-/// M6 W14d (the r1 review's R3): a raise of 3 m under the player, past any step, stands it on the hill the step
-/// after, rather than leaving it walking inside it.
+/// M6 W14d (a fix after its first review): a raise of 3 m under the player, past any step, stands it on the hill the
+/// step after, rather than leaving it walking inside it.
 #[test]
 fn a_fighter_under_a_three_metre_raise_stands_on_it_and_walks() {
     raised_under_the_player(3.0);
@@ -261,7 +261,7 @@ fn raise_players_cell(fight: &mut Fight, scene: &mut Scene, metres: f32) -> f32 
     physics.floor_below(player + Vec3::Y * 10.0, 20.0).expect("ground")
 }
 
-/// M6 W14d (the r2 review's finding 1): a lift isn't a teleport. A 10 cm raise under the player mid light attack
+/// M6 W14d (a fix after its second review): a lift isn't a teleport. A 10 cm raise under the player mid light attack
 /// stands it on the new ground and keeps its move: the same move, started as many times, and no teleport counted.
 #[test]
 fn a_raise_under_a_fighter_mid_attack_keeps_its_move() {
@@ -298,7 +298,7 @@ fn walk_north(_tick: u64, cast: &[ActorId]) -> TickActions {
     actions
 }
 
-/// M6 W14d (the r3 review's finding 2): the nature zone's clearing raised a metre before its wave comes, the wave
+/// M6 W14d (a fix after its third review): the nature zone's clearing raised a metre before its wave comes, the wave
 /// spawned at the cook's heights stands on the raised ground, through the one placement path, not inside it; and
 /// the player, lifted as the push lands, walks into the clearing on it.
 #[test]

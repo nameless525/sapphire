@@ -214,8 +214,8 @@ fn a_held_frame_is_the_holds_first_under_the_interface_and_records_nothing_of_th
 }
 
 /// On every shipped tier's settings, temporal AA on the desktops, the phones' edge upscaler with the interface
-/// folded into its sharpen on frames that don't take (F7-R3): the hold's first frame is the frame a renderer that
-/// never holds draws, to the bit, and each held frame is that first frame.
+/// folded into its sharpen on frames that don't take (a fix after F7's review): the hold's first frame is the frame a
+/// renderer that never holds draws, to the bit, and each held frame is that first frame.
 #[test]
 #[ignore = "needs a GPU"]
 fn every_tiers_first_held_frame_is_its_frame_as_drawn_and_its_held_frames_are_the_first() {
@@ -293,8 +293,8 @@ fn a_target_resized_under_a_hold_draws_whole() {
     }
 }
 
-/// A hold longer than the transient pool keeps an unused texture (60 frames) ages none of the pool's (F7-R2):
-/// a held frame's graph doesn't age the pool (`FrameGraph::mark_held`), so the frame that ends the hold finds
+/// A hold longer than the transient pool keeps an unused texture (60 frames) ages none of the pool's (a fix after F7's
+/// review): a held frame's graph doesn't age the pool (`FrameGraph::mark_held`), so the frame that ends the hold finds
 /// every one it drew with still there.
 #[test]
 #[ignore = "needs a GPU"]

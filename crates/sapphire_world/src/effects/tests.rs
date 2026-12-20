@@ -595,7 +595,7 @@ fn a_far_world_effect_stops_and_the_eye_coming_near_brings_it_back() {
     assert!(!frame.sprites.is_empty());
 }
 
-/// M6 N16, the fresh review's R1: a looped placement draws by its placement and the world's clock, never by the step
+/// M6 N16, a fix after its review: a looped placement draws by its placement and the world's clock, never by the step
 /// its cell streamed in at or the slot it took. `mist_bank` placed as the world begins, and placed a tick later after
 /// another effect took the first slot, writes the same stateless instances, to the bit, at the same tick; seeded
 /// from its slot and aged from its own start, the two captures of its golden drew other sheets one run in two.
@@ -626,9 +626,9 @@ fn a_placement_laid_a_tick_later_draws_the_same() {
     assert_eq!(strip(&first), strip(&later));
 }
 
-/// Z3's W1: a looped placement's finite stateless emitter counts from its loop's start, so it draws every loop.
-/// `rune_circle` placed looped, its `motes` a second's stateless burst, ten seconds on: in the first second of each
-/// loop begun after it, some of its motes are alive on the CPU twin. Aged by the world's clock, they were all past
+/// After M6 Z3's review: a looped placement's finite stateless emitter counts from its loop's start, so it draws every
+/// loop. `rune_circle` placed looped, its `motes` a second's stateless burst, ten seconds on: in the first second of
+/// each loop begun after it, some of its motes are alive on the CPU twin. Aged by the world's clock, they were all past
 /// their last cycle once that clock passed about two seconds, and the circle drew alone.
 #[test]
 fn a_looped_placements_finite_stateless_emitter_draws_every_loop() {
@@ -665,9 +665,9 @@ fn a_looped_placements_finite_stateless_emitter_draws_every_loop() {
     );
 }
 
-/// Z3's R5: which placed effects Mobile-Low thins however near is the effect's own field, read from its file, so an
-/// author's mist needs no code. `shore_mist` marked so draws its instances thinned on Mobile-Low's world, beside the
-/// shipped `mist_bank`; unmarked, and on Desktop-High's world marked, it draws whole.
+/// After M6 Z3's review: which placed effects Mobile-Low thins however near is the effect's own field, read from its
+/// file, so an author's mist needs no code. `shore_mist` marked so draws its instances thinned on Mobile-Low's world,
+/// beside the shipped `mist_bank`; unmarked, and on Desktop-High's world marked, it draws whole.
 #[test]
 fn a_placed_effect_marked_thinned_draws_thinned_on_mobile_low() {
     let shipped = EffectLibrary::default_effects();

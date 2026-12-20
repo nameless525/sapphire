@@ -103,7 +103,7 @@ pub trait SceneShow {
     /// The renderer changed to `tier`'s, at a pause or a wipe (M4 T3, [`crate::Stage::take_tier_change`]): what
     /// it sizes by the tier follows, presentation only (springs' quality, effects' budget), never the
     /// simulation's; and a zone it brings from now on streams by `streaming`, the new renderer's
-    /// ([`crate::scene::stream_settings`]), as a load's does (Z3 area 15's L2).
+    /// ([`crate::scene::stream_settings`]), as a load's does (M6 Z3; before, a trip's zones kept the old tier's way).
     fn tier_changed(&mut self, _scene: &mut Scene, _tier: TierId, _streaming: StreamSettings) {}
 }
 

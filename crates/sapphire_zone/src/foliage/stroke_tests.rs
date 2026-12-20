@@ -206,7 +206,7 @@ fn a_documents_strokes_are_a_tile_a_cell() {
 }
 
 /// A tile records its grid's cell size, as its side in squares is the same for several: a 32 m cell's tile is
-/// refused on a 29 m grid, whose cells are 16 squares a side too (review item 9).
+/// refused on a 29 m grid, whose cells are 16 squares a side too (a fix after its review).
 #[test]
 fn a_tile_of_another_cell_size_is_refused() {
     let cell = CellCoord { x: 1, z: 0 };
@@ -219,7 +219,7 @@ fn a_tile_of_another_cell_size_is_refused() {
 }
 
 /// A slot whose kind the document no longer has is claimed again, its strokes cleared, where with every slot taken
-/// a stroke was refused (review item 10).
+/// a stroke was refused (a fix after its review).
 #[test]
 fn a_slot_of_a_kind_gone_is_claimed_again() {
     let grid = Grid { cell_size: 16.0 };
@@ -247,7 +247,8 @@ fn a_slot_of_a_kind_gone_is_claimed_again() {
     assert!(painted > 0);
 }
 
-/// A stroke's length is capped, so the cells it may reach are bounded before any tile is written (review item 11).
+/// A stroke's length is capped, so the cells it may reach are bounded before any tile is written (a fix after its
+/// review).
 #[test]
 fn a_stroke_too_long_is_refused() {
     let long = edit::Stroke { from: [0.0, 0.0], to: [2000.0, 0.0], radius: 4.0, density: 0 };

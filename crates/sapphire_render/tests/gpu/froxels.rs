@@ -351,7 +351,7 @@ fn froxels_leave_the_history_untouched() {
 
 /// The light a lamp near the eye adds is gathered between the eye and what lies behind, so it is the same in front
 /// of the sky, of a wall past the grid's far end (150 m) and of one inside it (100 m): the composite takes the grid's
-/// far end for the sky and everything past it (review V14a-R1: it once added nothing over the sky and faded out
+/// far end for the sky and everything past it (V14a's review found it once added nothing over the sky and faded out
 /// from 90 m).
 #[test]
 #[ignore = "needs a GPU"]

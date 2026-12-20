@@ -1091,9 +1091,9 @@ impl ShadowUniforms {
     /// Where [`Self::deck_body`] starts, in bytes: the bytes before it are all a tier that hashes the deck reads.
     const DECK_BODY: usize = std::mem::offset_of!(Self, deck_body);
 
-    /// The bytes a frame stages (M6 Y4b, review r1): the whole where the tier reads the deck `baked`, else only
-    /// those before the window's texels, which nothing reads. The buffer keeps the whole size and layout, so the
-    /// pipelines are the same either way, and its texels stay as the device zeroed them.
+    /// The bytes a frame stages (M6 Y4b, a fix after its review): the whole where the tier reads the deck `baked`,
+    /// else only those before the window's texels, which nothing reads. The buffer keeps the whole size and layout, so
+    /// the pipelines are the same either way, and its texels stay as the device zeroed them.
     fn staged(&self, baked: bool) -> &[u8] {
         let bytes = bytemuck::bytes_of(self);
         if baked { bytes } else { &bytes[..Self::DECK_BODY] }
@@ -2724,8 +2724,8 @@ mod tests {
         assert_eq!(ShadowSettings::default().deck, DeckShadow::Hashed, "a table without it hashes");
     }
 
-    /// A frame stages the window's texels only where the tier reads the deck baked (M6 Y4b, review r1): a tier that
-    /// hashes stages the 3,328 bytes before them (3,312 before Y4b) of the buffer's 11,520.
+    /// A frame stages the window's texels only where the tier reads the deck baked (M6 Y4b, a fix after its review):
+    /// a tier that hashes stages the 3,328 bytes before them (3,312 before Y4b) of the buffer's 11,520.
     #[test]
     fn only_a_baking_tier_stages_the_decks_texels() {
         let uniforms = ShadowUniforms::default();

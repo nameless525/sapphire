@@ -499,7 +499,7 @@ impl ZoneField {
     /// whose atlases are whole), so they load beside the tails rather than after them. Let go where the tier
     /// takes them from half the cook's side, and once every atlas is held whole (or its tail failed): the stage's
     /// texture levels ask for them with their own handles from the update that binds, and a level they give back
-    /// must be free to leave the server, or it would never arrive again (W16b's review, R2-1).
+    /// must be free to leave the server, or it would never arrive again (as W16b's review found).
     fn ask_atlas_levels(&mut self, server: &mut AssetServer) {
         if self.top != AtlasTop::Whole || self.atlases.is_empty() {
             self.atlas_levels.clear();

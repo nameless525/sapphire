@@ -355,7 +355,7 @@ impl Ambience {
             self.indoors_fade = LEAVING_FADE;
         }
         let weather = hearing.weather;
-        // A gust is a rise over the air's speed: in calm air there's nothing to rise (Y3's review, N5).
+        // A gust is a rise over the air's speed: in calm air there's nothing to rise (as Y3's review found).
         let gust = weather.gust * weather.wind_speed.clamp(0.0, 1.0);
         let number = |value: f32| ParameterValue::Number(if value.is_finite() { value } else { 0.0 });
         let mut parameters = base;

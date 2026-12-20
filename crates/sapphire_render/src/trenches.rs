@@ -470,8 +470,8 @@ mod tests {
         assert!((edge(1.5) - 0.5).abs() < 1e-4, "{}", edge(1.5));
     }
 
-    /// Review r2 R2-1: as snowfall fills a trench back, by the same units everywhere, its surface along the centre-line
-    /// never rises above the untouched snow's, from a fresh walk's press down to the last of it.
+    /// After its second review: as snowfall fills a trench back, by the same units everywhere, its surface along the
+    /// centre-line never rises above the untouched snow's, from a fresh walk's press down to the last of it.
     #[test]
     fn a_filling_trench_never_stands_above_the_snow() {
         let (texels, uniforms, bounds) = walked(0.0);
@@ -538,8 +538,8 @@ mod tests {
         assert!(marks.bounds(0.25)[0] < marks.bounds(0.25)[2]);
     }
 
-    /// Review r2 R2-2: a frame that ran keeps its box when a later frame that took no press (a held frame) is lost;
-    /// a frame lost itself gives its box back.
+    /// After its second review: a frame that ran keeps its box when a later frame that took no press (a held frame) is
+    /// lost; a frame lost itself gives its box back.
     #[test]
     fn a_held_frame_lost_keeps_the_frame_before_it() {
         let grid = SnowPressSettings { texels: 128, relief: 0 }.grid(&GrassTrailSettings::default());
@@ -568,8 +568,8 @@ mod tests {
         assert_eq!(marks.bounds(0.25), both, "and only once");
     }
 
-    /// Review r2 R2-3: in clear weather nothing fills a trench back, so boxes leave as the square moves off them: a long
-    /// walk keeps a bounded list, and bounds no wider than the square.
+    /// After its second review: in clear weather nothing fills a trench back, so boxes leave as the square moves off
+    /// them: a long walk keeps a bounded list, and bounds no wider than the square.
     #[test]
     fn a_long_walk_in_clear_weather_keeps_its_boxes_bounded() {
         let grid = SnowPressSettings { texels: 128, relief: 0 }.grid(&GrassTrailSettings::default());

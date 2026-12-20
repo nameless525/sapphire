@@ -805,10 +805,10 @@ impl WeatherSystem {
         self.plans = self.plans.wrapping_add(1);
     }
 
-    /// Starts the world's weather over where it stands (a game's run started over, Z3 area 15): the plan's state
-    /// shown at once on the next resolve and its shares re-warmed, as [`Self::set_plan`] with the document and plan
-    /// it holds does, an override and a tool's blend kept. Allocates nothing, so a restart inside a fixed step keeps
-    /// rule R6.
+    /// Starts the world's weather over where it stands (a game's run started over, after M6 Z3's review): the plan's
+    /// state shown at once on the next resolve and its shares re-warmed, as [`Self::set_plan`] with the document and
+    /// plan it holds does, an override and a tool's blend kept. Allocates nothing, so a restart inside a fixed step
+    /// keeps rule R6.
     pub fn start_over(&mut self) {
         self.world = None;
         self.snap = true;

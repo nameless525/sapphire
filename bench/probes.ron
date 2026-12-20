@@ -1453,7 +1453,7 @@
                 seen: [(row: "textured sprites", arm: Some("on"), least: 24, at: P95)],
             ),
             // W6: the rain's price (`--precipitation on|off`; off takes what falls, the drops, the characters' share
-            // and the prints' fill, and keeps the shelter), on every tier. Since Z3 area 15's fix both arms read the
+            // and the prints' fill, and keeps the shelter), on every tier. Since M6 Z3's fix both arms read the
             // shelter (the wet surfaces under the trees stay dry in either), so on less off prices the drops alone,
             // not the drops and the wet surfaces' shelter reads as before: exit test 11's phone line reads that.
             // `precipitation` walks the batch's `nature-rain` half lap under the nature plan's own rain, whose
@@ -2401,7 +2401,7 @@
             // W6's draw to the instruction, so the blizzard falls as W6's snow and the sandstorm draws nothing;
             // `sheets-off` (`--far-sheets off`, dev builds) is `all` without the sheets; the blizzard's `off`
             // (`--precipitation off`) draws nothing at all, and also turns off W9's snow on the characters (the shelter map
-            // stays, since Z3 area 15's fix), so the phones' blizzard figure is an upper bound on Y5's cost. Under
+            // stays, since M6 Z3's fix), so the phones' blizzard figure is an upper bound on Y5's cost. Under
             // temporal AA the drops and sheets draw in a pass of their own (`gpu precipitation`, the whole cost, read
             // in `all`; since M6 Y5c that takes `--after-resolve-passes split`, which both runs keep, since the
             // shipping frame shares the pass with the effects, the beams and froxel fog's composite, and the row

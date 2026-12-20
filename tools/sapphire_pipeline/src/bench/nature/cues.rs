@@ -54,8 +54,8 @@ pub const FENCE_SPAN: f32 = 2.5;
 /// How far under the ground's lowest under a ruin its foot stands, in metres, so no gap shows under its plinth.
 const RUIN_SINK: f32 = 0.1;
 
-/// How far a ruin is turned off its leg, in degrees (M6 W22b's review, N3): its end nearer the walk's approach swung
-/// away from the walk, so its face looks back up the leg and a walker coming down it sees the window or the gate
+/// How far a ruin is turned off its leg, in degrees (as M6 W22b's review asked): its end nearer the walk's approach
+/// swung away from the walk, so its face looks back up the leg and a walker coming down it sees the window or the gate
 /// rather than the wall's edge.
 const RUIN_FACING: f32 = 30.0;
 

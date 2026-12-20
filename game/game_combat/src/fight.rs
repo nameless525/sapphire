@@ -1124,7 +1124,7 @@ impl FightShow {
         self.followed_run = Some(run);
         if started_over {
             // The last run's prints, weather and characters' soaking and breath aren't this one's, though they're in
-            // the same zone (M6 V7, Z3's M1).
+            // the same zone (M6 V7, after M6 Z3's review).
             scene.start_run_over();
         }
         self.follow_slow_motion(scene, simulation);
@@ -1769,7 +1769,8 @@ impl FightShow {
     ) {
         let Some(cues) = &mut self.cues else { return };
         // The weather's lightning flashes over the whole frame under the cues' flash limiter, as one ordinary flash a
-        // strike, and under the flash threshold at reduced flashes (M6 Z3, the particles review's R2).
+        // strike, and under the flash threshold at reduced flashes (M6 Z3: the strike's flash had bypassed the
+        // limiter).
         let rule = ScreenRule { reduced: self.effect_scale.flash_swing < 1.0 };
         scene.rule_lightning(rule, |seconds| cues.admit_flash(seconds));
         if let Some(cutins) = &mut self.cutins {
@@ -2591,7 +2592,8 @@ impl SceneShow for FightShow {
         if let Some(cues) = &mut self.cues {
             cues.set_budget(vfx::budget(tier));
         }
-        // The zones a trip brings stream as the new tier's do, its proxies where it draws them (Z3 area 15's L2).
+        // The zones a trip brings stream as the new tier's do, its proxies where it draws them (M6 Z3; they kept the
+        // old tier's way).
         self.set_zone_streaming(streaming);
     }
 

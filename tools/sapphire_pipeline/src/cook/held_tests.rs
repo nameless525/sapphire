@@ -115,7 +115,7 @@ fn folding(name: &str) -> Tree {
     tree
 }
 
-/// Finding 1: a glTF's clips cook from one import, its buffers' bytes in it, and each clip's key hashes the buffers
+/// A glTF's clips cook from one import, its buffers' bytes in it, and each clip's key hashes the buffers
 /// as they stand.
 #[test]
 fn a_buffer_saved_between_two_clips_of_its_gltf_fails_the_cook() {
@@ -154,7 +154,7 @@ fn a_buffer_saved_between_two_clips_of_its_gltf_fails_the_cook() {
     cooks_as_uncached(&tree);
 }
 
-/// Finding 2: which cells have a shelter is planned from the weather's states, and the `.szone` that lists them is
+/// Which cells have a shelter is planned from the weather's states, and the `.szone` that lists them is
 /// keyed by the states' file.
 #[test]
 fn weather_states_saved_once_a_zone_is_planned_fail_the_cook() {
@@ -175,7 +175,7 @@ fn weather_states_saved_once_a_zone_is_planned_fail_the_cook() {
     }
 }
 
-/// Finding 3: a far proxy draws each instance through its assembly's sidecar, so swapping two slots' materials, which
+/// A far proxy draws each instance through its assembly's sidecar, so swapping two slots' materials, which
 /// leaves the palette, the document and its pieces as they were, recooks it.
 #[test]
 fn swapping_an_instanced_assemblys_materials_recooks_its_proxy() {
@@ -219,7 +219,7 @@ fn bind_lamp(tree: &Tree, bindings: [(&str, AssetId); 2]) {
     tree.sidecar(&path, LAMP, meta.importer);
 }
 
-/// Finding 4: an impostor atlas's level names its texture, whose ID is its document's, so a copy of the document
+/// An impostor atlas's level names its texture, whose ID is its document's, so a copy of the document
 /// doesn't take the first's levels.
 #[test]
 fn a_copied_foliage_documents_impostor_levels_name_their_own_textures() {
@@ -280,7 +280,7 @@ fn a_copied_zones_szone_names_its_own_parts() {
     }
 }
 
-/// Finding 5a: a material folds its control map's source, and its key holds the map as cooked.
+/// A material folds its control map's source, and its key holds the map as cooked.
 #[test]
 fn a_control_map_saved_once_it_has_cooked_fails_its_material() {
     let tree = folding("held-control-map");
@@ -307,7 +307,7 @@ fn stone(base_color: [f32; 4]) -> String {
     sapphire_serialize::to_ron(&stone).unwrap()
 }
 
-/// Finding 5b: a bake reads its meshes' materials' documents and colour maps for itself, and its key holds them as
+/// A bake reads its meshes' materials' documents and colour maps for itself, and its key holds them as
 /// cooked.
 #[test]
 fn a_material_or_its_map_saved_once_it_has_cooked_fails_a_bake_that_reads_it() {
@@ -324,7 +324,7 @@ fn a_material_or_its_map_saved_once_it_has_cooked_fails_a_bake_that_reads_it() {
     assert!(tree.cook().assets.iter().any(|asset| asset.id == GRID));
 }
 
-/// Finding 5c: what a cut drops of a character's joints is asked of its own source, long after it has cooked.
+/// What a cut drops of a character's joints is asked of its own source, long after it has cooked.
 #[test]
 fn a_character_saved_once_it_has_cooked_fails_a_variant_held_to_its_joints() {
     let tree = Tree::new("held-joint-cap");
@@ -344,7 +344,7 @@ fn a_character_saved_once_it_has_cooked_fails_a_variant_held_to_its_joints() {
     cooks_as_uncached(&tree);
 }
 
-/// Finding 5d: a foliage kind's palette is resolved against its model's materials' documents.
+/// A foliage kind's palette is resolved against its model's materials' documents.
 #[test]
 fn a_material_saved_once_it_has_cooked_fails_the_foliage_that_names_its_palette() {
     use crate::bench::asset_id;
@@ -396,7 +396,7 @@ fn a_material_saved_once_it_has_cooked_fails_the_foliage_that_names_its_palette(
     cooks_as_uncached(&tree);
 }
 
-/// Finding 5e: the audit keeps what it finds under the cook's keys, so what it reads must be what the cook read.
+/// The audit keeps what it finds under the cook's keys, so what it reads must be what the cook read.
 #[test]
 fn a_source_saved_between_a_cook_and_its_audit_leaves_no_record() {
     let tree = folding("held-audit");
@@ -434,7 +434,7 @@ fn a_source_saved_between_a_cook_and_its_audit_leaves_no_record() {
     }
 }
 
-/// Finding 6: a proxy is made of the assembly importer's triangles, as its cell is.
+/// A proxy is made of the assembly importer's triangles, as its cell is.
 #[test]
 fn a_proxys_stage_carries_the_assembly_importers_version() {
     let carried = zone::proxy::PROXY_IMPORTER.version & ((1 << 28) - 1);
@@ -522,7 +522,7 @@ fn bumped(stage: Stage) -> Stage {
     Stage { version: stage.version + 1, ..stage }
 }
 
-/// Finding 7: a palette's key holds each stage that reads its maps, and a bump to any of them moves it.
+/// A palette's key holds each stage that reads its maps, and a bump to any of them moves it.
 #[test]
 fn a_bump_to_a_stage_that_reads_a_palettes_maps_moves_its_key() {
     let stages = [procedural::IMPORTER, image::IMPORTER, texture::COOKER];

@@ -700,9 +700,9 @@ pub struct Effect {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decals: Vec<DecalLayerDesc>,
     /// Whether a zone's placement of it draws its stateless emitters thinned on Mobile-Low however near (M6 N16,
-    /// Z3's R5): a ground mist whose row asks fewer sheets there, which the tier's thin line alone leaves whole
-    /// within reach. Off unless written, and left out of a document where it's off, so a library without it writes
-    /// as it did.
+    /// after M6 Z3's review): a ground mist whose row asks fewer sheets there, which the tier's thin line alone leaves
+    /// whole within reach. Off unless written, and left out of a document where it's off, so a library without it
+    /// writes as it did.
     #[serde(default, skip_serializing_if = "is_no")]
     pub thinned_on_mobile_low: bool,
 }

@@ -672,7 +672,7 @@ pub struct Cliff {
 
 /// How far down the river the cliff's step falls from its shelf to the land below, in metres, from the step's line
 /// ([`cliff_step`]). Over the river that line is the lip's, so the upper reach stands on its bed to the brink and
-/// none of it hangs over air (Z3's routed S1: the step stood 2 m upstream before, leaving the reach's last 2 m over
+/// none of it hangs over air (M6 Z3: the step stood 2 m upstream before, leaving the reach's last 2 m over
 /// a hollow 4 m high that the simulation read as the reach's water). The step falls past the lip faster than the
 /// sheet does, on the desktops' 1 m samples and the phones' 2 m, so no ground crosses its surface
 /// (`the_falls_reach_stands_on_its_bed_to_the_lip_and_its_sheet_clears_the_step`).
@@ -1199,7 +1199,7 @@ mod tests {
         assert!(height(pool) < bed - pool_depth * 0.5, "the pool at {} m, the bed at {bed} m", height(pool));
     }
 
-    /// The falls' reach on its bed and its sheet clear of the step (Z3's routed S1), on the ground as the cooks hold
+    /// The falls' reach on its bed and its sheet clear of the step (M6 Z3), on the ground as the cooks hold
     /// it: the simulation's field (the desktops' 1 m samples) and the phones' drawn tiles (every second sample).
     ///
     /// - **The reach holds its bed to the lip:** over its last 2 m, where the step once left a hollow 4 m high under

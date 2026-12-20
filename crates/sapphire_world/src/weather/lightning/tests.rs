@@ -243,10 +243,10 @@ fn the_flash_keys_the_sky_clouds_ambient_and_the_characters_key() {
     assert_eq!(flash_look().keys().len(), 1, "the same at every hour");
 }
 
-/// Under a stage's rule (M6 Z3, the particles review's R2): a strike waits for the flash limiter, held under the
-/// flash threshold over the whole frame until it's taken; one let through shows whole, one held stays a single
-/// swell under it, and at reduced flashes every one does. The clouds over where it fell take the same swell while
-/// it's held, as high as a shown strike's two strokes, and a stage that stops ruling shows every strike whole.
+/// Under a stage's rule (M6 Z3, as the strike's flash had bypassed the limiter): a strike waits for the flash limiter,
+/// held under the flash threshold over the whole frame until it's taken; one let through shows whole, one held stays a
+/// single swell under it, and at reduced flashes every one does. The clouds over where it fell take the same swell
+/// while it's held, as high as a shown strike's two strokes, and a stage that stops ruling shows every strike whole.
 #[test]
 fn the_flash_limiter_rules_a_strikes_flash_over_the_whole_frame() {
     // Between two frames, so the frame it falls on shows its flash.

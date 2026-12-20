@@ -2426,7 +2426,7 @@ mod tests {
         assert!(parts[STRANDS..STRANDS + 12].contains(&false), "some strand holds this tick");
     }
 
-    /// The entry's window on a fractional tick (M6 J1b review 3): an entry drawn at 100.6 and a frame at
+    /// The entry's window on a fractional tick (a fix after M6 J1b's review): an entry drawn at 100.6 and a frame at
     /// 101.4 (a span of 0.8) reach the interval's next tick, and the window takes every strand lying in on
     /// that frame, not only on a whole tick past the entry.
     #[test]
@@ -2453,7 +2453,7 @@ mod tests {
         }
     }
 
-    /// A window solve whose one turn a direction meets an arm on the far side (M6 J1b review 4): three
+    /// A window solve whose one turn a direction meets an arm on the far side (a fix after M6 J1b's review): three
     /// arms across the twelve strands, one through them and one each side of where a turn of `wanted` puts
     /// them. The window's solves still end clear, by the halving between the release and the best turn,
     /// where the tick's own two cut searches leave theirs a hair in.
@@ -2787,7 +2787,7 @@ mod tests {
         }
 
         // An entry begun at 4 kept as the interval shortens to 2 (Desktop-High's band, the camera closing
-        // inside 12 m, M6 J1b review 8): it starves by its own length, so the strands on its later ticks
+        // inside 12 m, a fix after M6 J1b's review): it starves by its own length, so the strands on its later ticks
         // still come on them, never all at once on the fourth.
         let (pose, mut clearance) = twelve_strands();
         clearance.reset();

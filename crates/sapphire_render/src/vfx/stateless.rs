@@ -860,12 +860,12 @@ impl StatelessMain<'_> {
 }
 
 /// The frame's slot plan (M6 N8b): sorts `order` (each drawable instance's distance from the camera and its index)
-/// combat's first, then the world's own (from index `appended`, where its instances start, Z3's R3: the world's
-/// wrapping motes stand at the camera, and would take the cap before combat's bursts), each nearest first, ties by
-/// index, and gives each in turn its `slots` while the tier's `cap` lasts, the one that crosses it its first slots
+/// combat's first, then the world's own (from index `appended`, where its instances start, after M6 Z3's review: the
+/// world's wrapping motes stand at the camera, and would take the cap before combat's bursts), each nearest first, ties
+/// by index, and gives each in turn its `slots` while the tier's `cap` lasts, the one that crosses it its first slots
 /// alone, and none past [`MAX_DRAWN_INSTANCES`]. `taken` gets each drawn instance's index and slots, in that order.
-/// Returns the instances and the slots left out. Allocates nothing once `taken` has held as many (the sort is
-/// unstable, so it never allocates).
+/// Returns the instances and the slots left out. Allocates nothing once `taken` has held as many (the sort is unstable,
+/// so it never allocates).
 fn plan_slots(
     order: &mut [(f32, u32)],
     appended: u32,
@@ -958,9 +958,9 @@ mod tests {
         assert_eq!(taken, [(2, 20), (1, 10), (3, 15)]);
     }
 
-    /// Z3's R3: a filled cap keeps combat's instances. The world's motes at the camera (0 m, index 1, the world's
-    /// from index 1) and combat's burst 6 m off (index 0), under a cap that holds one: combat's draws; with one world
-    /// (none appended), the nearest does.
+    /// After M6 Z3's review: a filled cap keeps combat's instances. The world's motes at the camera (0 m, index 1, the
+    /// world's from index 1) and combat's burst 6 m off (index 0), under a cap that holds one: combat's draws; with one
+    /// world (none appended), the nearest does.
     #[test]
     fn a_filled_cap_keeps_combats_instances() {
         let plan = |appended: u32| {

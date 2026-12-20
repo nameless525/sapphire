@@ -1684,8 +1684,8 @@ impl Scene {
     }
 
     /// Brings zone `target` in over frames, while what's on stage stays: see the [module docs](self). Asking
-    /// for one on its way changes nothing but how it streams, which a tier change since may have changed (Z3 area
-    /// 15's fixes: its streamer is built again under `settings`), and asking for one that failed tries it again.
+    /// for one on its way changes nothing but how it streams, which a tier change since may have changed (after M6 Z3's
+    /// review: its streamer is built again under `settings`), and asking for one that failed tries it again.
     pub fn prefetch_zone(&mut self, target: ZoneTarget, settings: StreamSettings) {
         let same = self.next_zones.iter().position(|next| next.target.zone == target.zone);
         if let Some(at) = same {

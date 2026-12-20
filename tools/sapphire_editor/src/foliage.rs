@@ -475,9 +475,9 @@ pub fn stroke(
         return Err(format!("`{kind}` isn't one of the document's kinds"));
     }
     let path = documents.path(foliage).ok_or("the foliage document has no file")?.to_owned();
-    // A slot of a kind the document no longer has is free to claim (review item 10).
+    // A slot of a kind the document no longer has is free to claim (a fix after its review).
     let keys: Vec<u64> = read.kinds.iter().map(|kind| edit::kind_key(&kind.name)).collect();
-    // The tiles it would make, counted before any is written (round 2 review item 8).
+    // The tiles it would make, counted before any is written (a fix after its second review).
     let mut new = 0;
     for cell in stroke.cells(grid) {
         if read.stroke_tile(cell).is_some() {

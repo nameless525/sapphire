@@ -77,7 +77,7 @@ impl Taking {
     }
 
     /// What it shows was drawn another way: neither a frame that ran nor one still in flight wrote this hold's
-    /// picture (F7-R1: a tier change between a take and its settle would otherwise keep the old tier's).
+    /// picture (as F7's review found: a tier change between a take and its settle would otherwise keep the old tier's).
     fn retake(&mut self) {
         *self = Self::default();
     }
@@ -115,7 +115,7 @@ pub(crate) struct Hold {
 impl Hold {
     /// The frame just prepared: whether its packet `asks` to hold, and whether it can (`wants`). A packet that
     /// stops asking lets the picture go; one that asks of a frame that can't hold (an inset redrawing as a drag
-    /// turns it, a debug view) keeps the texture and takes the picture again once it can (F7-R7).
+    /// turns it, a debug view) keeps the texture and takes the picture again once it can (a fix after F7's review).
     pub(crate) fn follow(&mut self, asks: bool, wants: bool) {
         let wants = asks && wants;
         if !asks {
@@ -264,7 +264,8 @@ mod tests {
     }
 
     /// A take frame's picture is the hold's once that frame is known to have run; a retake between the two
-    /// (a tier change landing after the take) leaves it the hold's never, nor one that didn't run (F7-R1).
+    /// (a tier change landing after the take) leaves it the hold's never, nor one that didn't run (a fix after F7's
+    /// review).
     #[test]
     fn a_picture_is_the_holds_once_its_frame_ran_and_nothing_retook_it() {
         let mut taking = Taking::default();

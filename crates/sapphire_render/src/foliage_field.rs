@@ -1265,7 +1265,8 @@ struct FieldLists {
     /// group past the cut stays past it while it still competes: [`Self::group_listed`] ranks them after every
     /// other level group, and one comes back only with room for it twice, even on a frame that would fit. They
     /// belong to the view and the tier's cap they were made under, so a camera cut, new kinds or a change of
-    /// `fit_under` (the cap and level distances they were made under) forgets them (the review's R10).
+    /// `fit_under` (the cap and level distances they were made under) forgets them (they held an unrelated view's trees
+    /// as impostors).
     fit_last: Vec<(u32, u8)>,
     fit_under: (u32, [u32; LEVELS - 1]),
     runs: Vec<Run>,

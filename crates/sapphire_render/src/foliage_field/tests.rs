@@ -1118,9 +1118,9 @@ fn a_far_forest_under_a_full_cap_keeps_its_horizon() {
     // The joining chunk keeps its level for its hysteresis and casts it: only its main-view draw joined.
     assert_eq!((cell.chunks[3].held, cell.chunks[3].cast), (Some(2), Some(2)));
 
-    // A cap with room for every draw: the cut's memory was made under the old cap, so it's forgotten (the review's
-    // R10), the tree's level 2 draws as its mesh again, and nothing joins. (On a still frame under the same cap
-    // it would stay joined until it had room twice: `the_cut_holds_a_tree_past_it_while_it_still_competes`.)
+    // A cap with room for every draw: the cut's memory was made under the old cap, so it's forgotten (it had outlived a
+    // cap's change), the tree's level 2 draws as its mesh again, and nothing joins. (On a still frame under the same
+    // cap it would stay joined until it had room twice: `the_cut_holds_a_tree_past_it_while_it_still_competes`.)
     cull(&mut lists, &frame(&camera(), FieldSettings { max_draws: 6, ..settings }));
     assert_eq!(main(&lists)[3..], [(None, 2, 3), (None, 2, 4), (Some(3), 3, 5)]);
     assert_eq!((lists.stats.draws_over_cap, lists.stats.cap_impostors), (0, 0));
@@ -1131,7 +1131,7 @@ fn a_far_forest_under_a_full_cap_keeps_its_horizon() {
     assert_eq!((lists.stats.impostors, lists.stats.draws_over_cap), (0, 2));
 }
 
-/// A camera cut forgets the cap's cut (M6 G2f, the review's R10): the groups it joined belong to the view before,
+/// A camera cut forgets the cap's cut (M6 G2f, a fix after its review): the groups it joined belong to the view before,
 /// so a teleport, a cutscene's cut or a tier change into a view that fits exactly draws its trees as their meshes
 /// rather than holding an unrelated view's joined groups as impostors for as long as it stays that full.
 #[test]

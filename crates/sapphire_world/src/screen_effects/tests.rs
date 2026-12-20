@@ -952,7 +952,8 @@ fn a_blow_taken_changes_a_corner_field_by_a_flash_at_most_and_none_with_flashes_
 
         let mut effects = PostEffects::NONE;
         preset.layers[0].effect.blend_over(&mut effects, 1.0, 0);
-        // At full, with flashes reduced, and held by the flashes' limiter, drawn at `UNDER_FLASH_TINT` (Z3's R1).
+        // At full, with flashes reduced, and held by the flashes' limiter, drawn at `UNDER_FLASH_TINT` (after M6 Z3's
+        // review).
         for (reduced, under) in [(false, false), (true, false), (false, true)] {
             let reduce = EffectScale { flash_swing: EffectScale::SAFE_FLASH_SWING, motion: 1.0 };
             let mut effects = if reduced { effects.scaled(reduce) } else { effects };

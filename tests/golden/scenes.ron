@@ -5627,11 +5627,11 @@
                        "storm", "--precipitation", "off", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 39.2, warp: 218.1),
             ),
-            // The probe grid under the storm (M6 Z3, the area 12 read's F2): the nature zone's clearing, where its grid
-            // and the fight stand, at noon under a settled storm with the grid and the reflection probes on, its rain
-            // pinned off, looking down over the character across the meadow to the trees. The grid's bounce and the
-            // probes' baked scene take the storm's share of the key light, as the key does, so the shade reads no
-            // brighter than the lit ground.
+            // The probe grid under the storm (M6 Z3, from its review of the world's look): the nature zone's clearing,
+            // where its grid and the fight stand, at noon under a settled storm with the grid and the reflection probes
+            // on, its rain pinned off, looking down over the character across the meadow to the trees. The grid's
+            // bounce and the probes' baked scene take the storm's share of the key light, as the key does, so the shade
+            // reads no brighter than the lit ground.
             (
                 name: "probe-grid-storm-clearing",
                 ticks: 90,
@@ -5640,7 +5640,7 @@
                        "--weather-state", "storm", "--precipitation", "off", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 42.7, warp: 179.8),
             ),
-            // The same on Mobile-High (the fix's review's N2), whose grid relights in slices at its own rate.
+            // The same on Mobile-High (added after the fix's review), whose grid relights in slices at its own rate.
             (
                 name: "probe-grid-storm-clearing-mobile-high",
                 ticks: 90,

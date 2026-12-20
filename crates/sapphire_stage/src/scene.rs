@@ -1469,15 +1469,15 @@ impl Scene {
         self.follow_wader(id, feet, surface);
     }
 
-    /// The floor the water twin reads under its bodies' surfaces for the camera (Z3's F1): the ground the stage
-    /// stands on, which its floaters stop at too, or none. The frame's packet reads the same, by hand.
+    /// The floor the water twin reads under its bodies' surfaces for the camera (after M6 Z3's review): the ground the
+    /// stage stands on, which its floaters stop at too, or none. The frame's packet reads the same, by hand.
     #[cfg(all(test, feature = "dev"))]
     pub(crate) fn water_floor(&self) -> GroundFloor<'_> {
         GroundFloor(self.floaters.collisions.ground().map(|ground| &**ground))
     }
 
     /// Whether one of the stage's bodies holds `at` (in the world; the zone's own place is `at` and its stand) as
-    /// open water, not ice (Z3's F2), and the stage draws its water.
+    /// open water, not ice (after M6 Z3's review), and the stage draws its water.
     pub(crate) fn draws_water_at(&self, at: Vec3) -> bool {
         if !self.wakes.water_drawn {
             return false;
@@ -2318,10 +2318,10 @@ impl Scene {
     /// IK for the character, with `pose` a pose of it, casting in `ground`, looking at `look` for a
     /// character standing at its height: what [`Self::start_ik`] does, for a stage with a ground of its
     /// own. Give it to what plays the character. The floaters stop at `ground` from here and the water twin's floor
-    /// is it, as [`Self::stand_on`] gives them (Z3's S3: a fight stood in its first zone hands its ground here
-    /// alone), and both read it in the zone's space: hand it the zone's statics there, or a ground where the stage
-    /// has no water or floaters. [`Self::start_ik`]'s rig is at the stage's origin, so in a zone stood elsewhere
-    /// with water it would be wrong there; the look-dev town has neither.
+    /// is it, as [`Self::stand_on`] gives them (after M6 Z3's review: a fight stood in its first zone hands its ground
+    /// here alone), and both read it in the zone's space: hand it the zone's statics there, or a ground where the stage
+    /// has no water or floaters. [`Self::start_ik`]'s rig is at the stage's origin, so in a zone stood elsewhere with
+    /// water it would be wrong there; the look-dev town has neither.
     pub fn ik_on(
         &mut self,
         ground: Arc<PhysicsWorld>,
@@ -3812,13 +3812,13 @@ impl Scene {
         self.lightning.strike(strike);
     }
 
-    /// Rules the weather's lightning's flash over the whole frame by a fight's flash limiter (M6 Z3, the particles
-    /// review's R2; [`Lightning::set_screen_rule`]), for a stage to call each frame its fight's cues play: `rule` for
+    /// Rules the weather's lightning's flash over the whole frame by a fight's flash limiter (M6 Z3, as the flash had
+    /// bypassed it; [`Lightning::set_screen_rule`]), for a stage to call each frame its fight's cues play: `rule` for
     /// the next frame's strikes, and `admit` asked of each strike waiting whether its flash, stroke and return stroke
-    /// together ([`FLASH_SECONDS`] long), may show as one ordinary flash. One it holds, and every one under a rule
-    /// at reduced flashes, still lights the clouds as one swell, its flash over the frame drawn under the flash
-    /// threshold. At reduced flashes nothing is asked: a strike drawn under the threshold takes none of the
-    /// limiter's room from the fight's own flashes (M6 Z3, the weather fixes' review S1).
+    /// together ([`FLASH_SECONDS`] long), may show as one ordinary flash. One it holds, and every one under a rule at
+    /// reduced flashes, still lights the clouds as one swell, its flash over the frame drawn under the flash threshold.
+    /// At reduced flashes nothing is asked: a strike drawn under the threshold takes none of the limiter's room from
+    /// the fight's own flashes (M6 Z3, a fix after its weather fixes' review).
     pub fn rule_lightning(&mut self, rule: ScreenRule, mut admit: impl FnMut(f32) -> bool) {
         if rule.reduced {
             self.lightning.set_screen_rule(rule);
@@ -3923,7 +3923,7 @@ impl Scene {
     /// dust), or none (`--precipitation off`, M6 W6 and Y5): off, the frame carries no layer and declares no
     /// pipeline, and nothing falls on the characters or fills a footprint. The zone's shelter still reaches the
     /// frame, for the wet surfaces, the cover and the characters' weather that read it beside the drops: off takes
-    /// the drops, not the roofs (Z3 area 15's L1).
+    /// the drops, not the roofs (M6 Z3: off had taken the roofs too).
     pub fn set_precipitation(&mut self, on: bool) {
         self.precipitation_on = on;
     }
@@ -3941,10 +3941,10 @@ impl Scene {
         self.footprints.offer(footfall);
     }
 
-    /// Lets the last run go as a game's run starts over in the same zone (M6 V7, Z3's M1), whose ground is the same
-    /// but whose steps and story aren't: every print; the characters' soaking, frost and breath; the storm's flashes
-    /// and thunders on their way; and the weather, which arrives in the plan laid as a load's does, snapped and its
-    /// shares re-warmed ([`WeatherSystem::start_over`]), the new run's flags laying its beat, or none, before that
+    /// Lets the last run go as a game's run starts over in the same zone (M6 V7, after M6 Z3's review), whose ground is
+    /// the same but whose steps and story aren't: every print; the characters' soaking, frost and breath; the storm's
+    /// flashes and thunders on their way; and the weather, which arrives in the plan laid as a load's does, snapped and
+    /// its shares re-warmed ([`WeatherSystem::start_over`]), the new run's flags laying its beat, or none, before that
     /// resolve ([`Self::follow_flags`]), so the new run's first frame is a freshly stood stage's. A zone's look taken
     /// or its close clears the prints and lays its plan on its own. Allocates nothing: the sandbox's restarts reach it
     /// inside a fixed step (rule R6).
@@ -4460,7 +4460,7 @@ impl Scene {
             packet.still_water = still_water;
             water_twin.follow(packet.sea, water_twin.limit(), water_twin.sea_limit());
             // The water the camera is in (M6 W4): the twin's surface over the eye's column at this share, on the
-            // shaders' clock, in the world, with the floor of the ground the stage stands on (Z3's F1).
+            // shaders' clock, in the world, with the floor of the ground the stage stands on (after M6 Z3's review).
             let seconds = shader_time(packet.time_seconds);
             packet.underwater =
                 water_twin.under(eye + zone_stand, seconds, water_floor).map(|under| Underwater {
@@ -4532,7 +4532,7 @@ impl Scene {
                 packet.sky_layers.moon_phase = MoonPhase::FULL;
             }
             // The shelter about the eye (M6 W6), whatever falls: the wet surfaces (W7), the cover (V5), foliage's
-            // snow (G4) and water's rings (H6) read it too (Z3 area 15's L1).
+            // snow (G4) and water's rings (H6) read it too (M6 Z3: it had gone with the drops).
             packet.precipitation.shelter = shelter;
             // What falls (M6 W6): the weather's layers as resolved, and how much the rain rings puddles (M6 W7),
             // none with them off.
@@ -5268,8 +5268,9 @@ mod tests {
         assert_eq!(scene.declared_pipelines(&()), bare, "none with the shedding off");
     }
 
-    /// Ice (M6 V6) takes no marks (Z3's F2): a diver's strokes and surfacing under a frozen pond, a swimmer
-    /// followed over it and a body standing on it ring nothing and splash nothing, where the same pond thawed does.
+    /// Ice (M6 V6) takes no marks (after M6 Z3's review): a diver's strokes and surfacing under a frozen pond, a
+    /// swimmer followed over it and a body standing on it ring nothing and splash nothing, where the same pond thawed
+    /// does.
     #[test]
     fn nothing_rings_or_splashes_on_ice() {
         use crate::wakes::WaterMark;
@@ -8645,7 +8646,7 @@ mod tests {
     /// The fight's path into the pool (M6 V7): a foot's contact on ground that takes a print, offered, is a stamp
     /// in the next packet, where the foot landed, turned its way and shaded by the print; one on ground with no
     /// print is none; and while nothing may print (`Scene::may_print`: no zone whose ground takes one, or
-    /// `--footprints off`), none is drawn (review r3 N3).
+    /// `--footprints off`), none is drawn (a fix after its third review).
     #[test]
     fn a_foot_contact_offered_is_a_stamp_in_the_next_packet() {
         let mut scene = scene();
@@ -8671,8 +8672,8 @@ mod tests {
         assert!(Footfall::on(None, at, 0.0, Vec3::Y).is_none(), "nor ground no row names");
     }
 
-    /// A zone's look taken (a trip, an arrival, a stand) clears the last zone's prints (M6 V7, review S1): they lay
-    /// on its ground.
+    /// A zone's look taken (a trip, an arrival, a stand) clears the last zone's prints (M6 V7, a fix after its review):
+    /// they lay on its ground.
     #[test]
     fn a_zones_look_taken_clears_the_last_zones_prints() {
         let mut scene = scene();

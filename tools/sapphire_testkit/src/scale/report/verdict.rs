@@ -382,7 +382,7 @@ fn short(why: &[String]) -> String {
 
 /// Whether an exit test's verdict here reads `run`'s arm called `arm` (`""` for a run with none) and fails its
 /// unexercised rows, so the run's own note says them without failing again (M6 Z3). It mirrors what [`section`]
-/// and [`judge`] leave out, which the note fails instead (M6 Z3's review, R13): a package's pair, a device's walk,
+/// and [`judge`] leave out, which the note fails instead (after M6 Z3's review): a package's pair, a device's walk,
 /// a stand-in (read beside, judged on nothing), an exit test judged elsewhere, and the crowd's off arm under exit
 /// test 6.
 pub(super) fn judges(run: &Run, arm: &str) -> bool {

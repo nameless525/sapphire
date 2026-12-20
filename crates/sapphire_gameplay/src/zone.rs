@@ -1293,7 +1293,7 @@ mod terrain_tests {
         sim.actor(actor).expect("alive").position
     }
 
-    /// M6 W14d (the r3 review's findings 1 to 3): after a raise, everything placed at the cook's height on the cell
+    /// M6 W14d (a fix after its third review): after a raise, everything placed at the cook's height on the cell
     /// stands on the raised ground, through the one placement path: a spawn (a wave's, a restart's cast), a teleport
     /// (a checkpoint's return) and a zone's entry all place there. A raise of 3 m, past any capsule's height, too;
     /// a place on the other cell, which no edit reached, keeps the cook's height, and one under the cooked ground (a
@@ -1328,7 +1328,7 @@ mod terrain_tests {
         assert!((feet(&sim, spawned).y - new).abs() < 0.01, "and it stands there: {}", feet(&sim, spawned));
     }
 
-    /// M6 W14d (the r4 review's findings 1 and 2): a cell edited twice keeps its cooked field from before the
+    /// M6 W14d (a fix after its fourth review): a cell edited twice keeps its cooked field from before the
     /// first edit, so a spawn at the cooked height after a 1 m raise and then a 3 m one stands on the 3 m ground;
     /// and a cell dug 3 m stands a spawn at the cooked height on the dug ground, not in the air over it.
     #[test]
@@ -1358,7 +1358,7 @@ mod terrain_tests {
         assert_eq!(feet(&sim, spawned).y, low, "on the dug ground, not in the air over it");
     }
 
-    /// M6 W14d (the r3 review's finding 4): a glider the raise swallowed is lifted onto it with its glide ended, as
+    /// M6 W14d (a fix after its third review): a glider the raise swallowed is lifted onto it with its glide ended, as
     /// a landing ends it, not left gliding on the ground.
     #[test]
     fn a_lift_ends_a_glide() {

@@ -516,8 +516,8 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
     match LoadLimits::read(inputs.logs) {
         Some(limits) => {
             let each: Vec<String> = limits.limits.iter().map(limits::Limit::describe).collect();
-            // A limit whose sitting ended over what a build reads may have come from a busy machine (M6 Z3's
-            // review, R15): it would pass the busy rounds it is meant to void.
+            // A limit whose sitting ended over what a build reads may have come from a busy machine (after M6
+            // Z3's review): it would pass the busy rounds it is meant to void.
             for limit in limits.limits.iter().filter(|limit| limit.suspect(manifest)) {
                 let why = format!(
                     "load limit {} is suspect: its highest end is over {}, what a build reads; move sitting {} to \
@@ -885,7 +885,7 @@ fn section(
     }
 }
 
-/// The units voided twice by their end alone, a line each (M6 Z3's review, S9): the round in the folder and the
+/// The units voided twice by their end alone, a line each (after M6 Z3's review): the round in the folder and the
 /// one moved to `void/` both started within their bound and ended over their kind's limit, so the limit is low for
 /// the unit, not the machine busy, and running it again would loop. Each says to calibrate with it.
 fn void_twice_by_its_end(
@@ -3308,7 +3308,7 @@ mod tests {
         assert!(out.contains("`lights` at p50 ≥ 100 (the manifest's)"), "{out}");
     }
 
-    /// The rows a unit must exercise fail where no verdict reads them (M6 Z3's review, R13): the trip stands in for
+    /// The rows a unit must exercise fail where no verdict reads them (after M6 Z3's review): the trip stands in for
     /// a trip to another zone, and `judge` returns before its rows, so its own note fails them.
     #[test]
     fn a_stand_ins_unexercised_rows_fail_in_its_note() {
@@ -3329,7 +3329,7 @@ mod tests {
         assert!(failures.is_empty() && out.contains("its subject didn't draw"), "{failures:?}");
     }
 
-    /// The crowd's off arm is read against its on arm and judged on nothing by exit test 6 (M6 Z3's review, R13), so
+    /// The crowd's off arm is read against its on arm and judged on nothing by exit test 6 (after M6 Z3's review), so
     /// `crowd-hold`'s off arm, which serves nothing else, fails its unexercised rows in its own note; its on arm,
     /// and `crowd-tour`'s off arm (exit test 5 reads it), fail in their verdicts.
     #[test]
@@ -3362,7 +3362,7 @@ mod tests {
         }
     }
 
-    /// A `seen` with no arm judges each arm against its own floor, never the busiest arm's (M6 Z3's review, R11):
+    /// A `seen` with no arm judges each arm against its own floor, never the busiest arm's (after M6 Z3's review):
     /// `hold-under-menus` on Mobile-Low draws 8 and 7 interface draws under one menu and 20 and 19 under three, all
     /// above its least of 3, and half of 20 would fail the one-menu arms.
     #[test]
@@ -3402,7 +3402,7 @@ mod tests {
         assert!(missed.len() == 1 && missed[0].starts_with("three-on r2 read 4 of `ui draws`"), "{missed:?}");
     }
 
-    /// Arms that differ by design pass at their own counts (M6 Z3's review, R11): a pair whose `off` arm draws a
+    /// Arms that differ by design pass at their own counts (after M6 Z3's review): a pair whose `off` arm draws a
     /// tenth of its `on` arm's lights, both well above the least, is seen in both.
     #[test]
     fn arms_that_differ_by_design_each_pass_their_own_floor() {
@@ -3601,7 +3601,7 @@ mod tests {
     /// A machine that got busy as a round ran voids it, its CPU rows too (M6 Z3), once the window is calibrated
     /// (`load-limits.ron` in the batch's folder): an end over its kind's limit voids its round, and so does the
     /// start of a unit after its sitting's first, held to that limit and not to 8, since it starts as the one before
-    /// ended (M6 Z3's review, R12). With no file an end over 8 is only said, and every start is held to 8.
+    /// ended (after M6 Z3's review). With no file an end over 8 is only said, and every start is held to 8.
     #[test]
     fn a_round_a_busy_machine_ended_is_void() {
         let folder = std::env::temp_dir().join(format!("testkit_busy_round_{}", std::process::id()));
@@ -3684,9 +3684,9 @@ mod tests {
         assert!(note.contains("**void, the machine busy:** r1 at 13.5"), "{note}");
     }
 
-    /// A suspect limit fails the report, which prints each limit with its highest end and sitting (M6 Z3's review,
-    /// R15); a unit voided twice by its end alone, its start within bound, is named with how to calibrate with it
-    /// rather than running it again (S9).
+    /// A suspect limit fails the report, which prints each limit with its highest end and sitting (after M6 Z3's
+    /// review); a unit voided twice by its end alone, its start within bound, is named with how to calibrate with it
+    /// rather than running it again (both after that review).
     #[test]
     fn a_suspect_limit_and_a_unit_voided_twice_by_its_end_fail_the_report() {
         let folder = std::env::temp_dir().join(format!("testkit_suspect_limit_{}", std::process::id()));

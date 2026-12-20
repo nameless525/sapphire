@@ -698,7 +698,8 @@ impl Collisions {
         self.stamp = self.stamp.wrapping_add(1);
     }
 
-    /// The ground that stops a floater, which the water twin's camera reads its bodies' floors in too (Z3's F1).
+    /// The ground that stops a floater, which the water twin's camera reads its bodies' floors in too (after M6 Z3's
+    /// review).
     pub(crate) fn ground(&self) -> Option<&Arc<PhysicsWorld>> {
         self.ground.as_ref()
     }
@@ -1032,8 +1033,8 @@ mod tests {
         assert!((MAX_SLOPE - MAX_TILT_DEGREES.to_radians().tan()).abs() < 1e-6);
     }
 
-    /// A floater on ice (M6 V6) keeps its placed transform in a storm (Z3's F2): the ice is flat and still, so it
-    /// neither bobs, tilts nor drifts, small or large, tethered or not.
+    /// A floater on ice (M6 V6) keeps its placed transform in a storm (after M6 Z3's review): the ice is flat and
+    /// still, so it neither bobs, tilts nor drifts, small or large, tethered or not.
     #[test]
     fn a_floater_on_ice_keeps_its_place_in_a_storm() {
         let wave =
@@ -1624,8 +1625,8 @@ mod tests {
 
     /// A twin made anew with the same shapes (a water material or a coast map loaded, which make the stage's twin
     /// again) places no floater afresh: the raft, pressed against the rock at its sway's westmost when the twin is
-    /// made anew, is drawn bitwise where it is drawn on the twin it had, not snapped back to its drift (line 45's
-    /// tidy review, N1).
+    /// made anew, is drawn bitwise where it is drawn on the twin it had, not snapped back to its drift (a fix after
+    /// line 45's tidy review).
     #[test]
     fn a_twin_made_anew_with_the_same_shapes_places_no_floater_afresh() {
         let (raft, rock) = raft_and_rock();
@@ -1656,8 +1657,8 @@ mod tests {
     /// chip swaying on a 16 m tether at up to 5.03 m/s, a rock 10 m upstream of its anchor), keeps to H5's pose at 144
     /// frames a second, to within a millimetre (0.37 mm, what open water gives on a 16 m tether): its steps' moves are
     /// cut into pieces no longer than its size, each tested, rather than held to its size, which drew it up to 2.80 m
-    /// off its drift (review SF1). At most two queries a step, since a move is at most [`LIP_STEP`] and a floater at
-    /// least `MIN_SIZE`.
+    /// off its drift (found by the fix's review). At most two queries a step, since a move is at most [`LIP_STEP`] and
+    /// a floater at least `MIN_SIZE`.
     #[test]
     fn a_small_floater_on_a_long_tether_keeps_to_its_drift_with_ground_in_reach() {
         use sapphire_physics::{ColliderId, StaticCollider, StaticShape};

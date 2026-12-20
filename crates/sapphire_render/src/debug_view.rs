@@ -34,7 +34,8 @@
 //! constants); its 32-bit float depth is the main pass's precision where the device has
 //! `DEPTH32FLOAT_STENCIL8` (24-bit elsewhere).
 //!
-//! **Terrain** (M6 W13b) is no mesh draw, so each replay draws it first, before the meshes, through
+//! **Terrain** (M6 W13b) is no mesh draw, so each replay draws it first, before the meshes (overdraw where the
+//! main pass on its own depth does, after the opaque anime character surfaces, M6 W22d), through
 //! copies of its own pipelines (`Pipelines::terrain_replay`: its vertex stage and constants, a plain
 //! and a holes variant, through `fs_terrain_debug`), one kind a view (`Plan::terrain_replay`),
 //! built from what terrain's own pipelines are built from and made again when those are. It is an
@@ -185,7 +186,10 @@ use crate::pipelines::{
     Coverage, FrameGroup, Layouts, MainPipeline, Pipelines, REPLAY_COLOR_FORMAT, Replay, ReplayTarget,
     Shading, SurfaceVariant, VALUES_FORMAT, format_index, replay_depth_format,
 };
-use crate::renderer::{DrawThrough, MainDepth, MeshGroups, PrepassTargets, draw_main_pass};
+use crate::renderer::{
+    DrawThrough, MainDepth, MainPassLast, MainPassWorld, MeshGroups, PrepassTargets, draw_main_pass,
+    draw_main_pass_with_decals,
+};
 use crate::scene::DrawList;
 use crate::shader_builds::Step;
 use crate::shaders::{self, Program, ShaderSources};
@@ -1871,8 +1875,9 @@ impl DebugViews {
             // changes neither their count nor their edges.
             let card_group = &groups.scene[SurfaceVariant::FOG_CARD.shading.scene_group()];
             let everything = |_| true;
-            // Terrain (M6 W13b) before the meshes, its pixels tagged `reference` where the replay
-            // tags: it binds its own index buffer, and the mesh pool's is bound again after it.
+            // Terrain (M6 W13b) before the meshes (overdraw's in the main pass's own slot, M6 W22d), its
+            // pixels tagged `reference` where the replay tags: it binds its own index buffer, and the mesh
+            // pool's is bound again after it.
             let draw_terrain = |pass: &mut wgpu::RenderPass<'_>, reference: u32| {
                 let Some((terrain, copies)) = terrain else { return };
                 pass.set_stencil_reference(reference);
@@ -1912,9 +1917,21 @@ impl DebugViews {
                         }
                     };
                     let cards = Some((card_group, cards));
-                    // Terrain counts as the opaque surface it is: what it keeps.
-                    draw_terrain(&mut pass, 0);
-                    draw_main_pass(&mut pass, &through, &draws, groups, Some(&sky), cards, everything);
+                    // Terrain counts as the opaque surface it is: what it keeps, drawn where the main pass
+                    // on its own depth draws it (M6 W22d), so the opaque characters' depth rejects what
+                    // they hide of it, and its depth what it hides of the world's meshes.
+                    let ground = |pass: &mut wgpu::RenderPass<'_>| draw_terrain(pass, 0);
+                    let ground = terrain.is_some().then_some(&ground as &dyn Fn(&mut wgpu::RenderPass<'_>));
+                    draw_main_pass_with_decals(
+                        &mut pass,
+                        &through,
+                        &draws,
+                        groups,
+                        Some(&sky),
+                        MainPassWorld { ground, decals: None },
+                        MainPassLast { water: None, cards },
+                        everything,
+                    );
                 }
                 Plan::ClusterLights => {
                     draw_terrain(&mut pass, 0);

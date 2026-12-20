@@ -11,7 +11,8 @@
 
 use std::sync::Arc;
 
-use glam::Vec3;
+use glam::{Mat4, Quat, Vec3};
+use sapphire_assets::material::{AnimeCharacterMaterial, CharacterRegion, LightSplit, Outline, Rim};
 use sapphire_render::debug_view::{WIREFRAME_TONES, heat, overdraw_position, region_color};
 use sapphire_render::precipitation::encode_height;
 use sapphire_render::quality::{TierId, TierTable};
@@ -19,11 +20,11 @@ use sapphire_render::terrain::{TerrainLook, TerrainShape, TerrainTile, TerrainTi
 use sapphire_render::{
     CameraData, CharacterBody, CharacterFace, CharacterInstance, CharacterLighting, DebugView,
     DirectionalLight, FramePacket, InstanceId, LightKind, LightPath, LocalLight, MainDepth, MaterialDrive,
-    Msaa, PipelineInventory, PrecipitationFrame, RenderSettings, RenderStats, ShaderFile, ShaderSources,
-    ShadowSettings, ShelterMap, SnowPressSettings, StormDeck, StormSky, ViewData,
+    MeshInstance, Msaa, PipelineInventory, PrecipitationFrame, RenderSettings, RenderStats, ShaderFile,
+    ShaderSources, ShadowSettings, ShelterMap, SnowPressSettings, StormDeck, StormSky, ViewData,
 };
 
-use super::vfx::{GREY, Harness, SIDE, flat_settings, temporal_settings};
+use super::vfx::{GREY, Harness, SIDE, flat_settings, temporal_settings, wall};
 
 /// Four by four cells of 32 m at 1 m, from cell (−2, −2): the middle at the origin.
 const SHAPE: TerrainShape = TerrainShape {
@@ -1280,6 +1281,119 @@ fn the_debug_views_show_terrains_layers_and_slope() {
     // 45°: past the rule's end, the stripes' tone throughout.
     let actual = byte(&frame, pixel_from(&camera, on_strip(3, 0.5)));
     assert!(near(actual, display([0.12; 3])), "45°: {actual:?}");
+}
+
+/// Terrain in the overdraw view's order (M6 W22d): the view replays terrain in the slot the main pass on its own
+/// depth draws it in, after the opaque characters and before the world's meshes, so it counts what that order
+/// keeps: one fragment over a world square sunk under the ground, which terrain's depth rejects, and one over a
+/// character's square standing on it, whose depth rejects terrain's (two where the replay drew terrain first). The
+/// replay builds its own ground slot: [`terrain_wins_an_exact_depth_tie_on_the_main_passs_own_depth`] holds the
+/// frame's. The frame itself shows the character's square and not the sunk one.
+#[test]
+#[ignore = "needs a GPU"]
+fn terrain_draws_after_the_opaque_characters_and_before_the_worlds_meshes() {
+    let camera = looking_down([0.0, 0.0], 6.0);
+    let level = metres(raw_height(0.0));
+    // Two metre squares lying level, facing up: the world's a metre under the ground, the character's a metre over it.
+    let lying =
+        |at: Vec3| Mat4::from_rotation_translation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2), at);
+    let (sunk, standing) = (Vec3::new(-2.5, level - 1.0, 0.0), Vec3::new(2.5, level + 1.0, 0.0));
+    let mut harness = Harness::new(flat_settings());
+    harness.renderer.set_terrain(Some(painted(&BLEND_LAYERS, |_| 0.0, |_| 0))).expect("draws");
+    harness.add_surface(lying(sunk), Vec3::new(4.0, 0.0, 4.0));
+    let material = harness.material(&AnimeCharacterMaterial {
+        base_color: [0.9, 0.9, 0.1, 1.0],
+        light_split: LightSplit { threshold: -1.0, softness: 0.02 },
+        regions: vec![CharacterRegion { shade_color: [1.0; 3], ..CharacterRegion::default() }],
+        rim: Rim { strength: 0.0, ..Rim::default() },
+        outline: Outline { width: 0.0, ..Outline::default() },
+        ..AnimeCharacterMaterial::default()
+    });
+    let mesh = harness.mesh(&wall(0.0, 1.0), material);
+    let id = harness.add(mesh);
+    harness.place(MeshInstance { id, mesh, transform: lying(standing) });
+
+    harness.render(seen_from(camera));
+    let frame = harness.render(seen_from(camera));
+    assert_eq!(harness.renderer.stats().main_depth, MainDepth::Own);
+    let (over_sunk, over_standing) = (pixel_from(&camera, sunk), pixel_from(&camera, standing));
+    let ground = (SIDE / 2, SIDE / 2);
+    let shown = frame.linear(over_standing);
+    assert!(shown.x > 2.0 * shown.z && shown.y > 2.0 * shown.z, "the character's square shows: {shown}");
+    let hidden = frame.linear(over_sunk);
+    assert!(hidden.z < 2.0 * hidden.y + 0.01, "the sunk square's magenta glow is hidden: {hidden}");
+
+    harness.renderer.set_debug_view(DebugView::Overdraw);
+    harness.render(seen_from(camera));
+    let frame = harness.render(seen_from(camera));
+    let once = overdraw_display(1);
+    for (pixel, what) in
+        [(ground, "the ground"), (over_sunk, "the sunk square"), (over_standing, "the character")]
+    {
+        let actual = srgb_byte(&frame, pixel);
+        assert!(
+            (0..3).all(|c| actual[c].abs_diff(once[c]) <= 2),
+            "{what}: {actual:?}, not one fragment ({once:?}; two: {:?})",
+            overdraw_display(2)
+        );
+    }
+}
+
+/// Terrain first in the frame's main pass (M6 W22d): on its own depth, terrain draws before the world's meshes, so
+/// where a world square lies exactly in its plane it wins the tie (`Greater` keeps the first drawn) and shows; drawn
+/// after them, as before W22d, the square showed. The tie is exact: level ground at the shape's lowest height
+/// (raw 0, decoded exactly), the square at the same height, seen straight down, so every vertex of both has the same
+/// depth.
+#[test]
+#[ignore = "needs a GPU"]
+fn terrain_wins_an_exact_depth_tie_on_the_main_passs_own_depth() {
+    let level = SHAPE.height_min;
+    let eye = Vec3::new(0.0, level + 6.0, 0.0);
+    let camera = CameraData::look_at(
+        eye,
+        Vec3::new(0.0, level, 0.0),
+        Vec3::NEG_Z,
+        std::f32::consts::FRAC_PI_2,
+        1.0,
+        0.05,
+    );
+    let mut harness = Harness::new(flat_settings());
+    harness.renderer.set_terrain(Some(painted(&BLEND_LAYERS, |_| level, |_| 0))).expect("draws");
+    // A glowing magenta square four metres a side lying in the ground's plane under the eye.
+    let lying = Mat4::from_scale_rotation_translation(
+        Vec3::splat(2.0),
+        Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+        Vec3::new(0.0, level, 0.0),
+    );
+    harness.add_surface(lying, Vec3::new(4.0, 0.0, 4.0));
+    harness.render(seen_from(camera));
+    let frame = harness.render(seen_from(camera));
+    assert_eq!(harness.renderer.stats().main_depth, MainDepth::Own);
+    let middle = SIDE / 2;
+    let mut square = 0;
+    for y in (middle - 8..=middle + 8).step_by(4) {
+        for x in (middle - 8..=middle + 8).step_by(4) {
+            let color = frame.linear((x, y));
+            if color.z > 2.0 * color.y + 0.05 {
+                square += 1;
+            }
+        }
+    }
+    assert_eq!(square, 0, "the square shows at {square} of 25 pixels: terrain lost the tie");
+}
+
+/// The overdraw view's colour for `fragments` a pixel, in display bytes.
+fn overdraw_display(fragments: u32) -> [u8; 3] {
+    heat(overdraw_position(fragments)).map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// `frame`'s `pixel` in sRGB bytes.
+fn srgb_byte(frame: &super::vfx::Frame, pixel: (u32, u32)) -> [u8; 3] {
+    frame.linear(pixel).to_array().map(|channel| {
+        let encoded =
+            if channel <= 0.003_130_8 { channel * 12.92 } else { 1.055 * channel.powf(1.0 / 2.4) - 0.055 };
+        (encoded * 255.0).round() as u8
+    })
 }
 
 /// The frame of [`view`] with snow lying (M6 V5): the snow's share alone, no fall.

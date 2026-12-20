@@ -6552,26 +6552,24 @@ impl Renderer {
                 sky_draw.draw(pass);
                 view_draws.counter.add(&PassCounts::fullscreen());
             };
-            // Terrain after the opaque world's meshes (M6 W13a), then the foliage field's plants (M6 G2a) after the
-            // opaque and alpha-tested surfaces, the world's frame group bound, then the footprints' stamps (M6 V7)
-            // and the ground decals over all of them, under outlines and everything after (M5 L7). Terrain binds its
-            // own index buffer, and the mesh pool's is bound again after it; the field and the decals bind their own
-            // groups 0 and 2, and what follows binds its own again. Frozen bodies' ice (M6 V6) after terrain, opaque,
-            // binding its own groups 0, 2 and 3, vertex and index buffers, the mesh pool's index buffer bound again
-            // after it.
+            // Terrain on the main pass's own depth after the opaque characters and before the opaque world's meshes
+            // (M6 W22d), so that its depth rejects every fragment of theirs it hides (rocks sunk in it, the far land
+            // behind its hills, buildings behind a rise) before they shade; under `MainDepth::FromPrepass` after them
+            // (M6 W13a), the scene prepass's order, which its stencil keeps the ties in (M6 F5). Then the foliage
+            // field's plants (M6 G2a) after the opaque and alpha-tested surfaces, the world's frame group bound, then
+            // the footprints' stamps (M6 V7) and the ground decals over all of them, under outlines and everything
+            // after (M5 L7). Terrain binds its own index buffer, and the mesh pool's is bound again after it; the
+            // field and the decals bind their own groups 0 and 2, and what follows binds its own again. Frozen
+            // bodies' ice (M6 V6) after the opaque and alpha-tested surfaces, opaque, binding its own groups 0, 2 and
+            // 3, vertex and index buffers, the mesh pool's index buffer bound again after it.
             let counter = &view_draws.counter;
             let terrain = terrain.as_deref().filter(|_| terrain_drawn);
             let field_draws = field.view(FieldView::Main);
             let world = groups.frame.get(FrameGroup::World);
             let ice = ice_draw.as_ref().zip(ice_built.as_ref().map(|(built, _)| built));
             let ice_scene = &scene_bind_groups[Shading::Environment.scene_group()];
-            let after_surfaces = (terrain.is_some()
-                || ice.is_some()
-                || vfx_decals.is_some()
-                || vfx_stamps.is_some()
-                || !field_draws.is_empty())
-            .then_some(move |pass: &mut wgpu::RenderPass<'_>| {
-                if let Some(terrain) = terrain {
+            let ground = terrain.map(|terrain| {
+                move |pass: &mut wgpu::RenderPass<'_>| {
                     pass.set_bind_group(0, world, &[]);
                     // Its `Equal` twin where the main pass tests against the prepass's depth (M6 F5), which
                     // terrain's prepass drew.
@@ -6581,6 +6579,21 @@ impl Renderer {
                     let pipelines = terrain.pipelines.drawn(terrain_covered, terrain_lit, equal);
                     counter.add(&terrain.draw(pass, pipelines));
                     pass.set_index_buffer(meshes.index_buffer().slice(..), wgpu::IndexFormat::Uint32);
+                }
+            });
+            let ground = ground.as_ref().map(|draw| draw as &dyn Fn(&mut wgpu::RenderPass<'_>));
+            let (ground_first, ground_after) = match main_depth {
+                MainDepth::Own => (ground, None),
+                MainDepth::FromPrepass => (None, ground),
+            };
+            let after_surfaces = (ground_after.is_some()
+                || ice.is_some()
+                || vfx_decals.is_some()
+                || vfx_stamps.is_some()
+                || !field_draws.is_empty())
+            .then_some(move |pass: &mut wgpu::RenderPass<'_>| {
+                if let Some(ground) = ground_after {
+                    ground(pass);
                 }
                 if let Some((ice, built)) = ice {
                     // Its `Equal` twin where the main pass tests against the prepass's depth, which the ice's
@@ -6612,7 +6625,7 @@ impl Renderer {
                 &view_draws,
                 groups,
                 Some(&sky),
-                decals,
+                MainPassWorld { ground: ground_first, decals },
                 MainPassLast { water: water.filter(|_| !apart), cards: (!apart).then_some(cards) },
                 |_| true,
             );
@@ -8267,16 +8280,19 @@ pub(crate) fn draw_main_pass<'p>(
         draws,
         groups,
         sky,
-        None,
+        MainPassWorld { ground: None, decals: None },
         MainPassLast { water: None, cards },
         instance,
     );
 }
 
-/// [`draw_main_pass`], with the frame's ground decals (M5 L7) drawn through `decals` right after the
-/// opaque and alpha-tested surfaces, when every depth they test against is written, and before the
-/// characters' outlines and everything after (the `vfx::decal` module's docs). `decals` binds its own
-/// groups 0 and 2; what follows binds its own again.
+/// [`draw_main_pass`], with what `world` draws of the world beside its meshes: its ground (`world.ground`,
+/// terrain on the main pass's own depth, M6 W22d) right after the opaque anime character surfaces and before
+/// the opaque world's, so its depth rejects what it hides of theirs and the characters' rejects what they hide
+/// of it, and the frame's ground decals (M5 L7) through `world.decals` right after the opaque and alpha-tested
+/// surfaces, when every depth they test against is written, and before the characters' outlines and
+/// everything after (the `vfx::decal` module's docs). Each binds its own groups 0 and 2 and index buffer;
+/// what follows binds its own again.
 ///
 /// Under [`MainDepth::FromPrepass`] (M5 D10), where `pipeline` gives the surfaces' and hulls' `Equal`
 /// twins and the pass loads the scene prepass's depth, everything draws in the same order: where draws or
@@ -8294,13 +8310,24 @@ pub(crate) fn draw_main_pass_with_decals<'p>(
     draws: &MeshDraws<'_>,
     groups: MeshGroups<'_>,
     sky: Option<&dyn Fn(&mut wgpu::RenderPass<'_>)>,
-    decals: Option<&dyn Fn(&mut wgpu::RenderPass<'_>)>,
+    world: MainPassWorld<'_>,
     last: MainPassLast<'_>,
     instance: impl Fn(Pick) -> bool + Copy,
 ) {
+    let MainPassWorld { ground, decals } = world;
     let MainPassLast { water, cards } = last;
     let mut bound = Bound::default();
-    for variant in SurfaceVariant::DEPTH_WRITING {
+    // The opaque anime character variants lead the depth-writing ones (`SurfaceVariant::ALL`'s order).
+    let (characters, rest) = SurfaceVariant::DEPTH_WRITING.split_at(SurfaceVariant::CHARACTER_OPAQUE.len());
+    debug_assert_eq!(characters, SurfaceVariant::CHARACTER_OPAQUE, "the opaque characters draw first");
+    for &variant in characters {
+        draw_main(pass, pipeline, draws, groups, &mut bound, variant, DrawSet::Surfaces, instance);
+    }
+    if let Some(ground) = ground {
+        ground(pass);
+        bound = Bound::default();
+    }
+    for &variant in rest {
         draw_main(pass, pipeline, draws, groups, &mut bound, variant, DrawSet::Surfaces, instance);
     }
     if let Some(decals) = decals {
@@ -8331,6 +8358,13 @@ pub(crate) fn draw_main_pass_with_decals<'p>(
     if let Some(cards) = cards {
         draw_cards(pass, pipeline, draws, groups, &mut bound, cards);
     }
+}
+
+/// What the main pass draws of the world beside its meshes ([`draw_main_pass_with_decals`]): its ground, after the
+/// opaque anime character surfaces, and its ground decals, after the opaque and alpha-tested surfaces.
+pub(crate) struct MainPassWorld<'a> {
+    pub ground: Option<&'a dyn Fn(&mut wgpu::RenderPass<'_>)>,
+    pub decals: Option<&'a dyn Fn(&mut wgpu::RenderPass<'_>)>,
 }
 
 /// What the main pass draws last, after its transparent surfaces ([`draw_main_pass_with_decals`]): the water,

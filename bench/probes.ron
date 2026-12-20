@@ -3530,11 +3530,12 @@
             // V8a: deep snow's press (`--snow-press on|off`, any build; off makes none, the frame before V8a exactly) on
             // `nature-rain`'s snow arm by its exact arguments (the snow's look and fall, its shares laid by the tool's
             // `--weather`), on Desktop-High (512 texels) and Mobile-High (256): Desktop-Low draws the desktops' press
-            // and Mobile-Low none. It draws in the trail's pass, so `gpu grass trail` is the trail and the press
-            // together, with the copy after it; `gpu main` is what the trenches (V8b) read of it on the snowy ground.
+            // and Mobile-Low none. It runs in the trail's pass, so `gpu grass trail` is the trail and the press
+            // together (one dispatch in place since V8c); `gpu main` is what the trenches (V8b) read of it on the snowy
+            // ground.
             // Both settle V8's row (spec §3.3's deformation row: over 0.12 ms on Desktop-High or 0.10 on Mobile-High).
-            // `Q_COUNTS=1` walks read `snow press texels` (what its draw wrote), `snow press refills`, `snow press
-            // bodies`, `snow press bytes`, `snow press copied bytes` and `snow trenches in view`. Its subject drew where
+            // `Q_COUNTS=1` walks read `snow press texels` (what its refill wrote), `snow press refills`, `snow press
+            // bodies`, `snow press bytes` and `snow trenches in view`. Its subject drew where
             // the `on` arm's press wrote texels and `snow trenches in view` (square metres of ground holding a trench in
             // the main view) reaches at least 1 at the p50, on both tiers (counted at V8b: p50 3, p95 4 on each; `off`
             // holds none), its `seen`.
@@ -4100,6 +4101,34 @@
                     (row: "precipitation drops", arm: Some("snow"), least: 360, tier_least: {"desktop-high": 2400, "desktop-low": 1800}),
                     (row: "characters breathing", arm: Some("snow"), least: 1),
                 ],
+            ),
+            // V8c: the lean press, on exit test 15's snowy night by `day-snowy-night`'s exact arguments, on the two
+            // desktops (512 texels each): `snow`, the tool's snow with the press, refilled in place by one dispatch
+            // and nothing copied (V8c; before it each snowy frame copied the press aside, redrew it and copied it into
+            // the trenches' buffer, 1,048,576 bytes, besides the trail's own 262,144-byte copy, which V8c's
+            // ping-pong drops too); `snow-no-press`, the same with `--snow-press off`, the press's whole price; and
+            // `clear`, the clear night. `gpu grass trail` is the trail's draw and the press's dispatch together, read
+            // against the survey's 14 µs clear and 107/210 µs snowy at 3c48a7fb6, which this build's `snow` arm
+            // replaces (the copies are gone from the code, so the before is the base's `day-snowy-night`). `Q_COUNTS=1`
+            // walks read `snow press refills` (1 a snowy frame: snowfall fills each one) and `snow press texels`.
+            (
+                name: "snow-press-lean",
+                about: "the nature walk's first half at 23:00 in the tool's snow, its press refilled in place, against none and a clear night",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "23", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Gpu, Counts],
+                variants: [
+                    (name: "snow", args: ["--weather-state", "snow"]),
+                    (name: "snow-no-press", args: ["--weather-state", "snow", "--snow-press", "off"]),
+                    (name: "clear", args: ["--weather-state", "clear"]),
+                ],
+                rows: ["gpu frame", "gpu grass trail", "gpu main", "snow press refills", "snow press texels"],
+                settles: ["V8c"],
+                seen: [(row: "snow press refills", arm: Some("snow"), least: 1)],
             ),
             // V16: light shafts through the storm deck's gaps, down the beach into the low sun over the sea at 06:45,
             // streamed by `shafts-golden-hour`'s look (no shipped day asks for them). `cloud-shadows`' walk, where it

@@ -4,8 +4,8 @@
 # Rewrite it with `cargo xtask counts --update` when a count moves on purpose, and say why in the change.
 #
 # preset: ci
-# sources: 15a7deed2c5661a9 (the generated benchmark, FNV-1a 64 over paths, lengths and bytes)
-# sources-mobile: c43a7f8292807275 (the phones' benchmark, which the phone tiers' walks read, the same digest)
+# sources: 8741b9bf6e8da2b8 (the generated benchmark, FNV-1a 64 over paths, lengths and bytes)
+# sources-mobile: 21237eb73a52323c (the phones' benchmark, which the phone tiers' walks read, the same digest)
 # walks: --bench 3720 --draw-every 7 --size 320x180 --zone district --zone-walk tour --compute-threads 3 --mount zone_proving_hub --ambient on --no-probe-grid --no-reflection-probes, at each tier's settings and cook
 # nature-walks: --bench 7980 --draw-every 7 --size 320x180 --zone nature --zone-walk walk --compute-threads 3, at each tier's settings and cook
 # nature-all-walks: --bench 8400 --draw-every 7 --size 320x180 --zone nature --zone-walk all:32 --compute-threads 3 --day-length 1440, at each tier's settings and cook
@@ -1871,7 +1871,7 @@ exit-desktop-high-day | field plants cast as proxies | p50 0 p95 79 worst 111 to
 exit-desktop-high-day | field repacks | not exercised
 exit-desktop-high-day | field resident bytes | p50 557056 p95 606208 worst 606208 total 541583360
 exit-desktop-high-day | field run tables | p50 10 p95 36 worst 43 total 12544
-exit-desktop-high-day | field runs | p50 200 p95 536 worst 675 total 269378
+exit-desktop-high-day | field runs | p50 200 p95 536 worst 675 total 269380
 exit-desktop-high-day | field spot chunks | not exercised
 exit-desktop-high-day | field spot draws | not exercised
 exit-desktop-high-day | field spot draws over the cap | not exercised
@@ -2095,7 +2095,7 @@ exit-desktop-high-day | texture pool bytes | p50 116295776 p95 116295776 worst 1
 exit-desktop-high-day | texture tail bytes | p50 20939930 p95 20939930 worst 20939930 total 20909798640
 exit-desktop-high-day | textured sprites | not exercised
 exit-desktop-high-day | textures in debt | not exercised
-exit-desktop-high-day | triangles | p50 4823980 p95 6001608 worst 6349530 total 3875995288
+exit-desktop-high-day | triangles | p50 4823980 p95 6001608 worst 6349530 total 3876166984
 exit-desktop-high-day | triangles past 64 m | p50 338312 p95 540217 worst 613319 total 327538541
 exit-desktop-high-day | ui draws | not exercised
 exit-desktop-high-day | ui quads | not exercised
@@ -2302,7 +2302,7 @@ exit-mobile-low-day | field plants cast as proxies | not exercised
 exit-mobile-low-day | field repacks | not exercised
 exit-mobile-low-day | field resident bytes | p50 143360 p95 172032 worst 172032 total 144920576
 exit-mobile-low-day | field run tables | p50 6 p95 16 worst 20 total 7144
-exit-mobile-low-day | field runs | p50 78 p95 364 worst 416 total 148723
+exit-mobile-low-day | field runs | p50 78 p95 364 worst 416 total 148721
 exit-mobile-low-day | field spot chunks | not exercised
 exit-mobile-low-day | field spot draws | not exercised
 exit-mobile-low-day | field spot draws over the cap | not exercised
@@ -2369,7 +2369,7 @@ exit-mobile-low-day | main draws past 32 m | p50 31 p95 48 worst 70 total 32071
 exit-mobile-low-day | main draws past 64 m | p50 29 p95 46 worst 65 total 29952
 exit-mobile-low-day | main instances | p50 1793 p95 3087 worst 3253 total 1944282
 exit-mobile-low-day | main mesh draws | p50 1058 p95 1704 worst 1997 total 960759
-exit-mobile-low-day | main triangles | p50 405304 p95 535923 worst 601477 total 347531430
+exit-mobile-low-day | main triangles | p50 405304 p95 535923 worst 601477 total 347592246
 exit-mobile-low-day | main triangles in cells past 128 m | p50 5735 p95 26483 worst 65360 total 8063033
 exit-mobile-low-day | main triangles in cells past 32 m | p50 34254 p95 61070 worst 97565 total 31844966
 exit-mobile-low-day | main triangles in cells past 64 m | p50 27770 p95 53251 worst 84093 total 26199911
@@ -2385,7 +2385,7 @@ exit-mobile-low-day | moving shadow casters | not exercised
 exit-mobile-low-day | outline draws | p50 7 p95 7 worst 7 total 7000
 exit-mobile-low-day | pipelines built on first use | not exercised
 exit-mobile-low-day | pipelines built on the frame's thread | not exercised
-exit-mobile-low-day | pipelines prewarmed | p50 136 p95 136 worst 136 total 136
+exit-mobile-low-day | pipelines prewarmed | p50 132 p95 132 worst 132 total 132
 exit-mobile-low-day | pipelines rebuilt | not exercised
 exit-mobile-low-day | pipelines set | p50 28 p95 81 worst 101 total 38215
 exit-mobile-low-day | planar characters | not exercised
@@ -2504,7 +2504,7 @@ exit-mobile-low-day | streamed texture bytes | p50 44332053 p95 44594277 worst 4
 exit-mobile-low-day | streamed texture pool | not exercised
 exit-mobile-low-day | temporal draws | not exercised
 exit-mobile-low-day | terrain cast patches | p50 29 p95 46 worst 52 total 30651
-exit-mobile-low-day | terrain light lists | p50 0 p95 316 worst 353 total 43342
+exit-mobile-low-day | terrain light lists | not exercised
 exit-mobile-low-day | terrain pages resident | p50 51 p95 58 worst 61 total 50615
 exit-mobile-low-day | terrain pages uploaded | p50 0 p95 1 worst 2 total 56
 exit-mobile-low-day | terrain patches | p50 86 p95 100 worst 106 total 83800
@@ -2516,7 +2516,7 @@ exit-mobile-low-day | terrain patches at level 4 | p50 0 p95 4 worst 5 total 698
 exit-mobile-low-day | terrain patches at level 5 | not exercised
 exit-mobile-low-day | terrain patches at level 6 | not exercised
 exit-mobile-low-day | terrain patches at level 7 | not exercised
-exit-mobile-low-day | terrain patches lit | p50 0 p95 13 worst 21 total 1801
+exit-mobile-low-day | terrain patches lit | not exercised
 exit-mobile-low-day | texture bytes raised | p50 0 p95 0 worst 196608 total 393216
 exit-mobile-low-day | texture bytes wanted | not exercised
 exit-mobile-low-day | texture levels lowered | not exercised
@@ -2526,7 +2526,7 @@ exit-mobile-low-day | texture pool bytes | p50 44366324 p95 44630028 worst 44630
 exit-mobile-low-day | texture tail bytes | p50 19465237 p95 19530853 worst 19530853 total 19461562504
 exit-mobile-low-day | textured sprites | not exercised
 exit-mobile-low-day | textures in debt | not exercised
-exit-mobile-low-day | triangles | p50 484450 p95 674826 worst 760965 total 433742850
+exit-mobile-low-day | triangles | p50 484551 p95 674826 worst 760965 total 433803666
 exit-mobile-low-day | triangles past 64 m | p50 55726 p95 91390 worst 122383 total 54164156
 exit-mobile-low-day | ui draws | not exercised
 exit-mobile-low-day | ui quads | not exercised
@@ -5303,7 +5303,7 @@ nature-all-desktop-high-dusk | field plants cast as proxies | p50 0 p95 234 wors
 nature-all-desktop-high-dusk | field repacks | not exercised
 nature-all-desktop-high-dusk | field resident bytes | p50 688128 p95 688128 worst 688128 total 815472640
 nature-all-desktop-high-dusk | field run tables | p50 4 p95 73 worst 87 total 19436
-nature-all-desktop-high-dusk | field runs | p50 171 p95 980 worst 1139 total 320657
+nature-all-desktop-high-dusk | field runs | p50 171 p95 980 worst 1139 total 320658
 nature-all-desktop-high-dusk | field spot chunks | not exercised
 nature-all-desktop-high-dusk | field spot draws | not exercised
 nature-all-desktop-high-dusk | field spot draws over the cap | not exercised
@@ -5386,7 +5386,7 @@ nature-all-desktop-high-dusk | moving shadow casters | p50 0 p95 0 worst 10 tota
 nature-all-desktop-high-dusk | outline draws | p50 14 p95 14 worst 14 total 16800
 nature-all-desktop-high-dusk | pipelines built on first use | not exercised
 nature-all-desktop-high-dusk | pipelines built on the frame's thread | not exercised
-nature-all-desktop-high-dusk | pipelines prewarmed | p50 148 p95 148 worst 148 total 148
+nature-all-desktop-high-dusk | pipelines prewarmed | p50 146 p95 146 worst 146 total 146
 nature-all-desktop-high-dusk | pipelines rebuilt | not exercised
 nature-all-desktop-high-dusk | pipelines set | p50 44 p95 299 worst 340 total 107586
 nature-all-desktop-high-dusk | planar characters | not exercised
@@ -5527,7 +5527,7 @@ nature-all-desktop-high-dusk | texture pool bytes | p50 116020360 p95 116295776 
 nature-all-desktop-high-dusk | texture tail bytes | p50 20863338 p95 20939930 worst 20939930 total 25071821504
 nature-all-desktop-high-dusk | textured sprites | not exercised
 nature-all-desktop-high-dusk | textures in debt | not exercised
-nature-all-desktop-high-dusk | triangles | p50 4549786 p95 5806534 worst 6500741 total 4085076893
+nature-all-desktop-high-dusk | triangles | p50 4549786 p95 5806534 worst 6500741 total 4085093021
 nature-all-desktop-high-dusk | triangles past 64 m | p50 253314 p95 542894 worst 636072 total 305436672
 nature-all-desktop-high-dusk | ui draws | not exercised
 nature-all-desktop-high-dusk | ui quads | not exercised
@@ -5734,7 +5734,7 @@ nature-all-desktop-low-dusk | field plants cast as proxies | p50 0 p95 204 worst
 nature-all-desktop-low-dusk | field repacks | not exercised
 nature-all-desktop-low-dusk | field resident bytes | p50 688128 p95 688128 worst 688128 total 805265408
 nature-all-desktop-low-dusk | field run tables | p50 4 p95 67 worst 82 total 18170
-nature-all-desktop-low-dusk | field runs | p50 124 p95 911 worst 1045 total 275170
+nature-all-desktop-low-dusk | field runs | p50 124 p95 911 worst 1045 total 275171
 nature-all-desktop-low-dusk | field spot chunks | not exercised
 nature-all-desktop-low-dusk | field spot draws | not exercised
 nature-all-desktop-low-dusk | field spot draws over the cap | not exercised
@@ -5817,7 +5817,7 @@ nature-all-desktop-low-dusk | moving shadow casters | p50 0 p95 0 worst 9 total 
 nature-all-desktop-low-dusk | outline draws | p50 14 p95 14 worst 14 total 16800
 nature-all-desktop-low-dusk | pipelines built on first use | not exercised
 nature-all-desktop-low-dusk | pipelines built on the frame's thread | not exercised
-nature-all-desktop-low-dusk | pipelines prewarmed | p50 148 p95 148 worst 148 total 148
+nature-all-desktop-low-dusk | pipelines prewarmed | p50 146 p95 146 worst 146 total 146
 nature-all-desktop-low-dusk | pipelines rebuilt | not exercised
 nature-all-desktop-low-dusk | pipelines set | p50 43 p95 292 worst 336 total 105080
 nature-all-desktop-low-dusk | planar characters | not exercised
@@ -5958,7 +5958,7 @@ nature-all-desktop-low-dusk | texture pool bytes | p50 65687848 p95 65963264 wor
 nature-all-desktop-low-dusk | texture tail bytes | p50 4085802 p95 4162394 worst 4162394 total 4938778304
 nature-all-desktop-low-dusk | textured sprites | not exercised
 nature-all-desktop-low-dusk | textures in debt | not exercised
-nature-all-desktop-low-dusk | triangles | p50 3268407 p95 4190064 worst 4840342 total 3027256691
+nature-all-desktop-low-dusk | triangles | p50 3268407 p95 4190064 worst 4840342 total 3027272819
 nature-all-desktop-low-dusk | triangles past 64 m | p50 233298 p95 498969 worst 577320 total 282728305
 nature-all-desktop-low-dusk | ui draws | not exercised
 nature-all-desktop-low-dusk | ui quads | not exercised
@@ -6165,7 +6165,7 @@ nature-all-mobile-high-dusk | field plants cast as proxies | not exercised
 nature-all-mobile-high-dusk | field repacks | not exercised
 nature-all-mobile-high-dusk | field resident bytes | p50 344064 p95 344064 worst 344064 total 406904832
 nature-all-mobile-high-dusk | field run tables | p50 4 p95 32 worst 39 total 9876
-nature-all-mobile-high-dusk | field runs | p50 104 p95 516 worst 630 total 176359
+nature-all-mobile-high-dusk | field runs | p50 104 p95 516 worst 630 total 176361
 nature-all-mobile-high-dusk | field spot chunks | not exercised
 nature-all-mobile-high-dusk | field spot draws | not exercised
 nature-all-mobile-high-dusk | field spot draws over the cap | not exercised
@@ -6232,7 +6232,7 @@ nature-all-mobile-high-dusk | main draws past 32 m | p50 27 p95 46 worst 62 tota
 nature-all-mobile-high-dusk | main draws past 64 m | p50 25 p95 43 worst 62 total 30712
 nature-all-mobile-high-dusk | main instances | p50 3365 p95 5887 worst 6578 total 4494638
 nature-all-mobile-high-dusk | main mesh draws | p50 2100 p95 3569 worst 4511 total 2118283
-nature-all-mobile-high-dusk | main triangles | p50 651227 p95 1153566 worst 1307256 total 741747800
+nature-all-mobile-high-dusk | main triangles | p50 643035 p95 1144960 worst 1299064 total 730357160
 nature-all-mobile-high-dusk | main triangles in cells past 128 m | p50 0 p95 22968 worst 51576 total 6667814
 nature-all-mobile-high-dusk | main triangles in cells past 32 m | p50 18257 p95 59179 worst 84093 total 28409843
 nature-all-mobile-high-dusk | main triangles in cells past 64 m | p50 15691 p95 51555 worst 84093 total 23532653
@@ -6248,7 +6248,7 @@ nature-all-mobile-high-dusk | moving shadow casters | p50 0 p95 0 worst 5 total 
 nature-all-mobile-high-dusk | outline draws | p50 7 p95 14 worst 14 total 8953
 nature-all-mobile-high-dusk | pipelines built on first use | not exercised
 nature-all-mobile-high-dusk | pipelines built on the frame's thread | not exercised
-nature-all-mobile-high-dusk | pipelines prewarmed | p50 135 p95 135 worst 135 total 135
+nature-all-mobile-high-dusk | pipelines prewarmed | p50 131 p95 131 worst 131 total 131
 nature-all-mobile-high-dusk | pipelines rebuilt | not exercised
 nature-all-mobile-high-dusk | pipelines set | p50 28 p95 159 worst 169 total 60204
 nature-all-mobile-high-dusk | planar characters | p50 0 p95 1 worst 1 total 79
@@ -6389,7 +6389,7 @@ nature-all-mobile-high-dusk | texture pool bytes | p50 44366324 p95 44630028 wor
 nature-all-mobile-high-dusk | texture tail bytes | p50 19465237 p95 19530853 worst 19530853 total 23361499584
 nature-all-mobile-high-dusk | textured sprites | not exercised
 nature-all-mobile-high-dusk | textures in debt | not exercised
-nature-all-mobile-high-dusk | triangles | p50 1022859 p95 1280889 worst 1436871 total 932095143
+nature-all-mobile-high-dusk | triangles | p50 1012919 p95 1270427 worst 1428679 total 920704503
 nature-all-mobile-high-dusk | triangles past 64 m | p50 48182 p95 115817 worst 130803 total 63199985
 nature-all-mobile-high-dusk | ui draws | not exercised
 nature-all-mobile-high-dusk | ui quads | not exercised
@@ -6408,8 +6408,8 @@ nature-all-mobile-high-dusk | vfx mesh layers | not exercised
 nature-all-mobile-high-dusk | vfx mesh particles | p50 0 p95 0 worst 3 total 6
 nature-all-mobile-high-dusk | vfx mesh runs | p50 0 p95 0 worst 1 total 2
 nature-all-mobile-high-dusk | vfx ribbon points | not exercised
-nature-all-mobile-high-dusk | water bank draws | p50 1 p95 3 worst 3 total 1941
-nature-all-mobile-high-dusk | water bound pixels | p50 57600 p95 115200 worst 117909 total 78217368
+nature-all-mobile-high-dusk | water bank draws | not exercised
+nature-all-mobile-high-dusk | water bound pixels | p50 57600 p95 115200 worst 117522 total 78193431
 nature-all-mobile-high-dusk | water dive passes | not exercised
 nature-all-mobile-high-dusk | water draws | p50 1 p95 3 worst 3 total 1941
 nature-all-mobile-high-dusk | water flowing | p50 0 p95 1 worst 1 total 449
@@ -6596,7 +6596,7 @@ nature-all-mobile-low-dusk | field plants cast as proxies | not exercised
 nature-all-mobile-low-dusk | field repacks | not exercised
 nature-all-mobile-low-dusk | field resident bytes | p50 180224 p95 180224 worst 180224 total 212353024
 nature-all-mobile-low-dusk | field run tables | p50 4 p95 27 worst 34 total 8932
-nature-all-mobile-low-dusk | field runs | p50 60 p95 482 worst 589 total 142508
+nature-all-mobile-low-dusk | field runs | p50 60 p95 482 worst 589 total 142509
 nature-all-mobile-low-dusk | field spot chunks | not exercised
 nature-all-mobile-low-dusk | field spot draws | not exercised
 nature-all-mobile-low-dusk | field spot draws over the cap | not exercised
@@ -6679,7 +6679,7 @@ nature-all-mobile-low-dusk | moving shadow casters | p50 0 p95 0 worst 4 total 2
 nature-all-mobile-low-dusk | outline draws | p50 7 p95 7 worst 7 total 8400
 nature-all-mobile-low-dusk | pipelines built on first use | not exercised
 nature-all-mobile-low-dusk | pipelines built on the frame's thread | not exercised
-nature-all-mobile-low-dusk | pipelines prewarmed | p50 103 p95 103 worst 103 total 103
+nature-all-mobile-low-dusk | pipelines prewarmed | p50 101 p95 101 worst 101 total 101
 nature-all-mobile-low-dusk | pipelines rebuilt | not exercised
 nature-all-mobile-low-dusk | pipelines set | p50 28 p95 124 worst 129 total 52231
 nature-all-mobile-low-dusk | planar characters | not exercised
@@ -6798,7 +6798,7 @@ nature-all-mobile-low-dusk | streamed texture bytes | p50 44332053 p95 44594277 
 nature-all-mobile-low-dusk | streamed texture pool | not exercised
 nature-all-mobile-low-dusk | temporal draws | not exercised
 nature-all-mobile-low-dusk | terrain cast patches | p50 40 p95 46 worst 55 total 45867
-nature-all-mobile-low-dusk | terrain light lists | p50 0 p95 0 worst 353 total 13967
+nature-all-mobile-low-dusk | terrain light lists | not exercised
 nature-all-mobile-low-dusk | terrain pages resident | p50 51 p95 58 worst 59 total 60937
 nature-all-mobile-low-dusk | terrain pages uploaded | p50 0 p95 1 worst 2 total 71
 nature-all-mobile-low-dusk | terrain patches | p50 76 p95 93 worst 98 total 86293
@@ -6810,7 +6810,7 @@ nature-all-mobile-low-dusk | terrain patches at level 4 | p50 0 p95 1 worst 4 to
 nature-all-mobile-low-dusk | terrain patches at level 5 | not exercised
 nature-all-mobile-low-dusk | terrain patches at level 6 | not exercised
 nature-all-mobile-low-dusk | terrain patches at level 7 | not exercised
-nature-all-mobile-low-dusk | terrain patches lit | p50 0 p95 0 worst 12 total 551
+nature-all-mobile-low-dusk | terrain patches lit | not exercised
 nature-all-mobile-low-dusk | texture bytes raised | p50 0 p95 0 worst 196608 total 196608
 nature-all-mobile-low-dusk | texture bytes wanted | not exercised
 nature-all-mobile-low-dusk | texture levels lowered | not exercised
@@ -7110,7 +7110,7 @@ nature-desktop-high-dusk | moving shadow casters | p50 0 p95 10 worst 13 total 7
 nature-desktop-high-dusk | outline draws | p50 14 p95 14 worst 14 total 15960
 nature-desktop-high-dusk | pipelines built on first use | not exercised
 nature-desktop-high-dusk | pipelines built on the frame's thread | not exercised
-nature-desktop-high-dusk | pipelines prewarmed | p50 148 p95 148 worst 148 total 148
+nature-desktop-high-dusk | pipelines prewarmed | p50 146 p95 146 worst 146 total 146
 nature-desktop-high-dusk | pipelines rebuilt | not exercised
 nature-desktop-high-dusk | pipelines set | p50 41 p95 47 worst 51 total 47538
 nature-desktop-high-dusk | planar characters | not exercised
@@ -7251,7 +7251,7 @@ nature-desktop-high-dusk | texture pool bytes | p50 115504664 p95 115768368 wors
 nature-desktop-high-dusk | texture tail bytes | p50 20743082 p95 20808698 worst 20808698 total 23665748424
 nature-desktop-high-dusk | textured sprites | not exercised
 nature-desktop-high-dusk | textures in debt | not exercised
-nature-desktop-high-dusk | triangles | p50 4371084 p95 4992904 worst 5370094 total 4963695374
+nature-desktop-high-dusk | triangles | p50 4371084 p95 4994920 worst 5371774 total 4965243326
 nature-desktop-high-dusk | triangles past 64 m | p50 295746 p95 477065 worst 559195 total 346591354
 nature-desktop-high-dusk | ui draws | not exercised
 nature-desktop-high-dusk | ui quads | not exercised
@@ -7541,7 +7541,7 @@ nature-desktop-low-dusk | moving shadow casters | not exercised
 nature-desktop-low-dusk | outline draws | p50 14 p95 14 worst 14 total 15960
 nature-desktop-low-dusk | pipelines built on first use | not exercised
 nature-desktop-low-dusk | pipelines built on the frame's thread | not exercised
-nature-desktop-low-dusk | pipelines prewarmed | p50 148 p95 148 worst 148 total 148
+nature-desktop-low-dusk | pipelines prewarmed | p50 146 p95 146 worst 146 total 146
 nature-desktop-low-dusk | pipelines rebuilt | not exercised
 nature-desktop-low-dusk | pipelines set | p50 42 p95 47 worst 51 total 47386
 nature-desktop-low-dusk | planar characters | not exercised
@@ -7682,7 +7682,7 @@ nature-desktop-low-dusk | texture pool bytes | p50 65172152 p95 65435856 worst 6
 nature-desktop-low-dusk | texture tail bytes | p50 3965546 p95 4031162 worst 4031162 total 4539357384
 nature-desktop-low-dusk | textured sprites | not exercised
 nature-desktop-low-dusk | textures in debt | not exercised
-nature-desktop-low-dusk | triangles | p50 3010813 p95 3488988 worst 3855713 total 3446525856
+nature-desktop-low-dusk | triangles | p50 3012493 p95 3490668 worst 3857393 total 3448073808
 nature-desktop-low-dusk | triangles past 64 m | p50 290287 p95 439606 worst 521665 total 338069281
 nature-desktop-low-dusk | ui draws | not exercised
 nature-desktop-low-dusk | ui quads | not exercised
@@ -7956,7 +7956,7 @@ nature-mobile-high-dusk | main draws past 32 m | p50 33 p95 46 worst 54 total 39
 nature-mobile-high-dusk | main draws past 64 m | p50 30 p95 43 worst 50 total 35758
 nature-mobile-high-dusk | main instances | p50 4960 p95 5549 worst 5770 total 5656803
 nature-mobile-high-dusk | main mesh draws | p50 2443 p95 3049 worst 3344 total 2764416
-nature-mobile-high-dusk | main triangles | p50 874250 p95 1017078 worst 1098633 total 995397312
+nature-mobile-high-dusk | main triangles | p50 863236 p95 1005330 worst 1086919 total 983074010
 nature-mobile-high-dusk | main triangles in cells past 128 m | p50 7493 p95 29165 worst 35509 total 10080969
 nature-mobile-high-dusk | main triangles in cells past 32 m | p50 33625 p95 61494 worst 75633 total 41270925
 nature-mobile-high-dusk | main triangles in cells past 64 m | p50 28265 p95 59736 worst 75633 total 34092193
@@ -7972,7 +7972,7 @@ nature-mobile-high-dusk | moving shadow casters | not exercised
 nature-mobile-high-dusk | outline draws | p50 7 p95 7 worst 7 total 7980
 nature-mobile-high-dusk | pipelines built on first use | not exercised
 nature-mobile-high-dusk | pipelines built on the frame's thread | not exercised
-nature-mobile-high-dusk | pipelines prewarmed | p50 135 p95 135 worst 135 total 135
+nature-mobile-high-dusk | pipelines prewarmed | p50 131 p95 131 worst 131 total 131
 nature-mobile-high-dusk | pipelines rebuilt | not exercised
 nature-mobile-high-dusk | pipelines set | p50 26 p95 30 worst 32 total 30364
 nature-mobile-high-dusk | planar characters | not exercised
@@ -8113,7 +8113,7 @@ nature-mobile-high-dusk | texture pool bytes | p50 43586924 p95 43586924 worst 4
 nature-mobile-high-dusk | texture tail bytes | p50 19279365 p95 19279365 worst 19279365 total 21978476100
 nature-mobile-high-dusk | textured sprites | not exercised
 nature-mobile-high-dusk | textures in debt | not exercised
-nature-mobile-high-dusk | triangles | p50 920982 p95 1068151 worst 1161158 total 1050127356
+nature-mobile-high-dusk | triangles | p50 909870 p95 1056101 worst 1149108 total 1037804054
 nature-mobile-high-dusk | triangles past 64 m | p50 46722 p95 87277 worst 124443 total 56884498
 nature-mobile-high-dusk | ui draws | not exercised
 nature-mobile-high-dusk | ui quads | not exercised
@@ -8132,8 +8132,8 @@ nature-mobile-high-dusk | vfx mesh layers | not exercised
 nature-mobile-high-dusk | vfx mesh particles | not exercised
 nature-mobile-high-dusk | vfx mesh runs | not exercised
 nature-mobile-high-dusk | vfx ribbon points | not exercised
-nature-mobile-high-dusk | water bank draws | p50 3 p95 3 worst 3 total 2875
-nature-mobile-high-dusk | water bound pixels | p50 115273 p95 119448 worst 172800 total 119077054
+nature-mobile-high-dusk | water bank draws | not exercised
+nature-mobile-high-dusk | water bound pixels | p50 115273 p95 119330 worst 172800 total 119010159
 nature-mobile-high-dusk | water dive passes | not exercised
 nature-mobile-high-dusk | water draws | p50 3 p95 3 worst 3 total 2875
 nature-mobile-high-dusk | water flowing | p50 1 p95 1 worst 1 total 849
@@ -8387,7 +8387,7 @@ nature-mobile-low-dusk | main draws past 32 m | p50 32 p95 45 worst 54 total 378
 nature-mobile-low-dusk | main draws past 64 m | p50 28 p95 42 worst 50 total 34252
 nature-mobile-low-dusk | main instances | p50 2065 p95 2282 worst 2425 total 2358166
 nature-mobile-low-dusk | main mesh draws | p50 834 p95 1045 worst 1202 total 947857
-nature-mobile-low-dusk | main triangles | p50 383936 p95 442537 worst 477543 total 435148139
+nature-mobile-low-dusk | main triangles | p50 384608 p95 443524 worst 478551 total 435898763
 nature-mobile-low-dusk | main triangles in cells past 128 m | p50 7493 p95 29165 worst 35509 total 10075234
 nature-mobile-low-dusk | main triangles in cells past 32 m | p50 33625 p95 61494 worst 75633 total 41235906
 nature-mobile-low-dusk | main triangles in cells past 64 m | p50 28265 p95 59736 worst 75633 total 34063349
@@ -8403,7 +8403,7 @@ nature-mobile-low-dusk | moving shadow casters | not exercised
 nature-mobile-low-dusk | outline draws | p50 7 p95 7 worst 7 total 7980
 nature-mobile-low-dusk | pipelines built on first use | not exercised
 nature-mobile-low-dusk | pipelines built on the frame's thread | not exercised
-nature-mobile-low-dusk | pipelines prewarmed | p50 103 p95 103 worst 103 total 103
+nature-mobile-low-dusk | pipelines prewarmed | p50 101 p95 101 worst 101 total 101
 nature-mobile-low-dusk | pipelines rebuilt | not exercised
 nature-mobile-low-dusk | pipelines set | p50 26 p95 30 worst 33 total 30404
 nature-mobile-low-dusk | planar characters | not exercised
@@ -8522,7 +8522,7 @@ nature-mobile-low-dusk | streamed texture bytes | p50 43556357 p95 43556357 wors
 nature-mobile-low-dusk | streamed texture pool | not exercised
 nature-mobile-low-dusk | temporal draws | not exercised
 nature-mobile-low-dusk | terrain cast patches | p50 5 p95 42 worst 45 total 18398
-nature-mobile-low-dusk | terrain light lists | p50 0 p95 0 worst 364 total 2130
+nature-mobile-low-dusk | terrain light lists | not exercised
 nature-mobile-low-dusk | terrain pages resident | p50 56 p95 58 worst 60 total 63483
 nature-mobile-low-dusk | terrain pages uploaded | p50 0 p95 0 worst 1 total 13
 nature-mobile-low-dusk | terrain patches | p50 85 p95 96 worst 101 total 96085
@@ -8534,7 +8534,7 @@ nature-mobile-low-dusk | terrain patches at level 4 | not exercised
 nature-mobile-low-dusk | terrain patches at level 5 | not exercised
 nature-mobile-low-dusk | terrain patches at level 6 | not exercised
 nature-mobile-low-dusk | terrain patches at level 7 | not exercised
-nature-mobile-low-dusk | terrain patches lit | p50 16 p95 21 worst 21 total 16010
+nature-mobile-low-dusk | terrain patches lit | not exercised
 nature-mobile-low-dusk | texture bytes raised | not exercised
 nature-mobile-low-dusk | texture bytes wanted | not exercised
 nature-mobile-low-dusk | texture levels lowered | not exercised
@@ -8544,7 +8544,7 @@ nature-mobile-low-dusk | texture pool bytes | p50 43586924 p95 43586924 worst 43
 nature-mobile-low-dusk | texture tail bytes | p50 19279365 p95 19279365 worst 19279365 total 21978476100
 nature-mobile-low-dusk | textured sprites | not exercised
 nature-mobile-low-dusk | textures in debt | not exercised
-nature-mobile-low-dusk | triangles | p50 426993 p95 500910 worst 571734 total 488826311
+nature-mobile-low-dusk | triangles | p50 427549 p95 501582 worst 572406 total 489576935
 nature-mobile-low-dusk | triangles past 64 m | p50 45971 p95 79720 worst 112405 total 54844824
 nature-mobile-low-dusk | ui draws | not exercised
 nature-mobile-low-dusk | ui quads | not exercised
@@ -8834,7 +8834,7 @@ nature-moon-desktop-high-night | moving shadow casters | not exercised
 nature-moon-desktop-high-night | outline draws | p50 14 p95 14 worst 14 total 7602
 nature-moon-desktop-high-night | pipelines built on first use | not exercised
 nature-moon-desktop-high-night | pipelines built on the frame's thread | not exercised
-nature-moon-desktop-high-night | pipelines prewarmed | p50 167 p95 167 worst 167 total 167
+nature-moon-desktop-high-night | pipelines prewarmed | p50 165 p95 165 worst 165 total 165
 nature-moon-desktop-high-night | pipelines rebuilt | not exercised
 nature-moon-desktop-high-night | pipelines set | p50 42 p95 45 worst 50 total 22589
 nature-moon-desktop-high-night | planar characters | not exercised
@@ -8975,7 +8975,7 @@ nature-moon-desktop-high-night | texture pool bytes | p50 115504664 p95 11550466
 nature-moon-desktop-high-night | texture tail bytes | p50 20743082 p95 20743082 worst 20743082 total 11263493526
 nature-moon-desktop-high-night | textured sprites | not exercised
 nature-moon-desktop-high-night | textures in debt | not exercised
-nature-moon-desktop-high-night | triangles | p50 4342955 p95 4871055 worst 5174105 total 2334672596
+nature-moon-desktop-high-night | triangles | p50 4344635 p95 4872735 worst 5175785 total 2335570724
 nature-moon-desktop-high-night | triangles past 64 m | p50 298428 p95 476066 worst 547466 total 171408378
 nature-moon-desktop-high-night | ui draws | not exercised
 nature-moon-desktop-high-night | ui quads | not exercised
@@ -9265,7 +9265,7 @@ nature-moon-desktop-low-night | moving shadow casters | not exercised
 nature-moon-desktop-low-night | outline draws | p50 14 p95 14 worst 14 total 7602
 nature-moon-desktop-low-night | pipelines built on first use | not exercised
 nature-moon-desktop-low-night | pipelines built on the frame's thread | not exercised
-nature-moon-desktop-low-night | pipelines prewarmed | p50 167 p95 167 worst 167 total 167
+nature-moon-desktop-low-night | pipelines prewarmed | p50 165 p95 165 worst 165 total 165
 nature-moon-desktop-low-night | pipelines rebuilt | not exercised
 nature-moon-desktop-low-night | pipelines set | p50 41 p95 46 worst 49 total 22553
 nature-moon-desktop-low-night | planar characters | not exercised
@@ -9406,7 +9406,7 @@ nature-moon-desktop-low-night | texture pool bytes | p50 65172152 p95 65172152 w
 nature-moon-desktop-low-night | texture tail bytes | p50 3965546 p95 3965546 worst 3965546 total 2153291478
 nature-moon-desktop-low-night | textured sprites | not exercised
 nature-moon-desktop-low-night | textures in debt | not exercised
-nature-moon-desktop-low-night | triangles | p50 3017799 p95 3471231 worst 3779171 total 1642586340
+nature-moon-desktop-low-night | triangles | p50 3019479 p95 3472911 worst 3780851 total 1643484468
 nature-moon-desktop-low-night | triangles past 64 m | p50 297401 p95 448615 worst 501248 total 169374329
 nature-moon-desktop-low-night | ui draws | not exercised
 nature-moon-desktop-low-night | ui quads | not exercised
@@ -9680,7 +9680,7 @@ nature-moon-mobile-high-night | main draws past 32 m | p50 34 p95 45 worst 47 to
 nature-moon-mobile-high-night | main draws past 64 m | p50 31 p95 43 worst 47 total 17441
 nature-moon-mobile-high-night | main instances | p50 3341 p95 3660 worst 3898 total 1812226
 nature-moon-mobile-high-night | main mesh draws | p50 2451 p95 2825 worst 3102 total 1331143
-nature-moon-mobile-high-night | main triangles | p50 883910 p95 976499 worst 1064011 total 476450503
+nature-moon-mobile-high-night | main triangles | p50 872196 p95 965121 worst 1052633 total 470060569
 nature-moon-mobile-high-night | main triangles in cells past 128 m | p50 7493 p95 29539 worst 35509 total 4976747
 nature-moon-mobile-high-night | main triangles in cells past 32 m | p50 39959 p95 68543 worst 75633 total 23034583
 nature-moon-mobile-high-night | main triangles in cells past 64 m | p50 33625 p95 65242 worst 75633 total 19310158
@@ -9696,7 +9696,7 @@ nature-moon-mobile-high-night | moving shadow casters | not exercised
 nature-moon-mobile-high-night | outline draws | p50 14 p95 14 worst 14 total 7602
 nature-moon-mobile-high-night | pipelines built on first use | not exercised
 nature-moon-mobile-high-night | pipelines built on the frame's thread | not exercised
-nature-moon-mobile-high-night | pipelines prewarmed | p50 154 p95 154 worst 154 total 154
+nature-moon-mobile-high-night | pipelines prewarmed | p50 150 p95 150 worst 150 total 150
 nature-moon-mobile-high-night | pipelines rebuilt | not exercised
 nature-moon-mobile-high-night | pipelines set | p50 37 p95 40 worst 41 total 19903
 nature-moon-mobile-high-night | planar characters | not exercised
@@ -9837,7 +9837,7 @@ nature-moon-mobile-high-night | texture pool bytes | p50 43586924 p95 43586924 w
 nature-moon-mobile-high-night | texture tail bytes | p50 19279365 p95 19279365 worst 19279365 total 10468695195
 nature-moon-mobile-high-night | textured sprites | not exercised
 nature-moon-mobile-high-night | textures in debt | not exercised
-nature-moon-mobile-high-night | triangles | p50 1770740 p95 1961933 worst 2151685 total 949142109
+nature-moon-mobile-high-night | triangles | p50 1759026 p95 1950219 worst 2140307 total 942752175
 nature-moon-mobile-high-night | triangles past 64 m | p50 96628 p95 158830 worst 207437 total 55063736
 nature-moon-mobile-high-night | ui draws | not exercised
 nature-moon-mobile-high-night | ui quads | not exercised
@@ -9856,8 +9856,8 @@ nature-moon-mobile-high-night | vfx mesh layers | p50 0 p95 0 worst 1 total 5
 nature-moon-mobile-high-night | vfx mesh particles | not exercised
 nature-moon-mobile-high-night | vfx mesh runs | not exercised
 nature-moon-mobile-high-night | vfx ribbon points | not exercised
-nature-moon-mobile-high-night | water bank draws | p50 3 p95 3 worst 3 total 1629
-nature-moon-mobile-high-night | water bound pixels | p50 115273 p95 115430 worst 115450 total 62604419
+nature-moon-mobile-high-night | water bank draws | not exercised
+nature-moon-mobile-high-night | water bound pixels | p50 115273 p95 115315 worst 115325 total 62594699
 nature-moon-mobile-high-night | water dive passes | not exercised
 nature-moon-mobile-high-night | water draws | p50 3 p95 3 worst 3 total 1629
 nature-moon-mobile-high-night | water flowing | p50 1 p95 1 worst 1 total 543
@@ -10111,7 +10111,7 @@ nature-moon-mobile-low-night | main draws past 32 m | p50 32 p95 43 worst 45 tot
 nature-moon-mobile-low-night | main draws past 64 m | p50 29 p95 40 worst 45 total 16100
 nature-moon-mobile-low-night | main instances | p50 1430 p95 1608 worst 1764 total 777642
 nature-moon-mobile-low-night | main mesh draws | p50 842 p95 1005 worst 1101 total 458201
-nature-moon-mobile-low-night | main triangles | p50 390318 p95 438139 worst 470495 total 212165751
+nature-moon-mobile-low-night | main triangles | p50 390990 p95 438811 worst 471167 total 212550807
 nature-moon-mobile-low-night | main triangles in cells past 128 m | p50 7493 p95 29539 worst 35509 total 4976747
 nature-moon-mobile-low-night | main triangles in cells past 32 m | p50 39959 p95 68543 worst 75633 total 23028354
 nature-moon-mobile-low-night | main triangles in cells past 64 m | p50 33625 p95 65242 worst 75633 total 19310158
@@ -10127,7 +10127,7 @@ nature-moon-mobile-low-night | moving shadow casters | not exercised
 nature-moon-mobile-low-night | outline draws | p50 7 p95 7 worst 7 total 3801
 nature-moon-mobile-low-night | pipelines built on first use | not exercised
 nature-moon-mobile-low-night | pipelines built on the frame's thread | not exercised
-nature-moon-mobile-low-night | pipelines prewarmed | p50 122 p95 122 worst 122 total 122
+nature-moon-mobile-low-night | pipelines prewarmed | p50 120 p95 120 worst 120 total 120
 nature-moon-mobile-low-night | pipelines rebuilt | not exercised
 nature-moon-mobile-low-night | pipelines set | p50 27 p95 30 worst 31 total 14561
 nature-moon-mobile-low-night | planar characters | not exercised
@@ -10246,7 +10246,7 @@ nature-moon-mobile-low-night | streamed texture bytes | p50 43556357 p95 4355635
 nature-moon-mobile-low-night | streamed texture pool | not exercised
 nature-moon-mobile-low-night | temporal draws | not exercised
 nature-moon-mobile-low-night | terrain cast patches | p50 4 p95 35 worst 38 total 7413
-nature-moon-mobile-low-night | terrain light lists | p50 0 p95 0 worst 364 total 1146
+nature-moon-mobile-low-night | terrain light lists | not exercised
 nature-moon-mobile-low-night | terrain pages resident | p50 55 p95 58 worst 59 total 29976
 nature-moon-mobile-low-night | terrain pages uploaded | p50 0 p95 0 worst 1 total 4
 nature-moon-mobile-low-night | terrain patches | p50 91 p95 97 worst 101 total 49544
@@ -10258,7 +10258,7 @@ nature-moon-mobile-low-night | terrain patches at level 4 | not exercised
 nature-moon-mobile-low-night | terrain patches at level 5 | not exercised
 nature-moon-mobile-low-night | terrain patches at level 6 | not exercised
 nature-moon-mobile-low-night | terrain patches at level 7 | not exercised
-nature-moon-mobile-low-night | terrain patches lit | p50 16 p95 21 worst 21 total 9093
+nature-moon-mobile-low-night | terrain patches lit | not exercised
 nature-moon-mobile-low-night | texture bytes raised | not exercised
 nature-moon-mobile-low-night | texture bytes wanted | not exercised
 nature-moon-mobile-low-night | texture levels lowered | not exercised
@@ -10268,7 +10268,7 @@ nature-moon-mobile-low-night | texture pool bytes | p50 43586924 p95 43586924 wo
 nature-moon-mobile-low-night | texture tail bytes | p50 19279365 p95 19279365 worst 19279365 total 10468695195
 nature-moon-mobile-low-night | textured sprites | not exercised
 nature-moon-mobile-low-night | textures in debt | not exercised
-nature-moon-mobile-low-night | triangles | p50 432395 p95 503466 worst 568922 total 236581006
+nature-moon-mobile-low-night | triangles | p50 433067 p95 504138 worst 569594 total 236966062
 nature-moon-mobile-low-night | triangles past 64 m | p50 50366 p95 84928 worst 112405 total 28695170
 nature-moon-mobile-low-night | ui draws | not exercised
 nature-moon-mobile-low-night | ui quads | not exercised

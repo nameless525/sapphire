@@ -11,7 +11,11 @@ fetched no block:
 
 - `patched.booted.update_ms`: the hold, exit test 8's figure, read in a quiet window only;
 - `patched.served.total`: the bytes the boot fetched; `patched.installed`: the packs it wrote; `phases`: what each
-  phase moved and cost; `relaunched`: the same launch with nothing to fetch.
+  phase moved and cost; `relaunched`: the same launch with nothing to fetch;
+- `patched.order`: when the boot's update reached each step, in seconds by the log's stamps (the download done, the
+  install begun and ended, the show stood on the update), and `patched.booted`'s `remake_parts` in `remake_frames`
+  (M6 K2b): counts that hold under any load, so a run beside other work still shows the install starting as the
+  download ends and the remake's parts sharing frames.
 
   python3 -I tools/patch_rehearsal/rehearse.py [--out target/patch-rehearsal] [--bin target/tools]
       [--xtask target/debug/xtask]
@@ -158,6 +162,27 @@ def timed(cmd, log, env=None):
     return lines, {"wall_s": round(time.monotonic() - start, 2), "peak_resident": resident, "load": load()}
 
 
+# What the boot's update logs at each step, in order (M6 K2b), and the key each is kept under.
+ORDER = (
+    ("download_done", "download done"),
+    ("install_began", "installing a release"),
+    ("installed", "release installed"),
+    ("stood", "the game's content is the update's"),
+)
+
+
+def order(log):
+    """When the boot's update reached each of ORDER's steps, in seconds from the game's start by the log's stamps."""
+    found = {}
+    with open(log, encoding="utf-8") as f:
+        for line in f:
+            stamp, _, text = line.partition("] ")
+            for key, said in ORDER:
+                if key not in found and said in text:
+                    found[key] = float(stamp.lstrip("[ "))
+    return found
+
+
 def fields(line):
     return {key: value.strip('"') for key, value in FIELD.findall(line)}
 
@@ -232,6 +257,7 @@ def main():
         warnings = [line for line in lines if " WARN game::flow: " in line or " WARN sapphire::patch: " in line]
         return result | {
             "booted": fields(booted),
+            "order": order(os.path.join(logs, f"{name}.log")),
             "content": content,
             "warnings": warnings,
             "served": host.take(),
@@ -266,6 +292,12 @@ def main():
     print(f"updated: {patched['booted']['updated']}; fetched: {patched['served']['total']} bytes; the game installed: "
           f"{patched['installed']['packs']} pack files, {patched['installed']['bytes']} bytes")
     print(f"through the API: held at most {read['held_peak_sampled']} bytes")
+    steps, booted = patched["order"], patched["booted"]
+    if all(key in steps for key, _ in ORDER):
+        after = {key: round((steps[key] - steps["download_done"]) * 1e3, 1) for key, _ in ORDER[1:]}
+        print(f"order: from the download's end, the install began at +{after['install_began']} ms, ended at "
+              f"+{after['installed']} ms, and the show stood on the update at +{after['stood']} ms; "
+              f"{booted.get('remake_parts')} remake parts in {booted.get('remake_frames')} frames")
     print(f"relaunched: {again['booted']['update_ms']} ms, {again['served']['total']} bytes fetched")
     # Last, and whole or not there.
     with open(kept + ".part", "w", encoding="utf-8") as f:

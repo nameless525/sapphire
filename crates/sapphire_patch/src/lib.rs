@@ -49,7 +49,8 @@
 //! [`Download::progress`] reads atomics, never a lock, so a boot screen can ask every frame:
 //! the phase, the bytes checked and kept so far and the bytes the download moves in all, staged ones
 //! included, so a resumed download starts part way. [`Download::cancel`] stops it at its next read; a
-//! stalled read ends at its timeout. Dropping a [`Download`] cancels it without waiting.
+//! stalled read ends at its timeout. Dropping a [`Download`] cancels it without waiting. A [`Watch`] asks the same of
+//! a download another thread holds, one that installs what it staged the moment it stops (M6 K2b).
 //!
 //! # Transport
 //!
@@ -165,7 +166,9 @@ mod plan;
 mod staging;
 mod transport;
 
-pub use download::{Download, DownloadError, Outcome, Phase, Progress, Request, Retries, Room, Staged};
+pub use download::{
+    Download, DownloadError, Outcome, Phase, Progress, Request, Retries, Room, Staged, Watch,
+};
 pub use http::{HttpError, HttpTransport, Roots, Timeouts};
 pub use install::{
     Cleaned, DISK_RESERVE, Group, GroupOutcome, InstallError, InstallOutcome, InstallSteps, Installation,

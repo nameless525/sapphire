@@ -10,10 +10,12 @@
 //! 0. **An update** ([`Step::Update`], M4 P4), if the boot has one ([`Boot::with_update`]): the build's host
 //!    asked for a newer release, what it adds downloaded and then installed on threads of their own
 //!    (`crate::update`), the screen saying which and the bar how far. A release installed here is what the rest
-//!    of the boot stands: the show is made again on it ([`BootUpdate::remake`]), then the content, a part a
-//!    frame, and its first run is prepared and what it reads of its scenario read on the warm-up pool (M4 Z3e).
-//!    The
-//!    renderer builds beside it all along. Nothing that goes wrong stops the boot: it goes on with what it has.
+//!    of the boot stands: the show is made again on it ([`BootUpdate::remake`]), then the content, and its first
+//!    run is prepared and what it reads of its scenario read on the warm-up pool (M4 Z3e). Its parts start on the
+//!    frame that sees the install's end, and a frame takes the next part while its parts took under
+//!    [`REMAKE_BUDGET`] and the next is ready (M6 K2b): one part a frame was four frames' waits of exit test 8's
+//!    hold. The renderer builds beside it all along. Nothing that goes wrong stops the boot: it goes on with what
+//!    it has.
 //! 1. **The renderer** ([`Step::Renderer`]): `Renderer::new` on the warm-up pool (`sapphire_jobs::spawn_warm_up`),
 //!    whose scopes stay on its threads, so its builds never land on a frame. It starts in [`Boot::start`]. If it
 //!    can't be built at the boot's tier, here or as the packs' pipelines warm (the renderer refuses, or the
@@ -93,6 +95,12 @@ const STAND_SHARE: f32 = 0.05;
 
 /// Frames a second where a tier has no cap: a window's usual vsync.
 const DEFAULT_RATE: u32 = 60;
+
+/// How long a boot frame's remake parts may take before the next waits for the next frame (M6 K2b). On this Mac the
+/// parts take 0 to 2 ms each, so a remake whose warm-up work is done ends on one frame; on the MacBook the show's
+/// part took 100 to 250 ms (M4 Z3e), which ends its frame alone. A frame holds at most what one part did before
+/// plus this, far inside three quarters of a load screen's interval limit (M4 H8: twice the tier's interval).
+pub const REMAKE_BUDGET: Duration = Duration::from_millis(4);
 
 /// What the boot is doing: see the [module docs](self).
 #[derive(Debug)]
@@ -179,6 +187,11 @@ pub struct BootReport {
     pub update_received: u64,
     /// Whether the update installed a release, and the boot stood it.
     pub updated: bool,
+    /// The frames that remade the show on it, from the one that saw the install's end, and the parts they made
+    /// (M6 K2b): five parts, fewer frames when parts share them; a part that failed counts as one. Zero without a
+    /// release installed.
+    pub remake_frames: u32,
+    pub remake_parts: u32,
     /// From [`Boot::start`] to each step's end: the renderer made, the packs warm, the stage stood, all warm.
     pub renderer: Duration,
     pub packs: Duration,
@@ -571,6 +584,8 @@ impl Boot {
             update_ms = ms(report.update),
             update_received = report.update_received,
             updated = report.updated,
+            remake_frames = report.remake_frames,
+            remake_parts = report.remake_parts,
             renderer_ms = ms(report.renderer),
             packs_ms = ms(report.packs),
             stood_ms = ms(report.stood),
@@ -633,12 +648,7 @@ impl Boot {
     /// Moves the boot on as far as this frame can without waiting.
     fn advance(&mut self) -> Result<(), AppInitError> {
         match &self.step {
-            Step::Update(_) if self.remaking.is_some() => {
-                if self.remake_part() {
-                    self.report.update = self.started.elapsed();
-                    self.step = Step::Renderer;
-                }
-            }
+            Step::Update(_) if self.remaking.is_some() => self.remake(),
             Step::Update(_) => {
                 let update = &mut self.update.as_mut().expect("an update while it's the step").update;
                 let state = update.poll();
@@ -651,6 +661,7 @@ impl Boot {
                         self.step = Step::Update(UpdateStage::Downloading);
                     }
                     UpdateState::Installing => {
+                        self.update_share = UPDATE_SHARE;
                         self.downloaded = 1.0;
                         self.step = Step::Update(UpdateStage::Installing);
                     }
@@ -658,11 +669,16 @@ impl Boot {
                         let BootUpdate { remake, .. } =
                             self.update.take().expect("an update while it's the step");
                         if let Some(content) = installed {
-                            // From the next frame, under the install's words.
+                            // From this frame, under the install's words, which a poll that heard the install
+                            // begin and end at once never showed.
+                            self.update_share = UPDATE_SHARE;
+                            self.downloaded = 1.0;
+                            self.step = Step::Update(UpdateStage::Installing);
                             let host = self.host.with_content(content);
                             let made = Remade::Nothing;
                             let stopwatch = Stopwatch::start();
                             self.remaking = Some(Box::new(Remaking { host, remake, made, stopwatch }));
+                            self.remake();
                         } else {
                             self.report.update = self.started.elapsed();
                             self.step = Step::Renderer;
@@ -800,12 +816,26 @@ impl Boot {
         Ok(())
     }
 
+    /// Takes the remake's parts this frame can ([`take_parts`], within [`REMAKE_BUDGET`]), and moves on to the
+    /// renderer once it's over, stood on or not.
+    fn remake(&mut self) {
+        self.report.remake_frames += 1;
+        let frame = Stopwatch::start();
+        let (done, parts) = take_parts(REMAKE_BUDGET, || frame.elapsed(), || self.remake_part());
+        self.report.remake_parts += parts;
+        if done {
+            self.report.update = self.started.elapsed();
+            self.step = Step::Renderer;
+        }
+    }
+
     /// Takes the release an update installed a part on ([`Remaking`]): the show and its first run made again on
     /// it with `remake`, then the content, then the run, prepared and with what it reads of its scenario read on
-    /// the warm-up pool, in place of what [`Self::start`] made on the release before. Each is a frame's: no frame of the boot
-    /// screen held them all until M4 Z3e (one of 100 to 250 ms). True once it's done, stood on or not: if a part
-    /// fails, the boot goes on with what it had, whose files stay until the next launch confirms.
-    fn remake_part(&mut self) -> bool {
+    /// the warm-up pool, in place of what [`Self::start`] made on the release before. No frame of the boot screen
+    /// holds them all (M4 Z3e: one of 100 to 250 ms on the MacBook); [`Self::remake`] takes as many as a frame's
+    /// budget allows. [`Part::Done`] once it's over, stood on or not: if a part fails, the boot goes on with what
+    /// it had, whose files stay until the next launch confirms.
+    fn remake_part(&mut self) -> Part {
         let part = Stopwatch::start();
         let remaking = self.remaking.as_deref_mut().expect("a remake while it's taken on");
         let desc = self.desc.as_ref().expect("a desc until the stage is made");
@@ -866,20 +896,23 @@ impl Boot {
                     zone,
                     "the game's content is the update's"
                 );
-                true
+                Part::Done
             }
             Ok(made) => {
                 // Once a part, not each frame it waits for the warm-up pool.
-                if made.name() != before {
+                let part = if made.name() == before {
+                    Part::Waiting
+                } else {
                     tracing::info!(target: LOG_TARGET, elapsed_ms = took, made = made.name(), "the update's release is made again in part");
-                }
+                    Part::Made
+                };
                 self.remaking.as_deref_mut().expect("taken on above").made = made;
-                false
+                part
             }
             Err(error) => {
                 self.remaking = None;
                 tracing::warn!(target: LOG_TARGET, %error, "the update's content didn't stand; the game goes on with what it had");
-                true
+                Part::Done
             }
         }
     }
@@ -1066,6 +1099,39 @@ fn build_renderer(
     built
 }
 
+/// What a remake's part did ([`Boot::remake_part`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    /// Made the next part: another may follow on this frame.
+    Made,
+    /// Waited on the warm-up pool, which hasn't finished: the frame goes on without it.
+    Waiting,
+    /// The remake is over, stood on or not.
+    Done,
+}
+
+/// Takes `part` after `part` on one frame (M6 K2b): the next only while the last made a part and those so far took
+/// under `budget` by `elapsed`, so a remake whose parts are ready ends on the frame it starts, and one that waits on
+/// the warm-up pool, or a part that took its time, leaves the rest to the next frame. Says whether it's over, and
+/// how many parts it made.
+fn take_parts(
+    budget: Duration,
+    elapsed: impl Fn() -> Duration,
+    mut part: impl FnMut() -> Part,
+) -> (bool, u32) {
+    let mut made = 0;
+    loop {
+        match part() {
+            Part::Done => return (true, made + 1),
+            Part::Made => made += 1,
+            Part::Waiting => return (false, made),
+        }
+        if elapsed() >= budget {
+            return (false, made);
+        }
+    }
+}
+
 /// A display-encoded sRGB code in linear light, for the clear under the boot screen.
 fn srgb_to_linear(code: u8) -> f32 {
     let encoded = f32::from(code) / 255.0;
@@ -1096,6 +1162,53 @@ mod tests {
         if let Some(off) = lap.off_core() {
             assert!(off >= ms(15), "a sleep is off the core: {lap:?}");
         }
+    }
+
+    /// A remake whose parts are ready ends on one frame; one that waits on the warm-up pool, or whose part took the
+    /// frame's budget, leaves the rest to the next frame (M6 K2b).
+    #[test]
+    fn a_remake_takes_its_parts_within_a_frame_budget() {
+        fn parts(said: &[Part]) -> impl FnMut() -> Part + '_ {
+            let mut said = said.iter().copied();
+            move || said.next().expect("asked no more parts than there are")
+        }
+        let ms = Duration::from_millis;
+        let ready = [Part::Made, Part::Made, Part::Made, Part::Made, Part::Done];
+        assert_eq!(
+            take_parts(REMAKE_BUDGET, || ms(1), parts(&ready)),
+            (true, 5),
+            "five ready parts, one frame"
+        );
+
+        let waiting = [Part::Made, Part::Made, Part::Made, Part::Waiting];
+        assert_eq!(
+            take_parts(REMAKE_BUDGET, || ms(1), parts(&waiting)),
+            (false, 3),
+            "the pool's work isn't in"
+        );
+
+        let slow = [Part::Made];
+        assert_eq!(
+            take_parts(REMAKE_BUDGET, || ms(9), parts(&slow)),
+            (false, 1),
+            "a part over the budget ends it"
+        );
+
+        let failed = [Part::Done];
+        assert_eq!(
+            take_parts(REMAKE_BUDGET, || ms(9), parts(&failed)),
+            (true, 1),
+            "a failure ends the remake"
+        );
+
+        // The budget is read after each part: under it, the next part goes.
+        let clock = std::cell::Cell::new(0);
+        let elapsed = || {
+            clock.set(clock.get() + 3);
+            ms(clock.get())
+        };
+        let three = [Part::Made, Part::Made, Part::Made];
+        assert_eq!(take_parts(REMAKE_BUDGET, elapsed, parts(&three)), (false, 2), "3 ms, then 6 ms past 4");
     }
 
     #[test]

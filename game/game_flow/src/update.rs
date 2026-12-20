@@ -8,9 +8,11 @@
 //! reader mounts and reads from then on, the release manifest a shipping mount holds packs to included.
 //!
 //! [`Patches::check`] starts a download from the build's host, if it has one, as an [`Update`], which the boot
-//! moves on a frame at a time (`crate::boot`'s [`Step::Update`](crate::boot::Step::Update)): checking, fetching
-//! into the staging, and installing on a thread of its own once it's staged whole. An install that switches
-//! releases gives the boot the new content to stand on, in the same boot.
+//! watches a frame at a time (`crate::boot`'s [`Step::Update`](crate::boot::Step::Update)): checking, fetching
+//! into the staging, and installing once it's staged whole. The install runs on the updater's thread the moment
+//! the download stops, not when a frame next looks (M6 K2b: the boot's poll was a frame's wait, about 18 ms of
+//! exit test 8's hold). An install that switches releases gives the boot the new content to stand on, in the same
+//! boot.
 //!
 //! **Nothing here stops the game.** The check waits at most `CHECK_DEADLINE` (3 s) for the host's release:
 //! one try of its manifest, then the game goes on with what it has for this launch, whatever the network is
@@ -52,7 +54,7 @@ use sapphire_assets::manifest::PublicKey;
 pub use sapphire_patch::Group;
 use sapphire_patch::{
     Download, DownloadError, GroupOutcome, HttpTransport, InstallError, InstallOutcome, Installation,
-    Outcome, Phase, Request, Retries, Roots, Timeouts,
+    Outcome, Phase, Request, Retries, Roots, Timeouts, Watch,
 };
 use sapphire_platform::{ContentFs, Host};
 use sapphire_time::Stopwatch;
@@ -183,18 +185,32 @@ impl Patches {
                 room: Some(installation.room()),
                 group: None,
             };
-            let download = Download::start(request, transport).map_err(|error| error.to_string())?;
             let root = self.setup.dir.join(INSTALLED);
-            // The boot's own, to install with on a thread of its own: opening again is a read and a stat a file.
+            // The boot's own, to install with on the updater's thread: opening again is a read and a stat a file.
             let installation = Installation::open(self.shipped.clone(), &root, &self.setup.root_keys)
                 .map_err(|error| error.to_string())?;
+            let download = Download::start(request, transport).map_err(|error| error.to_string())?;
+            let watch = download.watch();
+            let (sender, messages) = mpsc::channel();
+            let updater = Updater {
+                download,
+                installer: Installer {
+                    installation,
+                    staging,
+                    staged: self.setup.dir.join(STAGED),
+                    app_build: self.setup.app_build,
+                    sender,
+                },
+            };
+            // A thread that can't start drops the download, which cancels it.
+            std::thread::Builder::new()
+                .name("updater".to_owned())
+                .spawn(move || updater.run())
+                .map_err(|error| error.to_string())?;
             Ok(Update {
-                state: State::Downloading(download),
+                state: State::Running { watch, messages },
+                shown: UpdateState::Checking,
                 shipped: self.shipped.clone(),
-                installation: Some(installation),
-                staging,
-                staged: self.setup.dir.join(STAGED),
-                app_build: self.setup.app_build,
                 received: 0,
                 checking: Stopwatch::start(),
                 deadline: CHECK_DEADLINE,
@@ -365,16 +381,13 @@ impl Patches {
     }
 }
 
-/// The boot's update: a download, then its install (see the [module docs](self)).
+/// The boot's update: a download, then its install, on the updater's thread, which a frame watches (see the
+/// [module docs](self)).
 pub struct Update {
     state: State,
+    /// What a frame was last told, which holds from the download's end to the updater's next word.
+    shown: UpdateState,
     shipped: ContentFs,
-    /// Taken by the installer's thread while it runs.
-    installation: Option<Installation<ContentFs>>,
-    staging: PathBuf,
-    /// The [`STAGED`] marker's path.
-    staged: PathBuf,
-    app_build: u32,
     /// Bytes the download received from the host.
     received: u64,
     /// Started with the download: the check gives up once it reads past [`Self::deadline`].
@@ -386,16 +399,100 @@ pub struct Update {
 impl fmt::Debug for Update {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Update")
-            .field("staging", &self.staging)
+            .field("shown", &self.shown)
             .field("received", &self.received)
             .finish_non_exhaustive()
     }
 }
 
+impl Drop for Update {
+    /// A boot that ends first cancels the download, as dropping it did; an install that has begun runs to its end,
+    /// with nobody waiting.
+    fn drop(&mut self) {
+        if let State::Running { watch, .. } = &self.state {
+            watch.cancel();
+        }
+    }
+}
+
 enum State {
-    Downloading(Download),
-    Installing(mpsc::Receiver<(Installation<ContentFs>, Result<InstallOutcome, InstallError>)>),
+    /// The updater's thread at work: the download's progress, and the updater's words.
+    Running {
+        watch: Watch,
+        messages: mpsc::Receiver<Said>,
+    },
     Done,
+}
+
+/// What the updater's thread says, in order.
+enum Said {
+    /// A release is staged whole, `received` bytes of it from the host this time, and its install has begun.
+    Installing { received: u64 },
+    /// The download ended with nothing to install: the host's release is the installed one, or it stopped short.
+    NotStaged(Result<Outcome, DownloadError>),
+    /// The install ended, with the installation it read and wrote.
+    Installed(Box<Installation<ContentFs>>, Result<InstallOutcome, InstallError>),
+}
+
+/// The updater's thread: waits on the download, then installs what it staged at once.
+struct Updater {
+    download: Download,
+    installer: Installer,
+}
+
+impl Updater {
+    fn run(self) {
+        let Self { download, installer } = self;
+        let watch = download.watch();
+        let outcome = download.join();
+        installer.finish(outcome, || watch.is_cancelled());
+    }
+}
+
+/// What installs a download's release on the updater's thread.
+struct Installer {
+    installation: Installation<ContentFs>,
+    staging: PathBuf,
+    /// The [`STAGED`] marker's path.
+    staged: PathBuf,
+    app_build: u32,
+    sender: mpsc::Sender<Said>,
+}
+
+impl Installer {
+    /// Installs what the download staged, unless the boot gave up on it (`cancelled`: past the check's deadline, or
+    /// the [`Update`] dropped), even if it staged everything first: then the game goes on with what it has for this
+    /// launch, and the [`STAGED`] marker leaves the install to the next. Its sends go nowhere once the boot has
+    /// ended: nobody's waiting.
+    fn finish(self, outcome: Result<Outcome, DownloadError>, cancelled: impl FnOnce() -> bool) {
+        let Self { mut installation, staging, staged, app_build, sender } = self;
+        let staged_release = match outcome {
+            Ok(Outcome::Staged(staged_release)) => staged_release,
+            outcome => {
+                let _ = sender.send(Said::NotStaged(outcome));
+                return;
+            }
+        };
+        tracing::info!(
+            target: LOG_TARGET,
+            version = staged_release.manifest.version,
+            total = staged_release.total,
+            received = staged_release.received,
+            "an update is downloaded"
+        );
+        // A kill from here on leaves the next launch to install it.
+        if let Err(error) = std::fs::write(&staged, []) {
+            tracing::warn!(target: LOG_TARGET, %error, "a kill before the install would download the update's last check again");
+        }
+        if cancelled() {
+            tracing::info!(target: LOG_TARGET, "the boot went on without the update; the next launch installs it");
+            return;
+        }
+        let _ = sender.send(Said::Installing { received: staged_release.received });
+        let outcome = install(&mut installation, &staging, app_build);
+        unmark(&staged);
+        let _ = sender.send(Said::Installed(Box::new(installation), outcome));
+    }
 }
 
 /// Where an [`Update`] is, as a frame asks.
@@ -415,104 +512,59 @@ pub enum UpdateState {
 impl Update {
     /// Moves it on as far as it goes without waiting, and says where it is. `Done` once.
     pub fn poll(&mut self) -> UpdateState {
-        match &self.state {
-            State::Downloading(download) => {
-                let progress = download.progress();
-                match progress.phase {
-                    Phase::Checking if self.checking.elapsed() < self.deadline => {
-                        return UpdateState::Checking;
-                    }
-                    Phase::Checking => {
-                        let deadline = self.deadline.as_secs_f32();
-                        tracing::warn!(target: LOG_TARGET, deadline, "the host didn't answer the update's check in time; the game starts on what it has");
-                        // Dropping the download cancels it: its thread ends at its next read, or its timeout.
-                        self.state = State::Done;
-                        return UpdateState::Done(None);
-                    }
-                    Phase::Reading | Phase::Fetching => {
-                        self.received = progress.received;
-                        let fraction = if progress.total == 0 {
-                            0.0
-                        } else {
-                            progress.done as f32 / progress.total as f32
-                        };
-                        return UpdateState::Downloading(fraction);
-                    }
-                    Phase::Stopped => {}
+        let State::Running { watch, messages } = &self.state else { return UpdateState::Done(None) };
+        loop {
+            match messages.try_recv() {
+                Ok(Said::Installing { received }) => {
+                    self.received = received;
+                    self.shown = UpdateState::Installing;
                 }
-                let State::Downloading(download) = std::mem::replace(&mut self.state, State::Done) else {
-                    unreachable!("matched above");
-                };
-                self.downloaded(download.join())
-            }
-            State::Installing(installed) => match installed.try_recv() {
-                Ok((installation, outcome)) => {
+                Ok(Said::NotStaged(outcome)) => {
                     self.state = State::Done;
-                    self.installed(&installation, outcome)
+                    return not_staged(outcome);
                 }
-                Err(mpsc::TryRecvError::Empty) => UpdateState::Installing,
+                Ok(Said::Installed(installation, outcome)) => {
+                    self.state = State::Done;
+                    return self.installed(&installation, outcome);
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.state = State::Done;
-                    tracing::warn!(target: LOG_TARGET, "the installer's thread panicked; the game starts on what it has");
-                    UpdateState::Done(None)
+                    tracing::warn!(target: LOG_TARGET, "the updater's thread panicked; the game starts on what it has");
+                    return UpdateState::Done(None);
                 }
-            },
-            State::Done => UpdateState::Done(None),
+            }
         }
+        if self.shown == UpdateState::Installing {
+            return UpdateState::Installing;
+        }
+        let progress = watch.progress();
+        match progress.phase {
+            Phase::Checking if self.checking.elapsed() < self.deadline => self.shown = UpdateState::Checking,
+            Phase::Checking => {
+                let deadline = self.deadline.as_secs_f32();
+                tracing::warn!(target: LOG_TARGET, deadline, "the host didn't answer the update's check in time; the game starts on what it has");
+                // Cancelled, the download ends at its next read, or its timeout, and the updater with it.
+                watch.cancel();
+                self.state = State::Done;
+                return UpdateState::Done(None);
+            }
+            Phase::Reading | Phase::Fetching => {
+                self.received = progress.received;
+                let fraction =
+                    if progress.total == 0 { 0.0 } else { progress.done as f32 / progress.total as f32 };
+                self.shown = UpdateState::Downloading(fraction);
+            }
+            // Stopped: the updater's next word says how, a moment from now.
+            Phase::Stopped => {}
+        }
+        self.shown.clone()
     }
 
     /// Bytes received from the host so far.
     #[must_use]
     pub const fn received(&self) -> u64 {
         self.received
-    }
-
-    /// A download's end: a release staged whole goes to the installer's thread.
-    fn downloaded(&mut self, outcome: Result<Outcome, DownloadError>) -> UpdateState {
-        match outcome {
-            Ok(Outcome::UpToDate { version }) => {
-                tracing::info!(target: LOG_TARGET, version, "the game is up to date");
-                UpdateState::Done(None)
-            }
-            Ok(Outcome::Staged(staged)) => {
-                self.received = staged.received;
-                tracing::info!(
-                    target: LOG_TARGET,
-                    version = staged.manifest.version,
-                    total = staged.total,
-                    received = staged.received,
-                    "an update is downloaded"
-                );
-                // A kill from here on leaves the next launch to install it.
-                if let Err(error) = std::fs::write(&self.staged, []) {
-                    tracing::warn!(target: LOG_TARGET, %error, "a kill before the install would download the update's last check again");
-                }
-                let mut installation = self.installation.take().expect("installed once");
-                let (sender, receiver) = mpsc::channel();
-                let (staging, staged, app_build) =
-                    (self.staging.clone(), self.staged.clone(), self.app_build);
-                let spawned = std::thread::Builder::new().name("installer".to_owned()).spawn(move || {
-                    let outcome = install(&mut installation, &staging, app_build);
-                    unmark(&staged);
-                    // Nobody's waiting if the boot ended first.
-                    let _ = sender.send((installation, outcome));
-                });
-                match spawned {
-                    Ok(_) => {
-                        self.state = State::Installing(receiver);
-                        UpdateState::Installing
-                    }
-                    Err(error) => {
-                        tracing::warn!(target: LOG_TARGET, %error, "the update installs at the next launch");
-                        UpdateState::Done(None)
-                    }
-                }
-            }
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, %error, "no update; the game starts on what it has");
-                UpdateState::Done(None)
-            }
-        }
     }
 
     /// An install's end: the content on the release it switched to, if it did.
@@ -539,6 +591,20 @@ impl Update {
             }
         }
     }
+}
+
+/// A download's end with nothing to install.
+fn not_staged(outcome: Result<Outcome, DownloadError>) -> UpdateState {
+    match outcome {
+        Ok(Outcome::UpToDate { version }) => {
+            tracing::info!(target: LOG_TARGET, version, "the game is up to date");
+        }
+        Ok(Outcome::Staged(_)) => unreachable!("a staged release goes to its install"),
+        Err(error) => {
+            tracing::warn!(target: LOG_TARGET, %error, "no update; the game starts on what it has");
+        }
+    }
+    UpdateState::Done(None)
 }
 
 /// An optional group's fetch (M6 U13b, [`Patches::fetch_group`]): its start, a download, then its install,
@@ -928,6 +994,49 @@ mod tests {
             received: 0,
         };
         assert_eq!(fetch.poll(), GroupState::NewerFirst);
+    }
+
+    /// A download that staged everything before it read the boot's cancel isn't installed this launch: the game has
+    /// gone on with what it has, and the marker leaves the install to the next (M6 K2b). One nobody cancelled is
+    /// installed at once, and the marker taken away.
+    #[test]
+    fn a_staged_download_the_boot_gave_up_on_is_left_to_the_next_launch() {
+        let dir = TestDir::new("given_up");
+        let patches = patches(&dir, "http://127.0.0.1:9/".to_owned());
+        make_patch_dir(&patches.setup.dir).expect("makes the patch directory");
+        let root = patches.setup.dir.join(INSTALLED);
+        let release = Manifest {
+            version: 1,
+            expires: u64::MAX,
+            min_app_build: 0,
+            cook: "desktop".to_owned(),
+            successor_keys: Vec::new(),
+            packs: Vec::new(),
+            files: Vec::new(),
+        };
+        let staged = sapphire_patch::Staged { manifest: release, group: None, total: 0, received: 0 };
+        for cancelled in [true, false] {
+            let (sender, messages) = mpsc::channel();
+            let installer = Installer {
+                installation: Installation::open(patches.shipped.clone(), &root, &[]).expect("opens"),
+                staging: patches.staging(),
+                staged: patches.setup.dir.join(STAGED),
+                app_build: 1,
+                sender,
+            };
+            installer.finish(Ok(Outcome::Staged(staged.clone())), || cancelled);
+            let said: Vec<Said> = messages.try_iter().collect();
+            if cancelled {
+                assert!(said.is_empty(), "nothing said, and no install");
+                assert!(patches.setup.dir.join(STAGED).exists(), "the next launch installs it");
+            } else {
+                assert!(
+                    matches!(said[..], [Said::Installing { received: 0 }, Said::Installed(..)]),
+                    "installed"
+                );
+                assert!(!patches.setup.dir.join(STAGED).exists(), "the install ended");
+            }
+        }
     }
 
     /// A fetch's install is taken only by a process on its release, and a delete runs only on the process's

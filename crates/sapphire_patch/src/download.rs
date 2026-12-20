@@ -261,19 +261,19 @@ impl Download {
 
     /// Where it is, without blocking: atomics only.
     pub fn progress(&self) -> Progress {
-        let shared = &self.shared;
-        Progress {
-            phase: Phase::from_u8(shared.phase.load(Ordering::Acquire)),
-            done: shared.done.load(Ordering::Relaxed),
-            total: shared.total.load(Ordering::Relaxed),
-            received: shared.received.load(Ordering::Relaxed),
-        }
+        self.watch().progress()
     }
 
     /// Asks it to stop, without waiting: at its next read, or when a stalled read times out. What it staged
     /// stays for the next download.
     pub fn cancel(&self) {
         self.shared.cancel();
+    }
+
+    /// Its progress and its cancel apart from it (M6 K2b): what a frame reads while another thread waits on its end
+    /// ([`Self::join`]), so what follows it, an install, starts as it stops rather than on a frame's poll.
+    pub fn watch(&self) -> Watch {
+        Watch { shared: self.shared.clone() }
     }
 
     /// Whether it has stopped, so [`Self::join`] won't block.
@@ -285,6 +285,37 @@ impl Download {
     pub fn join(mut self) -> Result<Outcome, DownloadError> {
         let thread = self.thread.take().expect("joined once, since join takes the download");
         thread.join().unwrap_or(Err(DownloadError::Panicked))
+    }
+}
+
+/// A download's progress and cancel, for a thread other than the one that holds it ([`Download::watch`]). It doesn't
+/// keep the download going: dropping the [`Download`] cancels it, watched or not.
+#[derive(Clone, Debug)]
+pub struct Watch {
+    shared: Arc<Shared>,
+}
+
+impl Watch {
+    /// Where the download is, without blocking: atomics only ([`Download::progress`]).
+    pub fn progress(&self) -> Progress {
+        let shared = &self.shared;
+        Progress {
+            phase: Phase::from_u8(shared.phase.load(Ordering::Acquire)),
+            done: shared.done.load(Ordering::Relaxed),
+            total: shared.total.load(Ordering::Relaxed),
+            received: shared.received.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Asks the download to stop, without waiting ([`Download::cancel`]).
+    pub fn cancel(&self) {
+        self.shared.cancel();
+    }
+
+    /// Whether anyone asked it to stop: so what follows it knows it's unwanted, even if it staged everything before
+    /// it read the cancel.
+    pub fn is_cancelled(&self) -> bool {
+        self.shared.cancelled.load(Ordering::Relaxed)
     }
 }
 

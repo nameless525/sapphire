@@ -24,6 +24,7 @@ use sapphire_core::debug_draw::DebugLine;
 use sapphire_rhi::{GpuContext, TransientDesc, wgpu};
 use serde::{Deserialize, Serialize};
 
+use crate::after_resolve::{self, AfterResolvePasses};
 use crate::ambient::reflection_probes::ProbeMode;
 use crate::ambient::{
     Ambient, AmbientOcclusion, AmbientStats, GtaoInputs, ReflectionProbesHandle, ReflectionSettings,
@@ -475,6 +476,13 @@ pub struct RenderSettings {
     /// frame is the same to the byte either way, and each builds two pipelines.
     #[doc(hidden)]
     pub resolve_outputs: ResolveOutputs,
+    /// How the draws after temporal AA's resolve lay out their render passes (M6 Y5c, the `after_resolve` module): a
+    /// measurement switch in B6's style, set only by a dev sandbox's `--after-resolve-passes`.
+    /// [`AfterResolvePasses::One`], every tier's, draws froxel fog's composite, the effects, the rain and the beams in
+    /// one render pass; [`AfterResolvePasses::Split`] keeps a pass a family, as before Y5c, to price the merge and
+    /// read each family's GPU row. The frame is the same to the byte either way.
+    #[doc(hidden)]
+    pub after_resolve_passes: AfterResolvePasses,
     /// Which temporal upscaler runs in the resolve's place under [`Self::temporal`] (M6 W17a, [`TemporalUpscaler`]):
     /// temporal AA's own resolve, every tier's, or MetalFX's temporal scaler, a tier's or its GPU family's choice
     /// that the quality settings resolve to TAAU while dynamic resolution is on. A device without MetalFX's
@@ -662,6 +670,7 @@ impl Default for RenderSettings {
             measure_occlusion: false,
             measure_unfolded_overlays: false,
             resolve_outputs: ResolveOutputs::Inline,
+            after_resolve_passes: AfterResolvePasses::One,
             temporal_upscaler: TemporalUpscaler::Taau,
             upscaler_fallback: None,
             measure_separate_prepasses: false,
@@ -1065,6 +1074,10 @@ pub struct RenderStats {
     pub debug_draw: DebugDrawPassStats,
     /// The frame's rain and snow and the shelter's map (M6 W6, [`FramePacket::precipitation`]).
     pub precipitation: PrecipitationStats,
+    /// The render passes the frame draws over temporal AA's resolved frame (M6 Y5c, the `after_resolve` module): 1 on
+    /// a frame where froxel fog's composite, the effects, the rain or the beams draw there, however many of them; one a
+    /// family under [`AfterResolvePasses::Split`]; 0 without temporal AA, where they draw in the main pass.
+    pub after_resolve_passes: u32,
     /// Rain on the frame's surfaces (M6 W7, the [`rain_surfaces`](crate::rain_surfaces) module): its ring layers,
     /// streaks and whether the wet frame read a shelter map.
     pub rain_surfaces: RainSurfaceStats,
@@ -5876,8 +5889,11 @@ impl Renderer {
         // Froxel fog's grid (M6 V14a), on a frame that lights it: its composite draws there too. A grid held from
         // an earlier frame that this one doesn't light draws nothing, so it takes no display frame.
         let froxels = froxels.as_deref().filter(|draw| draw.runs());
-        let draws_after_resolve =
-            froxels.is_some() || vfx_after.is_some() || falls_after.is_some() || beams_after.is_some();
+        let families = [froxels.is_some(), vfx_after.is_some(), falls_after.is_some(), beams_after.is_some()];
+        let draws_after_resolve = families.contains(&true);
+        // How many render passes they draw in (M6 Y5c): one, or one a family in the measurement arm.
+        let after_resolve_passes = self.settings.after_resolve_passes;
+        stats.after_resolve_passes = after_resolve::render_passes(families, after_resolve_passes);
         // A debug view draws through the main view without temporal AA's jitter or the fade's
         // turn, so it holds still (M1 F5), into single-sampled targets. Boxed, so the uploads'
         // pass doesn't grow by a view while none shows.
@@ -6879,53 +6895,25 @@ impl Renderer {
             // it, or the arm's copy does (in the arm, `input` is the history itself without depth of field).
             debug_assert_ne!(Some(frame), history, "a pass after the resolve would draw into the history");
             // Froxel fog's composite (M6 V14a) under everything else that draws here: it lights the air in front of
-            // the opaque surfaces, which the effects, the rain and the beams draw over.
-            if let Some(draw) = froxels {
-                let pass = AfterResolveTargets { frame, depth: targets.depth };
-                let characters = targets.character_depth;
-                let mut add = graph.add_pass(crate::froxels::COMPOSITE_PASS);
-                add = add.read(frame).read(targets.depth).read(characters).write(frame);
-                if let Some(water) = water_rest_depth {
-                    add = add.read(water);
-                }
-                add.record(move |ctx| {
-                    let groups = (frame_bind_groups.get(FrameGroup::World), view_bind_group);
-                    let drawn =
-                        draw.record_composite(ctx, (pass, characters, water_rest_depth), groups, labels);
-                    counts.get(Counted::Temporal).add(&drawn);
-                });
-            }
-            if let Some(after) = vfx_after {
-                let pass = AfterResolveTargets { frame, depth: targets.depth };
-                graph.add_pass(vfx::PASS).read(frame).read(targets.depth).write(frame).record(move |ctx| {
-                    let frame = frame_bind_groups.get(FrameGroup::World);
-                    let drawn = after.record(ctx, pass, frame, view_bind_group, labels);
-                    counts.get(Counted::Temporal).add(&drawn);
-                });
-            }
-            // Rain and snow over the effects (M6 W6), in a pass of their own.
-            if let Some(draw) = falls_after {
-                let pass = AfterResolveTargets { frame, depth: targets.depth };
-                let mut add = graph.add_pass(crate::precipitation::PASS);
-                add = add.read(frame).read(targets.depth).write(frame);
-                add.record(move |ctx| {
-                    let groups = (frame_bind_groups.get(FrameGroup::World), view_bind_group);
-                    let lookup = froxels.and_then(FroxelDraw::lookup);
-                    let drawn = draw.record_after(ctx, pass, groups, &fall_inputs, lookup, labels);
-                    counts.get(Counted::Temporal).add(&drawn);
-                });
-            }
-            // Light beams over the rain (M6 V10), in a pass of their own.
-            if let Some(draw) = beams_after {
-                let pass = AfterResolveTargets { frame, depth: targets.depth };
-                let mut add = graph.add_pass(crate::beams::PASS);
-                add = add.read(frame).read(targets.depth).write(frame);
-                add.record(move |ctx| {
-                    let groups = (frame_bind_groups.get(FrameGroup::World), view_bind_group);
-                    let drawn = draw.record_after(ctx, pass, groups, labels);
-                    counts.get(Counted::Temporal).add(&drawn);
-                });
-            }
+            // the opaque surfaces, which the effects, the rain (M6 W6) and the beams (M6 V10) draw over, in that
+            // order, in one render pass (M6 Y5c, `after_resolve`).
+            let draws = after_resolve::Draws {
+                composite: froxels.map(|draw| after_resolve::Composite {
+                    draw,
+                    characters: targets.character_depth,
+                    water: water_rest_depth,
+                }),
+                effects: vfx_after,
+                precipitation: falls_after.map(|draw| after_resolve::Precipitation {
+                    draw,
+                    inputs: fall_inputs,
+                    lookup: froxels.and_then(FroxelDraw::lookup),
+                }),
+                beams: beams_after,
+            };
+            let pass = AfterResolveTargets { frame, depth: targets.depth };
+            let groups = (frame_bind_groups.get(FrameGroup::World), view_bind_group);
+            draws.add(graph, after_resolve_passes, pass, groups, (counts.get(Counted::Temporal), labels));
             frame
         };
         // Depth of field reads the scene prepass's depth, which temporal AA keeps (`DepthOfFieldSettings`).

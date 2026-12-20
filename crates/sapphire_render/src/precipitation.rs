@@ -31,6 +31,25 @@
 //! with no draw starting its instances past 0 (which the iOS Simulator can't, as `ui.wgsl` says): one more
 //! draw a layer with sheets, in a blend only.
 //!
+//! **Far sheets in one draw (M6 Y5c).** After the resolve a layer's sheets draw through a pipeline of their own
+//! (`vs_precipitation_sheets`), `SHEET_GROUP` sheets an instance (the desktops' three in one), every layer's before
+//! every layer's drops, which draw through the drops' pipeline by their uniform's copy, as in a blend. A layer's
+//! sheets are one quad scaled about the eye: each centred on the eye's level, as tall as its distance times
+//! `PRECIPITATION_SHEET_HEIGHT` and as wide as the view at its distance plus 4 m, so a farther one is the nearest
+//! scaled by the ratio of their distances but a little narrower in the view. An instance rasterizes its group's
+//! nearest quad, as its own quad drew, and each pixel finds the farther ones by that ratio: its height on each the
+//! same, its place across each the nearest's times a ratio of half widths, its depth the nearest's times the ratio
+//! of distances, and no pixel of a farther one outside the nearest's. So each pixel gathers the scene's depth once
+//! where three quads gathered it three times, reads each sheet's pattern and shelter as each quad's fragment did, and
+//! blends them farthest first into one blend, where three quads rounded the frame to half floats at each: a pixel
+//! only the nearest sheet covers gives its light and alpha to the bit, one where two or three overlap the same sum
+//! rounded once. A farther sheet's light, fogged at its four corners as its quad's was, is handed on flat (four
+//! corners and its place, sixteen values a sheet) and laid over its quad's two triangles as the rasterizer laid it;
+//! the places, the same over a group, are flat too, never found again a pixel. The main pass (the phones, and
+//! `--aa msaa`) still draws a quad a sheet: it has no scene depth to test the farther sheets against, and its
+//! depth test hides each quad by its own depth. [`PrecipitationSettings::fused_sheets`] off (the `precip-sheets`
+//! probe's arm, `--precipitation-sheets quads`) draws the quads after the resolve too, as before Y5c.
+//!
 //! How much a tier draws is `tiers.ron`'s ([`PrecipitationSettings`]): drops a layer at its full density
 //! (8,000, 6,000, 3,000 and 1,200, Mobile-Low without splashes or hops), of which a layer draws its density's
 //! share; far sheets a layer (3, 3, 2 and 1); and whether drops curl (all but Mobile-Low). The
@@ -45,7 +64,8 @@
 //! **Under temporal AA, after the resolve,** beside the effects and never in the history: the renderer's one
 //! predicate for drawing there (`draws_after_resolve`, M6 F6's `vfx::AfterResolveTargets`) holds on a frame
 //! with drops, so a frame with rain and no effects still gets a frame other than the history to draw on. It
-//! draws unjittered over that frame after the effects, testing depth by hand against the scene prepass's.
+//! draws unjittered over that frame after the effects, testing depth by hand against the scene prepass's. Since
+//! M6 Y5c it draws in the one render pass every draw after the resolve shares ([`crate::after_resolve`]).
 //! **Without it** (the phones, and `--aa msaa`), at the end of the main pass after the effects, against its
 //! depth. Each renderer builds the one of the two its antialiasing draws through.
 //!
@@ -99,7 +119,8 @@
 //! [`PrecipitationStats`] in `RenderStats::precipitation`: the layers, drops and far sheets drawn, whether the
 //! pass drew this frame, the shelter map's bytes resident and the pipelines built; the drops that end at the water
 //! (each layer's box's share under its rest surface) and the water's map's bytes (M6 H6b). The pass's GPU time is
-//! `precipitation` under temporal AA; in the main pass its time is the main pass's.
+//! `precipitation` under temporal AA on a frame where it draws there alone, and the shared pass's otherwise
+//! (`after_resolve`, M6 Y5c); in the main pass its time is the main pass's.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -110,15 +131,15 @@ use sapphire_rhi::wgpu;
 use serde::{Deserialize, Serialize};
 
 use crate::counts::PassCounts;
-use crate::graph::PassContext;
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::pipelines::SCENE_COLOR_FORMAT;
 use crate::shader_builds::Step;
 use crate::shaders::{self, Program, ShaderSources};
-use crate::vfx::AfterResolveTargets;
 use crate::wind::WindSettings;
 
-/// The pass in the frame graph, for GPU timings, under temporal AA.
+/// The pass in the frame graph, for GPU timings, under temporal AA on a frame where the rain alone draws after the
+/// resolve; with other families it shares a pass named for them all (M6 Y5c,
+/// [`after_resolve::shared_pass`](crate::after_resolve::shared_pass)).
 pub const PASS: &str = "precipitation";
 
 /// The pipeline constant that has it draw after temporal AA's resolve.
@@ -172,6 +193,10 @@ pub const MAX_DROPS: u32 = 65_536;
 /// The most far sheets a tier may draw a layer (M6 Y5).
 pub const MAX_FAR_SHEETS: u32 = 8;
 
+/// The far sheets a fused draw's instance blends (M6 Y5c, `precipitation.wgsl`'s `PRECIPITATION_SHEET_GROUP`): the
+/// desktops' three in one.
+const SHEET_GROUP: u32 = 3;
+
 /// The density from which a layer's far sheets fade in (M6 Y5): a drizzle draws none, a storm all of theirs.
 const SHEETS_FROM: f32 = 0.25;
 
@@ -215,6 +240,10 @@ pub struct PrecipitationSettings {
     /// Whether drops end at the water's surface and none draws while the camera is under it (M6 H6b): on every
     /// tier, off only for the `rain-meets-water` probe's arm, which draws as before H6b.
     pub water: bool,
+    /// Whether a layer's far sheets draw after the resolve in one fused draw (M6 Y5c, the module's "Far sheets in one
+    /// draw"): on every tier, off only for the `precip-sheets` probe's arm (`--precipitation-sheets quads`), which
+    /// draws each sheet as a quad of its own as before Y5c. In the main pass they are always quads.
+    pub fused_sheets: bool,
 }
 
 impl Default for PrecipitationSettings {
@@ -227,6 +256,7 @@ impl Default for PrecipitationSettings {
             curl: true,
             kinds: PrecipitationKinds::All,
             water: true,
+            fused_sheets: true,
         }
     }
 }
@@ -397,8 +427,8 @@ pub struct PrecipitationStats {
     pub drops: u32,
     /// Far sheets drawn, every layer's (M6 Y5).
     pub sheets: u32,
-    /// 1 on a frame its pass after temporal AA's resolve drew, 0 where the drops draw at the end of the main pass
-    /// (no pass of their own) or none fall.
+    /// 1 on a frame it drew after temporal AA's resolve (in the one render pass there since M6 Y5c, `after_resolve`), 0
+    /// where the drops draw at the end of the main pass or none fall.
     pub passes: u32,
     /// Bytes of the shelter map resident on the GPU: none until a stage hands it one.
     pub shelter_bytes: u64,
@@ -676,8 +706,8 @@ pub(crate) struct PrecipitationDraw {
     builds: PipelineBuilds,
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
-    pipeline: wgpu::RenderPipeline,
-    /// The pipeline over froxel fog's grid and its group 3 (M6 V14b), once built.
+    pipeline: PassPipelines,
+    /// The pipelines over froxel fog's grid and their group 3 (M6 V14b), once built.
     lookups: Option<PrecipitationLookups>,
     /// What its pipeline is built for, kept for a rebuild.
     key: PipelineKey,
@@ -690,17 +720,31 @@ pub(crate) struct PrecipitationDraw {
     bound: Mutex<Option<(BindKey, wgpu::BindGroup)>>,
 }
 
-/// The pass's pipelines, for a rebuild: the plain one and, once built, the one over froxel fog's grid (M6 V14b).
+/// The pass's pipelines, for a rebuild: the plain ones and, once built, those over froxel fog's grid (M6 V14b).
 #[derive(Debug)]
 pub(crate) struct PrecipitationPipelines {
-    plain: wgpu::RenderPipeline,
-    lookups: Option<wgpu::RenderPipeline>,
+    plain: PassPipelines,
+    lookups: Option<PassPipelines>,
 }
 
 impl PrecipitationPipelines {
     /// How many there are.
     pub(crate) fn count(&self) -> u32 {
-        1 + u32::from(self.lookups.is_some())
+        self.plain.count() + self.lookups.as_ref().map_or(0, PassPipelines::count)
+    }
+}
+
+/// One of the pass's pipeline sets, plain or over froxel fog's grid: the drops' pipeline, which draws the far sheets
+/// as quads where it draws them, and the fused far sheets' (M6 Y5c), where the key fuses them.
+#[derive(Clone, Debug)]
+struct PassPipelines {
+    drops: wgpu::RenderPipeline,
+    sheets: Option<wgpu::RenderPipeline>,
+}
+
+impl PassPipelines {
+    fn count(&self) -> u32 {
+        1 + u32::from(self.sheets.is_some())
     }
 }
 
@@ -710,8 +754,8 @@ impl PrecipitationPipelines {
 pub(crate) struct PrecipitationLookups {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
-    pipeline: wgpu::RenderPipeline,
-    /// The fog's constants its pipeline takes (M6 V17): a warm-up's may be from before the pass's changed.
+    pipeline: PassPipelines,
+    /// The fog's constants its pipelines take (M6 V17): a warm-up's may be from before the pass's changed.
     fog: Vec<(&'static str, f64)>,
     bound: Mutex<Option<(wgpu::TextureView, wgpu::BindGroup)>>,
 }
@@ -744,6 +788,9 @@ pub(crate) struct PipelineKey {
     /// Whether drops may end at the water's surface (M6 H6b, [`PrecipitationSettings::water`]): they do where `fog`
     /// holds the water's ([`Self::reads_water`]).
     pub water: bool,
+    /// Whether a layer's far sheets draw through pipelines of their own, fused (M6 Y5c): after the resolve, on a tier
+    /// that draws them ([`PrecipitationSettings::fused_sheets`]). A tier that draws no sheet builds none.
+    pub sheets: bool,
 }
 
 impl PipelineKey {
@@ -755,7 +802,18 @@ impl PipelineKey {
         wind: &WindSettings,
         fog: Vec<(&'static str, f64)>,
     ) -> Self {
-        Self { target, after_resolve, constants: settings.constants(wind), fog, water: settings.water }
+        let sheets = after_resolve
+            && settings.fused_sheets
+            && settings.kinds == PrecipitationKinds::All
+            && settings.far_sheets > 0;
+        Self {
+            target,
+            after_resolve,
+            constants: settings.constants(wind),
+            fog,
+            water: settings.water,
+            sheets,
+        }
     }
 
     /// Whether its pipelines read the water's map (M6 H6b, [`WATER_CONSTANT`]): where they take the water's fog,
@@ -844,7 +902,7 @@ impl PrecipitationDraw {
             bind_group_layouts: &[Some(frame_layout), Some(view_layout), Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = build_pipeline(device, (&pipeline_layout, Entry::Plain), &key, sources, builds);
+        let pipeline = build_pipelines(device, (&pipeline_layout, Grid::Without), &key, sources, builds);
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(PASS),
             // A layer's uniform, and a copy of it for its drops where it has far sheets (M6 Y6).
@@ -947,7 +1005,7 @@ impl PrecipitationDraw {
                 immediate_size: 0,
             });
             let pipeline =
-                build_pipeline(&device, (&pipeline_layout, Entry::Lookups), &key, sources, &builds);
+                build_pipelines(&device, (&pipeline_layout, Grid::Lookups), &key, sources, &builds);
             PrecipitationLookups { layout, pipeline_layout, pipeline, fog: key.fog, bound: Mutex::new(None) }
         }))
     }
@@ -983,8 +1041,8 @@ impl PrecipitationDraw {
             (self.key, self.pipeline) = (warmed.key, warmed.pipeline);
             match (&mut self.lookups, warmed.lookups) {
                 (Some(held), None) => {
-                    let layout = (&held.pipeline_layout, Entry::Lookups);
-                    held.pipeline = build_pipeline(&self.device, layout, &self.key, sources, &self.builds);
+                    let layout = (&held.pipeline_layout, Grid::Lookups);
+                    held.pipeline = build_pipelines(&self.device, layout, &self.key, sources, &self.builds);
                     held.fog.clone_from(&self.key.fog);
                 }
                 (held, lookups) => *held = lookups,
@@ -1000,8 +1058,8 @@ impl PrecipitationDraw {
             return;
         }
         if lookups.fog != self.key.fog {
-            let layout = (&lookups.pipeline_layout, Entry::Lookups);
-            lookups.pipeline = build_pipeline(&self.device, layout, &self.key, sources, &self.builds);
+            let layout = (&lookups.pipeline_layout, Grid::Lookups);
+            lookups.pipeline = build_pipelines(&self.device, layout, &self.key, sources, &self.builds);
             lookups.fog.clone_from(&self.key.fog);
         }
         self.lookups = Some(lookups);
@@ -1041,7 +1099,8 @@ impl PrecipitationDraw {
             sheets: self.draws.iter().map(|draw| draw.sheets).sum(),
             passes: u32::from(self.key.after_resolve && self.has_drops()),
             shelter_bytes,
-            pipelines: 1 + u32::from(self.lookups.is_some()),
+            pipelines: self.pipeline.count()
+                + self.lookups.as_ref().map_or(0, |lookups| lookups.pipeline.count()),
             at_water: self.draws.iter().map(|draw| draw.at_water).sum(),
             water_bytes,
         }
@@ -1055,9 +1114,9 @@ impl PrecipitationDraw {
         let lookups = self.lookups.as_ref().map(|lookups| lookups.pipeline_layout.clone());
         let key = self.key.clone();
         Box::new(move |sources, _| PrecipitationPipelines {
-            plain: build_pipeline(&device, (&layout, Entry::Plain), &key, sources, &builds),
+            plain: build_pipelines(&device, (&layout, Grid::Without), &key, sources, &builds),
             lookups: lookups
-                .map(|layout| build_pipeline(&device, (&layout, Entry::Lookups), &key, sources, &builds)),
+                .map(|layout| build_pipelines(&device, (&layout, Grid::Lookups), &key, sources, &builds)),
         })
     }
 
@@ -1119,14 +1178,35 @@ impl PrecipitationDraw {
 
     /// Draws each layer into `pass`, groups 0 and 1 bound: four vertices a drop or a far sheet, two triangles.
     /// Every layer's far sheets first, farthest first (M6 Y5), then every layer's drops over them, so in a blend
-    /// of two kinds a later layer's sheets never veil an earlier layer's drops (M6 Y6).
+    /// of two kinds a later layer's sheets never veil an earlier layer's drops (M6 Y6). Where `pipelines` fuse the
+    /// sheets (M6 Y5c), each layer's draw through their own pipeline, [`SHEET_GROUP`] to an instance.
     fn draw_layers(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        pipeline: &wgpu::RenderPipeline,
+        pipelines: &PassPipelines,
         group: &wgpu::BindGroup,
     ) -> PassCounts {
-        pass.set_pipeline(pipeline);
+        let mut counts = PassCounts::default();
+        if let Some(sheets) = &pipelines.sheets {
+            let mut layered = self.draws.iter().filter(|draw| draw.sheets > 0).peekable();
+            if layered.peek().is_some() {
+                pass.set_pipeline(sheets);
+            }
+            for draw in layered {
+                let groups = draw.sheets.div_ceil(SHEET_GROUP);
+                pass.set_bind_group(2, group, &[draw.offset]);
+                pass.draw(0..4, 0..groups);
+                counts = counts.plus(&PassCounts::call(groups, 2));
+            }
+            pass.set_pipeline(&pipelines.drops);
+            for draw in &self.draws {
+                pass.set_bind_group(2, group, &[draw.drops_offset]);
+                pass.draw(0..4, 0..draw.drops);
+                counts = counts.plus(&PassCounts::call(draw.drops, 2));
+            }
+            return counts;
+        }
+        pass.set_pipeline(&pipelines.drops);
         // One layer draws in one call, as Y5's did: its sheets are its first instances, so they already lie under
         // its drops, and a steady rain's frame keeps its draw count.
         if let [draw] = self.draws.as_slice() {
@@ -1134,7 +1214,6 @@ impl PrecipitationDraw {
             pass.draw(0..4, 0..draw.sheets + draw.drops);
             return PassCounts::call(draw.sheets + draw.drops, 2);
         }
-        let mut counts = PassCounts::default();
         for draw in self.draws.iter().filter(|draw| draw.sheets > 0) {
             pass.set_bind_group(2, group, &[draw.offset]);
             pass.draw(0..4, 0..draw.sheets);
@@ -1163,7 +1242,7 @@ impl PrecipitationDraw {
         self.draw_layers(pass, &self.pipeline, &group)
     }
 
-    /// The group 3 of its pipeline over froxel fog's grid: the grid's gathered texture and its sampler (M6 V14b).
+    /// The group 3 of its pipelines over froxel fog's grid: the grid's gathered texture and its sampler (M6 V14b).
     fn bind_lookups(
         &self,
         lookups: &PrecipitationLookups,
@@ -1185,46 +1264,52 @@ impl PrecipitationDraw {
         group
     }
 
-    /// Draws over temporal AA's frame in a pass of its own, after the effects (`vfx::AfterResolveTargets`).
-    /// `frame` and `view` are groups 0 and 1; `lookup` is froxel fog's grid on a frame that lights it (M6 V14b),
-    /// which it draws over through its pipeline for that, once built.
-    pub(crate) fn record_after(
-        &self,
-        ctx: &mut PassContext<'_>,
-        targets: AfterResolveTargets,
-        (frame, view): (&wgpu::BindGroup, &wgpu::BindGroup),
+    /// What draws it over temporal AA's frame, after the effects (`after_resolve`): its groups, made from the
+    /// scene prepass's `depth`. `lookup` is froxel fog's grid on a frame that lights it (M6 V14b), which it draws over
+    /// through its pipelines for that, once built.
+    pub(crate) fn bind_after<'a>(
+        &'a self,
+        depth: &wgpu::TextureView,
         inputs: &DrawInputs<'_>,
         lookup: Option<(&wgpu::TextureView, &wgpu::Sampler)>,
-        labels: bool,
-    ) -> PassCounts {
-        let group = self.bind(inputs, Some(ctx.view(targets.depth)));
+    ) -> PrecipitationAfter<'a> {
+        let group = self.bind(inputs, Some(depth));
         let lookups = self
             .lookups
             .as_ref()
             .zip(lookup)
             .map(|(lookups, lookup)| (&lookups.pipeline, self.bind_lookups(lookups, lookup)));
-        let timestamp_writes = ctx.timestamp_writes();
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: labels.then_some(PASS),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: ctx.view(targets.frame),
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-            })],
-            timestamp_writes,
-            ..Default::default()
-        });
+        PrecipitationAfter { draw: self, group, lookups }
+    }
+}
+
+/// What draws the rain and snow over temporal AA's frame ([`PrecipitationDraw::after_resolve`]), its groups made
+/// before the pass it draws in begins.
+#[derive(Debug)]
+pub(crate) struct PrecipitationAfter<'a> {
+    draw: &'a PrecipitationDraw,
+    group: wgpu::BindGroup,
+    /// Its pipelines over froxel fog's grid and their group 3, on a frame that lights the grid.
+    lookups: Option<(&'a PassPipelines, wgpu::BindGroup)>,
+}
+
+impl PrecipitationAfter<'_> {
+    /// Draws into `pass`, over what the effects drew. `frame` and `view` are groups 0 and 1.
+    pub(crate) fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        (frame, view): (&wgpu::BindGroup, &wgpu::BindGroup),
+    ) -> PassCounts {
         pass.set_bind_group(0, frame, &[]);
         pass.set_bind_group(1, view, &[0]);
-        let pipeline = match &lookups {
-            Some((pipeline, grid)) => {
+        let pipelines = match &self.lookups {
+            Some((pipelines, grid)) => {
                 pass.set_bind_group(3, grid, &[]);
-                *pipeline
+                *pipelines
             }
-            None => &self.pipeline,
+            None => &self.draw.pipeline,
         };
-        self.draw_layers(&mut pass, pipeline, &group)
+        self.draw.draw_layers(pass, pipelines, &self.group)
     }
 }
 
@@ -1390,23 +1475,48 @@ const BLEND: wgpu::BlendState = wgpu::BlendState {
     },
 };
 
-/// Which fragment entry a pipeline draws through: the plain pipeline's, after the resolve or in the main pass, or
-/// the one over froxel fog's grid (M6 V14b), after the resolve alone.
+/// Which of the pass's pipeline sets: the plain one, after the resolve or in the main pass, or the one over froxel
+/// fog's grid (M6 V14b), after the resolve alone.
 #[derive(Clone, Copy, Debug)]
-enum Entry {
-    Plain,
+enum Grid {
+    Without,
     Lookups,
 }
 
-/// Builds one of the pass's pipelines (see the [module docs](self#where-it-draws)), on `layout` through `entry`.
-fn build_pipeline(
+/// Builds one of the pass's pipeline sets (see the [module docs](self#where-it-draws)) on `layout`: the drops' and,
+/// where `key` fuses them, the far sheets' (M6 Y5c).
+fn build_pipelines(
     device: &wgpu::Device,
-    (layout, entry): (&wgpu::PipelineLayout, Entry),
+    (layout, grid): (&wgpu::PipelineLayout, Grid),
     key: &PipelineKey,
     sources: &ShaderSources,
     builds: &PipelineBuilds,
-) -> wgpu::RenderPipeline {
+) -> PassPipelines {
     let module = shaders::module(device, Program::Precipitation, sources);
+    let after_resolve = key.after_resolve;
+    let drops = match (grid, after_resolve) {
+        (Grid::Lookups, _) => "fs_precipitation_froxels",
+        (Grid::Without, true) => "fs_precipitation_resolved",
+        (Grid::Without, false) => "fs_precipitation",
+    };
+    let sheets = match grid {
+        Grid::Lookups => "fs_precipitation_sheets_froxels",
+        Grid::Without => "fs_precipitation_sheets",
+    };
+    let build = |entries| build_pipeline(device, (layout, &module, entries), key, builds);
+    PassPipelines {
+        drops: build(("vs_precipitation", drops)),
+        sheets: key.sheets.then(|| build(("vs_precipitation_sheets", sheets))),
+    }
+}
+
+/// Builds one of the pass's pipelines on `layout` from `module` through its vertex and fragment `entries`.
+fn build_pipeline(
+    device: &wgpu::Device,
+    (layout, module, (vertex, fragment)): (&wgpu::PipelineLayout, &wgpu::ShaderModule, (&str, &str)),
+    key: &PipelineKey,
+    builds: &PipelineBuilds,
+) -> wgpu::RenderPipeline {
     let ((samples, depth_format), after_resolve) = (key.target, key.after_resolve);
     let mut constants = vec![(AFTER_RESOLVE_CONSTANT, if after_resolve { 1.0 } else { 0.0 })];
     constants.extend_from_slice(&key.constants);
@@ -1431,8 +1541,8 @@ fn build_pipeline(
             label: Some(PASS),
             layout: Some(layout),
             vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_precipitation"),
+                module,
+                entry_point: Some(vertex),
                 compilation_options: compilation_options.clone(),
                 buffers: &[],
             },
@@ -1443,12 +1553,8 @@ fn build_pipeline(
             depth_stencil,
             multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
             fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some(match (entry, after_resolve) {
-                    (Entry::Lookups, _) => "fs_precipitation_froxels",
-                    (Entry::Plain, true) => "fs_precipitation_resolved",
-                    (Entry::Plain, false) => "fs_precipitation",
-                }),
+                module,
+                entry_point: Some(fragment),
                 compilation_options,
                 targets: &[Some(wgpu::ColorTargetState {
                     format: SCENE_COLOR_FORMAT,
@@ -1862,6 +1968,38 @@ mod tests {
         assert!(!PipelineKey::new(target, true, &settings, &wind, Vec::new()).reads_water(), "a dry zone");
         let off = PrecipitationSettings { water: false, ..settings };
         assert!(!PipelineKey::new(target, true, &off, &wind, under).reads_water(), "the probe's `off` arm");
+    }
+
+    #[test]
+    fn the_sheets_draw_fused_after_the_resolve_on_a_tier_that_draws_them() {
+        let wind = WindSettings { volumes: 4, cpu_volumes: 4 };
+        let target = (1, wgpu::TextureFormat::Depth32Float);
+        let key = |after: bool, settings: &PrecipitationSettings| {
+            PipelineKey::new(target, after, settings, &wind, Vec::new()).sheets
+        };
+        let tiers = crate::quality::TierTable::shipped();
+        for id in crate::quality::TierId::ALL {
+            let settings = tiers.get(id).render_settings().precipitation;
+            assert!(settings.fused_sheets, "{id:?}: fused on every tier");
+            assert_eq!(key(true, &settings), settings.far_sheets > 0, "{id:?}: where it draws sheets");
+            assert!(!key(false, &settings), "{id:?}: the main pass draws quads");
+            let quads = PrecipitationSettings { fused_sheets: false, ..settings };
+            assert!(!key(true, &quads), "{id:?}: the probe's `quads` arm");
+        }
+        let none = PrecipitationSettings { far_sheets: 0, ..PrecipitationSettings::default() };
+        assert!(!key(true, &none), "no sheet, no pipeline");
+        let w6 =
+            PrecipitationSettings { kinds: PrecipitationKinds::RainSnow, ..PrecipitationSettings::default() };
+        assert!(!key(true, &w6), "W6's arm draws no sheet");
+    }
+
+    #[test]
+    fn a_fused_instance_holds_the_shaders_group_of_sheets() {
+        let source = shaders::ShaderFile::Precipitation.compiled_in();
+        assert!(source.contains(&format!("const PRECIPITATION_SHEET_GROUP: u32 = {SHEET_GROUP}u;")));
+        // Up to the most a layer draws in as many instances as the shader counts groups.
+        let instances = [1, 2, 3, 4, MAX_FAR_SHEETS].map(|sheets: u32| sheets.div_ceil(SHEET_GROUP));
+        assert_eq!(instances, [1, 1, 1, 2, 3]);
     }
 
     #[test]

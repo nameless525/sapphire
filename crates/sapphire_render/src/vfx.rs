@@ -180,7 +180,7 @@ use crate::bind_cache::CachedBindGroup;
 use crate::buffer::{self, GrowableBuffer};
 use crate::counts::PassCounts;
 use crate::fog::{FogVolumeSettings, late_constants};
-use crate::graph::{PassContext, TextureId};
+use crate::graph::TextureId;
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::pipelines::{DEPTH_FORMAT, SCENE_COLOR_FORMAT};
 use crate::shader_builds::Step;
@@ -199,8 +199,10 @@ use stateless::{
     WarmedStateless,
 };
 
-/// The frame graph's pass under temporal AA, whose time is effects' GPU cost, against spec §3.3's
-/// "Particles, distortion" (1.2 ms on Desktop-Low). Elsewhere they draw inside the main pass, and
+/// The frame graph's pass under temporal AA on a frame where the effects alone draw after the resolve, whose time
+/// is their GPU cost, against spec §3.3's "Particles, distortion" (1.2 ms on Desktop-Low); where other families draw
+/// there too they share a pass named for them all (M6 Y5c,
+/// [`after_resolve::shared_pass`](crate::after_resolve::shared_pass)). Elsewhere they draw inside the main pass, and
 /// comparing that pass's time with and without them is the only measure.
 pub const PASS: &str = "vfx";
 
@@ -2861,46 +2863,46 @@ pub(crate) struct AfterResolveTargets {
 }
 
 impl VfxAfterResolve<'_> {
-    /// Draws over `targets.frame`. `frame` and `view` are
-    /// groups 0 and 1. What it drew, a quad of two triangles an instance.
-    pub(crate) fn record(
-        mut self,
-        ctx: &mut PassContext<'_>,
-        targets: AfterResolveTargets,
-        frame: &wgpu::BindGroup,
-        view: &wgpu::BindGroup,
-        labels: bool,
-    ) -> PassCounts {
+    /// Makes the groups it draws with from the scene prepass's `depth`, before the pass it draws in begins (the
+    /// renderer's `after_resolve`): what then draws over temporal AA's frame.
+    pub(crate) fn bind(&mut self, depth: &wgpu::TextureView, labels: bool) -> VfxAfterBound<'_> {
         let label = labels.then_some("vfx");
-        let depth = ctx.view(targets.depth);
+        let device = self.device;
         let sprites = self.sprites.as_mut().map(|sprites| {
             let (with, without) =
                 ([sprites.map, depth, sprites.atlas.unwrap_or(depth)], [sprites.map, depth]);
             let views: &[&wgpu::TextureView] = if sprites.atlas.is_some() { &with } else { &without };
-            let textures = sprites.depth_groups.get(self.device, label, sprites.textures_layout, views);
+            let textures = sprites.depth_groups.get(device, label, sprites.textures_layout, views);
             (sprites.color, SpriteBind { buffers: sprites.buffers, textures })
         });
-        let meshes =
-            self.meshes.as_mut().map(|meshes| (meshes.color, meshes.bind(self.device, label, depth)));
-        let stateless = self.stateless.as_mut().map(|stateless| stateless.bind(self.device, label, depth));
-        let timestamp_writes = ctx.timestamp_writes();
-        let attachment = ctx.view(targets.frame);
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: labels.then_some(PASS),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: attachment,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-            })],
-            timestamp_writes,
-            ..Default::default()
-        });
+        let meshes = self.meshes.as_mut().map(|meshes| (meshes.color, meshes.bind(device, label, depth)));
+        let stateless = self.stateless.as_mut().map(|stateless| stateless.bind(device, label, depth));
+        VfxAfterBound { steps: self.steps, sprites, meshes, stateless }
+    }
+}
+
+/// What draws the effects over temporal AA's frame, its groups made ([`VfxAfterResolve::bind`]).
+#[derive(Debug)]
+pub(crate) struct VfxAfterBound<'a> {
+    steps: &'a [ColorStep],
+    sprites: Option<(&'a wgpu::RenderPipeline, SpriteBind<'a>)>,
+    meshes: Option<(mesh::MeshColor<'a>, MeshBind<'a>)>,
+    stateless: Option<StatelessMain<'a>>,
+}
+
+impl VfxAfterBound<'_> {
+    /// Draws into `pass`, whose target is `AfterResolveTargets::frame`. `frame` and `view` are groups 0 and 1. What it
+    /// drew, a quad of two triangles an instance.
+    pub(crate) fn draw(
+        self,
+        pass: &mut wgpu::RenderPass<'_>,
+        (frame, view): (&wgpu::BindGroup, &wgpu::BindGroup),
+    ) -> PassCounts {
         pass.set_bind_group(0, frame, &[]);
         pass.set_bind_group(1, view, &[0]);
-        let counts = draw_steps(&mut pass, self.steps, sprites, meshes);
-        match stateless {
-            Some(stateless) => counts.plus(&stateless.draw(&mut pass)),
+        let counts = draw_steps(pass, self.steps, self.sprites, self.meshes);
+        match self.stateless {
+            Some(stateless) => counts.plus(&stateless.draw(pass)),
             None => counts,
         }
     }

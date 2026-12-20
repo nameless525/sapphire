@@ -983,6 +983,7 @@
 //!   pipelines by descriptor lets a build in flight take the pipelines built lazily meanwhile
 //!   instead of starting again; WESL imports replace the concatenation.
 
+pub mod after_resolve;
 pub mod ambient;
 pub mod beams;
 mod bind_cache;
@@ -1130,6 +1131,7 @@ pub use water::{
 pub use wind::WindSettings;
 // The frame's look, which the packet carries and time of day resolves: plain data of a crate of
 // its own, beneath the renderer and time of day, so tools that light by it link neither.
+pub use after_resolve::AfterResolvePasses;
 pub use levels::{LevelSettings, LevelStats, LevelsMode};
 pub use mip_streaming::{DEFAULT_MIP_BUDGET, MipStreamingStats};
 pub use raise_staging::{RaiseLanding, RaiseStaging, gate as staging_gate};

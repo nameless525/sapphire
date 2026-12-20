@@ -77,9 +77,9 @@
 //!
 //! # Counters (R9)
 //!
-//! [`BeamStats`] in `RenderStats::beams`: the beams the packet offered, those drawn, whether its own pass drew and
-//! the pipelines built. The pass's GPU time is [`PASS`] under temporal AA; in the main pass its time is the main
-//! pass's.
+//! [`BeamStats`] in `RenderStats::beams`: the beams the packet offered, those drawn, whether they drew after the
+//! resolve and the pipelines built. Their GPU time is [`PASS`] under temporal AA on a frame where they draw there
+//! alone, and the shared pass's otherwise (`after_resolve`, M6 Y5c); in the main pass its time is the main pass's.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -92,15 +92,15 @@ use serde::{Deserialize, Serialize};
 use crate::bounds::Sphere;
 use crate::counts::PassCounts;
 use crate::fog::GpuFogVolumes;
-use crate::graph::PassContext;
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::pipelines::SCENE_COLOR_FORMAT;
 use crate::shader_builds::Step;
 use crate::shaders::{self, Program, ShaderSources};
-use crate::vfx::AfterResolveTargets;
 use crate::view_cull::Frustum;
 
-/// The pass in the frame graph, for GPU timings, under temporal AA.
+/// The pass in the frame graph, for GPU timings, under temporal AA on a frame where the beams alone draw after the
+/// resolve; with other families they share a pass named for them all (M6 Y5c,
+/// [`after_resolve::shared_pass`](crate::after_resolve::shared_pass)).
 pub const PASS: &str = "beams";
 
 /// The pipeline constant that has it draw after temporal AA's resolve.
@@ -213,8 +213,8 @@ pub struct BeamStats {
     /// beams near a tie share places (three tied at a cap of 2 draw three whole), fewer when many tie (`choose`), at
     /// most 16.
     pub drawn: u32,
-    /// 1 on a frame its pass after temporal AA's resolve drew, 0 where the beams draw at the end of the main pass
-    /// (no pass of their own) or none draw.
+    /// 1 on a frame they drew after temporal AA's resolve (in the one render pass there since M6 Y5c,
+    /// `after_resolve`), 0 where the beams draw at the end of the main pass or none draw.
     pub passes: u32,
     /// Pipelines built for it: 0 until a load declares it or a frame first has a beam, then 1.
     pub pipelines: u32,
@@ -641,31 +641,30 @@ impl BeamDraw {
         self.draw_beams(pass, &group)
     }
 
-    /// Draws over temporal AA's frame in a pass of its own, after the rain (`vfx::AfterResolveTargets`). `frame`
-    /// and `view` are groups 0 and 1.
-    pub(crate) fn record_after(
+    /// What draws it over temporal AA's frame, after the rain (the renderer's `after_resolve`): its group, made from
+    /// the scene prepass's `depth` before the pass it draws in begins.
+    pub(crate) fn bind_after(&self, depth: &wgpu::TextureView) -> BeamsAfter<'_> {
+        BeamsAfter { draw: self, group: self.bind(Some(depth)) }
+    }
+}
+
+/// What draws the beams over temporal AA's frame ([`BeamDraw::after_resolve`]).
+#[derive(Debug)]
+pub(crate) struct BeamsAfter<'a> {
+    draw: &'a BeamDraw,
+    group: wgpu::BindGroup,
+}
+
+impl BeamsAfter<'_> {
+    /// Draws into `pass`, over what the rain drew. `frame` and `view` are groups 0 and 1.
+    pub(crate) fn draw(
         &self,
-        ctx: &mut PassContext<'_>,
-        targets: AfterResolveTargets,
+        pass: &mut wgpu::RenderPass<'_>,
         (frame, view): (&wgpu::BindGroup, &wgpu::BindGroup),
-        labels: bool,
     ) -> PassCounts {
-        let group = self.bind(Some(ctx.view(targets.depth)));
-        let timestamp_writes = ctx.timestamp_writes();
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: labels.then_some(PASS),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: ctx.view(targets.frame),
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-            })],
-            timestamp_writes,
-            ..Default::default()
-        });
         pass.set_bind_group(0, frame, &[]);
         pass.set_bind_group(1, view, &[0]);
-        self.draw_beams(&mut pass, &group)
+        self.draw.draw_beams(pass, &self.group)
     }
 }
 

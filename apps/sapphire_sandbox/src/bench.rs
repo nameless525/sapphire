@@ -73,9 +73,10 @@ use std::time::Duration;
 use sapphire_core::alloc;
 use sapphire_core::frame_loads::{self, FrameLoads, InPlay};
 use sapphire_platform::{AppInitError, Platform};
+use sapphire_render::after_resolve::{self, AfterResolveFamily};
 use sapphire_render::{
     CHARACTER_PREPASS, DISTORTION_PASS, MAIN_PASS, PREPASSES, UI_PASS, ambient, debug_draw, debug_view,
-    froxels, inset, post, precipitation, shadows, temporal, vfx,
+    froxels, inset, post, shadows, temporal,
 };
 use sapphire_rhi::wgpu;
 use sapphire_time::Stopwatch;
@@ -939,6 +940,8 @@ fn gpu_times(
     let mut planar = zero;
     // Froxel fog's grid and composite, and rain and snow's own pass (M6 Z3), as the fight bench's rows group them.
     let (mut froxel_fog, mut rain) = (zero, zero);
+    // Everything over the resolved frame, in its one render pass or its family's (M6 Y5c), as the fight bench's row.
+    let mut after_resolve_sums = zero;
     let mut beats = Beats::default();
     // Depth of field's three passes on the main view, and an inset's soft backdrop (M5 L8).
     let (mut focus, mut soft_backdrop) = (zero, zero);
@@ -995,7 +998,24 @@ fn gpu_times(
             // and with its bloom chain is §3.3's "Bloom + tonemap + LUT".
             // The ambient pass (M1 W5): the grid's work and GTAO. A debug view's replay and its pass
             // over the frame (M1 F5): what showing it costs.
-            let groups: [(&[&str], &mut Sums); 22] = [
+            // A family drawn over the resolved frame reads every pass it drew in (M6 Y5c): its own, or the one it shared
+            // with others there, whose whole time it takes, so its row never reads empty on a frame where it drew.
+            let drawing = after_resolve::passes_drawing;
+            let (effects_passes, rain_passes) =
+                (drawing(AfterResolveFamily::Effects), drawing(AfterResolveFamily::Precipitation));
+            let [own, shared @ ..] = drawing(AfterResolveFamily::Composite);
+            let froxel_passes = [
+                froxels::PASS,
+                own,
+                shared[0],
+                shared[1],
+                shared[2],
+                shared[3],
+                shared[4],
+                shared[5],
+                shared[6],
+            ];
+            let groups: [(&[&str], &mut Sums); 23] = [
                 (&["skinning"], &mut skinning),
                 (&["sky cube"], &mut sky_cube),
                 (&[MAIN_PASS], &mut main),
@@ -1007,7 +1027,7 @@ fn gpu_times(
                 (&ambient::PASSES, &mut ambient_pass),
                 (&debug_view::PASSES, &mut views),
                 (&[debug_draw::PASS], &mut debug_draws),
-                (&[vfx::PASS], &mut effects),
+                (&effects_passes, &mut effects),
                 (&[DISTORTION_PASS], &mut distortion),
                 (&post::UPSCALE_PASSES, &mut upscale),
                 (&[UI_PASS], &mut ui),
@@ -1016,8 +1036,9 @@ fn gpu_times(
                 (&post::FOCUS_PASSES, &mut focus),
                 (&[post::FOCUS_BACKDROP_PASS], &mut soft_backdrop),
                 (&post::SHAFT_PASSES, &mut shafts),
-                (&[froxels::PASS, froxels::COMPOSITE_PASS], &mut froxel_fog),
-                (&[precipitation::PASS], &mut rain),
+                (&froxel_passes, &mut froxel_fog),
+                (&rain_passes, &mut rain),
+                (&after_resolve::PASSES, &mut after_resolve_sums),
             ];
             for (sum, name) in focus_each.iter_mut().zip(post::FOCUS_PASSES) {
                 *sum += timings.get(name).map_or(Duration::ZERO, |pass| pass.exclusive);
@@ -1132,6 +1153,8 @@ fn gpu_times(
         froxel_frames = froxel_fog.2,
         gpu_precipitation_us = format_args!("{:.1}", micros(rain.0, rain.2)),
         precipitation_frames = rain.2,
+        gpu_after_resolve_us = format_args!("{:.1}", micros(after_resolve_sums.0, after_resolve_sums.2)),
+        after_resolve_frames = after_resolve_sums.2,
         gpu_focus_prepare_us = format_args!("{:.1}", micros(focus_each[0], focus.2)),
         gpu_focus_gather_us = format_args!("{:.1}", micros(focus_each[1], focus.2)),
         gpu_focus_composite_us = format_args!("{:.1}", micros(focus_each[2], focus.2)),

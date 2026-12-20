@@ -369,6 +369,10 @@ pub(crate) struct Counted {
     pub precipitation_drops: u32,
     pub precipitation_passes: u32,
     pub precipitation_shelter_bytes: u64,
+    /// The render passes drawn over the resolved frame (M6 Y5c, `RenderStats::after_resolve_passes`): 1 where froxel
+    /// fog's composite, the effects, the rain or the beams draw there, one a family with `--after-resolve-passes
+    /// split`.
+    pub after_resolve_passes: u32,
     /// Rain meeting water (M6 H6b, `RenderStats::precipitation`): the drops that end at the water's surface, every
     /// layer's, by its box's share under the water's rest surface (none where its pipelines read no water).
     pub precipitation_at_water: u32,
@@ -812,6 +816,7 @@ impl Counted {
             precipitation_drops: render.precipitation.drops,
             precipitation_passes: render.precipitation.passes,
             precipitation_shelter_bytes: render.precipitation.shelter_bytes,
+            after_resolve_passes: render.after_resolve_passes,
             precipitation_at_water: render.precipitation.at_water,
             precipitation_layers: render.precipitation.layers,
             precipitation_sheets: render.precipitation.sheets,
@@ -1121,7 +1126,7 @@ const GROUPS: [&str; 26] = [
 /// zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's
 /// terrain's (M6 W13a) with its light lists (M6 W13d), the fog's volumes (M6 V2), eye adaptation's (M6 V4), the
 /// footprints (M6 V7), the glare's (M6 V15) and froxel fog's (M6 V14a).
-pub(crate) static COUNT_ROWS: [CountRow; 425] = [
+pub(crate) static COUNT_ROWS: [CountRow; 426] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1457,6 +1462,9 @@ pub(crate) static COUNT_ROWS: [CountRow; 425] = [
     row(EFFECTS, "precipitation drops", |c| u64::from(c.precipitation_drops)),
     row(EFFECTS, "precipitation passes", |c| u64::from(c.precipitation_passes)),
     row(EFFECTS, "precipitation shelter bytes", |c| c.precipitation_shelter_bytes),
+    // The render passes over the resolved frame (M6 Y5c): one since Y5c however many families draw there, which the
+    // `precip-sheets` probes read against `--after-resolve-passes split`.
+    row(EFFECTS, "after-resolve passes", |c| u64::from(c.after_resolve_passes)),
     // Rain meeting water (M6 H6b): the drops that end at the water's surface, which the `rain-meets-water` probe
     // reads.
     row(EFFECTS, "precipitation drops at water", |c| u64::from(c.precipitation_at_water)),

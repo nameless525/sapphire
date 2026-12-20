@@ -9,16 +9,17 @@ use sapphire_assets::{AssetBudgets, AssetKind};
 use sapphire_core::cvar::{AnyCvar, CvarRegistry, CvarValue};
 use sapphire_input::{DeviceKind, GamepadFamily};
 use sapphire_platform::PacingSource;
+use sapphire_render::after_resolve::{self, AfterResolveFamily};
 use sapphire_render::debug_view::{
     self, BAND_TONES, CHARACTER_TONE, NO_LIGHTS, OUTLINE_WIDTH_SCALE, OVERDRAW_SCALE, WATER_BANK,
     WATER_DEPTH_SCALE, WATER_FLOW_SCALE, WATER_SHORE_SCALE, WIREFRAME_TONES, heat, light_position,
     outline_width_color, overdraw_position, ramp_row_color, region_color, water_color,
 };
-use sapphire_render::graph::{GraphReport, TextureReport};
+use sapphire_render::graph::{GpuTimings, GraphReport, TextureReport};
 use sapphire_render::quality::{ResolutionSignal, TierSource};
 use sapphire_render::{
     DebugDrawPassStats, DebugView, DebugViewStats, LEDGER_ROWS, MAIN_PASS, MemoryLedger, PREPASSES, ambient,
-    post, shadows, temporal, vfx,
+    post, shadows, temporal,
 };
 use sapphire_time::{NORMAL_SPEED, ScaledClock};
 
@@ -371,10 +372,10 @@ fn stats(ui: &mut Ui, view: &View<'_>) {
                         None => unbudgeted_row(ui, "  Light clustering, AO", used),
                     }
                 }
-                // The effects' own pass under temporal AA (M2 E2): on phones they're in the main
+                // The effects' pass under temporal AA (M2 E2): on phones they're in the main
                 // pass, whose row has them.
-                if let Some(effects) = timings.get(vfx::PASS) {
-                    budget_row(ui, "  Particles", effects.exclusive, tier.particles());
+                if let Some(effects) = particles_time(timings) {
+                    budget_row(ui, "  Particles", effects, tier.particles());
                 }
                 // A debug view's replay and its pass over the frame (M1 F5): what showing it
                 // adds, which the frame without it doesn't have.
@@ -1493,6 +1494,19 @@ fn debug_view(ui: &mut Ui, stats: &DebugViewStats) {
 
 /// A row whose budget spec §3 leaves without a figure on this tier ("—"): measured, never
 /// colored.
+/// The GPU time of the pass the effects draw in after the resolve, `None` where they draw in none
+/// of them (on phones, in the main pass). Their own pass where they draw alone; where they share
+/// it with froxel fog's composite, the rain or the beams (M6 Y5c), the whole shared pass, an upper
+/// bound on the effects' share that never reads empty against their budget.
+fn particles_time(timings: &GpuTimings) -> Option<Duration> {
+    let mut passes = after_resolve::passes_drawing(AfterResolveFamily::Effects)
+        .into_iter()
+        .filter_map(|name| timings.get(name))
+        .peekable();
+    passes.peek()?;
+    Some(passes.map(|pass| pass.exclusive).sum())
+}
+
 fn unbudgeted_row(ui: &mut Ui, name: &str, used: Duration) {
     ui.label(name);
     ui.monospace(format_ms(used));
@@ -1872,5 +1886,44 @@ fn console_panel(
     }
     if std::mem::take(focus) {
         response.request_focus();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sapphire_render::graph::PassTime;
+
+    fn timed(passes: &[(&'static str, u64)]) -> GpuTimings {
+        GpuTimings {
+            frame: 1,
+            every_pass: true,
+            every_timed_pass: true,
+            untimed: Vec::new(),
+            start: Some(Duration::ZERO),
+            passes: passes
+                .iter()
+                .enumerate()
+                .map(|(index, &(name, micros))| PassTime {
+                    name,
+                    start: Duration::from_micros(index as u64),
+                    duration: Duration::from_micros(micros),
+                    exclusive: Duration::from_micros(micros),
+                })
+                .collect(),
+        }
+    }
+
+    /// The overlay's Particles row reads the effects' own pass, the whole pass they share after
+    /// the resolve (M6 Y5c), and nothing where they draw in neither.
+    #[test]
+    fn the_particles_row_reads_the_pass_the_effects_draw_in_after_the_resolve() {
+        use AfterResolveFamily::*;
+        let us = |micros: u64| Some(Duration::from_micros(micros));
+        assert_eq!(particles_time(&timed(&[(Effects.pass(), 40)])), us(40));
+        let shared = after_resolve::shared_pass(&[Composite, Effects, Precipitation]);
+        assert_eq!(particles_time(&timed(&[(Composite.pass(), 7), (shared, 90)])), us(90));
+        let without = after_resolve::shared_pass(&[Composite, Precipitation]);
+        assert_eq!(particles_time(&timed(&[(without, 30), (Beams.pass(), 5)])), None);
     }
 }

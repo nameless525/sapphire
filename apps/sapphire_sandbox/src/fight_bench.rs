@@ -73,11 +73,12 @@ use std::time::Duration;
 use sapphire_core::alloc::{self, AllocScope};
 use sapphire_ecs::prelude::WorldClock;
 use sapphire_platform::{AppInitError, CoreKind};
+use sapphire_render::after_resolve::{self, AfterResolveFamily};
 use sapphire_render::graph::GpuTimings;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
     CHARACTER_PREPASS, DISTORTION_PASS, HalfPrecision, MAIN_PASS, MainDepth, PREPASSES, UI_PASS, ambient,
-    post, shadows, temporal, vfx,
+    post, shadows, temporal,
 };
 use sapphire_rhi::wgpu;
 use sapphire_time::{Stopwatch, TICK_HZ};
@@ -142,13 +143,24 @@ struct GpuTimes {
     taa: Option<Duration>,
     /// The bloom chain and the composite: §3.3's "Bloom + tonemap + LUT".
     post: Option<Duration>,
+    /// The effects after the resolve, and their offsets on a frame with bends (M5 L6): their own pass (`vfx::PASS`)
+    /// where they draw alone there, otherwise the whole pass they share with froxel fog's composite, the rain or the
+    /// beams (M6 Y5c, `after_resolve::passes_drawing`), an upper bound that never reads empty on a frame they drew.
+    /// `--after-resolve-passes split` (dev builds) reads their own cost alone on such a frame. None where they drew
+    /// none, or drew in the main pass (the phones'), where `main` holds them.
     vfx: Option<Duration>,
-    /// Rain and snow's own pass after the resolve (M6 W6, `precipitation::PASS`): none on a frame that drew none, or
+    /// Rain and snow after the resolve (M6 W6): their own pass (`precipitation::PASS`) where they draw alone there,
+    /// otherwise the whole pass they share (M6 Y5c), as [`Self::vfx`] reads it. None on a frame that drew none, or
     /// drew them in the main pass (the phones', without TAA), where `main` holds them.
     precipitation: Option<Duration>,
-    /// Light beams' own pass after the resolve (M6 V10, `beams::PASS`): none on a frame that drew none, or drew
-    /// them in the main pass (the phones'), where `main` holds them.
+    /// Light beams after the resolve (M6 V10): their own pass (`beams::PASS`) where they draw alone there, otherwise
+    /// the whole pass they share (M6 Y5c), as [`Self::vfx`] reads it. None on a frame that drew none, or drew them in
+    /// the main pass (the phones'), where `main` holds them.
     beams: Option<Duration>,
+    /// Every draw over the resolved frame (M6 Y5c, `sapphire_render::after_resolve`): froxel fog's composite, the
+    /// effects, the rain and the beams, in their one render pass or, with `--after-resolve-passes split`, in theirs
+    /// (`after_resolve::PASSES`), so it reads the same work in both arms. None on a frame that drew nothing there.
+    after_resolve: Option<Duration>,
     /// Screen-space reflections' trace and the water's rest depth it starts from (M6 W10, `screen_reflections::PASS`
     /// and `water::REST_PASS`): none on a frame that traced none (one where nothing asks, or a phone's, which never
     /// does).
@@ -162,7 +174,8 @@ struct GpuTimes {
     /// Mobile-Low, which keeps no buffer).
     grass_trail: Option<Duration>,
     /// Froxel fog's compute passes and its composite after the resolve (M6 V14a, `froxels::PASS` and
-    /// `froxels::COMPOSITE_PASS`): none on a frame that lit none, a phone's always.
+    /// `froxels::COMPOSITE_PASS`), the composite as [`Self::vfx`] reads the effects: the whole pass it shares where
+    /// it shares one (M6 Y5c). None on a frame that lit none, a phone's always.
     froxels: Option<Duration>,
     ui: Option<Duration>,
     /// Eye adaptation's pass (M6 V4, `post::ADAPTATION_PASS`): none on a tier without it (Mobile-Low).
@@ -196,6 +209,16 @@ impl GpuTimes {
             let ran = names.iter().filter_map(|name| timings.get(name));
             ran.map(|pass| pass.exclusive).reduce(|total, exclusive| total + exclusive)
         };
+        // A family over the resolved frame (M6 Y5c): the one pass of `after_resolve::passes_drawing` it drew in, its
+        // own or the one it shared, whose whole time it takes. On a frame whose every timed pass didn't decode, the
+        // pass of them that did, if any (a frame runs one of them).
+        let after = |family: AfterResolveFamily| -> Option<Duration> {
+            let names = after_resolve::passes_drawing(family);
+            if timings.every_timed_pass {
+                return sum(&names);
+            }
+            names.iter().find_map(|name| timings.get(name)).map(|pass| pass.exclusive)
+        };
         Self {
             timed: true,
             // On Apple GPUs a copy takes no timestamps, so the span is the timed passes' (M3 Z1).
@@ -213,19 +236,24 @@ impl GpuTimes {
             post: post::frame_passes(bloom_levels, bloom_chain)
                 .try_fold(Duration::ZERO, |total, name| Some(total + timings.get(name)?.exclusive)),
             // §3.3's "Particles, distortion": the effects' pass and, in a frame with bends, their offsets (M5 L6).
-            vfx: sum(&[vfx::PASS]).map(|effects| {
+            vfx: after(AfterResolveFamily::Effects).map(|effects| {
                 effects + timings.get(DISTORTION_PASS).map_or(Duration::ZERO, |pass| pass.exclusive)
             }),
             // None on a phone's frame below scale 1, whose interface draws in the upscaler's sharpen pass (M6 F1);
             // a dev build's `--measure-unfolded-overlays` keeps its pass, for this row.
             ui: sum(&[UI_PASS]),
-            precipitation: sum(&[sapphire_render::precipitation::PASS]),
-            beams: sum(&[sapphire_render::beams::PASS]),
+            precipitation: after(AfterResolveFamily::Precipitation),
+            beams: after(AfterResolveFamily::Beams),
+            after_resolve: sum(&after_resolve::PASSES),
             ssr: sum(&[sapphire_render::screen_reflections::PASS, sapphire_render::water::REST_PASS]),
             dive: sum(&[sapphire_render::water::DIVE_PASS]),
             planar: sum(&[sapphire_render::planar_reflection::PASS]),
             grass_trail: sum(&[sapphire_render::grass_trail::PASS]),
-            froxels: sum(&[sapphire_render::froxels::PASS, sapphire_render::froxels::COMPOSITE_PASS]),
+            // The grid's compute pass and the composite's, either can sit a frame out.
+            froxels: match (sum(&[sapphire_render::froxels::PASS]), after(AfterResolveFamily::Composite)) {
+                (None, None) => None,
+                (grid, composite) => Some(grid.unwrap_or_default() + composite.unwrap_or_default()),
+            },
             // None on a frame at scale 1 or without the edge upscaler, which runs no such pass.
             upscale: sum(&[post::UPSCALE_EDGE_PASS]),
             adaptation: sum(&[post::ADAPTATION_PASS]),
@@ -399,7 +427,7 @@ const fn low(desktop: u32, mobile: u32) -> [Option<u32>; 4] {
 const UNBUDGETED: [Option<u32>; 4] = [None; 4];
 
 /// What's logged, in the order of spec §3: the whole, §3.2's rows, what §3.2 has no row for, §3.3's.
-const ROWS: [Row; 62] = [
+const ROWS: [Row; 63] = [
     cpu_row("cpu frame", |t| Some(t.cpu), [Some(8_000), Some(12_000), Some(12_000), Some(22_000)]),
     cpu_row("game side", |t| Some(t.cpu.saturating_sub(t.laps.prepare + t.laps.record)), low(6_000, 13_600)),
     cpu_row("simulation", |t| Some(t.laps.simulation), low(1_000, 3_000)),
@@ -498,6 +526,10 @@ const ROWS: [Row; 62] = [
     // The main pass on the frames whose camera was under water alone (M6 H4b): where the dive's caustics draw, last in
     // it, since they took no pass of their own. `water-caustics` reads it `on` against `off`, the same frames.
     gpu_row("gpu main under water", |t| t.gpu.main.filter(|_| t.under_water), UNBUDGETED),
+    // The effects (§3.3's "Particles, distortion"): since M6 Y5c, on a frame where they share the pass after the
+    // resolve with the rain, the beams or froxel fog's composite, the whole shared pass, an upper bound, so the budget
+    // never passes on an empty reading; a probe that prices the effects alone there runs `--after-resolve-passes
+    // split` (dev builds), as `nature-storm-effects` does for exit test 14.
     gpu_row("gpu effects", |t| t.gpu.vfx, low(1_200, 3_000)).proposing(800, 1_000),
     gpu_row("gpu taa", |t| t.gpu.taa, low(800, 1_000)).proposing(900, 600),
     gpu_row("gpu post", |t| t.gpu.post, low(700, 2_500)).proposing(800, 1_200),
@@ -514,12 +546,19 @@ const ROWS: [Row; 62] = [
     gpu_row("gpu eye adaptation", |t| t.gpu.adaptation, UNBUDGETED).proposing_all([20, 20, 20, 0]),
     // Rain and snow's pass after the resolve (M6 W6): §3.3's proposed Precipitation row, 0.25, 0.25, 0.3 and
     // 0.25 ms, shown and judged on nothing, as a proposal is. On the phones they draw in the main pass, inside
-    // `gpu main`, so their row reads nothing there.
+    // `gpu main`, so their row reads nothing there. Where they share the pass after the resolve (M6 Y5c), the whole
+    // shared pass, as `gpu effects`; their own cost alone there takes `--after-resolve-passes split`.
     gpu_row("gpu precipitation", |t| t.gpu.precipitation, UNBUDGETED).proposing_all([250, 250, 300, 250]),
     // Light beams' pass after the resolve (M6 V10): §3.3's proposed Beams row, at their cap, 0.05, 0.05, 0.04 and
     // 0.03 ms, shown and judged on nothing, as a proposal is. On the phones they draw in the main pass, inside
-    // `gpu main`, so their row reads nothing there.
+    // `gpu main`, so their row reads nothing there. Where they share the pass after the resolve (M6 Y5c), the whole
+    // shared pass, as `gpu effects`; their own cost alone there takes `--after-resolve-passes split`.
     gpu_row("gpu beams", |t| t.gpu.beams, UNBUDGETED).proposing_all([50, 50, 40, 30]),
+    // Everything drawn over the resolved frame (M6 Y5c): since Y5c one render pass, named for its family where one
+    // draws alone and for every family in it where several share it (`after resolve: effects, rain`), which each of
+    // their rows takes whole; this row reads them all once, in either arm. Shown and judged on nothing: §3.3 has no
+    // row for it. The `precip-sheets` probes read it against `--after-resolve-passes split`.
+    gpu_row("gpu after resolve", |t| t.gpu.after_resolve, UNBUDGETED),
     // Screen-space reflections' trace on a wet frame (M6 W10): §3.3's proposed row, 0.6 and 0.4 ms on the desktops
     // (W10's kill line is Desktop-High's 0.6), shown and judged on nothing, as a proposal is. The phones trace none.
     Row { proposed: [Some(600), Some(400), None, None], ..gpu_row("gpu ssr", |t| t.gpu.ssr, UNBUDGETED) },
@@ -534,7 +573,9 @@ const ROWS: [Row; 62] = [
     gpu_row("gpu grass trail", |t| t.gpu.grass_trail, UNBUDGETED),
     // Froxel fog's grid and composite (M6 V14a): §3.3's proposed Volumetric fog rows, 0.5 ms on Desktop-High and
     // 0.6 on Desktop-Low, none on the phones, shown and judged on nothing, as a proposal is; its probe
-    // (`froxel-fog`) reads this row against them, its kill line.
+    // (`froxel-fog`) reads this row against them, its kill line. Where the composite shares the pass after the resolve
+    // (M6 Y5c), the whole shared pass, as `gpu effects`; the composite alone there takes `--after-resolve-passes
+    // split`.
     gpu_row("gpu froxels", |t| t.gpu.froxels, UNBUDGETED).proposing_all([500, 600, 0, 0]),
     // Skinning and morphs, the whole cast's compute (§3.3's new row, M5 B4): a proposal on every tier, as the spec
     // says, so shown and judged on nothing (the orchestrator's ruling, M5 Z2): 0.4, 0.5, 0.6 and 1.0 ms.
@@ -1892,6 +1933,8 @@ mod tests {
                                 || arg.starts_with("--darkness")
                                 || arg == "--beams"
                                 || arg == "--far-sheets"
+                                || arg == "--precipitation-sheets"
+                                || arg == "--after-resolve-passes"
                                 || arg.starts_with("--field-spot-casters")
                                 || arg.starts_with("--tree-impostors")
                                 || arg == "--cap-impostors"
@@ -2241,6 +2284,50 @@ mod tests {
         assert!(
             ROWS.iter().all(|row| (0..4).all(|at| row.budget[at].is_none() || row.proposed[at].is_none()))
         );
+    }
+
+    #[test]
+    fn a_family_that_shares_the_pass_after_the_resolve_takes_it_whole_and_never_reads_empty() {
+        use sapphire_render::graph::PassTime;
+        let timed = |passes: &[(&'static str, u64)]| GpuTimings {
+            frame: 9,
+            every_pass: true,
+            every_timed_pass: true,
+            untimed: Vec::new(),
+            start: Some(Duration::ZERO),
+            passes: passes
+                .iter()
+                .enumerate()
+                .map(|(index, &(name, micros))| PassTime {
+                    name,
+                    start: Duration::from_micros(index as u64),
+                    duration: Duration::from_micros(micros),
+                    exclusive: Duration::from_micros(micros),
+                })
+                .collect(),
+        };
+        let us = |micros: u64| Some(Duration::from_micros(micros));
+        use AfterResolveFamily::*;
+        // The effects alone: their own pass, as before Y5c.
+        let alone = GpuTimes::of(&timed(&[(Effects.pass(), 40)]), 0, false);
+        assert_eq!((alone.vfx, alone.precipitation, alone.after_resolve), (us(40), None, us(40)));
+        // The effects, the rain and the composite in one pass: each family's row takes it whole, never nothing, and
+        // the pass after the resolve reads it once.
+        let shared = after_resolve::shared_pass(&[Composite, Effects, Precipitation]);
+        let one = GpuTimes::of(&timed(&[(sapphire_render::froxels::PASS, 30), (shared, 90)]), 0, false);
+        assert_eq!((one.vfx, one.precipitation, one.beams), (us(90), us(90), None), "{one:?}");
+        assert_eq!((one.froxels, one.after_resolve), (us(120), us(90)), "the grid and the shared pass");
+        // The same frame a pass a family (`--after-resolve-passes split`): each its own.
+        let split = [(Composite.pass(), 20), (Effects.pass(), 30), (Precipitation.pass(), 50)];
+        let split = GpuTimes::of(&timed(&split), 0, false);
+        assert_eq!((split.vfx, split.precipitation, split.froxels), (us(30), us(50), us(20)));
+        assert_eq!(split.after_resolve, us(100));
+        // A judged row reads a frame where the effects shared the pass, so its budget sees their frames.
+        let effects = ROWS.iter().find(|row| row.name == "gpu effects").expect("the effects' row");
+        assert!(effects.budget.iter().any(Option::is_some), "a judged row");
+        let frame = Traced { phase: Phase::Gpu, gpu: one, ..traced(1, 1) };
+        assert_eq!((effects.read)(&frame), us(90));
+        assert!(counts(effects, &frame, Phase::Gpu), "read, not left out");
     }
 
     #[test]

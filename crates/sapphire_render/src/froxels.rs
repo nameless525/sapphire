@@ -169,12 +169,13 @@ use crate::pipelines::SCENE_COLOR_FORMAT;
 use crate::shader_builds::Step;
 use crate::shaders::{self, Program, ShaderSources};
 use crate::shadows::{ShadowUniforms, Shadows};
-use crate::vfx::AfterResolveTargets;
 
 /// The compute pass in the frame graph, for GPU timings.
 pub const PASS: &str = "froxels";
 
-/// The composite's pass after temporal AA's resolve.
+/// The composite's pass after temporal AA's resolve, on a frame where it alone draws there; with the effects, the rain
+/// or the beams it shares a pass named for them all (M6 Y5c,
+/// [`after_resolve::shared_pass`](crate::after_resolve::shared_pass)).
 pub const COMPOSITE_PASS: &str = "froxels composite";
 
 /// The grid's froxels across the main view, down it and deep (`FROXELS_X`, `FROXELS_Y`, `FROXELS_Z` in
@@ -620,38 +621,40 @@ impl FroxelDraw {
         group
     }
 
-    /// Lays what each column gathered over temporal AA's frame, in a pass of its own before the effects
-    /// (`vfx::AfterResolveTargets`). `frame` and `view` are groups 0 and 1; `characters` is the character
-    /// prepass's depth, and `water` the lakes' and rivers' rest depth where the frame draws it (M6 V14b).
-    pub(crate) fn record_composite(
+    /// What lays what each column gathered over temporal AA's frame, before the effects (the renderer's
+    /// `after_resolve`): its group, made before the pass it draws in begins from the scene prepass's `depth`, the
+    /// character prepass's `characters` and the lakes' and rivers' rest depth `water` where the frame draws it
+    /// (M6 V14b).
+    pub(crate) fn composite_after(
         &self,
-        ctx: &mut PassContext<'_>,
-        (targets, characters, water): (
-            AfterResolveTargets,
-            crate::graph::TextureId,
-            Option<crate::graph::TextureId>,
-        ),
+        depth: &wgpu::TextureView,
+        characters: &wgpu::TextureView,
+        water: Option<&wgpu::TextureView>,
+    ) -> CompositeAfter<'_> {
+        let group = self.bind_composite(depth, characters, water.unwrap_or(&self.no_water));
+        CompositeAfter { pipeline: &self.pipelines.composite, group }
+    }
+}
+
+/// What lays froxel fog's composite over temporal AA's frame ([`FroxelDraw::composite_after`]).
+#[derive(Debug)]
+pub(crate) struct CompositeAfter<'a> {
+    pipeline: &'a wgpu::RenderPipeline,
+    group: wgpu::BindGroup,
+}
+
+impl CompositeAfter<'_> {
+    /// Draws into `pass`, under everything else drawn there: one triangle over the frame. `frame` and `view` are
+    /// groups 0 and 1.
+    pub(crate) fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
         (frame, view): (&wgpu::BindGroup, &wgpu::BindGroup),
-        labels: bool,
     ) -> PassCounts {
-        let water = water.map_or(&self.no_water, |water| ctx.view(water));
-        let group = self.bind_composite(ctx.view(targets.depth), ctx.view(characters), water);
-        let timestamp_writes = ctx.timestamp_writes();
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: labels.then_some(COMPOSITE_PASS),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: ctx.view(targets.frame),
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-            })],
-            timestamp_writes,
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.pipelines.composite);
+        pass.set_pipeline(self.pipeline);
         pass.set_bind_group(0, frame, &[]);
         pass.set_bind_group(1, view, &[0]);
-        pass.set_bind_group(2, &group, &[]);
+        pass.set_bind_group(2, &self.group, &[]);
         pass.draw(0..3, 0..1);
         PassCounts::call(1, 1)
     }

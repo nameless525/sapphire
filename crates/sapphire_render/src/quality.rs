@@ -712,6 +712,7 @@ impl QualityTier {
             measure_occlusion: false,
             measure_unfolded_overlays: false,
             resolve_outputs: ResolveOutputs::Inline,
+            after_resolve_passes: crate::AfterResolvePasses::One,
             temporal_upscaler: self.temporal_upscaler,
             upscaler_fallback: None,
             measure_separate_prepasses: false,

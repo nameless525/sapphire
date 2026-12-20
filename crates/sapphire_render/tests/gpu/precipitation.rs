@@ -5,7 +5,9 @@
 //! one draw and W6's arm draws neither; calm air curls nothing, so rain and snow draw as W6's arm draws them;
 //! turbulence curls and a draught pushes where the tier's GPU takes volumes; a layer's sheets are instances
 //! of its draw, under its drops, collapse under the shelter and move with the wind; hail falls over ground
-//! near and far below. Every layer's sheets draw under every layer's drops (M6 Y6). Run with
+//! near and far below. Every layer's sheets draw under every layer's drops (M6 Y6). After the resolve the sheets draw
+//! fused, a group of three an instance, as the quads drew them to within a code, and every draw there shares one
+//! render pass, to the byte (M6 Y5c). Run with
 //! `cargo test -p sapphire_render --test gpu precipitation:: -- --ignored --test-threads=1`.
 //!
 //! Over [`vfx`](super::vfx)'s harness: a flat grey sky, the camera at the origin looking down -Z.
@@ -17,8 +19,8 @@ use sapphire_look::{Precipitation, PrecipitationKind, Wind, WindField, WindVolum
 use sapphire_render::precipitation::encode_height;
 use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::{
-    Fog, FogLayer, FramePacket, HeightFog, PipelineInventory, PrecipitationKinds, PrecipitationSettings,
-    RenderSettings, ShelterMap, Underwater, WindSettings,
+    AfterResolvePasses, Beam, Fog, FogLayer, FramePacket, HeightFog, PipelineInventory, PrecipitationKinds,
+    PrecipitationSettings, RenderSettings, ShelterMap, Underwater, WindSettings,
 };
 
 use super::vfx::{Harness, flat_settings, paths, temporal_settings};
@@ -54,7 +56,9 @@ fn a_declared_pipeline_builds_nothing_at_the_first_rain() {
         let builds = harness.renderer.stats().pipelines.first_use_builds;
         harness.render(rain);
         let stats = harness.renderer.stats();
-        assert_eq!(stats.precipitation.pipelines, 1, "{path}: the declared one");
+        // After the resolve the far sheets draw fused, through a second pipeline (M6 Y5c).
+        let pipelines = if settings.temporal { 2 } else { 1 };
+        assert_eq!(stats.precipitation.pipelines, pipelines, "{path}: the declared ones");
         assert_eq!(harness.render_pipelines(), declared, "{path}: none at the first rainy frame");
         assert_eq!(stats.pipelines.first_use_builds, builds, "{path}: and no first use");
         assert!(stats.precipitation.drops > 0 && stats.precipitation.layers == 1, "{path}: {stats:?}");
@@ -645,4 +649,122 @@ fn none_falls_with_the_camera_under_the_water() {
         let (_, stats) = frames(off, below, true);
         assert_eq!(stats.drops, 8_000, "{path}: the `off` arm draws it under water");
     }
+}
+
+/// `settings` with its far sheets fused after the resolve or drawn a quad each (M6 Y5c).
+fn fused(settings: RenderSettings, fused_sheets: bool) -> RenderSettings {
+    let precipitation = PrecipitationSettings { fused_sheets, ..settings.precipitation };
+    RenderSettings { precipitation, ..settings }
+}
+
+/// The most two frames differ by in any channel, in code values.
+fn most_apart(a: &[[u8; 4]], b: &[[u8; 4]]) -> u8 {
+    a.iter().zip(b).flat_map(|(a, b)| (0..3).map(|c| a[c].abs_diff(b[c]))).max().unwrap_or(0)
+}
+
+/// M6 Y5c: after the resolve, a layer's far sheets drawn fused, three to an instance (one draw of every group, farthest
+/// first), make the frame the quads made, a quad a sheet, to within a code value: the same patterns, lights and fades,
+/// blended in one blend where the quads blended one by one into a half-float frame, so a pixel two or three sheets
+/// cover rounds once where it rounded at each. Rain's streaks, snow's and dust's
+/// billows, the desktops' three sheets in one instance, and the most a tier may draw, eight, in three (3, 3 and 2), in
+/// a fog that takes each sheet by its distance and in clear air, each over a wall that hides the farther sheets but
+/// not the nearest across part of the view.
+#[test]
+#[ignore = "needs a GPU"]
+fn fused_far_sheets_draw_as_their_quads_did() {
+    let fog = Fog {
+        near: FogLayer { color: Vec3::new(0.6, 0.3, 0.2), density: 0.01, start: 2.0 },
+        far: FogLayer::default(),
+        height: HeightFog::default(),
+        sun_inscatter: Vec3::ZERO,
+        characters: 1.0,
+    };
+    for sheets in [3, 8] {
+        let settings = storm(temporal_settings(), PrecipitationKinds::All, sheets);
+        let mut one = Harness::new(fused(settings, true));
+        let mut quads = Harness::new(fused(settings, false));
+        let mut bare = Harness::new(storm(temporal_settings(), PrecipitationKinds::All, 0));
+        for harness in [&mut one, &mut quads, &mut bare] {
+            // 50 m off, from 10 m left of the view's middle to past its right: behind the nearest sheet (39 m, or
+            // 33 m of eight) and in front of the farther ones, which show only to its left.
+            harness.add_surface(
+                glam::Mat4::from_scale_rotation_translation(
+                    Vec3::new(40.0, 60.0, 1.0),
+                    glam::Quat::IDENTITY,
+                    Vec3::new(30.0, 0.0, -50.0),
+                ),
+                Vec3::new(0.05, 0.1, 0.05),
+            );
+        }
+        for kind in [PrecipitationKind::Rain, PrecipitationKind::Snow, PrecipitationKind::Dust] {
+            for fogged in [false, true] {
+                let at = |packet: &mut FramePacket| {
+                    packet.time_seconds = 3.0;
+                    packet.wind = calm();
+                    if fogged {
+                        packet.fog = fog;
+                    }
+                    packet.precipitation.layers[0] = Some(falling(kind, 1.0));
+                };
+                let (a, b, c) = (one.render(at), quads.render(at), bare.render(at));
+                let what = format!("{kind:?}, {sheets} sheets, fogged {fogged}");
+                assert_eq!(one.renderer.stats().precipitation.sheets, sheets, "{what}");
+                assert!(differing(&b.pixels, &c.pixels) > 1_000, "{what}: the sheets show");
+                let (apart, most) = (differing(&a.pixels, &b.pixels), most_apart(&a.pixels, &b.pixels));
+                let shown = differing(&b.pixels, &c.pixels);
+                // A code where the blend rounds once and not at each sheet: 3% to 6% of the sheets' pixels with
+                // three sheets in one instance, 6% to 17% with eight in three (Apple M5 Max).
+                assert!(most <= 1, "{what}: {apart} pixels apart, by at most {most}");
+                assert!(apart * 4 <= shown, "{what}: {apart} of the sheets' {shown} pixels apart");
+            }
+        }
+        let (one, quads) = (one.renderer.stats().precipitation, quads.renderer.stats().precipitation);
+        assert_eq!((one.pipelines, quads.pipelines), (2, 1), "the sheets' own pipeline");
+    }
+}
+
+/// M6 Y5c: the draws after the resolve, froxel fog's composite, the effects, the rain with its sheets and a light
+/// beam, draw in one render pass, to the byte the frame a pass each drew, and the frame counts the passes it drew
+/// there.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_draws_after_the_resolve_share_one_render_pass() {
+    let one = storm(super::froxels::froxel_settings(), PrecipitationKinds::All, 3);
+    let split = RenderSettings { after_resolve_passes: AfterResolvePasses::Split, ..one };
+    let beam = Beam {
+        position: Vec3::new(0.0, 1.5, -4.0),
+        direction: Vec3::NEG_Y,
+        half_angle: 0.5,
+        radius: 0.1,
+        length: 3.0,
+        softness: 0.6,
+        light: Vec3::new(1.0, 0.72, 0.42) * 8.0,
+    };
+    let at = |packet: &mut FramePacket| {
+        super::froxels::foggy(true)(packet);
+        packet.lights.push(super::froxels::lamp(Vec3::new(0.0, 1.0, -7.0), 3.0));
+        packet.time_seconds = 3.0;
+        packet.wind = calm();
+        packet.precipitation.layers[0] = Some(falling(PrecipitationKind::Snow, 1.0));
+        packet.vfx.sprites.push(super::vfx::dot(Vec3::new(0.5, 0.0, -3.0), 0.5, Vec3::new(2.0, 0.5, 0.2)));
+        packet.beams.push(beam);
+    };
+    let (mut shared, mut apart) = (Harness::new(one), Harness::new(split));
+    for harness in [&mut shared, &mut apart] {
+        harness.add_wall(-13.0, Vec3::new(0.05, 0.1, 0.05));
+    }
+    for frame in 0..3 {
+        let (a, b) = (shared.render(at), apart.render(at));
+        assert_eq!(differing(&a.pixels, &b.pixels), 0, "frame {frame}: one pass as a pass each");
+    }
+    assert_eq!(shared.renderer.stats().froxels.passes, 2, "the grid lit, its composite drawn");
+    assert_eq!(shared.renderer.stats().after_resolve_passes, 1);
+    assert_eq!(
+        apart.renderer.stats().after_resolve_passes,
+        4,
+        "the composite's, the effects', the rain's, the beams'"
+    );
+    assert_eq!(shared.graph.stats().passes + 3, apart.graph.stats().passes);
+    shared.render(|_| {});
+    assert_eq!(shared.renderer.stats().after_resolve_passes, 0, "nothing after the resolve");
 }

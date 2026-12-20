@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use sapphire_assets::rig::ExpressionPreset;
 use sapphire_core::Name;
 use sapphire_math::Vec3;
+use sapphire_render::AfterResolvePasses;
 use sapphire_render::quality::{
     OcclusionSetting, OptionalPass, OptionalPasses, QualitySettings, Switch, TierId,
 };
@@ -145,6 +146,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --measure-occlusion            Count the main view's draws the depth hides
   --measure-unfolded-overlays    Interface and lines in own passes when upscaled
   --resolve-outputs <how>        inline, or separate: TAA's mask pass and the copy
+  --after-resolve-passes <how>   one, or split: a render pass for each family after the resolve
   --character-prepass <how>      separate (two passes, before F4) or shared
   --half-precision <arm>         off, upscaler, character or both: programs in half
   --temporal-upscaler <which>    taau, or metal-fx: MetalFX's temporal scaler in TAA's place
@@ -179,6 +181,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --ripples on|off               Rain's rings in puddles, or none (the tier's: on)
   --darkness on|off              Fog volumes' darkness, its lifting lights and the carried light (on)
   --far-sheets on|off            The weather's far sheets behind its drops (the tier's: on), or none
+  --precipitation-sheets <how>   fused (one draw, the tier's) or quads: the far sheets after the resolve
   --ice on|off                   Frozen water drawn as ice (the tier's: on), or not drawn
   --cloud-shadows on|off         The storm deck's shadow on the world, or none (the tier's)
   --water-look on|off            The water's calming ripples, moving foam, streaks and wet bank, or none of them
@@ -930,6 +933,11 @@ pub(crate) struct Options {
     /// `RenderSettings::resolve_outputs`): `separate` keeps the responsive mask's pass and the effects' copy of the
     /// frame from before F6, so a timed run prices them; the default is the shipping frame.
     pub resolve_outputs: ResolveOutputs,
+    /// `--after-resolve-passes one|split` (`dev` builds): how the draws after temporal AA's resolve lay out their
+    /// render passes (M6 Y5c, `RenderSettings::after_resolve_passes`): `split` keeps a pass for each of froxel fog's
+    /// composite, the effects, the rain and the beams, as before Y5c, so a timed run prices the merge and reads each
+    /// family's GPU row; `one`, the default, is the shipping frame.
+    pub after_resolve_passes: AfterResolvePasses,
     /// `--character-prepass separate|shared` (`dev` builds): `separate` draws the characters in a character prepass
     /// of their own and again in the scene prepass, as before M6 F4 (`RenderSettings::measure_separate_prepasses`),
     /// so a timed run prices F4's one pass against the two; `shared`, the default, is the shipping frame.
@@ -1186,6 +1194,10 @@ pub(crate) struct Options {
     /// `PrecipitationSettings::far_sheets` at 0), the arm the `storm-precipitation` probe prices the tier's sheets
     /// against; `on` is the tier's, the default.
     pub far_sheets_off: bool,
+    /// `--precipitation-sheets fused|quads` (`dev` builds): `quads` draws the weather's far sheets after the resolve
+    /// each as a quad of its own, as before M6 Y5c (`PrecipitationSettings::fused_sheets` off), the arm the
+    /// `precip-sheets` probe prices the fused draw against; `fused`, the default, is the tier's.
+    pub precipitation_quads: bool,
     /// `--ice on|off` (`dev` builds): `off` draws no frozen body (M6 V6, `IceSurfaceSettings::ice` off, which builds
     /// no ice pipeline), the arm the `ice-pond` probe prices the tier's ice against; `on` is the tier's, the default.
     pub ice_off: bool,
@@ -1949,6 +1961,7 @@ impl Options {
             measure_occlusion: self.measure_occlusion,
             measure_unfolded_overlays: self.measure_unfolded_overlays,
             resolve_outputs: self.resolve_outputs,
+            after_resolve_passes: self.after_resolve_passes,
             measure_separate_prepasses: self.separate_prepasses,
             effects_view_test: !self.effects_view_test_off,
             fog_volume_skip: self.fog_volume_skip.unwrap_or(tier.fog_volume_skip),
@@ -2009,6 +2022,7 @@ impl Options {
                 far_sheets: if self.far_sheets_off { 0 } else { tier.precipitation.far_sheets },
                 kinds: self.precipitation_kinds.unwrap_or(tier.precipitation.kinds),
                 water: tier.precipitation.water && !self.rain_meets_water_off,
+                fused_sheets: tier.precipitation.fused_sheets && !self.precipitation_quads,
                 ..tier.precipitation
             },
             fog_volumes: FogVolumeSettings {
@@ -3270,6 +3284,19 @@ impl Options {
                         other => return Err(format!("{name} expects inline or separate, got {other:?}")),
                     };
                 }
+                "--after-resolve-passes" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the draws after the resolve in one render pass against one each, which \
+                             only `dev` builds measure (`--features dev`)"
+                        ));
+                    }
+                    options.after_resolve_passes = match value(name)?.as_str() {
+                        "one" => AfterResolvePasses::One,
+                        "split" => AfterResolvePasses::Split,
+                        other => return Err(format!("{name} expects one or split, got {other:?}")),
+                    };
+                }
                 "--character-prepass" => {
                     if cfg!(not(feature = "dev")) {
                         return Err(format!(
@@ -3769,6 +3796,19 @@ impl Options {
                         "on" => false,
                         "off" => true,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
+                "--precipitation-sheets" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the weather's fused far sheets against a quad each, which only `dev` \
+                             builds measure (`--features dev`)"
+                        ));
+                    }
+                    options.precipitation_quads = match value(name)?.as_str() {
+                        "fused" => false,
+                        "quads" => true,
+                        other => return Err(format!("{name} expects fused or quads, got {other:?}")),
                     };
                 }
                 "--far-proxies" => {
@@ -8371,15 +8411,16 @@ mod tests {
     /// `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes`, V17's
     /// `--late-fog-volumes` and `--walk-camps`, W28b's `--fog-volume-skip`, W7's `--ripples`, N10's
     /// `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's
-    /// `--ambience`, Y5's `--far-sheets`, V6's `--ice`, V12's `--cloud-shadows`, W4's `--water-refraction`, H8a's
-    /// `--water-look`, H6's `--rain-on-water`, W10's `--ssr`, H5's `--floaters`, H5b's `--floater-collisions`,
-    /// W5's `--wakes`, H6b's `--wading` and `--rain-meets-water`, W11's
-    /// `--planar-reflection`, N13's `--vfx-lights` and `--vfx-bends`, N6b's `--strip-bands`, and S3's three shadow
-    /// switches and `--shadow-classify`, W28e's `--field-vertex`, H8c's `--water-bank` and H8d's `--water-sheet`) sets
-    /// its one switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
+    /// `--ambience`, Y5's `--far-sheets`, Y5c's `--precipitation-sheets` and `--after-resolve-passes`, V6's
+    /// `--ice`, V12's `--cloud-shadows`, W4's `--water-refraction`, H8a's `--water-look`, H6's `--rain-on-water`,
+    /// W10's `--ssr`, H5's `--floaters`, H5b's `--floater-collisions`, W5's `--wakes`, H6b's `--wading` and
+    /// `--rain-meets-water`, W11's `--planar-reflection`, N13's `--vfx-lights` and `--vfx-bends`, N6b's
+    /// `--strip-bands`, and S3's three shadow switches and `--shadow-classify`, W28e's `--field-vertex`, H8c's
+    /// `--water-bank` and H8d's `--water-sheet`) sets its one switch in a dev build, the default is the shipping
+    /// pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 82] = [
+        let flags: [&[&str]; 84] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -8450,6 +8491,8 @@ mod tests {
             &["--beams", "off"],
             &["--ambience", "off"],
             &["--far-sheets", "off"],
+            &["--precipitation-sheets", "quads"],
+            &["--after-resolve-passes", "split"],
             &["--ice", "off"],
             &["--cloud-shadows", "off"],
             &["--vfx-mesh-particles", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
@@ -8490,6 +8533,8 @@ mod tests {
                 && !plain.measure_occlusion
                 && !plain.measure_unfolded_overlays
                 && plain.resolve_outputs == ResolveOutputs::Inline
+                && plain.after_resolve_passes == AfterResolvePasses::One
+                && !plain.precipitation_quads
                 && !plain.separate_prepasses
                 && !plain.effects_view_test_off
                 && !plain.hold_off
@@ -8573,6 +8618,8 @@ mod tests {
                 + usize::from(options.measure_occlusion)
                 + usize::from(options.measure_unfolded_overlays)
                 + usize::from(options.resolve_outputs != ResolveOutputs::Inline)
+                + usize::from(options.after_resolve_passes != AfterResolvePasses::One)
+                + usize::from(options.precipitation_quads)
                 + usize::from(options.separate_prepasses)
                 + usize::from(options.effects_view_test_off)
                 + usize::from(options.hold_off)

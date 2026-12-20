@@ -171,16 +171,27 @@ struct PrecipitationSheet {
 fn precipitation_sheet_place(sheet: u32, count: u32) -> PrecipitationSheet {
     let share = (f32(sheet) + 0.5) / f32(max(count, 1u));
     let distance = PRECIPITATION_SHEET_NEAR * pow(PRECIPITATION_SHEET_FAR / PRECIPITATION_SHEET_NEAR, share);
+    let half_width = 1.5 * distance / view.clip_from_view[0][0] + 4.0;
+    return precipitation_sheet_at(precipitation_sheet_forward(), distance, half_width);
+}
+
+// The camera's level forward, (x, z): where every far sheet faces from. It looks down its -Z: level, or along -Z
+// where it looks straight down.
+fn precipitation_sheet_forward() -> vec2<f32> {
     let v = view.view_from_world;
-    // The camera looks down its -Z: level, or along -Z where it looks straight down.
     let level = -vec2<f32>(v[0].z, v[2].z);
     let level_length = length(level);
-    let forward = select(vec2<f32>(0.0, -1.0), level / max(level_length, 1e-6), level_length > 1e-4);
+    return select(vec2<f32>(0.0, -1.0), level / max(level_length, 1e-6), level_length > 1e-4);
+}
+
+// The sheet `distance` meters along the level `forward`, `half_width` meters to each side (what the fused sheets'
+// fragments take from their flat varyings, M6 Y5c).
+fn precipitation_sheet_at(forward: vec2<f32>, distance: f32, half_width: f32) -> PrecipitationSheet {
     var place: PrecipitationSheet;
     place.center = view.position.xyz + vec3<f32>(forward.x, 0.0, forward.y) * distance;
     place.across = vec3<f32>(-forward.y, 0.0, forward.x);
     place.distance = distance;
-    place.half = vec2<f32>(1.5 * distance / view.clip_from_view[0][0] + 4.0, PRECIPITATION_SHEET_HEIGHT * distance);
+    place.half = vec2<f32>(half_width, PRECIPITATION_SHEET_HEIGHT * distance);
     return place;
 }
 
@@ -202,6 +213,13 @@ fn precipitation_light_shares(kind: u32) -> vec2<f32> {
     return shares;
 }
 
+// The light a far sheet of the layer gives back, before the fog: as its drops'.
+fn precipitation_sheet_light() -> vec3<f32> {
+    let shares = precipitation_light_shares(precipitation.counts.x);
+    return precipitation.color.rgb
+        * (ambient_light(vec3<f32>(0.0, 1.0, 0.0)) * shares.x + frame.sun_radiance.rgb * shares.y);
+}
+
 // The share of far sheet `sheet`'s billows that is the same at every one of its pixels (M6 Y5b): the two octaves'
 // churn through time, the ABC flow's terms that read its third cell, which the vertex stage pays once for the
 // sheet's four corners in place of every pixel of it. 0.25 of `particles_abc_flow`'s x and z summed, of the cells
@@ -215,13 +233,10 @@ fn precipitation_sheet_churn(sheet: u32) -> f32 {
 
 // Far sheet `sheet` of the layer (M6 Y5), lit as its drops are and fogged at each corner.
 fn precipitation_sheet(vertex: u32, sheet: u32) -> PrecipitationVaryings {
-    let layer = precipitation;
-    let place = precipitation_sheet_place(sheet, u32(layer.storm.y));
+    let place = precipitation_sheet_place(sheet, u32(precipitation.storm.y));
     let corner = vec2<f32>(f32(vertex & 1u), f32(vertex >> 1u)) * 2.0 - 1.0;
     let world = precipitation_sheet_point(place, corner);
-    let shares = precipitation_light_shares(layer.counts.x);
-    let light = layer.color.rgb
-        * (ambient_light(vec3<f32>(0.0, 1.0, 0.0)) * shares.x + frame.sun_radiance.rgb * shares.y);
+    let light = precipitation_sheet_light();
     var out: PrecipitationVaryings;
     out.clip_position = precipitation_clip(world);
     out.uv = corner;
@@ -450,8 +465,13 @@ fn vs_precipitation(
 // meters and never shears however long the wind blows. `churn` is the vertex stage's share of the billows
 // (`precipitation_sheet_churn`). Where its fades leave nothing, it reads no pattern (M6 Y5b).
 fn precipitation_sheet_cover(sheet: u32, uv: vec2<f32>, churn: f32) -> f32 {
+    return precipitation_sheet_cover_at(precipitation_sheet_place(sheet, u32(precipitation.storm.y)), sheet, uv, churn);
+}
+
+// `precipitation_sheet_cover` of far sheet `sheet` at `place` (M6 Y5c: the fused sheets' fragments take the place
+// from their flat varyings, not again a pixel).
+fn precipitation_sheet_cover_at(place: PrecipitationSheet, sheet: u32, uv: vec2<f32>, churn: f32) -> f32 {
     let layer = precipitation;
-    let place = precipitation_sheet_place(sheet, u32(layer.storm.y));
     let world = precipitation_sheet_point(place, uv);
     let fade = (1.0 - smoothstep(-0.2, 1.0, uv.y)) * saturate(5.0 * (1.0 - abs(uv.x)));
     let over = world.y - shelter_height(precipitation_shelter, layer.shelter, world.xz);
@@ -593,4 +613,236 @@ fn fs_precipitation_froxels(in: PrecipitationVaryings) -> @location(0) vec4<f32>
     // so this holds the grid's steps alone, where all the sun's share is in shadow, but on a tier that leaves the
     // volumes out of the rain (`FogVolumeSettings::after_resolve`).
     return vec4<f32>(max(drop.rgb + in_front * drop.a, vec3<f32>(0.0)), drop.a);
+}
+
+// The fused far sheets (M6 Y5c, `precipitation`'s "Far sheets in one draw"): after the resolve, a layer's sheets draw
+// through a pipeline of their own, `PRECIPITATION_SHEET_GROUP` to an instance, farthest group first, before every
+// layer's drops. An instance rasterizes its group's nearest sheet's quad alone: each sheet is the nearest's scaled
+// about the eye (its centre on the eye's level, its height and its distance in one ratio) but for a width a little
+// narrower in the view, so its pixels all lie inside the nearest's, its height on its sheet the same, its place
+// across it the nearest's times a ratio and its depth the nearest's times the ratio of their distances. So a pixel
+// gathers the scene's depth once, reads each sheet of its group as the quads did and blends them, farthest first,
+// in one blend: the same sum the quads' blends made, rounded once where they rounded at each. A farther sheet's
+// light is its four corners' fogged light, handed on flat and laid over its quad as the rasterizer laid it, by its
+// two triangles. The place of each, the same over the group, is flat too, never found again a pixel.
+const PRECIPITATION_SHEET_GROUP: u32 = 3u;
+
+// A farther sheet of a group: each corner's light, fogged (`precipitation_sheet`'s corners, 0 to 3), and in their
+// w its churn (`precipitation_sheet_churn`), its distance, its half width and how many of its half widths the
+// nearest's reaches (the ratio its place across it is the nearest's times).
+struct PrecipitationSheetCorners {
+    first: vec4<f32>,
+    second: vec4<f32>,
+    third: vec4<f32>,
+    fourth: vec4<f32>,
+}
+
+struct PrecipitationSheetVaryings {
+    @builtin(position) clip_position: vec4<f32>,
+    // The group's nearest sheet's corner coordinates, x across, y up, each -1 to 1, as a quad's.
+    @location(0) uv: vec2<f32>,
+    // Its light fogged at its corners, and its churn, as a quad's (`precipitation_sheet`).
+    @location(1) color: vec4<f32>,
+    // x: the group's nearest sheet; y: how many sheets it holds, 1 to PRECIPITATION_SHEET_GROUP.
+    @location(2) @interpolate(flat) sheets: vec2<u32>,
+    // The nearest's place: xy the camera's level forward, z its distance, w its half width.
+    @location(3) @interpolate(flat) place: vec4<f32>,
+    // The group's second sheet, where it holds one.
+    @location(4) @interpolate(flat) second_first: vec4<f32>,
+    @location(5) @interpolate(flat) second_second: vec4<f32>,
+    @location(6) @interpolate(flat) second_third: vec4<f32>,
+    @location(7) @interpolate(flat) second_fourth: vec4<f32>,
+    // Its third, where it holds one.
+    @location(8) @interpolate(flat) third_first: vec4<f32>,
+    @location(9) @interpolate(flat) third_second: vec4<f32>,
+    @location(10) @interpolate(flat) third_third: vec4<f32>,
+    @location(11) @interpolate(flat) third_fourth: vec4<f32>,
+}
+
+// Far sheet `sheet` of `count` as a farther sheet of a group whose nearest is `nearest`.
+fn precipitation_sheet_corners(sheet: u32, count: u32, nearest: PrecipitationSheet) -> PrecipitationSheetCorners {
+    let place = precipitation_sheet_place(sheet, count);
+    let light = precipitation_sheet_light();
+    let fog = fogged_anywhere(light, precipitation_sheet_point(place, vec2<f32>(-1.0, -1.0)), 1.0);
+    var corners: PrecipitationSheetCorners;
+    corners.first = vec4<f32>(fog, precipitation_sheet_churn(sheet));
+    corners.second = vec4<f32>(
+        fogged_anywhere(light, precipitation_sheet_point(place, vec2<f32>(1.0, -1.0)), 1.0),
+        place.distance,
+    );
+    corners.third = vec4<f32>(
+        fogged_anywhere(light, precipitation_sheet_point(place, vec2<f32>(-1.0, 1.0)), 1.0),
+        place.half.x,
+    );
+    corners.fourth = vec4<f32>(
+        fogged_anywhere(light, precipitation_sheet_point(place, vec2<f32>(1.0, 1.0)), 1.0),
+        nearest.half.x * place.distance / (nearest.distance * place.half.x),
+    );
+    return corners;
+}
+
+@vertex
+fn vs_precipitation_sheets(
+    @builtin(vertex_index) vertex: u32,
+    @builtin(instance_index) instance: u32,
+) -> PrecipitationSheetVaryings {
+    let count = u32(precipitation.storm.y);
+    let groups = (count + PRECIPITATION_SHEET_GROUP - 1u) / PRECIPITATION_SHEET_GROUP;
+    // The farthest group first, as the quads drew the farthest sheet first.
+    let first = (groups - 1u - instance) * PRECIPITATION_SHEET_GROUP;
+    let held = min(count - first, PRECIPITATION_SHEET_GROUP);
+    let quad = precipitation_sheet(vertex, first);
+    let nearest = precipitation_sheet_place(first, count);
+    var out: PrecipitationSheetVaryings;
+    out.clip_position = quad.clip_position;
+    out.uv = quad.uv;
+    out.color = quad.color;
+    out.sheets = vec2<u32>(first, held);
+    out.place = vec4<f32>(precipitation_sheet_forward(), nearest.distance, nearest.half.x);
+    var second = PrecipitationSheetCorners(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+    var third = second;
+    if held > 1u {
+        second = precipitation_sheet_corners(first + 1u, count, nearest);
+    }
+    if held > 2u {
+        third = precipitation_sheet_corners(first + 2u, count, nearest);
+    }
+    out.second_first = second.first;
+    out.second_second = second.second;
+    out.second_third = second.third;
+    out.second_fourth = second.fourth;
+    out.third_first = third.first;
+    out.third_second = third.second;
+    out.third_third = third.third;
+    out.third_fourth = third.fourth;
+    return out;
+}
+
+// A farther sheet's light at its corner coordinates `uv`: its corners' laid over its quad's two triangles, (0, 1, 2)
+// below the diagonal from corner 1 to corner 2 and (1, 2, 3) above it, each straight across in `uv`, as the
+// rasterizer lays a quad's light.
+fn precipitation_sheet_light_at(corners: PrecipitationSheetCorners, uv: vec2<f32>) -> vec3<f32> {
+    let c0 = corners.first.rgb;
+    let c1 = corners.second.rgb;
+    let c2 = corners.third.rgb;
+    let c3 = corners.fourth.rgb;
+    let below = c0 + (c1 - c0) * (0.5 * (uv.x + 1.0)) + (c2 - c0) * (0.5 * (uv.y + 1.0));
+    let above = c3 + (c2 - c3) * (0.5 * (1.0 - uv.x)) + (c1 - c3) * (0.5 * (1.0 - uv.y));
+    return select(above, below, uv.x + uv.y <= 0.0);
+}
+
+// What each sheet of a pixel's group gives: its light times its alpha, and its alpha, none where it lies behind the
+// scene or the group holds no such sheet; its view depth; and whether any shows.
+struct PrecipitationSheetsOver {
+    nearest: vec4<f32>,
+    second: vec4<f32>,
+    third: vec4<f32>,
+    owns: vec3<f32>,
+    shows: bool,
+}
+
+// One sheet at a pixel: `light` times its alpha, and its alpha, by its cover at `uv` and how far in front of the
+// scene's surfaces around the pixel (`scene`) its depth `own` lies, as `fs_precipitation_resolved` gave a sheet.
+fn precipitation_sheet_over(
+    place: PrecipitationSheet,
+    sheet: u32,
+    uv: vec2<f32>,
+    churn: f32,
+    light: vec3<f32>,
+    own: f32,
+    scene: vec4<f32>,
+) -> vec4<f32> {
+    let fade = dot(saturate((scene - vec4<f32>(own)) / PRECIPITATION_SHEET_SOFT), vec4<f32>(0.25));
+    var over = vec4<f32>(0.0);
+    if fade > 0.0 {
+        let alpha = precipitation_sheet_cover_at(place, sheet, uv, churn) * precipitation.storm.z * fade;
+        over = vec4<f32>(light * alpha, alpha);
+    }
+    return over;
+}
+
+// Each sheet of the pixel's group (`PrecipitationSheetsOver`), its scene's depth gathered once.
+fn precipitation_sheets_over(in: PrecipitationSheetVaryings) -> PrecipitationSheetsOver {
+    let depths = textureGather(
+        precipitation_scene_depth,
+        character_sampler,
+        in.clip_position.xy * view.viewport.zw / view.lines.x,
+    );
+    let near = view.clip_from_view[3][2];
+    let own = near / in.clip_position.z;
+    let scene = near / max(depths, vec4<f32>(1e-9));
+    let forward = in.place.xy;
+    let nearest = precipitation_sheet_at(forward, in.place.z, in.place.w);
+    var over: PrecipitationSheetsOver;
+    over.nearest = precipitation_sheet_over(nearest, in.sheets.x, in.uv, in.color.a, in.color.rgb, own, scene);
+    over.second = vec4<f32>(0.0);
+    over.third = vec4<f32>(0.0);
+    over.owns = vec3<f32>(own);
+    if in.sheets.y > 1u {
+        let corners = PrecipitationSheetCorners(in.second_first, in.second_second, in.second_third, in.second_fourth);
+        let place = precipitation_sheet_at(forward, corners.second.w, corners.third.w);
+        let uv = vec2<f32>(in.uv.x * corners.fourth.w, in.uv.y);
+        over.owns.y = own * (place.distance / nearest.distance);
+        let light = precipitation_sheet_light_at(corners, uv);
+        over.second = precipitation_sheet_over(place, in.sheets.x + 1u, uv, corners.first.w, light, over.owns.y, scene);
+    }
+    if in.sheets.y > 2u {
+        let corners = PrecipitationSheetCorners(in.third_first, in.third_second, in.third_third, in.third_fourth);
+        let place = precipitation_sheet_at(forward, corners.second.w, corners.third.w);
+        let uv = vec2<f32>(in.uv.x * corners.fourth.w, in.uv.y);
+        over.owns.z = own * (place.distance / nearest.distance);
+        let light = precipitation_sheet_light_at(corners, uv);
+        over.third = precipitation_sheet_over(place, in.sheets.x + 2u, uv, corners.first.w, light, over.owns.z, scene);
+    }
+    over.shows = over.nearest.a > 0.0 || over.second.a > 0.0 || over.third.a > 0.0;
+    return over;
+}
+
+// The group's sheets blended farthest first, as the quads' blends laid each over the one behind it (`BLEND`): the
+// light each nearer one adds over what the farther ones left, and their alpha the same way, so a pixel only the
+// nearest sheet covers gives its light and its alpha to the bit.
+fn precipitation_sheets_blend(over: PrecipitationSheetsOver) -> vec4<f32> {
+    var light = over.third.rgb;
+    var alpha = over.third.a;
+    light = over.second.rgb + (1.0 - over.second.a) * light;
+    alpha = over.second.a + (1.0 - over.second.a) * alpha;
+    light = over.nearest.rgb + (1.0 - over.nearest.a) * light;
+    alpha = over.nearest.a + (1.0 - over.nearest.a) * alpha;
+    return vec4<f32>(light, alpha);
+}
+
+// The fused sheets over temporal AA's frame. A pixel no sheet shows at is cut, at the one exit.
+@fragment
+fn fs_precipitation_sheets(in: PrecipitationSheetVaryings) -> @location(0) vec4<f32> {
+    let over = precipitation_sheets_over(in);
+    if !over.shows {
+        discard;
+    }
+    return precipitation_sheets_blend(over);
+}
+
+// A sheet's light over froxel fog's grid (M6 V14b): the light the grid gathered in front of its depth, for the share
+// it covers, as `fs_precipitation_froxels` gave a sheet's quad.
+fn precipitation_sheet_froxels(over: vec4<f32>, uv: vec2<f32>, own: f32) -> vec4<f32> {
+    var lit = over;
+    if over.a > 0.0 {
+        let in_front = froxel_in_front(precipitation_froxels, precipitation_froxel_sampler, uv, own);
+        lit = vec4<f32>(max(over.rgb + in_front * over.a, vec3<f32>(0.0)), over.a);
+    }
+    return lit;
+}
+
+// `fs_precipitation_sheets` over froxel fog's grid (M6 V14b), on a frame that lights it: each sheet takes the grid's
+// light in front of its own depth before the blend.
+@fragment
+fn fs_precipitation_sheets_froxels(in: PrecipitationSheetVaryings) -> @location(0) vec4<f32> {
+    var over = precipitation_sheets_over(in);
+    let uv = in.clip_position.xy * view.viewport.zw / view.lines.x;
+    over.nearest = precipitation_sheet_froxels(over.nearest, uv, over.owns.x);
+    over.second = precipitation_sheet_froxels(over.second, uv, over.owns.y);
+    over.third = precipitation_sheet_froxels(over.third, uv, over.owns.z);
+    if !over.shows {
+        discard;
+    }
+    return precipitation_sheets_blend(over);
 }

@@ -29,7 +29,7 @@ const WALL: Vec3 = Vec3::new(0.05, 0.1, 0.05);
 const DENSITY: f32 = 0.03;
 
 /// A desktop's: temporal AA and froxel fog.
-fn froxel_settings() -> RenderSettings {
+pub(super) fn froxel_settings() -> RenderSettings {
     RenderSettings { froxels: true, ..temporal_settings() }
 }
 
@@ -44,7 +44,7 @@ fn fog() -> Fog {
 }
 
 /// The fog, lit in froxels (with no sun share) or not.
-fn foggy(froxels: bool) -> impl FnOnce(&mut FramePacket) {
+pub(super) fn foggy(froxels: bool) -> impl FnOnce(&mut FramePacket) {
     move |packet| {
         packet.fog = fog();
         packet.froxels = froxels.then(FroxelAir::default);
@@ -52,7 +52,7 @@ fn foggy(froxels: bool) -> impl FnOnce(&mut FramePacket) {
 }
 
 /// A lamp at `position` lighting `range` metres about it.
-fn lamp(position: Vec3, range: f32) -> LocalLight {
+pub(super) fn lamp(position: Vec3, range: f32) -> LocalLight {
     LocalLight { position, color: Vec3::new(1.0, 0.7, 0.4), intensity: 6.0, range, kind: LightKind::Point }
 }
 
@@ -756,14 +756,15 @@ fn the_lookups_are_built_only_where_the_grid_is() {
     let (plain_stats, tier_stats) = (plain.renderer.stats(), tier.renderer.stats());
     assert_eq!(tier.render_pipelines(), plain.render_pipelines(), "no pipeline");
     assert_eq!(tier_stats.vfx.pipelines, plain_stats.vfx.pipelines);
-    assert_eq!((tier_stats.precipitation.pipelines, plain_stats.precipitation.pipelines), (1, 1));
+    // The rain's drops and its fused far sheets (M6 Y5c), on both.
+    assert_eq!((tier_stats.precipitation.pipelines, plain_stats.precipitation.pipelines), (2, 2));
     let before = tier.render_pipelines();
     tier.render(busy(true));
     let stats = tier.renderer.stats();
     assert_eq!(stats.froxels.passes, 2, "lit");
-    assert_eq!(stats.precipitation.pipelines, 2, "the rain's over the grid");
+    assert_eq!(stats.precipitation.pipelines, 4, "the rain's over the grid, drops and sheets");
     assert_eq!(stats.vfx.pipelines, plain_stats.vfx.pipelines + 1, "the sprites' colour twin");
-    assert_eq!(tier.render_pipelines(), before + 3, "the composite and the two lookups");
+    assert_eq!(tier.render_pipelines(), before + 4, "the composite and the three lookups");
 
     // Declared: the first lit frame builds nothing.
     let mut declared = Harness::new(froxel_settings());
@@ -780,7 +781,7 @@ fn the_lookups_are_built_only_where_the_grid_is() {
     declared.render(busy(true));
     let stats = declared.renderer.stats();
     assert_eq!(stats.froxels.passes, 2, "lit");
-    assert_eq!(stats.precipitation.pipelines, 2);
+    assert_eq!(stats.precipitation.pipelines, 4);
     assert_eq!(declared.render_pipelines(), built, "none at the first lit frame");
     assert_eq!(stats.pipelines.first_use_builds, builds, "and no first use");
 }
@@ -799,7 +800,11 @@ fn a_warm_up_builds_the_rains_lookup_for_a_pass_made_already() {
             rain(packet);
         });
     }
-    assert_eq!(harness.renderer.stats().precipitation.pipelines, 1, "the rain's pass, plain");
+    assert_eq!(
+        harness.renderer.stats().precipitation.pipelines,
+        2,
+        "the rain's pass, plain: drops and sheets"
+    );
     let on_this_thread = |stats: sapphire_render::PipelineStats| stats.prewarmed - stats.warmed_off_frame;
     let before = harness.renderer.stats().pipelines;
     let inventory = PipelineInventory { froxels: true, precipitation: true, ..PipelineInventory::default() };
@@ -824,7 +829,7 @@ fn a_warm_up_builds_the_rains_lookup_for_a_pass_made_already() {
     });
     let stats = harness.renderer.stats();
     assert_eq!(stats.froxels.passes, 2, "lit");
-    assert_eq!(stats.precipitation.pipelines, 2, "the rain's over the grid, warmed");
+    assert_eq!(stats.precipitation.pipelines, 4, "the rain's over the grid, warmed");
     assert_eq!(harness.render_pipelines(), built, "none at the first lit frame");
     assert_eq!(stats.pipelines.first_use_builds, after.first_use_builds, "and no first use");
 }
@@ -918,7 +923,7 @@ fn the_rain_takes_the_halos_light_in_front_and_none_behind() {
         }
         let stats = on.renderer.stats();
         assert!(stats.froxels.passes == 2 && stats.precipitation.drops > 0, "lit, raining");
-        assert_eq!(stats.precipitation.pipelines, 2, "the rain's over the grid");
+        assert_eq!(stats.precipitation.pipelines, 4, "the rain's over the grid, drops and sheets");
         let lit = |a: &[u8; 4], b: &[u8; 4]| (0..3).any(|channel| b[channel] >= a[channel].saturating_add(3));
         let darker =
             |a: &[u8; 4], b: &[u8; 4]| (0..3).any(|channel| a[channel] >= b[channel].saturating_add(3));

@@ -975,7 +975,7 @@ Z2's follow-ups (M6 lines 60 to 70) were judged by one rule, the orchestrator's:
   - G4c, the weather on foliage on Desktop-High, 5.7 times in snow and 3.5 in rain at p95: the patches read at each vertex, with no shelter read on foliage (about 20 operations and no load);
   - V14c, the froxel fog on Desktop-High, 1.37 times (`froxel-fog-lamps`, at p95) and 1.15 (`froxel-fog`): a coarser cascade or tent read for the froxels, which needs code, or V14a's step, `volumetric_fog` off Desktop-High;
   - W24b's rim on Desktop-High, +0.009 ms of `gpu main` at p95 against any rise: the rim's tier switch, unbuilt (W24's "Owed");
-  - W22c, the land beyond the edge, 6.5 times on Desktop-High and 1.7 on Mobile-Low: its four options, the backdrop drawn after terrain, a far form of the environment's shading for the ring, F5b's held flip and Mobile-Low without the far range;
+  - W22c, the land beyond the edge, 6.5 times on Desktop-High and 1.7 on Mobile-Low: its four options, the backdrop drawn after terrain, a far form of the environment's shading for the ring, F5b's flip (landed by F5c; a frame drawing the foliage field keeps its own depth until W28a) and Mobile-Low without the far range;
   - H8c on Desktop-High, 2.2 times (met as written): H8a's step, one ripple layer, which wouldn't touch the bank's copy that carries the cost, and a bound on the copy's sea-side extent, not tried;
   - V5b, the cover, 2.4, 1.7, 1.26 and 2.5 times down the tiers: the forms that reach the line lose the look (no patches, no glints, no shelter read on the ground);
   - G11b, Mobile-High's meadow, 1.3 times after its row's step to three quarters' density: short clumps past 30 m, or a lower density;

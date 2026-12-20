@@ -1503,10 +1503,7 @@ fn a_walk_leaves_a_trench_in_terrains_snow_and_nothing_beside_it() {
         (frame, stats.grass_trail.press)
     };
     let (trench, stats) = walked(flat_settings());
-    if stats.bytes == 0 {
-        eprintln!("skipped: this device renders no R16Unorm, so it makes no press");
-        return;
-    }
+    assert!(stats.bytes > 0, "{stats:?}");
     let (smooth, none) = walked(RenderSettings { snow_press: SnowPressSettings::OFF, ..flat_settings() });
     assert_eq!(none.bytes, 0);
     let (mut darker, mut lane) = (0, 0);

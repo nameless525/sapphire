@@ -86,8 +86,8 @@ pub struct MemoryLedger {
     /// held while a zone's field has grass.
     pub grass_trail: u64,
     /// Deep snow's press in that buffer (M6 V8a, [`SnowPressStats::bytes`](crate::snow_press::SnowPressStats)):
-    /// the press and last frame's copy, 1 MiB on the desktops, 0.25 on Mobile-High and none on Mobile-Low, held
-    /// while the zone on stage may lay a cover.
+    /// the trenches' buffer it lives in (M6 V8c), 0.5 MiB on the desktops, 0.125 on Mobile-High and none on
+    /// Mobile-Low, held while the zone on stage may lay a cover.
     pub snow_press: u64,
     /// Froxel fog's grid (M6 V14a, [`FroxelStats::bytes`](crate::FroxelStats::bytes)): its two 3D textures, 9 MiB
     /// against spec §3.4's 14 on the desktops, from the first frame a zone that opts in lights it; 0 elsewhere.

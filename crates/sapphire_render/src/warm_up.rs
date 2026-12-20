@@ -155,7 +155,7 @@ pub(crate) struct Warmed {
     pub field: Option<WarmedField>,
     pub ice: Option<WarmedIce>,
     /// Deep snow's press's refill (M6 V8a).
-    pub snow_press: Option<wgpu::RenderPipeline>,
+    pub snow_press: Option<wgpu::ComputePipeline>,
 }
 
 /// Terrain's pipelines as a warm-up built them (M6 W13a), and what they were built from: the shader sources'
@@ -195,7 +195,7 @@ enum Part {
     Terrain(Box<WarmedTerrain>),
     Field(Box<WarmedField>),
     Ice(Box<WarmedIce>),
-    SnowPress(Box<wgpu::RenderPipeline>),
+    SnowPress(Box<wgpu::ComputePipeline>),
 }
 
 /// A warm-up: each owner's step, for the sources the renderer builds from.
@@ -222,7 +222,7 @@ pub(crate) struct Job {
     pub terrain: Option<Step<WarmedTerrain>>,
     pub field: Option<Step<WarmedField>>,
     pub ice: Option<Step<WarmedIce>>,
-    pub snow_press: Option<Step<wgpu::RenderPipeline>>,
+    pub snow_press: Option<Step<wgpu::ComputePipeline>>,
 }
 
 type PartStep = Box<dyn FnOnce(&ShaderSources, &Cancel) -> Part + Send>;

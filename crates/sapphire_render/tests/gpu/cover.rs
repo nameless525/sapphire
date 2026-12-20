@@ -238,20 +238,8 @@ fn walked(
             "a declared cover's trenches build nothing as they come"
         );
     }
-    assert_eq!(
-        (after.grass_trail.press.copied, after.grass_trail.press.refills),
-        (0, 0),
-        "a still frame copies nothing"
-    );
+    assert_eq!(after.grass_trail.press.refills, 0, "a still frame refills nothing");
     (frame, pressed)
-}
-
-/// Whether the device makes a press at all (it renders `R16Unorm` as a target).
-fn pressed_at_all(stats: &sapphire_render::SnowPressStats) -> bool {
-    if stats.bytes == 0 {
-        eprintln!("skipped: this device renders no R16Unorm, so it makes no press");
-    }
-    stats.bytes > 0
 }
 
 /// Trenches on the environment's family (M6 V8b): a body's walk through the snow darkens the floor along its path, the
@@ -268,10 +256,7 @@ fn a_walk_leaves_a_trench_in_the_snow_and_nothing_beside_it() {
     for relief in [0, 1, 4] {
         let on = RenderSettings { snow_press: SnowPressSettings { relief, ..full.snow_press }, ..full };
         let (trench, stats) = walked(on, SNOW, |_| {});
-        if !pressed_at_all(&stats) {
-            return;
-        }
-        assert_eq!(stats.copied, 2 * 512 * 512, "{stats:?}");
+        assert_eq!(stats.bytes, 2 * 512 * 512 + 512, "{stats:?}");
         assert!(stats.trenches >= 2, "the walk's metres in view: {stats:?}");
         for step in 0..9 {
             let x = -1.2 + 0.3 * step as f32;
@@ -331,10 +316,7 @@ fn a_print_in_a_trench_is_not_shaded_twice() {
     let full = settings(EnvironmentSpecular::Full);
     let off = RenderSettings { snow_press: SnowPressSettings::OFF, ..full };
     let printed = |harness: &mut Harness| harness.stamps = vec![print];
-    let (trench, stats) = walked(full, SNOW, |_| {});
-    if !pressed_at_all(&stats) {
-        return;
-    }
+    let (trench, _) = walked(full, SNOW, |_| {});
     let (both, _) = walked(full, SNOW, printed);
     let (alone, _) = walked(off, SNOW, printed);
     let (smooth, _) = walked(off, SNOW, |_| {});

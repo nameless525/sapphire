@@ -6,10 +6,11 @@
 //!
 //! No mesh family has a texture slot left in its fragment stage, so the press is read as a storage buffer
 //! (`TrenchBuffer`) at `FRAME_BINDING` of the world's frame group: where the square lies and the bounds of what is
-//! pressed in it (`TrenchHeader`), then the press's texels, two a word. `SnowPress` copies them from its texture after a refill, so a frame that changes
-//! nothing copies nothing, and a frame lost loses the copy with the refill it copies. Half a mebibyte on the desktops
-//! and an eighth on Mobile-High, in the press's bytes; where there is no press (a zone with no cover, Mobile-Low,
-//! `--snow-press off`) the group binds a stand-in whose square holds no texels, which reads as untouched snow.
+//! pressed in it (`TrenchHeader`), then the press's texels, two a word. The press lives there: `SnowPress`'s refill
+//! takes the texels in place (M6 V8c), so a frame that changes nothing writes nothing, and a frame lost never ran its
+//! refill. Half a mebibyte on the desktops and an eighth on Mobile-High, the press's bytes; where there is no press (a
+//! zone with no cover, Mobile-Low, `--snow-press off`) the group binds a stand-in whose square holds no texels, which
+//! reads as untouched snow.
 //!
 //! # What draws
 //!
@@ -38,9 +39,9 @@
 //!
 //! # Counters (R9)
 //!
-//! In [`SnowPressStats`](crate::SnowPressStats): the bytes the frame copied, and the square metres of ground with a
-//! trench in them that the main view looks at ([`TrenchMarks`]), counted on the CPU from the bodies that pressed
-//! them: what says a walk had trenches to draw.
+//! In [`SnowPressStats`](crate::SnowPressStats): the square metres of ground with a trench in them that the main view
+//! looks at ([`TrenchMarks`]), counted on the CPU from the bodies that pressed them: what says a walk had trenches to
+//! draw.
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
@@ -79,11 +80,12 @@ pub(crate) struct TrenchHeader {
     texels: u32,
     /// Where anything is pressed, world (min x, min z, max x, max z): [`TrenchMarks::bounds`].
     bounds: [f32; 4],
-    /// To the texels' offset, which every backend copies a texture to.
+    /// To the texels' offset (`snow_press.wgsl`'s `PRESS_HEADER_WORDS`).
     unused: [u32; 120],
 }
 
-/// Where the texels start: the alignment D3D12 copies a texture to a buffer at.
+/// Where the texels start: the alignment D3D12 copied a texture to a buffer at, when the press was a texture (until
+/// M6 V8c).
 const TEXELS_OFFSET: u64 = size_of::<TrenchHeader>() as u64;
 const _: () = assert!(TEXELS_OFFSET == 512);
 /// The least a binding holds: the header and the first words, to the block's alignment.
@@ -101,7 +103,7 @@ impl TrenchHeader {
     }
 }
 
-/// The press as the cover's pipelines read it: the header and the texels the last refill left.
+/// The press as its refill leaves it and the cover's pipelines read it: the header and the texels.
 pub(crate) struct TrenchBuffer {
     buffer: wgpu::Buffer,
     texels: u32,
@@ -139,36 +141,9 @@ impl TrenchBuffer {
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&TrenchHeader::of(uniforms, bounds)));
     }
 
-    /// Copies the press's texels from `press`, after its refill; returns nothing to a stand-in.
-    pub(crate) fn record(&self, encoder: &mut wgpu::CommandEncoder, press: &wgpu::Texture) {
-        if self.texels == 0 {
-            return;
-        }
-        encoder.copy_texture_to_buffer(
-            press.as_image_copy(),
-            wgpu::TexelCopyBufferInfo { buffer: &self.buffer, layout: self.layout() },
-            wgpu::Extent3d { width: self.texels, height: self.texels, depth_or_array_layers: 1 },
-        );
-    }
-
-    /// The bytes a refill's copy moves.
-    pub(crate) fn copied(&self) -> u64 {
-        Self::texel_bytes(self.texels)
-    }
-
-    /// A row is a multiple of the 256 bytes a copy needs, since a press has 128 texels a side or more
-    /// ([`SnowPressSettings::validate`](crate::SnowPressSettings::validate)).
-    fn layout(&self) -> wgpu::TexelCopyBufferLayout {
-        wgpu::TexelCopyBufferLayout {
-            offset: TEXELS_OFFSET,
-            bytes_per_row: Some(2 * self.texels),
-            rows_per_image: None,
-        }
-    }
-
     /// The texels as the work submitted left them, row by row. For tests.
     pub(crate) fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<u16> {
-        let size = self.copied();
+        let size = Self::texel_bytes(self.texels);
         let read = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("snow trenches read back"),
             size,
@@ -412,6 +387,18 @@ mod tests {
     use super::*;
     use crate::snow_press::{PressFrames, SnowPressSettings, press_texel};
     use crate::{CharacterBody, GrassTrailSettings};
+
+    /// `snow_press.wgsl` finds the texels past the header by its own count of words (M6 V8c): the two agree.
+    #[test]
+    fn the_press_shader_skips_the_header_the_buffer_lays_out() {
+        let words: u64 = include_str!("../shaders/snow_press.wgsl")
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("const PRESS_HEADER_WORDS: u32 = ")?.strip_suffix("u;")?.parse().ok()
+            })
+            .expect("snow_press.wgsl declares PRESS_HEADER_WORDS");
+        assert_eq!(words * 4, TEXELS_OFFSET);
+    }
 
     /// A walk of 3 m east along z = 0.1, 60 frames a second, pressed on the CPU into a square of 128 texels about an
     /// eye at x = `eye`: its texels, the last frame's uniforms and the bounds of what's pressed.

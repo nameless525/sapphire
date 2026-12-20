@@ -3767,9 +3767,9 @@ fn impostor_switch_cuts(weather: Weather) {
     assert!((0.4..=0.6).contains(&share(over_sky)), "the incoming impostor cuts: {over_sky:?}");
 }
 
-/// What the desktops' press holds: two R16 squares of 512 texels, and the trenches' copy of it after its header (M6
-/// V8b).
-const PRESS_BYTES: u64 = 3 * 2 * 512 * 512 + 512;
+/// What the desktops' press holds: the trenches' buffer (M6 V8b), its header and then 512² texels of two bytes, where
+/// it lives (M6 V8c).
+const PRESS_BYTES: u64 = 2 * 512 * 512 + 512;
 
 /// What [`press_walk`] gives back: the GPU's press (its side and texels), none without one; the twin's texels; the
 /// last frame drawn; and the counters.
@@ -3844,8 +3844,6 @@ fn press_walk(
         last = Some(harness.render());
     }
     let press = harness.renderer.snow_press_texels();
-    // The trenches' copy (M6 V8b) is the press the last refill that ran left, a frame lost on the way or not.
-    assert!(harness.renderer.snow_trench_texels().as_ref() == press.as_ref().map(|(_, texels)| texels));
     (press, texels, last.expect("a frame drawn"), harness.renderer.stats())
 }
 
@@ -3860,12 +3858,7 @@ fn the_press_after_a_walk_matches_its_twin_and_a_still_frame_writes_nothing() {
     let walk: Vec<(u32, Option<Vec3>)> =
         (0..8).map(|i| (i, Some(Vec3::new(-1.2 + 0.2 * i as f32, 0.0, 0.3)))).collect();
     let (press, twin, walked, stats) = press_walk(settings, true, &walk, Some(3), None, None);
-    let Some((side, press)) = press else {
-        // A device that doesn't render R16Unorm as a target makes no press.
-        eprintln!("skipped: this device renders no R16Unorm, so it makes no press");
-        assert_eq!(stats.grass_trail.press.bytes, 0);
-        return;
-    };
+    let (side, press) = press.expect("a press");
     assert_eq!(side, 512);
     let made = stats.grass_trail.press;
     assert_eq!(
@@ -3893,8 +3886,8 @@ fn the_press_after_a_walk_matches_its_twin_and_a_still_frame_writes_nothing() {
     assert_eq!(walked.pixels, unpressed.pixels);
 }
 
-/// M6 V8b, review R5: the trenches' copy is the press the last refill that ran left, when the walk's last frame is
-/// the one lost: the copy holds the frame before it (the twin's, which skipped it), not what the lost frame would have
+/// M6 V8b, review R5: the trenches read the press the last refill that ran left, when the walk's last frame is the one
+/// lost: the buffer holds the frame before it (the twin's, which skipped it), not what the lost frame would have
 /// pressed (the same walk with that frame drawn).
 #[test]
 #[ignore = "needs a GPU"]
@@ -3902,13 +3895,11 @@ fn a_lost_last_frame_leaves_the_trenches_the_refill_before_it() {
     let settings = RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() };
     let walk: Vec<(u32, Option<Vec3>)> =
         (0..8).map(|i| (i, Some(Vec3::new(-1.2 + 0.2 * i as f32, 0.0, 0.3)))).collect();
-    let (Some((_, drawn)), _, _, _) = press_walk(settings, true, &walk, None, None, None) else {
-        eprintln!("skipped: this device renders no R16Unorm, so it makes no press");
-        return;
-    };
+    let (drawn, _, _, _) = press_walk(settings, true, &walk, None, None, None);
+    let (_, drawn) = drawn.expect("a press");
     let (press, twin, _, _) = press_walk(settings, true, &walk, Some(walk.len() - 1), None, None);
     let (_, press) = press.expect("a press");
-    // press_walk asserts the copy is the press; here, the press is the refill before the lost frame.
+    // The press the trenches read is the refill before the lost frame.
     let off = press.iter().zip(&twin).filter(|(gpu, cpu)| gpu.abs_diff(**cpu) > 1).count();
     assert_eq!(off, 0, "texels more than a unit from the refill before the lost frame");
     let moved = press.iter().zip(&drawn).filter(|(lost, drawn)| lost.abs_diff(**drawn) > 1).count();
@@ -3923,10 +3914,8 @@ fn a_zones_change_starts_the_press_over() {
     let settings = RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() };
     let walk: Vec<(u32, Option<Vec3>)> =
         (0..8).map(|i| (i, Some(Vec3::new(-1.2 + 0.2 * i as f32, 0.0, 0.3)))).collect();
-    let (Some((_, whole)), _, _, _) = press_walk(settings, true, &walk, None, None, None) else {
-        eprintln!("skipped: this device renders no R16Unorm, so it makes no press");
-        return;
-    };
+    let (whole, _, _, _) = press_walk(settings, true, &walk, None, None, None);
+    let (_, whole) = whole.expect("a press");
     let (press, twin, _, stats) = press_walk(settings, true, &walk, None, Some(6), None);
     let (_, press) = press.expect("a press");
     let made = stats.grass_trail.press;
@@ -3951,17 +3940,15 @@ fn falling_snow_fills_the_press_back_as_its_twin_does() {
     let settings = RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() };
     let mut walk: Vec<(u32, Option<Vec3>)> =
         (0..8).map(|i| (i, Some(Vec3::new(-1.2 + 0.2 * i as f32, 0.0, 0.3)))).collect();
-    let (Some((_, walked)), _, _, _) = press_walk(settings, true, &walk, None, None, None) else {
-        eprintln!("skipped: this device renders no R16Unorm target, so it makes no press");
-        return;
-    };
+    let (walked, _, _, _) = press_walk(settings, true, &walk, None, None, None);
+    let (_, walked) = walked.expect("a press");
     walk.extend((8..38).map(|i| (i, None)));
     let (press, twin, _, stats) = press_walk(settings, true, &walk, None, None, Some((8, 0.5)));
     let (_, press) = press.expect("a press");
     let off = press.iter().zip(&twin).filter(|(gpu, cpu)| gpu.abs_diff(**cpu) > 1).count();
     assert_eq!(off, 0, "texels more than a unit from the twin");
     let made = stats.grass_trail.press;
-    assert_eq!((made.bodies, made.refills), (0, 1), "snow falling draws with no body: {made:?}");
+    assert_eq!((made.bodies, made.refills), (0, 1), "snow falling refills with no body: {made:?}");
     let deepest = |texels: &[u16]| i32::from(*texels.iter().max().expect("texels"));
     let filled = deepest(&walked) - deepest(&press);
     assert!((filled - 2731).abs() <= 8, "the lane filled {filled} units in a second");
@@ -3998,10 +3985,7 @@ fn a_rise_from_mobile_low_makes_the_press() {
     harness.time_seconds += 1.0 / 30.0;
     harness.render();
     let stats = harness.renderer.stats();
-    if harness.renderer.snow_press_texels().is_none() {
-        eprintln!("skipped: this device renders no R16Unorm target, so it makes no press");
-        return;
-    }
+    assert!(harness.renderer.snow_press_texels().is_some());
     let made = stats.grass_trail.press;
     assert_eq!((made.bytes, made.pipelines, made.refills), (PRESS_BYTES, 1, 1), "{made:?}");
     assert_eq!(stats.pipelines.first_use_builds, builds, "the new tier's first frame builds nothing");
@@ -4198,12 +4182,8 @@ fn a_weathered_load_with_no_field_builds_no_field_pipelines() {
         let stats = harness.renderer.stats();
         let built = (stats.foliage_field.pipelines, stats.foliage_weather.pipelines);
         assert_eq!(built, (0, 0), "{name}: nothing of the field's");
-        let renders = harness.gpu.format_support(sapphire_render::snow_press::PRESS_FORMAT).renderable;
-        let press = u32::from(inventory.cover_surfaces && renders);
-        assert_eq!(
-            stats.grass_trail.press.pipelines, press,
-            "{name}: a cover's press, where the device makes one"
-        );
+        let press = u32::from(inventory.cover_surfaces);
+        assert_eq!(stats.grass_trail.press.pipelines, press, "{name}: a cover's press");
     }
     // A field that holds grass alone (no kind with an atlas), then a later wet load that declares no field: the
     // warm-up's field step builds the grass's weathered surfaces off the frame, the take-in takes them and builds

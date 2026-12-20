@@ -1329,8 +1329,9 @@ pub struct Renderer {
     /// The ice's pipelines as last built (M6 V6, the [`ice_surfaces`](crate::ice_surfaces) module), by a warm-up that
     /// declared ice or for the first frozen body, and what from: none until either.
     ice_built: Option<WarmedIce>,
-    /// Group 2 per [`MESH_FAMILIES`] entry: the instances and that family's materials.
-    scene_bind_groups: [wgpu::BindGroup; MESH_FAMILIES.len()],
+    /// Group 2 per [`MESH_FAMILIES`] entry: the instances and that family's materials; a set for each of grass's
+    /// interaction buffer's two textures holding the frame's trail, which foliage's binds (M6 V8c).
+    scene_bind_groups: [[wgpu::BindGroup; MESH_FAMILIES.len()]; 2],
     /// Skinned and morphed instances' outputs and the pass that writes them.
     skinning: Skinning,
     post: PostProcess,
@@ -1775,10 +1776,7 @@ impl Renderer {
         let shelter = ShelterTexture::new(&device, gpu.queue());
         let water_heights = ShelterTexture::new(&device, gpu.queue());
         let no_screen_reflections = crate::screen_reflections::stand_in(&device);
-        // Deep snow's press only where the device renders its format as a target (M6 V8a): the 16-bit norm feature
-        // alone promises sampling, not a render attachment (Vulkan turns it on without one).
-        let press_renders = gpu.format_support(crate::snow_press::PRESS_FORMAT).renderable;
-        let field = Box::new(FoliageField::new(&device, gpu.queue(), &layouts, press_renders));
+        let field = Box::new(FoliageField::new(&device, gpu.queue(), &layouts));
         let frame_bind_groups = create_frame_bind_groups(
             &device,
             &layouts,
@@ -2366,18 +2364,11 @@ impl Renderer {
     }
 
     /// Deep snow's press as the work submitted left it (M6 V8a): its side and its texels' units, row by row, read
-    /// back once the GPU is done; none without a press. For tests that compare it with the CPU's twin
-    /// ([`snow_press::press_texel`](crate::snow_press::press_texel)).
+    /// back once the GPU is done from the trenches' buffer the cover reads (M6 V8b, V8c); none without a press. For
+    /// tests that compare it with the CPU's twin ([`snow_press::press_texel`](crate::snow_press::press_texel)).
     #[doc(hidden)]
     pub fn snow_press_texels(&self) -> Option<(u32, Vec<u16>)> {
         self.field.trail().press().read(&self.device, &self.queue)
-    }
-
-    /// What the cover's trenches read of deep snow's press (M6 V8b, the [`trenches`](crate::trenches) module): its
-    /// texels as the last refill submitted left them in their buffer, row by row. For tests.
-    #[doc(hidden)]
-    pub fn snow_trench_texels(&self) -> Option<Vec<u16>> {
-        self.field.trail().press().read_trenches(&self.device, &self.queue)
     }
 
     /// Each shadow cascade's bounds as the last frame left them (M6 S3), where the shadows classify: per
@@ -5213,16 +5204,14 @@ impl Renderer {
         }
     }
 
-    /// Whether a load declaring a cover makes the press (M6 V8a): the tier has texels for it, draws a cover, and the
-    /// device renders its format.
+    /// Whether a load declaring a cover makes the press (M6 V8a): the tier has texels for it and draws a cover.
     fn makes_press(&self) -> bool {
         // A tier that draws no cover (`CoverSurfaceSettings::cover` off) has no deep snow to press.
-        let covers = self.settings.cover_surfaces.cover;
-        self.settings.snow_press.texels > 0 && covers && self.field.trail().press().renders()
+        self.settings.snow_press.texels > 0 && self.settings.cover_surfaces.cover
     }
 
     /// What builds the press's refill (M6 V8a) from a frame's sources.
-    fn press_step(&self) -> Step<wgpu::RenderPipeline> {
+    fn press_step(&self) -> Step<wgpu::ComputePipeline> {
         let (device, builds) = (self.device.clone(), self.pipeline_builds.clone());
         let layout = self.field.trail().press().pipeline_layout().clone();
         Box::new(move |sources, _| crate::snow_press::build_pipeline(&device, &layout, sources, &builds))
@@ -5644,6 +5633,8 @@ impl Renderer {
             ref mut coverage_views,
             ..
         } = *self;
+        // The scene groups made for the texture that holds this frame's grass trail (M6 V8c).
+        let scene_bind_groups = &scene_bind_groups[field.trail().current()];
         // With the colour-vision view on (M4 A5), everything draws into a texture of the target's, which
         // the view's pass then writes into the target as a dichromat sees it.
         let shown = target;
@@ -8711,8 +8702,9 @@ pub(crate) fn create_frame_bind_groups(
 
 /// Group 2 per [`MESH_FAMILIES`] entry, for that family's pipelines: the instances and the
 /// family's materials, for fog cards the stand-in for the depth they fade against (frames that
-/// read the prepass's bind a group of their own, `fog::CardGroupCache`), for foliage the wind, and
-/// for anime characters the sky cube (M1 C7).
+/// read the prepass's bind a group of their own, `fog::CardGroupCache`), for foliage the wind and
+/// grass's trail, and for anime characters the sky cube (M1 C7); a set for each of the trail's two
+/// textures holding the frame's trail (M6 V8c, `GrassTrail::current`).
 /// The shared prepass and caster pipelines bind the
 /// anime character family's.
 fn create_scene_bind_groups(
@@ -8723,32 +8715,33 @@ fn create_scene_bind_groups(
     fog_cards: &FogCards,
     wind: &GpuWind,
     trail: &crate::grass_trail::GrassTrail,
-) -> [wgpu::BindGroup; MESH_FAMILIES.len()] {
+) -> [[wgpu::BindGroup; MESH_FAMILIES.len()]; 2] {
     let trail = trail.bindings();
-    std::array::from_fn(|group| {
-        let family = MESH_FAMILIES[group];
-        let mut entries = vec![
-            wgpu::BindGroupEntry { binding: 0, resource: scene.instance_buffer().as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: materials.buffer(family).as_entire_binding() },
-        ];
-        match family {
-            MaterialFamily::FogCard => entries.push(wgpu::BindGroupEntry {
-                binding: FOG_CARD_DEPTH_BINDING,
-                resource: wgpu::BindingResource::TextureView(fog_cards.stand_in()),
-            }),
-            MaterialFamily::Foliage => {
-                let resource = wind.buffer().as_entire_binding();
-                entries.push(wgpu::BindGroupEntry { binding: FOLIAGE_WIND_BINDING, resource });
-                // Grass's interaction buffer (M6 W15b), which entity foliage's vertex stages read, and deep
-                // snow's press in it (M6 V8a).
-                entries.extend(trail.entries());
+    [0, 1].map(|current| {
+        std::array::from_fn(|group| {
+            let family = MESH_FAMILIES[group];
+            let mut entries = vec![
+                wgpu::BindGroupEntry { binding: 0, resource: scene.instance_buffer().as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: materials.buffer(family).as_entire_binding() },
+            ];
+            match family {
+                MaterialFamily::FogCard => entries.push(wgpu::BindGroupEntry {
+                    binding: FOG_CARD_DEPTH_BINDING,
+                    resource: wgpu::BindingResource::TextureView(fog_cards.stand_in()),
+                }),
+                MaterialFamily::Foliage => {
+                    let resource = wind.buffer().as_entire_binding();
+                    entries.push(wgpu::BindGroupEntry { binding: FOLIAGE_WIND_BINDING, resource });
+                    // Grass's interaction buffer (M6 W15b), which entity foliage's vertex stages read.
+                    entries.extend(trail.entries(current));
+                }
+                _ => {}
             }
-            _ => {}
-        }
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(family.name()),
-            layout: &layouts.scene[group],
-            entries: &entries,
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(family.name()),
+                layout: &layouts.scene[group],
+                entries: &entries,
+            })
         })
     })
 }

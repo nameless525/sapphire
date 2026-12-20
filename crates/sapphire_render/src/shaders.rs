@@ -1607,7 +1607,7 @@ mod tests {
         ),
         (Program::VfxStateless, &["vs_vfx_stateless", "fs_vfx", "fs_vfx_sheet"]),
         (Program::ScreenReflections, &["cs_screen_reflections"]),
-        (Program::SnowPress, &["vs_snow_press", "fs_snow_press"]),
+        (Program::SnowPress, &["cs_snow_press"]),
     ];
 
     /// Every mesh pass's vertex entry point and the pipeline layout it is built with.

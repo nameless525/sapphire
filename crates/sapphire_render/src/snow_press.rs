@@ -4,22 +4,26 @@
 //!
 //! # The press
 //!
-//! An `R16Unorm` square of [`SnowPressSettings::texels`] a side over the trail's extent
-//! ([`GrassTrailSettings::extent`], 32 m), about the same eye and by the same rule: its first texel's cell is
-//! the trail's [`origin`](crate::grass_trail::origin) at its own texels, a texel holds the cell
-//! [`cell_of`] wraps it to, and the refill starts at rest each texel
-//! [`brought_in`](crate::grass_trail::brought_in) says the camera's move brought in. 512 over 32 m on the
-//! desktops (6.25 cm a texel), 256 on Mobile-High, none on Mobile-Low (spec §3.4), with last frame's copy beside
-//! it, as the trail keeps one. A texel holds how far bodies have pressed the snow there, in whole units of
-//! 1/65535: 0 is untouched snow (rest), 65535 pressed to the ground. What snow lies there and how deep is the
-//! cover's ([`Weather::snow`](sapphire_look::Weather::snow)): the press is a share of it.
+//! A square of [`SnowPressSettings::texels`] a side over the trail's extent ([`GrassTrailSettings::extent`], 32 m),
+//! about the same eye and by the same rule: its first texel's cell is the trail's
+//! [`origin`](crate::grass_trail::origin) at its own texels, a texel holds the cell [`cell_of`] wraps it to, and the
+//! refill starts at rest each texel [`brought_in`](crate::grass_trail::brought_in) says the camera's move brought in.
+//! 512 over 32 m on the desktops (6.25 cm a texel), 256 on Mobile-High, none on Mobile-Low (spec §3.4). A texel holds
+//! how far bodies have pressed the snow there, in whole units of 1/65535: 0 is untouched snow (rest), 65535 pressed
+//! to the ground. What snow lies there and how deep is the cover's ([`Weather::snow`](sapphire_look::Weather::snow)):
+//! the press is a share of it.
+//!
+//! It lives in the trenches' storage buffer (`trenches::TrenchBuffer`, M6 V8b), which the cover reads: after the
+//! buffer's header, two texels a word, row by row, the first in the low half (M6 V8c; until then an `R16Unorm`
+//! texture and last frame's copy, with the texels copied into the buffer after each refill).
 //!
 //! # A frame
 //!
-//! Drawn in the trail's pass, `grass trail` ([`PASS`](crate::grass_trail::PASS)), after the trail: the press is
-//! copied aside, then one full-screen draw of its own (`snow_press.wgsl`; its texels never match the trail's,
-//! 512 against 256) reads the copy, starts the texels the move brought in at rest, fills the rest back by the frame's whole units
-//! of snowfall, and keeps each body's press where it presses deeper than what's there.
+//! Dispatched in the trail's pass, `grass trail` ([`PASS`](crate::grass_trail::PASS)), after the trail's draw: one
+//! compute dispatch of its own (`snow_press.wgsl`; its texels never match the trail's, 512 against 256) takes each
+//! word of the buffer in place, since a texel's next value reads only its own last one, so nothing is copied. It
+//! starts the texels the move brought in at rest, fills the rest back by the frame's whole units of snowfall, and
+//! keeps each body's press where it presses deeper than what's there.
 //!
 //! - **Bodies:** the trail's, the same frame's (`TrailUniforms::bodies`, nearest the eye first, at most
 //!   [`MAX_TRAIL_BODIES`], each with its speed read from last frame's place): a body in the air presses nothing,
@@ -33,41 +37,38 @@
 //!   whole units of the clock ([`relax_units`]), so the fill holds at any frame rate; nothing fills it while no
 //!   snow falls.
 //!
-//! A frame that presses nothing, fills nothing and brings nothing in draws nothing: the press stays as it was.
+//! A frame that presses nothing, fills nothing and brings nothing in dispatches nothing: the press stays as it was.
 //!
 //! # Lost frames
 //!
 //! As the trail's: [`PressFrames`] keeps what the last frame that ran left (through a [`TrailFrames`] of its
 //! own), and the renderer's `settle_last_frame` drops a lost frame's pushes and fill ([`PressFrames::frame_lost`]).
+//! A lost frame's dispatch never ran, so the buffer holds what the refill before it left.
 //!
 //! # Where it is made
 //!
 //! Its one pipeline is built where a load declares a cover (the inventory's `cover_surfaces`, V5's
 //! `WeatherSystem::may_cover`) by that load's warm-up, on every tier (so a rise from Mobile-Low builds it at the
 //! tier change), and carried through tier changes and shader edits: from then on the renderer keeps it, so no
-//! later zone waits on a build. Its textures and its draw are the zone's: only while the zone on stage may lay a
+//! later zone waits on a build. Its buffer and its dispatch are the zone's: only while the zone on stage may lay a
 //! cover (the stage's `may_cover`, its plan's or a tool's weather, which it gives the renderer at the zone's change
-//! and each frame: `Renderer::reset_interaction_buffer` and `Renderer::declare_cover`), on a tier with texels and a
-//! device that renders `R16Unorm` as a target (`GpuContext::format_support`'s `renderable`: the 16-bit norm feature
-//! alone promises sampling, not a render attachment). A zone without a cover holds no texture and draws nothing.
-//! Off ([`SnowPressSettings::OFF`], `--snow-press off`) nothing is made.
+//! and each frame: `Renderer::reset_interaction_buffer` and `Renderer::declare_cover`), on a tier with texels. A
+//! zone without a cover holds no press and dispatches nothing. Off ([`SnowPressSettings::OFF`], `--snow-press off`)
+//! nothing is made.
 //!
 //! # Who reads it
 //!
-//! The weather's cover draws it as trenches (M6 V8b, the [`trenches`] module): the environment's and
-//! terrain's cover pipelines and the footprints' stamps, from a storage buffer in the world's frame group that a
-//! refill's texels are copied into, since no fragment stage there has a texture slot left. The foliage field's group 2
-//! binds the texture after the trail (whose bindings are 6 to 8): the press at 9 and its uniforms at 10
-//! (`group_entries`), to the vertex stages as the trail is, so foliage's scene group does too; nothing reads those
-//! yet. A reader finds a texel as the refill does: the cell `floor(p / grid.x)` inside the square from `origin.xy`, at
-//! texel `cell mod counts.x`, read as `round(r * 65535)` units; a square of no texels (a 1 × 1 stand-in at rest) reads
-//! no press.
+//! The weather's cover draws it as trenches (M6 V8b, the [`trenches`] module): the environment's and terrain's cover
+//! pipelines and the footprints' stamps, from the buffer in the world's frame group. A reader finds a texel as the
+//! refill does: the cell `floor(p / grid.x)` inside the square from `origin.xy`, at texel `cell mod counts.x`; a
+//! square of no texels (the stand-in's header) reads no press. Foliage reads none of it (its group 2 bound the
+//! texture at 9 and its uniforms at 10 for a reader that never came, until M6 V8c).
 //!
 //! # Counters (R9)
 //!
 //! [`SnowPressStats`], in [`GrassTrailStats::press`](crate::GrassTrailStats): the bodies pressed, the texels the
-//! refill wrote and the refills drawn this frame, the bytes copied for the trenches, the texels brought in, the
-//! trenches in view, the bytes (the memory ledger's `snow press`) and its pipeline.
+//! refill wrote and the refills dispatched this frame, the texels brought in, the trenches in view, the bytes (the
+//! memory ledger's `snow press`) and its pipeline.
 
 use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};
@@ -86,8 +87,6 @@ use crate::precipitation::PrecipitationFrame;
 use crate::shaders::{self, Program, ShaderSources};
 use crate::trenches::{self, TrenchBuffer, TrenchMarks};
 
-/// The press's format: how far the snow is pressed.
-pub const PRESS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Unorm;
 /// A texel pressed to the ground, in units.
 pub const PRESS_UNITS: u16 = u16::MAX;
 /// Seconds the heaviest snowfall takes to fill a whole press back (V7's prints fill over the same).
@@ -96,6 +95,8 @@ pub const FILL_SECONDS: f64 = 12.0;
 pub const FULL_PRESS_RADIUS: f32 = 0.4;
 /// The refill's label, inside the trail's pass.
 const LABEL: &str = "snow press";
+/// The refill's workgroup: a word (two texels side by side) an invocation (`snow_press.wgsl`'s `cs_snow_press`).
+const WORKGROUP: u32 = 8;
 
 /// Deep snow's press on a tier (`tiers.ron`'s `snow_press`, see the [module docs](self)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflect)]
@@ -137,9 +138,9 @@ impl SnowPressSettings {
         GrassTrailSettings { texels: self.texels, extent: trail.extent, near_bodies: 0 }
     }
 
-    /// The press's bytes: the press, last frame's copy and the trenches' buffer (M6 V8b).
+    /// The press's bytes: the trenches' buffer it lives in (M6 V8b, V8c), its header and its texels.
     pub fn bytes(&self) -> u64 {
-        2 * 2 * u64::from(self.texels) * u64::from(self.texels) + TrenchBuffer::bytes(self.texels)
+        TrenchBuffer::bytes(self.texels)
     }
 
     /// The cover pipelines' trenches constant (M6 V8b): the most reads of the press a pixel takes. None on a tier
@@ -154,9 +155,9 @@ impl SnowPressSettings {
 pub struct SnowPressStats {
     /// Bodies pressed this frame.
     pub bodies: u32,
-    /// Texels the refill wrote this frame: every texel of the press on a frame that draws it.
+    /// Texels the refill wrote this frame: every texel of the press on a frame that dispatches it.
     pub texels: u32,
-    /// Refills drawn: 1 on a frame that draws the press.
+    /// Refills dispatched: 1 on a frame that refills the press.
     pub refills: u32,
     /// Texels the camera's move brought in, started at rest.
     pub texels_brought_in: u32,
@@ -164,12 +165,10 @@ pub struct SnowPressStats {
     /// change ([`Renderer::reset_interaction_buffer`](crate::Renderer::reset_interaction_buffer)), a tier's or a
     /// frame that couldn't draw it.
     pub started: u32,
-    /// Bytes copied from the press for the trenches (M6 V8b): the whole press on a frame that draws it.
-    pub copied: u64,
     /// Square metres of ground with a trench in them that the main view looks at (M6 V8b), while the weather's snow
     /// lies: counted on the CPU from the bodies that pressed them, whatever stands before them or over them.
     pub trenches: u32,
-    /// The press's bytes, both textures and the trenches' buffer; 0 without one.
+    /// The press's bytes, the trenches' buffer it lives in; 0 without one.
     pub bytes: u64,
     /// Pipelines built: the refill's.
     pub pipelines: u32,
@@ -218,7 +217,7 @@ pub struct PressFrame {
 
 impl PressFrame {
     /// Whether the refill changes anything: a body presses, snow fills, the move brings texels in, or the press
-    /// starts over. A frame that doesn't draws nothing.
+    /// starts over. A frame that doesn't dispatches nothing.
     pub fn writes(&self) -> bool {
         let counts = self.uniforms.counts;
         counts[1] > 0 || counts[2] != 0 || self.uniforms.fill[0] > 0 || self.brought_in > 0
@@ -296,7 +295,7 @@ fn press_body(body: &TrailBody, p: [f32; 2], sweep: f32) -> f32 {
     (1.0 - smoothstep(0.25 * radius, 1.1 * radius, distance)) * body.motion[2]
 }
 
-/// What the refill writes at `texel`, which held `previous` last frame: the CPU twin of `fs_snow_press`, to
+/// What the refill writes at `texel`, which held `previous` last frame: the CPU twin of `cs_snow_press`, to
 /// within a unit of the GPU's rounding.
 pub fn press_texel(previous: u16, texel: [u32; 2], uniforms: &PressUniforms) -> u16 {
     let n = uniforms.counts[0];
@@ -315,47 +314,34 @@ pub fn press_texel(previous: u16, texel: [u32; 2], uniforms: &PressUniforms) -> 
     filled.max(units).clamp(0, i64::from(PRESS_UNITS)) as u16
 }
 
-/// The refill's group 0 (`snow_press.wgsl`): its uniforms (0) and last frame's copy (1).
+/// The refill's group 0 (`snow_press.wgsl`): its uniforms (0) and the trenches' buffer it refills in place (1).
 fn refill_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let fragment = wgpu::ShaderStages::FRAGMENT;
+    let compute = wgpu::ShaderStages::COMPUTE;
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(LABEL),
-        entries: &[uniform_entry(0, fragment), texture_entry(1, fragment)],
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: compute,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: std::num::NonZeroU64::new(size_of::<PressUniforms>() as u64),
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: compute,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: std::num::NonZeroU64::new(trenches::MIN_BYTES),
+                },
+                count: None,
+            },
+        ],
     })
-}
-
-/// Foliage's group 2 entries for the press, after the trail's
-/// ([`group_entries`](crate::grass_trail::group_entries)), the field's and foliage's scene group alike: the press (9) and its uniforms (10), to the vertex stages as the trail is (a
-/// fragment stage's sampled textures are scarcer: foliage's has four left at the downlevel floor).
-pub(crate) fn group_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
-    let vertex = wgpu::ShaderStages::VERTEX;
-    [texture_entry(9, vertex), uniform_entry(10, vertex)]
-}
-
-fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: std::num::NonZeroU64::new(size_of::<PressUniforms>() as u64),
-        },
-        count: None,
-    }
-}
-
-fn texture_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
-        count: None,
-    }
 }
 
 /// Builds the refill's one pipeline on `layout` ([`SnowPress::pipeline_layout`]).
@@ -364,34 +350,17 @@ pub(crate) fn build_pipeline(
     layout: &wgpu::PipelineLayout,
     sources: &ShaderSources,
     builds: &PipelineBuilds,
-) -> wgpu::RenderPipeline {
+) -> wgpu::ComputePipeline {
     let module = shaders::module(device, Program::SnowPress, sources);
-    builds.render(
+    builds.compute(
         device,
         PipelineFamily::Mesh,
-        &wgpu::RenderPipelineDescriptor {
+        &wgpu::ComputePipelineDescriptor {
             label: Some(LABEL),
             layout: Some(layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_snow_press"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_snow_press"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: PRESS_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::RED,
-                })],
-            }),
-            multiview_mask: None,
+            module: &module,
+            entry_point: Some("cs_snow_press"),
+            compilation_options: Default::default(),
             cache: builds.cache(),
         },
     )
@@ -412,13 +381,7 @@ pub(crate) struct PressInputs {
     pub trenches_in: Option<Frustum>,
 }
 
-/// What the field's groups bind of the press.
-pub(crate) struct PressBindings<'a> {
-    pub current: &'a wgpu::TextureView,
-    pub uniforms: &'a wgpu::Buffer,
-}
-
-/// The press's GPU side: the press and last frame's copy, the uniform block, the refill's pipeline and group.
+/// The press's GPU side: the trenches' buffer it lives in, the uniform block, the refill's pipeline and group.
 pub(crate) struct SnowPress {
     /// The square allocated: no texels while there is no press.
     grid: GrassTrailSettings,
@@ -427,33 +390,25 @@ pub(crate) struct SnowPress {
     /// What the uniforms hold, as last written (a lost frame's write lands too): rest while there is no press,
     /// and written again whenever the origin moves, so a reader never pairs the texels with another square.
     written: PressUniforms,
-    /// The press the field binds, and last frame's copy the refill reads; a 1 × 1 stand-in each while there is
-    /// no press, at rest.
-    current: wgpu::Texture,
-    previous: wgpu::Texture,
-    current_view: wgpu::TextureView,
-    /// The press as the cover's pipelines read it (M6 V8b), and the ground it holds trenches in.
+    /// The press, as the refill leaves it and the cover's pipelines read it (M6 V8b, V8c), and the ground it holds
+    /// trenches in: a stand-in that holds no texels while there is no press.
     trenches: TrenchBuffer,
     marks: TrenchMarks,
     /// The trenches' header as last placed: the square and the bounds.
     placed: Option<(PressUniforms, [f32; 4])>,
-    /// Turned when the textures are made again, so the field's group and the world's frame group are made again.
+    /// Turned when the buffer is made again, so the world's frame group is made again.
     generation: u64,
     refill_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     refill_group: wgpu::BindGroup,
-    pipeline: Option<wgpu::RenderPipeline>,
-    /// Whether the device renders [`PRESS_FORMAT`].
-    renders: bool,
-    /// This frame's: whether the press is drawn.
+    pipeline: Option<wgpu::ComputePipeline>,
+    /// This frame's: whether the press is refilled.
     draws: bool,
     stats: SnowPressStats,
 }
 
 impl SnowPress {
-    /// `renders`: whether the device renders [`PRESS_FORMAT`] as a target (`GpuContext::format_support`'s
-    /// `renderable`, which the feature bit alone doesn't promise); without it there is never a press.
-    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, renders: bool) -> Self {
+    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(LABEL),
             size: size_of::<PressUniforms>() as u64,
@@ -467,18 +422,14 @@ impl SnowPress {
             bind_group_layouts: &[Some(&refill_layout)],
             immediate_size: 0,
         });
-        let (current, previous) = (stand_in(device, queue), stand_in(device, queue));
-        let current_view = current.create_view(&wgpu::TextureViewDescriptor::default());
-        let refill_group = refill_group(device, &refill_layout, &uniforms, &previous);
+        let trenches = TrenchBuffer::new(device, 0);
+        let refill_group = refill_group(device, &refill_layout, &uniforms, &trenches);
         Self {
             grid: GrassTrailSettings { texels: 0, ..GrassTrailSettings::OFF },
             frames: PressFrames::default(),
             uniforms,
             written: PressUniforms::default(),
-            current,
-            previous,
-            current_view,
-            trenches: TrenchBuffer::new(device, 0),
+            trenches,
             marks: TrenchMarks::default(),
             placed: None,
             generation: 0,
@@ -486,15 +437,9 @@ impl SnowPress {
             pipeline_layout,
             refill_group,
             pipeline: None,
-            renders,
             draws: false,
             stats: SnowPressStats::default(),
         }
-    }
-
-    /// What the field's groups bind.
-    pub(crate) fn bindings(&self) -> PressBindings<'_> {
-        PressBindings { current: &self.current_view, uniforms: &self.uniforms }
     }
 
     /// What the world's frame group binds of it (M6 V8b).
@@ -502,15 +447,9 @@ impl SnowPress {
         self.trenches.buffer()
     }
 
-    /// Turned when the textures are made again.
+    /// Turned when the buffer is made again.
     pub(crate) fn generation(&self) -> u64 {
         self.generation
-    }
-
-    /// Whether the device renders the press's format as a target (`format_support`'s `renderable`): without it
-    /// there is no press.
-    pub(crate) fn renders(&self) -> bool {
-        self.renders
     }
 
     /// The layout the refill's pipeline is built on.
@@ -524,18 +463,18 @@ impl SnowPress {
     }
 
     /// Takes the refill's pipeline.
-    pub(crate) fn set_pipeline(&mut self, pipeline: Option<wgpu::RenderPipeline>) {
+    pub(crate) fn set_pipeline(&mut self, pipeline: Option<wgpu::ComputePipeline>) {
         self.pipeline = pipeline;
     }
 
     /// Takes the refill's pipeline out, for a tier change's swap.
-    pub(crate) fn take_pipeline(&mut self) -> Option<wgpu::RenderPipeline> {
+    pub(crate) fn take_pipeline(&mut self) -> Option<wgpu::ComputePipeline> {
         self.pipeline.take()
     }
 
-    /// The frame's press: with a declaring load, the tier's texels, a device that renders the press and its
-    /// pipeline, the textures fitted and the writes laid out for [`Self::record`]; otherwise none, its textures
-    /// let go. With no main view (`eye` none) nothing is drawn, and the next frame that draws starts over.
+    /// The frame's press: with a declaring load, the tier's texels and its pipeline, the buffer fitted and the
+    /// writes laid out for [`Self::record`]; otherwise none, its buffer let go. With no main view (`eye` none)
+    /// nothing is refilled, and the next frame that refills starts over.
     pub(crate) fn prepare<'b>(
         &mut self,
         device: &wgpu::Device,
@@ -545,7 +484,7 @@ impl SnowPress {
         bodies: impl IntoIterator<Item = &'b CharacterBody>,
     ) {
         profiling::scope!("SnowPress::prepare");
-        let made = inputs.declared && self.renders && inputs.settings.texels > 0 && self.pipeline.is_some();
+        let made = inputs.declared && inputs.settings.texels > 0 && self.pipeline.is_some();
         let grid = GrassTrailSettings { texels: if made { inputs.grid.texels } else { 0 }, ..inputs.grid };
         self.draws = false;
         if grid.texels != self.grid.texels || (made && grid != self.grid) {
@@ -580,7 +519,6 @@ impl SnowPress {
             refills: draws,
             texels_brought_in: frame.brought_in,
             started: draws * frame.uniforms.counts[2],
-            copied: u64::from(draws) * self.trenches.copied(),
             trenches: inputs.trenches_in.map_or(0, |frustum| self.marks.in_view(&frustum)),
             bytes,
             pipelines,
@@ -614,7 +552,7 @@ impl SnowPress {
         }
     }
 
-    /// Starts over at a zone's change: the next frame that draws sets every texel at rest, so no zone shows the
+    /// Starts over at a zone's change: the next frame that refills sets every texel at rest, so no zone shows the
     /// last one's trenches.
     pub(crate) fn reset(&mut self) {
         self.frames.reset();
@@ -624,120 +562,49 @@ impl SnowPress {
         SnowPressSettings { texels: self.grid.texels, relief: 0 }.bytes()
     }
 
-    /// Makes the textures for the square: the press's two, or the stand-ins, every texel at rest.
+    /// Makes the buffer for the square, or the stand-in, every texel at rest.
     fn fit(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        let texels = self.grid.texels;
-        let (current, previous) = if texels == 0 {
-            (stand_in(device, queue), stand_in(device, queue))
-        } else {
-            let rest = vec![0u8; (2 * texels * texels) as usize];
-            let made = |label| {
-                let texture = target(device, texels, label);
-                write_square(queue, &texture, texels, 2, &rest);
-                texture
-            };
-            (made("snow press"), made("snow press previous"))
-        };
-        self.current_view = current.create_view(&wgpu::TextureViewDescriptor::default());
-        self.refill_group = refill_group(device, &self.refill_layout, &self.uniforms, &previous);
-        self.current = current;
-        self.previous = previous;
-        // At rest too, and no square until the next frame places one: what was written was the last buffer's, whose
-        // square may be bigger than this buffer holds.
-        self.trenches = TrenchBuffer::new(device, texels);
+        // A new buffer holds zeros, every texel at rest, and no square until the next frame places one: what was
+        // written was the last buffer's, whose square may be bigger than this buffer holds.
+        self.trenches = TrenchBuffer::new(device, self.grid.texels);
         self.trenches.place(queue, &PressUniforms::default(), trenches::NOWHERE);
         self.placed = Some((PressUniforms::default(), trenches::NOWHERE));
         self.written = PressUniforms::default();
+        self.refill_group = refill_group(device, &self.refill_layout, &self.uniforms, &self.trenches);
         self.generation += 1;
     }
 
-    /// Whether this frame draws the press ([`Self::record`]).
+    /// Whether this frame refills the press ([`Self::record`]).
     pub(crate) fn draws(&self) -> bool {
         self.draws
     }
 
-    /// The press's part of the trail's pass: the press copied aside, its refill over it, then what the refill left
-    /// copied for the trenches (M6 V8b).
+    /// The press's part of the trail's pass: its refill, in place in the trenches' buffer.
     pub(crate) fn record(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         labels: bool,
-        timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+        timestamps: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) {
         let Some(pipeline) = self.pipeline.as_ref().filter(|_| self.draws) else { return };
         let texels = self.grid.texels;
-        let size = wgpu::Extent3d { width: texels, height: texels, depth_or_array_layers: 1 };
-        encoder.copy_texture_to_texture(self.current.as_image_copy(), self.previous.as_image_copy(), size);
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: labels.then_some(LABEL),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.current_view,
-                depth_slice: None,
-                resolve_target: None,
-                // Every texel is written.
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
             timestamp_writes: timestamps,
-            occlusion_query_set: None,
-            multiview_mask: None,
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.refill_group, &[]);
-        pass.draw(0..3, 0..1);
-        drop(pass);
-        self.trenches.record(encoder, &self.current);
+        pass.dispatch_workgroups((texels / 2).div_ceil(WORKGROUP), texels.div_ceil(WORKGROUP), 1);
     }
 
     pub(crate) fn stats(&self) -> SnowPressStats {
         self.stats
     }
 
-    /// What the trenches read of the press as the work submitted left it, row by row. For tests.
-    pub(crate) fn read_trenches(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Vec<u16>> {
-        (self.grid.texels > 0).then(|| self.trenches.read(device, queue))
-    }
-
     /// The press as the work submitted left it, texel by texel, row by row, and its side; none without a press.
     /// For tests.
     pub(crate) fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<(u32, Vec<u16>)> {
-        let side = self.grid.texels;
-        if side == 0 {
-            return None;
-        }
-        let row = (2 * side).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("snow press read back"),
-            size: u64::from(row) * u64::from(side),
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        encoder.copy_texture_to_buffer(
-            self.current.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row),
-                    rows_per_image: None,
-                },
-            },
-            wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
-        );
-        queue.submit([encoder.finish()]);
-        buffer.slice(..).map_async(wgpu::MapMode::Read, |result| result.expect("the read back maps"));
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("the read back completes");
-        let bytes = buffer.slice(..).get_mapped_range().expect("the read back is mapped");
-        let texels = bytes
-            .chunks_exact(row as usize)
-            .flat_map(|line| line[..(2 * side) as usize].as_chunks::<2>().0.iter().copied())
-            .map(u16::from_le_bytes)
-            .collect();
-        Some((side, texels))
+        (self.grid.texels > 0).then(|| (self.grid.texels, self.trenches.read(device, queue)))
     }
 }
 
@@ -751,61 +618,16 @@ fn refill_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     uniforms: &wgpu::Buffer,
-    previous: &wgpu::Texture,
+    trenches: &TrenchBuffer,
 ) -> wgpu::BindGroup {
-    let previous = previous.create_view(&wgpu::TextureViewDescriptor::default());
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(LABEL),
         layout,
         entries: &[
             wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&previous) },
+            wgpu::BindGroupEntry { binding: 1, resource: trenches.buffer().as_entire_binding() },
         ],
     })
-}
-
-/// One of the press's two textures, `texels` a side.
-fn target(device: &wgpu::Device, texels: u32, label: &str) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d { width: texels, height: texels, depth_or_array_layers: 1 },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: PRESS_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    })
-}
-
-/// A 1 × 1 press at rest, which the field binds while there is no press: `R8Unorm`, which every device reads,
-/// as a non-filtered float, as the press.
-fn stand_in(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Texture {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("snow press stand-in"),
-        size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    write_square(queue, &texture, 1, 1, &[0]);
-    texture
-}
-
-/// Writes `texels` (`bytes` each, row by row) over the whole of `texture`, `side` a side.
-fn write_square(queue: &wgpu::Queue, texture: &wgpu::Texture, side: u32, bytes: u32, texels: &[u8]) {
-    queue.write_texture(
-        texture.as_image_copy(),
-        texels,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bytes * side), rows_per_image: None },
-        wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
-    );
 }
 
 #[cfg(test)]
@@ -959,7 +781,7 @@ mod tests {
         assert!(fill([1.0 / 60.0; 2], 24.0, 0.5).texels.iter().all(|&texel| texel == 0));
         let still = fill([1.0 / 60.0; 2], 6.0, 0.0);
         assert_eq!(still.texels, walked().texels);
-        assert_eq!(still.drawn, walked().drawn, "a frame with no snow and no body draws nothing");
+        assert_eq!(still.drawn, walked().drawn, "a frame with no snow and no body dispatches nothing");
     }
 
     #[test]
@@ -1025,16 +847,13 @@ mod tests {
         assert!(desktop.validate().is_ok());
         assert_eq!(
             desktop.bytes(),
-            1536 * 1024 + 512,
-            "two R16 targets of 512² and the trenches' copy after its header"
+            512 * 1024 + 512,
+            "the trenches' buffer: its header, then 512² texels of two bytes"
         );
-        assert_eq!(SnowPressSettings { texels: 256, relief: 1 }.bytes(), 384 * 1024 + 512);
+        assert_eq!(SnowPressSettings { texels: 256, relief: 1 }.bytes(), 128 * 1024 + 512);
         assert_eq!(SnowPressSettings::OFF.bytes(), 0);
         assert!(SnowPressSettings { texels: 300, ..desktop }.validate().is_err());
-        assert!(
-            SnowPressSettings { texels: 64, ..desktop }.validate().is_err(),
-            "a row under a copy's 256 bytes"
-        );
+        assert!(SnowPressSettings { texels: 64, ..desktop }.validate().is_err(), "under the range");
         assert!(SnowPressSettings { relief: 5, ..desktop }.validate().is_err());
         assert_eq!(desktop.trench_constant(), Some((trenches::CONSTANT, 5.0)));
         assert_eq!(SnowPressSettings::OFF.trench_constant(), None);

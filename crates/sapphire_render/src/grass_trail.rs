@@ -22,8 +22,9 @@
 //!
 //! # A frame
 //!
-//! One pass, `grass trail`, before the shadows: the last frame's buffer is copied aside, then one full-screen
-//! draw over the buffer (the **refill**) reads it, starts each texel the camera's move brought in at rest (its
+//! One pass, `grass trail`, before the shadows: one full-screen draw (the **refill**) reads last frame's buffer
+//! into the other of the buffer's two textures, which take turns (M6 V8c; until then the buffer was copied aside
+//! each frame and drawn over), starts each texel the camera's move brought in at rest (its
 //! cell under this frame's origin isn't the cell it held: [`brought_in`]), relaxes the rest, and writes the
 //! frame's pushes over it: each body's and each blast's ([`TrailUniforms`]), kept where they push harder than
 //! what's there (the stronger bend, the higher flatten and cut). So there is one buffer, one origin and one
@@ -71,12 +72,12 @@
 //!
 //! # Deep snow's press
 //!
-//! A channel of this buffer (M6 V8a, the [`snow_press`](crate::snow_press) module): an `R16Unorm` square over the
-//! same extent about the same eye, made where a load declares a cover (512² on the desktops, 256² on Mobile-High,
-//! none on Mobile-Low), addressed by this module's [`origin`], [`cell_of`] and [`brought_in`] at its own texels,
-//! and written from the same frame's bodies, as [`TrailFrames`] reads them. Its refill is a second draw in this
-//! pass, after the trail's, with its own fill (snowfall fills it back); its bindings follow the trail's in the
-//! field's group 2 (the press at 9, its uniforms at 10).
+//! A channel of this buffer (M6 V8a, the [`snow_press`](crate::snow_press) module): a square over the same extent
+//! about the same eye, made where a load declares a cover (512² on the desktops, 256² on Mobile-High, none on
+//! Mobile-Low), addressed by this module's [`origin`], [`cell_of`] and [`brought_in`] at its own texels, and written
+//! from the same frame's bodies, as [`TrailFrames`] reads them. Since M6 V8c it lives in the trenches' storage
+//! buffer, two texels a word, refilled in place by one compute dispatch in this pass after the trail's draw, with
+//! its own fill (snowfall fills it back); foliage binds none of it.
 //!
 //! # Counters (R9)
 //!
@@ -91,11 +92,11 @@ use sapphire_rhi::wgpu;
 use serde::{Deserialize, Serialize};
 
 use crate::CharacterBody;
-use crate::snow_press::{PressBindings, PressInputs, SnowPress, SnowPressStats};
+use crate::snow_press::{PressInputs, SnowPress, SnowPressStats};
 
 /// The foliage shader's constant: 0 off, 1 the buffer, 2 the nearest bodies alone ([`TrailRead`]).
 pub(crate) const TRAIL_CONSTANT: &str = "FOLIAGE_TRAIL";
-/// The trail's pass, before the shadows: its copy and refill.
+/// The trail's pass, before the shadows: its refill, and deep snow's press's (M6 V8a).
 pub const PASS: &str = "grass trail";
 /// The trail's format: bend x and z, flatten, cut.
 pub const TRAIL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -349,7 +350,7 @@ impl GrassTrailSettings {
         self.extent as f32 / self.texels.max(1) as f32
     }
 
-    /// The buffer's bytes: the trail and last frame's copy.
+    /// The buffer's bytes: its two textures, this frame's trail and last frame's.
     pub fn bytes(&self) -> u64 {
         2 * 4 * u64::from(self.texels) * u64::from(self.texels)
     }
@@ -703,21 +704,24 @@ fn is_blast(volume: &WindVolume) -> bool {
         && volume.center.is_finite()
 }
 
-/// The trail's GPU side: the buffer and last frame's copy, the uniform block, the refill's pipeline and group.
+/// The trail's GPU side: the buffer's two textures, the uniform block, the refill's pipeline and groups.
 pub(crate) struct GrassTrail {
     settings: GrassTrailSettings,
     frames: TrailFrames,
     uniforms: wgpu::Buffer,
-    /// The trail the field reads, and last frame's copy the refill reads and the prepass's velocity reads.
-    /// A 1 × 1 stand-in each while there is no buffer, at rest.
-    current: wgpu::Texture,
-    previous: wgpu::Texture,
-    current_view: wgpu::TextureView,
-    previous_view: wgpu::TextureView,
-    /// Turned when the textures are made again, so the field's group is made again.
+    /// The buffer's two textures, which take turns (M6 V8c): [`Self::current`]'s is the trail the field reads, the
+    /// other last frame's, which the refill reads and the prepass's velocity reads. A 1 × 1 stand-in each while there
+    /// is no buffer, at rest.
+    views: [wgpu::TextureView; 2],
+    /// Which of [`Self::views`] holds this frame's trail.
+    current: usize,
+    /// Whether the last frame prepared turned [`Self::current`], which a frame that never ran turns back.
+    turned: bool,
+    /// Turned when the textures are made again, so the field's groups are made again.
     generation: u64,
     refill_layout: wgpu::BindGroupLayout,
-    refill_group: wgpu::BindGroup,
+    /// The refill's group for each [`Self::current`]: it reads the other texture.
+    refill_groups: [wgpu::BindGroup; 2],
     pipeline: Option<wgpu::RenderPipeline>,
     /// This frame's: the uniforms written, and whether the buffer is drawn.
     frame: TrailUniforms,
@@ -738,7 +742,7 @@ impl std::fmt::Debug for GrassTrail {
     }
 }
 
-/// The refill's group 2 (`grass_trail.wgsl`): the uniforms (7) and last frame's copy (8), as the field's group
+/// The refill's group 2 (`grass_trail.wgsl`): the uniforms (7) and last frame's trail (8), as the field's group
 /// binds them beside the trail (6).
 pub(crate) fn refill_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let entries =
@@ -750,12 +754,10 @@ pub(crate) fn refill_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 }
 
 /// Foliage's group 2 entries for the trail (vertex stages), the field's and foliage's scene group alike: the
-/// trail (6), the uniforms (7), last frame's copy (8); then deep snow's press (M6 V8a,
-/// [`snow_press::group_entries`](crate::snow_press::group_entries)): the press (9) and its uniforms (10).
-pub(crate) fn group_entries() -> [wgpu::BindGroupLayoutEntry; 5] {
+/// trail (6), the uniforms (7), last frame's trail (8).
+pub(crate) fn group_entries() -> [wgpu::BindGroupLayoutEntry; 3] {
     let vertex = wgpu::ShaderStages::VERTEX;
-    let [press, press_uniforms] = crate::snow_press::group_entries();
-    [texture_entry(6, vertex), uniform_entry(vertex), texture_entry(8, vertex), press, press_uniforms]
+    [texture_entry(6, vertex), uniform_entry(vertex), texture_entry(8, vertex)]
 }
 
 fn uniform_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
@@ -784,41 +786,32 @@ fn texture_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGrou
     }
 }
 
-/// What the field's group binds of the trail, and of the press after it (M6 V8a).
+/// What the field's groups bind of the trail: a group for each of the buffer's two textures holding this frame's
+/// trail ([`GrassTrail::current`]), made together and chosen each frame (M6 V8c).
 pub(crate) struct TrailBindings<'a> {
-    pub current: &'a wgpu::TextureView,
+    pub views: &'a [wgpu::TextureView; 2],
     pub uniforms: &'a wgpu::Buffer,
-    pub previous: &'a wgpu::TextureView,
-    pub press: PressBindings<'a>,
-    /// Turned when the trail's or the press's textures are made again.
+    /// Turned when the trail's textures or deep snow's press's buffer (M6 V8a) are made again.
     pub generation: u64,
 }
 
 impl TrailBindings<'_> {
-    /// Group 2's entries for the trail (6 to 8) and the press (9 and 10).
-    pub(crate) fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 5] {
+    /// Group 2's entries for the trail (6 to 8) on a frame whose trail is in texture `current`.
+    pub(crate) fn entries(&self, current: usize) -> [wgpu::BindGroupEntry<'_>; 3] {
         let texture = |binding, view| wgpu::BindGroupEntry {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
         };
         [
-            texture(6, self.current),
+            texture(6, &self.views[current]),
             wgpu::BindGroupEntry { binding: 7, resource: self.uniforms.as_entire_binding() },
-            texture(8, self.previous),
-            texture(9, self.press.current),
-            wgpu::BindGroupEntry { binding: 10, resource: self.press.uniforms.as_entire_binding() },
+            texture(8, &self.views[1 - current]),
         ]
     }
 }
 
 impl GrassTrail {
-    /// `press_renders`: whether the device renders deep snow's press's format as a target ([`SnowPress::new`]).
-    pub(crate) fn new(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        layout: &wgpu::BindGroupLayout,
-        press_renders: bool,
-    ) -> Self {
+    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout) -> Self {
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grass trail"),
             size: size_of::<TrailUniforms>() as u64,
@@ -826,41 +819,42 @@ impl GrassTrail {
             mapped_at_creation: false,
         });
         queue.write_buffer(&uniforms, 0, bytemuck::bytes_of(&TrailUniforms::default()));
-        let (current, previous) = (stand_in(device, queue), stand_in(device, queue));
-        let current_view = current.create_view(&wgpu::TextureViewDescriptor::default());
-        let previous_view = previous.create_view(&wgpu::TextureViewDescriptor::default());
-        let refill_group = refill_group(device, layout, &uniforms, &previous_view);
+        let views = [stand_in(device, queue), stand_in(device, queue)].map(|texture| view_of(&texture));
+        let refill_groups = refill_groups(device, layout, &uniforms, &views);
         Self {
             settings: GrassTrailSettings::OFF,
             frames: TrailFrames::default(),
             uniforms,
-            current,
-            previous,
-            current_view,
-            previous_view,
+            views,
+            current: 0,
+            turned: false,
             generation: 0,
             refill_layout: layout.clone(),
-            refill_group,
+            refill_groups,
             pipeline: None,
             frame: TrailUniforms::default(),
             draws: false,
             loads_all: false,
             area: TrailArea::NONE,
             stats: GrassTrailStats::default(),
-            press: SnowPress::new(device, queue, press_renders),
+            press: SnowPress::new(device, queue),
         }
     }
 
     /// What the field's group binds.
     pub(crate) fn bindings(&self) -> TrailBindings<'_> {
         TrailBindings {
-            current: &self.current_view,
+            views: &self.views,
             uniforms: &self.uniforms,
-            previous: &self.previous_view,
-            press: self.press.bindings(),
             // Both only turn, so their sum turns whenever either does.
             generation: self.generation + self.press.generation(),
         }
+    }
+
+    /// Which of the buffer's two textures holds this frame's trail (M6 V8c): the field's group made for it is the
+    /// frame's.
+    pub(crate) fn current(&self) -> usize {
+        self.current
     }
 
     /// Deep snow's press (M6 V8a).
@@ -920,6 +914,7 @@ impl GrassTrail {
         let buffer = read == TrailRead::Buffer && self.pipeline.is_some();
         let bodies_only = read == TrailRead::Bodies;
         self.draws = false;
+        self.turned = false;
         let Some(eye) = eye.filter(|_| buffer || bodies_only) else {
             self.frames.reset();
             self.area.clear();
@@ -944,6 +939,11 @@ impl GrassTrail {
         self.frame = self.loading(frame.uniforms);
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&self.frame));
         self.draws = buffer;
+        if buffer {
+            // The refill writes the other texture from this one, which becomes last frame's.
+            self.current = 1 - self.current;
+            self.turned = true;
+        }
         self.stats = GrassTrailStats {
             body_writes: frame.uniforms.counts[1],
             blast_writes: frame.uniforms.counts[2],
@@ -983,11 +983,17 @@ impl GrassTrail {
     pub(crate) fn frame_lost(&mut self) {
         self.frames.frame_lost();
         self.press.frame_lost();
+        // Its refill never ran: the texture it would have written isn't this frame's trail.
+        if std::mem::take(&mut self.turned) {
+            self.current = 1 - self.current;
+        }
     }
 
-    /// The last frame prepared ran: deep snow's trenches keep what it pressed (M6 V8b).
+    /// The last frame prepared ran: deep snow's trenches keep what it pressed (M6 V8b), and its refill's texture is
+    /// the trail, whatever a later frame that prepares none does.
     pub(crate) fn frame_ran(&mut self) {
         self.press.frame_ran();
+        self.turned = false;
     }
 
     /// Starts over at a zone's load (its field's kinds set or cleared, or the renderer's
@@ -1011,8 +1017,8 @@ impl GrassTrail {
     /// first frame that never runs leaves nothing for the next to read but rest.
     fn fit(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let texels = self.settings.texels;
-        let (current, previous) = if texels == 0 {
-            (stand_in(device, queue), stand_in(device, queue))
+        let textures = if texels == 0 {
+            [stand_in(device, queue), stand_in(device, queue)]
         } else {
             let rest = [REST_BEND, REST_BEND, 0, 0].repeat((texels * texels) as usize);
             let made = |label| {
@@ -1020,13 +1026,10 @@ impl GrassTrail {
                 write_square(queue, &texture, texels, &rest);
                 texture
             };
-            (made("grass trail"), made("grass trail previous"))
+            [made("grass trail"), made("grass trail other")]
         };
-        self.current_view = current.create_view(&wgpu::TextureViewDescriptor::default());
-        self.previous_view = previous.create_view(&wgpu::TextureViewDescriptor::default());
-        self.current = current;
-        self.previous = previous;
-        self.refill_group = refill_group(device, &self.refill_layout, &self.uniforms, &self.previous_view);
+        self.views = textures.map(|texture| view_of(&texture));
+        self.refill_groups = refill_groups(device, &self.refill_layout, &self.uniforms, &self.views);
         self.generation += 1;
     }
 
@@ -1035,15 +1038,22 @@ impl GrassTrail {
         self.draws || self.press.draws()
     }
 
-    /// The frame's pass: the trail's (last frame's buffer copied aside, then the refill over the buffer), then the
-    /// press's (M6 V8a). Where both draw, the two are timed as one, the start's timestamp on the first and the
-    /// end's on the second.
+    /// The frame's pass: the trail's (the refill into this frame's texture from last frame's), then the
+    /// press's dispatch (M6 V8a, V8c). Where both run, the two are timed as one, the start's timestamp on the first
+    /// and the end's on the second.
     pub(crate) fn record(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         labels: bool,
         timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
+        fn compute(writes: wgpu::RenderPassTimestampWrites<'_>) -> wgpu::ComputePassTimestampWrites<'_> {
+            wgpu::ComputePassTimestampWrites {
+                query_set: writes.query_set,
+                beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
+                end_of_pass_write_index: writes.end_of_pass_write_index,
+            }
+        }
         let (trail, press) = match timestamps {
             Some(writes) if self.draws && self.press.draws() => {
                 let end =
@@ -1053,6 +1063,7 @@ impl GrassTrail {
             Some(writes) if self.draws => (Some(writes), None),
             writes => (None, writes),
         };
+        let press = press.map(compute);
         self.record_trail(encoder, labels, trail);
         self.press.record(encoder, labels, press);
     }
@@ -1064,13 +1075,10 @@ impl GrassTrail {
         timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
         let Some(pipeline) = self.pipeline.as_ref().filter(|_| self.draws) else { return };
-        let texels = self.settings.texels;
-        let size = wgpu::Extent3d { width: texels, height: texels, depth_or_array_layers: 1 };
-        encoder.copy_texture_to_texture(self.current.as_image_copy(), self.previous.as_image_copy(), size);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: labels.then_some(PASS),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.current_view,
+                view: &self.views[self.current],
                 depth_slice: None,
                 resolve_target: None,
                 // Every texel is written.
@@ -1085,7 +1093,7 @@ impl GrassTrail {
             multiview_mask: None,
         });
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(2, &self.refill_group, &[]);
+        pass.set_bind_group(2, &self.refill_groups[self.current], &[]);
         pass.draw(0..3, 0..1);
     }
 
@@ -1094,20 +1102,30 @@ impl GrassTrail {
     }
 }
 
-fn refill_group(
+/// The refill's groups, for each of `views` holding this frame's trail: each reads the other.
+fn refill_groups(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     uniforms: &wgpu::Buffer,
-    previous: &wgpu::TextureView,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("grass trail"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry { binding: 7, resource: uniforms.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(previous) },
-        ],
+    views: &[wgpu::TextureView; 2],
+) -> [wgpu::BindGroup; 2] {
+    [1, 0].map(|last: usize| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("grass trail"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 7, resource: uniforms.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(&views[last]),
+                },
+            ],
+        })
     })
+}
+
+fn view_of(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 /// One of the buffer's two textures, `texels` a side.
@@ -1121,7 +1139,6 @@ fn target(device: &wgpu::Device, texels: u32, label: &str) -> wgpu::Texture {
         format: TRAIL_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     })

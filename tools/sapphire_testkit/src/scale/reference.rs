@@ -539,7 +539,7 @@ mod tests {
         let reference = Reference::parse(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         assert_eq!(reference.anchors[0].commit, "4cf2a9c84", "B9's batch is preferred");
         let figures: usize = reference.anchors.iter().map(|anchor| anchor.figures.len()).sum();
-        assert!(figures > 100, "{figures}");
+        assert_eq!(figures, 339, "289 from B10 and B0, 50 from B10b");
         // Every row's figure is the median of its valid rounds, the CPU's too: exit test 4's divisors, each its
         // tier's one valid round at f4efa213e, and the district fight's CPU frame on Desktop-High (r2; r1 void).
         let figure =
@@ -605,5 +605,47 @@ mod tests {
             matches!(rain.how, How::Fallback { from: "nature-fight", instead_of: "nature-walk", .. }),
             "{rain:?}"
         );
+        // M6 B10b: every day probe's arm on the desktops has its CPU frame, and the overlapped fight its rows on
+        // every tier, so no budgeted row of theirs reads "no factor".
+        let arm = |run, arm, tier, row, at| {
+            reference
+                .factor(Key { run, arm: Some(arm), tier, row, at })
+                .map(|factor| (factor.how, factor.macbook))
+        };
+        for run in ["tour-day-probes", "district-fight-day-probes"] {
+            for probe in ["both", "no-grid", "no-reflections", "neither"] {
+                for tier in ["desktop-high", "desktop-low"] {
+                    let (how, _) = arm(run, probe, tier, "secondary motion", Percentile::P95).unwrap();
+                    assert_eq!(how, How::Frame("cpu frame"), "{run} {probe} {tier}");
+                }
+            }
+        }
+        for tier in ["desktop-high", "desktop-low", "mobile-high", "mobile-low"] {
+            for row in ["gpu frame", "cpu frame"] {
+                assert!(
+                    arm("fight-overlap", "overlaps", tier, row, Percentile::P95).is_some(),
+                    "{tier} {row}"
+                );
+                assert!(arm("fight-overlap", "waits", tier, row, Percentile::P95).is_some(), "{tier} {row}");
+            }
+        }
+        // Its overlapped Desktop-High rows are the median of two rounds under the 0.10 lock (13.2224, 13.2261).
+        assert_eq!(
+            arm("fight-overlap", "overlaps", "desktop-high", "gpu frame", Percentile::P95),
+            Some((How::Own, 13.2243))
+        );
+        // The three units read by B0's rule, where the old one left them no figure: Desktop-Low's `neither`
+        // (r1), Mobile-Low's `waits` (r1 and r2) and Desktop-High's `party-kinds` at f4efa213e (r2, r1 void).
+        assert_eq!(
+            arm("district-fight-day-probes", "neither", "desktop-low", "gpu frame", Percentile::P95),
+            Some((How::Own, 7.3538))
+        );
+        assert_eq!(
+            arm("fight-overlap", "waits", "mobile-low", "gpu frame", Percentile::P95),
+            Some((How::Own, 4.8344))
+        );
+        let party =
+            reference.factor(key("party-kinds", "desktop-high", "gpu frame", Percentile::P95)).unwrap();
+        assert_eq!((party.at, party.macbook), (Some("f4efa213e"), 9.9676));
     }
 }

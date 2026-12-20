@@ -314,6 +314,11 @@ impl Shipped for ShippedDir {
     fn open(&self, path: &str) -> io::Result<fs::File> {
         fs::File::open(self.0.join(path))
     }
+
+    /// A directory's files are on the disk, so an install may clone a part from them (M6 K2b).
+    fn local_path(&self, path: &str) -> Option<PathBuf> {
+        Some(self.0.join(path))
+    }
 }
 
 /// Stages `to`, signed as `version`, in `staging_dir` as a download over an install of `from` leaves it: its
@@ -586,6 +591,16 @@ impl TestDir {
 
     pub fn join(&self, path: &str) -> PathBuf {
         self.0.join(path)
+    }
+
+    /// Whether its disk clones files (M6 K2b, `sapphire_platform::clone_file`): this Mac's APFS does, CI's Linux
+    /// runners' ext4 and Windows don't, so a test of the clone path asks before it counts on one.
+    pub fn clones(&self) -> bool {
+        let (from, to) = (self.join("clone-probe"), self.join("clone-probe.clone"));
+        fs::write(&from, b"probe").expect("writes a probe");
+        let cloned = sapphire_platform::clone_file(&from, &to).is_ok();
+        let _ = (fs::remove_file(&from), fs::remove_file(&to));
+        cloned
     }
 }
 

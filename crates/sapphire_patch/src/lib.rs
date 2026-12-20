@@ -81,12 +81,25 @@
 //! trusted for being there. Each new pack is assembled beside the current ones (`<hash>.spack.part`), from
 //! its tables and blocks, each kept block read from the current release's packs and each fetched one from
 //! the staging, every block checked by its hash as it's written; then flushed, read back whole (its length,
-//! header hash, table and every block's hash), and renamed to its hash. Files go the same way. Once every
-//! one is in place and its directory flushed, the new manifest replaces `<root>/release.smanifest` through
-//! `sapphire_platform::durable_replace`: that one rename switches releases. The staging is cleared after it.
+//! header hash, table and every block's hash), and renamed to its hash. Files go the same way.
+//!
+//! **A part by clone** (M6 K2b): where the current release has a pack of the same name, a plain file on a disk that
+//! clones (APFS on macOS and iOS; Btrfs, XFS or bcachefs on Linux and Android), holding some of the new part's blocks
+//! at the same offsets by the same hashes, the new part starts as a copy-on-write clone of it
+//! ([`InstallSteps::clone_file`]), and only its tables, the blocks that differ and the zeros between them are written
+//! over it, then it's cut or grown to its size, flushed and renamed as above. Its read-back reads every hashed byte it
+//! wrote, length, header hash, table and those blocks; the kept ones are vouched for by the clone's source: a part the
+//! app shipped, or one read back whole at its own install, its table checked against the current release's header hash.
+//! A small patch to one texture of a part writes that texture's blocks, not the part. Where the disk can't clone, or a
+//! clone fails for any other reason (a sandbox's refusal: warned of once, and no more clones in that install), the part
+//! is assembled whole as before. Once every one is in place and its directory flushed, the new manifest replaces
+//! `<root>/release.smanifest` through `sapphire_platform::durable_replace`: that one rename switches releases. The
+//! staging is cleared after it.
 //!
 //! **A kill at any step** leaves exactly one whole release to start on. Before the rename, the manifest still
-//! names the current release, whose packs nothing touched: the new ones are under other names. After it, it
+//! names the current release, whose packs nothing touched: the new ones are under other names, a clone's writes
+//! go to the clone's own blocks, never its source's, and a part is renamed into place only once it's whole and
+//! flushed. After it, it
 //! names the new one, every byte of which was in place and flushed first. A killed install's leftovers are
 //! checked whole before they're used, or made again. [`Installation::open`] starts on the installed patch only
 //! if it's newer than what the app shipped, of the same cook, leaves what the simulation reads as the app

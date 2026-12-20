@@ -1,13 +1,13 @@
 //! Installing a staged release, and which release an app starts on (see the [crate docs](crate)).
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use sapphire_assets::manifest::{self, Manifest, ManifestError, PublicKey, ReleasedFile, ReleasedPack};
-use sapphire_assets::pack::{self, HEADER_LEN, PackHeader, Toc};
+use sapphire_assets::pack::{self, Block, HEADER_LEN, PackHeader, Toc};
 use sapphire_platform::{ContentFs, ContentReader, OsSteps, ReplaceSteps, durable_replace_with};
 
 use crate::download::{Room, table};
@@ -28,6 +28,13 @@ pub trait Shipped {
     /// Opens the file at `path` for reads at offsets. An install reads a pack's blocks one by one and opens each
     /// pack once for them: opening one for each block was a third of a 1 GiB pack's install (M5 M7).
     fn open(&self, path: &str) -> io::Result<Self::File>;
+
+    /// Where the file at `path` is a plain file on the device's filesystem, if it is, for an install to clone a
+    /// part from (M6 K2b): none by default, and none for an APK's assets, which are only read.
+    fn local_path(&self, path: &str) -> Option<PathBuf> {
+        let _ = path;
+        None
+    }
 }
 
 /// A file of the content an app shipped, open for reads at offsets ([`Shipped::open`]).
@@ -46,6 +53,10 @@ impl Shipped for ContentFs {
 
     fn open(&self, path: &str) -> io::Result<ContentReader> {
         self.open_reader(path).map_err(io::Error::other)
+    }
+
+    fn local_path(&self, path: &str) -> Option<PathBuf> {
+        ContentFs::local_path(self, path)
     }
 }
 
@@ -76,10 +87,18 @@ pub enum Location {
 
 /// The steps an install takes on the disk, so a test can fail or stop any one of them: [`ReplaceSteps`]'
 /// for every file it writes (each pack and file is written beside its place, flushed and renamed into it, and
-/// the manifest goes through [`durable_replace_with`]), and removing a file.
+/// the manifest goes through [`durable_replace_with`]), removing a file, and cloning one.
 pub trait InstallSteps: ReplaceSteps {
     fn remove(&mut self, path: &Path) -> io::Result<()> {
         fs::remove_file(path)
+    }
+
+    /// Makes `to`, which doesn't exist, a copy of `from` sharing its blocks on the disk
+    /// ([`sapphire_platform::clone_file`]): a pack's new part starts as a clone of the current one, and only what
+    /// differs is written over it (M6 K2b). [`io::ErrorKind::Unsupported`] where the disk can't clone, and the part
+    /// is assembled whole instead ([`ReplaceSteps::write_temp`]'s writes alone).
+    fn clone_file(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        sapphire_platform::clone_file(from, to)
     }
 
     /// Bytes free on the volume holding `dir`, which exists ([`sapphire_platform::free_space`]).
@@ -416,6 +435,7 @@ impl<S: Shipped> Installation<S> {
             installed: &installed,
             staging: &staging,
             readers: PackReaders::default(),
+            clones: true,
         };
         for pack in
             next.packs.iter().filter(|pack| pack.group.as_ref().is_none_or(|group| held.contains(group)))
@@ -492,6 +512,7 @@ impl<S: Shipped> Installation<S> {
             installed: &installed,
             staging: &staging,
             readers: PackReaders::default(),
+            clones: true,
         };
         for pack in current.group_packs(group) {
             assembler.pack(pack, steps)?;
@@ -865,12 +886,25 @@ fn read_at(file: &mut File, offset: u64, len: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Removes the part at `part`, if there is one: a killed install's, or a failed clone's.
+fn remove_part(part: &Path) -> Result<(), InstallError> {
+    match fs::remove_file(part) {
+        Err(source) if source.kind() != io::ErrorKind::NotFound => {
+            Err(InstallError::Io { path: part.to_owned(), source })
+        }
+        _ => Ok(()),
+    }
+}
+
 /// What an install assembles a release's packs and files from: the current release's, and what's staged.
 struct Assembler<'a, S: Shipped> {
     installation: &'a Installation<S>,
     installed: &'a Installed,
     staging: &'a Staging,
     readers: PackReaders<S>,
+    /// Whether a part may still be cloned: off for the rest of the install once a clone failed for a reason other
+    /// than the disk's (M6 K2b), so it warns once and assembles from then on.
+    clones: bool,
 }
 
 impl<S: Shipped> Assembler<'_, S> {
@@ -896,7 +930,7 @@ impl<S: Shipped> Assembler<'_, S> {
         };
         // A killed install's, or an earlier release's: kept if it's whole, else made again.
         if target.exists() {
-            if verify_pack(&target, pack).map_err(io_error(&target))? {
+            if verify_pack(&target, pack, None).map_err(io_error(&target))? {
                 return Ok(());
             }
             steps.remove(&target).map_err(io_error(&target))?;
@@ -904,8 +938,57 @@ impl<S: Shipped> Assembler<'_, S> {
 
         let (tables, toc) = self.tables(pack)?;
         let part = target.with_added_extension(PART);
-        let mut file = File::create(&part).map_err(io_error(&part))?;
-        steps.write_temp(&mut file, &tables).map_err(io_error(&part))?;
+        // A killed install's: assembly truncates it, and a clone can't be made over it.
+        remove_part(&part)?;
+        let cloned = match self.base(pack, &toc).filter(|_| self.clones) {
+            Some(base) => match steps.clone_file(&base.path, &part) {
+                Ok(()) => Some(base),
+                // A clone only spares writes: whatever stops it, the part is assembled whole instead.
+                Err(error) => {
+                    if error.kind() != io::ErrorKind::Unsupported {
+                        tracing::warn!(target: "sapphire::patch", pack = pack.name, %error,
+                            "a part couldn't be cloned; this install assembles its parts whole");
+                        self.clones = false;
+                    }
+                    remove_part(&part)?;
+                    None
+                }
+            },
+            None => None,
+        };
+        let written = match &cloned {
+            Some(base) => self.write_over(&part, pack, &tables, &toc, base, steps)?,
+            None => self.assemble(&part, pack, &tables, &toc, steps)?,
+        };
+        tracing::debug!(
+            target: "sapphire::patch",
+            pack = pack.name,
+            cloned = cloned.is_some(),
+            written,
+            size = pack.size,
+            "a pack's part is written"
+        );
+        let kept = cloned.map(|base| base.blocks);
+        if !verify_pack(&part, pack, kept.as_ref()).map_err(io_error(&part))? {
+            return Err(InstallError::NotWhole { pack: pack.name.clone() });
+        }
+        steps.rename(&part, &target).map_err(io_error(&target))
+    }
+
+    /// Assembles `pack` whole into a new file at `part`: its tables, then each block, kept ones read from the
+    /// current release's packs and fetched ones from the staging, each checked by its hash, with the zeros between
+    /// them; then flushed and closed. Returns the bytes written: all of them.
+    fn assemble(
+        &mut self,
+        part: &Path,
+        pack: &ReleasedPack,
+        tables: &[u8],
+        toc: &Toc,
+        steps: &mut impl InstallSteps,
+    ) -> Result<u64, InstallError> {
+        let part_error = |source| InstallError::Io { path: part.to_owned(), source };
+        let file = &mut File::create(part).map_err(part_error)?;
+        steps.write_temp(file, tables).map_err(part_error)?;
         let mut at = tables.len() as u64;
         for entry in toc.entries() {
             for block in toc.blocks(entry) {
@@ -915,19 +998,117 @@ impl<S: Shipped> Assembler<'_, S> {
                 };
                 let mut bytes = vec![0; padding as usize];
                 bytes.extend(self.block(&block.hash)?);
-                steps.write_temp(&mut file, &bytes).map_err(io_error(&part))?;
+                steps.write_temp(file, &bytes).map_err(part_error)?;
                 at = block.range().end;
             }
         }
         if at != pack.size {
             return Err(InstallError::NotWhole { pack: pack.name.clone() });
         }
-        steps.sync_temp(&file).map_err(io_error(&part))?;
-        drop(file);
-        if !verify_pack(&part, pack).map_err(io_error(&part))? {
+        steps.sync_temp(file).map_err(part_error)?;
+        Ok(at)
+    }
+
+    /// Makes the clone of `base`'s part at `part` into `pack` (M6 K2b): writes its tables, each block `base`
+    /// doesn't hold at the same offset (from the current release's packs or the staging, checked by its hash) and
+    /// the zeros before it, and the zeros between kept blocks where `base` had a block; then cuts or extends it to
+    /// its size, flushes it and closes it. A block `base` holds at the same offset, by the same hash and length, is
+    /// left as the clone has it. Returns the bytes written.
+    fn write_over(
+        &mut self,
+        part: &Path,
+        pack: &ReleasedPack,
+        tables: &[u8],
+        toc: &Toc,
+        base: &Base,
+        steps: &mut impl InstallSteps,
+    ) -> Result<u64, InstallError> {
+        let part_error = |source| InstallError::Io { path: part.to_owned(), source };
+        let file = &mut OpenOptions::new().write(true).open(part).map_err(part_error)?;
+        let mut write = |file: &mut File, offset: u64, bytes: &[u8]| -> io::Result<()> {
+            file.seek(SeekFrom::Start(offset))?;
+            steps.write_temp(file, bytes)
+        };
+        write(file, 0, tables).map_err(part_error)?;
+        let mut written = tables.len() as u64;
+        // Whether what lies before `at` is as `pack` has it in the clone already: the tables are written, so not
+        // at first.
+        let (mut at, mut kept_before) = (tables.len() as u64, false);
+        for entry in toc.entries() {
+            for block in toc.blocks(entry) {
+                let padding = block.offset.checked_sub(at).filter(|padding| *padding < 16);
+                let Some(padding) = padding else {
+                    return Err(InstallError::NotWhole { pack: pack.name.clone() });
+                };
+                let kept = base.holds(block);
+                // Between two kept blocks with nothing of `base`'s between them, `base`'s own zeros.
+                let zeros_kept = kept && kept_before && base.blocks.range(at..block.offset).next().is_none();
+                let mut bytes = Vec::new();
+                if !zeros_kept {
+                    bytes.resize(padding as usize, 0);
+                }
+                if !kept {
+                    bytes.extend(self.block(&block.hash)?);
+                }
+                if !bytes.is_empty() {
+                    let from = if zeros_kept { block.offset } else { at };
+                    write(file, from, &bytes).map_err(part_error)?;
+                    written += bytes.len() as u64;
+                }
+                (at, kept_before) = (block.range().end, kept);
+            }
+        }
+        if at != pack.size {
             return Err(InstallError::NotWhole { pack: pack.name.clone() });
         }
-        steps.rename(&part, &target).map_err(io_error(&target))
+        file.set_len(pack.size).map_err(part_error)?;
+        steps.sync_temp(file).map_err(part_error)?;
+        Ok(written)
+    }
+
+    /// The current release's part `pack` replaces, to clone it from (M6 K2b): its pack of the same name, required or
+    /// of a group the install holds, if it's a plain file on the device and holds at least one of `toc`'s blocks at
+    /// the same offset, by the same hash and length. Its blocks come from its own tables, checked against the
+    /// current manifest's header hash.
+    fn base(&mut self, pack: &ReleasedPack, toc: &Toc) -> Option<Base> {
+        let installation = self.installation;
+        let held = installation.held_groups();
+        let current = installation.current().pack(&pack.name)?;
+        if !current.group.as_ref().is_none_or(|group| held.contains(group)) {
+            return None;
+        }
+        let location = installation.pack_location(current);
+        let path = match &location {
+            Location::Shipped => installation.shipped.local_path(&pack::file_name(&current.name))?,
+            Location::Patched(path) => path.clone(),
+        };
+        // A file cut short would clone short, and its kept blocks come back as zeros nobody reads back.
+        if fs::metadata(&path).ok()?.len() != current.size {
+            return None;
+        }
+        let (_, base_toc) = self.read_tables(current, &location)?;
+        let blocks: BTreeMap<u64, ([u8; 32], u32)> = base_toc
+            .entries()
+            .iter()
+            .flat_map(|entry| base_toc.blocks(entry))
+            .map(|block| (block.offset, (block.hash, block.stored_len)))
+            .collect();
+        let base = Base { path, blocks };
+        let any_kept =
+            toc.entries().iter().flat_map(|entry| toc.blocks(entry)).any(|block| base.holds(block));
+        any_kept.then_some(base)
+    }
+
+    /// `held`'s tables, where `location` says it is, checked against its header hash: `None` if they can't be read
+    /// or don't check.
+    fn read_tables(&mut self, held: &ReleasedPack, location: &Location) -> Option<(Vec<u8>, Toc)> {
+        let installation = self.installation;
+        let mut read = |len: usize| self.readers.read_at(installation, location, held, 0, len).ok();
+        let data_offset = read(HEADER_LEN)
+            .and_then(|header| usize::try_from(PackHeader::read(&header).ok()?.data_offset).ok())?;
+        let tables = read(data_offset)?;
+        let toc = table(held, &tables)?;
+        Some((tables, toc))
     }
 
     /// Puts the new release's `file` in place, unless it's shipped or installed already, as [`Self::pack`] does.
@@ -966,16 +1147,10 @@ impl<S: Shipped> Assembler<'_, S> {
         let current = installation.current();
         let same =
             current.packs.iter().find(|held| held.header_hash == pack.header_hash && held.size == pack.size);
-        if let Some(held) = same {
-            let location = installation.pack_location(held);
-            let mut read = |len: usize| self.readers.read_at(installation, &location, held, 0, len).ok();
-            let data_offset = read(HEADER_LEN)
-                .and_then(|header| usize::try_from(PackHeader::read(&header).ok()?.data_offset).ok());
-            if let Some(tables) = data_offset.and_then(&mut read)
-                && let Some(toc) = table(pack, &tables)
-            {
-                return Ok((tables, toc));
-            }
+        if let Some(held) = same
+            && let Some(read) = self.read_tables(held, &installation.pack_location(held))
+        {
+            return Ok(read);
         }
         let path = self.staging.table_path(&pack.header_hash);
         let staged =
@@ -1024,10 +1199,33 @@ impl<S: Shipped> Assembler<'_, S> {
     }
 }
 
+/// The current release's part a new one is cloned from (M6 K2b, [`Assembler::base`]): its file, and its blocks by
+/// offset, with their hashes and stored lengths, from its own checked tables.
+struct Base {
+    path: PathBuf,
+    blocks: BTreeMap<u64, ([u8; 32], u32)>,
+}
+
+impl Base {
+    /// Whether it holds `block` where a pack puts it: at its offset, by its hash and stored length.
+    fn holds(&self, block: &Block) -> bool {
+        self.blocks.get(&block.offset) == Some(&(block.hash, block.stored_len))
+    }
+}
+
 /// Whether the file at `path` is `pack` whole: its length and header hash, its table of contents, and every
 /// block's stored bytes by their hash. Every byte a reader uses, so a pack that passes reads as the release
 /// built it.
-fn verify_pack(path: &Path, pack: &ReleasedPack) -> io::Result<bool> {
+///
+/// A part cloned from the current one (M6 K2b) passes `kept`, the clone's blocks by offset, and its blocks held
+/// there by the same hash and length aren't read: the clone's source vouches for them, a part the app shipped or one
+/// read back whole at its own install, its table checked against its release's header hash, and the clone shares
+/// its very blocks on the disk. What the install wrote is read back.
+fn verify_pack(
+    path: &Path,
+    pack: &ReleasedPack,
+    kept: Option<&BTreeMap<u64, ([u8; 32], u32)>>,
+) -> io::Result<bool> {
     let mut file = File::open(path)?;
     if file.metadata()?.len() != pack.size {
         return Ok(false);
@@ -1043,6 +1241,9 @@ fn verify_pack(path: &Path, pack: &ReleasedPack) -> io::Result<bool> {
     let Ok(toc) = Toc::read(header, &toc_bytes, pack.size) else { return Ok(false) };
     for entry in toc.entries() {
         for block in toc.blocks(entry) {
+            if kept.is_some_and(|kept| kept.get(&block.offset) == Some(&(block.hash, block.stored_len))) {
+                continue;
+            }
             let bytes = read_at(&mut file, block.offset, block.stored_len as usize)?;
             if blake3::hash(&bytes).as_bytes() != &block.hash {
                 return Ok(false);

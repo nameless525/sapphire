@@ -287,6 +287,87 @@ fn a_patch_to_one_part_installs_that_part_alone() {
     assert!(part * 3 < whole, "a part's install is about a quarter of the whole pack's: {part} of {whole}");
 }
 
+/// The real steps, counting what an install writes and clones (M6 K2b); with `refused`, each clone fails with that
+/// kind of error: `Unsupported` for a disk that can't clone, another for a clone the system won't make.
+struct Written {
+    refused: Option<io::ErrorKind>,
+    cloned: usize,
+    bytes: u64,
+}
+
+impl ReplaceSteps for Written {
+    fn write_temp(&mut self, temp: &mut File, bytes: &[u8]) -> io::Result<()> {
+        self.bytes += bytes.len() as u64;
+        OsSteps.write_temp(temp, bytes)
+    }
+}
+
+impl InstallSteps for Written {
+    fn clone_file(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        if let Some(kind) = self.refused {
+            return Err(io::Error::new(kind, "a clone refused"));
+        }
+        OsSteps.clone_file(from, to)?;
+        self.cloned += 1;
+        Ok(())
+    }
+}
+
+/// A patch to one block of a part (M6 K2b, exit test 8: one texture of the same size edited) clones the current
+/// part and writes its tables and that block alone, with the zeros that align it, where the disk clones; on a disk
+/// that can't, or where the clone fails for any other reason (a sandbox's `PermissionDenied`), it assembles the
+/// whole part, as K2 did. Either way the part in place is the release's, byte for byte, and the manifest is the
+/// last thing written.
+#[test]
+fn a_patch_to_one_block_of_a_part_writes_that_block_alone() {
+    for refused in [None, Some(io::ErrorKind::Unsupported), Some(io::ErrorKind::PermissionDenied)] {
+        let dir = TestDir::new(&format!("install_one_block_{refused:?}"));
+        let can_clone = refused.is_none() && dir.clones();
+        let (first, second) = (district(4, false), district(4, true));
+        let app = App::new(&dir, &first);
+        stage(&app.staging, &first, &second, 2);
+        let part = "zone_district.1";
+        let (old, new) = (&first.packs[part], &second.packs[part]);
+        let (old_toc, new_toc) = (toc(old), toc(new));
+        let blocks = |toc: &sapphire_assets::pack::Toc| -> Vec<sapphire_assets::pack::Block> {
+            toc.entries().iter().flat_map(|entry| toc.blocks(entry).iter().copied()).collect()
+        };
+        let old_blocks = blocks(&old_toc);
+        let changed: Vec<_> =
+            blocks(&new_toc).into_iter().filter(|block| !old_blocks.contains(block)).collect();
+        assert_eq!(changed.len(), 1, "one block of asset 5 changed, at its offset and length: {changed:?}");
+        let tables = header(new).data_offset;
+
+        let mut steps = Written { refused, cloned: 0, bytes: 0 };
+        let mut installation = app.open();
+        let outcome = installation.install_with(&app.staging, NOW, APP_BUILD, &mut steps).expect("installs");
+        assert_eq!(outcome, InstallOutcome::Installed { from: 1, to: 2 });
+        assert_starts_on(&app.open(), &app.shipped, &second, 2);
+        let manifest = fs::metadata(app.root.join("release.smanifest")).expect("the manifest").len();
+        let written = steps.bytes - manifest;
+        println!(
+            "a patch to one block of a part of {} bytes, clones refused {refused:?}, {} cloned: {written} bytes \
+             written for it",
+            new.len(),
+            steps.cloned
+        );
+        if can_clone {
+            assert_eq!(steps.cloned, 1, "the touched part, cloned from the one the app shipped");
+            // With the alignment's zeros before it, before the first block and before the kept block after it:
+            // under 16 bytes each.
+            let block = tables + u64::from(changed[0].stored_len);
+            assert!(
+                (block..block + 48).contains(&written),
+                "its tables and the changed block, {block} bytes: {written} of {}",
+                new.len()
+            );
+        } else {
+            assert_eq!(steps.cloned, 0);
+            assert_eq!(written, new.len() as u64, "the part assembled whole");
+        }
+    }
+}
+
 /// A disk that says it has `.0` bytes free, to an install's room check; its other steps are the real ones.
 struct Cramped(u64);
 
@@ -390,7 +471,8 @@ enum Fault {
 struct Died;
 
 /// The real steps, counted from 1, with a fault at the `at`-th: a write it hits writes half its bytes first.
-/// Notes which step renamed the manifest into place, and which renamed anything.
+/// Notes which step renamed the manifest into place, and which renamed anything, and how many parts were cloned.
+/// Without clones, it answers a clone as a disk that can't (M6 K2b), and the install assembles every part.
 struct Faulty {
     at: usize,
     fault: Fault,
@@ -398,6 +480,10 @@ struct Faulty {
     pointer: PathBuf,
     commit: Option<usize>,
     renames: Vec<usize>,
+    clones: bool,
+    cloned: usize,
+    /// The steps that were clones.
+    clone_steps: Vec<usize>,
 }
 
 impl Faulty {
@@ -409,7 +495,14 @@ impl Faulty {
             pointer: root.join("release.smanifest"),
             commit: None,
             renames: Vec::new(),
+            clones: true,
+            cloned: 0,
+            clone_steps: Vec::new(),
         }
+    }
+
+    fn with_clones(self, clones: bool) -> Self {
+        Self { clones, ..self }
     }
 
     fn hit(&mut self) -> io::Result<()> {
@@ -456,6 +549,17 @@ impl InstallSteps for Faulty {
         self.hit()?;
         fs::remove_file(path)
     }
+
+    fn clone_file(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        if !self.clones {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "a disk without clones"));
+        }
+        self.clone_steps.push(self.count + 1);
+        self.hit()?;
+        OsSteps.clone_file(from, to)?;
+        self.cloned += 1;
+        Ok(())
+    }
 }
 
 /// Copies the directory `from` to `to`, made afresh.
@@ -472,9 +576,10 @@ fn copy_dir(from: &Path, to: &Path) {
 /// Installs `next` over an app that shipped `releases[0]` as release 1 and installed each after it as the
 /// next version, failing or dying at every step of the install in turn. After each, the app must start on
 /// exactly one whole release: the current one until the manifest's rename, the new one from it on. Another
-/// install must then finish the job, and a confirmed launch leave only the new release. Returns how many
-/// steps an install took.
-fn fault_every_step(name: &str, releases: &[&Content], next: &Content) -> usize {
+/// install must then finish the job, and a confirmed launch leave only the new release. With `clones`, parts are
+/// cloned from the current ones where the disk can, and the steps include each clone (M6 K2b); without, every
+/// part is assembled whole. Returns how many steps an install took, and how many parts it cloned.
+fn fault_every_step(name: &str, releases: &[&Content], next: &Content, clones: bool) -> (usize, usize) {
     let dir = TestDir::new(name);
     let template = App::new(&dir, releases[0]);
     // The app as each run finds it: the earlier patches installed and confirmed, and `next` staged.
@@ -495,7 +600,7 @@ fn fault_every_step(name: &str, releases: &[&Content], next: &Content) -> usize 
         };
         copy_dir(&template.root, &app.root);
         copy_dir(&template.staging, &app.staging);
-        let mut steps = Faulty::new(at, fault, &app.root);
+        let mut steps = Faulty::new(at, fault, &app.root).with_clones(clones);
         let mut installation = app.open();
         let result = panic::catch_unwind(AssertUnwindSafe(|| {
             installation.install_with(&app.staging, NOW, APP_BUILD, &mut steps)
@@ -509,16 +614,30 @@ fn fault_every_step(name: &str, releases: &[&Content], next: &Content) -> usize 
         Some(InstallOutcome::Installed { from: version - 1, to: version })
     );
     let (total, commit) = (steps.count, steps.commit.expect("the manifest was renamed into place"));
+    let (cloned, clone_steps) = (steps.cloned, steps.clone_steps);
     assert_starts_on(&clean.open(), &clean.shipped, next, version);
     let _ = fs::remove_dir_all(&clean.root);
 
     for at in 1..=total {
         for fault in [Fault::Fail, Fault::Die] {
             let (app, installation, result, _) = run(at, fault);
+            let context = format!("{fault:?} at step {at} of {total} (the manifest's rename is {commit})");
+            // A clone that fails only means the part is assembled whole: the install goes on to its end.
+            if fault == Fault::Fail && clone_steps.contains(&at) {
+                let outcome = result.ok().and_then(Result::ok);
+                assert_eq!(
+                    outcome,
+                    Some(InstallOutcome::Installed { from: version - 1, to: version }),
+                    "{context}"
+                );
+                assert_starts_on(&app.open(), &app.shipped, next, version);
+                let _ = fs::remove_dir_all(&app.root);
+                let _ = fs::remove_dir_all(&app.staging);
+                continue;
+            }
             let switched = at > commit;
             let (expected, expected_version) =
                 if switched { (next, version) } else { (current, version - 1) };
-            let context = format!("{fault:?} at step {at} of {total} (the manifest's rename is {commit})");
             match result {
                 Err(payload) => assert!(payload.is::<Died>(), "{context}: another panic"),
                 // A step that fails before the rename fails the install; one after it only leaves the staging.
@@ -551,22 +670,38 @@ fn fault_every_step(name: &str, releases: &[&Content], next: &Content) -> usize 
             let _ = fs::remove_dir_all(&app.staging);
         }
     }
-    total
+    (total, cloned)
 }
 
 #[test]
 fn a_fault_at_every_step_of_an_install_over_the_shipped_release_leaves_one_whole_release() {
-    let steps = fault_every_step("install_faults_shipped", &[&first_release()], &second_release());
-    println!("installing release 2 over the shipped release: {steps} steps, each failed and died at");
-    assert!(steps > 20, "{steps} steps: blocks, flushes, renames, the manifest and the staging");
+    for clones in [true, false] {
+        let name = format!("install_faults_shipped_{clones}");
+        let (steps, cloned) = fault_every_step(&name, &[&first_release()], &second_release(), clones);
+        println!(
+            "installing release 2 over the shipped release, {cloned} parts cloned: {steps} steps, each failed and \
+             died at"
+        );
+        assert!(steps > 20, "{steps} steps: blocks, flushes, renames, the manifest and the staging");
+        let can_clone = clones && TestDir::new(&format!("{name}_probe")).clones();
+        assert_eq!(cloned > 0, can_clone, "parts cloned where the disk can and the steps let it");
+    }
 }
 
 #[test]
 fn a_fault_at_every_step_of_an_install_over_a_patch_leaves_one_whole_release() {
     let (first, second) = (first_release(), second_release());
-    let steps = fault_every_step("install_faults_patched", &[&first, &second], &third_release());
-    println!("installing release 3 over release 2, a patch: {steps} steps, each failed and died at");
-    assert!(steps > 20);
+    for clones in [true, false] {
+        let name = format!("install_faults_patched_{clones}");
+        let (steps, cloned) = fault_every_step(&name, &[&first, &second], &third_release(), clones);
+        println!(
+            "installing release 3 over release 2, a patch, {cloned} parts cloned: {steps} steps, each failed and \
+             died at"
+        );
+        assert!(steps > 20);
+        let can_clone = clones && TestDir::new(&format!("{name}_probe")).clones();
+        assert_eq!(cloned > 0, can_clone, "parts cloned where the disk can and the steps let it");
+    }
 }
 
 /// What an install won't do: and each time, the app still starts on its current release, whole.

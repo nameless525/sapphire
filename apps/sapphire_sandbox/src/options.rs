@@ -12,14 +12,14 @@ use sapphire_render::quality::{
     OcclusionSetting, OptionalPass, OptionalPasses, QualitySettings, Switch, TierId,
 };
 use sapphire_render::{
-    BeamFogVolumes, CascadeCache, CharacterCleanups, CharacterSwitches, ColorVision, CoverSurfaceSettings,
-    CullPose, CullingMode, CullingThresholds, DebugView, DrawRuns, EffectScale, FAR_PROXY_LINE,
-    FieldSettings, FieldVertex, FogVolumeSettings, FogVolumeSkip, FoliageSettings, FoliageWeather,
-    GrassTrailSettings, HalfPrecision, HullShadow, IceSurfaceSettings, InsetSettings, LateFogVolumes,
-    LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive,
-    MaterialRead, Msaa, OceanSettings, PostVariants, PrecipitationKinds, PrecipitationSettings,
-    RainSurfaceSettings, RenderSettings, ResolveOutputs, ShadowSettings, ShadowSwitches, SnowPressSettings,
-    Supersample, TemporalUpscaler, Upscaler, WaterSettings, Weather, Wind,
+    BeamFogVolumes, CascadeCache, CascadeRefit, CharacterCleanups, CharacterSwitches, ColorVision,
+    CoverSurfaceSettings, CullPose, CullingMode, CullingThresholds, DebugView, DrawRuns, EffectScale,
+    FAR_PROXY_LINE, FieldSettings, FieldVertex, FogVolumeSettings, FogVolumeSkip, FoliageSettings,
+    FoliageWeather, GrassTrailSettings, HalfPrecision, HullShadow, IceSurfaceSettings, InsetSettings,
+    LateFogVolumes, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth,
+    MaterialDrive, MaterialRead, Msaa, OceanSettings, PostVariants, PrecipitationKinds,
+    PrecipitationSettings, RainSurfaceSettings, RenderSettings, ResolveOutputs, ShadowSettings,
+    ShadowSwitches, SnowPressSettings, Supersample, TemporalUpscaler, Upscaler, WaterSettings, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::ambience::AmbienceArm;
@@ -92,6 +92,7 @@ Common options:
   --spring-schedule shipped|j1|chain|split The clearance's spread: the tier's, J1's, the phones' chain whole or split (dev)
   --spring-wind on|off      Whether hair and cloth lean into the wind field's air
   --light-latch off|<frames> The shadows' latch on the key light's steps, not the tier's
+  --shadow-refit whole|split A held cascade's refit drawn whole or over two frames, not the tier's
   --look-dev <scene>        Select a look-development scene
   --day <file>              The look-dev town's day (a partial one over it), from this document
   --light-rigs <file>       The look-dev town's light rigs, from this document
@@ -1250,6 +1251,10 @@ pub(crate) struct Options {
     /// frame, as before the latch, for the probe's before. The tier's bound in slope steps stays, or
     /// the shipped tiers' (`LightLatch::STEPS`) where the tier has none.
     pub light_latch_frames: Option<u32>,
+    /// `--shadow-refit whole|split`: how a held cascade takes a new fit (M6 S1b, `ShadowSettings::refit`)
+    /// instead of the tier's; `whole` draws its map again on its frame, as before, for the `cascade-refit`
+    /// probe's before.
+    pub shadow_refit: Option<CascadeRefit>,
     /// `--sharpening <0..1>`: the player's sharpening instead of the `post.sharpening` cvar's.
     pub sharpening: Option<f32>,
     /// `--focus <distance>,<sharp>,<near>,<far>,<blur>`: depth of field held at a fixed focus for look-dev (M5 L8),
@@ -2076,6 +2081,7 @@ impl Options {
                 received_maps: self.received_maps.unwrap_or(shadows.received_maps),
                 spots: if self.no_spot_shadows { 0 } else { shadows.spots },
                 cache: self.shadow_cache.unwrap_or(shadows.cache),
+                refit: self.shadow_refit.unwrap_or(shadows.refit),
                 classify: self.shadow_classify.unwrap_or(shadows.classify),
                 light_latch: match self.light_latch_frames {
                     // A table without a bound takes the shipped tiers' rather than latching nothing.
@@ -3061,6 +3067,13 @@ impl Options {
                         other => {
                             return Err(format!("--shadow-cache expects turns, kept or held, got {other:?}"));
                         }
+                    });
+                }
+                "--shadow-refit" => {
+                    options.shadow_refit = Some(match value("--shadow-refit")?.as_str() {
+                        "whole" => CascadeRefit::Whole,
+                        "split" => CascadeRefit::Split,
+                        other => return Err(format!("--shadow-refit expects whole or split, got {other:?}")),
                     });
                 }
                 "--light-latch" => {
@@ -7146,6 +7159,17 @@ mod tests {
         // before kept cascades pins drawing in turns there as anywhere.
         let game = parse(&["--capture", "x.png", "--game", "title", "--shadow-cache", "turns"]).unwrap().0;
         assert_eq!((game.game, game.shadow_cache), (Some(GameStart::Title), Some(CascadeCache::Turns)));
+    }
+
+    #[test]
+    fn held_cascades_refit_as_the_tier_says_unless_told() {
+        let shadows = ShadowSettings { refit: CascadeRefit::Split, ..ShadowSettings::default() };
+        let tier = RenderSettings { shadows: Some(shadows), ..RenderSettings::default() };
+        let refit = |args: &[&str]| parse(args).unwrap().0.render_settings(tier).shadows.map(|s| s.refit);
+        assert_eq!(refit(&[]), Some(CascadeRefit::Split), "the tier's");
+        assert_eq!(refit(&["--shadow-refit", "whole"]), Some(CascadeRefit::Whole));
+        assert_eq!(refit(&["--shadow-refit=split"]), Some(CascadeRefit::Split));
+        assert!(parse(&["--shadow-refit", "scroll"]).is_err());
     }
 
     #[test]

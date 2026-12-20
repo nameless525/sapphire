@@ -57,6 +57,7 @@ desktop-high-dusk | cascade 1 draws | p50 109 p95 154 worst 164 total 60280
 desktop-high-dusk | cascade 2 draws | p50 0 p95 231 worst 236 total 50062
 desktop-high-dusk | cascade 3 draws | p50 0 p95 264 worst 264 total 17838
 desktop-high-dusk | cascade bounds reduced | not exercised
+desktop-high-dusk | cascade refit halves | not exercised
 desktop-high-dusk | cascades drawn | p50 3 p95 3 worst 4 total 1399
 desktop-high-dusk | cells drawn as proxies | not exercised
 desktop-high-dusk | character map draws | p50 11 p95 11 worst 11 total 5852
@@ -488,6 +489,7 @@ desktop-high-night | cascade 1 draws | p50 100 p95 118 worst 123 total 51671
 desktop-high-night | cascade 2 draws | p50 0 p95 231 worst 246 total 44753
 desktop-high-night | cascade 3 draws | p50 0 p95 264 worst 264 total 15993
 desktop-high-night | cascade bounds reduced | not exercised
+desktop-high-night | cascade refit halves | not exercised
 desktop-high-night | cascades drawn | p50 2 p95 4 worst 4 total 1346
 desktop-high-night | cells drawn as proxies | not exercised
 desktop-high-night | character map draws | p50 11 p95 11 worst 11 total 5852
@@ -919,6 +921,7 @@ desktop-low-dusk | cascade 1 draws | p50 98 p95 137 worst 150 total 54333
 desktop-low-dusk | cascade 2 draws | p50 0 p95 213 worst 236 total 45845
 desktop-low-dusk | cascade 3 draws | p50 0 p95 264 worst 264 total 22028
 desktop-low-dusk | cascade bounds reduced | not exercised
+desktop-low-dusk | cascade refit halves | not exercised
 desktop-low-dusk | cascades drawn | p50 3 p95 4 worst 4 total 1418
 desktop-low-dusk | cells drawn as proxies | not exercised
 desktop-low-dusk | character map draws | p50 11 p95 11 worst 11 total 5852
@@ -1350,6 +1353,7 @@ desktop-low-night | cascade 1 draws | p50 82 p95 104 worst 109 total 42543
 desktop-low-night | cascade 2 draws | p50 0 p95 203 worst 222 total 40357
 desktop-low-night | cascade 3 draws | p50 0 p95 264 worst 264 total 18341
 desktop-low-night | cascade bounds reduced | not exercised
+desktop-low-night | cascade refit halves | not exercised
 desktop-low-night | cascades drawn | p50 2 p95 4 worst 4 total 1357
 desktop-low-night | cells drawn as proxies | not exercised
 desktop-low-night | character map draws | p50 11 p95 11 worst 11 total 5852
@@ -1781,6 +1785,7 @@ exit-desktop-high-day | cascade 1 draws | p50 6 p95 31 worst 48 total 8953
 exit-desktop-high-day | cascade 2 draws | p50 11 p95 51 worst 60 total 16528
 exit-desktop-high-day | cascade 3 draws | p50 31 p95 82 worst 92 total 36481
 exit-desktop-high-day | cascade bounds reduced | not exercised
+exit-desktop-high-day | cascade refit halves | not exercised
 exit-desktop-high-day | cascades drawn | p50 4 p95 4 worst 4 total 3764
 exit-desktop-high-day | cells drawn as proxies | not exercised
 exit-desktop-high-day | character map draws | p50 11 p95 11 worst 11 total 11000
@@ -2212,6 +2217,7 @@ exit-mobile-low-day | cascade 1 draws | p50 14 p95 44 worst 54 total 18594
 exit-mobile-low-day | cascade 2 draws | not exercised
 exit-mobile-low-day | cascade 3 draws | not exercised
 exit-mobile-low-day | cascade bounds reduced | not exercised
+exit-mobile-low-day | cascade refit halves | not exercised
 exit-mobile-low-day | cascades drawn | p50 2 p95 2 worst 2 total 2000
 exit-mobile-low-day | cells drawn as proxies | not exercised
 exit-mobile-low-day | character map draws | not exercised
@@ -2643,6 +2649,7 @@ fight-effects-heavy-desktop-high-noon | cascade 1 draws | p50 67 p95 99 worst 10
 fight-effects-heavy-desktop-high-noon | cascade 2 draws | p50 0 p95 199 worst 210 total 14889
 fight-effects-heavy-desktop-high-noon | cascade 3 draws | p50 0 p95 264 worst 264 total 14116
 fight-effects-heavy-desktop-high-noon | cascade bounds reduced | not exercised
+fight-effects-heavy-desktop-high-noon | cascade refit halves | not exercised
 fight-effects-heavy-desktop-high-noon | cascades drawn | p50 2 p95 4 worst 4 total 591
 fight-effects-heavy-desktop-high-noon | cells drawn as proxies | not exercised
 fight-effects-heavy-desktop-high-noon | character map draws | p50 12 p95 18 worst 18 total 3064
@@ -3066,6 +3073,7 @@ fight-effects-heavy-mobile-low-noon | cascade 1 draws | p50 0 p95 235 worst 244 
 fight-effects-heavy-mobile-low-noon | cascade 2 draws | not exercised
 fight-effects-heavy-mobile-low-noon | cascade 3 draws | not exercised
 fight-effects-heavy-mobile-low-noon | cascade bounds reduced | not exercised
+fight-effects-heavy-mobile-low-noon | cascade refit halves | not exercised
 fight-effects-heavy-mobile-low-noon | cascades drawn | p50 1 p95 2 worst 2 total 307
 fight-effects-heavy-mobile-low-noon | cells drawn as proxies | not exercised
 fight-effects-heavy-mobile-low-noon | character map draws | not exercised
@@ -3489,6 +3497,7 @@ mobile-high-dusk | cascade 1 draws | p50 0 p95 254 worst 259 total 31475
 mobile-high-dusk | cascade 2 draws | not exercised
 mobile-high-dusk | cascade 3 draws | not exercised
 mobile-high-dusk | cascade bounds reduced | not exercised
+mobile-high-dusk | cascade refit halves | not exercised
 mobile-high-dusk | cascades drawn | p50 1 p95 2 worst 2 total 673
 mobile-high-dusk | cells drawn as proxies | not exercised
 mobile-high-dusk | character map draws | not exercised
@@ -3920,6 +3929,7 @@ mobile-high-night | cascade 1 draws | p50 0 p95 259 worst 259 total 30910
 mobile-high-night | cascade 2 draws | not exercised
 mobile-high-night | cascade 3 draws | not exercised
 mobile-high-night | cascade bounds reduced | not exercised
+mobile-high-night | cascade refit halves | not exercised
 mobile-high-night | cascades drawn | p50 1 p95 2 worst 2 total 665
 mobile-high-night | cells drawn as proxies | not exercised
 mobile-high-night | character map draws | not exercised
@@ -4351,6 +4361,7 @@ mobile-low-dusk | cascade 1 draws | p50 0 p95 240 worst 250 total 36729
 mobile-low-dusk | cascade 2 draws | not exercised
 mobile-low-dusk | cascade 3 draws | not exercised
 mobile-low-dusk | cascade bounds reduced | not exercised
+mobile-low-dusk | cascade refit halves | not exercised
 mobile-low-dusk | cascades drawn | p50 1 p95 2 worst 2 total 710
 mobile-low-dusk | cells drawn as proxies | not exercised
 mobile-low-dusk | character map draws | not exercised
@@ -4782,6 +4793,7 @@ mobile-low-night | cascade 1 draws | p50 0 p95 246 worst 251 total 34308
 mobile-low-night | cascade 2 draws | not exercised
 mobile-low-night | cascade 3 draws | not exercised
 mobile-low-night | cascade bounds reduced | not exercised
+mobile-low-night | cascade refit halves | not exercised
 mobile-low-night | cascades drawn | p50 1 p95 2 worst 2 total 688
 mobile-low-night | cells drawn as proxies | not exercised
 mobile-low-night | character map draws | not exercised
@@ -5213,6 +5225,7 @@ nature-all-desktop-high-dusk | cascade 1 draws | p50 7 p95 57 worst 67 total 175
 nature-all-desktop-high-dusk | cascade 2 draws | p50 15 p95 71 worst 81 total 26314
 nature-all-desktop-high-dusk | cascade 3 draws | p50 26 p95 101 worst 114 total 41928
 nature-all-desktop-high-dusk | cascade bounds reduced | not exercised
+nature-all-desktop-high-dusk | cascade refit halves | not exercised
 nature-all-desktop-high-dusk | cascades drawn | p50 4 p95 4 worst 4 total 4411
 nature-all-desktop-high-dusk | cells drawn as proxies | not exercised
 nature-all-desktop-high-dusk | character map draws | p50 11 p95 11 worst 11 total 13200
@@ -5644,6 +5657,7 @@ nature-all-desktop-low-dusk | cascade 1 draws | p50 7 p95 55 worst 63 total 1628
 nature-all-desktop-low-dusk | cascade 2 draws | p50 14 p95 67 worst 77 total 24175
 nature-all-desktop-low-dusk | cascade 3 draws | p50 25 p95 96 worst 112 total 38924
 nature-all-desktop-low-dusk | cascade bounds reduced | not exercised
+nature-all-desktop-low-dusk | cascade refit halves | not exercised
 nature-all-desktop-low-dusk | cascades drawn | p50 4 p95 4 worst 4 total 4408
 nature-all-desktop-low-dusk | cells drawn as proxies | not exercised
 nature-all-desktop-low-dusk | character map draws | p50 11 p95 11 worst 11 total 13200
@@ -6075,6 +6089,7 @@ nature-all-mobile-high-dusk | cascade 1 draws | p50 17 p95 61 worst 68 total 269
 nature-all-mobile-high-dusk | cascade 2 draws | not exercised
 nature-all-mobile-high-dusk | cascade 3 draws | not exercised
 nature-all-mobile-high-dusk | cascade bounds reduced | not exercised
+nature-all-mobile-high-dusk | cascade refit halves | not exercised
 nature-all-mobile-high-dusk | cascades drawn | p50 2 p95 2 worst 2 total 2385
 nature-all-mobile-high-dusk | cells drawn as proxies | not exercised
 nature-all-mobile-high-dusk | character map draws | not exercised
@@ -6506,6 +6521,7 @@ nature-all-mobile-low-dusk | cascade 1 draws | p50 15 p95 41 worst 51 total 2106
 nature-all-mobile-low-dusk | cascade 2 draws | not exercised
 nature-all-mobile-low-dusk | cascade 3 draws | not exercised
 nature-all-mobile-low-dusk | cascade bounds reduced | not exercised
+nature-all-mobile-low-dusk | cascade refit halves | not exercised
 nature-all-mobile-low-dusk | cascades drawn | p50 2 p95 2 worst 2 total 2389
 nature-all-mobile-low-dusk | cells drawn as proxies | not exercised
 nature-all-mobile-low-dusk | character map draws | not exercised
@@ -6937,6 +6953,7 @@ nature-desktop-high-dusk | cascade 1 draws | p50 9 p95 12 worst 15 total 10228
 nature-desktop-high-dusk | cascade 2 draws | p50 0 p95 23 worst 27 total 9469
 nature-desktop-high-dusk | cascade 3 draws | p50 0 p95 38 worst 43 total 6222
 nature-desktop-high-dusk | cascade bounds reduced | not exercised
+nature-desktop-high-dusk | cascade refit halves | not exercised
 nature-desktop-high-dusk | cascades drawn | p50 3 p95 4 worst 4 total 2924
 nature-desktop-high-dusk | cells drawn as proxies | not exercised
 nature-desktop-high-dusk | character map draws | p50 11 p95 11 worst 11 total 12540
@@ -7368,6 +7385,7 @@ nature-desktop-low-dusk | cascade 1 draws | p50 8 p95 11 worst 14 total 8888
 nature-desktop-low-dusk | cascade 2 draws | p50 0 p95 21 worst 24 total 9341
 nature-desktop-low-dusk | cascade 3 draws | p50 0 p95 37 worst 42 total 6387
 nature-desktop-low-dusk | cascade bounds reduced | not exercised
+nature-desktop-low-dusk | cascade refit halves | not exercised
 nature-desktop-low-dusk | cascades drawn | p50 3 p95 4 worst 4 total 3013
 nature-desktop-low-dusk | cells drawn as proxies | not exercised
 nature-desktop-low-dusk | character map draws | p50 11 p95 11 worst 11 total 12540
@@ -7799,6 +7817,7 @@ nature-mobile-high-dusk | cascade 1 draws | p50 0 p95 23 worst 28 total 6148
 nature-mobile-high-dusk | cascade 2 draws | not exercised
 nature-mobile-high-dusk | cascade 3 draws | not exercised
 nature-mobile-high-dusk | cascade bounds reduced | not exercised
+nature-mobile-high-dusk | cascade refit halves | not exercised
 nature-mobile-high-dusk | cascades drawn | p50 1 p95 2 worst 2 total 1429
 nature-mobile-high-dusk | cells drawn as proxies | not exercised
 nature-mobile-high-dusk | character map draws | not exercised
@@ -8230,6 +8249,7 @@ nature-mobile-low-dusk | cascade 1 draws | p50 0 p95 21 worst 26 total 6736
 nature-mobile-low-dusk | cascade 2 draws | not exercised
 nature-mobile-low-dusk | cascade 3 draws | not exercised
 nature-mobile-low-dusk | cascade bounds reduced | not exercised
+nature-mobile-low-dusk | cascade refit halves | not exercised
 nature-mobile-low-dusk | cascades drawn | p50 1 p95 2 worst 2 total 1507
 nature-mobile-low-dusk | cells drawn as proxies | not exercised
 nature-mobile-low-dusk | character map draws | not exercised
@@ -8661,6 +8681,7 @@ nature-moon-desktop-high-night | cascade 1 draws | p50 9 p95 12 worst 12 total 4
 nature-moon-desktop-high-night | cascade 2 draws | p50 0 p95 19 worst 23 total 3830
 nature-moon-desktop-high-night | cascade 3 draws | p50 0 p95 38 worst 43 total 3036
 nature-moon-desktop-high-night | cascade bounds reduced | not exercised
+nature-moon-desktop-high-night | cascade refit halves | not exercised
 nature-moon-desktop-high-night | cascades drawn | p50 3 p95 4 worst 4 total 1410
 nature-moon-desktop-high-night | cells drawn as proxies | not exercised
 nature-moon-desktop-high-night | character map draws | p50 11 p95 11 worst 11 total 5973
@@ -9092,6 +9113,7 @@ nature-moon-desktop-low-night | cascade 1 draws | p50 7 p95 11 worst 12 total 39
 nature-moon-desktop-low-night | cascade 2 draws | p50 9 p95 16 worst 17 total 3635
 nature-moon-desktop-low-night | cascade 3 draws | p50 0 p95 38 worst 41 total 3274
 nature-moon-desktop-low-night | cascade bounds reduced | not exercised
+nature-moon-desktop-low-night | cascade refit halves | not exercised
 nature-moon-desktop-low-night | cascades drawn | p50 3 p95 4 worst 4 total 1448
 nature-moon-desktop-low-night | cells drawn as proxies | not exercised
 nature-moon-desktop-low-night | character map draws | p50 11 p95 11 worst 11 total 5973
@@ -9523,6 +9545,7 @@ nature-moon-mobile-high-night | cascade 1 draws | p50 0 p95 24 worst 28 total 28
 nature-moon-mobile-high-night | cascade 2 draws | not exercised
 nature-moon-mobile-high-night | cascade 3 draws | not exercised
 nature-moon-mobile-high-night | cascade bounds reduced | not exercised
+nature-moon-mobile-high-night | cascade refit halves | not exercised
 nature-moon-mobile-high-night | cascades drawn | p50 1 p95 2 worst 2 total 684
 nature-moon-mobile-high-night | cells drawn as proxies | not exercised
 nature-moon-mobile-high-night | character map draws | not exercised
@@ -9954,6 +9977,7 @@ nature-moon-mobile-low-night | cascade 1 draws | p50 0 p95 23 worst 26 total 333
 nature-moon-mobile-low-night | cascade 2 draws | not exercised
 nature-moon-mobile-low-night | cascade 3 draws | not exercised
 nature-moon-mobile-low-night | cascade bounds reduced | not exercised
+nature-moon-mobile-low-night | cascade refit halves | not exercised
 nature-moon-mobile-low-night | cascades drawn | p50 1 p95 2 worst 2 total 727
 nature-moon-mobile-low-night | cells drawn as proxies | not exercised
 nature-moon-mobile-low-night | character map draws | not exercised

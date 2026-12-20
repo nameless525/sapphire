@@ -93,6 +93,10 @@
 //!   its fit or something in it changed, the same depth as drawing it; `held` holds a cached
 //!   cascade's fit too until the view has moved a 64th of its width. `turns` draws each on its turn
 //!   whatever it holds, as before, for the bench's before and the golden scenes from before that move.
+//! - `--shadow-refit whole|split`: how a held cascade takes a new fit (M6 S1b, `ShadowSettings::refit`), as
+//!   the tier says by default (`split` on both desktop tiers). `whole` draws its map again on the frame it
+//!   takes the fit, as before; `split` draws it over two frames into a second map while receivers read the
+//!   old one. The `cascade-refit` probe's arms.
 //! - `--light-latch off|<frames>`: the fewest frames between two steps of the quantized key light
 //!   the shadows take (M6 S1, `ShadowSettings::light_latch`), instead of the tier's, the tier's bound
 //!   in slope steps kept. `off` takes every step on its frame, as before the latch, for the

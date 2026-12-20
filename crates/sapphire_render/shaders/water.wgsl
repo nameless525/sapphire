@@ -330,6 +330,11 @@ override PLANAR_REFLECTIONS: bool = false;
 // `--water-look off`), the surface as it drew before.
 override WATER_LOOK: bool = true;
 
+// Whether the pipeline draws running water, a current and its falls (M6 H8d): every cooked body's does, and the sea's
+// grid, whose body never runs (its flow is 0, `Renderer::upload_sea`), compiles none of it, so the sea's pipelines
+// carry none of its code.
+override WATER_RUNS: bool = true;
+
 // A fall's sheet over its face (M6 H8b), with the look; off only for a measurement (M6 H8d; `WaterSettings::sheet`,
 // the sandbox's `--water-sheet off`), the falls drawn without it, their foam where they land as with it.
 override WATER_SHEET: bool = true;
@@ -1077,7 +1082,7 @@ fn water_caustics(
     let params = water_body.params;
     var bed = position.xz + dir.xz * (depth / max(abs(dir.y), 0.1));
     var shown = 1.0;
-    if water_body.flow.x > 0.0 {
+    if WATER_RUNS && water_body.flow.x > 0.0 {
         let ride = water_caustic_ride(frame.time.x, params.flow.y, running.x * params.flow.x, running.y);
         bed -= flow / max(length(flow), 1e-4) * ride.x;
         shown = ride.y;
@@ -1145,7 +1150,7 @@ fn water_slope(
 ) -> vec2<f32> {
     let params = water_body.params;
     var slope: vec2<f32>;
-    if water_body.flow.x > 0.0 {
+    if WATER_RUNS && water_body.flow.x > 0.0 {
         slope = water_ridden_ripples(in, uv_dx, uv_dy, running.x * params.flow.x * water_mid_river(info.shore), running.y, running.z);
         if WATER_LOOK {
             // From across and along the river to the world's X and Z (M6 H8a), by the way the current runs.
@@ -1312,7 +1317,7 @@ fn water_margin(in: WaterVaryings, dir: vec3<f32>, scene_point: vec3<f32>) -> Wa
     margin.surface.rest = in.rest + shift.xz;
     let info = water_info_at(margin.surface.world_position.xz);
     var along = shift.xz;
-    if water_body.flow.x > 0.0 {
+    if WATER_RUNS && water_body.flow.x > 0.0 {
         // A river's UV runs across it and along it.
         let way = info.flow / max(length(info.flow), 1e-4);
         along = vec2<f32>(dot(shift.xz, vec2<f32>(-way.y, way.x)), dot(shift.xz, way));
@@ -1508,7 +1513,7 @@ fn water_surface(in: WaterVaryings, pixel: WaterPixel, skip_under_sheet: bool) -
     }
 
     var running = vec3<f32>(0.0);
-    if water_body.flow.x > 0.0 {
+    if WATER_RUNS && water_body.flow.x > 0.0 {
         running = water_running(info, in.uv);
     }
     let moving = water_moving(running.x);
@@ -1523,7 +1528,7 @@ fn water_surface(in: WaterVaryings, pixel: WaterPixel, skip_under_sheet: bool) -
     let sun = frame.sun_radiance.rgb * mix(frame.shadow_tint.rgb, vec3<f32>(1.0), lit);
     // A fall's sheet (M6 H8b), first (M6 H8d): where it covers the face whole, the water under it isn't worked out.
     var sheet = WaterSheet(0.0, 0.0, 0.0);
-    if WATER_LOOK && WATER_SHEET && water_body.flow.y > 0.0 {
+    if WATER_LOOK && WATER_SHEET && WATER_RUNS && water_body.flow.y > 0.0 {
         sheet = water_fall_sheet(in.uv, running.x * params.flow.x, running.y, running.z, footprint);
     }
     var surface_color = vec4<f32>(0.0);
@@ -1558,7 +1563,7 @@ fn water_surface(in: WaterVaryings, pixel: WaterPixel, skip_under_sheet: bool) -
         if OCEAN_SHORE == 0u || !WATER_LOOK {
             foam = water_foam(params, info.shore) * moving;
         }
-        if water_body.flow.x > 0.0 {
+        if WATER_RUNS && water_body.flow.x > 0.0 {
             if WATER_LOOK {
                 let streaks = WATER_STREAK_PALE * water_streaks(in.uv, info.shore, running, footprint);
                 band = mix(band, params.foam.rgb, streaks);
@@ -1744,7 +1749,7 @@ fn fs_water_underside(in: WaterVaryings) -> @location(0) vec4<f32> {
     let dir = offset / distance;
     var running = vec3<f32>(0.0);
     var info: WaterInfo;
-    if water_body.flow.x > 0.0 {
+    if WATER_RUNS && water_body.flow.x > 0.0 {
         info = water_info_at(in.world_position.xz);
         running = water_running(info, in.uv);
     }

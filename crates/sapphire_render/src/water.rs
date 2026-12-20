@@ -133,7 +133,8 @@
 //!   ([`draws_no_bank`]): its shader compiler crashes on the bank's fragment code, so its surface draws
 //!   `fs_water_flat`, the surface without it. What a body's own colours, ripples and glint are is its material's: the
 //!   presets under `content/water/`. Since M6 H8d a pixel a fall's sheet covers whole works out the sheet alone, not
-//!   the water under it that the sheet hides (`fs_water`; WARP's `fs_water_flat` works out both), exact. A dev build's
+//!   the water under it that the sheet hides (`fs_water`; WARP's `fs_water_flat` works out both), and the sea's grid
+//!   compiles none of running water's code (`WATER_RUNS` off: the sea never runs); both exact. A dev build's
 //!   `--water-sheet off` ([`WaterSettings::sheet`], `WATER_SHEET`) draws the falls without their sheet, to price it.
 //! - **Counters** ([`WaterStats`], rule R9): bodies, draws, triangles, the screen pixels the drawn bodies'
 //!   bounds cover (an upper bound of what the water shades), the bytes of the info textures and meshes, the
@@ -206,6 +207,7 @@ mod override_constant {
     pub const CAUSTICS: &str = "WATER_CAUSTICS";
     pub const LOOK: &str = "WATER_LOOK";
     pub const SHEET: &str = "WATER_SHEET";
+    pub const RUNS: &str = "WATER_RUNS";
 }
 
 /// How many metres of the water's depth the refraction bends the bed by at the most (M6 W4; `water.wgsl`'s
@@ -234,9 +236,9 @@ pub(crate) fn refraction_size((width, height): (u32, u32)) -> (u32, u32) {
 /// fails to build.
 const SURFACE_CONSTANTS: usize = 15;
 
-/// How many the sea's grid takes: the surface's, then its own, the rings' squares a side (`OCEAN_CELLS`, M6 H1b)
-/// and its coast (`OCEAN_SHORE`, M6 H2).
-const GRID_CONSTANTS: usize = SURFACE_CONSTANTS + 2;
+/// How many the sea's grid takes: the surface's, then its own, the rings' squares a side (`OCEAN_CELLS`, M6 H1b),
+/// its coast (`OCEAN_SHORE`, M6 H2) and no running water (`WATER_RUNS` off, M6 H8d: the sea never runs).
+const GRID_CONSTANTS: usize = SURFACE_CONSTANTS + 3;
 
 /// Sets the override constant `name` in `constants`.
 fn set_constant(constants: &mut [(&'static str, f64)], name: &str, value: f64) {
@@ -532,13 +534,16 @@ impl WaterSettings {
     }
 
     /// The sea's grid pipelines' constants: the surface's, its waves none where the tier's sea lies flat and its
-    /// whitecaps where the tier breaks them (M6 H6), then the sea's own: the rings' squares a side, and its coast
-    /// (M6 H2): none, its foam line alone where it lies flat, or breakers and swash.
+    /// whitecaps where the tier breaks them (M6 H6), then the sea's own: the rings' squares a side, its coast
+    /// (M6 H2): none, its foam line alone where it lies flat, or breakers and swash; and no running water (M6 H8d):
+    /// the sea's body never runs (`Renderer::upload_sea` gives it no flow scale), so its pipelines compile none of a
+    /// current's or a fall's code, which drew nothing there.
     fn grid_constants(self, prepass: bool) -> [(&'static str, f64); GRID_CONSTANTS] {
         let flag = |on: bool| if on { 1.0 } else { 0.0 };
         let ocean: [(&'static str, f64); GRID_CONSTANTS - SURFACE_CONSTANTS] = [
             (override_constant::OCEAN_CELLS, f64::from(self.ocean.cells)),
             (override_constant::OCEAN_SHORE, f64::from(self.ocean.shore_code())),
+            (override_constant::RUNS, 0.0),
         ];
         let mut constants = [("", 0.0); GRID_CONSTANTS];
         constants[..SURFACE_CONSTANTS].copy_from_slice(&self.constants(prepass));
@@ -3267,6 +3272,7 @@ mod tests {
                 }
                 let of = |name| constant_of(&constants, name).expect(name);
                 assert_eq!(of("OCEAN_CELLS"), f64::from(water.ocean.cells), "{:?}", tier.id);
+                assert_eq!(of("WATER_RUNS"), 0.0, "the sea never runs (M6 H8d): {:?}", tier.id);
                 let summed = if water.ocean.waves { water.wave_count() } else { 0 };
                 assert_eq!(of("WATER_WAVES"), summed as f64, "{:?}", tier.id);
                 let OceanSettings { rings, cells, spacing, waves, shore } = water.ocean;
@@ -3291,18 +3297,21 @@ mod tests {
         assert_eq!(OceanSettings::default().reach(), 1024.0);
     }
 
-    /// Every tier draws a fall's sheet with the look, off only for a measurement (M6 H8d's `--water-sheet off`).
+    /// Every tier draws a fall's sheet with the look, off only for a measurement (M6 H8d's `--water-sheet off`); the
+    /// cooked bodies' pipelines leave running water on, by the shader's default, and the sea's grid alone turns it off.
     #[test]
-    fn every_tier_draws_the_sheet() {
+    fn every_tier_draws_the_sheet_and_the_sea_alone_compiles_no_running_water() {
         for tier in crate::quality::TierTable::shipped().tiers() {
             let water = tier.render_settings().water;
             assert!(water.sheet, "{:?}", tier.id);
             assert_eq!(constant_of(&water.constants(true), "WATER_SHEET"), Some(1.0), "{:?}", tier.id);
             assert_eq!(constant_of(&water.grid_constants(true), "WATER_SHEET"), Some(1.0), "{:?}", tier.id);
+            assert_eq!(constant_of(&water.constants(true), "WATER_RUNS"), None, "{:?}", tier.id);
         }
         let off = WaterSettings { sheet: false, ..WaterSettings::default() };
         assert_eq!(constant_of(&off.constants(true), "WATER_SHEET"), Some(0.0));
         let source = shaders::ShaderFile::Water.compiled_in();
+        assert!(source.contains("override WATER_RUNS: bool = true;"));
         assert!(source.contains("override WATER_SHEET: bool = true;"));
     }
 

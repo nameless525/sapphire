@@ -986,7 +986,12 @@ fn clearance_solves_less_often_on_lighter_tiers_and_further_away() {
     assert_eq!(high.interval_at(5.0), Some(2), "a fight's camera");
     assert_eq!(low.interval_at(2.0), Some(4));
     assert_eq!(mobile.interval_at(2.0), Some(8));
-    assert_eq!(mobile_low, mobile);
+    assert_eq!(
+        mobile_low,
+        ClearanceQuality { schedule: ClearanceSchedule::SplitChain, ..mobile },
+        "Mobile-Low splits the chain with the shirt's strands first (M6 J1c)"
+    );
+    assert_eq!(mobile.schedule, ClearanceSchedule::Even, "Mobile-High keeps the chain whole");
     assert_eq!(ClearanceQuality::FULL.interval_at(2.0), Some(1));
     assert_eq!(ClearanceQuality::FULL.interval_at(5.0), Some(1));
     let entries = SpringQuality::SHIPPED.map(|quality| quality.entry);

@@ -23,7 +23,7 @@ use sapphire_rhi::wgpu;
 
 use crate::LOG_TARGET;
 use crate::app::SandboxApp;
-use crate::options::{EffectFlags, OffscreenMode, Options};
+use crate::options::{EffectFlags, OffscreenMode, Options, SpringSchedule};
 #[cfg(feature = "dev")]
 use crate::stats::Stages;
 use game_combat::combat::{Combat, CombatOption};
@@ -911,7 +911,7 @@ pub(crate) fn set_motion_tier(scene: &mut Scene, tier: TierId, options: &Options
 /// `tier`'s springs as the options change them, or `None` where they don't: the clothes' clearance solved
 /// every `--spring-interval` ticks near the camera, close-ups too unless `--spring-close` gives a band to
 /// solve every frame in (M6 B9, J1), springs entering as `--spring-entry` says (M6 J1), and the clearance
-/// spreading a solve as `--spring-schedule` says (M6 J1b).
+/// spreading a solve as `--spring-schedule` says (M6 J1b, J1c).
 fn motion_quality(tier: TierId, options: &Options) -> Option<sapphire_stage::animate::SpringQuality> {
     if options.spring_interval.is_none()
         && options.spring_close.is_none()
@@ -931,7 +931,7 @@ fn motion_quality(tier: TierId, options: &Options) -> Option<sapphire_stage::ani
     if let Some(entry) = options.spring_entry {
         quality.entry = entry;
     }
-    if let Some(schedule) = options.spring_schedule {
+    if let Some(SpringSchedule::Is(schedule)) = options.spring_schedule {
         quality.clearance.schedule = schedule;
     }
     Some(quality)
@@ -999,6 +999,11 @@ mod tests {
             assert_eq!(back, shipped, "and nothing else");
             let split = quality(TierId::MobileLow, &["--spring-schedule", "split"]).unwrap();
             assert_eq!(split.clearance.schedule, ClearanceSchedule::SplitChain, "the chain over two ticks");
+            let phone = quality(TierId::MobileLow, &["--spring-schedule", "shipped"]).unwrap();
+            assert_eq!(phone, spring_quality(TierId::MobileLow), "Mobile-Low's own, the split, since M6 J1c");
+            assert_eq!(phone, split, "and nothing else");
+            let chain = quality(TierId::MobileLow, &["--spring-schedule", "chain"]).unwrap();
+            assert_eq!(chain.clearance, spring_quality(TierId::MobileHigh).clearance, "the chain whole");
         } else {
             let args: Vec<String> = ["sandbox"]
                 .iter()

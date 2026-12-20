@@ -427,6 +427,7 @@ mod tests {
             front: 1.0,
             shoulder_route: None,
             relief: Relief::default(),
+            before_window: None,
             previous_probes: Vec::new(),
         });
         (short, pose, strands)

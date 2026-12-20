@@ -88,7 +88,7 @@ Common options:
   --spring-interval <ticks> Ticks between the clothes' clearance solves, not the tier's
   --spring-close <meters>   Out to where the clothes' clearance solves every frame
   --spring-entry seed|chain|settle How springs enter: seeded, the chain solved, or settled
-  --spring-schedule shipped|j1|split The clearance's spread: shipped, J1's, or the chain over two ticks (dev)
+  --spring-schedule shipped|j1|chain|split The clearance's spread: the tier's, J1's, the phones' chain whole or split (dev)
   --spring-wind on|off      Whether hair and cloth lean into the wind field's air
   --light-latch off|<frames> The shadows' latch on the key light's steps, not the tier's
   --look-dev <scene>        Select a look-development scene
@@ -278,6 +278,15 @@ pub(crate) fn compute_threads_requested(args: &[String]) -> Result<Option<NonZer
 pub(crate) fn is_offscreen_flag(arg: &str) -> bool {
     let name = arg.split_once('=').map_or(arg, |(name, _)| name);
     name == CAPTURE_FLAG || name == BENCH_FLAG || name == OFFSCREEN_FLAG || name == CONTACT_SHEET_FLAG
+}
+
+/// `--spring-schedule`'s arms: how a fight's clothes' clearance spreads a solve (M6 J1b, J1c).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpringSchedule {
+    /// The tier's own.
+    Shipped,
+    /// This one, whatever the tier's.
+    Is(ClearanceSchedule),
 }
 
 /// What `--debug-draw` draws.
@@ -688,11 +697,13 @@ pub(crate) struct Options {
     /// settled by solving the clothes' clearance whole, as before J1, for J1's probe of the entry's frame.
     /// Presentation only. The tier's unless it says. Needs `--arena`.
     pub spring_entry: Option<SpringEntry>,
-    /// `--spring-schedule shipped|j1|split` (`dev` builds): how a fight's clothes' clearance spreads a solve
-    /// over its interval (`ClearanceSchedule`, M6 J1b): as every tier ships; as J1 did, to the bit, for
-    /// `fight-springs-worst`'s control; or with the phones' chain over the entry's tick and the next, for
-    /// `fight-springs-chain`'s look trade. Presentation only. Shipped unless it says. Needs `--arena`.
-    pub spring_schedule: Option<ClearanceSchedule>,
+    /// `--spring-schedule shipped|j1|chain|split` (`dev` builds): how a fight's clothes' clearance spreads a
+    /// solve over its interval (`ClearanceSchedule`, M6 J1b, J1c): as the tier ships; as J1 did, to the bit,
+    /// for `fight-springs-worst`'s control; with the phones' chain whole on the entry's tick (`Even`, every
+    /// tier's but Mobile-Low's); or over the entry's tick and the next with the shirt's strands first
+    /// (`SplitChain`, Mobile-Low's), for `fight-springs-chain`. Presentation only. Shipped unless it says.
+    /// Needs `--arena`.
+    pub spring_schedule: Option<SpringSchedule>,
     /// `--anim-levels on|off`: whether a fight's crowd is posed less often far off and not at all out of
     /// sight (M5 C1). On unless it says off. Needs `--arena`.
     pub anim_levels: Option<bool>,
@@ -2636,10 +2647,13 @@ impl Options {
                         ));
                     }
                     options.spring_schedule = Some(match value(name)?.as_str() {
-                        "shipped" => ClearanceSchedule::Even,
-                        "j1" => ClearanceSchedule::J1,
-                        "split" => ClearanceSchedule::SplitChain,
-                        other => return Err(format!("{name} expects shipped, j1 or split, got {other:?}")),
+                        "shipped" => SpringSchedule::Shipped,
+                        "j1" => SpringSchedule::Is(ClearanceSchedule::J1),
+                        "chain" => SpringSchedule::Is(ClearanceSchedule::Even),
+                        "split" => SpringSchedule::Is(ClearanceSchedule::SplitChain),
+                        other => {
+                            return Err(format!("{name} expects shipped, j1, chain or split, got {other:?}"));
+                        }
                     });
                 }
                 "--spring-floor" => {

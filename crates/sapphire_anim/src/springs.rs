@@ -278,18 +278,21 @@ pub enum SpringEntry {
 pub enum ClearanceSchedule {
     /// Each part weighed by what it was measured to cost, the strands taken apart from their neighbours,
     /// and an interval begun after a cut spread at a cut's costs, over as many ticks as hold each to the
-    /// interval's own heaviest and one strand more; on the phones the chain on the entry's tick, the
-    /// residual and the face's locks on the next. Every tier's.
+    /// interval's own heaviest and one strand more, the strands lying in taking its ticks one a tick
+    /// (M6 J1c); on the phones the chain on the entry's tick, the residual and the face's locks on the
+    /// next. Every tier's but Mobile-Low's.
     #[default]
     Even,
     /// J1's, to the bit: H5's weights, the strands in order, a cut's strands all on the interval's
     /// second tick, and the phones' chain on the entry's frame beside the interval's own first tick, whose
     /// strands' tick follows on the next frame. Only the probe's arm (`--spring-schedule j1`).
     J1,
-    /// [`Self::Even`] with the phones' chain spread over the entry's tick and the next: about half the
-    /// entry's frame on Mobile-Low, but a strand on the second tick lies as the animation put it on the
-    /// cut's drawn frame. A look trade for the maintainer, priced by `fight-springs-chain`'s arm
-    /// (`--spring-schedule split`); the same as [`Self::Even`] on a seeded tier.
+    /// [`Self::Even`] with the phones' chain spread over the entry's tick and the next with the shirt's
+    /// strands first (M6 J1c): the strands lying in take the two ticks in turn, and on the entry's tick the
+    /// entry's window turns out those that wait for the next, so none is drawn through the shirt on the
+    /// cut's frame, and each still solves across the cut on its own tick. About half the chain's entry
+    /// frame. Mobile-Low's; the same as [`Self::Even`] on a seeded tier. M6 J1b's split, with no window, drew
+    /// the hair through the heroine's shirt on the cut's frame (`cutin-phone`, 65,991 pixels).
     SplitChain,
 }
 
@@ -344,8 +347,13 @@ impl SpringQuality {
         cloth: ClothQuality::MOBILE_HIGH,
         entry: SpringEntry::Chain,
     };
-    /// Mobile-Low's: the phones' springs, with cloth at 1 iteration.
-    pub const MOBILE_LOW: Self = Self { cloth: ClothQuality::MOBILE_LOW, ..Self::MOBILE };
+    /// Mobile-Low's: the phones' springs, with cloth at 1 iteration and the chain a reset solves split over
+    /// its tick and the next with the shirt's strands first ([`ClearanceSchedule::SplitChain`], M6 J1c).
+    pub const MOBILE_LOW: Self = Self {
+        cloth: ClothQuality::MOBILE_LOW,
+        clearance: ClearanceQuality { schedule: ClearanceSchedule::SplitChain, ..ClearanceQuality::MOBILE },
+        ..Self::MOBILE
+    };
     /// Every setting that ships, for tests that must hold on each: Desktop-High, Desktop-Low, Mobile-High
     /// and Mobile-Low.
     pub const SHIPPED: [Self; 4] = [Self::DESKTOP_HIGH, Self::DESKTOP_LOW, Self::MOBILE, Self::MOBILE_LOW];

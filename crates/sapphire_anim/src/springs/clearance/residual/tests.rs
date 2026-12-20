@@ -109,6 +109,7 @@ fn full_apply_keeps_relief_across_frozen_lod_and_releases_at_fractional_time() {
         front: 1.0,
         shoulder_route: None,
         relief: Default::default(),
+        before_window: None,
         previous_probes: Vec::new(),
     }];
     let close = [Vec3::new(-0.07, -0.50, 0.013), Vec3::new(0.07, -0.50, 0.013), Vec3::new(0.0, -0.30, 0.013)];

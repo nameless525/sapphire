@@ -5004,6 +5004,53 @@
                 settles: ["S1b"],
                 seen: [(row: "cascade refit halves", arm: Some("split"), least: 1, at: Worst)],
             ),
+            // W4b: the sky's light every other frame on Desktop-High (`--sky-interval 1|2`, any build: the sky cube's
+            // face every `cube_interval` frames, `tiers.ron`'s `sky`), a look trade of a frame's lag in the sky's
+            // light, whose tier value stays 1 until this reads. Each face drawn is followed by the ambient pass's
+            // projection, prefilter and relight, so the saving is read in `gpu clustering and ao` (where the ambient
+            // pass's tail shows) and in `gpu frame`. On the batch's `nature-walk` by its exact arguments, its whole lap,
+            // and on the storm's walk (`sky-rate-storm`, `day-storm`'s `storm` arm), whose drifting deck keeps every
+            // face due. `Q_COUNTS=1` walks read `ambient dispatches` (W4b's count, Desktop-High, the walk's first 3,800
+            // frames by `--draw-every 7`: 7,059 over the 543 drawn at 1, each 13, and 4,891 at 2).
+            (
+                name: "sky-rate",
+                about: "the nature walk at dusk in the plan's rain, the sky cube's faces drawn every frame or every other",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high"],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "1", args: ["--sky-interval", "1"]),
+                    (name: "2", args: ["--sky-interval", "2"]),
+                ],
+                rows: ["gpu frame", "gpu clustering and ao", "gpu main", "ambient dispatches"],
+                settles: ["W4b"],
+                seen: [(row: "ambient dispatches", least: 1, at: Worst)],
+            ),
+            (
+                name: "sky-rate-storm",
+                about: "the nature walk's first half at dusk in the tool's storm, the sky cube's faces drawn every frame or every other",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "storm",
+                ],
+                tiers: ["desktop-high"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "1", args: ["--sky-interval", "1"]),
+                    (name: "2", args: ["--sky-interval", "2"]),
+                ],
+                rows: ["gpu frame", "gpu clustering and ao", "gpu main", "ambient dispatches", "storm deck"],
+                settles: ["W4b"],
+                seen: [
+                    (row: "ambient dispatches", least: 1, at: Worst),
+                    (row: "storm deck", least: 1),
+                ],
+            ),
         ],
     ),
 )

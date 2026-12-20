@@ -19,7 +19,8 @@ use sapphire_render::{
     LateFogVolumes, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth,
     MaterialDrive, MaterialRead, Msaa, OceanSettings, PostVariants, PrecipitationKinds,
     PrecipitationSettings, RainSurfaceSettings, RenderSettings, ResolveOutputs, ShadowSettings,
-    ShadowSwitches, SnowPressSettings, Supersample, TemporalUpscaler, Upscaler, WaterSettings, Weather, Wind,
+    ShadowSwitches, SkySettings, SnowPressSettings, Supersample, TemporalUpscaler, Upscaler, WaterSettings,
+    Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::ambience::AmbienceArm;
@@ -755,6 +756,10 @@ pub(crate) struct Options {
     /// with a full moon, which older scenes whose air or day would show one pin and the `aurora-night` probe
     /// prices them against. Not `dev`-gated, so a shipped golden can pin it.
     pub sky_optics: Option<bool>,
+    /// `--sky-interval <frames>`: the sky cube's face drawn every so many frames, 1 to 60 (M6 W4b,
+    /// `SkySettings::cube_interval`), in place of the tier's (1 on the desktops and Mobile-High, 2 on Mobile-Low):
+    /// the `sky-rate` probe's arms, 1 and 2 on Desktop-High. Not `dev`-gated, so a capture can pin it.
+    pub sky_interval: Option<u32>,
     /// `--moon-phase <0..1>`: the moon's phase in place of the day's (M6 V11, `Scene::set_moon_phase`), the share
     /// of its cycle from full: a quarter waning, a half new, three quarters waxing.
     pub moon_phase: Option<f32>,
@@ -2094,6 +2099,10 @@ impl Options {
                 clouds: self.cloud_shadows.unwrap_or(shadows.clouds),
                 ..shadows
             }),
+            sky: SkySettings {
+                cube_interval: self.sky_interval.unwrap_or(tier.sky.cube_interval),
+                ..tier.sky
+            },
             ..tier
         }
     }
@@ -2780,6 +2789,16 @@ impl Options {
                         other => return Err(format!("--wet-characters expects on or off, got {other:?}")),
                     };
                     options.wet_characters = Some(on);
+                }
+                "--sky-interval" => {
+                    let frames: u32 = number(&value("--sky-interval")?, "--sky-interval")?;
+                    if !(1..=SkySettings::MAX_CUBE_INTERVAL).contains(&frames) {
+                        return Err(format!(
+                            "--sky-interval expects 1 to {} frames between the sky cube's faces",
+                            SkySettings::MAX_CUBE_INTERVAL
+                        ));
+                    }
+                    options.sky_interval = Some(frames);
                 }
                 "--sky-optics" => {
                     options.sky_optics = Some(match value("--sky-optics")?.as_str() {
@@ -7133,6 +7152,26 @@ mod tests {
         for tier in [TierId::MobileHigh, TierId::MobileLow] {
             let shadows = table.get(tier).render_settings().shadows.expect("shadows");
             assert_eq!((shadows.character_shadow, shadows.received_maps), (false, 0), "{tier:?}");
+        }
+    }
+
+    /// M6 W4b's arm: the sky cube's rate, the tier's unless told, and moving nothing else.
+    #[test]
+    fn the_sky_cubes_rate_is_the_tiers_unless_told() {
+        let table = sapphire_render::quality::TierTable::shipped();
+        let high = table.get(TierId::DesktopHigh).render_settings();
+        let settings = |args: &[&str]| parse(args).unwrap().0.render_settings(high);
+        let plain = settings(&[]);
+        assert_eq!(plain.sky, high.sky, "the tier's");
+        assert_eq!(high.sky.cube_interval, 1);
+        let every_other = settings(&["--sky-interval", "2"]);
+        assert_eq!(
+            every_other,
+            RenderSettings { sky: SkySettings { cube_interval: 2, ..plain.sky }, ..plain }
+        );
+        assert_eq!(settings(&["--sky-interval=1"]), plain);
+        for wrong in ["0", "61", "two"] {
+            assert!(parse(&["--sky-interval", wrong]).is_err(), "{wrong}");
         }
     }
 

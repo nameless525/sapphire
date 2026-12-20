@@ -97,6 +97,8 @@
 //!   the tier says by default (`split` on both desktop tiers). `whole` draws its map again on the frame it
 //!   takes the fit, as before; `split` draws it over two frames into a second map while receivers read the
 //!   old one. The `cascade-refit` probe's arms.
+//! - `--sky-interval <frames>`: the sky cube's face drawn every so many frames, 1 to 60 (M6 W4b,
+//!   `SkySettings::cube_interval`), as the tier says by default: the `sky-rate` probes' arms.
 //! - `--light-latch off|<frames>`: the fewest frames between two steps of the quantized key light
 //!   the shadows take (M6 S1, `ShadowSettings::light_latch`), instead of the tier's, the tier's bound
 //!   in slope steps kept. `off` takes every step on its frame, as before the latch, for the

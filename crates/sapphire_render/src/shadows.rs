@@ -407,6 +407,8 @@ use crate::shadows::plan::{KeptCaster, SlotCaster};
 use crate::{FramePacket, RenderError};
 use plan::{RefitHalf, ShadowPlan, WindMargin};
 
+pub use clouds::DeckShadow;
+
 /// The most cascades a tier may have (spec §5.12: 4 on desktop, 2 on phones).
 pub const MAX_CASCADES: usize = 4;
 /// The most characters that draw a shadow map of their own in a frame, nearest the camera
@@ -491,6 +493,9 @@ pub(crate) mod override_constant {
     pub const SPOTS: &str = "SPOT_SHADOWS";
     /// Every receiver takes the storm deck's shadow (M6 V12, the `clouds` module).
     pub const CLOUDS: &str = "CLOUD_SHADOWS";
+    /// The receivers read the deck's body from the window baked about the camera (M6 Y4b,
+    /// [`DeckShadow::Baked`](super::DeckShadow::Baked)).
+    pub const DECK_MAP: &str = "CLOUD_DECK_MAP";
     /// Lookups classify against their cascade's bounds before filtering (M6 S3).
     pub const CLASSIFY: &str = "SHADOW_CLASSIFY";
 }
@@ -556,6 +561,10 @@ pub struct ShadowSettings {
     /// Off, the receivers compile as they were without it. A table without it casts none.
     #[serde(default)]
     pub clouds: bool,
+    /// How the receivers read the deck's body under `clouds` (M6 Y4b, the `clouds` module's "Baked"): hashed per
+    /// pixel, or from its window baked about the camera. A table without it hashes.
+    #[serde(default)]
+    pub deck: DeckShadow,
     /// Receivers classify each cascade lookup before filtering it (M6 S3; the module docs' "Classified
     /// receiving"): its taps read the map only where the casters under its footprint part around
     /// it, and every pixel is the tent's. It costs a bounds layer in the cascades'
@@ -698,6 +707,7 @@ impl Default for ShadowSettings {
             cache: CascadeCache::Turns,
             light_latch: LightLatch::OFF,
             clouds: false,
+            deck: DeckShadow::Hashed,
             classify: false,
             refit: CascadeRefit::Whole,
         }
@@ -752,6 +762,12 @@ impl ShadowSettings {
             return Err(("shadows.light_latch.steps", "must be within 1..=40 where it latches"));
         }
         Ok(())
+    }
+
+    /// The receivers read the storm deck's body from its window baked about the camera (M6 Y4b): a tier that casts
+    /// the deck's shadow and reads it [`DeckShadow::Baked`].
+    pub(crate) fn bakes_deck(&self) -> bool {
+        self.clouds && self.deck == DeckShadow::Baked
     }
 
     /// The spot lights that cast shadows (M5 L16): [`Self::spots`], at most [`MAX_SPOT_SHADOWS`].
@@ -868,7 +884,8 @@ impl ShadowSettings {
         self.casting_clouds(false, switches)
     }
 
-    /// [`Self::constants`], with `CLOUD_SHADOWS` on where `clouds` and the tier casts them.
+    /// [`Self::constants`], with `CLOUD_SHADOWS` on where `clouds` and the tier casts them, and `CLOUD_DECK_MAP` on
+    /// where the tier reads the deck baked (M6 Y4b; a tier's constant, which reads nothing until `CLOUD_SHADOWS`).
     pub(crate) fn casting_clouds(&self, clouds: bool, switches: &ShadowSwitches) -> ReceiverConstants {
         let mut constants = vec![
             (override_constant::SHADOWS, 1.0),
@@ -876,6 +893,9 @@ impl ShadowSettings {
             (override_constant::SPOTS, if self.spot_count() > 0 { 1.0 } else { 0.0 }),
             (override_constant::CLOUDS, if clouds && self.clouds { 1.0 } else { 0.0 }),
         ];
+        if self.bakes_deck() {
+            constants.push((override_constant::DECK_MAP, 1.0));
+        }
         if self.classify {
             constants.push((override_constant::CLASSIFY, 1.0));
         }
@@ -969,6 +989,9 @@ pub struct ShadowStats {
     /// The storm deck cast its shadow on the world this frame (M6 V12, [`ShadowSettings::clouds`]):
     /// the tier takes it and the frame has a deck.
     pub clouds: bool,
+    /// The deck's body's texels baked this frame as its window took them in (M6 Y4b, [`ShadowSettings::deck`]): the
+    /// whole window, 4,096, on its first frame, then a row or a column of 64 as it steps.
+    pub deck_texels_baked: u32,
 }
 
 /// One cascade as receivers read it (WGSL `ShadowCascade`).
@@ -1049,11 +1072,31 @@ pub(crate) struct ShadowUniforms {
     /// origin, in tiles; z its cover; w how much of the key light its thickest parts take, 0 with no
     /// deck. Set by [`Shadows::cover`].
     pub clouds: [f32; 4],
+    /// The deck's body baked about the camera (M6 Y4b, [`clouds::DeckMap::follow`]), where the tier reads it so:
+    /// xy the window's first texel on the lattice, z 1 where it holds the body, 0 where the receivers hash.
+    pub deck_window: [u32; 4],
+    /// The window's texels ([`clouds::DeckMap`]).
+    pub deck_body: [[u32; 4]; clouds::MAP_WORDS],
 }
 
 impl Default for ShadowUniforms {
     fn default() -> Self {
         Self::zeroed()
+    }
+}
+
+impl ShadowUniforms {
+    /// Where [`Self::clouds`] starts, in bytes.
+    const CLOUDS: usize = std::mem::offset_of!(Self, clouds);
+    /// Where [`Self::deck_body`] starts, in bytes: the bytes before it are all a tier that hashes the deck reads.
+    const DECK_BODY: usize = std::mem::offset_of!(Self, deck_body);
+
+    /// The bytes a frame stages (M6 Y4b, review r1): the whole where the tier reads the deck `baked`, else only
+    /// those before the window's texels, which nothing reads. The buffer keeps the whole size and layout, so the
+    /// pipelines are the same either way, and its texels stay as the device zeroed them.
+    fn staged(&self, baked: bool) -> &[u8] {
+        let bytes = bytemuck::bytes_of(self);
+        if baked { bytes } else { &bytes[..Self::DECK_BODY] }
     }
 }
 
@@ -1148,6 +1191,8 @@ pub(crate) struct Shadows {
     face_entries: Option<wgpu::BindGroup>,
     /// The cascades' bounds passes' groups (M6 S3), where receivers classify.
     bounds_groups: Option<BoundsGroups>,
+    /// The deck's body baked about the camera (M6 Y4b), where the tier reads it so.
+    deck_map: Option<clouds::DeckMap>,
     /// Character entries the face pass writes this frame; 0 skips it.
     entries: u32,
     /// A face or an eye draws this frame: only they read what the face pass writes.
@@ -1172,6 +1217,8 @@ struct ShadowBuilder {
     face_layout: wgpu::PipelineLayout,
     clear_layout: Option<wgpu::PipelineLayout>,
     clouds: bool,
+    /// The face pass reads the deck's body baked, as the receivers do (M6 Y4b, `CLOUD_DECK_MAP`).
+    deck_map: bool,
     /// The cascades' squares' and bounds' (M6 S3), where receivers classify.
     bounds_layouts: Option<[wgpu::PipelineLayout; 2]>,
     builds: PipelineBuilds,
@@ -1204,6 +1251,7 @@ impl ShadowBuilder {
         let constants = [
             (override_constant::SHADOWS, 1.0),
             (override_constant::CLOUDS, if self.clouds { 1.0 } else { 0.0 }),
+            (override_constant::DECK_MAP, if self.deck_map { 1.0 } else { 0.0 }),
         ];
         self.builds.compute(
             device,
@@ -1445,8 +1493,10 @@ impl Shadows {
                 // Until a load declares a deck (M6 V12, `Self::cast_clouds`), but for a tier change's renderer for
                 // one that cast it.
                 clouds: clouds && settings.as_ref().is_some_and(|settings| settings.clouds),
+                deck_map: settings.is_some_and(|settings| settings.bakes_deck()),
                 builds: builds.clone(),
             },
+            deck_map: settings.filter(ShadowSettings::bakes_deck).map(|_| clouds::DeckMap::new()),
             face_layouts,
             face_maps,
             face_entries: None,
@@ -1838,6 +1888,18 @@ impl Shadows {
         let clouds = clouds::uniform(storm, drift, light, settings.clouds && self.builder.clouds);
         self.plan.uniforms.clouds = clouds;
         self.plan.stats.clouds = self.plan.active && clouds[3] > 0.0;
+        // The deck's body baked about the deck's place under the camera, as the receivers find it along the
+        // latched light (M6 Y4b).
+        self.plan.stats.deck_texels_baked = 0;
+        if let Some(map) = &mut self.deck_map
+            && self.plan.stats.clouds
+        {
+            let camera = Vec3::from_slice(&self.plan.uniforms.camera[..3]);
+            let (window, baked) = map.follow(clouds::place(camera, latched, clouds));
+            self.plan.uniforms.deck_window = window;
+            self.plan.uniforms.deck_body = *map.words();
+            self.plan.stats.deck_texels_baked = baked;
+        }
     }
 
     /// Counters from the last frame with a view, and the bytes the shadows hold.
@@ -1872,10 +1934,15 @@ impl Shadows {
         if self.settings.is_none() || !self.plan.active {
             return;
         }
-        buffer::stage(belt, encoder, &self.uniforms, 0, bytemuck::bytes_of(&self.plan.uniforms));
+        let bakes = self.settings.is_some_and(|settings| settings.bakes_deck());
+        buffer::stage(belt, encoder, &self.uniforms, 0, self.plan.uniforms.staged(bakes));
         if self.casts_on_tier() {
-            let inset = ShadowUniforms { clouds: [0.0; 4], ..self.plan.uniforms };
-            buffer::stage(belt, encoder, &self.inset_uniforms, 0, bytemuck::bytes_of(&inset));
+            // The insets cast no deck (`clouds` zero), so they never read its window: the bytes before the deck's
+            // term, then the term zeroed; the window stays as the device zeroed it.
+            let before = &bytemuck::bytes_of(&self.plan.uniforms)[..ShadowUniforms::CLOUDS];
+            buffer::stage(belt, encoder, &self.inset_uniforms, 0, before);
+            let clouds = ShadowUniforms::CLOUDS as u64;
+            buffer::stage(belt, encoder, &self.inset_uniforms, clouds, bytemuck::bytes_of(&[0.0_f32; 4]));
         }
         let cascades = self.plan.drawn.iter().enumerate().filter_map(|(index, fit)| Some((index, (*fit)?)));
         let maps = self.plan.maps.iter().enumerate().map(|(index, fit)| (MAX_CASCADES + index, *fit));
@@ -2634,6 +2701,40 @@ mod tests {
             casting.casting_clouds(true, &ShadowSwitches::SHIPPING)[..3],
             casting.constants(&ShadowSwitches::SHIPPING)[..3],
             "the rest as they were"
+        );
+    }
+
+    /// A tier that reads the deck baked (M6 Y4b) builds its receivers with `CLOUD_DECK_MAP` from the start, a tier's
+    /// constant beside `CLOUD_SHADOWS`; a tier that hashes, or casts no cloud shadows, builds them as before it.
+    #[test]
+    fn a_baked_deck_is_a_tiers_constant() {
+        let deck_map = (override_constant::DECK_MAP, 1.0);
+        let baked = ShadowSettings { clouds: true, deck: DeckShadow::Baked, ..ShadowSettings::default() };
+        assert!(baked.bakes_deck());
+        for clouds in [false, true] {
+            assert!(baked.casting_clouds(clouds, &ShadowSwitches::SHIPPING).contains(&deck_map), "{clouds}");
+        }
+        let hashed = ShadowSettings { deck: DeckShadow::Hashed, ..baked };
+        let without = ShadowSettings { clouds: false, ..baked };
+        for settings in [hashed, without] {
+            assert!(!settings.bakes_deck());
+            let constants = settings.casting_clouds(true, &ShadowSwitches::SHIPPING);
+            assert!(constants.iter().all(|(name, _)| *name != override_constant::DECK_MAP), "{settings:?}");
+        }
+        assert_eq!(ShadowSettings::default().deck, DeckShadow::Hashed, "a table without it hashes");
+    }
+
+    /// A frame stages the window's texels only where the tier reads the deck baked (M6 Y4b, review r1): a tier that
+    /// hashes stages the 3,328 bytes before them (3,312 before Y4b) of the buffer's 11,520.
+    #[test]
+    fn only_a_baking_tier_stages_the_decks_texels() {
+        let uniforms = ShadowUniforms::default();
+        assert_eq!(uniforms.staged(true).len(), size_of::<ShadowUniforms>());
+        assert_eq!(uniforms.staged(false).len(), 3_328);
+        assert_eq!(
+            ShadowUniforms::CLOUDS + 32,
+            ShadowUniforms::DECK_BODY,
+            "the deck's term, then its window"
         );
     }
 

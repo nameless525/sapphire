@@ -392,6 +392,9 @@ pub(crate) struct Counted {
     pub sky_pipelines: u32,
     /// 1 on a frame whose receivers took the storm deck's shadow (M6 V12, `ShadowStats::clouds`).
     pub cloud_shadows: u32,
+    /// The storm deck's body's texels baked on the CPU this frame (M6 Y4b, `ShadowStats::deck_texels_baked`): 4,096
+    /// as its window first takes the camera, then a row or a column of 64 as it steps; 0 where the tier hashes.
+    pub deck_texels_baked: u32,
     /// 1 on a frame whose light shafts streamed through the storm deck's gaps (M6 V16, `PostStats::cloud_shafts`),
     /// and the shafts' pipelines built reading them (`PostStats::cloud_shaft_pipelines`: 1 on a tier with shafts and
     /// cloud shadows).
@@ -829,6 +832,7 @@ impl Counted {
             storm_cells: render.sky.storm_cells,
             sky_pipelines: render.sky.pipelines,
             cloud_shadows: u32::from(render.shadows.clouds),
+            deck_texels_baked: render.shadows.deck_texels_baked,
             cloud_shafts: u32::from(render.post.cloud_shafts),
             cloud_shaft_pipelines: render.post.cloud_shaft_pipelines,
             wet_ring_layers: render.rain_surfaces.rings,
@@ -1130,7 +1134,7 @@ const GROUPS: [&str; 26] = [
 /// zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's
 /// terrain's (M6 W13a) with its light lists (M6 W13d), the fog's volumes (M6 V2), eye adaptation's (M6 V4), the
 /// footprints (M6 V7), the glare's (M6 V15) and froxel fog's (M6 V14a).
-pub(crate) static COUNT_ROWS: [CountRow; 427] = [
+pub(crate) static COUNT_ROWS: [CountRow; 428] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1549,6 +1553,9 @@ pub(crate) static COUNT_ROWS: [CountRow; 427] = [
     // The storm deck's shadow on the world (M6 V12): the frames whose receivers took it, which the `cloud-shadows`
     // probe reads.
     row(SKY, "cloud shadows", |c| u64::from(c.cloud_shadows)),
+    // The deck's body baked about the camera (M6 Y4b): its texels baked on the CPU a frame, which the `deck-shadow`
+    // probe's baked arm reads.
+    row(SKY, "cloud deck texels baked", |c| u64::from(c.deck_texels_baked)),
     // Light shafts through the deck's gaps (M6 V16): the frames whose shafts streamed through them, and the shafts'
     // pipelines built reading them (1, with the renderer), which the `cloud-shafts` probe reads.
     row(SKY, "cloud shafts", |c| u64::from(c.cloud_shafts)),

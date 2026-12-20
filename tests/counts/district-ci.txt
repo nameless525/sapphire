@@ -70,6 +70,7 @@ desktop-high-dusk | characters thinned | p50 57 p95 60 worst 60 total 30319
 desktop-high-dusk | clearance parts solved | not exercised
 desktop-high-dusk | clearance solves | not exercised
 desktop-high-dusk | clearance whole solves | not exercised
+desktop-high-dusk | cloud deck texels baked | not exercised
 desktop-high-dusk | cloud shadows | not exercised
 desktop-high-dusk | cloud shaft pipelines | p50 1 p95 1 worst 1 total 532
 desktop-high-dusk | cloud shafts | not exercised
@@ -502,6 +503,7 @@ desktop-high-night | characters thinned | p50 57 p95 60 worst 60 total 30535
 desktop-high-night | clearance parts solved | not exercised
 desktop-high-night | clearance solves | not exercised
 desktop-high-night | clearance whole solves | not exercised
+desktop-high-night | cloud deck texels baked | not exercised
 desktop-high-night | cloud shadows | not exercised
 desktop-high-night | cloud shaft pipelines | p50 1 p95 1 worst 1 total 532
 desktop-high-night | cloud shafts | not exercised
@@ -934,6 +936,7 @@ desktop-low-dusk | characters thinned | p50 59 p95 60 worst 60 total 31016
 desktop-low-dusk | clearance parts solved | not exercised
 desktop-low-dusk | clearance solves | not exercised
 desktop-low-dusk | clearance whole solves | not exercised
+desktop-low-dusk | cloud deck texels baked | not exercised
 desktop-low-dusk | cloud shadows | not exercised
 desktop-low-dusk | cloud shaft pipelines | p50 1 p95 1 worst 1 total 532
 desktop-low-dusk | cloud shafts | not exercised
@@ -1366,6 +1369,7 @@ desktop-low-night | characters thinned | p50 59 p95 60 worst 60 total 31160
 desktop-low-night | clearance parts solved | not exercised
 desktop-low-night | clearance solves | not exercised
 desktop-low-night | clearance whole solves | not exercised
+desktop-low-night | cloud deck texels baked | not exercised
 desktop-low-night | cloud shadows | not exercised
 desktop-low-night | cloud shaft pipelines | p50 1 p95 1 worst 1 total 532
 desktop-low-night | cloud shafts | not exercised
@@ -1798,6 +1802,7 @@ exit-desktop-high-day | characters thinned | not exercised
 exit-desktop-high-day | clearance parts solved | not exercised
 exit-desktop-high-day | clearance solves | not exercised
 exit-desktop-high-day | clearance whole solves | not exercised
+exit-desktop-high-day | cloud deck texels baked | not exercised
 exit-desktop-high-day | cloud shadows | p50 0 p95 1 worst 1 total 257
 exit-desktop-high-day | cloud shaft pipelines | p50 1 p95 1 worst 1 total 1000
 exit-desktop-high-day | cloud shafts | not exercised
@@ -2230,6 +2235,7 @@ exit-mobile-low-day | characters thinned | not exercised
 exit-mobile-low-day | clearance parts solved | not exercised
 exit-mobile-low-day | clearance solves | not exercised
 exit-mobile-low-day | clearance whole solves | not exercised
+exit-mobile-low-day | cloud deck texels baked | not exercised
 exit-mobile-low-day | cloud shadows | not exercised
 exit-mobile-low-day | cloud shaft pipelines | not exercised
 exit-mobile-low-day | cloud shafts | not exercised
@@ -2662,6 +2668,7 @@ fight-effects-heavy-desktop-high-noon | characters thinned | p50 60 p95 69 worst
 fight-effects-heavy-desktop-high-noon | clearance parts solved | p50 0 p95 12 worst 23 total 1327
 fight-effects-heavy-desktop-high-noon | clearance solves | p50 0 p95 1 worst 1 total 108
 fight-effects-heavy-desktop-high-noon | clearance whole solves | p50 0 p95 0 worst 1 total 8
+fight-effects-heavy-desktop-high-noon | cloud deck texels baked | not exercised
 fight-effects-heavy-desktop-high-noon | cloud shadows | not exercised
 fight-effects-heavy-desktop-high-noon | cloud shaft pipelines | p50 1 p95 1 worst 1 total 229
 fight-effects-heavy-desktop-high-noon | cloud shafts | not exercised
@@ -3086,6 +3093,7 @@ fight-effects-heavy-mobile-low-noon | characters thinned | p50 30 p95 42 worst 4
 fight-effects-heavy-mobile-low-noon | clearance parts solved | p50 0 p95 15 worst 15 total 623
 fight-effects-heavy-mobile-low-noon | clearance solves | p50 0 p95 1 worst 1 total 106
 fight-effects-heavy-mobile-low-noon | clearance whole solves | not exercised
+fight-effects-heavy-mobile-low-noon | cloud deck texels baked | not exercised
 fight-effects-heavy-mobile-low-noon | cloud shadows | not exercised
 fight-effects-heavy-mobile-low-noon | cloud shaft pipelines | not exercised
 fight-effects-heavy-mobile-low-noon | cloud shafts | not exercised
@@ -3510,6 +3518,7 @@ mobile-high-dusk | characters thinned | p50 30 p95 30 worst 30 total 15559
 mobile-high-dusk | clearance parts solved | not exercised
 mobile-high-dusk | clearance solves | not exercised
 mobile-high-dusk | clearance whole solves | not exercised
+mobile-high-dusk | cloud deck texels baked | not exercised
 mobile-high-dusk | cloud shadows | not exercised
 mobile-high-dusk | cloud shaft pipelines | p50 1 p95 1 worst 1 total 532
 mobile-high-dusk | cloud shafts | not exercised
@@ -3942,6 +3951,7 @@ mobile-high-night | characters thinned | p50 30 p95 30 worst 30 total 15652
 mobile-high-night | clearance parts solved | not exercised
 mobile-high-night | clearance solves | not exercised
 mobile-high-night | clearance whole solves | not exercised
+mobile-high-night | cloud deck texels baked | not exercised
 mobile-high-night | cloud shadows | not exercised
 mobile-high-night | cloud shaft pipelines | p50 1 p95 1 worst 1 total 532
 mobile-high-night | cloud shafts | not exercised
@@ -4374,6 +4384,7 @@ mobile-low-dusk | characters thinned | p50 30 p95 30 worst 30 total 15544
 mobile-low-dusk | clearance parts solved | not exercised
 mobile-low-dusk | clearance solves | not exercised
 mobile-low-dusk | clearance whole solves | not exercised
+mobile-low-dusk | cloud deck texels baked | not exercised
 mobile-low-dusk | cloud shadows | not exercised
 mobile-low-dusk | cloud shaft pipelines | not exercised
 mobile-low-dusk | cloud shafts | not exercised
@@ -4806,6 +4817,7 @@ mobile-low-night | characters thinned | p50 30 p95 30 worst 30 total 15637
 mobile-low-night | clearance parts solved | not exercised
 mobile-low-night | clearance solves | not exercised
 mobile-low-night | clearance whole solves | not exercised
+mobile-low-night | cloud deck texels baked | not exercised
 mobile-low-night | cloud shadows | not exercised
 mobile-low-night | cloud shaft pipelines | not exercised
 mobile-low-night | cloud shafts | not exercised
@@ -5238,6 +5250,7 @@ nature-all-desktop-high-dusk | characters thinned | not exercised
 nature-all-desktop-high-dusk | clearance parts solved | not exercised
 nature-all-desktop-high-dusk | clearance solves | not exercised
 nature-all-desktop-high-dusk | clearance whole solves | not exercised
+nature-all-desktop-high-dusk | cloud deck texels baked | not exercised
 nature-all-desktop-high-dusk | cloud shadows | not exercised
 nature-all-desktop-high-dusk | cloud shaft pipelines | p50 1 p95 1 worst 1 total 1200
 nature-all-desktop-high-dusk | cloud shafts | not exercised
@@ -5670,6 +5683,7 @@ nature-all-desktop-low-dusk | characters thinned | not exercised
 nature-all-desktop-low-dusk | clearance parts solved | not exercised
 nature-all-desktop-low-dusk | clearance solves | not exercised
 nature-all-desktop-low-dusk | clearance whole solves | not exercised
+nature-all-desktop-low-dusk | cloud deck texels baked | not exercised
 nature-all-desktop-low-dusk | cloud shadows | not exercised
 nature-all-desktop-low-dusk | cloud shaft pipelines | p50 1 p95 1 worst 1 total 1200
 nature-all-desktop-low-dusk | cloud shafts | not exercised
@@ -6102,6 +6116,7 @@ nature-all-mobile-high-dusk | characters thinned | not exercised
 nature-all-mobile-high-dusk | clearance parts solved | not exercised
 nature-all-mobile-high-dusk | clearance solves | not exercised
 nature-all-mobile-high-dusk | clearance whole solves | not exercised
+nature-all-mobile-high-dusk | cloud deck texels baked | not exercised
 nature-all-mobile-high-dusk | cloud shadows | not exercised
 nature-all-mobile-high-dusk | cloud shaft pipelines | p50 1 p95 1 worst 1 total 1200
 nature-all-mobile-high-dusk | cloud shafts | not exercised
@@ -6534,6 +6549,7 @@ nature-all-mobile-low-dusk | characters thinned | not exercised
 nature-all-mobile-low-dusk | clearance parts solved | not exercised
 nature-all-mobile-low-dusk | clearance solves | not exercised
 nature-all-mobile-low-dusk | clearance whole solves | not exercised
+nature-all-mobile-low-dusk | cloud deck texels baked | not exercised
 nature-all-mobile-low-dusk | cloud shadows | not exercised
 nature-all-mobile-low-dusk | cloud shaft pipelines | not exercised
 nature-all-mobile-low-dusk | cloud shafts | not exercised
@@ -6966,6 +6982,7 @@ nature-desktop-high-dusk | characters thinned | not exercised
 nature-desktop-high-dusk | clearance parts solved | not exercised
 nature-desktop-high-dusk | clearance solves | not exercised
 nature-desktop-high-dusk | clearance whole solves | not exercised
+nature-desktop-high-dusk | cloud deck texels baked | not exercised
 nature-desktop-high-dusk | cloud shadows | not exercised
 nature-desktop-high-dusk | cloud shaft pipelines | p50 1 p95 1 worst 1 total 1140
 nature-desktop-high-dusk | cloud shafts | not exercised
@@ -7398,6 +7415,7 @@ nature-desktop-low-dusk | characters thinned | not exercised
 nature-desktop-low-dusk | clearance parts solved | not exercised
 nature-desktop-low-dusk | clearance solves | not exercised
 nature-desktop-low-dusk | clearance whole solves | not exercised
+nature-desktop-low-dusk | cloud deck texels baked | not exercised
 nature-desktop-low-dusk | cloud shadows | not exercised
 nature-desktop-low-dusk | cloud shaft pipelines | p50 1 p95 1 worst 1 total 1140
 nature-desktop-low-dusk | cloud shafts | not exercised
@@ -7830,6 +7848,7 @@ nature-mobile-high-dusk | characters thinned | not exercised
 nature-mobile-high-dusk | clearance parts solved | not exercised
 nature-mobile-high-dusk | clearance solves | not exercised
 nature-mobile-high-dusk | clearance whole solves | not exercised
+nature-mobile-high-dusk | cloud deck texels baked | not exercised
 nature-mobile-high-dusk | cloud shadows | not exercised
 nature-mobile-high-dusk | cloud shaft pipelines | p50 1 p95 1 worst 1 total 1140
 nature-mobile-high-dusk | cloud shafts | not exercised
@@ -8262,6 +8281,7 @@ nature-mobile-low-dusk | characters thinned | not exercised
 nature-mobile-low-dusk | clearance parts solved | not exercised
 nature-mobile-low-dusk | clearance solves | not exercised
 nature-mobile-low-dusk | clearance whole solves | not exercised
+nature-mobile-low-dusk | cloud deck texels baked | not exercised
 nature-mobile-low-dusk | cloud shadows | not exercised
 nature-mobile-low-dusk | cloud shaft pipelines | not exercised
 nature-mobile-low-dusk | cloud shafts | not exercised
@@ -8694,6 +8714,7 @@ nature-moon-desktop-high-night | characters thinned | not exercised
 nature-moon-desktop-high-night | clearance parts solved | not exercised
 nature-moon-desktop-high-night | clearance solves | not exercised
 nature-moon-desktop-high-night | clearance whole solves | not exercised
+nature-moon-desktop-high-night | cloud deck texels baked | not exercised
 nature-moon-desktop-high-night | cloud shadows | p50 1 p95 1 worst 1 total 543
 nature-moon-desktop-high-night | cloud shaft pipelines | p50 1 p95 1 worst 1 total 543
 nature-moon-desktop-high-night | cloud shafts | p50 1 p95 1 worst 1 total 543
@@ -9126,6 +9147,7 @@ nature-moon-desktop-low-night | characters thinned | not exercised
 nature-moon-desktop-low-night | clearance parts solved | not exercised
 nature-moon-desktop-low-night | clearance solves | not exercised
 nature-moon-desktop-low-night | clearance whole solves | not exercised
+nature-moon-desktop-low-night | cloud deck texels baked | not exercised
 nature-moon-desktop-low-night | cloud shadows | p50 1 p95 1 worst 1 total 543
 nature-moon-desktop-low-night | cloud shaft pipelines | p50 1 p95 1 worst 1 total 543
 nature-moon-desktop-low-night | cloud shafts | p50 1 p95 1 worst 1 total 543
@@ -9558,6 +9580,7 @@ nature-moon-mobile-high-night | characters thinned | not exercised
 nature-moon-mobile-high-night | clearance parts solved | not exercised
 nature-moon-mobile-high-night | clearance solves | not exercised
 nature-moon-mobile-high-night | clearance whole solves | not exercised
+nature-moon-mobile-high-night | cloud deck texels baked | not exercised
 nature-moon-mobile-high-night | cloud shadows | p50 1 p95 1 worst 1 total 543
 nature-moon-mobile-high-night | cloud shaft pipelines | p50 1 p95 1 worst 1 total 543
 nature-moon-mobile-high-night | cloud shafts | p50 1 p95 1 worst 1 total 543
@@ -9990,6 +10013,7 @@ nature-moon-mobile-low-night | characters thinned | not exercised
 nature-moon-mobile-low-night | clearance parts solved | not exercised
 nature-moon-mobile-low-night | clearance solves | not exercised
 nature-moon-mobile-low-night | clearance whole solves | not exercised
+nature-moon-mobile-low-night | cloud deck texels baked | not exercised
 nature-moon-mobile-low-night | cloud shadows | not exercised
 nature-moon-mobile-low-night | cloud shaft pipelines | not exercised
 nature-moon-mobile-low-night | cloud shafts | not exercised

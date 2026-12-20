@@ -1393,6 +1393,12 @@ struct ShadowUniforms {
     // world's origin, in tiles (0 to 1: its drift and its base's shift along the key light); z the
     // deck's cover; w how much of the key light its thickest parts take, 0 with no deck.
     clouds: vec4<f32>,
+    // The deck's body baked about the camera (M6 Y4b, `cloud_body_baked` below), where the tier reads it so: xy the
+    // window's first texel on the lattice, z 1 where it holds the body (0: none, and the receivers hash), w 0.
+    deck_window: vec4<u32>,
+    // Its texels, two to a word as unorm16 (the even one low), texel (x, y) of the lattice in slot
+    // (x % CLOUD_MAP_SIDE, y % CLOUD_MAP_SIDE), slots row by row.
+    deck_body: array<vec4<u32>, CLOUD_MAP_WORDS>,
 }
 
 @group(0) @binding(4) var<uniform> shadows: ShadowUniforms;
@@ -1869,9 +1875,53 @@ fn shadow_visibility(position: vec3<f32>, normal: vec3<f32>) -> f32 {
 fn cloud_shadow(position: vec3<f32>) -> f32 {
     var light = 1.0;
     if CLOUD_SHADOWS && shadows.clouds.w > 0.0 {
-        light = deck_shadow(position, shadows.light_z.xyz, shadows.clouds);
+        if CLOUD_DECK_MAP {
+            let at = deck_place(position, shadows.light_z.xyz, shadows.clouds);
+            light = deck_light(cloud_body_baked(at), shadows.clouds);
+        } else {
+            light = deck_shadow(position, shadows.light_z.xyz, shadows.clouds);
+        }
     }
     return light;
+}
+
+// The receivers read the deck's body from the window baked about the camera (M6 Y4b, `ShadowSettings::deck`;
+// `sapphire_render::shadows::clouds`'s "Baked"): four of its texels a pixel in place of hashing eight lattice
+// points. Off, `cloud_shadow` hashes and draws as it did.
+override CLOUD_DECK_MAP: bool = false;
+// The window's lattice, texels across a tile of the deck's noise (`clouds::MAP_LATTICE`, 4.7 m each), its side in
+// them (`clouds::MAP_SIDE`, 300 m) and its words of four (`clouds::MAP_WORDS`, two texels a `u32`).
+const CLOUD_MAP_LATTICE: u32 = 512u;
+const CLOUD_MAP_SIDE: u32 = 64u;
+const CLOUD_MAP_WORDS: u32 = 512u;
+
+// The deck's body at `at` (0 to 1 across the tile): read between the window's four texels about it, whose middles
+// hold the body's sum, then stretched as `cloud_body` stretches the hashed sum; hashed where the four aren't all in
+// the window, or with no window. One exit (WARP's compiler).
+fn cloud_body_baked(at: vec2<f32>) -> f32 {
+    let p = at * f32(CLOUD_MAP_LATTICE) - 0.5;
+    let corner = floor(p);
+    let t = p - corner;
+    let cell = vec2<u32>(vec2<i32>(corner) + i32(CLOUD_MAP_LATTICE)) % CLOUD_MAP_LATTICE;
+    let inside = (cell + CLOUD_MAP_LATTICE - shadows.deck_window.xy) % CLOUD_MAP_LATTICE;
+    var body: f32;
+    if shadows.deck_window.z != 0u && all(inside < vec2<u32>(CLOUD_MAP_SIDE - 1u)) {
+        let low = cell % CLOUD_MAP_SIDE;
+        let high = (cell + 1u) % CLOUD_MAP_SIDE;
+        let bottom = mix(cloud_map_texel(low), cloud_map_texel(vec2<u32>(high.x, low.y)), t.x);
+        let top = mix(cloud_map_texel(vec2<u32>(low.x, high.y)), cloud_map_texel(high), t.x);
+        body = cloud_stretch(mix(bottom, top, t.y));
+    } else {
+        body = cloud_body(at);
+    }
+    return body;
+}
+
+// The baked window's texel in `slot`, 0 to 1.
+fn cloud_map_texel(slot: vec2<u32>) -> f32 {
+    let index = slot.y * CLOUD_MAP_SIDE + slot.x;
+    let word = shadows.deck_body[index / 8u][(index / 2u) % 4u];
+    return unpack2x16unorm(word)[index % 2u];
 }
 
 // The shelter's exposure (M6 W6; `sapphire_render::precipitation`, whose docs have the design): the

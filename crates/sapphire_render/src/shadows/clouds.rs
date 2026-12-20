@@ -44,6 +44,18 @@
 //!   runs. The constant is the load's declared deck's too (M6 V12 r4): a load whose weather can't storm
 //!   (`PipelineInventory::storm_sky`) builds its receivers without it, exact by construction until the session's first load that may
 //!   storm, after which the constant stays on.
+//! - **Baked** (M6 Y4b, [`DeckShadow::Baked`], the tier's [`ShadowSettings::deck`](super::ShadowSettings::deck)):
+//!   the body's sum before its stretch, on a lattice of [`MAP_LATTICE`] texels a tile (4.7 m), over a window
+//!   [`MAP_SIDE`] texels a side (300 m of the deck's plane) about the camera's place in it, rides in the receivers'
+//!   shadow uniforms ([`DeckMap`]): a receiver's pixel inside it reads four of its texels in place of hashing
+//!   eight lattice points, and past it hashes as before. The window follows the camera and the drift on the
+//!   texels' lattice, so a texel is the body at one fixed point of the tile, baked once when the window takes it
+//!   in: the CPU bakes a row or a column of 64 as the window steps, every half second or so under a storm's drift.
+//!   The sum is smooth, so its bilinear read strays from the hash by under 2.5e-4 of the body and the key light kept
+//!   by under 0.003 (`the_baked_window_reads_the_hashed_body`). No texture: the receivers' fragment stages have
+//!   no slot to spare (`pipelines`' `each_family_counts_the_binding_slots_it_leaves_free`), so the window is 8 KiB
+//!   of the uniforms, which stay under the phones' 16 KiB binding. Its own pipeline constant (`CLOUD_DECK_MAP`),
+//!   so a tier that hashes builds its receivers as they were.
 //! - **Insets** (showcases, cut-in stands) take none: they stand where no weather of the world reaches, so
 //!   they bind a copy of the receivers' uniforms whose `clouds` is always zero, and their heads skip the
 //!   face pass.
@@ -52,10 +64,37 @@
 //!   than 100 m under the base sees the sky's deck held 100 m over itself ([`storm::over_camera`]), where the
 //!   sky and the shadows part.
 
+use bevy_reflect::Reflect;
 use glam::{Vec2, Vec3};
+use serde::{Deserialize, Serialize};
 
 use crate::StormSky;
 use crate::sky::storm::{self, TILES_PER_METRE};
+
+/// How the receivers read the deck's body (M6 Y4b, [`ShadowSettings::deck`](super::ShadowSettings::deck)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+pub enum DeckShadow {
+    /// Each receiver's pixel hashes the body's eight lattice points (M6 V12, `clouds.wgsl`'s `cloud_body`).
+    #[default]
+    Hashed,
+    /// The body baked over a window about the camera (`DeckMap`), in the receivers' shadow uniforms: four of its
+    /// texels a pixel, and the hash past it.
+    Baked,
+}
+
+/// Texels across a tile of the deck's noise in the baked window's lattice (M6 Y4b, WGSL `CLOUD_MAP_LATTICE`): 4.7 m
+/// of ground each.
+pub(crate) const MAP_LATTICE: u32 = 512;
+/// The window's side in lattice texels (WGSL `CLOUD_MAP_SIDE`): 300 m of the deck's plane about the camera, the
+/// cascades' 120 m with room for receivers above and below the camera along a slanting light. The lattice is a
+/// whole number of windows, so a texel's slot is its place on the lattice modulo the side.
+pub(crate) const MAP_SIDE: u32 = 64;
+const MAP_TEXELS: usize = (MAP_SIDE * MAP_SIDE) as usize;
+/// The window's words of four `u32`, two texels to a `u32` (WGSL `CLOUD_MAP_WORDS`, `ShadowUniforms::deck_body`):
+/// 8 KiB.
+pub(crate) const MAP_WORDS: usize = MAP_TEXELS / 8;
+const _: () = assert!(MAP_LATTICE.is_multiple_of(MAP_SIDE));
 
 /// The share of the key light the deck's thickest parts take, under a deck of no darkness and under one of
 /// full darkness ([`StormDeck::darkness`](crate::StormDeck::darkness)): the darker its belly, the denser it
@@ -95,7 +134,6 @@ pub(crate) const THICK: (f32, f32) = (0.3, 0.8);
 #[cfg(test)]
 pub(crate) const GAP: (f32, f32) = (0.015, 0.12);
 /// The deck's body's seed and stretch (WGSL `CLOUD_SEED`, `CLOUD_STRETCH`; [`storm`]'s R channel).
-#[cfg(test)]
 pub(crate) const SEED: u32 = storm::BODY_SEED;
 #[cfg(test)]
 pub(crate) const STRETCH: f32 = storm::BODY_STRETCH;
@@ -133,9 +171,91 @@ pub(crate) fn uniform(storm: &StormSky, drift: [f32; 2], light: Vec3, on: bool) 
 /// octaves, the finer two at their mean, stretched.
 #[cfg(test)]
 pub(crate) fn body(at: (f32, f32)) -> f32 {
+    stretch(sum(at))
+}
+
+/// The deck's body's sum at `at` before its stretch, as `clouds.wgsl`'s `cloud_sum`: its two coarsest octaves
+/// and the finer two at their mean, smooth, which the baked window holds ([`DeckMap`]).
+pub(crate) fn sum(at: (f32, f32)) -> f32 {
     let octaves = storm::value_noise(at, 4, SEED) + 0.5 * storm::value_noise(at, 8, SEED + 1);
-    let sum = (octaves + 0.5 * (0.25 + 0.125)) / 1.875;
+    (octaves + 0.5 * (0.25 + 0.125)) / 1.875
+}
+
+/// The body from its sum, as `clouds.wgsl`'s `cloud_stretch`: its contrast about a half stretched, within 0 to 1.
+#[cfg(test)]
+pub(crate) fn stretch(sum: f32) -> f32 {
     ((sum - 0.5) * STRETCH + 0.5).clamp(0.0, 1.0)
+}
+
+/// Where the deck's noise lies over world `position` lit from `light` (unit, toward it) under the deck `clouds`
+/// ([`uniform`]), 0 to 1 across the tile: as `clouds.wgsl`'s `deck_place`, the point moved along the light to the
+/// height of the world's origin.
+pub(crate) fn place(position: Vec3, light: Vec3, clouds: [f32; 4]) -> Vec2 {
+    let slant = Vec2::new(light.x, light.z) / (light.y + LIFT).max(LEAST_HEIGHT);
+    let at = (Vec2::new(position.x, position.z) - slant * position.y) * TILES_PER_METRE
+        + Vec2::new(clouds[0], clouds[1]);
+    at - at.floor()
+}
+
+/// The deck's body baked over a window about the camera (M6 Y4b, [`DeckShadow::Baked`]; the module docs' "Baked"):
+/// [`MAP_SIDE`]² texels of the [`MAP_LATTICE`]² lattice over the noise's tile, the texel at lattice `(x, y)` holding
+/// the body's [`sum`] at its middle, `((x + ½) / MAP_LATTICE, (y + ½) / MAP_LATTICE)`, in the window's slot
+/// `(x % MAP_SIDE, y % MAP_SIDE)`. The receivers read it bilinearly where all four texels about a point are in the
+/// window (`frame.wgsl`'s `cloud_body_baked`).
+#[derive(Debug)]
+pub(crate) struct DeckMap {
+    /// The lattice texel each slot holds, `y × MAP_LATTICE + x`, or `u32::MAX` for none yet.
+    held: Box<[u32; MAP_TEXELS]>,
+    /// The slots as the receivers read them: two texels to a `u32` as unorm16, the slot's even texel in the low
+    /// half (WGSL `unpack2x16unorm`), slot `(x, y)` the texel `y × MAP_SIDE + x`.
+    words: Box<[[u32; 4]; MAP_WORDS]>,
+}
+
+impl DeckMap {
+    pub(crate) fn new() -> Self {
+        Self { held: Box::new([u32::MAX; MAP_TEXELS]), words: Box::new([[0; 4]; MAP_WORDS]) }
+    }
+
+    /// Takes the window to `at` (the deck's place under the camera, 0 to 1 across the tile, [`place`]) and bakes
+    /// the texels it takes in: its first texel the one 31 before the texel `at` reads from, so the window reaches
+    /// 31 texels past it either way with the four about any point inside. Returns `ShadowUniforms::deck_window`
+    /// (its first texel, then 1: it holds the body) and the texels baked.
+    pub(crate) fn follow(&mut self, at: Vec2) -> ([u32; 4], u32) {
+        let lattice = i64::from(MAP_LATTICE);
+        let first = |at: f32| {
+            let corner = (at * MAP_LATTICE as f32 - 0.5).floor() as i64;
+            (corner - i64::from(MAP_SIDE / 2 - 1)).rem_euclid(lattice) as u32
+        };
+        let first = [first(at.x), first(at.y)];
+        // The lattice texel a slot takes: the one in the window whose place is the slot's modulo the side.
+        let texel =
+            |first: u32, slot: u32| (first + (slot + MAP_SIDE - first % MAP_SIDE) % MAP_SIDE) % MAP_LATTICE;
+        let mut baked = 0;
+        for slot_y in 0..MAP_SIDE {
+            let y = texel(first[1], slot_y);
+            for slot_x in 0..MAP_SIDE {
+                let x = texel(first[0], slot_x);
+                let key = y * MAP_LATTICE + x;
+                let slot = (slot_y * MAP_SIDE + slot_x) as usize;
+                if self.held[slot] == key {
+                    continue;
+                }
+                self.held[slot] = key;
+                let middle = |texel: u32| (texel as f32 + 0.5) / MAP_LATTICE as f32;
+                let value = (sum((middle(x), middle(y))).clamp(0.0, 1.0) * 65_535.0).round() as u32;
+                let word = &mut self.words[slot / 8][slot / 2 % 4];
+                let shift = 16 * (slot % 2);
+                *word = (*word & !(0xFFFF << shift)) | (value << shift);
+                baked += 1;
+            }
+        }
+        ([first[0], first[1], 1, 0], baked)
+    }
+
+    /// The window's slots as the receivers read them (`ShadowUniforms::deck_body`).
+    pub(crate) fn words(&self) -> &[[u32; 4]; MAP_WORDS] {
+        &self.words
+    }
 }
 
 /// How much of the deck stands where its body is `body` under `cover`: the CPU twin of `clouds.wgsl`'s
@@ -150,14 +270,42 @@ pub(crate) fn covered(body: f32, cover: f32) -> f32 {
 /// twin of `clouds.wgsl`'s `deck_shadow`.
 #[cfg(test)]
 pub(crate) fn deck_shadow(position: Vec3, light: Vec3, clouds: [f32; 4]) -> f32 {
-    let slant = Vec2::new(light.x, light.z) / (light.y + LIFT).max(LEAST_HEIGHT);
-    let at = (Vec2::new(position.x, position.z) - slant * position.y) * TILES_PER_METRE
-        + Vec2::new(clouds[0], clouds[1]);
-    let at = at - at.floor();
-    let body = body((at.x, at.y));
+    let at = place(position, light, clouds);
+    deck_light(body((at.x, at.y)), clouds)
+}
+
+/// The key light kept where the deck's body is `body` under the deck `clouds`: the CPU twin of `clouds.wgsl`'s
+/// `deck_light`.
+#[cfg(test)]
+pub(crate) fn deck_light(body: f32, clouds: [f32; 4]) -> f32 {
     let covered = covered(body, clouds[2]);
     let thick = smoothstep(THICK.0, THICK.1, body);
     1.0 - clouds[3] * covered * (THIN + (1.0 - THIN) * thick)
+}
+
+/// The deck's body at `at` read from `map`'s window `window` (`ShadowUniforms::deck_window`), or hashed where the
+/// four texels about it aren't all in it: the CPU twin of `frame.wgsl`'s `cloud_body_baked`.
+#[cfg(test)]
+pub(crate) fn body_baked(map: &DeckMap, window: [u32; 4], at: Vec2) -> f32 {
+    let p = at * MAP_LATTICE as f32 - 0.5;
+    let corner = p.floor();
+    let t = p - corner;
+    let wrap = |c: f32| (c as i32).rem_euclid(MAP_LATTICE as i32) as u32;
+    let cell = glam::UVec2::new(wrap(corner.x), wrap(corner.y));
+    let inside = (cell + MAP_LATTICE - glam::UVec2::new(window[0], window[1])) % MAP_LATTICE;
+    if window[2] == 0 || inside.max_element() >= MAP_SIDE - 1 {
+        return body((at.x, at.y));
+    }
+    let texel = |slot: glam::UVec2| {
+        let index = (slot.y * MAP_SIDE + slot.x) as usize;
+        let word = map.words[index / 8][index / 2 % 4];
+        ((word >> (16 * (index % 2))) & 0xFFFF) as f32 / 65_535.0
+    };
+    let (low, high) = (cell % MAP_SIDE, (cell + 1) % MAP_SIDE);
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let bottom = mix(texel(low), texel(glam::UVec2::new(high.x, low.y)), t.x);
+    let top = mix(texel(glam::UVec2::new(low.x, high.y)), texel(high), t.x);
+    stretch(mix(bottom, top, t.y))
 }
 
 /// WGSL's `smoothstep` for `low < high`.
@@ -423,6 +571,95 @@ mod tests {
             let seconds = f64::from(frame) / 60.0 + 1.0e6;
             let place = uniform(&storm(1.0, 0.5), drift.advance(seconds, wind, true), light, true);
             assert!(place[..2].iter().all(|value| (0.0..1.0).contains(value)), "{frame}: {place:?}");
+        }
+    }
+
+    /// A small deterministic stream of numbers in 0 to 1.
+    fn stream(seed: u32) -> impl FnMut() -> f32 {
+        let mut state = seed;
+        move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as f32 / u32::MAX as f32
+        }
+    }
+
+    /// The baked window (M6 Y4b) reads the body the hash does: inside it the body strays by under 2.5e-4 and the key
+    /// light kept by under 0.003 at any cover and strength (the sum is smooth; its stretch and the cover's edge are
+    /// taken after the read), and past it, or with no window, the read is the hash exactly.
+    #[test]
+    fn the_baked_window_reads_the_hashed_body() {
+        let mut next = stream(0x2545_F491);
+        let (mut body_apart, mut light_apart, mut inside) = (0.0f32, 0.0f32, 0);
+        for _ in 0..8 {
+            let centre = Vec2::new(next(), next());
+            let mut map = DeckMap::new();
+            let (window, _) = map.follow(centre);
+            for _ in 0..4_000 {
+                // Points up to 40 texels either way of the centre: most inside the window, some past it.
+                let offset = Vec2::new(next() - 0.5, next() - 0.5) * 80.0 / MAP_LATTICE as f32;
+                let at = centre + offset;
+                let at = at - at.floor();
+                let (baked, hashed) = (body_baked(&map, window, at), body((at.x, at.y)));
+                if offset.abs().max_element() * (MAP_LATTICE as f32) < 30.0 {
+                    inside += 1;
+                } else if offset.abs().max_element() * (MAP_LATTICE as f32) > 33.0 {
+                    assert_eq!(baked, hashed, "past the window, the hash: {at}");
+                }
+                body_apart = body_apart.max((baked - hashed).abs());
+                for cover in [0.1, 0.3, 0.45, 0.6, 0.75, 0.9, 1.0] {
+                    let clouds = [0.0, 0.0, cover, STRENGTH.1];
+                    light_apart =
+                        light_apart.max((deck_light(baked, clouds) - deck_light(hashed, clouds)).abs());
+                }
+            }
+            assert_eq!(body_baked(&map, [window[0], window[1], 0, 0], centre), body((centre.x, centre.y)));
+        }
+        assert!(inside > 16_000, "{inside} inside");
+        assert!(body_apart < 2.5e-4, "the body: {body_apart}");
+        assert!(light_apart < 3e-3, "the key light kept: {light_apart}");
+    }
+
+    /// The window bakes only the texels it takes in as it follows the camera, across the tile's edge too, and holds
+    /// the texels it keeps where they were: a step of a texel bakes a column.
+    #[test]
+    fn the_window_bakes_only_what_it_takes_in() {
+        let texel = 1.0 / MAP_LATTICE as f32;
+        let mut map = DeckMap::new();
+        let start = Vec2::new(0.5 * texel, 0.3);
+        let (window, baked) = map.follow(start);
+        assert_eq!(baked, MAP_SIDE * MAP_SIDE, "a first window bakes every texel");
+        assert_eq!(
+            window,
+            [MAP_LATTICE - 31, (0.3 * MAP_LATTICE as f32 - 0.5) as u32 - 31, 1, 0],
+            "{window:?}"
+        );
+        assert_eq!(map.follow(start + Vec2::splat(0.4 * texel)).1, 0, "within the texel, nothing");
+        assert_eq!(map.follow(start + Vec2::new(texel, 0.0)).1, MAP_SIDE, "a step across, a column");
+        let (_, baked) = map.follow(start + Vec2::new(texel, texel));
+        assert_eq!(baked, MAP_SIDE, "and down, a row");
+        // Across the tile's edge, where the window wraps: points either side of it read the body there.
+        let (window, _) = map.follow(Vec2::new(0.999_9, 0.5));
+        for at in [Vec2::new(0.999, 0.5), Vec2::new(0.000_5, 0.5), Vec2::new(0.02, 0.51)] {
+            let apart = (body_baked(&map, window, at) - body((at.x, at.y))).abs();
+            assert!(apart < 2.5e-4, "{at}: {apart}");
+        }
+        // A fresh window there holds the same texels: what it keeps is the body, not its history.
+        let mut fresh = DeckMap::new();
+        assert_eq!(fresh.follow(Vec2::new(0.999_9, 0.5)).0, window);
+        assert_eq!(fresh.words(), map.words());
+    }
+
+    /// The receivers' place of a point is the CPU twin's: [`deck_shadow`] reads the body where [`place`] says.
+    #[test]
+    fn a_points_place_wraps_into_the_tile() {
+        let clouds = [0.75, 0.25, 0.5, 0.6];
+        let light = Vec3::new(0.3, 0.8, -0.2).normalize();
+        for position in [Vec3::new(-9_000.0, 40.0, 3_000.0), Vec3::new(1_234.5, -12.0, -77.0)] {
+            let at = place(position, light, clouds);
+            assert!((0.0..1.0).contains(&at.x) && (0.0..1.0).contains(&at.y), "{at}");
+            assert_eq!(deck_shadow(position, light, clouds), deck_light(body((at.x, at.y)), clouds));
         }
     }
 }

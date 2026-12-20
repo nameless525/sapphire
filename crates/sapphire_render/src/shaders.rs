@@ -2606,7 +2606,9 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                     characters,
                     capsules,
                     spots,
-                    clouds
+                    clouds,
+                    deck_window,
+                    deck_body
                 }),
             ),
             ("SpotShadow", offsets!(GpuSpotShadow { clip_from_world, tile, lens })),
@@ -2890,6 +2892,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 crate::measure::shadow_constant::PATHS,
                 // The cloud shadows' (M6 V12), in `clouds.wgsl`, which joins right after `frame.wgsl` (M6 V16).
                 shadows::CLOUDS,
+                shadows::DECK_MAP,
                 // `ambient.wgsl`'s: the lookup through the cell classes and its counter (M6 E3).
                 ambient::CELL_CLASSES,
                 ambient::MEASURE_PATHS,
@@ -3056,6 +3059,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 crate::measure::shadow_constant::PATHS,
                 // The cloud shadows' (M6 V12), in `clouds.wgsl`, which joins right after `frame.wgsl` (M6 V16).
                 shadows::CLOUDS,
+                shadows::DECK_MAP,
                 // `ambient.wgsl`'s: the lookup through the cell classes and its counter (M6 E3).
                 crate::ambient::override_constant::CELL_CLASSES,
                 crate::ambient::override_constant::MEASURE_PATHS,
@@ -3963,9 +3967,9 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             CAPSULE_ENTRIES, FACE_WORKGROUP, MAX_CAPSULES, MAX_CASCADES, MAX_CHARACTER_MAPS,
             MAX_SPOT_SHADOWS, ShadowUniforms, override_constant,
         };
-        // 3,040 bytes before M6 P1's tail, 3,296 with it and 3,312 with M6 V12's clouds: far under the
-        // 16 KiB uniform binding the phones' limits allow.
-        assert_eq!(size_of::<ShadowUniforms>(), 3312);
+        // 3,040 bytes before M6 P1's tail, 3,296 with it, 3,312 with M6 V12's clouds and 11,520 with M6 Y4b's
+        // baked deck: under the 16 KiB uniform binding the phones' limits allow.
+        assert_eq!(size_of::<ShadowUniforms>(), 11_520);
         let character = validate(Program::AnimeCharacter);
         let shadows = validate(Program::Shadows);
         for module in [&character, &shadows] {
@@ -3981,6 +3985,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 override_constant::TENT,
                 override_constant::SPOTS,
                 override_constant::CLOUDS,
+                override_constant::DECK_MAP,
                 override_constant::CLASSIFY,
             ];
             for constant in constants {
@@ -3997,14 +4002,20 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         )
         .validate(&shadows)
         .expect("validated above");
-        let on: naga::back::PipelineConstants =
-            [(override_constant::SHADOWS.to_owned(), 1.0), (override_constant::CLOUDS.to_owned(), 1.0)]
-                .into_iter()
-                .collect();
-        for entry_point in &shadows.entry_points {
-            let stage = Some((entry_point.stage, entry_point.name.as_str()));
-            naga::back::pipeline_constants::process_overrides(&shadows, &info, stage, &on)
-                .unwrap_or_else(|error| panic!("shadows.wgsl {}: {error}", entry_point.name));
+        // With the deck hashed, and baked (M6 Y4b).
+        for deck_map in [0.0, 1.0] {
+            let on: naga::back::PipelineConstants = [
+                (override_constant::SHADOWS.to_owned(), 1.0),
+                (override_constant::CLOUDS.to_owned(), 1.0),
+                (override_constant::DECK_MAP.to_owned(), deck_map),
+            ]
+            .into_iter()
+            .collect();
+            for entry_point in &shadows.entry_points {
+                let stage = Some((entry_point.stage, entry_point.name.as_str()));
+                naga::back::pipeline_constants::process_overrides(&shadows, &info, stage, &on)
+                    .unwrap_or_else(|error| panic!("shadows.wgsl {}: {error}", entry_point.name));
+            }
         }
     }
 
@@ -4025,6 +4036,10 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         ] {
             assert_eq!(wgsl_f32(&module, name), value, "{name}");
         }
+        // The baked window's lattice and size (M6 Y4b).
+        assert_eq!(wgsl_u32(&module, "CLOUD_MAP_LATTICE"), clouds::MAP_LATTICE);
+        assert_eq!(wgsl_u32(&module, "CLOUD_MAP_SIDE"), clouds::MAP_SIDE);
+        assert_eq!(wgsl_u32(&module, "CLOUD_MAP_WORDS") as usize, clouds::MAP_WORDS);
     }
 
     /// The ambient passes' numbers as the shaders and the `ambient` module both state them, and

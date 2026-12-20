@@ -74,8 +74,18 @@ fn cloud_value(at: vec2<f32>, period: u32, seed: u32) -> f32 {
 // The deck's body at `at` (0 to 1 across the tile): its four octaves' two coarsest, the finer two at
 // their mean, stretched as the noise texture's R is.
 fn cloud_body(at: vec2<f32>) -> f32 {
+    return cloud_stretch(cloud_sum(at));
+}
+
+// The body's sum at `at` before its stretch: smooth, so the baked window holds it (M6 Y4b, `frame.wgsl`'s
+// `cloud_body_baked`) and stretches what it reads.
+fn cloud_sum(at: vec2<f32>) -> f32 {
     let octaves = cloud_value(at, 4u, CLOUD_SEED) + 0.5 * cloud_value(at, 8u, CLOUD_SEED + 1u);
-    let sum = (octaves + 0.5 * (0.25 + 0.125)) / 1.875;
+    return (octaves + 0.5 * (0.25 + 0.125)) / 1.875;
+}
+
+// The body from its sum: its contrast about a half stretched, within 0 to 1.
+fn cloud_stretch(sum: f32) -> f32 {
     return saturate((sum - 0.5) * CLOUD_STRETCH + 0.5);
 }
 
@@ -91,9 +101,18 @@ fn cloud_covered(body: f32, cover: f32) -> f32 {
 // `light` (unit, toward it): 1 under none of it, down to 1 − `clouds.w` under its thickest. The point
 // moves along the light to the height of the world's origin, where `clouds.xy` holds the deck's place.
 fn deck_shadow(position: vec3<f32>, light: vec3<f32>, clouds: vec4<f32>) -> f32 {
+    return deck_light(cloud_body(deck_place(position, light, clouds)), clouds);
+}
+
+// Where the deck's noise lies over world `position` lit from `light` under the deck `clouds`, 0 to 1 across the
+// tile: the point moved along the light to the height of the world's origin, where `clouds.xy` holds its place.
+fn deck_place(position: vec3<f32>, light: vec3<f32>, clouds: vec4<f32>) -> vec2<f32> {
     let slant = light.xz / max(light.y + CLOUD_LIFT, CLOUD_LEAST_HEIGHT);
-    let at = fract((position.xz - slant * position.y) * CLOUD_TILES_PER_METER + clouds.xy);
-    let body = cloud_body(at);
+    return fract((position.xz - slant * position.y) * CLOUD_TILES_PER_METER + clouds.xy);
+}
+
+// The key light kept where the deck's body is `body` under the deck `clouds`.
+fn deck_light(body: f32, clouds: vec4<f32>) -> f32 {
     let covered = cloud_covered(body, clouds.z);
     let thick = smoothstep(CLOUD_THICK.x, CLOUD_THICK.y, body);
     return 1.0 - clouds.w * covered * mix(CLOUD_THIN, 1.0, thick);

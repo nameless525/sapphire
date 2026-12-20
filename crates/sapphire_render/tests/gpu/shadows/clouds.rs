@@ -5,7 +5,7 @@
 
 use glam::Vec2;
 use sapphire_render::{
-    PipelineFamily, PipelineInventory, StormDeck, StormSky, WaterInfo, WaterLook, WaterSurface,
+    DeckShadow, PipelineFamily, PipelineInventory, StormDeck, StormSky, WaterInfo, WaterLook, WaterSurface,
 };
 
 use super::*;
@@ -27,7 +27,12 @@ fn storm(drift: Vec2) -> StormSky {
 
 /// Desktop-High's shadows with cloud shadows where `clouds`.
 fn clouded(clouds: bool) -> RenderSettings {
-    let shadows = ShadowSettings { clouds, ..ShadowSettings::default() };
+    clouded_reading(clouds, DeckShadow::Hashed)
+}
+
+/// Desktop-High's shadows with cloud shadows where `clouds`, their deck read as `deck` says (M6 Y4b).
+fn clouded_reading(clouds: bool, deck: DeckShadow) -> RenderSettings {
+    let shadows = ShadowSettings { clouds, deck, ..ShadowSettings::default() };
     RenderSettings { shadows: Some(shadows), ..RenderSettings::default() }
 }
 
@@ -206,8 +211,16 @@ fn may_storm() -> PipelineInventory {
 #[test]
 #[ignore = "needs a GPU"]
 fn a_load_that_may_storm_builds_its_receivers_casting_the_decks_shadow() {
+    for deck in [DeckShadow::Hashed, DeckShadow::Baked] {
+        a_load_that_may_storm_builds_its_receivers_reading_the_deck(deck);
+    }
+}
+
+/// [`a_load_that_may_storm_builds_its_receivers_casting_the_decks_shadow`] with the deck read as `deck` says (M6
+/// Y4b): a tier that reads it baked builds its receivers and its face pass baked from the start.
+fn a_load_that_may_storm_builds_its_receivers_reading_the_deck(deck: DeckShadow) {
     let first_deck = |clouds: bool, declared: bool| {
-        let mut harness = open_ground(clouded(clouds));
+        let mut harness = open_ground(clouded_reading(clouds, deck));
         // Past the first frame, where a build on the frame's thread is a hitch.
         harness.render();
         harness.render();
@@ -228,11 +241,51 @@ fn a_load_that_may_storm_builds_its_receivers_casting_the_decks_shadow() {
         (frame.stats.pipelines.first_use_builds - before, tones(&frame))
     };
     let (declared, patches) = first_deck(true, true);
-    assert_eq!(declared, 0, "a declared deck builds nothing at its first frame");
+    assert_eq!(declared, 0, "{deck:?}: a declared deck builds nothing at its first frame");
     let (undeclared, same) = first_deck(true, false);
     let (sky, _) = first_deck(false, false);
-    assert!(undeclared > sky, "the receivers built at an undeclared deck: {undeclared} against {sky}");
-    assert!(same == patches, "into the same patches");
+    assert!(
+        undeclared > sky,
+        "{deck:?}: the receivers built at an undeclared deck: {undeclared} against {sky}"
+    );
+    assert!(same == patches, "{deck:?}: into the same patches");
+}
+
+/// The deck read from its window baked about the camera (M6 Y4b) draws the hashed deck's patches: from 1,200 m up,
+/// about 870 m of ground across, under a key light 85° up, so the 300 m window (centred where the camera's height
+/// meets the deck along the light, about 105 m off the ground under it at this height) lies inside the view and the
+/// rest hashes. The two light the ground within a few thousandths of the key light, so no pixel parts by more than
+/// two codes. The window bakes whole on its first frame, then nothing while the deck holds still; a tier that hashes
+/// bakes nothing.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_baked_deck_draws_the_hashed_decks_patches() {
+    let frame = |deck: DeckShadow| {
+        let mut harness = Harness::new(clouded_reading(true, deck));
+        harness.add(&ground(), &surface(0.2), Mat4::from_scale(Vec3::new(1_500.0, 1.0, 1_500.0)));
+        harness.sun_toward(toward(85.0, 30.0));
+        harness.camera = top_down(Vec3::new(40.0, 0.0, -25.0), 1_200.0);
+        harness.storm = storm(Vec2::ZERO);
+        let first = harness.render();
+        let baked = if deck == DeckShadow::Baked { 64 * 64 } else { 0 };
+        assert_eq!(first.stats.shadows.deck_texels_baked, baked, "{deck:?}");
+        let frame = harness.render();
+        assert_eq!(frame.stats.shadows.deck_texels_baked, 0, "{deck:?}: a still deck bakes nothing more");
+        frame.dump(&format!("clouds-deck-{deck:?}"));
+        frame
+    };
+    let (hashed, baked) = (frame(DeckShadow::Hashed), frame(DeckShadow::Baked));
+    for (name, frame) in [("hashed", &hashed), ("baked", &baked)] {
+        let tones = tones(frame);
+        let shaded = tones.iter().filter(|&&tone| tone == Some(false)).count();
+        let lit = tones.iter().filter(|&&tone| tone == Some(true)).count();
+        assert!(shaded > tones.len() / 20 && lit > tones.len() / 20, "{name}: {shaded} shaded, {lit} lit");
+    }
+    let apart =
+        |pixel: (&[u8; 4], &[u8; 4])| (0..3).map(|c| pixel.0[c].abs_diff(pixel.1[c])).max().unwrap_or(0);
+    let worst = hashed.pixels.iter().zip(&baked.pixels).map(apart).max().unwrap_or(0);
+    // On Metal 28 pixels part, along the patch's edge inside the window, each by 1.
+    assert!(worst <= 2, "the baked deck parts from the hashed by {worst} codes");
 }
 
 /// A pixel's linear colour.

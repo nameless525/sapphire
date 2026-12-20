@@ -1704,6 +1704,7 @@ mod tests {
         cache: CascadeCache::Turns,
         light_latch: LightLatch::OFF,
         clouds: false,
+        deck: super::super::DeckShadow::Hashed,
         classify: false,
         refit: CascadeRefit::Whole,
     };

@@ -13,14 +13,14 @@ use sapphire_render::quality::{
 };
 use sapphire_render::{
     BeamFogVolumes, CascadeCache, CascadeRefit, CharacterCleanups, CharacterSwitches, ColorVision,
-    CoverSurfaceSettings, CullPose, CullingMode, CullingThresholds, DebugView, DrawRuns, EffectScale,
-    FAR_PROXY_LINE, FieldSettings, FieldVertex, FogVolumeSettings, FogVolumeSkip, FoliageSettings,
-    FoliageWeather, GrassTrailSettings, HalfPrecision, HullShadow, IceSurfaceSettings, InsetSettings,
-    LateFogVolumes, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth,
-    MaterialDrive, MaterialRead, Msaa, OceanSettings, PostVariants, PrecipitationKinds,
-    PrecipitationSettings, RainSurfaceSettings, RenderSettings, ResolveOutputs, ShadowSettings,
-    ShadowSwitches, SkySettings, SnowPressSettings, Supersample, TemporalUpscaler, Upscaler, WaterSettings,
-    Weather, Wind,
+    CoverSurfaceSettings, CullPose, CullingMode, CullingThresholds, DebugView, DeckShadow, DrawRuns,
+    EffectScale, FAR_PROXY_LINE, FieldSettings, FieldVertex, FogVolumeSettings, FogVolumeSkip,
+    FoliageSettings, FoliageWeather, GrassTrailSettings, HalfPrecision, HullShadow, IceSurfaceSettings,
+    InsetSettings, LateFogVolumes, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir,
+    MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, OceanSettings, PostVariants,
+    PrecipitationKinds, PrecipitationSettings, RainSurfaceSettings, RenderSettings, ResolveOutputs,
+    ShadowSettings, ShadowSwitches, SkySettings, SnowPressSettings, Supersample, TemporalUpscaler, Upscaler,
+    WaterSettings, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::ambience::AmbienceArm;
@@ -760,6 +760,11 @@ pub(crate) struct Options {
     /// `SkySettings::cube_interval`), in place of the tier's (1 on the desktops and Mobile-High, 2 on Mobile-Low):
     /// the `sky-rate` probe's arms, 1 and 2 on Desktop-High. Not `dev`-gated, so a capture can pin it.
     pub sky_interval: Option<u32>,
+    /// `--deck-shadow hashed|baked`: how the receivers read the storm deck's body under its shadow (M6 Y4b,
+    /// `ShadowSettings::deck`), hashed per pixel or from its window baked about the camera, in place of the tier's:
+    /// the `deck-shadow` probe's arms. Not `dev`-gated, so a capture can pin it. Nothing on a tier that casts no
+    /// cloud shadows.
+    pub deck_shadow: Option<DeckShadow>,
     /// `--moon-phase <0..1>`: the moon's phase in place of the day's (M6 V11, `Scene::set_moon_phase`), the share
     /// of its cycle from full: a quarter waning, a half new, three quarters waxing.
     pub moon_phase: Option<f32>,
@@ -2097,6 +2102,7 @@ impl Options {
                     None => shadows.light_latch,
                 },
                 clouds: self.cloud_shadows.unwrap_or(shadows.clouds),
+                deck: self.deck_shadow.unwrap_or(shadows.deck),
                 ..shadows
             }),
             sky: SkySettings {
@@ -2799,6 +2805,13 @@ impl Options {
                         ));
                     }
                     options.sky_interval = Some(frames);
+                }
+                "--deck-shadow" => {
+                    options.deck_shadow = Some(match value("--deck-shadow")?.as_str() {
+                        "hashed" => DeckShadow::Hashed,
+                        "baked" => DeckShadow::Baked,
+                        other => return Err(format!("--deck-shadow expects hashed or baked, got {other:?}")),
+                    });
                 }
                 "--sky-optics" => {
                     options.sky_optics = Some(match value("--sky-optics")?.as_str() {
@@ -7155,14 +7168,15 @@ mod tests {
         }
     }
 
-    /// M6 W4b's arm: the sky cube's rate, the tier's unless told, and moving nothing else.
+    /// M6 W4b's and Y4b's arms: the sky cube's rate and the storm deck's read, each the tier's unless told, and
+    /// moving nothing else.
     #[test]
-    fn the_sky_cubes_rate_is_the_tiers_unless_told() {
+    fn the_sky_cubes_rate_and_the_decks_read_are_the_tiers_unless_told() {
         let table = sapphire_render::quality::TierTable::shipped();
         let high = table.get(TierId::DesktopHigh).render_settings();
         let settings = |args: &[&str]| parse(args).unwrap().0.render_settings(high);
         let plain = settings(&[]);
-        assert_eq!(plain.sky, high.sky, "the tier's");
+        assert_eq!((plain.sky, plain.shadows), (high.sky, high.shadows), "the tier's");
         assert_eq!(high.sky.cube_interval, 1);
         let every_other = settings(&["--sky-interval", "2"]);
         assert_eq!(
@@ -7173,6 +7187,12 @@ mod tests {
         for wrong in ["0", "61", "two"] {
             assert!(parse(&["--sky-interval", wrong]).is_err(), "{wrong}");
         }
+        assert_eq!(high.shadows.map(|shadows| shadows.deck), Some(DeckShadow::Hashed));
+        let baked = settings(&["--deck-shadow", "baked"]);
+        let shadows = plain.shadows.map(|shadows| ShadowSettings { deck: DeckShadow::Baked, ..shadows });
+        assert_eq!(baked, RenderSettings { shadows, ..plain });
+        assert_eq!(settings(&["--deck-shadow", "hashed"]), plain);
+        assert!(parse(&["--deck-shadow", "texture"]).unwrap_err().contains("hashed or baked"));
     }
 
     #[test]

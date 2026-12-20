@@ -111,7 +111,11 @@
 //!   alpha left alone. Since M6 H4b it is no pass of its own: it draws last in the main pass, in whichever render pass
 //!   is current (the first, beside the main pass's own depth, splitting nothing; the second where the frame takes one,
 //!   which holds the prepass's depth read-only), so the scene's colour is never loaded and stored again for it; under
-//!   MSAA alone it keeps its own pass, `DIVE_PASS`. Its fog is walked only where its light can show. The light fades
+//!   MSAA alone it keeps its own pass, `DIVE_PASS`. Its fog is walked only where its light can show. Since M6 H4c the
+//!   depth it's drawn over rejects the sky and the open water before they shade (`Less` against its far-plane
+//!   triangle), the cascades' shadow is read only past the terms that cost no read (WARP's `fs_water_dive_flat` reads
+//!   it everywhere), and the pattern is worked out only where its light could move a half float (`CAUSTIC_UNSEEN`),
+//!   all three exact. The light fades
 //!   with the frame's fog (the water's, the layers' and the volumes'), as what it falls on does. The pass's pipeline
 //!   is built with the pairs, so a load that declares water and a tier change bring it, and a crossing builds
 //!   nothing. A tier that dives also bends the picture while under (`Renderer::declares_bends`): the stage's one
@@ -874,7 +878,8 @@ pub(crate) struct WaterBuilder {
     /// The cooked bodies' rest surfaces' depth pipeline's layout, the view's group alone, where the renderer traces
     /// screen-space reflections (M6 W10), which start water's rays there.
     rest_layout: Option<wgpu::PipelineLayout>,
-    /// The device is WARP ([`draws_no_bank`]): the surface draws `fs_water_flat` and no bank's copy.
+    /// The device is WARP ([`draws_no_bank`]): the surface draws `fs_water_flat` and no bank's copy, the dive
+    /// `fs_water_dive_flat` (M6 H4c).
     no_bank: bool,
 }
 
@@ -1117,9 +1122,14 @@ impl WaterBuilder {
     }
 
     /// The dive's pipeline (M6 H4): a triangle over the scene's colour, multiplying it, with the surface's
-    /// constants, its receivers' shadows among them. Its depth state is in the main depth's format, never tested
-    /// or written (M6 H4b), so it draws last in the main pass, in whichever render pass is current, or under MSAA
-    /// in its own pass over the scene prepass's depth held read-only.
+    /// constants, its receivers' shadows among them. Its depth state is in the main depth's format, never written
+    /// (M6 H4b), so it draws last in the main pass, in whichever render pass is current, or under MSAA in its own
+    /// pass over the scene prepass's depth held read-only. Its triangle lies on the far plane, reverse-Z's 0, and is
+    /// tested `Less` (M6 H4c): a pixel nothing covers, the sky's or the open water's, is rejected before it shades,
+    /// which the shader weighs out anyway (it lights only where the prepass's depth is over 0). The main pass's own
+    /// depth holds whatever the prepass's does, both drawing the scene's opaque surfaces, and adds only the water's
+    /// own, whose pixels the prepass leaves at 0 and the shader weighs out too: so either depth gives the same
+    /// picture. WARP draws `fs_water_dive_flat` ([`draws_no_bank`]): every read whatever the pixel shows.
     fn dive_pipeline(
         &self,
         module: &wgpu::ShaderModule,
@@ -1143,14 +1153,14 @@ impl WaterBuilder {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: self.depth_format,
                     depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
                 multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
                     module,
-                    entry_point: Some("fs_water_dive"),
+                    entry_point: Some(if self.no_bank { "fs_water_dive_flat" } else { "fs_water_dive" }),
                     compilation_options,
                     targets: &[Some(wgpu::ColorTargetState {
                         format: SCENE_COLOR_FORMAT,
@@ -3843,6 +3853,31 @@ fn ride(at: vec2<f32>, salt: u32, weights: vec2<f32>) -> vec2<f32> {
         dusk.sun.direction = toward(0.8);
         dusk.celestial.moon.direction = toward(0.8);
         assert_eq!(sun_gathers(&dusk), 0.0, "the moon gathers none");
+    }
+
+    /// The dive's light under its bound leaves every half float the scene's colour holds as it was, whether the blend
+    /// adds in half floats or in single ones (M6 H4c), so the pixels that skip the pattern draw the same bytes; and
+    /// the shader's bound is this one.
+    #[test]
+    fn the_dive_light_under_its_bound_leaves_the_colour_as_it_was() {
+        use half::f16;
+        // `water_caustics.wgsl`'s `CAUSTIC_UNSEEN`, bounding the light from above with the pattern at its brightest.
+        const UNSEEN: f32 = 1.0 / 8192.0;
+        let source = shaders::ShaderFile::WaterCaustics.compiled_in();
+        assert!(source.contains("const CAUSTIC_UNSEEN: f32 = 1.0 / 8192.0;"));
+        // The light at the bound, as the fragment's output holds it in the half-float target.
+        let light = f16::from_f32(UNSEEN);
+        let mut checked = 0;
+        for bits in 0..0x7c00u16 {
+            let colour = f16::from_bits(bits);
+            // `DIVE_BLEND`: the source times the colour, plus the colour.
+            let single = f16::from_f32(light.to_f32() * colour.to_f32() + colour.to_f32());
+            let product = f16::from_f32(light.to_f32() * colour.to_f32());
+            let in_half = f16::from_f32(product.to_f32() + colour.to_f32());
+            assert_eq!((single.to_bits(), in_half.to_bits()), (bits, bits), "{colour}");
+            checked += 1;
+        }
+        assert_eq!(checked, 31_744, "every finite half float from 0 up");
     }
 
     /// The pattern's phases and drifts end the clock's hour where they began, and the lean is Snell's (M6 H4).

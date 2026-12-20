@@ -1589,6 +1589,7 @@ mod tests {
                 "fs_water_underside",
                 "vs_water_dive",
                 "fs_water_dive",
+                "fs_water_dive_flat",
             ],
         ),
         (

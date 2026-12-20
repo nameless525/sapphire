@@ -125,10 +125,30 @@ fn vs_water_dive(@builtin(vertex_index) index: u32) -> DiveVaryings {
     return out;
 }
 
-@fragment
-fn fs_water_dive(in: DiveVaryings) -> @location(0) vec4<f32> {
-    // Every read is taken whatever the pixel shows, and what shows no caustics weighed out: no read stands behind a
-    // per-pixel branch (WARP's compiler, outline.wgsl).
+// Below this bound on the dive's light, `CAUSTIC_DIVE · frame.time.y · shown · max(share)` (the light a pixel takes
+// with the pattern at its brightest, 1), the pattern isn't worked out (M6 H4c): the blend multiplies the scene's
+// colour by one more than the light, and a light under 2⁻¹³ moves a half float by under a quarter of its last place,
+// which rounds back to what was there (`water.rs`'s `the_dive_light_under_its_bound_leaves_the_colour_as_it_was`).
+// The fog's transmittance is never 0, so without it the pattern ran on deep, fogged floor where it changes nothing
+// drawn.
+const CAUSTIC_UNSEEN: f32 = 1.0 / 8192.0;
+
+// What a dive pixel is, from the scene prepass's depth and normal: everything its light needs but the cascades'
+// shadow.
+struct DivePoint {
+    position: vec3<f32>,
+    n: vec3<f32>,
+    dir: vec3<f32>,
+    distance: f32,
+    down: f32,
+    under: f32,
+    facing: f32,
+    deep: f32,
+    wet: f32,
+    focus: f32,
+}
+
+fn dive_point(in: DiveVaryings) -> DivePoint {
     let texel = vec2<i32>(in.position.xy);
     let depth = textureLoad(water_scene_depth, texel, 0);
     let n = oct_decode(textureLoad(water_scene_normals, texel, 0).xy);
@@ -149,21 +169,49 @@ fn fs_water_dive(in: DiveVaryings) -> @location(0) vec4<f32> {
     let deep = exp(-CAUSTIC_DEEP * clear);
     let wet = select(0.0, 1.0, depth > 0.0 && under > 0.0 && entry < 0.0);
     let focus = smoothstep(0.0, CAUSTIC_FOCUS, under);
-    let visibility = cascade_visibility_once(position, n);
+    return DivePoint(position, n, dir, distance, down, under, facing, deep, wet, focus);
+}
+
+// The dive's light at `point`, whose cascades' shadow is `visibility`.
+fn dive_light(point: DivePoint, visibility: f32) -> vec3<f32> {
     var light = vec3<f32>(0.0);
     // The fog's transmittance is never 0 short of underflow, where the light it leaves is 0 too: so the fog is walked
     // only where the light can show (M6 H4b), not on the sky, what stands out of the water, the faces turned from the
     // sun or those in shadow. It has no read, so no read stands behind the branch.
-    if wet * deep * focus * visibility * facing > 0.0 {
-        let through = deep * fog_pixel_ray(view.position.xyz, dir, distance, 1.0).transmittance;
-        let shown = wet * through * focus * visibility;
-        // A pixel's width at the point, wider the more the surface leans away.
-        let width = 2.0 * down * view.viewport.w / view.clip_from_view[1][1];
-        let footprint = width / max(abs(dot(n, dir)), 0.1);
+    if point.wet * point.deep * point.focus * visibility * point.facing > 0.0 {
+        let through = point.deep * fog_pixel_ray(view.position.xyz, point.dir, point.distance, 1.0).transmittance;
+        let shown = point.wet * through * point.focus * visibility;
         // The sun's share of the light on the surface: none of a cloud's or a shadow's even light gathers.
-        let sun = frame.sun_radiance.rgb * facing;
-        let share = sun / max(sun + ambient_light(n), vec3<f32>(1e-4));
-        light = share * (CAUSTIC_DIVE * frame.time.y * caustic_gathered(position.xz, under, footprint) * shown);
+        let sun = frame.sun_radiance.rgb * point.facing;
+        let share = sun / max(sun + ambient_light(point.n), vec3<f32>(1e-4));
+        let most = CAUSTIC_DIVE * frame.time.y * shown;
+        if most * max(share.x, max(share.y, share.z)) >= CAUSTIC_UNSEEN {
+            // A pixel's width at the point, wider the more the surface leans away.
+            let width = 2.0 * point.down * view.viewport.w / view.clip_from_view[1][1];
+            let footprint = width / max(abs(dot(point.n, point.dir)), 0.1);
+            light = share * (CAUSTIC_DIVE * frame.time.y * caustic_gathered(point.position.xz, point.under, footprint) * shown);
+        }
+    }
+    return light;
+}
+
+// The dive's light where a pixel can show it (M6 H4c): the cascades' shadow read only past the terms that cost no read,
+// what's wet, in focus, not too deep and facing the sun, so the sky, what stands out of the water and the faces turned
+// away take no shadow read.
+@fragment
+fn fs_water_dive(in: DiveVaryings) -> @location(0) vec4<f32> {
+    let point = dive_point(in);
+    var light = vec3<f32>(0.0);
+    if point.wet * point.deep * point.focus * point.facing > 0.0 {
+        light = dive_light(point, cascade_visibility_once(point.position, point.n));
     }
     return vec4<f32>(light, 0.0);
+}
+
+// The dive's light for WARP (`water::draws_no_bank`): every read taken whatever the pixel shows, and what shows no
+// caustics weighed out, since no read may stand behind a per-pixel branch there (WARP's compiler, outline.wgsl).
+@fragment
+fn fs_water_dive_flat(in: DiveVaryings) -> @location(0) vec4<f32> {
+    let point = dive_point(in);
+    return vec4<f32>(dive_light(point, cascade_visibility_once(point.position, point.n)), 0.0);
 }

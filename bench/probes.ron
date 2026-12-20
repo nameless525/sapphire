@@ -2972,7 +2972,7 @@
                     "gpu frame", "gpu main under water", "gpu effects", "gpu post", "gpu main", "cpu frame",
                     "water dive passes", "water frames under water",
                 ],
-                settles: ["H4", "H4b"],
+                settles: ["H4", "H4b", "H4c"],
                 seen: [(row: "water frames under water", least: 1, at: P95)],
             ),
             // And the lines through the surface, down the beach toward the sea at 13:00 (H1a's `coast_dive:3` for 1,600

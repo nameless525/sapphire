@@ -136,4 +136,89 @@ mod tests {
                 .map(EnvironmentSpecular::constant);
         assert_eq!(constants, [0.0, 1.0, 2.0]);
     }
+
+    /// A `const NAME: f32 = value;` of `environment.wgsl`.
+    fn constant(name: &str) -> f32 {
+        let text = crate::shaders::ShaderFile::Environment.compiled_in();
+        let at = text.find(&format!("const {name}: f32 = ")).unwrap_or_else(|| panic!("{name}"));
+        let line = text[at..].lines().next().expect("a line");
+        line.split(" = ").nth(1).and_then(|value| value.trim_end_matches(';').parse().ok()).expect(name)
+    }
+
+    #[test]
+    fn a_face_with_nothing_to_fill_skips_its_puddle_only_where_none_stands() {
+        // With nothing to fill, a puddle stands only where the mask's level changes by more than 0.04 across the
+        // pixel (`puddle_cover`'s threshold, 1.02, less half that over the level's highest, 1). Each octave's value
+        // noise changes by at most 1.5 a cell along an axis, so the level by `slope` a meter, and across a pixel
+        // whose sides are at most `footprint` long by at most 2√2 × slope × footprint (M6 V5c).
+        let detail = f64::from(constant("PUDDLE_DETAIL"));
+        let slope = 1.5
+            * ((1.0 - detail) / f64::from(constant("PUDDLE_CELL"))
+                + detail / f64::from(constant("PUDDLE_DETAIL_CELL")));
+        let widest = 2.0 * 2f64.sqrt() * slope * f64::from(constant("PUDDLE_DRY_FOOTPRINT"));
+        assert!(widest < 0.04 * 0.8, "the level changes by up to {widest} across a pixel skipped");
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_puddle_mask_is_0_where_a_face_skips_it() {
+        // `puddle_cover` with nothing to fill, at the mask's level across pixels whose sides are
+        // PUDDLE_DRY_FOOTPRINT long, in every direction over the ground: 0 to the bit, so skipping the mask there
+        // draws the same (M6 V5c). The level's change across the pixel stands in for its `fwidth`.
+        let text = crate::shaders::ShaderFile::Environment.compiled_in();
+        let from = text.find("fn puddle_hash").expect("the mask's hash");
+        let to = text.find("// The weather at a surface").expect("the mask's end");
+        let wgsl = format!(
+            "const PUDDLE_CELL: f32 = {};\nconst PUDDLE_DETAIL_CELL: f32 = {};\nconst PUDDLE_DETAIL: f32 = {};\n\
+             const PUDDLE_DRY_FOOTPRINT: f32 = {};\n{}\n{}",
+            constant("PUDDLE_CELL"),
+            constant("PUDDLE_DETAIL_CELL"),
+            constant("PUDDLE_DETAIL"),
+            constant("PUDDLE_DRY_FOOTPRINT"),
+            &text[from..to],
+            "fn skipped(input: vec4<f32>) -> vec4<f32> {
+                 let at = input.xy;
+                 let across = PUDDLE_DRY_FOOTPRINT * vec2<f32>(cos(input.z), sin(input.z));
+                 let down = PUDDLE_DRY_FOOTPRINT * vec2<f32>(-sin(input.w), cos(input.w));
+                 let level = puddle_level(at);
+                 let width = abs(puddle_level(at + across) - level) + abs(puddle_level(at + down) - level);
+                 return vec4<f32>(puddle_cover(level, width, 0.0), width, level, 0.0);
+             }"
+        );
+        let count = 60_000;
+        let inputs: Vec<[f32; 4]> = (0..count)
+            .map(|index| {
+                let t = index as f32;
+                [
+                    (t * 0.618_034).fract() * 400.0 - 200.0,
+                    (t * 0.414_214).fract() * 400.0 - 200.0,
+                    t * 0.37,
+                    t * 0.71,
+                ]
+            })
+            .collect();
+        let results = crate::shaders::evaluate_on_gpu(&wgsl, None, "skipped(input)", &inputs);
+        let widest = results.iter().map(|result| result[1]).fold(0.0, f32::max);
+        for result in &results {
+            assert_eq!(result[0].to_bits(), 0, "a puddle at level {} changing by {}", result[2], result[1]);
+        }
+        assert!(widest > 0.004, "the pixels' levels change, by up to {widest}");
+        // The bound is what keeps it 0: at twenty times the footprint the level changes by past 0.04 across a
+        // pixel, and a level that high changing that fast lays a puddle with nothing to fill.
+        let wide = wgsl.replace(
+            &format!("const PUDDLE_DRY_FOOTPRINT: f32 = {};", constant("PUDDLE_DRY_FOOTPRINT")),
+            &format!("const PUDDLE_DRY_FOOTPRINT: f32 = {};", 20.0 * constant("PUDDLE_DRY_FOOTPRINT")),
+        );
+        assert_ne!(wide, wgsl);
+        let results = crate::shaders::evaluate_on_gpu(&wide, None, "skipped(input)", &inputs);
+        let widest = results.iter().map(|result| result[1]).fold(0.0, f32::max);
+        assert!(widest > 0.04, "the pixels' levels change by up to {widest} at twenty times the footprint");
+        let stands = crate::shaders::evaluate_on_gpu(
+            &wgsl,
+            None,
+            "vec4<f32>(puddle_cover(0.99, 0.08, 0.0), 0.0, 0.0, 0.0)",
+            &[[0.0; 4]],
+        );
+        assert!(stands[0][0] > 0.0, "a puddle at a level of 0.99 changing by 0.08, with nothing to fill");
+    }
 }

@@ -56,6 +56,11 @@ const GLINT_ALIGN: f32 = 0.99;
 const GLINT_EDGE: f32 = 0.002;
 const GLINT_INTENSITY: f32 = 4.0;
 const GLINT_FADE: vec2<f32> = vec2<f32>(0.012, 0.03);
+// The cosine between a unit normal and the half vector under which no cell glints (M6 V5c): a facet leans from the
+// normal by at most asin(2 × GLINT_LEAN × √3 / 2), 37.3° (each of its hashes' three lanes at most half off), and
+// lights only within acos(GLINT_ALIGN), 8.1°, of the half vector, so a glint needs the two within 45.4° (a cosine
+// of 0.702); about a degree under that, for rounding (`cover_surfaces`' tests hold it to the constants above).
+const GLINT_BOUND: f32 = 0.69;
 
 // The covers on one surface, each 0 to 1.
 struct Cover {
@@ -119,21 +124,70 @@ fn cover_patch(level: f32, width: f32, share: f32) -> f32 {
 
 // The covers on a surface facing `up` (`cover_up`) at a point whose patch level is `level` changing by `width`
 // across the pixel, under `shares` (snow, sand, frost) and `exposure` open to the sky (1 open, 0 under a roof).
-// Snow lies over sand. A cover whose share is 0 lies nowhere, so it's skipped on its uniform share (M6 V5b): the
-// same 0 it would have come to.
+// Snow lies over sand.
 fn surface_cover(shares: vec3<f32>, up: f32, level: f32, width: f32, exposure: f32) -> Cover {
+    return cover_sheltered(open_cover(shares, up, level, width), exposure);
+}
+
+// The covers `surface_cover` lays out in the open, before the shelter and before snow lies over sand: what a caller
+// reads the shelter for only where one is above 0 (`cover_any`, M6 V5c), since `cover_sheltered` takes every other
+// pixel to the same 0 whatever the shelter says. A cover whose share is 0 lies nowhere, so it's skipped on its
+// uniform share (M6 V5b): the same 0 it would have come to.
+fn open_cover(shares: vec3<f32>, up: f32, level: f32, width: f32) -> Cover {
     var cover: Cover;
     if shares.x > 0.0 {
-        cover.snow = cover_patch(level, width, shares.x) * cover_facing(up, COVER_SNOW_FACING) * exposure;
+        cover.snow = cover_patch(level, width, shares.x) * cover_facing(up, COVER_SNOW_FACING);
     }
     if shares.y > 0.0 {
-        cover.sand = cover_patch(level, width, shares.y) * cover_facing(up, COVER_SAND_FACING) * exposure;
-        cover.sand *= 1.0 - cover.snow;
+        cover.sand = cover_patch(level, width, shares.y) * cover_facing(up, COVER_SAND_FACING);
     }
     if shares.z > 0.0 {
-        cover.frost = shares.z * cover_facing(up, COVER_FROST_FACING) * exposure;
+        cover.frost = shares.z * cover_facing(up, COVER_FROST_FACING);
     }
     return cover;
+}
+
+// Whether any cover lies on a pixel out in the open (`open_cover`): where none does, it reads no shelter.
+fn cover_any(open: Cover) -> bool {
+    return open.snow > 0.0 || open.sand > 0.0 || open.frost > 0.0;
+}
+
+// The covers `open` leaves `exposure` open to the sky (1 open, 0 under a roof), snow over sand: each multiplied in
+// the order `surface_cover` always took, so the same value to the bit.
+fn cover_sheltered(open: Cover, exposure: f32) -> Cover {
+    var cover: Cover;
+    cover.snow = open.snow * exposure;
+    cover.sand = open.sand * exposure;
+    cover.sand *= 1.0 - cover.snow;
+    cover.frost = open.frost * exposure;
+    return cover;
+}
+
+// How far below a patch cover's lowest threshold, past its soft width, a face still takes the patches' level: a
+// margin over rounding, so the facing gate below never skips a pixel a patch reaches.
+const COVER_GATE_MARGIN: f32 = 0.01;
+
+// The facing past which a frame's patches can lie on a surface whose covers come in over `soft` (M6 V5c): snow's
+// threshold where it falls, else sand's, less `soft` and COVER_GATE_MARGIN. On a face at or below it every patch's
+// facing is 0, and so its cover, whatever the mask's level: a caller asks `quad_any` (frame.wgsl) at its entry
+// point's top level whether any pixel of the quad is past it, and takes the level only then (`cover_patch_level`),
+// so walls and undersides take none.
+fn cover_patch_floor(shares: vec3<f32>, soft: f32) -> f32 {
+    return select(COVER_SAND_FACING, COVER_SNOW_FACING, shares.x > 0.0) - soft - COVER_GATE_MARGIN;
+}
+
+// The patch mask's level at `ground` and its change across the pixel (`fwidth`), taken where `patched` (the caller's
+// `quad_any` past `cover_patch_floor`, so uniform per 2 × 2 quad, M6 V5c), else 0 and 0, which lay no patch on a face
+// at or below the floor. WGSL's uniformity analysis can't prove that branch uniform: the filter lets the level's
+// `fwidth` through, as it stays well defined.
+@diagnostic(off, derivative_uniformity)
+fn cover_patch_level(ground: vec2<f32>, patched: bool) -> vec2<f32> {
+    var mask = vec2<f32>(0.0);
+    if patched {
+        let level = cover_level(ground);
+        mask = vec2<f32>(level, fwidth(level));
+    }
+    return mask;
 }
 
 // Whether a frame whose shares are `shares` (snow, sand, frost) lays any cover, and whether any in patches (snow or
@@ -194,13 +248,19 @@ fn cover_glint(
     if fade <= 0.0 || strength <= 0.0 {
         return 0.0;
     }
+    // No facet can turn a half vector this far off the surface's normal toward the camera (M6 V5c), so it glints
+    // nowhere, whatever its cell holds: a bound smooth on screen, which whole SIMD groups skip together, where the
+    // cells' hash scatters the work to nearly every group. A normal of 0 (`safe_normalize`'s) is left to the cells.
+    let half_vector = normalize(view_dir + light_dir);
+    if dot(normal, half_vector) < GLINT_BOUND && dot(normal, normal) > 0.5 {
+        return 0.0;
+    }
     let cell = vec3<i32>(floor(position / GLINT_CELL));
     if cover_hash(cell, 2u) >= GLINT_CHANCE * strength {
         return 0.0;
     }
     let lean = vec3<f32>(cover_hash(cell, 3u), cover_hash(cell, 4u), cover_hash(cell, 5u)) - 0.5;
     let facet = normalize(normal + 2.0 * GLINT_LEAN * lean);
-    let half_vector = normalize(view_dir + light_dir);
     let align = dot(facet, half_vector);
     return smoothstep(GLINT_ALIGN, GLINT_ALIGN + GLINT_EDGE, align) * fade;
 }

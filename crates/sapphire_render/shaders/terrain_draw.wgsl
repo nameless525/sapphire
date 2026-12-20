@@ -573,19 +573,19 @@ fn terrain_cover_patch(level: f32, width: f32, share: f32) -> f32 {
     return mix(edge, share, saturate(width * 8.0 - 1.0));
 }
 
-// The covers on the ground (M6 W21): cover.wgsl's `surface_cover`, feathered (`terrain_cover_facing`,
-// `terrain_cover_patch`), each cover with a share of 0 skipped on its uniform share as there (M6 V5b).
-fn terrain_cover(shares: vec3<f32>, up: f32, level: f32, width: f32, exposure: f32) -> Cover {
+// The covers on the ground out in the open (M6 W21): cover.wgsl's `open_cover`, feathered (`terrain_cover_facing`,
+// `terrain_cover_patch`), each cover with a share of 0 skipped on its uniform share as there (M6 V5b); the shelter
+// goes over them in `cover_sheltered`.
+fn terrain_cover(shares: vec3<f32>, up: f32, level: f32, width: f32) -> Cover {
     var cover: Cover;
     if shares.x > 0.0 {
-        cover.snow = terrain_cover_patch(level, width, shares.x) * terrain_cover_facing(up, COVER_SNOW_FACING) * exposure;
+        cover.snow = terrain_cover_patch(level, width, shares.x) * terrain_cover_facing(up, COVER_SNOW_FACING);
     }
     if shares.y > 0.0 {
-        cover.sand = terrain_cover_patch(level, width, shares.y) * terrain_cover_facing(up, COVER_SAND_FACING) * exposure;
-        cover.sand *= 1.0 - cover.snow;
+        cover.sand = terrain_cover_patch(level, width, shares.y) * terrain_cover_facing(up, COVER_SAND_FACING);
     }
     if shares.z > 0.0 {
-        cover.frost = shares.z * terrain_cover_facing(up, COVER_FROST_FACING) * exposure;
+        cover.frost = shares.z * terrain_cover_facing(up, COVER_FROST_FACING);
     }
     return cover;
 }
@@ -610,18 +610,29 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
     if TERRAIN_WET_OPEN {
         ground.albedo *= 1.0 - TERRAIN_WET_DARKENING * terrain_porosity(ground.albedo) * saturate(frame.weather.x);
     }
-    // The weather's cover (M6 V5): only in the covered pipelines. Its patches' level is taken in uniform control
-    // flow, for its screen derivative.
+    // The weather's cover (M6 V5): only in the covered pipelines. Its patches' level is taken where snow or sand
+    // lies, on the frame's uniform shares (M6 V5b), a frost alone laying none, and only for a quad with a pixel
+    // facing up far enough to hold a patch (M6 V5c): elsewhere every patch is 0 whatever its level. The quad is
+    // asked here, in uniform control flow (`quad_any`, frame.wgsl).
     let cover_frame = COVER_SURFACES;
+    let shares = vec3<f32>(frame.weather.z, frame.weather.w, frame.cover.x);
+    var cover_up_facing = 0.0;
+    var patched = false;
+    if COVER_SURFACES {
+        cover_up_facing = cover_up(geometric, ground.normal);
+        let patch_floor = cover_patch_floor(shares, TERRAIN_COVER_SOFT);
+        patched = quad_any(cover_patches(shares) && cover_up_facing > patch_floor);
+    }
     var cover: Cover;
     var covered = 0.0;
     var trench: Trench;
     // The snow the trench was pressed into, before its floor wears through: what the floor's shade scales by.
     var trenched = 0.0;
     if cover_frame {
-        let shares = vec3<f32>(frame.weather.z, frame.weather.w, frame.cover.x);
-        let exposure = cover_exposure(shelter_map, frame.shelter, in.world_position, geometric);
+        // The shelter, read for the covered wet on every pixel; else only where a cover lies in the open (M6 V5c).
+        var exposure = 1.0;
         if TERRAIN_WET {
+            exposure = cover_exposure(shelter_map, frame.shelter, in.world_position, geometric);
             // The rain's wet under any cover (M6 W24).
             let soak = terrain_porosity(ground.albedo) * saturate(frame.weather.x) * exposure;
             ground.albedo *= 1.0 - TERRAIN_WET_DARKENING * soak;
@@ -629,14 +640,14 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
         // A frame that lays no cover (a wet frame alone, M6 W24) skips the cover's work, which would lay nothing
         // (M6 W24b), on the frame's uniform shares; the wet above keeps the shelter.
         if cover_lies(shares) {
-            // The patches' level where snow or sand lies (M6 V5b): a frost alone lays none.
-            var level = 0.0;
-            var width = 0.0;
-            if cover_patches(shares) {
-                level = cover_level(in.world_position.xz);
-                width = fwidth(level);
+            let patch_level = cover_patch_level(in.world_position.xz, patched);
+            let open = terrain_cover(shares, cover_up_facing, patch_level.x, patch_level.y);
+            if cover_any(open) {
+                if !TERRAIN_WET {
+                    exposure = cover_exposure(shelter_map, frame.shelter, in.world_position, geometric);
+                }
+                cover = cover_sheltered(open, exposure);
             }
-            cover = terrain_cover(shares, cover_up(geometric, ground.normal), level, width, exposure);
             // Trenches in deep snow (M6 V8b).
             if COVER_TRENCHES > 0u && cover.snow > 0.0 {
                 trench = trench_at(in.world_position, v, cover.snow, shares.x);

@@ -205,6 +205,28 @@ mod tests {
         );
     }
 
+    /// A `const NAME: f32 = value;` of `file`, as the shader declares it.
+    fn constant(file: crate::shaders::ShaderFile, name: &str) -> f32 {
+        let text = file.compiled_in();
+        let at = text.find(&format!("const {name}: f32 = ")).unwrap_or_else(|| panic!("{name}"));
+        let line = text[at..].lines().next().expect("a line");
+        line.split(" = ").nth(1).and_then(|value| value.trim_end_matches(';').parse().ok()).expect(name)
+    }
+
+    #[test]
+    fn the_glint_bound_lies_under_the_nearest_a_facet_can_glint() {
+        // A facet leans from a unit normal by at most asin of its lean's longest reach (each of three lanes half
+        // off), and lights only within acos(GLINT_ALIGN) of the half vector: under the cosine of the two together
+        // no cell glints. The bound keeps a margin for rounding.
+        let cover = crate::shaders::ShaderFile::Cover;
+        let lean = 2.0 * f64::from(constant(cover, "GLINT_LEAN")) * 3f64.sqrt() / 2.0;
+        assert!(lean < 1.0, "a facet never leans past the surface");
+        let nearest = (lean.asin() + f64::from(constant(cover, "GLINT_ALIGN")).acos()).cos();
+        let bound = f64::from(constant(cover, "GLINT_BOUND"));
+        assert!(bound < nearest - 0.005, "the bound {bound} against the nearest glint's cosine {nearest}");
+        assert!(bound > nearest - 0.05, "the bound {bound} skips most of what can't glint, under {nearest}");
+    }
+
     #[test]
     fn a_frame_covers_by_its_shares_and_the_tier() {
         let settings = CoverSurfaceSettings::default();
@@ -310,5 +332,142 @@ mod tests {
         assert_eq!((at(0.5, 0)[0], at(0.6, 0)[0]), (0.0, 1.0), "snow");
         assert_eq!((at(0.7, 1)[1], at(0.8, 1)[1]), (0.0, 1.0), "sand");
         assert_eq!((at(0.0, 2)[2], at(-0.1, 2)[2]), (1.0, 0.0), "frost on a wall, none beneath");
+    }
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_glint_bound_skips_only_what_never_glints() {
+        // `cover_glint` against its body without the bound (M6 V5c), on unit normals with half vectors 30° to 50°
+        // off them, across the bound's 46°, each in 64 cells over 40 m: every result the same to the bit, and
+        // glints past 40°, so the comparison reaches the bound.
+        let wgsl = format!(
+            "fn shelter_open(map: texture_2d<u32>, shelter: vec4<f32>, probe: vec3<f32>) -> f32 {{ return 1.0; }}\n\
+             {}\n{}",
+            crate::shaders::ShaderFile::Cover.compiled_in(),
+            "fn unbounded_glint(position: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, light_dir: vec3<f32>) -> f32 {
+                 let cell = vec3<i32>(floor(position / GLINT_CELL));
+                 if cover_hash(cell, 2u) >= GLINT_CHANCE {
+                     return 0.0;
+                 }
+                 let lean = vec3<f32>(cover_hash(cell, 3u), cover_hash(cell, 4u), cover_hash(cell, 5u)) - 0.5;
+                 let facet = normalize(normal + 2.0 * GLINT_LEAN * lean);
+                 let half_vector = normalize(view_dir + light_dir);
+                 return smoothstep(GLINT_ALIGN, GLINT_ALIGN + GLINT_EDGE, dot(facet, half_vector));
+             }
+             fn random(index: f32, salt: u32) -> f32 {
+                 return cover_hash(vec3<i32>(i32(index), 7, 11), salt);
+             }
+             fn sphere(a: f32, b: f32) -> vec3<f32> {
+                 let y = 2.0 * a - 1.0;
+                 let r = sqrt(max(1.0 - y * y, 0.0));
+                 return vec3<f32>(r * cos(6.2831853 * b), y, r * sin(6.2831853 * b));
+             }
+             // Over 64 cells: the results that differ, the glints, and the least cosine between the normal and
+             // the half vector of a glint.
+             fn glints(input: vec4<f32>) -> vec4<f32> {
+                 let i = input.x;
+                 let normal = sphere(random(i, 10u), random(i, 11u));
+                 let side = normalize(cross(normal, sphere(random(i, 12u), random(i, 13u))));
+                 let half_vector = cos(input.y) * normal + sin(input.y) * side;
+                 let light = normalize(half_vector + 0.7 * sphere(random(i, 14u), random(i, 15u)));
+                 let view = 2.0 * dot(light, half_vector) * half_vector - light;
+                 let corner = 40.0 * vec3<f32>(random(i, 16u), random(i, 17u), random(i, 18u));
+                 var differ = 0.0;
+                 var lit = 0.0;
+                 var least = 1.0;
+                 for (var k = 0; k < 64; k++) {
+                     let position = corner + GLINT_CELL * vec3<f32>(f32(k % 4), f32((k / 4) % 4), f32(k / 16));
+                     let bounded = cover_glint(position, normal, view, light, 0.0, 1.0);
+                     let reference = unbounded_glint(position, normal, view, light);
+                     differ += select(0.0, 1.0, bitcast<u32>(bounded) != bitcast<u32>(reference));
+                     if reference > 0.0 {
+                         lit += 1.0;
+                         least = min(least, dot(normal, normalize(view + light)));
+                     }
+                 }
+                 return vec4<f32>(differ, lit, least, 0.0);
+             }"
+        );
+        let count = 60_000;
+        let inputs: Vec<[f32; 4]> = (0..count)
+            .map(|index| {
+                let degrees = 30.0 + 20.0 * index as f32 / count as f32;
+                [index as f32, degrees.to_radians(), 0.0, 0.0]
+            })
+            .collect();
+        let results = crate::shaders::evaluate_on_gpu(&wgsl, None, "glints(input)", &inputs);
+        let mut far = 0.0;
+        let mut least = 1.0f32;
+        for (input, result) in inputs.iter().zip(&results) {
+            assert_eq!(
+                result[0],
+                0.0,
+                "{} cells differ at {}° off the normal",
+                result[0],
+                input[1].to_degrees()
+            );
+            if input[1].to_degrees() > 40.0 {
+                far += result[1];
+            }
+            least = least.min(result[2]);
+        }
+        assert!(far > 0.0, "glints past 40°, so the comparison reaches the bound");
+        // A bound at 0.76, about 6° tighter, would cut some of them: the comparison above would catch it.
+        assert!(least < 0.76, "a glint lit at a cosine of {least}, under a wrong bound of 0.76");
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn below_the_patches_gate_no_patch_lies() {
+        // `open_cover` (the surfaces', COVER_SOFT) and terrain's `terrain_cover` (TERRAIN_COVER_SOFT) on faces at and
+        // under `cover_patch_floor`, at levels and widths across the mask: snow and sand 0 to the bit, so skipping the
+        // level there changes nothing (M6 V5c). Just past the facing where a patch starts (the floor plus its margin
+        // and 0.005), a full patch lies: a floor that much higher would skip covered pixels, and this would fail.
+        let terrain = crate::shaders::ShaderFile::TerrainDraw.compiled_in();
+        let from = terrain.find("fn terrain_cover_facing").expect("terrain's facing");
+        let to = terrain.find("@fragment\nfn fs_terrain(").expect("terrain's entry point");
+        let wgsl = format!(
+            "fn shelter_open(map: texture_2d<u32>, shelter: vec4<f32>, probe: vec3<f32>) -> f32 {{ return 1.0; }}\n\
+             const TERRAIN_COVER_EDGE: f32 = {};\nconst TERRAIN_COVER_SOFT: f32 = {};\n{}\n{}\n{}",
+            constant(crate::shaders::ShaderFile::TerrainDraw, "TERRAIN_COVER_EDGE"),
+            constant(crate::shaders::ShaderFile::TerrainDraw, "TERRAIN_COVER_SOFT"),
+            crate::shaders::ShaderFile::Cover.compiled_in(),
+            &terrain[from..to],
+            "fn patches(shares: vec3<f32>, ground: bool, up: f32, level: f32, width: f32) -> f32 {
+                 var c = open_cover(shares, up, level, width);
+                 if ground {
+                     c = terrain_cover(shares, up, level, width);
+                 }
+                 return c.snow + c.sand;
+             }
+             fn gated(input: vec4<f32>) -> vec4<f32> {
+                 let shares = select(vec3<f32>(0.0, input.w, 0.0), vec3<f32>(input.w, input.w, 0.0), input.z >= 1.0);
+                 let ground = fract(input.z) > 0.25;
+                 let soft = select(COVER_SOFT, TERRAIN_COVER_SOFT, ground);
+                 let lowest = cover_patch_floor(shares, soft);
+                 let below = patches(shares, ground, lowest - input.x, input.y, fract(input.y * 7.0));
+                 let past = patches(shares, ground, lowest + COVER_GATE_MARGIN + 0.005, 0.0, 0.0);
+                 return vec4<f32>(below, past, lowest, 0.0);
+             }"
+        );
+        let mut inputs = Vec::new();
+        for step in 0..840 {
+            let below = [0.0, 1e-6, 1e-3, 0.01, 0.1, 0.5, 1.0][step % 7];
+            let level = (step as f32 * 0.618).fract();
+            // z: snow and sand (1) or sand alone (0), on the surfaces (+0) or the ground (+0.5).
+            let kind = (step % 2) as f32 + [0.0, 0.5][(step / 2) % 2];
+            inputs.push([below, level, kind, [0.1, 0.5, 1.0][(step / 4) % 3]]);
+        }
+        let results = crate::shaders::evaluate_on_gpu(&wgsl, None, "gated(input)", &inputs);
+        for (input, result) in inputs.iter().zip(&results) {
+            assert_eq!(result[0].to_bits(), 0, "a patch under the floor {} (kind {})", result[2], input[2]);
+            if input[3] >= 1.0 {
+                assert!(
+                    result[1] > 0.0,
+                    "a full patch just past the floor {} (kind {})",
+                    result[2],
+                    input[2]
+                );
+            }
+        }
     }
 }

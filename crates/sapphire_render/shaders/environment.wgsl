@@ -196,6 +196,12 @@ const PUDDLE_DETAIL: f32 = 0.35;
 // The upward facing (the geometric normal's y) over which puddles come in: flat ground holds them,
 // a ramp holds fewer, a slope none.
 const PUDDLE_FACING: vec2<f32> = vec2<f32>(0.95, 0.99);
+// The pixel footprint, meters, up to which a face with no puddle to fill takes no puddle mask (M6 V5c). With nothing
+// to fill, `puddle_cover`'s threshold is 1.02, above any level the mask reaches, so a puddle stands only where the
+// level changes by more than 0.04 across the pixel. Its octaves change it by at most 1.5 × (0.65 / PUDDLE_CELL +
+// 0.35 / PUDDLE_DETAIL_CELL) a meter along each axis, 0.87, so across a pixel by at most 2√2 × 0.87 = 2.45 times
+// its footprint: under 0.04 up to 0.0163 m, and this is a quarter under it (the environment's tests hold it there).
+const PUDDLE_DRY_FOOTPRINT: f32 = 0.012;
 // How far off the surface, along its face, the shelter is read, meters: past a roof's own top and a wall's
 // face, so neither shelters itself.
 const SHELTER_REACH: f32 = 0.25;
@@ -656,6 +662,13 @@ struct WetSurface {
     gloss: f32,
     // How open to the sky it is (M6 W7, `surface_exposure`), which the cover reads too (M6 V5b).
     exposure: f32,
+    // How porous it is, the soak's share of the film.
+    porosity: f32,
+    // The share of the ground the puddle mask fills here: the frame's puddles, the material's share and the facing.
+    fill: f32,
+    // Whether its puddle can be over 0 (M6 V5c): open to the sky, with a puddle to fill or a footprint past
+    // PUDDLE_DRY_FOOTPRINT. Where it can't, `puddle_cover` comes to 0 to the bit, so the mask isn't taken.
+    pools: bool,
 }
 
 // How open to the sky a surface at `position` facing `facing` (its geometric normal) is (M6 W7): 1 open, 0
@@ -736,10 +749,10 @@ fn puddle_cover(level: f32, width: f32, fill: f32) -> f32 {
     return mix(edge, fill, saturate(width * 4.0 - 1.0));
 }
 
-// The weather at a surface (`WetSurface`): its porosity (the material's, or the surface's own at
-// `roughness`), its puddle where specular can show one, its streaks while rain falls, all past the shelter
-// (M6 W7); `footprint` is the pixel's width in meters. Called in uniform control flow, for the mask's screen
-// derivative.
+// The weather at a surface (`WetSurface`) before its puddle: its porosity (the material's, or the surface's own at
+// `roughness`), the puddle it can hold where specular can show one, its streaks while rain falls, all past the shelter
+// (M6 W7); `footprint` is the pixel's width in meters. The puddle, the film and the soak follow in `wet_puddled`,
+// once the entry point has asked whether any pixel of the quad pools (M6 V5c).
 fn wet_surface(in: EnvironmentVaryings, material: u32, roughness: f32, footprint: f32) -> WetSurface {
     let weather = frame.weather;
     let modes = environment_materials[material].modes.x;
@@ -751,6 +764,7 @@ fn wet_surface(in: EnvironmentVaryings, material: u32, roughness: f32, footprint
     let exposure = surface_exposure(in.world_position, geometric);
     var wet: WetSurface;
     wet.exposure = exposure;
+    wet.porosity = porosity;
     wet.puddle = 0.0;
     if ENVIRONMENT_SPECULAR != ENVIRONMENT_SPECULAR_OFF {
         var share = 1.0;
@@ -758,8 +772,8 @@ fn wet_surface(in: EnvironmentVaryings, material: u32, roughness: f32, footprint
             share = environment_materials[material].distance.w;
         }
         let facing = smoothstep(PUDDLE_FACING.x, PUDDLE_FACING.y, geometric.y);
-        let level = puddle_level(in.world_position.xz);
-        wet.puddle = puddle_cover(level, fwidth(level), weather.y * share * facing) * exposure;
+        wet.fill = weather.y * share * facing;
+        wet.pools = exposure > 0.0 && (wet.fill > 0.0 || footprint > PUDDLE_DRY_FOOTPRINT);
     }
     wet.gloss = weather.x * exposure;
     // Streaks on walls alone, coming in with the wetness rather than at once as the rain starts.
@@ -767,9 +781,22 @@ fn wet_surface(in: EnvironmentVaryings, material: u32, roughness: f32, footprint
         let streak = wall_streak(in.world_position, geometric, footprint, frame.time.x);
         wet.gloss = max(wet.gloss, streak * frame.rain.z * saturate(4.0 * weather.x) * exposure);
     }
-    wet.film = max(wet.gloss, wet.puddle);
-    wet.soak = porosity * wet.film;
     return wet;
+}
+
+// `wet` with its puddle at `ground`, taken where `pooled` (the entry point's `quad_any` of `WetSurface::pools`, so
+// uniform per 2 × 2 quad, M6 V5c), and the film and soak over it. WGSL's uniformity analysis can't prove that
+// branch uniform: the filter lets the mask's `fwidth` through, as it stays well defined.
+@diagnostic(off, derivative_uniformity)
+fn wet_puddled(wet: WetSurface, ground: vec2<f32>, pooled: bool) -> WetSurface {
+    var puddled = wet;
+    if pooled {
+        let level = puddle_level(ground);
+        puddled.puddle = puddle_cover(level, fwidth(level), wet.fill) * wet.exposure;
+    }
+    puddled.film = max(puddled.gloss, puddled.puddle);
+    puddled.soak = puddled.porosity * puddled.film;
+    return puddled;
 }
 
 // A wet albedo: darker and richer in color by how far it soaks (`WetSurface::soak`).
@@ -796,6 +823,14 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
     }
     let surface_params = environment_materials[material].surface;
     let shaping = environment_materials[material].shaping;
+    // The alpha test's cut, on the base color's alpha, which nothing below changes. The weather's wet and cover
+    // take nothing in a 2 × 2 quad it cuts whole (M6 V5c), which leaves at the alpha test below whatever they'd
+    // have laid on it; the cut itself stays after every derivative.
+    let kept = !(PERMUTATION_ALPHA_TEST && base.a < shaping.z);
+    var weathered = true;
+    if PERMUTATION_ALPHA_TEST && (WET_SURFACES || COVER_SURFACES) {
+        weathered = quad_any(kept);
+    }
     var surface: EnvironmentSurface;
     surface.normal = safe_normalize(in.world_normal);
     if material_has_texture(modes, ENVIRONMENT_NORMAL) {
@@ -821,9 +856,19 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
     // The weather (M5 L4): only in the pipelines a wet frame draws through.
     let wet_frame = WET_SURFACES;
     var wet: WetSurface;
-    if wet_frame {
+    if wet_frame && weathered {
         let footprint = max(length(position_dx), length(position_dy));
         wet = wet_surface(in, material, surface.roughness, footprint);
+    }
+    // Whether the quad takes the puddle mask (M6 V5c), asked here in uniform control flow (`quad_any`, frame.wgsl):
+    // a quad the alpha test cuts whole has no weather, so none of its pixels pools.
+    var pooled = false;
+    if WET_SURFACES {
+        pooled = quad_any(wet.pools);
+    }
+    if wet_frame && weathered {
+        let footprint = max(length(position_dx), length(position_dy));
+        wet = wet_puddled(wet, in.world_position.xz, pooled);
         // Where the shelter leaves it no water (M6 W7), the surface keeps its dry albedo and normal.
         if wet.film > 0.0 {
             base = vec4<f32>(wet_albedo(base.rgb, wet.soak), base.a);
@@ -847,32 +892,39 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
         surface.specular_clamp = mix(surface.specular_clamp, max(surface.specular_clamp, WET_SPECULAR_CLAMP), wet.film);
     }
     // The weather's cover (M6 V5): only in the pipelines a frame with snow, sand or frost draws through, over the
-    // water if both lie. Its patches' level is taken in uniform control flow, for its screen derivative.
+    // water if both lie. Its patches' level is taken where snow or sand lies, on the frame's uniform shares (M6 V5b),
+    // and only for a quad of this surface's kept by the alpha test with a pixel facing up far enough to hold a patch
+    // (M6 V5c): on walls and undersides every patch is 0 whatever its level. The quad is asked here, in uniform
+    // control flow (`quad_any`, frame.wgsl), on the facing the cover reads, the normal as the wet left it.
     let cover_frame = COVER_SURFACES;
+    let shares = vec3<f32>(frame.weather.z, frame.weather.w, frame.cover.x);
+    var cover_up_facing = 0.0;
+    var patched = false;
+    if COVER_SURFACES {
+        cover_up_facing = cover_up(safe_normalize(in.world_normal), surface.normal);
+        let patch_floor = cover_patch_floor(shares, COVER_SOFT);
+        patched = quad_any(weathered && cover_patches(shares) && cover_up_facing > patch_floor);
+    }
     var cover: Cover;
     var covered = 0.0;
     var trench: Trench;
     // The snow the trench was pressed into, before its floor wears through: what the floor's shade scales by.
     var trenched = 0.0;
-    if cover_frame {
+    if cover_frame && weathered {
         let geometric = safe_normalize(in.world_normal);
-        let shares = vec3<f32>(frame.weather.z, frame.weather.w, frame.cover.x);
-        // The patches' level only where snow or sand lies, on the frame's uniform shares (M6 V5b).
-        var level = 0.0;
-        var width = 0.0;
-        if cover_patches(shares) {
-            level = cover_level(in.world_position.xz);
-            width = fwidth(level);
+        let patch_level = cover_patch_level(in.world_position.xz, patched);
+        // The shelter only where a cover lies in the open (M6 V5c); a wet frame's surface has read it already, the
+        // same read to the bit (M6 V5b).
+        let open = open_cover(shares, cover_up_facing, patch_level.x, patch_level.y);
+        if cover_any(open) {
+            var exposure: f32;
+            if wet_frame {
+                exposure = wet.exposure;
+            } else {
+                exposure = cover_exposure(shelter_map, frame.shelter, in.world_position, geometric);
+            }
+            cover = cover_sheltered(open, exposure);
         }
-        let up = cover_up(geometric, surface.normal);
-        // A wet frame's surface has read its shelter already, the same read to the bit (M6 V5b).
-        var exposure: f32;
-        if wet_frame {
-            exposure = wet.exposure;
-        } else {
-            exposure = cover_exposure(shelter_map, frame.shelter, in.world_position, geometric);
-        }
-        cover = surface_cover(shares, up, level, width, exposure);
         // Trenches in deep snow (M6 V8b).
         if COVER_TRENCHES > 0u && cover.snow > 0.0 {
             trench = trench_at(in.world_position, surface.view_dir, cover.snow, shares.x);
@@ -962,7 +1014,6 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
     }
     // The alpha test: 2 × 2 quads it cuts whole leave here, before the lighting; any other pixel
     // it cuts, at the one exit below (`quad_any` in frame.wgsl).
-    let kept = !(PERMUTATION_ALPHA_TEST && base.a < shaping.z);
     if PERMUTATION_ALPHA_TEST {
         if !quad_any(kept) {
             discard;

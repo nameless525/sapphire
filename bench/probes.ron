@@ -1468,7 +1468,7 @@
                 about: "the nature walk's first half in the plan's rain, its drops falling or not",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload",
-                    "--live-link", "off",
+                    "--live-link", "off", "--after-resolve-passes", "split",
                 ],
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts],
@@ -1490,7 +1490,7 @@
                 args: [
                     "--zone", "district", "--zone-walk", "tour", "--time-of-day", "23", "--mount", "zone_proving_hub",
                     "--no-hot-reload", "--live-link", "off", "--no-probe-grid", "--no-reflection-probes",
-                    "--weather-state", "rain",
+                    "--weather-state", "rain", "--after-resolve-passes", "split",
                 ],
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts],
@@ -1762,12 +1762,15 @@
             // walk as it ships. The kill line (N8's row) is Mobile-Low over 0.4 ms at 3,000 particles (`gpu effects`
             // under temporal AA, `gpu main` on the phones, against `off`): the count then halves in `tiers.ron`. The
             // count rows `stateless instances`, `stateless particles` and `stateless draws` say what each arm drew.
+            // Since M6 Y5c it keeps a render pass a family after the resolve (`--after-resolve-passes split`), as
+            // `nature-storm-effects` does, so `gpu effects` reads the effects' own pass and not the one they share
+            // with the rain.
             (
                 name: "stateless",
                 about: "the storm walk with the shipped stateless motes about the camera against the walk as it ships",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--weather-state", "storm",
-                    "--no-hot-reload", "--live-link", "off", "--world-effects", "on",
+                    "--no-hot-reload", "--live-link", "off", "--after-resolve-passes", "split", "--world-effects", "on",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
                 frames: Count(3800),
@@ -2318,7 +2321,7 @@
                 about: "the nature walk at night with its lamps lit, their beams drawn or none",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--no-hot-reload", "--live-link",
-                    "off",
+                    "off", "--after-resolve-passes", "split",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
                 frames: Lap,
@@ -2352,7 +2355,7 @@
                 about: "the lake's shore at night: its fireflies, and none",
                 args: [
                     "--zone", "nature", "--zone-walk", "lake_shore", "--time-of-day", "22", "--weather-state", "clear",
-                    "--no-hot-reload", "--live-link", "off",
+                    "--no-hot-reload", "--live-link", "off", "--after-resolve-passes", "split",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
                 frames: Count(1600),
@@ -2374,7 +2377,7 @@
                 about: "the lake's shore at night: the tier's whole motes of its fireflies, and none",
                 args: [
                     "--zone", "nature", "--zone-walk", "lake_shore", "--time-of-day", "22", "--weather-state", "clear",
-                    "--no-hot-reload", "--live-link", "off",
+                    "--no-hot-reload", "--live-link", "off", "--after-resolve-passes", "split",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
                 frames: Count(1600),
@@ -2398,8 +2401,11 @@
             // W6's draw to the instruction, so the blizzard falls as W6's snow and the sandstorm draws nothing;
             // `sheets-off` (`--far-sheets off`, dev builds) is `all` without the sheets; the blizzard's `off`
             // (`--precipitation off`) draws nothing at all, and also turns off W9's snow on the characters (the shelter map
-            // stays, since Z3 area 15's fix), so the phones' blizzard figure is an upper bound on Y5's cost. Under temporal AA the drops and sheets draw in a pass of
-            // their own (`gpu precipitation`, the whole cost, read in `all`); on the phones in the main pass, so the
+            // stays, since Z3 area 15's fix), so the phones' blizzard figure is an upper bound on Y5's cost. Under
+            // temporal AA the drops and sheets draw in a pass of their own (`gpu precipitation`, the whole cost, read
+            // in `all`; since M6 Y5c that takes `--after-resolve-passes split`, which both runs keep, since the
+            // shipping frame shares the pass with the effects, the beams and froxel fog's composite, and the row
+            // would take it whole); on the phones in the main pass, so the
             // whole cost is a difference of `gpu main`: the blizzard's `all` less its `off`, the sandstorm's `all`
             // less its `rain-snow`. The kill line (Y5's row): any tier's whole cost over 1.5 times its precipitation
             // rows together (spec §3.3: 0.25, 0.25, 0.3 and 0.25 ms, W6's proposal, plus the far sheets and curl's
@@ -2411,7 +2417,7 @@
                 about: "the nature walk's first half in the blizzard, Y5's draw against W6's, without its sheets and without any (off also drops W9's snow on the characters: an upper bound)",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
-                    "off", "--weather-state", "blizzard",
+                    "off", "--weather-state", "blizzard", "--after-resolve-passes", "split",
                 ],
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts],
@@ -2435,7 +2441,7 @@
                 about: "the nature walk's first half in the sandstorm, Y5's draw against W6's (none) and without its sheets",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
-                    "off", "--weather-state", "sandstorm",
+                    "off", "--weather-state", "sandstorm", "--after-resolve-passes", "split",
                 ],
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts],
@@ -2474,7 +2480,7 @@
                 about: "the nature walk's first half in the tool's blizzard, its characters breathing and frosted or not",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
-                    "off", "--weather-state", "blizzard",
+                    "off", "--weather-state", "blizzard", "--after-resolve-passes", "split",
                 ],
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts],
@@ -2492,6 +2498,7 @@
                 args: [
                     "--arena", "--replay", "{replays}/nature-encounter.sreplay", "--party", "--time-of-day", "19.75",
                     "--hud", "live", "--no-hot-reload", "--live-link", "off", "--weather-state", "blizzard",
+                    "--after-resolve-passes", "split",
                 ],
                 frames: Count(1600),
                 read: [Cpu, Gpu, Counts],
@@ -2961,7 +2968,7 @@
                 about: "the coast's dive in the midday sun with the caustics' pass and the wobble under water and without",
                 args: [
                     "--zone", "nature", "--zone-walk", "coast_dive:2.5", "--time-of-day", "13", "--no-hot-reload", "--live-link",
-                    "off",
+                    "off", "--after-resolve-passes", "split",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
                 frames: Count(3800),
@@ -3468,7 +3475,7 @@
                 about: "the forest walk at dusk with its trees shedding leaves and petals against none",
                 args: [
                     "--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off", "--zone-walk",
-                    "forest",
+                    "forest", "--after-resolve-passes", "split",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
                 frames: Count(3800),
@@ -4053,7 +4060,7 @@
                 about: "the nature walk's first half at dusk in the tool's storm against a clear sky: exit test 15's storm line",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
-                    "off",
+                    "off", "--after-resolve-passes", "split",
                 ],
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts],
@@ -4080,7 +4087,7 @@
                 about: "the nature walk's first half at 23:00 in the tool's snow against a clear night: exit test 15's snowy night",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "23", "--no-hot-reload", "--live-link",
-                    "off",
+                    "off", "--after-resolve-passes", "split",
                 ],
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts],
@@ -4194,7 +4201,7 @@
                 about: "the nature walk at night with its lamps lit, its air lit in froxels or not",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--no-hot-reload", "--live-link",
-                    "off",
+                    "off", "--after-resolve-passes", "split",
                 ],
                 tiers: ["desktop-high", "desktop-low"],
                 frames: Lap,
@@ -4225,6 +4232,7 @@
                     "--lods", "off", "--look-dev", "street", "--time-of-day", "21", "--ao", "off", "--local-air", "off",
                     "--weather-state", "rain", "--precipitation-kinds", "rain-snow", "--effect", "dust_puff@0.3",
                     "--effect-place", "ground", "--no-hot-reload", "--live-link", "off",
+                    "--after-resolve-passes", "split",
                 ],
                 tiers: ["desktop-high", "desktop-low"],
                 frames: Count(1200),
@@ -4394,7 +4402,7 @@
                 about: "the valley walked at dusk in rain past lamps and embers, the draws after the resolve taking its fog volumes or not",
                 args: [
                     "--zone", "nature", "--zone-walk", "valley:11", "--time-of-day", "19.75", "--walk-camps", "on",
-                    "--stateless", "on", "--no-hot-reload", "--live-link", "off",
+                    "--stateless", "on", "--no-hot-reload", "--live-link", "off", "--after-resolve-passes", "split",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high"],
                 frames: Count(2000),
@@ -4669,7 +4677,7 @@
                 about: "the valley walked at dusk in rain past lamps and embers, the draws after the resolve as the tiers ship them or on the layers' fog alone",
                 args: [
                     "--zone", "nature", "--zone-walk", "valley:11", "--time-of-day", "19.75", "--walk-camps", "on",
-                    "--stateless", "on", "--no-hot-reload", "--live-link", "off",
+                    "--stateless", "on", "--no-hot-reload", "--live-link", "off", "--after-resolve-passes", "split",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high"],
                 frames: Count(2000),
@@ -4799,6 +4807,128 @@
                 rows: ["cpu frame", "texture streaming", "texture levels raised", "texture levels lowered"],
                 settles: ["J4c"],
                 seen: [(row: "streamed texture bytes", least: 400000000)],
+            ),
+            // Y5c: precipitation's far sheets in one fused draw, and the four draws after the resolve (froxel fog's
+            // composite, the effects, the rain and the beams) in one render pass. `fused` is the shipping frame;
+            // `shipped` the frame before Y5c (`--precipitation-sheets quads --after-resolve-passes split`, `dev`
+            // builds alone: a quad a sheet, a pass a family); `split` the fused sheets in a pass a family, so
+            // `gpu precipitation` reads the sheets' saving alone (in `fused` the rain shares its pass with the composite,
+            // the effects and the beams where they draw, which `gpu precipitation` then takes whole); and
+            // `off` (`--precipitation off`) the floor. Four runs: the storm (`nature-rain`'s storm arm and `day-storm`'s,
+            // one frame by their arguments), the forest overlook and the coast walk in the plan's rain at 19:45
+            // (`nature-forest`'s and `nature-coast`'s arms), and `day-snowy-night`'s snow. Read `gpu frame` and
+            // `gpu after resolve` `fused` against `shipped` for Y5c's whole saving, `gpu precipitation` `split` against
+            // `shipped` for the sheets' share, and `after-resolve passes` and `precipitation pipelines` to see each arm
+            // drew as named (one pass and two pipelines in `fused`; the composite's, the effects', the rain's and the
+            // beams' passes and one pipeline in `shipped`).
+            //
+            // The probes before Y5c that judge `gpu precipitation`, `gpu froxels`, `gpu beams` or `gpu effects` on a
+            // scene where several of those families draw on the desktops (the nature zone's walks and the district's
+            // rain) keep a pass a family since (`--after-resolve-passes split`, `dev` builds, as the prepared sandbox
+            // is), so a re-run reads as their recorded verdicts did: `precipitation`, `precipitation-night`,
+            // `night-lamps`, `ambient-life`, `ambient-life-cap`, `storm-precipitation-*`, `cold-characters`,
+            // `cold-characters-fight`, `water-caustics`, `falling-leaves`, `day-storm`, `day-snowy-night`,
+            // `froxel-fog-lamps`, `froxel-lookups`, `late-fog-volumes`, `late-fog-volumes-shipped` and `stateless`. The
+            // district fights draw their effects alone, whose pass keeps its own name, and the phones draw these in
+            // the main pass.
+            (
+                name: "precip-sheets-storm",
+                about: "the nature walk's first half at dusk in the tool's storm, the far sheets fused and the draws after the resolve in one pass, against both as before Y5c",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "storm",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Gpu, Counts],
+                variants: [
+                    (name: "fused", args: []),
+                    (name: "shipped", args: ["--precipitation-sheets", "quads", "--after-resolve-passes", "split"]),
+                    (name: "split", args: ["--after-resolve-passes", "split"]),
+                    (name: "off", args: ["--precipitation", "off"]),
+                ],
+                rows: [
+                    "gpu frame", "gpu after resolve", "gpu precipitation", "gpu effects", "gpu beams", "gpu froxels",
+                    "after-resolve passes", "precipitation sheets", "precipitation pipelines",
+                ],
+                settles: ["Y5c"],
+                // The fused draw ran: its own pipeline beside the drops' (`shipped`, a quad a sheet, builds one).
+                seen: [(row: "precipitation pipelines", arm: Some("fused"), least: 2)],
+            ),
+            (
+                name: "precip-sheets-overlook",
+                about: "the forest from its overlook in the plan's rain at 19:45, the far sheets fused and the draws after the resolve in one pass, against both as before Y5c",
+                args: [
+                    "--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off", "--zone-walk",
+                    "overlook",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                stands: Some("over the forest from its overlook in the rain, the far sheets beyond its canopy"),
+                read: [Gpu, Counts],
+                variants: [
+                    (name: "fused", args: []),
+                    (name: "shipped", args: ["--precipitation-sheets", "quads", "--after-resolve-passes", "split"]),
+                    (name: "split", args: ["--after-resolve-passes", "split"]),
+                    (name: "off", args: ["--precipitation", "off"]),
+                ],
+                rows: [
+                    "gpu frame", "gpu after resolve", "gpu precipitation", "gpu effects", "gpu beams", "gpu froxels",
+                    "after-resolve passes", "precipitation sheets", "precipitation pipelines",
+                ],
+                settles: ["Y5c"],
+                // The fused draw ran: its own pipeline beside the drops' (`shipped`, a quad a sheet, builds one).
+                seen: [(row: "precipitation pipelines", arm: Some("fused"), least: 2)],
+            ),
+            (
+                name: "precip-sheets-coast",
+                about: "the coast walked in the plan's rain at 19:45, the far sheets fused and the draws after the resolve in one pass, against both as before Y5c",
+                args: [
+                    "--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off", "--zone-walk",
+                    "coast",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Gpu, Counts],
+                variants: [
+                    (name: "fused", args: []),
+                    (name: "shipped", args: ["--precipitation-sheets", "quads", "--after-resolve-passes", "split"]),
+                    (name: "split", args: ["--after-resolve-passes", "split"]),
+                    (name: "off", args: ["--precipitation", "off"]),
+                ],
+                rows: [
+                    "gpu frame", "gpu after resolve", "gpu precipitation", "gpu effects", "gpu beams", "gpu froxels",
+                    "after-resolve passes", "precipitation sheets", "precipitation pipelines",
+                ],
+                settles: ["Y5c"],
+                // The fused draw ran: its own pipeline beside the drops' (`shipped`, a quad a sheet, builds one).
+                seen: [(row: "precipitation pipelines", arm: Some("fused"), least: 2)],
+            ),
+            (
+                name: "precip-sheets-snowy-night",
+                about: "the nature walk's first half at 23:00 in the tool's snow, the far sheets fused and the draws after the resolve in one pass, against both as before Y5c",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "23", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "snow",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Gpu, Counts],
+                variants: [
+                    (name: "fused", args: []),
+                    (name: "shipped", args: ["--precipitation-sheets", "quads", "--after-resolve-passes", "split"]),
+                    (name: "split", args: ["--after-resolve-passes", "split"]),
+                    (name: "off", args: ["--precipitation", "off"]),
+                ],
+                rows: [
+                    "gpu frame", "gpu after resolve", "gpu precipitation", "gpu effects", "gpu beams", "gpu froxels",
+                    "after-resolve passes", "precipitation sheets", "precipitation pipelines",
+                ],
+                settles: ["Y5c"],
+                seen: [
+                    (row: "precipitation drops", arm: Some("fused"), least: 360, tier_least: {"desktop-high": 2400, "desktop-low": 1800}),
+                    (row: "precipitation pipelines", arm: Some("fused"), least: 2),
+                ],
             ),
         ],
     ),

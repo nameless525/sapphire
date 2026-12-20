@@ -832,9 +832,14 @@
             (
                 name: "nature-storm-effects",
                 about: "the nature walk in the storm with its world effects (the rain falls since W6, its lightning's bolts since W8b, the zone's placed embers and the river's placed stateless mist since N10, the river's sites' spray and fall mist since H3b; N8b's motes are the `stateless` probe's dev arm)",
+                // Since M6 Y5c the effects share one render pass with the rain, the beams and froxel fog's composite,
+                // and `gpu effects` then takes that pass whole, every family's draws in it; this unit keeps a pass a
+                // family (`--after-resolve-passes split`, `dev` builds, the frame before Y5c) so exit test 14's line
+                // reads the effects' own pass, as through Z2: an upper bound on what they add to the shared pass,
+                // which saves their load and store of the frame.
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--weather-state", "storm",
-                    "--no-hot-reload", "--live-link", "off",
+                    "--no-hot-reload", "--live-link", "off", "--after-resolve-passes", "split",
                 ],
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts, Pipelines],

@@ -4,7 +4,9 @@
 //! Gradle owns the APK. xtask generates its inputs under
 //! `target/android/build/<Name>/gen/<variant>/` and points the project's source sets there, and
 //! Gradle's outputs at `target/android/build/<Name>/gradle/`, so nothing generated lands in the
-//! source tree (spec §7.3) and each app keeps its own build:
+//! source tree (spec §7.3) and each app keeps its own build. A build with features keeps its own
+//! too, `<Name>-<features>` (`SapphireSandbox-dev`), and each keeps Gradle's project cache, its
+//! task history and configuration cache, in `gradle-cache/` beside it ([`build_dir`], M6 X7):
 //!
 //! - `java/<bundle id as a path>/<Class>.java`: the app's launcher activity, from the one template
 //!   `platform/android/app/src/main/AppActivity.java.in`.
@@ -84,7 +86,7 @@ pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     let notices = notices::for_build(app, Some(TARGET), &options.features)?;
     let content = PhoneContent::of(options)?;
     let task = if options.release { GradleTask::AssembleProfile } else { GradleTask::AssembleDebug };
-    let build_dir = super::bundle_dir(Platform::Android).join("build").join(&app.bundle_name);
+    let build_dir = build_dir(&super::bundle_dir(Platform::Android), app, &options.features);
     let gradle = Gradle { sdk: &sdk, ndk: &ndk, build_dir: &build_dir };
     let assets = Assets { content: content.dir(), notices: &notices };
     let built = gradle.build(app, version::development_number(), &library, &assets, task)?;
@@ -92,6 +94,24 @@ pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     let apk = claim.staging(&format!("{}.apk", app.bundle_name))?;
     fs::copy(&built, &apk).with_context(|| format!("failed to copy {}", built.display()))?;
     claim.publish(&apk)
+}
+
+/// Where `bundle` builds `app` with `features`, under the platform's output directory: `build/<Name>`, and
+/// `build/<Name>-<features>` with features, sorted and joined by `-`. Each bundle a job makes keeps its own
+/// Gradle outputs and history (M6 X7): main's CI of 2026-12-19 built the sandbox, then the game in its own
+/// directory from the same project, then the sandbox's `dev` build in the sandbox's directory again, and
+/// Gradle failed `mergeDebugResources` there in under a second, "Failed to clean up output files".
+fn build_dir(root: &Path, app: &App, features: &[String]) -> PathBuf {
+    let mut features: Vec<String> = features
+        .iter()
+        .map(|feature| {
+            feature.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
+        })
+        .collect();
+    features.sort();
+    features.dedup();
+    let name = std::iter::once(app.bundle_name.clone()).chain(features).collect::<Vec<_>>().join("-");
+    root.join("build").join(name)
 }
 
 /// What a store package of the app holds for Android: the AAB Gradle's `bundleRelease` makes from a
@@ -191,7 +211,7 @@ impl GradleTask {
 }
 
 /// The Gradle project in `platform/android/`, building one app in `build_dir`: its generated inputs in
-/// `gen/<variant>/`, and Gradle's own outputs in `gradle/`.
+/// `gen/<variant>/`, Gradle's own outputs in `gradle/` and its project cache in `gradle-cache/`.
 struct Gradle<'a> {
     sdk: &'a Path,
     ndk: &'a Ndk,
@@ -202,6 +222,13 @@ impl Gradle<'_> {
     /// Gradle's own build directory.
     fn dir(&self) -> PathBuf {
         self.build_dir.join("gradle")
+    }
+
+    /// The flags every Gradle run takes: the project cache (the task history and the configuration cache) kept
+    /// with the build rather than in the shared project's `.gradle/`, so one build directory's outputs are never
+    /// judged by another's history; and a stack trace when it fails, which names what it couldn't do.
+    fn flags(&self) -> Vec<OsString> {
+        vec!["--stacktrace".into(), "--project-cache-dir".into(), self.build_dir.join("gradle-cache").into()]
     }
 
     /// Generates the project's inputs for `app` (the activity, SDL's Java, `library`, the `assets`, the icon
@@ -237,6 +264,7 @@ impl Gradle<'_> {
             gradle.arg("--offline");
         }
         gradle
+            .args(self.flags())
             .args(task.args())
             .args(gradle_properties(app, build, self.ndk, &gen_dir, &gradle_dir))
             .env("ANDROID_HOME", self.sdk);
@@ -1962,6 +1990,42 @@ esac
         assert!(has("-Psapphire.versionCode=4123"));
         assert!(has("-Psapphire.genDir=gen"));
         assert!(has("-Psapphire.buildDir=gradle"));
+    }
+
+    #[test]
+    fn each_bundle_builds_in_a_directory_of_its_own() {
+        let root = Path::new("target/android");
+        let features = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let sandbox = build_dir(root, &test_app(), &[]);
+        let dev = build_dir(root, &test_app(), &features(&["dev"]));
+        let game = build_dir(root, &test_game(), &[]);
+        // CI's Android job makes these three in turn.
+        assert_eq!(sandbox, Path::new("target/android/build/SapphireSandbox"));
+        assert_eq!(dev, Path::new("target/android/build/SapphireSandbox-dev"));
+        assert_eq!(game, root.join("build").join(&test_game().bundle_name));
+        assert!(sandbox != dev && dev != game && game != sandbox);
+        assert_eq!(
+            build_dir(root, &test_app(), &features(&["b", "a", "b"])),
+            build_dir(root, &test_app(), &features(&["a", "b"]))
+        );
+        assert_eq!(
+            build_dir(root, &test_app(), &features(&["sapphire_sandbox/dev"])),
+            Path::new("target/android/build/SapphireSandbox-sapphire_sandbox_dev"),
+            "one path segment whatever a feature names"
+        );
+    }
+
+    #[test]
+    fn gradle_keeps_its_history_with_the_build() {
+        let ndk = Ndk { root: "ndk".into(), revision: "29.0.1".into() };
+        let gradle =
+            Gradle { sdk: Path::new("sdk"), ndk: &ndk, build_dir: Path::new("build/SapphireSandbox-dev") };
+        let flags = gradle.flags();
+        let cache =
+            flags.iter().position(|flag| flag == "--project-cache-dir").expect("a project cache of its own");
+        assert_eq!(Path::new(&flags[cache + 1]), Path::new("build/SapphireSandbox-dev/gradle-cache"));
+        assert!(flags.iter().any(|flag| flag == "--stacktrace"));
+        assert_eq!(gradle.dir(), Path::new("build/SapphireSandbox-dev/gradle"));
     }
 
     /// Names go into resources as written, whatever they hold.

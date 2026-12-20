@@ -1624,7 +1624,9 @@ jobs:
           cargo --locked xtask --locked bundle --app game_app --platform android
       # The development configuration as well (live link, and hot reload without the desktop file
       # watcher), which the M1 exit run's emulator and phone legs run (review BC-002). The cook is
-      # cached by now, so this adds the dev library and a Gradle run.
+      # cached by now, so this adds the dev library and a Gradle run, in a directory of its own
+      # (`target/android/build/SapphireSandbox-dev`, M6 X7): in the sandbox's, after the game's
+      # bundle, main's run of 2026-12-19 failed `mergeDebugResources` cleaning up its outputs.
       - name: Bundle the APK (dev)
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" JAVA_HOME="$JAVA_HOME_17_X64"

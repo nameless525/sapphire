@@ -9,8 +9,10 @@ fun sapphire(name: String): String =
     providers.gradleProperty("sapphire.$name").orNull
         ?: error("missing -Psapphire.$name: build with `cargo xtask bundle --platform android`")
 
-// Each app builds in a directory of its own under target/android/, so switching apps keeps the
-// other's outputs and nothing lands in the source tree.
+// Each app builds in a directory of its own under target/android/, and each set of features too
+// (`<Name>-dev`), so switching keeps the other's outputs and nothing lands in the source
+// tree. xtask keeps Gradle's project cache beside it (`--project-cache-dir`), so no build's task
+// history judges another's outputs.
 layout.buildDirectory.set(file(sapphire("buildDir")))
 
 // Play's upload key is the maintainer's (m4-plan §3, "Android packaging"). It reaches the store build only

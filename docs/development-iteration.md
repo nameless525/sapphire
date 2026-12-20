@@ -1,8 +1,5 @@
 # Development iteration
 
-See [Optimization pass two](optimization-pass-two.md) for the subsequent watcher, packing, test,
-capture, runtime and CI fanout changes and their separate measurements.
-
 Keep each checkout's Cargo target directory separate. Copying a source tree while reusing another
 checkout's target directory can retain path-dependent artifacts; never point two worktrees at the
 same `CARGO_TARGET_DIR`.
@@ -222,6 +219,15 @@ The editor and stage use the library alone, so building either separately skips 
 
 ## Golden comparisons
 
+By default, `SAPPHIRE_CAPTURE_HISTORY_ONLY=on` lets eligible warmup frames skip unused bloom and
+compositing while updating temporal history. Set it to `off` to render full warmup frames with the
+same executable. Both modes render the final capture in full.
+
+To compare the modes on one Vulkan runner, dispatch [Capture experiment](../.github/workflows/capture-experiment.yml)
+with the CI run ID (`producer_run_id`) and the exact 40-character commit the Linux golden producer
+checked out (`source_sha`). For a pull request this can be the merge commit. The input artifact expires
+after one day.
+
 Exact RGB matches skip FLIP's perceptual calculation. The result still uses the same metric pooling
 and colorized error-map path, and alpha remains ignored as before. Any changed RGB channel takes
 the original FLIP path. Captures, scene isolation, thresholds, golden references and sharding are
@@ -326,19 +332,10 @@ split the caches: rust-cache hashes those into every key. To start every cache a
 `prefix-key` (`v1-rust`) in both workflows. Read a job's restore line ("Restored from cache key …
 full match") and `gh api repos/<owner>/<repo>/actions/cache/usage` before blaming a slow build on code.
 
-All existing platform, golden, GPU, lint and security gates remain. Windows golden images expand
-from four to six shards, taking the workflow from 14 to 16 jobs; Linux kept two shards (three since M4 I1). Requested
-target combinations fall from the original 98 to 19, including the extra Windows jobs. This count is not an installation-time
-benchmark. The new profile/environment initially creates cold caches; evaluate subsequent complete
-runs as well as the first run. Compare cache restore logs, compilation steps, total critical-path
-wall time and failed/retried jobs separately.
-
-Evaluating the existing cost table against all 95 scene times from main run `40628572200` projects
-that WARP 4→6 lowers the maximum scene load from 523.1 to 367.8 seconds. Including observed
-cache-restoring job overhead and the other jobs, the model projects roughly 2m35s less critical-path
-time for 13.6 additional runner-minutes. Additional Linux shards do not reduce that modeled critical
-path. Each family still covers every scene exactly once. This is a scheduling projection; runner
-speed, cache state and queuing vary, so validate it against complete hosted runs.
+See the `golden-linux`, `golden-windows` and `golden-metal` job matrices in
+[ci.yml](../.github/workflows/ci.yml) for the current shard counts. Compare the first cold run
+with subsequent warm runs. Check cache restores, compilation time, critical-path wall time and
+failed or retried jobs separately.
 
 ## Stack use
 
@@ -451,48 +448,3 @@ passes overlap, so of its GPU rows only the frame's is exact. The GPU frame is i
 leaves out the streamer's copies, so beside it the report prints the wait past the GPU frame on frames that
 raised a texture level against frames that raised none, where a copy's cost would show. The Mac is none of §3.1's devices: its readings
 compare commits and tiers, not a phone's budget.
-
-## Measurements
-
-Controlled local measurements use Rust 1.99.0 on an Apple M5, four Cargo build jobs, isolated target
-directories and alternating baseline/candidate order. Baseline commit:
-`c2fe88353d618ef74039f9052378c17800a663b7`.
-
-| Workload | Baseline median | Candidate median | Scope |
-| --- | ---: | ---: | --- |
-| Cooker-library semantic edit, original release → final tools, 5 pairs | 24.971 s | 1.702 s | 93.18% less time; every edited error message verified in the executable |
-| Warm renderer source edit, workspace test build, 5 pairs | 3.804 s | 2.524 s | 33.65% less time; source comment forces rebuild/link; no tests executed |
-| One gated shutdown regression, 10 pairs | 215.46 ms | 10.92 ms | 204.54 ms saved in this test only |
-| 95 identical golden comparisons, 7 pairs | 2.987 s | 0.330 s | Includes two PNG decodes; identical metric digests |
-| 95 alpha-only differences, 7 pairs | 3.001 s | 0.346 s | Same RGB semantics and output digests |
-| Five changed-pixel controls, 7 pairs | about 0.162 s | about 0.164 s | No meaningful performance difference established |
-
-The renderer rebuild's first pair included another candidate xtask compilation. Excluding that
-pair still gives about a 33% reduction. The measurement does not establish a cold-build gain.
-Golden comparison savings are about 2.66 seconds per identical 95-image pass, not a ninefold
-improvement to the whole golden job. These savings cannot simply be added into an overall CI claim.
-
-The cooker headline uses a reachable error-message edit, with a distinct marker for each sample,
-and verifies the marker by invoking the built binary. Both variants rebuild the library and CLI.
-It measures a localized edit with warm dependencies; broad refactors and first builds have different
-costs. Initial profile preparation is excluded and does not establish a cold-build improvement.
-
-Intermediate controls separated the two changes: disabling LTO reduced comment-only library
-rebuilds from 24.926 to 15.298 seconds and CLI-only rebuilds from 17.539 to 0.609 seconds. Adding
-incremental compilation reduced semantic edits from 15.307 to 2.074 seconds. These experiments
-are separate from the direct original/final comparison and their speedups must not be multiplied.
-
-All 379 loose assets and one pack matched byte for byte on both desktop and mobile in the direct
-original/final comparison. Desktop full-cook samples were 15.078 and 15.177 seconds; mobile samples
-were 10.352 and 10.284 seconds (one pair each, exploratory). Five paired full desktop cooks with
-incremental off/on were 15.127 and 15.006 seconds at the median, with overlapping ranges. The
-earlier release/no-LTO-only experiment was 14.757 versus 14.992 seconds, a 1.6% ratio-of-medians
-overhead in that sample. The change targets rebuild latency; it does not claim faster cooking.
-
-Golden validation compares complete metric and error-map byte streams as well as digests for
-exact, alpha-only and changed-pixel cases. No images were rebaselined.
-
-The final manifest was also exercised through unmodified `cargo --locked xtask --locked content
---cook desktop`, with no profile environment overrides. Five warm invocations took 0.545 seconds
-at the median, and every output matched the original release cook. This is a candidate-only
-measurement, not a before/after claim.

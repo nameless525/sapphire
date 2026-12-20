@@ -31,7 +31,6 @@ Every doc in `docs/`, grouped by what you'd read it for. New here? Start with [A
 | [blender-addon.md](blender-addon.md) | The Blender add-on: painting material IDs, the data color and outline normals, the material extras, export, a mesh's foliage bake, masks and Check | Authoring a character or a plant in Blender |
 | [blender-mask-bake.md](blender-mask-bake.md) | Baking the anime character shader's SDF face map, ramps and ILM map, from documents or headless Blender | Authoring a character's masks |
 | [playtest.md](playtest.md) | Watching someone play a playtest build and turning the session into answers that point at a file | Running or reading a playtest |
-| [optimization-pass-two.md](optimization-pass-two.md) | The second iteration-speed pass: watcher, packing, tests, captures, CI fan-out, with measurements | Changing build, test or CI speed |
 | [privacy.md](privacy.md) | Keeping private data out of the repository; the privacy guard and its hooks | Before your first commit |
 
 ## Shipping and stores

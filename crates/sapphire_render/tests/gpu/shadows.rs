@@ -40,6 +40,7 @@ use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, Tra
 mod classified;
 mod clouds;
 mod kept;
+mod refit;
 mod spots;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;

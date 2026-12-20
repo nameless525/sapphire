@@ -149,6 +149,17 @@ impl ContentFs {
         }
         ContentReader::file(opened(File::open(format!("{}{path}", self.root())))?).map_err(read_error)
     }
+
+    /// Where the content file `path` is a plain file on the device's filesystem, if it is: the file a patch placed
+    /// over it, or the file under the content's directory (desktop, iOS); none inside the APK (Android), or for a
+    /// path [`Self::open`] refuses. What a patch clones a part from (M6 K2b). It needn't exist.
+    pub fn local_path(&self, path: &str) -> Option<std::path::PathBuf> {
+        crate::content::validate_path(path).ok()?;
+        if let Some(file) = self.file_over(path) {
+            return Some(file.to_owned());
+        }
+        (!cfg!(target_os = "android")).then(|| std::path::PathBuf::from(format!("{}{path}", self.root())))
+    }
 }
 
 /// A queued read.

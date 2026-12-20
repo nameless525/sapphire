@@ -25,7 +25,8 @@
 //!   the OS's pictures place on desktop and the app's own files on phones, and [`save_picture`] writes one
 //!   there, named for its time.
 //! - **Patches' side of the disk** (M4 P4): [`ContentFs::with_files_over`] reads a patch's packs and
-//!   files in place of what the app shipped, [`free_space`] says how much room a disk has left, and
+//!   files in place of what the app shipped, [`free_space`] says how much room a disk has left,
+//!   [`clone_file`] copies a file by sharing its blocks where the disk can (M6 K2b), and
 //!   [`exclude_from_backup`] keeps a directory the game can fetch again out of iCloud and the
 //!   computer's backups on iOS.
 //! - **The IO thread** (M1 A4, [`IoThread`]): positioned reads of content files by priority,
@@ -189,7 +190,7 @@ pub use cores::{
     CoreKind, CoreLayout, ThreadClass, core_layout, current_core, set_thread_class, thread_class,
 };
 pub use dirs::{cache_dir, user_dir};
-pub use disk::{exclude_from_backup, free_space};
+pub use disk::{clone_file, exclude_from_backup, free_space};
 pub use durable::{OsSteps, ReplaceSteps, durable_append, durable_replace, durable_replace_with};
 pub use event::{
     Event, FingerId, GamepadAxis, GamepadButton, GamepadEvent, GamepadId, GamepadType, KeyEvent, Keycode,

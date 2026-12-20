@@ -1,5 +1,6 @@
 //! What a directory's disk can take, and keeping a directory out of the OS's backup (M4 P4): what a patch asks
-//! before it assembles packs, and of the directory it installs into.
+//! before it assembles packs, and of the directory it installs into. A copy that shares the disk's blocks
+//! ([`clone_file`], M6 K2b): what a patch installs a pack's new part from.
 
 use std::io;
 use std::path::Path;
@@ -71,6 +72,92 @@ fn os_exclude_from_backup(dir: &Path) -> io::Result<()> {
     std::fs::metadata(dir).map(|_| ())
 }
 
+/// Makes `to`, which mustn't exist, a copy of `from` that shares its blocks on the disk until either is written
+/// (copy-on-write): APFS's `clonefile` on macOS and iOS, `FICLONE` on Linux and Android where the filesystem has it
+/// (Btrfs, XFS, bcachefs). It takes about as long for a gigabyte as for a byte, and writes to either afterwards
+/// are its own. `to` is a file of this process's, writable whatever `from`'s mode (an app bundle's files are
+/// read-only).
+///
+/// Fails with [`io::ErrorKind::Unsupported`] where it can't clone: a filesystem without clones (ext4, F2FS, NTFS,
+/// FAT), `from` and `to` on different volumes, or Windows, which isn't asked (ReFS's block cloning is a server's).
+/// The caller copies instead, and `to` isn't left behind. Any other error is the filesystem's.
+///
+/// A clone isn't durable by itself: flush `to` ([`std::fs::File::sync_all`]) and its directory as for any new file.
+pub fn clone_file(from: &Path, to: &Path) -> io::Result<()> {
+    os_clone_file(from, to)
+}
+
+/// Whether `error` says the OS or the filesystem can't clone this pair, rather than that something is wrong with
+/// either file: `ENOTSUP` and `EOPNOTSUPP` (no clones here), `EXDEV` (two volumes), `ENOTTY` and `EINVAL` (Linux's
+/// answer from a filesystem that doesn't know `FICLONE`, or a file it can't clone).
+#[cfg(unix)]
+fn cannot_clone(error: &io::Error) -> bool {
+    let unsupported = [libc::ENOTSUP, libc::EOPNOTSUPP, libc::EXDEV, libc::ENOTTY, libc::EINVAL];
+    error.raw_os_error().is_some_and(|code| unsupported.contains(&code))
+}
+
+/// `error` as the caller reads it: [`io::ErrorKind::Unsupported`] if the pair can't be cloned, else as it is.
+#[cfg(unix)]
+fn clone_error(error: io::Error) -> io::Error {
+    if cannot_clone(&error) {
+        io::Error::new(io::ErrorKind::Unsupported, format!("this disk can't clone the file: {error}"))
+    } else {
+        error
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn os_clone_file(from: &Path, to: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let c_path = |path: &Path| {
+        CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a path with a NUL byte"))
+    };
+    let (source, target) = (c_path(from)?, c_path(to)?);
+    // SAFETY: both are valid C strings that outlive the call; no flags.
+    if unsafe { libc::clonefile(source.as_ptr(), target.as_ptr(), 0) } != 0 {
+        return Err(clone_error(io::Error::last_os_error()));
+    }
+    // The clone takes `from`'s mode with its blocks: one a bundle shipped read-only is made writable by its owner.
+    let made = || -> io::Result<()> {
+        let mut permissions = std::fs::metadata(to)?.permissions();
+        if permissions.mode() & 0o200 == 0 {
+            permissions.set_mode(permissions.mode() | 0o200);
+            std::fs::set_permissions(to, permissions)?;
+        }
+        Ok(())
+    };
+    made().inspect_err(|_| {
+        let _ = std::fs::remove_file(to);
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn os_clone_file(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let source = std::fs::File::open(from)?;
+    let target = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    // SAFETY: both descriptors are open files this function holds through the call; `FICLONE` takes the source's
+    // descriptor as its argument.
+    let cloned = unsafe { libc::ioctl(target.as_raw_fd(), libc::FICLONE, source.as_raw_fd()) };
+    if cloned == 0 {
+        return Ok(());
+    }
+    let error = clone_error(io::Error::last_os_error());
+    drop(target);
+    let _ = std::fs::remove_file(to);
+    Err(error)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux", target_os = "android")))]
+fn os_clone_file(_from: &Path, _to: &Path) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "this OS isn't asked to clone files"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,5 +170,48 @@ mod tests {
         assert!(free_space(&dir.join("sapphire_platform_no_such_dir")).is_err());
         assert!(exclude_from_backup(&dir).is_ok());
         assert!(exclude_from_backup(&dir.join("sapphire_platform_no_such_dir")).is_err());
+    }
+
+    /// A clone reads as its source and is written apart from it, even from a read-only source; where the disk can't
+    /// clone, it says so and leaves nothing. This Mac's temporary directory is APFS, which clones.
+    #[test]
+    fn a_clone_is_a_copy_of_its_own_or_refused_cleanly() {
+        let dir = std::env::temp_dir().join(format!("sapphire_platform_clone_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("makes a directory");
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        let bytes: Vec<u8> = (0..70_000u32).map(|n| (n * 7 % 251) as u8).collect();
+        std::fs::write(&from, &bytes).expect("writes the source");
+        let mut read_only = std::fs::metadata(&from).expect("the source").permissions();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&from, read_only).expect("makes the source read-only");
+
+        match clone_file(&from, &to) {
+            Ok(()) => {
+                assert_eq!(std::fs::read(&to).expect("reads the clone"), bytes);
+                let mut clone = std::fs::OpenOptions::new().write(true).open(&to).expect("a writable clone");
+                io::Write::write_all(&mut clone, b"changed").expect("writes the clone");
+                drop(clone);
+                assert_eq!(std::fs::read(&from).expect("reads the source"), bytes, "the source is untouched");
+                let error = clone_file(&from, &to).expect_err("the target exists");
+                assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            }
+            Err(error) if cfg!(target_os = "macos") => {
+                panic!("macOS's temporary directory is APFS, which clones: {error}")
+            }
+            Err(error) => {
+                assert_eq!(error.kind(), io::ErrorKind::Unsupported, "{error}");
+                assert!(!to.exists(), "a refused clone leaves nothing");
+            }
+        }
+        assert!(
+            clone_file(&dir.join("missing"), &dir.join("other"))
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        );
+        let mut writable = std::fs::metadata(&from).expect("the source").permissions();
+        #[expect(clippy::permissions_set_readonly_false, reason = "the test's own file, removed next")]
+        writable.set_readonly(false);
+        let _ = std::fs::set_permissions(&from, writable);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

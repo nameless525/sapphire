@@ -2038,20 +2038,32 @@ mod tests {
         }
     }
 
-    /// M6 F5: every shipped tier keeps the main pass's own depth and names no GPU of its own until the timed
-    /// sitting chooses; a tier's `by_gpu` gives the first matching GPU its main pass, and a table may say so.
+    /// M6 F5, F5b, F5c: every shipped tier keeps the main pass's own depth, and the desktops give an integrated GPU
+    /// on Metal the scene prepass's, with the tier's own runs; a tier's `by_gpu` gives the first matching GPU its
+    /// main pass, and a table may say so.
     #[test]
     fn a_gpu_family_may_choose_its_main_pass() {
         let table = TierTable::shipped();
-        for tier in table.tiers() {
-            assert_eq!(tier.main_depth, MainDepth::Own, "{}", tier.id);
-            assert!(tier.by_gpu.is_empty(), "{}", tier.id);
-        }
         let apple =
             TierRule { gpus: vec![GpuKind::Integrated], backends: vec![GpuBackend::Metal], min_ram_mib: 0 };
+        let mac = device(FormFactor::Desktop, GpuKind::Integrated, GpuBackend::Metal, 16);
+        let pc = device(FormFactor::Desktop, GpuKind::Discrete, GpuBackend::Vulkan, 16);
+        for tier in table.tiers() {
+            assert_eq!(tier.main_depth, MainDepth::Own, "{}", tier.id);
+            let desktop = matches!(tier.id, TierId::DesktopHigh | TierId::DesktopLow);
+            let chosen: Vec<_> = tier.by_gpu.iter().map(|choice| (&choice.when, choice.main_depth)).collect();
+            let expected = if desktop { vec![(&apple, MainDepth::FromPrepass)] } else { vec![] };
+            assert_eq!(chosen, expected, "{}", tier.id);
+            let on_mac = tier.render_settings_on(&mac);
+            assert_eq!(on_mac.main_depth_from_prepass(), desktop, "{}", tier.id);
+            assert_eq!(on_mac.draw_runs, tier.render_settings().draw_runs, "{}: the tier's runs", tier.id);
+            assert_eq!(on_mac.half_precision, tier.render_settings().half_precision, "{}", tier.id);
+            assert_eq!(on_mac.temporal_upscaler, tier.render_settings().temporal_upscaler, "{}", tier.id);
+            assert_eq!(tier.render_settings_on(&pc), tier.render_settings(), "{}: another GPU's", tier.id);
+        }
         let tiers = edited(TierId::DesktopHigh, |tier| {
             tier.by_gpu = vec![GpuChoice {
-                when: apple,
+                when: apple.clone(),
                 main_depth: MainDepth::FromPrepass,
                 opaque_runs: true,
                 half_precision: None,
@@ -2061,8 +2073,6 @@ mod tests {
         let text = TierTable::new(tiers).expect("valid").to_ron().expect("write");
         let read_back = TierTable::from_ron(&text).expect("read back");
         let tier = read_back.get(TierId::DesktopHigh);
-        let mac = device(FormFactor::Desktop, GpuKind::Integrated, GpuBackend::Metal, 16);
-        let pc = device(FormFactor::Desktop, GpuKind::Discrete, GpuBackend::Vulkan, 16);
         let on_mac = tier.render_settings_on(&mac);
         assert_eq!(
             (on_mac.main_depth, on_mac.draw_runs),
@@ -2764,22 +2774,25 @@ mod tests {
     /// M4 T4: the adapters goldens are drawn on select exactly what they did before the GPU table, at any RAM:
     /// CI's lavapipe and WARP, macOS runners' paravirtual GPU, the Apple M5 the Metal goldens came from (the
     /// MacBook), and the Apple M5 Max they're drawn on since (the Mac Studio, M6 B10), which no row names either:
-    /// each at its own machine's RAM takes Desktop-High by the rules.
+    /// each at its own machine's RAM takes Desktop-High by the rules. wgpu's Metal backend reports the paravirtual
+    /// device as integrated (unified memory), never virtual, so it is Desktop-Low by its runner's 7 GiB alone, and
+    /// the desktops' `by_gpu` entry (M6 F5b, F5c) takes it as it takes the Macs: CI's Metal goldens draw the
+    /// depth-equal main pass too, as the Metal goldens committed from this Mac do.
     #[test]
     fn golden_adapters_select_as_before_the_gpu_table() {
         use GpuBackend::{Dx12, Metal, Vulkan};
-        use GpuKind::{Cpu, Integrated, Virtual};
+        use GpuKind::{Cpu, Integrated};
         let table = TierTable::shipped();
         let shipped = GpuTable::shipped();
         let none = GpuTable::new(Vec::new()).unwrap();
         let adapters = [
-            (Cpu, Vulkan, 0x10005, "llvmpipe (LLVM 15.0.7, 256 bits)", 24, TierId::DesktopLow),
-            (Cpu, Dx12, 0x1414, "Microsoft Basic Render Driver", 24, TierId::DesktopLow),
-            (Virtual, Metal, 0, "Apple Paravirtual device", 24, TierId::DesktopLow),
-            (Integrated, Metal, 0, "Apple M5", 24, TierId::DesktopHigh),
-            (Integrated, Metal, 0, "Apple M5 Max", 128, TierId::DesktopHigh),
+            (Cpu, Vulkan, 0x10005, "llvmpipe (LLVM 15.0.7, 256 bits)", 24, TierId::DesktopLow, false),
+            (Cpu, Dx12, 0x1414, "Microsoft Basic Render Driver", 24, TierId::DesktopLow, false),
+            (Integrated, Metal, 0, "Apple Paravirtual device", 7, TierId::DesktopLow, true),
+            (Integrated, Metal, 0, "Apple M5", 24, TierId::DesktopHigh, true),
+            (Integrated, Metal, 0, "Apple M5 Max", 128, TierId::DesktopHigh, true),
         ];
-        for (gpu, backend, vendor, name, its_ram, at_its_ram) in adapters {
+        for (gpu, backend, vendor, name, its_ram, at_its_ram, prepass) in adapters {
             for ram_gib in [4, 8, 16, 24, 64, 128] {
                 let profile = named(device(FormFactor::Desktop, gpu, backend, ram_gib), vendor, name);
                 let selection = table.select(&shipped, &profile);
@@ -2787,7 +2800,10 @@ mod tests {
                 assert_eq!(selection.by, SelectedBy::Rules { gpu: None }, "{name}");
             }
             let profile = named(device(FormFactor::Desktop, gpu, backend, its_ram), vendor, name);
-            assert_eq!(table.select(&shipped, &profile).tier, at_its_ram, "{name} at {its_ram} GiB");
+            let selected = table.select(&shipped, &profile).tier;
+            assert_eq!(selected, at_its_ram, "{name} at {its_ram} GiB");
+            let settings = table.get(selected).render_settings_on(&profile);
+            assert_eq!(settings.main_depth_from_prepass(), prepass, "{name}: the prepass's depth");
         }
     }
 

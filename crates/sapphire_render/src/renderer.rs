@@ -430,8 +430,8 @@ pub struct RenderSettings {
     /// 64 capsules instead of 16. It draws the same bytes as the plain loops with the same capsules.
     /// On by default; only tests and the bench turn it off, for comparisons.
     pub capsule_bins: bool,
-    /// Where the main pass's depth comes from (M5 D10): [`MainDepth::Own`], every tier's as shipped, keeps
-    /// the pass as it was; [`MainDepth::FromPrepass`], which a renderer takes only with temporal AA and
+    /// Where the main pass's depth comes from (M5 D10): [`MainDepth::Own`], every tier's own, keeps the pass as
+    /// it was (the desktops give Metal's integrated GPUs the other through `by_gpu`, M6 F5b); [`MainDepth::FromPrepass`], which a renderer takes only with temporal AA and
     /// one sample ([`Self::main_depth_from_prepass`]) on a device with 32-bit depth and a stencil, and a
     /// frame only where it can, tests `Equal` against the scene prepass's, keeping ties by the stencil
     /// (M6 F5).
@@ -1839,6 +1839,7 @@ impl Renderer {
             ambient_occlusion = ?settings.ambient_occlusion,
             post_variants = ?settings.post_variants,
             half_precision = half.name(),
+            main_depth = if equal_depth { "prepass" } else { "own" },
             "renderer created"
         );
         let labels = gpu.label("").is_some();

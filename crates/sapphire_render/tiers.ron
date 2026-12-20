@@ -250,7 +250,7 @@
 //   (the goldens still move with it: the crate docs' "What still moves"). The table refuses it on a tier without
 //   temporal AA and one sample (the desktops have both); on a device without 32-bit depth and a stencil the main
 //   pass keeps its own, with a warning. It composes with `opaque_runs`. Left out,
-//   every tier is `Own` until the timed sitting reads `bench/probes.ron`'s `main-depth-stencil-*` runs. A frame
+//   every tier is `Own`; `by_gpu` below takes it for the family the timed sitting chose (M6 F5b, F5c). A frame
 //   drawing the foliage field (M6 G2a) resolves to `Own` whatever this says: the field has no `Equal` twins.
 // - `by_gpu` (M6 F5, P7; `sapphire_render::quality::GpuChoice`): a GPU family's choices within a tier,
 //   `(when: <a select_when rule>, main_depth: ..., opaque_runs: ...)` and optionally `half_precision: ...`, the
@@ -258,7 +258,9 @@
 //   `half_precision` (Apple silicon is an integrated GPU on Metal, whose hidden-surface removal already takes
 //   opaque overdraw). A rule tells GPUs apart by kind and graphics API: Apple's from Android's, not an Adreno from
 //   a Mali. One entry a family: the table refuses an entry whose every device an earlier entry's rule takes
-//   first, since it could never be taken. None yet.
+//   first, since it could never be taken. The desktops give an integrated GPU on Metal the prepass's depth (M6 F5b,
+//   landed by F5c): Apple silicon, an Intel Mac's integrated GPU (unmeasured) and CI's paravirtual Metal device, which
+//   wgpu reports as integrated, so CI's Metal goldens draw as this Mac's do.
 // - `upscaler` (M5 L14, `sapphire_render::post`'s `upscale` module): how a frame below render scale 1
 //   reaches the output where no temporal AA upsamples it. The phones take `Edge`: post's fused pass writes
 //   the scene's size, then an edge-adaptive upscale and a sharpen (after FSR 1's two passes) take it to the
@@ -483,6 +485,11 @@
                 glare: (arms: 6, length: 0.12),
                 moon_shafts: true,
                 culling: (distance: 6000, least_pixels: 1.0, least_texels: 1.0),
+                // An integrated GPU on Metal takes the scene prepass's depth (M6 F5b, F5c), with the tier's own runs:
+                // Apple silicon, an Intel Mac's and CI's paravirtual Metal device, which wgpu reports as integrated.
+                by_gpu: [
+                    (when: (gpus: [Integrated], backends: [Metal]), main_depth: FromPrepass, opaque_runs: false),
+                ],
                 ladder: [
                     Scale(0.85),
                     Shed([SkyFaceRate, Shafts, Gtao, BloomLevel]),
@@ -560,6 +567,11 @@
                 glare: (arms: 4, length: 0.1),
                 moon_shafts: true,
                 culling: (distance: 5000, least_pixels: 1.0, least_texels: 1.0),
+                // An integrated GPU on Metal takes the scene prepass's depth (M6 F5b, F5c), with the tier's own runs:
+                // Apple silicon, an Intel Mac's and CI's paravirtual Metal device, which wgpu reports as integrated.
+                by_gpu: [
+                    (when: (gpus: [Integrated], backends: [Metal]), main_depth: FromPrepass, opaque_runs: false),
+                ],
                 ladder: [
                     Scale(0.85),
                     Shed([SkyFaceRate, Shafts, Gtao, BloomLevel]),

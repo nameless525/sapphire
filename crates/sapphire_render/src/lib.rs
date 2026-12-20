@@ -297,10 +297,13 @@
 //! depth, read-only, and its opaque and alpha-tested surfaces and their outline hulls test `Equal`
 //! against it and write none ([`MainDepth::FromPrepass`], [`RenderSettings::main_depth`]). A stencil bit
 //! beside that depth keeps exact ties for the first fragment drawn, as the pass's own depth did (below,
-//! "Ties"), yet the Metal goldens still move with it taken (below, "What still moves"). Every tier
-//! keeps its own depth
-//! ([`MainDepth::Own`]) until the timed sitting chooses per GPU family: a tier's `main_depth` and its
-//! `by_gpu` choices in `tiers.ron` ([`quality::GpuChoice`]). The sandbox's `--main-depth prepass` takes it.
+//! "Ties"); the Metal goldens it moves were re-taken by decision when the desktops took it (below, "What still
+//! moves"). Every tier keeps its own depth ([`MainDepth::Own`]), and the desktops' `by_gpu` entry in `tiers.ron`
+//! ([`quality::GpuChoice`], M6 F5b, landed by F5c) gives every integrated GPU on Metal the prepass's: Apple
+//! silicon, an Intel Mac's integrated GPU (unmeasured) and CI's paravirtual Metal device, which wgpu reports as
+//! integrated, so CI's Metal goldens draw as this Mac's do. The sandbox's `--main-depth own|prepass` chooses in
+//! the entry's place (not in the game's flow, `--game`, which takes the tier's and its GPU's). The renderer's
+//! "renderer created" line says which it took (`main_depth`).
 //!
 //! - **Where:** asked for, with temporal AA and one sample, so the prepass's depth is temporal AA's, at
 //!   the scene's size and through the same jittered view as the main pass's
@@ -340,8 +343,8 @@
 //!   and constants (on Metal the depth test isn't part of the compiled pipeline state, so a twin costs no
 //!   compile): declared and prewarmed with what they twin, rebuilt with them on a shader edit, an ambient
 //!   change and the weather's swap; a tier change in place builds them only where the new renderer may test
-//!   `Equal` (M6 F5: elsewhere its depth has no stencil to hold them). A renderer that can't take it,
-//!   every tier's as shipped, builds nothing new.
+//!   `Equal` (M6 F5: elsewhere its depth has no stencil to hold them). A renderer that can't take it (the
+//!   phones', and the desktops' off Metal's integrated GPUs) builds nothing new.
 //! - **What still moves:** taken on every tier that can, the pass moves 211 of the 489 Metal golden
 //!   captures, by 1 to 102 code values on at most 758 pixels each, none falling to black or losing over
 //!   half its value (M6 F5's run; M5 D10's, before the bit, moved 175 of 437, `environment-day` by the
@@ -355,8 +358,8 @@
 //!   the pixels move by a half-float step or two, which temporal AA carries: they move with which
 //!   fragments the pass runs, by elimination (the pass's depth state is not separated from it), and no
 //!   shader fix is known (unproven), so a GPU family that takes the pass re-baselines what it moves (spec
-//!   §5.12's F5b note). The `render::depth_equal`
-//!   scenes read every byte alike.
+//!   §5.12's F5b note): the desktops' Metal captures it moves (295 of 740) were re-taken when they took
+//!   it (M6 F5c). The `render::depth_equal` scenes read every byte alike.
 //! - **What it can't count:** the fragments a tie turned away. wgpu's occlusion queries are boolean on
 //!   Metal and no pipeline statistic counts stencil failures, so the stats say which depth a frame took,
 //!   and the `render::depth_equal` GPU tests hold that the frame is the same.

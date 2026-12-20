@@ -4930,6 +4930,80 @@
                     (row: "precipitation pipelines", arm: Some("fused"), least: 2),
                 ],
             ),
+            // S1b: a held cascade's refit drawn over two frames into the refit map (`split`, the desktops'), against
+            // its whole map drawn on the frame it takes the fit (`whole`, as before), on the units whose shadows set
+            // Desktop-High's p95 (survey of 12-20: `gpu shadows` p95 1.05, 1.14 and 1.73 ms against p50 0.34, 0.34
+            // and 1.03, cascades 2 and 3 drawing nothing at p50 and 23 and 38 at p95): `nature-walk` by its exact
+            // arguments here, the batch's `nature-rain` storm arm in `cascade-refit-storm` and `nature-forest`'s walk
+            // into the block in `cascade-refit-forest`. The done when reads `gpu frame` at p95, `split` less `whole`:
+            // the second half's copy of the refit map into its layer is encoded before the cascade pass begins, so on
+            // Metal, whose timestamps are a render pass's own, it lies outside `gpu shadows`' pair, which `split`
+            // under-reads by it (32 MiB moved at 2048²); `gpu shadows` is read beside it. `cascade 2 draws` and `cascade 3 draws` at p95 say the refits' caster draws
+            // halved, `cached cascades redrawn` that the same-fit redraws didn't grow, and `cascade refit halves` that
+            // `split` drew its refits in halves (`whole` reads 0).
+            (
+                name: "cascade-refit",
+                about: "the nature walk with a held cascade's refit drawn over two frames, against drawn whole on its frame",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "whole", args: ["--shadow-refit", "whole"]),
+                    (name: "split", args: ["--shadow-refit", "split"]),
+                ],
+                rows: [
+                    "gpu shadows", "gpu frame", "cached cascades redrawn", "cascade 2 draws", "cascade 3 draws",
+                    "cascade refit halves",
+                ],
+                settles: ["S1b"],
+                seen: [(row: "cascade refit halves", arm: Some("split"), least: 1, at: Worst)],
+            ),
+            (
+                name: "cascade-refit-storm",
+                about: "the nature walk's first half in the storm with a held cascade's refit drawn over two frames, against drawn whole",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "storm",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "whole", args: ["--shadow-refit", "whole"]),
+                    (name: "split", args: ["--shadow-refit", "split"]),
+                ],
+                rows: [
+                    "gpu shadows", "gpu frame", "cached cascades redrawn", "cascade 2 draws", "cascade 3 draws",
+                    "cascade refit halves",
+                ],
+                settles: ["S1b"],
+                seen: [(row: "cascade refit halves", arm: Some("split"), least: 1, at: Worst)],
+            ),
+            (
+                name: "cascade-refit-forest",
+                about: "the forest walked into with a held cascade's refit drawn over two frames, against drawn whole",
+                args: [
+                    "--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off", "--zone-walk",
+                    "forest",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "whole", args: ["--shadow-refit", "whole"]),
+                    (name: "split", args: ["--shadow-refit", "split"]),
+                ],
+                rows: [
+                    "gpu shadows", "gpu frame", "cached cascades redrawn", "cascade 2 draws", "cascade 3 draws",
+                    "cascade refit halves",
+                ],
+                settles: ["S1b"],
+                seen: [(row: "cascade refit halves", arm: Some("split"), least: 1, at: Worst)],
+            ),
         ],
     ),
 )

@@ -995,8 +995,8 @@ mod tests {
         }
     }
 
-    /// The shard counts CI runs (lavapipe 14, WARP 20, Metal 2), one, and a few more.
-    const SHARD_COUNTS: [usize; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20];
+    /// The shard counts CI runs (lavapipe 14, WARP 22, Metal 2), one, and a few more.
+    const SHARD_COUNTS: [usize; 15] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20, 22];
 
     /// `.github/scripts/golden_shards.py` deals as `split` does, to check the workflow's shard counts against the
     /// table without a build (M6 X7): its test holds the same costs to the same slices.
@@ -1242,7 +1242,7 @@ mod tests {
 
     #[test]
     fn splitting_by_cost_shortens_ci_s_slowest_shard() {
-        // CI's split: lavapipe in 5, WARP in 12.
+        // The counts CI split by when this test was written (lavapipe 5, WARP 12), against dealing in turn.
         let scenes: Vec<Scene> =
             committed_scenes().into_iter().filter(|scene| scene.cook == Cook::Desktop).collect();
         for (family, count) in [(Family::Lavapipe, 5), (Family::Warp, 12)] {

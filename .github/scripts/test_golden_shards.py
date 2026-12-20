@@ -69,6 +69,14 @@ class SplitTest(unittest.TestCase):
         scene_costs = [(position * 7919) % 613 for position in range(500)]
         self.assertEqual(golden_shards.split(scene_costs, 14), golden_shards.split(list(scene_costs), 14))
 
+    def test_headroom_deals_new_scenes_at_the_costliest(self):
+        # Four more 50s, dealt into two shards with 50, 30 and 20: 50+50+50 and 50+50+30+20.
+        self.assertEqual(golden_shards.busiest_with_headroom([50, 30, 20], 0, 2), 150)
+        # Untimed scenes within the headroom count once: two untimed are two of the four.
+        self.assertEqual(golden_shards.busiest_with_headroom([50, 30, 20], 2, 2), 150)
+        # Past it, each counts: six more 50s, 50 * 4 and 50 * 3 + 30 + 20.
+        self.assertEqual(golden_shards.busiest_with_headroom([50, 30, 20], 6, 2), 200)
+
     def test_no_shard_count_below_one(self):
         with self.assertRaises(ValueError):
             golden_shards.split([1], 0)
@@ -131,15 +139,20 @@ class ShippedDealTest(unittest.TestCase):
             self.assertIn(job.shards, tested, f"{job.family}'s {job.shards} shards: add the count to SHARD_COUNTS")
 
     def test_the_busiest_shard_fits_its_job_on_the_slowest_runner(self):
-        # Runners draw up to 1.7 times the table (`goldens.md`): a table that has outgrown its shards fails here, not
-        # as a job cancelled at its limit with scenes undrawn.
+        """Runners draw up to 1.7 times the table (`goldens.md`): a table that has outgrown its shards fails here, not as a
+        job cancelled at its limit with scenes undrawn. It's reckoned with room for `HEADROOM_SCENES` (four) new goldens
+        dealt in untimed, each at the family's costliest scene, so a PR adding up to four scenes untimed doesn't fail Lint
+        for a job it never ran; when this fails, add shards to the job (and to `SHARD_COUNTS`)."""
         for job in self.jobs:
             with self.subTest(family=job.family):
-                worst = max(golden_shards.loads(golden_shards.costs(self.dealt, job.family), job.shards)) / 600
+                timed = [round(scene.seconds[job.family] * 10) for scene in self.dealt if scene.seconds]
+                untimed = sum(1 for scene in self.dealt if not scene.seconds)
+                worst = golden_shards.busiest_with_headroom(timed, untimed, job.shards) / 600
                 self.assertLessEqual(
                     worst * golden_shards.SLOWEST_RUNNER,
                     job.timeout_minutes,
-                    f"{job.family}: {worst:.1f} minutes a shard by the table; add shards",
+                    f"{job.family}: {worst:.1f} minutes in the busiest shard with {golden_shards.HEADROOM_SCENES} new "
+                    "scenes; add shards",
                 )
 
 

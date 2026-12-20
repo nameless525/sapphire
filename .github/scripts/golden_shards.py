@@ -37,6 +37,9 @@ SLOWEST_RUNNER = 1.7
 SPEED_FLOOR = 5.0
 # A refresh needs this many runs, since one runner's scenes vary too much (the document's header).
 LEAST_RUNS = 3
+# New goldens a job's shards must have room for: each comes in untimed, costing the family's costliest scene, until the
+# commit that takes its CI images takes its times (the document's header).
+HEADROOM_SCENES = 4
 
 SCENE_OPEN = re.compile(r"^ {12}\($", re.M)
 NAME = re.compile(r'^\s*name: "([^"]+)",', re.M)
@@ -98,6 +101,14 @@ def split(scene_costs: list[int], count: int) -> list[int]:
         loads[lightest] += scene_costs[position]
         shards[position] = lightest
     return shards
+
+
+def busiest_with_headroom(timed_costs: list[int], untimed: int, count: int) -> int:
+    """The busiest of `count` shards, in tenths of a second: the timed scenes and the untimed ones, at least
+    `HEADROOM_SCENES` of them, each untimed scene at the costliest timed one's cost (as `costs` reckons it). Scenes a PR
+    adds untimed count once, within the headroom, not on top of it."""
+    costliest = max(timed_costs, default=0)
+    return max(loads(timed_costs + [costliest] * max(HEADROOM_SCENES, untimed), count))
 
 
 def loads(scene_costs: list[int], count: int) -> list[int]:

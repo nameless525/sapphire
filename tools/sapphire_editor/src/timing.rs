@@ -132,6 +132,13 @@ pub struct Work {
     pub browser_rows: u64,
     /// Files open that a look at the files read whole (`sapphire_document::DocumentStats::reads`, M6 T12b).
     pub documents_read: u64,
+    /// Entries (files and folders) a walk of the roots looked at on the frame's thread
+    /// (`sapphire_document::identity::entries_walked`, M6 T12g): the timer's looks are walked on a thread of their
+    /// own, so only an open's or a save's look, on demand, counts here.
+    pub roots_walked: u64,
+    /// The browser's listings made: once a look that found something new, a filter, a toggle or a document
+    /// opened or closed, never a look that found nothing new (M6 T12g).
+    pub listings_made: u64,
     /// Placements and instances a zone's edit looked at for colliders to carry
     /// (`sapphire_document::zone::placed_entries`, M6 T12d).
     pub placed: u64,
@@ -153,6 +160,8 @@ impl Work {
             files_read: self.files_read - earlier.files_read,
             browser_rows: self.browser_rows - earlier.browser_rows,
             documents_read: self.documents_read - earlier.documents_read,
+            roots_walked: self.roots_walked - earlier.roots_walked,
+            listings_made: self.listings_made - earlier.listings_made,
             placed: self.placed - earlier.placed,
             mark_bytes: self.mark_bytes - earlier.mark_bytes,
         }
@@ -171,6 +180,8 @@ impl Work {
             files_read: self.files_read.max(other.files_read),
             browser_rows: self.browser_rows.max(other.browser_rows),
             documents_read: self.documents_read.max(other.documents_read),
+            roots_walked: self.roots_walked.max(other.roots_walked),
+            listings_made: self.listings_made.max(other.listings_made),
             placed: self.placed.max(other.placed),
             mark_bytes: self.mark_bytes.max(other.mark_bytes),
         }
@@ -178,7 +189,7 @@ impl Work {
 
     /// Each count by name, as a stats line prints them.
     #[must_use]
-    pub const fn counts(&self) -> [(&'static str, u64); 11] {
+    pub const fn counts(&self) -> [(&'static str, u64); 13] {
         [
             ("objects_made", self.objects_made),
             ("handles_indexed", self.handles_indexed),
@@ -189,6 +200,8 @@ impl Work {
             ("files_read", self.files_read),
             ("browser_rows", self.browser_rows),
             ("documents_read", self.documents_read),
+            ("roots_walked", self.roots_walked),
+            ("listings_made", self.listings_made),
             ("placed", self.placed),
             ("mark_bytes", self.mark_bytes),
         ]

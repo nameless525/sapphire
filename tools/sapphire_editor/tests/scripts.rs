@@ -1246,8 +1246,39 @@ mod panes {
         assert_eq!(scans(&editor), before, "no look during a gesture");
         run(&mut editor, &dir, "End");
         editor.poll(2000.0);
+        // Ordered by the poll and walked off the frame's thread (M6 T12g): landed by the next, or here.
+        editor.settle_roots();
         assert!(scans(&editor) > before, "the look comes once it's over");
         assert_same(&text_of(&editor), &hand_edit(PLAYER, "light_1", "to: 11,", "to: 13,"), "the drag");
+    }
+
+    #[test]
+    fn a_look_that_finds_nothing_new_makes_no_listing_and_one_that_finds_a_file_lists_it() {
+        let dir = TestDir::new("news");
+        let path = dir.write("player.moves.ron", PLAYER);
+        let mut editor = editor(&dir, Some(&path));
+        draw(&mut editor);
+        let scans = |editor: &Editor| editor.documents().stats().scans;
+        // A look ordered by the poll, walked off the frame's thread and waited for: it found the same.
+        let (before, looks) = (editor.work_done(), scans(&editor));
+        editor.poll(6.0);
+        assert!(editor.looking_at_roots(), "ordered, not walked here");
+        editor.settle_roots();
+        draw(&mut editor);
+        let rested = editor.work_done().since(before);
+        assert!(scans(&editor) > looks, "a look landed");
+        assert_eq!((rested.listings_made, rested.roots_walked), (0, 0), "{rested:?}");
+
+        // A new file: listed, the listing made once.
+        let later = dir.write("later.cue.ron", CUE);
+        let (before, looks) = (editor.work_done(), scans(&editor));
+        editor.poll(12.0);
+        editor.settle_roots();
+        draw(&mut editor);
+        let found = editor.work_done().since(before);
+        assert!(scans(&editor) > looks, "a look landed");
+        assert!(editor.documents().sidecars().documents().any(|(path, _)| path == later), "it's in the look");
+        assert_eq!((found.listings_made, found.roots_walked), (1, 0), "{found:?}");
     }
 
     #[test]
@@ -2340,6 +2371,7 @@ mod panes {
             "no look yet"
         );
         editor.poll(100.0);
+        editor.settle_roots();
         draw(&mut editor);
         assert!(matches!(editor.audio_picked(), Some(Picked::Bus(bus)) if bus.cues.len() == 2));
 
@@ -3616,6 +3648,7 @@ mod panes {
         dir.write("z/refusals.colliders.ron", refusing_cook::COLLIDERS);
         dir.write("z/refusals.colliders.ron.meta", &refusing_cook::colliders_meta());
         editor.poll(6.0);
+        editor.settle_roots();
         let found = editor.zone_overlay().expect("a zone").colliders;
         assert!(found.is_some_and(|shapes| shapes.count() == 1), "{:?}", editor.colliders_trouble());
     }

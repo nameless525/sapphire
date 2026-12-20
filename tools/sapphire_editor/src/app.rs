@@ -36,6 +36,7 @@ mod palette;
 mod place;
 mod problems;
 mod properties;
+mod roots;
 mod screen;
 mod selection;
 mod sequencer;
@@ -88,8 +89,9 @@ use crate::viewport::{ViewportFrame, ViewportPane};
 /// How often the file and the cook are looked at again.
 const POLL_SECONDS: f64 = 1.0;
 /// How often what's under the roots is looked at again, for the browser and for a copy of what's open. A look
-/// at this repository takes about 15 ms in a debug build, so it isn't for every frame, and it waits for a drag.
-/// The files open are read whole at the same pace, whatever their lengths and modified times say (M6 T12b).
+/// at this repository takes about 15 ms in a debug build, so it isn't for every frame, and it waits for a drag;
+/// it's walked off the frame's thread ([`roots`], M6 T12g). The files open are read whole at the same pace,
+/// whatever their lengths and modified times say (M6 T12b).
 const RESCAN_SECONDS: f64 = 5.0;
 /// The speeds "play" offers.
 const SPEEDS: [(f32, &str); 4] = [(1.0, "1×"), (0.5, "0.5×"), (0.25, "0.25×"), (0.1, "0.1×")];
@@ -352,6 +354,8 @@ pub struct Editor {
     notice: Option<Notice>,
     last_poll: f64,
     next_rescan: f64,
+    /// The timer's look at the roots under way (M6 T12g).
+    roots_look: roots::RootsLook,
     /// When the files open are next read whole, whatever their lengths and modified times say (M6 T12b).
     next_whole_look: f64,
     quit: Quit,
@@ -535,6 +539,7 @@ impl Editor {
             notice: None,
             last_poll: 0.0,
             next_rescan: RESCAN_SECONDS,
+            roots_look: roots::RootsLook::default(),
             next_whole_look: RESCAN_SECONDS,
             quit: Quit::No,
             closed_unseen: false,
@@ -2137,6 +2142,7 @@ impl Editor {
         self.heal_live_terrain();
         self.poll_game();
         self.poll_cook(now);
+        self.land_finished_roots(now);
         if now - self.last_poll < POLL_SECONDS {
             return;
         }
@@ -2156,19 +2162,8 @@ impl Editor {
             self.say_noticed(noticed);
         }
         self.screen.poll_models(&self.documents);
-        let in_gesture = self.documents.in_gesture()
-            || self.documents.ids().any(|id| self.documents.file(id).is_some_and(|file| file.in_gesture()));
-        if now >= self.next_rescan && !in_gesture && self.typed.is_none() {
-            let look = Stopwatch::start();
-            let rescanned = self.documents.rescan();
-            self.timings.span(Span::Roots, &look);
-            match rescanned {
-                Ok(noticed) => self.say_noticed(noticed),
-                Err(error) => tracing::warn!(%error, "couldn't look at what's under the roots"),
-            }
-            // A document in a folder far larger than a repository costs far more: looks never take over 1%.
-            self.next_rescan = now + RESCAN_SECONDS.max(look.elapsed().as_secs_f64() * 100.0);
-        }
+        // The look at the roots is walked on a thread of its own and landed by a later pass (M6 T12g).
+        self.order_roots_look(now);
         self.persist_layout();
         // What landed outside a command, a file taken from disk: the frame's end writes it, if this is a frame's.
         // A journal that's failing is tried here, once a second, and not at each frame's end.

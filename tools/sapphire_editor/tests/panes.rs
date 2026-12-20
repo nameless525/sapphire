@@ -315,6 +315,9 @@ fn the_browser_looks_on_a_timer_and_not_during_a_gesture() {
     dir.write("later.cue.ron", CUE);
     assert!(!has_row(&harness, "later.cue.ron"));
     harness.run_steps(12);
+    // Walked off the frame's thread and landed by the first pass after (M6 T12g): waited for, to be sure of it.
+    harness.state_mut().settle_roots();
+    harness.run_steps(1);
     assert!(scans(&harness) > before);
     assert!(has_row(&harness, "later.cue.ron"));
 
@@ -346,7 +349,42 @@ fn the_browser_looks_on_a_timer_and_not_during_a_gesture() {
     assert!(!has_row(&harness, "during.cue.ron"));
     harness.drop_at(end);
     harness.run_steps(6);
+    harness.state_mut().settle_roots();
+    harness.run_steps(1);
     assert!(has_row(&harness, "during.cue.ron"), "the look comes once it's over");
+}
+
+/// M6 T12g: the timer's look is walked off the frame's thread, so no pass walks the roots; one that finds what the
+/// last one did makes the browser's listing again no more, and one that finds a new file lists it, once.
+#[test]
+fn a_look_that_finds_nothing_new_makes_no_listing_and_one_that_finds_a_file_lists_it() {
+    let dir = TestDir::new("news");
+    let path = dir.write("player.moves.ron", PLAYER);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    let scans = |harness: &Harness<'static, Editor>| harness.state().documents().stats().scans;
+    // Past the next look, waited for: landed, it found the same.
+    let (before, looks) = (harness.state().work_done(), scans(&harness));
+    harness.run_steps(12);
+    harness.state_mut().settle_roots();
+    harness.run_steps(1);
+    let rested = harness.state().work_done().since(before);
+    assert!(scans(&harness) > looks, "a look landed");
+    assert_eq!(rested.listings_made, 0, "nothing new: the listing stands");
+    assert_eq!(rested.roots_walked, 0, "and no pass walked the roots");
+    assert!(rested.browser_rows > 0, "the rows that show still built from it");
+
+    // A new file: the next look finds it, and the listing is made once, with its row.
+    dir.write("later.cue.ron", CUE);
+    let (before, looks) = (harness.state().work_done(), scans(&harness));
+    harness.run_steps(12);
+    harness.state_mut().settle_roots();
+    harness.run_steps(1);
+    let found = harness.state().work_done().since(before);
+    assert!(scans(&harness) > looks, "a look landed");
+    assert!(has_row(&harness, "later.cue.ron"));
+    assert_eq!(found.listings_made, 1, "made again once, for the new file: {found:?}");
+    assert_eq!(found.roots_walked, 0, "walked off the frame's thread");
 }
 
 /// Copying a document with its sidecar makes two claims of one ID. The open one stays open and editable, and a
@@ -361,6 +399,7 @@ fn a_copy_made_with_its_sidecar_says_so_once() {
     dir.write("copy.moves.ron", PLAYER);
     dir.write("copy.moves.ron.meta", &sidecar);
     harness.run_steps(12);
+    harness.state_mut().settle_roots();
     let notice = harness.state().notice().expect("a notice").clone();
     assert!(notice.trouble);
     assert!(notice.text.contains("hold the same ID"), "{notice:?}");

@@ -399,13 +399,16 @@ fn a_district_folder_at_rest_builds_the_rows_that_show_and_reads_the_zone_only_w
     for at in 0..DOCUMENTS {
         fs::write(dir.0.join(format!("prefab-{at:04}.assembly.ron")), "()\n").expect("a prefab");
     }
-    // Opened, then a pass past the first rescan, which finds the prefabs.
+    // Opened, then a pass past the first rescan, which finds the prefabs: walked off the frame's thread and landed
+    // by a later poll (M6 T12g), so waited for here.
     run(&mut editor, vec![idle(60)]);
+    editor.settle_roots();
+    run(&mut editor, vec![idle(1)]);
     let listed = editor.documents().sidecars().documents().count();
     assert_eq!(listed, DOCUMENTS + 1, "the prefabs and the zone, under the roots");
 
     // Ten seconds at rest: two whole looks at the files at most, and the rows that show built in each pass.
-    let before = editor.work_done();
+    let (before, looks) = (editor.work_done(), editor.documents().scans());
     let rest_before = editor.timings().at_rest;
     run(&mut editor, vec![idle(100)]);
     let rested = editor.work_done().since(before);
@@ -423,6 +426,29 @@ fn a_district_folder_at_rest_builds_the_rows_that_show_and_reads_the_zone_only_w
         (1..=2).contains(&rested.documents_read),
         "the zone read whole at the rescan's pace, not at each of nine polls: {rested:?}"
     );
+
+    // The looks at the roots (M6 T12g): those ten seconds ordered one or two, each walked on a thread of its own,
+    // so no pass walked the folder's thousands of entries; and each found nothing new, so no listing was made
+    // again. The walk the poll made itself before, on this thread, as `rescan` still makes one.
+    editor.settle_roots();
+    let rested = editor.work_done().since(before);
+    assert!(editor.documents().scans() > looks, "looks landed");
+    assert_eq!(rested.roots_walked, 0, "no pass walked the roots: {rested:?}");
+    assert_eq!(rested.listings_made, 0, "nothing new, so the listing stands: {rested:?}");
+    let walked = editor.work_done().roots_walked;
+    editor.documents_mut().rescan().expect("a look");
+    let here = editor.work_done().roots_walked - walked;
+    assert!(here > DOCUMENTS as u64, "a look made here walks every entry here: {here}");
+
+    // A new prefab: the next look lists it, and the listing is made once.
+    fs::write(dir.0.join("prefab-new.assembly.ron"), "()\n").expect("a new prefab");
+    let before = editor.work_done();
+    run(&mut editor, vec![idle(60)]);
+    editor.settle_roots();
+    run(&mut editor, vec![idle(1)]);
+    let found = editor.work_done().since(before);
+    assert_eq!(editor.documents().sidecars().documents().count(), DOCUMENTS + 2, "and it's listed");
+    assert_eq!((found.roots_walked, found.listings_made), (0, 1), "{found:?}");
 
     // Someone's save, a line longer, past a whole look: read by the next poll's look by length and time.
     run(&mut editor, vec![idle(3)]);

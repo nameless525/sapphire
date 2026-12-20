@@ -12,7 +12,9 @@
 //!
 //! **The rows (M6 T12b)** are kept by kind, sorted, each with its ID, once a look at the roots, a filter and what's
 //! open ([`Listing`]), and a pass builds only those that show (`ScrollArea::show_rows`, every row one height): a
-//! district's folder has thousands.
+//! district's folder has thousands. A look that found nothing new makes them again no more (M6 T12g: the set's
+//! [`sapphire_document::DocumentSet::look_changes`], not its looks), which was about 1 ms each 5 s at the
+//! district's.
 //!
 //! **Drag to place (M6 T10):** an assembly's row can be dragged onto the viewport of a zone, which places it
 //! there ([`super::place`]).
@@ -43,6 +45,8 @@ pub(super) struct Browser {
     others_open: bool,
     /// Rows built, over every pass: those that showed ([`crate::timing::Work::browser_rows`]).
     pub(super) built: u64,
+    /// Listings made, over every pass ([`crate::timing::Work::listings_made`]).
+    pub(super) listings: u64,
     /// The asset clicked last, whose ID is shown.
     picked: Option<(PathBuf, AssetId)>,
     /// An assembly being dragged from its row.
@@ -54,8 +58,9 @@ pub(super) struct Browser {
 /// What a listing is made from: when any of it differs, it's made again.
 #[derive(Debug, PartialEq, Eq)]
 struct MadeOf {
-    /// The set's looks at the roots ([`sapphire_document::DocumentSet::scans`]).
-    scans: u64,
+    /// The changes to the set's look at the roots ([`sapphire_document::DocumentSet::look_changes`]): a look that
+    /// found nothing new moves none (M6 T12g).
+    look_changes: u64,
     filter: String,
     others_open: bool,
     /// What's open, by ID and path: listed even if it's outside the roots.
@@ -86,7 +91,7 @@ impl Editor {
     /// The browser's rows, made again only when the look at the roots, the filter or what's open has changed.
     fn browser_listing(&mut self) {
         let made_of = MadeOf {
-            scans: self.documents.scans(),
+            look_changes: self.documents.look_changes(),
             filter: self.browser.filter.to_lowercase(),
             others_open: self.browser.others_open,
             open: self
@@ -144,6 +149,7 @@ impl Editor {
             }
         }
         self.browser.listing = Listing { made_of: Some(made_of), rows };
+        self.browser.listings += 1;
     }
 
     pub(super) fn browser_panel(&mut self, ui: &mut Ui) {

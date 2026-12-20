@@ -132,7 +132,9 @@
 //!   W10's bend, the rings' lip and the dive's light are as they were before it too. WARP draws no bank
 //!   ([`draws_no_bank`]): its shader compiler crashes on the bank's fragment code, so its surface draws
 //!   `fs_water_flat`, the surface without it. What a body's own colours, ripples and glint are is its material's: the
-//!   presets under `content/water/`.
+//!   presets under `content/water/`. Since M6 H8d a pixel a fall's sheet covers whole works out the sheet alone, not
+//!   the water under it that the sheet hides (`fs_water`; WARP's `fs_water_flat` works out both), exact. A dev build's
+//!   `--water-sheet off` ([`WaterSettings::sheet`], `WATER_SHEET`) draws the falls without their sheet, to price it.
 //! - **Counters** ([`WaterStats`], rule R9): bodies, draws, triangles, the screen pixels the drawn bodies'
 //!   bounds cover (an upper bound of what the water shades), the bytes of the info textures and meshes, the
 //!   info textures' also a row of the memory ledger, the waves the drawn bodies sum, the sea's rings and
@@ -203,6 +205,7 @@ mod override_constant {
     pub const RING_EVENTS: &str = "WATER_RING_EVENTS";
     pub const CAUSTICS: &str = "WATER_CAUSTICS";
     pub const LOOK: &str = "WATER_LOOK";
+    pub const SHEET: &str = "WATER_SHEET";
 }
 
 /// How many metres of the water's depth the refraction bends the bed by at the most (M6 W4; `water.wgsl`'s
@@ -229,7 +232,7 @@ pub(crate) fn refraction_size((width, height): (u32, u32)) -> (u32, u32) {
 /// the ring include's (M6 H6), each named once in `override_constant`. The grid's and the tests' reads go by name
 /// (`constant_of`), never by place, so a new override grows this count and its list, and a list that drops one
 /// fails to build.
-const SURFACE_CONSTANTS: usize = 14;
+const SURFACE_CONSTANTS: usize = 15;
 
 /// How many the sea's grid takes: the surface's, then its own, the rings' squares a side (`OCEAN_CELLS`, M6 H1b)
 /// and its coast (`OCEAN_SHORE`, M6 H2).
@@ -361,6 +364,10 @@ pub struct WaterSettings {
     /// steps it down: Mobile-High since H8c's step (the coast's look over its line there), whose beach and lake banks
     /// draw dry. No pipeline changes with it: the copy is the surface draw's second instance.
     pub bank: bool,
+    /// A fall's sheet over its face, with the look (M6 H8b). Off, the look draws the falls without it (M6 H8d, the
+    /// `WATER_SHEET` override): only for a measurement (the sandbox's `--water-sheet off`, the `sheet-off` arm of
+    /// `water-look-falls`, which prices the sheet alone). Every tier draws it.
+    pub sheet: bool,
 }
 
 impl Eq for WaterSettings {}
@@ -428,6 +435,7 @@ impl Default for WaterSettings {
             caustics: WaterCaustics::Off,
             look: true,
             bank: true,
+            sheet: true,
         }
     }
 }
@@ -519,6 +527,7 @@ impl WaterSettings {
             (override_constant::RING_EVENTS, self.ring_event_count() as f64),
             (override_constant::CAUSTICS, flag(self.caustics != WaterCaustics::Off)),
             (override_constant::LOOK, flag(self.look)),
+            (override_constant::SHEET, flag(self.sheet)),
         ]
     }
 
@@ -3280,6 +3289,21 @@ mod tests {
         assert_eq!(constant_of(&off, "OCEAN_SHORE"), Some(0.0));
         // Desktop-High's rings reach about a kilometre each way.
         assert_eq!(OceanSettings::default().reach(), 1024.0);
+    }
+
+    /// Every tier draws a fall's sheet with the look, off only for a measurement (M6 H8d's `--water-sheet off`).
+    #[test]
+    fn every_tier_draws_the_sheet() {
+        for tier in crate::quality::TierTable::shipped().tiers() {
+            let water = tier.render_settings().water;
+            assert!(water.sheet, "{:?}", tier.id);
+            assert_eq!(constant_of(&water.constants(true), "WATER_SHEET"), Some(1.0), "{:?}", tier.id);
+            assert_eq!(constant_of(&water.grid_constants(true), "WATER_SHEET"), Some(1.0), "{:?}", tier.id);
+        }
+        let off = WaterSettings { sheet: false, ..WaterSettings::default() };
+        assert_eq!(constant_of(&off.constants(true), "WATER_SHEET"), Some(0.0));
+        let source = shaders::ShaderFile::Water.compiled_in();
+        assert!(source.contains("override WATER_SHEET: bool = true;"));
     }
 
     /// The tests' reader refuses a list that sets an override twice (M6 H6): a pipeline would take one of them.

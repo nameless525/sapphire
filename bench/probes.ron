@@ -3043,7 +3043,7 @@
                 rows: [
                     "gpu frame", "gpu main", "water look draws", "water bank draws", "water bound pixels", "main triangles",
                 ],
-                settles: ["H8a", "H8c"],
+                settles: ["H8a", "H8c", "H8d"],
                 seen: [(row: "water look draws", arm: Some("on"), least: 1)],
             ),
             // H6: the rain's rings on water and the sea's whitecaps (`--rain-on-water on|off`, dev builds; off rings no
@@ -4603,7 +4603,12 @@
             // view, with the water's look as it ships against without (`--water-look on|off`, `dev` builds). With the
             // look off a fall draws no sheet, so the pair prices H8a's look and H8b's sheet together, as H8b's line
             // reads them: "over H8a's lines, with H8a's", 0.1 ms of `gpu main` at 1440p on Desktop-High and 0.05 on
-            // Mobile-High. Mobile-Low draws one streak layer; its pair says what that costs, on no line.
+            // Mobile-High. Mobile-Low draws one streak layer; its pair says what that costs, on no line. H8d: the
+            // `bank-off` arm (`--water-bank off`, H8c's) draws the look without the bank's copy, so `on` against it
+            // prices the pool's and the river's copies; the `sheet-off` arm (`--water-sheet off`, dev builds) draws it
+            // without the falls' sheet, so `on` against it prices the sheet alone and `sheet-off` against `off` the
+            // rest of the look at the fall. Mobile-High ships without the copy (H8c's step), so there `on` draws as
+            // `bank-off`.
             (
                 name: "water-look-falls",
                 about: "the nature river's fall from the bank below it at midday, with the water's look as it ships and without",
@@ -4615,9 +4620,14 @@
                 frames: Count(1800),
                 stands: Some("at the river's fall, the sheet and its foot in view"),
                 read: [Cpu, Gpu, Counts],
-                variants: [(name: "on", args: ["--water-look", "on"]), (name: "off", args: ["--water-look", "off"])],
-                rows: ["gpu frame", "gpu main", "water look draws", "water bound pixels"],
-                settles: ["H8b"],
+                variants: [
+                    (name: "on", args: ["--water-look", "on"]),
+                    (name: "off", args: ["--water-look", "off"]),
+                    (name: "bank-off", args: ["--water-look", "on", "--water-bank", "off"]),
+                    (name: "sheet-off", args: ["--water-look", "on", "--water-sheet", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "water look draws", "water bank draws", "water bound pixels"],
+                settles: ["H8b", "H8d"],
                 seen: [(row: "water look draws", arm: Some("on"), least: 1), (row: "water flowing", least: 1)],
             ),
             // W13e (Z2's follow-ups, D): Mobile-Low's terrain quarters taking one light each, the one that would

@@ -1918,6 +1918,7 @@ mod tests {
                                 || arg == "--water-refraction"
                                 || arg == "--water-look"
                                 || arg == "--water-bank"
+                                || arg == "--water-sheet"
                                 || arg == "--ssr"
                                 || arg == "--planar-reflection"
                                 || arg == "--foliage-field"

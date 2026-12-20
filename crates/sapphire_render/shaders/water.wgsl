@@ -330,6 +330,10 @@ override PLANAR_REFLECTIONS: bool = false;
 // `--water-look off`), the surface as it drew before.
 override WATER_LOOK: bool = true;
 
+// A fall's sheet over its face (M6 H8b), with the look; off only for a measurement (M6 H8d; `WaterSettings::sheet`,
+// the sandbox's `--water-sheet off`), the falls drawn without it, their foam where they land as with it.
+override WATER_SHEET: bool = true;
+
 // One body's uniforms (`water::GpuWaterBody`). 512 bytes.
 struct WaterBody {
     params: WaterParams,
@@ -1447,7 +1451,7 @@ fn fs_water(vertex: WaterVaryings) -> @location(0) vec4<f32> {
         }
         discard;
     }
-    return water_surface(vertex, pixel);
+    return water_surface(vertex, pixel, true);
 }
 
 // The water's own surface alone, with none of the bank's code (M6 line 49): WARP's, Windows' software D3D12
@@ -1460,11 +1464,14 @@ fn fs_water_flat(vertex: WaterVaryings) -> @location(0) vec4<f32> {
     if vertex.copy != 0u {
         discard;
     }
-    return water_surface(vertex, pixel);
+    return water_surface(vertex, pixel, false);
 }
 
-// The water's own surface at a pixel: `fs_water`'s, past the bank's copy.
-fn water_surface(in: WaterVaryings, pixel: WaterPixel) -> vec4<f32> {
+// The water's own surface at a pixel: `fs_water`'s, past the bank's copy. Where a fall's sheet covers the pixel's face
+// whole (M6 H8d), the water's own colour under it is never seen (the sheet's `mix` takes none of it), so it isn't worked
+// out where `skip_under_sheet`; WARP's `fs_water_flat` passes false, so no read stands behind that per-pixel branch
+// there (outline.wgsl), and draws the same.
+fn water_surface(in: WaterVaryings, pixel: WaterPixel, skip_under_sheet: bool) -> vec4<f32> {
     let params = water_body.params;
     let uv_dx = pixel.uv_dx;
     let uv_dy = pixel.uv_dy;
@@ -1498,12 +1505,6 @@ fn water_surface(in: WaterVaryings, pixel: WaterPixel) -> vec4<f32> {
         let level = abs(face.y) / max(length(face), 1e-12);
         contact = water_foam(params, run) * water_step(WATER_CONTACT_LOW, WATER_CONTACT_HIGH, info.depth - through)
             * water_step(WATER_CONTACT_STEEP, WATER_CONTACT_LEVEL, level);
-        // What lies flat under the surface (a swimmer's back just under it, M6 W5) stands through nothing: only what
-        // rises through the surface takes foam, so a top facing up takes none, by the scene's own normal there.
-        if contact > 0.0 {
-            let scene_up = water_scene_up(in.clip_position.xy, offset, along_x, along_y, surface, surface_dx, surface_dy);
-            contact *= 1.0 - water_step(WATER_CONTACT_FLAT.x, WATER_CONTACT_FLAT.y, scene_up);
-        }
     }
 
     var running = vec3<f32>(0.0);
@@ -1520,147 +1521,163 @@ fn water_surface(in: WaterVaryings, pixel: WaterPixel) -> vec4<f32> {
     let up = vec3<f32>(0.0, 1.0, 0.0);
     let lit = cascade_visibility(in.world_position, up);
     let sun = frame.sun_radiance.rgb * mix(frame.shadow_tint.rgb, vec3<f32>(1.0), lit);
-
-    // The water's body: its band at this depth, lit; foam along the shore over it.
-    var band: vec3<f32>;
-    if material_has_texture(params.modes, WATER_BAND_MAP) {
-        var u = saturate(depth / max(params.depths.y, 1e-4));
-        if !WATER_BED_BAND {
-            // The phones draw no bed band: the ramp is read from where the middle band begins.
-            u = max(u, saturate(params.bed.a / max(params.depths.y, 1e-4)));
+    // A fall's sheet (M6 H8b), first (M6 H8d): where it covers the face whole, the water under it isn't worked out.
+    var sheet = WaterSheet(0.0, 0.0, 0.0);
+    if WATER_LOOK && WATER_SHEET && water_body.flow.y > 0.0 {
+        sheet = water_fall_sheet(in.uv, running.x * params.flow.x, running.y, running.z, footprint);
+    }
+    var surface_color = vec4<f32>(0.0);
+    if !skip_under_sheet || sheet.face < 1.0 {
+        // What lies flat under the surface (a swimmer's back just under it, M6 W5) stands through nothing: only what
+        // rises through the surface takes foam, so a top facing up takes none, by the scene's own normal there.
+        if WATER_SCENE_DEPTH && contact > 0.0 {
+            let scene_up = water_scene_up(in.clip_position.xy, offset, along_x, along_y, surface, surface_dx, surface_dy);
+            contact *= 1.0 - water_step(WATER_CONTACT_FLAT.x, WATER_CONTACT_FLAT.y, scene_up);
         }
-        let size = vec2<f32>(textureDimensions(water_band_map));
-        let at = vec2<f32>((u * (size.x - 1.0) + 0.5) / size.x, (params.depths.z + 0.5) / size.y);
-        let sampled = textureSampleLevel(water_band_map, ramp_sampler, at, 0.0);
-        band = material_swizzle(sampled, params.swizzles, WATER_BAND_MAP).rgb;
-    } else {
-        band = water_band(params, depth, WATER_BED_BAND);
-    }
-    let storm = water_storm();
-    if storm > 0.0 {
-        band = water_storm_band(band, storm);
-    }
-    var foam = 0.0;
-    if OCEAN_SHORE == 0u || !WATER_LOOK {
-        foam = water_foam(params, info.shore) * moving;
-    }
-    if water_body.flow.x > 0.0 {
-        if WATER_LOOK {
-            let streaks = WATER_STREAK_PALE * water_streaks(in.uv, info.shore, running, footprint);
-            band = mix(band, params.foam.rgb, streaks);
-        }
-        foam = max(foam, water_running_foam(info, in.uv, running.x, running.y, running.z, footprint));
-    }
-    // Where the sea gives way to its breakers (M6 H2), so do its whitecaps (M6 H6): the coast's read, once.
-    var give_way = 1.0;
-    if OCEAN_SHORE > 0u {
-        let shore = water_shore_foam(params, info.shore, in.rest, frame.time.x);
-        foam = max(foam, shore.x);
-        give_way = 1.0 - shore.y;
-    }
-    if WATER_SCENE_DEPTH {
-        // Round what stands in water that moves: the sea's by its swell.
-        let swell = saturate(water_body.shape.z / WATER_SHORE_SWELL);
-        foam = max(foam, contact * max(moving, select(0.0, swell, OCEAN_SHORE > 0u)));
-    }
-    if WATER_WHITECAPS && storm > 0.0 {
-        foam = max(foam, give_way * water_whitecap(in.rest, depth, footprint, storm));
-    }
-    foam = max(foam, lip);
-    let diffuse_light = sun * saturate(dot(up, l)) + ambient_light(up);
-    let body = mix(band, params.foam.rgb, foam) * diffuse_light;
-    let cover = max(water_alpha(params, depth), foam);
 
-    // What it reflects: Fresnel's share of the probe or the sky, the sun's highlight and sparkles, all fading in
-    // from the waterline.
-    let edge = water_step(0.0, WATER_EDGE, depth) * (1.0 - foam);
-    let reflected_dir = reflect(dir, n);
-    let roughness = params.surface.z;
-    let fresnel = (WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - n_dot_v, 5.0)) * params.surface.w * edge;
-    var env = water_reflection(in.world_position, vec3<f32>(reflected_dir.x, abs(reflected_dir.y), reflected_dir.z), roughness);
-    if SCREEN_REFLECTIONS {
-        if WATER_LOOK {
-            env = water_reflection_over(env, in.world_position, dir, n, up, roughness);
+        // The water's body: its band at this depth, lit; foam along the shore over it.
+        var band: vec3<f32>;
+        if material_has_texture(params.modes, WATER_BAND_MAP) {
+            var u = saturate(depth / max(params.depths.y, 1e-4));
+            if !WATER_BED_BAND {
+                // The phones draw no bed band: the ramp is read from where the middle band begins.
+                u = max(u, saturate(params.bed.a / max(params.depths.y, 1e-4)));
+            }
+            let size = vec2<f32>(textureDimensions(water_band_map));
+            let at = vec2<f32>((u * (size.x - 1.0) + 0.5) / size.x, (params.depths.z + 0.5) / size.y);
+            let sampled = textureSampleLevel(water_band_map, ramp_sampler, at, 0.0);
+            band = material_swizzle(sampled, params.swizzles, WATER_BAND_MAP).rgb;
         } else {
-            env = screen_reflection_over(env, in.clip_position.xy, n, up, roughness);
+            band = water_band(params, depth, WATER_BED_BAND);
         }
-    }
-    // The characters mirrored in water (M6 W11): only water whose rest height lies on the mirrored body's plane,
-    // whatever its waves do, the plane's height and the gate's width in the ring-events header's second and third
-    // words (0 wide on a frame that mirrors nothing); whole within half the width, fading out to its edge.
-    if PLANAR_REFLECTIONS {
-        let plane = bitcast<f32>(water_ring_events.count.y);
-        let width = bitcast<f32>(water_ring_events.count.z);
-        let off = abs(in.rest_height - plane);
-        if width > 0.0 && off < width {
-            let over = planar_reflection_over(env, in.clip_position.xy, n, up, roughness);
-            let share = 1.0 - smoothstep(0.5 * width, width, off);
-            env = select(mix(env, over, share), over, share >= 1.0);
+        let storm = water_storm();
+        if storm > 0.0 {
+            band = water_storm_band(band, storm);
         }
-    }
-    let h = normalize(l + v);
-    // The sun's glint, painted: its size a multiple of the roughness, its peak stepped into bands where the
-    // material asks, tinted and scaled (the defaults give the plain lobe).
-    // What the pixel is too wide to show of the ripples widens it instead (M6 H8a), so far water holds a calm band of
-    // light where its ripples would glitter.
-    let calmed = select(0.0, params.surface.y * WATER_GLINT_CALM * (1.0 - water_octave(4.0 * footprint / max(params.ripple_sizes.x, 1e-3))), WATER_LOOK);
-    let glint_roughness = max(sqrt(roughness * roughness + calmed * calmed) * params.depths.w, 0.02);
-    var lobe_d = water_ggx(saturate(dot(n, h)), glint_roughness);
-    let steps = params.ripple_sizes.w;
-    if steps > 0.0 {
-        let peak = water_ggx(1.0, glint_roughness);
-        lobe_d = peak * floor(saturate(lobe_d / peak) * steps + 0.5) / steps;
-    }
-    let tint = unpack4x8unorm(params.modes.y).rgb * params.ripple_sizes.z;
-    let highlight = lobe_d * saturate(dot(n, l)) * 0.25;
-    var shine = sun * tint * (highlight * fresnel);
-    if WATER_SPARKLES {
-        let sparkle = params.sparkles;
-        let lobe = pow(saturate(dot(reflect(-l, n), v)), WATER_SPARKLE_LOBE);
-        let glint = water_sparkle_cover(in.world_position.xz, sparkle.x, sparkle.y, footprint)
-            * water_twinkle(in.world_position.xz, sparkle.x, frame.time.x);
-        shine += sun * (sparkle.z * glint * lobe * edge * lit);
-    }
+        var foam = 0.0;
+        if OCEAN_SHORE == 0u || !WATER_LOOK {
+            foam = water_foam(params, info.shore) * moving;
+        }
+        if water_body.flow.x > 0.0 {
+            if WATER_LOOK {
+                let streaks = WATER_STREAK_PALE * water_streaks(in.uv, info.shore, running, footprint);
+                band = mix(band, params.foam.rgb, streaks);
+            }
+            foam = max(foam, water_running_foam(info, in.uv, running.x, running.y, running.z, footprint));
+        }
+        // Where the sea gives way to its breakers (M6 H2), so do its whitecaps (M6 H6): the coast's read, once.
+        var give_way = 1.0;
+        if OCEAN_SHORE > 0u {
+            let shore = water_shore_foam(params, info.shore, in.rest, frame.time.x);
+            foam = max(foam, shore.x);
+            give_way = 1.0 - shore.y;
+        }
+        if WATER_SCENE_DEPTH {
+            // Round what stands in water that moves: the sea's by its swell.
+            let swell = saturate(water_body.shape.z / WATER_SHORE_SWELL);
+            foam = max(foam, contact * max(moving, select(0.0, swell, OCEAN_SHORE > 0u)));
+        }
+        if WATER_WHITECAPS && storm > 0.0 {
+            foam = max(foam, give_way * water_whitecap(in.rest, depth, footprint, storm));
+        }
+        foam = max(foam, lip);
+        let diffuse_light = sun * saturate(dot(up, l)) + ambient_light(up);
+        let body = mix(band, params.foam.rgb, foam) * diffuse_light;
+        let cover = max(water_alpha(params, depth), foam);
 
-    // The bank inside the drawn margin: a wet film, darker at the waterline.
-    let margin = max(water_body.shape.x, 1e-3);
-    var film = WATER_WET_FILM * (1.0 - water_step(0.0, margin, -info.shore)) * f32(info.shore < 0.0);
-    var gloss = 0.0;
-    if WATER_LOOK {
-        film = water_bank_film(in.world_position.xz, info.shore, 0.0, depth, footprint);
-        // The wet ground's gloss as the bank draws it, where the water's own reflection hasn't come in yet, so the
-        // waterline is no darker than the ground either side of it.
-        gloss = WATER_BANK_GLOSS * pow(1.0 - saturate(-dir.y), 5.0) * film * (1.0 - edge);
-    }
-
-    let water_cover = 1.0 - (1.0 - cover) * (1.0 - fresnel);
-    var rgb = body * cover * (1.0 - fresnel) + env * fresnel + shine;
-    if WATER_CAUSTICS {
-        // Of the share of the bed the surface lets through, none on the bank past the shore, and as the hour and the
-        // storm have it (`frame.time.y`, M6 H4): worked out only where some of it shows.
-        let open = (1.0 - water_cover) * water_step(0.0, WATER_EDGE, info.shore);
-        let shown = open * lit * frame.time.y;
-        if shown > 0.0 {
-            rgb += shown * water_caustics(in.world_position, dir, info.flow, running, depth, footprint, sun);
+        // What it reflects: Fresnel's share of the probe or the sky, the sun's highlight and sparkles, all fading in
+        // from the waterline.
+        let edge = water_step(0.0, WATER_EDGE, depth) * (1.0 - foam);
+        let reflected_dir = reflect(dir, n);
+        let roughness = params.surface.z;
+        let fresnel = (WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - n_dot_v, 5.0)) * params.surface.w * edge;
+        var env = water_reflection(in.world_position, vec3<f32>(reflected_dir.x, abs(reflected_dir.y), reflected_dir.z), roughness);
+        if SCREEN_REFLECTIONS {
+            if WATER_LOOK {
+                env = water_reflection_over(env, in.world_position, dir, n, up, roughness);
+            } else {
+                env = screen_reflection_over(env, in.clip_position.xy, n, up, roughness);
+            }
         }
+        // The characters mirrored in water (M6 W11): only water whose rest height lies on the mirrored body's plane,
+        // whatever its waves do, the plane's height and the gate's width in the ring-events header's second and third
+        // words (0 wide on a frame that mirrors nothing); whole within half the width, fading out to its edge.
+        if PLANAR_REFLECTIONS {
+            let plane = bitcast<f32>(water_ring_events.count.y);
+            let width = bitcast<f32>(water_ring_events.count.z);
+            let off = abs(in.rest_height - plane);
+            if width > 0.0 && off < width {
+                let over = planar_reflection_over(env, in.clip_position.xy, n, up, roughness);
+                let share = 1.0 - smoothstep(0.5 * width, width, off);
+                env = select(mix(env, over, share), over, share >= 1.0);
+            }
+        }
+        let h = normalize(l + v);
+        // The sun's glint, painted: its size a multiple of the roughness, its peak stepped into bands where the
+        // material asks, tinted and scaled (the defaults give the plain lobe).
+        // What the pixel is too wide to show of the ripples widens it instead (M6 H8a), so far water holds a calm band of
+        // light where its ripples would glitter.
+        let calmed = select(0.0, params.surface.y * WATER_GLINT_CALM * (1.0 - water_octave(4.0 * footprint / max(params.ripple_sizes.x, 1e-3))), WATER_LOOK);
+        let glint_roughness = max(sqrt(roughness * roughness + calmed * calmed) * params.depths.w, 0.02);
+        var lobe_d = water_ggx(saturate(dot(n, h)), glint_roughness);
+        let steps = params.ripple_sizes.w;
+        if steps > 0.0 {
+            let peak = water_ggx(1.0, glint_roughness);
+            lobe_d = peak * floor(saturate(lobe_d / peak) * steps + 0.5) / steps;
+        }
+        let tint = unpack4x8unorm(params.modes.y).rgb * params.ripple_sizes.z;
+        let highlight = lobe_d * saturate(dot(n, l)) * 0.25;
+        var shine = sun * tint * (highlight * fresnel);
+        if WATER_SPARKLES {
+            let sparkle = params.sparkles;
+            let lobe = pow(saturate(dot(reflect(-l, n), v)), WATER_SPARKLE_LOBE);
+            let glint = water_sparkle_cover(in.world_position.xz, sparkle.x, sparkle.y, footprint)
+                * water_twinkle(in.world_position.xz, sparkle.x, frame.time.x);
+            shine += sun * (sparkle.z * glint * lobe * edge * lit);
+        }
+
+        // The bank inside the drawn margin: a wet film, darker at the waterline.
+        let margin = max(water_body.shape.x, 1e-3);
+        var film = WATER_WET_FILM * (1.0 - water_step(0.0, margin, -info.shore)) * f32(info.shore < 0.0);
+        var gloss = 0.0;
+        if WATER_LOOK {
+            film = water_bank_film(in.world_position.xz, info.shore, 0.0, depth, footprint);
+            // The wet ground's gloss as the bank draws it, where the water's own reflection hasn't come in yet, so the
+            // waterline is no darker than the ground either side of it.
+            gloss = WATER_BANK_GLOSS * pow(1.0 - saturate(-dir.y), 5.0) * film * (1.0 - edge);
+        }
+
+        let water_cover = 1.0 - (1.0 - cover) * (1.0 - fresnel);
+        var rgb = body * cover * (1.0 - fresnel) + env * fresnel + shine;
+        if WATER_CAUSTICS {
+            // Of the share of the bed the surface lets through, none on the bank past the shore, and as the hour and the
+            // storm have it (`frame.time.y`, M6 H4): worked out only where some of it shows.
+            let open = (1.0 - water_cover) * water_step(0.0, WATER_EDGE, info.shore);
+            let shown = open * lit * frame.time.y;
+            if shown > 0.0 {
+                rgb += shown * water_caustics(in.world_position, dir, info.flow, running, depth, footprint, sun);
+            }
+        }
+        // Foam lies on the water, over the film.
+        film *= 1.0 - foam;
+        let alpha = 1.0 - (1.0 - water_cover) * (1.0 - film) * (1.0 - gloss);
+        surface_color = vec4<f32>(rgb * (1.0 - film) + env * gloss, alpha);
     }
-    // Foam lies on the water, over the film.
-    film *= 1.0 - foam;
-    let alpha = 1.0 - (1.0 - water_cover) * (1.0 - film) * (1.0 - gloss);
-    var surface_color = vec4<f32>(rgb * (1.0 - film) + env * gloss, alpha);
-    if WATER_LOOK && water_body.flow.y > 0.0 {
+    if sheet.face > 0.0 {
         // A fall's face (M6 H8b) draws its sheet over the water, lit on its own curve: the drawn triangle's face,
         // turned to the eye, leaning downstream where it bends over and falls, so it is white where it catches the
-        // sun.
-        let sheet = water_fall_sheet(in.uv, running.x * params.flow.x, running.y, running.z, footprint);
-        if sheet.face > 0.0 {
-            let drawn = cross(along_x, along_y);
-            let face = select(vec3<f32>(0.0, 1.0, 0.0), normalize(drawn), dot(drawn, drawn) > 1e-20);
-            let lean = select(face, -face, dot(face, dir) > 0.0);
-            let wrapped = saturate((dot(lean, l) + WATER_SHEET_WRAP) / (1.0 + WATER_SHEET_WRAP));
-            let light = sun * wrapped + ambient_light(lean);
-            let tint = mix(params.middle.rgb, params.foam.rgb, sheet.white) * light;
-            surface_color = mix(surface_color, vec4<f32>(tint * sheet.cover, sheet.cover), sheet.face);
+        // sun. Over a face whole, the sheet alone (M6 H8d): what the `mix` gives there.
+        let drawn = cross(along_x, along_y);
+        let face = select(vec3<f32>(0.0, 1.0, 0.0), normalize(drawn), dot(drawn, drawn) > 1e-20);
+        let lean = select(face, -face, dot(face, dir) > 0.0);
+        let wrapped = saturate((dot(lean, l) + WATER_SHEET_WRAP) / (1.0 + WATER_SHEET_WRAP));
+        let light = sun * wrapped + ambient_light(lean);
+        let tint = mix(params.middle.rgb, params.foam.rgb, sheet.white) * light;
+        let over = vec4<f32>(tint * sheet.cover, sheet.cover);
+        if skip_under_sheet && sheet.face >= 1.0 {
+            surface_color = over;
+        } else {
+            surface_color = mix(surface_color, over, sheet.face);
         }
     }
     var color = water_fogged(surface_color, in.world_position);

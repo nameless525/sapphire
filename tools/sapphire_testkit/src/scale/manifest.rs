@@ -2032,7 +2032,8 @@ mod tests {
     }
 
     /// M6 Z2b's probe for H8b: the river's fall in H8a's light, `water-look`'s arms and tiers on the `falls` walk at
-    /// its hour, which parses and plans, each tier's round's two arms in one sitting.
+    /// its hour, which parses and plans, each tier's round's arms in one sitting. H8d adds two arms over `on`, the
+    /// look without the bank's copy (`bank-off`) and without the falls' sheet (`sheet-off`).
     #[test]
     fn the_falls_probe_is_the_water_looks_arms_at_the_river_fall() {
         let probes = ScaleBench::parse(PROBES).unwrap();
@@ -2040,10 +2041,23 @@ mod tests {
         let arms = |run: &Run| -> Vec<(String, Vec<String>)> {
             run.variants.iter().map(|variant| (variant.name.clone(), variant.args.clone())).collect()
         };
-        assert_eq!(arms(falls), arms(look));
+        let (falls_arms, look_arms) = (arms(falls), arms(look));
+        assert_eq!(falls_arms[..2], look_arms[..]);
+        let over_on = |flag: &str| {
+            let mut args = look_arms[0].1.clone();
+            args.extend([flag.to_owned(), "off".to_owned()]);
+            args
+        };
+        assert_eq!(
+            falls_arms[2..],
+            [
+                ("bank-off".to_owned(), over_on("--water-bank")),
+                ("sheet-off".to_owned(), over_on("--water-sheet"))
+            ]
+        );
         assert_eq!(
             (&falls.tiers, &falls.read, &falls.settles),
-            (&look.tiers, &look.read, &vec!["H8b".to_owned()])
+            (&look.tiers, &look.read, &vec!["H8b".to_owned(), "H8d".to_owned()])
         );
         assert!(falls.args.windows(2).any(|pair| pair == ["--zone-walk", "falls"]), "{:?}", falls.args);
         let hour = |run: &Run| {

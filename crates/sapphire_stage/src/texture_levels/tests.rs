@@ -750,9 +750,9 @@ fn a_textures_bytes_from_each_top_are_its_levels_summed() {
 }
 
 /// A streamer over `ids` and its renderer's tops, stepped as [`TextureLevels::follow`] steps it but for the renderer
-/// and the server (M6 J4): the plan, a lower to its plan and a rise to it for each texture the walk visits, the
-/// count, and the skip walk's rest. A rise is at once, or with `land_after` staged as a worker stages it, landing that
-/// many visits later, dropped where the plan lowers under it and staged again from the top the texture holds.
+/// and the server (M6 J4): the plan, a lower to its plan and a rise to it for each texture, and the count. A rise is
+/// at once, or with `land_after` staged as a worker stages it, landing that many visits later, dropped where the
+/// plan lowers under it and staged again from the top the texture holds.
 struct Walker {
     levels: TextureLevels,
     ids: Vec<AssetId>,
@@ -769,9 +769,8 @@ struct Walker {
 }
 
 impl Walker {
-    fn new(ids: &[AssetId], walk: StreamerWalk, streaming: TextureStreaming) -> Self {
+    fn new(ids: &[AssetId], streaming: TextureStreaming) -> Self {
         let mut levels = TextureLevels::default();
-        levels.set_walk(walk);
         levels.set_streaming(Some(streaming));
         let tops = vec![ABOVE; ids.len()];
         let (landing, come) = (vec![0; ids.len()], vec![ABOVE; ids.len()]);
@@ -800,25 +799,16 @@ impl Walker {
         Self { in_steps: true, ..self }
     }
 
-    /// One update from `coverage`, holding `whole` whole this frame: returns the textures it walked.
-    fn update(&mut self, coverage: TextureCoverageFrame<'_>, held: &[AssetId]) -> u32 {
+    /// One update from `coverage`.
+    fn update(&mut self, coverage: TextureCoverageFrame<'_>) {
         let levels = &mut self.levels;
-        levels.clear_whole_now();
-        for &id in held {
-            levels.hold_whole_now(id);
-        }
-        if levels.skipping() {
-            levels.settle_whole_now();
-        }
         let streaming = levels.streaming.expect("streaming");
         let now = self.tops.clone();
         let ids = &self.ids;
         let index = |id: AssetId| ids.iter().position(|&each| each == id);
         let shape = |id: AssetId| index(id).map(|at| Shape { whole: whole(), top: now[at], above: ABOVE });
         levels.plan(shape, coverage, streaming, u64::MAX, 0);
-        let skipping = levels.skipping();
-        let TextureLevels { textures, busy, idle, asked, stats, .. } = levels;
-        let mut walked = 0;
+        let TextureLevels { textures, asked, stats, .. } = levels;
         let (land_after, landing, in_steps, come) =
             (self.land_after, &mut self.landing, self.in_steps, &mut self.come);
         let (drops, restages) = (&mut self.drops, &mut self.restages);
@@ -830,9 +820,8 @@ impl Walker {
             fits
         };
         let span = |from: u32, to: u32| bytes_from(&whole(), from) - bytes_from(&whole(), to);
-        each(textures, skipping.then_some(&*busy), |id, wanted| {
-            walked += 1;
-            let Some(at) = index(id) else { return };
+        for (&id, wanted) in textures.iter_mut() {
+            let Some(at) = index(id) else { continue };
             let (choice, top) = (wanted.choice, &mut self.tops[at]);
             if !in_steps {
                 // A texture lowers or rises to its plan at once.
@@ -844,7 +833,7 @@ impl Walker {
                 wanted.on_gpu = *top;
                 wanted.shape =
                     Some(Shape { whole: whole(), top: wanted.staging.unwrap_or(*top), above: ABOVE });
-                return;
+                continue;
             }
             // As `follow` and `raise`: a raise in flight under the lower's floor is dropped and the texture lowered
             // from what it holds; one landed or writing is raised on, by the levels come above it, in the same visit;
@@ -884,177 +873,14 @@ impl Walker {
             }
             wanted.on_gpu = *top;
             wanted.shape = Some(Shape { whole: whole(), top: wanted.staging.unwrap_or(*top), above: ABOVE });
-        });
-        count(textures, skipping.then_some(&*busy), idle, asked, Some(streaming), false, stats);
-        if skipping {
-            levels.rest();
         }
-        walked
+        count(textures, asked, Some(streaming), false, stats);
     }
-}
 
-/// The skip walk decides as the walk over every texture does (M6 J4), update for update: forty textures, eight of
-/// them held whole by turns, over stretches with the views at rest, wandering, and some never read; with binds,
-/// unbinds and asks, a pool that is ample, binds and is over, and every third update with no fresh estimate. After
-/// every update the two have the same tops, the same counters and every texture the same choice, its count of
-/// estimates unseen caught up; and at rest the skip walk visits a handful.
-#[test]
-fn a_walk_skipping_idle_textures_decides_as_the_walk_over_every_one() {
-    let ids: Vec<AssetId> = (1..=40u8).map(|byte| AssetId::from_bytes([byte; 16])).collect();
-    let all_bytes = ids.len() as u64 * bytes_from(&whole(), 0);
-    let streaming = |pool| TextureStreaming { pool, raise: u64::MAX };
-    let mut walkers =
-        [StreamerWalk::All, StreamerWalk::Skip].map(|walk| Walker::new(&ids, walk, streaming(all_bytes)));
-    for walker in &mut walkers {
-        for (index, &id) in ids.iter().enumerate() {
-            walker.levels.bind(id, index % 9 == 0);
-        }
+    /// Every texture's choice, in ID order.
+    fn choices(&self) -> impl Iterator<Item = (AssetId, Choice)> + '_ {
+        self.levels.textures.iter().map(|(&id, wanted)| (id, wanted.choice))
     }
-    let mut seed = 0x9e37_79b9_u64;
-    let mut roll = || {
-        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-        (seed >> 33) as u32
-    };
-    // Each texture's reading at rest: unread for a quarter of them.
-    let rest: Vec<Option<f32>> = ids
-        .iter()
-        .map(|_| roll())
-        .map(|roll| (!roll.is_multiple_of(4)).then(|| (roll % 60) as f32 / 10.0 - 1.0))
-        .collect();
-    let (mut walked_at_rest, mut rest_updates) = (0, 0);
-    for update in 1..=700u64 {
-        // Wandering for a hundred updates, at rest otherwise.
-        let at_rest = !(300..400).contains(&update);
-        let mut reads = Vec::new();
-        for (index, &id) in ids.iter().enumerate() {
-            let finest = if at_rest {
-                rest[index]
-            } else {
-                let roll = roll();
-                (!roll.is_multiple_of(5)).then(|| (roll % 80) as f32 / 10.0 - 1.0)
-            };
-            if let Some(finest) = finest {
-                reads.push(read(id, finest));
-            }
-        }
-        reads.sort_by_key(|entry| entry.texture);
-        let frame = if update.is_multiple_of(3) { update - 1 } else { update };
-        let coverage = || TextureCoverageFrame { frame, textures: &reads };
-        // Eight held whole, another eight from update 500.
-        let whole: Vec<AssetId> =
-            ids.iter().copied().skip(usize::from(update >= 500)).step_by(5).take(8).collect();
-        for walker in &mut walkers {
-            let levels = &mut walker.levels;
-            match update {
-                150 => levels.unbind(ids[3], false),
-                170 => levels.bind(ids[3], false),
-                220 => levels.ask(ids[7], Some(2)),
-                260 => levels.ask(ids[7], None),
-                420 => levels.set_streaming(Some(streaming(all_bytes / 3))),
-                450 => levels.set_streaming(Some(streaming(all_bytes))),
-                // The event paths outside the plan that need no server: a reshape, a new tail, a stale renderer.
-                230 | 610 => levels.reshaped(ids[5]),
-                240 | 620 => levels.tail_arrived(ids[6]),
-                250 | 630 => levels.take_stale(|_| true),
-                _ => {}
-            }
-        }
-        let walked = walkers.each_mut().map(|walker| walker.update(coverage(), &whole));
-        let [all, skip] = &walkers;
-        assert_eq!(all.tops, skip.tops, "update {update}: the tops");
-        assert_eq!(all.levels.stats, skip.levels.stats, "update {update}: the counters");
-        // An idle texture's start and lower were acted on by the update that left it at its plan, and the next plan
-        // clears them: the skip clears them as it leaves the walk, the walk over every texture at that plan.
-        let idle: std::collections::BTreeSet<AssetId> =
-            skip.levels.choices().filter(|(.., idle)| *idle).map(|(id, ..)| id).collect();
-        let choices = |walker: &Walker| {
-            let choices = walker.levels.choices().map(|(id, mut choice, _)| {
-                if idle.contains(&id) {
-                    (choice.start, choice.lower) = (None, false);
-                }
-                (id, choice)
-            });
-            choices.collect::<Vec<_>>()
-        };
-        assert_eq!(choices(all), choices(skip), "update {update}: the choices");
-        assert_eq!(walked[0], ids.len() as u32, "the arm walks every texture");
-        // At rest, once every lowering has counted down (`LOWER_AFTER` estimates, 135 updates here).
-        if (200..300).contains(&update) || update >= 650 {
-            walked_at_rest += walked[1];
-            rest_updates += 1;
-        }
-    }
-    let mean = walked_at_rest / rest_updates;
-    assert!(mean <= 4, "at rest the skip walk visits a handful, not {mean} of {}", ids.len());
-}
-
-/// The default walk visits every texture (M6 J4b): J4's skip, killed by its line at Z2, is the `skip` arm alone, and
-/// a streamer as it starts and as a new renderer takes it over walks as M5's did.
-#[test]
-fn the_default_walk_visits_every_texture() {
-    assert_eq!(StreamerWalk::default(), StreamerWalk::All);
-    let mut levels = TextureLevels::default();
-    assert_eq!(levels.walk, StreamerWalk::All);
-    levels.set_streaming(Some(TextureStreaming { pool: u64::MAX, raise: u64::MAX }));
-    assert!(!levels.skipping(), "streaming, the default walk skips nothing");
-    assert_eq!(levels.for_new_renderer().walk, StreamerWalk::All);
-}
-
-/// A texture that lowers and goes idle in the same update holds what it lowered to and nothing finer, whether its
-/// need went coarser or a level of its failed (M6 Z3): once the pool binds, the next update's starts are those of
-/// the walk over every texture, not short of the room it gave back.
-#[test]
-fn a_texture_idle_as_it_lowers_leaves_its_room_to_the_others_starts() {
-    for failed in [None, Some(3)] {
-        idle_as_it_lowers(failed);
-    }
-}
-
-/// The first of three textures, whole, lowers as its need goes to its tail, or under the level that `failed`, then
-/// the pool binds.
-fn idle_as_it_lowers(failed: Option<u32>) {
-    let ids: Vec<AssetId> = (1..=3u8).map(|byte| AssetId::from_bytes([byte; 16])).collect();
-    // Room for one of the three whole, beside the others' tails.
-    let pool = bytes_from(&whole(), 0) + 2 * bytes_from(&whole(), ABOVE);
-    let streaming = TextureStreaming { pool, raise: u64::MAX };
-    let mut walkers = [StreamerWalk::All, StreamerWalk::Skip].map(|walk| Walker::new(&ids, walk, streaming));
-    for walker in &mut walkers {
-        for &id in &ids {
-            walker.levels.bind(id, false);
-        }
-    }
-    let mut frame = 0;
-    let mut update = |walkers: &mut [Walker; 2], finest: [f32; 3]| {
-        frame += 1;
-        let reads: Vec<TextureCoverage> =
-            ids.iter().zip(finest).map(|(&id, finest)| read(id, finest)).collect();
-        for walker in walkers.iter_mut() {
-            walker.update(TextureCoverageFrame { frame, textures: &reads }, &[]);
-        }
-        let [all, skip] = walkers;
-        assert_eq!(all.tops, skip.tops, "update {frame}: the tops");
-        assert_eq!(all.levels.stats, skip.levels.stats, "update {frame}: the counters");
-        skip.tops.clone()
-    };
-    let coarse = 20.0;
-    assert_eq!(update(&mut walkers, [-1.0, coarse, coarse])[0], 0);
-    if failed.is_some() {
-        for walker in &mut walkers {
-            walker.levels.textures.get_mut(&ids[0]).expect("it's bound").failed = failed;
-            walker.levels.wake(ids[0]);
-        }
-    }
-    let first = if failed.is_some() { -1.0 } else { coarse };
-    let mut waited = 0;
-    while update(&mut walkers, [first, coarse, coarse])[0] == 0 {
-        waited += 1;
-        assert!(waited <= 2 * LOWER_AFTER, "it never lowered");
-    }
-    let (lowered, _, idle) = walkers[1].levels.choices().next().expect("three textures");
-    assert!(lowered == ids[0] && idle, "it leaves the walk as it lowers");
-    // Then the other two want more than the pool holds.
-    let tops = update(&mut walkers, [first, -1.0, -1.0]);
-    assert!(tops[1..].iter().any(|&top| top < ABOVE), "one of them starts in the room it left: {tops:?}");
 }
 
 /// What a choice decides, its debt's counters cleared: those follow the GPU, so a raise staged keeps its texture in
@@ -1071,8 +897,8 @@ fn decided(mut choice: Choice) -> Choice {
 /// while a raise writes are staged again with it, and only their own bytes counted; a pool that binds while raises
 /// are in flight lowers under some of them (dropped, lowered and staged again, counted once), and one restored
 /// within the landing raises again. Update for update the two make the same starts, lowers and plans, and the tops
-/// the plan reads are the same; only the debt's counters differ, since they follow the GPU. The two staged walks,
-/// over every texture and skipping, count alike, and the worker's debts are those of the tops its raises landed at.
+/// the plan reads are the same; only the debt's counters differ, since they follow the GPU: the worker's debts are
+/// those of the tops its raises landed at.
 #[test]
 fn a_raise_held_staged_plans_as_the_frames_raise() {
     let ids: Vec<AssetId> = (1..=12u8).map(|byte| AssetId::from_bytes([byte; 16])).collect();
@@ -1080,10 +906,9 @@ fn a_raise_held_staged_plans_as_the_frames_raise() {
     // Room for a level 1 and a level 2 an update: the raises queue for it.
     let raise = bytes_from(&whole(), 1) - bytes_from(&whole(), 3);
     let streaming = |pool| TextureStreaming { pool, raise };
-    let frame = Walker::new(&ids, StreamerWalk::All, streaming(all_bytes)).in_steps();
-    let worker = Walker::new(&ids, StreamerWalk::All, streaming(all_bytes)).staged(6);
-    let skipping = Walker::new(&ids, StreamerWalk::Skip, streaming(all_bytes)).staged(6);
-    let mut walkers = [frame, worker, skipping];
+    let frame = Walker::new(&ids, streaming(all_bytes)).in_steps();
+    let worker = Walker::new(&ids, streaming(all_bytes)).staged(6);
+    let mut walkers = [frame, worker];
     for walker in &mut walkers {
         for &id in &ids {
             walker.levels.bind(id, false);
@@ -1104,50 +929,20 @@ fn a_raise_held_staged_plans_as_the_frames_raise() {
         }
         let coverage = || TextureCoverageFrame { frame: update, textures: &reads };
         for walker in &mut walkers {
-            walker.update(coverage(), &[]);
+            walker.update(coverage());
         }
-        let [frame, worker, skipping] = &walkers;
+        let [frame, worker] = &walkers;
         staged_seen += worker.levels.textures.values().filter(|wanted| wanted.staging.is_some()).count();
         let planned = |walker: &Walker| {
             let tops = walker.levels.textures.values().map(|wanted| wanted.shape.map(|shape| shape.top));
             (
-                walker.levels.choices().map(|(id, choice, _)| (id, decided(choice))).collect::<Vec<_>>(),
+                walker.choices().map(|(id, choice)| (id, decided(choice))).collect::<Vec<_>>(),
                 tops.collect::<Vec<_>>(),
             )
         };
         assert_eq!(planned(frame), planned(worker), "update {update}: the choices and the tops planned from");
-        assert_eq!(planned(frame).1, planned(skipping).1, "update {update}: skipping, the tops planned from");
-        // Skipping too, with an idle texture's acted-on start and lower cleared, as the lockstep test has it; and a
-        // raise in flight keeps its texture walked.
-        let idle: std::collections::BTreeSet<AssetId> =
-            skipping.levels.choices().filter(|(.., idle)| *idle).map(|(id, ..)| id).collect();
-        let masked = |walker: &Walker| {
-            let choices = walker.levels.choices().map(|(id, mut choice, _)| {
-                if idle.contains(&id) {
-                    (choice.start, choice.lower) = (None, false);
-                }
-                (id, decided(choice))
-            });
-            choices.collect::<Vec<_>>()
-        };
-        assert_eq!(masked(frame), masked(skipping), "update {update}: skipping, the choices");
-        // The two staged walks count alike, debts and all, the idle shares with them; and the worker's debts follow
-        // the GPU: a texture is in debt while the top its raise has landed at is coarser than its need.
-        assert_eq!(worker.levels.stats, skipping.levels.stats, "update {update}: staged, the counters");
-        let undecided = |walker: &Walker| {
-            let choices = walker.levels.choices().map(|(id, mut choice, _)| {
-                if idle.contains(&id) {
-                    (choice.start, choice.lower) = (None, false);
-                }
-                (id, choice)
-            });
-            choices.collect::<Vec<_>>()
-        };
-        assert_eq!(
-            undecided(worker),
-            undecided(skipping),
-            "update {update}: staged, the choices and their debts"
-        );
+        // The worker's debts follow the GPU: a texture is in debt while the top its raise has landed at is coarser
+        // than its need.
         let in_debt = (worker.ids.iter().zip(&worker.tops))
             .filter(|&(id, &top)| top > worker.levels.textures[id].choice.need.min(ABOVE))
             .count();
@@ -1155,17 +950,9 @@ fn a_raise_held_staged_plans_as_the_frames_raise() {
             worker.levels.stats.in_debt as usize, in_debt,
             "update {update}: in debt by the GPU's tops"
         );
-        for (id, wanted) in &skipping.levels.textures {
-            assert!(
-                wanted.staging.is_none() || skipping.levels.busy.iter().any(|busy| busy == id),
-                "{id} rests staged"
-            );
-        }
     }
     assert!(staged_seen > 12, "raises stayed staged across updates ({staged_seen} texture-updates)");
-    let [_, worker, skipping] = &walkers;
-    for walker in [worker, skipping] {
-        assert!(walker.drops > 0, "a raise in flight was dropped under a lower");
-        assert!(walker.restages > 0, "a raise was staged again with levels come while it wrote");
-    }
+    let [_, worker] = &walkers;
+    assert!(worker.drops > 0, "a raise in flight was dropped under a lower");
+    assert!(worker.restages > 0, "a raise was staged again with levels come while it wrote");
 }

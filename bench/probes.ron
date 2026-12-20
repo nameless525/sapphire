@@ -1014,17 +1014,15 @@
                 seen: [(row: "character prepass draws", least: 10)],
             ),
             // J4: the streamer's CPU, its walk over every texture and its raises staged on an IO worker (`new`, the
-            // defaults since J4b), the walk skipping idle textures with the same staging (`skip`, J4's walk, killed
-            // by its line at Z2), and the walk over every texture with the staging on the frame's thread (`old`, the
-            // paths before J4; `--streamer-walk` and `--raise-staging`, `dev` builds alone). So `new` against `old`
-            // prices the staging alone and `skip` against `new` the skip alone. The batch's `counted-streaming` by
-            // its exact arguments and pools, paced at the tier's frame rate, on the two desktops; its `texture
-            // streaming cpu` line has the walk's counts (textures walked and skipped) and the raises staged and
-            // landed. J4's kill line is its own count, the share skipped (`skip`'s `skipped_pct`); J4b's reading is
-            // `new`'s `choosing_us_p50` at its head against `old`'s, and `raising_us_p99` against `old`'s.
+            // defaults), against the staging on the frame's thread (`old`, the path before J4; `--raise-staging`,
+            // `dev` builds alone): the staging's price. J4's skip of idle textures had its own arm until J4b's timed
+            // run priced it dearer than the walk over every texture (`choosing` 0.435 against 0.291 ms at p50 on
+            // Desktop-High) and it was removed. The batch's `counted-streaming` by its exact arguments and pools,
+            // paced at the tier's frame rate, on the two desktops; its `texture streaming cpu` line has the textures
+            // walked and the raises staged and landed. J4b's reading is `new`'s `raising_us_p99` against `old`'s.
             (
                 name: "counted-streaming-cpu",
-                about: "the tour's streamer CPU, a frame in seven drawn, its J4 walk and staging against the paths before",
+                about: "the tour's streamer CPU, a frame in seven drawn, its walk with worker staging against frame staging",
                 args: [
                     "--draw-every", "7", "--zone", "district", "--zone-walk", "tour", "--time-of-day", "19.75",
                     "--mount", "zone_proving_hub", "--ambient", "on", "--texture-streaming", "on", "--no-hot-reload",
@@ -1042,10 +1040,9 @@
                 timed: false,
                 variants: [
                     (name: "new", args: []),
-                    (name: "skip", args: ["--streamer-walk", "skip"]),
-                    (name: "old", args: ["--streamer-walk", "all", "--raise-staging", "frame"]),
+                    (name: "old", args: ["--raise-staging", "frame"]),
                 ],
-                rows: ["total_us_p50", "coverage_us_p50", "choosing_us_p50", "raising_us_p50", "raising_us_p99", "skipped_pct"],
+                rows: ["total_us_p50", "coverage_us_p50", "choosing_us_p50", "raising_us_p50", "raising_us_p99"],
                 settles: ["J4", "J4b"],
                 seen: [(row: "streamed texture bytes", least: 24000000)],
             ),

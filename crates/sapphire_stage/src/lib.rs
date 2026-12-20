@@ -143,7 +143,7 @@ pub use show::{ContentChanges, SceneShow};
 pub use showcase::{InsetShot, Showcased};
 pub use terrain::ZoneGround;
 pub use texture_levels::{
-    ARRIVAL_HOLD, ARRIVAL_RAISE, ArrivalWaits, LONG_WAIT, RERAISE_WITHIN, StreamerWalk, TextureLevelState,
+    ARRIVAL_HOLD, ARRIVAL_RAISE, ArrivalWaits, LONG_WAIT, RERAISE_WITHIN, TextureLevelState,
     TextureStreaming, TextureStreamingStats, TextureWaits, WAIT_BINS, WaitReason, WaitReasons,
 };
 

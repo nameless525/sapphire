@@ -89,17 +89,10 @@
 //!
 //! # The streamer's CPU (M6 J4)
 //!
-//! - **Idle textures may be skipped** ([`StreamerWalk::Skip`], an arm: since M6 J4b the default walks every
-//!   texture, the skip killed by its line). A texture at its plan, out of debt, with no level asked for, come,
-//!   lost or being staged, whose choice another estimate like the last would leave as it is (no lowering counting
-//!   down, no pool's plan remembered), is idle: no update's walk visits it, and the sums the plan and the count
-//!   read keep its share. Whatever could change it wakes it first: an estimate that reads it at other levels, or
-//!   reads it now and didn't then or the other way round (the update's one pass over the estimate's list against
-//!   the last), a material binding it or letting it go, an ask, an arrival, a level or tail unloaded or reshaped,
-//!   its being held whole or let go, and a plan over the pool, which wakes every texture.
-//!   An unread idle texture's count of estimates unseen catches up as it wakes, the only field an estimate moves.
-//!   Every choice is the walk's over every texture ([`StreamerWalk::All`], the default), update for update: a
-//!   recorded walk holds the two in step.
+//! - **Every update walks every texture**, M5's walk. J4 skipped the idle ones (at their plan, out of debt, their
+//!   choice steady), their share of the sums kept apart until an event woke them; M6 J4b removed it, as its upkeep
+//!   cost more than the visits it saved (the budget district's counted tour: `choosing` 0.435 against 0.291 ms at
+//!   p50 on Desktop-High).
 //! - **A raise's copy is staged off the frame's thread** ([`RaiseStaging::Worker`], the default): an IO worker
 //!   writes the levels into staging ([`Renderer::stage_raise`]), and a later update raises the texture by them
 //!   ([`Renderer::land_raise`]), as a raise on the frame did at once; their bytes count against the frame's
@@ -109,8 +102,8 @@
 //!   waits and debts say what the player sees. Each wait ends up to a landing later than on the frame's arm, never
 //!   sooner, and waits the frame's arm closes within a landing of the next one opening run together as one, so
 //!   the histograms can count fewer, longer waits; a raise's frames in flight count as raise-budget holds.
-//! - **Counters:** the textures the last update walked and skipped ([`TextureStreamingStats::walked`]), and the
-//!   renderer's own for the raises staged and landed ([`sapphire_render::MipStreamingStats`]).
+//! - **Counters:** the textures the last update walked ([`TextureStreamingStats::walked`]), and the renderer's own
+//!   for the raises staged and landed ([`sapphire_render::MipStreamingStats`]).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -122,8 +115,7 @@ use sapphire_assets::{
 };
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
-    DEFAULT_MIP_BUDGET, RaiseLanding, RaiseStaging, Renderer, StreamedTops, TextureCoverage,
-    TextureCoverageFrame,
+    DEFAULT_MIP_BUDGET, RaiseLanding, RaiseStaging, Renderer, StreamedTops, TextureCoverageFrame,
 };
 use sapphire_time::Stopwatch;
 
@@ -218,19 +210,6 @@ pub struct WaitReasons {
     pub long: [u32; 5],
 }
 
-/// Which textures the streamer's update walks (M6 J4; the sandbox's `--streamer-walk`, `dev` builds alone).
-/// Every texture is the default since M6 J4b: the skip was killed by its line (under 20% of the textures idle on
-/// the budget district's tour); it stays as the `skip` arm, held in step with the walk by the recorded walk's
-/// test, so a timed run can price it against the walk over every texture.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum StreamerWalk {
-    /// Every texture, every update: M5's walk, and the default.
-    #[default]
-    All,
-    /// Only the textures with something to do, while streaming (the module docs, "The streamer's CPU").
-    Skip,
-}
-
 /// How the streamer chooses ([`crate::Content::set_texture_streaming`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextureStreaming {
@@ -284,10 +263,8 @@ pub struct TextureStreamingStats {
     /// What the renderer's estimate of the last frame's coverage took
     /// ([`Renderer::estimate_texture_coverage`]), at the top of the update, on the calling thread.
     pub coverage_time: std::time::Duration,
-    /// Textures the last update's walk visited, and those it skipped as idle (M6 J4, [`StreamerWalk`]): with
-    /// [`StreamerWalk::All`], or streaming off, it walks every one.
+    /// Textures the last update's walk visited: every one it holds (M6 J4).
     pub walked: u32,
-    pub skipped: u32,
     /// Waits for a level that the pool never held: a texture needed finer than it held, waiting only for its
     /// levels to load and raise. m5-plan exit test 2's "within 30 frames" reads every wait, these and
     /// [`Self::pool_waits`] together ([`Self::all_waits`]); the kinds say why a wait was long.
@@ -445,78 +422,14 @@ pub(crate) struct TextureLevels {
     /// it no longer than [`ARRIVAL_HOLD`]. And [`Self::estimates`] at the last of them.
     arrival_updates: u32,
     arrival_estimates: u32,
-    /// Which textures an update walks, and where a raise stages its levels (M6 J4); both outlast a renderer.
-    walk: StreamerWalk,
+    /// Where a raise stages its levels (M6 J4); it outlasts a renderer.
     staging: RaiseStaging,
-    /// While the walk skips ([`Self::skipping`]): the textures it visits, every one not idle ([`Wanted::idle`]),
-    /// and the idle ones' share of the sums the plan and the count read.
-    busy: Busy,
-    idle: IdleSums,
-    /// Fresh estimates the plan has read: an idle texture the views don't read counts those it slept through as
-    /// unseen when it wakes.
+    /// Fresh estimates the plan has read: an arrival counts only the updates that one came before
+    /// ([`Self::step_arrival`]).
     estimates: u32,
-    /// The textures the last fresh estimate read, in ID order, while the walk skips: one that's gone from the next
-    /// is woken.
-    last_read: Vec<AssetId>,
-    /// While the walk skips, the textures held whole this frame and the last ([`Self::hold_whole_now`]): only one
-    /// that changes is woken.
-    whole_now: Vec<AssetId>,
-    whole_before: Vec<AssetId>,
     /// Textures whose raise in flight must be dropped, at the next [`Self::follow`]: their staged levels were let go
     /// of where no renderer was at hand.
     cancels: Vec<AssetId>,
-    /// Scratch: textures the walk let go of.
-    gone: Vec<AssetId>,
-}
-
-/// The idle textures' share of an update's sums (M6 J4): what the plan adds of each texture for the bytes it holds
-/// and wants, and the count for what's resident.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct IdleSums {
-    textures: u32,
-    held_whole: u32,
-    /// Bytes on the GPU (which is all an idle texture holds), of its tail, and at its need.
-    held: u64,
-    tails: u64,
-    wanted: u64,
-}
-
-impl IdleSums {
-    fn add(&mut self, idle: &Idle) {
-        self.textures += 1;
-        self.held_whole += u32::from(idle.held_whole);
-        (self.held, self.tails, self.wanted) =
-            (self.held + idle.held, self.tails + idle.tails, self.wanted + idle.wanted);
-    }
-
-    fn take(&mut self, idle: &Idle) {
-        self.textures -= 1;
-        self.held_whole -= u32::from(idle.held_whole);
-        (self.held, self.tails, self.wanted) =
-            (self.held - idle.held, self.tails - idle.tails, self.wanted - idle.wanted);
-    }
-}
-
-/// An idle texture's share of the sums, as it went idle, and how it catches up as it wakes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Idle {
-    held: u64,
-    tails: u64,
-    wanted: u64,
-    held_whole: bool,
-    /// The views didn't read it, so each estimate it sleeps through is one more unseen, from estimate `since`.
-    unread: bool,
-    since: u32,
-}
-
-/// What the last fresh estimate read of a texture whose choice follows the views (M6 J4).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Reading {
-    /// None followed since it took the views' choice: an ask, a hold whole or no material decided it.
-    #[default]
-    Unknown,
-    /// The levels it was read at, its need's and the slack's ([`read_levels`]), or `None` unread.
-    Read(Option<(u32, u32)>),
 }
 
 /// One texture's levels.
@@ -550,10 +463,6 @@ struct Wanted {
     lowest: u32,
     /// Its bytes from each top down, for its whole texture's shape.
     bytes: LevelBytes,
-    /// What the last fresh estimate read of it, while its choice follows the views (M6 J4).
-    reading: Reading,
-    /// Idle, its share of the sums, while the walk skips (M6 J4).
-    idle: Option<Idle>,
     /// The top a raise staged off the frame's thread takes it to, until it lands or is dropped (M6 J4).
     staging: Option<u32>,
     /// Its top on the GPU after the walk's last visit: what the count reads for its debt while a raise is staged,
@@ -696,15 +605,6 @@ impl Choice {
             self.coarser = 0;
         }
     }
-
-    /// Whether another estimate reading it at `read` ([`Self::follow_levels`]) would change nothing of it but its
-    /// count of estimates unseen (M6 J4's idle texture).
-    fn steady(&self, read: Option<(u32, u32)>, above: u32) -> bool {
-        let mut next = *self;
-        next.follow_levels(read, above);
-        next.unseen = self.unseen;
-        next == *self
-    }
 }
 
 /// The levels an estimate reading a texture's finest level at `finest` (`None`: unread) gives
@@ -809,21 +709,9 @@ impl TextureLevels {
         Self {
             asked: self.asked.clone(),
             streaming: self.streaming,
-            walk: self.walk,
             staging: self.staging,
             ..Self::default()
         }
-    }
-
-    /// Walks only the textures with something to do, or every one (M6 J4's arm).
-    pub(crate) fn set_walk(&mut self, walk: StreamerWalk) {
-        self.walk = walk;
-        self.wake_all();
-        // Nothing rests on a reading the skip's own estimates didn't take: until the next fresh one, each is unknown.
-        for wanted in self.textures.values_mut() {
-            wanted.reading = Reading::Unknown;
-        }
-        self.last_read.clear();
     }
 
     /// Stages raises off the frame's thread, or writes them on it (M6 J4's arm). A raise in flight still lands.
@@ -831,47 +719,11 @@ impl TextureLevels {
         self.staging = staging;
     }
 
-    /// Whether the update walks only the textures with something to do: [`StreamerWalk::Skip`], while streaming.
-    fn skipping(&self) -> bool {
-        self.walk == StreamerWalk::Skip && self.streaming.is_some()
-    }
-
-    /// Gives `texture` something to do, while the walk skips: the next update visits it, an idle one woken first.
-    fn wake(&mut self, texture: AssetId) {
-        if !self.skipping() {
-            return;
-        }
-        if let Some(wanted) = self.textures.get_mut(&texture) {
-            woken(wanted, &mut self.idle, self.estimates);
-        }
-        self.busy.insert(texture);
-    }
-
-    /// Wakes every texture: the walk visits them all from here, or with it walking all, nothing is idle.
-    fn wake_all(&mut self) {
-        let skipping = self.skipping();
-        let Self { textures, busy, idle, estimates, whole_now, whole_before, .. } = self;
-        busy.clear();
-        whole_before.clear();
-        whole_now.clear();
-        for (&id, wanted) in textures.iter_mut() {
-            woken(wanted, idle, *estimates);
-            if skipping {
-                busy.insert(id);
-                if wanted.whole_now {
-                    whole_now.push(id);
-                }
-            }
-        }
-        debug_assert_eq!(*idle, IdleSums::default(), "every idle texture's share was taken back");
-    }
-
     /// A material on the renderer binds `texture`, in a slot that never streams if `whole`.
     pub(crate) fn bind(&mut self, texture: AssetId, whole: bool) {
         let wanted = self.textures.entry(texture).or_default();
         wanted.users += 1;
         wanted.whole_users += u32::from(whole);
-        self.wake(texture);
     }
 
     /// A material that bound `texture` (in a slot that never streams if `whole`) left the renderer, or binds
@@ -880,7 +732,6 @@ impl TextureLevels {
         if let Some(wanted) = self.textures.get_mut(&texture) {
             wanted.users = wanted.users.saturating_sub(1);
             wanted.whole_users = wanted.whole_users.saturating_sub(u32::from(whole));
-            self.wake(texture);
         }
     }
 
@@ -888,7 +739,6 @@ impl TextureLevels {
     /// material binds whole, as before the streamer.
     pub(crate) fn set_streaming(&mut self, streaming: Option<TextureStreaming>) {
         self.streaming = streaming;
-        self.wake_all();
     }
 
     pub(crate) fn streaming(&self) -> Option<TextureStreaming> {
@@ -896,52 +746,17 @@ impl TextureLevels {
     }
 
     /// Holds `texture` whole this frame, or lets it stream again: [`crate::Content::keep_textures_whole`]'s,
-    /// marked afresh before each [`Self::follow`]. While the walk skips, only a texture that changes is woken,
-    /// and one held last frame and not this is let go at the follow ([`Self::settle_whole_now`]).
+    /// marked afresh before each [`Self::follow`].
     pub(crate) fn clear_whole_now(&mut self) {
-        if self.skipping() {
-            std::mem::swap(&mut self.whole_now, &mut self.whole_before);
-            self.whole_now.clear();
-            return;
-        }
         for wanted in self.textures.values_mut() {
             wanted.whole_now = false;
         }
     }
 
     pub(crate) fn hold_whole_now(&mut self, texture: AssetId) {
-        if self.skipping() {
-            self.whole_now.push(texture);
-            if self.textures.get(&texture).is_some_and(|wanted| !wanted.whole_now) {
-                self.wake(texture);
-            }
-        }
         if let Some(wanted) = self.textures.get_mut(&texture) {
             wanted.whole_now = true;
         }
-    }
-
-    /// While the walk skips: lets go of the textures held whole last frame and not this one, waking each.
-    fn settle_whole_now(&mut self) {
-        if self.whole_before.is_empty() {
-            return;
-        }
-        self.whole_now.sort_unstable();
-        self.whole_now.dedup();
-        // Kept, so a steady frame allocates nothing.
-        let mut before = std::mem::take(&mut self.whole_before);
-        for &id in &before {
-            if self.whole_now.binary_search(&id).is_err()
-                && self.textures.get(&id).is_some_and(|wanted| wanted.whole_now)
-            {
-                self.wake(id);
-                if let Some(wanted) = self.textures.get_mut(&id) {
-                    wanted.whole_now = false;
-                }
-            }
-        }
-        before.clear();
-        self.whole_before = before;
     }
 
     pub(crate) fn stats(&self) -> TextureStreamingStats {
@@ -1010,7 +825,6 @@ impl TextureLevels {
             Some(top) => self.asked.insert(texture, top),
             None => self.asked.remove(&texture),
         };
-        self.wake(texture);
     }
 
     /// Takes `level`, which the server hands over in `upload`, for `texture`, the GPU texture it's a level
@@ -1025,9 +839,7 @@ impl TextureLevels {
     ) -> Result<(), UploadError> {
         let version = Version { slot: upload.slot(), generation: upload.generation() };
         let index = level.level();
-        self.textures.entry(level.texture()).or_default();
-        self.wake(level.texture());
-        let wanted = self.textures.get_mut(&level.texture()).expect("just made");
+        let wanted = self.textures.entry(level.texture()).or_default();
         // A new version of a level a raise in flight stages: that raise is dropped, and this one raises.
         if wanted.staging.is_some_and(|staged| index >= staged) && wanted.arrived.contains_key(&index) {
             unstage(level.texture(), wanted, &mut self.cancels);
@@ -1051,7 +863,6 @@ impl TextureLevels {
     /// The tail of `texture` was replaced by one of another shape (hot reload): the levels held for the
     /// old one go back, and are asked for again, as the new tail's levels.
     pub(crate) fn reshaped(&mut self, texture: AssetId) {
-        self.wake(texture);
         if let Some(wanted) = self.textures.get_mut(&texture) {
             unstage(texture, wanted, &mut self.cancels);
             wanted.let_go(texture, |_| false, &mut self.give_back);
@@ -1060,15 +871,9 @@ impl TextureLevels {
         }
     }
 
-    /// The tail of `texture` came to the renderer, or a new version of it: the walk visits it.
-    pub(crate) fn tail_arrived(&mut self, texture: AssetId) {
-        self.wake(texture);
-    }
-
     /// The server unloaded asset `id` in `slot`: a texture's tail, which takes what's held of its levels
     /// with it, or a level, which takes the texture under it.
     pub(crate) fn unloaded(&mut self, id: AssetId, slot: AssetSlot) {
-        self.wake(id);
         if let Some(mut wanted) = self.textures.remove(&id) {
             unstage(id, &mut wanted, &mut self.cancels);
             wanted.let_go(id, |_| false, &mut self.give_back);
@@ -1080,9 +885,8 @@ impl TextureLevels {
             }
             return;
         }
-        let mut changed = std::mem::take(&mut self.gone);
         for (&texture, wanted) in &mut self.textures {
-            let (handles, arrived) = (wanted.handles.len(), wanted.arrived.len());
+            let arrived = wanted.arrived.len();
             wanted.handles.retain(|_, handle| handle.id() != id);
             wanted.arrived.retain(|_, arrived| arrived.version.slot != slot);
             let lost =
@@ -1095,21 +899,12 @@ impl TextureLevels {
                 // A staged level may be the one gone: its raise is dropped.
                 unstage(texture, wanted, &mut self.cancels);
             }
-            if (handles, arrived) != (wanted.handles.len(), wanted.arrived.len()) || wanted.lost.is_some() {
-                changed.push(texture);
-            }
         }
-        for &texture in &changed {
-            self.wake(texture);
-        }
-        changed.clear();
-        self.gone = changed;
     }
 
     /// Keeps only what the server still holds, by `resident`: a renderer set aside while a new one was
     /// tried missed what the server unloaded meanwhile.
     pub(crate) fn take_stale(&mut self, resident: impl Fn(AssetId) -> bool) {
-        self.wake_all();
         for (&texture, wanted) in &mut self.textures {
             unstage(texture, wanted, &mut self.cancels);
             let gone: Vec<u32> = wanted
@@ -1143,9 +938,6 @@ impl TextureLevels {
         for id in self.cancels.drain(..) {
             renderer.cancel_raise(id);
         }
-        if self.skipping() {
-            self.settle_whole_now();
-        }
         // A capture's finishing goes to the plan, unbudgeted, while streaming (a capture that streams), and
         // whole otherwise (the stage turns a whole capture's streamer off).
         let streaming = self.streaming;
@@ -1168,11 +960,9 @@ impl TextureLevels {
             self.updates = self.updates.wrapping_add(1).max(1);
         }
         let update = self.updates;
-        let skipping = self.skipping();
         let staging = if unlimited { RaiseStaging::Frame } else { self.staging };
-        let Self { textures: wants, asked, give_back, busy, gone, idle, .. } = self;
-        let (walked, skipped) =
-            if skipping { (busy.len() as u32, idle.textures) } else { (wants.len() as u32, 0) };
+        let Self { textures: wants, asked, give_back, .. } = self;
+        let walked = wants.len() as u32;
         let (mut raised, mut lowered) = (0, 0);
         let (mut raised_bytes, mut reraised_bytes) = (0, 0);
         let mut raising = std::time::Duration::ZERO;
@@ -1243,33 +1033,16 @@ impl TextureLevels {
             // Nothing binds it and nothing's held of it: it's at its tail, with nothing left to do.
             wanted.users > 0 || !wanted.handles.is_empty() || !wanted.arrived.is_empty()
         };
-        if skipping {
-            for &id in busy.iter() {
-                if !wants.get_mut(&id).is_some_and(|wanted| visit(id, wanted)) {
-                    gone.push(id);
-                }
-            }
-            for id in gone.drain(..) {
-                wants.remove(&id);
-                busy.remove(&id);
-            }
-        } else {
-            wants.retain(|&id, wanted| visit(id, wanted));
-        }
+        wants.retain(|&id, wanted| visit(id, wanted));
         self.progress = raised + lowered + started;
-        let Self { textures: wants, asked, stats, busy, idle, .. } = self;
+        let Self { textures: wants, asked, stats, .. } = self;
         // The budgeted pass is a frame's first, its update's; an unbudgeted one finishes the same frame.
         add_pass(stats, !unlimited, [raised, lowered, started]);
         stats.raised_bytes += raised_bytes;
         stats.reraised_bytes += reraised_bytes;
-        count(wants, skipping.then_some(&*busy), idle, asked, streaming, arriving, stats);
+        count(wants, asked, streaming, arriving, stats);
         if !unlimited {
-            (stats.walked, stats.skipped) = (walked, skipped);
-        }
-        if skipping {
-            self.rest();
-        }
-        if !unlimited {
+            stats.walked = walked;
             self.stats.raising = raising;
             self.stats.time = stopwatch.elapsed();
         }
@@ -1318,22 +1091,16 @@ impl TextureLevels {
     ) -> u32 {
         let fresh = coverage.frame != self.seen;
         self.seen = coverage.frame;
-        let skipping = self.skipping();
-        if fresh && skipping {
-            self.wake_read(coverage.textures);
-        }
         self.estimates = self.estimates.wrapping_add(u32::from(fresh));
-        // The idle textures' shares, which no walk visits (none walking all).
-        let IdleSums { held, tails, wanted: wanted_bytes, .. } = self.idle;
-        let (mut total, mut tails, mut wanted_bytes, mut counted) = (held, tails, wanted_bytes, held);
+        let (mut total, mut tails, mut wanted_bytes, mut counted) = (0, 0, 0, 0);
         self.order.clear();
         let mut pool_kept = false;
-        let Self { textures, busy, asked, .. } = self;
-        each(textures, skipping.then_some(&*busy), |id, wanted| {
+        let Self { textures, asked, .. } = self;
+        for (&id, wanted) in textures.iter_mut() {
             // A raise in flight plans as landed (M6 J4), as `follow` holds it.
             wanted.shape =
                 shape(id).map(|texture| Shape { top: wanted.staging.unwrap_or(texture.top), ..texture });
-            let Some(texture) = wanted.shape else { return };
+            let Some(texture) = wanted.shape else { continue };
             let (above, whole) = (texture.above, texture.whole);
             let floor = wanted.floor(above);
             let held_whole = wanted.held_whole();
@@ -1346,21 +1113,16 @@ impl TextureLevels {
             (choice.start, choice.lower) = (None, false);
             if wanted.users == 0 {
                 (choice.need, choice.target, choice.coarser) = (above, Some(above), 0);
-                wanted.reading = Reading::Unknown;
             } else if let Some(&top) = asked.get(&id) {
                 (choice.need, choice.target, choice.coarser) = (top.min(above), Some(top.min(above)), 0);
-                wanted.reading = Reading::Unknown;
             } else if held_whole {
                 (choice.need, choice.target, choice.coarser) = (0, Some(0), 0);
-                wanted.reading = Reading::Unknown;
             } else if fresh {
                 let read = coverage.textures.binary_search_by(|entry| entry.texture.cmp(&id)).ok();
                 let finest = read.map(|index| {
                     finest_level(coverage.textures[index].uv_per_pixel, whole.width.min(whole.height))
                 });
-                let levels = read_levels(finest, above);
-                choice.follow_levels(levels, above);
-                wanted.reading = Reading::Read(levels);
+                choice.follow_levels(read_levels(finest, above), above);
             } else if choice.target.is_none() {
                 // Not estimated yet (a run's first update, before any frame is drawn): it needs its tail until
                 // the views have read it, so it isn't waiting, nor held by the pool (M5 Z2).
@@ -1379,7 +1141,7 @@ impl TextureLevels {
             total += wanted.bytes.from(choice.planned);
             tails += wanted.bytes.from(above);
             wanted_bytes += wanted.bytes.from(choice.need.max(floor).min(above));
-        });
+        }
         // The pool's room is the server's (M5 Z2): what its textures' pool holds that these don't, tails still
         // loading and levels let go of that it can't unload yet, comes off the pool first, so a plan and its
         // starts fit beside everything the server holds. A pool too small for the tails and that is a
@@ -1398,12 +1160,8 @@ impl TextureLevels {
             }
             self.stats.tails_over_pool = self.stats.tails_over_pool.saturating_add(1);
         }
-        // Over the pool: lower plans a level at a time, the greatest rank first. Any texture may lower, so every one
-        // is woken first, as the walk over every texture would have found it.
+        // Over the pool: lower plans a level at a time, the greatest rank first.
         let over = total > room;
-        if over && skipping {
-            self.wake_all();
-        }
         if over {
             for (&id, wanted) in &self.textures {
                 let Some(texture) = wanted.shape else { continue };
@@ -1433,19 +1191,14 @@ impl TextureLevels {
         // wanted texture never takes room a more wanted one waits for (one held whole goes last).
         // With nothing the pool lowered last frame and nothing lowered now, every plan is at its base: nothing
         // rises, and every remembered lowering stays none (M5 Z2: the two passes are skipped, the result the same).
-        // An idle texture is at its base with no plan remembered, so these passes leave it as it is.
         let pool_planned = pool_kept || over;
         self.order.clear();
-        let Self { textures, busy, order, .. } = self;
-        let walk = skipping.then_some(&*busy);
-        if pool_planned {
-            each(textures, walk, |id, wanted| {
-                let Some(texture) = wanted.shape else { return };
-                let choice = &wanted.choice;
-                if choice.planned > choice.base(texture.above, wanted.floor(texture.above)) {
-                    order.push((rank(&texture, choice, wanted.held_whole()), id));
-                }
-            });
+        for (&id, wanted) in self.textures.iter().filter(|_| pool_planned) {
+            let Some(texture) = wanted.shape else { continue };
+            let choice = &wanted.choice;
+            if choice.planned > choice.base(texture.above, wanted.floor(texture.above)) {
+                self.order.push((rank(&texture, choice, wanted.held_whole()), id));
+            }
         }
         self.order.sort_unstable();
         'rise: for &(_, id) in &self.order {
@@ -1463,34 +1216,30 @@ impl TextureLevels {
             }
         }
         // What the pool lowered, for the next frame's plan, with the estimates since it last tried its target.
-        let Self { textures, busy, order, idle, .. } = self;
-        let walk = skipping.then_some(&*busy);
-        if pool_planned {
-            each(textures, walk, |_, wanted| {
-                let Some(texture) = wanted.shape else { return };
-                let base = wanted.choice.base(texture.above, wanted.floor(texture.above));
-                let choice = &mut wanted.choice;
-                choice.pool = (choice.planned > base).then(|| {
-                    let estimates = match choice.pool {
-                        Some(pool) if pool.estimates < LOWER_AFTER => pool.estimates + u32::from(fresh),
-                        _ => 0,
-                    };
-                    PoolLowered { planned: choice.planned, estimates }
-                });
+        for wanted in self.textures.values_mut().filter(|_| pool_planned) {
+            let Some(texture) = wanted.shape else { continue };
+            let base = wanted.choice.base(texture.above, wanted.floor(texture.above));
+            let choice = &mut wanted.choice;
+            choice.pool = (choice.planned > base).then(|| {
+                let estimates = match choice.pool {
+                    Some(pool) if pool.estimates < LOWER_AFTER => pool.estimates + u32::from(fresh),
+                    _ => 0,
+                };
+                PoolLowered { planned: choice.planned, estimates }
             });
         }
         // Which textures lower this frame: the greatest rank first, at most `MAX_LOWERS`. `held` is what the
         // textures hold, on the GPU and on their way, once those lowers are done.
-        order.clear();
-        let mut held = idle.held;
-        each(textures, walk, |id, wanted| {
-            let Some(texture) = wanted.shape else { return };
+        self.order.clear();
+        let mut held = 0;
+        for (&id, wanted) in &self.textures {
+            let Some(texture) = wanted.shape else { continue };
             let top = texture.top;
             held += wanted.bytes.from(wanted.lowest);
             if top < wanted.choice.planned {
-                order.push((rank(&texture, &wanted.choice, wanted.held_whole()), id));
+                self.order.push((rank(&texture, &wanted.choice, wanted.held_whole()), id));
             }
-        });
+        }
         self.order.sort_unstable_by(|a, b| b.cmp(a));
         let lowers = self.order.len().min(MAX_LOWERS);
         for &(_, id) in &self.order[..lowers] {
@@ -1509,10 +1258,9 @@ impl TextureLevels {
         self.stats.lowers_waiting = (self.order.len() - lowers) as u32;
         // Which textures start loading levels: those held whole first, then the widest gap, then the nearest;
         // each only if its levels fit the pool beside what's held.
-        let Self { textures, busy, order, .. } = self;
-        order.clear();
-        each(textures, skipping.then_some(&*busy), |id, wanted| {
-            let Some(texture) = wanted.shape else { return };
+        self.order.clear();
+        for (&id, wanted) in &self.textures {
+            let Some(texture) = wanted.shape else { continue };
             let planned = wanted.choice.planned;
             let missing: u64 = (planned..texture.top)
                 .filter(|&index| !wanted.holds(index))
@@ -1529,9 +1277,9 @@ impl TextureLevels {
                     read: wanted.choice.target.unwrap_or(texture.above),
                     bytes: missing,
                 };
-                order.push((rank, id));
+                self.order.push((rank, id));
             }
-        });
+        }
         self.order.sort_unstable();
         let (mut bounded, mut bytes, mut started) = (0, 0u64, 0);
         for &(rank, id) in &self.order {
@@ -1659,121 +1407,6 @@ impl TextureLevels {
     pub(crate) fn progressed(&self) -> bool {
         self.progress > 0
     }
-
-    /// The skip walk's half of a fresh estimate (M6 J4): wakes each idle texture it reads at other levels than the
-    /// last estimate did, or reads and the last didn't, or the other way round, by one pass over its list beside the
-    /// last one's. An idle texture's choice follows the views, so an estimate reading it as before leaves it as it is
-    /// but for its count of estimates unseen ([`Choice::steady`]).
-    fn wake_read(&mut self, reads: &[TextureCoverage]) {
-        let Self { textures, busy, idle, last_read, estimates, .. } = self;
-        let mut look = |id: AssetId, uv_per_pixel: Option<f32>| {
-            let Some(wanted) = textures.get_mut(&id).filter(|wanted| wanted.idle.is_some()) else { return };
-            // Held whole or asked for: no estimate moves it.
-            let (Reading::Read(was), Some(texture)) = (wanted.reading, wanted.shape) else { return };
-            let finest =
-                uv_per_pixel.map(|uv| finest_level(uv, texture.whole.width.min(texture.whole.height)));
-            if read_levels(finest, texture.above) != was {
-                woken(wanted, idle, *estimates);
-                busy.insert(id);
-            }
-        };
-        let (mut last, mut now) = (last_read.iter().copied().peekable(), reads.iter().peekable());
-        loop {
-            match (last.peek().copied(), now.peek().copied()) {
-                (None, None) => break,
-                (Some(was), Some(read)) if was == read.texture => {
-                    look(was, Some(read.uv_per_pixel));
-                    last.next();
-                    now.next();
-                }
-                (Some(was), Some(read)) if was > read.texture => {
-                    look(read.texture, Some(read.uv_per_pixel));
-                    now.next();
-                }
-                (Some(was), _) => {
-                    look(was, None);
-                    last.next();
-                }
-                (None, Some(read)) => {
-                    look(read.texture, Some(read.uv_per_pixel));
-                    now.next();
-                }
-            }
-        }
-        last_read.clear();
-        last_read.extend(reads.iter().map(|read| read.texture));
-    }
-
-    /// The skip walk's end of an update (M6 J4): each texture it visited that is now idle leaves the walk, its share
-    /// kept in the sums, until something wakes it.
-    fn rest(&mut self) {
-        let Self { textures, busy, idle, asked, estimates, .. } = self;
-        busy.retain(|&id| {
-            let Some(wanted) = textures.get_mut(&id) else { return false };
-            let Some(share) = idle_share(wanted, asked.contains_key(&id), *estimates) else { return true };
-            idle.add(&share);
-            // As the next plan would leave them, which no walk visits now.
-            (wanted.choice.start, wanted.choice.lower) = (None, false);
-            // What it holds is its top, and nothing finer it held as the update began: a plan over the pool wakes
-            // it past the pass that works this out.
-            wanted.lowest = wanted.shape.map_or(wanted.lowest, |texture| texture.top);
-            wanted.idle = Some(share);
-            false
-        });
-    }
-
-    /// Every texture's choice, an idle one's count of estimates unseen caught up, as a walk over every texture
-    /// would have it, and whether it's idle (M6 J4's tests).
-    #[cfg(test)]
-    fn choices(&self) -> impl Iterator<Item = (AssetId, Choice, bool)> + '_ {
-        self.textures.iter().map(|(&id, wanted)| {
-            let mut choice = wanted.choice;
-            if let Some(idle) = wanted.idle.filter(|idle| idle.unread) {
-                choice.unseen = choice.unseen.saturating_add(self.estimates.wrapping_sub(idle.since));
-            }
-            (id, choice, wanted.idle.is_some())
-        })
-    }
-}
-
-/// `wanted`'s share of the sums if it's idle after an update's walk and count (M6 J4): at its plan and out of debt,
-/// holding nothing but its levels on the GPU, nothing lost or staged, no plan remembered, no lowering counting down,
-/// and with its choice decided by an ask (`asked`), a hold whole, or the views, in which case another estimate like
-/// the last must leave it as it is. `None` if it's not.
-fn idle_share(wanted: &Wanted, asked: bool, estimates: u32) -> Option<Idle> {
-    let texture = wanted.shape?;
-    let choice = &wanted.choice;
-    let at_rest = wanted.users > 0
-        && wanted.handles.is_empty()
-        && wanted.arrived.is_empty()
-        && wanted.lost.is_none()
-        && wanted.staging.is_none()
-        && choice.pool.is_none()
-        && choice.coarser == 0
-        && choice.debt == 0
-        && choice.planned == texture.top
-        && choice.counted_top == texture.top;
-    if !at_rest {
-        return None;
-    }
-    let unread = if asked || wanted.held_whole() {
-        false
-    } else {
-        let Reading::Read(read) = wanted.reading else { return None };
-        if choice.target.is_none() || !choice.steady(read, texture.above) {
-            return None;
-        }
-        read.is_none()
-    };
-    let floor = wanted.floor(texture.above);
-    Some(Idle {
-        held: wanted.bytes.from(texture.top),
-        tails: wanted.bytes.from(texture.above),
-        wanted: wanted.bytes.from(choice.need.max(floor).min(texture.above)),
-        held_whole: wanted.held_whole(),
-        unread,
-        since: estimates,
-    })
 }
 
 /// The top wanted of `texture`, with `above` levels above its tail: the one asked for, or the whole
@@ -1829,19 +1462,14 @@ fn add_pass(stats: &mut TextureStreamingStats, first: bool, [raised, lowered, st
 
 /// The frame's counters: bytes held, debt and what's held whole. A texture's debt counts the frames its top
 /// has been coarser than what's wanted of it: its need while streaming, its wanted top otherwise.
-/// While the walk skips, `busy` are the textures it visits, and `idle` the shares of those it doesn't, which are
-/// out of debt (M6 J4).
 fn count(
     wants: &mut BTreeMap<AssetId, Wanted>,
-    busy: Option<&Busy>,
-    idle: &IdleSums,
     asked: &BTreeMap<AssetId, u32>,
     streaming: Option<TextureStreaming>,
     arriving: bool,
     stats: &mut TextureStreamingStats,
 ) {
-    let (mut resident, mut tails, mut count, mut held_whole) =
-        (idle.held, idle.tails, idle.textures, idle.held_whole);
+    let (mut resident, mut tails, mut count, mut held_whole) = (0, 0, 0, 0);
     let (mut in_debt, mut worst_debt, mut over_pool) = (0, 0, 0);
     for waits in [&mut stats.waits, &mut stats.pool_waits] {
         (waits.open, waits.longest_open) = (0, 0);
@@ -1849,9 +1477,9 @@ fn count(
     (stats.arrival.open, stats.arrival.longest_open) = (0, 0);
     // The views want more than the pool: this frame's plan, made before the count.
     let views_over = streaming.is_some() && stats.wanted > stats.pool;
-    each(wants, busy, |id, wanted| {
+    for (&id, wanted) in wants.iter_mut() {
         // What the walk just left on the renderer (M5 Z2: the count looked each texture up again).
-        let Some(texture) = wanted.shape else { return };
+        let Some(texture) = wanted.shape else { continue };
         let above = texture.above;
         count += 1;
         held_whole += u32::from(wanted.users > 0 && (wanted.whole_users > 0 || wanted.whole_now));
@@ -1892,7 +1520,7 @@ fn count(
             worst_debt = worst_debt.max(wanted.choice.debt);
             over_pool += u32::from(pool_held);
         }
-    });
+    }
     *stats = TextureStreamingStats {
         streaming: streaming.is_some(),
         pool: streaming.map_or(0, |streaming| streaming.pool),
@@ -2142,84 +1770,6 @@ fn raised(
 fn unstage(id: AssetId, wanted: &mut Wanted, cancels: &mut Vec<AssetId>) {
     if wanted.staging.take().is_some() {
         cancels.push(id);
-    }
-}
-
-/// Wakes `wanted` if it's idle: its share leaves `sums`, and the estimates it slept through, `estimates` less those
-/// it went idle at, count as unseen if the views didn't read it.
-fn woken(wanted: &mut Wanted, sums: &mut IdleSums, estimates: u32) {
-    if let Some(idle) = wanted.idle.take() {
-        sums.take(&idle);
-        if idle.unread {
-            let slept = estimates.wrapping_sub(idle.since);
-            wanted.choice.unseen = wanted.choice.unseen.saturating_add(slept);
-        }
-    }
-}
-
-/// The textures the skip walk visits (M6 J4), in ID order: a sorted vector, so a frame whose textures wake and rest
-/// reuses its room rather than allocating a tree's nodes.
-#[derive(Debug, Default)]
-struct Busy(Vec<AssetId>);
-
-impl Busy {
-    fn insert(&mut self, id: AssetId) {
-        if let Err(at) = self.0.binary_search(&id) {
-            self.0.insert(at, id);
-        }
-    }
-
-    fn remove(&mut self, id: &AssetId) {
-        if let Ok(at) = self.0.binary_search(id) {
-            self.0.remove(at);
-        }
-    }
-
-    fn iter(&self) -> std::slice::Iter<'_, AssetId> {
-        self.0.iter()
-    }
-
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    fn clear(&mut self) {
-        self.0.clear();
-    }
-
-    fn retain(&mut self, keep: impl FnMut(&AssetId) -> bool) {
-        self.0.retain(keep);
-    }
-}
-
-impl<'a> IntoIterator for &'a Busy {
-    type Item = &'a AssetId;
-    type IntoIter = std::slice::Iter<'a, AssetId>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
-    }
-}
-
-/// Visits each texture of `textures` the walk visits, in ID order: every one, or with `busy`, those alone.
-fn each(
-    textures: &mut BTreeMap<AssetId, Wanted>,
-    busy: Option<&Busy>,
-    mut visit: impl FnMut(AssetId, &mut Wanted),
-) {
-    match busy {
-        None => {
-            for (&id, wanted) in textures.iter_mut() {
-                visit(id, wanted);
-            }
-        }
-        Some(busy) => {
-            for &id in busy {
-                if let Some(wanted) = textures.get_mut(&id) {
-                    visit(id, wanted);
-                }
-            }
-        }
     }
 }
 

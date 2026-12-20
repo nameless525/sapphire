@@ -165,9 +165,7 @@ use crate::studio::{self, CharacterCopies, StudioMeshes};
 #[cfg(feature = "samples")]
 use crate::swatches::{self, SWATCHES};
 use crate::terrain::{ZoneGround, ZoneTerrain};
-use crate::texture_levels::{
-    StreamerWalk, TextureLevelState, TextureLevels, TextureStreaming, TextureStreamingStats,
-};
+use crate::texture_levels::{TextureLevelState, TextureLevels, TextureStreaming, TextureStreamingStats};
 use crate::vfx::LoadedAtlas;
 use crate::water::{TwinBody, UnderLook};
 use sapphire_loc::StringTable;
@@ -681,7 +679,6 @@ impl GpuAssets {
                 // Another shape: the materials binding it come again, and its levels are asked for again.
                 self.levels.reshaped(id);
             }
-            self.levels.tail_arrived(id);
         } else if let Some(level) = upload.get::<TextureLevel>() {
             let texture = self.textures.get(&level.texture()).map(|held| &held.object);
             self.levels.arrive(upload, level, texture, renderer)?;
@@ -2289,13 +2286,6 @@ impl Content {
     #[must_use]
     pub fn texture_streaming_stats(&self) -> TextureStreamingStats {
         self.gpu.levels.stats()
-    }
-
-    /// Which textures the streamer's update walks: every one (the default, as before M6 J4 and again since M6
-    /// J4b), or only those with something to do (the skip, the bench's `dev` arm). Every choice is the same
-    /// either way; it outlasts a renderer.
-    pub fn set_streamer_walk(&mut self, walk: StreamerWalk) {
-        self.gpu.levels.set_walk(walk);
     }
 
     /// Where a raise writes its levels into staging: by an IO worker across frames (the default), or on the frame's
@@ -8930,7 +8920,7 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn a_split_texture_rises_whole_and_reloads_in_place() {
-        split_texture_rises_whole_and_reloads_in_place(None);
+        split_texture_rises_whole_and_reloads_in_place(false);
     }
 
     /// A tier's top is for the textures whose kind allows one (M6 W16b): Desktop-Low takes the impostor atlases
@@ -8953,29 +8943,24 @@ mod tests {
         }
     }
 
-    /// The same, streaming, the texture asked whole (M6 J4): the streamer's own walk, both the skip of idle
-    /// textures (set here, since M6 J4b's default walks every texture) and the walk over every one, with its
-    /// raises staged on IO workers, take every path outside the plan here (a new version of a level come, a
-    /// reshape, an ask to 2 and back to whole, a level's and a tail's unload, an unbound texture's removal) to the
-    /// same tops and the same levels on the GPU. The views read nothing here, so the ask is never let go.
+    /// The same, streaming, the texture asked whole (M6 J4): the streamer's own walk, with its raises staged on IO
+    /// workers, takes every path outside the plan here (a new version of a level come, a reshape, an ask to 2 and
+    /// back to whole, a level's and a tail's unload, an unbound texture's removal) to the same tops and the same
+    /// levels on the GPU. The views read nothing here, so the ask is never let go.
     #[test]
     #[ignore = "needs a GPU"]
     fn a_split_texture_streamed_rises_whole_and_reloads_in_place() {
-        split_texture_rises_whole_and_reloads_in_place(Some(StreamerWalk::Skip));
-        split_texture_rises_whole_and_reloads_in_place(Some(StreamerWalk::All));
+        split_texture_rises_whole_and_reloads_in_place(true);
     }
 
-    /// `walk` is the streamer's walk while streaming, or `None` for no streaming.
-    fn split_texture_rises_whole_and_reloads_in_place(walk: Option<StreamerWalk>) {
-        let streaming = walk.is_some();
+    fn split_texture_rises_whole_and_reloads_in_place(streaming: bool) {
         let shades = [10, 20, 30, 40];
         let mut stage = Stage::split_texture(&shades, 2);
         assert_eq!(stage.split_top(), (2, 2), "the material came with its texture's tail alone");
         assert!(!stage.content.server.is_resident(TextureLevel::id(SPLIT, 1)));
         // Streaming, the views read nothing here, so an ask holds it whole.
         let whole_ask = streaming.then_some(0);
-        if let Some(walk) = walk {
-            stage.content.set_streamer_walk(walk);
+        if streaming {
             stage.content.set_texture_streaming(true);
             stage.content.want_texture_top(SPLIT, whole_ask);
         }

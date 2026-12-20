@@ -47,7 +47,7 @@ use sapphire_stage::rims::RimLayout;
 use sapphire_stage::scene::{self, CharacterLods, Fade, Scene};
 use sapphire_stage::studio::StudioLayout;
 use sapphire_stage::vfx::VfxShow;
-use sapphire_stage::{SeaDraw, StreamerWalk, ZoneGround};
+use sapphire_stage::{SeaDraw, ZoneGround};
 
 pub(crate) const USAGE: &str = "\
 Usage: sapphire_sandbox [options]
@@ -190,7 +190,6 @@ Measuring the character pixel (dev builds; never a shipping look):
   --planar-reflection on|off     Characters mirrored in water, or none (Mobile-High's: on)
 
 The texture streamer's CPU (dev builds; M6 J4):
-  --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (all)
   --raise-staging frame|worker   Write a raise's staging on the frame's thread, or a worker (worker)
 
 The renderer's draw list (dev builds; M6 J6b):
@@ -1424,10 +1423,6 @@ pub(crate) struct Options {
     /// says off, which plays them as their graphs have them, A8's path to the bit: what the person's
     /// side-by-side compares. Only `dev` builds take it.
     pub powered_reactions_off: bool,
-    /// `--streamer-walk all|skip` (`dev` builds, M6 J4): whether the texture streamer's walk visits every
-    /// texture a frame (`all`, the walk before J4 and the default since J4b) or skips the idle ones (`skip`),
-    /// each choice the same either way. Unset is the default.
-    pub streamer_walk: Option<StreamerWalk>,
     /// `--raise-staging frame|worker` (`dev` builds, M6 J4): whether a texture's raise writes its staging on
     /// the frame's thread (`frame`, the path before J4) or on an IO worker across frames (`worker`, the
     /// default). Unset is the default.
@@ -4326,20 +4321,6 @@ impl Options {
                             .to_owned());
                     }
                     options.powered_reactions_off = !on;
-                }
-                "--streamer-walk" => {
-                    let walk = match value(name)?.as_str() {
-                        "all" => StreamerWalk::All,
-                        "skip" => StreamerWalk::Skip,
-                        other => return Err(format!("{name} expects all or skip, got {other:?}")),
-                    };
-                    if cfg!(not(feature = "dev")) {
-                        return Err(format!(
-                            "{name} measures the streamer's walk, which only `dev` builds change \
-                                            (`--features dev`)"
-                        ));
-                    }
-                    options.streamer_walk = Some(walk);
                 }
                 "--raise-staging" => {
                     let staging = match value(name)?.as_str() {
@@ -8790,24 +8771,17 @@ mod tests {
         );
     }
 
-    /// `--streamer-walk` and `--raise-staging` take their two values each, in `dev` builds only, and are the
-    /// defaults when not given (M6 J4).
+    /// `--raise-staging` takes its two values, in `dev` builds only, and is the default when not given (M6 J4);
+    /// `--streamer-walk`, J4's skip of idle textures, went with the skip (M6 J4b).
     #[test]
-    fn the_streamers_walk_and_staging_are_the_defaults_unless_a_dev_build_says() {
+    fn the_streamers_staging_is_the_default_unless_a_dev_build_says() {
         let given = parse(&["--bench", "1"]).unwrap().0;
-        assert_eq!((given.streamer_walk, given.raise_staging), (None, None));
-        let old = parse(&["--bench", "1", "--streamer-walk", "all", "--raise-staging=frame"]);
+        assert_eq!(given.raise_staging, None);
+        let old = parse(&["--bench", "1", "--raise-staging=frame"]);
         if cfg!(feature = "dev") {
-            let old = old.unwrap().0;
-            assert_eq!(old.streamer_walk, Some(StreamerWalk::All));
-            assert_eq!(old.raise_staging, Some(RaiseStaging::Frame));
-            let new =
-                parse(&["--bench", "1", "--streamer-walk=skip", "--raise-staging", "worker"]).unwrap().0;
-            assert_eq!(
-                (new.streamer_walk, new.raise_staging),
-                (Some(StreamerWalk::Skip), Some(RaiseStaging::Worker))
-            );
-            assert!(parse(&["--streamer-walk", "some"]).unwrap_err().contains("all or skip"));
+            assert_eq!(old.unwrap().0.raise_staging, Some(RaiseStaging::Frame));
+            let new = parse(&["--bench", "1", "--raise-staging", "worker"]).unwrap().0;
+            assert_eq!(new.raise_staging, Some(RaiseStaging::Worker));
             assert!(parse(&["--raise-staging", "gpu"]).unwrap_err().contains("frame or worker"));
         } else {
             assert!(old.unwrap_err().contains("dev"));

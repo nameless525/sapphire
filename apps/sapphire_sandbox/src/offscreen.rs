@@ -511,7 +511,6 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         });
         stage.content.set_texture_pool(options.texture_pool_mib.map(|mib| u64::from(mib) << 20));
         stage.content.set_texture_streaming(streams);
-        stage.content.set_streamer_walk(options.streamer_walk.unwrap_or_default());
         stage.content.set_raise_staging(options.raise_staging.unwrap_or_default());
         // A capture's and a walk's grass is the same whatever the jobs pool's timing (M6 W15a): every update
         // waits for the chunks on the pool, timed in the CPU table's `grass wait`. A served stage, live as a

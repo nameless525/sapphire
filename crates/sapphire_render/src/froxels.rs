@@ -51,8 +51,12 @@
 //!   (M6 V14c), each where its term is exactly 0:** a fog volume whose bounding sphere doesn't hold the froxel's
 //!   centre; the cascades' read and the key light's phase where neither the lost lobe (no light toward the key
 //!   light, or no lit medium) nor a sun share takes them, so in a zone with no sun share the froxels facing away
-//!   from the key light read no shadow; and the froxel's size, which only widens a spot's cone, where its cluster
-//!   lists no light;
+//!   from the key light read no shadow (and, since M6 V14d, those whose lost lobe is too small to move the stored
+//!   light, `froxel_lobe_held`: at most 2^-26 of the local lights' light, or of 1 with none, so the subtraction or the
+//!   16-bit store gives back what it would unshadowed: exact where the local light is rounded before the subtraction;
+//!   within one 32-bit ulp (rarely one 16-bit step after the store) where a compiler fuses the local light's own
+//!   multiply into it; byte-identical on Metal's 76 captures); and the froxel's size, which only widens a spot's cone,
+//!   where its cluster lists no light;
 //! - **integrate**, front to back down each column: `S (1 − e^(−σℓ)) / σ` a slice, dimmed by the transmittance
 //!   before it, gathered and stored at each slice's far edge.
 //!
@@ -923,6 +927,50 @@ mod tests {
     fn a_lit_column_with_no_lamp_gathers_nothing() {
         let lit: Vec<_> = (0..GRID[2]).map(|k| ([0.0; 3], 0.01 * k as f32)).collect();
         assert!(gather(&lit, 1.3).iter().all(|(gathered, _)| *gathered == [0.0; 3]));
+    }
+
+    /// The key light's lost lobe under `froxel_lobe_held`'s room changes no stored value (M6 V14d), so the light entry
+    /// may skip the cascades there: taken from a rounded local light by at most 2^-26 of it, with the lobe's product
+    /// plain or fused, it leaves the 32-bit light as it was; taken from none by at most 2^-26, the 16-bit store rounds
+    /// it to a zero (of either sign), which the integrate entry's sum can't tell from the unshadowed zero. It checks
+    /// the lobe product's fusion only: a compiler that fuses the local light's own multiply into the subtraction can
+    /// move a shadowed froxel by one 32-bit ulp, which this can't model. The shader's room is this one.
+    #[test]
+    fn a_lost_lobe_inside_the_room_changes_no_stored_value() {
+        let room = 2.0_f32.powi(-26);
+        let source = include_str!("../shaders/froxels.wgsl");
+        assert!(source.lines().any(|line| line == "const FROXEL_LOBE_ROOM: f32 = 0x1p-26f;"));
+        // Local lights' light from the smallest normal float to past the HDR target's room, at every mantissa's
+        // edge: a power of two (the widest step below it) and just under the next.
+        let mut locals = Vec::new();
+        for exponent in -126..=20 {
+            let power = 2.0_f32.powi(exponent);
+            locals.extend([power, power * (2.0 - f32::EPSILON), power * 1.5, power * 1.000_123]);
+        }
+        for local in locals {
+            // The lobe and the lit extinction in any split that the room holds, the shadow anywhere between none
+            // (`share` 0) and all.
+            for lit in [1.0, 0.37, 0.002] {
+                let lobe = local * room / lit;
+                if lobe * lit > local * room {
+                    continue;
+                }
+                for share in [1.0, 0.999_999, 0.75, 0.5, 0.123, 1e-3, 0.0] {
+                    let taken = lobe * (share * lit);
+                    assert_eq!((local - taken).to_bits(), local.to_bits(), "{local} {lit} {share}");
+                    let fused = (-lobe).mul_add(share * lit, local);
+                    assert_eq!(fused.to_bits(), local.to_bits(), "{local} {lit} {share}");
+                }
+            }
+        }
+        for most in [room, room * 0.999, room * 0.5, room * 1e-3, f32::MIN_POSITIVE, 0.0] {
+            for share in [1.0, 0.5, 0.0] {
+                let stored = half::f16::from_f32(0.0 - most * share);
+                assert_eq!(f32::from(stored), 0.0, "{most} {share}");
+            }
+        }
+        // Past the room the store keeps it: the threshold is the store's own.
+        assert_ne!(f32::from(half::f16::from_f32(-4.0 * room)), 0.0);
     }
 
     /// The lookups' read (M6 V14b) slices the grid as it's built: `froxel_lookup.wgsl`'s depth, start and far end

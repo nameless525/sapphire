@@ -25,6 +25,9 @@ const FROXELS_Z: u32 = 64u;
 const FROXEL_GROUP: u32 = 4u;
 // The integrate entry's: 8 × 8 columns.
 const FROXEL_COLUMNS: u32 = 8u;
+// The share of the local lights' light (or, with none, the light itself) under which the key light's lost lobe can't
+// move a stored froxel (`froxel_lobe_held`, M6 V14d): 2^-26.
+const FROXEL_LOBE_ROOM: f32 = 0x1p-26f;
 
 // The grid's uniforms (`froxels::GpuFroxels`, 48 bytes).
 struct FroxelUniforms {
@@ -233,6 +236,23 @@ fn froxel_cone(light: LocalLight, to_light: vec3<f32>, spread: f32) -> f32 {
     return t * t * (3.0 - 2.0 * t);
 }
 
+// Whether the key light's lost lobe can't move what a froxel stores, however dark its shadow (M6 V14d): `most` is the
+// most it takes (the lobe by the lit extinction, `visible` 0), `local` the local lights' light it is taken from, with
+// no sun share to add (the caller reads the cascades wherever there is one). Each channel holds where `most` is at most
+// 2^-26 of the local light, under half a unit in the last place of a 32-bit float, so the subtraction (with the lobe's
+// product fused or not) returns the local light to the bit; or, with no local light, at most 2^-26, under half of the
+// smallest 16-bit subnormal, so the store rounds it to a zero, which the integrate entry's sum can't tell from the zero
+// it stores unshadowed. The skip is exact where the local light is rounded before the subtraction; within one 32-bit
+// ulp (rarely one 16-bit step after the store) where a compiler fuses the local light's own multiply into it;
+// byte-identical on Metal's 76 captures. Metal's fast math and Vulkan's and D3D12's drivers may fuse it, and no
+// threshold above 0 avoids that: only V14c's exact zeros do. The night walk's moonlit lobe (0.06 at most, about 0.002
+// of extinction) passes this past about 71 degrees from the moon, where the lobe's cos⁸ falls under 1.2e-4. Where
+// `most` is 0 (no light toward the key light, or no lit medium: M6 V14c's skip) it always holds.
+fn froxel_lobe_held(most: vec3<f32>, local: vec3<f32>) -> bool {
+    let room = select(abs(local), vec3<f32>(1.0), local == vec3<f32>(0.0)) * FROXEL_LOBE_ROOM;
+    return all(most <= room);
+}
+
 // What each froxel scatters toward the eye per metre that the analytic fog doesn't, at its centre's medium (the
 // inject step folded in, so no medium texture is kept):
 // - the key light's lobe (`fog_ray`'s, toward its centre) lost where the cascades shadow it, by the share darkness
@@ -260,20 +280,22 @@ fn cs_froxel_light(@builtin(global_invocation_id) id: vec3<u32>) {
         let c2 = c * c;
         let c4 = c2 * c2;
         let lobe = frame.fog.light.rgb * (c4 * c4);
-        // The cascades are read only where a term takes them (M6 V14c): the lost lobe where it has light and the
-        // medium a lit share, the sun share where the zone has one. Elsewhere `visible` stays 1, and each term it
-        // feeds is a zero (of either sign) added to the local lights' light, which no zero changes, so the froxel
-        // stores what it stored before to the bit: in a zone with no sun share (the night walk's), the froxels facing
-        // away from the key light read no shadow.
+        let lit = max(medium.extinction - medium.dark, 0.0);
+        let local = froxel_local_light(p, uv, depth) * medium.extinction;
+        // The cascades are read only where a term takes them (M6 V14c): the lost lobe where what it can take moves
+        // the stored light, the sun share where the zone has one. Elsewhere `visible` stays 1, and each term it feeds
+        // is a zero (of either sign) added to the local lights' light, which no zero changes, so the froxel stores
+        // what it stored before to the bit: in a zone with no sun share (the night walk's), the froxels facing away
+        // from the key light, and those whose lost lobe the stored light can't hold (`froxel_lobe_held`, M6 V14d),
+        // read no shadow.
         var visible = 1.0;
-        if (any(lobe != vec3<f32>(0.0)) && medium.extinction > medium.dark) || froxels.scatter.y != 0.0 {
+        if !froxel_lobe_held(lobe * lit, local) || froxels.scatter.y != 0.0 {
             visible = cascade_visibility_once(p, shadows.light_z.xyz);
         }
         let g = froxels.scatter.z;
         let phase = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cosine, 1e-4), 1.5);
         let share = medium.scatter * (froxels.scatter.y * (phase * visible - 1.0));
-        let local = froxel_local_light(p, uv, depth) * medium.extinction;
-        scattered = local - lobe * ((1.0 - visible) * max(medium.extinction - medium.dark, 0.0)) + share;
+        scattered = local - lobe * ((1.0 - visible) * lit) + share;
     }
     textureStore(froxel_lit_out, id, vec4<f32>(scattered, medium.extinction));
 }

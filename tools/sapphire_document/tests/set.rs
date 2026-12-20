@@ -922,3 +922,51 @@ fn a_timeline_is_discovered_and_opens_by_its_browser_kind() {
     assert!(set.get::<sapphire_timeline::TimelineDocument>(id).is_some());
     assert!(set.any(id).expect("document").failure_message().is_none());
 }
+
+/// M6 T12g: a look at the roots made on another thread lands as `rescan`'s would. One that found what the set's
+/// look holds moves its looks and not its look's changes, so nothing made from the look is made again; one that
+/// found a new file moves both; and one whose order the set's look has moved past (a sidecar noted since, as an
+/// open writes one) is dropped, since its walk may have passed that folder first. The walk's entries are counted
+/// on the thread that walked, never on the one that lands it.
+#[test]
+fn a_look_made_on_another_thread_lands_only_with_news_and_never_over_a_newer_look() {
+    let dir = TestDir::new("looked_elsewhere");
+    let path = dir.write("a.moves.ron", &read(PLAYER));
+    let mut set = dir.set();
+    let id = open_moves(&mut set, &path).expect("opens");
+    set.rescan().expect("walks");
+    let (scans, changes) = (set.scans(), set.look_changes());
+    let elsewhere = |set: &DocumentSet| {
+        let order = set.look_order();
+        std::thread::spawn(move || (order.make(), identity::entries_walked())).join().expect("walks")
+    };
+
+    // Nothing new: a look, and no change to the look.
+    let walked_here = identity::entries_walked();
+    let (look, walked_there) = elsewhere(&set);
+    assert!(!look.found_new());
+    assert!(walked_there >= 2, "the walk looked at the file and its sidecar there: {walked_there}");
+    assert_eq!(set.land(look).expect("lands"), Some(Vec::new()));
+    assert_eq!((set.scans(), set.look_changes()), (scans + 1, changes), "a look, nothing new");
+    assert_eq!(identity::entries_walked(), walked_here, "landing walks nothing");
+
+    // A new file: the look changes, and lists it.
+    let later = dir.write("later.moves.ron", &read(PLAYER));
+    let other = open_moves(&mut dir.set(), &later).expect("its sidecar written");
+    let (look, _) = elsewhere(&set);
+    assert!(look.found_new());
+    assert_eq!(set.land(look).expect("lands"), Some(Vec::new()));
+    assert_eq!((set.scans(), set.look_changes()), (scans + 2, changes + 1));
+    assert_eq!(set.sidecars().source_of(other), Some(later.clone()));
+    assert_eq!(set.sidecars().source_of(id), Some(path.clone()));
+
+    // A sidecar noted after the order: the look is dropped, and the noted one stands.
+    let order = set.look_order();
+    let newest = dir.write("newest.moves.ron", &read(PLAYER));
+    let noted = open_moves(&mut set, &newest).expect("opens, noting its sidecar");
+    let look = order.make();
+    let (scans, changes) = (set.scans(), set.look_changes());
+    assert_eq!(set.land(look).expect("no walk failed"), None, "older than the set's look");
+    assert_eq!((set.scans(), set.look_changes()), (scans, changes), "nothing taken");
+    assert_eq!(set.sidecars().source_of(noted), Some(newest));
+}

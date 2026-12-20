@@ -56,7 +56,8 @@ pub use path::{PropertyPath, Step};
 pub use problem::{At, Origin, Problem};
 pub use record::{Change, ChangeRecord, HistoryStep, ObjectId, Op};
 pub use set::{
-    AnyDocument, DocumentSet, DocumentStats, FileDocument, HistoryError, Noticed, SetError, SetStep, Took,
+    AnyDocument, DocumentSet, DocumentStats, FileDocument, HistoryError, Look, LookOrder, Noticed, SetError,
+    SetStep, Took,
 };
 pub use walk::{Property, PropertyKind};
 pub use zone::{ZoneEditError, edit_with_colliders};

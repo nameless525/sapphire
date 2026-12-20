@@ -14,7 +14,10 @@
 //! It keeps its last look at the sidecars, so opening a file walks nothing if that look knows the file's
 //! sidecar and nothing else claims its ID. Anything else that look says is checked by another before it's
 //! believed: a refusal, a new ID, a file gone. Someone calls [`DocumentSet::rescan`] on a timer, which also says
-//! when a document open here turns out to have a copy.
+//! when a document open here turns out to have a copy. A timer on a thread that mustn't wait for a walk makes it
+//! elsewhere (M6 T12g): [`DocumentSet::look_order`] says what to walk, [`LookOrder::make`] walks it on any thread,
+//! and [`DocumentSet::land`] takes what it found, unless the set's look changed meanwhile.
+//! [`DocumentSet::look_changes`] moves only when a look found something new, for a listing made from the look.
 //!
 //! [`AnyDocument`] is what a panel that doesn't care about the kind sees: an inspector over a walker, a list
 //! of what's unsaved. A binary document (M6 T13a, [`crate::binary`]) is in the same set, by its sidecar's ID
@@ -551,6 +554,58 @@ pub enum Noticed {
     Duplicated { id: AssetId, first: PathBuf, second: PathBuf },
 }
 
+/// Makes `sidecars` a set's `look`, moving `look_changes` if it differs: [`DocumentSet::look_changes`].
+fn install(look: &mut Arc<Sidecars>, look_changes: &mut u64, sidecars: Sidecars) {
+    if **look != sidecars {
+        *look = Arc::new(sidecars);
+        *look_changes += 1;
+    }
+}
+
+/// A look at the roots to make on any thread: what to walk, and the set's look to compare what it finds with
+/// ([`DocumentSet::look_order`], M6 T12g).
+#[derive(Debug)]
+pub struct LookOrder {
+    roots: Vec<PathBuf>,
+    last: Arc<Sidecars>,
+    look_changes: u64,
+}
+
+impl LookOrder {
+    /// Walks the roots, reading each sidecar, and compares what it found with the set's look, here and not on the
+    /// thread that lands it. A thread that mustn't wait calls this on another.
+    #[must_use]
+    pub fn make(self) -> Look {
+        let found = Sidecars::scan(&self.roots)
+            .map(|sidecars| if sidecars == *self.last { Found::Same } else { Found::New(sidecars) });
+        Look { roots: self.roots, look_changes: self.look_changes, found }
+    }
+}
+
+/// A look at the roots made from a [`LookOrder`], for [`DocumentSet::land`].
+#[derive(Debug)]
+pub struct Look {
+    roots: Vec<PathBuf>,
+    look_changes: u64,
+    found: Result<Found, IdentityError>,
+}
+
+impl Look {
+    /// Whether it found anything the set's look at its order didn't hold (or failed): `false` for a look that
+    /// found the same.
+    #[must_use]
+    pub const fn found_new(&self) -> bool {
+        !matches!(self.found, Ok(Found::Same))
+    }
+}
+
+/// What a walk found, against the look it was compared with.
+#[derive(Debug)]
+enum Found {
+    Same,
+    New(Sidecars),
+}
+
 /// What the documents open cost, for a panel and a log (R9). There's no budget for it in §3.2, since a tool's
 /// memory isn't on a device: this says where a long session's went.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -616,9 +671,12 @@ impl std::fmt::Debug for DocumentSet {
 /// The documents open, by ID.
 pub struct DocumentSet {
     roots: Vec<PathBuf>,
-    /// The last look at the sidecars under the roots.
-    sidecars: Sidecars,
+    /// The last look at the sidecars under the roots, shared with a look being made elsewhere, which compares
+    /// what it finds with it ([`LookOrder`]).
+    sidecars: Arc<Sidecars>,
     scans: u64,
+    /// [`Self::look_changes`].
+    look_changes: u64,
     /// [`DocumentStats::reads`].
     reads: u64,
     files: BTreeMap<AssetId, OpenFile>,
@@ -636,8 +694,9 @@ impl DocumentSet {
     pub fn new(roots: Vec<PathBuf>) -> Self {
         Self {
             roots,
-            sidecars: Sidecars::default(),
+            sidecars: Arc::default(),
             scans: 0,
+            look_changes: 0,
             reads: 0,
             files: BTreeMap::new(),
             steps: Vec::new(),
@@ -656,14 +715,51 @@ impl DocumentSet {
     pub fn set_roots(&mut self, roots: Vec<PathBuf>) {
         if roots != self.roots {
             self.roots = roots;
-            self.sidecars = Sidecars::default();
+            self.sidecars = Arc::default();
+            // A look made under the old roots is no look under these, whatever it found.
+            self.look_changes += 1;
         }
     }
 
     /// Walks the roots again, and says what that shows of the documents open: a file that's gone or moved is
     /// [`Self::refresh`]'s to say. A walk that fails leaves the last look standing.
     pub fn rescan(&mut self) -> Result<Vec<Noticed>, IdentityError> {
-        self.look()?;
+        let look = self.look_order().make();
+        // Nothing can have changed the set's look between the order and its landing.
+        self.land(look).map(Option::unwrap_or_default)
+    }
+
+    /// What a look at the roots made elsewhere is to walk, and the look it's to be compared with (M6 T12g).
+    #[must_use]
+    pub fn look_order(&self) -> LookOrder {
+        LookOrder {
+            roots: self.roots.clone(),
+            last: Arc::clone(&self.sidecars),
+            look_changes: self.look_changes,
+        }
+    }
+
+    /// Takes a look made from [`Self::look_order`], as [`Self::rescan`] would have taken its walk, and says what
+    /// it shows of the documents open. `Ok(None)` if the set's look changed since the order (a walk of its own, a
+    /// sidecar noted, other roots): the walk may have passed a folder before the change, so it's dropped, and the
+    /// next look is the one to trust. A walk that failed leaves the last look standing, as [`Self::rescan`] does.
+    pub fn land(&mut self, look: Look) -> Result<Option<Vec<Noticed>>, IdentityError> {
+        if look.look_changes != self.look_changes || look.roots != self.roots {
+            return Ok(None);
+        }
+        self.scans += 1;
+        match look.found? {
+            Found::Same => {}
+            Found::New(sidecars) => {
+                self.sidecars = Arc::new(sidecars);
+                self.look_changes += 1;
+            }
+        }
+        Ok(Some(self.check_claims()))
+    }
+
+    /// What the last look says of the documents open: a second sidecar claiming one's ID, said once.
+    fn check_claims(&mut self) -> Vec<Noticed> {
         let mut noticed = Vec::new();
         for (id, file) in &mut self.files {
             match self.sidecars.check_one_claim(*id) {
@@ -675,13 +771,25 @@ impl DocumentSet {
                 _ => file.duplicated = false,
             }
         }
-        Ok(noticed)
+        noticed
     }
 
     fn look(&mut self) -> Result<(), IdentityError> {
         self.scans += 1;
-        self.sidecars = Sidecars::scan(&self.roots)?;
+        self.install(Sidecars::scan(&self.roots)?);
         Ok(())
+    }
+
+    /// Makes `sidecars` the set's look: [`Self::look_changes`] moves if it differs from the last.
+    fn install(&mut self, sidecars: Sidecars) {
+        install(&mut self.sidecars, &mut self.look_changes, sidecars);
+    }
+
+    /// Adds a sidecar just written to the set's look: [`Self::look_changes`] moves if the look didn't hold it.
+    fn note(&mut self, sidecar: PathBuf, id: AssetId) {
+        if !self.sidecars.holds_claim(&sidecar, id) && Arc::make_mut(&mut self.sidecars).note(sidecar, id) {
+            self.look_changes += 1;
+        }
     }
 
     /// Where the file with this ID is, by the last look at the sidecars, or by a new one if that can't say.
@@ -700,9 +808,17 @@ impl DocumentSet {
         self.scans
     }
 
+    /// How many times the set's look at what's under the roots has changed (M6 T12g): a look that found what the
+    /// last one did moves [`Self::scans`] and not this, so whatever is made from the look (a browser's listing) is
+    /// made again only when this moves. A sidecar noted and other roots move it too.
+    #[must_use]
+    pub const fn look_changes(&self) -> u64 {
+        self.look_changes
+    }
+
     /// The last look at what's under the roots: [`Self::rescan`] makes a new one.
     #[must_use]
-    pub const fn sidecars(&self) -> &Sidecars {
+    pub fn sidecars(&self) -> &Sidecars {
         &self.sidecars
     }
 
@@ -715,7 +831,7 @@ impl DocumentSet {
             self.look()?;
         }
         let id = identity::identify(path, importer, &self.sidecars)?;
-        self.sidecars.note(sidecar, id);
+        self.note(sidecar, id);
         Ok(id)
     }
 
@@ -859,7 +975,7 @@ impl DocumentSet {
         if !identity::write_sidecar(&sidecar, id, importer)? {
             return Err(IdentityError::SidecarWaiting { path: sidecar }.into());
         }
-        self.sidecars.note(sidecar, id);
+        self.note(sidecar, id);
         Ok(id)
     }
 
@@ -1040,7 +1156,7 @@ impl DocumentSet {
                         looked = true;
                         self.scans += 1;
                         if let Ok(sidecars) = Sidecars::scan(&self.roots) {
-                            self.sidecars = sidecars;
+                            install(&mut self.sidecars, &mut self.look_changes, sidecars);
                         }
                     }
                     match self.sidecars.source_of(*id) {
@@ -1146,7 +1262,7 @@ impl DocumentSet {
         }
         self.scans += 1;
         if let Ok(sidecars) = Sidecars::scan(&self.roots) {
-            self.sidecars = sidecars;
+            install(&mut self.sidecars, &mut self.look_changes, sidecars);
         }
         if let Some(now) = self.sidecars.source_of(id) {
             file.path = now;
@@ -1337,7 +1453,7 @@ impl DocumentSet {
     fn whereabouts(&mut self, id: AssetId, was: &Path, noticed: &mut Vec<Noticed>) -> PathBuf {
         let sidecar = identity::sidecar_path(was);
         if identity::read_id(&sidecar).is_ok_and(|there| there == id) {
-            self.sidecars.note(sidecar, id);
+            self.note(sidecar, id);
             return was.to_owned();
         }
         if self.look().is_ok()

@@ -147,8 +147,23 @@ pub fn sidecar_text(id: AssetId, importer: Option<&str>) -> String {
     }
 }
 
-/// What's beside the documents under some roots, looked at once: who claims which ID.
-#[derive(Clone, Debug, Default)]
+thread_local! {
+    /// Entries walks of the roots have looked at on this thread: see [`entries_walked`].
+    static ENTRIES_WALKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many entries (files and folders, each one's type asked, a sidecar read too) walks of the roots have looked
+/// at on this thread (M6 T12g): what a look costs the thread that makes it, a district's thousands of sidecars
+/// each 5 s, so an editor's frame thread can be held to none. It only grows: a caller reads it before and after
+/// the work it counts.
+#[must_use]
+pub fn entries_walked() -> u64 {
+    ENTRIES_WALKED.with(std::cell::Cell::get)
+}
+
+/// What's beside the documents under some roots, looked at once: who claims which ID. Two looks that found the
+/// same are equal, which is how a look that found nothing new is told from one that did (M6 T12g).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sidecars {
     /// The ID each sidecar with a source holds, and which those are, in path order.
     claims: BTreeMap<AssetId, Vec<PathBuf>>,
@@ -179,6 +194,7 @@ impl Sidecars {
         };
         let mut entries = listing.collect::<Result<Vec<_>, _>>().map_err(read_error)?;
         entries.sort_by_key(fs::DirEntry::path);
+        ENTRIES_WALKED.with(|walked| walked.set(walked.get() + entries.len() as u64));
         for entry in entries {
             let path = entry.path();
             let hidden =
@@ -226,12 +242,21 @@ impl Sidecars {
         matches!(self.claims.get(&id).map(Vec::as_slice), Some([only]) if only == sidecar)
     }
 
-    /// Adds a sidecar just written, so a look a moment old needn't be made again for it.
-    pub fn note(&mut self, sidecar: PathBuf, id: AssetId) {
+    /// Adds a sidecar just written, so a look a moment old needn't be made again for it. Says whether it was new
+    /// to this look.
+    pub fn note(&mut self, sidecar: PathBuf, id: AssetId) -> bool {
         let claims = self.claims.entry(id).or_default();
-        if !claims.contains(&sidecar) {
+        let new = !claims.contains(&sidecar);
+        if new {
             claims.push(sidecar);
         }
+        new
+    }
+
+    /// Whether this look already holds `sidecar` claiming `id`, so [`Self::note`] would add nothing.
+    #[must_use]
+    pub fn holds_claim(&self, sidecar: &Path, id: AssetId) -> bool {
+        self.claims.get(&id).is_some_and(|claims| claims.iter().any(|claim| claim == sidecar))
     }
 
     /// The files whose names (and for a material, envelopes) say they're documents, in path order, as of this

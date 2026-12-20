@@ -231,6 +231,41 @@ fn ring_grass_past_the_ring_draws_nothing() {
     assert_eq!(drawn(&mut lists, 0), 21, "no ring");
 }
 
+/// M6 G11c: a ring grass chunk reaching past the ring lists only its plants rooted inside it (and within the room past
+/// it the vertex stage's sums may need), in runs of neighbours in their order, so each plant of the draw is one the
+/// vertex stage stands; a chunk wholly inside lists all of its plants in one run.
+#[test]
+fn a_chunk_reaching_past_the_ring_lists_only_its_plants_inside_it() {
+    let mut lists = lists(&[false], vec![kind(1)]);
+    lists.kinds[0].ring_grass = true;
+    // Across the ground from the eye at the origin, by x at 20 m down −Z: 20.0 to 22.4 m; the ring is 21 m.
+    let xs = [-10.0, 0.0, 1.0, 10.0, 2.0, -9.0, 6.0, 6.5];
+    let plants: Vec<FieldInstance> =
+        xs.iter().map(|&x| FieldInstance::new(Vec3::new(x, 0.0, -20.0), 0, 127, 0, 0)).collect();
+    let near = chunk_plants(-2.0, -10.0, 4);
+    lists.place([0, 0], &[chunk(0, &plants), chunk(0, &near)]).unwrap();
+    let camera = camera();
+    cull(&mut lists, &frame(&camera, FieldSettings { grass_ring: 21, ..FieldSettings::default() }));
+    // 6 m out stands at 20.88 m, 6.5 m at 21.03, past the ring by more than its room.
+    let inside: Vec<[f32; 3]> = [0.0, 1.0, 2.0, 6.0].map(|x| [x, 0.0, -20.0]).into_iter().collect();
+    assert_eq!(lists.stats.ring_plants_left_out, 4);
+    assert_eq!(lists.stats.plants_by_level, [8, 0, 0, 0]);
+    let draws = &lists.draws[lists.main.clone()];
+    assert_eq!(draws.len(), 1, "one draw, its runs parted");
+    let block = &lists.blocks[draws[0].block as usize];
+    let found: Vec<[f32; 3]> = (0..draws[0].plants)
+        .map(|index| lists.plants.image()[plant_of(&lists.runs, block, index) as usize].position)
+        .collect();
+    let near_roots: Vec<[f32; 3]> = near.iter().map(|plant| plant.position).collect();
+    assert_eq!(found, [inside, near_roots].concat(), "the inside plants in their order, then the near chunk's");
+    // Runs: plants 1 and 2, 4, 6, then the near chunk's four, after plant 7 left out.
+    assert_eq!(block.run_count, 4);
+    // Every plant inside the ring's room: one run, nothing left out.
+    cull(&mut lists, &frame(&camera, FieldSettings { grass_ring: 23, ..FieldSettings::default() }));
+    assert_eq!((lists.stats.ring_plants_left_out, lists.stats.plants_by_level[0]), (0, 12));
+    assert_eq!(lists.blocks[lists.draws[lists.main.clone()][0].block as usize].run_count, 1);
+}
+
 #[test]
 fn chunks_out_of_view_draw_nothing_and_in_view_draw_once_a_kind_and_level() {
     let mut lists = lists(&[true, true], vec![kind(1), kind(1)]);

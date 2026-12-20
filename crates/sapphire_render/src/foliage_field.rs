@@ -767,6 +767,9 @@ pub struct FieldStats {
     /// Ring grass chunks whose ground colour the main view took from the terrain this frame (M6 G4d): each chunk
     /// once a terrain's turn, so 0 on most frames.
     pub grounds_taken: u32,
+    /// The ring grass plants the main view left out of the chunks it drew, as rooted past the ring (M6 G11c): every
+    /// one would shrink to its root in the vertex stage and draw nothing.
+    pub ring_plants_left_out: u32,
     /// The CPU time culling and listing took this frame.
     pub cull_time: Duration,
 }
@@ -837,6 +840,11 @@ pub(crate) struct FieldDrawBlock {
 /// since the ring keeps a chunk until its square is past the ring by its margin
 /// (`sapphire_world::field::ring::MARGIN`), so every root in it is past the edge.
 pub const GRASS_FADE: f32 = 8.0;
+
+/// How far past the grass ring a root may lie and its plant still be listed, in metres (M6 G11c): the vertex stage's
+/// distance from the eye, in its own `f32` sums, can fall a few millionths of the ring nearer than the CPU's, and a
+/// plant it finds inside stands, so the CPU leaves out only those clearly past it.
+const RING_ROOM: f32 = 1.0 / 64.0;
 
 const _: () = assert!(size_of::<FieldDrawBlock>() == 80);
 
@@ -1174,6 +1182,8 @@ struct FieldLists {
     vines_near: bool,
     // A frame's lists, kept for their allocations.
     listed: Vec<Listed>,
+    /// A chunk's runs of plants the main view lists (M6 G11c, [`ring_spans`]): each its first plant and count.
+    spans: Vec<[u32; 2]>,
     /// The main view's chunks at a mesh level only their kind's cards reach into the view by (M6 W28e): each joins
     /// its level group's cards where the cap turns the group to them ([`Self::fit_impostors`]), and is culled
     /// otherwise, so it never weighs in the cap's ranking.
@@ -1729,7 +1739,16 @@ impl FieldLists {
         if frame.lights.is_some_and(|lights| lights.room > 0) {
             self.light_lists.push(ObjectLightList::default());
         }
-        for (order, chunk) in self.cells.values_mut().flat_map(|cell| cell.chunks.iter_mut()).enumerate() {
+        // Each chunk with its plants (a ring grass chunk's sub-runs read them, M6 G11c).
+        let chunks = self.cells.values_mut().flat_map(|cell| {
+            let Cell { chunks, plants, .. } = cell;
+            let plants: &[FieldInstance] = plants;
+            chunks.iter_mut().map(move |chunk| {
+                let held = chunk.local as usize..(chunk.local + chunk.count) as usize;
+                (chunk, &plants[held])
+            })
+        });
+        for (order, (chunk, plants)) in chunks.enumerate() {
             let order = order as u32;
             self.stats.chunks_tested += 1;
             let kind = &self.resolved[chunk.kind as usize];
@@ -1831,9 +1850,7 @@ impl FieldLists {
                 if far {
                     self.stats.far_drawn += chunk.count;
                 }
-                if to != IMPOSTOR_LEVEL {
-                    self.stats.plants_by_level[usize::from(to)] += chunk.count;
-                }
+
                 let fading = chunk.fade.zip(step);
                 if fading.is_none() {
                     chunk.fade = None;
@@ -1866,17 +1883,36 @@ impl FieldLists {
                     Some(lights) if listed == IMPOSTOR_LEVEL => lights.base,
                     _ => mesh_list,
                 };
-                let (kind, first, count, near) = (chunk.kind, chunk.first, chunk.count, distance.to_bits());
+                let (kind, near) = (chunk.kind, distance.to_bits());
+                let ring_grass = self.grass_ring > 0.0 && self.kinds[kind as usize].ring_grass;
+                // Its farthest root's distance from the eye across the ground, squared.
+                let farthest = {
+                    let (low, high) = chunk.roots;
+                    let far_x = (eye.x - low.x).abs().max((eye.x - high.x).abs());
+                    let far_z = (eye.z - low.z).abs().max((eye.z - high.z).abs());
+                    far_x * far_x + far_z * far_z
+                };
+                // What it lists (M6 G11c): all of its plants, or a ring grass chunk reaching past the ring only those
+                // rooted inside it, in runs of neighbours in their order, since `field_grass_share` shrinks each plant
+                // past it to its root, which draws nothing for its whole vertex stage. Taking one out moves no pixel.
+                let spans = &mut self.spans;
+                spans.clear();
+                let inside = self.grass_ring + RING_ROOM;
+                if ring_grass && farthest >= inside * inside {
+                    self.stats.ring_plants_left_out += ring_spans(plants, eye, inside, chunk.first, spans);
+                } else {
+                    spans.push([chunk.first, chunk.count]);
+                }
+                if to != IMPOSTOR_LEVEL {
+                    self.stats.plants_by_level[usize::from(to)] += spans.iter().map(|&[_, count]| count).sum::<u32>();
+                }
                 // A ring grass chunk's ground (M6 G4d), taken once a terrain's turn where the tier draws the edge,
                 // and only for a chunk reaching the ring's last band: one whose farthest root falls short of it (with
                 // a quarter metre's room for rounding) stands whole at every blade, where `field_edge` reads no
                 // ground, so its runs keep 0 and still join their neighbours'.
                 let banded = self.grass_ring > 0.0 && {
-                    let (low, high) = chunk.roots;
-                    let far_x = (eye.x - low.x).abs().max((eye.x - high.x).abs());
-                    let far_z = (eye.z - low.z).abs().max((eye.z - high.z).abs());
                     let short = (self.grass_ring - GRASS_FADE - 0.25).max(0.0);
-                    far_x * far_x + far_z * far_z >= short * short
+                    farthest >= short * short
                 };
                 let ground = match frame.ground {
                     Some((terrain, turn))
@@ -1893,48 +1929,29 @@ impl FieldLists {
                     }
                     _ => 0,
                 };
-                match fading {
+                // Each level it draws: the one it's at, and while it fades the one it fades from.
+                let levels = match fading {
                     Some((Fade { from, .. }, step)) => {
                         self.stats.chunks_fading += 1;
                         let (incoming, outgoing) = fade_words(step);
-                        let (into, out) = (list(to), list(from));
-                        self.listed.push(Listed {
-                            level: to,
-                            kind,
-                            crossfade: incoming,
-                            order,
-                            first,
-                            count,
-                            near,
-                            list: into,
-                            ground,
-                            air: chunk.air,
-                        });
-                        self.listed.push(Listed {
-                            level: from,
-                            kind,
-                            crossfade: outgoing,
-                            order,
-                            first,
-                            count,
-                            near,
-                            list: out,
-                            ground,
-                            air: chunk.air,
-                        });
+                        [Some((to, incoming)), Some((from, outgoing))]
                     }
-                    None => self.listed.push(Listed {
-                        level: to,
+                    None => [Some((to, 0)), None],
+                };
+                for (level, crossfade) in levels.into_iter().flatten() {
+                    let list = list(level);
+                    self.listed.extend(self.spans.iter().map(|&[first, count]| Listed {
+                        level,
                         kind,
-                        crossfade: 0,
+                        crossfade,
                         order,
                         first,
                         count,
                         near,
-                        list: list(to),
+                        list,
                         ground,
                         air: chunk.air,
-                    }),
+                    }));
                 }
             }
             // The level its plants cast at in every cascade: the main view's, or by distance, of its mesh's
@@ -3336,6 +3353,25 @@ fn bucket_word(runs: &[Run], plants: u32, bucket: u32, run: &mut usize) -> u32 {
         *run += 1;
     }
     low as u32 | (*run as u32) << 16
+}
+
+/// Into `spans`, the runs of `plants` (a chunk's, the first of them `first` in the plant buffer) rooted nearer `eye`
+/// across the ground than `reach`, each its first plant and count, in their order (M6 G11c); returns how many it left
+/// out.
+fn ring_spans(plants: &[FieldInstance], eye: Vec3, reach: f32, first: u32, spans: &mut Vec<[u32; 2]>) -> u32 {
+    let mut left_out = 0;
+    for (at, plant) in (first..).zip(plants) {
+        let (x, z) = (plant.position[0] - eye.x, plant.position[2] - eye.z);
+        if x * x + z * z >= reach * reach {
+            left_out += 1;
+            continue;
+        }
+        match spans.last_mut() {
+            Some([start, count]) if *start + *count == at => *count += 1,
+            _ => spans.push([at, 1]),
+        }
+    }
+    left_out
 }
 
 /// How far a plant of `record`'s mesh reaches past its root: its bounds at the largest scale.

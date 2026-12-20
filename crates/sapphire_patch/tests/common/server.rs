@@ -60,7 +60,7 @@ pub struct Served {
 type Faults = Box<dyn FnMut(&Asked) -> Fault + Send>;
 
 struct State {
-    files: Mutex<BTreeMap<String, Arc<[u8]>>>,
+    files: BTreeMap<String, Arc<[u8]>>,
     faults: Mutex<Faults>,
     log: Mutex<Vec<Served>>,
     asked: AtomicUsize,
@@ -95,7 +95,7 @@ impl Host {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind a localhost port");
         let addr = listener.local_addr().expect("its address");
         let state = Arc::new(State {
-            files: Mutex::new(files),
+            files,
             faults: Mutex::new(Box::new(|_| Fault::None)),
             log: Mutex::new(Vec::new()),
             asked: AtomicUsize::new(0),
@@ -125,11 +125,6 @@ impl Host {
     pub fn url(&self) -> String {
         let scheme = if self.state.tls.is_some() { "https" } else { "http" };
         format!("{scheme}://127.0.0.1:{}/", self.addr.port())
-    }
-
-    /// Replaces what it serves.
-    pub fn set_files(&self, files: BTreeMap<String, Arc<[u8]>>) {
-        *self.state.files.lock().unwrap_or_else(PoisonError::into_inner) = files;
     }
 
     /// Decides each request's fault from now on.
@@ -191,9 +186,9 @@ fn serve(mut stream: impl Read + Write, state: &State) {
         let Some((path, range)) = parse(&head) else { return };
         let asked = Asked { index: state.asked.fetch_add(1, Ordering::Relaxed), path, range };
         let fault = (state.faults.lock().unwrap_or_else(PoisonError::into_inner))(&asked);
-        let file = state.files.lock().unwrap_or_else(PoisonError::into_inner).get(&asked.path).cloned();
+        let file = state.files.get(&asked.path).map(AsRef::as_ref);
         let mut sent = 0;
-        let keep_open = answer(&mut stream, file.as_deref(), &asked, fault, &mut sent).unwrap_or(false);
+        let keep_open = answer(&mut stream, file, &asked, fault, &mut sent).unwrap_or(false);
         state.log.lock().unwrap_or_else(PoisonError::into_inner).push(Served { asked, fault, sent });
         if !keep_open {
             return;

@@ -392,6 +392,13 @@
 // `classify` (M6 S3, the shadows module docs' "Classified receiving"): cascade lookups are
 // classified against their cascades' bounds before the tent, which costs a bounds layer and two
 // passes. Off on every tier until S3's probe reads; a table without it doesn't classify.
+// `refit` (M6 S1b, the shadows module docs' "Refits over two frames"): how a held cascade takes a new fit.
+// `Split` on both desktop tiers: drawn on two of its turns, the first half into a second map of a cascade's size
+// while receivers read the old fit, then copied into its cascade with the rest, so a walk's refit costs half a far
+// cascade on each of two turns rather than a whole one on one (Desktop-High's shadow p95). The map costs 16 MiB at Desktop-High's
+// 2048² and 4 MiB at Desktop-Low's 1024², against 6 and 3 GB of video memory. `Whole` on the phones: their one
+// held cascade is 1024² over 50 or 40 m, no timed row asks it there, and their memory rows are a shared 2.8 and
+// 1.6 GB. A table without it draws whole.
 //
 // Antialiasing (M1 R7, look pillar 6): desktop tiers resolve with temporal AA and MSAA off.
 // TAA's jittered history resolves edges inside a surface (painted shadow-bias steps, the
@@ -443,6 +450,7 @@
                     cache: Held,
                     light_latch: (frames: 30, steps: 8),
                     clouds: true,
+                    refit: Split,
                 ),
                 ambient_occlusion: (capsules: true, gtao: Some((slices: 2, steps: 4, radius: 1.0))),
                 volumetric_fog: true,
@@ -525,6 +533,7 @@
                     cache: Held,
                     light_latch: (frames: 30, steps: 8),
                     clouds: true,
+                    refit: Split,
                 ),
                 ambient_occlusion: (capsules: true, gtao: Some((slices: 2, steps: 4, radius: 1.0))),
                 volumetric_fog: true,

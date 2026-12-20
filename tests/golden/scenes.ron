@@ -42,7 +42,11 @@
 // a feature pins it off, so its golden stays byte-identical when the feature lands. The 49 from before kept
 // cascades (M5 D8) whose capture moved under them pin drawing in turns (`--shadow-cache turns`): the look-dev
 // stage's foliage casts into the cached cascades, which the tiers now leave at rest in the wind. The rest,
-// the `shadows-*` scenes among them, capture alike either way.
+// the `shadows-*` scenes among them, capture alike either way. Those from before held refits drawn on two turns
+// (M6 S1b) whose capture moved under them (`traverse-glide`, `traverse-grapple`, `forest-leaves-wind-desktop-high`,
+// `grass-trail-lane-desktop-high`, `mist-bank-desktop-high`, `debug-water-flow` and `ssr-river-falls`) pin them
+// whole (`--shadow-refit whole`); every other desktop scene whose camera moves was captured both ways and matched,
+// and a still view never refits.
 //
 // Those from before the sky's layers (M1 W2) pin the sky's gradient alone, `--plain-sky` (no discs, glows,
 // stars or clouds): they are about the character, and the sky has scenes of its own. Those from before
@@ -1496,7 +1500,7 @@
                 ticks: 1080,
                 args: ["--lods", "off", "--arena", "--zone-blocks", "--replay", "tests/replays/course-glide.sreplay",
                        "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "32",
-                       "--capture-step", "1"],
+                       "--capture-step", "1", "--shadow-refit", "whole"],
                 dev: true,
                 ci_seconds: (lavapipe: 42.8, warp: 109.9),
             ),
@@ -1509,7 +1513,7 @@
                 ticks: 349,
                 args: ["--lods", "off", "--arena", "--zone-blocks", "--replay", "tests/replays/course-grapple.sreplay",
                        "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "32",
-                       "--capture-step", "1"],
+                       "--capture-step", "1", "--shadow-refit", "whole"],
                 dev: true,
                 ci_seconds: (lavapipe: 14.6, warp: 62.3),
             ),
@@ -6274,7 +6278,8 @@
                 args: ["--zone", "nature", "--caustics", "off",
                        "--zone-walk", "forest:2", "--time-of-day", "10", "--wind", "1", "--tier",
                        "desktop-high", "--capture-frames", "90", "--capture-step", "4", "--ao", "off", "--no-probe-grid",
-                       "--no-reflection-probes", "--no-fog-volumes", "--field-cast-masks", "off"],
+                       "--no-reflection-probes", "--no-fog-volumes", "--field-cast-masks", "off",
+                       "--shadow-refit", "whole"],
                 ci_seconds: (lavapipe: 92.3, warp: 172.2),
             ),
             (
@@ -6298,7 +6303,7 @@
                 args: ["--zone", "nature", "--caustics", "off",
                        "--shedding", "off", "--zone-walk", "valley", "--time-of-day", "6.5",
                        "--tier", "desktop-high", "--capture-frames", "75", "--capture-step", "8", "--ao", "off",
-                       "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                       "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes", "--shadow-refit", "whole"],
                 ci_seconds: (lavapipe: 40.3, warp: 126.4),
             ),
             (
@@ -6347,7 +6352,7 @@
                 args: ["--zone", "nature", "--caustics", "off",
                        "--shedding", "off", "--zone-walk", "tufts:4", "--time-of-day", "10",
                        "--tier", "desktop-high", "--capture-frames", "32", "--capture-step", "1", "--ao", "off",
-                       "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                       "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes", "--shadow-refit", "whole"],
                 ci_seconds: (lavapipe: 32.1, warp: 117.6),
             ),
             (
@@ -6517,7 +6522,7 @@
                 args: ["--zone", "nature", "--caustics", "off",
                        "--shedding", "off", "--zone-walk", "falls", "--time-of-day", "10", "--tier",
                        "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
-                       "--no-fog-volumes", "--debug-view", "water-flow"],
+                       "--no-fog-volumes", "--debug-view", "water-flow", "--shadow-refit", "whole"],
                 ci_seconds: (lavapipe: 49.1, warp: 155.2),
             ),
             // Darkness and carried light (M6 V3): the benchmark's nature zone (its `ci` preset) walked at 8 m/s up the
@@ -7201,7 +7206,8 @@
                 ticks: 90,
                 args: ["--zone", "nature", "--caustics", "off",
                        "--shedding", "off", "--zone-walk", "falls", "--time-of-day", "16", "--tier",
-                       "desktop-high", "--ao", "off", "--capture-frames", "32", "--no-fog-volumes"],
+                       "desktop-high", "--ao", "off", "--capture-frames", "32", "--no-fog-volumes",
+                       "--shadow-refit", "whole"],
                 ci_seconds: (lavapipe: 36.7, warp: 126.9),
             ),
             // The classified shadow receiver (M6 S3): `shadows-courtyard`'s frame with each cascade lookup classified

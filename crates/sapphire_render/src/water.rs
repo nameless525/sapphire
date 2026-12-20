@@ -354,7 +354,8 @@ pub struct WaterSettings {
     /// The bank's copy of each body's margin, with the look (M6 H8a): the wet film it draws up a bank and over the
     /// sea's beach. Off, the look draws without it (M6 H8c): only for a measurement (the sandbox's
     /// `--water-bank off`, the `bank-off` arm of `water-look-coast`, which prices the copy alone), or on a tier that
-    /// steps it down. No pipeline changes with it: the copy is the surface draw's second instance.
+    /// steps it down: Mobile-High since H8c's step (the coast's look over its line there), whose beach and lake banks
+    /// draw dry. No pipeline changes with it: the copy is the surface draw's second instance.
     pub bank: bool,
 }
 

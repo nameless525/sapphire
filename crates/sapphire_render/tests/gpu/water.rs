@@ -3447,8 +3447,9 @@ fn fs_water_flat(vertex: WaterVaryings) -> @location(0) vec4<f32> {
                 tier.id
             );
             assert_eq!(twice, 0, "{:?}, {shore}: water drawn twice at {twice} pixels of {once}", tier.id);
-            // WARP draws no bank (`water::draws_no_bank`).
+            // WARP draws no bank (`water::draws_no_bank`), nor does Mobile-High since M6 H8c's step (`bank: false`).
             if !settings.water.scene_depth
+                && settings.water.bank
                 && !sapphire_render::water::draws_no_bank(&gpu.adapter().get_info())
             {
                 assert!(film > 0, "{:?}, {shore}: the bank's copy draws the film", tier.id);

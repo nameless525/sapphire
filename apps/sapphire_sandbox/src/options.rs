@@ -182,7 +182,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --ice on|off                   Frozen water drawn as ice (the tier's: on), or not drawn
   --cloud-shadows on|off         The storm deck's shadow on the world, or none (the tier's)
   --water-look on|off            The water's calming ripples, moving foam, streaks and wet bank, or none of them
-  --water-bank on|off            The water's wet bank, its margin's copy, with the look (on), or the look without it
+  --water-bank on|off            The water's wet bank, its margin's copy, with the look (the tier's), or the look without it
   --water-refraction on|off      The bed bent through the water from a half-sized copy, or not (the tier's)
   --rain-on-water on|off         Rain's rings and the storm's whitecaps on water, or neither (the tier's: on)
   --rain-meets-water on|off      Rain ending at the water's surface and none under it, or falling through (on)
@@ -1111,7 +1111,7 @@ pub(crate) struct Options {
     pub water_look_off: bool,
     /// `--water-bank on|off` (a `dev` build): whether the water's look draws its wet bank, the copy of each body's
     /// margin (M6 H8a), or the look without it (M6 H8c, `WaterSettings::bank`): the `water-look-coast` probe's
-    /// `bank-off` arm, which prices the copy alone.
+    /// `bank-off` arm, which prices the copy alone. `on` is the tier's, which on Mobile-High has no copy (H8c's step).
     pub water_bank_off: bool,
     /// `--rain-on-water on|off` (`dev` builds): `off` rings no water in the rain and breaks no whitecaps in a storm
     /// (M6 H6, `WaterSettings::rain_rings` at 0 and `whitecaps` off), the arm the `rain-on-water` probe prices the

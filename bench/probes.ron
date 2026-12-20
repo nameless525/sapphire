@@ -3009,6 +3009,7 @@
             // drew, and it draws none on `off`. H8c: the coast's `bank-off` arm (`--water-bank off`, dev builds) draws
             // the look without the bank's copy, so `on` against `bank-off` prices the copy alone and `bank-off` against
             // `off` the rest of the look (Mobile-High's bed band among it); `main triangles` says the copy's triangles.
+            // Mobile-High ships without the copy since H8c's step (`bank: false`), so there `on` draws as `bank-off`.
             (
                 name: "water-look",
                 about: "the nature walk in the midday sun, its river and lake with the water's look as it ships and without",

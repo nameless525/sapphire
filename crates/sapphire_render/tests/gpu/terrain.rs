@@ -1426,8 +1426,10 @@ fn rain_darkens_terrain_where_the_sky_reaches_it_and_a_dry_frame_draws_as_before
         "the covered pair as the rain comes, no other"
     );
 
-    // Mobile-Low's ground takes no wet, nor does a tier that draws no cover.
-    assert!(!TierTable::shipped().get(TierId::MobileLow).render_settings().terrain.wet);
+    // No tier's ground takes the covered wet since M6 W24b's step, nor does a tier that draws no cover.
+    for tier in TierTable::shipped().tiers() {
+        assert!(!tier.render_settings().terrain.wet, "{:?}", tier.id);
+    }
     for wet in [false, true] {
         let mut settings = flat_settings();
         settings.terrain.wet = wet;
@@ -1440,9 +1442,11 @@ fn rain_darkens_terrain_where_the_sky_reaches_it_and_a_dry_frame_draws_as_before
         assert_eq!(harness.renderer.stats().terrain_pipelines, plain, "through the plain pipelines");
     }
 
-    // Mobile-Low's wet without shelter: as dark in the rain through the plain pipelines, under the roof too, and
-    // dry as before when it stops.
-    assert!(TierTable::shipped().get(TierId::MobileLow).render_settings().terrain.wet_open);
+    // The wet without shelter, every tier's since M6 W24b's step (Mobile-Low's from W24): as dark in the rain
+    // through the plain pipelines, under the roof too, and dry as before when it stops.
+    for tier in TierTable::shipped().tiers() {
+        assert!(tier.render_settings().terrain.wet_open, "{:?}", tier.id);
+    }
     let mut settings = flat_settings();
     (settings.terrain.wet, settings.terrain.wet_open) = (false, true);
     let mut open = Harness::new(settings);

@@ -999,9 +999,9 @@ pub(crate) struct Options {
     /// tier's (M6 W13e, `TerrainSettings::object_light_cap`, 4 on every tier).
     pub terrain_object_light_cap: Option<u32>,
     /// `--terrain-wet on|off` (`dev` builds): whether a wet frame darkens terrain, drawing it through its covered
-    /// pipelines (M6 W24, `TerrainSettings::wet`), the `terrain-wet` probe's two arms; either clears Mobile-Low's
-    /// wet without shelter (`TerrainSettings::wet_open`). `None`, the default, is the tier's (the covered wet but on
-    /// Mobile-Low, which takes the open one).
+    /// pipelines (M6 W24, `TerrainSettings::wet`), or not at all (`off`, the `terrain-wet` probe's `off` arm); either
+    /// clears the wet without shelter (`TerrainSettings::wet_open`). `None`, the default, is the tier's: the open
+    /// wet on every tier since M6 W24b's step (the probe's `on` arm).
     pub terrain_wet: Option<bool>,
     /// `--tree-proxies on|off|<metres>` (`dev` builds): whether a field kind with a canopy proxy casts it in the
     /// cascades in its leaves' place (M6 G3, `FieldSettings::proxies`), the `tree-proxies` probe's three arms. `None`,
@@ -2004,7 +2004,7 @@ impl Options {
                 object_lights: self.terrain_object_lights.unwrap_or(tier.terrain.object_lights),
                 object_light_cap: self.terrain_object_light_cap.unwrap_or(tier.terrain.object_light_cap),
                 wet: self.terrain_wet.unwrap_or(tier.terrain.wet),
-                // The flag picks the covered wet or none, so Mobile-Low's `off` arm is dry too.
+                // The flag picks the covered wet or none, so every tier's `off` arm is dry too.
                 wet_open: tier.terrain.wet_open && self.terrain_wet.is_none(),
                 ..tier.terrain
             },

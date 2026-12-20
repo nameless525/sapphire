@@ -3900,15 +3900,15 @@
                 ],
             ),
             // W24: the rain's wet on terrain, on the batch's `nature-rain` storm arm by its exact arguments, whose
-            // plan's rain wets the ground. `on` (what the desktops and Mobile-High ship) draws terrain through V5's
-            // covered pipelines, which since W24b skip the cover's patches and shares on a frame that lays none and
-            // keep the shelter map's four loads for the wet (before it, the cover's work at a cover of 0 too), `off`
-            // (`--terrain-wet off`, `dev` builds alone) through the bare ones, as before W24. It says nothing of a dry
-            // frame, which draws through the bare ones in both, nor of the rim, which both arms draw (`weather-rim-fight`).
-            // `on` is what each tier ships, so on Mobile-Low it prices the wet without shelter (`wet_open`): a
-            // pipeline constant in the bare pipelines, about ten instructions a pixel, against the same pipelines dry.
-            // The kill line (W24's row): any rise of `gpu main`, on against off, over the pair's own spread; then
-            // the terrain's wet goes from that tier (`wet: false`, or `wet_open: false` on Mobile-Low, in `tiers.ron`).
+            // plan's rain wets the ground. `on` is what each tier ships: since W24b's step (the timed run at
+            // 2f5d48eb0 read the covered wet's rise against any rise on Desktop-High, Desktop-Low and Mobile-High),
+            // the wet without shelter on every tier (`wet_open`, Mobile-Low's from W24): a pipeline constant in the
+            // bare pipelines, about ten instructions a pixel, against the same pipelines dry. The covered wet, which
+            // drew terrain through V5's covered pipelines with the shelter map's four loads, is `--terrain-wet on`.
+            // `off` (`--terrain-wet off`, `dev` builds alone) draws the bare ones dry, as before W24. It says nothing
+            // of a dry frame, which draws through the bare ones in both, nor of the rim, which both arms draw
+            // (`weather-rim-fight`). The kill line (W24's row): any rise of `gpu main`, on against off, over the pair's
+            // own spread; then the terrain's wet goes from that tier (`wet_open: false` in `tiers.ron`).
             (
                 name: "terrain-wet",
                 about: "the nature walk's first half in the storm, its ground wet or dry",

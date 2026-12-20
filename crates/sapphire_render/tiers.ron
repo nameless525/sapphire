@@ -156,9 +156,10 @@
 //   its most influential local lights, at most `object_light_cap` (4 on every tier). Mobile-Low goes without
 //   since M6 W13e's step (its lists read +0.035 and +0.030 ms of `gpu main`, p50 and p95, against 0.0108): its
 //   ground under a lamp takes no local light, though the walls beside it do. Mobile-High keeps its four.
-//   `wet` (M6 W24): a wet frame darkens the ground where the sky reaches it, through the covered pipelines;
-//   every tier but Mobile-Low. `wet_open`, Mobile-Low's in its place: the same darkening in the plain pipelines,
-//   with no shelter read, so its ground under a roof darkens too.
+//   `wet` (M6 W24): a wet frame darkens the ground where the sky reaches it, through the covered pipelines. Off on
+//   every tier since M6 W24b's step (on Desktop-High it read +0.048 and +0.056 ms of `gpu main` against any rise,
+//   Mobile-High +0.025 and +0.029): `wet_open` in its place, Mobile-Low's from the first, the same darkening in
+//   the plain pipelines with no shelter read, so ground under a roof darkens too.
 // - `fog_volumes` (M6 V2): how many of a zone's local fog volumes a frame draws, the nearest, and
 //   whether each thins with height; pipeline constants every fogged pipeline takes once a frame has
 //   volumes, so a zone without them builds and draws nothing for them. 8 on the desktops, 6 on
@@ -467,7 +468,7 @@
                 grass_trail: (texels: 256, extent: 32, near_bodies: 0),
                 snow_press: (texels: 512, relief: 4),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
-                          layers: 8, noise: true, normal_maps: true, slope_side: true, broad: true, broad_slope: true, object_lights: true, object_light_cap: 4, wet: true, wet_open: false),
+                          layers: 8, noise: true, normal_maps: true, slope_side: true, broad: true, broad_slope: true, object_lights: true, object_light_cap: 4, wet: false, wet_open: true),
                 fog_volumes: (volumes: 8, falloff: true, lifts: 4),
                 rain_surfaces: (ripples: 3, streaks: true),
                 cover_surfaces: (cover: true, glints: Full),
@@ -544,7 +545,7 @@
                 grass_trail: (texels: 256, extent: 32, near_bodies: 0),
                 snow_press: (texels: 512, relief: 4),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
-                          layers: 8, noise: true, normal_maps: true, slope_side: true, broad: true, broad_slope: true, object_lights: true, object_light_cap: 4, wet: true, wet_open: false),
+                          layers: 8, noise: true, normal_maps: true, slope_side: true, broad: true, broad_slope: true, object_lights: true, object_light_cap: 4, wet: false, wet_open: true),
                 fog_volumes: (volumes: 8, falloff: true, lifts: 4),
                 rain_surfaces: (ripples: 3, streaks: true),
                 cover_surfaces: (cover: true, glints: Full),
@@ -621,7 +622,7 @@
                 grass_trail: (texels: 128, extent: 32, near_bodies: 0),
                 snow_press: (texels: 256, relief: 1),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
-                          layers: 8, noise: true, normal_maps: true, slope_side: false, broad: true, broad_slope: true, object_lights: true, object_light_cap: 4, wet: true, wet_open: false),
+                          layers: 8, noise: true, normal_maps: true, slope_side: false, broad: true, broad_slope: true, object_lights: true, object_light_cap: 4, wet: false, wet_open: true),
                 fog_volumes: (volumes: 6, falloff: true, lifts: 4),
                 rain_surfaces: (ripples: 2, streaks: true),
                 cover_surfaces: (cover: true, glints: Half),

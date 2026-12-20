@@ -166,12 +166,14 @@ pub struct TerrainSettings {
     pub object_light_cap: u32,
     /// Whether a wet frame darkens the ground where the sky reaches it (M6 W24): drawn through the covered
     /// pipelines, so only where the tier draws the weather's cover ([`crate::CoverSurfaceSettings::cover`]); a
-    /// load whose weather rains builds them with the rest (`Renderer::weathers_terrain`). Off on Mobile-Low, whose
-    /// ground darkens through [`Self::wet_open`].
+    /// load whose weather rains builds them with the rest (`Renderer::weathers_terrain`). Off on every tier since M6
+    /// W24b's step (the timed run at 2f5d48eb0 read its rise of `gpu main` against any rise), whose ground darkens
+    /// through [`Self::wet_open`].
     pub wet: bool,
     /// Whether a wet frame darkens the ground without its shelter (M6 W24), in the plain pipelines: by the same
     /// porosity and share as [`Self::wet`], but read nowhere near the shelter map, so ground under a roof or a
-    /// canopy darkens too. A pipeline constant alone, so no pipeline is added. Mobile-Low's, in place of `wet`.
+    /// canopy darkens too. A pipeline constant alone, so no pipeline is added. Every tier's, in place of `wet`
+    /// (Mobile-Low's from M6 W24, the rest's since W24b's step).
     pub wet_open: bool,
 }
 
@@ -183,7 +185,8 @@ impl Default for TerrainSettings {
     /// The desktop tiers': 16-square patches, the finest level out to five patches (80 m at 1 m), seven
     /// levels, a fifth of each range to morph over, and pages for levels 0 and 1, at most 512 of them; the look
     /// whole, eight layers with noise, normal maps, the slope rule's second sample and the broader sample;
-    /// local lights by quarter on the per-object path, four a quarter; and the rain's wet.
+    /// local lights by quarter on the per-object path, four a quarter; and the rain's covered wet, though every
+    /// tier draws the open wet ([`Self::wet_open`]) since M6 W24b's step.
     fn default() -> Self {
         Self {
             patch: 16,

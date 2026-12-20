@@ -23,12 +23,12 @@
 // draws through, so a bare frame draws as before. Bodies press trenches into its snow (M6 V8b, trench.wgsl's
 // functions) on the tiers with a press (`COVER_TRENCHES`).
 //
-// The weather's wet (M6 W24), in the same pipelines, which a wet frame draws through too on every tier but
-// Mobile-Low (`TERRAIN_WET`): under any cover, the ground darker by the frame's wetness where the sky reaches it, as
-// far as the environment's porous surfaces (TERRAIN_WET_DARKENING), pale ground soaking most (`terrain_porosity`).
-// A wet frame that lays no cover skips the cover's patches and shares, keeping the shelter's read (M6 W24b).
-// Mobile-Low takes the same darkening in every pipeline with no shelter read (`TERRAIN_WET_OPEN`), so its ground
-// under a roof darkens too. No gloss and no puddles: terrain has no highlight.
+// The weather's covered wet (M6 W24), in the same pipelines, which a wet frame drew through on a tier with it
+// (`TERRAIN_WET`, on no shipped tier since M6 W24b's step): under any cover, the ground darker by the frame's wetness
+// where the sky reaches it, as far as the environment's porous surfaces (TERRAIN_WET_DARKENING), pale ground soaking
+// most (`terrain_porosity`). A wet frame that lays no cover skips the cover's patches and shares, keeping the
+// shelter's read (M6 W24b). Every tier takes the same darkening in every pipeline with no shelter read
+// (`TERRAIN_WET_OPEN`), so its ground under a roof darkens too. No gloss and no puddles: terrain has no highlight.
 //
 // Holes: the quarters over a hole draw through an alpha-tested variant of each pipeline (`TerrainPipelines::holes`),
 // discarding where the field's hole bit is set (`terrain_hole`), and every other quarter through the plain ones,
@@ -42,9 +42,9 @@ override TERRAIN_SIDE: bool = true;
 // The weather's cover and its glints (M6 V5): set in the covered pipelines alone.
 override COVER_SURFACES: bool = false;
 override COVER_GLINTS: bool = false;
-// The rain's wet on the ground (M6 W24), read in the covered pipelines alone.
+// The rain's covered wet on the ground (M6 W24), read in the covered pipelines alone; on no tier since M6 W24b.
 override TERRAIN_WET: bool = true;
-// The rain's wet without the shelter (M6 W24, `TerrainSettings::wet_open`): Mobile-Low's, in every pipeline.
+// The rain's wet without the shelter (M6 W24, `TerrainSettings::wet_open`): every tier's, in every pipeline.
 override TERRAIN_WET_OPEN: bool = false;
 override TERRAIN_BROAD: bool = true;
 // The slope rule reads the ground's broad slope (M6 W21, `TerrainSettings::broad_slope`), or each vertex's own normal.
@@ -606,7 +606,7 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
     let v = to_camera / max(distance, 1e-6);
     let look = terrain_draw.look;
     var ground = terrain_ground(in.world_position, geometric, in.slope, position_dx, position_dy);
-    // The rain's wet with no shelter read (M6 W24, Mobile-Low's): ground under a roof darkens too.
+    // The rain's wet with no shelter read (M6 W24, every tier's): ground under a roof darkens too.
     if TERRAIN_WET_OPEN {
         ground.albedo *= 1.0 - TERRAIN_WET_DARKENING * terrain_porosity(ground.albedo) * saturate(frame.weather.x);
     }

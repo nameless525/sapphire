@@ -2356,6 +2356,8 @@ mod tests {
                     grass_ring: if id == TierId::DesktopHigh { 60 } else { 45 },
                     ..FieldSettings::default()
                 },
+                // The rain's wet without shelter in the plain pipelines, not the covered wet (M6 W24b's step).
+                terrain: TerrainSettings { wet: false, wet_open: true, ..TerrainSettings::default() },
                 ..RenderSettings::default()
             };
             assert_eq!(tier.render_settings(), expected, "{id}");

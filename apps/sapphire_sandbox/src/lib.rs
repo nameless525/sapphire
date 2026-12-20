@@ -816,8 +816,9 @@
 //!   M6 W13e's step. The `terrain-object-lights` and `terrain-object-lights-cap` probes' arms.
 //! - `--terrain-wet on|off`: whether a wet frame darkens terrain where the sky reaches it (M6 W24, `on`), drawing it
 //!   through its covered pipelines, or the ground stays dry in the rain and draws through its bare ones (`off`, as
-//!   before W24). Unset, the tier's: on but on Mobile-Low, whose ground darkens in the plain pipelines with no
-//!   shelter read, which either value clears. The `terrain-wet` probe's two arms.
+//!   before W24). Unset, the tier's: since M6 W24b's step every tier's ground darkens in the plain pipelines with no
+//!   shelter read (`TerrainSettings::wet_open`, Mobile-Low's from W24), which either value clears. The `terrain-wet`
+//!   probe's arms: the tier's (`on`) and `off`.
 //! - `--tree-proxies on|off|<metres>`: whether a field tree whose mesh carries a canopy proxy (M6 G3) casts it in
 //!   the cascades in its leaves' place (`on`), or casts its cards (`off`). Unset, the tier's: on. The `tree-proxies`
 //!   probe's three arms. A number is on, casting the proxies only into the cascades whose slice of the view begins

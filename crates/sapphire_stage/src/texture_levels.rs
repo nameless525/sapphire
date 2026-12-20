@@ -43,6 +43,12 @@
 //! - **Raise promptly, lower lazily.** The top held follows a finer need at once; it follows a coarser one
 //!   only once the need, less a further [`LOWER_SLACK`] of a level, has stayed coarser for [`LOWER_AFTER`]
 //!   estimates, and then to the finest of them. A camera resting on a level's threshold changes nothing.
+//! - **Kept while the pool has room** (M6 J4c, [`TextureLowers::Pool`], the default). A top held that follows
+//!   a coarser need doesn't lower the texture: it keeps the levels above (a fight's camera turns back to what it
+//!   left a few seconds later, and raising them again slowed every pass of the frame on Metal). They go back
+//!   only once the plan would hold more than the pool less a [`KEEP_FREE`]th, the coldest first, in the pool's
+//!   order below, never under the top held; and a texture whose kept levels went back keeps none until its
+//!   need turns finer again. [`TextureLowers::Lazy`], the bench's arm, lowers on the schedule alone, as M5 did.
 //! - **The pool is hard.** What the textures hold, tails and levels, on the GPU and on their way, never
 //!   passes the pool ([`TextureStreaming::pool`]). Where the tops held would, the streamer plans coarser
 //!   ones, a level at a time, lowering first what's wanted least: a texture the views stopped reading, the
@@ -63,9 +69,12 @@
 //!   textures and the tier's raise budget in bytes ([`TextureStreaming::raise`], within the server's upload
 //!   budget), the widest gap between top and need first, then the nearest; one held whole goes first and at
 //!   a high priority, outside the count. It raises within the same budget (the renderer's
-//!   [`Renderer::set_mip_budget`]) and lowers at most [`MAX_LOWERS`] textures, the greatest rank first; a
-//!   level starts only if it fits the pool beside what the textures hold once the frame's lowers are done,
-//!   so lowers that wait their turn never take the pool past its bound.
+//!   [`Renderer::set_mip_budget`]) and lowers at most [`MAX_LOWERS`] textures, the greatest rank first, or
+//!   [`LAZY_LOWERS`] while nothing waits on them (M6 J4c: the pool's plan holds no texture under its target, the
+//!   textures hold no more than the room, no start waited for room at the last plan, no memory warning's drain is
+//!   under way, no zone arrives and no capture finishes), so no frame lowers in bulk; a level starts only if it
+//!   fits the pool beside what the textures hold once the frame's lowers are done, so lowers that wait their turn
+//!   never take the pool past its bound.
 //! - **What it costs** is the streamer's work and the renderer's estimate, which the stage asks for at the
 //!   top of its loading ([`Renderer::estimate_texture_coverage`]): both are timed
 //!   ([`TextureStreamingStats::time`], [`TextureStreamingStats::coverage_time`]), against spec §3.2's
@@ -140,6 +149,14 @@ pub(crate) const MAX_STARTS: usize = 16;
 /// so a frame's lowers stay near 0.1 ms, and the 300 a jump into a full pool asks for take ten frames. The
 /// rest wait their turn, the most wanted lowered first, and what the pool can't hold yet doesn't start.
 pub(crate) const MAX_LOWERS: usize = 32;
+
+/// Textures a frame may lower, at most, while nothing waits on the lowers ([`TextureLowers::Pool`], M6 J4c): levels
+/// kept past their need go back a few at a time, so no frame lowers in bulk; [`MAX_LOWERS`] while the pool binds.
+pub(crate) const LAZY_LOWERS: usize = 8;
+
+/// The share of the pool the plan keeps free of levels kept past their need ([`TextureLowers::Pool`], M6 J4c): a
+/// fifth, the room what the views turn to next starts its levels in while the lowers that make more go a few a frame.
+pub(crate) const KEEP_FREE: u64 = 5;
 
 /// Levels a texture can have above its smallest, for [`Wanted::lowered_at`]: a side of 32,768 texels.
 const MAX_LEVELS: usize = 16;
@@ -219,6 +236,23 @@ pub struct TextureStreaming {
     /// Bytes of levels a frame may write raising textures, and start loading: the tier's
     /// `texture_raise_kib`. The first raise of a frame goes whatever its size.
     pub raise: u64,
+}
+
+/// When the streamer lowers a texture whose views read it more coarsely than its top held
+/// ([`crate::Content::set_texture_lowers`], M6 J4c); it outlasts a renderer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextureLowers {
+    /// M5's rule, kept as the bench's arm: the top held follows the coarser need once it has stayed coarser for
+    /// [`LOWER_AFTER`] estimates, room or no room, at most [`MAX_LOWERS`] textures a frame.
+    Lazy,
+    /// For the pool: the top held still follows the coarser need after [`LOWER_AFTER`] estimates, but the levels
+    /// above it are kept while the pool has room. Only once the plan would hold more than the pool less a
+    /// [`KEEP_FREE`]th does it lower them, the coldest first (the pool's order: unseen longest, then widest
+    /// surplus), and those it lowers are let go for good; at most [`LAZY_LOWERS`] textures a frame, unless the pool
+    /// binds, the textures hold more than its room, a start waited for room, a memory warning's drain is under way
+    /// ([`crate::Content::memory_warning`], until no lower waits), a zone arrives or a capture finishes.
+    #[default]
+    Pool,
 }
 
 /// What the streamer did last frame and holds (rule R9), from [`crate::Content::texture_streaming_stats`].
@@ -430,6 +464,14 @@ pub(crate) struct TextureLevels {
     /// Textures whose raise in flight must be dropped, at the next [`Self::follow`]: their staged levels were let go
     /// of where no renderer was at hand.
     cancels: Vec<AssetId>,
+    /// When a texture's levels go back (M6 J4c); it outlasts a renderer.
+    lowers: TextureLowers,
+    /// The next plan's lowers go at [`MAX_LOWERS`] a frame, not [`LAZY_LOWERS`] (M6 J4c): the last plan held a start
+    /// back for want of the pool's room.
+    hurry: bool,
+    /// A memory warning let the kept levels go ([`Self::drop_kept`]): lowers go at [`MAX_LOWERS`] a frame until none
+    /// waits (M6 J4c).
+    draining: bool,
 }
 
 /// One texture's levels.
@@ -468,6 +510,10 @@ struct Wanted {
     /// Its top on the GPU after the walk's last visit: what the count reads for its debt while a raise is staged,
     /// since the player sees the level only once it lands (M6 J4).
     on_gpu: u32,
+    /// The finest top it held before its target followed a coarser need, while that's finer than the target: the
+    /// levels it keeps while the pool has room ([`TextureLowers::Pool`], M6 J4c), and the plan's start. Never while
+    /// the pool's plan holds it under its target, held whole, asked for a top or bound by no material.
+    kept: Option<u32>,
 }
 
 /// A texture's bytes from each top to its tail's end ([`bytes_from`] for every top), summed once for the shape
@@ -710,6 +756,7 @@ impl TextureLevels {
             asked: self.asked.clone(),
             streaming: self.streaming,
             staging: self.staging,
+            lowers: self.lowers,
             ..Self::default()
         }
     }
@@ -717,6 +764,22 @@ impl TextureLevels {
     /// Stages raises off the frame's thread, or writes them on it (M6 J4's arm). A raise in flight still lands.
     pub(crate) fn set_raise_staging(&mut self, staging: RaiseStaging) {
         self.staging = staging;
+    }
+
+    /// Keeps levels while the pool has room, or lowers them on M5's schedule (M6 J4c's arm). Levels kept go back
+    /// at the next plans under [`TextureLowers::Lazy`].
+    pub(crate) fn set_lowers(&mut self, lowers: TextureLowers) {
+        self.lowers = lowers;
+    }
+
+    /// Lets every kept level go (M6 J4c), the answer to a memory warning: the next plan lowers each texture to its
+    /// top held, at [`MAX_LOWERS`] a frame, and a texture keeps nothing more until its need turns finer again.
+    pub(crate) fn drop_kept(&mut self) {
+        let mut dropped = false;
+        for wanted in self.textures.values_mut() {
+            dropped |= wanted.kept.take().is_some();
+        }
+        self.draining |= dropped;
     }
 
     /// A material on the renderer binds `texture`, in a slot that never streams if `whole`.
@@ -952,7 +1015,7 @@ impl TextureLevels {
                 } else {
                     server.budgets().upload_per_frame.min(raise_budget(streaming, arriving))
                 };
-                self.choose(textures, renderer, server, streaming, start_bytes)
+                self.choose(textures, renderer, server, streaming, start_bytes, unlimited || arriving)
             }
             None => 0,
         };
@@ -1069,18 +1132,20 @@ impl TextureLevels {
         server: &AssetServer,
         streaming: TextureStreaming,
         start_bytes: u64,
+        rush: bool,
     ) -> u32 {
         let shape = |id: AssetId| textures.get(&id).map(|held| Shape::of(&held.object));
         let in_use = server.in_use(AssetKind::Texture);
-        self.plan(shape, renderer.texture_coverage(), streaming, start_bytes, in_use)
+        self.plan(shape, renderer.texture_coverage(), streaming, start_bytes, in_use, rush)
     }
 
     /// Each texture's need from `coverage`, the top held by hysteresis, the plan within `streaming`'s pool (with
     /// what the pool lowered last frame), and which textures may start loading levels, within `start_bytes`.
     /// `shape` says what each texture on the renderer is, and `in_use` what the asset server's textures' pool
     /// holds now ([`AssetServer::in_use`]), the one count of it: what of that this doesn't hold (tails still
-    /// loading, levels let go of that the server can't unload yet) takes the pool's room first. Returns how many
-    /// textures may start.
+    /// loading, levels let go of that the server can't unload yet) takes the pool's room first. With `rush` (a zone
+    /// arriving, or a capture's unbudgeted finishing) lowers go at [`MAX_LOWERS`] a frame whatever the pool holds.
+    /// Returns how many textures may start.
     fn plan(
         &mut self,
         shape: impl Fn(AssetId) -> Option<Shape>,
@@ -1088,6 +1153,7 @@ impl TextureLevels {
         streaming: TextureStreaming,
         start_bytes: u64,
         in_use: u64,
+        rush: bool,
     ) -> u32 {
         let fresh = coverage.frame != self.seen;
         self.seen = coverage.frame;
@@ -1095,6 +1161,7 @@ impl TextureLevels {
         let (mut total, mut tails, mut wanted_bytes, mut counted) = (0, 0, 0, 0);
         self.order.clear();
         let mut pool_kept = false;
+        let lowers = self.lowers;
         let Self { textures, asked, .. } = self;
         for (&id, wanted) in textures.iter_mut() {
             // A raise in flight plans as landed (M6 J4), as `follow` holds it.
@@ -1111,6 +1178,7 @@ impl TextureLevels {
             counted += wanted.bytes.from(lowest);
             let choice = &mut wanted.choice;
             (choice.start, choice.lower) = (None, false);
+            let before = choice.target;
             if wanted.users == 0 {
                 (choice.need, choice.target, choice.coarser) = (above, Some(above), 0);
             } else if let Some(&top) = asked.get(&id) {
@@ -1129,14 +1197,30 @@ impl TextureLevels {
                 choice.need = above;
             }
             let choice = &mut wanted.choice;
+            // What it keeps for the pool (M6 J4c): the top it held before its target followed a coarser need, while
+            // that's finer than the target, and only the levels it has: keeping never asks for one. A texture
+            // streamed alone keeps levels, and not one the pool's plan holds under its target, which tries its
+            // target, not its kept top, as its memory lapses.
+            let keeps = lowers == TextureLowers::Pool
+                && wanted.users > 0
+                && !asked.contains_key(&id)
+                && !held_whole
+                && choice.pool.is_none();
+            let kept = match choice.target {
+                Some(target) if keeps => wanted.kept.or(before).filter(|&kept| kept < target),
+                _ => None,
+            };
             // One the pool lowered keeps last frame's plan until it may rise (below), or until it tries its
             // target again. One held whole doesn't: it goes last, so every frame's plan lowers each streamed
-            // texture first, and a plan it kept would hold it down in their place.
+            // texture first, and a plan it kept would hold it down in their place. One keeping levels plans its
+            // kept top.
             let base = choice.base(above, floor);
+            wanted.kept =
+                kept.map(|kept| kept.max(texture.top).max(floor).min(above)).filter(|&kept| kept < base);
             pool_kept |= choice.pool.is_some();
             choice.planned = match choice.pool {
                 Some(pool) if pool.estimates < LOWER_AFTER && !held_whole => pool.planned.clamp(base, above),
-                _ => base,
+                _ => wanted.kept.unwrap_or(base),
             };
             total += wanted.bytes.from(choice.planned);
             tails += wanted.bytes.from(above);
@@ -1160,9 +1244,39 @@ impl TextureLevels {
             }
             self.stats.tails_over_pool = self.stats.tails_over_pool.saturating_add(1);
         }
+        // Past the high-water mark, a [`KEEP_FREE`]th of the pool under its room (M6 J4c): the levels kept go back, a
+        // level at a time, the coldest first (the pool's order: unseen longest, then the widest surplus), each no
+        // further than its target, so it costs nothing on screen. What it lowers it lets go of for good.
+        let high = room.saturating_sub(streaming.pool / KEEP_FREE);
+        if lowers == TextureLowers::Pool && total > high {
+            self.order.clear();
+            for (&id, wanted) in &self.textures {
+                if let Some(texture) = wanted.shape
+                    && wanted.kept.is_some()
+                {
+                    self.order.push((rank(&texture, &wanted.choice, wanted.held_whole()), id));
+                }
+            }
+            let mut heap = std::collections::BinaryHeap::from(std::mem::take(&mut self.order));
+            while total > high
+                && let Some((_, id)) = heap.pop()
+            {
+                let Some(wanted) = self.textures.get_mut(&id) else { continue };
+                let Some(texture) = wanted.shape else { continue };
+                let base = wanted.choice.base(texture.above, wanted.floor(texture.above));
+                total -= texture.whole.level_byte_len(wanted.choice.planned);
+                wanted.choice.planned += 1;
+                wanted.kept = (wanted.choice.planned < base).then_some(wanted.choice.planned);
+                if wanted.kept.is_some() {
+                    heap.push((rank(&texture, &wanted.choice, wanted.held_whole()), id));
+                }
+            }
+            self.order = heap.into_vec();
+        }
         // Over the pool: lower plans a level at a time, the greatest rank first.
         let over = total > room;
         if over {
+            self.order.clear();
             for (&id, wanted) in &self.textures {
                 let Some(texture) = wanted.shape else { continue };
                 if wanted.choice.planned < texture.above {
@@ -1176,6 +1290,8 @@ impl TextureLevels {
                 let Some(wanted) = self.textures.get_mut(&id) else { continue };
                 let Some(texture) = wanted.shape else { continue };
                 let held_whole = wanted.held_whole();
+                // Past the high-water mark every level kept went first, so none is left here to keep.
+                wanted.kept = None;
                 let choice = &mut wanted.choice;
                 total -= texture.whole.level_byte_len(choice.planned);
                 choice.planned += 1;
@@ -1228,8 +1344,11 @@ impl TextureLevels {
                 PoolLowered { planned: choice.planned, estimates }
             });
         }
-        // Which textures lower this frame: the greatest rank first, at most `MAX_LOWERS`. `held` is what the
-        // textures hold, on the GPU and on their way, once those lowers are done.
+        // Which textures lower this frame: the greatest rank first, at most `MAX_LOWERS`, or `LAZY_LOWERS` while
+        // nothing waits on them (M6 J4c: the pool's plan holds no texture under its target, the textures hold no
+        // more than the room, no start waited for room last frame, no memory warning's drain is under way, no zone
+        // arrives and no capture finishes). `held` is what the textures hold, on the GPU and on their way, once
+        // those lowers are done.
         self.order.clear();
         let mut held = 0;
         for (&id, wanted) in &self.textures {
@@ -1240,9 +1359,16 @@ impl TextureLevels {
                 self.order.push((rank(&texture, &wanted.choice, wanted.held_whole()), id));
             }
         }
+        let hurry = std::mem::take(&mut self.hurry);
+        let most = match lowers {
+            TextureLowers::Pool if !(pool_planned || held > room || hurry || self.draining || rush) => {
+                LAZY_LOWERS
+            }
+            _ => MAX_LOWERS,
+        };
         self.order.sort_unstable_by(|a, b| b.cmp(a));
-        let lowers = self.order.len().min(MAX_LOWERS);
-        for &(_, id) in &self.order[..lowers] {
+        let lowering = self.order.len().min(most);
+        for &(_, id) in &self.order[..lowering] {
             let Some(wanted) = self.textures.get_mut(&id) else { continue };
             let Some(texture) = wanted.shape else { continue };
             let top = texture.top;
@@ -1255,7 +1381,9 @@ impl TextureLevels {
             held -= wanted.bytes.from(lowest) - wanted.bytes.from(wanted.choice.planned) - loading;
             wanted.choice.lower = true;
         }
-        self.stats.lowers_waiting = (self.order.len() - lowers) as u32;
+        self.stats.lowers_waiting = (self.order.len() - lowering) as u32;
+        // A memory warning's drain is done once no lower waits past this frame's.
+        self.draining &= self.order.len() > lowering;
         // Which textures start loading levels: those held whole first, then the widest gap, then the nearest;
         // each only if its levels fit the pool beside what's held.
         self.order.clear();
@@ -1288,6 +1416,7 @@ impl TextureLevels {
                 continue;
             }
             if held + rank.bytes > room {
+                self.hurry = true;
                 continue;
             }
             if !urgent {

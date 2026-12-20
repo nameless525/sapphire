@@ -150,7 +150,7 @@ impl Pair {
         let tops = self.tops;
         let shape =
             |id: AssetId| Some(Shape { whole: whole(), top: tops[usize::from(id == B)], above: ABOVE });
-        self.levels.plan(shape, coverage, self.streaming, u64::MAX, 0);
+        self.levels.plan(shape, coverage, self.streaming, u64::MAX, 0, false);
         for (top, id) in self.tops.iter_mut().zip([A, B]) {
             let choice = self.levels.textures[&id].choice;
             if (choice.lower && *top < choice.planned) || (choice.start.is_some() && choice.planned < *top) {
@@ -227,7 +227,7 @@ fn a_streamed_texture_never_rises_past_one_held_whole_the_pool_lowered() {
         let coverage = TextureCoverageFrame { frame, textures: &reads[..if frame == 1 { 1 } else { 2 }] };
         let now = tops;
         let shape = |id: AssetId| Some(Shape { whole, top: now[usize::from(id == B)], above: ABOVE });
-        levels.plan(shape, coverage, streaming, u64::MAX, 0);
+        levels.plan(shape, coverage, streaming, u64::MAX, 0, false);
         for (top, id) in tops.iter_mut().zip([A, B]) {
             let choice = levels.textures[&id].choice;
             if (choice.lower && *top < choice.planned) || (choice.start.is_some() && choice.planned < *top) {
@@ -277,7 +277,7 @@ fn an_update_with_no_estimate_opens_no_wait() {
     // No frame recorded yet: the estimate's frame is the one already seen.
     let coverage = TextureCoverageFrame { frame: 0, textures: &[] };
     let streaming = TextureStreaming { pool: u64::MAX, raise: u64::MAX };
-    levels.plan(shape, coverage, streaming, u64::MAX, 0);
+    levels.plan(shape, coverage, streaming, u64::MAX, 0, false);
     let choice = &mut levels.textures.get_mut(&A).expect("bound").choice;
     assert_eq!(choice.need, ABOVE, "unread, it needs its tail");
     let (need, pool_held) = (choice.need, choice.planned > choice.need);
@@ -301,7 +301,7 @@ fn a_level_starts_only_with_room_beside_everything_the_server_holds() {
         let coverage = TextureCoverageFrame { frame: 1, textures: &reads };
         let streaming = TextureStreaming { pool, raise: u64::MAX };
         // The server holds A's tail, as the streamer counts it, and `outside` it doesn't.
-        levels.plan(shape, coverage, streaming, u64::MAX, bytes_from(&whole, ABOVE) + outside);
+        levels.plan(shape, coverage, streaming, u64::MAX, bytes_from(&whole, ABOVE) + outside, false);
         (levels.textures[&A].choice.start.is_some(), levels.stats.tails_over_pool)
     };
     let pool = bytes_from(&whole, 0);
@@ -324,7 +324,7 @@ fn an_arrival_waits_for_the_first_views_textures_at_their_plan() {
     let reads = [read(A, 0.2)];
     let coverage = TextureCoverageFrame { frame: 1, textures: &reads };
     let at = |top| move |_| Some(Shape { whole, top, above: ABOVE });
-    levels.plan(at(ABOVE), coverage, streaming, u64::MAX, 0);
+    levels.plan(at(ABOVE), coverage, streaming, u64::MAX, 0, false);
     assert_eq!(levels.textures[&A].choice.planned, 0, "the view reads A whole");
     assert!(!levels.at_plan(at(ABOVE)), "at its tail, A is short of its plan: the wipe holds");
     assert!(!levels.at_plan(at(1)), "a level short still holds it");
@@ -411,10 +411,17 @@ fn a_benchs_arrival_ends_once_the_first_views_textures_are_at_their_plan() {
     levels.set_streaming(Some(streaming));
     levels.open_as_arrival();
     let at = |top| move |_| Some(Shape { whole, top, above: ABOVE });
-    levels.plan(at(ABOVE), TextureCoverageFrame { frame: 0, textures: &[] }, streaming, u64::MAX, 0);
+    levels.plan(at(ABOVE), TextureCoverageFrame { frame: 0, textures: &[] }, streaming, u64::MAX, 0, false);
     assert!(!levels.at_plan(at(ABOVE)), "not read yet: not at its plan");
     let reads = [read(A, 0.2)];
-    levels.plan(at(ABOVE), TextureCoverageFrame { frame: 1, textures: &reads }, streaming, u64::MAX, 0);
+    levels.plan(
+        at(ABOVE),
+        TextureCoverageFrame { frame: 1, textures: &reads },
+        streaming,
+        u64::MAX,
+        0,
+        false,
+    );
     assert!(levels.opening() && levels.at_plan(at(0)));
     levels.end_arrival();
     assert!(!levels.opening());
@@ -431,10 +438,10 @@ fn a_texture_no_view_reads_is_at_its_plan_once_the_views_are_estimated() {
     let streaming = TextureStreaming { pool: u64::MAX, raise: 4 << 20 };
     levels.set_streaming(Some(streaming));
     let at = |top| move |_| Some(Shape { whole, top, above: ABOVE });
-    levels.plan(at(ABOVE), TextureCoverageFrame { frame: 0, textures: &[] }, streaming, u64::MAX, 0);
+    levels.plan(at(ABOVE), TextureCoverageFrame { frame: 0, textures: &[] }, streaming, u64::MAX, 0, false);
     assert!(!levels.at_plan(at(ABOVE)), "not estimated yet: not at its plan");
     for frame in 1..=3 {
-        levels.plan(at(ABOVE), TextureCoverageFrame { frame, textures: &[] }, streaming, u64::MAX, 0);
+        levels.plan(at(ABOVE), TextureCoverageFrame { frame, textures: &[] }, streaming, u64::MAX, 0, false);
         assert!(
             levels.at_plan(at(ABOVE)),
             "estimated at frame {frame} and read by no view: at its tail's plan"
@@ -457,7 +464,7 @@ fn an_arrival_holds_its_wipe_no_longer_than_its_bound() {
     let reads = [read(A, 0.2)];
     // An update after the estimate of `frame`.
     let update = |levels: &mut TextureLevels, frame: u64, arriving: bool, top: u32| {
-        levels.plan(at(top), TextureCoverageFrame { frame, textures: &reads }, streaming, u64::MAX, 0);
+        levels.plan(at(top), TextureCoverageFrame { frame, textures: &reads }, streaming, u64::MAX, 0, false);
         levels.step_arrival(arriving, at(top));
     };
     // Its levels never come: a fault, which the bound lets go.
@@ -653,11 +660,13 @@ fn the_finest_level_held_is_the_least_first_key() {
 /// wandering and some unread, one let go of and bound again, the pool ample, binding and tight in turn, and every
 /// third update with no fresh estimate. Every choice of every texture after every plan, with what it returned
 /// and the lowers left waiting, hashes to what the plan made of the same walk before it skipped its passes and
-/// lookups (bff650dcc): the cuts moved no decision.
+/// lookups (bff650dcc): the cuts moved no decision. On M5's lowers ([`TextureLowers::Lazy`], M6 J4c's arm), which
+/// are the walk's.
 #[test]
 fn a_recorded_walk_plans_what_it_did_before_the_cuts() {
     let ids: Vec<AssetId> = (1..=12u8).map(|byte| AssetId::from_bytes([byte; 16])).collect();
     let mut levels = TextureLevels::default();
+    levels.set_lowers(TextureLowers::Lazy);
     for (index, &id) in ids.iter().enumerate() {
         levels.bind(id, index % 5 == 0);
     }
@@ -702,7 +711,7 @@ fn a_recorded_walk_plans_what_it_did_before_the_cuts() {
                 above: ABOVE,
             })
         };
-        let starts = levels.plan(shape, coverage, streaming, u64::MAX, 0);
+        let starts = levels.plan(shape, coverage, streaming, u64::MAX, 0, false);
         let stats = &levels.stats;
         fold(format!(
             "{update} {starts} {} {} {} {} {}",
@@ -807,7 +816,7 @@ impl Walker {
         let ids = &self.ids;
         let index = |id: AssetId| ids.iter().position(|&each| each == id);
         let shape = |id: AssetId| index(id).map(|at| Shape { whole: whole(), top: now[at], above: ABOVE });
-        levels.plan(shape, coverage, streaming, u64::MAX, 0);
+        levels.plan(shape, coverage, streaming, u64::MAX, 0, false);
         let TextureLevels { textures, asked, stats, .. } = levels;
         let (land_after, landing, in_steps, come) =
             (self.land_after, &mut self.landing, self.in_steps, &mut self.come);
@@ -955,4 +964,199 @@ fn a_raise_held_staged_plans_as_the_frames_raise() {
     let [_, worker] = &walkers;
     assert!(worker.drops > 0, "a raise in flight was dropped under a lower");
     assert!(worker.restages > 0, "a raise was staged again with levels come while it wrote");
+}
+
+/// What a scripted fight's frame did to `walker`'s textures, by index: those it lowered, those that rose, and the
+/// bytes they hold.
+fn stepped(walker: &mut Walker, coverage: TextureCoverageFrame<'_>) -> (Vec<usize>, Vec<usize>, u64) {
+    let before = walker.tops.clone();
+    walker.update(coverage);
+    let lowered = (0..before.len()).filter(|&at| walker.tops[at] > before[at]).collect();
+    let rose = (0..before.len()).filter(|&at| walker.tops[at] < before[at]).collect();
+    (lowered, rose, walker.tops.iter().map(|&top| bytes_from(&whole(), top)).sum())
+}
+
+/// A scripted fight's streamer over 36 textures ([`Walker`], its rises and lowers at once), in a pool of 31 whole
+/// textures, its high-water mark at 24.8: an opening view reads the first twelve whole, then the camera turns to
+/// the next twelve while the first twelve leave the views one an update, texture 0 first, so each has been unseen
+/// a different time; the last twelve wait off screen. Returns it after the turn, and the last estimate's frame.
+fn after_the_turn(lowers: TextureLowers) -> (Walker, u64, [usize; 2]) {
+    let ids: Vec<AssetId> = (1..=36u8).map(|byte| AssetId::from_bytes([byte; 16])).collect();
+    let mut walker =
+        Walker::new(&ids, TextureStreaming { pool: 31 * bytes_from(&whole(), 0), raise: u64::MAX });
+    walker.levels.set_lowers(lowers);
+    for &id in &ids {
+        walker.levels.bind(id, false);
+    }
+    let (mut frame, mut lowered, mut rose) = (0, 0, 0);
+    for update in 0..30 + 3 * LOWER_AFTER as usize {
+        frame += 1;
+        let read = seen(&ids, |at| {
+            if update < 30 { at < 12 } else { (12..24).contains(&at) || at > update - 30 && at < 12 }
+        });
+        let (down, up, _) = stepped(&mut walker, TextureCoverageFrame { frame, textures: &read });
+        (lowered, rose) = (lowered + down.len(), rose + up.len());
+    }
+    (walker, frame, [lowered, rose])
+}
+
+/// What an estimate reads of `ids`: those `seen` says, whole, in ID order as the estimate lists them.
+fn seen(ids: &[AssetId], seen: impl Fn(usize) -> bool) -> Vec<TextureCoverage> {
+    (0..ids.len()).filter(|&at| seen(at)).map(|at| read(ids[at], 0.2)).collect()
+}
+
+/// Lowers only for the pool (M6 J4c), through a fight's requests as `fight-ships` makes them ([`after_the_turn`]),
+/// then twelve more textures coming into view at once, then the pool cut until it binds.
+///
+/// - With room, no level goes back: the turn's twelve lowers on M5's schedule ([`TextureLowers::Lazy`], 90
+///   estimates after each left the views) are none on the pool's.
+/// - Past the high-water mark (the twelve new ones' needs take the plan there), the kept levels go back, the
+///   coldest first (the texture unseen longest wholly before the next), no texture the views read is lowered, and
+///   no frame lowers more than [`LAZY_LOWERS`] textures while the pool doesn't bind; and the new ones start on the
+///   frame they come into view, as on M5's schedule, since the mark keeps a fifth of the pool free.
+/// - Once the pool binds, lowers go at up to [`MAX_LOWERS`] a frame, and the pool is held at every frame.
+#[test]
+fn levels_go_back_only_for_the_pool_the_coldest_first_and_a_few_a_frame() {
+    let whole_bytes = bytes_from(&whole(), 0);
+    let (mut pool, mut frame, [lowered, _]) = after_the_turn(TextureLowers::Pool);
+    let (mut lazy, _, [lazy_lowered, _]) = after_the_turn(TextureLowers::Lazy);
+    assert_eq!(lazy_lowered, 12, "M5's schedule lowers each texture the turn left");
+    assert_eq!(lowered, 0, "with room, the pool's lowers nothing");
+    assert!(pool.tops[..24].iter().all(|&top| top == 0), "every texture read is kept whole: {:?}", pool.tops);
+    assert!(lazy.tops[..12].iter().all(|&top| top == ABOVE), "M5's let the turn's go: {:?}", lazy.tops);
+
+    // Twelve more come into view: their needs take the plan past the mark, under the room.
+    let ids = pool.ids.clone();
+    let now = seen(&ids, |at| at >= 12);
+    let mut order = Vec::new();
+    let mut started = [None; 2];
+    for update in 0..20 {
+        frame += 1;
+        let coverage = TextureCoverageFrame { frame, textures: &now };
+        let (lowered, rose, held) = stepped(&mut pool, coverage);
+        assert!(
+            lowered.len() <= LAZY_LOWERS,
+            "update {update}: {} lowered at once: {lowered:?}",
+            lowered.len()
+        );
+        assert!(
+            lowered.iter().all(|&at| at < 12),
+            "update {update}: a texture the views read went: {lowered:?}"
+        );
+        assert!(held <= pool.levels.streaming.unwrap().pool, "update {update}: the pool holds {held}");
+        order.extend(lowered);
+        let (_, lazy_rose, _) = stepped(&mut lazy, coverage);
+        for (start, rose) in started.iter_mut().zip([&rose, &lazy_rose]) {
+            if start.is_none() && rose.iter().any(|&at| at >= 24) {
+                *start = Some(update);
+            }
+        }
+    }
+    assert_eq!(started, [Some(0), Some(0)], "the new ones start on the frame they're read, on both");
+    assert!(pool.tops[24..].iter().all(|&top| top == 0) && lazy.tops[24..].iter().all(|&top| top == 0));
+    // Over the mark by 11.2 whole textures: eleven let go to their tails and the twelfth in part, the coldest first,
+    // eight a frame.
+    assert_eq!(order, (0..12).collect::<Vec<_>>(), "the coldest first, eight a frame");
+    assert!(pool.tops[..11].iter().all(|&top| top == ABOVE), "{:?}", pool.tops);
+    assert!((1..ABOVE).contains(&pool.tops[11]), "the twelfth keeps what fits: {:?}", pool.tops);
+    let planned: u64 =
+        pool.levels.textures.values().map(|wanted| wanted.bytes.from(wanted.choice.planned)).sum();
+    assert!(planned * 5 <= 124 * whole_bytes, "the plan is under the mark: {planned}");
+
+    // The pool binds: room for four textures whole, the twenty-four read whole want more. The lowers go at once,
+    // past the lazy cap, and the pool holds.
+    pool.levels.set_streaming(Some(TextureStreaming { pool: 4 * whole_bytes, raise: u64::MAX }));
+    let (lowered, _, held) = stepped(&mut pool, TextureCoverageFrame { frame: frame + 1, textures: &now });
+    assert!(
+        (LAZY_LOWERS + 1..=MAX_LOWERS).contains(&lowered.len()),
+        "a binding pool lowers past the lazy cap: {lowered:?}"
+    );
+    assert!(held <= 4 * whole_bytes, "the pool holds {held}");
+}
+
+/// What waits on the lowers takes them past [`LAZY_LOWERS`] to [`MAX_LOWERS`] a frame (M6 J4c). After
+/// [`after_the_turn`], the last twelve coming into view take the plan past the mark by the twelve kept textures, with
+/// room for their starts: a frame lowers eight of them, but all twelve where a start waited for the pool's room at the
+/// last plan, or a zone arrives or a capture finishes (`rush`). With the pool cut under what the textures hold, the
+/// nine the mark asks go at once; and a memory warning ([`TextureLevels::drop_kept`]) lets all twelve go at once, with
+/// room to keep them, and keeps them from being kept again.
+#[test]
+fn what_waits_on_the_lowers_takes_them_to_the_full_cap() {
+    let whole_bytes = bytes_from(&whole(), 0);
+    // One plan after the turn, in a pool of `pool` whole textures, the last twelve in view or not; the textures it
+    // lowers.
+    let lowers = |pool: u64, in_view: bool, rush: bool, set: &dyn Fn(&mut TextureLevels)| {
+        let (mut walker, frame, _) = after_the_turn(TextureLowers::Pool);
+        set(&mut walker.levels);
+        let streaming = TextureStreaming { pool: pool * whole_bytes, raise: u64::MAX };
+        let now = walker.tops.clone();
+        let read = seen(&walker.ids, |at| at >= 12 && (in_view || at < 24));
+        let ids = walker.ids.clone();
+        let shape = |id: AssetId| {
+            ids.iter().position(|&each| each == id).map(|at| Shape {
+                whole: whole(),
+                top: now[at],
+                above: ABOVE,
+            })
+        };
+        let coverage = TextureCoverageFrame { frame: frame + 1, textures: &read };
+        walker.levels.plan(shape, coverage, streaming, u64::MAX, 0, rush);
+        walker.levels.textures.values().filter(|wanted| wanted.choice.lower).count()
+    };
+    assert_eq!(lowers(31, true, false, &|_| {}), LAZY_LOWERS, "nothing waits: eight");
+    assert_eq!(lowers(31, true, true, &|_| {}), 12, "an arrival or a capture's finishing");
+    assert_eq!(lowers(31, true, false, &|levels| levels.hurry = true), 12, "a start that waited for room");
+    assert_eq!(lowers(20, false, false, &|_| {}), 9, "the textures hold more than the room");
+    assert_eq!(lowers(31, false, false, &|_| {}), 0, "with room, nothing goes");
+    assert_eq!(
+        lowers(31, false, false, &TextureLevels::drop_kept),
+        12,
+        "a memory warning lets every kept level go"
+    );
+    // Dropped, they aren't kept again while the views read them no finer.
+    let (mut walker, mut frame, _) = after_the_turn(TextureLowers::Pool);
+    walker.levels.drop_kept();
+    let read = seen(&walker.ids, |at| (12..24).contains(&at));
+    for _ in 0..3 {
+        frame += 1;
+        stepped(&mut walker, TextureCoverageFrame { frame, textures: &read });
+    }
+    assert!(walker.tops[..12].iter().all(|&top| top == ABOVE), "{:?}", walker.tops);
+    assert!(walker.levels.textures.values().all(|wanted| wanted.kept.is_none()));
+}
+
+/// A memory warning's drain goes at [`MAX_LOWERS`] a frame until no dropped level waits (M6 J4c): eighty textures
+/// read whole, then left, keep their levels in a pool with room for them all; after [`TextureLevels::drop_kept`] the
+/// plans lower 32, 32 and 16, not 32 and then [`LAZY_LOWERS`] a frame.
+#[test]
+fn a_memory_warnings_drain_goes_at_the_full_cap_until_it_is_done() {
+    let ids: Vec<AssetId> = (1..=80u8).map(|byte| AssetId::from_bytes([byte; 16])).collect();
+    let mut walker =
+        Walker::new(&ids, TextureStreaming { pool: 150 * bytes_from(&whole(), 0), raise: u64::MAX });
+    walker.levels.set_lowers(TextureLowers::Pool);
+    for &id in &ids {
+        walker.levels.bind(id, false);
+    }
+    let (all, none) = (seen(&ids, |_| true), seen(&ids, |_| false));
+    let mut frame = 0;
+    for update in 0..30 + 2 * LOWER_AFTER as usize {
+        frame += 1;
+        let read = if update < 30 { &all } else { &none };
+        let (lowered, _, _) = stepped(&mut walker, TextureCoverageFrame { frame, textures: read });
+        assert!(lowered.is_empty(), "update {update}: with room nothing goes: {lowered:?}");
+    }
+    assert!(walker.tops.iter().all(|&top| top == 0), "all eighty whole: {:?}", walker.tops);
+    assert!(
+        walker.levels.textures.values().all(|wanted| wanted.kept.is_some()),
+        "all eighty keep their levels"
+    );
+    walker.levels.drop_kept();
+    let mut drained = Vec::new();
+    for _ in 0..4 {
+        frame += 1;
+        drained.push(stepped(&mut walker, TextureCoverageFrame { frame, textures: &none }).0.len());
+    }
+    assert_eq!(drained, [MAX_LOWERS, MAX_LOWERS, 80 - 2 * MAX_LOWERS, 0]);
+    assert!(!walker.levels.draining, "the drain is done");
+    assert!(walker.tops.iter().all(|&top| top == ABOVE), "{:?}", walker.tops);
 }

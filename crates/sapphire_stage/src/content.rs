@@ -165,7 +165,9 @@ use crate::studio::{self, CharacterCopies, StudioMeshes};
 #[cfg(feature = "samples")]
 use crate::swatches::{self, SWATCHES};
 use crate::terrain::{ZoneGround, ZoneTerrain};
-use crate::texture_levels::{TextureLevelState, TextureLevels, TextureStreaming, TextureStreamingStats};
+use crate::texture_levels::{
+    TextureLevelState, TextureLevels, TextureLowers, TextureStreaming, TextureStreamingStats,
+};
 use crate::vfx::LoadedAtlas;
 use crate::water::{TwinBody, UnderLook};
 use sapphire_loc::StringTable;
@@ -2292,6 +2294,12 @@ impl Content {
     /// thread, as before M6 J4 (the bench's arm). It outlasts a renderer.
     pub fn set_raise_staging(&mut self, staging: RaiseStaging) {
         self.gpu.levels.set_raise_staging(staging);
+    }
+
+    /// When the streamer lowers a texture the views read more coarsely: only for the pool, keeping its levels while
+    /// the pool has room (the default), or on M5's schedule (the bench's arm; M6 J4c). It outlasts a renderer.
+    pub fn set_texture_lowers(&mut self, lowers: TextureLowers) {
+        self.gpu.levels.set_lowers(lowers);
     }
 
     /// Starts the streamer's completed waits over ([`crate::TextureWaits`]), as a bench does at each phase's
@@ -5537,12 +5545,16 @@ impl Content {
 
     /// The answer to [`LifecycleEvent::LowMemory`](sapphire_platform::LifecycleEvent::LowMemory) on `os`, the
     /// one path the sandbox and the game both take (review PA-004, M6 X2): where the warning means pressure
-    /// ([`Os::memory_warnings_are_pressure`], iOS), [`Self::trim`], logged with what it freed; elsewhere nothing
+    /// ([`Os::memory_warnings_are_pressure`], iOS), [`Self::trim`], logged with what it freed, and the texture
+    /// levels the streamer keeps past their need let go at the next update (M6 J4c); elsewhere nothing
     /// (Android's SDL sends one on every trip to the background, which mustn't cost a reload each).
     pub fn memory_warning(&mut self, os: Os) -> Option<MemoryTrim> {
         if !os.memory_warnings_are_pressure() {
             return None;
         }
+        // Levels the streamer keeps past their need while the pool has room are held, so `trim` can't take them:
+        // they go at the next update's lowers (M6 J4c).
+        self.gpu.levels.drop_kept();
         let (before, after) = self.trim();
         let resident = |stats: &AssetStats| stats.resident.iter().sum::<u64>();
         let trim = MemoryTrim {
@@ -9240,7 +9252,9 @@ mod tests {
         stage.frames_until(|stage| stage.content.texture_levels().all(|(_, state)| state.resident == 0));
         assert_eq!(stage.check_streaming_counters().held_whole, 3);
 
-        // Let go, they ease back to what the views read, once the lazy lowering's wait is over.
+        // Let go, they ease back to what the views read, once the lazy lowering's wait is over: on M5's schedule
+        // (M6 J4c's arm), since the pool's own keeps them while the pool has room (`texture_levels`' tests).
+        stage.content.set_texture_lowers(TextureLowers::Lazy);
         stage.content.keep_textures_whole([]);
         stage.frame();
         assert!(stage.content.texture_levels().all(|(_, state)| state.resident == 0), "never at once");

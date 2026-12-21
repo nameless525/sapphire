@@ -185,16 +185,24 @@ impl StatCache {
     /// there's no file.
     pub fn hash(&self, path: &Path, role: Role) -> io::Result<Option<blake3::Hash>> {
         let path = absolute(path)?;
+        // A hit takes the file's metadata alone: opening it cost more than all the rest of a lookup, and a cook of
+        // nothing new looks up some 17,000 files of the `budget` benchmark (M6 C11c).
+        let known = match fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => Stat::of(&metadata),
+            Ok(_) => None,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if let Some(hash) = self.lookup(&path, known) {
+            self.counters(role).by_stat.fetch_add(1, Ordering::Relaxed);
+            return Ok(Some(hash));
+        }
         let mut file = match fs::File::open(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
         let before = Stat::of(&file.metadata()?);
-        if let Some(hash) = self.lookup(&path, before) {
-            self.counters(role).by_stat.fetch_add(1, Ordering::Relaxed);
-            return Ok(Some(hash));
-        }
         let watch = Stopwatch::start();
         let mut hasher = blake3::Hasher::new();
         hasher.update_reader(&mut file)?;

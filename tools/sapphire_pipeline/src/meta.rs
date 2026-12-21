@@ -1027,10 +1027,13 @@ pub fn resolve(tree: &SourceTree, locked: bool) -> Result<Resolved, MetaError> {
 
     let mut metas = Vec::with_capacity(tree.sources.len());
     let mut missing = Vec::new();
-    for source in &tree.sources {
-        let sidecar = sidecar_path(source);
-        if present.contains(sidecar.as_path()) {
-            metas.push(Some(read(&sidecar)?));
+    let sidecars: Vec<Option<PathBuf>> = (tree.sources.iter())
+        .map(|source| Some(sidecar_path(source)).filter(|sidecar| present.contains(sidecar.as_path())))
+        .collect();
+    let mut sidecars_read = read_all(sidecars.iter().flatten()).into_iter();
+    for (source, sidecar) in tree.sources.iter().zip(&sidecars) {
+        if sidecar.is_some() {
+            metas.push(Some(sidecars_read.next().expect("one read a sidecar")?));
         } else {
             metas.push(None);
             missing.push(source.clone());
@@ -1075,6 +1078,20 @@ pub fn resolve(tree: &SourceTree, locked: bool) -> Result<Resolved, MetaError> {
         assets.push(SourceAsset { path: source.clone(), meta });
     }
     Ok(Resolved { assets, created, orphaned })
+}
+
+/// Each of `sidecars` read ([`read`]), in their order, on up to eight threads (M6 C11c): the `budget` benchmark's
+/// tree has about 4,700, which one thread took a tenth of a second to read and parse in a cook of nothing new.
+fn read_all<'a>(sidecars: impl Iterator<Item = &'a PathBuf>) -> Vec<Result<AssetMeta, MetaError>> {
+    let sidecars: Vec<&PathBuf> = sidecars.collect();
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(8);
+    let chunk = sidecars.len().div_ceil(threads).max(256);
+    std::thread::scope(|scope| {
+        let readers: Vec<_> = (sidecars.chunks(chunk))
+            .map(|chunk| scope.spawn(move || chunk.iter().map(|sidecar| read(sidecar)).collect::<Vec<_>>()))
+            .collect();
+        readers.into_iter().flat_map(|reader| reader.join().expect("a sidecar's reader panicked")).collect()
+    })
 }
 
 /// Records that `sidecar` holds `id`, failing if another sidecar already does.

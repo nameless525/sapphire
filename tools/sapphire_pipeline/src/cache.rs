@@ -71,6 +71,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use sapphire_assets::pack::Codec;
 use sapphire_assets::{AssetId, AssetKind};
+use sapphire_serialize::postcard;
 use serde::Serialize;
 
 use crate::cook::{Cook, Recipe};
@@ -93,6 +94,7 @@ const TILE_CONTEXT: &str = "sapphire_pipeline 2026-11-03 navigation tile key";
 const AUDIT_CONTEXT: &str = "sapphire_pipeline 2026-11-17 cook audit key";
 const INDEX_CONTEXT: &str = "sapphire_pipeline 2026-11-17 asset index key";
 const CHECK_CONTEXT: &str = "sapphire_pipeline 2026-11-28 content check key";
+const TABLE_CONTEXT: &str = "sapphire_pipeline 2026-12-20 table key";
 
 /// A pipeline stage as cache keys know it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -205,6 +207,15 @@ impl CacheKey {
         Self::derive(PIPELINE_KEYS_CONTEXT, &(cooked.as_bytes(), references, (reader.name, reader.version)))
     }
 
+    /// The key a table of what a whole cook reads is kept under (M6 C11c): which table, the stage that reads or
+    /// writes each row, and every row's inputs, in order. The packer's (`reach`, `pipeline keys`, [`crate::pack`])
+    /// hold each row's inputs as [`Self::reach`] or [`Self::pipeline_keys`] would key it alone; the outputs'
+    /// record ([`OutputRecord`]) its cook and folder. One entry stands for a cook's thousands, so a cook of nothing
+    /// new opens one file rather than one an asset.
+    pub fn table(table: &str, reader: Stage, rows: &impl Serialize) -> Self {
+        Self::derive(TABLE_CONTEXT, &(table, (reader.name, reader.version), rows))
+    }
+
     /// The key a document's parse is recorded under: its bytes' hash and the stage that reads it.
     pub fn parsed(source: &blake3::Hash, reader: Stage) -> Self {
         Self::derive(PARSED_CONTEXT, &(source.as_bytes(), (reader.name, reader.version)))
@@ -263,7 +274,7 @@ impl CacheKey {
 
     /// blake3 in derive-key mode over `inputs` as postcard encodes them.
     fn derive(context: &str, inputs: &impl Serialize) -> Self {
-        let bytes = sapphire_serialize::postcard::to_allocvec(inputs).expect("key inputs always encode");
+        let bytes = postcard::to_allocvec(inputs).expect("key inputs always encode");
         Self(*blake3::Hasher::new_derive_key(context).update(&bytes).finalize().as_bytes())
     }
 }
@@ -409,6 +420,59 @@ impl Cache {
         }
     }
 
+    /// [`Self::output_hash`], from `record` where it holds `key` and the entry is there (M6 C11c): one look at the
+    /// entry's metadata, which also says when it was last used, where reading its header opened it. The record was
+    /// written from the entry's own header or bytes, and the bytes under a key are what its inputs cook to, so what
+    /// it holds is what the header says. An entry too short for a header is asked as before.
+    pub fn recorded_output_hash(
+        &self,
+        key: &CacheKey,
+        record: &OutputRecord,
+    ) -> Result<Option<blake3::Hash>, CacheError> {
+        let Some(&hash) = record.hashes.get(key) else { return self.output_hash(key) };
+        let path = self.entry_path(key);
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => return Err(CacheError { path, source }),
+        };
+        if !metadata.is_file() || metadata.len() < ENTRY_HEADER_LEN as u64 {
+            return self.output_hash(key);
+        }
+        self.used_as(key, &path, || Ok(metadata));
+        Ok(Some(hash))
+    }
+
+    /// The record of what each output of the `cook` cook into the folder `out` was cached as, from its last cook
+    /// that recorded one: empty if there's none, or it doesn't read.
+    pub fn output_record(&self, out: &Path, cook: &str) -> Result<OutputRecord, CacheError> {
+        let out = std::path::absolute(out).map_err(|source| CacheError { path: out.to_owned(), source })?;
+        let key = CacheKey::table("outputs", OUTPUT_RECORD, &(ENTRY_FORMAT, cook, out.to_string_lossy()));
+        let rows: Vec<([u8; blake3::OUT_LEN], [u8; blake3::OUT_LEN])> =
+            self.get(&key)?.and_then(|bytes| postcard::from_bytes(&bytes).ok()).unwrap_or_default();
+        let hashes =
+            rows.into_iter().map(|(key, hash)| (CacheKey(key), blake3::Hash::from_bytes(hash))).collect();
+        Ok(OutputRecord { key: Some(key), hashes })
+    }
+
+    /// Records each of `outputs`, a key and the hash of what's cached under it, as the record `last` was read
+    /// from: written only if it differs.
+    pub fn record_outputs(
+        &self,
+        last: &OutputRecord,
+        outputs: impl Iterator<Item = (CacheKey, blake3::Hash)>,
+    ) -> Result<(), CacheError> {
+        let Some(key) = last.key else { return Ok(()) };
+        let hashes: HashMap<CacheKey, blake3::Hash> = outputs.collect();
+        if hashes == last.hashes {
+            return Ok(());
+        }
+        let mut rows: Vec<([u8; blake3::OUT_LEN], [u8; blake3::OUT_LEN])> =
+            hashes.iter().map(|(key, hash)| (key.0, *hash.as_bytes())).collect();
+        rows.sort_unstable();
+        self.put(&key, &postcard::to_allocvec(&rows).expect("hashes always encode"))
+    }
+
     /// The output cached under `key`, or `None` if there is none or its entry is damaged
     /// (the next [`put`](Self::put) replaces it).
     pub fn get(&self, key: &CacheKey) -> Result<Option<Vec<u8>>, CacheError> {
@@ -470,11 +534,16 @@ impl Cache {
     /// sets the entry's last use if that was set more than [`TOUCH_AFTER`] before the cook began. Last use is
     /// a hint for pruning, so a store that won't take it is left as it is.
     fn used(&self, key: &CacheKey, path: &Path, file: &fs::File) {
+        self.used_as(key, path, || file.metadata());
+    }
+
+    /// [`Self::used`], the entry's metadata from `metadata`, asked for only the first time.
+    fn used_as(&self, key: &CacheKey, path: &Path, metadata: impl FnOnce() -> io::Result<fs::Metadata>) {
         if !self.store.used.lock().unwrap_or_else(PoisonError::into_inner).insert(*key) {
             return;
         }
         let opened = UNIX_EPOCH + Duration::from_secs(self.store.opened);
-        let last = file.metadata().and_then(|metadata| metadata.modified());
+        let last = metadata().and_then(|metadata| metadata.modified());
         if last.is_ok_and(|last| last + TOUCH_AFTER < opened) {
             let _ = fs::File::options().write(true).open(path).and_then(|file| file.set_modified(opened));
         }
@@ -590,6 +659,19 @@ fn parse_header(header: &[u8; ENTRY_HEADER_LEN]) -> Option<(u64, blake3::Hash)> 
     (*magic == ENTRY_MAGIC && u32::from_le_bytes(*format) == ENTRY_FORMAT)
         .then(|| (u64::from_le_bytes(*len), blake3::Hash::from_bytes(hash)))
 }
+
+/// What each output of one cook into one folder was cached as, by its key, as its last cook recorded it
+/// ([`Cache::output_record`], M6 C11c): what a cook of nothing new asks rather than each entry's header, the
+/// `budget` benchmark's 5,972 of them.
+#[derive(Debug, Default)]
+pub struct OutputRecord {
+    /// Where it's kept, if it is.
+    key: Option<CacheKey>,
+    hashes: HashMap<CacheKey, blake3::Hash>,
+}
+
+/// The stage that writes the outputs' record: bump it when what the record means changes.
+const OUTPUT_RECORD: Stage = Stage { name: "output record", version: 1 };
 
 /// A missing or truncated entry: a miss rather than an error.
 fn is_absent(error: &io::Error) -> bool {
@@ -868,6 +950,52 @@ mod tests {
         last_used(&cache, &old, 5);
         assert!(cache.get(&old).unwrap().is_some());
         assert_ne!(modified(&old), began);
+    }
+
+    /// A cook's outputs' record answers for each entry it holds while that entry is there, and sets an old one's
+    /// last use as a hit does; what it doesn't hold, or an entry too short for a header, is asked of the entry
+    /// (M6 C11c).
+    #[test]
+    fn the_outputs_record_answers_for_entries_that_are_there() {
+        let dir = TempDir::new("cache_record");
+        let out = dir.path().join("loose");
+        let (kept, short, gone, unrecorded) = (key_of(1), key_of(2), key_of(3), key_of(4));
+        {
+            let earlier = Cache::new(dir.path().join("cache"));
+            for (key, bytes) in
+                [(kept, &b"kept"[..]), (short, b"short"), (gone, b"gone"), (unrecorded, b"new")]
+            {
+                earlier.put(&key, bytes).unwrap();
+            }
+            let empty = earlier.output_record(&out, "desktop").unwrap();
+            assert!(empty.hashes.is_empty());
+            let rows = [kept, short, gone].map(|key| (key, earlier.output_hash(&key).unwrap().unwrap()));
+            earlier.record_outputs(&empty, rows.into_iter()).unwrap();
+            last_used(&earlier, &kept, 0);
+        }
+        let cache = Cache::new(dir.path().join("cache"));
+        let record = cache.output_record(&out, "desktop").unwrap();
+        assert_eq!(record.hashes.len(), 3);
+        assert!(cache.output_record(&out, "mobile").unwrap().hashes.is_empty(), "a cook's own");
+        fs::write(cache.entry_path(&short), b"cut").unwrap();
+        fs::remove_file(cache.entry_path(&gone)).unwrap();
+        let answers =
+            [kept, short, gone, unrecorded].map(|key| cache.recorded_output_hash(&key, &record).unwrap());
+        let hash = |bytes: &[u8]| Some(blake3::hash(bytes));
+        assert_eq!(answers, [hash(b"kept"), None, None, hash(b"new")]);
+        let began = UNIX_EPOCH + Duration::from_secs(cache.store.opened);
+        let modified = fs::metadata(cache.entry_path(&kept)).unwrap().modified().unwrap();
+        assert_eq!(modified, began, "an entry last used long ago is used now");
+
+        // The same rows leave the record as it is; others replace it.
+        let entry = cache.entry_path(record.key.as_ref().unwrap());
+        let written = fs::metadata(&entry).unwrap().modified().unwrap();
+        let same = record.hashes.iter().map(|(key, hash)| (*key, *hash));
+        cache.record_outputs(&record, same).unwrap();
+        assert_eq!(fs::metadata(&entry).unwrap().modified().unwrap(), written);
+        cache.record_outputs(&record, std::iter::once((unrecorded, blake3::hash(b"new")))).unwrap();
+        let again = cache.output_record(&out, "desktop").unwrap();
+        assert_eq!(again.hashes, HashMap::from([(unrecorded, blake3::hash(b"new"))]));
     }
 
     #[test]

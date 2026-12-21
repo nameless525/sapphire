@@ -116,6 +116,11 @@
 //! pack claims are removed (stale packs, temporary files, and the loose cooked files that shipped
 //! before packs). A pack directory that holds cooked files, which pruning would delete, is refused.
 //!
+//! What each asset reaches and what each mesh draws through are kept per asset, and also as one table
+//! each for the whole cook ([`CacheKey::table`], M6 C11c), keyed by every row's own inputs in order:
+//! a cook of nothing new reads two entries rather than one an asset (a `budget` cook's few thousand), and
+//! a table missing or damaged is made from the assets' own entries.
+//!
 //! **A report describes files that must still be there.** Every cooked file is hashed against its
 //! report before either cache is asked, so a file edited or gone since its cook is refused the same
 //! way, by name, however warm the cache: what a run says never hangs on what an earlier run left. It
@@ -127,6 +132,7 @@
 //! worker count. Results and errors are consumed in asset-ID order. The worker limit bounds
 //! zstd's compression contexts and source buffers while leaving the host usable during a cook.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -416,14 +422,21 @@ pub(crate) fn pack_cooked_in_parts(
     }
     let resolved_out =
         resolved_path(out).map_err(|source| PackError::Read { path: out.to_owned(), source })?;
+    // Each folder made canonical once (M6 C11c): a `budget` cook's 5,972 outputs live in a few hundred.
+    let mut folders: HashMap<&Path, PathBuf> = HashMap::new();
     for asset in &report.assets {
-        let resolved_input = fs::canonicalize(&asset.output)
-            .map_err(|source| PackError::Read { path: asset.output.clone(), source })?;
+        let read_error = |source| PackError::Read { path: asset.output.clone(), source };
         let parent =
             asset.output.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let input_location = fs::canonicalize(parent)
-            .map_err(|source| PackError::Read { path: asset.output.clone(), source })?
-            .join(asset.output.file_name().expect("cooked outputs have file names"));
+        let folder = match folders.entry(parent) {
+            Entry::Occupied(folder) => folder.into_mut(),
+            Entry::Vacant(entry) => entry.insert(fs::canonicalize(parent).map_err(read_error)?),
+        };
+        let input_location = folder.join(asset.output.file_name().expect("cooked outputs have file names"));
+        // Where the file itself leads: where it stands, unless it's a link.
+        let link = fs::symlink_metadata(&asset.output).map_err(read_error)?.file_type().is_symlink();
+        let resolved_input =
+            if link { fs::canonicalize(&asset.output).map_err(read_error)? } else { input_location.clone() };
         if resolved_input.starts_with(&resolved_out) || input_location.starts_with(&resolved_out) {
             return Err(PackError::Overlap { packs: out.to_owned(), output: asset.output.clone() });
         }
@@ -432,11 +445,16 @@ pub(crate) fn pack_cooked_in_parts(
     check_move_set_names(report)?;
     let ids: HashMap<AssetId, &CookedAsset> = report.assets.iter().map(|asset| (asset.id, asset)).collect();
     let (font_packs, licenses) = fonts(report)?;
-    let groups = groups(report, &font_packs, cache.as_ref(), None)?;
+    // A tree without zones reads what its meshes and variants reach alone, for what they draw through.
+    let zoned = report.assets.iter().any(|asset| kind(&asset.output) == Some(AssetKind::Zone));
+    let read = reaches(report, cache.as_ref(), !zoned)?;
+    let reach = zoned.then(|| reach_map(report, &read));
+    let groups = groups(report, &font_packs, cache.as_ref(), reach.as_ref())?;
+    let pipeline_keys = pipeline_keys(&report.assets, &read, &ids, cache.as_ref())?;
     let mut packs = Vec::with_capacity(groups.len());
     let workers = std::thread::available_parallelism().map_or(1, usize::from).min(4);
     for (name, assets) in groups {
-        packs.extend(pack_group(&name, &assets, &ids, out, cache.as_ref(), workers, cap)?);
+        packs.extend(pack_group(&name, &assets, &ids, &pipeline_keys, out, cache.as_ref(), workers, cap)?);
         if packs.len() > manifest::MAX_PACKS {
             return Err(PackError::TooManyFiles { files: packs.len() });
         }
@@ -535,7 +553,7 @@ pub struct Layout {
 pub fn layout(report: &CookReport, cache: Option<&Path>) -> Result<Layout, PackError> {
     let cache = cache.map(Cache::new);
     let (font_packs, _) = fonts(report)?;
-    let reach = reach_map(report, cache.as_ref())?;
+    let reach = reach_map(report, &reaches(report, cache.as_ref(), false)?);
     let packs = groups(report, &font_packs, cache.as_ref(), Some(&reach))?
         .into_iter()
         .flat_map(|(name, assets)| assets.into_iter().map(move |asset| (asset.id, name.clone())))
@@ -546,19 +564,61 @@ pub fn layout(report: &CookReport, cache: Option<&Path>) -> Result<Layout, PackE
 /// What each asset reaches, by ID.
 pub type Reach = HashMap<AssetId, Vec<AssetId>>;
 
-/// What each asset of `report` that reaches anything reaches (see [`Layout::reach`]).
-fn reach_map(report: &CookReport, cache: Option<&Cache>) -> Result<Reach, PackError> {
+/// Whether an asset of kind `of` may reach anything, so its bytes are read for it: a kind that may depend on
+/// nothing reaches nothing, but for a zone's ambient characters (M5 C10) and a foliage's kinds (M6 G1a).
+fn may_reach(of: AssetKind) -> bool {
+    matches!(of, AssetKind::Ambient | AssetKind::Foliage)
+        || AssetKind::ALL.iter().any(|&to| of.may_depend_on(to))
+}
+
+/// What each asset of `report` that may reach anything reaches as its bytes say ([`reach_of`]), by ID, or with
+/// `drawn` only its meshes and variants, which a tree without zones reads for what they draw through alone: one
+/// entry of the cache for the whole cook ([`CacheKey::table`], M6 C11c), keyed by each such asset's bytes
+/// and kind in order, and made from each asset's own entry where it's missing. A `budget` cook asks for a few
+/// thousand.
+fn reaches(
+    report: &CookReport,
+    cache: Option<&Cache>,
+    drawn: bool,
+) -> Result<HashMap<AssetId, Vec<AssetId>>, PackError> {
+    let read = |of: AssetKind| if drawn { of.has_pipeline_keys() } else { may_reach(of) };
+    let reaching: Vec<(&CookedAsset, AssetKind)> = (report.assets.iter())
+        .filter_map(|asset| kind(&asset.output).filter(|&of| read(of)).map(|of| (asset, of)))
+        .collect();
+    let rows: Vec<([u8; blake3::OUT_LEN], usize)> =
+        reaching.iter().map(|(asset, of)| (*asset.output_hash.as_bytes(), of.index())).collect();
+    let key = CacheKey::table("reach", REACH, &rows);
+    let kept = match cache {
+        Some(cache) => {
+            cache.get(&key)?.and_then(|bytes| postcard::from_bytes::<Vec<Vec<AssetId>>>(&bytes).ok())
+        }
+        None => None,
+    };
+    let lists = match kept {
+        Some(lists) if lists.len() == reaching.len() => lists,
+        _ => {
+            let lists = reaching
+                .iter()
+                .map(|&(asset, of)| reach_of(asset, of, cache))
+                .collect::<Result<Vec<_>, _>>()?;
+            if let Some(cache) = cache {
+                cache.put(&key, &postcard::to_allocvec(&lists).expect("asset IDs always encode"))?;
+            }
+            lists
+        }
+    };
+    Ok(reaching.iter().map(|(asset, _)| asset.id).zip(lists).collect())
+}
+
+/// What each asset of `report` that reaches anything reaches (see [`Layout::reach`]), from what each reaches as
+/// its bytes say, `read` ([`reaches`]).
+fn reach_map(report: &CookReport, read: &HashMap<AssetId, Vec<AssetId>>) -> Reach {
     let by_id: HashMap<AssetId, &CookedAsset> = report.assets.iter().map(|asset| (asset.id, asset)).collect();
     let mut reach = HashMap::new();
     for asset in &report.assets {
-        // A kind that may depend on nothing reaches nothing, but for a zone's ambient characters (M5 C10) and a
-        // foliage's kinds (M6 G1a): it needn't be read.
-        let reaches = kind(&asset.output).filter(|&of| {
-            matches!(of, AssetKind::Ambient | AssetKind::Foliage)
-                || AssetKind::ALL.iter().any(|&to| of.may_depend_on(to))
-        });
+        let reaches = kind(&asset.output).filter(|&of| may_reach(of));
         if let Some(of) = reaches {
-            let mut reached = reach_of(asset, of, cache)?;
+            let mut reached = read[&asset.id].clone();
             // Ambient characters may name another tree's cast and graph: the benchmark's district names the
             // shipped content's, which its walk mounts beside its own (`zone`'s "Ambient characters"). What this
             // tree has ships with the zone.
@@ -584,7 +644,7 @@ fn reach_map(report: &CookReport, cache: Option<&Cache>) -> Result<Reach, PackEr
             }
         }
     }
-    Ok(reach)
+    reach
 }
 
 /// Which pack each asset of `report` goes in (see the [module docs](self)), given the fonts' from
@@ -631,7 +691,7 @@ fn groups<'a>(
     let reach = match reach {
         Some(reach) => reach,
         None => {
-            read = reach_map(report, cache)?;
+            read = reach_map(report, &reaches(report, cache, false)?);
             &read
         }
     };
@@ -741,21 +801,69 @@ fn reach_of(asset: &CookedAsset, of: AssetKind, cache: Option<&Cache>) -> Result
     Ok(reach)
 }
 
+/// What each mesh and variant of `report` draws through ([`pipeline_keys_of`]), by ID, from what each reaches,
+/// `read` ([`reaches`]): one entry of the cache for the whole cook ([`CacheKey::table`], M6 C11c), keyed by
+/// each one's bytes, kind and its references' bytes in order, as each one's own entry is, and made from those
+/// where it's missing.
+fn pipeline_keys<'a>(
+    report: impl IntoIterator<Item = &'a CookedAsset>,
+    read: &HashMap<AssetId, Vec<AssetId>>,
+    assets: &HashMap<AssetId, &CookedAsset>,
+    cache: Option<&Cache>,
+) -> Result<HashMap<AssetId, Vec<PipelineKey>>, PackError> {
+    let mut drawn = Vec::new();
+    for asset in report {
+        let Some(of) = kind(&asset.output).filter(|of| of.has_pipeline_keys()) else { continue };
+        let missing = |id| PackError::MissingDependency { path: asset.output.clone(), id };
+        let references = (read[&asset.id].iter())
+            .map(|id| assets.get(id).copied().ok_or_else(|| missing(*id)))
+            .collect::<Result<Vec<_>, _>>()?;
+        drawn.push((asset, of, references));
+    }
+    let rows: Vec<([u8; blake3::OUT_LEN], usize, Vec<[u8; blake3::OUT_LEN]>)> = (drawn.iter())
+        .map(|(asset, of, references)| {
+            let hashes = references.iter().map(|reference| *reference.output_hash.as_bytes()).collect();
+            (*asset.output_hash.as_bytes(), of.index(), hashes)
+        })
+        .collect();
+    let key = CacheKey::table("pipeline keys", PIPELINE_KEYS, &rows);
+    let kept = match cache {
+        Some(cache) => cache.get(&key)?.and_then(|bytes| postcard::from_bytes::<Vec<Vec<u8>>>(&bytes).ok()),
+        None => None,
+    };
+    let kept = kept.filter(|kept| kept.len() == drawn.len()).and_then(|kept| {
+        kept.iter().map(|rows| keys_of_rows(rows)).collect::<Option<Vec<Vec<PipelineKey>>>>()
+    });
+    let keys = match kept {
+        Some(keys) => keys,
+        None => {
+            let keys = (drawn.iter())
+                .map(|(asset, of, references)| {
+                    pipeline_keys_of(asset, *of, references.clone(), assets, cache)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if let Some(cache) = cache {
+                let rows: Vec<Vec<u8>> = keys.iter().map(|keys| rows_of_keys(keys)).collect();
+                cache.put(&key, &postcard::to_allocvec(&rows).expect("bytes always encode"))?;
+            }
+            keys
+        }
+    };
+    Ok(drawn.iter().map(|(asset, ..)| asset.id).zip(keys).collect())
+}
+
 /// What mesh `asset` draws through ([`PipelineKey::of_mesh`]), or what variant `asset` adds to its base's
 /// ([`PipelineKey::of_variant`], M6 W19), from the cache if its bytes and those of what it references have been
 /// asked before. Its materials may be in any pack, so `assets` is the whole cook's.
 fn pipeline_keys_of(
     asset: &CookedAsset,
     of: AssetKind,
+    references: Vec<&CookedAsset>,
     assets: &HashMap<AssetId, &CookedAsset>,
     cache: Option<&Cache>,
 ) -> Result<Vec<PipelineKey>, PackError> {
     let path = &asset.output;
     let missing = |id| PackError::MissingDependency { path: path.clone(), id };
-    let references = reach_of(asset, of, cache)?
-        .into_iter()
-        .map(|id| assets.get(&id).copied().ok_or_else(|| missing(id)))
-        .collect::<Result<Vec<_>, _>>()?;
     let hashes: Vec<_> = references.iter().map(|reference| *reference.output_hash.as_bytes()).collect();
     let key = CacheKey::pipeline_keys(&asset.output_hash, &hashes, PIPELINE_KEYS);
     if let Some(cache) = cache
@@ -847,10 +955,15 @@ fn check_move_set_names(report: &CookReport) -> Result<(), PackError> {
 }
 
 /// Brings pack `name`, holding `assets`, up to date, in parts of at most `cap` bytes: one [`PackedPack`] a part.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a pack, what it holds, what that draws through, and where it goes"
+)]
 fn pack_group(
     name: &str,
     assets: &[&CookedAsset],
     ids: &HashMap<AssetId, &CookedAsset>,
+    pipeline_keys: &HashMap<AssetId, Vec<PipelineKey>>,
     out: &Path,
     cache: Option<&Cache>,
     workers: usize,
@@ -866,11 +979,7 @@ fn pack_group(
             let kind =
                 kind(&asset.output).ok_or_else(|| PackError::UnknownKind { path: asset.output.clone() })?;
             let codec = codec(kind);
-            let pipeline_keys = if kind.has_pipeline_keys() {
-                pipeline_keys_of(asset, kind, ids, cache)?
-            } else {
-                Vec::new()
-            };
+            let pipeline_keys = pipeline_keys.get(&asset.id).cloned().unwrap_or_default();
             Ok(Packing {
                 asset,
                 kind,

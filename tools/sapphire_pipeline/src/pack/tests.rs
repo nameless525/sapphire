@@ -202,7 +202,14 @@ fn pack_one(
     cache: Option<&Cache>,
     workers: usize,
 ) -> Result<PackedPack, PackError> {
-    let mut parts = pack_group(name, assets, ids, out, cache, workers, PART_CAP)?;
+    // What its meshes reach, which they draw through, as `pack_cooked` reads it before packing.
+    let drawn = (assets.iter())
+        .filter_map(|asset| kind(&asset.output).filter(|of| of.has_pipeline_keys()).map(|of| (asset, of)));
+    let read = drawn
+        .map(|(asset, of)| Ok((asset.id, reach_of(asset, of, cache)?)))
+        .collect::<Result<_, PackError>>()?;
+    let keys = pipeline_keys(assets.iter().copied(), &read, ids, cache)?;
+    let mut parts = pack_group(name, assets, ids, &keys, out, cache, workers, PART_CAP)?;
     assert_eq!(parts.len(), 1, "a small pack is one part");
     Ok(parts.remove(0))
 }
@@ -858,6 +865,55 @@ fn a_warm_pack_reads_what_zones_reach_from_the_cache() {
     let bytes = Cache::new(scratch.cache()).get(&key).unwrap().expect("recorded");
     let reach: Vec<AssetId> = postcard::from_bytes(&bytes).unwrap();
     assert!(reach.contains(&id(OWN_PROP)));
+}
+
+/// A warm pack reads what its assets reach and what its meshes draw through from one entry each (M6 C11c), not
+/// one an asset: with every asset's own entry gone it packs nothing again and makes none of them, and a table
+/// that won't read is made again from the assets, to the same packs. A material saved moves its mesh's keys
+/// through a table of its own (as `a_new_material_moves_its_meshs_keys_though_the_meshs_bytes_stay` shows alone).
+#[test]
+fn a_warm_pack_reads_one_entry_for_what_its_assets_reach_and_draw_through() {
+    let scratch = two_zones("pack-tables");
+    let (report, _) = scratch.pack(Cook::Desktop, true);
+    let packs = || {
+        fs::read_dir(scratch.packs(Cook::Desktop))
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (path.clone(), fs::read(path).unwrap())
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let before = packs();
+    let cache = Cache::new(scratch.cache());
+    let mannequin = by_output(&report, "mannequin.smesh");
+    let hair = by_output(&report, "hair.smat").output_hash;
+    let keys = CacheKey::pipeline_keys(&mannequin.output_hash, &[*hair.as_bytes()], PIPELINE_KEYS);
+    let reach = report.assets.iter().map(|asset| CacheKey::reach(&asset.output_hash, REACH));
+    let own: BTreeSet<PathBuf> =
+        reach.chain([keys]).map(|key| cache.entry_path(&key)).filter(|path| path.exists()).collect();
+    assert!(own.len() > 4, "each reaching asset's and the mesh's own: {own:?}");
+    for path in &own {
+        fs::remove_file(path).unwrap();
+    }
+    let again = pack_cooked(&report, &scratch.packs(Cook::Desktop), Some(&scratch.cache())).unwrap();
+    assert!(again.packs.iter().all(|pack| pack.status == PackStatus::UpToDate));
+    assert!(own.iter().all(|path| !path.exists()), "read from the tables alone");
+
+    // Every entry damaged: the tables are made again from each asset, whose own entries come back.
+    for dir in fs::read_dir(scratch.cache()).unwrap() {
+        let dir = dir.unwrap().path();
+        if dir.is_dir() {
+            for entry in fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                let bytes = fs::read(&path).unwrap();
+                fs::write(&path, &bytes[..bytes.len().min(48)]).unwrap();
+            }
+        }
+    }
+    pack_cooked(&report, &scratch.packs(Cook::Desktop), Some(&scratch.cache())).unwrap();
+    assert_eq!(packs(), before, "the same packs");
+    assert!(own.iter().all(|path| path.exists()), "made from each asset's own");
 }
 
 /// What the mannequin's pack says each of its slots draws through.

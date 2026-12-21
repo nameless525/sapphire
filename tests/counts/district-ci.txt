@@ -1835,8 +1835,8 @@ exit-desktop-high-day | culled by view | p50 362 p95 580 worst 620 total 361266
 exit-desktop-high-day | culled past outline cutoff | not exercised
 exit-desktop-high-day | dark fog volumes drawn | p50 0 p95 1 worst 1 total 287
 exit-desktop-high-day | decals drawn | not exercised
-exit-desktop-high-day | draw calls | p50 274 p95 426 worst 476 total 288944
-exit-desktop-high-day | draw instances | p50 15965 p95 24561 worst 27539 total 15487436
+exit-desktop-high-day | draw calls | p50 278 p95 432 worst 478 total 292474
+exit-desktop-high-day | draw instances | p50 15987 p95 24817 worst 27850 total 15695843
 exit-desktop-high-day | draws past 64 m | p50 176 p95 270 worst 342 total 171081
 exit-desktop-high-day | draws proxies stood in for | not exercised
 exit-desktop-high-day | draws untested for unseen | not exercised
@@ -1903,7 +1903,7 @@ exit-desktop-high-day | fog volumes drawn | p50 2 p95 8 worst 8 total 2512
 exit-desktop-high-day | fog volumes in the zone | p50 11 p95 11 worst 11 total 11000
 exit-desktop-high-day | fog volumes in view | p50 0 p95 4 worst 8 total 783
 exit-desktop-high-day | foliage weather frames | p50 1 p95 1 worst 1 total 931
-exit-desktop-high-day | foliage weather pipelines | p50 7 p95 7 worst 7 total 7000
+exit-desktop-high-day | foliage weather pipelines | p50 10 p95 10 worst 10 total 10000
 exit-desktop-high-day | frame thread loads | not exercised
 exit-desktop-high-day | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1056000
 exit-desktop-high-day | frames waiting on a pipeline | not exercised
@@ -1940,7 +1940,7 @@ exit-desktop-high-day | lights | p50 0 p95 7 worst 9 total 914
 exit-desktop-high-day | lights dropped | not exercised
 exit-desktop-high-day | lights lifting darkness | p50 0 p95 2 worst 3 total 449
 exit-desktop-high-day | lod0 draws | p50 11947 p95 15602 worst 17614 total 9315857
-exit-desktop-high-day | lod1+ draws | p50 248 p95 750 worst 1276 total 335279
+exit-desktop-high-day | lod1+ draws | p50 332 p95 1448 worst 1984 total 543686
 exit-desktop-high-day | longest run | p50 5 p95 10 worst 12 total 5588
 exit-desktop-high-day | main character triangles | p50 70716 p95 70716 worst 70716 total 70716000
 exit-desktop-high-day | main control map draws | p50 2 p95 2 worst 2 total 2000
@@ -1970,9 +1970,9 @@ exit-desktop-high-day | moving shadow casters | not exercised
 exit-desktop-high-day | outline draws | p50 14 p95 14 worst 14 total 14000
 exit-desktop-high-day | pipelines built on first use | not exercised
 exit-desktop-high-day | pipelines built on the frame's thread | not exercised
-exit-desktop-high-day | pipelines prewarmed | p50 206 p95 206 worst 206 total 206
+exit-desktop-high-day | pipelines prewarmed | p50 213 p95 213 worst 213 total 213
 exit-desktop-high-day | pipelines rebuilt | not exercised
-exit-desktop-high-day | pipelines set | p50 47 p95 170 worst 208 total 73036
+exit-desktop-high-day | pipelines set | p50 47 p95 171 worst 209 total 73640
 exit-desktop-high-day | planar characters | not exercised
 exit-desktop-high-day | planar frames | not exercised
 exit-desktop-high-day | poses evaluated | not exercised
@@ -2017,7 +2017,7 @@ exit-desktop-high-day | run instances | p50 85 p95 157 worst 195 total 82266
 exit-desktop-high-day | runs | p50 29 p95 45 worst 55 total 26030
 exit-desktop-high-day | scene instances | p50 160 p95 222 worst 240 total 157150
 exit-desktop-high-day | scene prepass character triangles | p50 33646 p95 33646 worst 33646 total 33646000
-exit-desktop-high-day | scene prepass draws | p50 74 p95 105 worst 128 total 75826
+exit-desktop-high-day | scene prepass draws | p50 77 p95 111 worst 130 total 79356
 exit-desktop-high-day | scene prepass draws in cells past 64 m | p50 42 p95 60 worst 72 total 38296
 exit-desktop-high-day | scene prepass draws past 64 m | p50 65 p95 88 worst 110 total 60208
 exit-desktop-high-day | scene prepass triangles in cells past 64 m | p50 102015 p95 147952 worst 176868 total 92522472
@@ -5291,8 +5291,8 @@ nature-all-desktop-high-dusk | culled by view | p50 420 p95 574 worst 686 total 
 nature-all-desktop-high-dusk | culled past outline cutoff | not exercised
 nature-all-desktop-high-dusk | dark fog volumes drawn | p50 0 p95 1 worst 1 total 252
 nature-all-desktop-high-dusk | decals drawn | not exercised
-nature-all-desktop-high-dusk | draw calls | p50 252 p95 540 worst 581 total 340523
-nature-all-desktop-high-dusk | draw instances | p50 14901 p95 21721 worst 22847 total 17087507
+nature-all-desktop-high-dusk | draw calls | p50 254 p95 548 worst 591 total 344027
+nature-all-desktop-high-dusk | draw instances | p50 15289 p95 21745 worst 22847 total 17227562
 nature-all-desktop-high-dusk | draws past 64 m | p50 130 p95 254 worst 285 total 159813
 nature-all-desktop-high-dusk | draws proxies stood in for | not exercised
 nature-all-desktop-high-dusk | draws untested for unseen | not exercised
@@ -5359,7 +5359,7 @@ nature-all-desktop-high-dusk | fog volumes drawn | p50 2 p95 8 worst 8 total 373
 nature-all-desktop-high-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 total 13200
 nature-all-desktop-high-dusk | fog volumes in view | p50 0 p95 8 worst 8 total 1569
 nature-all-desktop-high-dusk | foliage weather frames | p50 1 p95 1 worst 1 total 951
-nature-all-desktop-high-dusk | foliage weather pipelines | p50 7 p95 7 worst 7 total 8400
+nature-all-desktop-high-dusk | foliage weather pipelines | p50 10 p95 10 worst 10 total 12000
 nature-all-desktop-high-dusk | frame thread loads | not exercised
 nature-all-desktop-high-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1267200
 nature-all-desktop-high-dusk | frames waiting on a pipeline | not exercised
@@ -5396,7 +5396,7 @@ nature-all-desktop-high-dusk | lights | p50 0 p95 2 worst 5 total 242
 nature-all-desktop-high-dusk | lights dropped | not exercised
 nature-all-desktop-high-dusk | lights lifting darkness | p50 0 p95 2 worst 3 total 432
 nature-all-desktop-high-dusk | lod0 draws | p50 10613 p95 14971 worst 17793 total 9607479
-nature-all-desktop-high-dusk | lod1+ draws | p50 30 p95 1456 worst 1661 total 378781
+nature-all-desktop-high-dusk | lod1+ draws | p50 34 p95 2040 worst 2374 total 518836
 nature-all-desktop-high-dusk | longest run | p50 5 p95 23 worst 39 total 7801
 nature-all-desktop-high-dusk | main character triangles | p50 70716 p95 70716 worst 70716 total 84859200
 nature-all-desktop-high-dusk | main control map draws | p50 2 p95 2 worst 2 total 2400
@@ -5426,9 +5426,9 @@ nature-all-desktop-high-dusk | moving shadow casters | p50 0 p95 0 worst 10 tota
 nature-all-desktop-high-dusk | outline draws | p50 14 p95 14 worst 14 total 16800
 nature-all-desktop-high-dusk | pipelines built on first use | not exercised
 nature-all-desktop-high-dusk | pipelines built on the frame's thread | not exercised
-nature-all-desktop-high-dusk | pipelines prewarmed | p50 173 p95 173 worst 173 total 173
+nature-all-desktop-high-dusk | pipelines prewarmed | p50 180 p95 180 worst 180 total 180
 nature-all-desktop-high-dusk | pipelines rebuilt | not exercised
-nature-all-desktop-high-dusk | pipelines set | p50 44 p95 299 worst 340 total 107578
+nature-all-desktop-high-dusk | pipelines set | p50 44 p95 300 worst 341 total 108178
 nature-all-desktop-high-dusk | planar characters | not exercised
 nature-all-desktop-high-dusk | planar frames | not exercised
 nature-all-desktop-high-dusk | poses evaluated | not exercised
@@ -5473,7 +5473,7 @@ nature-all-desktop-high-dusk | run instances | p50 46 p95 151 worst 188 total 72
 nature-all-desktop-high-dusk | runs | p50 18 p95 43 worst 53 total 23409
 nature-all-desktop-high-dusk | scene instances | p50 165 p95 283 worst 296 total 203463
 nature-all-desktop-high-dusk | scene prepass character triangles | p50 33646 p95 33646 worst 33646 total 40375200
-nature-all-desktop-high-dusk | scene prepass draws | p50 67 p95 106 worst 126 total 78622
+nature-all-desktop-high-dusk | scene prepass draws | p50 68 p95 113 worst 136 total 82126
 nature-all-desktop-high-dusk | scene prepass draws in cells past 64 m | p50 34 p95 56 worst 86 total 36211
 nature-all-desktop-high-dusk | scene prepass draws past 64 m | p50 50 p95 83 worst 115 total 57010
 nature-all-desktop-high-dusk | scene prepass triangles in cells past 64 m | p50 67471 p95 148935 worst 207131 total 84653658
@@ -5725,8 +5725,8 @@ nature-all-desktop-low-dusk | culled by view | p50 420 p95 574 worst 686 total 4
 nature-all-desktop-low-dusk | culled past outline cutoff | not exercised
 nature-all-desktop-low-dusk | dark fog volumes drawn | p50 0 p95 1 worst 1 total 252
 nature-all-desktop-low-dusk | decals drawn | not exercised
-nature-all-desktop-low-dusk | draw calls | p50 246 p95 530 worst 574 total 332622
-nature-all-desktop-low-dusk | draw instances | p50 11970 p95 15078 worst 16647 total 12538052
+nature-all-desktop-low-dusk | draw calls | p50 249 p95 540 worst 583 total 336126
+nature-all-desktop-low-dusk | draw instances | p50 12264 p95 15137 worst 16707 total 12678107
 nature-all-desktop-low-dusk | draws past 64 m | p50 121 p95 236 worst 271 total 151093
 nature-all-desktop-low-dusk | draws proxies stood in for | not exercised
 nature-all-desktop-low-dusk | draws untested for unseen | not exercised
@@ -5793,7 +5793,7 @@ nature-all-desktop-low-dusk | fog volumes drawn | p50 2 p95 8 worst 8 total 3734
 nature-all-desktop-low-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 total 13200
 nature-all-desktop-low-dusk | fog volumes in view | p50 0 p95 8 worst 8 total 1569
 nature-all-desktop-low-dusk | foliage weather frames | p50 1 p95 1 worst 1 total 951
-nature-all-desktop-low-dusk | foliage weather pipelines | p50 7 p95 7 worst 7 total 8400
+nature-all-desktop-low-dusk | foliage weather pipelines | p50 10 p95 10 worst 10 total 12000
 nature-all-desktop-low-dusk | frame thread loads | not exercised
 nature-all-desktop-low-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1267200
 nature-all-desktop-low-dusk | frames waiting on a pipeline | not exercised
@@ -5830,7 +5830,7 @@ nature-all-desktop-low-dusk | lights | p50 0 p95 2 worst 5 total 242
 nature-all-desktop-low-dusk | lights dropped | not exercised
 nature-all-desktop-low-dusk | lights lifting darkness | p50 0 p95 2 worst 3 total 432
 nature-all-desktop-low-dusk | lod0 draws | p50 7287 p95 9899 worst 12909 total 6508723
-nature-all-desktop-low-dusk | lod1+ draws | p50 34 p95 1414 worst 1626 total 363303
+nature-all-desktop-low-dusk | lod1+ draws | p50 36 p95 1982 worst 2340 total 503358
 nature-all-desktop-low-dusk | longest run | p50 5 p95 23 worst 39 total 7477
 nature-all-desktop-low-dusk | main character triangles | p50 70716 p95 70716 worst 70716 total 84859200
 nature-all-desktop-low-dusk | main control map draws | p50 2 p95 2 worst 2 total 2400
@@ -5860,9 +5860,9 @@ nature-all-desktop-low-dusk | moving shadow casters | p50 0 p95 0 worst 9 total 
 nature-all-desktop-low-dusk | outline draws | p50 14 p95 14 worst 14 total 16800
 nature-all-desktop-low-dusk | pipelines built on first use | not exercised
 nature-all-desktop-low-dusk | pipelines built on the frame's thread | not exercised
-nature-all-desktop-low-dusk | pipelines prewarmed | p50 173 p95 173 worst 173 total 173
+nature-all-desktop-low-dusk | pipelines prewarmed | p50 180 p95 180 worst 180 total 180
 nature-all-desktop-low-dusk | pipelines rebuilt | not exercised
-nature-all-desktop-low-dusk | pipelines set | p50 43 p95 292 worst 336 total 105122
+nature-all-desktop-low-dusk | pipelines set | p50 44 p95 293 worst 337 total 105722
 nature-all-desktop-low-dusk | planar characters | not exercised
 nature-all-desktop-low-dusk | planar frames | not exercised
 nature-all-desktop-low-dusk | poses evaluated | not exercised
@@ -5907,7 +5907,7 @@ nature-all-desktop-low-dusk | run instances | p50 42 p95 131 worst 164 total 636
 nature-all-desktop-low-dusk | runs | p50 16 p95 40 worst 48 total 21116
 nature-all-desktop-low-dusk | scene instances | p50 165 p95 283 worst 296 total 203463
 nature-all-desktop-low-dusk | scene prepass character triangles | p50 33646 p95 33646 worst 33646 total 40375200
-nature-all-desktop-low-dusk | scene prepass draws | p50 67 p95 107 worst 126 total 78697
+nature-all-desktop-low-dusk | scene prepass draws | p50 68 p95 114 worst 136 total 82201
 nature-all-desktop-low-dusk | scene prepass draws in cells past 64 m | p50 34 p95 56 worst 86 total 36211
 nature-all-desktop-low-dusk | scene prepass draws past 64 m | p50 50 p95 83 worst 115 total 57010
 nature-all-desktop-low-dusk | scene prepass triangles in cells past 64 m | p50 67471 p95 148935 worst 207131 total 84653658
@@ -7027,8 +7027,8 @@ nature-desktop-high-dusk | culled by view | p50 576 p95 640 worst 654 total 6350
 nature-desktop-high-dusk | culled past outline cutoff | not exercised
 nature-desktop-high-dusk | dark fog volumes drawn | p50 0 p95 1 worst 1 total 170
 nature-desktop-high-dusk | decals drawn | not exercised
-nature-desktop-high-dusk | draw calls | p50 246 p95 289 worst 317 total 282835
-nature-desktop-high-dusk | draw instances | p50 17829 p95 20415 worst 21765 total 20332503
+nature-desktop-high-dusk | draw calls | p50 248 p95 291 worst 317 total 284761
+nature-desktop-high-dusk | draw instances | p50 17832 p95 20415 worst 21765 total 20347334
 nature-desktop-high-dusk | draws past 64 m | p50 154 p95 226 worst 263 total 183618
 nature-desktop-high-dusk | draws proxies stood in for | not exercised
 nature-desktop-high-dusk | draws untested for unseen | not exercised
@@ -7095,7 +7095,7 @@ nature-desktop-high-dusk | fog volumes drawn | p50 6 p95 7 worst 8 total 5839
 nature-desktop-high-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 total 12540
 nature-desktop-high-dusk | fog volumes in view | p50 0 p95 0 worst 7 total 27
 nature-desktop-high-dusk | foliage weather frames | p50 1 p95 1 worst 1 total 1140
-nature-desktop-high-dusk | foliage weather pipelines | p50 7 p95 7 worst 7 total 7980
+nature-desktop-high-dusk | foliage weather pipelines | p50 10 p95 10 worst 10 total 11400
 nature-desktop-high-dusk | frame thread loads | not exercised
 nature-desktop-high-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1203840
 nature-desktop-high-dusk | frames waiting on a pipeline | not exercised
@@ -7132,7 +7132,7 @@ nature-desktop-high-dusk | lights | p50 7 p95 8 worst 9 total 6817
 nature-desktop-high-dusk | lights dropped | not exercised
 nature-desktop-high-dusk | lights lifting darkness | not exercised
 nature-desktop-high-dusk | lod0 draws | p50 10813 p95 13470 worst 14316 total 12349064
-nature-desktop-high-dusk | lod1+ draws | p50 28 p95 86 worst 95 total 43199
+nature-desktop-high-dusk | lod1+ draws | p50 28 p95 146 worst 162 total 58030
 nature-desktop-high-dusk | longest run | p50 5 p95 12 worst 12 total 7064
 nature-desktop-high-dusk | main character triangles | p50 70716 p95 70716 worst 70716 total 80616240
 nature-desktop-high-dusk | main control map draws | p50 2 p95 2 worst 2 total 2280
@@ -7162,9 +7162,9 @@ nature-desktop-high-dusk | moving shadow casters | p50 0 p95 10 worst 13 total 7
 nature-desktop-high-dusk | outline draws | p50 14 p95 14 worst 14 total 15960
 nature-desktop-high-dusk | pipelines built on first use | not exercised
 nature-desktop-high-dusk | pipelines built on the frame's thread | not exercised
-nature-desktop-high-dusk | pipelines prewarmed | p50 173 p95 173 worst 173 total 173
+nature-desktop-high-dusk | pipelines prewarmed | p50 180 p95 180 worst 180 total 180
 nature-desktop-high-dusk | pipelines rebuilt | not exercised
-nature-desktop-high-dusk | pipelines set | p50 41 p95 47 worst 51 total 47566
+nature-desktop-high-dusk | pipelines set | p50 42 p95 48 worst 52 total 48075
 nature-desktop-high-dusk | planar characters | not exercised
 nature-desktop-high-dusk | planar frames | not exercised
 nature-desktop-high-dusk | poses evaluated | not exercised
@@ -7209,7 +7209,7 @@ nature-desktop-high-dusk | run instances | p50 54 p95 126 worst 154 total 72012
 nature-desktop-high-dusk | runs | p50 18 p95 40 worst 49 total 23900
 nature-desktop-high-dusk | scene instances | p50 227 p95 236 worst 237 total 244558
 nature-desktop-high-dusk | scene prepass character triangles | p50 33646 p95 33646 worst 33646 total 38356440
-nature-desktop-high-dusk | scene prepass draws | p50 74 p95 84 worst 86 total 84521
+nature-desktop-high-dusk | scene prepass draws | p50 76 p95 85 worst 90 total 86447
 nature-desktop-high-dusk | scene prepass draws in cells past 64 m | p50 55 p95 64 worst 68 total 62313
 nature-desktop-high-dusk | scene prepass draws past 64 m | p50 71 p95 81 worst 84 total 80357
 nature-desktop-high-dusk | scene prepass triangles in cells past 64 m | p50 119072 p95 145333 worst 157112 total 134252509
@@ -7461,8 +7461,8 @@ nature-desktop-low-dusk | culled by view | p50 576 p95 640 worst 654 total 63507
 nature-desktop-low-dusk | culled past outline cutoff | not exercised
 nature-desktop-low-dusk | dark fog volumes drawn | p50 0 p95 1 worst 1 total 170
 nature-desktop-low-dusk | decals drawn | not exercised
-nature-desktop-low-dusk | draw calls | p50 243 p95 286 worst 314 total 280201
-nature-desktop-low-dusk | draw instances | p50 12261 p95 13915 worst 14756 total 13950457
+nature-desktop-low-dusk | draw calls | p50 245 p95 289 worst 319 total 282127
+nature-desktop-low-dusk | draw instances | p50 12277 p95 13918 worst 14756 total 13965288
 nature-desktop-low-dusk | draws past 64 m | p50 152 p95 214 worst 244 total 180197
 nature-desktop-low-dusk | draws proxies stood in for | not exercised
 nature-desktop-low-dusk | draws untested for unseen | not exercised
@@ -7529,7 +7529,7 @@ nature-desktop-low-dusk | fog volumes drawn | p50 6 p95 7 worst 8 total 5839
 nature-desktop-low-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 total 12540
 nature-desktop-low-dusk | fog volumes in view | p50 0 p95 0 worst 7 total 27
 nature-desktop-low-dusk | foliage weather frames | p50 1 p95 1 worst 1 total 1140
-nature-desktop-low-dusk | foliage weather pipelines | p50 7 p95 7 worst 7 total 7980
+nature-desktop-low-dusk | foliage weather pipelines | p50 10 p95 10 worst 10 total 11400
 nature-desktop-low-dusk | frame thread loads | not exercised
 nature-desktop-low-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1203840
 nature-desktop-low-dusk | frames waiting on a pipeline | not exercised
@@ -7566,7 +7566,7 @@ nature-desktop-low-dusk | lights | p50 7 p95 8 worst 9 total 6817
 nature-desktop-low-dusk | lights dropped | not exercised
 nature-desktop-low-dusk | lights lifting darkness | not exercised
 nature-desktop-low-dusk | lod0 draws | p50 6731 p95 8437 worst 9099 total 7652394
-nature-desktop-low-dusk | lod1+ draws | p50 30 p95 86 worst 95 total 43777
+nature-desktop-low-dusk | lod1+ draws | p50 30 p95 146 worst 162 total 58608
 nature-desktop-low-dusk | longest run | p50 5 p95 12 worst 12 total 6844
 nature-desktop-low-dusk | main character triangles | p50 70716 p95 70716 worst 70716 total 80616240
 nature-desktop-low-dusk | main control map draws | p50 2 p95 2 worst 2 total 2280
@@ -7596,9 +7596,9 @@ nature-desktop-low-dusk | moving shadow casters | not exercised
 nature-desktop-low-dusk | outline draws | p50 14 p95 14 worst 14 total 15960
 nature-desktop-low-dusk | pipelines built on first use | not exercised
 nature-desktop-low-dusk | pipelines built on the frame's thread | not exercised
-nature-desktop-low-dusk | pipelines prewarmed | p50 173 p95 173 worst 173 total 173
+nature-desktop-low-dusk | pipelines prewarmed | p50 180 p95 180 worst 180 total 180
 nature-desktop-low-dusk | pipelines rebuilt | not exercised
-nature-desktop-low-dusk | pipelines set | p50 42 p95 47 worst 51 total 47435
+nature-desktop-low-dusk | pipelines set | p50 42 p95 47 worst 52 total 47944
 nature-desktop-low-dusk | planar characters | not exercised
 nature-desktop-low-dusk | planar frames | not exercised
 nature-desktop-low-dusk | poses evaluated | not exercised
@@ -7643,7 +7643,7 @@ nature-desktop-low-dusk | run instances | p50 52 p95 110 worst 134 total 68477
 nature-desktop-low-dusk | runs | p50 18 p95 37 worst 47 total 23166
 nature-desktop-low-dusk | scene instances | p50 227 p95 236 worst 237 total 244558
 nature-desktop-low-dusk | scene prepass character triangles | p50 33646 p95 33646 worst 33646 total 38356440
-nature-desktop-low-dusk | scene prepass draws | p50 74 p95 84 worst 86 total 84397
+nature-desktop-low-dusk | scene prepass draws | p50 76 p95 85 worst 90 total 86323
 nature-desktop-low-dusk | scene prepass draws in cells past 64 m | p50 55 p95 64 worst 68 total 62313
 nature-desktop-low-dusk | scene prepass draws past 64 m | p50 71 p95 81 worst 84 total 80357
 nature-desktop-low-dusk | scene prepass triangles in cells past 64 m | p50 119072 p95 145333 worst 157112 total 134252509
@@ -8763,8 +8763,8 @@ nature-moon-desktop-high-night | culled by view | p50 520 p95 570 worst 580 tota
 nature-moon-desktop-high-night | culled past outline cutoff | not exercised
 nature-moon-desktop-high-night | dark fog volumes drawn | not exercised
 nature-moon-desktop-high-night | decals drawn | not exercised
-nature-moon-desktop-high-night | draw calls | p50 252 p95 295 worst 317 total 138385
-nature-moon-desktop-high-night | draw instances | p50 13355 p95 14872 worst 15876 total 7277015
+nature-moon-desktop-high-night | draw calls | p50 254 p95 299 worst 321 total 140158
+nature-moon-desktop-high-night | draw instances | p50 13371 p95 14879 worst 15883 total 7290888
 nature-moon-desktop-high-night | draws past 64 m | p50 152 p95 227 worst 257 total 86830
 nature-moon-desktop-high-night | draws proxies stood in for | not exercised
 nature-moon-desktop-high-night | draws untested for unseen | not exercised
@@ -8831,7 +8831,7 @@ nature-moon-desktop-high-night | fog volumes drawn | p50 7 p95 7 worst 8 total 3
 nature-moon-desktop-high-night | fog volumes in the zone | p50 11 p95 11 worst 11 total 5973
 nature-moon-desktop-high-night | fog volumes in view | p50 0 p95 0 worst 7 total 26
 nature-moon-desktop-high-night | foliage weather frames | p50 1 p95 1 worst 1 total 543
-nature-moon-desktop-high-night | foliage weather pipelines | p50 7 p95 7 worst 7 total 3801
+nature-moon-desktop-high-night | foliage weather pipelines | p50 10 p95 10 worst 10 total 5430
 nature-moon-desktop-high-night | frame thread loads | not exercised
 nature-moon-desktop-high-night | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 573408
 nature-moon-desktop-high-night | frames waiting on a pipeline | not exercised
@@ -8868,7 +8868,7 @@ nature-moon-desktop-high-night | lights | p50 7 p95 8 worst 9 total 4017
 nature-moon-desktop-high-night | lights dropped | not exercised
 nature-moon-desktop-high-night | lights lifting darkness | not exercised
 nature-moon-desktop-high-night | lod0 draws | p50 10797 p95 12395 worst 12927 total 5891890
-nature-moon-desktop-high-night | lod1+ draws | p50 50 p95 91 worst 97 total 27657
+nature-moon-desktop-high-night | lod1+ draws | p50 76 p95 154 worst 164 total 41530
 nature-moon-desktop-high-night | longest run | p50 4 p95 6 worst 9 total 2435
 nature-moon-desktop-high-night | main character triangles | p50 70716 p95 70716 worst 70716 total 38398788
 nature-moon-desktop-high-night | main control map draws | p50 2 p95 2 worst 2 total 1086
@@ -8898,9 +8898,9 @@ nature-moon-desktop-high-night | moving shadow casters | not exercised
 nature-moon-desktop-high-night | outline draws | p50 14 p95 14 worst 14 total 7602
 nature-moon-desktop-high-night | pipelines built on first use | not exercised
 nature-moon-desktop-high-night | pipelines built on the frame's thread | not exercised
-nature-moon-desktop-high-night | pipelines prewarmed | p50 192 p95 192 worst 192 total 192
+nature-moon-desktop-high-night | pipelines prewarmed | p50 199 p95 199 worst 199 total 199
 nature-moon-desktop-high-night | pipelines rebuilt | not exercised
-nature-moon-desktop-high-night | pipelines set | p50 41 p95 46 worst 50 total 22591
+nature-moon-desktop-high-night | pipelines set | p50 42 p95 46 worst 51 total 22994
 nature-moon-desktop-high-night | planar characters | not exercised
 nature-moon-desktop-high-night | planar frames | not exercised
 nature-moon-desktop-high-night | poses evaluated | not exercised
@@ -8945,7 +8945,7 @@ nature-moon-desktop-high-night | run instances | p50 50 p95 124 worst 138 total 
 nature-moon-desktop-high-night | runs | p50 18 p95 40 worst 45 total 11025
 nature-moon-desktop-high-night | scene instances | p50 205 p95 230 worst 231 total 106910
 nature-moon-desktop-high-night | scene prepass character triangles | p50 33646 p95 33646 worst 33646 total 18269778
-nature-moon-desktop-high-night | scene prepass draws | p50 78 p95 85 worst 86 total 42303
+nature-moon-desktop-high-night | scene prepass draws | p50 81 p95 89 worst 90 total 44076
 nature-moon-desktop-high-night | scene prepass draws in cells past 64 m | p50 56 p95 65 worst 67 total 30569
 nature-moon-desktop-high-night | scene prepass draws past 64 m | p50 72 p95 81 worst 84 total 39514
 nature-moon-desktop-high-night | scene prepass triangles in cells past 64 m | p50 129639 p95 148027 worst 157112 total 70059125
@@ -9197,8 +9197,8 @@ nature-moon-desktop-low-night | culled by view | p50 520 p95 570 worst 580 total
 nature-moon-desktop-low-night | culled past outline cutoff | not exercised
 nature-moon-desktop-low-night | dark fog volumes drawn | not exercised
 nature-moon-desktop-low-night | decals drawn | not exercised
-nature-moon-desktop-low-night | draw calls | p50 251 p95 289 worst 311 total 137465
-nature-moon-desktop-low-night | draw instances | p50 8988 p95 10107 worst 10834 total 4873199
+nature-moon-desktop-low-night | draw calls | p50 253 p95 294 worst 316 total 139238
+nature-moon-desktop-low-night | draw instances | p50 9014 p95 10107 worst 10841 total 4887072
 nature-moon-desktop-low-night | draws past 64 m | p50 152 p95 216 worst 240 total 86367
 nature-moon-desktop-low-night | draws proxies stood in for | not exercised
 nature-moon-desktop-low-night | draws untested for unseen | not exercised
@@ -9265,7 +9265,7 @@ nature-moon-desktop-low-night | fog volumes drawn | p50 7 p95 7 worst 8 total 36
 nature-moon-desktop-low-night | fog volumes in the zone | p50 11 p95 11 worst 11 total 5973
 nature-moon-desktop-low-night | fog volumes in view | p50 0 p95 0 worst 7 total 26
 nature-moon-desktop-low-night | foliage weather frames | p50 1 p95 1 worst 1 total 543
-nature-moon-desktop-low-night | foliage weather pipelines | p50 7 p95 7 worst 7 total 3801
+nature-moon-desktop-low-night | foliage weather pipelines | p50 10 p95 10 worst 10 total 5430
 nature-moon-desktop-low-night | frame thread loads | not exercised
 nature-moon-desktop-low-night | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 573408
 nature-moon-desktop-low-night | frames waiting on a pipeline | not exercised
@@ -9302,7 +9302,7 @@ nature-moon-desktop-low-night | lights | p50 7 p95 8 worst 9 total 4017
 nature-moon-desktop-low-night | lights dropped | not exercised
 nature-moon-desktop-low-night | lights lifting darkness | not exercised
 nature-moon-desktop-low-night | lod0 draws | p50 6745 p95 7951 worst 8521 total 3676887
-nature-moon-desktop-low-night | lod1+ draws | p50 50 p95 91 worst 95 total 27571
+nature-moon-desktop-low-night | lod1+ draws | p50 76 p95 154 worst 162 total 41444
 nature-moon-desktop-low-night | longest run | p50 4 p95 5 worst 9 total 2387
 nature-moon-desktop-low-night | main character triangles | p50 70716 p95 70716 worst 70716 total 38398788
 nature-moon-desktop-low-night | main control map draws | p50 2 p95 2 worst 2 total 1086
@@ -9332,9 +9332,9 @@ nature-moon-desktop-low-night | moving shadow casters | not exercised
 nature-moon-desktop-low-night | outline draws | p50 14 p95 14 worst 14 total 7602
 nature-moon-desktop-low-night | pipelines built on first use | not exercised
 nature-moon-desktop-low-night | pipelines built on the frame's thread | not exercised
-nature-moon-desktop-low-night | pipelines prewarmed | p50 192 p95 192 worst 192 total 192
+nature-moon-desktop-low-night | pipelines prewarmed | p50 199 p95 199 worst 199 total 199
 nature-moon-desktop-low-night | pipelines rebuilt | not exercised
-nature-moon-desktop-low-night | pipelines set | p50 41 p95 46 worst 49 total 22573
+nature-moon-desktop-low-night | pipelines set | p50 42 p95 46 worst 50 total 22976
 nature-moon-desktop-low-night | planar characters | not exercised
 nature-moon-desktop-low-night | planar frames | not exercised
 nature-moon-desktop-low-night | poses evaluated | not exercised
@@ -9379,7 +9379,7 @@ nature-moon-desktop-low-night | run instances | p50 51 p95 108 worst 125 total 3
 nature-moon-desktop-low-night | runs | p50 18 p95 38 worst 45 total 11055
 nature-moon-desktop-low-night | scene instances | p50 205 p95 230 worst 231 total 106910
 nature-moon-desktop-low-night | scene prepass character triangles | p50 33646 p95 33646 worst 33646 total 18269778
-nature-moon-desktop-low-night | scene prepass draws | p50 78 p95 85 worst 86 total 42303
+nature-moon-desktop-low-night | scene prepass draws | p50 81 p95 89 worst 90 total 44076
 nature-moon-desktop-low-night | scene prepass draws in cells past 64 m | p50 56 p95 65 worst 67 total 30569
 nature-moon-desktop-low-night | scene prepass draws past 64 m | p50 72 p95 81 worst 84 total 39514
 nature-moon-desktop-low-night | scene prepass triangles in cells past 64 m | p50 129639 p95 148027 worst 157112 total 70059125

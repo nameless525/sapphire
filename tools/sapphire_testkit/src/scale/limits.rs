@@ -412,9 +412,10 @@ mod tests {
         assert!(!limits.limits[0].suspect(&manifest));
     }
 
-    /// Each tier and kind's heaviest run is in its calibrating sitting, and every unit an exit test judges opens its
-    /// sitting, on every tier, in both manifests (M6 Z3's review, S9 and its third and fourth rulings): `nature-fight`
-    /// opens a fights sitting of its own, held to the manifest's bound.
+    /// Each tier and kind's heaviest run is in its calibrating sitting, and every unit an exit test judges or reads
+    /// opens its sitting, on every tier, in both manifests (M6 Z3's review, S9 and its third and fourth rulings):
+    /// `nature-fight` opens a fights sitting of its own, held to the manifest's bound, and so do exit test 3's
+    /// `fight-ships` and its cut-in's pair (M6 B10c).
     #[test]
     fn the_heaviest_run_calibrates_and_every_judged_unit_opens_its_sitting() {
         for manifest in [
@@ -428,7 +429,7 @@ mod tests {
                 "calibrating sittings go first"
             );
             let mut judged = 0;
-            for unit in manifest.units(None).iter().filter(|unit| manifest.runs[unit.run].judged()) {
+            for unit in manifest.units(None).iter().filter(|unit| manifest.runs[unit.run].opens_sitting()) {
                 let held = sittings.iter().find(|sitting| sitting.units.contains(unit)).unwrap();
                 let first = &held.units[0];
                 assert_eq!(
@@ -465,9 +466,12 @@ mod tests {
             }
         }
         let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
-        let fight = batch.runs.iter().position(|run| run.name == "nature-fight").unwrap();
-        let opened = batch.sittings(None).iter().filter(|sitting| sitting.units[0].run == fight).count();
-        assert_eq!(opened, batch.tiers.len() * 2, "nature-fight opens a sitting on every tier, each round");
+        let sittings = batch.sittings(None);
+        for name in ["nature-fight"].into_iter().chain(crate::scale::manifest::EXIT_TEST_3) {
+            let run = batch.runs.iter().position(|run| run.name == name).unwrap();
+            let opened = sittings.iter().filter(|sitting| sitting.units[0].run == run).count();
+            assert_eq!(opened, batch.tiers.len() * 2, "{name} opens a sitting on every tier, each round");
+        }
     }
 
     /// `calibrate --with` takes only a unit the report's stop rule names, and trusts its end past the ceiling; a

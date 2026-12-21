@@ -906,8 +906,8 @@ impl ScaleBench {
     /// [`Self::sitting_seconds`] by its units' stated lengths, and a round's units of a pair in one sitting. Each
     /// tier and kind's first sitting goes ahead of the rest (`calibrates`): those set the load limits (M6 Z3), so
     /// each tier and kind's heaviest run (the longest round by its units' stated lengths) is packed into it. Each run
-    /// an exit test judges ([`Run::judged`]) opens a sitting of its own, a pair's arms together, so it starts
-    /// against the manifest's bound on a quiet machine.
+    /// an exit test judges or reads ([`Run::opens_sitting`]) opens a sitting of its own, a pair's arms together, so it
+    /// starts against the manifest's bound on a quiet machine.
     pub fn sittings(&self, smoke: Option<Smoke>) -> Vec<Sitting> {
         let mut units = self.units(smoke);
         // Each tier and kind's heaviest run, by a round's stated seconds over its arms.
@@ -943,9 +943,9 @@ impl ScaleBench {
                 .count();
             let block = &units[index..index + group];
             let seconds: u32 = block.iter().map(|unit| unit.seconds).sum();
-            // A unit an exit test judges opens a sitting of its own, so it starts against the manifest's bound on a
-            // quiet machine; never two in one sitting.
-            let fits = !self.runs[unit.run].judged()
+            // A unit an exit test judges or reads opens a sitting of its own, so it starts against the manifest's
+            // bound on a quiet machine; never two in one sitting.
+            let fits = !self.runs[unit.run].opens_sitting()
                 && sittings.last().is_some_and(|sitting| {
                     sitting.tier == unit.tier
                         && sitting.kind == kind
@@ -1055,6 +1055,13 @@ impl Run {
         (serves && self.devices.is_empty()) || !self.lines.is_empty()
     }
 
+    /// Whether it opens a sitting of its own (M6 B10c): an exit test judges it ([`Run::judged`]), or it is one of exit
+    /// test 3's ([`EXIT_TEST_3`]), whose fight is judged through the reference and whose cut-in's pair is read
+    /// beside it, so both start against the manifest's bound as every judged run does.
+    pub fn opens_sitting(&self) -> bool {
+        self.judged() || EXIT_TEST_3.contains(&self.name.as_str())
+    }
+
     /// What kind of load it puts on the machine ([`Kind`]): a fight where it or any arm or tier plays one
     /// (`--arena`, `--replay`), else nature where it walks the nature zone (`--zone nature…`), else the rest.
     pub fn kind(&self) -> Kind {
@@ -1102,6 +1109,12 @@ impl Run {
         self.args.iter().chain(self.tier_args.values().flatten()).any(|arg| arg == PACE_FLAG)
     }
 }
+
+/// The runs M6's exit test 3 reads (docs/m6-plan.md §1, M6 B10c): the fight that ships, whose GPU frame is judged
+/// through the reference's factor at its tier's line, and its cut-in's pair, the clause "a cut-in casting the
+/// ultimate". Neither is [`Run::judged`]: a `serves: [3]` marks a package's pair, a cost no verdict reads (M5's
+/// meaning, kept), so the fight that ships serves nothing and the cut-in's pair serves 3 as the packages' do.
+pub const EXIT_TEST_3: [&str; 2] = ["fight-ships", "fight-ships-cutin"];
 
 /// The sandbox's bench paced at a tier's frame rate (M5 Z2).
 const PACE_FLAG: &str = "--bench-pace";

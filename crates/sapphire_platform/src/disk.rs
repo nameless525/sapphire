@@ -154,7 +154,9 @@ fn os_clone_file(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux", target_os = "android")))]
-fn os_clone_file(_from: &Path, _to: &Path) -> io::Result<()> {
+fn os_clone_file(from: &Path, _to: &Path) -> io::Result<()> {
+    // Checked as a cloning OS would, so a missing source fails the same everywhere.
+    std::fs::metadata(from)?;
     Err(io::Error::new(io::ErrorKind::Unsupported, "this OS isn't asked to clone files"))
 }
 

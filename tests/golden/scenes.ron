@@ -7506,6 +7506,24 @@
                 dev: true,
                 cook: mobile,
             ),
+            // The same at 22:00 on Desktop-High (M6 Z2d, Z3's row's storm goldens): the storm lid's share of the
+            // key at night, when the key is the moon's, and the grid's bounce taking that share under it.
+            (
+                name: "probe-grid-storm-clearing-night",
+                ticks: 90,
+                args: ["--zone", "nature", "--caustics", "off", "--shedding", "off", "--time-of-day", "22", "--view",
+                       "-1,20", "--tier", "desktop-high", "--fog", "off", "--ao", "off", "--capture-frames", "32",
+                       "--weather-state", "storm", "--precipitation", "off", "--no-fog-volumes"],
+            ),
+            // The same on Mobile-Low (M6 Z2d), which reads the probe grid per vertex (`tiers.ron`): the bounce taking
+            // the storm's share on that path, which no other golden holds.
+            (
+                name: "probe-grid-storm-clearing-mobile-low",
+                ticks: 90,
+                args: ["--zone", "nature", "--caustics", "off", "--shedding", "off", "--time-of-day", "12", "--view",
+                       "-1,20", "--tier", "mobile-low", "--fog", "off", "--ao", "off", "--capture-frames", "32",
+                       "--weather-state", "storm", "--precipitation", "off", "--no-fog-volumes"],
+            ),
         ],
     ),
 )

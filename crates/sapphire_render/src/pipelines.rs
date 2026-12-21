@@ -4823,10 +4823,65 @@ pub(crate) enum FieldPiece {
     Surface(Coverage),
     /// The main pass's in a weathered frame (M6 G4), which shades as foliage's weathered surface does.
     WeatheredSurface(Coverage),
+    /// The main pass's twins testing `Equal` against the scene prepass's depth (M6 W28a, [`MainDepth::FromPrepass`]),
+    /// which the prepass's piece drew by the same vertex stage (`@invariant`), keeping ties by the stencil's
+    /// [`TIE_BIT`] and writing no depth: built only where the main pass may test `Equal` ([`Pipelines::equal_depth`]).
+    EqualSurface(Coverage),
+    EqualWeatheredSurface(Coverage),
     /// The scene prepass's.
     Prepass(Coverage),
     /// The shadow casters'.
     Caster(Coverage),
+}
+
+impl FieldPiece {
+    /// The main pass's piece of `coverage` that a frame draws through: weathered where `weathered` (M6 G4), and the
+    /// `Equal` twin under `depth`'s [`MainDepth::FromPrepass`] (M6 W28a).
+    pub(crate) fn surface(coverage: Coverage, weathered: bool, depth: MainDepth) -> Self {
+        match (weathered, depth) {
+            (false, MainDepth::Own) => Self::Surface(coverage),
+            (true, MainDepth::Own) => Self::WeatheredSurface(coverage),
+            (false, MainDepth::FromPrepass) => Self::EqualSurface(coverage),
+            (true, MainDepth::FromPrepass) => Self::EqualWeatheredSurface(coverage),
+        }
+    }
+
+    /// Whether it is built with the weather's constant (M6 G4).
+    pub(crate) fn weathered(self) -> bool {
+        matches!(self, Self::WeatheredSurface(_) | Self::EqualWeatheredSurface(_))
+    }
+}
+
+/// The foliage field's impostor pipelines (M6 W16), each a card's six vertices a plant with no vertex streams, on the
+/// field's impostor layout: the main pass's, as [`FieldPiece`]'s surfaces, and the scene prepass's (M6 W28a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImpostorPiece {
+    Surface,
+    /// In a weathered frame (M6 G4): the weather's constant alone differs.
+    WeatheredSurface,
+    /// Testing `Equal` against the scene prepass's depth (M6 W28a), which [`Self::Prepass`] drew.
+    EqualSurface,
+    EqualWeatheredSurface,
+    /// The scene prepass's (M6 W28a): `vs_foliage_impostor_prepass` and `fs_foliage_impostor_prepass`, cut as the
+    /// main pass cuts.
+    Prepass,
+}
+
+impl ImpostorPiece {
+    /// The main pass's piece a frame draws through, as [`FieldPiece::surface`].
+    pub(crate) fn surface(weathered: bool, depth: MainDepth) -> Self {
+        match (weathered, depth) {
+            (false, MainDepth::Own) => Self::Surface,
+            (true, MainDepth::Own) => Self::WeatheredSurface,
+            (false, MainDepth::FromPrepass) => Self::EqualSurface,
+            (true, MainDepth::FromPrepass) => Self::EqualWeatheredSurface,
+        }
+    }
+
+    /// Whether it is built with the weather's constant (M6 G4).
+    pub(crate) fn weathered(self) -> bool {
+        matches!(self, Self::WeatheredSurface | Self::EqualWeatheredSurface)
+    }
 }
 
 /// The field's pipeline layouts: its surfaces' and prepasses' (the world's frame group, the view,
@@ -4852,12 +4907,16 @@ impl Pipelines {
         // chunk's levels.
         let field = (foliage::override_constant::FIELD, 1.0);
         match piece {
-            FieldPiece::Surface(coverage) | FieldPiece::WeatheredSurface(coverage) => {
+            FieldPiece::Surface(coverage)
+            | FieldPiece::WeatheredSurface(coverage)
+            | FieldPiece::EqualSurface(coverage)
+            | FieldPiece::EqualWeatheredSurface(coverage) => {
                 let variant = SurfaceVariant::foliage(coverage);
                 let mut constants = variant.constants();
                 constants.extend(target.shadows.iter().flatten());
-                let weathered = matches!(piece, FieldPiece::WeatheredSurface(_));
-                let (fragment, cull) = foliage_surface(target, coverage, weathered, &mut constants);
+                let equal =
+                    matches!(piece, FieldPiece::EqualSurface(_) | FieldPiece::EqualWeatheredSurface(_));
+                let (fragment, cull) = foliage_surface(target, coverage, piece.weathered(), &mut constants);
                 constants.push(field);
                 // The grass ring's edge (M6 G4b), where a load declared grass.
                 if target.grass_edge {
@@ -4872,8 +4931,12 @@ impl Pipelines {
                         module: &modules.foliage,
                         vertex_buffers: &MeshPass::Field.buffers(format),
                         cull,
-                        depth_write: true,
-                        depth_compare: wgpu::CompareFunction::Greater,
+                        depth_write: !equal,
+                        depth_compare: if equal {
+                            wgpu::CompareFunction::Equal
+                        } else {
+                            wgpu::CompareFunction::Greater
+                        },
                         shader_depth: false,
                         blend: None,
                         constants: &constants,
@@ -4907,34 +4970,60 @@ impl Pipelines {
         }
     }
 
-    /// The foliage field's impostor pipeline (M6 W16), on `layout` (the world's frame group, the view, the field's
-    /// group 2 and an atlas's group 3): foliage's program through `vs_foliage_impostor` and `fs_foliage_impostor`,
-    /// a card's six vertices a plant and no vertex streams, alpha-tested by the atlas's coverage, with the main
-    /// pass's foliage constants and the shadows'.
+    /// The foliage field's impostor `piece` (M6 W16), on `layout` (the world's frame group, the view, the field's
+    /// group 2 and an atlas's group 3): foliage's program, a card's six vertices a plant and no vertex streams,
+    /// alpha-tested by the atlas's coverage. The main pass's through `vs_foliage_impostor` and `fs_foliage_impostor`,
+    /// with the main pass's foliage constants and the shadows', its weathered twin with the weather's (M6 G4), and
+    /// each testing `Equal` against the scene prepass's depth where the piece says (M6 W28a); the scene prepass's
+    /// through `vs_foliage_impostor_prepass` and `fs_foliage_impostor_prepass`, with the wind's, the velocity's and
+    /// the field's.
     pub(crate) fn build_impostor(
         &self,
         device: &wgpu::Device,
         layout: &wgpu::PipelineLayout,
-        weathered: bool,
+        piece: ImpostorPiece,
     ) -> wgpu::RenderPipeline {
         let target = &self.target;
+        // The field's (M6 G2c): a tree's switch from its last level to its impostor crossfades, snowy or not, and the
+        // prepass cuts alike.
+        let field = (foliage::override_constant::FIELD, 1.0);
+        if piece == ImpostorPiece::Prepass {
+            let mut constants = Coverage::AlphaTest.constants().to_vec();
+            constants.extend(target.foliage.wind_constants(&target.wind));
+            constants.push(target.velocity_constant());
+            constants.push(field);
+            return target.build_prepass_through(
+                device,
+                ("foliage impostor prepass", None, target.depth_format()),
+                ("vs_foliage_impostor_prepass", "fs_foliage_impostor_prepass"),
+                &self.modules.foliage,
+                &[],
+                &target.scene_prepass_targets(None),
+                (layout, &constants),
+            );
+        }
+        let equal = matches!(piece, ImpostorPiece::EqualSurface | ImpostorPiece::EqualWeatheredSurface);
         let mut constants = SurfaceVariant::foliage(Coverage::AlphaTest).constants();
         constants.extend(target.shadows.iter().flatten());
-        let _ = foliage_surface(target, Coverage::AlphaTest, weathered, &mut constants);
-        // The field's (M6 G2c): a tree's switch from its last level to its impostor crossfades, snowy or not.
-        constants.push((foliage::override_constant::FIELD, 1.0));
+        let _ = foliage_surface(target, Coverage::AlphaTest, piece.weathered(), &mut constants);
+        constants.push(field);
         target.build_with(
             device,
             layout,
             PassDesc {
-                // Its entry points' name: the weathered twin differs by its constant alone.
+                // Its entry points' name: the weathered twin differs by its constant alone, the `Equal` twin by its
+                // depth and stencil.
                 name: "foliage impostor",
                 fragment: None,
                 module: &self.modules.foliage,
                 vertex_buffers: &[],
                 cull: None,
-                depth_write: true,
-                depth_compare: wgpu::CompareFunction::Greater,
+                depth_write: !equal,
+                depth_compare: if equal {
+                    wgpu::CompareFunction::Equal
+                } else {
+                    wgpu::CompareFunction::Greater
+                },
                 shader_depth: false,
                 blend: None,
                 constants: &constants,

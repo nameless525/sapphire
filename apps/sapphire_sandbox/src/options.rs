@@ -168,6 +168,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --cap-impostors on|off         Trees past the field's draw cap drawn as impostors (the tier's), or left out
   --far-trees on|off             A zone's trees past its cells drawn (the tier's), or none
   --impostor-sink on|off         Impostor trees' cards sunk by their ground's error (the tier's), or not
+  --impostor-prepass on|off      Impostor trees drawn in the scene prepass (the tier's), or the main view alone
   --field-crossfade on|off       Field level switches crossfade by dither (the tier's), or pop
   --field-vertex <how>           The field's vertex work: shipped, lean (the tiers'), or a half alone (trail, runs)
   --vines on|off                 The vines wall strokes hang drawn (the tier's), or none
@@ -1067,6 +1068,10 @@ pub(crate) struct Options {
     /// `FieldSettings::impostor_sink`), the `far-trees-sink` probe's arm pricing it. `None`, the default, is the tier's
     /// (on).
     pub impostor_sink: Option<bool>,
+    /// `--impostor-prepass on|off` (`dev` builds): whether impostor trees draw in the scene prepass (M6 W28a,
+    /// `FieldSettings::impostor_prepass`), so a frame drawing them may test `Equal` against its depth, the
+    /// `nature-depth-equal` probe's arm pricing it. `None`, the default, is the tier's (on).
+    pub impostor_prepass: Option<bool>,
     /// `--field-crossfade on|off` (`dev` builds): whether a field chunk's level switch crossfades by dither
     /// (M6 G2c, `FieldSettings::crossfade`), the `field-crossfade` probe's two arms. `None`, the default, is
     /// the tier's: on on the desktops, off on the phones.
@@ -2020,6 +2025,7 @@ impl Options {
                 cap_impostors: self.cap_impostors.unwrap_or(tier.foliage_field.cap_impostors),
                 far_trees: self.far_trees.unwrap_or(tier.foliage_field.far_trees),
                 impostor_sink: self.impostor_sink.unwrap_or(tier.foliage_field.impostor_sink),
+                impostor_prepass: self.impostor_prepass.unwrap_or(tier.foliage_field.impostor_prepass),
                 crossfade: self.field_crossfade.unwrap_or(tier.foliage_field.crossfade),
                 vines: self.vines.unwrap_or(tier.foliage_field.vines),
                 cast_masks: self.field_cast_masks.unwrap_or(tier.foliage_field.cast_masks),
@@ -4052,6 +4058,19 @@ impl Options {
                         ));
                     }
                     options.impostor_sink = Some(match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    });
+                }
+                "--impostor-prepass" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices drawing impostor trees in the scene prepass against the main view alone, \
+                             which only `dev` builds measure (`--features dev`)"
+                        ));
+                    }
+                    options.impostor_prepass = Some(match value(name)?.as_str() {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -8521,7 +8540,7 @@ mod tests {
     /// G2a's `--foliage-field`, W13a's `--terrain`, W13c's `--terrain-broad`, W21's `--terrain-broad-slope`,
     /// W24's `--terrain-wet`,
     /// W13d's `--terrain-object-lights`, E4's `--probe-show`, G3's `--tree-proxies`, W15a's `--grass`, G2d's `--field-spot-casters`, W16's `--tree-impostors`,
-    /// G2f's `--cap-impostors`, W16c's `--far-trees`, W16d's `--impostor-sink`, G10's `--vines`, G2c's `--field-crossfade`, G4's `--foliage-weather`, J7b's
+    /// G2f's `--cap-impostors`, W16c's `--far-trees`, W16d's `--impostor-sink`, W28a's `--impostor-prepass`, G10's `--vines`, G2c's `--field-crossfade`, G4's `--foliage-weather`, J7b's
     /// `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes`, V17's
     /// `--late-fog-volumes` and `--walk-camps`, W28b's `--fog-volume-skip`, W7's `--ripples`, N10's
     /// `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's
@@ -8534,7 +8553,7 @@ mod tests {
     /// pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 84] = [
+        let flags: [&[&str]; 85] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -8575,6 +8594,7 @@ mod tests {
             &["--cap-impostors", "off"],
             &["--far-trees", "off"],
             &["--impostor-sink", "off"],
+            &["--impostor-prepass", "off"],
             &["--field-crossfade", "off"],
             &["--vines", "off"],
             &["--field-vertex", "shipped"],
@@ -8673,6 +8693,7 @@ mod tests {
                 && plain.cap_impostors.is_none()
                 && plain.far_trees.is_none()
                 && plain.impostor_sink.is_none()
+                && plain.impostor_prepass.is_none()
                 && plain.field_crossfade.is_none()
                 && plain.vines.is_none()
                 && plain.field_vertex.is_none()
@@ -8757,6 +8778,7 @@ mod tests {
                 + usize::from(options.cap_impostors.is_some())
                 + usize::from(options.far_trees.is_some())
                 + usize::from(options.impostor_sink.is_some())
+                + usize::from(options.impostor_prepass.is_some())
                 + usize::from(options.field_crossfade.is_some())
                 + usize::from(options.vines.is_some())
                 + usize::from(options.field_vertex.is_some())

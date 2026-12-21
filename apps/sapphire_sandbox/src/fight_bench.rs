@@ -1940,6 +1940,7 @@ mod tests {
                                 || arg == "--cap-impostors"
                                 || arg == "--far-trees"
                                 || arg == "--impostor-sink"
+                                || arg == "--impostor-prepass"
                                 || arg.starts_with("--field-crossfade")
                                 || arg == "--vines"
                                 || arg == "--grass-edge"

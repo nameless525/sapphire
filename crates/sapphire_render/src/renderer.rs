@@ -5780,15 +5780,15 @@ impl Renderer {
         // renderer may (the settings take it and the device has the stencil), the prepass's depth is temporal
         // AA's (one sample, the scene's size, the same jittered view) and nothing in the main view's list has no
         // `Equal` twin (the environment's alpha-tested surfaces, which the prepass cuts through their own pipeline,
-        // M6 Z3); else its own, as before. Runs compose with it: the stencil keeps ties in the pass's own order,
-        // whatever draws them.
+        // M6 Z3), nor anything the foliage field draws there (M6 W28a: a twin not yet built, or an impostor where
+        // the prepass draws none); else its own, as before. Runs compose with it: the stencil keeps ties in the
+        // pass's own order, whatever draws them.
         let no_equal_twin = lists.list(Walk::Main).is_some_and(|list| {
             let variant = SurfaceVariant::ENVIRONMENT_ALPHA_TEST;
             list.has(Source::Deformed, variant)
                 || PositionFormat::ALL.into_iter().any(|format| list.has(Source::Static(format), variant))
         });
-        // The foliage field (M6 G2a) has no `Equal` twins: a frame that draws it keeps its own depth.
-        let no_equal_twin = no_equal_twin || field.draws_main();
+        let no_equal_twin = no_equal_twin || field.main_lacks_twins();
         let main_depth =
             if wants_prepass_depth && temporal_targets.is_some() && pipelines.equal_depth() && !no_equal_twin
             {
@@ -6198,7 +6198,8 @@ impl Renderer {
                     scene_draws.draw_static(&mut pass, foliage, format, variant, DrawSet::Surfaces);
                 }
             }
-            // The foliage field's plants (M6 G2a), displaced and cut out alike, on its own group 2.
+            // The foliage field's plants (M6 G2a), displaced and cut out alike, on its own group 2, and its impostor
+            // trees (M6 W28a), each card cut as the main pass cuts it, its atlas at group 3.
             let field_draws = field.view(FieldView::Prepass);
             if !field_draws.is_empty() {
                 field_draws.record(&mut pass, Some(groups.frame.get(FrameGroup::World)), &scene_draws);
@@ -6564,7 +6565,7 @@ impl Renderer {
             // 3, vertex and index buffers, the mesh pool's index buffer bound again after it.
             let counter = &view_draws.counter;
             let terrain = terrain.as_deref().filter(|_| terrain_drawn);
-            let field_draws = field.view(FieldView::Main);
+            let field_draws = field.view(FieldView::Main(main_depth));
             let world = groups.frame.get(FrameGroup::World);
             let ice = ice_draw.as_ref().zip(ice_built.as_ref().map(|(built, _)| built));
             let ice_scene = &scene_bind_groups[Shading::Environment.scene_group()];

@@ -251,7 +251,7 @@
 //   temporal AA and one sample (the desktops have both); on a device without 32-bit depth and a stencil the main
 //   pass keeps its own, with a warning. It composes with `opaque_runs`. Left out,
 //   every tier is `Own`; `by_gpu` below takes it for the family the timed sitting chose (M6 F5b, F5c). A frame
-//   drawing the foliage field (M6 G2a) resolves to `Own` whatever this says: the field has no `Equal` twins.
+//   drawing the foliage field (M6 G2a) takes it too since M6 W28a, its plants and impostors through `Equal` twins.
 // - `by_gpu` (M6 F5, P7; `sapphire_render::quality::GpuChoice`): a GPU family's choices within a tier,
 //   `(when: <a select_when rule>, main_depth: ..., opaque_runs: ...)` and optionally `half_precision: ...`, the
 //   first whose rule the device meets in place of the tier's `main_depth`, `opaque_runs` and, where it names one,

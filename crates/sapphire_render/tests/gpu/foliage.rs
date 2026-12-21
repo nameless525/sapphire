@@ -14,8 +14,9 @@ use glam::{Mat4, Vec3};
 use half::f16;
 use sapphire_assets::AssetId;
 use sapphire_assets::material::{
-    AnimeCharacterMaterial, DistanceStylization, EnvironmentMaterial, FoliageGradient, FoliageMaterial,
-    FoliagePalette, Material, MaterialDocument, Terminator, Translucency, Wind as WindResponse, tint_index,
+    AlphaMode, AnimeCharacterMaterial, DistanceStylization, EnvironmentMaterial, FoliageGradient,
+    FoliageMaterial, FoliagePalette, Material, MaterialDocument, Terminator, Translucency,
+    Wind as WindResponse, tint_index,
 };
 use sapphire_assets::mesh::{
     FoliageVertex, Lod, MaterialSlot, Mesh, MorphDelta, MorphTarget, PositionFormat, Submesh,
@@ -31,9 +32,10 @@ use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterInstance,
     CharacterLighting, ColorGrade, DirectionalLight, FieldChunk, FieldImpostor, FieldInstance, FieldKind,
     FieldPreview, FieldSettings, FieldVertex, Fog, FogLayer, FoliageSettings, FramePacketRing,
-    GrassTrailSettings, HeightFog, InstanceId, LightKind, LocalLight, MaterialDrive, MaterialHandle,
-    MeshHandle, MeshInstance, Msaa, PostParams, PrepassTargets, RenderError, RenderSettings, Renderer,
-    ShadowSettings, SkyGradient, ToneCurve, ViewData, Vignette, Weather, Wind, WindField, WindVolume,
+    GrassTrailSettings, HeightFog, InstanceId, LightKind, LocalLight, MainDepth, MaterialDrive,
+    MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, PrepassTargets, RenderError, RenderSettings,
+    Renderer, ShadowSettings, SkyGradient, ToneCurve, ViewData, Vignette, Weather, Wind, WindField,
+    WindVolume,
 };
 use sapphire_render::{CoverSurfaceSettings, FoliageWeather, LocalAir};
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
@@ -2337,48 +2339,70 @@ fn a_field_the_inventory_declares_is_built_before_its_kinds_are_set() {
         format: PositionFormat::Float32,
         reflection: false,
     };
-    let (mut warmed, mut on_frame) = ([0; 2], [0; 2]);
-    let mut field = 0;
-    for declared in [true, false] {
-        let mut harness = Harness::new(RenderSettings::default());
-        let inventory = PipelineInventory {
-            meshes: [key].into_iter().collect(),
-            foliage_field: declared,
-            ..PipelineInventory::default()
-        };
-        harness.renderer.prewarm(&inventory);
-        let pipelines = harness.renderer.stats().pipelines;
-        warmed[usize::from(declared)] = pipelines.warmed_off_frame;
-        // What the prewarm built on the frame's thread: `warm_in`'s fallback, had the warm-up's step been dropped.
-        on_frame[usize::from(declared)] = pipelines.prewarmed - pipelines.warmed_off_frame;
-        let plant = plant(&mut harness);
-        let before = harness.renderer.stats().pipelines.first_use_builds;
-        harness
-            .renderer
-            .set_field_kinds(&[FieldKind {
-                mesh: plant,
-                casts_shadows: true,
-                ring_grass: false,
-                impostor: None,
-                vine: false,
-                palettes: 0,
-            }])
-            .expect("kinds");
-        let built = harness.renderer.stats().pipelines.first_use_builds - before;
-        if declared {
-            assert_eq!(built, 0, "the inventory built the field's pipelines");
-            field = harness.renderer.stats().foliage_field.pipelines;
-        } else {
-            assert!(built > 0, "undeclared, the field builds on the frame's thread");
+    // And on a renderer whose main pass tests `Equal` against the scene prepass's depth (M6 W28a): the field's twins
+    // and the impostor's, and the impostor's prepass piece, warmed alike.
+    let equal = RenderSettings {
+        msaa: Msaa::Off,
+        temporal: true,
+        main_depth: MainDepth::FromPrepass,
+        ..RenderSettings::default()
+    };
+    let mut fields = Vec::new();
+    for settings in [RenderSettings::default(), equal] {
+        let (mut warmed, mut on_frame) = ([0; 2], [0; 2]);
+        let mut field = 0;
+        for declared in [true, false] {
+            let mut harness = Harness::new(settings);
+            let inventory = PipelineInventory {
+                meshes: [key].into_iter().collect(),
+                foliage_field: declared,
+                ..PipelineInventory::default()
+            };
+            harness.renderer.prewarm(&inventory);
+            let pipelines = harness.renderer.stats().pipelines;
+            warmed[usize::from(declared)] = pipelines.warmed_off_frame;
+            // What the prewarm built on the frame's thread: `warm_in`'s fallback, had the warm-up's step been dropped.
+            on_frame[usize::from(declared)] = pipelines.prewarmed - pipelines.warmed_off_frame;
+            let plant = plant(&mut harness);
+            let before = harness.renderer.stats().pipelines.first_use_builds;
+            let impostor = Some(disc_atlas(&harness.gpu, 0.16));
+            harness
+                .renderer
+                .set_field_kinds(&[FieldKind {
+                    mesh: plant,
+                    casts_shadows: true,
+                    ring_grass: false,
+                    impostor,
+                    vine: false,
+                    palettes: 0,
+                }])
+                .expect("kinds");
+            let built = harness.renderer.stats().pipelines.first_use_builds - before;
+            if declared {
+                assert_eq!(built, 0, "the inventory built the field's pipelines");
+                field = harness.renderer.stats().foliage_field.pipelines;
+            } else {
+                assert!(built > 0, "undeclared, the field builds on the frame's thread");
+            }
         }
+        // Off the frame: the warm-up's step built and adopted every one, and its frame-thread fallback built none.
+        assert!(field > 0);
+        assert_eq!(
+            warmed[1] - warmed[0],
+            field,
+            "the field's pipelines, each built on the warm-up's threads"
+        );
+        assert_eq!(
+            on_frame[1], on_frame[0],
+            "the field's step adopted, not dropped and built again on the thread"
+        );
+        fields.push(field);
     }
-    // Off the frame: the warm-up's step built and adopted every one, and its frame-thread fallback built none.
-    assert!(field > 0);
-    assert_eq!(warmed[1] - warmed[0], field, "the field's pipelines, each built on the warm-up's threads");
-    assert_eq!(
-        on_frame[1], on_frame[0],
-        "the field's step adopted, not dropped and built again on the thread"
-    );
+    let ties = Harness::exact().gpu.caps().depth32float_stencil8;
+    // The scene prepass's pieces the temporal AA reads, each coverage's; and where the main pass may test `Equal`,
+    // each coverage's `Equal` twin and the impostor's, and the impostor's prepass piece (M6 W28a: built only there).
+    let expected = if ties { 2 + 2 + 1 + 1 } else { 2 };
+    assert_eq!(fields[1] - fields[0], expected, "the twins and the prepass's pieces: {fields:?}");
 }
 
 /// A load that declares grass (M6 W15b, `PipelineInventory::grass_trail`) builds its field's pipelines once, on the
@@ -2841,6 +2865,27 @@ fn a_near_field_plant_asks_for_finer_levels_of_its_texture() {
     assert_eq!(wanted(None), None, "no plant, no read");
 }
 
+/// An impostor atlas of 48² texels whose every view is a green, front-facing disc, its radius squared
+/// `radius_squared` of a cell's side squared (M6 W16): the surface's octahedral normal faces the view (0.5, 0.5 folds to +Z), with full occlusion, at the
+/// centre's depth.
+fn disc_atlas(gpu: &GpuContext, radius_squared: f32) -> FieldImpostor {
+    let side = 48;
+    let disc = |u: f32, v: f32| {
+        // Each view's cell is a twelfth of the side: a disc in each.
+        let (x, y) = ((u * 12.0).fract() - 0.5, (v * 12.0).fract() - 0.5);
+        x * x + y * y < radius_squared
+    };
+    let albedo = half_texture(gpu, side, |u, v| if disc(u, v) { [0.1, 0.6, 0.1, 1.0] } else { [0.0; 4] });
+    let surface = half_texture(gpu, side, |_, _| [0.5, 0.5, 1.0, 0.5]);
+    FieldImpostor {
+        albedo: albedo.view().clone(),
+        surface: surface.view().clone(),
+        size: side,
+        bytes: albedo.bytes() + surface.bytes(),
+        skipped: 0,
+    }
+}
+
 /// A far tree (M6 W16): one plant 200 m ahead, seen through a narrow lens, of a kind with an impostor atlas
 /// whose every view is a green, front-facing disc, or without one. Returns the frame, the field's counters and
 /// the pipelines the field built.
@@ -2857,23 +2902,7 @@ fn far_tree_in(atlas: bool, tint: Option<[f32; 3]>) -> (Frame, sapphire_render::
         Some(tint) => plant_of(&mut harness, 0.0, &[tint]),
         None => plant(&mut harness),
     };
-    let side = 48;
-    let disc = |u: f32, v: f32| {
-        // Each view's cell is a twelfth of the side: a disc in each.
-        let (x, y) = ((u * 12.0).fract() - 0.5, (v * 12.0).fract() - 0.5);
-        x * x + y * y < 0.16
-    };
-    let albedo =
-        half_texture(&harness.gpu, side, |u, v| if disc(u, v) { [0.1, 0.6, 0.1, 1.0] } else { [0.0; 4] });
-    // The surface: the octahedral normal facing the view (0.5, 0.5 folds to +Z), full occlusion, the centre's depth.
-    let surface = half_texture(&harness.gpu, side, |_, _| [0.5, 0.5, 1.0, 0.5]);
-    let impostor = atlas.then(|| FieldImpostor {
-        albedo: albedo.view().clone(),
-        surface: surface.view().clone(),
-        size: side,
-        bytes: albedo.bytes() + surface.bytes(),
-        skipped: 0,
-    });
+    let impostor = atlas.then(|| disc_atlas(&harness.gpu, 0.16));
     // Both slots, the bark's and the leaves', at the second palette where it's tinted.
     let palettes = u32::from(tint.is_some()) * 0b101;
     let kinds =
@@ -2890,7 +2919,7 @@ fn far_tree_in(atlas: bool, tint: Option<[f32; 3]>) -> (Frame, sapphire_render::
 
 #[test]
 #[ignore = "needs a GPU"]
-fn a_far_tree_with_an_atlas_draws_an_impostor_and_builds_its_one_pipeline() {
+fn a_far_tree_with_an_atlas_draws_an_impostor_and_builds_its_pipelines() {
     let (level, without) = far_tree(false);
     let (card, with) = far_tree(true);
     // Without an atlas: its coarsest level, bark and leaves, and no impostor pipeline.
@@ -2900,7 +2929,11 @@ fn a_far_tree_with_an_atlas_draws_an_impostor_and_builds_its_one_pipeline() {
     assert_eq!((with.impostors, with.impostor_draws, with.draws), (1, 1, 1), "{with:?}");
     assert_eq!(with.plants_by_level, [0; 4], "{with:?}");
     assert_eq!(with.atlas_bytes, 48 * 48 * 8 * 2, "{with:?}");
-    assert_eq!(with.pipelines, without.pipelines + 1, "the impostor's, alone");
+    assert_eq!(
+        with.pipelines,
+        without.pipelines + 1,
+        "the impostor's, and no prepass piece without `Equal` (M6 W28a)"
+    );
     // The card's green disc where the plant stood, and nothing drawn over the rest of the frame's black.
     let green = (0..SIDE * SIDE).filter(|&i| {
         let pixel = card.linear(i % SIDE, i / SIDE);
@@ -3628,13 +3661,31 @@ fn a_crossfade_covers_each_pixel_once_under_alpha_to_coverage() {
     }
 }
 
-/// How [`fading_impostor`] draws: the tier's crossfade, whether it draws impostors at all, and the frames' weather
-/// (M6 G4: a wet one draws through the weathered twins).
+/// How [`fading_impostor`] draws: the tier's crossfade, whether it draws impostors at all, the frames' weather
+/// (M6 G4: a wet one draws through the weathered twins), and, under temporal AA, the main pass's depth (M6 W28a;
+/// `None` draws without temporal AA, every pixel at its centre), held to the main pass's own depth where `held_own`
+/// ([`cut_away`]).
 #[derive(Clone, Copy)]
 struct ImpostorFade {
     crossfade: bool,
     impostors: bool,
     weather: Weather,
+    main_depth: Option<MainDepth>,
+    held_own: bool,
+}
+
+/// Adds an environment alpha-tested square at `at` whose every texel is cut (its alpha 0), facing +Z: it draws
+/// nothing, in the prepass or the main pass, yet has no `Equal` twin, so it holds each frame to the main pass's own
+/// depth (M6 W28a): the same frame, on the same renderer, on its own depth.
+fn cut_away(harness: &mut Harness, at: Vec3) {
+    let cut = EnvironmentMaterial {
+        base_color: [1.0, 1.0, 1.0, 0.0],
+        alpha: AlphaMode::Mask { cutoff: 0.5 },
+        ..EnvironmentMaterial::default()
+    };
+    let cut = harness.material(&cut, &[]);
+    let square = harness.mesh(&mesh(vec![square(at, Vec3::Z, Vec3::X, 0.2)], None), &[cut]);
+    harness.add(square, Mat4::IDENTITY);
 }
 
 /// A field tree with an impostor atlas whose one level is a lit square before a dark one half a metre
@@ -3644,7 +3695,9 @@ struct ImpostorFade {
 /// 10.1 s draws the impostor, past the last switch. The frames at `times`, and the last one's field
 /// stats; the frames draw weathered where `arm`'s weather is wet.
 fn fading_impostor(arm: ImpostorFade, times: &[f64]) -> (Vec<Frame>, sapphire_render::FieldStats) {
-    let mut settings = RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() };
+    let temporal = arm.main_depth.is_some();
+    let main_depth = arm.main_depth.unwrap_or_default();
+    let mut settings = RenderSettings { msaa: Msaa::Off, temporal, main_depth, ..RenderSettings::default() };
     settings.foliage_field.level_distances = [1, 2, 3];
     settings.foliage_field.crossfade = arm.crossfade;
     settings.foliage_field.impostors = arm.impostors;
@@ -3660,21 +3713,7 @@ fn fading_impostor(arm: ImpostorFade, times: &[f64]) -> (Vec<Frame>, sapphire_re
     let mut behind = square(Vec3::new(0.0, 0.5, -0.25), Vec3::Z, Vec3::X, 0.5);
     behind.0.iter_mut().for_each(|vertex| vertex.color = [0; 3]);
     let tree = harness.mesh(&mesh(vec![lit, behind], Some(data)), &[leaf, leaf]);
-    let side = 48;
-    let disc = |u: f32, v: f32| {
-        let (x, y) = ((u * 12.0).fract() - 0.5, (v * 12.0).fract() - 0.5);
-        x * x + y * y < 0.2
-    };
-    let albedo =
-        half_texture(&harness.gpu, side, |u, v| if disc(u, v) { [0.1, 0.6, 0.1, 1.0] } else { [0.0; 4] });
-    let surface = half_texture(&harness.gpu, side, |_, _| [0.5, 0.5, 1.0, 0.5]);
-    let impostor = Some(FieldImpostor {
-        albedo: albedo.view().clone(),
-        surface: surface.view().clone(),
-        size: side,
-        bytes: albedo.bytes() + surface.bytes(),
-        skipped: 0,
-    });
+    let impostor = Some(disc_atlas(&harness.gpu, 0.2));
     let kinds = [FieldKind {
         mesh: tree,
         casts_shadows: false,
@@ -3691,6 +3730,9 @@ fn fading_impostor(arm: ImpostorFade, times: &[f64]) -> (Vec<Frame>, sapphire_re
     let at = |z: f32| {
         CameraData::look_at(Vec3::new(0.0, 0.5, z), Vec3::new(0.0, 0.5, 0.0), Vec3::Y, 0.5, 1.0, 0.05)
     };
+    if arm.held_own {
+        cut_away(&mut harness, Vec3::new(0.0, 0.5, -2.0));
+    }
     (harness.camera, harness.time_seconds, harness.weather) = (at(3.5), 10.0, arm.weather);
     harness.render();
     harness.camera = at(6.0);
@@ -3706,6 +3748,11 @@ fn fading_impostor(arm: ImpostorFade, times: &[f64]) -> (Vec<Frame>, sapphire_re
         "weathered where wet: {:?}",
         stats.foliage_weather
     );
+    if arm.main_depth.is_some() {
+        let ties = harness.gpu.caps().depth32float_stencil8;
+        let taken = if ties && !arm.held_own { main_depth } else { MainDepth::Own };
+        assert_eq!(stats.main_depth, taken, "the main pass's depth asked for, where the device keeps ties");
+    }
     (frames, stats.foliage_field)
 }
 
@@ -3727,7 +3774,13 @@ fn a_trees_switch_to_its_impostor_crossfades_and_both_cut() {
 fn impostor_switch_cuts(weather: Weather) {
     let (half, over) = (10.1 + 0.125, 10.1 + 0.25);
     let times = [10.1, half, over];
-    let arm = |crossfade, impostors| ImpostorFade { crossfade, impostors, weather };
+    let arm = |crossfade, impostors| ImpostorFade {
+        crossfade,
+        impostors,
+        weather,
+        main_depth: None,
+        held_own: false,
+    };
     let (cards, popped) = fading_impostor(arm(false, true), &times);
     assert_eq!((popped.impostor_draws, popped.chunks_fading), (1, 0), "{popped:?}");
     let (levels, steady) = fading_impostor(arm(false, false), &times);
@@ -3765,6 +3818,264 @@ fn impostor_switch_cuts(weather: Weather) {
     // Step 8 of 16: the impostor takes half of each 4 × 4 tile, give or take the edges' tiles.
     assert!((0.4..=0.6).contains(&share(in_front)), "the outgoing level cuts: {in_front:?}");
     assert!((0.4..=0.6).contains(&share(over_sky)), "the incoming impostor cuts: {over_sky:?}");
+}
+
+/// Texels of `new` left black (the main pass's clear, where nothing it drew passed `Equal` and the sky, at the far
+/// plane alone, didn't either) where `old` drew something: holes (M6 W28a, as `render::depth_equal`'s).
+fn holes(new: &Frame, old: &Frame) -> usize {
+    let black = |texel: &[u8; 4]| texel[..3] == [0; 3];
+    new.pixels.iter().zip(&old.pixels).filter(|(new, old)| black(new) && !black(old)).count()
+}
+
+/// How many texels of `new` and `old` differ in any byte, and the largest difference of a channel.
+fn differences(new: &Frame, old: &Frame) -> (usize, u8) {
+    let differ = new.pixels.iter().zip(&old.pixels).filter(|(new, old)| new != old).count();
+    let largest = new
+        .pixels
+        .iter()
+        .zip(&old.pixels)
+        .flat_map(|(new, old)| new.iter().zip(old).map(|(new, old)| new.abs_diff(*old)));
+    (differ, largest.max().unwrap_or(0))
+}
+
+/// The largest difference of a channel a depth-equal frame may show beside its own-depth twin (M6 W28a): temporal
+/// AA carries a code or so of a first frame's moves on Metal (M6 F5b), far under what a texel the main pass left to
+/// another surface shows (a leaf's grey or the impostor's green against the red ground or the black sky).
+const EQUAL_DRIFT: u8 = 8;
+
+/// Frames, each with its scene prepass's depth.
+type Drawn = Vec<(Frame, Vec<[u8; 4]>)>;
+
+/// A nature frame (M6 W28a), drawn by temporal AA with the main pass's depth `main_depth` in `weather`: two field
+/// trees of bark and alpha-tested cards swaying in the wind, the nearer at its mesh and the farther, past the tier's
+/// last switch (the levels at 4, 5 and 6 m), as its kind's impostor; a clump of the ring's grass; an entity of the
+/// same cards; all on red ground under a black sky, lit from the left. Asked for the prepass's depth, so the field's
+/// twins and the impostor's prepass piece are built (where the device keeps ties); `held_own` holds every frame to the
+/// main pass's own depth ([`cut_away`]). Returns five frames, a time step apart, with the scene prepass's depth of each, and the last one's
+/// stats.
+fn nature_frames(weather: Weather, held_own: bool) -> (Drawn, sapphire_render::RenderStats) {
+    let main_depth = MainDepth::FromPrepass;
+    let mut settings =
+        RenderSettings { msaa: Msaa::Off, temporal: true, main_depth, ..RenderSettings::default() };
+    settings.foliage_field.level_distances = [4, 5, 6];
+    let mut harness = Harness::new(settings);
+    harness.wind = Wind { direction: Vec3::new(1.0, 0.0, 0.4), strength: 1.0, gustiness: 0.5 }.into();
+    harness.weather = weather;
+    harness.sun.direction = -Vec3::new(-1.0, 0.8, 0.3).normalize();
+    harness.shadow_tint = Vec3::splat(0.2);
+    harness.time_seconds = 12.0;
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, -1.0), Vec3::Y, 0.9, 1.0, 0.05);
+    let plant = plant_swaying(&mut harness, 0.4);
+    let tree = FieldKind {
+        mesh: plant,
+        casts_shadows: true,
+        ring_grass: false,
+        impostor: Some(disc_atlas(&harness.gpu, 0.2)),
+        vine: false,
+        palettes: 0,
+    };
+    harness.renderer.set_field_kinds(&[tree, grass_kind(plant)]).expect("kinds");
+    let near = [FieldInstance::new(Vec3::new(-0.6, 0.0, 0.0), 0, 255, 0, 0)];
+    let far = [FieldInstance::new(Vec3::new(0.6, 0.0, -20.0), 40, 255, 0, 0)];
+    let grass: Vec<FieldInstance> = (0..6)
+        .map(|i| FieldInstance::new(Vec3::new(-0.2 + 0.15 * i as f32, 0.0, 0.8), i * 37, 120, 0, 0))
+        .collect();
+    let chunks = [(0, &near[..]), (0, &far[..]), (1, &grass[..])].map(|(kind, instances)| {
+        let roots = instances.iter().map(|plant| Vec3::from(plant.position));
+        let (low, high) = roots.fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(low, high), root| {
+            (low.min(root), high.max(root))
+        });
+        FieldChunk { kind, roots_min: low, roots_max: high, instances, far: false }
+    });
+    harness.renderer.place_field_cell([0, 0], &chunks).expect("a cell");
+    harness.add(
+        plant,
+        Mat4::from_scale_rotation_translation(
+            Vec3::splat(1.5),
+            glam::Quat::IDENTITY,
+            Vec3::new(0.9, 0.0, 0.3),
+        ),
+    );
+    let ground = EnvironmentMaterial {
+        base_color: [0.8, 0.1, 0.1, 1.0],
+        specular_clamp: 0.0,
+        wrap: 0.0,
+        terminator: Terminator { width: 0.0, growth: 0.0, band: None },
+        distance: DistanceStylization { start: 0.0, end: 0.0, desaturation: 0.0 },
+        ..EnvironmentMaterial::default()
+    };
+    let ground = harness.material(&ground, &[]);
+    let floor =
+        harness.mesh(&mesh(vec![square(Vec3::new(0.0, 0.0, -8.0), Vec3::Y, Vec3::X, 16.0)], None), &[ground]);
+    harness.add(floor, Mat4::IDENTITY);
+    if held_own {
+        cut_away(&mut harness, Vec3::new(0.0, 0.5, -3.0));
+    }
+    let mut frames = Vec::new();
+    for _ in 0..5 {
+        let depths = Readback::new(&harness.gpu, (SIDE, SIDE), 4);
+        let reads: [Read<'_>; 1] = [(|t| t.depth, &depths)];
+        let frame = harness.render_reading(&reads);
+        frames.push((frame, depths.texels(&harness.gpu)));
+        harness.time_seconds += 1.0 / 60.0;
+    }
+    (frames, harness.renderer.stats())
+}
+
+/// A nature frame testing `Equal` against the scene prepass's depth draws what it drew with its own (M6 W28a): the
+/// field's trees at their mesh (opaque bark, alpha-tested cards) and as an impostor, the ring's grass and an entity's
+/// cards, swaying, dry and wet (the weathered twins), each frame with no hole (a texel the main pass left at its
+/// clear, where the prepass's depth held something no draw of the main pass matched), the same texels drawn, within
+/// [`EQUAL_DRIFT`] of a channel, and the same scene prepass depth and field draws. Its reference is the same renderer
+/// held to its own depth by a draw with no twin ([`nature_frames`]' `held_own`), since only a renderer that may test
+/// `Equal` draws the impostor in the prepass (M6 W28a). A device without the stencil's tie bit keeps its own depth.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_nature_frame_on_the_prepass_s_depth_draws_what_it_drew_on_its_own() {
+    for weather in [Weather::DRY, Weather { wetness: 1.0, ..Weather::DRY }] {
+        let (own, own_stats) = nature_frames(weather, true);
+        let (equal, stats) = nature_frames(weather, false);
+        let label = format!("wetness {}", weather.wetness);
+        let ties = Harness::exact().gpu.caps().depth32float_stencil8;
+        assert_eq!(own_stats.main_depth, MainDepth::Own, "{label}");
+        assert_eq!(stats.main_depth, if ties { MainDepth::FromPrepass } else { MainDepth::Own }, "{label}");
+        let field = stats.foliage_field;
+        let meshes: u32 = field.plants_by_level.iter().sum();
+        assert_eq!(
+            (field.impostors, meshes),
+            (1, 7),
+            "{label}: a far tree's impostor, a tree and grass: {field:?}"
+        );
+        for (index, ((new, new_depth), (old, old_depth))) in equal.iter().zip(&own).enumerate() {
+            let id = format!("{label}, frame {index}");
+            let (differ, largest) = differences(new, old);
+            let drawn = |frame: &Frame| (0..SIDE * SIDE).filter(|&i| frame.drawn(i % SIDE, i / SIDE)).count();
+            let changed =
+                (0..SIDE * SIDE).filter(|&i| new.drawn(i % SIDE, i / SIDE) != old.drawn(i % SIDE, i / SIDE));
+            eprintln!(
+                "depth-equal nature frame, {id}: {} drawn, {differ} texels differ, by {largest} at most, {} holes",
+                drawn(old),
+                holes(new, old)
+            );
+            assert_eq!(holes(new, old), 0, "{id}: no texel left at the main pass's clear");
+            assert_eq!(changed.count(), 0, "{id}: the same texels drawn");
+            assert!(largest <= EQUAL_DRIFT, "{id}: no texel left to another surface ({largest})");
+            assert!(new_depth == old_depth, "{id}: the same scene prepass depth");
+        }
+        // The same field drawn by the same pipelines (both built the twins and the impostor's prepass piece); the
+        // square under the ground is the reference's alone.
+        let (new, old) = (stats.foliage_field, own_stats.foliage_field);
+        let of = |field: sapphire_render::FieldStats| {
+            (field.draws, field.impostor_draws, field.pipelines, field.plants)
+        };
+        assert_eq!(of(new), of(old), "{label}");
+    }
+}
+
+/// A tree's crossfade to its impostor testing `Equal` (M6 W28a): half way through, with each of its level and its
+/// impostor cutting the other's pixels by dither, the frame on the prepass's depth draws what it draws on its own, dry
+/// and wet, with no hole and the same texels drawn over the grey sky, within [`EQUAL_DRIFT`].
+#[test]
+#[ignore = "needs a GPU"]
+fn a_trees_crossfade_to_its_impostor_draws_alike_testing_equal() {
+    let (half, over) = (10.1 + 0.125, 10.1 + 0.25);
+    let times = [10.1, half, over];
+    for weather in [Weather::DRY, Weather { wetness: 1.0, ..Weather::DRY }] {
+        // The reference: the same renderer held to its own depth, since only one that may test `Equal` draws the
+        // impostor in the prepass (M6 W28a).
+        let arm = |held_own| ImpostorFade {
+            crossfade: true,
+            impostors: true,
+            weather,
+            main_depth: Some(MainDepth::FromPrepass),
+            held_own,
+        };
+        let (own, _) = fading_impostor(arm(true), &times);
+        let (equal, _) = fading_impostor(arm(false), &times);
+        let (_, mid) = fading_impostor(arm(false), &times[..2]);
+        assert_eq!((mid.impostor_draws, mid.chunks_fading), (1, 1), "both drawn half way: {mid:?}");
+        assert_eq!(equal.len(), times.len());
+        for (index, (new, old)) in equal.iter().zip(&own).enumerate() {
+            let id = format!("wetness {}, frame {index}", weather.wetness);
+            let (differ, largest) = differences(new, old);
+            eprintln!("depth-equal crossfade, {id}: {differ} texels differ, by {largest} at most");
+            assert_eq!(holes(new, old), 0, "{id}: no hole");
+            assert!(largest <= EQUAL_DRIFT, "{id}: each texel the level's or the impostor's ({largest})");
+        }
+    }
+}
+
+/// An impostor tree draws in the scene prepass, cut as the main pass cuts it, where the main pass may test `Equal`
+/// (M6 W28a): [`far_tree`]'s green disc covers the prepass's depth where the main pass drew it (the main pass taking
+/// the prepass's depth, so a texel it drew is one the prepass covered, up to temporal AA's resolve at the disc's
+/// edge), and nothing else; without the prepass's impostors (`FieldSettings::impostor_prepass` off,
+/// `--impostor-prepass off`, as before W28a), or on a device without the stencil's tie bit, where its prepass piece
+/// isn't built (as on Mobile-High), the depth holds none.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_impostor_writes_the_scene_prepass_s_depth_where_its_card_covers() {
+    for impostor_prepass in [true, false] {
+        let mut harness = Harness::new(RenderSettings {
+            msaa: Msaa::Off,
+            temporal: true,
+            main_depth: MainDepth::FromPrepass,
+            foliage_field: FieldSettings { impostor_prepass, ..FieldSettings::default() },
+            ..RenderSettings::default()
+        });
+        let ties = harness.gpu.caps().depth32float_stencil8;
+        harness.camera = CameraData::look_at(
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.0, -1.0),
+            Vec3::Y,
+            0.02,
+            1.0,
+            0.05,
+        );
+        let plant = plant(&mut harness);
+        let kinds = [FieldKind {
+            mesh: plant,
+            casts_shadows: true,
+            ring_grass: false,
+            impostor: Some(disc_atlas(&harness.gpu, 0.16)),
+            vine: false,
+            palettes: 0,
+        }];
+        harness.renderer.set_field_kinds(&kinds).expect("kinds");
+        let plants = [FieldInstance::new(Vec3::new(0.0, 0.0, -200.0), 0, 255, 0, 0)];
+        let at = Vec3::from(plants[0].position);
+        let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants, far: false };
+        harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+        harness.render();
+        let depths = Readback::new(&harness.gpu, (SIDE, SIDE), 4);
+        let reads: [Read<'_>; 1] = [(|t| t.depth, &depths)];
+        let frame = harness.render_reading(&reads);
+        let depths = depths.texels(&harness.gpu);
+        let stats = harness.renderer.stats().foliage_field;
+        assert_eq!((stats.impostors, stats.impostor_draws), (1, 1), "{stats:?}");
+        let (mut drawn, mut covered, mut mismatched) = (0, 0, 0);
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let deep = depth(&depths[(y * SIDE + x) as usize]) > 0.0;
+                drawn += usize::from(frame.drawn(x, y));
+                covered += usize::from(deep);
+                mismatched += usize::from(deep != frame.drawn(x, y));
+            }
+        }
+        eprintln!(
+            "impostor prepass {impostor_prepass}: {drawn} texels drawn, {covered} in the prepass's depth"
+        );
+        assert!(drawn > 20, "the impostor's disc is drawn");
+        if impostor_prepass && ties {
+            assert_eq!(harness.renderer.stats().main_depth, MainDepth::FromPrepass);
+            assert!(
+                mismatched * 10 <= drawn,
+                "the prepass and the main pass cover the same texels: {mismatched}"
+            );
+        } else {
+            assert_eq!(covered, 0, "the main view's alone");
+        }
+    }
 }
 
 /// What the desktops' press holds: the trenches' buffer (M6 V8b), its header and then 512² texels of two bytes, where

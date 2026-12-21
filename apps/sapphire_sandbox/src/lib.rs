@@ -852,6 +852,9 @@
 //!   without them.
 //! - `--impostor-sink on|off`: whether an impostor tree's card sinks by its ground's error (M6 W16d, `on`), or stands
 //!   on its root (`off`, as before). Unset, the tier's: on. The `far-trees-sink` probe's `no-sink` arm.
+//! - `--impostor-prepass on|off`: whether impostor trees draw in the scene prepass, cut as the main pass cuts them
+//!   (M6 W28a, `on`), so a nature frame may take the prepass's depth, or in the main view alone (`off`, as before),
+//!   its frame then keeping its own depth. Unset, the tier's: on. The `nature-depth-equal` probe's `own-bare` arm.
 //! - `--field-crossfade on|off`: whether a field chunk's level switch crossfades by dither over 0.25 s, its
 //!   two levels alpha-tested (`on`, M6 G2c), or pops (`off`). Unset, the tier's: on on the
 //!   desktops, off on the phones. The `field-crossfade` probe's two arms.

@@ -87,9 +87,11 @@
 //! scatter, and never for a zone without; shader edits rebuild them on the next frame. Their
 //! fragment stages are the entities' own, so a plant shades as an entity of the same mesh at the
 //! same transform does. On the per-object light path (Mobile-High and Mobile-Low), whose lists are by
-//! instance slot, which a plant hasn't, its chunk takes a list (M6 G2d, below). A frame that draws the
-//! field keeps the main pass's own depth
-//! ([`MainDepth::Own`](crate::MainDepth)): the field has no `Equal` twins.
+//! instance slot, which a plant hasn't, its chunk takes a list (M6 G2d, below). Where the main pass may test
+//! `Equal` against the scene prepass's depth ([`MainDepth::FromPrepass`](crate::MainDepth), M6 W28a) the field
+//! builds each surface's `Equal` twin and its weathered twin's beside them, by the same vertex stage as its prepass
+//! piece (`@invariant`), and a frame that draws it takes the prepass's depth where its tier and GPU do; a frame
+//! whose main view draws something of it whose twin isn't built yet keeps its own (`FoliageField::main_lacks_twins`).
 //!
 //! # Impostors (M6 W16)
 //!
@@ -100,11 +102,17 @@
 //! `vs_foliage_impostor`, six vertices a plant, no vertex streams), its card the square of the sphere around
 //! the mesh's bounds, blending the four views nearest the eye's direction and lit by foliage's light split
 //! with the frame's key, ambient and fog, so it follows the hour. Impostors cast nothing (the kind's coarsest
-//! level casts, its canopy proxy in the far cascades) and draw in neither the scene prepass nor a cascade. The
+//! level casts, its canopy proxy in the far cascades) and draw in no cascade. They draw in the scene prepass (M6
+//! W28a, [`FieldSettings::impostor_prepass`]), where the main pass may test `Equal` (the desktops' Apple entry; not
+//! Mobile-High, whose GTAO reads the prepass too), through a twin of their own, `vs_foliage_impostor_prepass` and
+//! `fs_foliage_impostor_prepass`, the same card by the same expressions and the same coverage cut, writing the
+//! atlas's normal and the card's velocity: so temporal AA, GTAO, the reflections' trace and the rain see far trees,
+//! and the main pass may test them `Equal`, through the impostor's `Equal` twin. The
 //! switch from the last level to the impostor crossfades as a level switch does (below) where the tier's
 //! [`FieldSettings::crossfade`] is on, the desktops, and pops on both phones, as their level switches do: the
-//! impostor's own pipeline takes the same dither, and its cut is the impostor's one discard. Its one pipeline
-//! is built with the field's when a kind set has an atlas, and never otherwise. An atlas's views start at the
+//! impostor's own pipeline takes the same dither, and its cut is the impostor's one discard. Its pipelines (the
+//! main pass's, its weathered twin where the frame wants it, and where the main pass may test `Equal` their
+//! `Equal` twins and the prepass's: `ImpostorPiece`) are built with the field's when a kind set has an atlas, and never otherwise. An atlas's views start at the
 //! tier's top (M6 W16b: Desktop-Low's from half the desktop cook's side), and a tier change gives the kinds'
 //! atlases again from the new one ([`Renderer::set_field_atlases`](crate::Renderer::set_field_atlases)), keeping
 //! the plants and building nothing.
@@ -182,8 +190,8 @@ use crate::lights::{ObjectLightList, RoomLights, choose_lights};
 use crate::materials::MaterialRecord;
 use crate::mesh_pool::{MeshPool, MeshRecord, MeshStreams};
 use crate::pipelines::{
-    Coverage, FOLIAGE_WIND_BINDING, FieldLayouts, FieldPiece, FieldWarm, FrameGroup, Layouts, MeshPass,
-    Pipelines, mesh_draw, slot,
+    Coverage, FOLIAGE_WIND_BINDING, FieldLayouts, FieldPiece, FieldWarm, FrameGroup, ImpostorPiece, Layouts,
+    MeshPass, Pipelines, mesh_draw, slot,
 };
 use crate::shader_builds::Step;
 use crate::shadows::fit::CascadeFit;
@@ -194,7 +202,7 @@ use crate::snow_press::PressInputs;
 use crate::terrain::TerrainFrame;
 use crate::view_cull::{Frustum, PAD_PIXELS};
 use crate::wind::WindBuffer;
-use crate::{CharacterInstance, MaterialHandle, MeshHandle, WindField};
+use crate::{CharacterInstance, MainDepth, MaterialHandle, MeshHandle, WindField};
 
 mod plants;
 
@@ -535,6 +543,15 @@ pub struct FieldSettings {
     /// G4b's edge, which a thinned clump doesn't take). It moves the look: off on every tier.
     #[serde(skip_serializing_if = "is_off")]
     pub grass_levels: bool,
+    /// Whether impostor trees draw in the scene prepass, cut as the main pass cuts them (M6 W28a, the sandbox's
+    /// `--impostor-prepass`, `dev`, the `nature-depth-equal` probe's arm pricing it): so temporal AA, GTAO, the
+    /// reflections' trace and the rain see far trees, and a frame that draws them may test `Equal` against the
+    /// prepass's depth. Off, as before W28a, they draw in the main view alone and a frame drawing one keeps its own
+    /// depth. Every tier's is on; it draws them only where the main pass may test `Equal` (the desktops' Apple
+    /// entry), since only there is their prepass piece built: Mobile-High, whose GTAO reads the prepass, draws them
+    /// in the main view alone, as before W28a (held for the maintainer: m6-plan's W28a row).
+    #[serde(skip_serializing_if = "is_on")]
+    pub impostor_prepass: bool,
 }
 
 /// The field's vertex work (M6 W28e, [`FieldSettings::vertex`]): two halves, each exact, so a plant's every vertex
@@ -615,6 +632,7 @@ impl Default for FieldSettings {
             cast_masks: true,
             vertex: FieldVertex::LEAN,
             grass_levels: false,
+            impostor_prepass: true,
         }
     }
 }
@@ -1286,13 +1304,13 @@ struct FieldGpu {
     /// The pipelines built, and the generation of the renderer's pipelines they were built from.
     pipelines: Vec<((PositionFormat, FieldPiece), wgpu::RenderPipeline)>,
     generation: u32,
-    /// The impostor pipeline (M6 W16), built with the others where a kind has an atlas, and its layout.
-    impostor: Option<wgpu::RenderPipeline>,
-    /// And its twin in a weathered frame (M6 G4), built beside it where the frame's weather or a kept one takes
-    /// foliage's weather ([`Pipelines::foliage_weathers`]).
-    weathered_impostor: Option<wgpu::RenderPipeline>,
+    /// The impostor pipelines (M6 W16), built with the others where a kind has an atlas ([`impostor_pieces`]), and
+    /// their layout.
+    impostors: Vec<(ImpostorPiece, wgpu::RenderPipeline)>,
     /// The last prepared frame draws foliage weathered (M6 G4): the main view's surfaces are the weathered pieces.
     weathered: bool,
+    /// The last prepared frame draws impostors in the scene prepass (M6 W28a, [`FieldSettings::impostor_prepass`]).
+    impostor_prepass: bool,
     impostor_layout: wgpu::PipelineLayout,
     /// The trail's refill (M6 W15b) is built on this layout (its group 2 alone), with the others where the
     /// field reads the buffer.
@@ -1309,25 +1327,45 @@ struct FieldGpu {
 pub(crate) struct WarmedField {
     generation: u32,
     built: Vec<((PositionFormat, FieldPiece), wgpu::RenderPipeline)>,
-    /// The impostor pipeline (M6 W16), if it was lacking, and its weathered twin (M6 G4).
-    impostor: Option<wgpu::RenderPipeline>,
-    weathered_impostor: Option<wgpu::RenderPipeline>,
+    /// The impostor pipelines (M6 W16) it lacked.
+    impostors: Vec<(ImpostorPiece, wgpu::RenderPipeline)>,
     /// The trail's refill (M6 W15b), if it was lacking and the field reads the buffer.
     trail: Option<wgpu::RenderPipeline>,
 }
 
 /// The pieces a format's field pipelines are, for `pipelines`' tier: the main pass's, the scene
 /// prepass's where it is read and the casters' where shadows are on, each opaque and alpha-tested,
-/// and the main pass's weathered twins where the frame or a kept weather takes them (M6 G4).
+/// the main pass's weathered twins where the frame or a kept weather takes them (M6 G4), and the main pass's
+/// `Equal` twins of both where it may test `Equal` against the prepass's depth (M6 W28a).
 fn pieces(pipelines: &Pipelines) -> impl Iterator<Item = FieldPiece> + use<> {
     let (prepass, casters) = (pipelines.reads_scene_prepass(), pipelines.casts_shadows());
-    let weathered = pipelines.foliage_weathers();
+    let (weathered, equal) = (pipelines.foliage_weathers(), pipelines.equal_depth());
     Coverage::DEPTH_WRITING.into_iter().flat_map(move |coverage| {
         let prepass = prepass.then_some(FieldPiece::Prepass(coverage));
         let caster = casters.then_some(FieldPiece::Caster(coverage));
-        let weathered = weathered.then_some(FieldPiece::WeatheredSurface(coverage));
-        [Some(FieldPiece::Surface(coverage)), weathered, prepass, caster].into_iter().flatten()
+        let weathered_surface = weathered.then_some(FieldPiece::WeatheredSurface(coverage));
+        let twin = equal.then_some(FieldPiece::EqualSurface(coverage));
+        let weathered_twin = (equal && weathered).then_some(FieldPiece::EqualWeatheredSurface(coverage));
+        [Some(FieldPiece::Surface(coverage)), weathered_surface, twin, weathered_twin, prepass, caster]
+            .into_iter()
+            .flatten()
     })
+}
+
+/// The impostor pipelines for `pipelines`' tier (M6 W16): the main pass's, its weathered twin as [`pieces`]' (M6 G4),
+/// and where the main pass may test `Equal` (M6 W28a) their `Equal` twins and the scene prepass's: Mobile-High, which
+/// reads the prepass but keeps its own depth, builds no prepass piece and draws its impostors in the main view alone.
+fn impostor_pieces(pipelines: &Pipelines) -> impl Iterator<Item = ImpostorPiece> + use<> {
+    let (weathered, equal) = (pipelines.foliage_weathers(), pipelines.equal_depth());
+    [
+        Some(ImpostorPiece::Surface),
+        weathered.then_some(ImpostorPiece::WeatheredSurface),
+        equal.then_some(ImpostorPiece::EqualSurface),
+        (equal && weathered).then_some(ImpostorPiece::EqualWeatheredSurface),
+        equal.then_some(ImpostorPiece::Prepass),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// A cascade's test of a world-space sphere: whether its fit holds it.
@@ -2660,9 +2698,9 @@ impl FoliageField {
                 staging: Vec::new(),
                 pipelines: Vec::new(),
                 generation: 0,
-                impostor: None,
-                weathered_impostor: None,
+                impostors: Vec::new(),
                 weathered: false,
+                impostor_prepass: true,
                 impostor_layout,
                 trail_layout,
                 atlas_layout,
@@ -2877,28 +2915,30 @@ impl FoliageField {
         built + u32::from(self.has_impostors() && self.build_impostor(device, pipelines))
     }
 
-    /// Builds the impostor pipeline (M6 W16) if it isn't built for `pipelines`' generation, and its weathered twin
-    /// where `pipelines` want it (M6 G4); whether it built either.
+    /// Builds the impostor pipelines (M6 W16) `pipelines` want that aren't built for their generation
+    /// ([`impostor_pieces`]); whether it built any.
     pub(crate) fn build_impostor(&mut self, device: &wgpu::Device, pipelines: &Pipelines) -> bool {
         if pipelines.field_generation() != self.gpu.generation {
             self.forget_pipelines(pipelines.field_generation());
         }
         let mut built = false;
-        if self.gpu.impostor.is_none() {
-            self.gpu.impostor = Some(pipelines.build_impostor(device, &self.gpu.impostor_layout, false));
-            built = true;
-        }
-        if pipelines.foliage_weathers() && self.gpu.weathered_impostor.is_none() {
-            self.gpu.weathered_impostor =
-                Some(pipelines.build_impostor(device, &self.gpu.impostor_layout, true));
-            built = true;
+        for piece in impostor_pieces(pipelines) {
+            if self.impostor(piece).is_none() {
+                let pipeline = pipelines.build_impostor(device, &self.gpu.impostor_layout, piece);
+                self.gpu.impostors.push((piece, pipeline));
+                built = true;
+            }
         }
         built
     }
 
     /// Whether its impostor pipeline is built.
     pub(crate) fn impostor_built(&self) -> bool {
-        self.gpu.impostor.is_some()
+        self.impostor(ImpostorPiece::Surface).is_some()
+    }
+
+    fn impostor(&self, piece: ImpostorPiece) -> Option<&wgpu::RenderPipeline> {
+        self.gpu.impostors.iter().find(|(built, _)| *built == piece).map(|(_, pipeline)| pipeline)
     }
 
     /// Builds the field's pipelines for meshes in `formats` that aren't built: for each, the main pass's,
@@ -2965,17 +3005,17 @@ impl FoliageField {
             .filter(|key| !held.iter().any(|(built, _)| built == key))
             .collect();
         let fresh = builder.field_generation() != self.gpu.generation;
-        let impostor = warm.impostors && (fresh || self.gpu.impostor.is_none());
-        let weathered_impostor =
-            warm.impostors && builder.foliage_weathers() && (fresh || self.gpu.weathered_impostor.is_none());
+        let impostors: Vec<ImpostorPiece> = impostor_pieces(&builder)
+            .filter(|&piece| warm.impostors && (fresh || self.impostor(piece).is_none()))
+            .collect();
         let trail = builder.trail() == TrailRead::Buffer
             && !formats.is_empty()
             && (fresh || !self.trail.has_pipeline());
-        if missing.is_empty() && !impostor && !weathered_impostor && !trail {
+        if missing.is_empty() && impostors.is_empty() && !trail {
             return None;
         }
         let (device, layouts) = (device.clone(), self.gpu.layouts.clone());
-        let impostor_layout = (impostor || weathered_impostor).then(|| self.gpu.impostor_layout.clone());
+        let impostor_layout = (!impostors.is_empty()).then(|| self.gpu.impostor_layout.clone());
         let trail_layout = trail.then(|| self.gpu.trail_layout.clone());
         Some(Box::new(move |_, cancel| {
             let mut built = Vec::with_capacity(missing.len());
@@ -2985,18 +3025,19 @@ impl FoliageField {
                 }
                 built.push(((format, piece), builder.build_field(&device, &layouts, format, piece)));
             }
-            let layout = impostor_layout.filter(|_| !cancel.is_set());
-            let build = |wanted: bool, weathered: bool| {
-                layout
-                    .as_ref()
-                    .filter(|_| wanted)
-                    .map(|layout| builder.build_impostor(&device, layout, weathered))
-            };
-            let (impostor, weathered_impostor) = (build(impostor, false), build(weathered_impostor, true));
+            let mut built_impostors = Vec::with_capacity(impostors.len());
+            if let Some(layout) = &impostor_layout {
+                for piece in impostors {
+                    if cancel.is_set() {
+                        break;
+                    }
+                    built_impostors.push((piece, builder.build_impostor(&device, layout, piece)));
+                }
+            }
             let trail = trail_layout
                 .filter(|_| !cancel.is_set())
                 .map(|layout| builder.build_trail_refill(&device, &layout));
-            WarmedField { generation: builder.field_generation(), built, impostor, weathered_impostor, trail }
+            WarmedField { generation: builder.field_generation(), built, impostors: built_impostors, trail }
         }))
     }
 
@@ -3014,11 +3055,10 @@ impl FoliageField {
                 self.gpu.pipelines.push((key, pipeline));
             }
         }
-        if self.gpu.impostor.is_none() {
-            self.gpu.impostor = warmed.impostor;
-        }
-        if self.gpu.weathered_impostor.is_none() {
-            self.gpu.weathered_impostor = warmed.weathered_impostor;
+        for (piece, pipeline) in warmed.impostors {
+            if self.impostor(piece).is_none() {
+                self.gpu.impostors.push((piece, pipeline));
+            }
         }
         if !self.trail.has_pipeline() {
             self.trail.set_pipeline(warmed.trail);
@@ -3028,8 +3068,7 @@ impl FoliageField {
     /// Drops every pipeline, built for a generation since replaced, for `generation`'s to be built.
     fn forget_pipelines(&mut self, generation: u32) {
         self.gpu.pipelines.clear();
-        self.gpu.impostor = None;
-        self.gpu.weathered_impostor = None;
+        self.gpu.impostors.clear();
         self.trail.set_pipeline(None);
         self.gpu.generation = generation;
     }
@@ -3038,7 +3077,7 @@ impl FoliageField {
     /// of the pipelines they were built from: the plants and buffers stay its own.
     pub(crate) fn take_pipelines(&mut self, next: &mut Self) {
         std::mem::swap(&mut self.gpu.pipelines, &mut next.gpu.pipelines);
-        std::mem::swap(&mut self.gpu.impostor, &mut next.gpu.impostor);
+        std::mem::swap(&mut self.gpu.impostors, &mut next.gpu.impostors);
         let (ours, theirs) = (self.trail.take_pipeline(), next.trail.take_pipeline());
         self.trail.set_pipeline(theirs);
         next.trail.set_pipeline(ours);
@@ -3046,7 +3085,6 @@ impl FoliageField {
         let (ours, theirs) = (self.trail.press_mut().take_pipeline(), next.trail.press_mut().take_pipeline());
         self.trail.press_mut().set_pipeline(theirs);
         next.trail.press_mut().set_pipeline(ours);
-        std::mem::swap(&mut self.gpu.weathered_impostor, &mut next.gpu.weathered_impostor);
         std::mem::swap(&mut self.gpu.generation, &mut next.gpu.generation);
         self.gpu.group = None;
         self.gpu.bound = None;
@@ -3060,18 +3098,15 @@ impl FoliageField {
     /// refill lives in grass's interaction buffer: it serves the cover, not the field, and a covering load builds it
     /// with no field, so it is counted apart, in [`SnowPressStats::pipelines`](crate::SnowPressStats).
     pub(crate) fn pipelines_built(&self) -> u32 {
-        let others = u32::from(self.gpu.impostor.is_some())
-            + u32::from(self.gpu.weathered_impostor.is_some())
-            + u32::from(self.trail.has_pipeline());
-        self.gpu.pipelines.len() as u32 + others
+        (self.gpu.pipelines.len() + self.gpu.impostors.len()) as u32 + u32::from(self.trail.has_pipeline())
     }
 
     /// Its pipelines built with the weather's constant (M6 G4): the main pass's weathered twins and the
-    /// impostors'.
+    /// impostors', and their `Equal` twins (M6 W28a).
     pub(crate) fn weathered_pipelines(&self) -> u32 {
-        let weathered = |piece: &FieldPiece| matches!(piece, FieldPiece::WeatheredSurface(_));
-        self.gpu.pipelines.iter().filter(|((_, piece), _)| weathered(piece)).count() as u32
-            + u32::from(self.gpu.weathered_impostor.is_some())
+        let surfaces = self.gpu.pipelines.iter().filter(|((_, piece), _)| piece.weathered()).count();
+        let impostors = self.gpu.impostors.iter().filter(|(piece, _)| piece.weathered()).count();
+        (surfaces + impostors) as u32
     }
 
     /// Whether its kinds hold grass a ring places (M6 W15a), which reads grass's interaction buffer (W15b).
@@ -3112,9 +3147,25 @@ impl FoliageField {
         self.trail.frame_ran();
     }
 
-    /// Whether the last prepared frame draws the field in the main view.
-    pub(crate) fn draws_main(&self) -> bool {
-        !self.lists.main.is_empty()
+    /// Whether the last prepared frame's main view draws something of the field that can't test `Equal` against the
+    /// scene prepass's depth (M6 W28a), so the frame keeps its own: a draw whose `Equal` twin or prepass piece isn't
+    /// built (as before a warm-up's step is taken in), or an impostor where the frame draws none in the prepass
+    /// ([`FieldSettings::impostor_prepass`]). Nothing drawn lacks nothing.
+    pub(crate) fn main_lacks_twins(&self) -> bool {
+        let weathered = self.gpu.weathered;
+        let lacks = |draw: &FieldDraw| match draw.impostor {
+            Some(_) => {
+                !self.gpu.impostor_prepass
+                    || self.impostor(ImpostorPiece::Prepass).is_none()
+                    || self.impostor(ImpostorPiece::surface(weathered, MainDepth::FromPrepass)).is_none()
+            }
+            None => {
+                let twin = FieldPiece::surface(draw.coverage, weathered, MainDepth::FromPrepass);
+                self.pipeline(draw.format, twin).is_none()
+                    || self.pipeline(draw.format, FieldPiece::Prepass(draw.coverage)).is_none()
+            }
+        };
+        self.lists.draws[self.lists.main.clone()].iter().any(lacks)
     }
 
     pub(crate) fn stats(&self) -> FieldStats {
@@ -3131,9 +3182,11 @@ impl FoliageField {
         profiling::scope!("FoliageField::prepare");
         let stopwatch = sapphire_time::Stopwatch::start();
         self.gpu.weathered = inputs.weathered;
+        self.gpu.impostor_prepass = inputs.settings.impostor_prepass;
         // Every read of grass's buffer loads its texel only with the trail's half of the vertex work off (M6 W28e):
         // entity foliage's reads too, whether the field draws or not.
         self.trail.set_loads_all(queue, !inputs.settings.vertex.trail);
+        let impostor_built = self.impostor_built();
         let lists = &mut self.lists;
         lists.begin();
         let drawn = inputs.settings.enabled && !self.gpu.pipelines.is_empty();
@@ -3159,7 +3212,7 @@ impl FoliageField {
                         let cut = level.iter().find(|submesh| submesh.coverage == Coverage::AlphaTest);
                         cut.or(level.first()).copied()
                     });
-                    let drawn = kind.impostor.is_some() && self.gpu.impostor.is_some();
+                    let drawn = kind.impostor.is_some() && impostor_built;
                     resolved.impostor = cards.filter(|_| drawn).map(|cards| (cards, record.bounds));
                 }
                 None => resolved.format = None,
@@ -3311,7 +3364,7 @@ impl FoliageField {
     /// The field's draws in the frame's `view`, for recording.
     pub(crate) fn view(&self, view: FieldView) -> FieldPass<'_> {
         let range = match view {
-            FieldView::Main | FieldView::Prepass => self.lists.main.clone(),
+            FieldView::Main(_) | FieldView::Prepass => self.lists.main.clone(),
             FieldView::Cascade(index) => self.lists.cascades[index].clone(),
             FieldView::Spot(tile) => self.lists.spots[tile].clone(),
         };
@@ -3615,7 +3668,8 @@ fn listing_box(chunk: &Chunk, kind: &KindDraws, main: (bool, f32), trail: &Trail
 /// Which of a frame's views a field pass draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FieldView {
-    Main,
+    /// The main view, on the main pass's depth: its own, or the scene prepass's, testing `Equal` (M6 W28a).
+    Main(MainDepth),
     Prepass,
     Cascade(usize),
     /// A spot light's tile (M6 G2d).
@@ -3633,9 +3687,20 @@ pub(crate) struct FieldPass<'f> {
 impl FieldPass<'_> {
     /// Whether it draws anything.
     pub(crate) fn is_empty(&self) -> bool {
-        let prepass = self.view == FieldView::Prepass;
-        let drawn = |draw: &FieldDraw| !(prepass && draw.impostor.is_some());
-        !self.draws.iter().any(drawn) || self.field.gpu.group.is_none()
+        !self.draws.iter().any(|draw| self.draws(draw)) || self.field.gpu.group.is_none()
+    }
+
+    /// Whether it draws `draw`: an impostor in the main view always, in the scene prepass where the frame draws
+    /// impostors there ([`FieldSettings::impostor_prepass`]) and their prepass piece is built (only where the main pass
+    /// may test `Equal`, M6 W28a), and in no cascade or spot; every other draw in every view.
+    fn draws(&self, draw: &FieldDraw) -> bool {
+        match (draw.impostor, self.view) {
+            (None, _) | (Some(_), FieldView::Main(_)) => true,
+            (Some(_), FieldView::Prepass) => {
+                self.field.gpu.impostor_prepass && self.field.impostor(ImpostorPiece::Prepass).is_some()
+            }
+            (Some(_), FieldView::Cascade(_) | FieldView::Spot(_)) => false,
+        }
     }
 
     /// Records its draws into `pass`, binding group 2 (and, but in a
@@ -3653,26 +3718,34 @@ impl FieldPass<'_> {
         if let Some(frame) = frame {
             pass.set_bind_group(0, frame, &[]);
         }
-        // A weathered frame's main view draws through the weathered twins (M6 G4).
+        // A weathered frame's main view draws through the weathered twins (M6 G4), and testing `Equal` against the
+        // scene prepass's depth through the `Equal` twins (M6 W28a).
         let weathered = self.field.gpu.weathered;
-        let (kind, piece): (MeshPass, fn(Coverage) -> FieldPiece) = match self.view {
-            FieldView::Main if weathered => (MeshPass::Field, FieldPiece::WeatheredSurface),
-            FieldView::Main => (MeshPass::Field, FieldPiece::Surface),
-            FieldView::Prepass => (MeshPass::FieldPrepass, FieldPiece::Prepass),
-            FieldView::Cascade(_) | FieldView::Spot(_) => (MeshPass::FieldShadow, FieldPiece::Caster),
+        let view = self.view;
+        let piece = |coverage| match view {
+            FieldView::Main(depth) => FieldPiece::surface(coverage, weathered, depth),
+            FieldView::Prepass => FieldPiece::Prepass(coverage),
+            FieldView::Cascade(_) | FieldView::Spot(_) => FieldPiece::Caster(coverage),
         };
+        let (kind, impostor) = match view {
+            FieldView::Main(depth) => (MeshPass::Field, Some(ImpostorPiece::surface(weathered, depth))),
+            FieldView::Prepass => {
+                (MeshPass::FieldPrepass, self.field.gpu.impostor_prepass.then_some(ImpostorPiece::Prepass))
+            }
+            FieldView::Cascade(_) | FieldView::Spot(_) => (MeshPass::FieldShadow, None),
+        };
+        let impostor = impostor.and_then(|piece| self.field.impostor(piece));
         let meshes = draws.meshes;
         let mut counts = PassCounts::default();
         let mut bound: Option<(PositionFormat, Coverage)> = None;
         let mut material: Option<MaterialHandle> = None;
         let mut impostor_bound = false;
         for draw in self.draws {
-            // An impostor (M6 W16): the main view's alone, through its own pipeline, its atlas at group 3.
+            // An impostor (M6 W16): the main view's and the scene prepass's (M6 W28a), through its own pipeline, its
+            // atlas at group 3.
             if let Some(kind) = draw.impostor {
                 let atlas = self.field.gpu.atlases.get(kind as usize).and_then(Option::as_ref);
-                let impostor =
-                    if weathered { &self.field.gpu.weathered_impostor } else { &self.field.gpu.impostor };
-                let (Some(pipeline), Some(atlas), FieldView::Main) = (impostor, atlas, self.view) else {
+                let (Some(pipeline), Some(atlas)) = (impostor, atlas) else {
                     continue;
                 };
                 if !impostor_bound {

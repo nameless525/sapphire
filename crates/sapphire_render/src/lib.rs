@@ -312,13 +312,17 @@
 //!   Metal and DX12 (WARP too) have it, Vulkan where the driver does; without it the renderer keeps its own depth and
 //!   logs a warning once a process). A frame keeps its own depth too where the main pass has no `Equal` twin for
 //!   a draw: an environment alpha-tested draw in the main view's list (`SurfaceVariant::ENVIRONMENT_ALPHA_TEST`,
-//!   which the prepass cuts through a pipeline of its own since M6 Z3; no shipped content has one).
+//!   which the prepass cuts through a pipeline of its own since M6 Z3; no shipped content has one), or a foliage
+//!   field draw whose twin isn't built yet, or an impostor tree where the prepass draws none (M6 W28a,
+//!   `FieldSettings::impostor_prepass`, the sandbox's `--impostor-prepass off`).
 //!   [`RenderStats::main_depth`] says which a frame took. The main view's runs ([`DrawRuns::EveryView`], [`DrawRuns::EveryViewOpaque`])
 //!   compose with it: a run's instances draw in the order its draws would.
 //! - **Who has a twin:** every depth-writing variant of the main pass draws in the prepass with the same
 //!   clip position, `@invariant` in both and built by the same expression: the anime character surfaces
 //!   (opaque, the masked alpha-tested ones and the two-sided ones), the environment's opaque ones, foliage
-//!   (displaced by the same wind, cut out alike) and the hulls (plain and masked). Decals, eyes through
+//!   (displaced by the same wind, cut out alike), the foliage field's plants and impostor trees (M6 W28a: the
+//!   field's `Equal` twins of its surfaces and their weathered twins, and the impostor's, whose prepass piece cuts
+//!   each card as the main pass does) and the hulls (plain and masked). Decals, eyes through
 //!   hair, the sky, transparent surfaces, eye layers, fog cards and effects never wrote depth, so the pass
 //!   writes none.
 //! - **Ties:** under `Greater` the first fragment at a pixel's depth kept it; under `Equal` every tied

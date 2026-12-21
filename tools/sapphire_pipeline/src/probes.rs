@@ -88,8 +88,9 @@ pub(crate) mod bvh;
 mod tests;
 
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use glam::{Quat, Vec2, Vec3, Vec4};
 use sapphire_assets::AssetId;
@@ -98,12 +99,12 @@ use sapphire_assets::mesh::{Mesh, SlotMaterial};
 use sapphire_assets::probes::{ProbeGrid, ProbeGridError};
 use sapphire_look::sky::sky_radiance;
 use sapphire_math::det;
-use sapphire_serialize::DocumentError;
+use sapphire_serialize::{DocumentError, postcard};
 use sapphire_tod::TodTimeline;
 use serde::{Deserialize, Serialize};
 
 use crate::bake::foliage::impostor::{Frame, ImpostorMap, ImpostorMaterial, ImpostorScene, ImpostorTriangle};
-use crate::cache::{CacheKey, Dependency, Stage};
+use crate::cache::{Cache, CacheKey, Dependency, Stage};
 use crate::cook::Cook;
 use crate::meta::ImportSettings;
 use crate::sources::Sources;
@@ -181,8 +182,85 @@ pub struct ProbeInput<'a> {
     pub mesh: bool,
     /// Its cooked file and key, once cooked.
     pub cooked: Option<(&'a Path, CacheKey)>,
+    /// Its cooked file's bytes' hash, once cooked and known: what a mesh's slots are kept under ([`MeshSlots`]).
+    pub output_hash: Option<blake3::Hash>,
     /// What reads its source: a bake reads its materials' documents and their maps long after they've cooked.
     pub files: &'a Sources,
+    /// What each cooked mesh's slots name, read once a cook ([`MeshSlots`]).
+    pub slots: &'a MeshSlots<'a>,
+}
+
+/// The material assets each cooked mesh's slots name (M6 C11c): by its cooked file and key, read for the first key
+/// that asks and kept for the cook, and in the content cache by the cooked bytes' own hash (`MESH_SLOTS`), so a
+/// cook of nothing new reads no mesh. Every probe grid and zone's reflection probes, and a forest's impostors and
+/// sets, read their meshes for their materials: a `budget` no-op cook read cooked meshes 1,035 times so, 834
+/// meshes, the district's cells among them. A mesh has cooked, under that key, before any key that reads it is
+/// worked out, and nothing writes its file again in the cook, so one reading stands for every one; a reading kept
+/// is kept under the hash of the bytes it read.
+#[derive(Debug, Default)]
+pub struct MeshSlots<'a> {
+    cache: Option<&'a Cache>,
+    kept: Mutex<HashMap<(PathBuf, CacheKey), MaterialIds>>,
+}
+
+/// A cooked mesh's slots' material assets, in slot order, as [`MeshSlots`] keeps them.
+type MaterialIds = Arc<Vec<AssetId>>;
+
+/// The stage that reads a cooked mesh's slots' materials, what [`MeshSlots`] keeps in the cache: bump it when
+/// [`material_ids`] reads otherwise.
+pub(crate) const MESH_SLOTS: Stage = Stage { name: "mesh slots' materials", version: 1 };
+
+impl<'a> MeshSlots<'a> {
+    /// What reads cooked meshes' slots, kept in `cache` too.
+    pub fn new(cache: Option<&'a Cache>) -> Self {
+        Self { cache, kept: Mutex::default() }
+    }
+
+    /// The material assets the slots of the mesh cooked to `path` under `key` name, in slot order: from the cache
+    /// under its bytes' `hash` where that's known and kept.
+    fn material_ids(
+        &self,
+        path: &Path,
+        key: CacheKey,
+        hash: Option<blake3::Hash>,
+    ) -> Result<MaterialIds, ProbeCookError> {
+        let entry = (path.to_owned(), key);
+        if let Some(ids) = self.kept.lock().unwrap_or_else(PoisonError::into_inner).get(&entry) {
+            return Ok(Arc::clone(ids));
+        }
+        let cache_error =
+            |error: crate::cache::CacheError| ProbeCookError::Read { path: error.path, source: error.source };
+        let cached = match (self.cache, hash) {
+            (Some(cache), Some(hash)) => cache
+                .get(&CacheKey::parsed(&hash, MESH_SLOTS))
+                .map_err(cache_error)?
+                .and_then(|bytes| postcard::from_bytes::<Vec<AssetId>>(&bytes).ok()),
+            _ => None,
+        };
+        // Two threads asking at once may both read it: either reading is the same.
+        let ids = match cached {
+            Some(ids) => ids,
+            None => {
+                let bytes = read_cooked(path)?;
+                let ids = material_ids(&mesh_of(path, &bytes)?);
+                if let Some(cache) = self.cache {
+                    let encoded = postcard::to_allocvec(&ids).expect("asset IDs always encode");
+                    cache
+                        .put(&CacheKey::parsed(&blake3::hash(&bytes), MESH_SLOTS), &encoded)
+                        .map_err(cache_error)?;
+                }
+                ids
+            }
+        };
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(Arc::clone(kept.entry(entry).or_insert_with(|| Arc::new(ids))))
+    }
+
+    /// How many meshes it has read, or taken from the cache.
+    #[cfg(test)]
+    pub(crate) fn read(&self) -> usize {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
 }
 
 /// Errors from cooking a probe grid.
@@ -295,9 +373,9 @@ pub(crate) fn impostor_dependencies<'a>(
     mesh: AssetId,
     input: impl Fn(AssetId) -> Option<ProbeInput<'a>>,
 ) -> Result<Vec<Dependency>, ProbeCookError> {
-    let (path, key) = cooked_mesh(mesh, &input)?;
+    let (path, key, hash, slots) = cooked_mesh_slots(mesh, &input)?;
     let mut dependencies = vec![Dependency::Asset { id: mesh, key }];
-    for id in material_ids(&read_mesh(path)?) {
+    for &id in slots.material_ids(path, key, hash)?.iter() {
         if let Some((_, key)) = input(id).and_then(|material| material.cooked) {
             dependencies.push(Dependency::Asset { id, key });
         }
@@ -321,9 +399,9 @@ pub fn scene_dependencies<'a>(
         if !read.insert(mesh) {
             continue;
         }
-        let (path, key) = cooked_mesh(mesh, &input)?;
+        let (path, key, hash, slots) = cooked_mesh_slots(mesh, &input)?;
         cooked.insert(mesh, key);
-        for id in material_ids(&read_mesh(path)?) {
+        for &id in slots.material_ids(path, key, hash)?.iter() {
             if let Some((_, key)) = input(id).and_then(|material| material.cooked) {
                 cooked.insert(id, key);
             }
@@ -431,11 +509,29 @@ fn cooked_mesh<'a>(
     input(id).filter(|input| input.mesh).and_then(|input| input.cooked).ok_or(ProbeCookError::NotAMesh { id })
 }
 
+/// [`cooked_mesh`], with its bytes' hash where known and what reads its slots.
+fn cooked_mesh_slots<'a>(
+    id: AssetId,
+    input: &impl Fn(AssetId) -> Option<ProbeInput<'a>>,
+) -> Result<(&'a Path, CacheKey, Option<blake3::Hash>, &'a MeshSlots<'a>), ProbeCookError> {
+    let input = input(id).filter(|input| input.mesh).ok_or(ProbeCookError::NotAMesh { id })?;
+    let (path, key) = input.cooked.ok_or(ProbeCookError::NotAMesh { id })?;
+    Ok((path, key, input.output_hash, input.slots))
+}
+
 fn read_mesh(path: &Path) -> Result<Mesh, ProbeCookError> {
-    let bytes =
-        std::fs::read(path).map_err(|source| ProbeCookError::Read { path: path.to_owned(), source })?;
+    mesh_of(path, &read_cooked(path)?)
+}
+
+/// The cooked file at `path`.
+fn read_cooked(path: &Path) -> Result<Vec<u8>, ProbeCookError> {
+    std::fs::read(path).map_err(|source| ProbeCookError::Read { path: path.to_owned(), source })
+}
+
+/// The cooked mesh `bytes`, read from `path`.
+fn mesh_of(path: &Path, bytes: &[u8]) -> Result<Mesh, ProbeCookError> {
     let mut aligned = sapphire_serialize::cooked::AlignedVec::<16>::new();
-    aligned.extend_from_slice(&bytes);
+    aligned.extend_from_slice(bytes);
     Mesh::from_cooked(&aligned).map_err(|source| ProbeCookError::Mesh { path: path.to_owned(), source })
 }
 

@@ -500,6 +500,7 @@ fn zone_key_holds(tree: &Tree, part: &Part) -> Vec<Dependency> {
         flags: &Registry::default(),
         screens: &OnceLock::new(),
         clocks: &AssetClocks::new(plan.len()),
+        reads: &KeyReads::default(),
     };
     zone_dependencies(&zone.path, part, &tree.assets(&cooked, &Remembered::default())).unwrap()
 }
@@ -632,6 +633,7 @@ fn moves_replaced_between_an_enemys_key_and_its_cook_are_seen() {
         flags: &Registry::default(),
         screens: &OnceLock::new(),
         clocks: &AssetClocks::new(plan.len()),
+        reads: &KeyReads::default(),
     };
     let keyed = tree.key(0, &tree.assets(&[], &Remembered::default())).unwrap();
     let key = keyed.key;

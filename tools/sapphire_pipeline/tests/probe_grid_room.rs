@@ -75,10 +75,13 @@ fn rooms(sources: &Path, loose: &Path, cook: Cook) -> Option<BTreeMap<String, Ro
     // The bake reads a mesh's cooked file, never its key.
     let key = CacheKey::parsed(&blake3::hash(b""), Stage { name: "probe grid room", version: 1 });
     let files = Sources::default();
+    let slots = probes::MeshSlots::default();
     let input = |id: AssetId| {
         known.get(&id).map(|known| ProbeInput {
             source: &known.source,
             files: &files,
+            slots: &slots,
+            output_hash: None,
             settings: &known.settings,
             mesh: known.mesh,
             cooked: Some((known.cooked.as_path(), key)),

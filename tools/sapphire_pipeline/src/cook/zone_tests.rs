@@ -1774,6 +1774,53 @@ fn asking_for_proxies_cooks_one_a_cell_and_the_zone_names_it() {
     assert!(error.contains("instances[0].mesh") && error.contains("assembl"), "{error}");
 }
 
+/// What the prefabs a zone places read (their documents' pieces) is read once a cook for every cell's and proxy's
+/// key (M6 C11c), where each read them again before: in a cold cook and in a cook of nothing new, the same keys
+/// either way. A piece saved recooks the cells and proxies that place it, and leaves the rest up to date.
+#[test]
+fn a_zones_prefabs_are_read_once_a_cook_for_its_cells_and_proxies_keys() {
+    let tree = tree("zone-prefabs-once");
+    let path = write_zone(&tree, &placements());
+    // A proxy draws environment materials (M6 J7b).
+    for (name, id) in [("wood", WOOD), ("stone", STONE)] {
+        let text = sapphire_serialize::to_ron(&EnvironmentMaterial::default()).unwrap();
+        let material = tree.write(&format!("materials/{name}.material.ron"), text.as_bytes());
+        tree.sidecar(&material, id, ImportSettings::Material(MaterialSettings::default()));
+    }
+    let level = optimize::LodLevel { triangle_ratio: 0.5, max_error: 0.2 };
+    let proxies = Some(optimize::LodSettings::new(vec![level], 0).unwrap());
+    tree.sidecar(&path, ZONE, ImportSettings::Zone(zone::ZoneSettings { proxies, ..Default::default() }));
+    let prefabs = ["crate", "block"].map(|name| tree.content().join(format!("prefabs/{name}.assembly.ron")));
+    let readings = || {
+        let mut readings = PREFAB_READINGS.lock().unwrap();
+        let readings = readings.get_or_insert_with(HashMap::new);
+        prefabs.clone().map(|prefab| readings.remove(&prefab).unwrap_or(0))
+    };
+    readings();
+    let proxy_id = |x, z| ZONE.sub_asset(&zone::proxy_name(CellCoord { x, z }));
+    let first = tree.cook();
+    assert_eq!(readings(), [1, 1], "each once, for every cell's and proxy's key");
+    let again = tree.cook();
+    assert_eq!(again.count(CookStatus::UpToDate), again.assets.len());
+    assert_eq!(readings(), [1, 1], "and once again in the next cook");
+    for asset in &first.assets {
+        assert_eq!(by_id(&again, asset.id).key, asset.key, "{}", asset.output.display());
+    }
+
+    // The crate's piece saved: the cells and proxies placing a crate cook again, and nothing else of theirs.
+    tree.write("kit/crate.glb", &piece_glb(2.0));
+    let saved = tree.cook();
+    assert_eq!(readings(), [1, 1]);
+    let status = |id| by_id(&saved, id).status;
+    for (x, z) in [(0, 0), (-1, -1)] {
+        assert_eq!(status(cell_id(cell(x, z))), CookStatus::Cooked, "({x}, {z})");
+        assert_eq!(status(proxy_id(x, z)), CookStatus::Cooked, "({x}, {z})'s proxy");
+    }
+    assert_eq!(status(cell_id(cell(1, 0))), CookStatus::UpToDate, "a block alone");
+    assert_eq!(status(proxy_id(1, 0)), CookStatus::UpToDate, "a block alone");
+    assert_eq!(status(cell_id(Place::Backdrop)), CookStatus::UpToDate);
+}
+
 #[test]
 fn a_seed_keeps_ground_no_spawner_reaches() {
     let polygons = |seeds: &str| {

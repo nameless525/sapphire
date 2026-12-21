@@ -1816,6 +1816,12 @@ fn cook_held(
     let memory = CookMemory::new(COOK_MEMORY);
     let screen_characters = OnceLock::new();
     let clocks = AssetClocks::new(plan.len());
+    let outputs = cache.map(|cache| cache.output_record(out_root, options.cook.name())).transpose()?;
+    let key_reads = KeyReads {
+        meshes: probes::MeshSlots::new(cache),
+        outputs: outputs.unwrap_or_default(),
+        ..KeyReads::default()
+    };
     let tree = PlannedTree {
         plan: &plan,
         by_id: &by_id,
@@ -1829,6 +1835,7 @@ fn cook_held(
         flags: &flags,
         screens: &screen_characters,
         clocks: &clocks,
+        reads: &key_reads,
     };
     let mut cooked: Vec<Option<CookedAsset>> = vec![None; plan.len()];
     reached(CookStage::Planned);
@@ -1868,6 +1875,8 @@ fn cook_held(
     check_screens(&screens, &assets)?;
     if let Some(cache) = cache {
         cache.save_stats()?;
+        cache
+            .record_outputs(&key_reads.outputs, assets.iter().map(|asset| (asset.key, asset.output_hash)))?;
     }
     timings.ended(Phase::Checks, &mut watch);
     timings.assets = plan
@@ -2979,6 +2988,8 @@ struct PlannedTree<'a> {
     screens: &'a OnceLock<ScreenCharacters>,
     /// Each planned asset's times so far.
     clocks: &'a AssetClocks,
+    /// What a cook reads that many of its assets share, read once a cook (M6 C11c).
+    reads: &'a KeyReads<'a>,
 }
 
 impl<'a> PlannedTree<'a> {
@@ -3006,6 +3017,7 @@ impl<'a> PlannedTree<'a> {
             fluent: self.fluent,
             flags: self.flags,
             screens: self.screens,
+            reads: self.reads,
             cook: self.cook,
         }
     }
@@ -3064,6 +3076,8 @@ struct Assets<'a> {
     fluent: &'a FluentFiles,
     flags: &'a Registry,
     screens: &'a OnceLock<ScreenCharacters>,
+    /// What a cook reads that many of its assets share, read once a cook (M6 C11c).
+    reads: &'a KeyReads<'a>,
     /// The cook being made: what a merge (M5 L15) plans for.
     cook: Cook,
 }
@@ -3170,16 +3184,15 @@ impl<'a> Assets<'a> {
     fn probe_input(&self, id: AssetId) -> Option<ProbeInput<'a>> {
         let index = *self.by_id.get(&id)?;
         let planned = &self.plan[index];
+        let cooked = self.cooked.get(index).and_then(Option::as_ref);
         Some(ProbeInput {
             source: &planned.asset.path,
             files: self.files,
+            slots: &self.reads.meshes,
             settings: &planned.asset.meta.importer,
             mesh: planned.is_mesh() || matches!(planned.part, Part::Cell(_)),
-            cooked: self
-                .cooked
-                .get(index)
-                .and_then(Option::as_ref)
-                .map(|asset| (asset.output.as_path(), asset.key)),
+            cooked: cooked.map(|asset| (asset.output.as_path(), asset.key)),
+            output_hash: cooked.map(|asset| asset.output_hash),
         })
     }
 
@@ -3669,7 +3682,7 @@ fn finish_asset(
 
     let mut cached = None;
     if let Some(cache) = cache
-        && let Some(hash) = cache.output_hash(&key)?
+        && let Some(hash) = cache.recorded_output_hash(&key, &assets.reads.outputs)?
     {
         if current == Some(hash) {
             let cooked =
@@ -5139,9 +5152,11 @@ fn source_dependencies(
         // It reads nothing else, but each kind's mesh is held to a static mesh of the tree on every cook (M6
         // G1a): a renderer instances it, so it has no skeleton.
         ImportSettings::Foliage(_) => {
-            let document = foliage::read(bytes()?).map_err(|source| CookError::FoliageDocument {
-                path: path.to_owned(),
-                source: Box::new(source),
+            let document = assets.reads.foliage_document(source.hash, || {
+                foliage::read(bytes()?).map_err(|source| CookError::FoliageDocument {
+                    path: path.to_owned(),
+                    source: Box::new(source),
+                })
             })?;
             for (index, kind) in document.kinds.iter().enumerate() {
                 let id = kind.model.mesh();
@@ -6183,8 +6198,10 @@ fn check_encounter_in(
     // The encounter reads the zone's triggers and spawners, never its ground: a zone on terrain (M6 W13a) is
     // held with its field left out, which only its cook makes, and its kinds of ground with it (M6 W13c), since
     // a `surfaces` naming the terrain's kind or its layers' is refused on a zone without terrain.
-    let simulation = ZoneDocument { terrain: None, surfaces: None, ..document.clone() }.simulation();
-    let simulation = simulation.map_err(|error| zone_error(path)(error.into()))?;
+    let simulation = assets.reads.zone_simulation(path, || {
+        let simulation = ZoneDocument { terrain: None, surfaces: None, ..document.clone() }.simulation();
+        simulation.map_err(|error| zone_error(path)(error.into()))
+    })?;
     encounter.check_in(&simulation).map_err(|error| {
         let problem = format!("{}: {error}", source.display());
         zone_error(path)(ZoneCookError::invalid(field, problem))
@@ -6226,11 +6243,126 @@ fn prefab_dependencies(
 ) -> Result<Vec<Dependency>, CookError> {
     let mut dependencies = Vec::new();
     for (id, prefab, hash) in prefabs {
-        let bytes = look_at(prefab, assets.files)?;
         dependencies.push(Dependency::File { path: format!("#prefab {id}"), hash });
-        dependencies.extend(assembly_dependencies(prefab, &bytes, assets)?);
+        let (read, kept) = assets.reads.prefabs.read(prefab, hash, || {
+            let bytes = look_at(prefab, assets.files)?;
+            let mut looked = vec![prefab.to_owned()];
+            let dependencies = assembly_reads(prefab, &bytes, assets, &mut looked)?;
+            Ok(PrefabFiles { dependencies, looked })
+        })?;
+        // Kept from another part's key: each file is looked at again by its stat, as reading it would, so a save
+        // since the first reading is still refused here (M6 C11's fix).
+        if kept {
+            for file in &read.looked {
+                file_hash(file, assets.files)?;
+            }
+        }
+        dependencies.extend(read.dependencies.iter().cloned());
     }
     Ok(dependencies)
+}
+
+/// What a cook reads that many of its assets share, read for the first that asks and kept for the cook (M6 C11c).
+#[derive(Default)]
+struct KeyReads<'a> {
+    /// What each prefab a zone places reads.
+    prefabs: PrefabReads,
+    /// What each cooked mesh's slots name.
+    meshes: probes::MeshSlots<'a>,
+    /// Each foliage document, by its bytes' hash: a forest's impostors and its other parts each key from it, and a
+    /// `budget` no-op cook parsed its 220 KiB a part (a fifth of the time keying what reads something cooked).
+    foliage: Mutex<HashMap<blake3::Hash, Arc<sapphire_zone::FoliageDocument>>>,
+    /// What the simulation reads of each zone, by its source, as its encounters are held to it: each of a zone's
+    /// parts that checks what it names cloned the whole document and checked it again for each encounter.
+    simulations: Mutex<HashMap<PathBuf, Arc<sapphire_zone::ZoneSimulation>>>,
+    /// What each output was cached as at the last cook into this folder, which a cook of nothing new asks rather
+    /// than each entry's header ([`crate::cache::OutputRecord`]).
+    outputs: crate::cache::OutputRecord,
+}
+
+impl KeyReads<'_> {
+    /// What the simulation reads of the zone at `path`, as its plan holds it, by `read` the first time it's asked
+    /// for: one plan a zone a cook.
+    fn zone_simulation(
+        &self,
+        path: &Path,
+        read: impl FnOnce() -> Result<sapphire_zone::ZoneSimulation, CookError>,
+    ) -> Result<Arc<sapphire_zone::ZoneSimulation>, CookError> {
+        if let Some(simulation) = self.simulations.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
+            return Ok(Arc::clone(simulation));
+        }
+        let simulation = Arc::new(read()?);
+        let mut kept = self.simulations.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(Arc::clone(kept.entry(path.to_owned()).or_insert(simulation)))
+    }
+
+    /// The foliage document whose bytes hash to `hash`, by `read` the first time it's asked for.
+    fn foliage_document(
+        &self,
+        hash: blake3::Hash,
+        read: impl FnOnce() -> Result<sapphire_zone::FoliageDocument, CookError>,
+    ) -> Result<Arc<sapphire_zone::FoliageDocument>, CookError> {
+        if let Some(document) = self.foliage.lock().unwrap_or_else(PoisonError::into_inner).get(&hash) {
+            return Ok(Arc::clone(document));
+        }
+        // Two threads asking at once may both read it: either reading is the same.
+        let document = Arc::new(read()?);
+        let mut kept = self.foliage.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(Arc::clone(kept.entry(hash).or_insert(document)))
+    }
+}
+
+/// What each prefab a zone places reads besides its document (its pieces and their buffers, [`assembly_dependencies`]),
+/// by its path and the hash the plan read it at, read for the first part that keys it and kept for the cook (M6
+/// C11c). A district's cells, its proxies and its scatter sets place the same few prefabs, and each read the
+/// document and every piece again: 64 proxies' keys spent 0.18 s of thread time so in a `budget` no-op. Every file
+/// is the version the cook first met ([`Sources`]) whoever asks, so one reading stands for every part, and each
+/// part looks at the files again by their stats, which parses nothing, so a save since the first reading is refused
+/// as before. A refusal isn't kept: it ends the cook.
+#[derive(Default)]
+struct PrefabReads(Mutex<HashMap<(PathBuf, blake3::Hash), Arc<PrefabRead>>>);
+
+/// One prefab's entry in [`PrefabReads`]: a thread reading it holds it, and another asking waits for its answer.
+type PrefabRead = Mutex<Option<Arc<PrefabFiles>>>;
+
+/// What a prefab reads besides its document, and every file read to learn it: the document, its pieces and their
+/// buffers.
+struct PrefabFiles {
+    dependencies: Vec<Dependency>,
+    looked: Vec<PathBuf>,
+}
+
+/// How often [`PrefabReads`] has read each prefab, by its path: a test's tree is its own, and its keys run on the
+/// cook's workers.
+#[cfg(test)]
+static PREFAB_READINGS: Mutex<Option<HashMap<PathBuf, usize>>> = Mutex::new(None);
+
+impl PrefabReads {
+    /// What the prefab at `path`, as the plan read it to `hash`, reads, by `read` the first time, and whether it
+    /// was kept from an earlier time.
+    fn read(
+        &self,
+        path: &Path,
+        hash: blake3::Hash,
+        read: impl FnOnce() -> Result<PrefabFiles, CookError>,
+    ) -> Result<(Arc<PrefabFiles>, bool), CookError> {
+        let entry = {
+            let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(entries.entry((path.to_owned(), hash)).or_default())
+        };
+        let mut kept = entry.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(kept) = &*kept {
+            return Ok((Arc::clone(kept), true));
+        }
+        #[cfg(test)]
+        {
+            let mut readings = PREFAB_READINGS.lock().unwrap_or_else(PoisonError::into_inner);
+            *readings.get_or_insert_with(HashMap::new).entry(path.to_owned()).or_default() += 1;
+        }
+        let read = Arc::new(read()?);
+        *kept = Some(Arc::clone(&read));
+        Ok((read, false))
+    }
 }
 
 /// The pieces an assembly at `path` places: files it reads, by the path it names them with.
@@ -6238,6 +6370,16 @@ fn assembly_dependencies(
     path: &Path,
     bytes: &[u8],
     assets: &Assets<'_>,
+) -> Result<Vec<Dependency>, CookError> {
+    assembly_reads(path, bytes, assets, &mut Vec::new())
+}
+
+/// [`assembly_dependencies`], each file it reads added to `looked`.
+fn assembly_reads(
+    path: &Path,
+    bytes: &[u8],
+    assets: &Assets<'_>,
+    looked: &mut Vec<PathBuf>,
 ) -> Result<Vec<Dependency>, CookError> {
     let files = assets.files;
     let fail = |source| CookError::Assembly { path: path.to_owned(), source: Box::new(source) };
@@ -6257,8 +6399,10 @@ fn assembly_dependencies(
             let name = dir.join(&buffer).to_string_lossy().replace('\\', "/");
             let hash = file_hash(&buffer_path, files)?;
             dependencies.push(Dependency::File { path: name, hash });
+            looked.push(buffer_path);
         }
         dependencies.push(Dependency::File { path: file, hash });
+        looked.push(full);
     }
     Ok(dependencies)
 }
@@ -7170,6 +7314,7 @@ mod tests {
                 flags: &Registry::default(),
                 screens: &OnceLock::new(),
                 clocks: &AssetClocks::new(plan.len()),
+                reads: &KeyReads::default(),
             };
             let remembered = Remembered::default();
             let keyed = tree.key(0, &tree.assets(&[], &remembered)).unwrap();
@@ -7236,6 +7381,7 @@ mod tests {
             flags: &Registry::default(),
             screens: &OnceLock::new(),
             clocks: &AssetClocks::new(plan.len()),
+            reads: &KeyReads::default(),
         };
         let remembered = Remembered::default();
         let keyed = tree.key(0, &tree.assets(&[], &remembered)).unwrap();

@@ -743,8 +743,17 @@ fn a_color_map_reads_as_its_texture_does() {
         fs::write(&path, bytes).unwrap();
         let settings = ImportSettings::Texture(TextureSettings::from(class));
         let files = Sources::default();
+        let slots = MeshSlots::default();
         let input = |_| {
-            Some(ProbeInput { source: &path, settings: &settings, mesh: false, cooked: None, files: &files })
+            Some(ProbeInput {
+                source: &path,
+                settings: &settings,
+                mesh: false,
+                cooked: None,
+                files: &files,
+                slots: &slots,
+                output_hash: None,
+            })
         };
         let read = color_map(Some(AssetId::from_bytes([1; 16])), &input);
         match read {
@@ -761,8 +770,18 @@ fn a_color_map_reads_as_its_texture_does() {
     leaves.save_with_format(&path, Png).unwrap();
     let settings = ImportSettings::Texture(TextureSettings::from(color()));
     let files = Sources::default();
-    let input =
-        |_| Some(ProbeInput { source: &path, settings: &settings, mesh: false, cooked: None, files: &files });
+    let slots = MeshSlots::default();
+    let input = |_| {
+        Some(ProbeInput {
+            source: &path,
+            settings: &settings,
+            mesh: false,
+            cooked: None,
+            files: &files,
+            slots: &slots,
+            output_hash: None,
+        })
+    };
     let map = color_map(Some(AssetId::from_bytes([1; 16])), &input).unwrap().unwrap();
     assert!(map.alpha.iter().all(|&alpha| alpha == 128.0 / 255.0));
     assert_eq!((map.width, map.height), (4, 4));
@@ -889,6 +908,7 @@ fn a_meshs_dependency_is_one_however_often_its_placed_in_the_order_its_text_sort
     let settings = ImportSettings::Gltf(crate::meta::MeshSettings::default());
     let path = Path::new("placed.glb");
     let files = Sources::default();
+    let slots = MeshSlots::default();
     let input = |id| {
         Some(ProbeInput {
             source: path,
@@ -896,6 +916,8 @@ fn a_meshs_dependency_is_one_however_often_its_placed_in_the_order_its_text_sort
             mesh: true,
             cooked: Some((path, key(id))),
             files: &files,
+            slots: &slots,
+            output_hash: None,
         })
     };
     let placed: Vec<AssetId> = (0..900).map(|n| id(n * 7 % 300)).collect();
@@ -928,6 +950,7 @@ fn a_bake_reads_each_mesh_once_however_often_its_placed() {
     // A mesh is asked for once each time it's read.
     let asked = std::cell::Cell::new(0);
     let files = Sources::default();
+    let slots = MeshSlots::default();
     let input = |id: AssetId| {
         let asset = report.assets.iter().find(|asset| asset.id == id)?;
         asked.set(asked.get() + usize::from(id == court.id));
@@ -937,6 +960,8 @@ fn a_bake_reads_each_mesh_once_however_often_its_placed() {
             mesh: id == court.id,
             cooked: Some((asset.output.as_path(), asset.key)),
             files: &files,
+            slots: &slots,
+            output_hash: None,
         })
     };
     let placed = std::iter::repeat_n(court.id, 40);
@@ -949,4 +974,82 @@ fn a_bake_reads_each_mesh_once_however_often_its_placed() {
     }
     expected.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
     assert_eq!(read, expected);
+
+    // Another bake's key in the cook, and a tree's impostors', take the mesh's slots as the first key read them
+    // (M6 C11c): its file is read once a cook, so one no longer a mesh goes unread.
+    fs::write(&court.output, b"not a mesh").unwrap();
+    let again = scene_dependencies(
+        std::iter::once(court.id),
+        &BakeTimeline::DefaultDay,
+        Path::new(""),
+        &files,
+        input,
+    );
+    assert_eq!(again.unwrap(), expected);
+    let mut impostor = impostor_dependencies(court.id, input).unwrap();
+    impostor.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+    assert_eq!(impostor, expected[..3]);
+    assert_eq!(slots.read(), 1);
+    // A cook of its own reads the file.
+    let fresh = MeshSlots::default();
+    let input = |id: AssetId| {
+        let asset = report.assets.iter().find(|asset| asset.id == id)?;
+        let cooked = Some((asset.output.as_path(), asset.key));
+        let settings = &settings;
+        Some(ProbeInput {
+            source: &asset.source,
+            settings,
+            mesh: true,
+            cooked,
+            files: &files,
+            slots: &fresh,
+            output_hash: None,
+        })
+    };
+    assert!(matches!(impostor_dependencies(court.id, input), Err(ProbeCookError::Mesh { .. })));
+}
+
+/// A cooked mesh's slots are kept in the content cache under its bytes' own hash (M6 C11c): a later cook asks by
+/// the hash its report gives and reads no mesh, and bytes of another hash are read.
+#[test]
+fn a_meshs_slots_are_kept_under_its_bytes_hash() {
+    let scratch = TempDir::new("probe_mesh_slots");
+    let source = scratch.path().join("content");
+    write_tree(&source, [0.8, 0.2, 0.1, 1.0], Wall::Stone);
+    let options = CookOptions { cook: Cook::Desktop, cache: None, locked: true, editor: false };
+    let report = cook_dir(&source, &scratch.path().join("out"), &options).unwrap();
+    let court = report.assets.iter().find(|asset| asset.output.ends_with("court.smesh")).unwrap();
+    let cooked_bytes = fs::read(&court.output).unwrap();
+    assert_eq!(blake3::hash(&cooked_bytes), court.output_hash);
+    let cache = Cache::new(scratch.path().join("cache"));
+    let settings = ImportSettings::Gltf(crate::meta::MeshSettings::default());
+    let files = Sources::default();
+    let dependencies = |hash: Option<blake3::Hash>| {
+        let slots = MeshSlots::new(Some(&cache));
+        let input = |id: AssetId| {
+            let asset = report.assets.iter().find(|asset| asset.id == id)?;
+            Some(ProbeInput {
+                source: &asset.source,
+                settings: &settings,
+                mesh: id == court.id,
+                cooked: Some((asset.output.as_path(), asset.key)),
+                output_hash: if id == court.id { hash } else { Some(asset.output_hash) },
+                files: &files,
+                slots: &slots,
+            })
+        };
+        impostor_dependencies(court.id, input)
+    };
+    let first = dependencies(Some(court.output_hash)).unwrap();
+    assert_eq!(first.len(), 3, "the mesh and its two materials");
+    assert!(cache.get(&CacheKey::parsed(&court.output_hash, MESH_SLOTS)).unwrap().is_some());
+
+    // The file no longer reads: asked by its old bytes' hash, the cache answers; by another, it's read.
+    fs::write(&court.output, b"not a mesh").unwrap();
+    assert_eq!(dependencies(Some(court.output_hash)).unwrap(), first);
+    assert!(matches!(dependencies(Some(blake3::hash(b"not a mesh"))), Err(ProbeCookError::Mesh { .. })));
+    assert!(matches!(dependencies(None), Err(ProbeCookError::Mesh { .. })));
+    // Its bytes back, a reading under no hash keeps nothing new.
+    fs::write(&court.output, &cooked_bytes).unwrap();
+    assert_eq!(dependencies(None).unwrap(), first);
 }

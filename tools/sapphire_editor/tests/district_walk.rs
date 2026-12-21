@@ -83,6 +83,19 @@ fn idle(passes: u32) -> Command {
     Command::Idle { passes, width: 1400, height: 900 }
 }
 
+/// Runs passes until a look at the roots lands after `looks` (M6 T12g), waiting for each walk under way: the timer
+/// orders one 5 s after the last landed, or 100 times that walk's time if that's longer, and a later pass lands it.
+fn until_a_look_lands(editor: &mut Editor, looks: u64) {
+    for _ in 0..6000 {
+        if editor.documents().scans() > looks {
+            return;
+        }
+        run(editor, vec![idle(1)]);
+        editor.settle_roots();
+    }
+    panic!("no look landed within 600 s of passes");
+}
+
 /// A ray straight down onto `(x, z)`.
 fn down(x: f32, z: f32) -> ([f32; 3], [f32; 3]) {
     ([x, 200.0, z], [0.0, -1.0, 0.0])
@@ -427,12 +440,14 @@ fn a_district_folder_at_rest_builds_the_rows_that_show_and_reads_the_zone_only_w
         "the zone read whole at the rescan's pace, not at each of nine polls: {rested:?}"
     );
 
-    // The looks at the roots (M6 T12g): those ten seconds ordered one or two, each walked on a thread of its own,
-    // so no pass walked the folder's thousands of entries; and each found nothing new, so no listing was made
-    // again. The walk the poll made itself before, on this thread, as `rescan` still makes one.
+    // The looks at the roots (M6 T12g): each walked on a thread of its own, so no pass walked the folder's thousands
+    // of entries (the walk the poll made itself before, on this thread, as `rescan` still makes one); and each found
+    // nothing new, so no listing was made again. One comes 5 s after the last landed, or 100 times a slow walk's time
+    // (a debug build's walk of these thousands can be one), so one is waited for, after any under way is settled, so
+    // none is under way when the new prefab below is written.
     editor.settle_roots();
+    until_a_look_lands(&mut editor, looks);
     let rested = editor.work_done().since(before);
-    assert!(editor.documents().scans() > looks, "looks landed");
     assert_eq!(rested.roots_walked, 0, "no pass walked the roots: {rested:?}");
     assert_eq!(rested.listings_made, 0, "nothing new, so the listing stands: {rested:?}");
     let walked = editor.work_done().roots_walked;
@@ -442,9 +457,8 @@ fn a_district_folder_at_rest_builds_the_rows_that_show_and_reads_the_zone_only_w
 
     // A new prefab: the next look lists it, and the listing is made once.
     fs::write(dir.0.join("prefab-new.assembly.ron"), "()\n").expect("a new prefab");
-    let before = editor.work_done();
-    run(&mut editor, vec![idle(60)]);
-    editor.settle_roots();
+    let (before, looks) = (editor.work_done(), editor.documents().scans());
+    until_a_look_lands(&mut editor, looks);
     run(&mut editor, vec![idle(1)]);
     let found = editor.work_done().since(before);
     assert_eq!(editor.documents().sidecars().documents().count(), DOCUMENTS + 2, "and it's listed");

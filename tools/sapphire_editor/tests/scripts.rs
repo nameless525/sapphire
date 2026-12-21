@@ -1272,7 +1272,8 @@ mod panes {
         // A new file: listed, the listing made once.
         let later = dir.write("later.cue.ron", CUE);
         let (before, looks) = (editor.work_done(), scans(&editor));
-        editor.poll(12.0);
+        // The next look is ordered 5 s after the last landed, or 100 times a slow walk's time: a poll far past both.
+        editor.poll(1000.0);
         editor.settle_roots();
         draw(&mut editor);
         let found = editor.work_done().since(before);

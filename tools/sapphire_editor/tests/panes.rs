@@ -102,6 +102,24 @@ fn has_row(harness: &Harness<'static, Editor>, name: &str) -> bool {
     harness.query(By::new().role(Role::Button).label(name)).is_some()
 }
 
+/// Steps until a look at the roots ordered after this call lands (M6 T12g), then one more to draw what it found.
+/// A step and a settle first take what's queued (a drop) and land any look already under way, which may have walked
+/// before the caller's change. The next is ordered 5 s after the last landed, or 100 times that walk's time if
+/// that's longer, walked on a thread of its own and landed by a later pass, so a slow runner can't be given a fixed
+/// count of steps: each step waits for a walk under way.
+fn next_look(harness: &mut Harness<'static, Editor>) {
+    harness.run_steps(1);
+    harness.state_mut().settle_roots();
+    let looks = harness.state().documents().stats().scans;
+    let landed = (0..240).any(|_| {
+        harness.run_steps(1);
+        harness.state_mut().settle_roots();
+        harness.state().documents().stats().scans > looks
+    });
+    assert!(landed, "a look landed within 120 s of the harness's clock");
+    harness.run_steps(1);
+}
+
 fn text_of(harness: &Harness<'static, Editor>) -> String {
     harness.state().current().expect("a file").text().to_owned()
 }
@@ -348,9 +366,7 @@ fn the_browser_looks_on_a_timer_and_not_during_a_gesture() {
     assert_eq!(scans(&harness), before);
     assert!(!has_row(&harness, "during.cue.ron"));
     harness.drop_at(end);
-    harness.run_steps(6);
-    harness.state_mut().settle_roots();
-    harness.run_steps(1);
+    next_look(&mut harness);
     assert!(has_row(&harness, "during.cue.ron"), "the look comes once it's over");
 }
 
@@ -377,9 +393,7 @@ fn a_look_that_finds_nothing_new_makes_no_listing_and_one_that_finds_a_file_list
     // A new file: the next look finds it, and the listing is made once, with its row.
     dir.write("later.cue.ron", CUE);
     let (before, looks) = (harness.state().work_done(), scans(&harness));
-    harness.run_steps(12);
-    harness.state_mut().settle_roots();
-    harness.run_steps(1);
+    next_look(&mut harness);
     let found = harness.state().work_done().since(before);
     assert!(scans(&harness) > looks, "a look landed");
     assert!(has_row(&harness, "later.cue.ron"));
@@ -2128,6 +2142,10 @@ fn a_cue_whose_open_is_refused_keeps_the_bus_pick() {
     audio_row(&harness, heading, "sfx").click();
     harness.run_steps(2);
     let _ = harness.get_by_label("slot: bus sfx with 2");
+    // The timer's looks are walked off the frame's thread (M6 T12g) and landed by a later pass: any look landing
+    // after the delete below would drop `gone` from the list, so one lands first, and the next is ordered 5 s after
+    // it, past this test's steps.
+    next_look(&mut harness);
 
     fs::remove_file(&gone).expect("someone deletes it");
     audio_row(&harness, heading, "gone").click();
@@ -2163,9 +2181,9 @@ fn a_cue_picked_in_the_audio_pane_opens_its_document_and_the_slot_shows_it() {
     harness.run_steps(2);
     let _ = harness.get_by_label("slot: bus sfx with 1");
 
-    // Someone moves the other cue onto the effects: the list reads it at the set's next look, within five seconds.
+    // Someone moves the other cue onto the effects: the list reads its file again at the set's next look.
     fs::write(&click, CUE).expect("someone's save");
-    harness.run_steps(12);
+    next_look(&mut harness);
     let _ = harness.get_by_label("slot: bus sfx with 2");
 
     // What the slot asks for runs after the pane, as a command.

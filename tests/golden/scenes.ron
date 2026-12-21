@@ -7514,6 +7514,7 @@
                 args: ["--zone", "nature", "--caustics", "off", "--shedding", "off", "--time-of-day", "22", "--view",
                        "-1,20", "--tier", "desktop-high", "--fog", "off", "--ao", "off", "--capture-frames", "32",
                        "--weather-state", "storm", "--precipitation", "off", "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 40.1, warp: 144.4),
             ),
             // The same on Mobile-Low (M6 Z2d), which reads the probe grid per vertex (`tiers.ron`): the bounce taking
             // the storm's share on that path, which no other golden holds.
@@ -7523,6 +7524,7 @@
                 args: ["--zone", "nature", "--caustics", "off", "--shedding", "off", "--time-of-day", "12", "--view",
                        "-1,20", "--tier", "mobile-low", "--fog", "off", "--ao", "off", "--capture-frames", "32",
                        "--weather-state", "storm", "--precipitation", "off", "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 84.4, warp: 89.2),
             ),
         ],
     ),

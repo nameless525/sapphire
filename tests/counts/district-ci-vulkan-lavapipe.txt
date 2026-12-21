@@ -57,21 +57,54 @@ nature-all-desktop-low-dusk | field resident bytes | total -75141120 worst -6553
 # The desktops' depth-equal main pass is the Apple family's (M6 F5c: `tiers.ron`'s `by_gpu`, an integrated GPU on
 # Metal), so the table, which Metal counts, builds and prewarms each pass's `Equal` twins beside its own pipelines
 # (sapphire_render's crate docs, "A depth-equal main pass"), and lavapipe, a CPU adapter on Vulkan, builds none: 19
-# pipelines fewer on the district's desktop walks, and on the nature walks 26, two of them foliage's weather
-# variants' twins and one ice's, on every frame. No other row moves: the pass draws the same draws.
+# pipelines fewer on the district's desktop walks, and on the nature walks 33, five of them foliage's weather
+# variants' twins and one ice's, on every frame. 26 and two until M6 W28a gave the foliage field's two surfaces and
+# their weathered twins `Equal` twins (4), the impostor and its weathered twin theirs (2), and the impostor a prepass
+# piece (1), three of the seven weathered (CI run 50801136041 at 3731a8f1a). On the district no other row moves: the
+# pass draws the same draws.
 desktop-high-dusk | pipelines prewarmed | total -19 worst -19 p95 -19 p50 -19
 desktop-high-night | pipelines prewarmed | total -19 worst -19 p95 -19 p50 -19
 desktop-low-dusk | pipelines prewarmed | total -19 worst -19 p95 -19 p50 -19
 desktop-low-night | pipelines prewarmed | total -19 worst -19 p95 -19 p50 -19
-nature-desktop-high-dusk | foliage weather pipelines | total -2280 worst -2 p95 -2 p50 -2
-nature-desktop-high-dusk | ice pipelines | total -1140 worst -1 p95 -1 p50 -1
-nature-desktop-high-dusk | pipelines prewarmed | total -26 worst -26 p95 -26 p50 -26
-nature-desktop-low-dusk | foliage weather pipelines | total -2280 worst -2 p95 -2 p50 -2
-nature-desktop-low-dusk | ice pipelines | total -1140 worst -1 p95 -1 p50 -1
-nature-desktop-low-dusk | pipelines prewarmed | total -26 worst -26 p95 -26 p50 -26
-nature-moon-desktop-high-night | foliage weather pipelines | total -1086 worst -2 p95 -2 p50 -2
-nature-moon-desktop-high-night | ice pipelines | total -543 worst -1 p95 -1 p50 -1
-nature-moon-desktop-high-night | pipelines prewarmed | total -26 worst -26 p95 -26 p50 -26
-nature-all-desktop-low-dusk | foliage weather pipelines | total -2400 worst -2 p95 -2 p50 -2
+nature-all-desktop-low-dusk | foliage weather pipelines | total -6000 worst -5 p95 -5 p50 -5
 nature-all-desktop-low-dusk | ice pipelines | total -1200 worst -1 p95 -1 p50 -1
-nature-all-desktop-low-dusk | pipelines prewarmed | total -26 worst -26 p95 -26 p50 -26
+nature-all-desktop-low-dusk | pipelines prewarmed | total -33 worst -33 p95 -33 p50 -33
+nature-desktop-high-dusk | foliage weather pipelines | total -5700 worst -5 p95 -5 p50 -5
+nature-desktop-high-dusk | ice pipelines | total -1140 worst -1 p95 -1 p50 -1
+nature-desktop-high-dusk | pipelines prewarmed | total -33 worst -33 p95 -33 p50 -33
+nature-desktop-low-dusk | foliage weather pipelines | total -5700 worst -5 p95 -5 p50 -5
+nature-desktop-low-dusk | ice pipelines | total -1140 worst -1 p95 -1 p50 -1
+nature-desktop-low-dusk | pipelines prewarmed | total -33 worst -33 p95 -33 p50 -33
+nature-moon-desktop-high-night | foliage weather pipelines | total -2715 worst -5 p95 -5 p50 -5
+nature-moon-desktop-high-night | ice pipelines | total -543 worst -1 p95 -1 p50 -1
+nature-moon-desktop-high-night | pipelines prewarmed | total -33 worst -33 p95 -33 p50 -33
+
+# Where the main pass may test `Equal`, impostor trees draw in the scene prepass too, through a piece of their own
+# (M6 W28a: `foliage impostor prepass`, sapphire_render/src/foliage_field.rs), as well as in the main pass through
+# an `Equal` twin, so Metal draws a frame's impostors twice and lavapipe, with no depth-equal pass, once: on the
+# nature walks as many draw calls and scene prepass draws fewer as the walk's impostor draws (1,926 on the dusk
+# walks, at most 4 a frame; 3,504 on the every-feature walk, at most 10), as many draw instances and lod1+ draws
+# fewer as the impostor trees they draw (at most 67 a frame; 714 on the every-feature walk), and one pipeline set
+# fewer on a frame that draws any (509 of the dusk walks' 1,140; 600 of the every-feature walk's 1,200). Each
+# figure but the totals is the difference of the two walks' own worst, p95 and p50, so they needn't agree with each
+# other. CI run 50801136041 at 3731a8f1a; the every-feature walk's from the dispatched run 50866347208 there.
+nature-all-desktop-low-dusk | draw calls | total -3504 worst -9 p95 -10 p50 -3
+nature-all-desktop-low-dusk | draw instances | total -140055 worst -60 p95 -59 p50 -294
+nature-all-desktop-low-dusk | lod1+ draws | total -140055 worst -714 p95 -568 p50 -2
+nature-all-desktop-low-dusk | pipelines set | total -600 worst -1 p95 -1 p50 -1
+nature-all-desktop-low-dusk | scene prepass draws | total -3504 worst -10 p95 -7 p50 -1
+nature-desktop-high-dusk | draw calls | total -1926 p95 -2 p50 -2
+nature-desktop-high-dusk | draw instances | total -14831 p50 -4
+nature-desktop-high-dusk | lod1+ draws | total -14831 worst -67 p95 -60
+nature-desktop-high-dusk | pipelines set | total -509 worst -1 p95 -1 p50 -1
+nature-desktop-high-dusk | scene prepass draws | total -1926 worst -4 p95 -1 p50 -2
+nature-desktop-low-dusk | draw calls | total -1926 worst -5 p95 -3 p50 -2
+nature-desktop-low-dusk | draw instances | total -14831 p95 -3 p50 -21
+nature-desktop-low-dusk | lod1+ draws | total -14831 worst -67 p95 -60
+nature-desktop-low-dusk | pipelines set | total -509 worst -1
+nature-desktop-low-dusk | scene prepass draws | total -1926 worst -4 p95 -1 p50 -2
+nature-moon-desktop-high-night | draw calls | total -1773 worst -4 p95 -4 p50 -2
+nature-moon-desktop-high-night | draw instances | total -13873 worst -7 p95 -7 p50 -7
+nature-moon-desktop-high-night | lod1+ draws | total -13873 worst -67 p95 -63 p50 -26
+nature-moon-desktop-high-night | pipelines set | total -403 worst -1 p50 -1
+nature-moon-desktop-high-night | scene prepass draws | total -1773 worst -4 p95 -4 p50 -3

@@ -272,7 +272,7 @@ struct Fading {
     copy: EffectHandle,
     slots: u32,
     effect: EffectId,
-    /// Its key ([`WorldEffects::set_key`]): a kind chosen again takes it back rather than lay a copy of its key,
+    /// Its key ([`WorldEffects::spawn_keyed`]): a kind chosen again takes it back rather than lay a copy of its key,
     /// which would draw each of its live motes twice (after M6 Z3's review).
     key: u32,
 }
@@ -512,11 +512,11 @@ impl AmbientLife {
                     stats.waiting += targets[place] - slot.copies.len() as u32;
                     break;
                 }
-                let Some(copy) = effects.spawn(effect.effect, Placement::at(effect.lay(air.eye))) else {
+                let placement = Placement::at(effect.lay(air.eye));
+                let Some(copy) = effects.spawn_keyed(effect.effect, placement, key) else {
                     stats.waiting += targets[place] - slot.copies.len() as u32;
                     break;
                 };
-                effects.set_key(copy, key);
                 effects.set_world_aged(copy);
                 spare -= slot.slots;
                 room -= 1;

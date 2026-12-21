@@ -358,6 +358,36 @@ fn archived(bytes: &[u8]) -> &ArchivedCookedEffect {
     rkyv::access::<ArchivedCookedEffect, rkyv::rancor::Error>(bytes).expect("reads")
 }
 
+/// A camp's `ember_drift` placed looped at `position`: endless CPU particles (M6 S1e's tests).
+fn ember_camp(position: [f32; 3]) -> rkyv::util::AlignedVec {
+    let cooked = CookedEffect {
+        cell: None,
+        effect: "ember_drift".to_owned(),
+        position,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        hours: None,
+        looped: true,
+    };
+    rkyv::to_bytes::<rkyv::rancor::Error>(&cooked).expect("writes")
+}
+
+/// The sprites `effects` writes into a frame, each by its position's, half width's and alpha's bits, sorted: what two
+/// runs compare to the bit, whatever order the sprites were written in.
+fn sprite_bits(effects: &mut WorldEffects) -> Vec<[u32; 5]> {
+    let mut frame = VfxFrame::default();
+    effects.append_frame(&mut frame, 1.0);
+    let mut sprites: Vec<_> = frame
+        .sprites
+        .iter()
+        .map(|sprite| {
+            let [x, y, z] = sprite.position.to_array().map(f32::to_bits);
+            [x, y, z, sprite.half_width.to_bits(), sprite.alpha.to_bits()]
+        })
+        .collect();
+    sprites.sort_unstable();
+    sprites
+}
+
 /// One with a window of hours starts only inside it and is stopped as it closes; one that isn't looped plays once
 /// a stay, and again once its place comes back; one the library hasn't is counted and plays nothing.
 #[test]
@@ -624,6 +654,60 @@ fn a_placement_laid_a_tick_later_draws_the_same() {
         instances.iter().map(|instance| instance.of_emitter(0)).collect::<Vec<_>>()
     };
     assert_eq!(strip(&first), strip(&later));
+}
+
+/// M6 S1e: a placement's CPU emitters draw from its key too, so neither the order its cell streamed in among others'
+/// nor what the world spawned before it moves its particles. Two `ember_drift` placements laid in one step, in either
+/// order, the second time after a system's `torch_flame` took the world's next stream, write the same sprites, to the
+/// bit, 120 ticks on. Drawn from the world's sequence, the two swapped streams with their order: exit test 15's
+/// aurora capture drew 511 or 506 world particles by the order the valley's mist banks streamed in at the load.
+#[test]
+fn placements_laid_in_another_order_draw_the_same_cpu_particles() {
+    let camps = [ember_camp([4.0, 0.0, 0.0]), ember_camp([-6.0, 0.0, 3.0])];
+    let seen = |swapped: bool| {
+        let mut effects = world();
+        if swapped {
+            let torch = effects.find("torch_flame").expect("shipped");
+            let torch = effects.spawn(torch, Placement::at(Vec3::new(40.0, 0.0, 0.0))).expect("room");
+            effects.end(torch);
+        }
+        let order = if swapped { [1, 0] } else { [0, 1] };
+        for camp in order {
+            effects.place(archived(&camps[camp]), Mat4::IDENTITY);
+        }
+        for _ in 0..120 {
+            effects.step(TICK);
+        }
+        sprite_bits(&mut effects)
+    };
+    let first = seen(false);
+    assert!(first.len() > 100, "both camps' embers draw: {}", first.len());
+    assert_eq!(first, seen(true));
+}
+
+/// M6 S1e: a step starts its placements in the order of their keys, so when the world's cap on particles binds, which
+/// births it admits follows the placements, not the order their cells streamed in. Four `ember_drift` placements, each
+/// about a hundred live embers, under a cap of 150, laid in one step in three orders, write the same sprites, to the
+/// bit, 120 ticks on. Started in the order they were laid, the first laid took the first slot and its births came
+/// first under the cap: Mobile-Low's 256 binds on the nature walks.
+#[test]
+fn placements_under_a_binding_cap_draw_the_same_whatever_their_order() {
+    let camps = [[4.0, 0.0, 0.0], [-6.0, 0.0, 3.0], [1.0, 0.0, 8.0], [-2.0, 0.0, -7.0]].map(ember_camp);
+    let budget = VfxBudget { max_particles: 150, ..VfxBudget::WORLD_DESKTOP_HIGH };
+    let seen = |order: [usize; 4]| {
+        let mut effects = WorldEffects::new(EffectLibrary::default_effects(), budget);
+        for camp in order {
+            effects.place(archived(&camps[camp]), Mat4::IDENTITY);
+        }
+        for _ in 0..120 {
+            effects.step(TICK);
+        }
+        sprite_bits(&mut effects)
+    };
+    let first = seen([0, 1, 2, 3]);
+    assert!(first.len() >= 140, "the cap binds: {}", first.len());
+    assert_eq!(first, seen([3, 2, 1, 0]));
+    assert_eq!(first, seen([2, 0, 3, 1]));
 }
 
 /// After M6 Z3's review: a looped placement's finite stateless emitter counts from its loop's start, so it draws every

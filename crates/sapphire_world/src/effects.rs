@@ -110,9 +110,13 @@ struct Resident {
     /// counted again for each step it waits.
     waiting: bool,
     playing: Option<EffectHandle>,
-    /// What its plays' stateless emitters seed from ([`VfxWorld::set_key`], M6 N16): its cooked placement's, so
-    /// the slot a play takes, and so the order and the frame its cell streamed in, never moves what it draws.
+    /// What its plays draw from ([`VfxWorld::spawn_keyed`]): its cooked placement's, so neither the slot a play
+    /// takes nor the order its cell streamed in among others' moves what it draws, its stateless emitters' (M6 N16)
+    /// or its CPU emitters' (M6 S1e). A step starts its placements in the order of their keys.
     key: u32,
+    /// Its plays since its place came in, which its next one's CPU emitters draw by (M6 S1e): a looped one's every
+    /// loop draws other particles, the same from run to run.
+    plays: u32,
     /// Its sheets drawn thinned however near on the smallest tier: its effect's own field (M6 N16, after M6 Z3's
     /// review, `Effect::thinned_on_mobile_low`), as a ground mist's are, so an author's mist needs no code.
     thinned: bool,
@@ -132,6 +136,8 @@ pub struct WorldEffects {
     residents: Vec<Resident>,
     /// Residents' places not in use.
     free: Vec<u32>,
+    /// The residents a step starts, in the order of their keys (M6 S1e): kept, so a step allocates nothing.
+    starting: Vec<u32>,
     /// The hour of the day a window of hours is read at.
     hour: f32,
     stats: WorldEffectStats,
@@ -149,6 +155,7 @@ impl WorldEffects {
             world: VfxWorld::new(library, budget, WORLD_SEED),
             residents: Vec::new(),
             free: Vec::new(),
+            starting: Vec::new(),
             hour: 12.0,
             stats: WorldEffectStats::default(),
             since: (0, 0),
@@ -252,10 +259,11 @@ impl WorldEffects {
         self.world.set_firing(handle, emitters);
     }
 
-    /// Seeds `handle`'s stateless emitters from `key`, not from the slot it took ([`VfxWorld::set_key`]): ambient
-    /// life's copies (M6 N16).
-    pub fn set_key(&mut self, handle: EffectHandle, key: u32) {
-        self.world.set_key(handle, key);
+    /// As [`Self::spawn`], drawn from `key` alone ([`VfxWorld::spawn_keyed`], its first play's): its stateless
+    /// emitters seeded from it, not from the slot it took, and its CPU emitters from a stream of its own, not from how
+    /// many the world spawned before it (M6 N16, S1e): ambient life's copies, which the zones' placements draw as too.
+    pub fn spawn_keyed(&mut self, effect: EffectId, placement: Placement, key: u32) -> Option<EffectHandle> {
+        self.world.spawn_keyed(effect, OwnerId::WORLD, placement, key, 0)
     }
 
     /// Ages `handle`'s stateless emitters by the world's clock, not its own start ([`VfxWorld::set_world_aged`]):
@@ -297,6 +305,7 @@ impl WorldEffects {
             waiting: false,
             playing: None,
             key: placement_key(name, effect.position()),
+            plays: 0,
             thinned: found
                 .and_then(|effect| self.world.library().effect(effect))
                 .is_some_and(|effect| effect.thinned_on_mobile_low),
@@ -334,12 +343,13 @@ impl WorldEffects {
     }
 
     /// One step of `seconds` on the world's clock: placed effects start and stop by their hours and their loops,
-    /// then every effect moves on. Allocates nothing.
+    /// then every effect moves on. Allocates nothing once a step has started as many.
     pub fn step(&mut self, seconds: f32) {
         profiling::scope!("WorldEffects::step");
         let stopwatch = Stopwatch::start();
-        let Self { world, residents, hour, stats, since, .. } = self;
-        for resident in residents.iter_mut().filter(|resident| resident.live) {
+        let Self { world, residents, starting, hour, stats, since, .. } = self;
+        starting.clear();
+        for (index, resident) in residents.iter_mut().enumerate().filter(|(_, resident)| resident.live) {
             let playing = resident.playing.filter(|&handle| world.is_playing(handle));
             resident.playing = playing;
             let open = resident.hours.is_none_or(|hours| hours.holds(*hour));
@@ -350,32 +360,47 @@ impl WorldEffects {
                     since.1 += 1;
                     stats.total_stopped += 1;
                 }
-                None if open && (resident.looped || !resident.started) => {
-                    let Some(effect) = resident.effect else { continue };
-                    if resident.waiting && !world.has_room() {
-                        continue;
-                    }
-                    resident.playing = world.spawn(effect, OwnerId::WORLD, resident.placement);
-                    if let Some(handle) = resident.playing.filter(|_| resident.in_sight) {
-                        world.keep_in_sight(handle);
-                    }
-                    resident.waiting = resident.playing.is_none();
-                    if let Some(handle) = resident.playing {
-                        // Seeded by its placement, and a looped one aged by the world's clock: a cell that streams
-                        // in a frame later, or after another took a slot, draws the same (M6 N16).
-                        world.set_key(handle, resident.key);
-                        if resident.looped {
-                            world.set_world_aged(handle);
-                        }
-                        if resident.thinned && world.budget() == VfxBudget::WORLD_MOBILE_LOW {
-                            world.set_thinned(handle);
-                        }
-                        resident.started = true;
-                        since.0 += 1;
-                        stats.total_spawned += 1;
-                    }
+                None if open && (resident.looped || !resident.started) && resident.effect.is_some() => {
+                    starting.push(index as u32);
                 }
                 _ => {}
+            }
+        }
+        // Started in the order of their keys, not their places' (M6 S1e): those follow the order their cells streamed
+        // in, and the slot a play takes, so which births the world's cap on particles admits first and which play the
+        // cap on effects turns away, follows the order plays start in. Two effects whose keys collide go by their
+        // effect; the same effect at the same centimetre draws the same whichever starts first.
+        starting.sort_unstable_by_key(|&index| {
+            let resident = &residents[index as usize];
+            (resident.key, resident.effect.map(|effect| effect.0), index)
+        });
+        for &index in starting.iter() {
+            let resident = &mut residents[index as usize];
+            let Some(effect) = resident.effect else { continue };
+            if resident.waiting && !world.has_room() {
+                continue;
+            }
+            // Drawn from its placement's key and its plays, its CPU emitters too (M6 N16, S1e): the order its cell
+            // streamed in among others' and whatever else the world spawned move nothing it draws.
+            resident.playing =
+                world.spawn_keyed(effect, OwnerId::WORLD, resident.placement, resident.key, resident.plays);
+            if let Some(handle) = resident.playing.filter(|_| resident.in_sight) {
+                world.keep_in_sight(handle);
+            }
+            resident.waiting = resident.playing.is_none();
+            if let Some(handle) = resident.playing {
+                // A looped one's stateless emitters aged by the world's clock: a cell that streams in a frame later
+                // draws them the same (M6 N16).
+                if resident.looped {
+                    world.set_world_aged(handle);
+                }
+                if resident.thinned && world.budget() == VfxBudget::WORLD_MOBILE_LOW {
+                    world.set_thinned(handle);
+                }
+                resident.started = true;
+                resident.plays = resident.plays.wrapping_add(1);
+                since.0 += 1;
+                stats.total_spawned += 1;
             }
         }
         world.advance(&OwnerSteps { world: seconds, owners: &[] });
@@ -428,7 +453,7 @@ impl WorldEffects {
     }
 }
 
-/// A placed effect's key ([`VfxWorld::set_key`], M6 N16): FNV-1a over its effect's name and its cooked position,
+/// A placed effect's key ([`VfxWorld::spawn_keyed`], M6 N16): FNV-1a over its effect's name and its cooked position,
 /// to the centimetre, so it's the same on every machine and whenever its cell streams in.
 fn placement_key(name: &str, position: [f32; 3]) -> u32 {
     let centimetres = position.map(|axis| (axis * 100.0).round() as i32);

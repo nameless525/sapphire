@@ -32,6 +32,9 @@ use crate::wind::WindSample;
 /// What sets the marks' random streams apart from every other effect's, from the same seed.
 const MARK_SEED: u64 = 0x6D61_726B_7321;
 
+/// What sets keyed effects' random streams ([`VfxWorld::spawn_keyed`], M6 S1e) apart from the spawned and the marks'.
+const KEYED_SEED: u64 = 0x6B65_7965_6421;
+
 /// The farthest an effect moves in one step and still fires a rate a meter along the way, in metres (M6 N2):
 /// 180 m/s at 60 steps a second, past any dash or launch. A longer move is a jump, a teleport, a respawn or a
 /// hop between zones, and it lays no line of particles across the gap.
@@ -700,6 +703,38 @@ impl VfxWorld {
     ///
     /// Allocates nothing.
     pub fn spawn(&mut self, effect: EffectId, owner: OwnerId, placement: Placement) -> Option<EffectHandle> {
+        self.spawn_from(effect, owner, placement, None)
+    }
+
+    /// As [`Self::spawn`], its random numbers drawn from `key` and `play` alone (M6 S1e): its CPU emitters' from a
+    /// stream of their own, and its stateless emitters seeded from `key` as [`Self::set_key`] seeds them. So it draws
+    /// the same particles whatever the world spawned before it, and spawning it moves no other effect's stream: what
+    /// a zone's placement needs, since the order and the step its cell streams in at follow the machine's reads.
+    /// `play` tells a key's plays apart, a looped placement's loops say: its CPU emitters draw other particles each
+    /// play, where its stateless ones, seeded from `key` alone, draw the same (M6 N16's world-aged loops).
+    ///
+    /// Allocates nothing.
+    pub fn spawn_keyed(
+        &mut self,
+        effect: EffectId,
+        owner: OwnerId,
+        placement: Placement,
+        key: u32,
+        play: u32,
+    ) -> Option<EffectHandle> {
+        let stream = u64::from(play) << 32 | u64::from(key);
+        let handle = self.spawn_from(effect, owner, placement, Some(stream))?;
+        self.set_key(handle, key);
+        Some(handle)
+    }
+
+    fn spawn_from(
+        &mut self,
+        effect: EffectId,
+        owner: OwnerId,
+        placement: Placement,
+        key: Option<u64>,
+    ) -> Option<EffectHandle> {
         let desc = self.library.effect(effect)?;
         let mark = desc.mark;
         if desc.emitters.iter().all(EmitterDesc::is_stateless)
@@ -709,12 +744,16 @@ impl VfxWorld {
             return self.start(effect, owner, placement);
         }
         let handle = self.start(effect, owner, placement)?;
-        let stream = if mark {
-            self.marks += 1;
-            Rng::new(self.seed ^ MARK_SEED, self.marks)
-        } else {
-            self.spawned += 1;
-            Rng::new(self.seed, self.spawned)
+        let stream = match key {
+            Some(key) => Rng::new(self.seed ^ KEYED_SEED, key),
+            None if mark => {
+                self.marks += 1;
+                Rng::new(self.seed ^ MARK_SEED, self.marks)
+            }
+            None => {
+                self.spawned += 1;
+                Rng::new(self.seed, self.spawned)
+            }
         };
         // A noise's offset comes from its emitter's own stream, forked off this one, which it doesn't advance.
         let mut offsets = [Vec3::ZERO; MAX_EMITTERS];

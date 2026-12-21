@@ -1088,6 +1088,68 @@ fn starting_over_matches_a_fresh_world_and_invalidates_handles() {
     }
 }
 
+/// A spray of dots whose every number is drawn: where in a sphere, how fast, which way and how long each lives.
+fn spray() -> Effect {
+    let dots = EmitterDesc {
+        source: Source::Sphere(1.0),
+        lifetime: (0.5, 1.5),
+        motion: Motion { speed: (1.0, 3.0), spread: 180.0, ..Motion::default() },
+        ..dots("spray", Spawn::Rate { per_second: 30.0, duration: 0.0 })
+    };
+    Effect { name: "spray".to_owned(), emitters: vec![dots], ..burst(1) }
+}
+
+/// M6 S1e: a keyed effect's CPU particles draw from its key alone, and spawning it takes no number of the world's
+/// sequence. The spray keyed 7, spawned first in one world and after two unkeyed sprays in another, lives the same
+/// particles to the bit 60 steps on; an unkeyed spray spawned after it draws as one spawned with no keyed spray
+/// before it; and the key is what it draws by, since 8 draws other particles. Its next play (a looped placement's
+/// next loop) draws other particles, again whatever was spawned before it. Drawn from the world's sequence, a zone's
+/// placements swapped particles with the order their cells streamed in (exit test 15's aurora capture).
+#[test]
+fn a_keyed_effect_draws_from_its_key_whatever_the_world_spawned_around_it() {
+    let at = |x: f32| Placement::at(Vec3::new(x, 0.0, 0.0));
+    // The particles of the keyed spray (keyed `key`, none if `None`) and of the unkeyed one spawned after it, in a
+    // world that spawned `before` unkeyed sprays first: each its emitter, key and state, in key order.
+    let run_play = |before: u32, key: Option<u32>, play: u32| {
+        let mut world = world_of(vec![spray()], VfxBudget::WORLD_DESKTOP_HIGH);
+        for x in 0..before {
+            world.spawn(EffectId(0), OwnerId::WORLD, at(10.0 + x as f32)).expect("room");
+        }
+        if let Some(key) = key {
+            world.spawn_keyed(EffectId(0), OwnerId::WORLD, at(0.0), key, play).expect("room");
+        }
+        world.spawn(EffectId(0), OwnerId::WORLD, at(-10.0)).expect("room");
+        for _ in 0..60 {
+            world.advance(&ALL_RUN);
+        }
+        // A fresh world's slots go in spawn order.
+        let (keyed, unkeyed) = (before as u16, before as u16 + u16::from(key.is_some()));
+        let states = world.particle_states();
+        let of = |slot: u16| {
+            let mine = states.iter().filter(|state| state.slot == slot);
+            mine.map(|state| (state.emitter, state.key, state.bits)).collect::<Vec<_>>()
+        };
+        (key.map(|_| of(keyed)), of(unkeyed))
+    };
+    let run = |before: u32, key: Option<u32>| run_play(before, key, 0);
+    let (first, _) = run(0, Some(7));
+    let (after_two, _) = run(2, Some(7));
+    assert!(first.as_ref().is_some_and(|particles| particles.len() > 20), "the spray lives: {first:?}");
+    assert_eq!(first, after_two, "the keyed spray draws the same whatever was spawned before it");
+    assert_eq!(run(0, Some(7)).1, run(0, None).1, "the keyed spray moves no later unkeyed one's stream");
+    assert_ne!(run(0, Some(8)).0, first, "another key draws other particles");
+    assert_ne!(
+        run_play(0, Some(7), 1).0,
+        first,
+        "a key's next play draws other particles: a loop isn't the last"
+    );
+    assert_eq!(
+        run_play(2, Some(7), 1).0,
+        run_play(0, Some(7), 1).0,
+        "and the same whatever was spawned before it"
+    );
+}
+
 /// An endless stateless effect for the world's clock's tests: motes over a box, keyed and world-aged as a placement.
 fn endless_motes() -> Effect {
     let motes = EmitterDesc {

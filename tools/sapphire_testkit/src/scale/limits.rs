@@ -451,6 +451,7 @@ mod tests {
                 let mut seconds: std::collections::BTreeMap<usize, u32> = std::collections::BTreeMap::new();
                 for unit in manifest.units(None).iter().filter(|unit| {
                     unit.round == 1
+                        && !manifest.runs[unit.run].paced()
                         && unit.tier == calibrating.tier
                         && manifest.runs[unit.run].kind() == calibrating.kind
                 }) {

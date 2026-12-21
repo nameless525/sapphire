@@ -48,8 +48,11 @@
 // and `counted-day`) draw the district as a shipped zone would be, at midday with the grid and the probes, and M6
 // B5's (`fight-ships`, its cut-in's pair and `counted-ships`) fight there as a game does, cues, effects and ultimate.
 //
-// Planning figures (`frames_a_second`, `startup_seconds`) are B4's walks on the M5 Mac: about 265 s a desktop
-// walk of three phases and 147 s a phone one. They size the sittings and measure nothing.
+// Planning figures (`frames_a_second`, `startup_seconds`) are the Mac Studio's (M6 B10c), from the final run's
+// real seconds at 3c48a7fb6: each timed unit's wall time (its `.status`) less its load (its log's `startup_ms`),
+// over the frames it states, about the slowest tenth of each tier's units and a 5 s load, so a kind's units run
+// in 53 to 84% of their stated minutes. They size the sittings and measure nothing: no unit's name, batch folder
+// or reading depends on them.
 (
     type: "sapphire::testkit::ScaleBench",
     version: 1,
@@ -74,10 +77,10 @@
         // the levels and size culling a panel's rows pick are all in the frame. B4's baseline drew them at
         // 1600x740 and 1280x590, the scenes' sizes, so a phone row's baseline column isn't the same frame.
         tiers: [
-            (name: "desktop-high", size: "2560x1440", cook: desktop, lap: 7600, frames_a_second: 90, startup_seconds: 12, memory_mib: Some(10240), crowd: Some(60)),
-            (name: "desktop-low", size: "1920x1080", cook: desktop, lap: 7600, frames_a_second: 90, startup_seconds: 12, memory_mib: Some(6144), crowd: Some(60)),
-            (name: "mobile-high", size: "2532x1170", cook: mobile, lap: 7600, frames_a_second: 170, startup_seconds: 12, memory_mib: Some(2867), crowd: Some(30)),
-            (name: "mobile-low", size: "2532x1170", cook: mobile, lap: 3800, steps: 2, frames_a_second: 85, startup_seconds: 12, memory_mib: Some(1638), crowd: Some(30)),
+            (name: "desktop-high", size: "2560x1440", cook: desktop, lap: 7600, frames_a_second: 160, startup_seconds: 5, memory_mib: Some(10240), crowd: Some(60)),
+            (name: "desktop-low", size: "1920x1080", cook: desktop, lap: 7600, frames_a_second: 210, startup_seconds: 5, memory_mib: Some(6144), crowd: Some(60)),
+            (name: "mobile-high", size: "2532x1170", cook: mobile, lap: 7600, frames_a_second: 320, startup_seconds: 5, memory_mib: Some(2867), crowd: Some(30)),
+            (name: "mobile-low", size: "2532x1170", cook: mobile, lap: 3800, steps: 2, frames_a_second: 400, startup_seconds: 5, memory_mib: Some(1638), crowd: Some(30)),
         ],
         runs: [
             // B4's baseline, by its exact flags and M6 B4's pins, which keep the district as it walked it: the tour at

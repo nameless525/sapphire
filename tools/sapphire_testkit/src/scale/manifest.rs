@@ -896,23 +896,47 @@ impl ScaleBench {
     /// A unit's stated length: its load, then its phases' frames at the tier's rate, or its pace where that's
     /// slower, in whole seconds.
     fn seconds(&self, run: &Run, tier: &Tier, smoke: Option<Smoke>) -> u32 {
+        let length = self.length(run, tier, smoke, tier.frames_a_second, tier.startup_seconds);
+        u32::try_from(length).unwrap_or(u32::MAX)
+    }
+
+    /// A unit's length at `frames_a_second` after a load of `startup_seconds`, or at its pace where that's slower.
+    fn length(
+        &self,
+        run: &Run,
+        tier: &Tier,
+        smoke: Option<Smoke>,
+        frames_a_second: u32,
+        startup_seconds: u32,
+    ) -> u64 {
         let frames = u64::from(self.frames(run, tier, smoke)) * u64::from(run.phases);
-        let rate = run.pace(&tier.name).map_or(tier.frames_a_second, |pace| pace.min(tier.frames_a_second));
-        let drawing = frames.div_ceil(u64::from(rate.max(1)));
-        u32::try_from(u64::from(tier.startup_seconds) + drawing).unwrap_or(u32::MAX)
+        let rate = run.pace(&tier.name).map_or(frames_a_second, |pace| pace.min(frames_a_second));
+        u64::from(startup_seconds) + frames.div_ceil(u64::from(rate.max(1)))
+    }
+
+    /// How long a device (a phone, the iOS Simulator or the Android emulator) may take over `unit` before its runner
+    /// stops it (M6 B10c): four times the unit's length at a device's planning figures ([`DEVICE_FRAMES_A_SECOND`],
+    /// [`DEVICE_STARTUP_SECONDS`]), and 600 s for the bundle's install and the device's first compile. Never this
+    /// Mac's figures: a device draws no faster when this Mac does.
+    pub fn device_deadline(&self, unit: &Unit, smoke: Option<Smoke>) -> std::time::Duration {
+        let (run, tier) = (&self.runs[unit.run], &self.tiers[unit.tier]);
+        let length = self.length(run, tier, smoke, DEVICE_FRAMES_A_SECOND, DEVICE_STARTUP_SECONDS);
+        std::time::Duration::from_secs(length * 4 + 600)
     }
 
     /// The timed units packed into sittings, in order: each sitting one tier's and one [`Kind`]'s, none past
     /// [`Self::sitting_seconds`] by its units' stated lengths, and a round's units of a pair in one sitting. Each
     /// tier and kind's first sitting goes ahead of the rest (`calibrates`): those set the load limits (M6 Z3), so
-    /// each tier and kind's heaviest run (the longest round by its units' stated lengths) is packed into it. Each run
+    /// each tier and kind's heaviest run (the longest round by its units' stated lengths, a paced walk's aside) is
+    /// packed into it. Each run
     /// an exit test judges or reads ([`Run::opens_sitting`]) opens a sitting of its own, a pair's arms together, so it
     /// starts against the manifest's bound on a quiet machine.
     pub fn sittings(&self, smoke: Option<Smoke>) -> Vec<Sitting> {
         let mut units = self.units(smoke);
-        // Each tier and kind's heaviest run, by a round's stated seconds over its arms.
+        // Each tier and kind's heaviest run, by a round's stated seconds over its arms; never a paced walk, which
+        // waits on its pace and lifts the load least, however long it's stated (M6 B10c).
         let mut round_seconds: BTreeMap<(usize, Kind, usize), u32> = BTreeMap::new();
-        for unit in units.iter().filter(|unit| unit.round == 1) {
+        for unit in units.iter().filter(|unit| unit.round == 1 && !self.runs[unit.run].paced()) {
             *round_seconds.entry((unit.tier, self.runs[unit.run].kind(), unit.run)).or_default() +=
                 unit.seconds;
         }
@@ -1109,6 +1133,12 @@ impl Run {
         self.args.iter().chain(self.tier_args.values().flatten()).any(|arg| arg == PACE_FLAG)
     }
 }
+
+/// A device's planning figures (M6 B10c), which its runner's deadline is four times: the MacBook's slowest tier's
+/// frames a second (Mobile-Low's) and its load, as every device deadline read before the manifests took this Mac's.
+/// A device's walk at a quarter of this rate, about 21 frames a second, still ends inside its deadline.
+pub const DEVICE_FRAMES_A_SECOND: u32 = 85;
+pub const DEVICE_STARTUP_SECONDS: u32 = 12;
 
 /// The runs M6's exit test 3 reads (docs/m6-plan.md §1, M6 B10c): the fight that ships, whose GPU frame is judged
 /// through the reference's factor at its tier's line, and its cut-in's pair, the clause "a cut-in casting the
@@ -2253,6 +2283,76 @@ mod tests {
                 .collect();
             assert_eq!(holding.len(), 1, "{} is planned once", unit.name);
             assert_ne!(holding[0].kind, Kind::Nature, "{} shares no nature sitting", unit.name);
+        }
+    }
+
+    /// The planning figures key nothing (M6 B10c): under the MacBook's figures, which planned every batch before the
+    /// Mac Studio's, both manifests name every unit (timed, counted and a device's) as they do now, in the same order
+    /// and with the same arguments, so a batch's logs, its folder (the commit, `cargo xtask bench-scale`) and the
+    /// reference's figures (run, arm, tier, row) read as they did. Only stated lengths move, and so the sittings.
+    #[test]
+    fn the_planning_figures_move_no_units_name_or_arguments() {
+        for text in
+            [include_str!("../../../../bench/scale.ron"), include_str!("../../../../bench/probes.ron")]
+        {
+            let studio = ScaleBench::parse(text).unwrap();
+            let mut macbook = ScaleBench::parse(text).unwrap();
+            for (tier, rate) in macbook.tiers.iter_mut().zip([90, 90, 170, 85]) {
+                (tier.frames_a_second, tier.startup_seconds) = (rate, 12);
+            }
+            let (now, before) = (studio.every_unit(None), macbook.every_unit(None));
+            let names = |units: &[Unit]| units.iter().map(|unit| unit.name.clone()).collect::<Vec<_>>();
+            assert_eq!(names(&now), names(&before), "{}", studio.title());
+            for (unit, old) in now.iter().zip(&before) {
+                let args = studio.args(unit, None, "{replays}", Some("trace.csv"));
+                assert_eq!(args, macbook.args(old, None, "{replays}", Some("trace.csv")), "{}", unit.name);
+            }
+            let stated = |units: &[Unit]| units.iter().map(|unit| u64::from(unit.seconds)).sum::<u64>();
+            assert!(stated(&now) < stated(&before), "the Mac Studio states shorter units");
+        }
+    }
+
+    /// A device's deadline is its own (M6 B10c): for every unit a device walks (`bench-scale device`'s, and the phone
+    /// session's arms, a round of any run on the phones' tiers) in both manifests, it is at least what the MacBook's
+    /// figures gave it, four times their length and 600 s, whatever this Mac's figures say; and the phone session's
+    /// every-feature walk ends inside it on a phone drawing 15 frames a second after a 30 s load.
+    #[test]
+    fn a_devices_deadline_never_shrinks_with_this_macs_figures() {
+        for text in
+            [include_str!("../../../../bench/scale.ron"), include_str!("../../../../bench/probes.ron")]
+        {
+            let studio = ScaleBench::parse(text).unwrap();
+            let mut macbook = ScaleBench::parse(text).unwrap();
+            for (tier, rate) in macbook.tiers.iter_mut().zip([90, 90, 170, 85]) {
+                (tier.frames_a_second, tier.startup_seconds) = (rate, 12);
+            }
+            let units = |manifest: &ScaleBench| {
+                let devices =
+                    (0..manifest.devices.len()).flat_map(|device| manifest.on_device(device, &[], None));
+                let phones = manifest.runs.iter().flat_map(|run| {
+                    manifest.one_round(&run.name, Cook::Mobile, "phone", None).unwrap_or_default()
+                });
+                devices.chain(phones).collect::<Vec<_>>()
+            };
+            let (now, before) = (units(&studio), units(&macbook));
+            assert_eq!(now.len(), before.len());
+            assert!(!now.is_empty(), "{} has device units", studio.title());
+            for (unit, old) in now.iter().zip(&before) {
+                assert_eq!(unit.name, old.name);
+                let base = std::time::Duration::from_secs(u64::from(old.seconds) * 4 + 600);
+                assert!(
+                    studio.device_deadline(unit, None) >= base,
+                    "{}: under the MacBook's deadline",
+                    unit.name
+                );
+            }
+        }
+        let probes = ScaleBench::parse(include_str!("../../../../bench/probes.ron")).unwrap();
+        for unit in probes.one_round("phone-nature", Cook::Mobile, "phone", None).unwrap() {
+            let (run, tier) = (&probes.runs[unit.run], &probes.tiers[unit.tier]);
+            let frames = u64::from(probes.frames(run, tier, None) * run.phases);
+            let walk = std::time::Duration::from_secs(30 + frames.div_ceil(15));
+            assert!(walk < probes.device_deadline(&unit, None), "{} at 15 frames a second", unit.name);
         }
     }
 }

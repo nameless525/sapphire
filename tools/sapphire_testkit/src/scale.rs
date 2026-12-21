@@ -363,9 +363,8 @@ pub fn run_on_device(
         let mut command = Command::new(program);
         command.args(leading).arg("--").args(&args);
         let line = format!("{} -- {}", launch.join(" "), args.join(" "));
-        // A device draws slower than this Mac, and its stated length is this Mac's: four times it, and the
-        // bundle's install and the device's first compile beside.
-        let deadline = Duration::from_secs(u64::from(unit.seconds) * 4 + 600);
+        // A device draws slower than this Mac: its deadline is its own, never by this Mac's stated length.
+        let deadline = manifest.device_deadline(unit, smoke);
         if let Some(failure) = run_named(out, &unit.name, unit.seconds, None, command, line, deadline)? {
             failures.push(failure);
         }

@@ -367,9 +367,8 @@ pub fn run(
                 continue;
             }
             let (command, line) = launch(args);
-            // A device draws slower than this Mac, and its stated length is this Mac's: four times it, and the
-            // first compile beside, as `bench-scale device` allows.
-            let deadline = Duration::from_secs(u64::from(unit.seconds) * 4 + 600);
+            // A phone draws slower than this Mac: its deadline is a device's, as `bench-scale device` allows.
+            let deadline = probes.device_deadline(unit, quick.then_some(QUICK));
             if let Some(failure) =
                 crate::scale::run_named(out, &unit.name, unit.seconds, None, command, line, deadline)?
             {

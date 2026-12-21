@@ -1069,8 +1069,8 @@ pub(crate) struct Options {
     /// (on).
     pub impostor_sink: Option<bool>,
     /// `--impostor-prepass on|off` (`dev` builds): whether impostor trees draw in the scene prepass (M6 W28a,
-    /// `FieldSettings::impostor_prepass`), so a frame drawing them may test `Equal` against its depth, the
-    /// `nature-depth-equal` probe's arm pricing it. `None`, the default, is the tier's (on).
+    /// `FieldSettings::impostor_prepass`), so a frame drawing them may test `Equal` against its depth (only
+    /// where its main pass may). `None`, the default, is the tier's (on).
     pub impostor_prepass: Option<bool>,
     /// `--field-crossfade on|off` (`dev` builds): whether a field chunk's level switch crossfades by dither
     /// (M6 G2c, `FieldSettings::crossfade`), the `field-crossfade` probe's two arms. `None`, the default, is

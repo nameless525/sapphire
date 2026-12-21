@@ -4605,6 +4605,35 @@
                 settles: ["W28e"],
                 seen: [(row: "field run tables", arm: Some("runs"), least: 1)],
             ),
+            // W28a: the nature walk's main pass on the scene prepass's depth, testing `Equal` (`prepass`, `--main-depth
+            // prepass`: the field's plants and its impostor trees through their twins, the impostors drawn in the
+            // prepass too, which only a renderer that may test `Equal` draws), against its own depth (`own`,
+            // `--main-depth own`: the impostors in the main view alone, the frame as before W28a), on `nature-walk`'s
+            // exact arguments, both desktops (the phones keep their own depth: no temporal AA). `main_depth_prepass`
+            // must be every frame of `prepass`'s GPU phase. The kill line (W28a's row): on Desktop-High, `gpu main`'s
+            // fall from `own` to `prepass` less `gpu prepasses`' rise between them under 5% of `own`'s `gpu main` at
+            // p50, or the frame's p95 not falling (F5b's line).
+            (
+                name: "nature-depth-equal",
+                about: "the nature walk's main pass on the scene prepass's depth, its impostors in the prepass, against its own",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "own", args: ["--main-depth", "own"]),
+                    (name: "prepass", args: ["--main-depth", "prepass"]),
+                ],
+                rows: [
+                    "gpu frame", "gpu main", "gpu prepasses", "main_depth_prepass", "scene prepass draws",
+                    "field impostor draws",
+                ],
+                settles: ["W28a"],
+                seen: [(row: "field impostor draws", least: 1)],
+            ),
             // Z2b: H8b's falls in H8a's light (Z2 found `water-look` walking `nature-walk`'s rail, with no fall in
             // view, so H8b's line went unread). The river's fall from the bank below it (`--zone-walk falls`, as
             // `river-falls-close` stands, but at `water-look`'s 13:00), its sheet, its foot's foam and the rapids in

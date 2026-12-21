@@ -544,7 +544,7 @@ pub struct FieldSettings {
     #[serde(skip_serializing_if = "is_off")]
     pub grass_levels: bool,
     /// Whether impostor trees draw in the scene prepass, cut as the main pass cuts them (M6 W28a, the sandbox's
-    /// `--impostor-prepass`, `dev`, the `nature-depth-equal` probe's arm pricing it): so temporal AA, GTAO, the
+    /// `--impostor-prepass`, `dev`): so temporal AA, GTAO, the
     /// reflections' trace and the rain see far trees, and a frame that draws them may test `Equal` against the
     /// prepass's depth. Off, as before W28a, they draw in the main view alone and a frame drawing one keeps its own
     /// depth. Every tier's is on; it draws them only where the main pass may test `Equal` (the desktops' Apple

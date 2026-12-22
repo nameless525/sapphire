@@ -4563,6 +4563,11 @@ impl Pipelines {
         self.target.trail
     }
 
+    /// The receivers' constants the surfaces are built with ([`PipelineTarget::shadows`]): none with shadows off.
+    pub(crate) fn receiver_constants(&self) -> Option<&[(&'static str, f64)]> {
+        self.target.shadows.as_deref()
+    }
+
     /// Whether the field's main-pass surfaces draw the grass ring's edge (M6 G4b).
     pub(crate) fn grass_edge(&self) -> bool {
         self.target.grass_edge

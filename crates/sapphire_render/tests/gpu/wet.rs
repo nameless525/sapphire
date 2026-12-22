@@ -36,8 +36,8 @@ use sapphire_render::{
     CharacterLighting, ColorGrade, DirectionalLight, EnvironmentSettings, EnvironmentSpecular,
     FramePacketRing, InstanceId, MaterialDrive, MaterialHandle, MeshInstance, Msaa, PipelineInventory,
     PostParams, PrecipitationFrame, PrecipitationSettings, ProbeKeys, ProbeLookup, RainSurfaceSettings,
-    RainSurfaceStats, ReflectionSettings, RenderSettings, RenderStats, Renderer, ShelterMap, ShelterRead,
-    SkyGradient, ToneCurve, VfxStamp, ViewData, Vignette, Weather,
+    RainSurfaceStats, ReflectionSettings, RenderSettings, RenderStats, Renderer, ShadowSettings, ShelterMap,
+    ShelterRead, SkyGradient, ToneCurve, VfxStamp, ViewData, Vignette, Weather,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -742,7 +742,8 @@ fn a_floor_under_the_shelter_stays_dry_in_the_rain() {
 
 /// The shelter's filtered read in one gather (M6 V5d, `ShelterRead::Gather`, every tier's) draws its four loads'
 /// frame byte for byte: a flooded floor in the rain, and a grey one in snow, each under a roof whose edge runs aslant
-/// across the view, so the filter's soft line crosses many pixels.
+/// across the view, so the filter's soft line crosses many pixels. Shadows are on, since the loads' constant rides the
+/// receivers' constants, and each renderer's surfaces are checked built with the read asked for.
 #[test]
 #[ignore = "needs a GPU"]
 fn the_shelters_gather_draws_its_loads_frame_byte_for_byte() {
@@ -750,9 +751,13 @@ fn the_shelters_gather_draws_its_loads_frame_byte_for_byte() {
     let (covered, open) = (Vec3::new(-1.5, 0.0, 0.0), Vec3::new(1.5, 0.0, 0.0));
     let rain = |read: ShelterRead| {
         let light = Light { lit_sky: true, key: 1.0, key_direction: Vec3::NEG_Y };
-        let settings =
-            RenderSettings { shelter_read: read, ..without_drops(settings(EnvironmentSpecular::Full)) };
+        let settings = RenderSettings {
+            shelter_read: read,
+            shadows: Some(ShadowSettings::default()),
+            ..without_drops(settings(EnvironmentSpecular::Full))
+        };
         let mut harness = Harness::new(settings, &surface(0.5, 0.9, 0.0, None), 3.0, light);
+        built_with(&harness, read);
         harness.show(&red_room());
         let dry = harness.settle(Weather::DRY, 3);
         harness.precipitation = raining(Some(shelter()));
@@ -765,9 +770,13 @@ fn the_shelters_gather_draws_its_loads_frame_byte_for_byte() {
     };
     assert_eq!(rain(ShelterRead::Gather).differs_from(&rain(ShelterRead::Loads)), 0, "the rain's frame");
     let snow = |read: ShelterRead| {
-        let settings =
-            RenderSettings { shelter_read: read, ..without_drops(settings(EnvironmentSpecular::Full)) };
+        let settings = RenderSettings {
+            shelter_read: read,
+            shadows: Some(ShadowSettings::default()),
+            ..without_drops(settings(EnvironmentSpecular::Full))
+        };
         let mut harness = Harness::new(settings, &surface(0.3, 0.9, 0.0, Some(0.0)), 3.0, KEY_ONLY);
+        built_with(&harness, read);
         let bare = harness.settle(Weather::DRY, 3);
         harness.precipitation =
             PrecipitationFrame { shelter: Some(Arc::new(shelter())), ..PrecipitationFrame::default() };
@@ -780,6 +789,18 @@ fn the_shelters_gather_draws_its_loads_frame_byte_for_byte() {
         snow
     };
     assert_eq!(snow(ShelterRead::Gather).differs_from(&snow(ShelterRead::Loads)), 0, "the snow's frame");
+}
+
+/// The harness's surfaces were built with the shelter read `read` asks for: the loads' constant, `SHELTER_GATHER` off,
+/// among the receivers' constants, and the gather's none, since it is the shader's default.
+fn built_with(harness: &Harness, read: ShelterRead) {
+    let constants = harness.renderer.receiver_constants().expect("shadows on: the receivers' constants");
+    let gather = constants.iter().filter(|(name, _)| *name == "SHELTER_GATHER").map(|&(_, on)| on);
+    let expected: &[f64] = match read {
+        ShelterRead::Gather => &[],
+        ShelterRead::Loads => &[0.0],
+    };
+    assert_eq!(gather.collect::<Vec<_>>(), expected, "{read:?}: {constants:?}");
 }
 
 #[test]

@@ -2386,6 +2386,14 @@ impl Renderer {
         self.lights.capsule_bins_mut().blank(blank);
     }
 
+    /// The receivers' constants the world's surfaces were built with, by name: the tier's shadow constants and any
+    /// arm's riding them (M6 V5d's `SHELTER_GATHER` off under [`ShelterRead::Loads`]); none with shadows off. For tests
+    /// that prove an arm reaches the pipelines when the frames it draws are the same bytes.
+    #[doc(hidden)]
+    pub fn receiver_constants(&self) -> Option<Vec<(&'static str, f64)>> {
+        self.pipelines.receiver_constants().map(<[_]>::to_vec)
+    }
+
     /// Each shadow cascade as the last frame left it (M5 D8): what its receivers read of its fit
     /// (its square in light space and its depth range, as `area` then `depth` of WGSL's
     /// `ShadowCascade`) and its map's depth, texel by texel, read back once the GPU is done with

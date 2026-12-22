@@ -96,6 +96,7 @@ desktop-high-dusk | combat strips | not exercised
 desktop-high-dusk | cover frames | not exercised
 desktop-high-dusk | cover frost | not exercised
 desktop-high-dusk | cover glints | not exercised
+desktop-high-dusk | cover lattice cells | not exercised
 desktop-high-dusk | cover sand | not exercised
 desktop-high-dusk | cover snow | not exercised
 desktop-high-dusk | culled by a pass | p50 1861 p95 2355 worst 2737 total 993308
@@ -540,6 +541,7 @@ desktop-high-night | combat strips | not exercised
 desktop-high-night | cover frames | not exercised
 desktop-high-night | cover frost | not exercised
 desktop-high-night | cover glints | not exercised
+desktop-high-night | cover lattice cells | not exercised
 desktop-high-night | cover sand | not exercised
 desktop-high-night | cover snow | not exercised
 desktop-high-night | culled by a pass | p50 1711 p95 2152 worst 2398 total 976036
@@ -984,6 +986,7 @@ desktop-low-dusk | combat strips | not exercised
 desktop-low-dusk | cover frames | not exercised
 desktop-low-dusk | cover frost | not exercised
 desktop-low-dusk | cover glints | not exercised
+desktop-low-dusk | cover lattice cells | not exercised
 desktop-low-dusk | cover sand | not exercised
 desktop-low-dusk | cover snow | not exercised
 desktop-low-dusk | culled by a pass | p50 1886 p95 2258 worst 2710 total 994240
@@ -1428,6 +1431,7 @@ desktop-low-night | combat strips | not exercised
 desktop-low-night | cover frames | not exercised
 desktop-low-night | cover frost | not exercised
 desktop-low-night | cover glints | not exercised
+desktop-low-night | cover lattice cells | not exercised
 desktop-low-night | cover sand | not exercised
 desktop-low-night | cover snow | not exercised
 desktop-low-night | culled by a pass | p50 1751 p95 2161 worst 2536 total 995207
@@ -1872,6 +1876,7 @@ exit-desktop-high-day | combat strips | not exercised
 exit-desktop-high-day | cover frames | p50 1 p95 1 worst 1 total 648
 exit-desktop-high-day | cover frost | p50 200 p95 741 worst 800 total 224423
 exit-desktop-high-day | cover glints | p50 1 p95 1 worst 1 total 648
+exit-desktop-high-day | cover lattice cells | p50 0 p95 128 worst 382 total 46063
 exit-desktop-high-day | cover sand | not exercised
 exit-desktop-high-day | cover snow | p50 18 p95 67 worst 67 total 30188
 exit-desktop-high-day | culled by a pass | p50 1119 p95 1759 worst 1915 total 1136907
@@ -2316,6 +2321,7 @@ exit-mobile-low-day | combat strips | not exercised
 exit-mobile-low-day | cover frames | p50 1 p95 1 worst 1 total 648
 exit-mobile-low-day | cover frost | p50 200 p95 741 worst 800 total 224423
 exit-mobile-low-day | cover glints | not exercised
+exit-mobile-low-day | cover lattice cells | p50 0 p95 128 worst 382 total 46063
 exit-mobile-low-day | cover sand | not exercised
 exit-mobile-low-day | cover snow | p50 18 p95 67 worst 67 total 30188
 exit-mobile-low-day | culled by a pass | p50 260 p95 328 worst 366 total 243717
@@ -2760,6 +2766,7 @@ fight-effects-heavy-desktop-high-noon | combat strips | p50 51 p95 62 worst 68 t
 fight-effects-heavy-desktop-high-noon | cover frames | not exercised
 fight-effects-heavy-desktop-high-noon | cover frost | not exercised
 fight-effects-heavy-desktop-high-noon | cover glints | not exercised
+fight-effects-heavy-desktop-high-noon | cover lattice cells | not exercised
 fight-effects-heavy-desktop-high-noon | cover sand | not exercised
 fight-effects-heavy-desktop-high-noon | cover snow | not exercised
 fight-effects-heavy-desktop-high-noon | culled by a pass | p50 6076 p95 6802 worst 6946 total 1239861
@@ -3196,6 +3203,7 @@ fight-effects-heavy-mobile-low-noon | combat strips | p50 11 p95 17 worst 19 tot
 fight-effects-heavy-mobile-low-noon | cover frames | not exercised
 fight-effects-heavy-mobile-low-noon | cover frost | not exercised
 fight-effects-heavy-mobile-low-noon | cover glints | not exercised
+fight-effects-heavy-mobile-low-noon | cover lattice cells | not exercised
 fight-effects-heavy-mobile-low-noon | cover sand | not exercised
 fight-effects-heavy-mobile-low-noon | cover snow | not exercised
 fight-effects-heavy-mobile-low-noon | culled by a pass | p50 570 p95 858 worst 928 total 147932
@@ -3632,6 +3640,7 @@ mobile-high-dusk | combat strips | not exercised
 mobile-high-dusk | cover frames | not exercised
 mobile-high-dusk | cover frost | not exercised
 mobile-high-dusk | cover glints | not exercised
+mobile-high-dusk | cover lattice cells | not exercised
 mobile-high-dusk | cover sand | not exercised
 mobile-high-dusk | cover snow | not exercised
 mobile-high-dusk | culled by a pass | p50 508 p95 807 worst 1019 total 299963
@@ -4076,6 +4085,7 @@ mobile-high-night | combat strips | not exercised
 mobile-high-night | cover frames | not exercised
 mobile-high-night | cover frost | not exercised
 mobile-high-night | cover glints | not exercised
+mobile-high-night | cover lattice cells | not exercised
 mobile-high-night | cover sand | not exercised
 mobile-high-night | cover snow | not exercised
 mobile-high-night | culled by a pass | p50 533 p95 840 worst 985 total 307176
@@ -4520,6 +4530,7 @@ mobile-low-dusk | combat strips | not exercised
 mobile-low-dusk | cover frames | not exercised
 mobile-low-dusk | cover frost | not exercised
 mobile-low-dusk | cover glints | not exercised
+mobile-low-dusk | cover lattice cells | not exercised
 mobile-low-dusk | cover sand | not exercised
 mobile-low-dusk | cover snow | not exercised
 mobile-low-dusk | culled by a pass | p50 516 p95 875 worst 1034 total 321312
@@ -4964,6 +4975,7 @@ mobile-low-night | combat strips | not exercised
 mobile-low-night | cover frames | not exercised
 mobile-low-night | cover frost | not exercised
 mobile-low-night | cover glints | not exercised
+mobile-low-night | cover lattice cells | not exercised
 mobile-low-night | cover sand | not exercised
 mobile-low-night | cover snow | not exercised
 mobile-low-night | culled by a pass | p50 541 p95 876 worst 1000 total 323179
@@ -5408,6 +5420,7 @@ nature-all-desktop-high-dusk | combat strips | not exercised
 nature-all-desktop-high-dusk | cover frames | not exercised
 nature-all-desktop-high-dusk | cover frost | not exercised
 nature-all-desktop-high-dusk | cover glints | not exercised
+nature-all-desktop-high-dusk | cover lattice cells | not exercised
 nature-all-desktop-high-dusk | cover sand | not exercised
 nature-all-desktop-high-dusk | cover snow | not exercised
 nature-all-desktop-high-dusk | culled by a pass | p50 1163 p95 1697 worst 1845 total 1381686
@@ -5852,6 +5865,7 @@ nature-all-desktop-low-dusk | combat strips | not exercised
 nature-all-desktop-low-dusk | cover frames | not exercised
 nature-all-desktop-low-dusk | cover frost | not exercised
 nature-all-desktop-low-dusk | cover glints | not exercised
+nature-all-desktop-low-dusk | cover lattice cells | not exercised
 nature-all-desktop-low-dusk | cover sand | not exercised
 nature-all-desktop-low-dusk | cover snow | not exercised
 nature-all-desktop-low-dusk | culled by a pass | p50 1165 p95 1711 worst 1845 total 1391072
@@ -6296,6 +6310,7 @@ nature-all-mobile-high-dusk | combat strips | not exercised
 nature-all-mobile-high-dusk | cover frames | not exercised
 nature-all-mobile-high-dusk | cover frost | not exercised
 nature-all-mobile-high-dusk | cover glints | not exercised
+nature-all-mobile-high-dusk | cover lattice cells | not exercised
 nature-all-mobile-high-dusk | cover sand | not exercised
 nature-all-mobile-high-dusk | cover snow | not exercised
 nature-all-mobile-high-dusk | culled by a pass | p50 278 p95 405 worst 658 total 319697
@@ -6740,6 +6755,7 @@ nature-all-mobile-low-dusk | combat strips | not exercised
 nature-all-mobile-low-dusk | cover frames | not exercised
 nature-all-mobile-low-dusk | cover frost | not exercised
 nature-all-mobile-low-dusk | cover glints | not exercised
+nature-all-mobile-low-dusk | cover lattice cells | not exercised
 nature-all-mobile-low-dusk | cover sand | not exercised
 nature-all-mobile-low-dusk | cover snow | not exercised
 nature-all-mobile-low-dusk | culled by a pass | p50 251 p95 383 worst 432 total 285756
@@ -7184,6 +7200,7 @@ nature-desktop-high-dusk | combat strips | not exercised
 nature-desktop-high-dusk | cover frames | not exercised
 nature-desktop-high-dusk | cover frost | not exercised
 nature-desktop-high-dusk | cover glints | not exercised
+nature-desktop-high-dusk | cover lattice cells | not exercised
 nature-desktop-high-dusk | cover sand | not exercised
 nature-desktop-high-dusk | cover snow | not exercised
 nature-desktop-high-dusk | culled by a pass | p50 1188 p95 1690 worst 1937 total 1452824
@@ -7628,6 +7645,7 @@ nature-desktop-low-dusk | combat strips | not exercised
 nature-desktop-low-dusk | cover frames | not exercised
 nature-desktop-low-dusk | cover frost | not exercised
 nature-desktop-low-dusk | cover glints | not exercised
+nature-desktop-low-dusk | cover lattice cells | not exercised
 nature-desktop-low-dusk | cover sand | not exercised
 nature-desktop-low-dusk | cover snow | not exercised
 nature-desktop-low-dusk | culled by a pass | p50 1207 p95 1770 worst 1928 total 1479609
@@ -8072,6 +8090,7 @@ nature-mobile-high-dusk | combat strips | not exercised
 nature-mobile-high-dusk | cover frames | not exercised
 nature-mobile-high-dusk | cover frost | not exercised
 nature-mobile-high-dusk | cover glints | not exercised
+nature-mobile-high-dusk | cover lattice cells | not exercised
 nature-mobile-high-dusk | cover sand | not exercised
 nature-mobile-high-dusk | cover snow | not exercised
 nature-mobile-high-dusk | culled by a pass | p50 187 p95 365 worst 406 total 251353
@@ -8516,6 +8535,7 @@ nature-mobile-low-dusk | combat strips | not exercised
 nature-mobile-low-dusk | cover frames | not exercised
 nature-mobile-low-dusk | cover frost | not exercised
 nature-mobile-low-dusk | cover glints | not exercised
+nature-mobile-low-dusk | cover lattice cells | not exercised
 nature-mobile-low-dusk | cover sand | not exercised
 nature-mobile-low-dusk | cover snow | not exercised
 nature-mobile-low-dusk | culled by a pass | p50 179 p95 350 worst 384 total 247879
@@ -8960,6 +8980,7 @@ nature-moon-desktop-high-night | combat strips | not exercised
 nature-moon-desktop-high-night | cover frames | not exercised
 nature-moon-desktop-high-night | cover frost | not exercised
 nature-moon-desktop-high-night | cover glints | not exercised
+nature-moon-desktop-high-night | cover lattice cells | not exercised
 nature-moon-desktop-high-night | cover sand | not exercised
 nature-moon-desktop-high-night | cover snow | not exercised
 nature-moon-desktop-high-night | culled by a pass | p50 1118 p95 1517 worst 1810 total 638367
@@ -9404,6 +9425,7 @@ nature-moon-desktop-low-night | combat strips | not exercised
 nature-moon-desktop-low-night | cover frames | not exercised
 nature-moon-desktop-low-night | cover frost | not exercised
 nature-moon-desktop-low-night | cover glints | not exercised
+nature-moon-desktop-low-night | cover lattice cells | not exercised
 nature-moon-desktop-low-night | cover sand | not exercised
 nature-moon-desktop-low-night | cover snow | not exercised
 nature-moon-desktop-low-night | culled by a pass | p50 1144 p95 1539 worst 1837 total 651504
@@ -9848,6 +9870,7 @@ nature-moon-mobile-high-night | combat strips | not exercised
 nature-moon-mobile-high-night | cover frames | not exercised
 nature-moon-mobile-high-night | cover frost | not exercised
 nature-moon-mobile-high-night | cover glints | not exercised
+nature-moon-mobile-high-night | cover lattice cells | not exercised
 nature-moon-mobile-high-night | cover sand | not exercised
 nature-moon-mobile-high-night | cover snow | not exercised
 nature-moon-mobile-high-night | culled by a pass | p50 178 p95 339 worst 368 total 114249
@@ -10292,6 +10315,7 @@ nature-moon-mobile-low-night | combat strips | not exercised
 nature-moon-mobile-low-night | cover frames | not exercised
 nature-moon-mobile-low-night | cover frost | not exercised
 nature-moon-mobile-low-night | cover glints | not exercised
+nature-moon-mobile-low-night | cover lattice cells | not exercised
 nature-moon-mobile-low-night | cover sand | not exercised
 nature-moon-mobile-low-night | cover snow | not exercised
 nature-moon-mobile-low-night | culled by a pass | p50 168 p95 323 worst 349 total 112958

@@ -13,8 +13,8 @@ use sapphire_render::quality::{
 };
 use sapphire_render::{
     BeamFogVolumes, CascadeCache, CascadeRefit, CharacterCleanups, CharacterSwitches, ColorVision,
-    CoverSurfaceSettings, CullPose, CullingMode, CullingThresholds, DebugView, DeckShadow, DrawRuns,
-    EffectScale, FAR_PROXY_LINE, FieldSettings, FieldVertex, FogVolumeSettings, FogVolumeSkip,
+    CoverLattice, CoverSurfaceSettings, CullPose, CullingMode, CullingThresholds, DebugView, DeckShadow,
+    DrawRuns, EffectScale, FAR_PROXY_LINE, FieldSettings, FieldVertex, FogVolumeSettings, FogVolumeSkip,
     FoliageSettings, FoliageWeather, GrassTrailSettings, HalfPrecision, HullShadow, IceSurfaceSettings,
     InsetSettings, LateFogVolumes, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir,
     MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, OceanSettings, PostVariants,
@@ -1267,6 +1267,11 @@ pub(crate) struct Options {
     /// `CoverSurfaceSettings::cover` off), the arm the `weather-cover` probe prices the tier's cover against and
     /// what the captures from before the cover pin; `on`, the tier's, is the default.
     pub cover_off: bool,
+    /// `--cover-lattice window|hash`: where the snow and sand patches take their lattice's values (M6 V5e,
+    /// `CoverSurfaceSettings::lattice`), from the window about the camera or hashed a pixel, the same pixels, in place
+    /// of the tier's (`window` on every tier): the arms that price the window on the `weather-cover` and
+    /// `day-snowy-night` probes. Not `dev`-gated, so a capture can pin it.
+    pub cover_lattice: Option<CoverLattice>,
     /// `--cloud-shadows on|off` (`dev` builds): whether every receiver takes the storm deck's shadow (M6 V12,
     /// `ShadowSettings::clouds`), the `cloud-shadows` probe's two arms; `off` builds the receivers as Mobile-Low's
     /// are, without it. `None`, the default, is the tier's.
@@ -2102,6 +2107,7 @@ impl Options {
             },
             cover_surfaces: CoverSurfaceSettings {
                 cover: tier.cover_surfaces.cover && !self.cover_off,
+                lattice: self.cover_lattice.unwrap_or(tier.cover_surfaces.lattice),
                 ..tier.cover_surfaces
             },
             terrain: sapphire_render::terrain::TerrainSettings {
@@ -2864,6 +2870,15 @@ impl Options {
                         "off" => true,
                         other => return Err(format!("--cover expects on or off, got {other:?}")),
                     };
+                }
+                "--cover-lattice" => {
+                    options.cover_lattice = Some(match value("--cover-lattice")?.as_str() {
+                        "window" => CoverLattice::Window,
+                        "hash" => CoverLattice::Hash,
+                        other => {
+                            return Err(format!("--cover-lattice expects window or hash, got {other:?}"));
+                        }
+                    });
                 }
                 "--wet-characters" => {
                     let on = match value("--wet-characters")?.as_str() {
@@ -6519,6 +6534,31 @@ mod tests {
         assert!(parse(&[&bench[..], &["--cover", "off"]].concat()).unwrap().0.cover_off);
         assert!(!parse(&[&bench[..], &["--cover", "on"]].concat()).unwrap().0.cover_off);
         assert!(parse(&[&bench[..], &["--cover", "deep"]].concat()).unwrap_err().contains("on or off"));
+        // The patches' lattice (M6 V5e): the tier's (the window) unless it says otherwise, in any build.
+        assert_eq!(parse(&bench).unwrap().0.cover_lattice, None);
+        for (arm, lattice) in [("hash", CoverLattice::Hash), ("window", CoverLattice::Window)] {
+            let options = parse(&[&bench[..], &["--cover-lattice", arm]].concat()).unwrap().0;
+            assert_eq!(options.cover_lattice, Some(lattice), "{arm}");
+        }
+        assert!(
+            parse(&[&bench[..], &["--cover-lattice", "table"]].concat())
+                .unwrap_err()
+                .contains("window or hash")
+        );
+        // Every tier reads the window, and the arm moves nothing but the lattice.
+        let tiers = sapphire_render::quality::TierTable::shipped();
+        let hashing = parse(&[&bench[..], &["--cover-lattice", "hash"]].concat()).unwrap().0;
+        for tier in TierId::ALL {
+            let shipped = tiers.get(tier).render_settings();
+            let plain = parse(&bench).unwrap().0.render_settings(shipped);
+            assert_eq!(plain.cover_surfaces.lattice, CoverLattice::Window, "{tier:?}");
+            let cover_surfaces = CoverSurfaceSettings { lattice: CoverLattice::Hash, ..plain.cover_surfaces };
+            assert_eq!(
+                hashing.render_settings(shipped),
+                RenderSettings { cover_surfaces, ..plain },
+                "{tier:?}"
+            );
+        }
         // Footprints (M6 V7): on unless it says off, in any build.
         assert_eq!(parse(&bench).unwrap().0.footprints, None);
         assert_eq!(

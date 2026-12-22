@@ -2545,6 +2545,12 @@
             // `cover snow`, `cover sand` and `cover frost` (thousandths a frame), and the pipelines, none after the load.
             // Since V5, `nature-rain`'s blizzard arm prices the frost cover too (the blizzard keys frost 0.8), so its
             // figures aren't comparable with sittings before V5.
+            // V5e: `on` reads the patches' lattice from the window about the camera (every tier's default since V5e:
+            // four loads a patched pixel in place of four hashes, into the same arithmetic, so its frame is
+            // `on-hashed`'s byte for byte); `on-hashed` (`--cover-lattice hash`, any build) hashes it as before V5e.
+            // Read `gpu main` and `gpu frame`, `on-hashed` less `on`: the hashing's price, which the window takes off.
+            // `cover lattice cells` (the cells hashed into the window a frame: 16,384 as it first takes the camera, 128
+            // a row or column it steps into) says the window was held; `on-hashed` reads 0.
             (
                 name: "weather-cover",
                 about: "the nature walk's first half in the snow, the cover on its surfaces drawn or not",
@@ -2555,10 +2561,21 @@
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts],
-                variants: [(name: "on", args: []), (name: "off", args: ["--cover", "off"])],
-                rows: ["cpu frame", "gpu frame", "gpu main", "cover frames", "cover glints", "cover snow"],
+                variants: [
+                    (name: "on", args: []),
+                    (name: "off", args: ["--cover", "off"]),
+                    (name: "on-hashed", args: ["--cover-lattice", "hash"]),
+                ],
+                rows: [
+                    "cpu frame", "gpu frame", "gpu main", "cover frames", "cover glints", "cover snow",
+                    "cover lattice cells",
+                ],
                 settles: ["V5"],
-                seen: [(row: "cover frames", arm: Some("on"), least: 1)],
+                seen: [
+                    (row: "cover frames", arm: Some("on"), least: 1),
+                    (row: "cover frames", arm: Some("on-hashed"), least: 1),
+                    (row: "cover lattice cells", arm: Some("on"), least: 128, at: Worst),
+                ],
             ),
             // W15a: the nature zone's grass placed about the camera against none, on `nature-forest`'s walk into the
             // forest block (its exact arguments), the one place the zone grows grass, on every tier. `on` is the tiers'
@@ -4159,12 +4176,17 @@
                     (name: "snow-one-loads", args: ["--weather-state", "snow", "--shelter-read", "loads"]),
                     (name: "snow", args: ["--weather-state", "snow", "--after-resolve-passes", "split"]),
                     (name: "clear", args: ["--weather-state", "clear", "--after-resolve-passes", "split"]),
+                    // V5e: the snow with its patches' lattice hashed a pixel as before V5e (`--cover-lattice hash`):
+                    // `snow-one-hashed` less `snow-one` on `gpu frame` and `gpu main` is what the window takes off
+                    // exit test 15's snowy night (both draw the same pixels); `cover lattice cells` says `snow-one`
+                    // held the window.
+                    (name: "snow-one-hashed", args: ["--weather-state", "snow", "--cover-lattice", "hash"]),
                 ],
                 base: Some("clear-one"),
                 rows: [
                     "gpu frame", "cpu frame", "gpu main", "gpu after resolve", "gpu precipitation", "gpu effects",
                     "world effects", "precipitation drops", "precipitation layers", "characters breathing",
-                    "after-resolve passes",
+                    "after-resolve passes", "cover lattice cells",
                 ],
                 settles: ["Y9", "V5d"],
                 // Exit test 15: the snowy night within 1.5× its rows' sum on the two tiers the test names, in the frame
@@ -4178,6 +4200,7 @@
                     (row: "precipitation drops", arm: Some("snow"), least: 360, tier_least: {"desktop-high": 2400, "desktop-low": 1800}),
                     (row: "characters breathing", arm: Some("snow"), least: 1),
                     (row: "precipitation drops", arm: Some("snow-one-loads"), least: 360, tier_least: {"desktop-high": 2400, "desktop-low": 1800}),
+                    (row: "cover lattice cells", arm: Some("snow-one"), least: 128, at: Worst),
                 ],
             ),
             // V8c: the lean press, on exit test 15's snowy night by `day-snowy-night`'s exact arguments, on the two

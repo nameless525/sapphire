@@ -223,6 +223,11 @@
 //!   made only where the load may lay a cover; the tier's, on but on Mobile-Low, by default).
 //!   Snow on the ground draws the trenches it holds (M6 V8b), and `off` draws none; the
 //!   `snow-press` probe's two arms.
+//! - `--cover-lattice window|hash`: where the snow and sand patches take their lattice's values (M6 V5e,
+//!   `CoverSurfaceSettings::lattice`), as the tier says by default (`window` on every tier): `window` reads them
+//!   from a window about the camera in deep snow's buffer, made where the load may lay a cover, and `hash` hashes
+//!   four corners a covered pixel, the same pixels to the bit. The arms that price the window on the
+//!   `weather-cover` and `day-snowy-night` probes.
 //! - `--probes`: the courtyard with its arcade (a gateway through the wall and a roofed loggia
 //!   along it), lit by the ambient probe grid the cooker baked for both (M1 W5) in place of the
 //!   ambient hemisphere, seen through a longer lens turned to the arcade. Implies

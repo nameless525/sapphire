@@ -1159,7 +1159,7 @@ const GROUPS: [&str; 26] = [
 /// zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's
 /// terrain's (M6 W13a) with its light lists (M6 W13d), the fog's volumes (M6 V2), eye adaptation's (M6 V4), the
 /// footprints (M6 V7), the glare's (M6 V15) and froxel fog's (M6 V14a).
-pub(crate) static COUNT_ROWS: [CountRow; 439] = [
+pub(crate) static COUNT_ROWS: [CountRow; 440] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1533,6 +1533,10 @@ pub(crate) static COUNT_ROWS: [CountRow; 439] = [
     row(EFFECTS, "cover snow", |c| u64::from(c.cover_snow)),
     row(EFFECTS, "cover sand", |c| u64::from(c.cover_sand)),
     row(EFFECTS, "cover frost", |c| u64::from(c.cover_frost)),
+    // The cover patches' lattice cells hashed into their window this frame (M6 V5e, held in deep snow's buffer): all
+    // 16,384 as it first takes the camera, 128 a row or column of cells it steps into, which the `weather-cover` and
+    // `day-snowy-night` probes read.
+    row(EFFECTS, "cover lattice cells", |c| u64::from(c.grass_trail.press.lattice_cells)),
     // The footprints (M6 V7): the prints held, laid and filled back in, the stamps drawn and their atlas's bytes, and
     // the ground decals beside them, which the `footprints` probe reads.
     row(EFFECTS, "stamps live", |c| u64::from(c.stamps_live)),

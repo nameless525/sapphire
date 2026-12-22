@@ -87,7 +87,9 @@ nature-moon-desktop-high-night | pipelines prewarmed | total -33 worst -33 p95 -
 # fewer as the impostor trees they draw (at most 67 a frame; 714 on the every-feature walk), and one pipeline set
 # fewer on a frame that draws any (509 of the dusk walks' 1,140; 600 of the every-feature walk's 1,200). Each
 # figure but the totals is the difference of the two walks' own worst, p95 and p50, so they needn't agree with each
-# other. CI run 50801136041 at 3731a8f1a; the every-feature walk's from the dispatched run 50866347208 there.
+# other. CI run 50801136041 at 3731a8f1a; the every-feature walk's from the dispatched run 50866347208 there. The
+# nature walk's Desktop-Low draw calls and instances from CI run 51119003853 at 08a724504, where line 76's S1b put
+# that tier's shadows back to one whole refit and moved the two walks' worst, p95 and p50 by one draw apart.
 nature-all-desktop-low-dusk | draw calls | total -3504 worst -9 p95 -10 p50 -3
 nature-all-desktop-low-dusk | draw instances | total -140055 worst -60 p95 -59 p50 -294
 nature-all-desktop-low-dusk | lod1+ draws | total -140055 worst -714 p95 -568 p50 -2
@@ -98,8 +100,8 @@ nature-desktop-high-dusk | draw instances | total -14831 p50 -4
 nature-desktop-high-dusk | lod1+ draws | total -14831 worst -67 p95 -60
 nature-desktop-high-dusk | pipelines set | total -509 worst -1 p95 -1 p50 -1
 nature-desktop-high-dusk | scene prepass draws | total -1926 worst -4 p95 -1 p50 -2
-nature-desktop-low-dusk | draw calls | total -1926 worst -5 p95 -3 p50 -2
-nature-desktop-low-dusk | draw instances | total -14831 p95 -3 p50 -21
+nature-desktop-low-dusk | draw calls | total -1926 worst -4 p95 -2 p50 -1
+nature-desktop-low-dusk | draw instances | total -14831 p95 -3 p50 -12
 nature-desktop-low-dusk | lod1+ draws | total -14831 worst -67 p95 -60
 nature-desktop-low-dusk | pipelines set | total -509 worst -1
 nature-desktop-low-dusk | scene prepass draws | total -1926 worst -4 p95 -1 p50 -2

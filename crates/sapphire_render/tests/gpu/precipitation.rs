@@ -779,7 +779,8 @@ fn streaked(settings: RenderSettings, sheet_streaks: SheetStreaks) -> RenderSett
 /// draw, byte for byte: rain's and hail's, in the main pass (a quad a sheet) and after the resolve (fused, and a quad a
 /// sheet), with the desktops' three sheets, all in the table, and the most a tier may draw, eight, whose five past the
 /// table hash, on two frames of a wind that carries the pattern, over a wall that hides the farther sheets across part
-/// of the view. Snow's billows read no table: the same pipelines draw them, to the byte.
+/// of the view. Snow's billows read no table: the same pipelines draw them, to the byte. Rain and hail falling together,
+/// each layer's draws read its own kind's table, the second offset changing between them in one pass, to the byte.
 #[test]
 #[ignore = "needs a GPU"]
 fn far_sheets_streaks_from_the_table_draw_the_hashed_frame_byte_for_byte() {
@@ -821,6 +822,24 @@ fn far_sheets_streaks_from_the_table_draw_the_hashed_frame_byte_for_byte() {
                     assert_eq!(differing(&a.pixels, &b.pixels), 0, "{what}: the table's frame is the hash's");
                 }
             }
+            // Rain over hail: each layer's sheets and drops a draw of their own, rain's table at its offset, then
+            // hail's at its own.
+            let blend = |packet: &mut FramePacket| {
+                packet.time_seconds = 3.0;
+                packet.wind = calm();
+                packet.precipitation.layers[0] = Some(falling(PrecipitationKind::Rain, 1.0));
+                packet.precipitation.layers[1] = Some(falling(PrecipitationKind::Hail, 1.0));
+            };
+            let (a, b, c) = (table.render(blend), hashed.render(blend), bare.render(blend));
+            let what = format!("{path}, rain over hail, {sheets} sheets a layer");
+            let stats = table.renderer.stats().precipitation;
+            assert_eq!(
+                (stats.layers, stats.sheets),
+                (2, 2 * sheets),
+                "{what}: both layers, each with its sheets"
+            );
+            assert!(differing(&b.pixels, &c.pixels) > 1_000, "{what}: the sheets show");
+            assert_eq!(differing(&a.pixels, &b.pixels), 0, "{what}: the table's frame is the hash's");
             let (one, other) = (table.renderer.stats().precipitation, hashed.renderer.stats().precipitation);
             assert_eq!(one.pipelines, other.pipelines, "{path}: the same pipelines, their constant apart");
         }

@@ -4096,6 +4096,15 @@
             // default since Y5e, the same frame to the byte. Read `storm-one-hashed` less `storm-one` (both less
             // `clear-one` in the round-by-round table): the hashing's own price, which Y5e takes off the storm
             // line. The phones draw the sheets in the main pass, so there it reads in `gpu main`.
+            // V5d: `storm-one-loads` and `snow-one-loads` are the frame that ships with the shelter's filter read by
+            // four loads, as before V5d (`--shelter-read loads`, `dev` builds), in place of its one gather, every
+            // tier's default since V5d: the exposure is the same to the bit, so the frames are the same bytes, and no
+            // count tells the arms apart (`precipitation drops` says the weather fell). Read `gpu frame` and `gpu main`
+            // `storm-one-loads` less `storm-one` (`snow-one-loads` less `snow-one`), both through the round-by-round
+            // table's `− clear-one` columns: the gather's saving, which comes off exit test 15's line as much. The
+            // clear frame reads no shelter (its wet surfaces, foliage's weather and the cover read it only under a
+            // share), so `clear-one` needs no twin. V5d's kill line: no saving beyond the spread on `gpu frame` p95 on
+            // two rounds on Desktop-High, in either probe, and the loads go back to being the default.
             (
                 name: "day-storm",
                 about: "the nature walk's first half at dusk in the tool's storm against a clear sky: exit test 15's storm line",
@@ -4108,6 +4117,7 @@
                 variants: [
                     (name: "storm-one", args: ["--weather-state", "storm"]),
                     (name: "clear-one", args: ["--weather-state", "clear"]),
+                    (name: "storm-one-loads", args: ["--weather-state", "storm", "--shelter-read", "loads"]),
                     (name: "storm", args: ["--weather-state", "storm", "--after-resolve-passes", "split"]),
                     (name: "clear", args: ["--weather-state", "clear", "--after-resolve-passes", "split"]),
                     (name: "storm-one-hashed", args: ["--weather-state", "storm", "--sheet-streaks", "hash"]),
@@ -4118,7 +4128,7 @@
                     "world effects", "precipitation drops", "precipitation layers", "cloud shadows",
                     "after-resolve passes",
                 ],
-                settles: ["Y9", "Y5e"],
+                settles: ["Y9", "Y5e", "V5d"],
                 // Exit test 15: the storm within 1.5× its rows' sum, on each of two valid rounds, in the frame that ships.
                 lines: [
                     (test: 15, row: "gpu frame", arm: Some("storm-one"), less: Some("clear-one"), times: 1.5, ms: {"desktop-high": 0.55, "desktop-low": 0.5, "mobile-high": 0.55, "mobile-low": 0.35}),
@@ -4129,6 +4139,7 @@
                     (row: "precipitation drops", arm: Some("storm"), least: 600, tier_least: {"desktop-high": 4000, "desktop-low": 3000}),
                     (row: "storm deck", arm: Some("storm"), least: 1),
                     (row: "precipitation drops", arm: Some("storm-one-hashed"), least: 600, tier_least: {"desktop-high": 4000, "desktop-low": 3000}),
+                    (row: "precipitation drops", arm: Some("storm-one-loads"), least: 600, tier_least: {"desktop-high": 4000, "desktop-low": 3000}),
                 ],
             ),
             (
@@ -4143,6 +4154,7 @@
                 variants: [
                     (name: "snow-one", args: ["--weather-state", "snow"]),
                     (name: "clear-one", args: ["--weather-state", "clear"]),
+                    (name: "snow-one-loads", args: ["--weather-state", "snow", "--shelter-read", "loads"]),
                     (name: "snow", args: ["--weather-state", "snow", "--after-resolve-passes", "split"]),
                     (name: "clear", args: ["--weather-state", "clear", "--after-resolve-passes", "split"]),
                 ],
@@ -4152,7 +4164,7 @@
                     "world effects", "precipitation drops", "precipitation layers", "characters breathing",
                     "after-resolve passes",
                 ],
-                settles: ["Y9"],
+                settles: ["Y9", "V5d"],
                 // Exit test 15: the snowy night within 1.5× its rows' sum on the two tiers the test names, in the frame
                 // that ships.
                 lines: [
@@ -4163,6 +4175,7 @@
                     (row: "characters breathing", arm: Some("snow-one"), least: 1),
                     (row: "precipitation drops", arm: Some("snow"), least: 360, tier_least: {"desktop-high": 2400, "desktop-low": 1800}),
                     (row: "characters breathing", arm: Some("snow"), least: 1),
+                    (row: "precipitation drops", arm: Some("snow-one-loads"), least: 360, tier_least: {"desktop-high": 2400, "desktop-low": 1800}),
                 ],
             ),
             // V8c: the lean press, on exit test 15's snowy night by `day-snowy-night`'s exact arguments, on the two

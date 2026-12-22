@@ -1758,7 +1758,7 @@ exit-desktop-high-day | adaptation passes | p50 1 p95 1 worst 1 total 1000
 exit-desktop-high-day | after-resolve passes | p50 1 p95 1 worst 1 total 914
 exit-desktop-high-day | ambient characters in view | not exercised
 exit-desktop-high-day | ambient characters spawned | not exercised
-exit-desktop-high-day | ambient dispatches | p50 38 p95 38 worst 38 total 38000
+exit-desktop-high-day | ambient dispatches | p50 31 p95 38 worst 38 total 34003
 exit-desktop-high-day | ambient in the far band | not exercised
 exit-desktop-high-day | ambient in the middle band | not exercised
 exit-desktop-high-day | ambient kinds | p50 0 p95 1 worst 1 total 103
@@ -2626,7 +2626,7 @@ fight-effects-heavy-desktop-high-noon | adaptation passes | p50 1 p95 1 worst 1 
 fight-effects-heavy-desktop-high-noon | after-resolve passes | p50 1 p95 1 worst 1 total 229
 fight-effects-heavy-desktop-high-noon | ambient characters in view | p50 6 p95 25 worst 29 total 1681
 fight-effects-heavy-desktop-high-noon | ambient characters spawned | p50 60 p95 60 worst 60 total 13740
-fight-effects-heavy-desktop-high-noon | ambient dispatches | p50 13 p95 13 worst 133 total 3097
+fight-effects-heavy-desktop-high-noon | ambient dispatches | p50 13 p95 13 worst 133 total 2184
 fight-effects-heavy-desktop-high-noon | ambient in the far band | p50 3 p95 13 worst 16 total 1085
 fight-effects-heavy-desktop-high-noon | ambient in the middle band | p50 3 p95 6 worst 10 total 469
 fight-effects-heavy-desktop-high-noon | ambient kinds | not exercised
@@ -5214,7 +5214,7 @@ nature-all-desktop-high-dusk | adaptation passes | p50 1 p95 1 worst 1 total 120
 nature-all-desktop-high-dusk | after-resolve passes | p50 1 p95 1 worst 1 total 1066
 nature-all-desktop-high-dusk | ambient characters in view | not exercised
 nature-all-desktop-high-dusk | ambient characters spawned | not exercised
-nature-all-desktop-high-dusk | ambient dispatches | p50 38 p95 38 worst 38 total 45600
+nature-all-desktop-high-dusk | ambient dispatches | p50 30 p95 38 worst 38 total 40800
 nature-all-desktop-high-dusk | ambient in the far band | not exercised
 nature-all-desktop-high-dusk | ambient in the middle band | not exercised
 nature-all-desktop-high-dusk | ambient kinds | p50 0 p95 1 worst 1 total 68
@@ -6950,7 +6950,7 @@ nature-desktop-high-dusk | adaptation passes | p50 1 p95 1 worst 1 total 1140
 nature-desktop-high-dusk | after-resolve passes | p50 1 p95 1 worst 1 total 1140
 nature-desktop-high-dusk | ambient characters in view | not exercised
 nature-desktop-high-dusk | ambient characters spawned | not exercised
-nature-desktop-high-dusk | ambient dispatches | p50 13 p95 13 worst 13 total 14820
+nature-desktop-high-dusk | ambient dispatches | p50 5 p95 13 worst 13 total 10260
 nature-desktop-high-dusk | ambient in the far band | not exercised
 nature-desktop-high-dusk | ambient in the middle band | not exercised
 nature-desktop-high-dusk | ambient kinds | not exercised
@@ -8686,7 +8686,7 @@ nature-moon-desktop-high-night | adaptation passes | p50 1 p95 1 worst 1 total 5
 nature-moon-desktop-high-night | after-resolve passes | p50 1 p95 1 worst 1 total 543
 nature-moon-desktop-high-night | ambient characters in view | not exercised
 nature-moon-desktop-high-night | ambient characters spawned | not exercised
-nature-moon-desktop-high-night | ambient dispatches | p50 13 p95 13 worst 38 total 7284
+nature-moon-desktop-high-night | ambient dispatches | p50 13 p95 13 worst 38 total 5241
 nature-moon-desktop-high-night | ambient in the far band | not exercised
 nature-moon-desktop-high-night | ambient in the middle band | not exercised
 nature-moon-desktop-high-night | ambient kinds | not exercised
@@ -8918,7 +8918,7 @@ nature-moon-desktop-high-night | precipitation passes | p50 1 p95 1 worst 1 tota
 nature-moon-desktop-high-night | precipitation pipelines | p50 2 p95 2 worst 2 total 1086
 nature-moon-desktop-high-night | precipitation sheets | not exercised
 nature-moon-desktop-high-night | precipitation shelter bytes | p50 294912 p95 294912 worst 294912 total 160137216
-nature-moon-desktop-high-night | probe dispatches | p50 0 p95 0 worst 25 total 225
+nature-moon-desktop-high-night | probe dispatches | p50 0 p95 0 worst 25 total 350
 nature-moon-desktop-high-night | probe key bytes | p50 31457280 p95 31457280 worst 31457280 total 17081303040
 nature-moon-desktop-high-night | probe lookups at an edge | not exercised
 nature-moon-desktop-high-night | probe lookups by class | not exercised
@@ -8927,7 +8927,7 @@ nature-moon-desktop-high-night | probe lookups outside the grid | not exercised
 nature-moon-desktop-high-night | probe lookups read whole | not exercised
 nature-moon-desktop-high-night | probe set read unmade | not exercised
 nature-moon-desktop-high-night | probe sets held | p50 1 p95 1 worst 1 total 543
-nature-moon-desktop-high-night | probes composed | p50 0 p95 0 worst 5 total 45
+nature-moon-desktop-high-night | probes composed | p50 0 p95 0 worst 5 total 70
 nature-moon-desktop-high-night | ragdoll contacts | not exercised
 nature-moon-desktop-high-night | ragdoll ground dropped | not exercised
 nature-moon-desktop-high-night | ragdoll joint solves | not exercised

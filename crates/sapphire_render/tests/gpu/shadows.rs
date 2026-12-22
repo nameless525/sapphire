@@ -312,6 +312,22 @@ fn is_shaded(rgb: [f32; 3]) -> bool {
 }
 
 /// A renderer and the scene it draws.
+/// lavapipe, the software Vulkan rasterizer CI runs. Its LLVM rounds a path that loads a value apart from one that
+/// computes the same value in place, by a unit in the last place here and there (M6 Y4c, line 77's CI run
+/// 51119003853), where Metal and WARP hold the two bit for bit; so a rewrite's twin test holds lavapipe to a bound,
+/// says what it read, and holds every other device to exactness.
+fn is_lavapipe(gpu: &GpuContext) -> bool {
+    let info = gpu.adapter().get_info();
+    info.backend == wgpu::Backend::Vulkan && info.device_type == wgpu::DeviceType::Cpu
+}
+
+/// The pixels of two frames that differ, and the most any channel of one differs by.
+fn parted(a: &[[u8; 4]], b: &[[u8; 4]]) -> (usize, u8) {
+    let apart = |(a, b): (&[u8; 4], &[u8; 4])| (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0);
+    let codes: Vec<u8> = a.iter().zip(b).map(apart).collect();
+    (codes.iter().filter(|&&code| code > 0).count(), codes.into_iter().max().unwrap_or(0))
+}
+
 struct Harness {
     gpu: GpuContext,
     renderer: Renderer,

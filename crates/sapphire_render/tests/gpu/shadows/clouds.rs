@@ -290,12 +290,15 @@ fn the_baked_deck_draws_the_hashed_decks_patches() {
 
 /// The deck read from the lattice's table (M6 Y4c) draws the hashed deck's frame byte for byte: the open ground's
 /// patches from 3 km up under a key light 60° up on each of three frames of a drifting deck, and a character's box
-/// under a thick core close up.
+/// under a thick core close up. On Metal and WARP; lavapipe rounds the two reads a unit in the last place apart
+/// here and there (`is_lavapipe`), so there no pixel may part by more than one code, and the test says how many do.
 #[test]
 #[ignore = "needs a GPU"]
 fn the_deck_read_from_its_table_draws_the_hashed_decks_frame_byte_for_byte() {
-    let open = |deck: DeckShadow| {
+    let mut lavapipe = false;
+    let mut open = |deck: DeckShadow| {
         let mut harness = open_ground(clouded_reading(true, deck));
+        lavapipe = is_lavapipe(&harness.gpu);
         harness.storm = storm(Vec2::new(40.0, 10.0));
         (0..3)
             .map(|_| {
@@ -312,8 +315,19 @@ fn the_deck_read_from_its_table_draws_the_hashed_decks_frame_byte_for_byte() {
     let tones = tones(&hashed[0]);
     let shaded = tones.iter().filter(|&&tone| tone == Some(false)).count();
     assert!(shaded > tones.len() / 10, "patches under the deck: {shaded}");
+    let alike = |what: &str, hashed: &[[u8; 4]], table: &[[u8; 4]]| {
+        if !lavapipe {
+            assert!(hashed == table, "{what}");
+            return;
+        }
+        let (count, worst) = parted(hashed, table);
+        // Straight to stderr, which the test harness doesn't capture: CI's lavapipe job shows a passing frame too.
+        let report = format!("{what}: {count} pixels part on lavapipe, by up to {worst} codes\n");
+        std::io::Write::write_all(&mut std::io::stderr(), report.as_bytes()).expect("stderr");
+        assert!(worst <= 1, "{what}: {count} pixels part by up to {worst} codes");
+    };
     for (index, (hashed, table)) in hashed.iter().zip(&table).enumerate() {
-        assert!(hashed.pixels == table.pixels, "the ground's frame {index}");
+        alike(&format!("the ground's frame {index}"), &hashed.pixels, &table.pixels);
     }
     let (x, y, reach) = deepest(&tones, false);
     assert!(reach >= 3, "a core {reach} pixels deep");
@@ -332,7 +346,7 @@ fn the_deck_read_from_its_table_draws_the_hashed_decks_frame_byte_for_byte() {
         close.camera = looking(at + Vec3::new(7.0, 2.5, 1.0), at + Vec3::new(1.0, 0.8, 0.0));
         close.render().pixels
     };
-    assert!(close(DeckShadow::Hashed) == close(DeckShadow::Table), "the character under a core");
+    alike("the character under a core", &close(DeckShadow::Hashed), &close(DeckShadow::Table));
 }
 
 /// A pixel's linear colour.

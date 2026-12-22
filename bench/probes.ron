@@ -5083,6 +5083,79 @@
                 settles: ["S1b"],
                 seen: [(row: "cascade refit halves", arm: Some("split"), least: 1, at: Worst)],
             ),
+            // S1f: S1b's refit halves balanced (`balanced`), against split (`split`, Desktop-High's) and drawn whole
+            // (`whole`), on S1b's three units, Desktop-High alone (the only tier that splits). Split, the second half
+            // draws the rest of the instances and all of the foliage field and terrain, so it is about the whole map;
+            // balanced, those split by their own halves too. `refit first half triangles` and `refit second half
+            // triangles` say how the halves divide (balanced, within 60/40 on the counted walks), and the done when
+            // reads `gpu frame` and `gpu shadows` at p95, `balanced` less `split` (S1b's note on Metal's timestamps
+            // holds: both halves' copies and passes read in `gpu frame`).
+            (
+                name: "cascade-refit-balanced",
+                about: "the nature walk with a held cascade's refit drawn over two frames, its halves balanced, against split and whole",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "whole", args: ["--shadow-refit", "whole"]),
+                    (name: "split", args: ["--shadow-refit", "split"]),
+                    (name: "balanced", args: ["--shadow-refit", "balanced"]),
+                ],
+                rows: [
+                    "gpu shadows", "gpu frame", "cached cascades redrawn", "cascade 2 draws", "cascade 3 draws",
+                    "cascade refit halves", "refit first half triangles", "refit second half triangles",
+                ],
+                settles: ["S1f"],
+                seen: [(row: "refit second half triangles", arm: Some("balanced"), least: 1, at: Worst)],
+            ),
+            (
+                name: "cascade-refit-balanced-storm",
+                about: "the nature walk's first half in the storm with a held cascade's refit's halves balanced, against split and whole",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "storm",
+                ],
+                tiers: ["desktop-high"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "whole", args: ["--shadow-refit", "whole"]),
+                    (name: "split", args: ["--shadow-refit", "split"]),
+                    (name: "balanced", args: ["--shadow-refit", "balanced"]),
+                ],
+                rows: [
+                    "gpu shadows", "gpu frame", "cached cascades redrawn", "cascade 2 draws", "cascade 3 draws",
+                    "cascade refit halves", "refit first half triangles", "refit second half triangles",
+                ],
+                settles: ["S1f"],
+                seen: [(row: "refit second half triangles", arm: Some("balanced"), least: 1, at: Worst)],
+            ),
+            (
+                name: "cascade-refit-balanced-forest",
+                about: "the forest walked into with a held cascade's refit's halves balanced, against split and whole",
+                args: [
+                    "--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off", "--zone-walk",
+                    "forest",
+                ],
+                tiers: ["desktop-high"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "whole", args: ["--shadow-refit", "whole"]),
+                    (name: "split", args: ["--shadow-refit", "split"]),
+                    (name: "balanced", args: ["--shadow-refit", "balanced"]),
+                ],
+                rows: [
+                    "gpu shadows", "gpu frame", "cached cascades redrawn", "cascade 2 draws", "cascade 3 draws",
+                    "cascade refit halves", "refit first half triangles", "refit second half triangles",
+                ],
+                settles: ["S1f"],
+                seen: [(row: "refit second half triangles", arm: Some("balanced"), least: 1, at: Worst)],
+            ),
             // W4b: the sky's light every other frame on Desktop-High (`--sky-interval 1|2`, any build: the sky cube's
             // face every `cube_interval` frames, `tiers.ron`'s `sky`), a look trade of a frame's lag in the sky's
             // light, taken (2) once this read -0.04 ms (W4b). Each face drawn is followed by the ambient pass's

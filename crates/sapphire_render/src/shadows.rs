@@ -111,6 +111,25 @@
 //!   the view jumped a quarter radius from draw whole (the jump at once); a lost frame that drew its first half forgets
 //!   the refit, and one between its halves keeps it, since the refit map holds what it held. A still view never refits,
 //!   so a still picture is drawn as before. [`ShadowStats::refit_halves`] and [`ShadowStats::refits_split`] count them.
+//! - **Balanced halves** (M6 S1f, [`CascadeRefit::Balanced`]; an arm, no tier's yet). Split, the second half draws the
+//!   rest of the instances and all of the foliage field and terrain, so on a nature frame it is about the whole map.
+//!   Balanced, those split too, each by half its triangles: the first half lists the field's casting chunks for the new
+//!   fit and draws those first in its order (a chunk whole in one half; the chunks the grass trail can push, rooted
+//!   within a cell of its square, all in the first, whose frame's trail they read), terrain its patches' quarters
+//!   (half of them by count, each the same mesh), and the instances as split. The rest is kept as listed and drawn in
+//!   the second half as the first half's frame had it: the field's chunks at the levels, plant ranges and air they
+//!   had, through a group binding the first half's wind (a copy of its buffer) and a trail at rest (none of them is
+//!   pushed); terrain's quarters through a group binding the first half's uniforms (its eye, which their levels morph
+//!   by). So the map is a whole draw's at the first half's frame, texel for texel, still or moving, but for instances
+//!   that sway, which draw at their own half's frame as split's do (their flutter is under a held cascade's texels,
+//!   below), and receivers read it a turn later as split. It stands while what the
+//!   halves draw from does: a cell holding chunks kept for the second half placed again or taken (whose ranges other
+//!   plants may take; a cell coming new takes free ones), the plants laid out again, the field's kinds set again or a
+//!   casting kind's texture changed (`FieldCasters::turn`), a terrain tile edited or an eye moved far enough for a page its patches read to leave
+//!   (`TerrainHold`) draw the refit whole. A field over its tier's cap in the new fit draws all its chunks in the first
+//!   half. Where what casts into the new fit changed between the halves, the second half's map is left stale and drawn
+//!   again on its next turn. [`ShadowStats::refit_masks`] says which cascades draw which half, so the sandbox counts
+//!   each half's triangles.
 //! - **Casters** are the depth-writing surfaces of environment instances (opaque and
 //!   alpha-tested, drawn solid but for the anime character family's, below; transparent ones cast
 //!   nothing, as in the prepasses), culled per
@@ -405,6 +424,7 @@ use crate::shader_builds::Step;
 use crate::shaders::{self, Program, ShaderSources};
 use crate::shadows::plan::{KeptCaster, SlotCaster};
 use crate::{FramePacket, RenderError};
+pub(crate) use plan::{BalancedHalves, TerrainHold};
 use plan::{RefitHalf, ShadowPlan, WindMargin};
 
 pub use clouds::DeckShadow;
@@ -593,6 +613,12 @@ pub enum CascadeRefit {
     /// read the old fit and its map; the second frame copies it into the cascade and receivers take the
     /// new fit with it. It costs that map: `resolution`² of 4-byte depth.
     Split,
+    /// As `Split`, the halves balanced (M6 S1f; the module docs' "Balanced halves"): the foliage field's casting
+    /// chunks and terrain's cast patches split by half their triangles as the instances are, the second half's
+    /// drawn as the first half's frame had them (its wind, its patches' levels), so the map is still a whole
+    /// draw's, texel for texel, at the first half's frame, but for instances that sway. The same map, and a few
+    /// hundred bytes more.
+    Balanced,
 }
 
 /// How the shadows latch the quantized key light (M6 S1; the module docs' "And latched"): a step
@@ -826,9 +852,18 @@ impl ShadowSettings {
         MAX_CASCADES as u64 * squares * squares * SQUARE_TEXEL
     }
 
-    /// Held cascades take a new fit over two frames (M6 S1b): [`CascadeRefit::Split`] where the cache holds.
+    /// Held cascades take a new fit over two frames (M6 S1b): [`CascadeRefit::Split`] or
+    /// [`CascadeRefit::Balanced`] where the cache holds.
     pub(crate) fn splits_refits(&self) -> bool {
-        self.refit == CascadeRefit::Split && self.cache.holds() && self.cached_cascades > 0
+        matches!(self.refit, CascadeRefit::Split | CascadeRefit::Balanced)
+            && self.cache.holds()
+            && self.cached_cascades > 0
+    }
+
+    /// Held cascades split their refits with the halves balanced (M6 S1f, [`CascadeRefit::Balanced`]): the field's
+    /// and terrain's casters split too.
+    pub(crate) fn balances_refits(&self) -> bool {
+        self.refit == CascadeRefit::Balanced && self.splits_refits()
     }
 
     /// The bytes the refit map adds (M6 S1b): a cascade's size of 4-byte depth where held cascades split their
@@ -966,6 +1001,9 @@ pub struct ShadowStats {
     pub refit_halves: u32,
     /// Refits drawn over two frames since the renderer was created (M6 S1b): each counted on its second.
     pub refits_split: u32,
+    /// Bit `i`: cascade `i` draws its refit's first half this frame, and its second (M6 S1f): what the sandbox's
+    /// `refit first half triangles` and `refit second half triangles` read the cascades' counts by.
+    pub refit_masks: [u8; 2],
     /// Cascades the foliage field's chunks left stale this frame by changing their casting level (M6 W28c, a
     /// cache that keeps): with `FieldSettings::cast_masks` on, those whose kept maps the change reaches; off,
     /// every cascade on any frame a casting chunk changed. Each is drawn again on its turn, a fresh one at once.
@@ -2104,6 +2142,16 @@ impl Shadows {
         std::array::from_fn(|index| self.plan.drawn[index].filter(|_| first & (1 << index) == 0))
     }
 
+    /// The halves of a balanced refit this frame draws (M6 S1f, [`CascadeRefit::Balanced`]; none while the plan draws
+    /// nothing): the foliage field and terrain list a first half's share of their casters, keep the rest and draw it
+    /// in the second half as listed.
+    pub(crate) fn balanced_halves(&self) -> BalancedHalves {
+        if self.pipelines.is_none() || !self.plan.active {
+            return BalancedHalves::default();
+        }
+        self.plan.balanced_halves()
+    }
+
     /// Every cascade's fit this frame, drawn or held (none while the plan draws nothing; drawing in turns, only those
     /// drawn have one): what the foliage field tests a chunk whose casting level changed against, to leave stale only
     /// the kept maps it reaches (M6 W28c).
@@ -2174,6 +2222,7 @@ impl Shadows {
                 _ => (&self.textures.layers[index], wgpu::LoadOp::Clear(0.0)),
             };
             let (refit, cascades, side) = (&self.textures.refit, &self.textures.texture, self.textures.side);
+            let balanced = self.plan.balanced_halves() != BalancedHalves::default();
             let counter = counts.get(Counted::Cascade(index));
             let draws = MeshDraws { counter, walk: Walk::Cascade(index), ..draws };
             graph.add_pass(CASCADE_PASSES[index]).side_effect().weight(pass_weight::MAP).record(move |ctx| {
@@ -2204,7 +2253,8 @@ impl Shadows {
                 draws.count_left_out();
                 // The cascade's list holds its casters alone (a refit's half its share of them).
                 draw_casters(&mut pass, pipelines, casters, &draws);
-                if half == Some(RefitHalf::First) {
+                // Balanced (M6 S1f), a first half draws its share of the field's and terrain's too.
+                if half == Some(RefitHalf::First) && !balanced {
                     return;
                 }
                 // Then the foliage field's (M6 G2a), which it culled for this cascade.

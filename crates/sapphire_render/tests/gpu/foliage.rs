@@ -44,7 +44,7 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Image side in pixels.
 const SIDE: u32 = 128;
 /// The card map's ID, bound to each test's texture.
-const CARD: &str = "5b0e9c1d-7a2f-4e3b-9c4d-1e2f3a4b5c6d";
+pub(super) const CARD: &str = "5b0e9c1d-7a2f-4e3b-9c4d-1e2f3a4b5c6d";
 
 fn id(text: &str) -> AssetId {
     text.parse().expect("a valid asset ID")
@@ -77,7 +77,7 @@ fn srgb_to_linear(value: u8) -> f32 {
 
 /// A flat foliage material: `grey`, lit plainly by the key light (no wrap, a hard terminator),
 /// with no canopy occlusion, gradient, translucency or distance fade, and `wind`'s response.
-fn flat(grey: f32, alpha_cutoff: f32, wind: WindResponse) -> FoliageMaterial {
+pub(super) fn flat(grey: f32, alpha_cutoff: f32, wind: WindResponse) -> FoliageMaterial {
     FoliageMaterial {
         base_color: [grey, grey, grey, 1.0],
         base_color_map: Some(id(CARD)),
@@ -96,7 +96,8 @@ fn flat(grey: f32, alpha_cutoff: f32, wind: WindResponse) -> FoliageMaterial {
 }
 
 /// No response to the wind.
-const STILL: WindResponse = WindResponse { sway: 0.0, bend: 0.0, flutter: 0.0, flutter_frequency: 1.0 };
+pub(super) const STILL: WindResponse =
+    WindResponse { sway: 0.0, bend: 0.0, flutter: 0.0, flutter_frequency: 1.0 };
 
 fn vertex(position: Vec3, normal: Vec3, uv: [f32; 2]) -> Vertex {
     Vertex {
@@ -111,7 +112,7 @@ fn vertex(position: Vec3, normal: Vec3, uv: [f32; 2]) -> Vertex {
 
 /// A square centered at `center` facing `normal`, `half` from its center to each edge, `u` along
 /// `across` and `v` down `normal × across`.
-fn square(center: Vec3, normal: Vec3, across: Vec3, half: f32) -> (Vec<Vertex>, Vec<u32>) {
+pub(super) fn square(center: Vec3, normal: Vec3, across: Vec3, half: f32) -> (Vec<Vertex>, Vec<u32>) {
     let up = normal.cross(across);
     let corner = |s: f32, t: f32| {
         let uv = [(s + 1.0) * 0.5, (1.0 - t) * 0.5];
@@ -122,7 +123,7 @@ fn square(center: Vec3, normal: Vec3, across: Vec3, half: f32) -> (Vec<Vertex>, 
 
 /// A mesh of `parts`, each its own submesh drawing its own material slot, with f32 positions,
 /// and `foliage` as every vertex's foliage data when given.
-fn mesh(parts: Vec<(Vec<Vertex>, Vec<u32>)>, foliage: Option<FoliageVertex>) -> Mesh {
+pub(super) fn mesh(parts: Vec<(Vec<Vertex>, Vec<u32>)>, foliage: Option<FoliageVertex>) -> Mesh {
     let swizzles = [Swizzle::IDENTITY; AnimeCharacterMaterial::TEXTURE_SLOTS.len()];
     let placeholder = Material::from_document(&AnimeCharacterMaterial::default(), &swizzles).expect("valid");
     let (mut vertices, mut indices, mut submeshes, mut slots) =
@@ -146,7 +147,7 @@ fn mesh(parts: Vec<(Vec<Vertex>, Vec<u32>)>, foliage: Option<FoliageVertex>) -> 
 }
 
 /// Foliage data as the stream stores it: quantized, then read back as the shaders read it.
-fn stored(data: FoliageVertex) -> FoliageVertex {
+pub(super) fn stored(data: FoliageVertex) -> FoliageVertex {
     FoliageVertex::decode(data.encode())
 }
 
@@ -493,7 +494,7 @@ fn depth(texel: &[u8]) -> f32 {
 }
 
 /// A card map whose alpha is `alpha(u, v)`, white.
-fn card_map(gpu: &GpuContext, alpha: impl Fn(f32, f32) -> f32) -> GpuTexture {
+pub(super) fn card_map(gpu: &GpuContext, alpha: impl Fn(f32, f32) -> f32) -> GpuTexture {
     half_texture(gpu, 64, |u, v| [1.0, 1.0, 1.0, alpha(u, v)])
 }
 

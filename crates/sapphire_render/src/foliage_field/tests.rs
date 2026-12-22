@@ -130,6 +130,9 @@ fn frame(camera: &CameraData, settings: FieldSettings) -> CullFrame<'static> {
         cut: false,
         time: 0.0,
         cascades: [None; MAX_CASCADES],
+        refit: BalancedHalves::default(),
+        first: None,
+        trail_reach: None,
         kept: [None; MAX_CASCADES],
         cascade_starts: [0.0; MAX_CASCADES],
         spots: [None; MAX_SPOT_SHADOWS],
@@ -2344,4 +2347,110 @@ fn a_wind_volume_reaches_only_the_chunks_its_sphere_meets_and_their_draws_carry_
     assert!(!lists.air_held);
     cull(&mut lists, &frame(&camera, FieldSettings::default()));
     assert!(lists.draws[lists.main.clone()].iter().all(|draw| lists.blocks[draw.block as usize].air == 0));
+}
+
+/// M6 S1f: a balanced refit's halves share the casting chunks a whole draw of its new fit lists, each chunk whole in
+/// one half: the first draws them in their order till half their triangles are drawn, those the trail can move
+/// first; the second draws the rest at the levels the first listed them, the eye moved since, through the group that
+/// holds the first half's wind.
+#[test]
+fn a_balanced_refits_halves_share_the_chunks_a_whole_draw_lists() {
+    let settings = FieldSettings::default();
+    // Eight chunks of one to three plants down the view, 20 to 41 m ahead: fifteen plants.
+    let rows: Vec<Vec<FieldInstance>> =
+        (0..8).map(|row| chunk_plants(-4.0, -20.0 - 3.0 * row as f32, 1 + row % 3)).collect();
+    let placed = || {
+        let mut lists = lists(&[true], vec![kind(4)]);
+        lists.place([0, 0], &rows.iter().map(|plants| chunk(0, plants)).collect::<Vec<_>>()).unwrap();
+        lists
+    };
+    let all = |_: &Sphere| true;
+    let fit = CascadeFit::new(
+        crate::shadows::fit::LightSpace::new(Vec3::Y),
+        Sphere { center: Vec3::ZERO, radius: 100.0 },
+        1024,
+    );
+    let drawn = |lists: &FieldLists| {
+        let draws = &lists.draws[lists.cascades[1].clone()];
+        draws.iter().map(|draw| (draw.level, draw.plants)).collect::<Vec<_>>()
+    };
+    let plants = |drawn: &[(u8, u32)]| drawn.iter().map(|(_, plants)| plants).sum::<u32>();
+    let (near, far) = (camera(), walked(-12.0));
+    let whole_frame =
+        |camera| CullFrame { cascades: [None, Some(&all), None, None], ..frame(camera, settings) };
+    let first_frame = |camera, reach| CullFrame {
+        refit: BalancedHalves { first: Some((1, fit, 7)), second: None },
+        first: Some(&all),
+        trail_reach: reach,
+        ..frame(camera, settings)
+    };
+    let second_frame = |camera| CullFrame {
+        refit: BalancedHalves { first: None, second: Some((1, 7)) },
+        ..whole_frame(camera)
+    };
+
+    // A whole draw at the first half's eye.
+    let mut lists = placed();
+    cull(&mut lists, &whole_frame(&near));
+    let whole = drawn(&lists);
+    assert_eq!(plants(&whole), 15);
+
+    // The halves, the eye 12 m on by the second: the levels the first listed, every plant once.
+    let mut lists = placed();
+    cull(&mut lists, &first_frame(&near, None));
+    let first = drawn(&lists);
+    assert!(lists.kept_share && lists.held_cascade.is_none());
+    assert_eq!(plants(&first), 9, "1 + 2 + 3 + 1 + 2: past half of 15, the chunk crossing the line taken");
+    let kept: Vec<u32> =
+        lists.refit.as_ref().expect("a share").rest.iter().map(|listed| listed.order).collect();
+    assert_eq!(kept, [5, 6, 7]);
+    cull(&mut lists, &second_frame(&far));
+    assert_eq!(lists.held_cascade, Some(1));
+    assert!(!lists.kept_share && lists.refit.is_none());
+    let second = drawn(&lists);
+    assert_eq!(plants(&first) + plants(&second), plants(&whole));
+    let by_level = |drawn: &[(u8, u32)]| {
+        let mut sums = [0u32; 4];
+        drawn.iter().for_each(|&(level, plants)| sums[usize::from(level)] += plants);
+        sums
+    };
+    assert_eq!(by_level(&[first, second].concat()), by_level(&whole), "at the first half's levels");
+    // Drawn whole there, the nearer eye lists the farthest chunk a level finer.
+    cull(&mut lists, &whole_frame(&far));
+    assert_ne!(by_level(&drawn(&lists)), by_level(&whole));
+
+    // The trail reaching the farthest chunk: the first half draws it, past its order.
+    let mut lists = placed();
+    cull(&mut lists, &first_frame(&near, Some([-5.0, -42.0, 5.0, -40.0])));
+    let kept: Vec<u32> =
+        lists.refit.as_ref().expect("a share").rest.iter().map(|listed| listed.order).collect();
+    assert_eq!(kept, [3, 4, 5, 6], "2 (pushed) + 1 + 2 + 3: past half, then the rest");
+
+    // A second half whose first doesn't match its serial draws nothing of the field's share.
+    let mut lists = placed();
+    cull(&mut lists, &first_frame(&near, None));
+    let stray =
+        CullFrame { refit: BalancedHalves { first: None, second: Some((1, 8)) }, ..whole_frame(&far) };
+    cull(&mut lists, &stray);
+    assert_eq!(lists.held_cascade, None);
+
+    // Between the halves, a new cell placed before the kept ones in the cells' order leaves the field's turn, and
+    // the second half draws its share as listed, the new cell's chunk not among it; the kept chunks' cell taken out
+    // turns it (the plan then draws the refit whole).
+    let mut lists = placed();
+    cull(&mut lists, &first_frame(&near, None));
+    let turn = lists.turn;
+    let before = chunk_plants(-4.0, -30.0, 2);
+    lists.place([-1, 0], &[chunk(0, &before)]).unwrap();
+    assert_eq!(lists.turn, turn, "a new cell takes free ranges");
+    cull(&mut lists, &second_frame(&near));
+    assert_eq!((lists.held_cascade, plants(&drawn(&lists))), (Some(1), 6), "rows 5 to 7 as kept");
+    let mut lists = placed();
+    cull(&mut lists, &first_frame(&near, None));
+    let turn = lists.turn;
+    lists.place([5, 5], &[chunk(0, &before)]).unwrap();
+    lists.remove([5, 5]);
+    assert_eq!(lists.turn, turn, "nor one it doesn't list, placed and taken");
+    lists.remove([0, 0]);
+    assert_eq!(lists.turn, turn + 1, "the kept chunks' cell taken out");
 }

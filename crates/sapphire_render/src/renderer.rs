@@ -4362,6 +4362,14 @@ impl Renderer {
         casts.extend(self.shadows.drawn_cascades().map(|(index, view_proj, texel)| {
             (index, sapphire_math::Frustum::from_view_proj(&view_proj), terrain.frame.finest_for(texel))
         }));
+        // A balanced refit's first half casts its share of terrain's too (M6 S1f), and its second the rest as kept.
+        let halves = self.shadows.balanced_halves();
+        terrain.frame.halves = halves;
+        casts.extend(halves.first.map(|(index, fit, _)| {
+            let camera = fit.camera();
+            let frustum = sapphire_math::Frustum::from_view_proj(&(camera.proj * camera.view));
+            (index, frustum, terrain.frame.finest_for(fit.texel()))
+        }));
         let eye = camera.position.to_array();
         // On the per-object path, its quarters' light lists in the list buffer's room after the field's (M6 W13d).
         let object_lights = self.settings.terrain_object_lights();
@@ -4739,6 +4747,16 @@ impl Renderer {
                 pose: pose.as_ref(),
                 field,
                 terrain: self.terrain.as_ref().is_some_and(|terrain| terrain.pipelines.caster.is_some()),
+                // What a balanced refit's second half draws terrain's patches by (M6 S1f), from the main view's eye
+                // as terrain chooses them.
+                terrain_hold: self
+                    .terrain
+                    .as_ref()
+                    .filter(|terrain| terrain.pipelines.caster.is_some())
+                    .zip(packet.main_view())
+                    .map(|(terrain, view)| {
+                        terrain.frame.hold(glam::Vec2::new(view.camera.position.x, view.camera.position.z))
+                    }),
             },
             capsules,
         );
@@ -5922,6 +5940,7 @@ impl Renderer {
         let debug_draw_upload =
             debug_draw.map(|draw| (draw, Box::new(DebugDrawUniforms::new(&camera, size, output))));
         let ui_upload = ui.uploads();
+        let field_wind_hold = field.wind_hold();
 
         // Buffers aren't graph resources (see the crate docs), so the uploads are a side effect
         // added first: the passes after read what they copy.
@@ -5931,6 +5950,10 @@ impl Renderer {
             upload(uploads, ctx.encoder, view_uniforms, bytemuck::bytes_of(&view));
             upload(uploads, ctx.encoder, sky_buffer, bytemuck::bytes_of(&sky_uniforms));
             upload(uploads, ctx.encoder, wind.buffer(), bytemuck::bytes_of(&wind_uniforms));
+            // A balanced refit's first half that kept field casters for its second (M6 S1f): its wind for them.
+            if let Some(held) = field_wind_hold {
+                upload(uploads, ctx.encoder, held, bytemuck::bytes_of(&wind_uniforms));
+            }
             scene_uploads.write(uploads, ctx.encoder);
             run_records.write(uploads, ctx.encoder, run_list, &draw_list.draws);
             material_uploads.write(uploads, ctx.encoder);
@@ -7372,6 +7395,7 @@ impl Renderer {
             air: &air,
             push,
             cascades: self.shadows.drawn_fits(),
+            refit: self.shadows.balanced_halves(),
             kept: self.shadows.kept_fits(),
             cascade_starts: self.shadows.slice_starts(),
             spots: if settings.spot_casters {

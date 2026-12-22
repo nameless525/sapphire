@@ -125,6 +125,47 @@ pub(crate) struct CasterCull<'a> {
     /// Terrain casts (M6 W13a): its patches hold no instance slot, and the renderer chooses each
     /// cascade's after the plan, so any cascade may hold them and none is skipped as empty.
     pub terrain: bool,
+    /// Where terrain casts, what a balanced refit's second half (M6 S1f) draws its patches by.
+    pub terrain_hold: Option<TerrainHold>,
+}
+
+/// What terrain's patches a balanced refit's first half listed stand on (M6 S1f,
+/// [`CascadeRefit::Balanced`](crate::shadows::CascadeRefit::Balanced)): its second half draws them as listed, from
+/// the eye they were chosen from, so it draws what the first half's frame would only while every page they read stays
+/// resident and no tile was edited. A page leaves only past [`PAGE_RETURN`](crate::terrain::PAGE_RETURN) × its reach
+/// from the eye, and the patches that read pages lie within the reach: an eye that moved less than the margin between
+/// leaves every one in place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TerrainHold {
+    /// The main view's eye across the ground, x and z.
+    pub eye: glam::Vec2,
+    /// How far it may move before a page a patch reads may leave: the reach × (`PAGE_RETURN` − 1).
+    pub margin: f32,
+    /// Tiles edited since the terrain was set, counted (M6 W14b).
+    pub edits: u64,
+}
+
+/// What a balanced refit's first half drew of what holds no instance slot (M6 S1f): the field's turn and terrain's
+/// hold. Its second half draws the rest as listed then only while both stand ([`Self::stands`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct HeldCasts {
+    field: u64,
+    terrain: Option<TerrainHold>,
+}
+
+impl HeldCasts {
+    /// Whether what a first half listed at `self` still draws as listed at `now`: the field laid out as it was, and
+    /// terrain's pages and tiles as they were.
+    fn stands(&self, now: &HeldCasts) -> bool {
+        self.field == now.field
+            && match (self.terrain, now.terrain) {
+                (None, None) => true,
+                (Some(then), Some(now)) => {
+                    then.edits == now.edits && then.eye.distance(now.eye) <= then.margin
+                }
+                _ => false,
+            }
+    }
 }
 
 impl CasterCull<'_> {
@@ -137,6 +178,7 @@ impl CasterCull<'_> {
         pose: None,
         field: FieldCasters::NONE,
         terrain: false,
+        terrain_hold: None,
     };
 }
 
@@ -164,6 +206,10 @@ pub(crate) struct FieldCasters {
     /// Bit `i`: some of what it casts into spot tile `i` moves in the frame's wind, so the tile is
     /// drawn every frame, as for a windy instance.
     pub spots_windy: u8,
+    /// Turned whenever the casting chunks a balanced refit's first half kept may lie elsewhere in its buffer or cast
+    /// otherwise: a cell holding them placed again or taken, the plants laid out again, its kinds set again, or a
+    /// texture a casting kind reads changed (M6 S1f). Its second half draws them as listed only while it holds.
+    pub turn: u64,
 }
 
 impl FieldCasters {
@@ -174,6 +220,7 @@ impl FieldCasters {
         changed: 0,
         spots: [0; MAX_SPOT_SHADOWS],
         spots_windy: 0,
+        turn: 0,
     };
 }
 
@@ -184,8 +231,21 @@ pub(crate) enum RefitHalf {
     /// The first half of its casters into the refit map, cleared, while receivers read the old fit and map.
     First,
     /// On its next turn: the refit map copied into the cascade's layer, then the rest of its casters into that
-    /// layer, the foliage field's and terrain's among them; receivers read the new fit from this frame.
+    /// layer, the foliage field's and terrain's among them (balanced, M6 S1f, the rest of theirs); receivers read the
+    /// new fit from this frame.
     Second,
+}
+
+/// The halves of a balanced refit a frame draws, at most one of each (M6 S1f,
+/// [`CascadeRefit::Balanced`](crate::shadows::CascadeRefit::Balanced)): what the foliage field and terrain split their
+/// casters by. Each with its cascade and the refit's serial, which ties a second half to the first that listed its
+/// share.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct BalancedHalves {
+    /// A first half: its cascade, the new fit and the refit's serial.
+    pub first: Option<(usize, CascadeFit, u64)>,
+    /// A second half: its cascade and the refit's serial.
+    pub second: Option<(usize, u64)>,
 }
 
 /// A held cascade whose refit's first half a frame drew into the refit map (M6 S1b): its next turn draws the
@@ -197,6 +257,10 @@ struct Refitting {
     /// What its first half drew may no longer be what its casters draw (an instance it drew moved, left or took
     /// another mesh between its halves, or every kept map was forgotten): its second turn draws it whole.
     spoiled: bool,
+    /// Counted over the plan's life (M6 S1f): what the field and terrain know a balanced refit's halves by.
+    serial: u64,
+    /// Balanced (M6 S1f), what its first half listed of the field and terrain, which its second draws as listed.
+    held: HeldCasts,
 }
 
 /// Where an instance stands, as a key (M6 S1b, [`ShadowPlan::split_casters`]): its world bounds' centre and radius,
@@ -292,6 +356,14 @@ pub(crate) struct ShadowPlan {
     pub refits: [Option<RefitHalf>; MAX_CASCADES],
     /// The refit whose first half an earlier frame drew (M6 S1b), till its second half: one at a time.
     refitting: Option<Refitting>,
+    /// The refits begun over the plan's life (M6 S1f): the last one's serial.
+    refit_serial: u64,
+    /// Per cascade drawing a half of its refit this frame, the refit's serial (M6 S1f).
+    serials: [u64; MAX_CASCADES],
+    /// A second half's this frame (M6 S1f): what its first half listed of the field and terrain.
+    second_held: HeldCasts,
+    /// The frame planned splits its refits with the halves balanced (M6 S1f, [`ShadowSettings::balances_refits`]).
+    balanced: bool,
     /// Per instance slot, for `refitting`: 1 + the level its first half drew the instance at, 0 where it didn't.
     first_half: Vec<u8>,
     /// Per instance slot, this frame, bit `i`: it casts into cascade `i` under its new fit, but in the other half
@@ -425,15 +497,17 @@ impl ShadowPlan {
             self.cache = settings.cache;
         }
         let keeps = settings.cache.keeps();
+        self.balanced = settings.balances_refits();
+        let held = HeldCasts { field: cull.field.turn, terrain: cull.terrain_hold };
         if keeps {
-            self.fit_kept_cascades(settings, camera, light);
+            self.fit_kept_cascades(settings, camera, light, held);
         } else {
             self.plan_cascades(settings, camera, light);
         }
         let (field, terrain) = (cull.field, cull.terrain);
         self.classify(characters, slots, (meshes, wind_margin), settings, camera, light, cull, capsules);
         if keeps {
-            self.choose_kept_cascades(settings, slots, field);
+            self.choose_kept_cascades(settings, slots, field, held);
         }
         self.receive(settings, light);
         self.skip_empty(list, field.placed || terrain);
@@ -680,7 +754,13 @@ impl ShadowPlan {
     /// that fit and receivers take it ([`RefitHalf::Second`]), unless the view has jumped a quarter of its radius
     /// from it since, which draws the view's fit whole at once. One refit at a time: a held refit due while
     /// another's waits for its second half waits for its own next turn (or a quarter radius, drawn whole).
-    fn fit_kept_cascades(&mut self, settings: &ShadowSettings, camera: &CameraData, light: LightSpace) {
+    fn fit_kept_cascades(
+        &mut self,
+        settings: &ShadowSettings,
+        camera: &CameraData,
+        light: LightSpace,
+        held: HeldCasts,
+    ) {
         let cascades = settings.cascades as usize;
         let frustum = Frustum::of(camera);
         let splits = fit::split_distances(frustum.near, settings.distance as f32, cascades);
@@ -710,6 +790,7 @@ impl ShadowPlan {
                 let fit = if jumped || !split { desired } else { refitting.fit };
                 if !jumped && split && !refitting.spoiled {
                     self.refits[index] = Some(RefitHalf::Second);
+                    (self.serials[index], self.second_held) = (refitting.serial, refitting.held);
                 }
                 self.refitting = None;
                 (self.cached[index], self.drawn[index], self.fits[index]) = (Some(fit), Some(fit), Some(fit));
@@ -751,7 +832,11 @@ impl ShadowPlan {
             };
             if refit && halves {
                 self.refits[index] = Some(RefitHalf::First);
-                self.refitting = Some(Refitting { cascade: index, fit: desired, spoiled: false });
+                self.refit_serial += 1;
+                self.serials[index] = self.refit_serial;
+                let serial = self.refit_serial;
+                self.refitting =
+                    Some(Refitting { cascade: index, fit: desired, spoiled: false, serial, held });
                 (self.drawn[index], self.fits[index]) = (Some(desired), Some(desired));
                 continue;
             }
@@ -779,6 +864,19 @@ impl ShadowPlan {
         self.refit_mask(RefitHalf::First)
     }
 
+    /// The halves of a balanced refit this frame draws (M6 S1f): none unless the frame planned balances them.
+    pub(crate) fn balanced_halves(&self) -> BalancedHalves {
+        if !self.balanced {
+            return BalancedHalves::default();
+        }
+        let find = |half| (0..MAX_CASCADES).find(|&index| self.refit_mask(half) & (1 << index) != 0);
+        BalancedHalves {
+            first: find(RefitHalf::First)
+                .and_then(|index| Some((index, self.drawn[index]?, self.serials[index]))),
+            second: find(RefitHalf::Second).map(|index| (index, self.serials[index])),
+        }
+    }
+
     /// Bit `i`: cascade `i` draws `half` of its refit this frame (M6 S1b).
     fn refit_mask(&self, half: RefitHalf) -> u8 {
         (0..MAX_CASCADES)
@@ -796,9 +894,10 @@ impl ShadowPlan {
     /// its first meshes, then of the mesh that crosses the line, whose triangles at their levels make up half its
     /// whole, remembered per slot; a second half those the first didn't draw. Each leaves the rest out of its list, so
     /// the two together draw each caster once. The foliage field's and terrain's casters draw in the second half (the
-    /// renderer's). The order is where the casters stand ([`Place`]): meshes by the least place among their casters,
-    /// a mesh's casters by place. Slots and mesh handles follow the order streaming hands them out in, which varies
-    /// from run to run, so an order by them split the same refit differently each run (the counted walks disagreed).
+    /// renderer's), or balanced (M6 S1f) split by their own halves, the instances split here as ever. The order is
+    /// where the casters stand ([`Place`]): meshes by the least place among their casters, a mesh's casters by place.
+    /// Slots and mesh handles follow the order streaming hands them out in, which varies from run to run, so an order
+    /// by them split the same refit differently each run (the counted walks disagreed).
     fn split_casters(&mut self, slots: &InstanceSlots, meshes: &[MeshRecord]) {
         self.split_out.clear();
         self.split_out.resize(slots.len(), 0);
@@ -911,6 +1010,7 @@ impl ShadowPlan {
         settings: &ShadowSettings,
         slots: &InstanceSlots,
         field: FieldCasters,
+        held: HeldCasts,
     ) {
         let cascades = settings.cascades as usize;
         let fresh = cascades - settings.cached_cascades as usize;
@@ -951,7 +1051,7 @@ impl ShadowPlan {
             };
             changed |= differs | moved;
         }
-        self.check_refits(slots);
+        self.check_refits(slots, held);
         self.redrawn = 0;
         for index in 0..cascades {
             self.stale[index] |= changed & (1 << index) != 0;
@@ -968,9 +1068,10 @@ impl ShadowPlan {
     /// Once the casters are classified (M6 S1b): a refit's first half stands only where nothing in its new fit
     /// moves by itself, which would leave the half drawn stale; a second half only where what its first drew
     /// stands, each instance in it still there, at the level it drew, unmoved and not left or remeshed since (a
-    /// slot freed or given a mesh, checked on the frames between too), and no kept map forgotten. Else the frame
-    /// draws the fit whole.
-    fn check_refits(&mut self, slots: &InstanceSlots) {
+    /// slot freed or given a mesh, checked on the frames between too), and no kept map forgotten; balanced (M6 S1f),
+    /// only where what its first half listed of the field and terrain stands too (`held`, now, against the first
+    /// half's: [`HeldCasts::stands`]). Else the frame draws the fit whole.
+    fn check_refits(&mut self, slots: &InstanceSlots, held: HeldCasts) {
         let (first, second) = (self.refit_mask(RefitHalf::First), self.refit_mask(RefitHalf::Second));
         if let Some(index) = (0..MAX_CASCADES).find(|&index| first & (1 << index) != 0) {
             let bit = 1 << index;
@@ -992,17 +1093,20 @@ impl ShadowPlan {
                         || caster.levels[index].saturating_add(1) != drew
                         || self.moving[slot as usize])
             });
-            if gone || changed {
+            let unheld = self.balanced && !self.second_held.stands(&held);
+            if gone || changed || unheld {
                 self.refit_whole(index);
             }
         }
-        // Between its halves: an instance its first half drew that moved, left or took another mesh spoils it.
+        // Between its halves: an instance its first half drew that moved, left or took another mesh spoils it, and
+        // balanced, what it listed of the field and terrain no longer standing.
         if let Some(refitting) = self.refitting.filter(|refitting| self.refits[refitting.cascade].is_none()) {
             let drew = |slot: u32| self.first_half.get(slot as usize).is_some_and(|&drew| drew != 0);
             let gone = slots.freed().iter().chain(slots.meshed()).any(|&slot| drew(slot));
             let moved =
                 slots.live().any(|(slot, _)| drew(slot) && (slots.moved(slot) || self.moving[slot as usize]));
-            if gone || moved {
+            let unheld = self.balanced && !refitting.held.stands(&held);
+            if gone || moved || unheld {
                 self.refitting = Some(Refitting { spoiled: true, ..refitting });
             }
         }
@@ -1528,6 +1632,7 @@ impl ShadowPlan {
             refit_halves: (self.refit_mask(RefitHalf::First) | self.refit_mask(RefitHalf::Second))
                 .count_ones(),
             refits_split: self.stats.refits_split + self.refit_mask(RefitHalf::Second).count_ones(),
+            refit_masks: [self.refit_mask(RefitHalf::First), self.refit_mask(RefitHalf::Second)],
             field_restaled: self.field_restaled.count_ones(),
             moving_casters: self.moving_casters(),
             spot_load_bytes: if spots != 0 && !self.spot_clear {
@@ -3475,6 +3580,7 @@ mod tests {
                 pose: None,
                 field: FieldCasters::NONE,
                 terrain: false,
+                terrain_hold: None,
             };
             plan.update(
                 &SETTINGS,
@@ -3545,6 +3651,7 @@ mod tests {
                 pose: None,
                 field: FieldCasters::NONE,
                 terrain: false,
+                terrain_hold: None,
             };
             let table = characters.table();
             plan.update(
@@ -3672,6 +3779,99 @@ mod tests {
     /// Bit `i`: cascade `i` casts the instance in `slot` this frame, its share of a refit's half alone.
     fn casting(plan: &ShadowPlan, slot: usize) -> u8 {
         plan.casters[slot].cascades & plan.drawn_mask()
+    }
+
+    const BALANCED: ShadowSettings = ShadowSettings { refit: CascadeRefit::Balanced, ..HELD };
+
+    #[test]
+    fn balanced_the_instances_split_as_they_do_split() {
+        // The street's cubes all sway (a wind margin on every static mesh), with no field or terrain casting: balanced
+        // (M6 S1f) refits on the frames split does and splits the instances between its halves as split does, cube
+        // for cube; it splits only the field's and terrain's casters otherwise, and foliage in a held cascade sways
+        // under its texels (the module docs), so the instances that sway may draw in either half.
+        let [mut split, mut balanced] =
+            [SPLIT, BALANCED].map(|settings| (settings, ShadowPlan::default(), street()));
+        let mut halves = 0;
+        for frame in 0..300 {
+            for (settings, plan, slots) in [&mut split, &mut balanced] {
+                update_capped(plan, settings, &walked(0.1 * frame as f32), slots, MAX_CAPSULES, 0.5);
+                slots.settle_drawn();
+                slots.apply(&InstanceDeltas::default());
+            }
+            let ((_, split, slots), (_, balanced, _)) = (&split, &balanced);
+            assert!(
+                balanced.windy.iter().take(slots.len()).all(|&windy| windy),
+                "frame {frame}: every cube sways"
+            );
+            assert_eq!(split.refits, balanced.refits, "frame {frame}");
+            halves += split.refits.iter().flatten().count();
+            for slot in 0..slots.len() {
+                assert_eq!(casting(split, slot), casting(balanced, slot), "frame {frame}, slot {slot}");
+            }
+        }
+        assert!(halves > 20, "{halves} halves drawn");
+    }
+
+    #[test]
+    fn a_balanced_refit_stands_while_the_field_and_terrain_it_listed_do() {
+        // The walk, balanced, with the field and terrain casting (M6 S1f): each first half's second follows on its
+        // next turn, under the same serial, while what its first half listed stands; the field's turn moving, a
+        // terrain tile edited or the eye moving past the margin between them draws the refit whole instead, and a
+        // move inside the margin doesn't. Split takes no note of them.
+        for case in ["still", "field", "edits", "far", "near", "split"] {
+            let (mut plan, mut slots) = (ShadowPlan::default(), street());
+            let settings = if case == "split" { SPLIT } else { BALANCED };
+            let (mut firsts, mut seconds) = (0, 0);
+            let mut serial = None;
+            for frame in 0..300 {
+                let x = 0.1 * frame as f32;
+                let step = frame as u64;
+                let hold = TerrainHold {
+                    // The eye moves 0.2 m over a refit's two frames: inside a 1 m margin, past a 0.15 m one.
+                    eye: Vec2::new(x, 0.0),
+                    margin: if case == "far" { 0.15 } else { 1.0 },
+                    edits: if case == "edits" { step } else { 0 },
+                };
+                let field = FieldCasters {
+                    placed: true,
+                    turn: if matches!(case, "field" | "split") { step } else { 0 },
+                    ..FieldCasters::NONE
+                };
+                let cull = CasterCull { field, terrain: true, terrain_hold: Some(hold), ..CasterCull::NONE };
+                update_culled(&mut plan, &settings, &walked(x), &mut slots, (MAX_CAPSULES, 0.0), cull);
+                slots.settle_drawn();
+                slots.apply(&InstanceDeltas::default());
+                let halves = plan.balanced_halves();
+                if settings == SPLIT {
+                    assert_eq!(halves, BalancedHalves::default(), "{case}: split balances nothing");
+                }
+                if let Some(index) = (0..4).find(|&index| plan.refits[index] == Some(RefitHalf::Second)) {
+                    seconds += 1;
+                    if settings == BALANCED {
+                        assert_eq!(halves.second.map(|(at, _)| at), Some(index), "{case}, frame {frame}");
+                        assert_eq!(halves.second.map(|(_, serial)| serial), serial, "{case}, frame {frame}");
+                    }
+                }
+                if let Some(index) = (0..4).find(|&index| plan.refits[index] == Some(RefitHalf::First)) {
+                    firsts += 1;
+                    if settings == BALANCED {
+                        let (at, fit, number) = halves.first.expect("a balanced first half");
+                        assert_eq!((at, Some(fit)), (index, plan.drawn[index]), "{case}, frame {frame}");
+                        assert!(
+                            serial.is_none_or(|last| number > last),
+                            "{case}, frame {frame}: a new serial"
+                        );
+                        serial = Some(number);
+                    }
+                }
+            }
+            assert!(firsts > 10, "{case}: {firsts} refits split");
+            if matches!(case, "still" | "near" | "split") {
+                assert!(firsts - seconds <= 1, "{case}: {firsts} first halves, {seconds} second");
+            } else {
+                assert_eq!(seconds, 0, "{case}: each drawn whole on its second turn");
+            }
+        }
     }
 
     #[test]

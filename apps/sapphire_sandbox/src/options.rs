@@ -94,7 +94,9 @@ Common options:
   --spring-search shipped|full|check The clearance's search: bounded, every turn measured whole, or both compared (dev)
   --spring-wind on|off      Whether hair and cloth lean into the wind field's air
   --light-latch off|<frames> The shadows' latch on the key light's steps, not the tier's
-  --shadow-refit whole|split A held cascade's refit drawn whole or over two frames, not the tier's
+  --shadow-refit whole|split|balanced
+                            A held cascade's refit drawn whole or over two frames, its halves
+                            balanced or not, not the tier's
   --look-dev <scene>        Select a look-development scene
   --day <file>              The look-dev town's day (a partial one over it), from this document
   --light-rigs <file>       The look-dev town's light rigs, from this document
@@ -1299,9 +1301,9 @@ pub(crate) struct Options {
     /// frame, as before the latch, for the probe's before. The tier's bound in slope steps stays, or
     /// the shipped tiers' (`LightLatch::STEPS`) where the tier has none.
     pub light_latch_frames: Option<u32>,
-    /// `--shadow-refit whole|split`: how a held cascade takes a new fit (M6 S1b, `ShadowSettings::refit`)
+    /// `--shadow-refit whole|split|balanced`: how a held cascade takes a new fit (M6 S1b, `ShadowSettings::refit`)
     /// instead of the tier's; `whole` draws its map again on its frame, as before, for the `cascade-refit`
-    /// probe's before.
+    /// probe's before, and `balanced` splits the foliage field's and terrain's casters too (M6 S1f).
     pub shadow_refit: Option<CascadeRefit>,
     /// `--sharpening <0..1>`: the player's sharpening instead of the `post.sharpening` cvar's.
     pub sharpening: Option<f32>,
@@ -3172,7 +3174,12 @@ impl Options {
                     options.shadow_refit = Some(match value("--shadow-refit")?.as_str() {
                         "whole" => CascadeRefit::Whole,
                         "split" => CascadeRefit::Split,
-                        other => return Err(format!("--shadow-refit expects whole or split, got {other:?}")),
+                        "balanced" => CascadeRefit::Balanced,
+                        other => {
+                            return Err(format!(
+                                "--shadow-refit expects whole, split or balanced, got {other:?}"
+                            ));
+                        }
                     });
                 }
                 "--light-latch" => {
@@ -7354,6 +7361,7 @@ mod tests {
         assert_eq!(refit(&[]), Some(CascadeRefit::Split), "the tier's");
         assert_eq!(refit(&["--shadow-refit", "whole"]), Some(CascadeRefit::Whole));
         assert_eq!(refit(&["--shadow-refit=split"]), Some(CascadeRefit::Split));
+        assert_eq!(refit(&["--shadow-refit", "balanced"]), Some(CascadeRefit::Balanced));
         assert!(parse(&["--shadow-refit", "scroll"]).is_err());
     }
 

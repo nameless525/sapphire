@@ -195,7 +195,7 @@ use crate::pipelines::{
 };
 use crate::shader_builds::Step;
 use crate::shadows::fit::CascadeFit;
-use crate::shadows::plan::FieldCasters;
+use crate::shadows::plan::{BalancedHalves, FieldCasters};
 use crate::shadows::spots::{Signature, SpotFit};
 use crate::shadows::{MAX_CASCADES, MAX_SPOT_SHADOWS};
 use crate::snow_press::PressInputs;
@@ -1078,6 +1078,32 @@ struct Listed {
     air: u16,
 }
 
+/// A balanced refit's second half's share of the field's casters (M6 S1f), kept by its first half: drawn in its
+/// second as listed, at the first half's frame's levels, plant ranges and air.
+#[derive(Clone, Debug)]
+struct RefitShare {
+    /// The refit's serial and its cascade (the shadow plan's [`BalancedHalves`]).
+    serial: u64,
+    cascade: usize,
+    /// Whether its kinds cast their canopy proxies, as the first half listed them.
+    proxies: bool,
+    /// What the second half draws, and the cells its chunks lie in, in their order: a cell among them placed again or
+    /// taken out before it turns the field ([`FieldLists::turn`]), as its ranges may then hold other plants.
+    rest: Vec<Listed>,
+    cells: Vec<[i32; 2]>,
+    /// Every chunk the new fit listed, both halves', by its cell and index there, with its level: what the map holds
+    /// once whole. By cell, since cells placed between the halves come between the others in their order.
+    all: Vec<(ChunkId, u8)>,
+    /// Every chunk's casting level at the first half, by its cell and index: one whose level changed before the
+    /// second half leaves the map stale where the new fit lists it otherwise now, as it would a map drawn whole then.
+    casts: Vec<(ChunkId, Option<u8>)>,
+    /// The first half's draws' reads (M6 G2d), which the whole map holds with the second's.
+    reads: Vec<FieldRead>,
+}
+
+/// A chunk by its cell and its index there, which order as the cells' chunks do (M6 S1f).
+type ChunkId = ([i32; 2], u32);
+
 /// A kind's chunks at a level in a view's list, drawn together: its level, its nearest chunk's
 /// distance, and its listed chunks.
 type Group = (u8, u32, Range<usize>);
@@ -1106,6 +1132,10 @@ pub(crate) struct FieldFrameInputs<'a> {
     pub push: &'a WindPush,
     /// The cascades this frame draws.
     pub cascades: [Option<CascadeFit>; MAX_CASCADES],
+    /// The halves of a balanced refit this frame draws (M6 S1f, the shadow plan's): a first half's cascade lists the
+    /// field afresh for its new fit, draws half its casters' triangles and keeps the rest for its second half, which
+    /// draws them as listed.
+    pub refit: BalancedHalves,
     /// Every cascade's fit this frame, drawn or held (M6 W28c, the shadow plan's): which kept maps a chunk's
     /// change of level reaches. `None` where the plan keeps none, which can't tell, so reaches it.
     pub kept: [Option<CascadeFit>; MAX_CASCADES],
@@ -1207,6 +1237,19 @@ struct FieldLists {
     /// Times a texture a casting kind's draws read was raised, lowered or rewritten (M6 G2d): what a
     /// spot tile's signature knows the change by, as the cascades know it by [`Self::cast_changed`].
     texture_turns: u64,
+    /// Turned whenever a balanced refit's kept share may no longer draw as listed (M6 S1f, [`FieldCasters::turn`]): a
+    /// cell it lists placed again or taken, the plants laid out again, the kinds set, or a texture a casting kind
+    /// reads changed. A new cell takes free ranges alone, and one the share doesn't list moves none of its plants.
+    turn: u64,
+    /// A balanced refit's second half's share of the field's casters, as its first half listed them (M6 S1f).
+    refit: Option<RefitShare>,
+    /// The cascade whose draws this frame are a balanced refit's second half (M6 S1f), drawn through the group that
+    /// binds its first half's wind.
+    held_cascade: Option<usize>,
+    /// This frame's first half kept a share for its second (M6 S1f), whose wind is the frame's.
+    kept_share: bool,
+    /// A first half's scratch (M6 S1f): per chunk listed for its new fit, whether the trail can move it.
+    pushable: Vec<bool>,
     /// The draws the texture coverage reads (M6 G2d): the main view's this frame, and each cascade's as
     /// the field last drew it, which a held cascade's map still holds.
     main_reads: Vec<FieldRead>,
@@ -1321,6 +1364,39 @@ struct FieldGpu {
     atlas_layout: wgpu::BindGroupLayout,
     atlases: Vec<Option<wgpu::BindGroup>>,
     atlases_stale: bool,
+    /// What a balanced refit's second half (M6 S1f) draws the field's share through, made at the first first half.
+    held: Option<HeldField>,
+}
+
+/// What a balanced refit's second half (M6 S1f) draws the field's share through: the wind as its first half had it,
+/// which the renderer copies in on that frame ([`FoliageField::wind_hold`]), the trail's uniforms at rest, which read
+/// none (the share holds no chunk the trail can move), and group 2 binding them in the wind's and the trail uniforms'
+/// places, made again with the field's.
+struct HeldField {
+    wind: wgpu::Buffer,
+    rest: wgpu::Buffer,
+    group: Option<wgpu::BindGroup>,
+}
+
+impl HeldField {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let buffer = |label, size| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let wind = buffer("foliage field held wind", size_of::<WindBuffer>() as u64);
+        let rest = buffer("foliage field trail at rest", size_of::<grass_trail::TrailUniforms>() as u64);
+        queue.write_buffer(&rest, 0, bytemuck::bytes_of(&grass_trail::TrailUniforms::default()));
+        Self { wind, rest, group: None }
+    }
+
+    fn bytes(&self) -> u64 {
+        self.wind.size() + self.rest.size()
+    }
 }
 
 /// The field's pipelines a warm-up built (M6 G2b), and the generation of the mesh pipelines they were
@@ -1384,6 +1460,11 @@ struct CullFrame<'a> {
     /// The frame's time in seconds, which a crossfade runs by.
     time: f64,
     cascades: [Option<HoldsSphere<'a>>; MAX_CASCADES],
+    /// [`FieldFrameInputs::refit`] (M6 S1f), and its first half's new fit as a test.
+    refit: BalancedHalves,
+    first: Option<HoldsSphere<'a>>,
+    /// Where the frame's trail can move a plant rooted there at all ([`GrassTrail::reach`], M6 S1f).
+    trail_reach: Option<[f32; 4]>,
     /// Every cascade's fit as its map is kept this frame, drawn or not ([`FieldFrameInputs::kept`], M6 W28c).
     kept: [Option<HoldsSphere<'a>>; MAX_CASCADES],
     /// [`FieldFrameInputs::cascade_starts`] (M6 line 51).
@@ -1522,6 +1603,11 @@ impl FieldLists {
             let kept = old.chunks.iter().filter(|chunk| Self::casts(kinds, chunk)).map(|chunk| chunk.kept);
             let casting = placed.chunks.iter_mut().filter(|chunk| Self::casts(kinds, chunk));
             casting.zip(kept).for_each(|(chunk, kept)| chunk.kept = kept);
+        }
+        // A cell placed again may give a balanced refit's kept chunks' ranges to other plants (M6 S1f); a new one
+        // takes free ranges alone.
+        if old.is_some() {
+            self.turn_if_kept(cell);
         }
         self.cells.insert(cell, placed);
         self.cells_changed = true;
@@ -1686,7 +1772,16 @@ impl FieldLists {
         }
         self.cells_changed = true;
         self.air_stale = true;
+        self.turn_if_kept(cell);
         Some(Self::cast_plants(&self.kinds, &removed).next().is_some())
+    }
+
+    /// Turns the field where a balanced refit's kept share lists chunks in cell `cell` (M6 S1f), which is placed again
+    /// or taken out: their ranges are freed, for other plants to take before the second half draws them.
+    fn turn_if_kept(&mut self, cell: [i32; 2]) {
+        if self.refit.as_ref().is_some_and(|share| share.cells.binary_search(&cell).is_ok()) {
+            self.turn += 1;
+        }
     }
 
     /// A cell's chunks of a kind that casts, with their plants: what its shadows are drawn from. Far trees (M6 W16c)
@@ -1731,11 +1826,13 @@ impl FieldLists {
             }
         }
         self.repacks += 1;
+        self.turn += 1;
     }
 
     /// Starts a frame: no draws, and the counts of what the field holds.
     fn begin(&mut self) {
         self.settle();
+        (self.held_cascade, self.kept_share) = (None, false);
         let repacks = std::mem::replace(&mut self.repacks_counted, self.repacks);
         self.draws.clear();
         self.runs.clear();
@@ -2142,10 +2239,25 @@ impl FieldLists {
         self.stats.draws = self.main.len() as u32;
         self.stats.draws_over_cap = over;
 
-        // Each cascade drawn: the kinds that cast, at the main view's level or by distance.
-        for (index, holds) in frame.cascades.iter().enumerate() {
-            let Some(holds) = holds else { continue };
+        // Each cascade drawn: the kinds that cast, at the main view's level or by distance. A balanced refit's first
+        // half (M6 S1f) lists its new fit and draws its share, its layer still holding the old fit's map; its second
+        // half, the share its first kept for it, taken here so a first half this frame keeps its own.
+        let halves = frame.refit;
+        let mut share = halves.second.and_then(|(index, serial)| {
+            self.refit.take().filter(|share| share.serial == serial && share.cascade == index)
+        });
+        let first = halves.first.map(|(index, _, serial)| (index, serial));
+        self.held_cascade = None;
+        self.kept_share = false;
+        for index in 0..MAX_CASCADES {
+            let first = first.filter(|&(at, _)| at == index);
+            let Some(holds) = frame.cascades[index].or(first.and(frame.first)) else { continue };
+            let second = share.take_if(|share| share.cascade == index && frame.cascades[index].is_some());
+            // Drawn whole, its map holds what it lists now; a first half's layer holds the old fit's map, and a
+            // second half's what its first listed.
+            let holds_now = first.is_none() && second.is_none();
             self.listed.clear();
+            self.pushable.clear();
             for (order, chunk) in self.cells.values_mut().flat_map(|cell| cell.chunks.iter_mut()).enumerate()
             {
                 let kind = &self.resolved[chunk.kind as usize];
@@ -2164,7 +2276,9 @@ impl FieldLists {
                 }
                 let Some(level) = chunk.cast else { continue };
                 // What the map holds of it now (M6 W28c), the cap's leaving it out or not.
-                chunk.kept.hold(index, level);
+                if holds_now {
+                    chunk.kept.hold(index, level);
+                }
                 self.stats.caster_chunks += 1;
                 let near = eye.clamp(min, max).distance(eye).to_bits();
                 self.listed.push(Listed {
@@ -2179,15 +2293,34 @@ impl FieldLists {
                     ground: 0,
                     air: chunk.air,
                 });
+                if first.is_some() {
+                    let reach = frame.trail_reach;
+                    let (low, high) = chunk.roots;
+                    let meets = |[x0, z0, x1, z1]: [f32; 4]| {
+                        low.x <= x1 && high.x >= x0 && low.z <= z1 && high.z >= z0
+                    };
+                    self.pushable.push(reach.is_some_and(meets));
+                }
             }
             let start = self.draws.len();
             // A canopy proxy only where the cascade's receivers lie far enough off for its hull's facets not to read
             // (M6 line 51): nearer, its shadow's edge is a hard polygon where the leaves' is dappled.
             let far = frame.cascade_starts[index] >= settings.proxy_distance as f32;
-            let view = ListView::Cascade { proxies: settings.proxies && far };
-            self.stats.caster_draws_over_cap += self.list_draws(settings.max_draws, view);
-            self.cascades[index] = start..self.draws.len();
-            Self::reads(&self.draws[self.cascades[index].clone()], true, &mut self.cascade_reads[index]);
+            let proxies = settings.proxies && far;
+            if let Some((_, serial)) = first {
+                self.list_first_half(index, serial, proxies, settings.max_draws);
+                self.cascades[index] = start..self.draws.len();
+                if let Some(share) = &mut self.refit {
+                    Self::reads(&self.draws[self.cascades[index].clone()], true, &mut share.reads);
+                }
+            } else if let Some(second) = second {
+                self.list_second_half(index, second, settings.max_draws);
+            } else {
+                let view = ListView::Cascade { proxies };
+                self.stats.caster_draws_over_cap += self.list_draws(settings.max_draws, view);
+                self.cascades[index] = start..self.draws.len();
+                Self::reads(&self.draws[self.cascades[index].clone()], true, &mut self.cascade_reads[index]);
+            }
             self.stats.caster_draws += self.cascades[index].len() as u32;
         }
 
@@ -2248,6 +2381,102 @@ impl FieldLists {
                  (logged once)"
             );
         }
+    }
+
+    /// A balanced refit's first half (M6 S1f), with [`Self::listed`] every chunk cascade `index`'s new fit lists, in
+    /// their order, and [`Self::pushable`] which of them the trail can move: draws those the trail can move (their
+    /// frame's trail is this one), then the rest in their order till half their triangles are drawn (the chunk
+    /// crossing the line with them), each chunk whole, and keeps the others for the second half as listed, with what
+    /// the map holds once whole. A listing over the cap draws all of it here, as a whole map would, and keeps none.
+    fn list_first_half(&mut self, index: usize, serial: u64, proxies: bool, cap: u32) {
+        let view = ListView::Cascade { proxies };
+        let cells = self.cells.iter();
+        let ids: Vec<ChunkId> = cells
+            .flat_map(|(&at, cell)| (0..cell.chunks.len() as u32).map(move |index| (at, index)))
+            .collect();
+        let all = self.listed.iter().map(|listed| (ids[listed.order as usize], listed.level)).collect();
+        let chunks = self.cells.values().flat_map(|cell| &cell.chunks);
+        let casts = ids.iter().zip(chunks).map(|(&id, chunk)| (id, chunk.cast)).collect();
+        let triangles: Vec<u64> = self.listed.iter().map(|listed| self.listed_triangles(listed)).collect();
+        let whole: u64 = triangles.iter().sum();
+        let pushed = triangles.iter().zip(&self.pushable).filter(|(_, pushed)| **pushed);
+        let mut drawn: u64 = pushed.map(|(triangles, _)| triangles).sum();
+        let (mut taken, mut rest) = (Vec::with_capacity(self.listed.len()), Vec::new());
+        for ((listed, &triangles), &pushed) in self.listed.iter().zip(&triangles).zip(&self.pushable) {
+            let take = pushed || drawn * 2 < whole;
+            if take && !pushed {
+                drawn += triangles;
+            }
+            if take { taken.push(*listed) } else { rest.push(*listed) }
+        }
+        // Over the cap as a whole, the cap leaves out what a whole map's would: all of it drawn here.
+        let marks = (self.draws.len(), self.blocks.len(), self.runs.len(), self.tables.len());
+        let run_tables = self.stats.run_tables;
+        let over = self.list_draws(cap, view);
+        if over == 0 && !rest.is_empty() {
+            let (draws, blocks, runs, tables) = marks;
+            self.draws.truncate(draws);
+            self.blocks.truncate(blocks);
+            self.runs.truncate(runs);
+            self.tables.truncate(tables);
+            self.stats.run_tables = run_tables;
+            self.listed = taken;
+            self.list_draws(cap, view);
+        } else {
+            rest.clear();
+            self.stats.caster_draws_over_cap += over;
+        }
+        self.kept_share = !rest.is_empty();
+        let mut cells: Vec<[i32; 2]> = rest.iter().map(|listed| ids[listed.order as usize].0).collect();
+        cells.dedup();
+        let reads = Vec::new();
+        self.refit = Some(RefitShare { serial, cascade: index, proxies, rest, cells, all, casts, reads });
+    }
+
+    /// A balanced refit's second half (M6 S1f) in cascade `index`, with [`Self::listed`] what its new fit lists now:
+    /// draws the share its first half kept, as listed. Its map then holds what the first half listed, both halves';
+    /// where a chunk's casting level changed since and the fit lists it otherwise now, the map is stale, drawn again
+    /// on its next turn, as a map drawn whole at the first half would be.
+    fn list_second_half(&mut self, index: usize, share: RefitShare, cap: u32) {
+        fn find<K: Ord + Copy, V: Copy>(list: &[(K, V)], key: K) -> Option<V> {
+            list.binary_search_by_key(&key, |&(at, _)| at).ok().map(|at| list[at].1)
+        }
+        let now: Vec<(u32, u8)> = self.listed.iter().map(|listed| (listed.order, listed.level)).collect();
+        let chunks = self.cells.iter_mut().flat_map(|(&at, cell)| {
+            cell.chunks.iter_mut().enumerate().map(move |(index, chunk)| ((at, index as u32), chunk))
+        });
+        let mut stale = false;
+        for (order, (id, chunk)) in chunks.enumerate() {
+            let held = find(&share.all, id);
+            if let Some(level) = held {
+                chunk.kept.hold(index, level);
+            }
+            let cast = find(&share.casts, id).flatten();
+            stale |= chunk.cast != cast && find(&now, order as u32) != held;
+        }
+        if stale {
+            self.cast_changed |= 1 << index;
+        }
+        self.listed.clear();
+        self.listed.extend_from_slice(&share.rest);
+        let start = self.draws.len();
+        self.stats.caster_draws_over_cap +=
+            self.list_draws(cap, ListView::Cascade { proxies: share.proxies });
+        self.cascades[index] = start..self.draws.len();
+        let reads = &mut self.cascade_reads[index];
+        Self::reads(&self.draws[self.cascades[index].clone()], true, reads);
+        reads.extend_from_slice(&share.reads);
+        self.held_cascade = Some(index);
+    }
+
+    /// About the triangles `listed`'s plants draw in a cascade: its level's foliage submeshes' a plant.
+    fn listed_triangles(&self, listed: &Listed) -> u64 {
+        let kind = &self.resolved[listed.kind as usize];
+        let level = kind.levels.get(usize::from(listed.level)).or(kind.levels.last());
+        let triangles = level.map_or(0, |submeshes| {
+            submeshes.iter().map(|submesh| u64::from(submesh.indices.1 / 3)).sum::<u64>()
+        });
+        u64::from(listed.count) * triangles.max(1)
     }
 
     /// The share of its sink a chunk's trees take at a mesh level (M6 W16d), by the chunk's nearest distance
@@ -2695,6 +2924,7 @@ impl FoliageField {
                 blocks: None,
                 block_stride,
                 group: None,
+                held: None,
                 bound: None,
                 staging: Vec::new(),
                 pipelines: Vec::new(),
@@ -2788,6 +3018,7 @@ impl FoliageField {
         if reads.filter(cut_out).any(|submesh| submesh.material.index() as u32 == material) {
             lists.cast_changed = u8::MAX;
             lists.texture_turns += 1;
+            lists.turn += 1;
         }
     }
 
@@ -2841,7 +3072,7 @@ impl FoliageField {
         let lists = &mut self.lists;
         lists.settle();
         let changed = std::mem::take(&mut lists.cast_changed);
-        let mut casters = FieldCasters { changed, ..FieldCasters::NONE };
+        let mut casters = FieldCasters { changed, turn: lists.turn, ..FieldCasters::NONE };
         if !enabled || self.gpu.pipelines.is_empty() {
             return casters;
         }
@@ -3193,6 +3424,8 @@ impl FoliageField {
         let drawn = inputs.settings.enabled && !self.gpu.pipelines.is_empty();
         let Some((camera, size)) = inputs.camera.filter(|_| drawn) else {
             let cascades = inputs.cascades.iter().enumerate().filter(|(_, fit)| fit.is_some());
+            // A balanced refit's second half draws none of the field's either (M6 S1f).
+            lists.refit = None;
             lists.forget_levels(
                 cascades.fold(0, |bits, (index, _)| bits | 1 << index),
                 inputs.settings.cast_masks,
@@ -3221,6 +3454,7 @@ impl FoliageField {
         }
         lists.follow_air(inputs.meshes, inputs.air, inputs.push);
         let tests = inputs.cascades.map(|fit| fit.map(|fit| move |sphere: &Sphere| fit.holds(sphere)));
+        let first = inputs.refit.first.map(|(_, fit, _)| move |sphere: &Sphere| fit.holds(sphere));
         let kept = inputs.kept.map(|fit| fit.map(|fit| move |sphere: &Sphere| fit.holds(sphere)));
         let (spots, lights) = (inputs.spots, inputs.lights);
         let frame = CullFrame {
@@ -3234,6 +3468,9 @@ impl FoliageField {
             cascades: std::array::from_fn(|index| {
                 tests[index].as_ref().map(|test| test as &dyn Fn(&Sphere) -> bool)
             }),
+            refit: inputs.refit,
+            first: first.as_ref().map(|test| test as &dyn Fn(&Sphere) -> bool),
+            trail_reach: self.trail.reach(),
             kept: std::array::from_fn(|index| {
                 kept[index].as_ref().map(|test| test as &dyn Fn(&Sphere) -> bool)
             }),
@@ -3313,14 +3550,20 @@ impl FoliageField {
         let uniform = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         replaced |= fit(device, &mut gpu.blocks, "foliage field draws", blocks.len() as u64, uniform);
         queue.write_buffer(gpu.blocks.as_ref().expect("fitted"), 0, blocks);
+        // A balanced refit's second half's buffers (M6 S1f), at the first first half.
+        if inputs.refit.first.is_some() && gpu.held.is_none() {
+            gpu.held = Some(HeldField::new(device, queue));
+        }
         lists.stats.resident_bytes =
-            [&gpu.plants, &gpu.runs, &gpu.blocks].into_iter().flatten().map(wgpu::Buffer::size).sum();
+            [&gpu.plants, &gpu.runs, &gpu.blocks].into_iter().flatten().map(wgpu::Buffer::size).sum::<u64>()
+                + gpu.held.as_ref().map_or(0, HeldField::bytes);
         let trail = self.trail.bindings();
         let bound = (inputs.foliage_materials, inputs.wind);
         let same = gpu.bound.as_ref().is_some_and(|(materials, wind, generation)| {
             (materials, wind) == bound && *generation == trail.generation
         });
-        if gpu.group.is_some() && same && !replaced {
+        let held_made = gpu.held.as_ref().is_none_or(|held| held.group.is_some());
+        if gpu.group.is_some() && same && !replaced && held_made {
             return;
         }
 
@@ -3334,7 +3577,7 @@ impl FoliageField {
         };
         // Made again when a buffer it binds was replaced.
         gpu.bound = Some((inputs.foliage_materials.clone(), inputs.wind.clone(), trail.generation));
-        let group = |current| {
+        let group = |wind: &wgpu::Buffer, trail: [wgpu::BindGroupEntry<'_>; 3]| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("foliage field"),
                 layout: &gpu.group_layout,
@@ -3345,7 +3588,7 @@ impl FoliageField {
                     },
                     wgpu::BindGroupEntry {
                         binding: FOLIAGE_WIND_BINDING,
-                        resource: inputs.wind.as_entire_binding(),
+                        resource: wind.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
@@ -3355,11 +3598,22 @@ impl FoliageField {
                     wgpu::BindGroupEntry { binding: 5, resource: whole(&gpu.plants) },
                 ]
                 .into_iter()
-                .chain(trail.entries(current))
+                .chain(trail)
                 .collect::<Vec<_>>(),
             })
         };
-        gpu.group = Some([group(0), group(1)]);
+        let groups = [group(inputs.wind, trail.entries(0)), group(inputs.wind, trail.entries(1))];
+        let held = gpu.held.as_ref().map(|held| group(&held.wind, trail.entries_at_rest(&held.rest)));
+        gpu.group = Some(groups);
+        if let Some(made) = &mut gpu.held {
+            made.group = held;
+        }
+    }
+
+    /// The buffer a balanced refit's second half reads the wind from (M6 S1f), where this frame's first half kept a
+    /// share for it: the renderer copies this frame's wind into it as it uploads the wind.
+    pub(crate) fn wind_hold(&self) -> Option<&wgpu::Buffer> {
+        self.gpu.held.as_ref().filter(|_| self.lists.kept_share).map(|held| &held.wind)
     }
 
     /// The field's draws in the frame's `view`, for recording.
@@ -3715,7 +3969,16 @@ impl FieldPass<'_> {
         draws: &MeshDraws<'_>,
     ) {
         let Some(groups) = self.field.gpu.group.as_ref().filter(|_| !self.draws.is_empty()) else { return };
-        let group = &groups[self.field.trail.current()];
+        // A balanced refit's second half draws its share as its first half's frame had it (M6 S1f).
+        let held = match (self.view, &self.field.gpu.held) {
+            (FieldView::Cascade(index), Some(HeldField { group: Some(group), .. }))
+                if self.field.lists.held_cascade == Some(index) =>
+            {
+                Some(group)
+            }
+            _ => None,
+        };
+        let group = held.unwrap_or(&groups[self.field.trail.current()]);
         if let Some(frame) = frame {
             pass.set_bind_group(0, frame, &[]);
         }

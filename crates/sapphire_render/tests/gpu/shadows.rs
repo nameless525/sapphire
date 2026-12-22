@@ -353,6 +353,8 @@ struct Harness {
     storm: sapphire_render::StormSky,
     /// Every packet's presentation time, in seconds.
     time: f64,
+    /// Copied into every packet (M6 S1f's swaying field): calm by default.
+    wind: sapphire_render::WindField,
 }
 
 /// How a prepared frame is lost before its passes run (M1 review RA-001).
@@ -403,6 +405,7 @@ impl Harness {
             cut: false,
             storm: sapphire_render::StormSky::default(),
             time: 0.0,
+            wind: sapphire_render::WindField::default(),
         }
     }
 
@@ -490,6 +493,7 @@ impl Harness {
         packet.post = passthrough();
         packet.storm = self.storm;
         packet.time_seconds = self.time;
+        packet.wind = self.wind;
         packet.characters.extend_from_slice(&self.characters);
         packet.lights.extend_from_slice(&self.lights);
         packet.instances.changed.append(&mut self.added);

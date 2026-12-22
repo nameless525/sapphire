@@ -51,7 +51,7 @@ fn raw([i, j]: [u32; 2]) -> u16 {
     ((metres + 16.0) / 64.0 * 65535.0).round() as u16
 }
 
-fn terrain() -> TerrainTiles {
+pub(super) fn terrain() -> TerrainTiles {
     let side = SHAPE.side();
     let mut tiles = Vec::new();
     for z in 0..SHAPE.cells[1] {

@@ -808,6 +808,13 @@ impl TrailBindings<'_> {
             texture(8, &self.views[1 - current]),
         ]
     }
+
+    /// Group 2's entries for the trail (6 to 8) with `rest`, uniforms at rest, in its uniforms' place (M6 S1f, a
+    /// balanced refit's second half): a square of no texels and no bodies, which every read takes as none.
+    pub(crate) fn entries_at_rest<'b>(&'b self, rest: &'b wgpu::Buffer) -> [wgpu::BindGroupEntry<'b>; 3] {
+        let [trail, _, previous] = self.entries(0);
+        [trail, wgpu::BindGroupEntry { binding: 7, resource: rest.as_entire_binding() }, previous]
+    }
 }
 
 impl GrassTrail {
@@ -976,6 +983,26 @@ impl GrassTrail {
     /// footprints, as [`Self::prepare`] left them.
     pub(crate) fn area(&self) -> &TrailArea {
         &self.area
+    }
+
+    /// The ground, x and z least then most, outside which this frame's trail moves no plant rooted there at all, its
+    /// flatten and its cut as well as its bend (M6 S1f, a balanced refit's split): its buffer's square grown by a cell
+    /// (`trail_read` reads none outside it), everywhere where its bodies or blasts write the push straight
+    /// (Mobile-Low's `trail_written`), or `None` where it moves none.
+    pub(crate) fn reach(&self) -> Option<[f32; 4]> {
+        let [texels, bodies, blasts, _] = self.frame.counts;
+        if texels == 0 {
+            return (bodies + blasts > 0).then_some([
+                f32::NEG_INFINITY,
+                f32::NEG_INFINITY,
+                f32::INFINITY,
+                f32::INFINITY,
+            ]);
+        }
+        let cell = self.frame.grid[0];
+        let [x, z] = [self.frame.origin[0], self.frame.origin[1]].map(|first| first as f32 * cell);
+        let side = texels as f32 * cell;
+        Some([x - cell, z - cell, x + side + cell, z + side + cell])
     }
 
     /// The last frame prepared never ran (the renderer's `settle_last_frame`): the next frame

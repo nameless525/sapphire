@@ -18,9 +18,11 @@ use sapphire_math::Frustum;
 use sapphire_rhi::wgpu;
 
 use crate::counts::PassCounts;
+use crate::shadows::BalancedHalves;
 
 use super::{
-    GpuTerrain, Pages, Quadtree, Selection, TerrainError, TerrainSettings, TerrainShape, TerrainStats,
+    GpuTerrain, PAGE_RETURN, Pages, Quadtree, Selection, TerrainError, TerrainSettings, TerrainShape,
+    TerrainStats,
 };
 
 /// The most layers a terrain has: the control map's three bits name one of eight.
@@ -296,6 +298,18 @@ pub struct TerrainFrame {
     tile_holes: Vec<Option<[u32; 4]>>,
     /// Tiles taken again by edits since the last [`Self::prepare`] ([`TerrainStats::tiles_edited`]).
     edited: u32,
+    /// Tiles taken again by edits over its life (M6 S1f): what a balanced refit's second half's patches stand on.
+    edits: u64,
+    /// The halves of a balanced refit the frame draws (M6 S1f), which [`Self::prepare_casts`] splits a first half's
+    /// quarters by and draws a second half's kept ones for.
+    pub(crate) halves: BalancedHalves,
+    /// A balanced refit's second half's share of its quarters, as its first half chose them (M6 S1f).
+    kept: Option<KeptQuarters>,
+    /// The cascade whose quarters this frame are a balanced refit's second half (M6 S1f), drawn through the group
+    /// that binds its first half's uniforms.
+    held_cast: Option<usize>,
+    /// This frame's first half kept quarters for its second (M6 S1f), whose uniforms are the frame's.
+    kept_now: bool,
     /// A view's quarters over a hole while its list is made (kept, so a frame allocates nothing).
     holed: Vec<QuarterInstance>,
     eye: [f32; 3],
@@ -333,6 +347,11 @@ impl TerrainFrame {
             holes,
             tile_holes,
             edited: 0,
+            edits: 0,
+            halves: BalancedHalves::default(),
+            kept: None,
+            held_cast: None,
+            kept_now: false,
             holed: Vec::new(),
             tiles,
             tree,
@@ -579,6 +598,7 @@ impl TerrainFrame {
         }
         self.holes = self.tile_holes.iter().flatten().copied().collect();
         self.edited += cells.len() as u32;
+        self.edits += cells.len() as u64;
         // The heights a quarter spans, which its light list was chosen over (M6 W13d), may have moved.
         self.lights.forget();
         Ok(cells)
@@ -631,6 +651,7 @@ impl TerrainFrame {
     pub fn prepare(&mut self, eye: [f32; 3], frustum: Option<&Frustum>) -> Vec<(u32, [u32; 2])> {
         let stopwatch = sapphire_time::Stopwatch::start();
         self.eye = eye;
+        (self.held_cast, self.kept_now) = (None, false);
         let uploads = self.pages.follow([eye[0], eye[2]]).to_vec();
         self.tree.select(eye, frustum, 0, &mut self.selection);
         self.instances.clear();
@@ -657,12 +678,49 @@ impl TerrainFrame {
     /// `finest`, a coarse level for a far cascade, whose texels are wider than its squares
     /// ([`Self::finest_for`]). Their quarters follow the main view's; their patches count in
     /// [`TerrainStats::cast_patches`].
+    ///
+    /// A balanced refit (M6 S1f, the frame's `halves`): a first half's cascade casts the first of its quarters, those
+    /// with no hole then those over one, half of them by count (each the same mesh), the one over half among them,
+    /// and keeps the rest; its second half casts those kept, as chosen then, through its first half's uniforms
+    /// (`TerrainDraw::draw_cast`), so they morph from the eye they were chosen from.
     pub fn prepare_casts(&mut self, cascades: &[(usize, Frustum, u32)]) {
         let stopwatch = sapphire_time::Stopwatch::start();
+        let halves = self.halves;
+        // A second half's share, taken here so a first half this frame keeps its own.
+        let mut kept = halves.second.and_then(|(index, serial)| {
+            self.kept.take().filter(|kept| kept.serial == serial && kept.cascade == index)
+        });
         for (index, frustum, finest) in cascades {
+            if let Some(kept) = kept.take_if(|kept| kept.cascade == *index) {
+                let first = self.instances.len() as u32;
+                self.instances.extend_from_slice(&kept.plain);
+                let holes = self.instances.len() as u32;
+                self.instances.extend_from_slice(&kept.holes);
+                let split = Split { plain: first..holes, holes: holes..self.instances.len() as u32 };
+                if !split.is_empty() {
+                    self.casts.push((*index, split));
+                }
+                self.held_cast = Some(*index);
+                continue;
+            }
             self.tree.select(self.eye, Some(frustum), *finest, &mut self.cast);
             let squares = self.quarter_squares();
-            let split = quarters(&self.cast, squares, &self.holes, &mut self.instances, &mut self.holed);
+            let mut split = quarters(&self.cast, squares, &self.holes, &mut self.instances, &mut self.holed);
+            if let Some((_, _, serial)) = halves.first.filter(|&(at, ..)| at == *index) {
+                let end = split.holes.end;
+                let cut = end - (end - split.plain.start) / 2;
+                let quarters = &self.instances[cut as usize..end as usize];
+                let at = split.holes.start.saturating_sub(cut).min(quarters.len() as u32) as usize;
+                let (plain, holes) = quarters.split_at(at);
+                let (plain, holes) = (plain.to_vec(), holes.to_vec());
+                self.kept_now = !plain.is_empty() || !holes.is_empty();
+                self.kept = Some(KeptQuarters { serial, cascade: *index, plain, holes });
+                self.instances.truncate(cut as usize);
+                split = Split {
+                    plain: split.plain.start..split.plain.end.min(cut),
+                    holes: split.holes.start.min(cut)..cut,
+                };
+            }
             if !split.is_empty() {
                 self.casts.push((*index, split));
             }
@@ -682,6 +740,15 @@ impl TerrainFrame {
             level += 1;
         }
         level
+    }
+
+    /// What a balanced refit's second half's patches stand on now (M6 S1f, the shadow plan's [`TerrainHold`]): the
+    /// main view's eye `eye` (x and z), how far it may move before a page they read may leave, and the edits so far.
+    ///
+    /// [`TerrainHold`]: crate::shadows::TerrainHold
+    pub(crate) fn hold(&self, eye: glam::Vec2) -> crate::shadows::TerrainHold {
+        let reach = Pages::reach(&self.tiles.shape, self.tree.settings());
+        crate::shadows::TerrainHold { eye, margin: reach * (PAGE_RETURN - 1.0), edits: self.edits }
     }
 
     /// The quarters cascade `index` casts this frame, if any.
@@ -761,6 +828,16 @@ fn texel(tile: &TerrainTile, index: usize) -> Texel {
         u16::from_le_bytes([r, g]),
         u16::from_le_bytes([b, (control >> 16) as u8]),
     ]
+}
+
+/// A balanced refit's second half's share of a cascade's quarters, kept by its first half (M6 S1f): the refit's serial
+/// and cascade (the shadow plan's [`BalancedHalves`]), and its quarters with no hole and over one.
+#[derive(Clone, Debug)]
+struct KeptQuarters {
+    serial: u64,
+    cascade: usize,
+    plain: Vec<QuarterInstance>,
+    holes: Vec<QuarterInstance>,
 }
 
 /// A view's quarters among a frame's: those with no hole, then those over one (M6 W13b), which draw through
@@ -882,6 +959,11 @@ pub(crate) const INSTANCE_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::Vert
 pub(crate) struct TerrainGpu {
     bind_group: wgpu::BindGroup,
     uniforms: wgpu::Buffer,
+    /// A balanced refit's second half's (M6 S1f): its first half's uniforms, written on that frame, and group 2
+    /// binding them in the uniforms' place; counted in [`Self::bytes`] once a refit has used them.
+    held_group: wgpu::BindGroup,
+    held_uniforms: wgpu::Buffer,
+    held_used: bool,
     pages: wgpu::Texture,
     /// The coarse map, which an edited tile writes a rectangle of (M6 W14b).
     coarse: wgpu::Texture,
@@ -1015,12 +1097,16 @@ impl TerrainGpu {
             anisotropy_clamp: layer_anisotropy(device.adapter_info().device_type),
             ..Default::default()
         });
-        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("terrain uniforms"),
-            size: size_of::<GpuTerrainDraw>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let uniforms_buffer = |label| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size_of::<GpuTerrainDraw>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let uniforms = uniforms_buffer("terrain uniforms");
+        let held_uniforms = uniforms_buffer("terrain held uniforms");
         let quarter = TerrainFrame::quarter_indices(frame.quarter_squares());
         let indices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("terrain quarter indices"),
@@ -1057,55 +1143,64 @@ impl TerrainGpu {
                 ..Default::default()
             })
         };
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("terrain"),
-            layout: group_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: UNIFORMS_BINDING, resource: uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry {
-                    binding: PAGES_BINDING,
-                    resource: wgpu::BindingResource::TextureView(&view(
-                        &pages,
-                        wgpu::TextureViewDimension::D2Array,
-                    )),
-                },
-                wgpu::BindGroupEntry {
-                    binding: COARSE_BINDING,
-                    resource: wgpu::BindingResource::TextureView(&view(
-                        &coarse_map,
-                        wgpu::TextureViewDimension::D2,
-                    )),
-                },
-                wgpu::BindGroupEntry {
-                    binding: TABLE_BINDING,
-                    resource: wgpu::BindingResource::TextureView(&view(
-                        &table,
-                        wgpu::TextureViewDimension::D2,
-                    )),
-                },
-                wgpu::BindGroupEntry {
-                    binding: ALBEDO_BINDING,
-                    resource: wgpu::BindingResource::TextureView(&view(
-                        &albedo,
-                        wgpu::TextureViewDimension::D2Array,
-                    )),
-                },
-                wgpu::BindGroupEntry {
-                    binding: NORMAL_BINDING,
-                    resource: wgpu::BindingResource::TextureView(&view(
-                        &normal,
-                        wgpu::TextureViewDimension::D2Array,
-                    )),
-                },
-                wgpu::BindGroupEntry {
-                    binding: SAMPLER_BINDING,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
+        let group = |uniforms: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("terrain"),
+                layout: group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: UNIFORMS_BINDING,
+                        resource: uniforms.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: PAGES_BINDING,
+                        resource: wgpu::BindingResource::TextureView(&view(
+                            &pages,
+                            wgpu::TextureViewDimension::D2Array,
+                        )),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: COARSE_BINDING,
+                        resource: wgpu::BindingResource::TextureView(&view(
+                            &coarse_map,
+                            wgpu::TextureViewDimension::D2,
+                        )),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: TABLE_BINDING,
+                        resource: wgpu::BindingResource::TextureView(&view(
+                            &table,
+                            wgpu::TextureViewDimension::D2,
+                        )),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: ALBEDO_BINDING,
+                        resource: wgpu::BindingResource::TextureView(&view(
+                            &albedo,
+                            wgpu::TextureViewDimension::D2Array,
+                        )),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: NORMAL_BINDING,
+                        resource: wgpu::BindingResource::TextureView(&view(
+                            &normal,
+                            wgpu::TextureViewDimension::D2Array,
+                        )),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: SAMPLER_BINDING,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                ],
+            })
+        };
+        let (bind_group, held_group) = (group(&uniforms), group(&held_uniforms));
         Ok(Self {
             bind_group,
             uniforms,
+            held_group,
+            held_uniforms,
+            held_used: false,
             pages,
             coarse: coarse_map,
             table,
@@ -1144,7 +1239,13 @@ impl TerrainGpu {
             let table = bytemuck::cast_slice(frame.table());
             write_texels(queue, &self.table, [0, 0, 0], frame.shape().cells, 4, table);
         }
-        queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&frame.uniforms()));
+        let uniforms = frame.uniforms();
+        queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        // A balanced refit's first half that kept quarters (M6 S1f): its second half draws them by these.
+        if frame.kept_now {
+            queue.write_buffer(&self.held_uniforms, 0, bytemuck::bytes_of(&uniforms));
+            self.held_used = true;
+        }
         let instances = frame.instances();
         let bytes = size_of_val(instances) as u64;
         if bytes > self.instances.size() {
@@ -1183,14 +1284,15 @@ impl TerrainGpu {
 
     /// What it holds on the GPU, in bytes ([`TerrainStats::gpu_bytes`]).
     pub(crate) fn bytes(&self) -> u64 {
-        self.fixed_bytes + self.instances.size()
+        let held = if self.held_used { self.held_uniforms.size() } else { 0 };
+        self.fixed_bytes + self.instances.size() + held
     }
 
     /// Draws the main view's quarters through the pipeline `pass` has bound, its group 2 bound here: both lists
     /// (a test's, which binds one pipeline for both).
     #[cfg(test)]
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_range(pass, self.main.plain.start..self.main.holes.end, Mesh::Triangles);
+        self.draw_range(pass, self.main.plain.start..self.main.holes.end, Mesh::Triangles, false);
     }
 
     /// Draws `split`'s two lists through `pipelines`' plain and alpha-tested variant: what it submitted.
@@ -1200,7 +1302,18 @@ impl TerrainGpu {
         pipelines: &[wgpu::RenderPipeline; 2],
         split: &Split,
     ) -> PassCounts {
-        self.draw_lists(pass, pipelines, split, Mesh::Triangles)
+        self.draw_lists(pass, pipelines, split, Mesh::Triangles, false)
+    }
+
+    /// As [`Self::draw_split`], through the group binding a balanced refit's first half's uniforms (M6 S1f): a
+    /// second half's kept quarters.
+    fn draw_split_held(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipelines: &[wgpu::RenderPipeline; 2],
+        split: &Split,
+    ) -> PassCounts {
+        self.draw_lists(pass, pipelines, split, Mesh::Triangles, true)
     }
 
     /// As [`Self::draw_split`], each quarter's edges as line lists through line-list `pipelines` (M6 W13c, the
@@ -1211,7 +1324,7 @@ impl TerrainGpu {
         pipelines: &[wgpu::RenderPipeline; 2],
         split: &Split,
     ) -> PassCounts {
-        self.draw_lists(pass, pipelines, split, Mesh::Edges)
+        self.draw_lists(pass, pipelines, split, Mesh::Edges, false)
     }
 
     fn draw_lists(
@@ -1220,12 +1333,13 @@ impl TerrainGpu {
         pipelines: &[wgpu::RenderPipeline; 2],
         split: &Split,
         mesh: Mesh,
+        held: bool,
     ) -> PassCounts {
         let mut counts = PassCounts::default();
         for (variant, range) in split.lists() {
             if !range.is_empty() {
                 pass.set_pipeline(&pipelines[variant]);
-                self.draw_range(pass, range.clone(), mesh);
+                self.draw_range(pass, range.clone(), mesh, held);
                 counts = counts.plus(&self.range_counts(range, mesh));
             }
         }
@@ -1233,8 +1347,8 @@ impl TerrainGpu {
     }
 
     /// Draws the quarters `range` of the buffer as `mesh` through the pipeline `pass` has bound, its group 2 bound
-    /// here.
-    fn draw_range(&self, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>, mesh: Mesh) {
+    /// here: the held one (M6 S1f) where `held`.
+    fn draw_range(&self, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>, mesh: Mesh, held: bool) {
         if range.is_empty() {
             return;
         }
@@ -1242,7 +1356,7 @@ impl TerrainGpu {
             Mesh::Triangles => (&self.indices, self.index_count),
             Mesh::Edges => (&self.edges, self.edge_count),
         };
-        pass.set_bind_group(2, &self.bind_group, &[]);
+        pass.set_bind_group(2, if held { &self.held_group } else { &self.bind_group }, &[]);
         pass.set_vertex_buffer(0, self.instances.slice(..));
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..count, 0, range);
@@ -1431,6 +1545,10 @@ impl TerrainDraw {
         let (Some(caster), Some(split)) = (&self.pipelines.caster, self.frame.cast_range(index)) else {
             return PassCounts::default();
         };
+        // A balanced refit's second half's quarters (M6 S1f), morphing as its first half's frame had them.
+        if self.frame.held_cast == Some(index) {
+            return self.gpu.draw_split_held(pass, caster, &split);
+        }
         self.gpu.draw_split(pass, caster, &split)
     }
 

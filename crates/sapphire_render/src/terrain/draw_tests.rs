@@ -933,6 +933,66 @@ fn a_cascade_casts_its_own_patches_after_the_main_views_from_the_same_eye() {
     assert!(frame.cast_range(0).is_none() && frame.instances().len() as u32 == main);
 }
 
+/// M6 S1f: a balanced refit's first half casts the first half of its cascade's quarters by count and keeps the rest,
+/// which its second half casts as chosen then, from an eye moved since (through its first half's uniforms, which the
+/// shadow GPU test reads); the two cast the quarters a whole draw at the first half does, each once. A second half whose serial isn't the kept one's
+/// casts its cascade whole, as chosen now.
+#[test]
+fn a_balanced_refits_halves_share_a_cascades_quarters() {
+    use crate::shadows::BalancedHalves;
+    use crate::shadows::fit::{CascadeFit, LightSpace};
+    let view = look_to_mat4(Vec3::Y * 400.0, Vec3::NEG_Y, Vec3::NEG_Z);
+    let projection = directx::orthographic(-200.0, 200.0, -200.0, 200.0, 800.0, 1.0);
+    let cascade = sapphire_math::Frustum::from_view_proj(&(projection * view));
+    let sphere = crate::bounds::Sphere { center: Vec3::ZERO, radius: 200.0 };
+    let fit = CascadeFit::new(LightSpace::new(Vec3::Y), sphere, 1024);
+    let quarters = |frame: &TerrainFrame, index: usize| -> Vec<QuarterInstance> {
+        frame.cast_range(index).map_or(Vec::new(), |split| {
+            let lists = [split.plain, split.holes].into_iter();
+            lists
+                .flat_map(|range| frame.instances()[range.start as usize..range.end as usize].to_vec())
+                .collect()
+        })
+    };
+    let (eye, moved) = ([0.0, 20.0, 0.0], [30.0, 20.0, 10.0]);
+    let fresh = frame;
+    // A whole draw at the first half's eye.
+    let mut whole = fresh();
+    whole.prepare(eye, None);
+    whole.prepare_casts(&[(1, cascade, 0)]);
+    let all = quarters(&whole, 1);
+    assert!(all.len() > 8, "{} quarters", all.len());
+
+    let mut halves = fresh();
+    halves.halves = BalancedHalves { first: Some((1, fit, 7)), second: None };
+    halves.prepare(eye, None);
+    halves.prepare_casts(&[(1, cascade, 0)]);
+    let first = quarters(&halves, 1);
+    assert_eq!(first.len(), all.len().div_ceil(2), "the first half of them by count");
+    assert_eq!(first[..], all[..first.len()]);
+    // The second half, the eye moved: the rest as chosen at the first half, drawn through its uniforms.
+    halves.halves = BalancedHalves { first: None, second: Some((1, 7)) };
+    halves.prepare(moved, None);
+    halves.prepare_casts(&[(1, cascade, 0)]);
+    let second = quarters(&halves, 1);
+    assert_eq!([first, second].concat(), all, "each quarter once, as the whole draw chose it");
+    // Drawn whole at the moved eye, the quarters differ: the second half's are its first half's.
+    let mut now = fresh();
+    now.prepare(moved, None);
+    now.prepare_casts(&[(1, cascade, 0)]);
+    assert_ne!(quarters(&now, 1), all);
+
+    // A second half under another serial casts its cascade whole, as chosen now.
+    let mut stray = fresh();
+    stray.halves = BalancedHalves { first: Some((1, fit, 7)), second: None };
+    stray.prepare(eye, None);
+    stray.prepare_casts(&[(1, cascade, 0)]);
+    stray.halves = BalancedHalves { first: None, second: Some((1, 8)) };
+    stray.prepare(moved, None);
+    stray.prepare_casts(&[(1, cascade, 0)]);
+    assert_eq!(quarters(&stray, 1), quarters(&now, 1));
+}
+
 #[test]
 fn a_software_rasterizer_filters_the_layers_without_anisotropy() {
     use super::draw::layer_anisotropy;

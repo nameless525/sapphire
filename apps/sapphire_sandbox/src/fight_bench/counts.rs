@@ -197,6 +197,9 @@ pub(crate) struct Counted {
     /// Halves of held cascades' refits drawn this frame (M6 S1b, `ShadowStats::refit_halves`): 0 where every refit
     /// draws whole.
     pub cascade_refit_halves: u32,
+    /// Bit `i`: cascade `i` drew its refit's first half this frame, and its second (M6 S1f, `ShadowStats::refit_masks`):
+    /// which cascades' triangles each half's row sums.
+    pub cascade_refit_masks: [u8; 2],
     /// The cascades the foliage field's chunks left stale this frame by changing their casting level (M6 W28c,
     /// `ShadowStats::field_restaled`): those whose kept maps the change reaches, or every one with
     /// `--field-cast-masks off`.
@@ -785,6 +788,7 @@ impl Counted {
             cascades_drawn: render.shadows.cascades_drawn,
             cached_cascades_redrawn: render.shadows.cached_redrawn,
             cascade_refit_halves: render.shadows.refit_halves,
+            cascade_refit_masks: render.shadows.refit_masks,
             field_cascades_restaled: render.shadows.field_restaled,
             moving_shadow_casters: render.shadows.moving_casters,
             cascade_bounds: render.shadows.cascade_bounds,
@@ -1077,6 +1081,13 @@ const fn row(group: &'static str, name: &'static str, read: fn(&Counted) -> u64)
     CountRow { group, name, read, budget: Budget::Tiers([None; 4]) }
 }
 
+/// The triangles the cascades drawing a refit's first half (`half` 0) or its second (1) drew this frame (M6 S1f).
+fn refit_half_triangles(c: &Counted, half: usize) -> u64 {
+    let mask = c.cascade_refit_masks[half];
+    let drawing = c.passes.cascades.iter().enumerate().filter(|(index, _)| mask & (1 << index) != 0);
+    drawing.map(|(_, cascade)| cascade.triangles).sum()
+}
+
 /// The count rows' groups, in their order.
 const FRAME: &str = "the frame";
 const PASSES: &str = "passes";
@@ -1148,7 +1159,7 @@ const GROUPS: [&str; 26] = [
 /// zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's
 /// terrain's (M6 W13a) with its light lists (M6 W13d), the fog's volumes (M6 V2), eye adaptation's (M6 V4), the
 /// footprints (M6 V7), the glare's (M6 V15) and froxel fog's (M6 V14a).
-pub(crate) static COUNT_ROWS: [CountRow; 437] = [
+pub(crate) static COUNT_ROWS: [CountRow; 439] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1186,6 +1197,10 @@ pub(crate) static COUNT_ROWS: [CountRow; 437] = [
     // A held cascade's refit over two frames (M6 S1b): each half drawn counts one; the `cascade-refit` probe reads
     // it beside `cascade 2 draws` and `cascade 3 draws`.
     row(PASSES, "cascade refit halves", |c| u64::from(c.cascade_refit_halves)),
+    // Each half's triangles (M6 S1f): the instances', the foliage field's and terrain's in the cascade drawing it, which
+    // `--shadow-refit balanced` holds within 60/40 of each other and `split` leaves the second about the whole map.
+    row(PASSES, "refit first half triangles", |c| refit_half_triangles(c, 0)),
+    row(PASSES, "refit second half triangles", |c| refit_half_triangles(c, 1)),
     // The cascades a field chunk's change of casting level left stale (M6 W28c): only those whose kept maps it
     // reaches, or every one with `--field-cast-masks off`; the `nature-field-cast-masks` probes read it beside
     // `cached cascades redrawn`.

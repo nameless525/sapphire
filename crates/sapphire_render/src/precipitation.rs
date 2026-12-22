@@ -50,6 +50,19 @@
 //! depth test hides each quad by its own depth. [`PrecipitationSettings::fused_sheets`] off (the `precip-sheets`
 //! probe's arm, `--precipitation-sheets quads`) draws the quads after the resolve too, as before Y5c.
 //!
+//! **The streaks from a table (M6 Y5e).** Rain's and hail's far sheets draw streaks: each column around a sheet's
+//! ring is a dashed line set across and along by two draws from its key, a hash of the kind's seed, the sheet and the
+//! column, which every pixel of every sheet hashed again for each of the two carries, four hashes each. Nothing but
+//! the kind's seed, which never changes, moves them, so each streaking kind keeps the two hashes its columns' draws
+//! take their 24 bits from in a table of its own (the first three sheets' first 512 columns, `STREAK_SHEETS` and
+//! `STREAK_COLUMNS`, 12 KiB, a uniform at binding 13 the draw selects by a dynamic offset a kind), written once as the
+//! draw is made: a pixel reads its column's pair in place of the four hashes, integers the CPU hashes alike, and makes
+//! them draws as it made the hash's, so its bits are the hash's (a table of the draws themselves moved Metal's
+//! streaks by an ulp). It hashes past the table (a fourth sheet and on, which no tier draws, or a column past its
+//! stride). [`PrecipitationSettings::sheet_streaks`] picks it through the pipeline constant
+//! `PRECIPITATION_SHEET_TABLE`, every tier's; [`SheetStreaks::Hash`] (the probes' arm, `--sheet-streaks hash`) hashes
+//! as before.
+//!
 //! How much a tier draws is `tiers.ron`'s ([`PrecipitationSettings`]): drops a layer at its full density
 //! (8,000, 6,000, 3,000 and 1,200, Mobile-Low without splashes or hops), of which a layer draws its density's
 //! share; far sheets a layer (3, 3, 2 and 1); and whether drops curl (all but Mobile-Low). The
@@ -126,6 +139,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};
+use sapphire_look::vfx::stateless::particles_hash;
 use sapphire_look::{Precipitation as Layer, PrecipitationKind};
 use sapphire_rhi::wgpu;
 use serde::{Deserialize, Serialize};
@@ -154,6 +168,9 @@ const SPLASHES_CONSTANT: &str = "PRECIPITATION_SPLASHES";
 /// The pipeline constant that ends drops at the water's surface (M6 H6b): set where its pipelines take the water's
 /// fog ([`crate::fog::override_constant::UNDER_WATER`]), which a load that declares water or a sea builds them with.
 pub(crate) const WATER_CONSTANT: &str = "PRECIPITATION_WATER";
+/// The pipeline constant that reads the far sheets' streaks from their kind's table (M6 Y5e, the tier's
+/// [`PrecipitationSettings::sheet_streaks`]).
+const SHEET_TABLE_CONSTANT: &str = "PRECIPITATION_SHEET_TABLE";
 
 /// The most layers a frame draws: the weather frame's (`WeatherFrame::precipitation`).
 pub const MAX_LAYERS: usize = 3;
@@ -200,6 +217,65 @@ const SHEET_GROUP: u32 = 3;
 /// The density from which a layer's far sheets fade in (M6 Y5): a drizzle draws none, a storm all of theirs.
 const SHEETS_FROM: f32 = 0.25;
 
+/// The far sheets whose streaks a kind's table holds (M6 Y5e, WGSL `PRECIPITATION_STREAK_SHEETS`): the most a tier
+/// draws. A layer's sheets past them hash their columns as before.
+const STREAK_SHEETS: u32 = 3;
+
+/// The columns a sheet's streaks hold in the table, its stride (M6 Y5e, WGSL `PRECIPITATION_STREAK_COLUMNS`): more
+/// than any of the first three sheets rounds its ring to at any count of sheets (the farthest of three, 115 m off,
+/// 481), so the table holds every column they draw. A column past it hashes, so a count the GPU's `pow` rounds one
+/// higher reads no wrong entry.
+const STREAK_COLUMNS: u32 = 512;
+
+/// A kind's streak table's vectors, two columns' words each (WGSL `PrecipitationStreaks::words`).
+const STREAK_WORDS: usize = (STREAK_SHEETS * STREAK_COLUMNS / 2) as usize;
+
+/// A kind's streak table as `precipitation.wgsl` reads it (M6 Y5e, WGSL `PrecipitationStreaks`): 12 KiB, inside the
+/// phones' 16 KiB uniform binding.
+type StreakTable = [[u32; 4]; STREAK_WORDS];
+
+/// The bytes a kind's streak table takes among the draw's, a multiple of the dynamic offsets' 256.
+pub(crate) const STREAK_TABLE_BYTES: u64 = size_of::<StreakTable>() as u64;
+const _: () = assert!(STREAK_TABLE_BYTES.is_multiple_of(256));
+
+/// The kinds whose far sheets draw streaks (`precipitation.wgsl`'s `precipitation_sheet_cover_at`), each with a streak
+/// table, in the tables' order (M6 Y5e); snow's and dust's draw billows and read none.
+const STREAKING: [PrecipitationKind; 2] = [PrecipitationKind::Rain, PrecipitationKind::Hail];
+
+/// Where `kind`'s streak table lies among the draw's (M6 Y5e): its place in [`STREAKING`], none for a kind whose
+/// sheets draw billows.
+const fn streak_table(kind: PrecipitationKind) -> Option<u64> {
+    match kind {
+        PrecipitationKind::Rain => Some(0),
+        PrecipitationKind::Hail => Some(1),
+        PrecipitationKind::Snow | PrecipitationKind::Dust => None,
+    }
+}
+
+/// The streak table of the kind whose seed is `seed` (M6 Y5e): for each of the first [`STREAK_SHEETS`] sheets and each
+/// of [`STREAK_COLUMNS`] columns, the words of the two draws `precipitation_sheet_draws` hashes from the column's key,
+/// the hashes `particles_unit(key, 0)` and `particles_unit(key, 1)` take their 24 bits from (integers, so the GPU's to
+/// the bit), entry `sheet × STREAK_COLUMNS + column`, two entries a vector (the even one's in x and y). The shader
+/// makes them draws as it makes the hash's.
+fn streak_words(seed: u32) -> Vec<[u32; 4]> {
+    let mut words = vec![[0; 4]; STREAK_WORDS];
+    for sheet in 0..STREAK_SHEETS {
+        for column in 0..STREAK_COLUMNS {
+            let entry = (sheet * STREAK_COLUMNS + column) as usize;
+            let key = particles_hash(seed ^ particles_hash(column ^ (sheet << 24)));
+            let pair = 2 * (entry % 2);
+            words[entry / 2][pair] = draw_word(key, 0);
+            words[entry / 2][pair + 1] = draw_word(key, 1);
+        }
+    }
+    words
+}
+
+/// The hash draw `draw` of the numbers `key` takes its 24 bits from (`particles_unit`'s): its word.
+fn draw_word(key: u32, draw: u32) -> u32 {
+    particles_hash(key.wrapping_add(draw.wrapping_mul(0x9E37_79B9)))
+}
+
 /// Which kinds the draw draws and how (M6 Y5): the `storm-precipitation` probe's arm, `--precipitation-kinds`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::render"]
@@ -210,6 +286,18 @@ pub enum PrecipitationKinds {
     /// W6's draw (with M6 Z3's fixes): rain and snow alone, no far sheets and no curl, Y5's code compiled out. The
     /// golden scenes from before Y5 pin it.
     RainSnow,
+}
+
+/// Where a far sheet's streaks take their columns' draws (M6 Y5e, the module's "The streaks from a table"): the
+/// `--sheet-streaks` arm.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+pub enum SheetStreaks {
+    /// From the kind's table where it holds them, the hash's bits exactly: every tier's.
+    #[default]
+    Table,
+    /// Hashed at every pixel, as before M6 Y5e: the probes' arm.
+    Hash,
 }
 
 /// A layer's uniform's stride: what a dynamic offset steps by.
@@ -244,6 +332,10 @@ pub struct PrecipitationSettings {
     /// draw"): on every tier, off only for the `precip-sheets` probe's arm (`--precipitation-sheets quads`), which
     /// draws each sheet as a quad of its own as before Y5c. In the main pass they are always quads.
     pub fused_sheets: bool,
+    /// Where the far sheets' streaks take their columns' draws (M6 Y5e): from the kind's table on every tier, the
+    /// hash's bits exactly; hashed for the probes' arm (`--sheet-streaks hash`). The pipeline constant
+    /// `PRECIPITATION_SHEET_TABLE`.
+    pub sheet_streaks: SheetStreaks,
 }
 
 impl Default for PrecipitationSettings {
@@ -257,6 +349,7 @@ impl Default for PrecipitationSettings {
             kinds: PrecipitationKinds::All,
             water: true,
             fused_sheets: true,
+            sheet_streaks: SheetStreaks::Table,
         }
     }
 }
@@ -299,8 +392,8 @@ impl PrecipitationSettings {
     }
 
     /// The pipeline's constants beyond where it draws: the tier's splashes, alone under `RainSnow`, so its pipeline
-    /// is W6's, and otherwise with Y5's kinds and sheets, the tier's curl and the GPU's wind volumes. A tier's
-    /// difference is one of these, never the uniform (M6 Z3, pillar 15).
+    /// is W6's, and otherwise with Y5's kinds and sheets, the tier's curl, the GPU's wind volumes and where the sheets'
+    /// streaks take their draws (M6 Y5e). A tier's difference is one of these, never the uniform (M6 Z3, pillar 15).
     fn constants(&self, wind: &WindSettings) -> Vec<(&'static str, f64)> {
         let splashes = (SPLASHES_CONSTANT, f64::from(u8::from(self.splashes)));
         match self.kinds {
@@ -310,6 +403,7 @@ impl PrecipitationSettings {
                 (STORM_CONSTANT, 1.0),
                 (CURL_CONSTANT, f64::from(u8::from(self.curl))),
                 wind.constant(),
+                (SHEET_TABLE_CONSTANT, f64::from(u8::from(self.sheet_streaks == SheetStreaks::Table))),
             ],
         }
     }
@@ -548,6 +642,12 @@ impl KindLook {
             PrecipitationKind::Dust => Self::DUST,
         }
     }
+
+    /// Its draws' seed: its kind's own, never its place in the frame's list (M6 Z3), so it never changes, nor does its
+    /// streak table (M6 Y5e).
+    const fn seed(&self) -> u32 {
+        0x9E37_79B9_u32.wrapping_mul(self.kind + 1)
+    }
 }
 
 /// How long a splash lasts, seconds past the occluder's top.
@@ -586,7 +686,7 @@ impl GpuLayer {
             // A seed of its own a kind, never its place in the frame's list (M6 Z3): a change of kinds ending, or
             // turned back, reorders the list, and moves no drop. Two layers are never of one kind
             // (`WeatherDocument::frame_of` merges them), so two kinds never fall as one.
-            counts: [look.kind, drops, 0, 0x9E37_79B9_u32.wrapping_mul(look.kind + 1)],
+            counts: [look.kind, drops, 0, look.seed()],
             motion: [fall, look.drift, look.half_width * size, look.streak],
             shape: [
                 look.half_box[0],
@@ -712,6 +812,8 @@ pub(crate) struct PrecipitationDraw {
     /// What its pipeline is built for, kept for a rebuild.
     key: PipelineKey,
     uniforms: wgpu::Buffer,
+    /// Each streaking kind's streak table, in [`STREAKING`]'s order (M6 Y5e), written as it is made and never again.
+    streaks: wgpu::Buffer,
     /// The frame's draws: each layer's offsets into the uniforms, its drops and its far sheets.
     draws: Vec<LayerDraw>,
     /// Each kind's far sheets' phases, summed from frame to frame (M6 Y5), by its kind (M6 Z3).
@@ -768,6 +870,8 @@ pub(crate) struct PrecipitationLookups {
 struct LayerDraw {
     offset: u32,
     drops_offset: u32,
+    /// Its kind's streak table's offset into the tables (M6 Y5e): 0 for a kind whose sheets read none.
+    streaks: u32,
     drops: u32,
     sheets: u32,
     /// Of its drops, those that end at the water's surface ([`drops_at_water`], M6 H6b).
@@ -858,6 +962,11 @@ impl PrecipitationDraw {
         let mut entries = vec![
             uniform(8, size_of::<GpuLayer>() as u64, true),
             uniform(9, size_of::<crate::wind::WindBuffer>() as u64, false),
+            // The far sheets' streak table of the layer's kind (M6 Y5e), which only fragments read.
+            wgpu::BindGroupLayoutEntry {
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ..uniform(13, STREAK_TABLE_BYTES, true)
+            },
             wgpu::BindGroupLayoutEntry {
                 binding: 10,
                 // The drops' in the vertex stage, the far sheets' in the fragment stage (M6 Y5).
@@ -910,6 +1019,15 @@ impl PrecipitationDraw {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // A kind's seed never changes, so neither does its table: written once, here.
+        let tables: Vec<[u32; 4]> =
+            STREAKING.iter().flat_map(|&kind| streak_words(KindLook::of(kind).seed())).collect();
+        let streaks = crate::buffer::filled(
+            device,
+            Some("precipitation streaks"),
+            bytemuck::cast_slice(&tables),
+            wgpu::BufferUsages::UNIFORM,
+        );
         Self {
             device: device.clone(),
             builds: builds.clone(),
@@ -919,6 +1037,7 @@ impl PrecipitationDraw {
             lookups: None,
             key,
             uniforms,
+            streaks,
             draws: Vec::with_capacity(MAX_LAYERS),
             phases: [SheetPhase::default(); KIND_COUNT],
             bound: Mutex::new(None),
@@ -950,7 +1069,8 @@ impl PrecipitationDraw {
             } else {
                 offset
             };
-            self.draws.push(LayerDraw { offset, drops_offset, drops, sheets, at_water });
+            let streaks = streak_table(layer.kind).map_or(0, |table| (table * STREAK_TABLE_BYTES) as u32);
+            self.draws.push(LayerDraw { offset, drops_offset, streaks, drops, sheets, at_water });
         }
     }
 
@@ -1129,9 +1249,9 @@ impl PrecipitationDraw {
         }
     }
 
-    /// The group its draws read: the layers, the wind, the shelter and, after the resolve, the scene prepass's
-    /// `depth`. Kept from the frame before while those are the same resources, and made again when one changes
-    /// (a new shelter texture, the depth's view as the transient pool hands it out).
+    /// The group its draws read: the layers, the streak tables (M6 Y5e), the wind, the shelter and, after the
+    /// resolve, the scene prepass's `depth`. Kept from the frame before while those are the same resources, and made
+    /// again when one changes (a new shelter texture, the depth's view as the transient pool hands it out).
     fn bind(&self, inputs: &DrawInputs<'_>, depth: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
         let mut bound = self.bound.lock().unwrap_or_else(PoisonError::into_inner);
         let same = |key: &BindKey| {
@@ -1148,9 +1268,15 @@ impl PrecipitationDraw {
             offset: 0,
             size: wgpu::BufferSize::new(size_of::<GpuLayer>() as u64),
         };
+        let streaks = wgpu::BufferBinding {
+            buffer: &self.streaks,
+            offset: 0,
+            size: wgpu::BufferSize::new(STREAK_TABLE_BYTES),
+        };
         let entries = [
             wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Buffer(layer) },
             wgpu::BindGroupEntry { binding: 9, resource: inputs.wind.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::Buffer(streaks) },
             wgpu::BindGroupEntry {
                 binding: 10,
                 resource: wgpu::BindingResource::TextureView(inputs.shelter),
@@ -1164,7 +1290,7 @@ impl PrecipitationDraw {
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(PASS),
             layout: &self.layout,
-            entries: &entries[..if depth.is_some() { 5 } else { 4 }],
+            entries: &entries[..if depth.is_some() { 6 } else { 5 }],
         });
         let key = BindKey {
             wind: inputs.wind.clone(),
@@ -1194,13 +1320,13 @@ impl PrecipitationDraw {
             }
             for draw in layered {
                 let groups = draw.sheets.div_ceil(SHEET_GROUP);
-                pass.set_bind_group(2, group, &[draw.offset]);
+                pass.set_bind_group(2, group, &[draw.offset, draw.streaks]);
                 pass.draw(0..4, 0..groups);
                 counts = counts.plus(&PassCounts::call(groups, 2));
             }
             pass.set_pipeline(&pipelines.drops);
             for draw in &self.draws {
-                pass.set_bind_group(2, group, &[draw.drops_offset]);
+                pass.set_bind_group(2, group, &[draw.drops_offset, draw.streaks]);
                 pass.draw(0..4, 0..draw.drops);
                 counts = counts.plus(&PassCounts::call(draw.drops, 2));
             }
@@ -1210,17 +1336,17 @@ impl PrecipitationDraw {
         // One layer draws in one call, as Y5's did: its sheets are its first instances, so they already lie under
         // its drops, and a steady rain's frame keeps its draw count.
         if let [draw] = self.draws.as_slice() {
-            pass.set_bind_group(2, group, &[draw.offset]);
+            pass.set_bind_group(2, group, &[draw.offset, draw.streaks]);
             pass.draw(0..4, 0..draw.sheets + draw.drops);
             return PassCounts::call(draw.sheets + draw.drops, 2);
         }
         for draw in self.draws.iter().filter(|draw| draw.sheets > 0) {
-            pass.set_bind_group(2, group, &[draw.offset]);
+            pass.set_bind_group(2, group, &[draw.offset, draw.streaks]);
             pass.draw(0..4, 0..draw.sheets);
             counts = counts.plus(&PassCounts::call(draw.sheets, 2));
         }
         for draw in &self.draws {
-            pass.set_bind_group(2, group, &[draw.drops_offset]);
+            pass.set_bind_group(2, group, &[draw.drops_offset, draw.streaks]);
             pass.draw(0..4, 0..draw.drops);
             counts = counts.plus(&PassCounts::call(draw.drops, 2));
         }
@@ -1570,6 +1696,8 @@ fn build_pipeline(
 
 #[cfg(test)]
 mod tests {
+    use sapphire_look::vfx::stateless::particles_unit;
+
     use super::*;
 
     fn layer(kind: PrecipitationKind, density: f32) -> Layer {
@@ -1640,11 +1768,19 @@ mod tests {
                 ("PRECIPITATION_SPLASHES", 1.0),
                 ("PRECIPITATION_STORM", 1.0),
                 ("PRECIP_CURL", 1.0),
-                ("WIND_VOLUMES", 4.0)
+                ("WIND_VOLUMES", 4.0),
+                ("PRECIPITATION_SHEET_TABLE", 1.0)
             ]
         );
         let flat = PrecipitationSettings { curl: false, ..settings };
         assert_eq!(flat.constants(&wind)[2], ("PRECIP_CURL", 0.0));
+        // M6 Y5e: the sheets' streaks from their kind's table on every tier, hashed for the probes' arm alone.
+        for tier in crate::quality::TierTable::shipped().tiers() {
+            let streaks = tier.render_settings().precipitation.sheet_streaks;
+            assert_eq!(streaks, SheetStreaks::Table, "{:?}", tier.id);
+        }
+        let hashed = PrecipitationSettings { sheet_streaks: SheetStreaks::Hash, ..settings };
+        assert_eq!(hashed.constants(&wind)[4], ("PRECIPITATION_SHEET_TABLE", 0.0));
     }
 
     /// M6 Y5: hail hops once, a short hop off what it lands on (its speed off it a share of its fall); no other
@@ -2028,5 +2164,160 @@ mod tests {
         }
         let thin = GpuLayer::new(&layer(PrecipitationKind::Dust, 0.0), &KindLook::DUST, (1, 0), [0.0; 4]);
         assert!(thin.shape[3] < 0.2 * KindLook::DUST.opacity && thin.storm[2] == 0.0);
+    }
+
+    /// M6 Y5e: a kind's streak table holds each column's two draws' words as `precipitation.wgsl` hashes them, whose
+    /// 24 bits over 2^24 are the draws, for every column the table's sheets draw at any count of sheets a tier may
+    /// draw, laid out as the shader reads it.
+    #[test]
+    fn a_kinds_streak_table_holds_its_columns_draws_as_the_shader_reads_them() {
+        let source = shaders::ShaderFile::Precipitation.compiled_in();
+        for declared in [
+            format!("const PRECIPITATION_STREAK_SHEETS: u32 = {STREAK_SHEETS}u;"),
+            format!("const PRECIPITATION_STREAK_COLUMNS: u32 = {STREAK_COLUMNS}u;"),
+            format!("words: array<vec4<u32>, {STREAK_WORDS}>,"),
+        ] {
+            assert!(source.contains(&declared), "{declared}");
+        }
+        assert_eq!(STREAK_TABLE_BYTES, 12_288, "inside the phones' 16 KiB uniform binding");
+        let tiers = crate::quality::TierTable::shipped();
+        let most = tiers.tiers().iter().map(|tier| tier.render_settings().precipitation.far_sheets).max();
+        assert_eq!(most, Some(STREAK_SHEETS), "the most a tier draws, each in the table");
+        // Every column the table's sheets round their rings to (`precipitation_sheet_streaks`), at every count of
+        // sheets, with one to spare for the GPU's `pow` rounding one higher.
+        for count in 1..=MAX_FAR_SHEETS {
+            for sheet in 0..count.min(STREAK_SHEETS) {
+                let share = (f64::from(sheet) + 0.5) / f64::from(count);
+                let distance = 30.0 * 5.0_f64.powf(share);
+                let columns = (std::f64::consts::TAU * distance / 1.5).round();
+                assert!(
+                    columns < f64::from(STREAK_COLUMNS),
+                    "{count} sheets, sheet {sheet}: {columns} columns"
+                );
+            }
+        }
+        for kind in STREAKING {
+            let seed = KindLook::of(kind).seed();
+            let words = streak_words(seed);
+            assert_eq!(words.len(), STREAK_WORDS);
+            for (sheet, column) in [(0, 0), (0, 1), (1, 280), (1, 419), (2, 480), (2, STREAK_COLUMNS - 1)] {
+                let entry = (sheet * STREAK_COLUMNS + column) as usize;
+                let key = particles_hash(seed ^ particles_hash(column ^ (sheet << 24)));
+                let pair = &words[entry / 2][2 * (entry % 2)..][..2];
+                let draws = pair.iter().map(|&word| (word >> 8) as f32 * (1.0 / 16_777_216.0));
+                let what = format!("{kind:?}, {sheet}, {column}");
+                assert_eq!(
+                    draws.collect::<Vec<_>>(),
+                    [particles_unit(key, 0), particles_unit(key, 1)],
+                    "{what}"
+                );
+            }
+            assert_eq!(
+                GpuLayer::new(&layer(kind, 1.0), &KindLook::of(kind), (1, 3), [0.0; 4]).counts[3],
+                seed
+            );
+        }
+        let [rain, hail] = STREAKING.map(|kind| streak_words(KindLook::of(kind).seed()));
+        assert_ne!(rain, hail, "each kind its own");
+        assert_eq!(
+            KINDS.map(streak_table),
+            [Some(0), None, Some(1), None],
+            "rain's and hail's, by their places"
+        );
+    }
+
+    /// M6 Y5e: the streak table reads the hash bit for bit on the GPU: `precipitation.wgsl`'s own
+    /// `precipitation_sheet_streaks` and `precipitation_sheet_draws`, compiled reading the table (over it in a uniform
+    /// as the draw binds it) and hashing, give the same bits for rain's and hail's seeds at every column of every sheet
+    /// of every count of sheets from 1 to 8, at its middle and on its edge, and past the table (the sheets past its
+    /// third, and a ring wider than its columns), and each column's draws are the CPU's `particles_unit`.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_streak_table_reads_the_hashed_streaks_bit_for_bit() {
+        let source = shaders::ShaderFile::Precipitation.compiled_in();
+        let start = source.find("// A far sheet's streaks at `turns`").expect("the streaks");
+        let end = source.find("// The streak table's pair").expect("the table's read");
+        let declared = |name: &str| {
+            let head = format!("const {name}:");
+            source.lines().find(|line| line.starts_with(&head)).unwrap_or_else(|| panic!("{name}"))
+        };
+        let constants = [
+            "PRECIPITATION_SHEET_SPACING",
+            "PRECIPITATION_SHEET_LENGTH",
+            "PRECIPITATION_STREAK_SHEETS",
+            "PRECIPITATION_STREAK_COLUMNS",
+        ]
+        .map(declared)
+        .join("\n");
+        let program = |table: bool| {
+            format!(
+                "const PRECIPITATION_SHEET_TABLE: bool = {table};\n{constants}\n\
+                 struct StreaksTest {{ counts: vec4<u32>, words: array<vec4<u32>, {STREAK_WORDS}> }}\n\
+                 @group(0) @binding(0) var<uniform> precipitation: StreaksTest;\n\
+                 fn precipitation_sheet_pair(index: u32) -> vec4<u32> {{ return precipitation.words[index]; }}\n\
+                 {}\n{}",
+                shaders::ShaderFile::ProceduralParticles.compiled_in(),
+                &source[start..end],
+            )
+        };
+        // x: the sheet in the low four bits and, above them, the column whose draws are read; y: the sheet's ring, m;
+        // z: turns about the eye; w: meters fallen.
+        let mut state = 0x6A09_E667_u32;
+        let mut fallen = move || {
+            state = particles_hash(state);
+            (state >> 8) as f32 / 16_777_216.0 * 14.0
+        };
+        let mut inputs = Vec::new();
+        for count in 1..=MAX_FAR_SHEETS {
+            for sheet in 0..count {
+                let share = (sheet as f32 + 0.5) / count as f32;
+                let ring = std::f32::consts::TAU * 30.0 * 5.0_f32.powf(share);
+                let columns = (ring / 1.5).round().max(1.0) as u32;
+                for column in 0..columns {
+                    let x = (sheet | column << 4) as f32;
+                    inputs.push([x, ring, (column as f32 + 0.5) / columns as f32, fallen()]);
+                    inputs.push([x, ring, column as f32 / columns as f32, fallen()]);
+                }
+            }
+        }
+        // Past the table's columns: a ring of 149 m, 624 columns, for each sheet it holds.
+        let wide = std::f32::consts::TAU * 149.0;
+        for sheet in 0..STREAK_SHEETS {
+            for column in STREAK_COLUMNS - 8..624 {
+                inputs.push([(sheet | column << 4) as f32, wide, (column as f32 + 0.5) / 624.0, fallen()]);
+            }
+        }
+        let read = "vec4<f32>(precipitation_sheet_streaks(u32(input.x) & 15u, input.y, input.z, input.w), \
+                    precipitation_sheet_draws(u32(input.x) & 15u, u32(input.x) >> 4u), 0.0)";
+        let uniform_bytes = size_of::<[u32; 4]>() + size_of::<StreakTable>();
+        let [table, hashed] = [true, false].map(|table| {
+            shaders::GpuEvaluator::new(&program(table), Some(uniform_bytes), read, inputs.len())
+        });
+        for kind in STREAKING {
+            let seed = KindLook::of(kind).seed();
+            let mut uniform = bytemuck::bytes_of(&[0, 0, 0, seed]).to_vec();
+            uniform.extend_from_slice(bytemuck::cast_slice(&streak_words(seed)));
+            let (from_table, from_hash) =
+                (table.evaluate(Some(&uniform), &inputs), hashed.evaluate(Some(&uniform), &inputs));
+            let mut patterns = std::collections::BTreeSet::new();
+            for ((input, a), b) in inputs.iter().zip(&from_table).zip(&from_hash) {
+                let (sheet, column) = (input[0] as u32 & 15, input[0] as u32 >> 4);
+                let what = format!("{kind:?}, sheet {sheet}, column {column}, {input:?}");
+                assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits), "{what}");
+                let key = particles_hash(seed ^ particles_hash(column ^ (sheet << 24)));
+                let draws = [particles_unit(key, 0), particles_unit(key, 1)];
+                assert_eq!(
+                    [a[1], a[2]].map(f32::to_bits),
+                    draws.map(f32::to_bits),
+                    "{what}: the CPU's draws"
+                );
+                patterns.insert(a[0].to_bits());
+            }
+            assert!(
+                patterns.len() > inputs.len() / 8,
+                "{kind:?}: the streaks read {} values",
+                patterns.len()
+            );
+        }
     }
 }

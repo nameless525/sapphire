@@ -1121,7 +1121,8 @@ pub use post::{
     shaft_taps,
 };
 pub use precipitation::{
-    PrecipitationFrame, PrecipitationKinds, PrecipitationSettings, PrecipitationStats, ShelterMap,
+    PrecipitationFrame, PrecipitationKinds, PrecipitationSettings, PrecipitationStats, SheetStreaks,
+    ShelterMap,
 };
 pub use rain_surfaces::{RainSurfaceSettings, RainSurfaceStats};
 pub use screen_reflections::{ScreenReflectionStats, ScreenReflections};

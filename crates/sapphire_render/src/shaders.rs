@@ -2351,6 +2351,11 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             (Program::Precipitation, "ViewUniforms", size_of::<ViewUniforms>()),
             (Program::Precipitation, "WindUniforms", size_of::<WindBuffer>()),
             (Program::Precipitation, "PrecipitationLayer", size_of::<crate::precipitation::GpuLayer>()),
+            (
+                Program::Precipitation,
+                "PrecipitationStreaks",
+                crate::precipitation::STREAK_TABLE_BYTES as usize,
+            ),
             (Program::VfxStateless, "VfxUniforms", size_of::<GpuVfxUniforms>()),
             (
                 Program::VfxStateless,

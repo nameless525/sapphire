@@ -7,7 +7,8 @@
 //! of its draw, under its drops, collapse under the shelter and move with the wind; hail falls over ground
 //! near and far below. Every layer's sheets draw under every layer's drops (M6 Y6). After the resolve the sheets draw
 //! fused, a group of three an instance, as the quads drew them to within a code, and every draw there shares one
-//! render pass, to the byte (M6 Y5c). Run with
+//! render pass, to the byte (M6 Y5c). Their streaks read from the kind's table draw the hashed frame, to the byte
+//! (M6 Y5e). Run with
 //! `cargo test -p sapphire_render --test gpu precipitation:: -- --ignored --test-threads=1`.
 //!
 //! Over [`vfx`](super::vfx)'s harness: a flat grey sky, the camera at the origin looking down -Z.
@@ -20,7 +21,7 @@ use sapphire_render::precipitation::encode_height;
 use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::{
     AfterResolvePasses, Beam, Fog, FogLayer, FramePacket, HeightFog, PipelineInventory, PrecipitationKinds,
-    PrecipitationSettings, RenderSettings, ShelterMap, Underwater, WindSettings,
+    PrecipitationSettings, RenderSettings, SheetStreaks, ShelterMap, Underwater, WindSettings,
 };
 
 use super::vfx::{Harness, flat_settings, paths, temporal_settings};
@@ -766,4 +767,62 @@ fn the_draws_after_the_resolve_share_one_render_pass() {
     assert_eq!(shared.graph.stats().passes + 3, apart.graph.stats().passes);
     shared.render(|_| {});
     assert_eq!(shared.renderer.stats().after_resolve_passes, 0, "nothing after the resolve");
+}
+
+/// `settings` with its far sheets' streaks read from the kind's table or hashed (M6 Y5e).
+fn streaked(settings: RenderSettings, sheet_streaks: SheetStreaks) -> RenderSettings {
+    let precipitation = PrecipitationSettings { sheet_streaks, ..settings.precipitation };
+    RenderSettings { precipitation, ..settings }
+}
+
+/// M6 Y5e: far sheets whose streaks read their columns' draws from the kind's table draw the frame the hashed streaks
+/// draw, byte for byte: rain's and hail's, in the main pass (a quad a sheet) and after the resolve (fused, and a quad a
+/// sheet), with the desktops' three sheets, all in the table, and the most a tier may draw, eight, whose five past the
+/// table hash, on two frames of a wind that carries the pattern, over a wall that hides the farther sheets across part
+/// of the view. Snow's billows read no table: the same pipelines draw them, to the byte.
+#[test]
+#[ignore = "needs a GPU"]
+fn far_sheets_streaks_from_the_table_draw_the_hashed_frame_byte_for_byte() {
+    let ways = [
+        ("the main pass", flat_settings(), true),
+        ("after the resolve, fused", temporal_settings(), true),
+        ("after the resolve, a quad a sheet", temporal_settings(), false),
+    ];
+    for (path, settings, fused_sheets) in ways {
+        for sheets in [3, 8] {
+            let settings = fused(storm(settings, PrecipitationKinds::All, sheets), fused_sheets);
+            assert_eq!(settings.precipitation.sheet_streaks, SheetStreaks::Table, "every tier's");
+            let mut table = Harness::new(streaked(settings, SheetStreaks::Table));
+            let mut hashed = Harness::new(streaked(settings, SheetStreaks::Hash));
+            let mut bare = Harness::new(storm(settings, PrecipitationKinds::All, 0));
+            for harness in [&mut table, &mut hashed, &mut bare] {
+                // 50 m off, from 10 m left of the view's middle to past its right: behind the nearest sheet and in
+                // front of the farther ones, which show only to its left.
+                harness.add_surface(
+                    glam::Mat4::from_scale_rotation_translation(
+                        Vec3::new(40.0, 60.0, 1.0),
+                        glam::Quat::IDENTITY,
+                        Vec3::new(30.0, 0.0, -50.0),
+                    ),
+                    Vec3::new(0.05, 0.1, 0.05),
+                );
+            }
+            for kind in [PrecipitationKind::Rain, PrecipitationKind::Hail, PrecipitationKind::Snow] {
+                for time in [3.0, 4.5] {
+                    let at = |packet: &mut FramePacket| {
+                        packet.time_seconds = time;
+                        packet.wind = calm();
+                        packet.precipitation.layers[0] = Some(falling(kind, 1.0));
+                    };
+                    let (a, b, c) = (table.render(at), hashed.render(at), bare.render(at));
+                    let what = format!("{path}, {kind:?}, {sheets} sheets, at {time} s");
+                    assert_eq!(table.renderer.stats().precipitation.sheets, sheets, "{what}");
+                    assert!(differing(&b.pixels, &c.pixels) > 1_000, "{what}: the sheets show");
+                    assert_eq!(differing(&a.pixels, &b.pixels), 0, "{what}: the table's frame is the hash's");
+                }
+            }
+            let (one, other) = (table.renderer.stats().precipitation, hashed.renderer.stats().precipitation);
+            assert_eq!(one.pipelines, other.pipelines, "{path}: the same pipelines, their constant apart");
+        }
+    }
 }

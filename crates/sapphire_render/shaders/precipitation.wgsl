@@ -27,6 +27,10 @@ override PRECIPITATION_SPLASHES: bool = true;
 // the eye (`precipitation_water`). Set where the pipeline takes the water's fog, so a zone without water compiles
 // none of it.
 override PRECIPITATION_WATER: bool = false;
+// `precipitation::SHEET_TABLE_CONSTANT` (M6 Y5e, the tier's `sheet_streaks`, every tier's): the far sheets' streaks
+// read their columns' draws from the kind's table (`precipitation_streaks`) where it holds them, the hash's bits;
+// off, they hash at every pixel (`--sheet-streaks hash`).
+override PRECIPITATION_SHEET_TABLE: bool = false;
 
 // A layer's kind (`PrecipitationKind`'s order).
 const PRECIPITATION_RAIN: u32 = 0u;
@@ -82,6 +86,11 @@ const PRECIPITATION_SHEET_GROUND: f32 = 3.0;
 // in meters, and how fast the billows churn, cells a second.
 const PRECIPITATION_SHEET_SPACING: f32 = 1.5;
 const PRECIPITATION_SHEET_LENGTH: f32 = 7.0;
+// The far sheets whose streaks the kind's table holds, and the columns a sheet holds there, its stride (M6 Y5e,
+// `precipitation::STREAK_SHEETS` and `STREAK_COLUMNS`): the most sheets a tier draws, and more columns than any of
+// them rounds its ring to.
+const PRECIPITATION_STREAK_SHEETS: u32 = 3u;
+const PRECIPITATION_STREAK_COLUMNS: u32 = 512u;
 const PRECIPITATION_SHEET_BILLOW: f32 = 14.0;
 const PRECIPITATION_SHEET_CHURN: f32 = 0.04;
 // The billows' weights on the read (0.25) of their two octaves' sums (the second at half the first), and the
@@ -127,6 +136,14 @@ struct PrecipitationLayer {
 // The water's rest surface about the eye (M6 H6b), in the shelter's encoding: read by the drops under
 // PRECIPITATION_WATER alone.
 @group(2) @binding(12) var precipitation_water: texture_2d<u32>;
+// The far sheets' streak table of the layer's kind (M6 Y5e, `precipitation::StreakTable`, 12 KiB), selected by a
+// dynamic offset: read under PRECIPITATION_SHEET_TABLE alone.
+struct PrecipitationStreaks {
+    // Each column's two hashes, its draws' words, entry `sheet * PRECIPITATION_STREAK_COLUMNS + column`, two entries a
+    // vector (the even one's in xy).
+    words: array<vec4<u32>, 768>,
+}
+@group(2) @binding(13) var<uniform> precipitation_streaks: PrecipitationStreaks;
 // Froxel fog's gathered light and its sampler (M6 V14b, `froxel_lookup.wgsl`), which only
 // `fs_precipitation_froxels` reads: its pipeline's group 3 alone binds them.
 @group(3) @binding(0) var precipitation_froxels: texture_3d<f32>;
@@ -505,17 +522,42 @@ fn precipitation_sheet_cover_at(place: PrecipitationSheet, sheet: u32, uv: vec2<
 }
 
 // A far sheet's streaks at `turns` about the eye and `falling` meters down its scroll (M6 Y5): a whole number of
-// columns around the sheet's `ring`, each a dashed line of its own.
+// columns around the sheet's `ring`, each a dashed line of its own, set across and along by its column's two draws.
 fn precipitation_sheet_streaks(sheet: u32, ring: f32, turns: f32, falling: f32) -> f32 {
-    let layer = precipitation;
     let columns = max(round(ring / PRECIPITATION_SHEET_SPACING), 1.0);
     let u = turns * columns;
     let column = u32(min(floor(u), columns - 1.0));
-    let key = particles_hash(layer.counts.w ^ particles_hash(column ^ (sheet << 24u)));
-    let across = abs(fract(u) - 0.5 - (particles_unit(key, 0u) - 0.5) * 0.5);
-    let along = fract(falling / PRECIPITATION_SHEET_LENGTH + particles_unit(key, 1u));
+    let draws = precipitation_sheet_draws(sheet, column);
+    let across = abs(fract(u) - 0.5 - (draws.x - 0.5) * 0.5);
+    let along = fract(falling / PRECIPITATION_SHEET_LENGTH + draws.y);
     let dash = smoothstep(0.0, 0.25, along) * (1.0 - smoothstep(0.55, 1.0, along));
     return 0.5 + 0.5 * saturate(1.0 - 6.0 * across) * dash;
+}
+
+// Far sheet `sheet`'s column `column`'s two draws, `particles_unit(key, 0u)` and `(key, 1u)` of its key, a hash of
+// the layer's seed, the sheet and the column (M6 Y5). Under PRECIPITATION_SHEET_TABLE (M6 Y5e) the two hashes the
+// draws take their 24 bits from, their words, come from the kind's table where it holds them, the first
+// PRECIPITATION_STREAK_SHEETS sheets' first PRECIPITATION_STREAK_COLUMNS columns: integers the CPU hashes alike, so the
+// hash's own bits. Hashed past it, and everywhere without it: four hashes a column. Either way the words become draws
+// below, after the branch: a table of the draws themselves moved Metal's streaks by an ulp, its compiler arranging the
+// hash's arithmetic, which it could see, apart from the table's.
+fn precipitation_sheet_draws(sheet: u32, column: u32) -> vec2<f32> {
+    var words: vec2<u32>;
+    if PRECIPITATION_SHEET_TABLE && sheet < PRECIPITATION_STREAK_SHEETS && column < PRECIPITATION_STREAK_COLUMNS {
+        let entry = sheet * PRECIPITATION_STREAK_COLUMNS + column;
+        let pair = precipitation_sheet_pair(entry >> 1u);
+        words = select(pair.xy, pair.zw, (entry & 1u) != 0u);
+    } else {
+        let key = particles_hash(precipitation.counts.w ^ particles_hash(column ^ (sheet << 24u)));
+        words = vec2<u32>(particles_hash(key), particles_hash(key + 0x9E3779B9u));
+    }
+    // `particles_unit`'s 24 bits over 2^24.
+    return vec2<f32>(f32(words.x >> 8u), f32(words.y >> 8u)) * (1.0 / 16777216.0);
+}
+
+// The streak table's pair of entries at `index` (M6 Y5e): two columns' words, the even one's in xy.
+fn precipitation_sheet_pair(index: u32) -> vec4<u32> {
+    return precipitation_streaks.words[index];
 }
 
 // A far sheet's billows at the two carries' turns about the eye, `first` and `second`, `falling` meters down its

@@ -10,7 +10,10 @@
 //! `<patch directory>/staging`, installs, hashes the packs it installed again (what the install's last check
 //! reads), confirms the launch, then opens and checks once more, as every later launch does. It prints one
 //! `key=value` line a measurement: the `_ms` ones are times, so worth reading only on a quiet machine, and the
-//! rest are counts, exact anywhere. The release is trusted by [`TEST_KEY`], so it rehearses test releases only.
+//! rest are counts, exact anywhere. After `install_ms`, one line counts and times each of the install's steps on the
+//! disk (M6 K2d): its writes, clones, flushes (`sync_file` and `sync_dir` the full ones, `sync_part` and
+//! `sync_part_dir` those the manifest's full flush persists), renames and removals. The release is trusted by
+//! [`TEST_KEY`], so it rehearses test releases only.
 
 #![allow(clippy::print_stdout)]
 
@@ -24,10 +27,10 @@ use std::time::Duration;
 
 use sapphire_assets::pack::{HEADER_LEN, PackHeader, Toc};
 use sapphire_patch::{
-    Download, HttpTransport, InstallOutcome, Installation, Installed, Location, Outcome, Phase, Request,
-    Retries, Room, Roots, TEST_KEY, Timeouts,
+    Download, HttpTransport, InstallOutcome, InstallSteps, Installation, Installed, Location, Outcome, Phase,
+    Request, Retries, Room, Roots, TEST_KEY, Timeouts,
 };
-use sapphire_platform::Host;
+use sapphire_platform::{Host, OsSteps, ReplaceSteps};
 use sapphire_time::Stopwatch;
 
 type Failure = Box<dyn Error>;
@@ -135,8 +138,11 @@ fn phases(content: &Path, patch: &Path, url: &str) -> Result<Counts, Failure> {
     memory("after_download");
 
     let watch = Stopwatch::start();
-    let outcome = installation.install(&staging, sapphire_time::calendar_seconds(), APP_BUILD)?;
+    let mut steps = Timed::default();
+    let outcome =
+        installation.install_with(&staging, sapphire_time::calendar_seconds(), APP_BUILD, &mut steps)?;
     println!("install_ms={} outcome={outcome:?}", ms(&watch));
+    steps.print();
     if !matches!(outcome, InstallOutcome::Installed { .. }) {
         return Err(format!("the staged release didn't install: {outcome:?}").into());
     }
@@ -176,6 +182,75 @@ fn phases(content: &Path, patch: &Path, url: &str) -> Result<Counts, Failure> {
         return Err(format!("the patched app isn't current: {outcome:?}").into());
     }
     Ok(Counts { received: staged.received, installed_packs, installed_bytes, settled })
+}
+
+/// The install's steps on the disk, the real ones, each counted and timed: where an install's time goes that isn't
+/// reading and hashing (M6 K2d). `install_<step>=<count>` and `install_<step>_ms=<time>`, one line.
+#[derive(Default)]
+struct Timed {
+    steps: Vec<(&'static str, u32, Duration)>,
+}
+
+impl Timed {
+    fn time<T>(&mut self, step: &'static str, run: impl FnOnce() -> T) -> T {
+        let watch = Stopwatch::start();
+        let done = run();
+        let took = watch.elapsed();
+        match self.steps.iter_mut().find(|(name, ..)| *name == step) {
+            Some((_, count, time)) => (*count, *time) = (*count + 1, *time + took),
+            None => self.steps.push((step, 1, took)),
+        }
+        done
+    }
+
+    fn print(&self) {
+        let fields: Vec<String> = self
+            .steps
+            .iter()
+            .map(|(name, count, time)| format!("install_{name}={count} install_{name}_ms={}", millis(*time)))
+            .collect();
+        println!("{}", fields.join(" "));
+    }
+}
+
+impl ReplaceSteps for Timed {
+    fn write_temp(&mut self, temp: &mut File, bytes: &[u8]) -> std::io::Result<()> {
+        self.time("write", || OsSteps.write_temp(temp, bytes))
+    }
+
+    fn sync_temp(&mut self, temp: &File) -> std::io::Result<()> {
+        self.time("sync_file", || OsSteps.sync_temp(temp))
+    }
+
+    fn rename(&mut self, temp: &Path, target: &Path) -> std::io::Result<()> {
+        self.time("rename", || OsSteps.rename(temp, target))
+    }
+
+    fn sync_dir(&mut self, dir: &Path) -> std::io::Result<()> {
+        self.time("sync_dir", || OsSteps.sync_dir(dir))
+    }
+}
+
+impl InstallSteps for Timed {
+    fn remove(&mut self, path: &Path) -> std::io::Result<()> {
+        self.time("remove", || OsSteps.remove(path))
+    }
+
+    fn clone_file(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.time("clone", || OsSteps.clone_file(from, to))
+    }
+
+    fn free_space(&mut self, dir: &Path) -> std::io::Result<u64> {
+        self.time("free_space", || OsSteps.free_space(dir))
+    }
+
+    fn sync_part(&mut self, part: &File) -> std::io::Result<()> {
+        self.time("sync_part", || OsSteps.sync_part(part))
+    }
+
+    fn sync_part_dir(&mut self, dir: &Path) -> std::io::Result<()> {
+        self.time("sync_part_dir", || OsSteps.sync_part_dir(dir))
+    }
 }
 
 /// What the game's boot asks its download for, on the installation at hand.

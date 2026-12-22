@@ -75,6 +75,57 @@ pub fn durable_append(target: &Path, at: u64, bytes: &[u8]) -> io::Result<()> {
     if new { sync_dir(containing_dir(target)) } else { Ok(()) }
 }
 
+/// Moves `file`'s writes to its disk for a commit that follows to make lasting (M6 K2d): a file that matters only
+/// once a [`durable_replace`] on the same volume names it, as a patch's packs do its manifest. A power cut before
+/// the commit's flush may lose any of it; once that flush returns, all of it is on the disk, as after
+/// [`File::sync_all`].
+///
+/// | OS | Flush | Why it's enough |
+/// |---|---|---|
+/// | macOS, iOS | `fsync`, which leaves the writes in the drive's cache | The commit's `F_FULLFSYNC` drains that cache: fcntl(2) says data `fsync`ed on the same device before it is persisted when it returns. The full flush costs about 3.5 ms a call on an M5 Max's SSD, and an install of one part and one file made six |
+/// | Linux, Android, Windows | [`File::sync_all`]: `fsync` and `FlushFileBuffers` reach the drive's permanent storage already | It is the full flush |
+///
+/// The commit must follow on the same device ([`crate::same_device`] says), and nothing may be read as whole before
+/// it but by a check of its own: a power cut can keep a rename made after this flush and lose the bytes it names, so
+/// a file at a path anything reads by its size alone takes the full flush.
+pub fn sync_for_commit(file: &File) -> io::Result<()> {
+    os_sync_for_commit(file)
+}
+
+/// [`sync_for_commit`] for a directory's entries: a rename into it. A filesystem that can't flush a directory is
+/// taken as done, as [`durable_replace`]'s flush of it is.
+pub fn sync_dir_for_commit(dir: &Path) -> io::Result<()> {
+    os_sync_dir_for_commit(dir)
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn os_sync_for_commit(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+
+    // SAFETY: the descriptor is the open file `file` holds through the call.
+    if unsafe { libc::fsync(file.as_raw_fd()) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+fn os_sync_for_commit(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn os_sync_dir_for_commit(dir: &Path) -> io::Result<()> {
+    match os_sync_for_commit(&File::open(dir)?) {
+        Err(error) if matches!(error.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported) => {
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+fn os_sync_dir_for_commit(dir: &Path) -> io::Result<()> {
+    sync_dir(dir)
+}
+
 fn replace(temp: &Path, target: &Path, bytes: &[u8], steps: &mut impl ReplaceSteps) -> io::Result<()> {
     let mut file = File::create(temp)?;
     steps.write_temp(&mut file, bytes)?;
@@ -277,6 +328,20 @@ mod tests {
         durable_replace(&dir.file(), b"second, and longer").expect("replace");
         assert_eq!(fs::read(dir.file()).expect("read"), b"second, and longer");
         assert!(!dir.temp().exists());
+    }
+
+    /// The flush a commit follows (M6 K2d) takes a written file and its directory, and fails on a directory that
+    /// isn't there.
+    #[test]
+    fn a_file_and_its_directory_flush_for_a_commit() {
+        let dir = TestDir::new("for_commit");
+        let mut file = File::create(dir.file()).expect("create");
+        file.write_all(b"a part").expect("write");
+        sync_for_commit(&file).expect("the file");
+        sync_dir_for_commit(&dir.0).expect("its directory");
+        assert!(sync_dir_for_commit(&dir.0.join("missing")).is_err());
+        durable_replace(&dir.temp().with_file_name("commit"), b"names it").expect("the commit");
+        assert_eq!(fs::read(dir.file()).expect("read"), b"a part");
     }
 
     #[test]

@@ -20,7 +20,8 @@
 //!   rebuildable data such as pipeline caches, logs and crash dumps. Both directory
 //!   functions work before SDL starts. [`durable_replace`] writes a file so that a crash leaves
 //!   the old one or the new one whole (M3 V1), and [`durable_append`] grows one a reader cuts to its
-//!   known length (M4 F3).
+//!   known length (M4 F3); [`sync_for_commit`] moves a file's writes to the disk for such a replace to make
+//!   lasting (M6 K2d).
 //! - **Pictures (M6 W18):** [`pictures_dir`] is where a player's pictures go, a folder named for the app in
 //!   the OS's pictures place on desktop and the app's own files on phones, and [`save_picture`] writes one
 //!   there, named for its time.
@@ -190,8 +191,11 @@ pub use cores::{
     CoreKind, CoreLayout, ThreadClass, core_layout, current_core, set_thread_class, thread_class,
 };
 pub use dirs::{cache_dir, user_dir};
-pub use disk::{clone_file, exclude_from_backup, free_space};
-pub use durable::{OsSteps, ReplaceSteps, durable_append, durable_replace, durable_replace_with};
+pub use disk::{clone_file, exclude_from_backup, free_space, same_device};
+pub use durable::{
+    OsSteps, ReplaceSteps, durable_append, durable_replace, durable_replace_with, sync_dir_for_commit,
+    sync_for_commit,
+};
 pub use event::{
     Event, FingerId, GamepadAxis, GamepadButton, GamepadEvent, GamepadId, GamepadType, KeyEvent, Keycode,
     LifecycleEvent, Modifiers, MouseButton, MouseButtonEvent, MouseMotionEvent, MouseWheelEvent, Scancode,

@@ -45,6 +45,28 @@ fn os_free_space(path: &Path) -> io::Result<u64> {
     if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(available) }
 }
 
+/// Whether `a` and `b`, which must exist, are on one device: what decides whether one full flush of a file in `b`
+/// persists what was flushed only to the disk in `a` ([`crate::sync_for_commit`], M6 K2d). Their device ids on Unix,
+/// links followed. Windows answers true without asking: there every flush is the full one, so nothing rests on it.
+pub fn same_device(a: &Path, b: &Path) -> io::Result<bool> {
+    os_same_device(a, b)
+}
+
+#[cfg(unix)]
+fn os_same_device(a: &Path, b: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    Ok(std::fs::metadata(a)?.dev() == std::fs::metadata(b)?.dev())
+}
+
+#[cfg(not(unix))]
+fn os_same_device(a: &Path, b: &Path) -> io::Result<bool> {
+    // Checked as Unix would, so a missing path fails the same everywhere.
+    std::fs::metadata(a)?;
+    std::fs::metadata(b)?;
+    Ok(true)
+}
+
 /// Keeps `dir` and everything in it out of the OS's backups, for data the app fetches again: on iOS,
 /// `NSURLIsExcludedFromBackupKey`, which Apple asks of anything downloaded into Application Support (iCloud
 /// and the computer's backups). Nothing elsewhere: Android's backup rules leave the directory out in the
@@ -163,6 +185,20 @@ fn os_clone_file(from: &Path, _to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A directory and one inside it are on one device; a missing path fails. On Unix, `/dev` is a device of its
+    /// own (devfs on macOS, devtmpfs on Linux), so the temporary directory isn't on it.
+    #[test]
+    fn a_directory_and_its_own_are_on_one_device() {
+        let dir = std::env::temp_dir().join(format!("sapphire_platform-device-{}", std::process::id()));
+        let inner = dir.join("packs");
+        std::fs::create_dir_all(&inner).expect("makes the directories");
+        assert!(same_device(&dir, &inner).expect("both exist"));
+        assert!(same_device(&dir, &dir.join("missing")).is_err());
+        #[cfg(unix)]
+        assert!(!same_device(&dir, Path::new("/dev")).expect("both exist"), "/dev is a device of its own");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_directory_has_free_space_and_a_missing_one_fails() {

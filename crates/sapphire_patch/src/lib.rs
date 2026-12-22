@@ -81,21 +81,39 @@
 //! beside it, and accepts the staged manifest again as the current release's successor: nothing staged is
 //! trusted for being there. Each new pack is assembled beside the current ones (`<hash>.spack.part`), from
 //! its tables and blocks, each kept block read from the current release's packs and each fetched one from
-//! the staging, every block checked by its hash as it's written; then flushed, read back whole (its length,
-//! header hash, table and every block's hash), and renamed to its hash. Files go the same way.
+//! the staging, checked by its hash as it's read; then flushed, read back whole (its length, header hash, table
+//! and every block's hash), and renamed to its hash. Files go the same way. A block read from the current release
+//! is hashed only at the read-back (M6 K2d), which checks the same bytes where they landed, and the writes go out
+//! in runs of about a MiB, not one a block.
 //!
 //! **A part by clone** (M6 K2b): where the current release has a pack of the same name, a plain file on a disk that
 //! clones (APFS on macOS and iOS; Btrfs, XFS or bcachefs on Linux and Android), holding some of the new part's blocks
 //! at the same offsets by the same hashes, the new part starts as a copy-on-write clone of it
-//! ([`InstallSteps::clone_file`]), and only its tables, the blocks that differ and the zeros between them are written
-//! over it, then it's cut or grown to its size, flushed and renamed as above. Its read-back reads every hashed byte it
-//! wrote, length, header hash, table and those blocks; the kept ones are vouched for by the clone's source: a part the
-//! app shipped, or one read back whole at its own install, its table checked against the current release's header hash.
-//! A small patch to one texture of a part writes that texture's blocks, not the part. Where the disk can't clone, or a
+//! ([`InstallSteps::clone_file`]). It's cut at the end of the last block it keeps at its offset (M6 K2d), its tables,
+//! the blocks that differ and the zeros between them are written, what follows the cut past its end, then it's cut or
+//! grown to its size, flushed and renamed as above. Its read-back reads every hashed byte it wrote, length, header
+//! hash, table and those blocks; the kept ones are vouched for by the clone's source: a part the app shipped, or one
+//! read back whole at its own install, its table checked against the current release's header hash. An edit that keeps
+//! each block's stored length writes those blocks alone; one that changes a block's stored length, as a texture
+//! encoded again does, moves every block after it in its part, and those are written too (48.3 MB of the budget
+//! district's 85.5 MB part, for one texture and its levels). Where the disk can't clone, or a
 //! clone fails for any other reason (a sandbox's refusal: warned of once, and no more clones in that install), the part
 //! is assembled whole as before. Once every one is in place and its directory flushed, the new manifest replaces
 //! `<root>/release.smanifest` through `sapphire_platform::durable_replace`: that one rename switches releases. The
 //! staging is cleared after it.
+//!
+//! **One full flush commits** (M6 K2d): each part, file and directory is flushed only to the disk
+//! ([`InstallSteps::sync_part`], `sapphire_platform::sync_for_commit`), and the manifest's own full flush, before its
+//! rename, persists them all: on macOS and iOS the parts take `fsync` and the manifest's temp `F_FULLFSYNC`, which
+//! drains the drive's cache of everything `fsync`ed before it (fcntl(2)); elsewhere every flush is already the full
+//! one. So a power cut that keeps the rename keeps every byte it names, as when each part took its own full flush.
+//! What a power cut before the commit leaves can be torn, where each part used to be whole: the next install checks
+//! any it finds whole, as it does a killed install's, and makes it again if it isn't. A part at a path the current
+//! release names (a pack of a group it doesn't hold, made required unchanged) takes the full flush still, since a
+//! launch reads those by their size alone; so does every part when the `packs` or `files` directory is on another
+//! device than the manifest ([`InstallSteps::same_device`]). A file at the place of a pack of a group the new release
+//! has and the install doesn't hold is checked whole before the commit and removed if it isn't, so the release never
+//! counts a torn one as its group's. A group's install has no manifest to commit it, so its parts keep the full flush.
 //!
 //! **A kill at any step** leaves exactly one whole release to start on. Before the rename, the manifest still
 //! names the current release, whose packs nothing touched: the new ones are under other names, a clone's writes

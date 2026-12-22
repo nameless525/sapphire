@@ -17,8 +17,9 @@ use std::sync::{Arc, Mutex};
 use common::server::{Host, Served};
 use common::{
     APP_BUILD, Content, EXPIRES, Expected, GROUP, NOW, ShippedDir, TRUSTED, TestDir, UNTRUSTED,
-    assert_staged_whole, assert_starts_on, district, first_release, header, is_table_request, listing,
-    retries, second_release, stage, stage_group, staged_hashes, third_release, toc, voiced,
+    assert_staged_whole, assert_starts_on, district, district_shortened, first_release, header,
+    is_table_request, listing, retries, second_release, stage, stage_group, staged_hashes, third_release,
+    toc, voiced,
 };
 use sapphire_assets::manifest::ManifestError;
 use sapphire_patch::{
@@ -319,15 +320,21 @@ fn a_patch_to_one_part_installs_that_part_alone() {
 
 /// The real steps, counting what an install writes and clones (M6 K2b); with `refused`, each clone fails with that
 /// kind of error: `Unsupported` for a disk that can't clone, another for a clone the system won't make.
+#[derive(Default)]
 struct Written {
     refused: Option<io::ErrorKind>,
     cloned: usize,
     bytes: u64,
+    /// The writes, each a run of bytes (M6 K2d), and their lengths.
+    writes: usize,
+    lengths: Vec<usize>,
 }
 
 impl ReplaceSteps for Written {
     fn write_temp(&mut self, temp: &mut File, bytes: &[u8]) -> io::Result<()> {
         self.bytes += bytes.len() as u64;
+        self.writes += 1;
+        self.lengths.push(bytes.len());
         OsSteps.write_temp(temp, bytes)
     }
 }
@@ -368,7 +375,7 @@ fn a_patch_to_one_block_of_a_part_writes_that_block_alone() {
         assert_eq!(changed.len(), 1, "one block of asset 5 changed, at its offset and length: {changed:?}");
         let tables = header(new).data_offset;
 
-        let mut steps = Written { refused, cloned: 0, bytes: 0 };
+        let mut steps = Written { refused, ..Written::default() };
         let mut installation = app.open();
         let outcome = installation.install_with(&app.staging, NOW, APP_BUILD, &mut steps).expect("installs");
         assert_eq!(outcome, InstallOutcome::Installed { from: 1, to: 2 });
@@ -498,6 +505,211 @@ enum Fault {
     Die,
 }
 
+/// A patch that changes a block's stored length moves every block after it in its part (M6 K2d, exit test 8: a real
+/// edit compresses to another length). The part is cloned where the disk clones and cut at the end of the last block
+/// it keeps, and the moved blocks go out in runs: two writes for the part, its tables and everything from the
+/// shortened block on, where they were a write a block; assembled whole, the part, under a MiB, is one. Either way the
+/// part in place is the release's, byte for byte.
+#[test]
+fn a_patch_that_moves_blocks_writes_them_in_runs() {
+    for refused in [None, Some(io::ErrorKind::Unsupported)] {
+        let dir = TestDir::new(&format!("install_moved_{refused:?}"));
+        let can_clone = refused.is_none() && dir.clones();
+        let (first, second) = (district(4, false), district_shortened(4));
+        let part = "zone_district.1";
+        let (old, new) = (&first.packs[part], &second.packs[part]);
+        assert!(new.len() < old.len(), "asset 5's second block stores shorter");
+        let (old_toc, new_toc) = (toc(old), toc(new));
+        let blocks = |toc: &sapphire_assets::pack::Toc| -> Vec<sapphire_assets::pack::Block> {
+            toc.entries().iter().flat_map(|entry| toc.blocks(entry).iter().copied()).collect()
+        };
+        let old_blocks = blocks(&old_toc);
+        let new_blocks = blocks(&new_toc);
+        let moved = new_blocks
+            .iter()
+            .filter(|block| old_blocks.iter().any(|old| old.hash == block.hash && old.offset != block.offset))
+            .count();
+        assert!(moved >= 10, "the blocks after the shortened one move: {moved} of {}", new_blocks.len());
+        let app = App::new(&dir, &first);
+        stage(&app.staging, &first, &second, 2);
+
+        let mut steps = Written { refused, ..Written::default() };
+        let outcome = app.open().install_with(&app.staging, NOW, APP_BUILD, &mut steps).expect("installs");
+        assert_eq!(outcome, InstallOutcome::Installed { from: 1, to: 2 });
+        assert_starts_on(&app.open(), &app.shipped, &second, 2);
+        // The manifest's write is the last.
+        let part_writes = steps.writes - 1;
+        println!(
+            "a patch moving {moved} of {} blocks of a part of {} bytes, clones refused {refused:?}, {} cloned: \
+             {part_writes} writes",
+            new_blocks.len(),
+            new.len(),
+            steps.cloned
+        );
+        assert_eq!(steps.cloned, usize::from(can_clone));
+        let runs = if can_clone { 2 } else { 1 };
+        assert_eq!(part_writes, runs, "the part's tables and its blocks, in runs of up to a MiB");
+    }
+}
+
+/// A run of moved blocks longer than a MiB goes out in writes of a MiB at most (M6 K2d): the district in one part of
+/// about 4 MiB, asset 5's second block stored shorter, so about 2.7 MiB moves.
+#[test]
+fn moved_blocks_past_a_mib_go_out_in_runs_of_a_mib() {
+    const RUN: usize = 1 << 20;
+    let dir = TestDir::new("install_moved_runs");
+    let (first, second) = (district(1, false), district_shortened(1));
+    let part = "zone_district";
+    assert!(second.packs[part].len() > 3 * RUN, "the part is over 3 MiB");
+    let app = App::new(&dir, &first);
+    stage(&app.staging, &first, &second, 2);
+    let mut steps = Written::default();
+    let outcome = app.open().install_with(&app.staging, NOW, APP_BUILD, &mut steps).expect("installs");
+    assert_eq!(outcome, InstallOutcome::Installed { from: 1, to: 2 });
+    assert_starts_on(&app.open(), &app.shipped, &second, 2);
+    // The manifest's write is the last.
+    let part_writes = &steps.lengths[..steps.lengths.len() - 1];
+    let written: usize = part_writes.iter().sum();
+    println!("{written} bytes of the part written in {} writes, {} cloned", part_writes.len(), steps.cloned);
+    assert!(written > 2 * RUN, "the moved blocks, cloned or not: {written} bytes");
+    assert!(part_writes.iter().all(|length| *length <= RUN), "each a MiB at most: {part_writes:?}");
+    assert!(part_writes.len() >= written.div_ceil(RUN), "split at a MiB: {part_writes:?}");
+}
+
+/// What a release's install flushes how (M6 K2d): each part and file, and the packs' and files' directories, only
+/// to the disk (`InstallSteps::sync_part`), then the manifest's temp and its directory each with the full flush,
+/// which persists everything flushed before it: two full flushes for the release, the first before the switch. Every
+/// flush is the full one where the parts' directories are on another device than the manifest, and for a part at a
+/// path the current release names (an unheld group's pack made required unchanged). A group's install has no
+/// manifest to commit it, so each of its parts and its directory takes the full flush.
+#[test]
+fn a_release_is_committed_by_the_manifest_s_two_full_flushes() {
+    /// The flushes and the manifest's rename, in order.
+    #[derive(Default)]
+    struct Flushes {
+        pointer: PathBuf,
+        seen: Vec<&'static str>,
+        /// Whether the `packs` and `files` directories answer as on another device than the root.
+        apart: bool,
+    }
+
+    impl ReplaceSteps for Flushes {
+        fn sync_temp(&mut self, temp: &File) -> io::Result<()> {
+            self.seen.push("full");
+            OsSteps.sync_temp(temp)
+        }
+
+        fn rename(&mut self, temp: &Path, target: &Path) -> io::Result<()> {
+            if target == self.pointer {
+                self.seen.push("switch");
+            }
+            OsSteps.rename(temp, target)
+        }
+
+        fn sync_dir(&mut self, dir: &Path) -> io::Result<()> {
+            self.seen.push("full dir");
+            OsSteps.sync_dir(dir)
+        }
+    }
+
+    impl InstallSteps for Flushes {
+        fn sync_part(&mut self, part: &File) -> io::Result<()> {
+            self.seen.push("part");
+            OsSteps.sync_part(part)
+        }
+
+        fn sync_part_dir(&mut self, dir: &Path) -> io::Result<()> {
+            self.seen.push("part dir");
+            OsSteps.sync_part_dir(dir)
+        }
+
+        fn same_device(&mut self, a: &Path, b: &Path) -> io::Result<bool> {
+            Ok(!self.apart && OsSteps.same_device(a, b)?)
+        }
+    }
+
+    let (first, second) = (first_release(), second_release());
+    let made = second.packs.iter().filter(|(name, bytes)| first.packs.get(*name) != Some(*bytes)).count()
+        + second.files.iter().filter(|(path, file)| first.files.get(*path) != Some(*file)).count();
+    for apart in [false, true] {
+        let dir = TestDir::new(&format!("install_flushes_{apart}"));
+        let app = App::new(&dir, &first);
+        stage(&app.staging, &first, &second, 2);
+        let pointer = app.root.join("release.smanifest");
+        let mut steps = Flushes { pointer, seen: Vec::new(), apart };
+        app.open().install_with(&app.staging, NOW, APP_BUILD, &mut steps).expect("installs");
+        assert_starts_on(&app.open(), &app.shipped, &second, 2);
+        // On another device than the manifest, the manifest's full flush can't persist the parts.
+        let (part, part_dir) = if apart { ("full", "full dir") } else { ("part", "part dir") };
+        let mut expected = vec![part; made];
+        expected.extend([part_dir, part_dir, "full", "switch", "full dir"]);
+        assert_eq!(steps.seen, expected, "{made} parts and files made, then the commit; apart: {apart}");
+    }
+
+    // A group the app doesn't hold, made required unchanged: its packs go where release 1 names them, which a
+    // launch reads as the group held by their size alone, so each takes the full flush.
+    let dir = TestDir::new("install_flushes_named");
+    let unheld = voiced(0);
+    let mut required = unheld.clone();
+    required.groups.clear();
+    let app = App::without(&dir, &unheld, &[GROUP]);
+    stage_group(&app.staging, &unheld, 1, GROUP);
+    stage(&app.staging, &unheld, &required, 2);
+    let mut steps = Flushes { pointer: app.root.join("release.smanifest"), ..Flushes::default() };
+    app.open().install_with(&app.staging, NOW, APP_BUILD, &mut steps).expect("installs");
+    assert_starts_on(&app.open(), &app.shipped, &required, 2);
+    let parts = unheld.groups.values().filter(|group| *group == GROUP).count();
+    let mut expected = vec!["full"; parts];
+    expected.extend(["part dir", "part dir", "full", "switch", "full dir"]);
+    assert_eq!(steps.seen, expected, "the group's {parts} parts, at paths release 1 names, then the commit");
+
+    // A group fetched beside the release: no manifest commits it.
+    let dir = TestDir::new("install_flushes_group");
+    let voiced = voiced(0);
+    let app = App::without(&dir, &voiced, &[GROUP]);
+    stage_group(&app.staging, &voiced, 1, GROUP);
+    let mut steps = Flushes { pointer: app.root.join("release.smanifest"), ..Flushes::default() };
+    let mut installation = app.open();
+    installation.install_group_with(&app.staging, GROUP, &mut steps).expect("installs the group");
+    assert!(installation.holds(GROUP));
+    let parts = voiced.groups.values().filter(|group| *group == GROUP).count();
+    let mut expected = vec!["full"; parts];
+    expected.push("full dir");
+    assert_eq!(steps.seen, expected, "each of the group's {parts} parts, then its directory");
+}
+
+/// A block the new part moves is read from the current release's pack without its hash (M6 K2d): the part's
+/// read-back hashes it where it landed, so a current pack that lost the block's bytes fails the part, and the app
+/// stays on its release.
+#[test]
+fn a_moved_block_the_current_pack_lost_fails_the_part_at_its_read_back() {
+    let dir = TestDir::new("install_moved_lost");
+    let (first, second) = (district(4, false), district_shortened(4));
+    let part = "zone_district.1";
+    let app = App::new(&dir, &first);
+    stage(&app.staging, &first, &second, 2);
+    let (old_toc, new_toc) = (toc(&first.packs[part]), toc(&second.packs[part]));
+    let last = |toc: &sapphire_assets::pack::Toc| {
+        toc.entries().iter().flat_map(|entry| toc.blocks(entry).iter().copied()).last().expect("a block")
+    };
+    let (old, new) = (last(&old_toc), last(&new_toc));
+    assert!(old.hash == new.hash && old.offset != new.offset, "the part's last block moves");
+    let shipped = app.shipped.join(sapphire_assets::pack::file_name(part));
+    let mut bytes = fs::read(&shipped).expect("the shipped part");
+    bytes[old.offset as usize + 100] ^= 0xff;
+    fs::write(&shipped, bytes).expect("damages it");
+
+    let error = app.install().expect_err("the part doesn't verify");
+    assert!(matches!(&error, InstallError::NotWhole { pack } if pack == part), "{error}");
+    let installation = app.open();
+    assert_eq!(installation.version(), 1, "the app stays on its release");
+    assert!(
+        !listing(&app.root).iter().any(|name| name.ends_with(".spack")),
+        "nothing is renamed into place: {:?}",
+        listing(&app.root)
+    );
+}
+
 struct Died;
 
 /// The real steps, counted from 1, with a fault at the `at`-th: a write it hits writes half its bytes first.
@@ -514,6 +726,8 @@ struct Faulty {
     cloned: usize,
     /// The steps that were clones.
     clone_steps: Vec<usize>,
+    /// Whether the `packs` and `files` directories answer as on the root's device (M6 K2d).
+    same: bool,
 }
 
 impl Faulty {
@@ -528,11 +742,12 @@ impl Faulty {
             clones: true,
             cloned: 0,
             clone_steps: Vec::new(),
+            same: true,
         }
     }
 
-    fn with_clones(self, clones: bool) -> Self {
-        Self { clones, ..self }
+    fn with(self, setup: Setup) -> Self {
+        Self { clones: setup.clones, same: !setup.apart, ..self }
     }
 
     fn hit(&mut self) -> io::Result<()> {
@@ -580,6 +795,20 @@ impl InstallSteps for Faulty {
         fs::remove_file(path)
     }
 
+    fn sync_part(&mut self, part: &File) -> io::Result<()> {
+        self.hit()?;
+        OsSteps.sync_part(part)
+    }
+
+    fn sync_part_dir(&mut self, dir: &Path) -> io::Result<()> {
+        self.hit()?;
+        OsSteps.sync_part_dir(dir)
+    }
+
+    fn same_device(&mut self, a: &Path, b: &Path) -> io::Result<bool> {
+        Ok(self.same && OsSteps.same_device(a, b)?)
+    }
+
     fn clone_file(&mut self, from: &Path, to: &Path) -> io::Result<()> {
         if !self.clones {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "a disk without clones"));
@@ -608,10 +837,14 @@ fn copy_dir(from: &Path, to: &Path) {
 /// exactly one whole release: the current one until the manifest's rename, the new one from it on. Another
 /// install must then finish the job, and a confirmed launch leave only the new release. With `clones`, parts are
 /// cloned from the current ones where the disk can, and the steps include each clone (M6 K2b); without, every
-/// part is assembled whole. Returns how many steps an install took, and how many parts it cloned.
-fn fault_every_step(name: &str, releases: &[&Content], next: &Content, clones: bool) -> (usize, usize) {
+/// part is assembled whole. Returns how many steps an install took, and how many parts it cloned. `setup` says
+/// the rest (M6 K2d).
+fn fault_every_step(name: &str, releases: &[&Content], next: &Content, setup: Setup) -> (usize, usize) {
     let dir = TestDir::new(name);
-    let template = App::new(&dir, releases[0]);
+    let template = match setup.unheld {
+        Some(group) => App::without(&dir, releases[0], &[group]),
+        None => App::new(&dir, releases[0]),
+    };
     // The app as each run finds it: the earlier patches installed and confirmed, and `next` staged.
     for (index, pair) in releases.windows(2).enumerate() {
         stage(&template.staging, pair[0], pair[1], index as u64 + 2);
@@ -620,6 +853,10 @@ fn fault_every_step(name: &str, releases: &[&Content], next: &Content, clones: b
     template.open().confirm_launch().expect("confirms");
     let current = releases[releases.len() - 1];
     let version = releases.len() as u64 + 1;
+    if let Some(group) = setup.unheld {
+        // What the app lacks of the group, staged as its own download would.
+        stage_group(&template.staging, current, version - 1, group);
+    }
     stage(&template.staging, current, next, version);
 
     let run = |at: usize, fault: Fault| {
@@ -630,7 +867,7 @@ fn fault_every_step(name: &str, releases: &[&Content], next: &Content, clones: b
         };
         copy_dir(&template.root, &app.root);
         copy_dir(&template.staging, &app.staging);
-        let mut steps = Faulty::new(at, fault, &app.root).with_clones(clones);
+        let mut steps = Faulty::new(at, fault, &app.root).with(setup);
         let mut installation = app.open();
         let result = panic::catch_unwind(AssertUnwindSafe(|| {
             installation.install_with(&app.staging, NOW, APP_BUILD, &mut steps)
@@ -703,11 +940,29 @@ fn fault_every_step(name: &str, releases: &[&Content], next: &Content, clones: b
     (total, cloned)
 }
 
+/// How [`fault_every_step`]'s app is made: whether parts may be cloned; whether its `packs` and `files` directories
+/// answer as on another device than its root, so every flush is the full one (M6 K2d); and an optional group the app
+/// didn't ship, staged with the release, which `next` makes required (M6 K2d: its parts go where the current release
+/// names them, and take the full flush).
+#[derive(Clone, Copy, Debug, Default)]
+struct Setup {
+    clones: bool,
+    apart: bool,
+    unheld: Option<&'static str>,
+}
+
+impl Setup {
+    fn clones(clones: bool) -> Self {
+        Self { clones, ..Self::default() }
+    }
+}
+
 #[test]
 fn a_fault_at_every_step_of_an_install_over_the_shipped_release_leaves_one_whole_release() {
     for clones in [true, false] {
         let name = format!("install_faults_shipped_{clones}");
-        let (steps, cloned) = fault_every_step(&name, &[&first_release()], &second_release(), clones);
+        let (steps, cloned) =
+            fault_every_step(&name, &[&first_release()], &second_release(), Setup::clones(clones));
         println!(
             "installing release 2 over the shipped release, {cloned} parts cloned: {steps} steps, each failed and \
              died at"
@@ -723,7 +978,8 @@ fn a_fault_at_every_step_of_an_install_over_a_patch_leaves_one_whole_release() {
     let (first, second) = (first_release(), second_release());
     for clones in [true, false] {
         let name = format!("install_faults_patched_{clones}");
-        let (steps, cloned) = fault_every_step(&name, &[&first, &second], &third_release(), clones);
+        let (steps, cloned) =
+            fault_every_step(&name, &[&first, &second], &third_release(), Setup::clones(clones));
         println!(
             "installing release 3 over release 2, a patch, {cloned} parts cloned: {steps} steps, each failed and \
              died at"
@@ -732,6 +988,57 @@ fn a_fault_at_every_step_of_an_install_over_a_patch_leaves_one_whole_release() {
         let can_clone = clones && TestDir::new(&format!("{name}_probe")).clones();
         assert_eq!(cloned > 0, can_clone, "parts cloned where the disk can and the steps let it");
     }
+}
+
+/// The full flushes' two cases (M6 K2d), failed and died at every step: an app whose `packs` and `files`
+/// directories are on another device than its root, and a release that makes required, unchanged, a group the app
+/// didn't ship.
+#[test]
+fn a_fault_at_every_step_of_an_install_with_full_flushes_leaves_one_whole_release() {
+    let apart = Setup { clones: true, apart: true, unheld: None };
+    let (steps, _) = fault_every_step("install_faults_apart", &[&first_release()], &second_release(), apart);
+    println!("installing release 2 with its parts on another device: {steps} steps, each failed and died at");
+    assert!(steps > 20);
+
+    let unheld = voiced(0);
+    let mut required = unheld.clone();
+    required.groups.clear();
+    let named = Setup { clones: true, apart: false, unheld: Some(GROUP) };
+    let (steps, _) = fault_every_step("install_faults_named", &[&unheld], &required, named);
+    println!(
+        "installing release 2, a group the app lacked made required: {steps} steps, each failed and died at"
+    );
+    assert!(steps > 10);
+}
+
+/// A file at the place of a pack of a group the new release has and the app doesn't hold, torn as a power cut leaves
+/// another install's part (M6 K2d), is checked whole before the commit and removed: the release never counts it as
+/// its group's by its size. One that's whole stays.
+#[test]
+fn a_torn_file_where_an_unheld_group_s_pack_goes_is_removed_before_the_commit() {
+    let dir = TestDir::new("install_unheld_torn");
+    let (first, second) = (voiced(0), voiced(1));
+    let app = App::without(&dir, &first, &[GROUP]);
+    stage(&app.staging, &first, &second, 2);
+    let manifest = second.manifest(2, EXPIRES);
+    let place = |name: &str| {
+        let pack = manifest.pack(name).expect("the release has it");
+        app.root.join(pack_path(&pack.header_hash))
+    };
+    let (whole, torn) = (place("vo_ja"), place("vo_ja.1"));
+    fs::create_dir_all(whole.parent().expect("packs")).expect("makes packs");
+    fs::write(&whole, &second.packs["vo_ja"]).expect("a whole part");
+    let mut bytes = second.packs["vo_ja.1"].clone();
+    let at = bytes.len() / 2;
+    bytes[at..].fill(0);
+    fs::write(&torn, &bytes).expect("a torn part, at its size");
+
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 1, to: 2 });
+    let installation = app.open();
+    assert_eq!(installation.version(), 2);
+    assert!(!torn.exists(), "the torn part goes");
+    assert!(whole.exists(), "the whole one stays");
+    assert!(!installation.holds(GROUP), "the group isn't held by a torn part's size");
 }
 
 /// What an install won't do: and each time, the app still starts on its current release, whole.

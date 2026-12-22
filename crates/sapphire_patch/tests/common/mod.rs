@@ -192,12 +192,27 @@ pub fn voiced(generation: u8) -> Content {
 /// `zone_district.1` and on, asset `n` in part `n % parts`; with `edited`, one block of asset 5 differs. Beside it,
 /// the first release's files.
 pub fn district(parts: u32, edited: bool) -> Content {
+    district_edited(parts, |bytes| {
+        if edited {
+            bytes[BLOCK + 10] ^= 0xff;
+        }
+    })
+}
+
+/// [`district`] with asset 5's second block half zeros (M6 K2d): it stores shorter, so every block after it in its
+/// part moves, as a real edit's does when it changes a block's compressed length.
+pub fn district_shortened(parts: u32) -> Content {
+    district_edited(parts, |bytes| bytes[BLOCK..BLOCK + BLOCK / 2].fill(0))
+}
+
+/// [`district`], `edit` made to asset 5's bytes.
+fn district_edited(parts: u32, edit: impl Fn(&mut [u8])) -> Content {
     let mut members: Vec<Vec<PackAsset>> = vec![Vec::new(); parts as usize];
     let cut = if parts == 1 { [0; 8] } else { *b"district" };
     for n in 0..16u8 {
         let mut bytes = noise(4 * BLOCK, 70 + u64::from(n));
-        if edited && n == 5 {
-            bytes[BLOCK + 10] ^= 0xff;
+        if n == 5 {
+            edit(&mut bytes);
         }
         members[usize::from(n) % parts as usize].push(asset(100 + n, Codec::Zstd, &bytes));
     }

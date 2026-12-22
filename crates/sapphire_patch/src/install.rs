@@ -105,6 +105,28 @@ pub trait InstallSteps: ReplaceSteps {
     fn free_space(&mut self, dir: &Path) -> io::Result<u64> {
         sapphire_platform::free_space(dir)
     }
+
+    /// Moves a release's part or file to the disk for the manifest's flush to make lasting
+    /// ([`sapphire_platform::sync_for_commit`], M6 K2d): a release's install flushes each part and file so, then
+    /// its directories ([`Self::sync_part_dir`]), and the new manifest's own full flush
+    /// ([`ReplaceSteps::sync_temp`]) persists them all before its rename. A group's install has no manifest to
+    /// commit, so its parts take the full flush.
+    fn sync_part(&mut self, part: &File) -> io::Result<()> {
+        sapphire_platform::sync_for_commit(part)
+    }
+
+    /// [`Self::sync_part`] for a directory a release's parts and files were renamed into
+    /// ([`sapphire_platform::sync_dir_for_commit`]).
+    fn sync_part_dir(&mut self, dir: &Path) -> io::Result<()> {
+        sapphire_platform::sync_dir_for_commit(dir)
+    }
+
+    /// Whether `a` and `b`, which exist, are on one device ([`sapphire_platform::same_device`]): a release's install
+    /// asks it of its `packs` and `files` directories and its root, and where either is on another device, or it
+    /// can't tell, takes the full flushes, since the manifest's persists only what's on its own (M6 K2d).
+    fn same_device(&mut self, a: &Path, b: &Path) -> io::Result<bool> {
+        sapphire_platform::same_device(a, b)
+    }
 }
 
 impl InstallSteps for OsSteps {}
@@ -430,27 +452,47 @@ impl<S: Shipped> Installation<S> {
         // An optional group goes along only if the install holds it (M6 U13b): one it doesn't is fetched whole when
         // it's chosen, from whatever release is current then.
         let held = self.held_groups();
+        // The manifest's full flush persists only what's on its own device (M6 K2d): a `packs` or `files` directory
+        // put on another (a mount or a link) takes the full flushes, as a group's install does.
+        let root = self.root().to_owned();
+        let committed = [PACKS, FILES].iter().all(|sub| {
+            let dir = root.join(sub);
+            steps.same_device(&dir, &root).unwrap_or_else(|error| {
+                let (dir, root) = (dir.display(), root.display());
+                tracing::warn!(target: "sapphire::patch", dir = %dir, root = %root, %error,
+                    "can't tell whether a directory is on the manifest's device; this install takes the full flushes");
+                false
+            })
+        });
         let mut assembler = Assembler {
             installation: self,
             installed: &installed,
             staging: &staging,
             readers: PackReaders::default(),
             clones: true,
+            committed,
         };
         for pack in
             next.packs.iter().filter(|pack| pack.group.as_ref().is_none_or(|group| held.contains(group)))
         {
             assembler.pack(pack, steps)?;
         }
+        for pack in
+            next.packs.iter().filter(|pack| pack.group.as_ref().is_some_and(|group| !held.contains(group)))
+        {
+            assembler.unheld(pack, steps)?;
+        }
         for file in &next.files {
             assembler.file(file, steps)?;
         }
         for sub in [PACKS, FILES] {
             let dir = self.root().join(sub);
-            steps.sync_dir(&dir).map_err(|source| InstallError::Io { path: dir, source })?;
+            let synced = if committed { steps.sync_part_dir(&dir) } else { steps.sync_dir(&dir) };
+            synced.map_err(|source| InstallError::Io { path: dir, source })?;
         }
 
-        // The one step that switches releases: everything it names is in place, whole and flushed.
+        // The one step that switches releases: everything it names is in place and whole, and its flush persists
+        // what the parts' flushes left in the drive's cache before its rename (M6 K2d).
         let pointer = self.root().join(manifest::FILE_NAME);
         let committed = durable_replace_with(&pointer, &signed, steps);
         // The rename may have happened even if a step after it failed: read back what's current.
@@ -513,6 +555,7 @@ impl<S: Shipped> Installation<S> {
             staging: &staging,
             readers: PackReaders::default(),
             clones: true,
+            committed: false,
         };
         for pack in current.group_packs(group) {
             assembler.pack(pack, steps)?;
@@ -921,23 +964,68 @@ struct Assembler<'a, S: Shipped> {
     /// Whether a part may still be cloned: off for the rest of the install once a clone failed for a reason other
     /// than the disk's (M6 K2b), so it warns once and assembles from then on.
     clones: bool,
+    /// Whether a manifest's full flush commits what's made (M6 K2d): a release's install whose parts and files are on
+    /// the manifest's device, so they take [`InstallSteps::sync_part`]; not a group's, nor one whose `packs` or `files`
+    /// directory is on another device, whose parts take the full flush ([`ReplaceSteps::sync_temp`]).
+    committed: bool,
 }
 
 impl<S: Shipped> Assembler<'_, S> {
+    /// Flushes a part or a file made for `target`: for the manifest's flush to persist if one commits it, else whole.
+    ///
+    /// A target the current release names takes the full flush however it's committed (M6 K2d): a pack of a group it
+    /// doesn't hold, which the new release makes required as it was, say. A launch reads the current release's packs
+    /// and files as held by their size alone ([`Layout::holds`], `read_patch`), so a power cut before the manifest's
+    /// flush mustn't leave one there whole in size and torn in its bytes.
+    fn sync(&self, part: &File, target: &Path, steps: &mut impl InstallSteps) -> io::Result<()> {
+        if self.committed && !self.named(target) { steps.sync_part(part) } else { steps.sync_temp(part) }
+    }
+
+    /// Whether a pack of the current release is at `target`, checked whole when it was installed: a required one, or
+    /// one of a group the install holds.
+    fn in_place(&self, target: &Path) -> bool {
+        let installation = self.installation;
+        let held = installation.held_groups();
+        installation.current().packs.iter().any(|kept| {
+            kept.group.as_ref().is_none_or(|group| held.contains(group))
+                && installation.pack_location(kept) == Location::Patched(target.to_owned())
+        })
+    }
+
+    /// Checks a file at the place of the new release's `pack` of a group the install doesn't hold (M6 K2d), and
+    /// removes it unless it's whole: a part a power cut tore before another install's commit, say, which this release
+    /// would count as its group's by its size alone ([`Layout::holds`]). One a current pack is ([`Self::in_place`])
+    /// was checked whole at its install. There's almost never a file there, so it costs nothing.
+    fn unheld(&self, pack: &ReleasedPack, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
+        let Location::Patched(target) = self.installation.pack_location(pack) else { return Ok(()) };
+        if !target.exists() || self.in_place(&target) {
+            return Ok(());
+        }
+        // A file that can't be read fails the install, as [`Self::pack`]'s does, rather than being removed.
+        let whole = verify_pack(&target, pack, None)
+            .map_err(|source| InstallError::Io { path: target.clone(), source })?;
+        if whole {
+            return Ok(());
+        }
+        tracing::warn!(target: "sapphire::patch", pack = pack.name, "a pack of a group not held isn't whole; removed");
+        steps.remove(&target).map_err(|source| InstallError::Io { path: target, source })
+    }
+
+    /// Whether any pack or file of the current release, of any group, held or not, is at `target`.
+    fn named(&self, target: &Path) -> bool {
+        let installation = self.installation;
+        let current = installation.current();
+        let at = |location: Location| location == Location::Patched(target.to_owned());
+        current.packs.iter().any(|pack| at(installation.pack_location(pack)))
+            || current.files.iter().any(|file| at(installation.file_location(file)))
+    }
+
     /// Puts the new release's `pack` in place, unless it's shipped or installed already: assembled beside its
     /// place (`<hash>.spack.part`) from its tables and its blocks, flushed, verified whole, and renamed into it.
     fn pack(&mut self, pack: &ReleasedPack, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
         let installation = self.installation;
         let Location::Patched(target) = installation.pack_location(pack) else { return Ok(()) };
-        // The current release's, named by the same header hash, and checked whole when it was installed: a
-        // required one, or one of a group the install holds.
-        let current = installation.current();
-        let held = installation.held_groups();
-        let in_place = |kept: &ReleasedPack| {
-            kept.group.as_ref().is_none_or(|group| held.contains(group))
-                && installation.pack_location(kept) == Location::Patched(target.clone())
-        };
-        if current.packs.iter().any(in_place) {
+        if self.in_place(&target) {
             return Ok(());
         }
         let io_error = |path: &Path| {
@@ -972,10 +1060,12 @@ impl<S: Shipped> Assembler<'_, S> {
             },
             None => None,
         };
-        let written = match &cloned {
+        let (written, file) = match &cloned {
             Some(base) => self.write_over(&part, pack, &tables, &toc, base, steps)?,
             None => self.assemble(&part, pack, &tables, &toc, steps)?,
         };
+        self.sync(&file, &target, steps).map_err(io_error(&part))?;
+        drop(file);
         tracing::debug!(
             target: "sapphire::patch",
             pack = pack.name,
@@ -992,8 +1082,8 @@ impl<S: Shipped> Assembler<'_, S> {
     }
 
     /// Assembles `pack` whole into a new file at `part`: its tables, then each block, kept ones read from the
-    /// current release's packs and fetched ones from the staging, each checked by its hash, with the zeros between
-    /// them; then flushed and closed. Returns the bytes written: all of them.
+    /// current release's packs and fetched ones from the staging ([`Self::block`]), with the zeros between them, in
+    /// runs ([`Runs`]). Returns the bytes written, all of them, and the file, for the caller to flush.
     fn assemble(
         &mut self,
         part: &Path,
@@ -1001,10 +1091,12 @@ impl<S: Shipped> Assembler<'_, S> {
         tables: &[u8],
         toc: &Toc,
         steps: &mut impl InstallSteps,
-    ) -> Result<u64, InstallError> {
+    ) -> Result<(u64, File), InstallError> {
         let part_error = |source| InstallError::Io { path: part.to_owned(), source };
-        let file = &mut File::create(part).map_err(part_error)?;
-        steps.write_temp(file, tables).map_err(part_error)?;
+        let mut made = File::create(part).map_err(part_error)?;
+        let file = &mut made;
+        let mut runs = Runs::default();
+        runs.put(file, 0, tables, steps).map_err(part_error)?;
         let mut at = tables.len() as u64;
         for entry in toc.entries() {
             for block in toc.blocks(entry) {
@@ -1012,24 +1104,29 @@ impl<S: Shipped> Assembler<'_, S> {
                 let Some(padding) = padding else {
                     return Err(InstallError::NotWhole { pack: pack.name.clone() });
                 };
-                let mut bytes = vec![0; padding as usize];
-                bytes.extend(self.block(&block.hash)?);
-                steps.write_temp(file, &bytes).map_err(part_error)?;
+                runs.zeros(file, at, padding, steps).map_err(part_error)?;
+                let bytes = self.block(block)?;
+                runs.put(file, block.offset, &bytes, steps).map_err(part_error)?;
                 at = block.range().end;
             }
         }
         if at != pack.size {
             return Err(InstallError::NotWhole { pack: pack.name.clone() });
         }
-        steps.sync_temp(file).map_err(part_error)?;
-        Ok(at)
+        runs.write(file, steps).map_err(part_error)?;
+        Ok((at, made))
     }
 
     /// Makes the clone of `base`'s part at `part` into `pack` (M6 K2b): writes its tables, each block `base`
-    /// doesn't hold at the same offset (from the current release's packs or the staging, checked by its hash) and
+    /// doesn't hold at the same offset (from the current release's packs or the staging, [`Self::block`]) and
     /// the zeros before it, and the zeros between kept blocks where `base` had a block; then cuts or extends it to
-    /// its size, flushes it and closes it. A block `base` holds at the same offset, by the same hash and length, is
-    /// left as the clone has it. Returns the bytes written.
+    /// its size. A block `base` holds at the same offset, by the same hash and length, is left as the clone has it.
+    /// Returns the bytes written, and the file, for the caller to flush.
+    ///
+    /// The writes go out in runs ([`Runs`], M6 K2d), and the clone is cut first at the end of the last block it
+    /// keeps, so what follows is written past its end rather than over blocks it shares: an edit that changes a
+    /// block's stored length moves every block after it, and over the budget district's touched part (85.5 MB,
+    /// 48.3 MB of it moved) its 1,829 writes over shared blocks took 132 ms, and its 51 runs 3 ms.
     fn write_over(
         &mut self,
         part: &Path,
@@ -1038,14 +1135,23 @@ impl<S: Shipped> Assembler<'_, S> {
         toc: &Toc,
         base: &Base,
         steps: &mut impl InstallSteps,
-    ) -> Result<u64, InstallError> {
+    ) -> Result<(u64, File), InstallError> {
         let part_error = |source| InstallError::Io { path: part.to_owned(), source };
-        let file = &mut OpenOptions::new().write(true).open(part).map_err(part_error)?;
-        let mut write = |file: &mut File, offset: u64, bytes: &[u8]| -> io::Result<()> {
-            file.seek(SeekFrom::Start(offset))?;
-            steps.write_temp(file, bytes)
-        };
-        write(file, 0, tables).map_err(part_error)?;
+        let mut made = OpenOptions::new().write(true).open(part).map_err(part_error)?;
+        let file = &mut made;
+        // Everything from the end of the last block the clone keeps on is written.
+        let tail = toc
+            .entries()
+            .iter()
+            .flat_map(|entry| toc.blocks(entry))
+            .filter(|block| base.holds(block))
+            .map(|block| block.range().end)
+            .max();
+        if let Some(tail) = tail {
+            file.set_len(tail).map_err(part_error)?;
+        }
+        let mut runs = Runs::default();
+        runs.put(file, 0, tables, steps).map_err(part_error)?;
         let mut written = tables.len() as u64;
         // Whether what lies before `at` is as `pack` has it in the clone already: the tables are written, so not
         // at first.
@@ -1059,16 +1165,13 @@ impl<S: Shipped> Assembler<'_, S> {
                 let kept = base.holds(block);
                 // Between two kept blocks with nothing of `base`'s between them, `base`'s own zeros.
                 let zeros_kept = kept && kept_before && base.blocks.range(at..block.offset).next().is_none();
-                let mut bytes = Vec::new();
                 if !zeros_kept {
-                    bytes.resize(padding as usize, 0);
+                    runs.zeros(file, at, padding, steps).map_err(part_error)?;
+                    written += padding;
                 }
                 if !kept {
-                    bytes.extend(self.block(&block.hash)?);
-                }
-                if !bytes.is_empty() {
-                    let from = if zeros_kept { block.offset } else { at };
-                    write(file, from, &bytes).map_err(part_error)?;
+                    let bytes = self.block(block)?;
+                    runs.put(file, block.offset, &bytes, steps).map_err(part_error)?;
                     written += bytes.len() as u64;
                 }
                 (at, kept_before) = (block.range().end, kept);
@@ -1077,9 +1180,9 @@ impl<S: Shipped> Assembler<'_, S> {
         if at != pack.size {
             return Err(InstallError::NotWhole { pack: pack.name.clone() });
         }
+        runs.write(file, steps).map_err(part_error)?;
         file.set_len(pack.size).map_err(part_error)?;
-        steps.sync_temp(file).map_err(part_error)?;
-        Ok(written)
+        Ok((written, made))
     }
 
     /// The current release's part `pack` replaces, to clone it from (M6 K2b): its pack of the same name, required or
@@ -1149,7 +1252,7 @@ impl<S: Shipped> Assembler<'_, S> {
         let part = target.with_added_extension(PART);
         let mut written = File::create(&part).map_err(io_error(&part))?;
         steps.write_temp(&mut written, &bytes).map_err(io_error(&part))?;
-        steps.sync_temp(&written).map_err(io_error(&part))?;
+        self.sync(&written, &target, steps).map_err(io_error(&part))?;
         drop(written);
         if !fs::read(&part).is_ok_and(|bytes| whole(&bytes)) {
             return Err(InstallError::Unavailable { what: file.path.clone() });
@@ -1174,9 +1277,15 @@ impl<S: Shipped> Assembler<'_, S> {
         staged.ok_or_else(|| InstallError::Unavailable { what: format!("the tables of pack {}", pack.name) })
     }
 
-    /// A block's stored bytes, checked against its hash: from the current release's packs, or staged.
-    fn block(&mut self, hash: &[u8; 32]) -> Result<Vec<u8>, InstallError> {
-        let hashes_to = |bytes: &[u8]| blake3::hash(bytes).as_bytes() == hash;
+    /// A block's stored bytes: from the current release's packs, or staged and checked against its hash.
+    ///
+    /// One read from the current release isn't hashed here (M6 K2d): the part's read-back hashes it where it was
+    /// written ([`verify_pack`]), so a pack that lost it fails the part ([`InstallError::NotWhole`]) as a check here
+    /// would have ([`InstallError::Unavailable`]: the download planned it as held, so nothing staged it). Hashing it
+    /// twice was a quarter of the budget district's install, 25 ms of 48.3 MB. A staged one is hashed: one that
+    /// fails goes, so the next download fetches it again.
+    fn block(&mut self, block: &Block) -> Result<Vec<u8>, InstallError> {
+        let hash = &block.hash;
         if let Some(kept) = self.installed.block(hash) {
             let installation = self.installation;
             let current = installation.current();
@@ -1185,12 +1294,13 @@ impl<S: Shipped> Assembler<'_, S> {
                 let len = (kept.range.end - kept.range.start) as usize;
                 let bytes = self.readers.read_at(installation, &location, pack, kept.range.start, len);
                 if let Ok(bytes) = bytes
-                    && hashes_to(&bytes)
+                    && bytes.len() == block.stored_len as usize
                 {
                     return Ok(bytes);
                 }
             }
         }
+        let hashes_to = |bytes: &[u8]| blake3::hash(bytes).as_bytes() == hash;
         let path = self.staging.block_path(hash);
         let staged = self.staging.read_checked(&path, |bytes| hashes_to(bytes).then(|| bytes.to_vec()))?;
         staged.ok_or_else(|| InstallError::Unavailable {
@@ -1212,6 +1322,66 @@ impl<S: Shipped> Assembler<'_, S> {
             }
         }
         fs::read(self.staging.file_path(&file.hash)).ok()
+    }
+}
+
+/// The most bytes a part's writes gather before they go out ([`Runs`], M6 K2d): any size from 256 KiB to 4 MiB
+/// wrote the budget district's 48.3 MB in 3 to 5 ms.
+const RUN: usize = 1 << 20;
+
+/// A part's writes gathered into runs (M6 K2d): bytes that follow the last ones go out with them, in one write of up
+/// to [`RUN`] bytes (or alone, for one put longer than that: a big pack's tables), not one a block. A write into a
+/// clone's shared blocks costs the filesystem a copy-on-write of its own, so a block a write was 70 µs of APFS's time.
+#[derive(Default)]
+struct Runs {
+    /// Where the gathered bytes go.
+    at: u64,
+    bytes: Vec<u8>,
+}
+
+impl Runs {
+    /// Gathers `bytes` for `offset`, writing what's gathered first if they don't follow it or would make it too long.
+    fn put(
+        &mut self,
+        file: &mut File,
+        offset: u64,
+        bytes: &[u8],
+        steps: &mut impl InstallSteps,
+    ) -> io::Result<()> {
+        let follows = offset == self.at + self.bytes.len() as u64;
+        if !self.bytes.is_empty() && (!follows || self.bytes.len() + bytes.len() > RUN) {
+            self.write(file, steps)?;
+        }
+        if self.bytes.is_empty() {
+            self.at = offset;
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    /// Gathers `len` zeros for `offset`: a block's alignment, under 16 bytes.
+    fn zeros(
+        &mut self,
+        file: &mut File,
+        offset: u64,
+        len: u64,
+        steps: &mut impl InstallSteps,
+    ) -> io::Result<()> {
+        if len == 0 {
+            return Ok(());
+        }
+        self.put(file, offset, &[0; 16][..len as usize], steps)
+    }
+
+    /// Writes what's gathered.
+    fn write(&mut self, file: &mut File, steps: &mut impl InstallSteps) -> io::Result<()> {
+        if self.bytes.is_empty() {
+            return Ok(());
+        }
+        file.seek(SeekFrom::Start(self.at))?;
+        steps.write_temp(file, &self.bytes)?;
+        self.bytes.clear();
+        Ok(())
     }
 }
 

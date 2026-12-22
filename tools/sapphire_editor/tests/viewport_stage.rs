@@ -3309,7 +3309,12 @@ fn look_capture(
 /// during a capture's frames. The look pane's comparisons are held to it: twice the most codes and twice the most
 /// pixels seen on either path (a run under load has since shown 3 codes in 9 pixels).
 fn assert_look_runs_agree(most: u8, count: usize, name: &str) {
-    assert!(most <= 4 && count <= 24, "{name}: {count} pixels differ, by up to {most}");
+    assert!(look_runs_agree(most, count), "{name}: {count} pixels differ, by up to {most}");
+}
+
+/// Whether two look-dev captures that differ by `most` codes in `count` pixels agree ([`assert_look_runs_agree`]).
+fn look_runs_agree(most: u8, count: usize) -> bool {
+    most <= 4 && count <= 24
 }
 
 /// The look pane, settled, against a plain look-dev capture of `look` at its tier and hour and its size: the
@@ -3443,16 +3448,22 @@ fn plain_capture(gpu: &Arc<GpuContext>, look: Option<&TownLook>, tier: TierId, f
 }
 
 /// How far two plain look-dev captures of one day agree at each tier, with no pane in it: what the look pane's
-/// comparisons can't beat ([`assert_look_runs_agree`] holds each pair to it, and the counts are printed). Three
-/// ways: on the look-dev day handed as a look, as the pane hands it; on the town's own, with no look handed, the
-/// stage as it stood before this pane; and that with a single frame, no history under it.
+/// comparisons can't beat (each pair is held to [`look_runs_agree`] once every pair is taken, and the counts are
+/// printed, with the box any pair over it differs in). Three ways: on the look-dev day handed as a look, as
+/// the pane hands it; on the town's own, with no look handed, the stage as it stood before this pane; and that with
+/// a single frame, no history under it.
+///
+/// On CI's paravirtual Metal device, its passes waited on in turn (M6 line 76), one pair of 864 differed in six runs
+/// of it (2026-12-22): a Desktop-Low pair, 274 pixels by up to 3 codes, in a run of the whole file. The four runs
+/// of it alone, 576 pairs, drew every pair alike. What lands during a capture's frames, which temporal AA's history
+/// carries, is the likely cause, as before the pane; the box says where the next one lands.
 #[test]
 #[ignore = "needs a GPU and a cook, and prints how they agree"]
 fn how_far_two_look_dev_captures_agree() {
     let gpu = device();
     let day = day_look(LOOKDEV_DAY);
     let rounds = 12;
-    let mut seen = Vec::new();
+    let (mut seen, mut over) = (Vec::new(), Vec::new());
     for (way, look, frames) in
         [("a look", Some(&day), SETTLING_FRAMES), ("its own", None, SETTLING_FRAMES), ("one frame", None, 1)]
     {
@@ -3462,7 +3473,9 @@ fn how_far_two_look_dev_captures_agree() {
                 let one = plain_capture(&gpu, look, tier, frames);
                 let two = plain_capture(&gpu, look, tier, frames);
                 let (by, pixels, _) = differences(&one, &two, egui::Rect::ZERO, 1.0, 0);
-                assert_look_runs_agree(by, pixels, tier.key());
+                if !look_runs_agree(by, pixels) {
+                    over.push((way, tier.key(), by, pixels, differing_box(&one, &two)));
+                }
                 differing += usize::from(pixels > 0);
                 (most, count) = (most.max(by), count.max(pixels));
             }
@@ -3470,6 +3483,25 @@ fn how_far_two_look_dev_captures_agree() {
         }
     }
     println!("of {rounds} pairs at each, (way, tier, pairs differing, most by, most pixels): {seen:?}");
+    assert!(
+        over.is_empty(),
+        "pairs over the bound, (way, tier, by, pixels, box (left, top, right, bottom)): {over:?}"
+    );
+}
+
+/// The smallest box, inclusive, holding every pixel where two images of one size differ, if any does.
+fn differing_box(one: &Image, two: &Image) -> Option<(u32, u32, u32, u32)> {
+    let height = one.pixels.len() as u32 / 4 / one.width;
+    let mut held: Option<(u32, u32, u32, u32)> = None;
+    for y in 0..height {
+        for x in 0..one.width {
+            if one.at(x, y)[..3] != two.at(x, y)[..3] {
+                held =
+                    Some(held.map_or((x, y, x, y), |(l, t, r, b)| (l.min(x), t.min(y), r.max(x), b.max(y))));
+            }
+        }
+    }
+    held
 }
 
 /// The look pane on a light rig library, its gameplay rig edited and saved with the stage up, and on a partial

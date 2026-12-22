@@ -105,6 +105,9 @@
 //!   tier that casts no cloud shadows.
 //! - `--sky-interval <frames>`: the sky cube's face drawn every so many frames, 1 to 60 (M6 W4b,
 //!   `SkySettings::cube_interval`), as the tier says by default: the `sky-rate` probes' arms.
+//! - `--sky-deck-skip on|off`: whether the sky skips its layers in a 2 × 2 quad a storm deck covers whole (M6 W4c,
+//!   `SkySettings::deck_skip`), as the tier says by default (on on every tier): the same frame to the byte either
+//!   way, the `sky-deck-skip` probe's arms.
 //! - `--light-latch off|<frames>`: the fewest frames between two steps of the quantized key light
 //!   the shadows take (M6 S1, `ShadowSettings::light_latch`), instead of the tier's, the tier's bound
 //!   in slope steps kept. `off` takes every step on its frame, as before the latch, for the
@@ -773,6 +776,10 @@
 //! - `--shadow-classify on|off`: whether cascade lookups are classified against their cascades' bounds before
 //!   the tent (M6 S3, `ShadowSettings::classify`), over the tier's own (off on every tier). It holds only the
 //!   tier the sandbox starts with: a tier changed in place takes that tier's.
+//! - `--measure-sky-deck`: counts, on the same counters, the main view's sky pixels and those in 2 × 2 quads a
+//!   storm deck covers whole (M6 W4c), as the rows `sky pixels` and `sky pixels under a whole deck`, whether or
+//!   not the sky skips its layers there. The sky's main-pass pipelines mark them in scene colour's alpha, which
+//!   no surface's paths share; a counted run's, never a timed one's.
 //! - `--measure-occlusion`: counts, on the GPU, the main view's depth-writing surface draws no sample of which
 //!   survives the frame's finished depth (M6 J7), as the bench's count rows `unseen draws`, `unseen triangles`
 //!   and the rest of the far world's group: each draw is drawn again, depth-tested with no writes, inside an

@@ -61,10 +61,14 @@ fn swapped_post(sources: &ShaderSources) -> ShaderSources {
     edited(sources, ShaderFile::Post, from, "let light = srgb_to_linear(display.bgr);")
 }
 
+/// The sky's last line, and the same line drawing one color (with the alpha a counted run marks, M6 W4c).
+const SKY_RETURN: &str = "return vec4<f32>(fogged_sky(color, dir), marked);";
+const FLAT_SKY_RETURN: &str =
+    "return vec4<f32>(vec3<f32>(0.25, 0.5, 0.75) + 0.0 * fogged_sky(color, dir), marked);";
+
 /// A sky of one color, through post with red and blue swapped: two owners' programs.
 fn flat_sky_swapped() -> ShaderSources {
-    let from = "return vec4<f32>(fogged_sky(color, dir), 1.0);";
-    let to = "return vec4<f32>(vec3<f32>(0.25, 0.5, 0.75) + 0.0 * fogged_sky(color, dir), 1.0);";
+    let (from, to) = (SKY_RETURN, FLAT_SKY_RETURN);
     swapped_post(&edited(&ShaderSources::compiled_in(), ShaderFile::Sky, from, to))
 }
 
@@ -294,8 +298,7 @@ fn a_newer_request_supersedes_the_build_in_flight() {
     harness.renderer.request_shader_sources(post);
     assert!(harness.render() == before);
     let base = harness.renderer.requested_shader_sources().clone();
-    let from = "return vec4<f32>(fogged_sky(color, dir), 1.0);";
-    let to = "return vec4<f32>(vec3<f32>(0.25, 0.5, 0.75) + 0.0 * fogged_sky(color, dir), 1.0);";
+    let (from, to) = (SKY_RETURN, FLAT_SKY_RETURN);
     let newer = edited(&base, ShaderFile::Sky, from, to);
     assert_eq!(newer, sources);
     let superseding = harness.renderer.request_shader_sources(newer.clone());

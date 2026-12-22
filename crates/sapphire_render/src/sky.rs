@@ -41,7 +41,9 @@
 //!    horizon. A painted layer of the dome on a plane over the camera, like the cirrus, from a
 //!    small tiling noise ([`storm::noise`]) the sky makes the first time a storm is declared. The
 //!    deck's shadow on the world (M6 V12) is the shadows' (`shadows::clouds`): the same noise's body
-//!    computed in the receivers, drifting by [`Sky::deck_drift`].
+//!    computed in the receivers, drifting by [`Sky::deck_drift`]. The deck reads no layer under it, so it
+//!    is worked out first, and a 2 × 2 quad it covers whole skips every layer under it and the cells
+//!    (M6 W4c, [`SkySettings::deck_skip`]): its pixels are the deck's color exactly either way.
 //! 8. **The optics** (M6 V11, the [`optics`] module), while the frame carries any
 //!    ([`FramePacket::sky_optics`], the day's moon phase): the aurora's curtains toward +Z
 //!    over the stars, a halo 22° about the sun or the moon, a rainbow at 42° and 51° about the antisolar
@@ -221,6 +223,12 @@ pub struct SkySettings {
     /// `SKY_AURORA_BANDS` (M6 Z3).
     #[serde(default = "every_band")]
     pub aurora_bands: u32,
+    /// The layers skipped under a whole storm deck (M6 W4c): where the deck covers every pixel of a 2 × 2 quad, the
+    /// quad paints none of the layers under it, and its pixels are the deck's color exactly, as drawing them leaves
+    /// them. On on every tier, since the frame is the same to the byte either way; off only for its probe's arm
+    /// (the sandbox's `--sky-deck-skip`). A table without it skips. The pipelines' constant `SKY_DECK_SKIP`.
+    #[serde(default = "deck_skip")]
+    pub deck_skip: bool,
 }
 
 fn every_cell() -> u32 {
@@ -235,6 +243,10 @@ fn every_band() -> u32 {
     optics::MAX_AURORA_BANDS
 }
 
+fn deck_skip() -> bool {
+    true
+}
+
 impl Default for SkySettings {
     /// The desktop tiers' sky, which every golden image renders with; Desktop-High draws its faces every other
     /// frame (M6 W4b's step), which no capture tells apart.
@@ -246,6 +258,7 @@ impl Default for SkySettings {
             storm_cells: every_cell(),
             storm_detail: true,
             aurora_bands: every_band(),
+            deck_skip: deck_skip(),
         }
     }
 }
@@ -679,16 +692,21 @@ struct Builder {
     /// The tier's sky ([`SkySettings`]): its cirrus, storm cells, deck detail and aurora bands are pipeline
     /// constants in every variant, never uniforms (M6 Z3, pillar 15).
     tier: SkySettings,
+    /// The measurement counters' mark of the sky's pixels under a whole deck (M6 W4c,
+    /// [`RenderSettings::measure_sky_deck`](crate::RenderSettings::measure_sky_deck)): the main pass's variants
+    /// take `MEASURE_SKY_DECK`, the cube's never.
+    measure_deck: bool,
 }
 
 /// The pipeline constants of a tier's `settings`, which every sky variant takes (M6 Z3, pillar 15).
-fn tier_constants(settings: SkySettings) -> [(&'static str, f64); 4] {
+fn tier_constants(settings: SkySettings) -> [(&'static str, f64); 5] {
     let switch = |on: bool| if on { 1.0 } else { 0.0 };
     [
         (CIRRUS_CONSTANT, switch(settings.cirrus)),
         (STORM_CELLS_CONSTANT, f64::from(settings.storm_cells.min(MAX_STORM_CELLS as u32))),
         (STORM_DETAIL_CONSTANT, switch(settings.storm_detail)),
         (AURORA_BANDS_CONSTANT, f64::from(settings.aurora_bands.min(optics::MAX_AURORA_BANDS))),
+        (DECK_SKIP_CONSTANT, switch(settings.deck_skip)),
     ]
 }
 
@@ -710,6 +728,9 @@ impl Builder {
         constants.extend(tier_constants(self.tier));
         if !cube {
             constants.extend(self.fog_volumes.iter().copied());
+            if self.measure_deck {
+                constants.push((MEASURE_DECK_CONSTANT, 1.0));
+            }
         }
         let compilation_options =
             wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
@@ -1260,6 +1281,7 @@ impl Sky {
             builds: builds.clone(),
             fog_volumes: Vec::new(),
             tier: settings,
+            measure_deck: false,
         };
         // The plainest material's variants now, behind the load, so night falling never
         // compiles a pipeline mid-game; a material with more builds its own when it arrives.
@@ -1292,6 +1314,14 @@ impl Sky {
             prepared: None,
             stats,
         })
+    }
+
+    /// Marks the main pass's sky pixels in scene colour's alpha for the measurement counters (M6 W4c,
+    /// [`RenderSettings::measure_sky_deck`](crate::RenderSettings::measure_sky_deck)): 16, and 17 under a whole
+    /// storm deck. Called once, as the renderer is made, before any variant into the main pass is built.
+    pub(crate) fn mark_deck_pixels(&mut self) {
+        debug_assert!(self.pipelines.main.iter().all(Option::is_none), "no main variant built yet");
+        self.builder.measure_deck = true;
     }
 
     /// Whether the plainest material's variants into the main pass, which every sky draws, are still to be built
@@ -1695,6 +1725,10 @@ pub(crate) const CIRRUS_CONSTANT: &str = "SKY_CIRRUS";
 pub(crate) const STORM_CELLS_CONSTANT: &str = "SKY_STORM_CELLS";
 pub(crate) const STORM_DETAIL_CONSTANT: &str = "SKY_STORM_DETAIL";
 pub(crate) const AURORA_BANDS_CONSTANT: &str = "SKY_AURORA_BANDS";
+/// Whether the layers are skipped under a whole storm deck (M6 W4c, [`SkySettings::deck_skip`]), in every variant.
+pub(crate) const DECK_SKIP_CONSTANT: &str = "SKY_DECK_SKIP";
+/// The counted run's mark of the sky's pixels in scene colour's alpha (M6 W4c), the main pass's variants alone.
+pub(crate) const MEASURE_DECK_CONSTANT: &str = "MEASURE_SKY_DECK";
 
 /// Faces of the sky cube, each with a view of its own after the main view's in the view buffer.
 pub(crate) const CUBE_FACES: u32 = 6;
@@ -1987,6 +2021,7 @@ mod tests {
                 (STORM_CELLS_CONSTANT, f64::from(sky.storm_cells)),
                 (STORM_DETAIL_CONSTANT, switch(sky.storm_detail)),
                 (AURORA_BANDS_CONSTANT, f64::from(sky.aurora_bands)),
+                (DECK_SKIP_CONSTANT, 1.0),
             ];
             assert_eq!(tier_constants(sky), expected, "{:?}", tier.id);
             let layers = Layers::of(&uniforms, Features::default(), sky);

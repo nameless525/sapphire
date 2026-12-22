@@ -723,6 +723,7 @@ impl QualityTier {
             probe_cell_classes: true,
             spread_probe_shows: true,
             measure_probe_paths: false,
+            measure_sky_deck: false,
             patch_draw_list: true,
             stateless_particles: self.stateless_particles,
         }

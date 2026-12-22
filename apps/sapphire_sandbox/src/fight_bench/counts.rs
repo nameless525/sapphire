@@ -234,6 +234,11 @@ pub(crate) struct Counted {
     pub shadow_lookups_lit: u32,
     pub shadow_lookups_shadowed: u32,
     pub shadow_lookups_filtered: u32,
+    /// The sky's pixels (M6 W4c, `RenderStats::measured` under `--measure-sky-deck`, read as the character pixel's
+    /// are): the main view's pixels the sky shaded, and those in 2 × 2 quads a storm deck covers whole, which skip
+    /// the layers under it.
+    pub sky_pixels: u32,
+    pub sky_pixels_whole_deck: u32,
     /// The far line's swaps (M6 J7b, `ViewCullingStats::proxied_cells` and the two beside it): zone cells drawn as
     /// their proxies, and the instances and surface draws those stood in for.
     pub proxied_cells: u32,
@@ -799,6 +804,8 @@ impl Counted {
             shadow_lookups_lit: render.measured.shadow_lookups_lit,
             shadow_lookups_shadowed: render.measured.shadow_lookups_shadowed,
             shadow_lookups_filtered: render.measured.shadow_lookups_filtered,
+            sky_pixels: render.measured.sky_pixels,
+            sky_pixels_whole_deck: render.measured.sky_pixels_whole_deck,
             proxied_cells: render.view_culling.proxied_cells,
             replaced: render.view_culling.replaced,
             replaced_draws: render.view_culling.replaced_draws,
@@ -1141,7 +1148,7 @@ const GROUPS: [&str; 26] = [
 /// zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's
 /// terrain's (M6 W13a) with its light lists (M6 W13d), the fog's volumes (M6 V2), eye adaptation's (M6 V4), the
 /// footprints (M6 V7), the glare's (M6 V15) and froxel fog's (M6 V14a).
-pub(crate) static COUNT_ROWS: [CountRow; 435] = [
+pub(crate) static COUNT_ROWS: [CountRow; 437] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1561,6 +1568,11 @@ pub(crate) static COUNT_ROWS: [CountRow; 435] = [
     row(SKY, "storm cells", |c| u64::from(c.storm_cells)),
     row(SKY, "sky pipelines", |c| u64::from(c.sky_pipelines)),
     row(SKY, "sky optics", |c| u64::from(c.sky_optics)),
+    // The sky's pixels under a whole storm deck (M6 W4c), which a dev sandbox's `--measure-sky-deck` counts on the
+    // GPU: the main view's sky pixels, and those in 2 × 2 quads the deck covers whole, which skip every layer under
+    // it (counted with the skip on or off): the share of the sky the `sky-deck-skip` probe's saving reaches.
+    row(SKY, "sky pixels", |c| u64::from(c.sky_pixels)),
+    row(SKY, "sky pixels under a whole deck", |c| u64::from(c.sky_pixels_whole_deck)),
     // The weather's lightning (M6 W8b, Z3): the frames a strike's flash lit. Exit test 15's day lays one in its storm
     // (`--strike`, since none of the plan's strikes falls on the walk at its seed); the `nature-moon-*-night` walks'
     // storm strikes on its own; every other walk reads it not exercised.

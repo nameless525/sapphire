@@ -110,6 +110,7 @@ Common options:
   --storm-sky on|off        Whether the weather's storm sky draws (on), the plain sky with off
   --wet-characters on|off   Whether the weather wets and dusts the characters (on), or every one dry (off)
   --sky-optics on|off       Whether the sky's rainbow, halo, aurora and moon phase draw (on), the plain sky with off
+  --sky-deck-skip on|off    Whether the sky skips its layers under a whole storm deck (on), the same frame either way
   --moon-phase <0..1>       The moon's phase in place of the day's: its cycle's share from full (0.5 new)
   --beams on|off            Whether lights' beams draw (on), none with off (M6 V10, dev builds)
   --cold-characters on|off  Whether the characters breathe and frost in the cold (on), or neither (off)
@@ -145,6 +146,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --measure-no-shadow-receiving  Receivers read no cast shadow; every map still draws
   --measure-one-shadow-tap       The cascades read in one tap, not the tent
   --measure-shadow-paths         Count the cascade lookups by path
+  --measure-sky-deck             Count the sky's pixels and those under a whole storm deck
   --shadow-classify on|off       Cascade lookups classified before the tent, or not (the tier's)
   --measure-occlusion            Count the main view's draws the depth hides
   --measure-unfolded-overlays    Interface and lines in own passes when upscaled
@@ -784,6 +786,10 @@ pub(crate) struct Options {
     /// the `deck-shadow` probe's arms. Not `dev`-gated, so a capture can pin it. Nothing on a tier that casts no
     /// cloud shadows.
     pub deck_shadow: Option<DeckShadow>,
+    /// `--sky-deck-skip on|off`: whether the sky skips its layers under a whole storm deck (M6 W4c,
+    /// `SkySettings::deck_skip`), in place of the tier's (on on every tier): the `sky-deck-skip` probe's arms, the
+    /// same frame to the byte either way. Not `dev`-gated, so a capture can pin it.
+    pub sky_deck_skip: Option<bool>,
     /// `--moon-phase <0..1>`: the moon's phase in place of the day's (M6 V11, `Scene::set_moon_phase`), the share
     /// of its cycle from full: a quarter waning, a half new, three quarters waxing.
     pub moon_phase: Option<f32>,
@@ -1016,6 +1022,11 @@ pub(crate) struct Options {
     /// tent, and the cascade lookups counted by path (M6 S3, `RenderSettings::shadow_switches`); the last for a
     /// counted run, never a timed one, apart from `--measure-probe-paths`, which rides the same alpha.
     pub shadow_switches: ShadowSwitches,
+    /// `--measure-sky-deck` (`dev` builds): count the main view's sky pixels and those in quads a storm deck covers
+    /// whole (M6 W4c, `RenderSettings::measure_sky_deck`), for a counted run, never a timed one: the sky marks them
+    /// in scene colour's alpha, which no surface's paths share. With MSAA (Mobile-High) its counts are off at the
+    /// sky's edges, where the resolve averages the marks.
+    pub measure_sky_deck: bool,
     /// `--shadow-classify on|off` (`dev` builds): whether the cascade lookups classify against their cascade's
     /// bounds before the tent (M6 S3, `ShadowSettings::classify`), the `shadow-receiving` probe's `classified`
     /// arm. `None`, the default, is the tier's.
@@ -2014,6 +2025,7 @@ impl Options {
             probe_cell_classes: !self.probe_cell_classes_off,
             spread_probe_shows: !self.probe_show_all,
             measure_probe_paths: self.measure_probe_paths,
+            measure_sky_deck: self.measure_sky_deck,
             shadow_switches: self.shadow_switches,
             shafts: tier.shafts && self.shafts != Some(Switch::Off),
             inset: InsetSettings {
@@ -2136,6 +2148,7 @@ impl Options {
             }),
             sky: SkySettings {
                 cube_interval: self.sky_interval.unwrap_or(tier.sky.cube_interval),
+                deck_skip: self.sky_deck_skip.unwrap_or(tier.sky.deck_skip),
                 ..tier.sky
             },
             ..tier
@@ -2860,6 +2873,13 @@ impl Options {
                         }
                     });
                 }
+                "--sky-deck-skip" => {
+                    options.sky_deck_skip = Some(match value("--sky-deck-skip")?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--sky-deck-skip expects on or off, got {other:?}")),
+                    });
+                }
                 "--sky-optics" => {
                     options.sky_optics = Some(match value("--sky-optics")?.as_str() {
                         "on" => true,
@@ -3278,6 +3298,15 @@ impl Options {
                         ));
                     }
                     options.measure_occlusion = true;
+                }
+                "--measure-sky-deck" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} counts the sky's pixels under a whole storm deck, which only `dev` builds \
+                             measure (`--features dev`)"
+                        ));
+                    }
+                    options.measure_sky_deck = true;
                 }
                 "--measure-probe-paths" => {
                     if cfg!(not(feature = "dev")) {
@@ -7258,8 +7287,8 @@ mod tests {
         }
     }
 
-    /// M6 W4b's and Y4b's arms: the sky cube's rate and the storm deck's read, each the tier's unless told, and
-    /// moving nothing else.
+    /// M6 W4b's, Y4b's and W4c's arms: the sky cube's rate, the storm deck's read and the layers under it, each
+    /// the tier's unless told, and moving nothing else.
     #[test]
     fn the_sky_cubes_rate_and_the_decks_read_are_the_tiers_unless_told() {
         let table = sapphire_render::quality::TierTable::shipped();
@@ -7284,6 +7313,12 @@ mod tests {
         }
         assert_eq!(settings(&["--deck-shadow", "table"]), plain);
         assert!(parse(&["--deck-shadow", "texture"]).unwrap_err().contains("hashed, baked or table"));
+        // M6 W4c's arm: the layers under a whole deck skipped on every tier, drawn with off.
+        assert!(high.sky.deck_skip);
+        let drawn = settings(&["--sky-deck-skip", "off"]);
+        assert_eq!(drawn, RenderSettings { sky: SkySettings { deck_skip: false, ..plain.sky }, ..plain });
+        assert_eq!(settings(&["--sky-deck-skip", "on"]), plain);
+        assert!(parse(&["--sky-deck-skip", "some"]).unwrap_err().contains("on or off"));
     }
 
     #[test]
@@ -8590,11 +8625,11 @@ mod tests {
     /// W10's `--ssr`, H5's `--floaters`, H5b's `--floater-collisions`, W5's `--wakes`, H6b's `--wading` and
     /// `--rain-meets-water`, W11's `--planar-reflection`, N13's `--vfx-lights` and `--vfx-bends`, N6b's
     /// `--strip-bands`, and S3's three shadow switches and `--shadow-classify`, W28e's `--field-vertex`, H8c's
-    /// `--water-bank` and H8d's `--water-sheet`) sets its one switch in a dev build, the default is the shipping
+    /// `--water-bank`, H8d's `--water-sheet` and W4c's `--measure-sky-deck`) sets its one switch in a dev build, the default is the shipping
     /// pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 85] = [
+        let flags: [&[&str]; 86] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -8700,6 +8735,7 @@ mod tests {
             &["--measure-one-shadow-tap"],
             &["--measure-shadow-paths"],
             &["--shadow-classify", "on"],
+            &["--measure-sky-deck"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -8775,6 +8811,7 @@ mod tests {
                 && !plain.strip_bands
                 && plain.shadow_switches.is_shipping()
                 && plain.shadow_classify.is_none()
+                && !plain.measure_sky_deck
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -8861,7 +8898,8 @@ mod tests {
                 + usize::from(options.shadow_switches.no_receiving)
                 + usize::from(options.shadow_switches.one_tap)
                 + usize::from(options.shadow_switches.paths)
-                + usize::from(options.shadow_classify.is_some());
+                + usize::from(options.shadow_classify.is_some())
+                + usize::from(options.measure_sky_deck);
             // The terms are laid on the sheets' map, and the strips' bands on the strips, which their flags need.
             let needed = usize::from(options.effect_terms) + usize::from(options.strip_bands);
             assert_eq!(on, 1 + needed, "{flag:?} sets one thing");

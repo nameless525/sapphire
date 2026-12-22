@@ -1423,6 +1423,85 @@ fn degrees_between(a: Vec3, b: Vec3) -> f32 {
     a.cross(b).length().atan2(a.dot(b)).to_degrees()
 }
 
+/// Every face of `harness`'s sky cube, as stored.
+fn cube_faces(harness: &Harness) -> Vec<Vec<u8>> {
+    let cube = harness.renderer.sky().cube_texture();
+    let bytes = cube.format().block_copy_size(None).expect("an uncompressed format");
+    let faces = std::array::from_fn::<_, { CUBE_FACES as usize }, _>(|face| face as u32);
+    read_layers(&harness.gpu, cube, &faces, bytes)
+}
+
+/// The layers skipped under a whole storm deck (M6 W4c, `SkySettings::deck_skip`): a view rolled across the deck's
+/// gap over the horizon, so whole and partly covered quads meet every way, with every layer the deck can hide on
+/// (the sun low with its glow and disc, the moon, stars, lit card clouds, cirrus and the storm's cells), draws the
+/// same frames and the same cube with the skip as without it, byte for byte. The counters find the sky's pixels
+/// and those in quads the deck covers whole, a share of them, and none under no storm.
+#[test]
+#[ignore = "needs a GPU"]
+fn skipping_the_layers_under_a_whole_deck_changes_nothing() {
+    let size = (161, 121);
+    let seed =
+        (0..64).find(|&seed| storm(1.0, seed).cells[0].height > 0.1).expect("a seed with a tall first cell");
+    let cell = storm(1.0, seed).cells[0];
+    let draw = |settings: RenderSettings, stormy: bool, frames: usize| {
+        let mut harness = Harness::new(settings, size);
+        harness.sky = tricolor();
+        let clouds = harness.texture((64, 16), |u, v| [u, 0.5 * v, v, 1.0]);
+        let cirrus = harness.texture((32, 32), |u, v| [v, 0.0, 0.2 + 0.7 * u, 0.8]);
+        let mut material = cloud_material([0.01, 0.02]);
+        material.clouds.shading = CloudShading::Lit;
+        let handle = harness.upload_clouds(&material, &clouds, &cirrus);
+        // Toward the first cell, a little up, so the view holds the cells, the gap and the whole deck over them.
+        let forward = Vec3::new(cell.azimuth.sin(), 0.35, -cell.azimuth.cos());
+        let up = Vec3::new(0.3, 1.0, 0.0).normalize();
+        harness.camera = Harness::looking(forward, up, 70.0, size);
+        let fill = |packet: &mut FramePacket| {
+            packet.sky_material = Some(handle);
+            packet.celestial.sun.direction = toward(3.0, cell.azimuth.to_degrees() + 12.0);
+            packet.celestial.moon.direction = toward(30.0, cell.azimuth.to_degrees() - 15.0);
+            packet.sky_layers.sun = disc(Vec3::new(1.0, 0.7, 0.4), 4.0, Vec3::new(0.5, 0.3, 0.1), 30.0);
+            packet.sky_layers.moon = disc(Vec3::ONE, 1.5, Vec3::splat(0.1), 10.0);
+            packet.sky_layers.stars = 1.0;
+            packet.sky_layers.clouds = CloudLight {
+                lit: Vec3::new(1.0, 0.9, 0.8),
+                shade: Vec3::new(0.3, 0.3, 0.5),
+                rim: Vec3::splat(0.4),
+                coverage: 0.8,
+                cirrus: 0.7,
+            };
+            if stormy {
+                packet.storm = storm(1.0, seed);
+            }
+        };
+        let images: Vec<Vec<Vec3>> = (0..frames).map(|_| harness.render(fill)).collect();
+        let stats = harness.renderer.stats();
+        (images, cube_faces(&harness), stats)
+    };
+    let skipping = RenderSettings::default();
+    assert!(skipping.sky.deck_skip, "the tiers' and the goldens' sky skips");
+    let drawing = RenderSettings { sky: SkySettings { deck_skip: false, ..skipping.sky }, ..skipping };
+    let (skipped, skipped_faces, stats) = draw(skipping, true, 2);
+    let (drawn, drawn_faces, _) = draw(drawing, true, 2);
+    assert!(stats.sky.storm && stats.sky.storm_cells > 0 && stats.sky.lit_clouds, "{:?}", stats.sky);
+    assert!(skipped == drawn, "the frames changed");
+    assert!(skipped_faces == drawn_faces, "the cube changed");
+    let (clear, ..) = draw(skipping, false, 1);
+    let moved = changed(&clear[0], &skipped[0]);
+    assert!(moved > 0.3 && moved < 0.95, "the deck covers the upper sky, not all of it: {moved}");
+    // The counters, a few frames late: every pixel is sky here.
+    let counting = RenderSettings { measure_sky_deck: true, ..skipping };
+    let counted = draw(counting, true, 8).2.measured;
+    let total = size.0 * size.1;
+    assert!(counted.frame > 0 && counted.sky_pixels == total, "{counted:?}");
+    let whole = counted.sky_pixels_whole_deck;
+    assert!(
+        whole > total / 4 && whole < total * 9 / 10,
+        "{whole} of {total} under a whole deck: {counted:?}"
+    );
+    let clear = draw(counting, false, 8).2.measured;
+    assert!(clear.sky_pixels == total && clear.sky_pixels_whole_deck == 0, "{clear:?}");
+}
+
 /// The centre column of a frame from `harness`: each row's direction's angle from `about`, and the light the
 /// optics added over `plain` there.
 fn column(harness: &Harness, about: Vec3, plain: &[Vec3], drawn: &[Vec3]) -> Vec<(f32, Vec3)> {

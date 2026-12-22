@@ -550,6 +550,14 @@ pub struct RenderSettings {
     /// with it on reads its probe rows alone.
     #[doc(hidden)]
     pub measure_probe_paths: bool,
+    /// The sky's pixels under a whole storm deck (M6 W4c): the sky's main-pass pipelines take `MEASURE_SKY_DECK`, so
+    /// each sky pixel writes 16 into scene colour's alpha, 17 in a 2 × 2 quad the deck covers whole, and the
+    /// measurement counters (built for it) count them into [`RenderStats::measured`]'s `sky_pixels` and
+    /// `sky_pixels_whole_deck`. Set only by a dev sandbox's `--measure-sky-deck`, never by a tier; a counted run's,
+    /// never a timed or captured one's. Under MSAA (Mobile-High) the resolve averages the marks at the sky's edges into
+    /// other paths' bands, so its counts there are off at those edges; the probe's tiers draw without it.
+    #[doc(hidden)]
+    pub measure_sky_deck: bool,
     /// The kept draw list (M6 J6b, the `scene` module's `patch`): an instance added, removed or given another mesh
     /// patches the scene's draw list in place, and only the records that changed are uploaded. On by default and on
     /// every tier; off, set only by a dev sandbox's `--draw-list rebuild`, restores the path before it, every change
@@ -681,6 +689,7 @@ impl Default for RenderSettings {
             probe_cell_classes: true,
             spread_probe_shows: true,
             measure_probe_paths: false,
+            measure_sky_deck: false,
             patch_draw_list: true,
             stateless_particles: 24_000,
         }
@@ -1687,7 +1696,7 @@ impl Renderer {
                                         },
                                         || -> Result<_, RenderError> {
                                             let mut materials = Materials::new(device_ref, gpu.queue());
-                                            let sky = Sky::new(
+                                            let mut sky = Sky::new(
                                                 gpu,
                                                 layouts_ref,
                                                 &mut materials,
@@ -1696,6 +1705,9 @@ impl Renderer {
                                                 builds,
                                                 shaders_ref,
                                             )?;
+                                            if settings.measure_sky_deck {
+                                                sky.mark_deck_pixels();
+                                            }
                                             // The environment reads the reflection cube only with specular
                                             // on; characters' reflection add on every tier (M1 C7).
                                             let environment_reflects = settings.environment.specular
@@ -1857,9 +1869,11 @@ impl Renderer {
         );
         let labels = gpu.label("").is_some();
         let ui = Ui::new(&device, color_format, settings.hold_scene, pipeline_builds.clone(), labels);
-        let measure =
-            (settings.measure_pixels || settings.measure_probe_paths || settings.shadow_switches.paths)
-                .then(|| Box::new(PixelCounter::new(&device, &pipeline_builds, &shaders)));
+        let measure = (settings.measure_pixels
+            || settings.measure_probe_paths
+            || settings.shadow_switches.paths
+            || settings.measure_sky_deck)
+            .then(|| Box::new(PixelCounter::new(&device, &pipeline_builds, &shaders)));
         // Tested against the main pass's depth, so built for its format and samples (M6 J7): the scene's depth
         // format, its own or the prepass's alike, with F5's tie stencil where the main pass tests `Equal`.
         let unseen = settings.measure_occlusion.then(|| {

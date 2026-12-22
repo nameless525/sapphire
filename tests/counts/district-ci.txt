@@ -318,6 +318,8 @@ desktop-high-dusk | skinned vertices | p50 45769 p95 123773 worst 209152 total 2
 desktop-high-dusk | skinned vertices that held still | p50 0 p95 1264 worst 6138 total 93307
 desktop-high-dusk | sky optics | not exercised
 desktop-high-dusk | sky pipelines | p50 11 p95 11 worst 11 total 5852
+desktop-high-dusk | sky pixels | not exercised
+desktop-high-dusk | sky pixels under a whole deck | not exercised
 desktop-high-dusk | snow press bodies | not exercised
 desktop-high-dusk | snow press bytes | not exercised
 desktop-high-dusk | snow press refills | not exercised
@@ -758,6 +760,8 @@ desktop-high-night | skinned vertices | p50 45769 p95 123773 worst 209152 total 
 desktop-high-night | skinned vertices that held still | p50 0 p95 1264 worst 6138 total 90238
 desktop-high-night | sky optics | not exercised
 desktop-high-night | sky pipelines | p50 11 p95 11 worst 11 total 5852
+desktop-high-night | sky pixels | not exercised
+desktop-high-night | sky pixels under a whole deck | not exercised
 desktop-high-night | snow press bodies | not exercised
 desktop-high-night | snow press bytes | not exercised
 desktop-high-night | snow press refills | not exercised
@@ -1198,6 +1202,8 @@ desktop-low-dusk | skinned vertices | p50 54311 p95 129731 worst 187004 total 30
 desktop-low-dusk | skinned vertices that held still | p50 0 p95 1264 worst 6138 total 94216
 desktop-low-dusk | sky optics | not exercised
 desktop-low-dusk | sky pipelines | p50 11 p95 11 worst 11 total 5852
+desktop-low-dusk | sky pixels | not exercised
+desktop-low-dusk | sky pixels under a whole deck | not exercised
 desktop-low-dusk | snow press bodies | not exercised
 desktop-low-dusk | snow press bytes | not exercised
 desktop-low-dusk | snow press refills | not exercised
@@ -1638,6 +1644,8 @@ desktop-low-night | skinned vertices | p50 54311 p95 129731 worst 187004 total 3
 desktop-low-night | skinned vertices that held still | p50 0 p95 1264 worst 6138 total 91147
 desktop-low-night | sky optics | not exercised
 desktop-low-night | sky pipelines | p50 11 p95 11 worst 11 total 5852
+desktop-low-night | sky pixels | not exercised
+desktop-low-night | sky pixels under a whole deck | not exercised
 desktop-low-night | snow press bodies | not exercised
 desktop-low-night | snow press bytes | not exercised
 desktop-low-night | snow press refills | not exercised
@@ -2078,6 +2086,8 @@ exit-desktop-high-day | skinned vertices | not exercised
 exit-desktop-high-day | skinned vertices that held still | not exercised
 exit-desktop-high-day | sky optics | p50 0 p95 1 worst 1 total 267
 exit-desktop-high-day | sky pipelines | p50 38 p95 38 worst 38 total 38000
+exit-desktop-high-day | sky pixels | not exercised
+exit-desktop-high-day | sky pixels under a whole deck | not exercised
 exit-desktop-high-day | snow press bodies | p50 1 p95 1 worst 1 total 1000
 exit-desktop-high-day | snow press bytes | p50 524800 p95 524800 worst 524800 total 524800000
 exit-desktop-high-day | snow press refills | p50 1 p95 1 worst 1 total 1000
@@ -2518,6 +2528,8 @@ exit-mobile-low-day | skinned vertices | not exercised
 exit-mobile-low-day | skinned vertices that held still | not exercised
 exit-mobile-low-day | sky optics | p50 0 p95 1 worst 1 total 267
 exit-mobile-low-day | sky pipelines | p50 38 p95 38 worst 38 total 38000
+exit-mobile-low-day | sky pixels | not exercised
+exit-mobile-low-day | sky pixels under a whole deck | not exercised
 exit-mobile-low-day | snow press bodies | not exercised
 exit-mobile-low-day | snow press bytes | not exercised
 exit-mobile-low-day | snow press refills | not exercised
@@ -2950,6 +2962,8 @@ fight-effects-heavy-desktop-high-noon | skinned vertices | p50 187325 p95 209115
 fight-effects-heavy-desktop-high-noon | skinned vertices that held still | p50 0 p95 1591 worst 7730 total 48061
 fight-effects-heavy-desktop-high-noon | sky optics | not exercised
 fight-effects-heavy-desktop-high-noon | sky pipelines | p50 11 p95 11 worst 11 total 2519
+fight-effects-heavy-desktop-high-noon | sky pixels | not exercised
+fight-effects-heavy-desktop-high-noon | sky pixels under a whole deck | not exercised
 fight-effects-heavy-desktop-high-noon | snow press bodies | not exercised
 fight-effects-heavy-desktop-high-noon | snow press bytes | not exercised
 fight-effects-heavy-desktop-high-noon | snow press refills | not exercised
@@ -3382,6 +3396,8 @@ fight-effects-heavy-mobile-low-noon | skinned vertices | p50 174806 p95 184295 w
 fight-effects-heavy-mobile-low-noon | skinned vertices that held still | p50 0 p95 624 worst 4651 total 29822
 fight-effects-heavy-mobile-low-noon | sky optics | not exercised
 fight-effects-heavy-mobile-low-noon | sky pipelines | p50 11 p95 11 worst 11 total 2519
+fight-effects-heavy-mobile-low-noon | sky pixels | not exercised
+fight-effects-heavy-mobile-low-noon | sky pixels under a whole deck | not exercised
 fight-effects-heavy-mobile-low-noon | snow press bodies | not exercised
 fight-effects-heavy-mobile-low-noon | snow press bytes | not exercised
 fight-effects-heavy-mobile-low-noon | snow press refills | not exercised
@@ -3822,6 +3838,8 @@ mobile-high-dusk | skinned vertices | p50 19197 p95 62305 worst 124610 total 137
 mobile-high-dusk | skinned vertices that held still | p50 0 p95 0 worst 6138 total 32269
 mobile-high-dusk | sky optics | not exercised
 mobile-high-dusk | sky pipelines | p50 11 p95 11 worst 11 total 5852
+mobile-high-dusk | sky pixels | not exercised
+mobile-high-dusk | sky pixels under a whole deck | not exercised
 mobile-high-dusk | snow press bodies | not exercised
 mobile-high-dusk | snow press bytes | not exercised
 mobile-high-dusk | snow press refills | not exercised
@@ -4262,6 +4280,8 @@ mobile-high-night | skinned vertices | p50 19197 p95 62305 worst 124610 total 13
 mobile-high-night | skinned vertices that held still | p50 0 p95 0 worst 6138 total 32269
 mobile-high-night | sky optics | not exercised
 mobile-high-night | sky pipelines | p50 11 p95 11 worst 11 total 5852
+mobile-high-night | sky pixels | not exercised
+mobile-high-night | sky pixels under a whole deck | not exercised
 mobile-high-night | snow press bodies | not exercised
 mobile-high-night | snow press bytes | not exercised
 mobile-high-night | snow press refills | not exercised
@@ -4702,6 +4722,8 @@ mobile-low-dusk | skinned vertices | p50 22293 p95 62305 worst 124610 total 1387
 mobile-low-dusk | skinned vertices that held still | p50 0 p95 0 worst 6138 total 32440
 mobile-low-dusk | sky optics | not exercised
 mobile-low-dusk | sky pipelines | p50 11 p95 11 worst 11 total 5852
+mobile-low-dusk | sky pixels | not exercised
+mobile-low-dusk | sky pixels under a whole deck | not exercised
 mobile-low-dusk | snow press bodies | not exercised
 mobile-low-dusk | snow press bytes | not exercised
 mobile-low-dusk | snow press refills | not exercised
@@ -5142,6 +5164,8 @@ mobile-low-night | skinned vertices | p50 22293 p95 62305 worst 124610 total 138
 mobile-low-night | skinned vertices that held still | p50 0 p95 0 worst 6138 total 32440
 mobile-low-night | sky optics | not exercised
 mobile-low-night | sky pipelines | p50 11 p95 11 worst 11 total 5852
+mobile-low-night | sky pixels | not exercised
+mobile-low-night | sky pixels under a whole deck | not exercised
 mobile-low-night | snow press bodies | not exercised
 mobile-low-night | snow press bytes | not exercised
 mobile-low-night | snow press refills | not exercised
@@ -5582,6 +5606,8 @@ nature-all-desktop-high-dusk | skinned vertices | not exercised
 nature-all-desktop-high-dusk | skinned vertices that held still | not exercised
 nature-all-desktop-high-dusk | sky optics | not exercised
 nature-all-desktop-high-dusk | sky pipelines | p50 19 p95 19 worst 19 total 22800
+nature-all-desktop-high-dusk | sky pixels | not exercised
+nature-all-desktop-high-dusk | sky pixels under a whole deck | not exercised
 nature-all-desktop-high-dusk | snow press bodies | not exercised
 nature-all-desktop-high-dusk | snow press bytes | not exercised
 nature-all-desktop-high-dusk | snow press refills | not exercised
@@ -6022,6 +6048,8 @@ nature-all-desktop-low-dusk | skinned vertices | not exercised
 nature-all-desktop-low-dusk | skinned vertices that held still | not exercised
 nature-all-desktop-low-dusk | sky optics | not exercised
 nature-all-desktop-low-dusk | sky pipelines | p50 19 p95 19 worst 19 total 22800
+nature-all-desktop-low-dusk | sky pixels | not exercised
+nature-all-desktop-low-dusk | sky pixels under a whole deck | not exercised
 nature-all-desktop-low-dusk | snow press bodies | not exercised
 nature-all-desktop-low-dusk | snow press bytes | not exercised
 nature-all-desktop-low-dusk | snow press refills | not exercised
@@ -6462,6 +6490,8 @@ nature-all-mobile-high-dusk | skinned vertices | not exercised
 nature-all-mobile-high-dusk | skinned vertices that held still | not exercised
 nature-all-mobile-high-dusk | sky optics | not exercised
 nature-all-mobile-high-dusk | sky pipelines | p50 19 p95 19 worst 19 total 22800
+nature-all-mobile-high-dusk | sky pixels | not exercised
+nature-all-mobile-high-dusk | sky pixels under a whole deck | not exercised
 nature-all-mobile-high-dusk | snow press bodies | not exercised
 nature-all-mobile-high-dusk | snow press bytes | not exercised
 nature-all-mobile-high-dusk | snow press refills | not exercised
@@ -6902,6 +6932,8 @@ nature-all-mobile-low-dusk | skinned vertices | not exercised
 nature-all-mobile-low-dusk | skinned vertices that held still | not exercised
 nature-all-mobile-low-dusk | sky optics | not exercised
 nature-all-mobile-low-dusk | sky pipelines | p50 19 p95 19 worst 19 total 22800
+nature-all-mobile-low-dusk | sky pixels | not exercised
+nature-all-mobile-low-dusk | sky pixels under a whole deck | not exercised
 nature-all-mobile-low-dusk | snow press bodies | not exercised
 nature-all-mobile-low-dusk | snow press bytes | not exercised
 nature-all-mobile-low-dusk | snow press refills | not exercised
@@ -7342,6 +7374,8 @@ nature-desktop-high-dusk | skinned vertices | not exercised
 nature-desktop-high-dusk | skinned vertices that held still | not exercised
 nature-desktop-high-dusk | sky optics | not exercised
 nature-desktop-high-dusk | sky pipelines | p50 19 p95 19 worst 19 total 21660
+nature-desktop-high-dusk | sky pixels | not exercised
+nature-desktop-high-dusk | sky pixels under a whole deck | not exercised
 nature-desktop-high-dusk | snow press bodies | not exercised
 nature-desktop-high-dusk | snow press bytes | not exercised
 nature-desktop-high-dusk | snow press refills | not exercised
@@ -7782,6 +7816,8 @@ nature-desktop-low-dusk | skinned vertices | not exercised
 nature-desktop-low-dusk | skinned vertices that held still | not exercised
 nature-desktop-low-dusk | sky optics | not exercised
 nature-desktop-low-dusk | sky pipelines | p50 19 p95 19 worst 19 total 21660
+nature-desktop-low-dusk | sky pixels | not exercised
+nature-desktop-low-dusk | sky pixels under a whole deck | not exercised
 nature-desktop-low-dusk | snow press bodies | not exercised
 nature-desktop-low-dusk | snow press bytes | not exercised
 nature-desktop-low-dusk | snow press refills | not exercised
@@ -8222,6 +8258,8 @@ nature-mobile-high-dusk | skinned vertices | not exercised
 nature-mobile-high-dusk | skinned vertices that held still | not exercised
 nature-mobile-high-dusk | sky optics | not exercised
 nature-mobile-high-dusk | sky pipelines | p50 19 p95 19 worst 19 total 21660
+nature-mobile-high-dusk | sky pixels | not exercised
+nature-mobile-high-dusk | sky pixels under a whole deck | not exercised
 nature-mobile-high-dusk | snow press bodies | not exercised
 nature-mobile-high-dusk | snow press bytes | not exercised
 nature-mobile-high-dusk | snow press refills | not exercised
@@ -8662,6 +8700,8 @@ nature-mobile-low-dusk | skinned vertices | not exercised
 nature-mobile-low-dusk | skinned vertices that held still | not exercised
 nature-mobile-low-dusk | sky optics | not exercised
 nature-mobile-low-dusk | sky pipelines | p50 19 p95 19 worst 19 total 21660
+nature-mobile-low-dusk | sky pixels | not exercised
+nature-mobile-low-dusk | sky pixels under a whole deck | not exercised
 nature-mobile-low-dusk | snow press bodies | not exercised
 nature-mobile-low-dusk | snow press bytes | not exercised
 nature-mobile-low-dusk | snow press refills | not exercised
@@ -9102,6 +9142,8 @@ nature-moon-desktop-high-night | skinned vertices | not exercised
 nature-moon-desktop-high-night | skinned vertices that held still | not exercised
 nature-moon-desktop-high-night | sky optics | not exercised
 nature-moon-desktop-high-night | sky pipelines | p50 38 p95 38 worst 38 total 20634
+nature-moon-desktop-high-night | sky pixels | not exercised
+nature-moon-desktop-high-night | sky pixels under a whole deck | not exercised
 nature-moon-desktop-high-night | snow press bodies | not exercised
 nature-moon-desktop-high-night | snow press bytes | not exercised
 nature-moon-desktop-high-night | snow press refills | not exercised
@@ -9542,6 +9584,8 @@ nature-moon-desktop-low-night | skinned vertices | not exercised
 nature-moon-desktop-low-night | skinned vertices that held still | not exercised
 nature-moon-desktop-low-night | sky optics | not exercised
 nature-moon-desktop-low-night | sky pipelines | p50 38 p95 38 worst 38 total 20634
+nature-moon-desktop-low-night | sky pixels | not exercised
+nature-moon-desktop-low-night | sky pixels under a whole deck | not exercised
 nature-moon-desktop-low-night | snow press bodies | not exercised
 nature-moon-desktop-low-night | snow press bytes | not exercised
 nature-moon-desktop-low-night | snow press refills | not exercised
@@ -9982,6 +10026,8 @@ nature-moon-mobile-high-night | skinned vertices | not exercised
 nature-moon-mobile-high-night | skinned vertices that held still | not exercised
 nature-moon-mobile-high-night | sky optics | not exercised
 nature-moon-mobile-high-night | sky pipelines | p50 38 p95 38 worst 38 total 20634
+nature-moon-mobile-high-night | sky pixels | not exercised
+nature-moon-mobile-high-night | sky pixels under a whole deck | not exercised
 nature-moon-mobile-high-night | snow press bodies | not exercised
 nature-moon-mobile-high-night | snow press bytes | not exercised
 nature-moon-mobile-high-night | snow press refills | not exercised
@@ -10422,6 +10468,8 @@ nature-moon-mobile-low-night | skinned vertices | not exercised
 nature-moon-mobile-low-night | skinned vertices that held still | not exercised
 nature-moon-mobile-low-night | sky optics | not exercised
 nature-moon-mobile-low-night | sky pipelines | p50 38 p95 38 worst 38 total 20634
+nature-moon-mobile-low-night | sky pixels | not exercised
+nature-moon-mobile-low-night | sky pixels under a whole deck | not exercised
 nature-moon-mobile-low-night | snow press bodies | not exercised
 nature-moon-mobile-low-night | snow press bytes | not exercised
 nature-moon-mobile-low-night | snow press refills | not exercised

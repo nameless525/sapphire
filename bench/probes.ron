@@ -5172,6 +5172,35 @@
                     (row: "cloud deck texels baked", arm: Some("storm-baked-deck"), least: 64, at: Worst),
                 ],
             ),
+            // W4c: the sky's layers skipped under a whole storm deck (`--sky-deck-skip on|off`, any build:
+            // `SkySettings::deck_skip`, on on every tier). The deck is worked out first, and a 2 × 2 quad it covers whole
+            // paints no star, glow, disc, halo, cirrus, card cloud, rainbow or storm cell under it; the frame is the same
+            // to the byte either way, and both arms take W4c's exact deck color where it covers a pixel whole. On
+            // `day-storm`'s walk and arguments in the storm, and under a clear sky, whose frames draw the sky's variants
+            // without the storm, so `clear-on` less `clear-off` should read nothing. The sky draws in the main pass, so
+            // the saving is read in `gpu main` and `gpu frame`. `Q_COUNTS=1` walks of a dev build with
+            // `--measure-sky-deck` read `sky pixels` and `sky pixels under a whole deck` (the main view's sky pixels, and
+            // those in quads the deck covers whole), the share of the sky the skip reaches.
+            (
+                name: "sky-deck-skip",
+                about: "the nature walk's first half at dusk in the tool's storm and under a clear sky, the sky's layers skipped under a whole deck or drawn",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--after-resolve-passes", "split",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "storm-off", args: ["--weather-state", "storm", "--sky-deck-skip", "off"]),
+                    (name: "storm-on", args: ["--weather-state", "storm", "--sky-deck-skip", "on"]),
+                    (name: "clear-off", args: ["--weather-state", "clear", "--sky-deck-skip", "off"]),
+                    (name: "clear-on", args: ["--weather-state", "clear", "--sky-deck-skip", "on"]),
+                ],
+                rows: ["gpu frame", "gpu main", "storm deck"],
+                settles: ["W4c"],
+                seen: [(row: "storm deck", arm: Some("storm-on"), least: 1)],
+            ),
             // G11c: the grass ring's far levels (`--grass-levels on`: a half of a clump's blades from about 20 m, twice as
             // wide, a third from about 40 m, three times as wide, and the ring's last band thinned clump by clump rather
             // than shrunk) against the ring as it ships (`off`, which since G11c lists only a straddling chunk's plants

@@ -27,9 +27,12 @@
 //!   per-pixel lookups by path (M6 E3: the environment's and foliage's pipelines take the
 //!   `MEASURE_PROBE_PATHS` constant alongside, and their opaque pixels carry the path in scene colour's
 //!   alpha, under [`RenderSettings::measure_probe_paths`](crate::RenderSettings::measure_probe_paths) alone),
-//!   counted on the GPU and read back a few frames late ([`MeasuredPixels`]). Built only where
-//!   [`RenderSettings::measure_pixels`](crate::RenderSettings::measure_pixels) or `measure_probe_paths`
-//!   asks, so no tier's frame has their passes or the constant. The paths' counts are the resolved
+//!   counted on the GPU and read back a few frames late ([`MeasuredPixels`]); and the main view's sky pixels, and
+//!   those under a whole storm deck (M6 W4c: the sky's main-pass pipelines take `MEASURE_SKY_DECK` and mark
+//!   them in scene colour's alpha, under
+//!   [`RenderSettings::measure_sky_deck`](crate::RenderSettings::measure_sky_deck) alone). Built only where
+//!   [`RenderSettings::measure_pixels`](crate::RenderSettings::measure_pixels), `measure_probe_paths`, the
+//!   shadow paths or `measure_sky_deck` asks, so no tier's frame has their passes or the constant. The paths' counts are the resolved
 //!   pixels': under MSAA (Mobile-High's 4×) an edge's alpha resolves to a neighbouring path, and
 //!   alpha-to-coverage foliage (`fs_foliage_coverage`) writes none, so it isn't counted. The character triangles by pass are
 //!   [`PassCounts`](crate::PassCounts)' in every build.
@@ -298,6 +301,13 @@ pub struct MeasuredPixels {
     pub shadow_lookups_shadowed: u32,
     /// ... and one at least filtered by the tent: all of them where receivers don't classify.
     pub shadow_lookups_filtered: u32,
+    /// The main view's sky pixels (M6 W4c,
+    /// [`RenderSettings::measure_sky_deck`](crate::RenderSettings::measure_sky_deck)): those the sky's fullscreen
+    /// triangle shaded, every one geometry left uncovered ...
+    pub sky_pixels: u32,
+    /// ... and of those, the ones in a 2 × 2 quad the storm deck covers whole, which skip every layer under it
+    /// ([`SkySettings::deck_skip`](crate::SkySettings::deck_skip)): counted whether the skip is on or off.
+    pub sky_pixels_whole_deck: u32,
 }
 
 /// `MeasureUniforms` in `measure.wgsl`.
@@ -323,7 +333,7 @@ impl MeasurePipelines {
 }
 
 /// The counters `measure.wgsl` adds into.
-const COUNTERS: usize = 13;
+const COUNTERS: usize = 15;
 const COUNTER_BYTES: u64 = (COUNTERS * size_of::<u32>()) as u64;
 /// Readbacks in flight at most; a frame finding none free goes uncounted.
 const READBACKS: usize = 3;
@@ -347,8 +357,9 @@ const PIXELS_PASS: &str = "measure pixels";
 const UPSCALE_PASS: &str = "measure upscale";
 
 /// The character pixel's counters (M6 B6): two compute passes over the frame, built with the renderer where
-/// [`RenderSettings::measure_pixels`](crate::RenderSettings::measure_pixels) or
-/// [`RenderSettings::measure_probe_paths`](crate::RenderSettings::measure_probe_paths) asks, and nowhere else. Their
+/// [`RenderSettings::measure_pixels`](crate::RenderSettings::measure_pixels),
+/// [`RenderSettings::measure_probe_paths`](crate::RenderSettings::measure_probe_paths), the shadow paths or
+/// [`RenderSettings::measure_sky_deck`](crate::RenderSettings::measure_sky_deck) asks, and nowhere else. Their
 /// readbacks follow the frame timer's: copied in the frame, mapped once [`Self::settle`] knows the frame ran,
 /// read at a later frame's [`Self::begin`].
 #[derive(Debug)]
@@ -520,6 +531,8 @@ impl PixelCounter {
                         shadow_lit,
                         shadow_shadowed,
                         shadow_filtered,
+                        sky_pixels,
+                        sky_pixels_whole_deck,
                     ] = counts;
                     self.latest = MeasuredPixels {
                         frame: readback.frame,
@@ -536,6 +549,8 @@ impl PixelCounter {
                         shadow_lookups_lit: shadow_lit,
                         shadow_lookups_shadowed: shadow_shadowed,
                         shadow_lookups_filtered: shadow_filtered,
+                        sky_pixels,
+                        sky_pixels_whole_deck,
                     };
                 }
             }

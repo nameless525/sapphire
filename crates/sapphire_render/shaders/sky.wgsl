@@ -133,6 +133,14 @@ override SKY_CIRRUS: bool = true;
 override SKY_STORM_CELLS: u32 = 4u;
 override SKY_STORM_DETAIL: bool = true;
 override SKY_AURORA_BANDS: u32 = 3u;
+// The layers skipped under a whole storm deck (M6 W4c, `SkySettings::deck_skip`): where the deck covers every
+// pixel of a 2 × 2 quad, nothing under it shows, so the quad paints none of it. Off only for its probe's arm;
+// the frame is the same to the byte either way.
+override SKY_DECK_SKIP: bool = true;
+// The measurement counters' (M6 W4c, `RenderSettings::measure_sky_deck`, a counted run's alone): the main
+// pass's sky writes 16 into scene colour's alpha, 17 where its quad lies under a whole deck, which
+// `measure.wgsl` counts.
+override MEASURE_SKY_DECK: bool = false;
 
 const SKY_PI: f32 = 3.14159265;
 const SKY_TAU: f32 = 6.28318531;
@@ -324,65 +332,76 @@ fn fs_sky(in: SkyVaryings) -> @location(0) vec4<f32> {
     // One test serves both layers, taken here in uniform control flow, since it reads the quad's
     // other pixels through derivatives.
     let clouds = SKY_CLOUDS && quad_any(dir.y > -1.001 * footprint);
-
-    // The bodies, the stars and the glows add nothing under the glows' fringe below the horizon.
-    if dir.y > -SKY_GLOW_FRINGE {
-        var moon = vec4<f32>(0.0);
-        if SKY_DISCS {
-            moon = moon_face(dir, ddx, ddy, footprint, above);
-        }
-        if SKY_STARS {
-            // The moon hides the stars behind it.
-            color += night_sky(dir, footprint) * (1.0 - moon.a);
-        }
-        // The aurora's curtains (M6 V11), in front of the stars, behind the moon and the clouds:
-        // the moon's disc hides them as it hides the stars.
-        if SKY_OPTICS && sky.aurora.x > 0.0 && dir.y > 0.0 {
-            color += aurora_light(dir, footprint) * (1.0 - moon.a);
-        }
-        if sky.sun_glow.w > 0.0 || sky.moon_glow.w > 0.0 {
-            // The glows light only the sky above the horizon.
-            let glows = glow(dir, sky.sun, sky.sun_glow, sky.glow_shape.xy)
-                + glow(dir, sky.moon, sky.moon_glow, sky.glow_shape.zw);
-            color += glows * smoothstep(-SKY_GLOW_FRINGE, 0.0, dir.y);
-        }
-        if SKY_DISCS {
-            color += sky.sun_disc.rgb * disc_cover(dir, sky.sun, sky.sun_disc.w, footprint, above);
-            color += sky.moon_disc.rgb * moon.rgb * moon.a;
-        }
+    // The storm (M6 Y4): its deck over everything, nearer than the card clouds, worked out first since it
+    // reads nothing under it. Its test is per quad, like the clouds', for its derivatives.
+    let deck_quad = SKY_STORM && quad_any(dir.y > DECK_GAP.x - 1.001 * footprint);
+    var deck = vec4<f32>(0.0);
+    if SKY_STORM && sky.storm.x > 0.0 && deck_quad {
+        deck = storm_deck(dir, ddx, ddy);
     }
-    // The halo (M6 V11), in the high thin cloud with the cirrus.
-    if SKY_OPTICS && sky.halo.w > 0.0 {
-        color = halo_layer(color, dir, footprint, above);
-    }
-    if clouds && SKY_CIRRUS && sky.cloud_shade.w > 0.0 {
-        color = cirrus_layer(color, dir, ddx, ddy);
-    }
-    if clouds && sky.cloud_lit.w > 0.0 {
-        if SKY_LIT_CLOUDS {
-            color = lit_cloud_band(color, dir, ddx, ddy, above);
-        } else {
-            color = cloud_band(color, dir, ddx, ddy, above);
+    // Whether the deck covers every pixel of the quad whole (M6 W4c), taken here in uniform control flow as
+    // the other quad tests are: there it hides everything under it, so the quad skips the layers and the
+    // cells, and every pixel of it is the deck's color exactly, as drawing them leaves it (`over_deck`).
+    let whole = SKY_STORM && (SKY_DECK_SKIP || MEASURE_SKY_DECK) && !quad_any(deck.a < 1.0);
+    if !(SKY_DECK_SKIP && whole) {
+        // The bodies, the stars and the glows add nothing under the glows' fringe below the horizon.
+        if dir.y > -SKY_GLOW_FRINGE {
+            var moon = vec4<f32>(0.0);
+            if SKY_DISCS {
+                moon = moon_face(dir, ddx, ddy, footprint, above);
+            }
+            if SKY_STARS {
+                // The moon hides the stars behind it.
+                color += night_sky(dir, footprint) * (1.0 - moon.a);
+            }
+            // The aurora's curtains (M6 V11), in front of the stars, behind the moon and the clouds:
+            // the moon's disc hides them as it hides the stars.
+            if SKY_OPTICS && sky.aurora.x > 0.0 && dir.y > 0.0 {
+                color += aurora_light(dir, footprint) * (1.0 - moon.a);
+            }
+            if sky.sun_glow.w > 0.0 || sky.moon_glow.w > 0.0 {
+                // The glows light only the sky above the horizon.
+                let glows = glow(dir, sky.sun, sky.sun_glow, sky.glow_shape.xy)
+                    + glow(dir, sky.moon, sky.moon_glow, sky.glow_shape.zw);
+                color += glows * smoothstep(-SKY_GLOW_FRINGE, 0.0, dir.y);
+            }
+            if SKY_DISCS {
+                color += sky.sun_disc.rgb * disc_cover(dir, sky.sun, sky.sun_disc.w, footprint, above);
+                color += sky.moon_disc.rgb * moon.rgb * moon.a;
+            }
         }
-    }
-    // The rainbow (M6 V11), in the rain before the clouds.
-    if SKY_OPTICS && sky.rainbow.w > 0.0 {
-        color = rainbow_layer(color, dir, footprint, above);
-    }
-    // The storm (M6 Y4): its cells on the horizon, then its deck over everything, both nearer
-    // than the card clouds. The deck's test is per quad, like the clouds', for its derivatives.
-    let deck = SKY_STORM && quad_any(dir.y > DECK_GAP.x - 1.001 * footprint);
-    if SKY_STORM && sky.storm.x > 0.0 {
-        if dir.y < CELL_CEILING {
+        // The halo (M6 V11), in the high thin cloud with the cirrus.
+        if SKY_OPTICS && sky.halo.w > 0.0 {
+            color = halo_layer(color, dir, footprint, above);
+        }
+        if clouds && SKY_CIRRUS && sky.cloud_shade.w > 0.0 {
+            color = cirrus_layer(color, dir, ddx, ddy);
+        }
+        if clouds && sky.cloud_lit.w > 0.0 {
+            if SKY_LIT_CLOUDS {
+                color = lit_cloud_band(color, dir, ddx, ddy, above);
+            } else {
+                color = cloud_band(color, dir, ddx, ddy, above);
+            }
+        }
+        // The rainbow (M6 V11), in the rain before the clouds.
+        if SKY_OPTICS && sky.rainbow.w > 0.0 {
+            color = rainbow_layer(color, dir, footprint, above);
+        }
+        // The storm's cells on the horizon, under its deck.
+        if SKY_STORM && sky.storm.x > 0.0 && dir.y < CELL_CEILING {
             color = storm_cells(color, dir, footprint, above);
         }
-        if deck {
-            color = storm_deck(color, dir, ddx, ddy);
-        }
     }
+    color = over_deck(color, deck);
     // The frame's fog over all of it (M1 W3), as at infinite distance, so the sky agrees with
-    // the fog over distant geometry wherever the two meet.
-    return vec4<f32>(fogged_sky(color, dir), 1.0);
+    // the fog over distant geometry wherever the two meet. A counted run marks the sky's pixels in
+    // alpha, those under a whole deck apart (`MEASURE_SKY_DECK`).
+    var marked = 1.0;
+    if MEASURE_SKY_DECK {
+        marked = select(16.0, 17.0, whole);
+    }
+    return vec4<f32>(fogged_sky(color, dir), marked);
 }
 
 // atan2(y, x) to within 2e-6 radians: a minimax polynomial for the arctangent on [0, 1], with the
@@ -832,9 +851,10 @@ fn storm_cells(color: vec3<f32>, dir: vec3<f32>, footprint: f32, above: f32) -> 
 // thickest parts. Painted in three bands by its thickness: the lit tone where it is thin (lit from
 // above, the more toward the key light), the shade tone, and its thick cores darkened by its
 // darkness; a rim inside its dissolving edge; and the brightest flash lighting it from within over
-// where the strike fell, in two painted steps, the more where it is thin. A pixel it covers whole is
-// its color alone. Called in control flow uniform per quad, like the cloud layers.
-fn storm_deck(color: vec3<f32>, dir: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> vec3<f32> {
+// where the strike fell, in two painted steps, the more where it is thin. It reads nothing under it:
+// rgb its color, a how much of the pixel it covers (0: none, and rgb 0), which `over_deck` lays over
+// the sky. Called in control flow uniform per quad, like the cloud layers.
+fn storm_deck(dir: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> vec4<f32> {
     let lift = max(dir.y + DECK_LIFT, 0.5 * DECK_LIFT);
     let scale = sky.storm.z * sky.storm_drift.z;
     let uv = dir.xz / lift * scale + sky.storm_drift.xy;
@@ -860,7 +880,7 @@ fn storm_deck(color: vec3<f32>, dir: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) 
     }
     let flash_band = max(fwidth(flash), DECK_BAND_SOFTNESS);
     let alpha = saturate(over / (2.0 * edge) + 0.5) * smoothstep(DECK_GAP.x, DECK_GAP.y, dir.y);
-    var result = color;
+    var result = vec4<f32>(0.0);
     if 0.0 < alpha {
         let key = frame.sun_direction.xyz;
         let toward_key = saturate(dot(dir, key) * 0.5 + 0.5);
@@ -882,9 +902,17 @@ fn storm_deck(color: vec3<f32>, dir: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) 
         }
         // It melts into the horizon as it recedes, the anime way of showing distance.
         deck = mix(deck, frame.sky_horizon.rgb, DECK_HAZE * saturate(1.0 - dir.y / 0.35));
-        // Where it covers the pixel whole, the deck exactly (M6 W4c): a mix at 1 taken as
-        // `a + (b - a) * 1` may round off `b`, as a driver lowers it.
-        result = select(mix(color, deck, alpha), deck, alpha >= 1.0);
+        result = vec4<f32>(deck, alpha);
+    }
+    return result;
+}
+
+// The deck (`storm_deck`'s) over `color`: where it covers the pixel whole, its color exactly (M6 W4c),
+// since a mix at 1 taken as `a + (b - a) * 1` may round off `b`, as a driver lowers it.
+fn over_deck(color: vec3<f32>, deck: vec4<f32>) -> vec3<f32> {
+    var result = color;
+    if 0.0 < deck.a {
+        result = select(mix(color, deck.rgb, deck.a), deck.rgb, deck.a >= 1.0);
     }
     return result;
 }

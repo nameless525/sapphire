@@ -20,6 +20,9 @@
 //      carries its lookups' path in alpha (`frame.wgsl`'s `shadow_lookup_path`, 8 more than the path): none
 //      (past the cascades' reach), classified lit, classified shadowed, and filtered by the tent (any of the
 //      pixel's lookups).
+//   13, 14: sky pixels (M6 W4c): the main view's pixels the sky shaded, where it marks them in alpha
+//      (`sky.wgsl`'s `MEASURE_SKY_DECK`: 16), and of those the ones in a 2 × 2 quad the storm deck covers whole
+//      (17), which skip the layers under it.
 //
 // It stands alone: no frame group, nothing shared with the scene's programs.
 
@@ -32,7 +35,7 @@ struct MeasureUniforms {
     output: vec4<u32>,
 }
 
-@group(0) @binding(0) var<storage, read_write> counts: array<atomic<u32>, 13>;
+@group(0) @binding(0) var<storage, read_write> counts: array<atomic<u32>, 15>;
 @group(0) @binding(1) var<uniform> measure: MeasureUniforms;
 
 // The pixels' pass: the main pass's resolved scene colour and the character prepass's IDs, both at the scene's
@@ -51,6 +54,7 @@ var<workgroup> hulls: atomic<u32>;
 var<workgroup> not_flat: atomic<u32>;
 var<workgroup> lookups: array<atomic<u32>, 5>;
 var<workgroup> shadow_paths: array<atomic<u32>, 4>;
+var<workgroup> sky_pixels: array<atomic<u32>, 2>;
 
 @compute @workgroup_size(8, 8)
 fn cs_measure_pixels(
@@ -69,8 +73,14 @@ fn cs_measure_pixels(
         if alpha > 1.5 && alpha < 7.5 {
             atomicAdd(&lookups[min(u32(round(alpha)) - 2u, 4u)], 1u);
         }
-        if alpha > 7.5 {
+        if alpha > 7.5 && alpha < 15.5 {
             atomicAdd(&shadow_paths[min(u32(round(alpha)) - 8u, 3u)], 1u);
+        }
+        if alpha > 15.5 {
+            atomicAdd(&sky_pixels[0], 1u);
+            if alpha > 16.5 {
+                atomicAdd(&sky_pixels[1], 1u);
+            }
         }
     }
     workgroupBarrier();
@@ -83,6 +93,8 @@ fn cs_measure_pixels(
         for (var path = 0u; path < 4u; path++) {
             atomicAdd(&counts[9u + path], atomicLoad(&shadow_paths[path]));
         }
+        atomicAdd(&counts[13], atomicLoad(&sky_pixels[0]));
+        atomicAdd(&counts[14], atomicLoad(&sky_pixels[1]));
     }
 }
 

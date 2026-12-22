@@ -51,6 +51,8 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# A release signed by the test key, for the boot's update to install (M6 K2c).
+ed25519-dalek.workspace = true
 sapphire_loc.workspace = true
 # A move's phase, which the whole walk's player reads to time its dodges.
 sapphire_moves.workspace = true

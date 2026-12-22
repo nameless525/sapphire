@@ -358,8 +358,10 @@ fn a_cancelled_download_stops_and_the_next_fetches_nothing_twice() {
         assert!(!patcher.is_finished(), "cancelled before it finished");
         std::thread::sleep(Duration::from_millis(2));
     }
+    let watch = patcher.watch();
     patcher.cancel();
     assert!(matches!(patcher.join(), Err(DownloadError::Cancelled)));
+    assert!(watch.is_cancelled(), "a cancel reads as one");
     let (staged_blocks, staged_tables) = staged_hashes(&dir.0);
     assert!(!staged_blocks.is_empty() && !staged_tables.is_empty(), "the first run kept something");
     let first_run = host.log().len();
@@ -377,6 +379,31 @@ fn a_cancelled_download_stops_and_the_next_fetches_nothing_twice() {
         "a table staged before was fetched again"
     );
     assert!(!blocks.is_empty(), "the second run fetched the rest");
+}
+
+/// Joining a download asks it nothing: what waits on its end and then reads its watch, as the boot's updater does
+/// before it installs, sees no cancel (M6 K2c: the join's drop of the download cancelled it, so the boot's updater
+/// left every staged release to the next launch). One dropped before its end is cancelled.
+#[test]
+fn a_joined_download_reads_no_cancel_and_a_dropped_one_does() {
+    let to = second_release();
+    let host = Host::start(to.host(&to.signed(2, EXPIRES, TRUSTED)));
+    let dir = TestDir::new("joined");
+    let patcher = download(&host, &dir);
+    let watch = patcher.watch();
+    staged(patcher.join());
+    assert_eq!(watch.progress().phase, Phase::Stopped);
+    assert!(!watch.is_cancelled(), "nobody asked it to stop");
+
+    let dropped = TestDir::new("dropped");
+    let patcher = download(&host, &dropped);
+    let watch = patcher.watch();
+    drop(patcher);
+    assert!(watch.is_cancelled(), "dropped before it was joined");
+    // Its thread ends before its staging directory goes with the test.
+    while watch.progress().phase != Phase::Stopped {
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 #[test]

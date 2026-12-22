@@ -603,13 +603,29 @@ impl<S: Shipped> Installation<S> {
     /// them and whatever a killed install left half made go, and an installed patch the app no longer starts
     /// on. Until then the release before stays whole, since a process that started on it may still mount its
     /// packs; a process that installs a release keeps the one it opened until the next launch confirms.
+    ///
+    /// Nothing is removed while the disk's current release isn't this installation's, the one its holder stands
+    /// on (M6 K2c): another installation, in this process or another, put a release on the disk since this one
+    /// read it, so this one's files are still read. The next launch, on the disk's release, clears them.
     pub fn confirm_launch(&mut self) -> Result<Cleaned, InstallError> {
         if !self.root().exists() {
             return Ok(Cleaned::default());
         }
         let _lock = self.lock()?;
-        // Another process may have installed a release since this one read the disk.
+        let (standing, version) = (self.patch.clone(), self.version());
+        // Another installation may have installed a release since this one read the disk.
         self.reload();
+        if self.version() != version {
+            tracing::info!(
+                target: "sapphire::patch",
+                version,
+                on_disk = self.version(),
+                "the launch stands on a release the disk has left; the next launch clears what it leaves"
+            );
+            // The release its holder stands on stays this installation's.
+            self.patch = standing;
+            return Ok(Cleaned::default());
+        }
         let mut cleaned = Cleaned::default();
         let mut remove = |path: &Path| match fs::remove_file(path) {
             Ok(()) => cleaned.removed += 1,

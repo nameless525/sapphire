@@ -759,7 +759,7 @@ pub(crate) struct Options {
     /// prices them against. Not `dev`-gated, so a shipped golden can pin it.
     pub sky_optics: Option<bool>,
     /// `--sky-interval <frames>`: the sky cube's face drawn every so many frames, 1 to 60 (M6 W4b,
-    /// `SkySettings::cube_interval`), in place of the tier's (1 on the desktops and Mobile-High, 2 on Mobile-Low):
+    /// `SkySettings::cube_interval`), in place of the tier's (2 on Desktop-High since W4b's step and on Mobile-Low, 1 on Desktop-Low and Mobile-High):
     /// the `sky-rate` probe's arms, 1 and 2 on Desktop-High. Not `dev`-gated, so a capture can pin it.
     pub sky_interval: Option<u32>,
     /// `--deck-shadow hashed|baked`: how the receivers read the storm deck's body under its shadow (M6 Y4b,
@@ -7227,13 +7227,13 @@ mod tests {
         let settings = |args: &[&str]| parse(args).unwrap().0.render_settings(high);
         let plain = settings(&[]);
         assert_eq!((plain.sky, plain.shadows), (high.sky, high.shadows), "the tier's");
-        assert_eq!(high.sky.cube_interval, 1);
-        let every_other = settings(&["--sky-interval", "2"]);
+        assert_eq!(high.sky.cube_interval, 2);
+        let every_frame = settings(&["--sky-interval", "1"]);
         assert_eq!(
-            every_other,
-            RenderSettings { sky: SkySettings { cube_interval: 2, ..plain.sky }, ..plain }
+            every_frame,
+            RenderSettings { sky: SkySettings { cube_interval: 1, ..plain.sky }, ..plain }
         );
-        assert_eq!(settings(&["--sky-interval=1"]), plain);
+        assert_eq!(settings(&["--sky-interval=2"]), plain);
         for wrong in ["0", "61", "two"] {
             assert!(parse(&["--sky-interval", wrong]).is_err(), "{wrong}");
         }

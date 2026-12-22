@@ -2367,6 +2367,11 @@ mod tests {
                     grass_ring: if id == TierId::DesktopHigh { 60 } else { 45 },
                     ..FieldSettings::default()
                 },
+                // The sky cube's face every other frame on Desktop-High (M6 W4b's step), every frame on Desktop-Low.
+                sky: SkySettings {
+                    cube_interval: if id == TierId::DesktopHigh { 2 } else { 1 },
+                    ..SkySettings::default()
+                },
                 ..RenderSettings::default()
             };
             assert_eq!(tier.render_settings(), expected, "{id}");

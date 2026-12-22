@@ -5035,7 +5035,7 @@
             ),
             // W4b: the sky's light every other frame on Desktop-High (`--sky-interval 1|2`, any build: the sky cube's
             // face every `cube_interval` frames, `tiers.ron`'s `sky`), a look trade of a frame's lag in the sky's
-            // light, whose tier value stays 1 until this reads. Each face drawn is followed by the ambient pass's
+            // light, taken (2) once this read -0.04 ms (W4b). Each face drawn is followed by the ambient pass's
             // projection, prefilter and relight, so the saving is read in `gpu clustering and ao` (where the ambient
             // pass's tail shows) and in `gpu frame`. On the batch's `nature-walk` by its exact arguments, its whole lap,
             // and on the storm's walk (`sky-rate-storm`, `day-storm`'s `storm` arm), whose drifting deck keeps every

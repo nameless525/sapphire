@@ -10,6 +10,9 @@
 //   A pixel's taps start at a per-pixel offset, so fewer taps read as finer grain rather than as
 //   copies of the frame; phones take 8 (spec §5.12's P3 note has the costs).
 // - `sky` (M1 W2): the sky cube's size and frames between face updates, and the cirrus layer.
+//   Desktop-High draws a face every other frame since M6 W4b's step (the `sky-rate` probe at 3731a8f1a:
+//   -0.041 and -0.037 ms of `gpu frame`, p50 and p95, with its captures byte-identical), its sky's light a frame
+//   behind as Mobile-Low's is; Desktop-Low and Mobile-High every frame.
 //   Both desktop tiers draw the same sky, so golden images match on every desktop GPU. The storm
 //   (M6 Y4): its deck draws on every tier, the storm cells on the horizon four on both desktop
 //   tiers (`storm_cells`), two on Mobile-High and none on Mobile-Low, and the deck's finer detail
@@ -464,7 +467,7 @@
                 footprints: 64,
                 far_dressing: true,
                 lod_bias: 0.0,
-                sky: (cube_size: 256, cube_interval: 1, cirrus: true, storm_cells: 4, storm_detail: true, aurora_bands: 3),
+                sky: (cube_size: 256, cube_interval: 2, cirrus: true, storm_cells: 4, storm_detail: true, aurora_bands: 3),
                 environment: (specular: Full, probes: PerPixel),
                 post_effects: (radial_blur_taps: 16),
                 foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex, weather: SnowAndWet),

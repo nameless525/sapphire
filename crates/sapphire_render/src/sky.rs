@@ -236,7 +236,8 @@ fn every_band() -> u32 {
 }
 
 impl Default for SkySettings {
-    /// The desktop tiers' sky, which every golden image renders with.
+    /// The desktop tiers' sky, which every golden image renders with; Desktop-High draws its faces every other
+    /// frame (M6 W4b's step), which no capture tells apart.
     fn default() -> Self {
         Self {
             cube_size: 256,

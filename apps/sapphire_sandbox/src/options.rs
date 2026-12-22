@@ -18,7 +18,7 @@ use sapphire_render::{
     FoliageSettings, FoliageWeather, GrassTrailSettings, HalfPrecision, HullShadow, IceSurfaceSettings,
     InsetSettings, LateFogVolumes, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir,
     MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, OceanSettings, PostVariants,
-    PrecipitationKinds, PrecipitationSettings, RainSurfaceSettings, RenderSettings, ResolveOutputs,
+    PrecipitationKinds, PrecipitationSettings, PressRefill, RainSurfaceSettings, RenderSettings, ResolveOutputs,
     ShadowSettings, ShadowSwitches, SheetStreaks, ShelterRead, SkySettings, SnowPressSettings, Supersample,
     TemporalUpscaler, Upscaler, WaterSettings, Weather, Wind,
 };
@@ -615,6 +615,10 @@ pub(crate) struct Options {
     /// the load may lay a cover) and the snow draws their trenches (V8b), the `snow-press` probe's two arms; any
     /// build. `None`, the default, is the tier's (on but on Mobile-Low).
     pub snow_press: Option<bool>,
+    /// `--press-refill rect|whole`: what the press's refill takes each frame (M6 V8d, `SnowPressSettings::refill`),
+    /// its rectangle or the whole square as before V8d, in place of the tier's (`rect`): the same press bit for bit,
+    /// the `snow-press-lean` and `day-snowy-night` probes' arms. Any build.
+    pub press_refill: Option<PressRefill>,
     /// `--probes`: the courtyard with its arcade, lit by the ambient probe grid baked for both
     /// (M1 W5). Implies `--environment`.
     pub probes: bool,
@@ -2088,7 +2092,14 @@ impl Options {
             } else {
                 tier.grass_trail
             },
-            snow_press: if self.snow_press == Some(false) { SnowPressSettings::OFF } else { tier.snow_press },
+            snow_press: if self.snow_press == Some(false) {
+                SnowPressSettings::OFF
+            } else {
+                SnowPressSettings {
+                    refill: self.press_refill.unwrap_or(tier.snow_press.refill),
+                    ..tier.snow_press
+                }
+            },
             rain_surfaces: RainSurfaceSettings {
                 ripples: if self.ripples_off { 0 } else { tier.rain_surfaces.ripples },
                 ..tier.rain_surfaces
@@ -2522,6 +2533,13 @@ impl Options {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("--snow-press expects on or off, got {other:?}")),
+                    });
+                }
+                "--press-refill" => {
+                    options.press_refill = Some(match value("--press-refill")?.as_str() {
+                        "rect" => PressRefill::Rect,
+                        "whole" => PressRefill::Whole,
+                        other => return Err(format!("--press-refill expects rect or whole, got {other:?}")),
                     });
                 }
                 "--probes" => (options.probes, options.environment) = (true, true),
@@ -6704,6 +6722,13 @@ mod tests {
         assert_eq!(press(&["--snow-press", "on"]), RenderSettings::default().snow_press);
         assert_eq!(press(&["--snow-press", "off"]), SnowPressSettings::OFF);
         assert!(parse(&["--snow-press", "deep"]).is_err());
+        // M6 V8d: the tier's refill (its rectangle), or the whole square, in any build.
+        assert_eq!(press(&[]).refill, PressRefill::Rect);
+        assert_eq!(press(&["--press-refill", "rect"]), RenderSettings::default().snow_press);
+        let whole = SnowPressSettings { refill: PressRefill::Whole, ..RenderSettings::default().snow_press };
+        assert_eq!(press(&["--press-refill", "whole"]), whole);
+        assert_eq!(press(&["--press-refill", "whole", "--snow-press", "off"]), SnowPressSettings::OFF);
+        assert!(parse(&["--press-refill", "half"]).unwrap_err().contains("rect or whole"));
         // M6 W28c: the tier's casting masks, or every cascade restaled as before, in any build.
         let masks = |args: &[&str]| {
             parse(args).unwrap().0.render_settings(RenderSettings::default()).foliage_field.cast_masks

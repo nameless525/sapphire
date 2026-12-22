@@ -9,7 +9,9 @@
 // low half the first, and the cover reads it there. The refill (`cs_snow_press`, M6 V8c) takes each word in place:
 // a texel's next value reads only its own last one, so no copy of last frame's is kept. Each texel the camera's
 // move brought in starts at rest, the rest fill back by the frame's whole units of snowfall, and each body's
-// footprint, swept from where it stood the frame before, is kept where it presses deeper.
+// footprint, swept from where it stood the frame before, is kept where it presses deeper. It takes the words of
+// `press.rect` alone (M6 V8d, `snow_press::refill_rect`), carried on past the square's edge by its wrap: every
+// texel it leaves out holds rest and would stay at rest.
 
 const PRESS_MAX_BODIES: u32 = 8u;
 const PRESS_UNITS: f32 = 65535.0;
@@ -33,6 +35,8 @@ struct SnowPressUniforms {
     counts: vec4<u32>,
     // x: the units snowfall fills back this frame.
     fill: vec4<u32>,
+    // The words the refill takes: the first word and row (xy), and how many of each (zw), wrapping.
+    rect: vec4<u32>,
     bodies: array<PressBody, 8>,
 }
 
@@ -74,15 +78,18 @@ fn press_texel(texel: vec2<i32>, last: u32) -> u32 {
     return u32(clamp(max(units, i32(round(pressed * PRESS_UNITS))), 0, 65535));
 }
 
-// A word of this frame's press: two texels side by side in a row.
+// A word of this frame's press: two texels side by side in a row, `id` words and rows into its rectangle. The
+// square's sides are powers of two, so the wrap is a mask.
 @compute @workgroup_size(8, 8, 1)
 fn cs_snow_press(@builtin(global_invocation_id) id: vec3<u32>) {
     let n = press.counts.x;
     let words = n / 2u;
-    if id.x < words && id.y < n {
-        let at = PRESS_HEADER_WORDS + id.y * words + id.x;
+    if id.x < press.rect.z && id.y < press.rect.w {
+        let word = (press.rect.x + id.x) & (words - 1u);
+        let row = (press.rect.y + id.y) & (n - 1u);
+        let at = PRESS_HEADER_WORDS + row * words + word;
         let last = snow_press[at];
-        let texel = vec2<i32>(i32(2u * id.x), i32(id.y));
+        let texel = vec2<i32>(i32(2u * word), i32(row));
         let low = press_texel(texel, last & 0xffffu);
         let high = press_texel(texel + vec2<i32>(1, 0), last >> 16u);
         snow_press[at] = low | (high << 16u);

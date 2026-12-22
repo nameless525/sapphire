@@ -3588,7 +3588,9 @@
             // bodies`, `snow press bytes` and `snow trenches in view`. Its subject drew where
             // the `on` arm's press wrote texels and `snow trenches in view` (square metres of ground holding a trench in
             // the main view) reaches at least 1 at the p50, on both tiers (counted at V8b: p50 3, p95 4 on each; `off`
-            // holds none), its `seen`.
+            // holds none), its `seen`. Since V8d the press refills only its rectangle, so `on` writes what's pressed
+            // and the bodies' footprints, not the square: counted at V8d, `snow press texels` p50 38,170 on
+            // Desktop-High and 10,150 on Mobile-High (262,144 and 65,536 before), so its least is 8,000 on both.
             (
                 name: "snow-press",
                 about: "the nature walk's first half in the snow, bodies pressing it or not",
@@ -3608,7 +3610,7 @@
                     "snow trenches in view",
                 ],
                 seen: [
-                    (row: "snow press texels", arm: Some("on"), least: 32000),
+                    (row: "snow press texels", arm: Some("on"), least: 8000),
                     (row: "snow trenches in view", arm: Some("on"), least: 1),
                 ],
             ),
@@ -4124,6 +4126,10 @@
             // surfaces, foliage's weather and the cover read it only under a share), so `clear-one` needs no twin.
             // V5d's kill line: no saving beyond the spread on `gpu frame` p95 on two rounds on Desktop-High, in either
             // probe, and the loads go back to being the default.
+            // V8d: `day-snowy-night`'s `snow-one-whole` is `snow-one` with the press refilled over the whole square as
+            // before V8d (`--press-refill whole`; `snow-one` refills its rectangle, every press tier's default since
+            // V8d, the same press bit for bit): `snow-one − snow-one-whole` is V8d's share of the line. Mobile-Low has
+            // no press, so its two arms draw the same frame. `snow press texels` reads what each refilled.
             (
                 name: "day-storm",
                 about: "the nature walk's first half at dusk in the tool's storm against a clear sky: exit test 15's storm line",
@@ -4181,14 +4187,15 @@
                     // exit test 15's snowy night (both draw the same pixels); `cover lattice cells` says `snow-one`
                     // held the window.
                     (name: "snow-one-hashed", args: ["--weather-state", "snow", "--cover-lattice", "hash"]),
+                    (name: "snow-one-whole", args: ["--weather-state", "snow", "--press-refill", "whole"]),
                 ],
                 base: Some("clear-one"),
                 rows: [
                     "gpu frame", "cpu frame", "gpu main", "gpu after resolve", "gpu precipitation", "gpu effects",
                     "world effects", "precipitation drops", "precipitation layers", "characters breathing",
-                    "after-resolve passes", "cover lattice cells",
+                    "after-resolve passes", "cover lattice cells", "gpu grass trail", "snow press texels",
                 ],
-                settles: ["Y9", "V5d"],
+                settles: ["Y9", "V5d", "V8d"],
                 // Exit test 15: the snowy night within 1.5× its rows' sum on the two tiers the test names, in the frame
                 // that ships.
                 lines: [
@@ -4211,10 +4218,17 @@
             // `clear`, the clear night. `gpu grass trail` is the trail's draw and the press's dispatch together, read
             // against the survey's 14 µs clear and 107/210 µs snowy at 3c48a7fb6, which this build's `snow` arm
             // replaces (the copies are gone from the code, so the before is the base's `day-snowy-night`). `Q_COUNTS=1`
-            // walks read `snow press refills` (1 a snowy frame: snowfall fills each one) and `snow press texels`.
+            // walks read `snow press refills` (1 a snowy frame where something is pressed) and `snow press texels`.
+            // V8d: `snow` refills only its rectangle (the texels that can change: what's pressed and what the frame's
+            // bodies press, `--press-refill rect`, every press tier's default since V8d) where `snow-whole` refills
+            // the whole square as before (`--press-refill whole`, 262,144 texels a snowy frame on the desktops); the
+            // press is the same bit for bit. Read `gpu grass trail` and `gpu frame` `snow` less `snow-whole`: V8d's
+            // saving, also exit test 15's snowy night's (`day-snowy-night`'s `snow-one` against `snow-one-whole`).
+            // V8d's kill line: no saving past the spread on `gpu frame` p95 on two rounds sets the tiers back to
+            // `Whole`.
             (
                 name: "snow-press-lean",
-                about: "the nature walk's first half at 23:00 in the tool's snow, its press refilled in place, against none and a clear night",
+                about: "the nature walk's first half at 23:00 in the tool's snow, its press refilled in place over its rectangle or whole, against none and a clear night",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "23", "--no-hot-reload", "--live-link",
                     "off",
@@ -4223,13 +4237,17 @@
                 frames: Count(3800),
                 read: [Gpu, Counts],
                 variants: [
-                    (name: "snow", args: ["--weather-state", "snow"]),
+                    (name: "snow", args: ["--weather-state", "snow", "--press-refill", "rect"]),
+                    (name: "snow-whole", args: ["--weather-state", "snow", "--press-refill", "whole"]),
                     (name: "snow-no-press", args: ["--weather-state", "snow", "--snow-press", "off"]),
                     (name: "clear", args: ["--weather-state", "clear"]),
                 ],
                 rows: ["gpu frame", "gpu grass trail", "gpu main", "snow press refills", "snow press texels"],
-                settles: ["V8c"],
-                seen: [(row: "snow press refills", arm: Some("snow"), least: 1)],
+                settles: ["V8c", "V8d"],
+                seen: [
+                    (row: "snow press refills", arm: Some("snow"), least: 1),
+                    (row: "snow press texels", arm: Some("snow-whole"), least: 262144),
+                ],
             ),
             // V16: light shafts through the storm deck's gaps, down the beach into the low sun over the sea at 06:45,
             // streamed by `shafts-golden-hour`'s look (no shipped day asks for them). `cloud-shadows`' walk, where it

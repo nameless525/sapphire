@@ -2017,6 +2017,8 @@ mod tests {
     /// M6 V8a's and V8b's probe saw its subject only if the `on` arm's press wrote texels and the main view held
     /// trenches, each at its median, on both its tiers: a walk whose bodies never reached the snow, or whose
     /// trenches stood out of view, reads the trail's pass and the snow's draw at near nothing whatever they cost.
+    /// Since M6 V8d the press refills only its rectangle, its texels on the walk a body's trail (p50 10,150 on
+    /// Mobile-High), so its least is 8,000.
     #[test]
     fn the_snow_press_probe_sees_the_press_and_its_trenches() {
         let probes = ScaleBench::parse(PROBES).unwrap();
@@ -2028,7 +2030,7 @@ mod tests {
         assert_eq!(
             seen,
             [
-                ("snow press texels", Some("on"), 32_000, SeenAt::P50, false),
+                ("snow press texels", Some("on"), 8_000, SeenAt::P50, false),
                 ("snow trenches in view", Some("on"), 1, SeenAt::P50, false),
             ]
         );

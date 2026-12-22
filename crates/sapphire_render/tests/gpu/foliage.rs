@@ -4173,11 +4173,9 @@ fn the_press_after_a_walk_matches_its_twin_and_a_still_frame_writes_nothing() {
     let (side, press) = press.expect("a press");
     assert_eq!(side, 512);
     let made = stats.grass_trail.press;
-    assert_eq!(
-        (made.refills, made.texels, made.bodies, made.bytes, made.pipelines),
-        (1, 512 * 512, 1, PRESS_BYTES, 1),
-        "{made:?}"
-    );
+    assert_eq!((made.refills, made.bodies, made.bytes, made.pipelines), (1, 1, PRESS_BYTES, 1), "{made:?}");
+    // The refill's rectangle (M6 V8d): the lane's bounds, about 2.3 m by 0.9 m, out of the square's 32 m by 32 m.
+    assert!((300..2_000).contains(&made.texels), "{made:?}");
     let off = press.iter().zip(&twin).filter(|(gpu, cpu)| gpu.abs_diff(**cpu) > 1).count();
     assert_eq!(off, 0, "texels more than a unit from the twin");
     let pressed = press.iter().filter(|&&texel| texel > 0).count();
@@ -4264,6 +4262,84 @@ fn falling_snow_fills_the_press_back_as_its_twin_does() {
     let deepest = |texels: &[u16]| i32::from(*texels.iter().max().expect("texels"));
     let filled = deepest(&walked) - deepest(&press);
     assert!((filled - 2731).abs() <= 8, "the lane filled {filled} units in a second");
+}
+
+/// M6 V8d: the press refilled over its rectangle is the press refilled over the whole square, bit for bit, after every
+/// frame of a walk: two bodies, one of them crossing the square's wrap (cell 0 is texel 0, at x = 0 and z = 0) with
+/// the eye following it, the eye jumping half a square and then more than one, snow falling, stopping and falling
+/// again, frames lost (one alone and two after a jump) and a zone's change; and the rectangle refills a small part of
+/// the square.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_press_refilled_over_its_rectangle_is_the_whole_squares_bit_for_bit() {
+    use sapphire_render::{PressRefill, SnowPressSettings};
+    let exact = RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() };
+    let made = |refill| {
+        let snow_press = SnowPressSettings { refill, ..exact.snow_press };
+        let mut harness = Harness::new(RenderSettings { snow_press, ..exact });
+        let inventory = sapphire_render::PipelineInventory {
+            cover_surfaces: true,
+            ..sapphire_render::PipelineInventory::default()
+        };
+        harness.renderer.prewarm(&inventory);
+        harness
+    };
+    let mut harnesses = [made(PressRefill::Whole), made(PressRefill::Rect)];
+    let (mut texels, mut compared) = ([0u64; 2], 0);
+    let mut jump = Vec3::ZERO;
+    for step in 0..100u32 {
+        jump += match step {
+            30 => Vec3::new(14.0, 0.0, 5.0),
+            60 => Vec3::new(-35.0, 0.0, 41.0),
+            _ => Vec3::ZERO,
+        };
+        let t = step as f32 / 30.0;
+        let walker = Vec3::new(3.0 * t - 2.0, 0.0, 1.5 * (1.7 * t).sin()) + jump;
+        let wanderer = Vec3::new(t.cos(), 0.0, 2.0 * t - 3.0) + jump;
+        let eye = walker + Vec3::new(0.0, 1.6, 3.2);
+        let density = match step {
+            0..20 => 0.0,
+            20..50 => 1.0,
+            50..70 => 0.0,
+            _ => 0.6,
+        };
+        let lost = [12, 31, 32, 61].contains(&step);
+        for (index, harness) in harnesses.iter_mut().enumerate() {
+            if step == 45 {
+                harness.renderer.reset_interaction_buffer(true);
+            }
+            harness.time_seconds = 10.0 + f64::from(step) / 30.0;
+            harness.camera = CameraData::look_at(eye, walker + Vec3::Y * 0.4, Vec3::Y, 0.9, 1.0, 0.05);
+            harness.bodies = [(walker, 0.3), (wanderer, 0.45)]
+                .map(|(at, radius)| CharacterBody::capsule(at, at + Vec3::Y * 1.4, radius))
+                .to_vec();
+            harness.precipitation.layers[0] = (density > 0.0).then_some(sapphire_look::Precipitation {
+                kind: sapphire_look::PrecipitationKind::Snow,
+                density,
+                size: 1.0,
+                speed: 1.0,
+            });
+            if lost {
+                harness.lose();
+                continue;
+            }
+            harness.render();
+            texels[index] += u64::from(harness.renderer.stats().grass_trail.press.texels);
+        }
+        if lost {
+            continue;
+        }
+        let [whole, rect] = harnesses.each_ref().map(|harness| harness.renderer.snow_press_texels());
+        let ((_, whole), (_, rect)) = (whole.expect("a press"), rect.expect("a press"));
+        let apart = whole.iter().zip(&rect).filter(|(whole, rect)| whole != rect).count();
+        assert_eq!(apart, 0, "frame {step}: texels apart from the whole square's refill");
+        assert!(whole.iter().any(|&texel| texel > 0), "frame {step} holds a press");
+        compared += 1;
+    }
+    assert_eq!(compared, 96);
+    eprintln!("refilled {} texels over the rectangles against {} whole", texels[1], texels[0]);
+    assert_eq!(texels[0], 96 * 512 * 512, "the whole square every frame that ran");
+    assert!(texels[1] * 4 < texels[0], "{} texels against {}", texels[1], texels[0]);
 }
 
 /// M6 V8a: a renderer that starts on Mobile-Low (no press) under a load that may lay a cover builds the press at a

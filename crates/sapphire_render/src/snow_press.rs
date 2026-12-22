@@ -23,7 +23,8 @@
 //! compute dispatch of its own (`snow_press.wgsl`; its texels never match the trail's, 512 against 256) takes each
 //! word of the buffer in place, since a texel's next value reads only its own last one, so nothing is copied. It
 //! starts the texels the move brought in at rest, fills the rest back by the frame's whole units of snowfall, and
-//! keeps each body's press where it presses deeper than what's there.
+//! keeps each body's press where it presses deeper than what's there. It takes only the words of its rectangle
+//! ([`refill_rect`], M6 V8d), every one that can change.
 //!
 //! - **Bodies:** the trail's, the same frame's (`TrailUniforms::bodies`, nearest the eye first, at most
 //!   [`MAX_TRAIL_BODIES`], each with its speed read from last frame's place): a body in the air presses nothing,
@@ -39,11 +40,26 @@
 //!
 //! A frame that presses nothing, fills nothing and brings nothing in dispatches nothing: the press stays as it was.
 //!
+//! # The refill's rectangle (M6 V8d)
+//!
+//! A texel at rest that no body reaches stays at rest: snowfall takes nothing off 0, and a texel the move brings in
+//! starts at rest, which it already is. So the refill takes only the texels that can change
+//! ([`PressRefill::Rect`]): those the buffer holds pressed and those the frame's bodies press. Both lie inside the
+//! trenches' bounds ([`TrenchMarks::bounds`], which the cover's readers already trust to return rest past them
+//! without a read): the bounds the last frame that ran left, which hold every texel pressed before this frame (on
+//! the cells of last frame's square, so the texels the move brings in that held a press are among them), and this
+//! frame's, which hold what its bodies press. The rectangle is the cells both cover, a whole side where they span
+//! one, laid on the square's texels with its wrap (so it is up to four rectangles of the square, one dispatch), and
+//! every texel it leaves out would have been written with the value it holds. A frame that starts the press over
+//! takes the whole square, as does [`PressRefill::Whole`], the frame before V8d (its arm, `--press-refill whole`).
+//!
 //! # Lost frames
 //!
 //! As the trail's: [`PressFrames`] keeps what the last frame that ran left (through a [`TrailFrames`] of its
 //! own), and the renderer's `settle_last_frame` drops a lost frame's pushes and fill ([`PressFrames::frame_lost`]).
-//! A lost frame's dispatch never ran, so the buffer holds what the refill before it left.
+//! A lost frame's dispatch never ran, so the buffer holds what the refill before it left, and so do the trenches'
+//! bounds, which give the lost frame's back (`TrenchMarks::frame_lost`) before the next frame's rectangle is
+//! laid.
 //!
 //! # Where it is made
 //!
@@ -109,18 +125,34 @@ pub struct SnowPressSettings {
     /// Further reads of the press a trench's pixel takes along the sight (M6 V8b, the
     /// [`trenches`] module), so a trench hides its near wall: up to 4, 0 for none.
     pub relief: u32,
+    /// What a frame's refill takes (M6 V8d): its rectangle, or the whole square. The press is the same either way.
+    pub refill: PressRefill,
 }
 
 impl Default for SnowPressSettings {
-    /// The desktops': 512 texels, and trenches with 4 reads of relief.
+    /// The desktops': 512 texels, trenches with 4 reads of relief, and the refill over its rectangle.
     fn default() -> Self {
-        Self { texels: 512, relief: 4 }
+        Self { texels: 512, relief: 4, refill: PressRefill::Rect }
     }
+}
+
+/// What a frame's refill of the press takes (M6 V8d, [`SnowPressSettings::refill`]). Both leave every texel the same,
+/// bit for bit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+pub enum PressRefill {
+    /// The texels that can change ([`refill_rect`]): those the buffer holds pressed and those the frame's bodies
+    /// press, and the whole square on a frame that starts it over.
+    #[default]
+    Rect,
+    /// Every texel of the square on every frame that refills it, as before V8d: the sandbox's `--press-refill
+    /// whole`, the arm that times the rectangle.
+    Whole,
 }
 
 impl SnowPressSettings {
     /// No press: the sandbox's `--snow-press off`, and Mobile-Low.
-    pub const OFF: Self = Self { texels: 0, relief: 0 };
+    pub const OFF: Self = Self { texels: 0, relief: 0, refill: PressRefill::Rect };
 
     /// Checks every knob is in its range, returning the field and what is wrong.
     pub fn validate(&self) -> Result<(), (&'static str, &'static str)> {
@@ -144,7 +176,6 @@ impl SnowPressSettings {
     pub fn bytes(&self) -> u64 {
         TrenchBuffer::bytes(self.texels, false)
     }
-
     /// The cover pipelines' trenches constant (M6 V8b): the most reads of the press a pixel takes. None on a tier
     /// without a press, whose pipelines are the shaders as they were before trenches.
     pub(crate) fn trench_constant(&self) -> Option<(&'static str, f64)> {
@@ -157,9 +188,10 @@ impl SnowPressSettings {
 pub struct SnowPressStats {
     /// Bodies pressed this frame.
     pub bodies: u32,
-    /// Texels the refill wrote this frame: every texel of the press on a frame that dispatches it.
+    /// Texels the refill wrote this frame: its rectangle's (M6 V8d), every texel of the press on a frame that
+    /// starts it over or under [`PressRefill::Whole`].
     pub texels: u32,
-    /// Refills dispatched: 1 on a frame that refills the press.
+    /// Refills dispatched: 1 on a frame that refills the press (none where its rectangle holds no texel).
     pub refills: u32,
     /// Texels the camera's move brought in, started at rest.
     pub texels_brought_in: u32,
@@ -202,12 +234,15 @@ pub struct PressUniforms {
     pub counts: [u32; 4],
     /// The units snowfall fills back this frame; the rest unused.
     pub fill: [u32; 4],
+    /// The words the refill takes (M6 V8d, [`refill_rect`]): the first word and row, then how many of each, the
+    /// square's wrap carrying them on past its edge.
+    pub rect: [u32; 4],
     /// Each body's ground point and radius, and its velocity across the ground and how deep it presses (0 to 1):
     /// `motion` is `[x, z, depth, 0]`.
     pub bodies: [TrailBody; MAX_TRAIL_BODIES],
 }
 
-const _: () = assert!(size_of::<PressUniforms>() == 320, "snow_press.wgsl's SnowPressUniforms");
+const _: () = assert!(size_of::<PressUniforms>() == 336, "snow_press.wgsl's SnowPressUniforms");
 
 impl Default for PressUniforms {
     fn default() -> Self {
@@ -230,6 +265,67 @@ impl PressFrame {
         let counts = self.uniforms.counts;
         counts[1] > 0 || counts[2] != 0 || self.uniforms.fill[0] > 0 || self.brought_in > 0
     }
+
+    /// The texels its refill writes: its rectangle's ([`PressUniforms::rect`]), none on a frame that writes nothing.
+    pub fn texels(&self) -> u32 {
+        if self.writes() { 2 * self.uniforms.rect[2] * self.uniforms.rect[3] } else { 0 }
+    }
+}
+
+/// Every word of a square of `texels` a side, as [`PressUniforms::rect`] holds them.
+fn whole(texels: u32) -> [u32; 4] {
+    [0, 0, texels / 2, texels]
+}
+
+/// The words a frame's refill must take ([`PressRefill::Rect`], M6 V8d), as [`PressUniforms::rect`] holds them: every
+/// texel that can change. `held` bounds what the buffer holds pressed as the last frame that ran left it, on the cells
+/// of that frame's square (`uniforms.origin`'s last), and `pressed` what is pressed once this frame has run, on this
+/// frame's: the trenches' bounds ([`TrenchMarks::bounds`], world min x, min z, max x, max z) before and after the
+/// frame. A texel whose cell's centre lies in neither held rest and stays at rest, the move's brought-in texels among
+/// them. The cells both hold, each axis a whole side where they span one, laid on the square's texels from the first
+/// cell's, so a rectangle that crosses the wrap carries on from the square's other edge and none is taken twice; a
+/// rectangle of no words where nothing is pressed. The whole square on a frame that starts the press over, whose
+/// texels the bounds don't know.
+pub fn refill_rect(uniforms: &PressUniforms, held: [f32; 4], pressed: [f32; 4]) -> [u32; 4] {
+    let n = uniforms.counts[0];
+    if uniforms.counts[2] != 0 {
+        return whole(n);
+    }
+    let size = f64::from(uniforms.grid[0]);
+    // The cells of the square whose first cell is `first` with their centres in `bounds`, each axis's first and last:
+    // a cell's centre at or past a bound's metre lies in a cell at or past that metre's.
+    let cells = |bounds: [f32; 4], first: [i32; 2]| {
+        let mut cells = [[0_i64; 2]; 2];
+        for (axis, cells) in cells.iter_mut().enumerate() {
+            let (low, high) = (bounds[axis], bounds[axis + 2]);
+            let start = i64::from(first[axis]);
+            let low = ((f64::from(low) / size).floor() as i64).max(start);
+            let high = ((f64::from(high) / size).floor() as i64).min(start + i64::from(n) - 1);
+            if bounds[axis] > bounds[axis + 2] || low > high {
+                return None;
+            }
+            *cells = [low, high];
+        }
+        Some(cells)
+    };
+    let held = cells(held, [uniforms.origin[2], uniforms.origin[3]]);
+    let pressed = cells(pressed, [uniforms.origin[0], uniforms.origin[1]]);
+    let cells = match (held, pressed) {
+        (Some(held), Some(pressed)) => Some(std::array::from_fn(|axis| {
+            [held[axis][0].min(pressed[axis][0]), held[axis][1].max(pressed[axis][1])]
+        })),
+        (held, pressed) => held.or(pressed),
+    };
+    let Some([columns, rows]) = cells else { return [0; 4] };
+    // Each axis's first texel and how many, a whole side where the cells span one, so no texel is taken twice.
+    let span = |[low, high]: [i64; 2]| {
+        let count = high - low + 1;
+        if count >= i64::from(n) { (0, n) } else { (low.rem_euclid(i64::from(n)) as u32, count as u32) }
+    };
+    let ((x, across), (z, down)) = (span(columns), span(rows));
+    // The words from the one holding the first texel to the one holding the last, two texels side by side.
+    let words = (x + across - 1) / 2 - x / 2 + 1;
+    [x / 2, z, words.min(n / 2), down]
 }
 
 /// The press's frames on the CPU: what each writes, from the packet's bodies, snowfall and clock alone. Its
@@ -243,7 +339,7 @@ pub struct PressFrames {
 impl PressFrames {
     /// The frame at presentation time `time` with the main view's eye at `eye`, on the press's `grid`
     /// ([`SnowPressSettings::grid`]), with `bodies` (each character's capsule, any order, repeats allowed) and
-    /// `snowfall` (0 to 1) falling.
+    /// `snowfall` (0 to 1) falling, its refill over the whole square ([`refill_rect`] narrows it).
     pub fn frame<'b>(
         &mut self,
         grid: &GrassTrailSettings,
@@ -264,6 +360,7 @@ impl PressFrames {
             grid: from.grid,
             counts: [from.counts[0], from.counts[1], from.counts[3], 0],
             fill: [fill, 0, 0, 0],
+            rect: whole(from.counts[0]),
             ..PressUniforms::default()
         };
         for (press, body) in uniforms.bodies.iter_mut().zip(&from.bodies).take(from.counts[1] as usize) {
@@ -531,17 +628,24 @@ impl SnowPress {
             };
             return;
         };
-        let frame = self.frames.frame(&self.grid, inputs.time, eye, bodies, inputs.snowfall);
-        self.draws = frame.writes();
+        // What the buffer holds pressed, as the last frame that ran left it (a lost frame's marks given back).
+        let held = self.marks.bounds(self.grid.texel_metres());
+        let mut frame = self.frames.frame(&self.grid, inputs.time, eye, bodies, inputs.snowfall);
+        self.marks.frame(&frame.uniforms, &self.grid);
+        if inputs.settings.refill == PressRefill::Rect {
+            let pressed = self.marks.bounds(self.grid.texel_metres());
+            frame.uniforms.rect = refill_rect(&frame.uniforms, held, pressed);
+        }
+        let texels = frame.texels();
+        self.draws = texels > 0;
         if self.draws || frame.uniforms.origin != self.written.origin {
             self.write(queue, frame.uniforms);
         }
-        self.marks.frame(&frame.uniforms, &self.grid);
         self.place(queue);
         let draws = u32::from(self.draws);
         self.stats = SnowPressStats {
             bodies: frame.uniforms.counts[1],
-            texels: draws * self.grid.texels * self.grid.texels,
+            texels,
             refills: draws,
             texels_brought_in: frame.brought_in,
             started: draws * frame.uniforms.counts[2],
@@ -602,7 +706,7 @@ impl SnowPress {
     }
 
     fn bytes(&self) -> u64 {
-        SnowPressSettings { texels: self.grid.texels, relief: 0 }.bytes()
+        TrenchBuffer::bytes(self.grid.texels, false)
     }
 
     /// Makes the buffer for the square, or the stand-in, every texel at rest, with room for the cover patches' window
@@ -624,7 +728,8 @@ impl SnowPress {
         self.draws
     }
 
-    /// The press's part of the trail's pass: its refill, in place in the trenches' buffer.
+    /// The press's part of the trail's pass: its refill over its rectangle (M6 V8d), in place in the trenches'
+    /// buffer.
     pub(crate) fn record(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -632,14 +737,14 @@ impl SnowPress {
         timestamps: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) {
         let Some(pipeline) = self.pipeline.as_ref().filter(|_| self.draws) else { return };
-        let texels = self.grid.texels;
+        let [_, _, words, rows] = self.written.rect;
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: labels.then_some(LABEL),
             timestamp_writes: timestamps,
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.refill_group, &[]);
-        pass.dispatch_workgroups((texels / 2).div_ceil(WORKGROUP), texels.div_ceil(WORKGROUP), 1);
+        pass.dispatch_workgroups(words.div_ceil(WORKGROUP), rows.div_ceil(WORKGROUP), 1);
     }
 
     pub(crate) fn stats(&self) -> SnowPressStats {
@@ -851,6 +956,164 @@ mod tests {
         assert!(!still.writes());
     }
 
+    /// The texels `rect` takes ([`PressUniforms::rect`]) in a square of `n` a side, as `cs_snow_press` walks them:
+    /// each once at most, or the test fails.
+    fn covered(rect: [u32; 4], n: u32) -> Vec<[u32; 2]> {
+        let [first, top, words, rows] = rect;
+        let mut taken = vec![false; (n * n) as usize];
+        let mut texels = Vec::new();
+        for row in 0..rows {
+            for word in 0..words {
+                let (x, z) = (2 * ((first + word) & (n / 2 - 1)), (top + row) & (n - 1));
+                for texel in [[x, z], [x + 1, z]] {
+                    let at = (texel[1] * n + texel[0]) as usize;
+                    assert!(!std::mem::replace(&mut taken[at], true), "{texel:?} taken twice by {rect:?}");
+                    texels.push(texel);
+                }
+            }
+        }
+        texels
+    }
+
+    /// `texels` refilled by `uniforms` over `rect` alone.
+    fn refilled(texels: &[u16], uniforms: &PressUniforms, rect: [u32; 4]) -> Vec<u16> {
+        let n = uniforms.counts[0];
+        let mut next = texels.to_vec();
+        for texel in covered(rect, n) {
+            let at = (texel[1] * n + texel[0]) as usize;
+            next[at] = press_texel(texels[at], texel, uniforms);
+        }
+        next
+    }
+
+    /// M6 V8d: the rectangle laid on the square's texels: nothing where nothing is pressed, the whole square on a
+    /// frame that starts it over, a whole side where the cells span one, and across the wrap each texel once, every
+    /// cell either bound holds among them.
+    #[test]
+    fn the_refills_rectangle_takes_each_texel_it_must_once() {
+        let n = GRID.texels;
+        let size = GRID.texel_metres();
+        let mut uniforms = PressUniforms {
+            origin: [-64, -64, -64, -64],
+            grid: [size, 1.0 / 60.0, 0.0, 0.0],
+            counts: [n, 0, 0, 0],
+            ..PressUniforms::default()
+        };
+        assert_eq!(refill_rect(&uniforms, trenches::NOWHERE, trenches::NOWHERE), [0; 4]);
+        uniforms.counts[2] = 1;
+        assert_eq!(refill_rect(&uniforms, trenches::NOWHERE, trenches::NOWHERE), whole(n), "starting over");
+        uniforms.counts[2] = 0;
+        let everywhere = [f32::MIN, f32::MIN, f32::MAX, f32::MAX];
+        assert_eq!(refill_rect(&uniforms, everywhere, trenches::NOWHERE), whole(n));
+        // About x = 0, cell 0 is texel 0: a rectangle from x = -1 to 1.3 crosses the wrap. The cells from -4 to 5,
+        // the words from texel 124's to texel 5's: 62 to 2, five words; the rows from z = 2 to 2.6, cells 8 to 10.
+        let pressed = [-1.0, 2.0, 1.3, 2.6];
+        let rect = refill_rect(&uniforms, trenches::NOWHERE, pressed);
+        assert_eq!(rect, [62, 8, 5, 3]);
+        let texels = covered(rect, n);
+        for x in -4..=5 {
+            for z in 8..=10 {
+                let texel = crate::grass_trail::texel_of([x, z], [-64, -64], n).expect("in the square");
+                assert!(texels.contains(&texel), "cell ({x}, {z})");
+            }
+        }
+        // What the last frame held lies on its square's cells, what this frame presses on this one's. The eye moves
+        // 10 cells east: a press held at x = -15.9 m (cells -64 and -63, which leave the square, so their texels 64
+        // and 65 come in holding cells 64 and 65) is one word, texels 64 and 65, to start at rest; with what's
+        // pressed at x = 18.1 m (cell 72) the cells run from -64 to 72, more than a side, so the whole side.
+        uniforms.origin = [-54, -64, -64, -64];
+        let held = [-15.9, 2.0, -15.6, 2.1];
+        let far = [18.1, 2.0, 18.2, 2.1];
+        assert_eq!(refill_rect(&uniforms, held, trenches::NOWHERE), [32, 8, 1, 1]);
+        assert_eq!(refill_rect(&uniforms, trenches::NOWHERE, far), [36, 8, 1, 1], "cell 72 is texel 72");
+        assert_eq!(refill_rect(&uniforms, held, far), [0, 8, n / 2, 1]);
+        // Past both squares, nothing.
+        assert_eq!(refill_rect(&uniforms, [40.0, 0.0, 41.0, 1.0], [-40.0, 0.0, -39.0, 1.0]), [0; 4]);
+    }
+
+    /// M6 V8d: the refill over its rectangle leaves the press as the refill over the whole square does, texel for
+    /// texel, on every frame of a walk of two bodies with snow starting, stopping and starting again, the eye
+    /// following one of them across the square's wrap and jumping half a square and a whole one, frames lost one and
+    /// two in a row, a zone's change, a frame with no view and the clock running back; and it takes a small part of
+    /// the square's texels.
+    #[test]
+    fn the_rectangle_refills_the_press_as_the_whole_square_does() {
+        let n = GRID.texels;
+        let size = GRID.texel_metres();
+        let mut frames = PressFrames::default();
+        let mut marks = TrenchMarks::default();
+        let mut whole_press = vec![0u16; (n * n) as usize];
+        let mut press = whole_press.clone();
+        let (mut whole_texels, mut texels, mut skipped, mut holding) = (0u64, 0u64, 0, 0);
+        let mut time = 10.0;
+        let mut jump = Vec3::ZERO;
+        for step in 0..900u32 {
+            time = if step == 720 { time - 2.0 } else { time + 1.0 / 60.0 };
+            jump += match step {
+                300 => Vec3::new(16.0, 0.0, 3.0),
+                500 => Vec3::new(-41.0, 0.0, 37.0),
+                _ => Vec3::ZERO,
+            };
+            let t = step as f32 / 60.0;
+            let walker = Vec3::new(2.5 * t - 6.0, 0.0, 3.0 * (0.9 * t).sin()) + jump;
+            let wanderer = Vec3::new(1.5 * (0.7 * t).cos(), 0.0, 1.4 * t - 4.0) + jump;
+            let eye = walker + Vec3::new(0.0, 1.6, -4.0);
+            let hop = if (400..430).contains(&step) { 0.05 * (step - 400) as f32 } else { 0.0 };
+            let mut bodies = vec![body(walker.x, walker.z)];
+            if !(560..640).contains(&step) {
+                let at = wanderer + Vec3::Y * hop;
+                bodies.push(CharacterBody::capsule(at, at + Vec3::Y * 1.4, 0.45));
+            }
+            if (180..260).contains(&step) || step >= 790 {
+                bodies.clear();
+            }
+            let snowfall = match step {
+                0..100 => 0.0,
+                100..400 => 0.6,
+                400..600 => 1.0,
+                600..700 => 0.0,
+                _ => 0.3,
+            };
+            if step == 650 {
+                frames.reset();
+            }
+            if step == 800 {
+                // No main view: nothing refilled, and the next frame starts the press over.
+                frames.reset();
+                marks.clear();
+                continue;
+            }
+            let held = marks.bounds(size);
+            let frame = frames.frame(&GRID, time, eye, &bodies, snowfall);
+            marks.frame(&frame.uniforms, &GRID);
+            let rect = refill_rect(&frame.uniforms, held, marks.bounds(size));
+            if [50, 51, 250, 301, 499, 651].contains(&step) {
+                frames.frame_lost();
+                marks.frame_lost();
+                continue;
+            }
+            marks.frame_ran();
+            if !frame.writes() {
+                continue;
+            }
+            let narrowed = PressFrame { uniforms: PressUniforms { rect, ..frame.uniforms }, ..frame };
+            whole_texels += u64::from(frame.texels());
+            texels += u64::from(narrowed.texels());
+            skipped += u32::from(narrowed.texels() == 0);
+            whole_press = refilled(&whole_press, &frame.uniforms, frame.uniforms.rect);
+            press = refilled(&press, &frame.uniforms, rect);
+            assert!(press == whole_press, "step {step}: {rect:?}");
+            holding += u32::from(press.iter().any(|&texel| texel > 0));
+        }
+        eprintln!(
+            "{texels} texels refilled against {whole_texels}, {skipped} frames that write taking none, {holding} \
+             holding a press"
+        );
+        assert!(holding > 600, "{holding} frames holding a press");
+        assert!(texels * 4 < whole_texels, "{texels} texels refilled against {whole_texels}");
+        assert!(skipped > 90, "{skipped} frames that write took no texel: snow falling on nothing pressed");
+    }
+
     #[test]
     fn heavier_and_faster_bodies_press_deeper_and_the_air_presses_nothing() {
         let eye = Vec3::ZERO;
@@ -895,7 +1158,7 @@ mod tests {
             512 * 1024 + 512,
             "the trenches' buffer: its header, then 512² texels of two bytes"
         );
-        assert_eq!(SnowPressSettings { texels: 256, relief: 1 }.bytes(), 128 * 1024 + 512);
+        assert_eq!(SnowPressSettings { texels: 256, relief: 1, ..desktop }.bytes(), 128 * 1024 + 512);
         assert_eq!(SnowPressSettings::OFF.bytes(), 0);
         assert!(SnowPressSettings { texels: 300, ..desktop }.validate().is_err());
         assert!(SnowPressSettings { texels: 64, ..desktop }.validate().is_err(), "under the range");

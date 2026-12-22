@@ -441,7 +441,8 @@ mod tests {
     /// A walk of 3 m east along z = 0.1, 60 frames a second, pressed on the CPU into a square of 128 texels about an
     /// eye at x = `eye`: its texels, the last frame's uniforms and the bounds of what's pressed.
     fn walked(eye: f32) -> (Vec<u16>, PressUniforms, [f32; 4]) {
-        let grid = SnowPressSettings { texels: 128, relief: 0 }.grid(&GrassTrailSettings::default());
+        let grid =
+            SnowPressSettings { texels: 128, ..SnowPressSettings::OFF }.grid(&GrassTrailSettings::default());
         let mut frames = PressFrames::default();
         let mut texels = vec![0; 128 * 128];
         let mut uniforms = PressUniforms::default();
@@ -562,7 +563,8 @@ mod tests {
             assert!(pressed > 200, "{pressed}");
         }
         // Filled back whole, the bounds are empty.
-        let grid = SnowPressSettings { texels: 128, relief: 0 }.grid(&GrassTrailSettings::default());
+        let grid =
+            SnowPressSettings { texels: 128, ..SnowPressSettings::OFF }.grid(&GrassTrailSettings::default());
         let (_, uniforms, _) = walked(0.0);
         let mut marks = TrenchMarks::default();
         marks.frame(&uniforms, &grid);
@@ -580,7 +582,8 @@ mod tests {
     /// lost; a frame lost itself gives its box back.
     #[test]
     fn a_held_frame_lost_keeps_the_frame_before_it() {
-        let grid = SnowPressSettings { texels: 128, relief: 0 }.grid(&GrassTrailSettings::default());
+        let grid =
+            SnowPressSettings { texels: 128, ..SnowPressSettings::OFF }.grid(&GrassTrailSettings::default());
         let (_, walk, _) = walked(0.0);
         let at = |x: f32| {
             let mut frame = walk;
@@ -610,7 +613,8 @@ mod tests {
     /// them: a long walk keeps a bounded list, and bounds no wider than the square.
     #[test]
     fn a_long_walk_in_clear_weather_keeps_its_boxes_bounded() {
-        let grid = SnowPressSettings { texels: 128, relief: 0 }.grid(&GrassTrailSettings::default());
+        let grid =
+            SnowPressSettings { texels: 128, ..SnowPressSettings::OFF }.grid(&GrassTrailSettings::default());
         let mut frames = PressFrames::default();
         let mut marks = TrenchMarks::default();
         let mut most = 0;
@@ -634,7 +638,8 @@ mod tests {
     #[test]
     fn marks_are_the_metres_pressed_in_view() {
         let (_, uniforms, _) = walked(0.0);
-        let grid = SnowPressSettings { texels: 128, relief: 0 }.grid(&GrassTrailSettings::default());
+        let grid =
+            SnowPressSettings { texels: 128, ..SnowPressSettings::OFF }.grid(&GrassTrailSettings::default());
         let mut marks = TrenchMarks::default();
         for step in 0..=60u32 {
             let mut frame = uniforms;

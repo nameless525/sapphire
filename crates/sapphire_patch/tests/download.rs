@@ -4,7 +4,7 @@
 mod common;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::server::{Fault, Host, STALL};
@@ -345,21 +345,40 @@ fn a_host_that_keeps_sending_wrong_bytes_is_refused_with_what_it_sent() {
     );
 }
 
+/// The host holds the download's second run of blocks until the test has cancelled it, so the cancel lands with
+/// one run staged and the rest to come however the runner schedules the test's thread: a cancel timed by the
+/// download's progress raced its end on CI's macOS runner (main's push run at 890ce4197).
 #[test]
 fn a_cancelled_download_stops_and_the_next_fetches_nothing_twice() {
     let (from, to) = (first_release(), second_release());
     let host = Host::start(to.host(&to.signed(2, EXPIRES, TRUSTED)));
-    host.set_faults(|_| Fault::Delay(15));
+    let (held, released) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    host.set_faults({
+        let (held, released) = (Arc::clone(&held), Arc::clone(&released));
+        let mut runs = 0;
+        move |asked| {
+            if asked.range.as_ref().is_some_and(|range| !is_table_request(range)) {
+                runs += 1;
+                if runs == 2 {
+                    held.store(true, Ordering::SeqCst);
+                    while !released.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            }
+            Fault::None
+        }
+    });
     let dir = TestDir::new("cancel");
     let patcher = download(&host, &dir);
-    while patcher.progress().phase != Phase::Fetching
-        || patcher.progress().done * 2 < patcher.progress().total
-    {
-        assert!(!patcher.is_finished(), "cancelled before it finished");
-        std::thread::sleep(Duration::from_millis(2));
+    while !held.load(Ordering::SeqCst) {
+        assert!(!patcher.is_finished(), "it ended before its second run of blocks");
+        std::thread::sleep(Duration::from_millis(1));
     }
+    assert_eq!(patcher.progress().phase, Phase::Fetching);
     let watch = patcher.watch();
     patcher.cancel();
+    released.store(true, Ordering::SeqCst);
     assert!(matches!(patcher.join(), Err(DownloadError::Cancelled)));
     assert!(watch.is_cancelled(), "a cancel reads as one");
     let (staged_blocks, staged_tables) = staged_hashes(&dir.0);

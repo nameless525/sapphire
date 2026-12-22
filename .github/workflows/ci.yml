@@ -180,10 +180,12 @@ jobs:
       # Runners have no sound hardware, or whatever passes for it: the mixer must run on, not fail.
       - name: Audio with whatever device there is
         run: cargo test --package sapphire_audio --locked --test device -- --ignored --test-threads=1
+      # It builds the two binaries before it runs them: 5.4 minutes on main's runner at 890ce4197, and past 8 on a
+      # runner half again as slow (#849's run), so 15 leaves room for that and still stops a hang.
       - name: Check native Windows output paths
         id: windows_output_paths
         if: runner.os == 'Windows'
-        timeout-minutes: 8
+        timeout-minutes: 15
         shell: pwsh
         run: |
           cargo build --locked --package sapphire_replay --package sapphire_testkit --bins

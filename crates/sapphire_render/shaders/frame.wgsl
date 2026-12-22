@@ -1984,12 +1984,21 @@ fn shelter_height(map: texture_2d<u32>, shelter: vec4<f32>, xz: vec2<f32>) -> f3
     return height;
 }
 
+// The filter below takes its four texels in one gather (M6 V5d, `sapphire_render::precipitation`'s `ShelterRead`):
+// on by default, so every pipeline that reads the shelter gathers unless built with it off, which only the arm that
+// prices the gather does (`--shelter-read loads`): four loads, as before V5d.
+override SHELTER_GATHER: bool = true;
+
 // How open to the sky the point `probe` is, 1 open to 0 under an occluder, filtered across the map's four
 // texels nearest it so a roof's edge is a soft line rather than the map's steps: 1 everywhere with no map. The
 // rain's surfaces read it a little off a surface (M6 W7: the environment's along its face, water's above it), and
 // the cover off its face (cover.wgsl's `cover_exposure`). Each corner's texel is the filter's lowest texel plus its
 // step (M6 V5b), where the reads once found each again from its centre in the world through `shelter_height`: the
-// same texels, comparisons and weights, so the same value to the bit, at about half the arithmetic.
+// same texels, comparisons and weights, so the same value to the bit, at about half the arithmetic. Since M6 V5d
+// one gather takes the four (`SHELTER_GATHER`): the frame group's nearest sampler at the corner the four share,
+// `(low + 1) / size`, half a texel from either edge of the footprint, so the hardware picks the same 2 × 2 the loads
+// read; a texel off the map, which the gather reads clamped to the map's edge, is masked open as the loads leave
+// it unread, so the value is the loads' to the bit. Every reader binds the world's frame group, which holds both.
 fn shelter_open(map: texture_2d<u32>, shelter: vec4<f32>, probe: vec3<f32>) -> f32 {
     if shelter.w == 0.0 {
         return 1.0;
@@ -2001,13 +2010,31 @@ fn shelter_open(map: texture_2d<u32>, shelter: vec4<f32>, probe: vec3<f32>) -> f
     // Which of the filter's two columns and two rows lie on the map: off it, a texel stands open.
     let lows = low >= vec2<f32>(0.0) & low < vec2<f32>(shelter.w);
     let highs = high >= vec2<f32>(0.0) & high < vec2<f32>(shelter.w);
-    let open = vec4<f32>(
-        shelter_texel_open(map, low, lows.x && lows.y, probe.y),
-        shelter_texel_open(map, vec2<f32>(high.x, low.y), highs.x && lows.y, probe.y),
-        shelter_texel_open(map, vec2<f32>(low.x, high.y), lows.x && highs.y, probe.y),
-        shelter_texel_open(map, high, highs.x && highs.y, probe.y),
-    );
+    var open: vec4<f32>;
+    if SHELTER_GATHER {
+        // w the lowest texel, z the next along x, x the next along z, y the highest.
+        let units = textureGather(0, map, character_sampler, high / shelter.w);
+        open = vec4<f32>(
+            shelter_units_open(units.w, lows.x && lows.y, probe.y),
+            shelter_units_open(units.z, highs.x && lows.y, probe.y),
+            shelter_units_open(units.x, lows.x && highs.y, probe.y),
+            shelter_units_open(units.y, highs.x && highs.y, probe.y),
+        );
+    } else {
+        open = vec4<f32>(
+            shelter_texel_open(map, low, lows.x && lows.y, probe.y),
+            shelter_texel_open(map, vec2<f32>(high.x, low.y), highs.x && lows.y, probe.y),
+            shelter_texel_open(map, vec2<f32>(low.x, high.y), lows.x && highs.y, probe.y),
+            shelter_texel_open(map, high, highs.x && highs.y, probe.y),
+        );
+    }
     return mix(mix(open.x, open.y, t.x), mix(open.z, open.w, t.x), t.y);
+}
+
+// `shelter_texel_open` for a texel's gathered `units`: open off the map, where `on` is false.
+fn shelter_units_open(units: u32, on: bool, y: f32) -> f32 {
+    let height = select(SHELTER_OPEN, (f32(units) - SHELTER_ZERO) / SHELTER_UNITS_PER_METER, on && units != 0u);
+    return select(1.0, 0.0, y < height);
 }
 
 // Whether a point at height `y` stands open over the shelter map's texel `at`, 1 or 0, where `on` says the texel lies

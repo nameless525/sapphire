@@ -92,7 +92,7 @@ use crate::post::{
 };
 use crate::precipitation::{
     DrawInputs, FrameLayers, PipelineKey as PrecipitationKey, PrecipitationDraw, PrecipitationSettings,
-    PrecipitationStats, ShelterTexture,
+    PrecipitationStats, ShelterRead, ShelterTexture,
 };
 use crate::quality::{OptionalPass, OptionalPasses};
 use crate::rain_surfaces::{RainSurfaceSettings, RainSurfaceStats};
@@ -535,6 +535,14 @@ pub struct RenderSettings {
     /// probe's before. Fixed for a renderer's life.
     #[doc(hidden)]
     pub probe_cell_classes: bool,
+    /// How the readers of the shelter map take the four texels its filter reads (M6 V5d, [`ShelterRead`], the
+    /// [`precipitation`](crate::precipitation) module's "The surfaces' filtered read in one gather"):
+    /// [`ShelterRead::Gather`] by default and on every tier. [`ShelterRead::Loads`] is that package's arm, set only by
+    /// a dev sandbox's `--shelter-read loads`: four loads as before it, to price the gather. The frame is the same to
+    /// the byte under both. Its constant rides the receivers' constants, so it takes shadows to act, and it is fixed
+    /// for a renderer's life.
+    #[doc(hidden)]
+    pub shelter_read: ShelterRead,
     /// Reflection probes shown under a cover composed over frames (M6 E4,
     /// [`Renderer::set_reflection_probes_covered`]): on by default and on every tier. Off is that package's arm, set
     /// only by a dev sandbox's `--probe-show all`: every set composed whole on the frame it's shown, as compositions
@@ -596,6 +604,17 @@ impl RenderSettings {
     /// (`terrain::override_constant::OBJECT_LIGHTS`) only then, so the clustered path's are as before.
     pub(crate) fn terrain_object_lights(&self) -> bool {
         self.light_path == LightPath::PerObject && self.terrain.object_lights
+    }
+
+    /// The receivers' constants (`ShadowSettings::constants`, with the shadow switches'), and the shelter read's
+    /// (M6 V5d, [`Self::shelter_read`]), which rides them because every pipeline that reads the shelter is a
+    /// receiver: none while shadows are off.
+    pub(crate) fn receiver_constants(&self) -> Option<crate::shadows::ReceiverConstants> {
+        self.shadows.map(|shadows| {
+            let mut constants = shadows.constants(&self.shadow_switches);
+            constants.extend(self.shelter_read.constants());
+            constants
+        })
     }
 
     /// Whether the scene prepass writes velocity: temporal AA reads it, and nothing else in the
@@ -687,6 +706,7 @@ impl Default for RenderSettings {
             hold_scene: true,
             half_precision: HalfPrecision::Off,
             probe_cell_classes: true,
+            shelter_read: ShelterRead::Gather,
             spread_probe_shows: true,
             measure_probe_paths: false,
             measure_sky_deck: false,
@@ -1624,7 +1644,10 @@ impl Renderer {
                                 (settings.foliage, settings.wind),
                                 builds,
                                 shaders_ref,
-                                settings.shadows.as_ref().map(|shadows| (shadows, &settings.shadow_switches)),
+                                (
+                                    settings.receiver_constants(),
+                                    settings.shadows.is_some_and(|shadows| shadows.clouds),
+                                ),
                                 (
                                     settings.temporal,
                                     settings.writes_velocity(),
@@ -1758,7 +1781,7 @@ impl Renderer {
             builds,
             settings: settings.water,
             prepass: settings.temporal,
-            shadows: settings.shadows.map(|shadows| shadows.constants(&settings.shadow_switches)),
+            shadows: settings.receiver_constants(),
             traces,
             mirrors,
         });

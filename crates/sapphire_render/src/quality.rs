@@ -721,6 +721,8 @@ impl QualityTier {
             hold_scene: true,
             half_precision: self.half_precision,
             probe_cell_classes: true,
+            // The gather (M6 V5d); the loads are a dev sandbox's arm alone.
+            shelter_read: crate::ShelterRead::Gather,
             spread_probe_shows: true,
             measure_probe_paths: false,
             measure_sky_deck: false,

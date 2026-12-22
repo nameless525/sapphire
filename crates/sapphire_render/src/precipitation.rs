@@ -108,6 +108,20 @@
 //! the renderer's shelter texture and its place (`ShelterTexture::{view, place}`) as they like. With no map,
 //! everything is open.
 //!
+//! **The surfaces' filtered read in one gather (M6 V5d, [`ShelterRead`]).** `shelter_open`, the exposure the rain's
+//! surfaces, water's rings and the cover read through four texels about a point, takes the four in one
+//! `textureGather` through the world's frame group's nearest sampler, in place of four loads: the same texels (the
+//! gather's coordinate is the corner they share, half a texel from either edge of the footprint), the same masks for
+//! texels off the map (which the gather reads clamped to its edge and the filter takes as open, as the loads left
+//! them unread), comparisons and weights, so the same exposure to the bit, which a GPU test holds at points across the
+//! map, on its edges and off it. By override constant (`SHELTER_GATHER`), on by default, so no pipeline is built with
+//! another constant for it and every tier gathers; [`ShelterRead::Loads`], only a dev sandbox's `--shelter-read
+//! loads`, builds the readers with it off to price it. That constant rides the receivers' constants
+//! ([`RenderSettings::shelter_read`](crate::RenderSettings::shelter_read)), which every reader of the shelter takes
+//! (the environment's, foliage's, terrain's, ice's and water's pipelines); the footprints' stamps (the effects'
+//! `vfx_decal.wgsl`) take none of them and gather under either. The falling weather's own reads (`shelter_height`,
+//! one texel at a time) are unchanged.
+//!
 //! # The water
 //!
 //! **A drop ends at the water's surface (M6 H6b).** The stage lays the zone's bodies' rest surfaces about the camera
@@ -310,6 +324,33 @@ pub const SHELTER_ZERO: u16 = 32_768;
 pub const SHELTER_UNITS_PER_METER: f32 = 32.0;
 /// What a shelter texel holds where nothing stands.
 pub const SHELTER_OPEN: u16 = 0;
+
+/// The override constant that reads the shelter's four texels about a point in one gather (frame.wgsl's
+/// `SHELTER_GATHER`, M6 V5d), on by default.
+pub(crate) const GATHER_CONSTANT: &str = "SHELTER_GATHER";
+
+/// How the readers of the shelter take the four texels its filter reads (M6 V5d, the module docs' "The surfaces'
+/// filtered read in one gather", [`RenderSettings::shelter_read`](crate::RenderSettings::shelter_read)): the
+/// exposure is the same to the bit under both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShelterRead {
+    /// One gather of the 2 × 2: what ships, on every tier.
+    #[default]
+    Gather,
+    /// Four loads, as before V5d: the arm that prices the gather (`--shelter-read loads`).
+    Loads,
+}
+
+impl ShelterRead {
+    /// The constants the readers take for it beside the receivers' shadows: none for the gather, which is the WGSL
+    /// default, so every shipping pipeline is built from the constants it was built from before V5d.
+    pub(crate) fn constants(self) -> Option<(&'static str, f64)> {
+        match self {
+            Self::Gather => None,
+            Self::Loads => Some((GATHER_CONSTANT, 0.0)),
+        }
+    }
+}
 
 /// How much falls on a tier (M6 W6 and Y5, `tiers.ron`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflect)]
@@ -2320,5 +2361,272 @@ mod tests {
                 patterns.len()
             );
         }
+    }
+
+    /// The shelter's read (M6 V5d): the gather passes no constant, since it is the WGSL default, and the loads pass
+    /// `SHELTER_GATHER` off alone, riding the receivers' constants (none with shadows off); every tier gathers; and
+    /// every program that reads the shelter declares the constant, a bool on by default.
+    #[test]
+    fn the_gather_is_every_readers_default_and_the_loads_pass_one_constant() {
+        use sapphire_rhi::wgpu::naga;
+
+        assert_eq!(ShelterRead::default(), ShelterRead::Gather);
+        assert_eq!(ShelterRead::Gather.constants(), None);
+        assert_eq!(ShelterRead::Loads.constants(), Some((GATHER_CONSTANT, 0.0)));
+        for tier in crate::quality::TierTable::shipped().tiers() {
+            let settings = tier.render_settings();
+            assert_eq!(settings.shelter_read, ShelterRead::Gather, "{:?}", tier.id);
+            let shipped = settings.receiver_constants().expect("every tier casts shadows");
+            assert!(shipped.iter().all(|(name, _)| *name != GATHER_CONSTANT), "{:?}", tier.id);
+            let loads = crate::RenderSettings { shelter_read: ShelterRead::Loads, ..settings };
+            let constants = loads.receiver_constants().expect("shadows");
+            assert_eq!(constants, [&shipped[..], &[(GATHER_CONSTANT, 0.0)]].concat(), "{:?}", tier.id);
+            let dark = crate::RenderSettings { shadows: None, ..loads };
+            assert_eq!(dark.receiver_constants(), None, "{:?}: no receivers' constants to ride", tier.id);
+        }
+        for program in
+            [Program::Environment, Program::Foliage, Program::Terrain, Program::Water, Program::VfxDecal]
+        {
+            let module = shaders::validate(program, &ShaderSources::compiled_in()).expect("validates");
+            let found = module.overrides.iter().find(|(_, o)| o.name.as_deref() == Some(GATHER_CONSTANT));
+            let (_, declared) = found.unwrap_or_else(|| panic!("{program:?} doesn't declare it"));
+            let init = declared.init.expect("a default");
+            assert!(
+                matches!(
+                    module.global_expressions[init],
+                    naga::Expression::Literal(naga::Literal::Bool(true))
+                ),
+                "{program:?}"
+            );
+        }
+    }
+
+    /// The shelter's filtered read in one gather (M6 V5d, [`ShelterRead::Gather`]) is its four loads' to the bit on the
+    /// GPU: `frame.wgsl`'s own `shelter_open`, built with `SHELTER_GATHER` on and off and bound as the renderer binds
+    /// it (a non-filtering nearest sampler at the frame group's binding 10), over maps of a single texel, of odd sizes
+    /// and of the stage's three tiles a side, near the origin and far from it, at random points across each and a few
+    /// texels past every edge, on the texels' centres and corners along the edges, and far off the map; and both within
+    /// a hair of the CPU's filter of the same four texels.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_shelters_gather_reads_its_four_loads_bit_for_bit() {
+        use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc};
+        use wgpu::ShaderStages as S;
+
+        let frame = shaders::ShaderFile::Frame.compiled_in();
+        let start = frame.find("const SHELTER_ZERO: f32").expect("the shelter's constants");
+        let end =
+            frame.find("// Whether `position` is under the open sky").expect("the exposure, past the filter");
+        let source = format!(
+            "@group(0) @binding(0) var shelter_map: texture_2d<u32>;\n\
+             @group(0) @binding(1) var<uniform> place: vec4<f32>;\n\
+             @group(0) @binding(2) var<storage, read> probes: array<vec4<f32>>;\n\
+             @group(0) @binding(3) var<storage, read_write> opens: array<f32>;\n\
+             @group(0) @binding(10) var character_sampler: sampler;\n{}\n\
+             @compute @workgroup_size(64)\n\
+             fn cs_shelter(@builtin(global_invocation_id) id: vec3<u32>) {{\n\
+                 if id.x < arrayLength(&probes) {{\n\
+                     opens[id.x] = shelter_open(shelter_map, place, probes[id.x].xyz);\n\
+                 }}\n\
+             }}\n",
+            &frame[start..end]
+        );
+        let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+        let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
+        let device = gpu.device();
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let buffer_entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: S::COMPUTE,
+            ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: S::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                buffer_entry(1, wgpu::BufferBindingType::Uniform),
+                buffer_entry(2, wgpu::BufferBindingType::Storage { read_only: true }),
+                buffer_entry(3, wgpu::BufferBindingType::Storage { read_only: false }),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: S::COMPUTE,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let [gather, loads] = [1.0, 0.0].map(|on| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: None,
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some("cs_shelter"),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &[(GATHER_CONSTANT, on)],
+                    ..Default::default()
+                },
+                cache: None,
+            })
+        });
+        // The character prepass's sampler, which the world's frame group binds there: nearest, clamped to the edge.
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let mut next = {
+            let mut state = 0x9E37_79B9_u32;
+            move || {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as f32 / u32::MAX as f32
+            }
+        };
+        // (size, texels a meter, origin): one texel, odd sizes, the desktop and mobile cooks' three tiles a side.
+        let maps = [
+            (1, 1.0, [2.0, -3.0]),
+            (37, 2.0, [-9.3, 4.1]),
+            (192, 1.0, [-96.5, 1000.25]),
+            (384, 2.0, [-96.0, -96.0]),
+            (384, 2.0, [5123.5, -7781.0]),
+        ];
+        let (mut shut, mut open, mut between) = (0, 0, 0);
+        for (size, texels_per_meter, origin) in maps {
+            let heights = (0..size * size)
+                .map(|_| if next() < 0.3 { SHELTER_OPEN } else { encode_height(-2.0 + 12.0 * next()) })
+                .collect();
+            let map = ShelterMap { origin, texels_per_meter, size, heights };
+            assert!(map.is_valid());
+            let at = |texel: f32, axis: usize| origin[axis] + texel / texels_per_meter;
+            let reach = size as f32 + 6.0;
+            let mut probes: Vec<[f32; 4]> = (0..6000)
+                .map(|_| {
+                    [at(-3.0 + reach * next(), 0), -3.0 + 14.0 * next(), at(-3.0 + reach * next(), 1), 0.0]
+                })
+                .collect();
+            // The texels' centres and corners along every edge, each at a height under and over its occluders.
+            let size = size as f32;
+            let edges = [-2.0, -1.0, 0.0, 1.0, size - 2.0, size - 1.0, size, size + 1.0];
+            for x in edges.iter().flat_map(|&x| [x, x + 0.5]) {
+                for z in edges.iter().flat_map(|&z| [z, z + 0.5]) {
+                    for y in [-2.5, 4.0, 11.0] {
+                        probes.push([at(x, 0), y, at(z, 1), 0.0]);
+                    }
+                }
+            }
+            for far in [-1.0e4, 1.0e4] {
+                probes.extend([[far, 0.0, origin[1], 0.0], [origin[0], 0.0, far, 0.0], [far, 0.0, far, 0.0]]);
+            }
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d { width: map.size, height: map.size, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R16Uint,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            upload(gpu.queue(), &texture, map.size, &map.heights);
+            let view = texture.create_view(&Default::default());
+            let buffer = |bytes: &[u8], usage: wgpu::BufferUsages| {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: None,
+                    size: bytes.len() as u64,
+                    usage: usage | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                gpu.queue().write_buffer(&buffer, 0, bytes);
+                buffer
+            };
+            let place = [origin[0], origin[1], texels_per_meter, size];
+            let place = buffer(bytemuck::bytes_of(&place), wgpu::BufferUsages::UNIFORM);
+            let inputs = buffer(bytemuck::cast_slice(&probes), wgpu::BufferUsages::STORAGE);
+            let bytes = (probes.len() * size_of::<f32>()) as u64;
+            let read = |pipeline: &wgpu::ComputePipeline| -> Vec<f32> {
+                let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
+                let results = buffer(&vec![0; bytes as usize], usage);
+                let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: None,
+                    size: bytes,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                        wgpu::BindGroupEntry { binding: 1, resource: place.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 2, resource: inputs.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 3, resource: results.as_entire_binding() },
+                        wgpu::BindGroupEntry {
+                            binding: 10,
+                            resource: wgpu::BindingResource::Sampler(&sampler),
+                        },
+                    ],
+                });
+                let mut encoder = device.create_command_encoder(&Default::default());
+                {
+                    let mut pass = encoder.begin_compute_pass(&Default::default());
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, &group, &[]);
+                    pass.dispatch_workgroups(probes.len().div_ceil(64) as u32, 1, 1);
+                }
+                encoder.copy_buffer_to_buffer(&results, 0, &readback, 0, bytes);
+                gpu.queue().submit([encoder.finish()]);
+                readback.map_async(wgpu::MapMode::Read, .., |result| result.expect("map"));
+                device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+                bytemuck::pod_collect_to_vec(&readback.get_mapped_range(..).expect("mapped"))
+            };
+            let (gathered, loaded) = (read(&gather), read(&loads));
+            for ((probe, gathered), loaded) in probes.iter().zip(&gathered).zip(&loaded) {
+                assert_eq!(gathered.to_bits(), loaded.to_bits(), "{size} texels, at {probe:?}");
+                let cpu = cpu_open(&map, *probe);
+                assert!(
+                    (gathered - cpu).abs() <= 1.0e-3,
+                    "{size} texels, at {probe:?}: {gathered} on the CPU {cpu}"
+                );
+                match *gathered {
+                    0.0 => shut += 1,
+                    1.0 => open += 1,
+                    _ => between += 1,
+                }
+            }
+        }
+        assert!(shut > 1000 && open > 1000 && between > 1000, "{shut} shut, {open} open, {between} between");
+    }
+
+    /// The CPU's `shelter_open`: the four texels about `probe` filtered as the shader filters them.
+    fn cpu_open(map: &ShelterMap, probe: [f32; 4]) -> f32 {
+        let texel = [0, 1].map(|axis| (probe[2 * axis] - map.origin[axis]) * map.texels_per_meter - 0.5);
+        let low = texel.map(f32::floor);
+        let open = |dx: f32, dz: f32| {
+            let (x, z, size) = (low[0] + dx, low[1] + dz, map.size as f32);
+            let on = (0.0..size).contains(&x) && (0.0..size).contains(&z);
+            let height = on.then(|| decode_height(map.heights[z as usize * map.size as usize + x as usize]));
+            if height.flatten().is_some_and(|height| probe[1] < height) { 0.0 } else { 1.0 }
+        };
+        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let t = [texel[0] - low[0], texel[1] - low[1]];
+        mix(mix(open(0.0, 0.0), open(1.0, 0.0), t[0]), mix(open(0.0, 1.0), open(1.0, 1.0), t[0]), t[1])
     }
 }

@@ -19,7 +19,7 @@ use sapphire_render::{
     InsetSettings, LateFogVolumes, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir,
     MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, OceanSettings, PostVariants,
     PrecipitationKinds, PrecipitationSettings, RainSurfaceSettings, RenderSettings, ResolveOutputs,
-    ShadowSettings, ShadowSwitches, SheetStreaks, SkySettings, SnowPressSettings, Supersample,
+    ShadowSettings, ShadowSwitches, SheetStreaks, ShelterRead, SkySettings, SnowPressSettings, Supersample,
     TemporalUpscaler, Upscaler, WaterSettings, Weather, Wind,
 };
 use sapphire_ui::Insets;
@@ -143,6 +143,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --measure-no-wet-characters    The character shader's weather branch compiled out
   --probe-cell-classes on|off    Probe lookup by cell class, or as before E3
   --probe-show spread|all        Reflection probes shown under a cover: spread, or whole at once
+  --shelter-read gather|loads    The shelter map's filter: one gather, or four loads as before V5d
   --reflection-reshow <frames>   Show the zone's reflection probes again every n frames (--bench)
   --measure-pixels               Count character, hull, flat upscale and SSR pixels
   --measure-probe-paths          Count the probe grid's per-pixel lookups by path
@@ -1013,6 +1014,10 @@ pub(crate) struct Options {
     /// without the cell classes (`RenderSettings::probe_cell_classes`), that package's arm; `on`, the default and
     /// every tier's, reads through them.
     pub probe_cell_classes_off: bool,
+    /// `--shelter-read gather|loads` (`dev` builds): how the readers of the shelter map take its filter's four texels
+    /// (M6 V5d, `RenderSettings::shelter_read`): `loads` four loads as before V5d, that package's arm; `gather`, the
+    /// default and every tier's, one gather. The frame is the same to the byte under both.
+    pub shelter_read: ShelterRead,
     /// `--probe-show all` (`dev` builds): every reflection probe set composed whole on the frame it's shown, as
     /// compositions were before M6 E4 (`RenderSettings::spread_probe_shows`), that package's arm; `spread`, the
     /// default and every tier's, composes a set shown under a cover over frames.
@@ -2031,6 +2036,7 @@ impl Options {
             half_precision: self.half_precision.unwrap_or(tier.half_precision),
             temporal_upscaler: self.temporal_upscaler.unwrap_or(tier.temporal_upscaler),
             probe_cell_classes: !self.probe_cell_classes_off,
+            shelter_read: self.shelter_read,
             spread_probe_shows: !self.probe_show_all,
             measure_probe_paths: self.measure_probe_paths,
             measure_sky_deck: self.measure_sky_deck,
@@ -3402,6 +3408,19 @@ impl Options {
                         "on" => false,
                         "off" => true,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
+                "--shelter-read" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the shelter map's gather against four loads, which only `dev` builds \
+                             measure (`--features dev`)"
+                        ));
+                    }
+                    options.shelter_read = match value(name)?.as_str() {
+                        "gather" => ShelterRead::Gather,
+                        "loads" => ShelterRead::Loads,
+                        other => return Err(format!("{name} expects gather or loads, got {other:?}")),
                     };
                 }
                 "--measure-unfolded-overlays" => {
@@ -8651,7 +8670,8 @@ mod tests {
 
     /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`, P3's `--character-cleanups`, F6's `--resolve-outputs`,
     /// F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`, W17a's `--temporal-upscaler`,
-    /// W17b's `--upscaler metal-fx`, E3's `--probe-cell-classes` and `--measure-probe-paths`, J6b's `--draw-list`,
+    /// W17b's `--upscaler metal-fx`, E3's `--probe-cell-classes` and `--measure-probe-paths`, V5d's `--shelter-read`,
+    /// J6b's `--draw-list`,
     /// G2a's `--foliage-field`, W13a's `--terrain`, W13c's `--terrain-broad`, W21's `--terrain-broad-slope`,
     /// W24's `--terrain-wet`,
     /// W13d's `--terrain-object-lights`, E4's `--probe-show`, G3's `--tree-proxies`, W15a's `--grass`, G2d's `--field-spot-casters`, W16's `--tree-impostors`,
@@ -8668,7 +8688,7 @@ mod tests {
     /// pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 86] = [
+        let flags: [&[&str]; 87] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -8691,6 +8711,7 @@ mod tests {
             &["--temporal-upscaler", "metal-fx"],
             &["--upscaler", "metal-fx"],
             &["--probe-cell-classes", "off"],
+            &["--shelter-read", "loads"],
             &["--probe-show", "all"],
             &["--measure-probe-paths"],
             &["--far-proxies", "on"],
@@ -8792,6 +8813,7 @@ mod tests {
                 && plain.temporal_upscaler.is_none()
                 && plain.upscaler.is_none()
                 && !plain.probe_cell_classes_off
+                && plain.shelter_read == ShelterRead::Gather
                 && !plain.probe_show_all
                 && !plain.measure_probe_paths
                 && plain.far_proxies.is_none()
@@ -8879,6 +8901,7 @@ mod tests {
                 + usize::from(options.temporal_upscaler.is_some())
                 + usize::from(options.upscaler == Some(UpscalerFlag::MetalFx))
                 + usize::from(options.probe_cell_classes_off)
+                + usize::from(options.shelter_read != ShelterRead::Gather)
                 + usize::from(options.probe_show_all)
                 + usize::from(options.measure_probe_paths)
                 + usize::from(options.far_proxies.is_some())
@@ -8962,6 +8985,11 @@ mod tests {
             assert_eq!(skip(&["--fog-volume-skip", "off"]).fog_volume_skip, FogVolumeSkip::Off);
             assert_eq!(skip(&["--fog-volume-skip", "rays"]).fog_volume_skip, FogVolumeSkip::Rays);
             assert!(parse(&["--fog-volume-skip", "on"]).unwrap_err().contains("off, rays or view"));
+            // M6 V5d: the gather, the shipping read, is the default; `loads` is its probe's arm.
+            assert_eq!(skip(&[]).shelter_read, ShelterRead::Gather);
+            assert_eq!(skip(&["--shelter-read", "loads"]).shelter_read, ShelterRead::Loads);
+            assert_eq!(skip(&["--shelter-read", "gather"]).shelter_read, ShelterRead::Gather);
+            assert!(parse(&["--shelter-read", "texels"]).unwrap_err().contains("gather or loads"));
             // M6 E1: `on`, the shipping test, is the default; off restores every effect drawn.
             assert!(!parse(&["--effects-view-test", "on"]).expect("on").0.effects_view_test_off);
             assert!(parse(&["--effects-view-test", "some"]).unwrap_err().contains("on or off"));

@@ -25,11 +25,11 @@ use crate::foliage::{self, FoliageSettings, FoliageWeather};
 use crate::gpu_types::{Dequantize, DrawData, FrameUniforms, InstanceData, ViewUniforms};
 use crate::grass_trail::TrailRead;
 use crate::lights::{GpuLight, capsule_bins};
-use crate::measure::{CharacterSwitches, ShadowSwitches};
+use crate::measure::CharacterSwitches;
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::shader_builds::{Cancel, Step};
 use crate::shaders::{self, BuildOn, Precision, ProbeRead, Program, ShaderSources};
-use crate::shadows::{self as shadow, ShadowSettings, ShadowUniforms};
+use crate::shadows::{self as shadow, ShadowUniforms};
 use crate::snow_press::SnowPressSettings;
 use crate::wind::{WindBuffer, WindSettings};
 
@@ -2735,7 +2735,9 @@ struct PipelineTarget {
     /// The receivers' shadow constants (`frame.wgsl`'s `SHADOWS`, `SHADOW_TENT`, `SPOT_SHADOWS` and
     /// `CLOUD_SHADOWS`), which every surface and outline takes with its permutation's; none with
     /// shadows off, which keeps the shaders as they were without them. `CLOUD_SHADOWS` is off until a load
-    /// declares a deck ([`Pipelines::casts_clouds`]).
+    /// declares a deck ([`Pipelines::casts_clouds`]). With them, the measurement switches' and the shelter read's
+    /// arm (M6 V5d, `SHELTER_GATHER` off), none of which a shipping renderer passes
+    /// (`RenderSettings::receiver_constants`).
     shadows: Option<shadow::ReceiverConstants>,
     /// The tier casts the storm deck's shadow (M6 V12, `ShadowSettings::clouds`), once a load declares a deck.
     clouds: bool,
@@ -3454,7 +3456,7 @@ impl Pipelines {
         (foliage, wind): (FoliageSettings, WindSettings),
         builds: &PipelineBuilds,
         sources: &ShaderSources,
-        shadows: Option<(&ShadowSettings, &ShadowSwitches)>,
+        (shadows, clouds): (Option<shadow::ReceiverConstants>, bool),
         (card_depth_fade, velocity, scene_prepass, equal_depth, shares_characters, screen_reflections): (
             bool,
             bool,
@@ -3552,8 +3554,8 @@ impl Pipelines {
             wind,
             foliage_caster_layout,
             builds: builds.clone(),
-            shadows: shadows.map(|(shadows, switches)| shadows.constants(switches)),
-            clouds: shadows.is_some_and(|(shadows, _)| shadows.clouds),
+            shadows,
+            clouds,
             card_depth_fade,
             velocity,
             ambient,

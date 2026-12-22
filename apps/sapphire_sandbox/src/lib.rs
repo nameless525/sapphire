@@ -747,6 +747,10 @@
 //! - `--probe-cell-classes on|off`: whether the probe grid's lookup reads through the relight's cell classes (M6
 //!   E3's arm): `on`, the default and every tier's; `off` the lookup and the relight as they were before E3. It
 //!   changes the environment's and foliage's pipelines and the relight's constants, never a character's.
+//! - `--shelter-read gather|loads`: how the readers of the shelter map take the four texels its filter reads (M6
+//!   V5d's arm, `RenderSettings::shelter_read`): `gather`, the default and every tier's, one gather; `loads` four
+//!   loads as before V5d. The frame is the same to the byte under both. It rides the receivers' constants, so it
+//!   changes the environment's, foliage's, terrain's, ice's and water's pipelines where shadows are on.
 //! - `--probe-show spread|all`: how a reflection probe set shown under a cover is composed (M6 E4's arm): `spread`,
 //!   the default and every tier's, the tier's bound a frame (four, one on Mobile-Low), the set read as the sky's
 //!   reflection until whole; `all` the whole set on the frame it's shown, as E4's compositions were before it (the

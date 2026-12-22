@@ -1122,7 +1122,7 @@ pub use post::{
 };
 pub use precipitation::{
     PrecipitationFrame, PrecipitationKinds, PrecipitationSettings, PrecipitationStats, SheetStreaks,
-    ShelterMap,
+    ShelterMap, ShelterRead,
 };
 pub use rain_surfaces::{RainSurfaceSettings, RainSurfaceStats};
 pub use screen_reflections::{ScreenReflectionStats, ScreenReflections};

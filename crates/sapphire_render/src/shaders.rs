@@ -2908,6 +2908,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 shadows::CLOUDS,
                 shadows::DECK_MAP,
                 shadows::DECK_TABLE,
+                // The shelter's filter, one gather or four loads (M6 V5d), in `frame.wgsl`.
+                crate::precipitation::GATHER_CONSTANT,
                 // `ambient.wgsl`'s: the lookup through the cell classes and its counter (M6 E3).
                 ambient::CELL_CLASSES,
                 ambient::MEASURE_PATHS,
@@ -3076,6 +3078,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 shadows::CLOUDS,
                 shadows::DECK_MAP,
                 shadows::DECK_TABLE,
+                // The shelter's filter, one gather or four loads (M6 V5d), in `frame.wgsl`.
+                crate::precipitation::GATHER_CONSTANT,
                 // `ambient.wgsl`'s: the lookup through the cell classes and its counter (M6 E3).
                 crate::ambient::override_constant::CELL_CLASSES,
                 crate::ambient::override_constant::MEASURE_PATHS,

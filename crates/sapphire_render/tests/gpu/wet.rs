@@ -7,7 +7,8 @@
 //! mask is the world's, so it holds still as the camera moves. Rain on them (M6 W7): a floor under the shelter
 //! map at full wetness and in rain draws to the byte as a dry one, and the open floor beside it wet; rain rings
 //! the puddles, which no ring layers (the sandbox's `--ripples off`) and no rain draw alike; Mobile-Low draws no
-//! ring; and a dry frame with a shelter map laid builds nothing and draws as one without. Run with
+//! ring; and a dry frame with a shelter map laid builds nothing and draws as one without. The shelter's read in one
+//! gather (M6 V5d) draws its four loads' frame byte for byte, in rain and in snow. Run with
 //! `cargo test -p sapphire_render --test gpu wet:: -- --ignored --test-threads=1`; screen-space reflections' (M6 W10)
 //! are its `ssr` module, on this harness.
 //!
@@ -35,8 +36,8 @@ use sapphire_render::{
     CharacterLighting, ColorGrade, DirectionalLight, EnvironmentSettings, EnvironmentSpecular,
     FramePacketRing, InstanceId, MaterialDrive, MaterialHandle, MeshInstance, Msaa, PipelineInventory,
     PostParams, PrecipitationFrame, PrecipitationSettings, ProbeKeys, ProbeLookup, RainSurfaceSettings,
-    RainSurfaceStats, ReflectionSettings, RenderSettings, RenderStats, Renderer, ShelterMap, SkyGradient,
-    ToneCurve, VfxStamp, ViewData, Vignette, Weather,
+    RainSurfaceStats, ReflectionSettings, RenderSettings, RenderStats, Renderer, ShelterMap, ShelterRead,
+    SkyGradient, ToneCurve, VfxStamp, ViewData, Vignette, Weather,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -737,6 +738,48 @@ fn a_floor_under_the_shelter_stays_dry_in_the_rain() {
         assert!(open.differs_from(&dry) > 10, "{specular:?}: no map reads the open sky");
         assert_eq!(open.stats.rain_surfaces.shelter, 0);
     }
+}
+
+/// The shelter's filtered read in one gather (M6 V5d, `ShelterRead::Gather`, every tier's) draws its four loads'
+/// frame byte for byte: a flooded floor in the rain, and a grey one in snow, each under a roof whose edge runs aslant
+/// across the view, so the filter's soft line crosses many pixels.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_shelters_gather_draws_its_loads_frame_byte_for_byte() {
+    let shelter = || roof(|x, z| x + 0.37 * z < 0.3);
+    let (covered, open) = (Vec3::new(-1.5, 0.0, 0.0), Vec3::new(1.5, 0.0, 0.0));
+    let rain = |read: ShelterRead| {
+        let light = Light { lit_sky: true, key: 1.0, key_direction: Vec3::NEG_Y };
+        let settings =
+            RenderSettings { shelter_read: read, ..without_drops(settings(EnvironmentSpecular::Full)) };
+        let mut harness = Harness::new(settings, &surface(0.5, 0.9, 0.0, None), 3.0, light);
+        harness.show(&red_room());
+        let dry = harness.settle(Weather::DRY, 3);
+        harness.precipitation = raining(Some(shelter()));
+        harness.time = 10.37;
+        let rain = harness.settle(FLOODED, 3);
+        assert_eq!(rain.stats.rain_surfaces.shelter, 1, "{read:?}: the map was read");
+        assert_eq!(rain.at(covered), dry.at(covered), "{read:?}: dry under the roof");
+        assert!((rain.at(open) - dry.at(open)).abs().max_element() > 0.05, "{read:?}: wet in the open");
+        rain
+    };
+    assert_eq!(rain(ShelterRead::Gather).differs_from(&rain(ShelterRead::Loads)), 0, "the rain's frame");
+    let snow = |read: ShelterRead| {
+        let settings =
+            RenderSettings { shelter_read: read, ..without_drops(settings(EnvironmentSpecular::Full)) };
+        let mut harness = Harness::new(settings, &surface(0.3, 0.9, 0.0, Some(0.0)), 3.0, KEY_ONLY);
+        let bare = harness.settle(Weather::DRY, 3);
+        harness.precipitation =
+            PrecipitationFrame { shelter: Some(Arc::new(shelter())), ..PrecipitationFrame::default() };
+        let snow = harness.settle(Weather { snow: 1.0, ..Weather::DRY }, 3);
+        assert_eq!(snow.at(covered), bare.at(covered), "{read:?}: bare under the roof");
+        assert!(
+            snow.at(open).min_element() > 2.0 * bare.at(open).max_element(),
+            "{read:?}: snow in the open"
+        );
+        snow
+    };
+    assert_eq!(snow(ShelterRead::Gather).differs_from(&snow(ShelterRead::Loads)), 0, "the snow's frame");
 }
 
 #[test]

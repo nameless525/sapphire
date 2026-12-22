@@ -2608,7 +2608,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                     spots,
                     clouds,
                     deck_window,
-                    deck_body
+                    deck_body,
+                    deck_lattice
                 }),
             ),
             ("SpotShadow", offsets!(GpuSpotShadow { clip_from_world, tile, lens })),
@@ -2893,6 +2894,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 // The cloud shadows' (M6 V12), in `clouds.wgsl`, which joins right after `frame.wgsl` (M6 V16).
                 shadows::CLOUDS,
                 shadows::DECK_MAP,
+                shadows::DECK_TABLE,
                 // `ambient.wgsl`'s: the lookup through the cell classes and its counter (M6 E3).
                 ambient::CELL_CLASSES,
                 ambient::MEASURE_PATHS,
@@ -3060,6 +3062,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 // The cloud shadows' (M6 V12), in `clouds.wgsl`, which joins right after `frame.wgsl` (M6 V16).
                 shadows::CLOUDS,
                 shadows::DECK_MAP,
+                shadows::DECK_TABLE,
                 // `ambient.wgsl`'s: the lookup through the cell classes and its counter (M6 E3).
                 crate::ambient::override_constant::CELL_CLASSES,
                 crate::ambient::override_constant::MEASURE_PATHS,
@@ -3967,9 +3970,9 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             CAPSULE_ENTRIES, FACE_WORKGROUP, MAX_CAPSULES, MAX_CASCADES, MAX_CHARACTER_MAPS,
             MAX_SPOT_SHADOWS, ShadowUniforms, override_constant,
         };
-        // 3,040 bytes before M6 P1's tail, 3,296 with it, 3,312 with M6 V12's clouds and 11,520 with M6 Y4b's
-        // baked deck: under the 16 KiB uniform binding the phones' limits allow.
-        assert_eq!(size_of::<ShadowUniforms>(), 11_520);
+        // 3,040 bytes before M6 P1's tail, 3,296 with it, 3,312 with M6 V12's clouds, 11,520 with M6 Y4b's baked
+        // deck and 11,840 with M6 Y4c's lattice table: under the 16 KiB uniform binding the phones' limits allow.
+        assert_eq!(size_of::<ShadowUniforms>(), 11_840);
         let character = validate(Program::AnimeCharacter);
         let shadows = validate(Program::Shadows);
         for module in [&character, &shadows] {
@@ -3986,6 +3989,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 override_constant::SPOTS,
                 override_constant::CLOUDS,
                 override_constant::DECK_MAP,
+                override_constant::DECK_TABLE,
                 override_constant::CLASSIFY,
             ];
             for constant in constants {
@@ -4002,12 +4006,13 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         )
         .validate(&shadows)
         .expect("validated above");
-        // With the deck hashed, and baked (M6 Y4b).
-        for deck_map in [0.0, 1.0] {
+        // With the deck hashed, baked (M6 Y4b) and read from its table (M6 Y4c).
+        for (deck_map, deck_table) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)] {
             let on: naga::back::PipelineConstants = [
                 (override_constant::SHADOWS.to_owned(), 1.0),
                 (override_constant::CLOUDS.to_owned(), 1.0),
                 (override_constant::DECK_MAP.to_owned(), deck_map),
+                (override_constant::DECK_TABLE.to_owned(), deck_table),
             ]
             .into_iter()
             .collect();
@@ -4040,6 +4045,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         assert_eq!(wgsl_u32(&module, "CLOUD_MAP_LATTICE"), clouds::MAP_LATTICE);
         assert_eq!(wgsl_u32(&module, "CLOUD_MAP_SIDE"), clouds::MAP_SIDE);
         assert_eq!(wgsl_u32(&module, "CLOUD_MAP_WORDS") as usize, clouds::MAP_WORDS);
+        // The lattice's table (M6 Y4c).
+        assert_eq!(wgsl_u32(&module, "CLOUD_LATTICE_WORDS") as usize, clouds::LATTICE_WORDS);
     }
 
     /// The ambient passes' numbers as the shaders and the `ambient` module both state them, and

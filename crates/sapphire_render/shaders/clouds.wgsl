@@ -50,9 +50,15 @@ fn cloud_hash(x: u32, y: u32, seed: u32) -> u32 {
     return h ^ (h >> 15u);
 }
 
-// Value noise at `at` (0 to 1 across the tile) on a lattice of `period` cells, wrapping
-// (`sky::storm::value_noise`).
-fn cloud_value(at: vec2<f32>, period: u32, seed: u32) -> f32 {
+// The lattice cell about `at` (0 to 1 across the tile) on a lattice of `period` cells, wrapping: its corners'
+// columns `x` (left, right) and rows `y` (bottom, top), and the eased weights between them `s`.
+struct CloudCell {
+    x: vec2<u32>,
+    y: vec2<u32>,
+    s: vec2<f32>,
+}
+
+fn cloud_cell(at: vec2<f32>, period: u32) -> CloudCell {
     let f = at * f32(period);
     let cell = floor(f);
     let t = f - cell;
@@ -61,14 +67,27 @@ fn cloud_value(at: vec2<f32>, period: u32, seed: u32) -> f32 {
     let y0 = u32(cell.y) % period;
     let x1 = (x0 + 1u) % period;
     let y1 = (y0 + 1u) % period;
-    let unit = 1.0 / 16777216.0;
-    let c00 = f32(cloud_hash(x0, y0, seed) >> 8u) * unit;
-    let c10 = f32(cloud_hash(x1, y0, seed) >> 8u) * unit;
-    let c01 = f32(cloud_hash(x0, y1, seed) >> 8u) * unit;
-    let c11 = f32(cloud_hash(x1, y1, seed) >> 8u) * unit;
+    return CloudCell(vec2<u32>(x0, x1), vec2<u32>(y0, y1), s);
+}
+
+// Value noise between a cell's four corner values by its eased weights `s`: whatever gave the values, the hash or
+// the receivers' table of them (M6 Y4c, `frame.wgsl`'s `cloud_value_table`), the same arithmetic.
+fn cloud_mix(c00: f32, c10: f32, c01: f32, c11: f32, s: vec2<f32>) -> f32 {
     let bottom = c00 + (c10 - c00) * s.x;
     let top = c01 + (c11 - c01) * s.x;
     return bottom + (top - bottom) * s.y;
+}
+
+// Value noise at `at` (0 to 1 across the tile) on a lattice of `period` cells, wrapping
+// (`sky::storm::value_noise`): each corner's value hashed.
+fn cloud_value(at: vec2<f32>, period: u32, seed: u32) -> f32 {
+    let cell = cloud_cell(at, period);
+    let unit = 1.0 / 16777216.0;
+    let c00 = f32(cloud_hash(cell.x.x, cell.y.x, seed) >> 8u) * unit;
+    let c10 = f32(cloud_hash(cell.x.y, cell.y.x, seed) >> 8u) * unit;
+    let c01 = f32(cloud_hash(cell.x.x, cell.y.y, seed) >> 8u) * unit;
+    let c11 = f32(cloud_hash(cell.x.y, cell.y.y, seed) >> 8u) * unit;
+    return cloud_mix(c00, c10, c01, c11, cell.s);
 }
 
 // The deck's body at `at` (0 to 1 across the tile): its four octaves' two coarsest, the finer two at
@@ -80,7 +99,12 @@ fn cloud_body(at: vec2<f32>) -> f32 {
 // The body's sum at `at` before its stretch: smooth, so the baked window holds it (M6 Y4b, `frame.wgsl`'s
 // `cloud_body_baked`) and stretches what it reads.
 fn cloud_sum(at: vec2<f32>) -> f32 {
-    let octaves = cloud_value(at, 4u, CLOUD_SEED) + 0.5 * cloud_value(at, 8u, CLOUD_SEED + 1u);
+    return cloud_octaves(cloud_value(at, 4u, CLOUD_SEED), cloud_value(at, 8u, CLOUD_SEED + 1u));
+}
+
+// The body's sum from its two octaves' values, `coarse` on the lattice of 4 and `fine` on that of 8.
+fn cloud_octaves(coarse: f32, fine: f32) -> f32 {
+    let octaves = coarse + 0.5 * fine;
     return (octaves + 0.5 * (0.25 + 0.125)) / 1.875;
 }
 

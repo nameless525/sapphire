@@ -104,7 +104,7 @@ pub(crate) fn value_noise((x, y): (f32, f32), period: u32, seed: u32) -> f32 {
 }
 
 /// A well-mixed 32-bit hash of a lattice point and a seed.
-fn hash(x: u32, y: u32, seed: u32) -> u32 {
+pub(crate) fn hash(x: u32, y: u32, seed: u32) -> u32 {
     let mut h = x.wrapping_mul(0x8DA6_B343) ^ y.wrapping_mul(0xD816_3841) ^ seed.wrapping_mul(0xCB1A_B31F);
     h ^= h >> 15;
     h = h.wrapping_mul(0x2C1B_3C6D);

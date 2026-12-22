@@ -496,6 +496,9 @@ pub(crate) mod override_constant {
     /// The receivers read the deck's body from the window baked about the camera (M6 Y4b,
     /// [`DeckShadow::Baked`](super::DeckShadow::Baked)).
     pub const DECK_MAP: &str = "CLOUD_DECK_MAP";
+    /// The receivers read the deck's lattice values from their table (M6 Y4c,
+    /// [`DeckShadow::Table`](super::DeckShadow::Table)).
+    pub const DECK_TABLE: &str = "CLOUD_DECK_TABLE";
     /// Lookups classify against their cascade's bounds before filtering (M6 S3).
     pub const CLASSIFY: &str = "SHADOW_CLASSIFY";
 }
@@ -561,8 +564,9 @@ pub struct ShadowSettings {
     /// Off, the receivers compile as they were without it. A table without it casts none.
     #[serde(default)]
     pub clouds: bool,
-    /// How the receivers read the deck's body under `clouds` (M6 Y4b, the `clouds` module's "Baked"): hashed per
-    /// pixel, or from its window baked about the camera. A table without it hashes.
+    /// How the receivers read the deck's body under `clouds` (M6 Y4b, the `clouds` module's "Baked" and "Table"):
+    /// hashed per pixel, from its lattice's table (M6 Y4c, every casting tier's: the hash bit for bit), or from its
+    /// window baked about the camera. A table without it hashes.
     #[serde(default)]
     pub deck: DeckShadow,
     /// Receivers classify each cascade lookup before filtering it (M6 S3; the module docs' "Classified
@@ -770,6 +774,12 @@ impl ShadowSettings {
         self.clouds && self.deck == DeckShadow::Baked
     }
 
+    /// The receivers read the storm deck's lattice values from their table (M6 Y4c): a tier that casts the deck's
+    /// shadow and reads it [`DeckShadow::Table`].
+    pub(crate) fn reads_deck_table(&self) -> bool {
+        self.clouds && self.deck == DeckShadow::Table
+    }
+
     /// The spot lights that cast shadows (M5 L16): [`Self::spots`], at most [`MAX_SPOT_SHADOWS`].
     pub(crate) fn spot_count(&self) -> usize {
         (self.spots as usize).min(MAX_SPOT_SHADOWS)
@@ -885,7 +895,8 @@ impl ShadowSettings {
     }
 
     /// [`Self::constants`], with `CLOUD_SHADOWS` on where `clouds` and the tier casts them, and `CLOUD_DECK_MAP` on
-    /// where the tier reads the deck baked (M6 Y4b; a tier's constant, which reads nothing until `CLOUD_SHADOWS`).
+    /// where the tier reads the deck baked (M6 Y4b), `CLOUD_DECK_TABLE` where it reads the lattice's table (M6 Y4c;
+    /// tier constants, which read nothing until `CLOUD_SHADOWS`).
     pub(crate) fn casting_clouds(&self, clouds: bool, switches: &ShadowSwitches) -> ReceiverConstants {
         let mut constants = vec![
             (override_constant::SHADOWS, 1.0),
@@ -895,6 +906,9 @@ impl ShadowSettings {
         ];
         if self.bakes_deck() {
             constants.push((override_constant::DECK_MAP, 1.0));
+        }
+        if self.reads_deck_table() {
+            constants.push((override_constant::DECK_TABLE, 1.0));
         }
         if self.classify {
             constants.push((override_constant::CLASSIFY, 1.0));
@@ -1077,6 +1091,10 @@ pub(crate) struct ShadowUniforms {
     pub deck_window: [u32; 4],
     /// The window's texels ([`clouds::DeckMap`]).
     pub deck_body: [[u32; 4]; clouds::MAP_WORDS],
+    /// The deck's lattice values (M6 Y4c, [`clouds::lattice`]), read where the tier reads the deck from its table:
+    /// written into the buffers once as they are made, on every tier, and never staged by a frame, so the plan's copy
+    /// stays zero.
+    pub deck_lattice: [[f32; 4]; clouds::LATTICE_WORDS],
 }
 
 impl Default for ShadowUniforms {
@@ -1088,15 +1106,27 @@ impl Default for ShadowUniforms {
 impl ShadowUniforms {
     /// Where [`Self::clouds`] starts, in bytes.
     const CLOUDS: usize = std::mem::offset_of!(Self, clouds);
-    /// Where [`Self::deck_body`] starts, in bytes: the bytes before it are all a tier that hashes the deck reads.
+    /// Where [`Self::deck_body`] starts, in bytes: the bytes before it are all a frame stages where the tier hashes
+    /// the deck or reads its table.
     const DECK_BODY: usize = std::mem::offset_of!(Self, deck_body);
+    /// Where [`Self::deck_lattice`] starts, in bytes: the table, which no frame stages.
+    const DECK_LATTICE: usize = std::mem::offset_of!(Self, deck_lattice);
 
-    /// The bytes a frame stages (M6 Y4b, a fix after its review): the whole where the tier reads the deck `baked`,
-    /// else only those before the window's texels, which nothing reads. The buffer keeps the whole size and layout, so
-    /// the pipelines are the same either way, and its texels stay as the device zeroed them.
+    /// The bytes a frame stages (M6 Y4b, a fix after its review): those before the lattice's table where the tier
+    /// reads the deck `baked`, else only those before the window's texels, which nothing reads. The buffer keeps the
+    /// whole size and layout, so the pipelines are the same either way, and its texels stay as the device zeroed
+    /// them. The table (M6 Y4c) is the buffer's from its making ([`Self::buffer`]).
     fn staged(&self, baked: bool) -> &[u8] {
         let bytes = bytemuck::bytes_of(self);
-        if baked { bytes } else { &bytes[..Self::DECK_BODY] }
+        if baked { &bytes[..Self::DECK_LATTICE] } else { &bytes[..Self::DECK_BODY] }
+    }
+
+    /// A buffer of the receivers' uniforms: zero, but for the deck's lattice values (M6 Y4c, [`clouds::lattice`]),
+    /// which stay as written here.
+    fn buffer(device: &wgpu::Device, label: &str) -> wgpu::Buffer {
+        let uniforms = Self { deck_lattice: clouds::lattice(), ..Self::default() };
+        let usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+        buffer::filled(device, Some(label), bytemuck::bytes_of(&uniforms), usage)
     }
 }
 
@@ -1219,6 +1249,8 @@ struct ShadowBuilder {
     clouds: bool,
     /// The face pass reads the deck's body baked, as the receivers do (M6 Y4b, `CLOUD_DECK_MAP`).
     deck_map: bool,
+    /// And its lattice values from their table (M6 Y4c, `CLOUD_DECK_TABLE`).
+    deck_table: bool,
     /// The cascades' squares' and bounds' (M6 S3), where receivers classify.
     bounds_layouts: Option<[wgpu::PipelineLayout; 2]>,
     builds: PipelineBuilds,
@@ -1252,6 +1284,7 @@ impl ShadowBuilder {
             (override_constant::SHADOWS, 1.0),
             (override_constant::CLOUDS, if self.clouds { 1.0 } else { 0.0 }),
             (override_constant::DECK_MAP, if self.deck_map { 1.0 } else { 0.0 }),
+            (override_constant::DECK_TABLE, if self.deck_table { 1.0 } else { 0.0 }),
         ];
         self.builds.compute(
             device,
@@ -1428,19 +1461,10 @@ impl Shadows {
             compare: Some(wgpu::CompareFunction::GreaterEqual),
             ..Default::default()
         });
-        // Zeroed at creation: no cascades, maps or capsules until a frame says otherwise.
-        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("shadow uniforms"),
-            size: size_of::<ShadowUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let inset_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("inset shadow uniforms"),
-            size: size_of::<ShadowUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        // Zeroed at creation, but for the deck's lattice values: no cascades, maps or capsules until a frame says
+        // otherwise.
+        let uniforms = ShadowUniforms::buffer(device, "shadow uniforms");
+        let inset_uniforms = ShadowUniforms::buffer(device, "inset shadow uniforms");
         let caster_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("shadow caster"),
             // Group 0 holds the maps the casters draw into, so they leave it out. Group 2 is the
@@ -1494,6 +1518,7 @@ impl Shadows {
                 // one that cast it.
                 clouds: clouds && settings.as_ref().is_some_and(|settings| settings.clouds),
                 deck_map: settings.is_some_and(|settings| settings.bakes_deck()),
+                deck_table: settings.is_some_and(|settings| settings.reads_deck_table()),
                 builds: builds.clone(),
             },
             deck_map: settings.filter(ShadowSettings::bakes_deck).map(|_| clouds::DeckMap::new()),
@@ -2724,18 +2749,68 @@ mod tests {
         assert_eq!(ShadowSettings::default().deck, DeckShadow::Hashed, "a table without it hashes");
     }
 
+    /// A tier that reads the lattice's table (M6 Y4c) builds its receivers with `CLOUD_DECK_TABLE` from the start, a
+    /// tier's constant as Y4b's `CLOUD_DECK_MAP` is; a tier that hashes or bakes, or casts no cloud shadows, builds
+    /// them without it.
+    #[test]
+    fn a_deck_read_from_its_table_is_a_tiers_constant() {
+        let deck_table = (override_constant::DECK_TABLE, 1.0);
+        let table = ShadowSettings { clouds: true, deck: DeckShadow::Table, ..ShadowSettings::default() };
+        assert!(table.reads_deck_table() && !table.bakes_deck());
+        for clouds in [false, true] {
+            let constants = table.casting_clouds(clouds, &ShadowSwitches::SHIPPING);
+            assert!(constants.contains(&deck_table), "{clouds}");
+            assert!(constants.iter().all(|(name, _)| *name != override_constant::DECK_MAP), "{clouds}");
+        }
+        for settings in [
+            ShadowSettings { deck: DeckShadow::Hashed, ..table },
+            ShadowSettings { deck: DeckShadow::Baked, ..table },
+            ShadowSettings { clouds: false, ..table },
+        ] {
+            assert!(!settings.reads_deck_table());
+            let constants = settings.casting_clouds(true, &ShadowSwitches::SHIPPING);
+            assert!(constants.iter().all(|(name, _)| *name != override_constant::DECK_TABLE), "{settings:?}");
+        }
+    }
+
+    /// The table holds the value the hash gives each lattice corner, exactly, in the shader's order (M6 Y4c): the
+    /// lattice of 4's corner `(x, y)` at `y × 4 + x`, the lattice of 8's at `16 + y × 8 + x`. So `storm`'s value noise
+    /// read through it is the hashed noise bit for bit, here as on the GPU
+    /// (`the_shaders_table_reads_the_hashed_body_bit_for_bit`).
+    #[test]
+    fn the_lattice_table_holds_the_hashs_values() {
+        let table: Vec<f32> = clouds::lattice().into_iter().flatten().collect();
+        assert_eq!(table.len(), 80);
+        for (period, first, seed) in [(4u32, 0, clouds::SEED), (8, 16, clouds::SEED + 1)] {
+            for y in 0..period {
+                for x in 0..period {
+                    let value = table[(first + y * period + x) as usize];
+                    let hashed = (crate::sky::storm::hash(x, y, seed) >> 8) as f32 / (1u32 << 24) as f32;
+                    assert_eq!(value.to_bits(), hashed.to_bits());
+                    assert_eq!(
+                        f64::from(value) * f64::from(1u32 << 24),
+                        f64::from(value * (1u32 << 24) as f32)
+                    );
+                    assert!((0.0..1.0).contains(&value));
+                }
+            }
+        }
+    }
+
     /// A frame stages the window's texels only where the tier reads the deck baked (M6 Y4b, a fix after its review):
-    /// a tier that hashes stages the 3,328 bytes before them (3,312 before Y4b) of the buffer's 11,520.
+    /// a tier that hashes or reads the table stages the 3,328 bytes before them (3,312 before Y4b) of the buffer's
+    /// 11,840, and a baking tier the 11,520 before the lattice's table, which no frame stages (M6 Y4c).
     #[test]
     fn only_a_baking_tier_stages_the_decks_texels() {
         let uniforms = ShadowUniforms::default();
-        assert_eq!(uniforms.staged(true).len(), size_of::<ShadowUniforms>());
+        assert_eq!(uniforms.staged(true).len(), 11_520);
         assert_eq!(uniforms.staged(false).len(), 3_328);
         assert_eq!(
             ShadowUniforms::CLOUDS + 32,
             ShadowUniforms::DECK_BODY,
             "the deck's term, then its window"
         );
+        assert_eq!(ShadowUniforms::DECK_LATTICE + 320, size_of::<ShadowUniforms>(), "the table last");
     }
 
     /// What each size of map asks of each device's limit, at the sizes on either side of it.

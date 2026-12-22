@@ -97,10 +97,12 @@
 //!   the tier says by default (`split` on both desktop tiers). `whole` draws its map again on the frame it
 //!   takes the fit, as before; `split` draws it over two frames into a second map while receivers read the
 //!   old one. The `cascade-refit` probe's arms.
-//! - `--deck-shadow hashed|baked`: how the receivers read the storm deck's body under its shadow (M6 Y4b,
-//!   `ShadowSettings::deck`), as the tier says by default (`hashed` on every tier): `baked` reads it from a window
-//!   kept about the camera in the shadow uniforms, within a few thousandths of the key light of the hash. The
-//!   `deck-shadow` probe's arms; nothing on a tier that casts no cloud shadows.
+//! - `--deck-shadow hashed|baked|table`: how the receivers read the storm deck's body under its shadow (M6 Y4b,
+//!   `ShadowSettings::deck`), as the tier says by default (`table` on every tier that casts it, since M6 Y4c):
+//!   `hashed` hashes its eight lattice points a pixel, `table` reads their values from a table in the shadow uniforms
+//!   into the same arithmetic (the hashed body bit for bit), and `baked` reads the body from a window kept about the
+//!   camera there, within a few thousandths of the key light of the hash. The `deck-shadow` probe's arms; nothing on a
+//!   tier that casts no cloud shadows.
 //! - `--sky-interval <frames>`: the sky cube's face drawn every so many frames, 1 to 60 (M6 W4b,
 //!   `SkySettings::cube_interval`), as the tier says by default: the `sky-rate` probes' arms.
 //! - `--light-latch off|<frames>`: the fewest frames between two steps of the quantized key light

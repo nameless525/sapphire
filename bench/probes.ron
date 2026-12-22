@@ -5142,9 +5142,15 @@
             // shadow), `cloud deck texels baked` (4,096 as the window first takes the camera, then 64 a row or column
             // it steps, none hashed: 192 over the drawn frames on Desktop-High and Mobile-High, worst 64) and `storm
             // deck`.
+            // Y4c: the body's 80 lattice values read from their table in the shadow uniforms (`--deck-shadow table`, any
+            // build, every casting tier's default since Y4c: eight loads a receiver pixel in place of eight hashes, into
+            // the same arithmetic, so its frame is `storm`'s byte for byte) against `storm`, hashed. Read `gpu main` and
+            // `gpu frame` `storm-table-deck` less `storm`: the hashing's own price, which also takes that much off exit
+            // test 15's storm line (`day-storm`'s arms read the tier's default). No count tells the table from the hash
+            // (the frames are the same bytes); `cloud shadows` 1 says the receivers took the deck's shadow.
             (
                 name: "deck-shadow",
-                about: "the nature walk's first half at dusk in the tool's storm, its deck's shadow hashed or baked about the camera, and under a clear sky",
+                about: "the nature walk's first half at dusk in the tool's storm, its deck's shadow hashed, read from the lattice's table or baked about the camera, and under a clear sky",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off",
@@ -5155,12 +5161,14 @@
                 variants: [
                     (name: "storm", args: ["--weather-state", "storm", "--deck-shadow", "hashed"]),
                     (name: "storm-baked-deck", args: ["--weather-state", "storm", "--deck-shadow", "baked"]),
+                    (name: "storm-table-deck", args: ["--weather-state", "storm", "--deck-shadow", "table"]),
                     (name: "clear", args: ["--weather-state", "clear"]),
                 ],
                 rows: ["gpu frame", "gpu main", "cpu frame", "cloud shadows", "cloud deck texels baked", "storm deck"],
                 settles: ["Y4b"],
                 seen: [
                     (row: "cloud shadows", arm: Some("storm"), least: 1),
+                    (row: "cloud shadows", arm: Some("storm-table-deck"), least: 1),
                     (row: "cloud deck texels baked", arm: Some("storm-baked-deck"), least: 64, at: Worst),
                 ],
             ),

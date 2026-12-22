@@ -392,6 +392,11 @@
 // Mobile-High; Mobile-Low's receivers compile as they were without it. A branch on the frame's deck, so
 // no pixel moves without a storm; what it costs there is unmeasured until the `cloud-shadows-clear` probe
 // runs. A table without it casts none.
+// `deck` (M6 Y4b, Y4c; the shadows module's `clouds`, "Baked" and "Table"): how the receivers read the deck's body
+// under `clouds`. `Table` on every tier that casts it (M6 Y4c): the body's 80 lattice values in the shadow uniforms,
+// eight loads a pixel in place of eight hashes into the same arithmetic, so every capture is the hash's byte for
+// byte. `Hashed` (what a table without it reads) hashes them; `Baked` reads a window of the body kept about the
+// camera, within 0.003 of the key light, which waits on its probe.
 // `classify` (M6 S3, the shadows module docs' "Classified receiving"): cascade lookups are
 // classified against their cascades' bounds before the tent, which costs a bounds layer and two
 // passes. Off on every tier until S3's probe reads; a table without it doesn't classify.
@@ -454,6 +459,7 @@
                     cache: Held,
                     light_latch: (frames: 30, steps: 8),
                     clouds: true,
+                    deck: Table,
                     refit: Split,
                 ),
                 ambient_occlusion: (capsules: true, gtao: Some((slices: 2, steps: 4, radius: 1.0))),
@@ -537,6 +543,7 @@
                     cache: Held,
                     light_latch: (frames: 30, steps: 8),
                     clouds: true,
+                    deck: Table,
                     refit: Whole,
                 ),
                 ambient_occlusion: (capsules: true, gtao: Some((slices: 2, steps: 4, radius: 1.0))),
@@ -619,6 +626,7 @@
                     cache: Held,
                     light_latch: (frames: 30, steps: 8),
                     clouds: true,
+                    deck: Table,
                 ),
                 // Capsules alone (M6 F3): GTAO was the scene prepass's one reader every frame.
                 ambient_occlusion: (capsules: true, gtao: None),

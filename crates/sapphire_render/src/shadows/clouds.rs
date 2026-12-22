@@ -56,6 +56,15 @@
 //!   no slot to spare (`pipelines`' `each_family_counts_the_binding_slots_it_leaves_free`), so the window is 8 KiB
 //!   of the uniforms, which stay under the phones' 16 KiB binding. Its own pipeline constant (`CLOUD_DECK_MAP`),
 //!   so a tier that hashes builds its receivers as they were.
+//! - **Table** (M6 Y4c, [`DeckShadow::Table`], every casting tier's since): the body's two octaves have only 16 + 64
+//!   lattice points, whose values (`(hash >> 8) / 2^24`) are exact in `f32`, so the receivers' shadow uniforms hold
+//!   them once ([`lattice`], 320 bytes past the baked window, written as the buffer is made and never by a frame), and
+//!   a receiver's pixel loads its eight corners in place of hashing them, about ten integer operations each. The
+//!   interpolation is the hash's own (`clouds.wgsl`'s `cloud_cell`, `cloud_mix` and `cloud_octaves`, which both
+//!   reads call), so the body is the hashed one bit for bit: every storm capture is byte-identical, and a GPU test
+//!   holds the two reads equal bit for bit at many points. Its own pipeline constant (`CLOUD_DECK_TABLE`), so a tier
+//!   that hashes builds its receivers as before. Light shafts' mask (M6 V16, post's program, which binds no shadow
+//!   uniforms) and a baked window's edge keep the hash.
 //! - **Insets** (showcases, cut-in stands) take none: they stand where no weather of the world reaches, so
 //!   they bind a copy of the receivers' uniforms whose `clouds` is always zero, and their heads skip the
 //!   face pass.
@@ -81,6 +90,9 @@ pub enum DeckShadow {
     /// The body baked over a window about the camera (`DeckMap`), in the receivers' shadow uniforms: four of its
     /// texels a pixel, and the hash past it.
     Baked,
+    /// The body's eight lattice values a pixel read from their table in the receivers' shadow uniforms (`lattice`,
+    /// M6 Y4c), into the hash's arithmetic: the hashed body bit for bit.
+    Table,
 }
 
 /// Texels across a tile of the deck's noise in the baked window's lattice (M6 Y4b, WGSL `CLOUD_MAP_LATTICE`): 4.7 m
@@ -95,6 +107,28 @@ const MAP_TEXELS: usize = (MAP_SIDE * MAP_SIDE) as usize;
 /// 8 KiB.
 pub(crate) const MAP_WORDS: usize = MAP_TEXELS / 8;
 const _: () = assert!(MAP_LATTICE.is_multiple_of(MAP_SIDE));
+
+/// The body's lattice values in the receivers' table (M6 Y4c, WGSL `CLOUD_LATTICE_WORDS`,
+/// `ShadowUniforms::deck_lattice`): the 16 corners of the lattice of 4, then the 64 of the lattice of 8, four a vector.
+pub(crate) const LATTICE_WORDS: usize = (4 * 4 + 8 * 8) / 4;
+
+/// The receivers' table of the body's lattice values (M6 Y4c, [`DeckShadow::Table`]): the value `clouds.wgsl`'s
+/// `cloud_value` hashes at each corner, `(hash >> 8) / 2^24`, exact in `f32` (24 bits over a power of two), for the
+/// lattice of 4 (seed [`SEED`]) and then that of 8 (`SEED + 1`), each row by row: corner `(x, y)` of the lattice of
+/// `period` is entry `first + y × period + x`.
+pub(crate) fn lattice() -> [[f32; 4]; LATTICE_WORDS] {
+    let mut words = [[0.0; 4]; LATTICE_WORDS];
+    let mut index = 0;
+    for (period, seed) in [(4, SEED), (8, SEED + 1)] {
+        for y in 0..period {
+            for x in 0..period {
+                words[index / 4][index % 4] = (storm::hash(x, y, seed) >> 8) as f32 / (1u32 << 24) as f32;
+                index += 1;
+            }
+        }
+    }
+    words
+}
 
 /// The share of the key light the deck's thickest parts take, under a deck of no darkness and under one of
 /// full darkness ([`StormDeck::darkness`](crate::StormDeck::darkness)): the darker its belly, the denser it
@@ -559,6 +593,56 @@ mod tests {
             }
         }
         assert!(shaded > inputs.len() * 3, "most points under a deck take some shadow: {shaded}");
+    }
+
+    /// The receivers' table of the lattice's values (M6 Y4c) reads the hashed body bit for bit on the GPU:
+    /// `frame.wgsl`'s own `cloud_sum_table` and `cloud_value_table`, over the table in a uniform as the shadow
+    /// uniforms hold it, against `clouds.wgsl`'s hashed `cloud_sum` and `cloud_value`, at random points across the
+    /// tile and on every lattice line and corner, either side of the tile's edge.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_shaders_table_reads_the_hashed_body_bit_for_bit() {
+        let frame = crate::shaders::ShaderFile::Frame.compiled_in();
+        let start = frame
+            .find("// `cloud_sum` with its lattice values read from the table.")
+            .expect("the table's read");
+        let end = frame.find("// The table's lattice value at `index`.").expect("its lookup");
+        let wgsl = format!(
+            "struct LatticeTest {{ lattice: array<vec4<f32>, {LATTICE_WORDS}> }}\n\
+             @group(0) @binding(0) var<uniform> test: LatticeTest;\n\
+             fn cloud_lattice(index: u32) -> f32 {{ return test.lattice[index / 4u][index % 4u]; }}\n{}\n{}",
+            crate::shaders::ShaderFile::Clouds.compiled_in(),
+            &frame[start..end],
+        );
+        let mut next = stream(0x6A09_E667);
+        let mut inputs: Vec<[f32; 4]> = (0..4096).map(|_| [next(), next(), 0.0, 0.0]).collect();
+        // Every line of the finer lattice, exactly and a step either side, and the tile's edges.
+        for step in 0..=8 {
+            let line = step as f32 / 8.0;
+            for at in
+                [line, f32::from_bits(line.to_bits().saturating_sub(1)), f32::from_bits(line.to_bits() + 1)]
+            {
+                let at = if at >= 1.0 { at - 1.0 } else { at };
+                inputs.extend([[at, 0.37, 0.0, 0.0], [0.61, at, 0.0, 0.0], [at, at, 0.0, 0.0]]);
+            }
+        }
+        let evaluator = crate::shaders::GpuEvaluator::new(
+            &wgsl,
+            Some(size_of::<[[f32; 4]; LATTICE_WORDS]>()),
+            "vec4<f32>(cloud_sum_table(input.xy), cloud_sum(input.xy), \
+             cloud_value_table(input.xy, 8u, 16u), cloud_value(input.xy, 8u, CLOUD_SEED + 1u))",
+            inputs.len(),
+        );
+        let table = lattice();
+        let results = evaluator.evaluate(Some(bytemuck::bytes_of(&table)), &inputs);
+        let mut distinct = std::collections::BTreeSet::new();
+        for (input, result) in inputs.iter().zip(&results) {
+            assert_eq!(result[0].to_bits(), result[1].to_bits(), "the sum at {input:?}: {result:?}");
+            assert_eq!(result[2].to_bits(), result[3].to_bits(), "the finer octave at {input:?}: {result:?}");
+            assert!((result[1] - sum((input[0], input[1]))).abs() <= 1e-6, "the CPU's twin at {input:?}");
+            distinct.insert(result[0].to_bits());
+        }
+        assert!(distinct.len() > inputs.len() / 2, "the points read many values: {}", distinct.len());
     }
 
     /// The drift's place stays within a tile however long the deck drifts, so `f32` keeps its precision.

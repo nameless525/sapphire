@@ -778,8 +778,9 @@ pub(crate) struct Options {
     /// `SkySettings::cube_interval`), in place of the tier's (2 on Desktop-High since W4b's step and on Mobile-Low, 1 on Desktop-Low and Mobile-High):
     /// the `sky-rate` probe's arms, 1 and 2 on Desktop-High. Not `dev`-gated, so a capture can pin it.
     pub sky_interval: Option<u32>,
-    /// `--deck-shadow hashed|baked`: how the receivers read the storm deck's body under its shadow (M6 Y4b,
-    /// `ShadowSettings::deck`), hashed per pixel or from its window baked about the camera, in place of the tier's:
+    /// `--deck-shadow hashed|baked|table`: how the receivers read the storm deck's body under its shadow (M6 Y4b,
+    /// `ShadowSettings::deck`), hashed per pixel, from its window baked about the camera or from the lattice's table
+    /// (M6 Y4c), in place of the tier's:
     /// the `deck-shadow` probe's arms. Not `dev`-gated, so a capture can pin it. Nothing on a tier that casts no
     /// cloud shadows.
     pub deck_shadow: Option<DeckShadow>,
@@ -2851,7 +2852,12 @@ impl Options {
                     options.deck_shadow = Some(match value("--deck-shadow")?.as_str() {
                         "hashed" => DeckShadow::Hashed,
                         "baked" => DeckShadow::Baked,
-                        other => return Err(format!("--deck-shadow expects hashed or baked, got {other:?}")),
+                        "table" => DeckShadow::Table,
+                        other => {
+                            return Err(format!(
+                                "--deck-shadow expects hashed, baked or table, got {other:?}"
+                            ));
+                        }
                     });
                 }
                 "--sky-optics" => {
@@ -7271,12 +7277,13 @@ mod tests {
         for wrong in ["0", "61", "two"] {
             assert!(parse(&["--sky-interval", wrong]).is_err(), "{wrong}");
         }
-        assert_eq!(high.shadows.map(|shadows| shadows.deck), Some(DeckShadow::Hashed));
-        let baked = settings(&["--deck-shadow", "baked"]);
-        let shadows = plain.shadows.map(|shadows| ShadowSettings { deck: DeckShadow::Baked, ..shadows });
-        assert_eq!(baked, RenderSettings { shadows, ..plain });
-        assert_eq!(settings(&["--deck-shadow", "hashed"]), plain);
-        assert!(parse(&["--deck-shadow", "texture"]).unwrap_err().contains("hashed or baked"));
+        assert_eq!(high.shadows.map(|shadows| shadows.deck), Some(DeckShadow::Table));
+        for (arm, deck) in [("baked", DeckShadow::Baked), ("hashed", DeckShadow::Hashed)] {
+            let shadows = plain.shadows.map(|shadows| ShadowSettings { deck, ..shadows });
+            assert_eq!(settings(&["--deck-shadow", arm]), RenderSettings { shadows, ..plain }, "{arm}");
+        }
+        assert_eq!(settings(&["--deck-shadow", "table"]), plain);
+        assert!(parse(&["--deck-shadow", "texture"]).unwrap_err().contains("hashed, baked or table"));
     }
 
     #[test]

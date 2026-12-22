@@ -211,7 +211,7 @@ fn may_storm() -> PipelineInventory {
 #[test]
 #[ignore = "needs a GPU"]
 fn a_load_that_may_storm_builds_its_receivers_casting_the_decks_shadow() {
-    for deck in [DeckShadow::Hashed, DeckShadow::Baked] {
+    for deck in [DeckShadow::Hashed, DeckShadow::Baked, DeckShadow::Table] {
         a_load_that_may_storm_builds_its_receivers_reading_the_deck(deck);
     }
 }
@@ -286,6 +286,53 @@ fn the_baked_deck_draws_the_hashed_decks_patches() {
     let worst = hashed.pixels.iter().zip(&baked.pixels).map(apart).max().unwrap_or(0);
     // On Metal 28 pixels part, along the patch's edge inside the window, each by 1.
     assert!(worst <= 2, "the baked deck parts from the hashed by {worst} codes");
+}
+
+/// The deck read from the lattice's table (M6 Y4c) draws the hashed deck's frame byte for byte: the open ground's
+/// patches from 3 km up under a key light 60° up on each of three frames of a drifting deck, and a character's box
+/// under a thick core close up.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_deck_read_from_its_table_draws_the_hashed_decks_frame_byte_for_byte() {
+    let open = |deck: DeckShadow| {
+        let mut harness = open_ground(clouded_reading(true, deck));
+        harness.storm = storm(Vec2::new(40.0, 10.0));
+        (0..3)
+            .map(|_| {
+                harness.time += 0.5;
+                let frame = harness.render();
+                assert!(frame.stats.shadows.clouds, "{deck:?}");
+                frame
+            })
+            .collect::<Vec<_>>()
+    };
+    let (hashed, table) = (open(DeckShadow::Hashed), open(DeckShadow::Table));
+    hashed[0].dump("clouds-table-hashed");
+    table[0].dump("clouds-table");
+    let tones = tones(&hashed[0]);
+    let shaded = tones.iter().filter(|&&tone| tone == Some(false)).count();
+    assert!(shaded > tones.len() / 10, "patches under the deck: {shaded}");
+    for (index, (hashed, table)) in hashed.iter().zip(&table).enumerate() {
+        assert!(hashed.pixels == table.pixels, "the ground's frame {index}");
+    }
+    let (x, y, reach) = deepest(&tones, false);
+    assert!(reach >= 3, "a core {reach} pixels deep");
+    let at = ground_at(x, y);
+    let close = |deck: DeckShadow| {
+        let mut close = Harness::new(clouded_reading(true, deck));
+        close.storm = storm(Vec2::new(40.0, 10.0));
+        close.time = 1.5;
+        close.sun_toward(toward(60.0, 30.0));
+        let ground_place =
+            Mat4::from_scale_rotation_translation(Vec3::new(50.0, 1.0, 50.0), Quat::IDENTITY, at);
+        close.add(&ground(), &surface(0.2), ground_place);
+        let place = Mat4::from_scale_rotation_translation(Vec3::new(1.0, 2.0, 1.0), Quat::IDENTITY, at);
+        let box_ = close.add(&cuboid(), &surface(-0.08), place);
+        close.character(box_, CharacterBody::capsule(at + Vec3::Y * 0.5, at + Vec3::Y * 1.5, 0.5), None);
+        close.camera = looking(at + Vec3::new(7.0, 2.5, 1.0), at + Vec3::new(1.0, 0.8, 0.0));
+        close.render().pixels
+    };
+    assert!(close(DeckShadow::Hashed) == close(DeckShadow::Table), "the character under a core");
 }
 
 /// A pixel's linear colour.

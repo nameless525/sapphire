@@ -1399,6 +1399,10 @@ struct ShadowUniforms {
     // Its texels, two to a word as unorm16 (the even one low), texel (x, y) of the lattice in slot
     // (x % CLOUD_MAP_SIDE, y % CLOUD_MAP_SIDE), slots row by row.
     deck_body: array<vec4<u32>, CLOUD_MAP_WORDS>,
+    // The deck's lattice values (M6 Y4c, `cloud_value_table` below), four a vector: the 16 corners of its lattice of
+    // 4 first, then the 64 of its lattice of 8, each row by row, the hash's value `f32(hash >> 8) / 2^24` (exact in
+    // `f32`). Written once as the buffer is made, never by a frame.
+    deck_lattice: array<vec4<f32>, CLOUD_LATTICE_WORDS>,
 }
 
 @group(0) @binding(4) var<uniform> shadows: ShadowUniforms;
@@ -1878,6 +1882,9 @@ fn cloud_shadow(position: vec3<f32>) -> f32 {
         if CLOUD_DECK_MAP {
             let at = deck_place(position, shadows.light_z.xyz, shadows.clouds);
             light = deck_light(cloud_body_baked(at), shadows.clouds);
+        } else if CLOUD_DECK_TABLE {
+            let at = deck_place(position, shadows.light_z.xyz, shadows.clouds);
+            light = deck_light(cloud_stretch(cloud_sum_table(at)), shadows.clouds);
         } else {
             light = deck_shadow(position, shadows.light_z.xyz, shadows.clouds);
         }
@@ -1922,6 +1929,35 @@ fn cloud_map_texel(slot: vec2<u32>) -> f32 {
     let index = slot.y * CLOUD_MAP_SIDE + slot.x;
     let word = shadows.deck_body[index / 8u][(index / 2u) % 4u];
     return unpack2x16unorm(word)[index % 2u];
+}
+
+// The receivers read the deck's lattice values from their table (M6 Y4c, `ShadowSettings::deck`;
+// `sapphire_render::shadows::clouds`'s "Table"): eight loads a pixel in place of eight hashes, into the same
+// arithmetic, so the body is the hashed one bit for bit. Off, `cloud_shadow` hashes and draws as it did.
+override CLOUD_DECK_TABLE: bool = false;
+// The table's vectors of four (`clouds::LATTICE_WORDS`): 16 + 64 values.
+const CLOUD_LATTICE_WORDS: u32 = 20u;
+
+// `cloud_sum` with its lattice values read from the table.
+fn cloud_sum_table(at: vec2<f32>) -> f32 {
+    return cloud_octaves(cloud_value_table(at, 4u, 0u), cloud_value_table(at, 8u, 16u));
+}
+
+// `cloud_value` on the lattice of `period` whose values start at the table's entry `first`.
+fn cloud_value_table(at: vec2<f32>, period: u32, first: u32) -> f32 {
+    let cell = cloud_cell(at, period);
+    let bottom = first + cell.y.x * period;
+    let top = first + cell.y.y * period;
+    let c00 = cloud_lattice(bottom + cell.x.x);
+    let c10 = cloud_lattice(bottom + cell.x.y);
+    let c01 = cloud_lattice(top + cell.x.x);
+    let c11 = cloud_lattice(top + cell.x.y);
+    return cloud_mix(c00, c10, c01, c11, cell.s);
+}
+
+// The table's lattice value at `index`.
+fn cloud_lattice(index: u32) -> f32 {
+    return shadows.deck_lattice[index / 4u][index % 4u];
 }
 
 // The shelter's exposure (M6 W6; `sapphire_render::precipitation`, whose docs have the design): the

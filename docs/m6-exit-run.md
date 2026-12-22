@@ -183,7 +183,9 @@ The CPU rows read every round (the display's lock voids GPU rows only), so a val
 | `texture streaming`, worst frame | not a line | ≤ 0.5 × S / 0.815 ms | not a line | not a line |
 | A restart's share of its frame, every fight | ≤ 1 ms × its factor | the same | the same | the same |
 
-The Mac Studio has no efficiency cores, so the tails M5 found on the MacBook's (8 to 21% of the worst `record` frames) can't appear here: a tail here is work, and the cores a phone's game runs on are owed.
+A worst frame over its line that no other reading of its tick repeats (within two frames' ticks), in the fight's other fights, phases or valid rounds, reads "one-off at tick N" in its verdict cell, with the worst frame that does recur beside it and whether that one is over (M6 B10d; [engine-spec.md](engine-spec.md) §9, "As built (M6 B10d)"). The row's verdict and failure stand: the label is the reader's, and the judgement of the exit test is the orchestrator's.
+
+The Mac Studio has no efficiency cores, so the tails M5 found on the MacBook's (8 to 21% of the worst `record` frames) don't appear here in that form, and a tail here is usually work. One the report labels a one-off (M6 B10d) can still be the machine, as Desktop-Low's tick 321 at 3731a8f1a was: its main thread took about twice its usual time on a core there, and 30 of the 33 frames to tick 353 ran slower, 8 of them (ticks 342 to 352) ending on a level-1 (Performance) core. The cores a phone's game runs on are owed.
 
 ## Exit test 5: the phones' frames fall
 

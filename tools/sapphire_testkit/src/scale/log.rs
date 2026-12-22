@@ -13,6 +13,8 @@ pub struct Timed {
     pub worst: f64,
     /// Metres along the walk at the worst frame, on a walk.
     pub walked: Option<f64>,
+    /// The fight's tick at the worst frame (M6 B10d), where the line logs one.
+    pub worst_tick: Option<u64>,
     pub budget: Option<f64>,
     /// A figure proposed where the spec has adopted none (M5 B4's Desktop-High and Mobile-High columns of §3.3):
     /// shown beside the row, never failed on.
@@ -430,8 +432,9 @@ impl Log {
                 };
                 let budget = field("budget_us").and_then(some).and_then(|value| value.parse().ok());
                 let proposed = field("proposed_us").and_then(some).and_then(|value| value.parse().ok());
-                let walked = float("worst_walked_m");
-                log.timed.push((key, Entry::Read(Timed { p50, p95, p99, worst, walked, budget, proposed })));
+                let (walked, worst_tick) = (float("worst_walked_m"), int("worst_tick"));
+                let timed = Timed { p50, p95, p99, worst, walked, worst_tick, budget, proposed };
+                log.timed.push((key, Entry::Read(timed)));
             } else if has(line, "count row") {
                 let (Some(key), Some(p50), Some(p95), Some(worst)) =
                     (key(), int("p50"), int("p95"), int("worst"))

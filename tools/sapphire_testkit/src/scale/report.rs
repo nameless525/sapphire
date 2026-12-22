@@ -33,6 +33,7 @@
 //! - **On the Mac Studio** (the `translated` module, M6 B10): with a reference, every budgeted row judged at its
 //!   line times its factor (`scale::reference`), and the report fails on any over it.
 
+mod recurrence;
 pub mod studio;
 mod translated;
 mod verdict;
@@ -418,6 +419,7 @@ impl Rounds {
             p99: least(|t| t.p99),
             worst: worst.worst,
             walked: worst.walked,
+            worst_tick: worst.worst_tick,
             budget: first.budget,
             proposed: first.proposed,
         })

@@ -24,12 +24,17 @@
 //! - **An over** is always an over, whatever the spread. It fails the report, as a verdict's fail does.
 //! - **A line left unproven fails the report too** (M6 Z3): an exit test's with fewer than two valid rounds, and
 //!   the whole section where it judged nothing at all, which a reference with no Mac Studio figure does.
+//! - **A one-off worst frame is labelled** (M6 B10d): a worst frame over its line that no other reading of its
+//!   tick (give or take two frames) repeats, in the unit's other fights, phases or counted rounds, reads "one-off
+//!   at tick N", with the worst frame that does recur beside it and whether that one is over (`recurrence`). The
+//!   verdict stands: the label is for the reader, and the exit test's judgement is the orchestrator's.
 //! - **The tally** closes the section: how many rows were judged, over, below the floor, unproven, not measured and
 //!   without a factor.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use super::recurrence::{self, OneOff};
 use super::studio::RESTART;
 use super::verdict::{DEPTH_ONLY, DEPTH_ROWS};
 use super::{Inputs, Rounds, gather, ms, spread, title};
@@ -82,6 +87,8 @@ struct Line {
     /// Whether it's the frames with no upload in flight.
     quiet: bool,
     verdict: Verdict,
+    /// A worst frame over its line that recurs nowhere else (M6 B10d): labelled, its verdict unchanged.
+    one_off: Option<OneOff>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -142,13 +149,18 @@ pub(super) fn section(
          frame row's, else borrowed from the unit named; anchors, preferred first: {}. A factor not measured \
          judges nothing. Where a budget's figure passes its translated line by less than its rounds' spread, it is \
          below this Mac's floor and judges nothing; an over is always an over. On the phones rain, snow and light \
-         beams draw in the main pass, so `gpu main` is where their cost is judged. Times in ms.\n",
+         beams draw in the main pass, so `gpu main` is where their cost is judged. A worst frame over its line \
+         that no other reading of its tick repeats (its tick, give or take two frames, in the unit's other \
+         fights, phases and counted rounds, none reading two-thirds of it, from the trace) is labelled a one-off, \
+         with the worst frame that does recur beside it and whether that one is over its line; the label is for \
+         the reader and changes no verdict, and the exit test's judgement stays the orchestrator's. Times in ms.\n",
         anchors.join("; ")
     );
     let _ = writeln!(out, "| Tier | Unit | Row | At | Line | Factor | Translated | Figure | Verdict |");
     let _ = writeln!(out, "|---|---|---|---|---|---|---|---|---|");
     let mut tally = Tally::default();
     let mut unproven = Vec::new();
+    let mut one_offs = Vec::new();
     for (tier_index, tier) in manifest.tiers.iter().enumerate() {
         for (run_index, run) in manifest.runs.iter().enumerate() {
             if !run.on(&tier.name) || !run.devices.is_empty() || !run.timed {
@@ -183,6 +195,14 @@ pub(super) fn section(
                     }
                     tally.count(&line.verdict);
                     print(out, failures, &mut unproven, &tier.name, &unit, &line);
+                    if let Some(one_off) = &line.one_off {
+                        one_offs.push(format!(
+                            "- {} {unit} {}: {}",
+                            title(&tier.name),
+                            line.row,
+                            one_off.detail(line.translated)
+                        ));
+                    }
                 }
             }
         }
@@ -201,6 +221,14 @@ pub(super) fn section(
         tally.no_factor
     );
     let _ = writeln!(out);
+    if !one_offs.is_empty() {
+        let _ = writeln!(
+            out,
+            "**One-off worst frames** (M6 B10d), each over its line and read nowhere else at or near its tick; \
+             each row's verdict stands:\n\n{}\n",
+            one_offs.join("\n")
+        );
+    }
     if tally.pass + tally.over + tally.below_floor + tally.not_seen == 0 {
         // Nothing was judged: the one line that says why, never a pass.
         let _ = writeln!(
@@ -234,9 +262,13 @@ fn print(
     );
     let translated = line.translated.map_or_else(|| "—".to_owned(), |t| ms(t * 1000.0));
     let stated = line.stated.as_ref().map_or_else(String::new, |stated| format!(" ({stated})"));
+    let label = line
+        .one_off
+        .as_ref()
+        .map_or_else(String::new, |one_off| format!("; {}", one_off.label(line.translated)));
     let _ = writeln!(
         out,
-        "| {} | {unit} | {} | {} | {}{stated} | {} | {translated} | {figure} | {} |",
+        "| {} | {unit} | {} | {} | {}{stated} | {} | {translated} | {figure} | {}{label} |",
         title(tier),
         line.row,
         line.at.name(),
@@ -247,10 +279,14 @@ fn print(
     let what = format!("{} {} on {tier}", unit.replace('`', ""), line.row);
     match line.verdict {
         Verdict::Over(by) => failures.push(format!(
-            "{what}: {} {} ms over its translated line {translated} ms by {}",
+            "{what}: {} {} ms over its translated line {translated} ms by {}{}",
             line.at.name(),
             line.figure.map_or_else(String::new, |(figure, _)| ms(figure * 1000.0)),
-            ms(by * 1000.0)
+            ms(by * 1000.0),
+            line.one_off.as_ref().map_or_else(String::new, |one_off| format!(
+                " (one-off at tick {}, r{})",
+                one_off.tick, one_off.round
+            ))
         )),
         Verdict::Unproven(rounds) => unproven.push(format!(
             "{what}: {} valid round(s), and {} needs two",
@@ -362,7 +398,16 @@ fn judge(rounds: &Rounds, reference: &Reference, run: &Run, arm: Option<&str>, t
                 continue;
             }
             let each = each_round(rounds, &phase, &row, at, quiet);
-            lines.extend(line(&row, at, &held, reference.factor(key(at)), &each, quiet));
+            let mut judged = line(&row, at, &held, reference.factor(key(at)), &each, quiet);
+            // A worst frame over its line is labelled where it recurs nowhere else (M6 B10d); its verdict stands.
+            if let Some(judged) = &mut judged
+                && at == Percentile::Worst
+                && matches!(judged.verdict, Verdict::Over(_))
+                && let Some((_, round)) = judged.figure
+            {
+                judged.one_off = recurrence::one_off(rounds, &phase, &row, round);
+            }
+            lines.extend(judged);
         }
     }
     // The restart row (M6 B3), a fight's (a run that replays a scenario, which it makes again when it ends; a walk's
@@ -480,6 +525,7 @@ fn line(
         figure,
         quiet,
         verdict,
+        one_off: None,
     })
 }
 
@@ -791,6 +837,354 @@ mod tests {
         let worst = lines.iter().find(|line| line.at == Percentile::Worst).expect("a worst frame's line");
         assert_eq!(worst.figure, Some((9.0, 2)));
         assert!(matches!(worst.verdict, Verdict::Over(by) if (by - 4.2).abs() < 1e-9), "{worst:?}");
+    }
+
+    /// Two rounds of a fight's secondary motion, its three phases each 40 ticks, every frame 200 µs but where
+    /// `frame` says otherwise (round, phase, tick); its CPU frame 1,500 µs in the CPU phase, 2,000 in the GPU's
+    /// (which reads its timings back) and 3,000 in the cold one, but where `slow` (round, phase, tick) says the
+    /// main thread ran twice as slow, with ticks 22 and 23 of that on a level-1 core. Its log's worst frame is the
+    /// trace's, in each phase; the line is 0.5 ms × 0.5 / 1.0, so 0.25 ms (M6 B10d).
+    fn springs(frame: &dyn Fn(u32, &str, u64) -> f64, slow: &dyn Fn(u32, &str, u64) -> bool) -> Rounds {
+        stepped(1, frame, slow)
+    }
+
+    /// [`springs`] at `steps` ticks a frame: its frames' ticks are `steps`, `2 × steps` and so on to 40.
+    fn stepped(
+        steps: u64,
+        frame: &dyn Fn(u32, &str, u64) -> f64,
+        slow: &dyn Fn(u32, &str, u64) -> bool,
+    ) -> Rounds {
+        let mut rounds = Vec::new();
+        for round in 1..=2 {
+            let mut trace =
+                "phase,frame,fight,tick,cpu,restart,scene_step,simulation,packet,camera,prepare,record,\
+                             springs,cpu_on_core,core,steps\n"
+                    .to_owned();
+            let mut log = String::new();
+            for phase in ["first", "cpu", "gpu"] {
+                // A restart frame at tick 1, which the rows leave out, however slow.
+                trace.push_str(&format!("{phase},0,0,1,9000.0,7.0,1,1,1,1,1,1,5000.0,9000.0,0,0\n"));
+                let mut worst = (0.0, 0);
+                let cpu = match phase {
+                    "cpu" => 1_500.0,
+                    "gpu" => 2_000.0,
+                    _ => 3_000.0,
+                };
+                for tick in (steps..=40).step_by(steps as usize) {
+                    let value = frame(round, phase, tick);
+                    let times = if slow(round, phase, tick) { 2.0 } else { 1.0 };
+                    let core = u32::from(slow(round, phase, tick) && (22..=23).contains(&tick));
+                    let main =
+                        [10.0, 40.0, 30.0, 3.0, 120.0, 900.0].map(|us| (us * times).to_string()).join(",");
+                    trace.push_str(&format!(
+                        "{phase},{tick},0,{tick},{},0.0,{main},{value},{},{core},{steps}\n",
+                        cpu * times,
+                        1_000.0 * times
+                    ));
+                    if value > worst.0 {
+                        worst = (value, tick);
+                    }
+                }
+                log.push_str(
+                    &row(phase, "secondary motion", [200.0, 200.0, worst.0], 500)
+                        .replace("worst_tick=1", &format!("worst_tick={}", worst.1)),
+                );
+            }
+            rounds.push(Round {
+                round,
+                log: Log::parse(&log),
+                busy: None,
+                end_load: None,
+                trace: Some(trace),
+            });
+        }
+        Rounds { rounds }
+    }
+
+    /// The worst-frame line of `springs`' rounds, and its table row and failure as printed.
+    fn tail(rounds: &Rounds) -> (Line, String, Vec<String>) {
+        let figure = "(run: \"fight\", tier: \"desktop-high\", row: \"secondary motion\", at: Worst, macbook: 1.0, \
+                      source: \"a record\", studio: Some(0.5))";
+        let lines = judge(rounds, &reference(figure, ""), &unit("fight", ""), None, "desktop-high");
+        let line = lines.into_iter().find(|line| line.at == Percentile::Worst).expect("a worst frame's line");
+        let (mut out, mut failures, mut unproven) = (String::new(), Vec::new(), Vec::new());
+        print(&mut out, &mut failures, &mut unproven, "desktop-high", "`fight`", &line);
+        (line, out, failures)
+    }
+
+    /// A worst frame no other reading of its tick repeats is labelled a one-off, its verdict unchanged, with the
+    /// worst frame that recurs beside it, under its line, and the main thread's slower window around it (M6 B10d):
+    /// round 1's CPU phase read 1.3 ms at tick 20, every other reading of tick 20 0.2 ms, and its main thread ran
+    /// twice as slow from tick 18 to 26.
+    #[test]
+    fn a_worst_frame_read_once_is_a_one_off() {
+        let rounds = springs(
+            &|round, phase, tick| match (round, phase, tick) {
+                (1, "cpu", 20) => 1_300.0,
+                (_, _, 30) => 240.0,
+                _ => 200.0,
+            },
+            &|round, phase, tick| round == 1 && phase == "cpu" && (18..=26).contains(&tick),
+        );
+        let (line, out, failures) = tail(&rounds);
+        assert!(
+            matches!(line.verdict, Verdict::Over(by) if (by - 1.05).abs() < 1e-9),
+            "the verdict stands: {line:?}"
+        );
+        let one_off = line.one_off.as_ref().expect("a one-off");
+        assert_eq!((one_off.tick, one_off.round, one_off.value), (20, 1, 1_300.0));
+        assert_eq!(one_off.elsewhere.len(), 5, "r1's `first` and `gpu`, r2's three: {one_off:?}");
+        let recurring = one_off.recurring.as_ref().expect("a frame that recurs");
+        assert_eq!((recurring.tick, recurring.value, recurring.elsewhere), (30, 240.0, (200.0, 240.0)));
+        let disturbance = one_off.disturbance.as_ref().expect("the main thread's phases");
+        assert_eq!(disturbance.cpu, (3_000.0, 1_500.0));
+        assert_eq!((disturbance.phases, disturbance.on_core), ((2.0, 2.0), Some(2.0)));
+        let window = &disturbance.window;
+        assert_eq!((window.first_tick, window.last_tick, window.frames, window.slower), (18, 26, 9, 9));
+        assert_eq!(window.level_one, 2);
+        assert!(
+            out.contains(
+                "| 1.300 (r1) | **over** by 1.050; one-off at tick 20 (r1); the worst that recurs 0.240 at tick 30 \
+                 (r1), under its line |"
+            ),
+            "{out}"
+        );
+        assert_eq!(failures.len(), 1, "the over still fails: {failures:?}");
+        assert!(failures[0].ends_with("(one-off at tick 20, r1)"), "{failures:?}");
+        let detail = one_off.detail(line.translated);
+        assert!(detail.starts_with(
+            "r1's `cpu` phase read 1.300 ms at tick 20; its other fights, phases and rounds read at most 0.200 (r1 \
+             `first`)"
+        ));
+        assert!(
+            detail.contains(
+                "Ticks 18 to 26 of its fight read their CPU frame 1.2× their tick's there or more on 9 of 9 frames, \
+                 2 on a level-1 core."
+            ),
+            "{detail}"
+        );
+        assert!(
+            detail.contains("against 1.500 at the same tick in the phase's other fights and rounds"),
+            "{detail}"
+        );
+    }
+
+    /// `rounds` with `lines` added to round `round`'s trace, in its columns (`springs`' header).
+    fn traced(mut rounds: Rounds, round: u32, lines: &[&str]) -> Rounds {
+        let trace = rounds.rounds[round as usize - 1].trace.as_mut().expect("a trace");
+        for line in lines {
+            trace.push_str(line);
+            trace.push('\n');
+        }
+        rounds
+    }
+
+    /// A trace line of `springs`' columns: phase, tick, restart and secondary motion, the rest as usual.
+    fn frame_line(phase: &str, tick: u64, restart: f64, springs: f64) -> String {
+        format!("{phase},{tick},0,{tick},1500.0,{restart},10,40,30,3,120,900,{springs},1000.0,0,1")
+    }
+
+    /// A tail that recurs a tick or two apart (a texture's upload landing when its read completes) recurs: readings
+    /// within two frames' ticks count as the tick's. Three apart, they don't (M6 B10d's review, F1).
+    #[test]
+    fn a_tail_that_recurs_a_tick_apart_is_not_a_one_off() {
+        let apart = |by: u64| {
+            springs(
+                &move |round, phase, tick| match (round, phase, tick) {
+                    (1, "cpu", 20) => 1_300.0,
+                    (2, "cpu", t) | (1, "gpu", t) if t == 20 + by => 1_000.0,
+                    _ => 200.0,
+                },
+                &|_, _, _| false,
+            )
+        };
+        assert_eq!(tail(&apart(1)).0.one_off, None, "a tick apart");
+        assert_eq!(tail(&apart(2)).0.one_off, None, "two ticks apart");
+        let (line, out, _) = tail(&apart(3));
+        let one_off = line.one_off.expect("three ticks apart is another tick's work");
+        assert_eq!((one_off.tick, one_off.near), (20, 2));
+        assert!(out.contains("one-off at tick 20 (r1); the worst that recurs"), "{out}");
+    }
+
+    /// On Mobile-Low a frame is two ticks, so readings two frames apart are four ticks apart and still the tick's
+    /// own; three frames, six ticks, aren't (M6 B10d's second review, R3).
+    #[test]
+    fn readings_two_frames_apart_count_at_any_steps_a_frame() {
+        let apart = |by: u64| {
+            stepped(
+                2,
+                &move |round, phase, tick| match (round, phase, tick) {
+                    (1, "cpu", 20) => 1_300.0,
+                    (2, "cpu", t) | (1, "gpu", t) if t == 20 + by => 1_000.0,
+                    _ => 200.0,
+                },
+                &|_, _, _| false,
+            )
+        };
+        assert_eq!(tail(&apart(4)).0.one_off, None, "two frames apart");
+        let one_off = tail(&apart(6)).0.one_off.expect("three frames apart");
+        assert_eq!((one_off.tick, one_off.near), (20, 4));
+    }
+
+    /// With one counted round the phase plays its tick once, so the disturbance's medians are its other warm
+    /// phases, never the cold one, and the note says so (M6 B10d's second review, R2).
+    #[test]
+    fn with_one_round_the_disturbance_reads_the_other_warm_phases() {
+        let mut rounds = springs(
+            &|round, phase, tick| if (round, phase, tick) == (1, "cpu", 20) { 1_300.0 } else { 200.0 },
+            &|round, phase, tick| round == 1 && phase == "cpu" && tick == 20,
+        );
+        rounds.rounds[1].busy = Some(99.0);
+        let (line, _, _) = tail(&rounds);
+        let one_off = line.one_off.as_ref().expect("a one-off");
+        let disturbance = one_off.disturbance.as_ref().expect("its phases");
+        assert_eq!((disturbance.cpu, disturbance.same_phase), ((3_000.0, 2_000.0), false));
+        let detail = one_off.detail(line.translated);
+        assert!(detail.contains("against 2.000 at the same tick in its other warm phases"), "{detail}");
+    }
+
+    /// The rows' own frames only (M6 B10d's review, F3 and F4): a restart frame at the one-off's tick, however slow,
+    /// doesn't make it recur; a frame over the round's logged worst (one its row left out) is neither its worst nor
+    /// the worst that recurs, with the log's tick or without it; and a trace whose frame at the logged tick isn't
+    /// the logged worst is another run's, which labels nothing.
+    #[test]
+    fn only_the_rows_own_frames_are_read() {
+        let base = || {
+            springs(
+                &|round, phase, tick| match (round, phase, tick) {
+                    (1, "cpu", 20) => 1_300.0,
+                    (_, _, 30) => 240.0,
+                    _ => 200.0,
+                },
+                &|_, _, _| false,
+            )
+        };
+        let rounds = traced(
+            base(),
+            1,
+            &[
+                &frame_line("gpu", 20, 5.0, 5_000.0),
+                &frame_line("cpu", 35, 0.0, 2_000.0),
+                &frame_line("gpu", 35, 0.0, 2_000.0),
+            ],
+        );
+        let one_off = tail(&rounds).0.one_off.expect("the restart frame at tick 20 is no reading of it");
+        assert_eq!((one_off.tick, one_off.value), (20, 1_300.0));
+        assert_eq!(
+            one_off.recurring.map(|recurring| recurring.tick),
+            Some(30),
+            "not the 2.0 ms frame over the row"
+        );
+        // A log with no worst tick: its worst is the most of the round's frames its row read.
+        let mut untick = rounds;
+        for round in &mut untick.rounds {
+            for (_, entry) in &mut round.log.timed {
+                if let Entry::Read(timed) = entry {
+                    timed.worst_tick = None;
+                }
+            }
+        }
+        let one_off = tail(&untick).0.one_off.expect("a one-off");
+        assert_eq!((one_off.tick, one_off.value), (20, 1_300.0));
+        // The log read 1.5 ms where the trace's frame read 1.3: not this run's trace.
+        let mut stale = base();
+        for (key, entry) in &mut stale.rounds[0].log.timed {
+            if key.0 == "cpu"
+                && let Entry::Read(timed) = entry
+            {
+                timed.worst = 1_500.0;
+            }
+        }
+        let (line, _, _) = tail(&stale);
+        assert!(matches!(line.verdict, Verdict::Over(_)), "{line:?}");
+        assert_eq!(line.one_off, None);
+    }
+
+    /// A disturbed reading of a tail that recurs at its own tick names the tick's recurring reading (F6).
+    #[test]
+    fn a_disturbed_reading_of_a_tail_names_the_ticks_recurring_reading() {
+        let rounds = springs(
+            &|round, phase, tick| match (round, phase, tick) {
+                (1, "cpu", 20) => 1_300.0,
+                (_, _, 20) => 400.0,
+                _ => 200.0,
+            },
+            &|_, _, _| false,
+        );
+        let (_, out, _) = tail(&rounds);
+        assert!(
+            out.contains(
+                "one-off at tick 20 (r1); the tick's recurring reading 0.400 (r2), **over** its line by 0.150 |"
+            ),
+            "{out}"
+        );
+    }
+
+    /// The slower window bridges three frames that aren't slower, never four.
+    #[test]
+    fn the_slower_window_bridges_a_gap_of_three_frames() {
+        let window = |slow: [u64; 2]| {
+            let rounds = springs(
+                &|round, phase, tick| if (round, phase, tick) == (1, "cpu", 20) { 1_300.0 } else { 200.0 },
+                &move |round, phase, tick| round == 1 && phase == "cpu" && slow.contains(&tick),
+            );
+            let window = tail(&rounds).0.one_off.expect("a one-off").disturbance.expect("its phases").window;
+            (window.first_tick, window.last_tick, window.slower)
+        };
+        assert_eq!(window([20, 24]), (20, 24, 2));
+        assert_eq!(window([20, 25]), (20, 20, 1));
+    }
+
+    /// A tail every reading of its tick repeats is the engine's: over its line, and no label (M6 B10d).
+    #[test]
+    fn a_recurring_tail_is_not_a_one_off() {
+        let rounds = springs(&|_, _, tick| if tick == 30 { 400.0 } else { 200.0 }, &|_, _, _| false);
+        let (line, out, _) = tail(&rounds);
+        assert!(matches!(line.verdict, Verdict::Over(_)), "{line:?}");
+        assert_eq!(line.one_off, None);
+        assert!(out.contains("| 0.400 (r1) | **over** by 0.150 |"), "{out}");
+        // Read a little less elsewhere, within a third of it, it still recurs.
+        let near = springs(
+            &|round, phase, tick| match (round, phase, tick) {
+                (2, "cpu", 30) => 400.0,
+                (_, _, 30) => 280.0,
+                _ => 200.0,
+            },
+            &|_, _, _| false,
+        );
+        assert_eq!(tail(&near).0.one_off, None);
+    }
+
+    /// A one-off beside a tail that recurs over its line: the label names the tail, over by its own margin (M6
+    /// B10d).
+    #[test]
+    fn a_one_off_beside_a_recurring_tail_over_its_line_says_so() {
+        let rounds = springs(
+            &|round, phase, tick| match (round, phase, tick) {
+                (2, "cpu", 20) => 1_300.0,
+                (_, _, 30) => 400.0,
+                _ => 200.0,
+            },
+            &|_, _, _| false,
+        );
+        let (line, out, _) = tail(&rounds);
+        let one_off = line.one_off.as_ref().expect("a one-off");
+        assert_eq!((one_off.tick, one_off.round), (20, 2));
+        assert!(
+            out.contains(
+                "one-off at tick 20 (r2); the worst that recurs 0.400 at tick 30 (r1), **over** its line by 0.150 |"
+            ),
+            "{out}"
+        );
+        // With no slower main thread, the window is the frame alone.
+        let window = &one_off.disturbance.as_ref().expect("its phases").window;
+        assert_eq!((window.frames, window.slower), (1, 0));
+        // Without a trace, nothing can tell.
+        let mut untraced = rounds;
+        for round in &mut untraced.rounds {
+            round.trace = None;
+        }
+        assert_eq!(tail(&untraced).0.one_off, None);
     }
 
     /// A new row with only a proposal is held to 1.5 times it where its run says so, and to nothing elsewhere: 0.25

@@ -84,6 +84,21 @@ pub fn corners(corner: IVec2) -> [f32; 4] {
     [at(0, 0), at(1, 0), at(0, 1), at(1, 1)]
 }
 
+/// The slot rows a step of the window wrote, each `start..end`: none, every row (a first fill, or a step that brings
+/// in a column, which holds a slot in every row), or a band of rows, in two runs where it crosses the slots' wrap. A
+/// fixed size, so a step allocates nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Runs(pub(crate) [Option<std::ops::Range<u32>>; 2]);
+
+impl IntoIterator for Runs {
+    type Item = std::ops::Range<u32>;
+    type IntoIter = std::iter::Flatten<std::array::IntoIter<Option<std::ops::Range<u32>>, 2>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter().flatten()
+    }
+}
+
 /// The window about the camera (the [module docs](self)): which cells its slots hold and their words, as the buffer
 /// holds them once the queue's writes land.
 #[derive(Debug)]
@@ -114,9 +129,9 @@ impl LatticeWindow {
     }
 
     /// Takes the window to `first`, hashing the cells it brings in into their slots: every one at its first fill or
-    /// a move of a window or more, else the rows and columns it steps into. Returns the runs of slot rows whose words
-    /// changed, each `start..end`, and the cells hashed.
-    pub(crate) fn follow(&mut self, first: IVec2) -> (Vec<std::ops::Range<u32>>, u32) {
+    /// a move of a window or more, else only the rows and columns it steps into. Returns the slot rows whose words
+    /// changed and the cells hashed.
+    pub(crate) fn follow(&mut self, first: IVec2) -> (Runs, u32) {
         let side = WINDOW_CELLS as i32;
         let old = self.first.filter(|old| {
             let apart = (i64::from(first.x) - i64::from(old.x))
@@ -124,37 +139,46 @@ impl LatticeWindow {
                 .max((i64::from(first.y) - i64::from(old.y)).abs());
             apart < i64::from(side)
         });
-        if old == Some(first) {
-            return (Vec::new(), 0);
-        }
-        let mut dirty = [false; WINDOW_CELLS as usize];
+        self.first = Some(first);
+        let Some(old) = old else {
+            let hashed = self.fill(first.x..first.x + side, first.y..first.y + side);
+            return (Runs([Some(0..WINDOW_CELLS), None]), hashed);
+        };
+        // What it steps into either way, less than a window apart: the rows it brings in, across the whole window,
+        // then the columns it brings in, along the rows it keeps (never none).
+        let brought = |new: i32, old: i32| if new < old { new..old } else { old + side..new + side };
+        let (rows, columns) = (brought(first.y, old.y), brought(first.x, old.x));
+        let kept = first.y.max(old.y)..first.y.min(old.y) + side;
+        let hashed = self.fill(first.x..first.x + side, rows.clone()) + self.fill(columns.clone(), kept);
+        // A column holds a slot in every row; a band of rows may cross the slots' wrap.
+        let (start, len) = ((rows.start & (side - 1)) as u32, rows.len() as u32);
+        let runs = if !columns.is_empty() {
+            [Some(0..WINDOW_CELLS), None]
+        } else if len == 0 {
+            [None, None]
+        } else if start + len > WINDOW_CELLS {
+            [Some(start..WINDOW_CELLS), Some(0..start + len - WINDOW_CELLS)]
+        } else {
+            [Some(start..start + len), None]
+        };
+        (Runs(runs), hashed)
+    }
+
+    /// Hashes the cells `x` by `z` into their slots: the cells hashed.
+    fn fill(&mut self, x: std::ops::Range<i32>, z: std::ops::Range<i32>) -> u32 {
+        let mask = WINDOW_CELLS as i32 - 1;
         let mut hashed = 0;
-        for z in first.y..first.y + side {
-            let new_row = old.is_none_or(|old| z < old.y || z >= old.y + side);
-            for x in first.x..first.x + side {
-                if !new_row && old.is_some_and(|old| x >= old.x && x < old.x + side) {
-                    continue;
-                }
-                let slot = IVec2::new(x & (side - 1), z & (side - 1));
-                let at = (slot.y * side + slot.x) as usize * CELL_WORDS;
+        for z in z {
+            for x in x.clone() {
+                let at = ((z & mask) * (mask + 1) + (x & mask)) as usize * CELL_WORDS;
                 for (word, value) in self.words[at..at + CELL_WORDS].iter_mut().zip(corners(IVec2::new(x, z)))
                 {
                     *word = value.to_bits();
                 }
-                dirty[slot.y as usize] = true;
                 hashed += 1;
             }
         }
-        self.first = Some(first);
-        let mut runs: Vec<std::ops::Range<u32>> = Vec::new();
-        for (row, _) in dirty.iter().enumerate().filter(|(_, dirty)| **dirty) {
-            let row = row as u32;
-            match runs.last_mut() {
-                Some(run) if run.end == row => run.end = row + 1,
-                _ => runs.push(row..row + 1),
-            }
-        }
-        (runs, hashed)
+        hashed
     }
 
     /// The slots' words (see [`Self::follow`]).
@@ -220,10 +244,10 @@ mod tests {
         let start = IVec2::new(-70, 300);
         let (runs, hashed) = window.follow(start);
         assert_eq!(hashed, side * side, "a first fill hashes every cell");
-        assert_eq!(runs.as_slice(), std::slice::from_ref(&(0..side)), "every slot row, in one run");
+        assert_eq!(runs, Runs([Some(0..side), None]), "every slot row, in one run");
         assert_eq!(window.words(), expected(start));
         assert_eq!(window.header(9), [-70, 300, side as i32, 9]);
-        assert_eq!(window.follow(start), (Vec::new(), 0), "a window that holds hashes nothing");
+        assert_eq!(window.follow(start), (Runs::default(), 0), "a window that holds hashes nothing");
         // A column: a slot in every row; a row: one slot row; a diagonal both, less the corner they share twice.
         let mut first = start;
         for (step, hashes, rows) in [
@@ -237,7 +261,11 @@ mod tests {
             first += step;
             let (runs, hashed) = window.follow(first);
             assert_eq!(hashed, hashes, "by {step} to {first}");
-            assert_eq!(runs.iter().map(|run| run.end - run.start).sum::<u32>(), rows, "by {step} to {first}");
+            assert_eq!(
+                runs.into_iter().map(|run| run.end - run.start).sum::<u32>(),
+                rows,
+                "by {step} to {first}"
+            );
             assert_eq!(window.words(), expected(first), "by {step} to {first}");
         }
         // Rows across the slots' wrap: the window's first row moves from z = -2 (slot 126) to z = 1, bringing in
@@ -247,7 +275,7 @@ mod tests {
         wrap.follow(low);
         let (runs, hashed) = wrap.follow(low + IVec2::new(0, 3));
         assert_eq!(hashed, 3 * side);
-        assert_eq!(runs, vec![0..1, 126..128]);
+        assert_eq!(runs, Runs([Some(126..128), Some(0..1)]));
         assert_eq!(wrap.words(), expected(low + IVec2::new(0, 3)));
         // A move of a window or more hashes it all again.
         let far = first + IVec2::new(0, side as i32);

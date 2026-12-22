@@ -984,9 +984,8 @@ mod tests {
         "crates/sapphire_rhi/src/caps/gpu_tests.rs",
         // Runs a shader's own functions on values only the GPU sees: `#[cfg(test)]`, with no renderer.
         "crates/sapphire_render/src/shaders.rs",
-        // Runs `frame.wgsl`'s shelter filter, gathered and loaded, over maps of its own: `#[cfg(test)]`, with no
-        // renderer (M6 V5d).
-        "crates/sapphire_render/src/precipitation.rs",
+        // Runs `frame.wgsl`'s shelter filter, gathered and loaded, over maps of its own, with no renderer (M6 V5d).
+        "crates/sapphire_render/src/precipitation/gpu_tests.rs",
         // Draws the sky's shader into a target of its own, with no renderer.
         "crates/sapphire_render/src/sky/gpu_tests.rs",
         // Rasterises terrain's patches through its fetch to find cracks and read heights, with no renderer.

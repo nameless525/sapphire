@@ -242,7 +242,7 @@ mod tests {
             planar_reflection: crate::PlanarReflectionStats { bytes: 61_000, ..Default::default() },
             grass_trail: crate::GrassTrailStats {
                 bytes: 61_000,
-                press: crate::SnowPressStats { bytes: 67_000, ..Default::default() },
+                press: crate::SnowPressStats { bytes: 67_000, lattice_bytes: 2_000, ..Default::default() },
                 ..Default::default()
             },
             froxels: crate::FroxelStats { bytes: 61_000, ..Default::default() },
@@ -283,7 +283,7 @@ mod tests {
                 ("terrain_cpu_mib", 59_000),
                 ("planar_reflection_mib", 61_000),
                 ("grass_trail_mib", 61_000),
-                ("snow_press_mib", 67_000),
+                ("snow_press_mib", 67_000 + 2_000),
                 ("froxels_mib", 61_000),
                 ("shadows_mib", 71_000),
                 ("process_mib", 31_000),

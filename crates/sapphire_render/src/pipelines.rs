@@ -2428,6 +2428,56 @@ pub(crate) struct Pipelines {
     character_depth: Option<wgpu::RenderPipeline>,
 }
 
+/// A tier's cover as its pipelines take it (M6 V5, V8b, V5e), from its settings alone: whether it draws one, and the
+/// constants its covered surfaces (terrain's and the environment's) and its weathered foliage add.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CoverConstants {
+    /// The tier draws the weather's cover (`CoverSurfaceSettings::cover`): foliage's snow lies only then (M6 G4,
+    /// [`foliage::FoliageWeather::constant`]).
+    cover: bool,
+    /// The cover pipelines glint (`cover_surfaces::GLINTS_CONSTANT`): the tier's glints have a strength.
+    glints: bool,
+    /// The cover pipelines' trenches constant (M6 V8b, `SnowPressSettings::trench_constant`): none on a tier without
+    /// a press.
+    trenches: Option<(&'static str, f64)>,
+    /// The lattice window constant (M6 V5e, `CoverLattice::constant`): the covered surfaces and snowy foliage read
+    /// the patches' lattice from the window where the tier does; none where it hashes.
+    lattice: Option<(&'static str, f64)>,
+}
+
+impl CoverConstants {
+    fn of(cover: &CoverSurfaceSettings, press: &SnowPressSettings) -> Self {
+        Self {
+            cover: cover.cover,
+            glints: cover.glints(),
+            trenches: press.trench_constant(),
+            lattice: cover.lattice.constant(),
+        }
+    }
+
+    /// Adds a covered surface's constants to `constants`: the cover, its glints, its trenches and its lattice window,
+    /// each where the tier has it.
+    fn covered(&self, constants: &mut Vec<(&'static str, f64)>) {
+        constants.push((crate::cover_surfaces::COVER_CONSTANT, 1.0));
+        if self.glints {
+            constants.push((crate::cover_surfaces::GLINTS_CONSTANT, 1.0));
+        }
+        constants.extend(self.trenches);
+        constants.extend(self.lattice);
+    }
+
+    /// Adds foliage's weather to `constants` where it is `weathered` (M6 G4), under the tier's `weather`, and its
+    /// snow's lattice window where that snow lies and the tier reads the window (M6 V5e); a dry surface takes neither.
+    fn foliage(&self, weather: FoliageWeather, weathered: bool, constants: &mut Vec<(&'static str, f64)>) {
+        if weathered {
+            constants.push((foliage::override_constant::WEATHER, weather.constant(self.cover)));
+            if weather.snows(self.cover) {
+                constants.extend(self.lattice);
+            }
+        }
+    }
+}
+
 /// The weather an environment surface is built for (M5 L4, M6 V5): wet (`environment::WET_CONSTANT`), covered
 /// (`cover_surfaces::COVER_CONSTANT`), both or neither, which is the shader as it was before weather.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2756,22 +2806,12 @@ struct PipelineTarget {
     /// The weather the environment's surfaces are built for (M5 L4, `environment::WET_CONSTANT`; M6 V5,
     /// `cover_surfaces::COVER_CONSTANT`): neither, they are the shader as it was without weather.
     weather: SurfaceWeather,
-    /// The cover pipelines glint (M6 V5, `cover_surfaces::GLINTS_CONSTANT`): the tier's glints have a strength.
-    glints: bool,
-    /// The cover pipelines' trenches constant (M6 V8b, `SnowPressSettings::trench_constant`): none on a tier without
-    /// a press.
-    trenches: Option<(&'static str, f64)>,
-    /// The cover pipelines' lattice window constant (M6 V5e, `CoverLattice::constant`): the environment's, terrain's
-    /// and foliage's snowy pipelines read the patches' lattice from the window where the tier does; none where it
-    /// hashes.
-    lattice: Option<(&'static str, f64)>,
+    /// The tier's cover: whether it draws one, and what its covered surfaces and snowy foliage add (M6 V5, V8b, V5e).
+    cover: CoverConstants,
     /// The renderer traces reflections (M6 W10, `screen_reflections::traces`): the outline mask's target
     /// takes the reflection ask, which the plain scene prepass writes, and the environment's wet surfaces
     /// read the trace. Off, both are as they were without it.
     screen_reflections: bool,
-    /// The tier draws the weather's cover (M6 V5, `CoverSurfaceSettings::cover`): foliage's snow lies only then (M6
-    /// G4, [`foliage::FoliageWeather::constant`]).
-    cover: bool,
     /// The measurement switches' constants (M6 B6, `measure::CharacterSwitches::constants`), which the
     /// anime character family's main-pass pipelines take: none at the shipping default.
     character_switches: Vec<(&'static str, f64)>,
@@ -2812,7 +2852,7 @@ impl PipelineTarget {
     /// pipeline.
     fn surface_weather(&self, shading: Shading, weather: SurfaceWeather) -> SurfaceWeather {
         match shading {
-            Shading::Foliage => weather.for_foliage(self.foliage.weather, self.cover),
+            Shading::Foliage => weather.for_foliage(self.foliage.weather, self.cover.cover),
             _ => weather,
         }
     }
@@ -2820,7 +2860,7 @@ impl PipelineTarget {
     /// Whether foliage's surfaces draw weathered in the frame's weather (M6 G4,
     /// `foliage::override_constant::WEATHER`).
     fn foliage_weathered(&self) -> bool {
-        self.foliage.weather.takes(self.cover, self.weather.wet, self.weather.covered)
+        self.foliage.weather.takes(self.cover.cover, self.weather.wet, self.weather.covered)
     }
 
     /// The precision `program`, a mesh program, is built at (M6 P7): the anime character's in half where these
@@ -3205,7 +3245,7 @@ impl Pipelines {
         constants.extend(fog_volumes.iter().copied());
         constants.push((environment::SPECULAR_CONSTANT, target.environment.specular.constant()));
         constants.extend(ambient.iter().copied());
-        if target.glints {
+        if target.cover.glints {
             constants.push((crate::cover_surfaces::GLINTS_CONSTANT, 1.0));
         }
         constants.extend(ice.constants());
@@ -3301,13 +3341,7 @@ impl Pipelines {
     /// tier presses snow (M6 V8b) and its lattice window where the tier reads one (M6 V5e).
     fn covered_terrain(&self, constants: &[(&'static str, f64)]) -> Vec<(&'static str, f64)> {
         let mut covered = constants.to_vec();
-        covered.push((crate::cover_surfaces::COVER_CONSTANT, 1.0));
-        if self.target.glints {
-            covered.push((crate::cover_surfaces::GLINTS_CONSTANT, 1.0));
-        }
-        covered.extend(self.target.trenches);
-        // And the patches' lattice from the window, where the tier reads it (M6 V5e).
-        covered.extend(self.target.lattice);
+        self.target.cover.covered(&mut covered);
         covered
     }
 
@@ -3567,11 +3601,8 @@ impl Pipelines {
             ambient,
             equal_depth,
             weather: SurfaceWeather::default(),
-            glints: cover.glints(),
-            trenches: press.trench_constant(),
-            lattice: cover.lattice.constant(),
+            cover: CoverConstants::of(&cover, &press),
             screen_reflections,
-            cover: cover.cover,
             character_switches: character_switches.constants(),
             fog_volumes: Vec::new(),
             half_character,
@@ -4749,16 +4780,10 @@ fn build_surface(
                     constants.push((crate::screen_reflections::override_constant::READ, 1.0));
                 }
             }
-            // And out of a bare frame's (M6 V5): a frame with snow, sand or frost, and its glints on a tier with them.
+            // And out of a bare frame's (M6 V5): a frame with snow, sand or frost, and its glints on a tier with them,
+            // its trenches on a tier with a press (M6 V8b) and its lattice window where the tier reads it (M6 V5e).
             if target.weather.covered {
-                constants.push((crate::cover_surfaces::COVER_CONSTANT, 1.0));
-                if target.glints {
-                    constants.push((crate::cover_surfaces::GLINTS_CONSTANT, 1.0));
-                }
-                // And the trenches pressed in the snow, on a tier with a press (M6 V8b).
-                constants.extend(target.trenches);
-                // And the patches' lattice from the window, where the tier reads it (M6 V5e).
-                constants.extend(target.lattice);
+                target.cover.covered(&mut constants);
             }
             "environment"
         }
@@ -4815,13 +4840,7 @@ fn foliage_surface(
 ) -> (Option<&'static str>, Option<wgpu::Face>) {
     constants.extend(target.foliage.constants(&target.wind));
     // Left out of a bare dry frame's, which are the shader as it was before weather on foliage.
-    if weathered {
-        constants.push((foliage::override_constant::WEATHER, target.foliage.weather.constant(target.cover)));
-        // Its snow's patches read their lattice from the window where the tier does (M6 V5e).
-        if target.foliage.weather.snows(target.cover) {
-            constants.extend(target.lattice);
-        }
-    }
+    target.cover.foliage(target.foliage.weather, weathered, constants);
     // Foliage reads no reflection probes, and its module doesn't declare their constant.
     let probes = ambient::override_constant::REFLECTION_PROBES;
     constants.extend(target.ambient.iter().copied().filter(|&(name, _)| name != probes));
@@ -5088,7 +5107,7 @@ impl Pipelines {
     /// kept ([`Self::keep_weathers`]) does, so the field and the impostors build them beside their bare ones.
     pub(crate) fn foliage_weathers(&self) -> bool {
         let takes = |weather: SurfaceWeather| {
-            self.target.foliage.weather.takes(self.target.cover, weather.wet, weather.covered)
+            self.target.foliage.weather.takes(self.target.cover.cover, weather.wet, weather.covered)
         };
         takes(self.target.weather) || self.other_weather.reached(self.target.weather).any(takes)
     }
@@ -5906,6 +5925,50 @@ mod tests {
             }
             _ => (textures, buffers),
         })
+    }
+
+    /// The shipped pipelines read the cover patches' lattice from the window where their tier does (M6 V5e): on each
+    /// shipped tier, as shipped and hashing, terrain's and the environment's covered surfaces and weathered foliage
+    /// whose snow lies take `COVER_WINDOW` exactly when the tier draws the cover and reads the window, and dry foliage
+    /// never does. The window and the hash draw the same bytes, so no frame can tell a wiring that never reaches the
+    /// pipelines from one that does.
+    #[test]
+    fn the_cover_pipelines_read_the_window_where_the_tier_does() {
+        use crate::cover_surfaces::CoverLattice;
+        use crate::quality::{TierId, TierTable};
+        let window = (crate::cover_surfaces::lattice::CONSTANT, 1.0);
+        let tiers = TierTable::shipped();
+        let (mut read, mut snowy_read) = (0, 0);
+        for tier in TierId::ALL {
+            let shipped = tiers.get(tier).render_settings();
+            for lattice in [shipped.cover_surfaces.lattice, CoverLattice::Hash] {
+                let cover_surfaces = CoverSurfaceSettings { lattice, ..shipped.cover_surfaces };
+                let cover = CoverConstants::of(&cover_surfaces, &shipped.snow_press);
+                let reads = cover_surfaces.cover && lattice == CoverLattice::Window;
+                read += u32::from(reads);
+                let mut covered = Vec::new();
+                cover.covered(&mut covered);
+                // Built only on a tier that draws the cover.
+                if cover_surfaces.cover {
+                    assert_eq!(covered.contains(&window), reads, "{tier:?} {lattice:?}: covered {covered:?}");
+                }
+                let weather = shipped.foliage.weather;
+                let mut snowy = Vec::new();
+                cover.foliage(weather, true, &mut snowy);
+                let snows = weather.snows(cover_surfaces.cover);
+                assert_eq!(
+                    snowy.contains(&window),
+                    reads && snows,
+                    "{tier:?} {lattice:?}: weathered {snowy:?}"
+                );
+                snowy_read += u32::from(reads && snows);
+                let mut dry = Vec::new();
+                cover.foliage(weather, false, &mut dry);
+                assert!(dry.is_empty(), "{tier:?} {lattice:?}: dry foliage takes no weather");
+            }
+        }
+        assert_eq!(read, 4, "every shipped tier reads the window");
+        assert!(snowy_read > 0, "some tier's foliage lays snow");
     }
 
     /// The slots each mesh family's surfaces leave free (M5 L1), (sampled textures, storage

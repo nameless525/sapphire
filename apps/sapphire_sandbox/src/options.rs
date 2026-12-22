@@ -18,9 +18,9 @@ use sapphire_render::{
     FoliageSettings, FoliageWeather, GrassTrailSettings, HalfPrecision, HullShadow, IceSurfaceSettings,
     InsetSettings, LateFogVolumes, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir,
     MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, OceanSettings, PostVariants,
-    PrecipitationKinds, PrecipitationSettings, PressRefill, RainSurfaceSettings, RenderSettings, ResolveOutputs,
-    ShadowSettings, ShadowSwitches, SheetStreaks, ShelterRead, SkySettings, SnowPressSettings, Supersample,
-    TemporalUpscaler, Upscaler, WaterSettings, Weather, Wind,
+    PrecipitationKinds, PrecipitationSettings, PressRefill, RainSurfaceSettings, RenderSettings,
+    ResolveOutputs, ShadowSettings, ShadowSwitches, SheetStreaks, ShelterRead, SkySettings,
+    SnowPressSettings, Supersample, TemporalUpscaler, Upscaler, WaterSettings, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::ambience::AmbienceArm;

@@ -4353,7 +4353,11 @@ fn the_press_refilled_over_its_rectangle_is_the_whole_squares_bit_for_bit() {
          {empty} empty while the whole square refilled",
         texels[1], texels[0]
     );
-    assert!(texels[0] >= 90 * 512 * 512, "the whole square nearly every frame that ran: {}", texels[0]);
+    assert_eq!(
+        texels[0],
+        96 * 512 * 512,
+        "the whole square every frame: the eye moves a cell or more each one"
+    );
     assert!(texels[1] * 4 < texels[0], "{} texels against {}", texels[1], texels[0]);
     assert!(alone >= 6 && empty >= 3, "{alone} refilling held trenches alone, {empty} empty");
 }

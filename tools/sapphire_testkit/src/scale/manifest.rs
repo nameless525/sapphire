@@ -2024,7 +2024,9 @@ mod tests {
         let probes = ScaleBench::parse(PROBES).unwrap();
         let probe = probes.run("snow-press").unwrap();
         assert_eq!(probe.tiers, ["desktop-high", "mobile-high"]);
-        let seen: Vec<(&str, Option<&str>, [u64; 2], SeenAt, bool)> = (probe.seen.iter())
+        // Row, arm, the least on Desktop-High and on Mobile-High, where it's read, and whether it's counted.
+        type Seen<'a> = (&'a str, Option<&'a str>, [u64; 2], SeenAt, bool);
+        let seen: Vec<Seen<'_>> = (probe.seen.iter())
             .map(|seen| {
                 let least = [seen.least_on("desktop-high"), seen.least_on("mobile-high")];
                 (seen.row.as_str(), seen.arm.as_deref(), least, seen.at, seen.counted)

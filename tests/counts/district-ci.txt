@@ -2102,7 +2102,7 @@ exit-desktop-high-day | snow press bodies | p50 1 p95 1 worst 1 total 1000
 exit-desktop-high-day | snow press bytes | p50 524800 p95 524800 worst 524800 total 524800000
 exit-desktop-high-day | snow press refills | p50 1 p95 1 worst 1 total 1000
 exit-desktop-high-day | snow press starts | not exercised
-exit-desktop-high-day | snow press texels | p50 262144 p95 262144 worst 262144 total 262144000
+exit-desktop-high-day | snow press texels | p50 7380 p95 118720 worst 122150 total 24835244
 exit-desktop-high-day | snow trenches in view | p50 1 p95 1 worst 2 total 625
 exit-desktop-high-day | spot draws | not exercised
 exit-desktop-high-day | spot load bytes | not exercised

@@ -58,8 +58,9 @@
 //! `STREAK_COLUMNS`, 12 KiB, a uniform at binding 13 the draw selects by a dynamic offset a kind), written once as the
 //! draw is made: a pixel reads its column's pair in place of the four hashes, integers the CPU hashes alike, and makes
 //! them draws as it made the hash's, so its bits are the hash's (a table of the draws themselves moved Metal's
-//! streaks by an ulp). It hashes past the table (a fourth sheet and on, which no tier draws, or a column past its
-//! stride). [`PrecipitationSettings::sheet_streaks`] picks it through the pipeline constant
+//! streaks by an ulp). It hashes past the table (a fourth sheet and on, which no tier draws, as the test
+//! `a_kinds_streak_table_holds_its_columns_draws_as_the_shader_reads_them` holds the tiers' most at `STREAK_SHEETS`,
+//! or a column past its stride). [`PrecipitationSettings::sheet_streaks`] picks it through the pipeline constant
 //! `PRECIPITATION_SHEET_TABLE`, every tier's; [`SheetStreaks::Hash`] (the probes' arm, `--sheet-streaks hash`) hashes
 //! as before.
 //!

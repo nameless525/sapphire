@@ -598,13 +598,12 @@ mod tests {
                 assert!(manifests.iter().flat_map(|m| &m.runs).any(|r| &r.name == run), "{fallback:?}");
             }
         }
-        // `nature-walk` has no figure here on Desktop-High, so a nature probe takes `nature-fight`'s, marked.
+        // `nature-walk` has its own figure on every tier since B0's rounds 6 to 8 (2026-12-20 and 12-22; its first
+        // four locked here), so a nature probe borrows it rather than falling back to `nature-fight`'s.
         let rain =
             reference.factor(key("nature-rain", "desktop-high", "gpu frame", Percentile::P95)).unwrap();
-        assert!(
-            matches!(rain.how, How::Fallback { from: "nature-fight", instead_of: "nature-walk", .. }),
-            "{rain:?}"
-        );
+        let lent = How::Borrowed { from: "nature-walk", tier: None, how: Box::new(How::Own) };
+        assert_eq!((&rain.how, rain.macbook, rain.studio), (&lent, 11.0736, Some(3.1221)), "{rain:?}");
         // M6 B10b: every day probe's arm on the desktops has its CPU frame, and the overlapped fight its rows on
         // every tier, so no budgeted row of theirs reads "no factor".
         let arm = |run, arm, tier, row, at| {

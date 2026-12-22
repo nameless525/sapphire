@@ -98,6 +98,10 @@
 //!   tiers). `whole` draws its map again on the frame it takes the fit, as before; `split` draws it over two frames
 //!   into a second map while receivers read the old one; `balanced` splits the foliage field's and terrain's casters
 //!   between the halves too. The `cascade-refit` and `cascade-refit-balanced` probes' arms.
+//! - `--caster-cull fit|view`: what the cascades drawn fresh cull their casters to (M6 S1g,
+//!   `ShadowSettings::caster_cull`), as the tier says by default (`view` on every tier). `fit` culls by their fits
+//!   alone, as before; `view` to the receivers the view can see, every texel a receiver reads written alike. The
+//!   `caster-cull` probes' arms.
 //! - `--deck-shadow hashed|baked|table`: how the receivers read the storm deck's body under its shadow (M6 Y4b,
 //!   `ShadowSettings::deck`), as the tier says by default (`table` on every tier that casts it, since M6 Y4c):
 //!   `hashed` hashes its eight lattice points a pixel, `table` reads their values from a table in the shadow uniforms

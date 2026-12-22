@@ -42,6 +42,7 @@ mod clouds;
 mod kept;
 mod refit;
 mod spots;
+mod view_culled;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Square targets this many pixels a side.

@@ -157,7 +157,12 @@ fn swaying_plant(harness: &mut Harness) -> MeshHandle {
 /// field of swaying plants that cast along the street out into the far cascades: twelve chunks of eight plants each,
 /// scaled 2, so a refit's halves have chunks to share.
 fn nature(refit: CascadeRefit) -> Harness {
-    let mut harness = Harness::new(refitting(refit));
+    nature_in(refitting(refit))
+}
+
+/// [`nature`] drawn with `settings` (M6 S1g's walk takes it too).
+pub(super) fn nature_in(settings: RenderSettings) -> Harness {
+    let mut harness = Harness::new(settings);
     harness.renderer.set_terrain(Some(crate::terrain::terrain())).expect("terrain");
     for index in 0..18 {
         let size = Vec3::new(1.0, 2.0 + (index % 4) as f32, 1.0);

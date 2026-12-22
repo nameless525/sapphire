@@ -5240,6 +5240,98 @@
                 settles: ["S1f"],
                 seen: [(row: "refit second half triangles", arm: Some("balanced"), least: 1, at: Worst)],
             ),
+            // S1g: the fresh cascades' casters culled to the receivers in view (`view`, every tier's), against culled by
+            // their fits alone (`fit`, as before), Desktop-High, on the forest walked into (S1b's `cascade-refit-forest`
+            // by its arguments), the nature walk and its storm (S1b's, the batch's `nature-rain` storm arm at dusk) and
+            // the clearing's fight (`nature-fight` by its exact arguments). Every texel a receiver reads is the same in
+            // both, so the arms differ only in what the fresh cascades draw: `cascade 0 draws`, `cascade 1 draws`,
+            // `shadow triangles`, `field caster chunks` and `field plants cast as cards` say by how much. The done when
+            // (the orchestrator's kill line) reads `gpu frame` at p95, `view` less `fit`, beyond the spread on two rounds
+            // on the forest walk and the nature walk, `gpu shadows` beside it; none, and the tiers go back to `fit`.
+            (
+                name: "caster-cull-forest",
+                about: "the forest walked into with the fresh cascades' casters culled to the receivers in view, against by their fits",
+                args: [
+                    "--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off", "--zone-walk",
+                    "forest",
+                ],
+                tiers: ["desktop-high"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "fit", args: ["--caster-cull", "fit"]),
+                    (name: "view", args: ["--caster-cull", "view"]),
+                ],
+                rows: [
+                    "gpu shadows", "gpu frame", "cascade 0 draws", "cascade 1 draws", "shadow triangles",
+                    "field caster chunks", "field plants cast as cards",
+                ],
+                settles: ["S1g"],
+                seen: [(row: "cascade 0 draws", arm: Some("view"), least: 1, at: Worst)],
+            ),
+            (
+                name: "caster-cull-walk",
+                about: "the nature walk with the fresh cascades' casters culled to the receivers in view, against by their fits",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "fit", args: ["--caster-cull", "fit"]),
+                    (name: "view", args: ["--caster-cull", "view"]),
+                ],
+                rows: [
+                    "gpu shadows", "gpu frame", "cascade 0 draws", "cascade 1 draws", "shadow triangles",
+                    "field caster chunks", "field plants cast as cards",
+                ],
+                settles: ["S1g"],
+                seen: [(row: "cascade 0 draws", arm: Some("view"), least: 1, at: Worst)],
+            ),
+            (
+                name: "caster-cull-storm",
+                about: "the nature walk's first half in the storm with the fresh cascades' casters culled to the receivers in view, against by their fits",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "storm",
+                ],
+                tiers: ["desktop-high"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "fit", args: ["--caster-cull", "fit"]),
+                    (name: "view", args: ["--caster-cull", "view"]),
+                ],
+                rows: [
+                    "gpu shadows", "gpu frame", "cascade 0 draws", "cascade 1 draws", "shadow triangles",
+                    "field caster chunks", "field plants cast as cards",
+                ],
+                settles: ["S1g"],
+                seen: [(row: "cascade 0 draws", arm: Some("view"), least: 1, at: Worst)],
+            ),
+            (
+                name: "caster-cull-fight",
+                about: "the clearing's encounter at dusk with the fresh cascades' casters culled to the receivers in view, against by their fits",
+                args: [
+                    "--arena", "--replay", "{replays}/nature-encounter.sreplay", "--party", "--time-of-day", "19.75",
+                    "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high"],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "fit", args: ["--caster-cull", "fit"]),
+                    (name: "view", args: ["--caster-cull", "view"]),
+                ],
+                rows: [
+                    "gpu shadows", "gpu frame", "cascade 0 draws", "cascade 1 draws", "shadow triangles",
+                    "field caster chunks", "field plants cast as cards",
+                ],
+                settles: ["S1g"],
+                seen: [(row: "cascade 0 draws", arm: Some("view"), least: 1, at: Worst)],
+            ),
             // W4b: the sky's light every other frame on Desktop-High (`--sky-interval 1|2`, any build: the sky cube's
             // face every `cube_interval` frames, `tiers.ron`'s `sky`), a look trade of a frame's lag in the sky's
             // light, taken (2) once this read -0.04 ms (W4b). Each face drawn is followed by the ambient pass's

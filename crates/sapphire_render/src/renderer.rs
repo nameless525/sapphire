@@ -2406,6 +2406,14 @@ impl Renderer {
         cascades.into_iter().map(|(cascade, depth)| (fit(&cascade), depth)).collect()
     }
 
+    /// The light space the last frame's shadow cascades were fitted in (M6 S1g): its x, y and z axes, z toward the
+    /// light, as their receivers take a world position into it. For tests that find the texels a view's receivers
+    /// read.
+    #[doc(hidden)]
+    pub fn shadow_light_space(&self) -> [[f32; 3]; 3] {
+        self.shadows.light_axes()
+    }
+
     /// Starts grass's interaction buffer over from the next frame (M6 V8a): the trail and deep snow's press at
     /// rest, every body read as standing. A zone's change calls it, whatever foliage the zones hold, so no zone
     /// shows the last one's lanes or trenches; setting a field's kinds ([`Self::set_field_kinds`]) does too.
@@ -4407,7 +4415,9 @@ impl Renderer {
         let object_lights = self.settings.terrain_object_lights();
         let (lights, gpu) = (&mut self.lights, (&self.device, &self.queue));
         let mut lists_replaced = false;
-        self.stats.terrain = terrain.prepare(gpu, (eye, &frustum), &casts, |frame| {
+        // The fresh cascades culled to the receivers in view cull terrain's patches by them too (M6 S1g).
+        let regions = self.shadows.caster_regions();
+        self.stats.terrain = terrain.prepare(gpu, (eye, &frustum), (&casts, &regions), |frame| {
             if object_lights {
                 lists_replaced = lights.place_terrain(gpu, frame.main_quarters());
             }
@@ -7427,6 +7437,7 @@ impl Renderer {
             air: &air,
             push,
             cascades: self.shadows.drawn_fits(),
+            regions: self.shadows.caster_regions(),
             refit: self.shadows.balanced_halves(),
             kept: self.shadows.kept_fits(),
             cascade_starts: self.shadows.slice_starts(),

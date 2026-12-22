@@ -912,7 +912,7 @@ fn a_cascade_casts_its_own_patches_after_the_main_views_from_the_same_eye() {
         sapphire_math::Frustum::from_view_proj(&(projection * view))
     };
     let (near, far) = (cascade(Vec3::ZERO), cascade(Vec3::new(5000.0, 0.0, 0.0)));
-    frame.prepare_casts(&[(0, near, 0), (1, near, 2), (2, far, 0)]);
+    frame.prepare_casts(&[(0, near, 0), (1, near, 2), (2, far, 0)], &[None; crate::shadows::MAX_CASCADES]);
     assert_eq!(frame.stats().patches, main_patches, "the main view's counts stand");
     assert_eq!(frame.cast_range(0).map(|split| split.plain.start), Some(main), "after the main view's");
     let (fine, coarse) = (frame.cast_range(0).expect("cast"), frame.cast_range(1).expect("cast"));
@@ -959,37 +959,37 @@ fn a_balanced_refits_halves_share_a_cascades_quarters() {
     // A whole draw at the first half's eye.
     let mut whole = fresh();
     whole.prepare(eye, None);
-    whole.prepare_casts(&[(1, cascade, 0)]);
+    whole.prepare_casts(&[(1, cascade, 0)], &[None; crate::shadows::MAX_CASCADES]);
     let all = quarters(&whole, 1);
     assert!(all.len() > 8, "{} quarters", all.len());
 
     let mut halves = fresh();
     halves.halves = BalancedHalves { first: Some((1, fit, 7)), second: None };
     halves.prepare(eye, None);
-    halves.prepare_casts(&[(1, cascade, 0)]);
+    halves.prepare_casts(&[(1, cascade, 0)], &[None; crate::shadows::MAX_CASCADES]);
     let first = quarters(&halves, 1);
     assert_eq!(first.len(), all.len().div_ceil(2), "the first half of them by count");
     assert_eq!(first[..], all[..first.len()]);
     // The second half, the eye moved: the rest as chosen at the first half, drawn through its uniforms.
     halves.halves = BalancedHalves { first: None, second: Some((1, 7)) };
     halves.prepare(moved, None);
-    halves.prepare_casts(&[(1, cascade, 0)]);
+    halves.prepare_casts(&[(1, cascade, 0)], &[None; crate::shadows::MAX_CASCADES]);
     let second = quarters(&halves, 1);
     assert_eq!([first, second].concat(), all, "each quarter once, as the whole draw chose it");
     // Drawn whole at the moved eye, the quarters differ: the second half's are its first half's.
     let mut now = fresh();
     now.prepare(moved, None);
-    now.prepare_casts(&[(1, cascade, 0)]);
+    now.prepare_casts(&[(1, cascade, 0)], &[None; crate::shadows::MAX_CASCADES]);
     assert_ne!(quarters(&now, 1), all);
 
     // A second half under another serial casts its cascade whole, as chosen now.
     let mut stray = fresh();
     stray.halves = BalancedHalves { first: Some((1, fit, 7)), second: None };
     stray.prepare(eye, None);
-    stray.prepare_casts(&[(1, cascade, 0)]);
+    stray.prepare_casts(&[(1, cascade, 0)], &[None; crate::shadows::MAX_CASCADES]);
     stray.halves = BalancedHalves { first: None, second: Some((1, 8)) };
     stray.prepare(moved, None);
-    stray.prepare_casts(&[(1, cascade, 0)]);
+    stray.prepare_casts(&[(1, cascade, 0)], &[None; crate::shadows::MAX_CASCADES]);
     assert_eq!(quarters(&stray, 1), quarters(&now, 1));
 }
 

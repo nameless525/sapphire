@@ -7,6 +7,7 @@
 use glam::Vec3;
 
 use super::fit::{self, CascadeFit, Frustum, LightSpace, Slope};
+use super::region::{CasterRegion, KEEP_SLACK, READ_TEXELS, ReceiverRegion};
 use super::spots::{self, ChosenSpot, Signature, SpotTile};
 use super::{
     ATLAS_COLUMNS, CascadeCache, GpuCapsule, GpuCascade, GpuCharacterMap, GpuSpotShadow, HOLD_SHARE,
@@ -14,7 +15,7 @@ use super::{
     ShadowSettings, ShadowStats, ShadowUniforms,
 };
 use crate::bounds::{Sphere, max_stretch};
-use crate::characters::{CharacterTable, GpuReceived, RECEIVED_CAPSULE};
+use crate::characters::{CharacterTable, GpuReceived, HEAD_PROBE_RADIUS, RECEIVED_CAPSULE};
 use crate::levels::{self, LevelSettings};
 use crate::mesh_pool::{MeshRecord, MeshStreams};
 use crate::pipelines::SurfaceVariant;
@@ -61,6 +62,11 @@ pub(crate) struct SlotCaster {
     /// [`Self::left_out`] reports a cached cascade's volume as what left it out
     /// ([`Verdict::Frustum`]).
     pub held: u8,
+    /// Bit `i`: cascade `i` is drawn fresh and would draw the instance by its fit, distance and size, but the
+    /// receivers in view left it out (M6 S1g, [`CasterCulling::View`](super::CasterCulling::View)): a cascade such
+    /// an instance alone casts into is still drawn, empty, as the fit's cull draws it, so the receivers read its new
+    /// fit as they would.
+    pub culled: u8,
     /// Past the tier's distance (`view_cull`): no cascade draws it.
     pub far: bool,
     /// Swapped for its zone cell's proxy, or a proxy out for its cell's instances (M6 J7b,
@@ -374,6 +380,17 @@ pub(crate) struct ShadowPlan {
     split_meshes: Vec<(u64, Place)>,
     /// A first half's scratch: the cascade's casters, in the order its halves take them (M6 S1b).
     split_order: Vec<SplitCaster>,
+    /// The receivers in view this frame (M6 S1g, [`ShadowSettings::culls_to_view`]): what the cascades drawn fresh
+    /// cull their casters to, where `regioned`.
+    region: ReceiverRegion,
+    /// The frame culls the fresh cascades' casters to `region` (M6 S1g).
+    regioned: bool,
+    /// The cascades drawn fresh this frame, the first so many (M6 S1g).
+    fresh: usize,
+    /// Per cascade: the region its map's casters were culled to when it was last drawn (M6 S1g), where bit `i` of
+    /// `culled` is set; a map drawn by its fit alone holds every caster any region needs.
+    culled_to: [ReceiverRegion; MAX_CASCADES],
+    culled: u8,
     /// Per cascade: where its slice of the view begins this frame, in metres from the eye along it (M6 line 51),
     /// what the foliage field chooses a cascade's canopy proxies by.
     pub starts: [f32; MAX_CASCADES],
@@ -504,16 +521,25 @@ impl ShadowPlan {
         } else {
             self.plan_cascades(settings, camera, light);
         }
+        self.fresh = (settings.cascades - settings.cached_cascades.min(settings.cascades)) as usize;
+        // The receivers in view (M6 S1g): the main view's own camera, never a scale view's cull pose, which fits and
+        // culls where the passes don't draw from; and no inset, whose instances read the maps far from the view.
+        let reach = settings.distance as f32;
+        self.regioned = settings.culls_to_view()
+            && cull.pose.is_none()
+            && packet.insets.is_empty()
+            && self.region.of_view(&view.camera, reach, &light);
         let (field, terrain) = (cull.field, cull.terrain);
         self.classify(characters, slots, (meshes, wind_margin), settings, camera, light, cull, capsules);
         if keeps {
-            self.choose_kept_cascades(settings, slots, field, held);
+            self.choose_kept_cascades(settings, slots, field, held, field.placed || terrain);
         }
         self.receive(settings, light);
         self.skip_empty(list, field.placed || terrain);
         if keeps {
             self.settle_kept_cascades(slots);
         }
+        self.record_culled();
         self.split_casters(slots, meshes);
         self.mark_read_changed(slots.len(), false);
         self.uniforms = self.pack(settings, camera, light, characters.count, atlas);
@@ -891,6 +917,38 @@ impl ShadowPlan {
         if self.first_half_mask() & (1 << index) != 0 { self.cached[index] } else { self.fit(index) }
     }
 
+    /// How far past a receiver a lookup of a cascade under `fit` reads, in metres, with the slack a kept map is held
+    /// to (M6 S1g).
+    fn region_margin(fit: &CascadeFit) -> f32 {
+        READ_TEXELS * fit.texel() + KEEP_SLACK
+    }
+
+    /// Cascade `index`'s test of its casters by the receivers in view, where it culls to them this frame (M6 S1g): a
+    /// fresh cascade drawn this frame, which the foliage field and terrain cull their casters into by it too.
+    pub(crate) fn caster_region(&self, index: usize) -> Option<CasterRegion<'_>> {
+        let fit = self.drawn.get(index).copied().flatten()?;
+        (self.regioned && index < self.fresh)
+            .then(|| CasterRegion { region: &self.region, margin: Self::region_margin(&fit) })
+    }
+
+    /// Remembers the region each cascade drawn this frame culled its casters to (M6 S1g), or that it culled by its
+    /// fit alone. A lost frame's cascades are fitted and drawn again with the next, which remembers anew.
+    fn record_culled(&mut self) {
+        let drawn = self.drawn_mask() & !self.first_half_mask();
+        for index in 0..MAX_CASCADES {
+            let bit = 1 << index;
+            if drawn & bit == 0 {
+                continue;
+            }
+            if self.regioned && index < self.fresh {
+                self.culled_to[index].clone_from(&self.region);
+                self.culled |= bit;
+            } else {
+                self.culled &= !bit;
+            }
+        }
+    }
+
     /// The half of each refit drawn this frame takes its share of the casters (M6 S1b): a first half the casters of
     /// its first meshes, then of the mesh that crosses the line, whose triangles at their levels make up half its
     /// whole, remembered per slot; a second half those the first didn't draw. Each leaves the rest out of its list, so
@@ -1012,6 +1070,7 @@ impl ShadowPlan {
         slots: &InstanceSlots,
         field: FieldCasters,
         held: HeldCasts,
+        unslotted: bool,
     ) {
         let cascades = settings.cascades as usize;
         let fresh = cascades - settings.cached_cascades as usize;
@@ -1053,6 +1112,17 @@ impl ShadowPlan {
             changed |= differs | moved;
         }
         self.check_refits(slots, held);
+        // A fresh map culled to the receivers in view (M6 S1g) lacks the field's chunks and terrain's patches no
+        // receiver read then, which hold no slot to tell by: it holds what this frame's receivers need only while
+        // they lie within the region it was culled to.
+        if unslotted {
+            for index in 0..fresh.min(cascades) {
+                let kept = &self.culled_to[index];
+                if self.culled & (1 << index) != 0 && !(self.regioned && self.region.within(kept)) {
+                    changed |= 1 << index;
+                }
+            }
+        }
         self.redrawn = 0;
         for index in 0..cascades {
             self.stale[index] |= changed & (1 << index) != 0;
@@ -1215,6 +1285,27 @@ impl ShadowPlan {
             };
             uncast += u32::from(group.cast == Cast::Nothing);
         }
+        // The other readers of the cascades (M6 S1g): each character whole, as the planar reflection mirrors it
+        // whatever of it the frame shows, and each head the face pass samples around.
+        if self.regioned {
+            let (eye, reach) = (camera.position, settings.distance as f32);
+            for group in &self.groups {
+                let sphere = Sphere { radius: group.sphere.radius + HEAD_PROBE_RADIUS, ..group.sphere };
+                self.region.add_reader(&sphere, eye, reach);
+            }
+            for &slot in characters.listed {
+                if let Some(sphere) = slots.world_bounds(slot, meshes) {
+                    self.region.add_reader(&sphere, eye, reach);
+                }
+            }
+            for head in characters.heads() {
+                self.region.add_reader(&head, eye, reach);
+            }
+        }
+        let margins: [f32; MAX_CASCADES] = std::array::from_fn(|index| {
+            let fresh = self.regioned && index < self.fresh;
+            self.fits[index].filter(|_| fresh).map_or(f32::INFINITY, |fit| Self::region_margin(&fit))
+        });
         // Characters into their maps; environment casters into the cascades drawn that they can
         // cast into, unless they're past the tier's distance or too small in its texels; both into
         // the tiles of the spots whose views they reach (M5 L16), each tile's signature folding
@@ -1304,8 +1395,14 @@ impl ShadowPlan {
                         if !sphere.is_none_or(|sphere| fit.holds(&sphere)) {
                             continue;
                         }
+                        // A fresh cascade culling to the receivers in view leaves out what meets none (M6 S1g), after
+                        // the size's hysteresis below has taken the instance as the fit's cull would.
+                        let seen = margins[index].is_infinite()
+                            || sphere.is_none_or(|sphere| self.region.meets(&sphere, margins[index]));
                         let bit = 1 << index;
-                        caster.held |= bit;
+                        if seen {
+                            caster.held |= bit;
+                        }
                         // Its size in the cascade's texels, which are 2 × radius / resolution
                         // across; one culled by size comes back at SIZE_RETURN times the least.
                         let below = sized
@@ -1315,7 +1412,9 @@ impl ShadowPlan {
                                 texels < limit
                             });
                         *small = if below { *small | bit } else { *small & !bit };
-                        if !caster.far && !caster.swapped && !below {
+                        if !caster.far && !caster.swapped && !below && !seen {
+                            caster.culled |= bit;
+                        } else if !caster.far && !caster.swapped && !below {
                             caster.cascades |= bit;
                             if let Some(errors) = errors {
                                 caster.levels[index] =
@@ -1476,7 +1575,8 @@ impl ShadowPlan {
         let mut cast = if unslotted { u8::MAX } else { 0 };
 
         let mut include = |slot: u32| {
-            cast |= self.casters.get(slot as usize).map_or(0, |caster| caster.cascades);
+            // What the receivers in view left out of a cascade (M6 S1g) holds it, as the fit's cull would.
+            cast |= self.casters.get(slot as usize).map_or(0, |caster| caster.cascades | caster.culled);
         };
         for variant in SurfaceVariant::DEPTH_WRITING {
             for commands in &list.commands {
@@ -1813,6 +1913,7 @@ mod tests {
         deck: super::super::DeckShadow::Hashed,
         classify: false,
         refit: CascadeRefit::Whole,
+        caster_cull: super::super::CasterCulling::Fit,
     };
 
     /// A static unit cube (mesh 0), a deformable one (mesh 1), and two more static ones (meshes 2 and 3).
@@ -2563,6 +2664,105 @@ mod tests {
         }
         assert_eq!(drawn, far, "{after:?}");
         assert_eq!(after[1..], [0; 3]);
+    }
+
+    /// M6 S1g: the fresh cascades cull their casters to the receivers in view and the held ones by their fits. A
+    /// caster in view keeps every cascade its fit gives it; casters round the eye, behind it and beside the view, lose
+    /// fresh ones; no cascade gains one; and a frame with an inset culls by the fits alone.
+    #[test]
+    fn fresh_cascades_cull_casters_to_the_receivers_in_view() {
+        let view = ShadowSettings { caster_cull: super::super::CasterCulling::View, ..KEPT };
+        // The camera stands at (0, 1.5, 4) looking down -z: cubes in a ring round it at 3 and 8 m, and one ahead.
+        let mut instances: Vec<MeshInstance> = (0..16)
+            .map(|index| {
+                let angle = index as f32 * std::f32::consts::TAU / 16.0;
+                let radius = if index % 2 == 0 { 3.0 } else { 8.0 };
+                instance(index + 1, 0, Vec3::new(radius * angle.sin(), 0.0, 4.0 - radius * angle.cos()))
+            })
+            .collect();
+        instances.push(instance(100, 0, Vec3::new(0.0, 0.0, -1.0)));
+        let fresh = (1u8 << (KEPT.cascades - KEPT.cached_cascades)) - 1;
+        let plan_with = |settings: &ShadowSettings, packet: &FramePacket| {
+            let (mut plan, mut slots) = (ShadowPlan::default(), slots(&instances));
+            update(&mut plan, settings, packet, &mut slots);
+            plan
+        };
+        let packet = packet(Vec::new());
+        let (by_fit, by_view) = (plan_with(&KEPT, &packet), plan_with(&view, &packet));
+        assert!(by_view.regioned && !by_fit.regioned);
+        let mut culled = 0;
+        for (slot, (fit, view)) in by_fit.casters.iter().zip(&by_view.casters).enumerate() {
+            assert_eq!(
+                fit.cascades & !fresh,
+                view.cascades & !fresh,
+                "slot {slot}: the held cascades by their fits"
+            );
+            assert_eq!(view.cascades & !fit.cascades, 0, "slot {slot}: none gained");
+            culled += (fit.cascades & !view.cascades).count_ones();
+        }
+        let ahead = instances.len() - 1;
+        assert_ne!(by_fit.casters[ahead].cascades & fresh, 0, "the cube ahead is in a fresh cascade");
+        assert_eq!(by_view.casters[ahead].cascades, by_fit.casters[ahead].cascades, "in view, kept");
+        assert!(culled >= 4, "{culled} fresh cascades' casters culled");
+        assert!(
+            by_view.caster_region(0).is_some() && by_view.caster_region(3).is_none(),
+            "the field's and terrain's"
+        );
+        // An inset reads the maps where its instances stand, far from the view: the frame culls by the fits.
+        let mut inset = packet.clone();
+        inset.insets.push(crate::InsetView {
+            inset: 0,
+            camera: packet.views[0].camera,
+            size: (64, 64),
+            instances: crate::PacketRange::default(),
+            exposure: 1.0,
+            ambient: crate::AmbientLight::default(),
+            backdrop: Vec3::ZERO,
+            soft_backdrop: 0.0,
+            cutin: None,
+        });
+        let by_inset = plan_with(&view, &inset);
+        assert!(!by_inset.regioned && by_inset.caster_region(0).is_none());
+        assert_eq!(by_inset.casters, by_fit.casters);
+    }
+
+    /// M6 S1g: a fresh map culled to the receivers in view holds what a later frame needs of the casters with no slot
+    /// (terrain's patches here) only while that frame's region lies within its own: a character coming behind the
+    /// eye, a reader of the maps, leaves it stale where culling by the fits leaves it as it was.
+    #[test]
+    fn a_kept_map_culled_to_the_view_is_drawn_again_once_a_reader_comes_outside_its_region() {
+        let view = ShadowSettings { caster_cull: super::super::CasterCulling::View, ..KEPT };
+        let fresh = (1u8 << (KEPT.cascades - KEPT.cached_cascades)) - 1;
+        let terrain = CasterCull { terrain: true, ..CasterCull::NONE };
+        let behind = Vec3::new(0.0, 0.8, 9.0);
+        let body = CharacterBody::capsule(behind - 0.55 * Vec3::Y, behind + 0.55 * Vec3::Y, 0.25);
+        for (settings, redrawn) in [(KEPT, 0), (view, fresh)] {
+            let (mut plan, mut slots) = (ShadowPlan::default(), near_and_far());
+            let quiet = packet(Vec::new());
+            for frame in 0..3 {
+                update_culled(&mut plan, &settings, &quiet, &mut slots, (MAX_CAPSULES, 0.0), terrain);
+                slots.settle_drawn();
+                slots.apply(&InstanceDeltas::default());
+                if frame > 0 {
+                    assert_eq!(
+                        plan.drawn_mask() & fresh,
+                        0,
+                        "{:?}, frame {frame}: kept",
+                        settings.caster_cull
+                    );
+                }
+            }
+            let with = packet(vec![character(7, body)]);
+            slots.apply(&InstanceDeltas {
+                changed: vec![instance(7, 0, behind)],
+                ..InstanceDeltas::default()
+            });
+            update_culled(&mut plan, &settings, &with, &mut slots, (MAX_CAPSULES, 0.0), terrain);
+            assert_eq!(plan.drawn_mask() & fresh, redrawn, "{:?}: the reader behind", settings.caster_cull);
+            if settings.caster_cull == super::super::CasterCulling::View {
+                assert!(plan.region.readers() > 0, "the character behind the eye");
+            }
+        }
     }
 
     /// M6 W28c: the cascades the foliage field names for a chunk's change of level are drawn again, each once, a

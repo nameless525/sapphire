@@ -19,6 +19,7 @@ use sapphire_rhi::wgpu;
 
 use crate::counts::PassCounts;
 use crate::shadows::BalancedHalves;
+use crate::shadows::region::CasterRegions;
 
 use super::{
     GpuTerrain, PAGE_RETURN, Pages, Quadtree, Selection, TerrainError, TerrainSettings, TerrainShape,
@@ -687,7 +688,9 @@ impl TerrainFrame {
     /// with no hole then those over one, half of them by count (each the same mesh), the one over half among them,
     /// and keeps the rest; its second half casts those kept, as chosen then, through its first half's uniforms
     /// (`TerrainDraw::draw_cast`), so they morph from the eye they were chosen from.
-    pub fn prepare_casts(&mut self, cascades: &[(usize, Frustum, u32)]) {
+    ///
+    /// A cascade culled to the receivers in view (M6 S1g, its test in `regions`) casts only the patches that meet them.
+    pub(crate) fn prepare_casts(&mut self, cascades: &[(usize, Frustum, u32)], regions: &CasterRegions<'_>) {
         let stopwatch = sapphire_time::Stopwatch::start();
         let halves = self.halves;
         // A second half's share, set aside here so a first half this frame keeps its own.
@@ -713,7 +716,8 @@ impl TerrainFrame {
                 self.held_cast = Some(*index);
                 continue;
             }
-            self.tree.select(self.eye, Some(frustum), *finest, &mut self.cast);
+            let region = regions.get(*index).copied().flatten();
+            self.tree.select_within(self.eye, Some(frustum), region, *finest, &mut self.cast);
             let squares = self.quarter_squares();
             let mut split = quarters(&self.cast, squares, &self.holes, &mut self.instances, &mut self.holed);
             if let Some((_, _, serial)) = halves.first.filter(|&(at, ..)| at == *index) {
@@ -1532,12 +1536,12 @@ impl TerrainDraw {
         &mut self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         (eye, frustum): ([f32; 3], &Frustum),
-        cascades: &[(usize, Frustum, u32)],
+        (cascades, regions): (&[(usize, Frustum, u32)], &CasterRegions<'_>),
         lights: impl FnOnce(&mut TerrainFrame),
     ) -> TerrainStats {
         let uploads = self.frame.prepare(eye, Some(frustum));
         if self.pipelines.caster.is_some() {
-            self.frame.prepare_casts(cascades);
+            self.frame.prepare_casts(cascades, regions);
         }
         lights(&mut self.frame);
         self.gpu.upload(device, queue, &self.frame, &uploads);

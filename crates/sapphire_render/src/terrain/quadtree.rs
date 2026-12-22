@@ -5,6 +5,7 @@
 use sapphire_math::{Aabb, Frustum, Vec3A};
 
 use super::{GpuTerrain, MAX_LEVELS, TerrainError, TerrainSettings, TerrainShape, WHOLE};
+use crate::shadows::region::CasterRegion;
 
 /// One patch a view draws: a node at its level, whole or some of its quarters.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -255,10 +256,24 @@ impl Quadtree {
     /// The patches a view at `eye` (world `[x, y, z]`) draws, into `out`: within `frustum` if it has one,
     /// and none finer than level `finest` (0 for the main view; a far cascade's coarser).
     pub fn select(&self, eye: [f32; 3], frustum: Option<&Frustum>, finest: u32, out: &mut Selection) {
+        self.select_within(eye, frustum, None, finest, out);
+    }
+
+    /// [`Self::select`], a shadow cascade's patches also only where they meet `region`, the receivers in view (M6
+    /// S1g): a node whose box's sphere misses it is left out with all it holds. The patches left choose their levels
+    /// by the eye alone, as before.
+    pub(crate) fn select_within(
+        &self,
+        eye: [f32; 3],
+        frustum: Option<&Frustum>,
+        region: Option<CasterRegion<'_>>,
+        finest: u32,
+        out: &mut Selection,
+    ) {
         out.clear();
         let finest = finest.min(self.top());
         let top = self.top();
-        let walk = Walk { tree: self, eye: [eye[0], eye[2]], frustum, finest };
+        let walk = Walk { tree: self, eye: [eye[0], eye[2]], frustum, region, finest };
         for nz in 0..self.roots[1] {
             for nx in 0..self.roots[0] {
                 walk.node(top, [nx, nz], out);
@@ -286,6 +301,7 @@ struct Walk<'a> {
     tree: &'a Quadtree,
     eye: [f32; 2],
     frustum: Option<&'a Frustum>,
+    region: Option<CasterRegion<'a>>,
     finest: u32,
 }
 
@@ -315,6 +331,15 @@ impl Walk<'_> {
                 max: Vec3A::new(low[0] + size, tree.metres(span[1]), low[1] + size),
             };
             if !frustum.intersects_aabb(&bounds) {
+                return true;
+            }
+        }
+        if let Some(region) = self.region {
+            let least = glam::Vec3::new(low[0], tree.metres(span[0]), low[1]);
+            let most = glam::Vec3::new(low[0] + size, tree.metres(span[1]), low[1] + size);
+            let sphere =
+                crate::bounds::Sphere { center: (least + most) * 0.5, radius: (most - least).length() * 0.5 };
+            if !region.meets(&sphere) {
                 return true;
             }
         }

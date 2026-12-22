@@ -12,12 +12,12 @@ use sapphire_render::quality::{
     OcclusionSetting, OptionalPass, OptionalPasses, QualitySettings, Switch, TierId,
 };
 use sapphire_render::{
-    BeamFogVolumes, CascadeCache, CascadeRefit, CharacterCleanups, CharacterSwitches, ColorVision,
-    CoverLattice, CoverSurfaceSettings, CullPose, CullingMode, CullingThresholds, DebugView, DeckShadow,
-    DrawRuns, EffectScale, FAR_PROXY_LINE, FieldSettings, FieldVertex, FogVolumeSettings, FogVolumeSkip,
-    FoliageSettings, FoliageWeather, GrassTrailSettings, HalfPrecision, HullShadow, IceSurfaceSettings,
-    InsetSettings, LateFogVolumes, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir,
-    MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, OceanSettings, PostVariants,
+    BeamFogVolumes, CascadeCache, CascadeRefit, CasterCulling, CharacterCleanups, CharacterSwitches,
+    ColorVision, CoverLattice, CoverSurfaceSettings, CullPose, CullingMode, CullingThresholds, DebugView,
+    DeckShadow, DrawRuns, EffectScale, FAR_PROXY_LINE, FieldSettings, FieldVertex, FogVolumeSettings,
+    FogVolumeSkip, FoliageSettings, FoliageWeather, GrassTrailSettings, HalfPrecision, HullShadow,
+    IceSurfaceSettings, InsetSettings, LateFogVolumes, LevelSettings, LevelsMode, LightLatch, LightPath,
+    LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, OceanSettings, PostVariants,
     PrecipitationKinds, PrecipitationSettings, PressRefill, RainSurfaceSettings, RenderSettings,
     ResolveOutputs, ShadowSettings, ShadowSwitches, SheetStreaks, ShelterRead, SkySettings,
     SnowPressSettings, Supersample, TemporalUpscaler, Upscaler, WaterSettings, Weather, Wind,
@@ -97,6 +97,8 @@ Common options:
   --shadow-refit whole|split|balanced
                             A held cascade's refit drawn whole or over two frames, its halves
                             balanced or not, not the tier's
+  --caster-cull fit|view    The fresh cascades' casters culled by their fits or to the
+                            receivers in view, not the tier's
   --look-dev <scene>        Select a look-development scene
   --day <file>              The look-dev town's day (a partial one over it), from this document
   --light-rigs <file>       The look-dev town's light rigs, from this document
@@ -1327,6 +1329,10 @@ pub(crate) struct Options {
     /// instead of the tier's; `whole` draws its map again on its frame, as before, for the `cascade-refit`
     /// probe's before, and `balanced` splits the foliage field's and terrain's casters too (M6 S1f).
     pub shadow_refit: Option<CascadeRefit>,
+    /// `--caster-cull fit|view`: what the cascades drawn fresh cull their casters to (M6 S1g,
+    /// `ShadowSettings::caster_cull`) instead of the tier's; `fit` culls by their fits alone, as before, for the
+    /// `caster-cull` probes' before.
+    pub caster_cull: Option<CasterCulling>,
     /// `--sharpening <0..1>`: the player's sharpening instead of the `post.sharpening` cvar's.
     pub sharpening: Option<f32>,
     /// `--focus <distance>,<sharp>,<near>,<far>,<blur>`: depth of field held at a fixed focus for look-dev (M5 L8),
@@ -2167,6 +2173,7 @@ impl Options {
                 spots: if self.no_spot_shadows { 0 } else { shadows.spots },
                 cache: self.shadow_cache.unwrap_or(shadows.cache),
                 refit: self.shadow_refit.unwrap_or(shadows.refit),
+                caster_cull: self.caster_cull.unwrap_or(shadows.caster_cull),
                 classify: self.shadow_classify.unwrap_or(shadows.classify),
                 light_latch: match self.light_latch_frames {
                     // A table without a bound takes the shipped tiers' rather than latching nothing.
@@ -3235,6 +3242,13 @@ impl Options {
                                 "--shadow-refit expects whole, split or balanced, got {other:?}"
                             ));
                         }
+                    });
+                }
+                "--caster-cull" => {
+                    options.caster_cull = Some(match value("--caster-cull")?.as_str() {
+                        "fit" => CasterCulling::Fit,
+                        "view" => CasterCulling::View,
+                        other => return Err(format!("--caster-cull expects fit or view, got {other:?}")),
                     });
                 }
                 "--light-latch" => {
@@ -7488,6 +7502,18 @@ mod tests {
         assert_eq!(refit(&["--shadow-refit=split"]), Some(CascadeRefit::Split));
         assert_eq!(refit(&["--shadow-refit", "balanced"]), Some(CascadeRefit::Balanced));
         assert!(parse(&["--shadow-refit", "scroll"]).is_err());
+    }
+
+    #[test]
+    fn fresh_cascades_cull_as_the_tier_says_unless_told() {
+        let shadows = ShadowSettings { caster_cull: CasterCulling::View, ..ShadowSettings::default() };
+        let tier = RenderSettings { shadows: Some(shadows), ..RenderSettings::default() };
+        let cull =
+            |args: &[&str]| parse(args).unwrap().0.render_settings(tier).shadows.map(|s| s.caster_cull);
+        assert_eq!(cull(&[]), Some(CasterCulling::View), "the tier's");
+        assert_eq!(cull(&["--caster-cull", "fit"]), Some(CasterCulling::Fit));
+        assert_eq!(cull(&["--caster-cull=view"]), Some(CasterCulling::View));
+        assert!(parse(&["--caster-cull", "frustum"]).is_err());
     }
 
     #[test]

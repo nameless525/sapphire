@@ -755,9 +755,20 @@ pub(crate) struct CharacterTable<'a> {
     pub bodies: &'a [CharacterBody],
     /// The entries, the fallback included.
     pub count: u32,
+    /// The entries as the GPU takes them, the fallback included: where the face pass samples (M6 S1g).
+    gpu: &'a [GpuCharacter],
 }
 
 impl CharacterTable<'_> {
+    /// Where the face pass samples the cascades this frame (M6 S1g): each entry's head probe, a sphere around its
+    /// head, for those that have one.
+    pub(crate) fn heads(&self) -> impl Iterator<Item = crate::bounds::Sphere> + '_ {
+        self.gpu.iter().filter(|entry| entry.shadow.probe[3] > 0.0).map(|entry| {
+            let [x, y, z, radius] = entry.shadow.probe;
+            crate::bounds::Sphere { center: Vec3::new(x, y, z), radius }
+        })
+    }
+
     /// The index in [`Self::bodies`] of the body the instance in `slot` casts with: `None` if
     /// its character's body casts nothing, or the frame doesn't list it.
     pub(crate) fn body(&self, slot: u32) -> Option<u32> {
@@ -1023,6 +1034,7 @@ impl CharacterList {
             groups: &self.groups,
             bodies: &self.occluders,
             count: u32::try_from(self.entries.len()).expect("fewer than 2³² characters"),
+            gpu: &self.entries,
         }
     }
 

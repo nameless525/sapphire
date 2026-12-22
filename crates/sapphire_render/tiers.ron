@@ -423,6 +423,11 @@
 // frame` at p50 and p95 on the walk, none saved on any of its three units), which keeps its 4 MiB, and on the phones:
 // their one held cascade is 1024² over 50 or 40 m, no timed row asks it there, and their memory rows are a shared 2.8
 // and 1.6 GB. A table without it draws whole.
+// `caster_cull` (M6 S1g, the shadows module docs' "Casters culled to the receivers in view"): what the cascades drawn
+// fresh cull their casters to. `View` on every tier: to those whose disc in light space, grown by how far a lookup
+// reads past its receiver, meets what the view's receivers see of the cascade (its frustum to the shadows' reach, the
+// characters and their heads), so every texel a receiver reads is drawn as by the fit alone and fewer casters draw.
+// `Fit` is the arm's before. A table without it culls by the fits.
 //
 // Antialiasing (M1 R7, look pillar 6): desktop tiers resolve with temporal AA and MSAA off.
 // TAA's jittered history resolves edges inside a surface (painted shadow-bias steps, the
@@ -476,6 +481,7 @@
                     clouds: true,
                     deck: Table,
                     refit: Balanced,
+                    caster_cull: View,
                 ),
                 ambient_occlusion: (capsules: true, gtao: Some((slices: 2, steps: 4, radius: 1.0))),
                 volumetric_fog: true,
@@ -560,6 +566,7 @@
                     clouds: true,
                     deck: Table,
                     refit: Whole,
+                    caster_cull: View,
                 ),
                 ambient_occlusion: (capsules: true, gtao: Some((slices: 2, steps: 4, radius: 1.0))),
                 volumetric_fog: true,
@@ -642,6 +649,7 @@
                     light_latch: (frames: 30, steps: 8),
                     clouds: true,
                     deck: Table,
+                    caster_cull: View,
                 ),
                 // Capsules alone (M6 F3): GTAO was the scene prepass's one reader every frame.
                 ambient_occlusion: (capsules: true, gtao: None),
@@ -720,6 +728,7 @@
                     received_maps: 0,
                     cache: Held,
                     light_latch: (frames: 15, steps: 8),
+                    caster_cull: View,
                 ),
                 ambient_occlusion: (capsules: true, gtao: None),
                 volumetric_fog: false,

@@ -134,6 +134,25 @@
 //!   first half. Where what casts into the new fit changed between the halves, the second half's map is left stale and
 //!   drawn again on its next turn. [`ShadowStats::refit_masks`] says which cascades draw which half, so the sandbox
 //!   counts each half's triangles.
+//! - **Casters culled to the receivers in view** (M6 S1g, [`ShadowSettings::caster_cull`], [`CasterCulling`]; `View` on
+//!   every tier). A caster's sphere meeting a cascade's fit, the square around the sphere of its slice of the view,
+//!   puts it in the cascade, though much of that square holds no receiver the frame shades: behind the eye, past the
+//!   view's sides, and wherever the light looks across the view. A receiver reads only around itself (its lookup moves
+//!   off its surface by at most three texels, and the tent's taps read within four of that and one to spare), and
+//!   every receiver the main view shades lies in its frustum, within the shadows' reach for any read at all. So each
+//!   cascade drawn fresh draws only the casters whose discs in light space, grown by `region::READ_TEXELS` of its
+//!   texels, meet the frustum to the reach seen along the light, or a disc of the other readers: every character
+//!   whole (the planar reflection mirrors one whatever of it the frame shows) and each head the face pass samples
+//!   around (the `region` module). Every texel a receiver reads is then written as the fit's cull writes it, and the
+//!   visibility it reads is the same to the bit; the texels no receiver reads may differ. The foliage field's chunks
+//!   and terrain's patches are culled into those cascades by the same test (a terrain node by its box's sphere).
+//!   Held cascades cull by their fits as before, so a held refit's halves (S1b, S1f) are untouched. A kept map
+//!   culled this way holds the instances it drew in their slots' records, so one coming into the region later leaves
+//!   it stale as any caster coming does; for the field's chunks and terrain's patches, which hold no slot, it is
+//!   stale unless the frame's region lies within the one it was culled to, with `region::KEEP_SLACK` the culling
+//!   grew by. Off for a frame with an inset (its instances read the maps far from the view), with a scale view's
+//!   cull pose (the cascades fit to it while the passes draw from the camera) or where receivers classify (S3's
+//!   bounds read squares past the tent).
 //! - **Casters** are the depth-writing surfaces of environment instances (opaque and
 //!   alpha-tested, drawn solid but for the anime character family's, below; transparent ones cast
 //!   nothing, as in the prepasses), culled per
@@ -389,14 +408,17 @@
 //!   character draws a map (4096 × 2048 on Desktop-High, about 80 µs on an M5).
 //! - **The card clouds' shadows** from their coverage (W2; the storm deck's cast since M6 V12), and point
 //!   lights' shadows (spot lights cast since M5 L16).
-//! - **GPU culling** of casters with the main view's (spec §5.12, "Culling"); then a cascade's
-//!   casters can be drawn only where the camera's motion uncovered new ground (NTE's tiles).
+//! - **GPU culling** of casters with the main view's (spec §5.12, "Culling"; the CPU's cull to the receivers in view
+//!   since M6 S1g); then a cascade's casters can be drawn only where the camera's motion uncovered new ground (NTE's
+//!   tiles). A held cascade culled to its receivers too, and a cascade's region cut by the earlier cascades' inner
+//!   squares, which the receivers there never read past.
 //! - **A shadows cvar** (`r.shadows`) for the overlay: a change makes a new renderer, as `r.tier`
 //!   does.
 
 pub(crate) mod clouds;
 pub(crate) mod fit;
 pub(crate) mod plan;
+pub(crate) mod region;
 pub(crate) mod spots;
 
 use std::num::NonZeroU64;
@@ -604,6 +626,26 @@ pub struct ShadowSettings {
     /// ([`CascadeCache::Held`]). A table without it draws whole.
     #[serde(default)]
     pub refit: CascadeRefit,
+    /// What the cascades drawn fresh cull their casters to (M6 S1g, [`CasterCulling`]): their fits alone, or the
+    /// receivers the view can see. A table without it culls by the fits.
+    #[serde(default)]
+    pub caster_cull: CasterCulling,
+}
+
+/// What the cascades drawn fresh cull their casters to (M6 S1g; the module docs' "Casters culled to the receivers in
+/// view"). Held cascades cull by their fits either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+pub enum CasterCulling {
+    /// A caster whose sphere meets the cascade's fit, the square around the sphere of its slice of the view, as
+    /// before.
+    #[default]
+    Fit,
+    /// Of those, a caster whose disc in light space, grown by how far a lookup reads past its receiver, meets what
+    /// the frame's receivers see of the cascade: the main view's frustum to the shadows' reach, and the characters
+    /// and their head probes. Every texel a receiver reads is written as `Fit` writes it. Off for a frame with an
+    /// inset, a scale view's cull pose or classified receivers.
+    View,
 }
 
 /// How a held cascade takes a new fit (M6 S1b; the module docs' "Refits over two frames").
@@ -745,6 +787,7 @@ impl Default for ShadowSettings {
             deck: DeckShadow::Hashed,
             classify: false,
             refit: CascadeRefit::Whole,
+            caster_cull: CasterCulling::Fit,
         }
     }
 }
@@ -869,6 +912,12 @@ impl ShadowSettings {
     /// and terrain's casters split too.
     pub(crate) fn balances_refits(&self) -> bool {
         self.refit == CascadeRefit::Balanced && self.splits_refits()
+    }
+
+    /// The cascades drawn fresh cull their casters to the receivers in view (M6 S1g, [`CasterCulling::View`]), where
+    /// receivers don't classify: the bounds' squares (M6 S3) reach past what a tent reads.
+    pub(crate) fn culls_to_view(&self) -> bool {
+        self.caster_cull == CasterCulling::View && !self.classify
     }
 
     /// The bytes the refit map adds (M6 S1b): a cascade's size of 4-byte depth where held cascades split their
@@ -2078,6 +2127,19 @@ impl Shadows {
             let camera = fit.camera();
             Some((index, camera.proj * camera.view, fit.texel()))
         })
+    }
+
+    /// The light space the plan last fitted the cascades in, x, y and z (M6 S1g, `Renderer::shadow_light_space`).
+    pub(crate) fn light_axes(&self) -> [[f32; 3]; 3] {
+        let uniforms = &self.plan.uniforms;
+        [uniforms.light_x, uniforms.light_y, uniforms.light_z].map(|axis| [axis[0], axis[1], axis[2]])
+    }
+
+    /// Each cascade's test of its casters by the receivers in view this frame (M6 S1g, [`CasterCulling::View`]): the
+    /// fresh cascades drawn, where the frame culls to them. The foliage field and terrain cull their casters into
+    /// those cascades by it, as the plan culls the instances.
+    pub(crate) fn caster_regions(&self) -> region::CasterRegions<'_> {
+        std::array::from_fn(|index| self.plan.caster_region(index).filter(|_| self.pipelines.is_some()))
     }
 
     /// The finest level of detail the instance in `slot` casts at into a cascade, a character map or

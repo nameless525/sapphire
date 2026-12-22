@@ -196,6 +196,7 @@ use crate::pipelines::{
 use crate::shader_builds::Step;
 use crate::shadows::fit::CascadeFit;
 use crate::shadows::plan::{BalancedHalves, FieldCasters};
+use crate::shadows::region::CasterRegions;
 use crate::shadows::spots::{Signature, SpotFit};
 use crate::shadows::{MAX_CASCADES, MAX_SPOT_SHADOWS};
 use crate::snow_press::PressInputs;
@@ -1138,6 +1139,9 @@ pub(crate) struct FieldFrameInputs<'a> {
     pub push: &'a WindPush,
     /// The cascades this frame draws.
     pub cascades: [Option<CascadeFit>; MAX_CASCADES],
+    /// Those of them culled to the receivers in view (M6 S1g, the shadow plan's), each with its test: a chunk casts
+    /// into one only where it meets it too.
+    pub regions: CasterRegions<'a>,
     /// The halves of a balanced refit this frame draws (M6 S1f, the shadow plan's): a first half's cascade lists the
     /// field afresh for its new fit, draws half its casters' triangles and keeps the rest for its second half, which
     /// draws them as listed.
@@ -3499,7 +3503,12 @@ impl FoliageField {
             }
         }
         lists.follow_air(inputs.meshes, inputs.air, inputs.push);
-        let tests = inputs.cascades.map(|fit| fit.map(|fit| move |sphere: &Sphere| fit.holds(sphere)));
+        let tests: [Option<_>; MAX_CASCADES] = std::array::from_fn(|index| {
+            let region = inputs.regions[index];
+            inputs.cascades[index].map(|fit| {
+                move |sphere: &Sphere| fit.holds(sphere) && region.is_none_or(|region| region.meets(sphere))
+            })
+        });
         let first = inputs.refit.first.map(|(_, fit, _)| move |sphere: &Sphere| fit.holds(sphere));
         let kept = inputs.kept.map(|fit| fit.map(|fit| move |sphere: &Sphere| fit.holds(sphere)));
         let (spots, lights) = (inputs.spots, inputs.lights);

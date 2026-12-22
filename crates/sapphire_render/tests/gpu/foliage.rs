@@ -4267,8 +4267,9 @@ fn falling_snow_fills_the_press_back_as_its_twin_does() {
 /// M6 V8d: the press refilled over its rectangle is the press refilled over the whole square, bit for bit, after every
 /// frame of a walk: two bodies, one of them crossing the square's wrap (cell 0 is texel 0, at x = 0 and z = 0) with
 /// the eye following it, the eye jumping half a square and then more than one, snow falling, stopping and falling
-/// again, frames lost (one alone and two after a jump) and a zone's change; and the rectangle refills a small part of
-/// the square.
+/// again, frames lost (one alone and two after a jump) and a zone's change; the bodies gone twice, in the snow (the
+/// held trenches refilled alone) and across the second jump (the rectangle empty while the square moves); and the
+/// rectangle refills a small part of the square.
 #[test]
 #[ignore = "needs a GPU"]
 fn the_press_refilled_over_its_rectangle_is_the_whole_squares_bit_for_bit() {
@@ -4285,7 +4286,7 @@ fn the_press_refilled_over_its_rectangle_is_the_whole_squares_bit_for_bit() {
         harness
     };
     let mut harnesses = [made(PressRefill::Whole), made(PressRefill::Rect)];
-    let (mut texels, mut compared) = ([0u64; 2], 0);
+    let (mut texels, mut compared, mut alone, mut empty) = ([0u64; 2], 0, 0, 0);
     let mut jump = Vec3::ZERO;
     for step in 0..100u32 {
         jump += match step {
@@ -4304,15 +4305,21 @@ fn the_press_refilled_over_its_rectangle_is_the_whole_squares_bit_for_bit() {
             _ => 0.6,
         };
         let lost = [12, 31, 32, 61].contains(&step);
+        let gone = (36..45).contains(&step) || (58..66).contains(&step);
+        let mut made = [0; 2];
         for (index, harness) in harnesses.iter_mut().enumerate() {
             if step == 45 {
                 harness.renderer.reset_interaction_buffer(true);
             }
             harness.time_seconds = 10.0 + f64::from(step) / 30.0;
             harness.camera = CameraData::look_at(eye, walker + Vec3::Y * 0.4, Vec3::Y, 0.9, 1.0, 0.05);
-            harness.bodies = [(walker, 0.3), (wanderer, 0.45)]
-                .map(|(at, radius)| CharacterBody::capsule(at, at + Vec3::Y * 1.4, radius))
-                .to_vec();
+            harness.bodies = if gone {
+                Vec::new()
+            } else {
+                [(walker, 0.3), (wanderer, 0.45)]
+                    .map(|(at, radius)| CharacterBody::capsule(at, at + Vec3::Y * 1.4, radius))
+                    .to_vec()
+            };
             harness.precipitation.layers[0] = (density > 0.0).then_some(sapphire_look::Precipitation {
                 kind: sapphire_look::PrecipitationKind::Snow,
                 density,
@@ -4324,7 +4331,8 @@ fn the_press_refilled_over_its_rectangle_is_the_whole_squares_bit_for_bit() {
                 continue;
             }
             harness.render();
-            texels[index] += u64::from(harness.renderer.stats().grass_trail.press.texels);
+            made[index] = harness.renderer.stats().grass_trail.press.texels;
+            texels[index] += u64::from(made[index]);
         }
         if lost {
             continue;
@@ -4333,13 +4341,21 @@ fn the_press_refilled_over_its_rectangle_is_the_whole_squares_bit_for_bit() {
         let ((_, whole), (_, rect)) = (whole.expect("a press"), rect.expect("a press"));
         let apart = whole.iter().zip(&rect).filter(|(whole, rect)| whole != rect).count();
         assert_eq!(apart, 0, "frame {step}: texels apart from the whole square's refill");
-        assert!(whole.iter().any(|&texel| texel > 0), "frame {step} holds a press");
+        assert!(gone || whole.iter().any(|&texel| texel > 0), "frame {step} holds a press");
+        assert!(made[0] == 0 || made[0] == 512 * 512, "frame {step}: the whole square or none");
+        alone += u32::from(gone && made[1] > 0);
+        empty += u32::from(made[0] > 0 && made[1] == 0);
         compared += 1;
     }
     assert_eq!(compared, 96);
-    eprintln!("refilled {} texels over the rectangles against {} whole", texels[1], texels[0]);
-    assert_eq!(texels[0], 96 * 512 * 512, "the whole square every frame that ran");
+    eprintln!(
+        "refilled {} texels over the rectangles against {} whole; {alone} frames refilling held trenches alone, \
+         {empty} empty while the whole square refilled",
+        texels[1], texels[0]
+    );
+    assert!(texels[0] >= 90 * 512 * 512, "the whole square nearly every frame that ran: {}", texels[0]);
     assert!(texels[1] * 4 < texels[0], "{} texels against {}", texels[1], texels[0]);
+    assert!(alone >= 6 && empty >= 3, "{alone} refilling held trenches alone, {empty} empty");
 }
 
 /// M6 V8a: a renderer that starts on Mobile-Low (no press) under a load that may lay a cover builds the press at a

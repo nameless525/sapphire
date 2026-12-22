@@ -176,6 +176,7 @@ impl SnowPressSettings {
     pub fn bytes(&self) -> u64 {
         TrenchBuffer::bytes(self.texels, false)
     }
+
     /// The cover pipelines' trenches constant (M6 V8b): the most reads of the press a pixel takes. None on a tier
     /// without a press, whose pipelines are the shaders as they were before trenches.
     pub(crate) fn trench_constant(&self) -> Option<(&'static str, f64)> {

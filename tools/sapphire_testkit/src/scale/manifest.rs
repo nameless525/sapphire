@@ -2018,23 +2018,25 @@ mod tests {
     /// trenches, each at its median, on both its tiers: a walk whose bodies never reached the snow, or whose
     /// trenches stood out of view, reads the trail's pass and the snow's draw at near nothing whatever they cost.
     /// Since M6 V8d the press refills only its rectangle, its texels on the walk a body's trail (p50 10,150 on
-    /// Mobile-High), so its least is 8,000.
+    /// Mobile-High, 38,170 on Desktop-High), so its least is 8,000 on Mobile-High and stays 32,000 on Desktop-High.
     #[test]
     fn the_snow_press_probe_sees_the_press_and_its_trenches() {
         let probes = ScaleBench::parse(PROBES).unwrap();
         let probe = probes.run("snow-press").unwrap();
         assert_eq!(probe.tiers, ["desktop-high", "mobile-high"]);
-        let seen: Vec<(&str, Option<&str>, u64, SeenAt, bool)> = (probe.seen.iter())
-            .map(|seen| (seen.row.as_str(), seen.arm.as_deref(), seen.least, seen.at, seen.counted))
+        let seen: Vec<(&str, Option<&str>, [u64; 2], SeenAt, bool)> = (probe.seen.iter())
+            .map(|seen| {
+                let least = [seen.least_on("desktop-high"), seen.least_on("mobile-high")];
+                (seen.row.as_str(), seen.arm.as_deref(), least, seen.at, seen.counted)
+            })
             .collect();
         assert_eq!(
             seen,
             [
-                ("snow press texels", Some("on"), 8_000, SeenAt::P50, false),
-                ("snow trenches in view", Some("on"), 1, SeenAt::P50, false),
+                ("snow press texels", Some("on"), [32_000, 8_000], SeenAt::P50, false),
+                ("snow trenches in view", Some("on"), [1, 1], SeenAt::P50, false),
             ]
         );
-        assert!(probe.seen.iter().all(|seen| seen.tier_least.is_empty()), "the same least on both tiers");
         assert!(probe.seen.iter().all(|seen| probe.rows.contains(&seen.row)), "each a row it reads");
     }
 

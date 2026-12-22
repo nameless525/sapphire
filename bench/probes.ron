@@ -3590,7 +3590,8 @@
             // the main view) reaches at least 1 at the p50, on both tiers (counted at V8b: p50 3, p95 4 on each; `off`
             // holds none), its `seen`. Since V8d the press refills only its rectangle, so `on` writes what's pressed
             // and the bodies' footprints, not the square: counted at V8d, `snow press texels` p50 38,170 on
-            // Desktop-High and 10,150 on Mobile-High (262,144 and 65,536 before), so its least is 8,000 on both.
+            // Desktop-High and 10,150 on Mobile-High (262,144 and 65,536 before), so its least is 8,000 on
+            // Mobile-High and stays 32,000 on Desktop-High.
             (
                 name: "snow-press",
                 about: "the nature walk's first half in the snow, bodies pressing it or not",
@@ -3610,7 +3611,7 @@
                     "snow trenches in view",
                 ],
                 seen: [
-                    (row: "snow press texels", arm: Some("on"), least: 8000),
+                    (row: "snow press texels", arm: Some("on"), least: 8000, tier_least: {"desktop-high": 32000}),
                     (row: "snow trenches in view", arm: Some("on"), least: 1),
                 ],
             ),

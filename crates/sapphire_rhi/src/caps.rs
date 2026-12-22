@@ -87,6 +87,10 @@ pub struct GpuCaps {
     /// `Depth32FloatStencil8` is supported: the renderer's debug views' replays use it, and the depth-equal
     /// main pass's tie bit needs it (M6 F5: without it a renderer keeps its own depth).
     pub depth32float_stencil8: bool,
+    /// The frame graph submits each pass alone and waits for it before the next (`sapphire_render`'s
+    /// `GraphExecutor::set_serial`), on an adapter whose driver is known not to keep a frame's passes in the order
+    /// Metal's hazard tracking promises ([`PASSES_UNORDERED`], M6 line 76).
+    pub waits_between_passes: bool,
     /// Cube array textures (`TextureViewDimension::CubeArray`, WGSL `texture_cube_array`): the
     /// reflection probes' runtime array (M5 L0). Every desktop backend has them, and so does
     /// Vulkan with `imageCubeArray`; Metal needs iOS GPU family 4, which the iOS Simulator
@@ -156,6 +160,7 @@ impl GpuCaps {
             shader_f16: features.contains(Features::SHADER_F16),
             pipeline_cache: features.contains(Features::PIPELINE_CACHE),
             depth32float_stencil8: features.contains(Features::DEPTH32FLOAT_STENCIL8),
+            waits_between_passes: passes_unordered(&adapter),
             cube_array_textures: downlevel.contains(DownlevelFlags::CUBE_ARRAY_TEXTURES),
             metal_fx: MetalFxSupport::default(),
             features,
@@ -214,6 +219,7 @@ impl GpuCaps {
             shader_f16 = self.shader_f16,
             pipeline_cache = self.pipeline_cache,
             depth32float_stencil8 = self.depth32float_stencil8,
+            waits_between_passes = self.waits_between_passes,
             cube_arrays = self.cube_array_textures,
             metal_fx_temporal = self.metal_fx.temporal,
             metal_fx_spatial = self.metal_fx.spatial,
@@ -225,6 +231,23 @@ impl GpuCaps {
             "GPU capabilities"
         );
     }
+}
+
+/// Adapters whose drivers don't keep a frame's passes in order, by backend and name ([`GpuCaps::waits_between_passes`]).
+///
+/// - **CI's macOS runners' "Apple Paravirtual device"** (M6 line 76), a virtual GPU no player runs. Since the
+///   depth-equal main pass (M6 F5c) its Desktop-Low look-dev capture, waited for after every frame, differed run to
+///   run from its fourth frame on and the nightly's comparisons with it, while an M5 Max drew every frame of eight
+///   runs alike. Every texture a pass uses there is hazard-tracked (the renderer binds no texture arrays), so Metal
+///   orders the passes, and submitted pass by pass and waited for, the runs agreed. The likely cause, unproven: the
+///   depth-equal pass's depth is a depth-stencil texture, which the passes after it sample through a depth-only
+///   view, on Metal a texture object of its own, and this driver orders that view's reads apart from the stores
+///   into the texture (wgpu #5016 records its depth32-stencil8 clears failing too).
+pub const PASSES_UNORDERED: &[(Backend, &str)] = &[(Backend::Metal, "Apple Paravirtual device")];
+
+/// Whether `adapter` is one of [`PASSES_UNORDERED`].
+fn passes_unordered(adapter: &AdapterInfo) -> bool {
+    PASSES_UNORDERED.iter().any(|&(backend, name)| adapter.backend == backend && adapter.name == name)
 }
 
 /// What the device may do with one texture format. See [`GpuCaps::format_support`].
@@ -390,6 +413,29 @@ mod tests {
         // Features the engine doesn't use stay off.
         assert!(!caps.features.contains(Features::POLYGON_MODE_LINE));
         assert!(!caps.multi_draw_indirect);
+        assert!(!caps.waits_between_passes, "a GPU's driver keeps its passes in order");
+    }
+
+    /// Only the adapters [`PASSES_UNORDERED`] names wait between passes: CI's paravirtual Metal device, by its
+    /// name and backend, and no real GPU.
+    #[test]
+    fn only_the_paravirtual_metal_device_waits_between_passes() {
+        let named = |name: &str, device_type, backend| {
+            let mut adapter = AdapterInfo::new(device_type, backend);
+            adapter.name = name.to_owned();
+            GpuCaps::from_parts(adapter, Features::empty(), DownlevelFlags::all(), vulkan_1_1_minimum())
+                .waits_between_passes
+        };
+        assert!(named("Apple Paravirtual device", wgpu::DeviceType::IntegratedGpu, Backend::Metal));
+        for (name, device_type, backend) in [
+            ("Apple M5 Max", wgpu::DeviceType::IntegratedGpu, Backend::Metal),
+            ("Apple M5", wgpu::DeviceType::IntegratedGpu, Backend::Metal),
+            ("Apple Paravirtual device", wgpu::DeviceType::IntegratedGpu, Backend::Vulkan),
+            ("llvmpipe (LLVM 15.0.7, 256 bits)", wgpu::DeviceType::Cpu, Backend::Vulkan),
+            ("Microsoft Basic Render Driver", wgpu::DeviceType::Cpu, Backend::Dx12),
+        ] {
+            assert!(!named(name, device_type, backend), "{name} on {backend:?}");
+        }
     }
 
     /// What wgpu-hal 30's Metal backend reports for the iOS Simulator, whose device only has

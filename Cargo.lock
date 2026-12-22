@@ -1623,6 +1623,7 @@ name = "game_flow"
 version = "0.2.0"
 dependencies = [
  "bevy_reflect",
+ "ed25519-dalek",
  "game_combat",
  "game_ui",
  "png",

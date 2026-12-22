@@ -132,6 +132,36 @@ fn an_install_switches_releases_and_the_next_good_launch_removes_the_old() {
     assert_eq!(listing(&app.staging), ["lock"]);
 }
 
+/// A launch that stands on release 2 while another installation has put 3 on the disk removes nothing at its
+/// confirm, since 2's files are what it reads (M6 K2c: a boot whose updater installed 3 and that didn't stand on it,
+/// after a lost device or a failure past the rename). It stands on 2 still, and the launch on 3 clears as before.
+#[test]
+fn a_launch_confirmed_on_a_release_the_disk_has_left_removes_nothing() {
+    let dir = TestDir::new("confirm_left");
+    let (first, second, third) = (first_release(), second_release(), third_release());
+    let app = App::new(&dir, &first);
+    // It installs 2 before it mounts anything, as a launch finding a release staged does: it stands on 2, which it
+    // didn't open, so only the guard keeps 2's files.
+    stage(&app.staging, &first, &second, 2);
+    let mut on_two = app.open();
+    assert_eq!(
+        on_two.install(&app.staging, NOW, APP_BUILD).expect("installs"),
+        InstallOutcome::Installed { from: 1, to: 2 }
+    );
+    // The boot's updater, an installation of its own, installs 3.
+    stage(&app.staging, &second, &third, 3);
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 2, to: 3 });
+    let before = listing(&app.root);
+    assert_eq!(on_two.confirm_launch().expect("confirms"), Default::default(), "nothing removed");
+    assert_eq!(listing(&app.root), before);
+    assert_starts_on(&on_two, &app.shipped, &second, 2);
+
+    let mut on_three = app.open();
+    let cleaned = on_three.confirm_launch().expect("confirms");
+    assert_eq!(listing(&app.root), settled(&on_three));
+    assert!(cleaned.removed > 0 && cleaned.left == 0, "{cleaned:?}");
+}
+
 /// What a shipped directory was asked: opens and reads at offsets, by path.
 #[derive(Clone, Default)]
 struct Asked {

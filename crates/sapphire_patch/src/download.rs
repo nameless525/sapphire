@@ -312,8 +312,9 @@ impl Watch {
         self.shared.cancel();
     }
 
-    /// Whether anyone asked it to stop: so what follows it knows it's unwanted, even if it staged everything before
-    /// it read the cancel.
+    /// Whether anyone asked it to stop, by [`Self::cancel`], [`Download::cancel`] or dropping the [`Download`]
+    /// before it was joined; joining it asks nothing. A cancel read here says nothing of what it staged before
+    /// it read it: what decides whether to install after it is the holder's own (the boot's claim, M6 K2c).
     pub fn is_cancelled(&self) -> bool {
         self.shared.cancelled.load(Ordering::Relaxed)
     }
@@ -321,9 +322,13 @@ impl Watch {
 
 impl Drop for Download {
     /// Cancels it without waiting, so a screen that drops it doesn't stall. Its thread lets go of the staging
-    /// directory when it stops; a download started before then finds it [`StagingError::Busy`].
+    /// directory when it stops; a download started before then finds it [`StagingError::Busy`]. A joined one has
+    /// stopped, so nothing's cancelled: its [`Watch`] reads no cancel nobody asked for (M6 K2c: [`Download::join`]
+    /// drops it, and the boot's updater read that as the boot giving up, so no booted game took a patch).
     fn drop(&mut self) {
-        self.shared.cancel();
+        if self.thread.is_some() {
+            self.shared.cancel();
+        }
     }
 }
 

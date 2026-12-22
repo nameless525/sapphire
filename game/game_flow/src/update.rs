@@ -47,7 +47,8 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use sapphire_assets::manifest::PublicKey;
@@ -192,8 +193,10 @@ impl Patches {
             let download = Download::start(request, transport).map_err(|error| error.to_string())?;
             let watch = download.watch();
             let (sender, messages) = mpsc::channel();
+            let claim = Claim::default();
             let updater = Updater {
                 download,
+                claim: claim.clone(),
                 installer: Installer {
                     installation,
                     staging,
@@ -214,6 +217,7 @@ impl Patches {
                 received: 0,
                 checking: Stopwatch::start(),
                 deadline: CHECK_DEADLINE,
+                claim,
             })
         };
         match started() {
@@ -394,6 +398,8 @@ pub struct Update {
     checking: Stopwatch,
     /// [`CHECK_DEADLINE`], or a test's.
     deadline: Duration,
+    /// Who has the boot's update: the updater's install, or the boot giving up on it. Never both.
+    claim: Claim,
 }
 
 impl fmt::Debug for Update {
@@ -406,12 +412,40 @@ impl fmt::Debug for Update {
 }
 
 impl Drop for Update {
-    /// A boot that ends first cancels the download, as dropping it did; an install that has begun runs to its end,
-    /// with nobody waiting.
+    /// A boot that ends first gives up on the update and cancels the download, as dropping it did; an install that
+    /// has begun (`Claim::install` won) runs to its end, with nobody waiting, as a kill would leave it.
     fn drop(&mut self) {
         if let State::Running { watch, .. } = &self.state {
+            self.claim.give_up();
             watch.cancel();
         }
+    }
+}
+
+/// Who has a boot's update once its download may have staged a release (M6 K2c): the updater, to install it, or the
+/// boot, giving up on it at the check's deadline or when it ends. One compare-and-swap decides, so the boot never goes
+/// on with what it has while an install moves the release under it, and `Patches::confirm_launch` never clears files
+/// of the release the game stands on.
+#[derive(Clone, Debug, Default)]
+struct Claim(Arc<AtomicU8>);
+
+impl Claim {
+    const OPEN: u8 = 0;
+    const INSTALLING: u8 = 1;
+    const GAVE_UP: u8 = 2;
+
+    /// The updater's claim, before it touches the install: false if the boot gave up first.
+    fn install(&self) -> bool {
+        self.take(Self::INSTALLING)
+    }
+
+    /// The boot's: false if the install was claimed first, and then the boot waits on it.
+    fn give_up(&self) -> bool {
+        self.take(Self::GAVE_UP)
+    }
+
+    fn take(&self, to: u8) -> bool {
+        self.0.compare_exchange(Self::OPEN, to, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
 }
 
@@ -434,18 +468,19 @@ enum Said {
     Installed(Box<Installation<ContentFs>>, Result<InstallOutcome, InstallError>),
 }
 
-/// The updater's thread: waits on the download, then installs what it staged at once.
+/// The updater's thread: waits on the download, then installs what it staged at once, if it claims the install
+/// before the boot gives up ([`Claim`]).
 struct Updater {
     download: Download,
+    claim: Claim,
     installer: Installer,
 }
 
 impl Updater {
     fn run(self) {
-        let Self { download, installer } = self;
-        let watch = download.watch();
+        let Self { download, claim, installer } = self;
         let outcome = download.join();
-        installer.finish(outcome, || watch.is_cancelled());
+        installer.finish(outcome, &claim);
     }
 }
 
@@ -460,11 +495,11 @@ struct Installer {
 }
 
 impl Installer {
-    /// Installs what the download staged, unless the boot gave up on it (`cancelled`: past the check's deadline, or
-    /// the [`Update`] dropped), even if it staged everything first: then the game goes on with what it has for this
-    /// launch, and the [`STAGED`] marker leaves the install to the next. Its sends go nowhere once the boot has
-    /// ended: nobody's waiting.
-    fn finish(self, outcome: Result<Outcome, DownloadError>, cancelled: impl FnOnce() -> bool) {
+    /// Installs what the download staged once it claims the install (`claim`), unless the boot gave up on it first
+    /// (past the check's deadline, or the [`Update`] dropped), even if it staged everything: then the game has gone on
+    /// with what it has for this launch, nobody's listening, and the [`STAGED`] marker leaves the install to the
+    /// next. Its sends go nowhere once the boot has ended: nobody's waiting.
+    fn finish(self, outcome: Result<Outcome, DownloadError>, claim: &Claim) {
         let Self { mut installation, staging, staged, app_build, sender } = self;
         let staged_release = match outcome {
             Ok(Outcome::Staged(staged_release)) => staged_release,
@@ -484,7 +519,7 @@ impl Installer {
         if let Err(error) = std::fs::write(&staged, []) {
             tracing::warn!(target: LOG_TARGET, %error, "a kill before the install would download the update's last check again");
         }
-        if cancelled() {
+        if !claim.install() {
             tracing::info!(target: LOG_TARGET, "the boot went on without the update; the next launch installs it");
             return;
         }
@@ -528,6 +563,7 @@ impl Update {
                     return self.installed(&installation, outcome);
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
+                // Only a panic: the updater says how it ended whenever the boot still listens.
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.state = State::Done;
                     tracing::warn!(target: LOG_TARGET, "the updater's thread panicked; the game starts on what it has");
@@ -542,6 +578,12 @@ impl Update {
         match progress.phase {
             Phase::Checking if self.checking.elapsed() < self.deadline => self.shown = UpdateState::Checking,
             Phase::Checking => {
+                // The phase read may be stale: the release may have come and been staged since, and the updater
+                // claimed its install. Then the install holds the boot until it ends, as an accepted release does.
+                if !self.claim.give_up() {
+                    self.shown = UpdateState::Installing;
+                    return UpdateState::Installing;
+                }
                 let deadline = self.deadline.as_secs_f32();
                 tracing::warn!(target: LOG_TARGET, deadline, "the host didn't answer the update's check in time; the game starts on what it has");
                 // Cancelled, the download ends at its next read, or its timeout, and the updater with it.
@@ -920,10 +962,11 @@ fn make_patch_dir(dir: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::time::Duration;
 
-    use sapphire_assets::manifest::{self, Manifest};
+    use sapphire_assets::manifest::{self, Manifest, ManifestSignature};
     use sapphire_time::Stopwatch;
 
     use super::*;
@@ -948,22 +991,7 @@ mod tests {
 
     /// The patches of an app that shipped an empty cook (an unsigned release 0), its host `url`.
     fn patches(dir: &TestDir, url: String) -> Patches {
-        let content = dir.0.join("content");
-        std::fs::create_dir_all(&content).expect("makes the content");
-        let shipped = Manifest {
-            version: 0,
-            expires: u64::MAX,
-            min_app_build: 0,
-            cook: "desktop".to_owned(),
-            successor_keys: Vec::new(),
-            packs: Vec::new(),
-            files: Vec::new(),
-        };
-        std::fs::write(content.join(manifest::FILE_NAME), shipped.encode(&[]).expect("encodes"))
-            .expect("writes the shipped manifest");
-        let setup =
-            PatchSetup { dir: dir.0.join("patch"), host: Some(url), root_keys: Vec::new(), app_build: 1 };
-        Patches::open(&Host::with_content_at(&content), setup)
+        shipped_patches(dir, url, Vec::new())
     }
 
     /// A fetch that finds the install on another release than the process's: its start says so, and the row says
@@ -996,9 +1024,10 @@ mod tests {
         assert_eq!(fetch.poll(), GroupState::NewerFirst);
     }
 
-    /// A download that staged everything before it read the boot's cancel isn't installed this launch: the game has
-    /// gone on with what it has, and the marker leaves the install to the next (M6 K2b). One nobody cancelled is
-    /// installed at once, and the marker taken away.
+    /// A download that staged everything after the boot gave up on it isn't installed this launch: the game has gone
+    /// on with what it has, and the marker leaves the install to the next (M6 K2b). One whose updater claimed the
+    /// install first is installed at once, the marker taken away, and the boot can't give up on it after (M6 K2c):
+    /// both orders of the claim.
     #[test]
     fn a_staged_download_the_boot_gave_up_on_is_left_to_the_next_launch() {
         let dir = TestDir::new("given_up");
@@ -1015,7 +1044,11 @@ mod tests {
             files: Vec::new(),
         };
         let staged = sapphire_patch::Staged { manifest: release, group: None, total: 0, received: 0 };
-        for cancelled in [true, false] {
+        for gave_up in [true, false] {
+            let claim = Claim::default();
+            if gave_up {
+                assert!(claim.give_up(), "the boot gives up first");
+            }
             let (sender, messages) = mpsc::channel();
             let installer = Installer {
                 installation: Installation::open(patches.shipped.clone(), &root, &[]).expect("opens"),
@@ -1024,10 +1057,10 @@ mod tests {
                 app_build: 1,
                 sender,
             };
-            installer.finish(Ok(Outcome::Staged(staged.clone())), || cancelled);
+            installer.finish(Ok(Outcome::Staged(staged.clone())), &claim);
             let said: Vec<Said> = messages.try_iter().collect();
-            if cancelled {
-                assert!(said.is_empty(), "nothing said, and no install");
+            if gave_up {
+                assert!(said.is_empty(), "nothing said to a boot that stopped listening, and no install");
                 assert!(patches.setup.dir.join(STAGED).exists(), "the next launch installs it");
             } else {
                 assert!(
@@ -1035,8 +1068,200 @@ mod tests {
                     "installed"
                 );
                 assert!(!patches.setup.dir.join(STAGED).exists(), "the install ended");
+                assert!(!claim.give_up(), "the boot can't give up on a claimed install");
             }
         }
+    }
+
+    /// The booted game's update (M6 K2c): a host with release 1 over the shipped release 0, its download ended well
+    /// within the check's deadline, is installed by the updater as the download ends, and the boot stands on it. K2b's
+    /// updater read the download's own end as a cancel (`Download::join` dropped it, and its drop cancelled), left
+    /// the release to the next launch and went without a word, which the poll read as its thread's panic.
+    #[test]
+    fn the_boots_update_is_installed_as_its_download_ends() {
+        let dir = TestDir::new("booted");
+        let release = Manifest {
+            version: 1,
+            expires: u64::MAX,
+            min_app_build: 0,
+            cook: "desktop".to_owned(),
+            successor_keys: Vec::new(),
+            packs: Vec::new(),
+            files: Vec::new(),
+        };
+        let url = serve(signed_by_the_test_key(&release));
+        let mut patches = shipped_patches(&dir, url, vec![sapphire_patch::TEST_KEY]);
+        let mut update = patches.check().expect("the check starts");
+        // Nothing here is timed: the deadline and the bound below only keep a broken updater from hanging the test.
+        update.deadline = Duration::from_secs(60);
+        let stopwatch = Stopwatch::start();
+        let installed = loop {
+            match update.poll() {
+                UpdateState::Done(installed) => break installed,
+                state => assert!(stopwatch.elapsed() < Duration::from_secs(60), "still {state:?}"),
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(installed.is_some(), "the boot stands on the update");
+        assert!(!update.claim.give_up(), "the updater claimed the install");
+        assert!(!patches.setup.dir.join(STAGED).exists(), "the install ended");
+        patches.reopen();
+        assert_eq!(patches.version(), Some(1), "release 1 is installed");
+    }
+
+    /// The boot's poll past the check's deadline, its download still checking as it last read (M6 K2c): it gives up
+    /// on an update nobody claimed, and then the updater can't install it; one whose updater claimed the install
+    /// first holds the boot on that install until the updater's word, and never gives up on it.
+    #[test]
+    fn a_boot_past_its_deadline_waits_on_an_install_the_updater_claimed() {
+        let dir = TestDir::new("claimed");
+        let patches = patches(&dir, "http://127.0.0.1:9/".to_owned());
+        make_patch_dir(&patches.setup.dir).expect("makes the patch directory");
+        for claimed in [false, true] {
+            let (download, mut update, sender) = checking(&patches, &format!("staging-{claimed}"));
+            let claim = update.claim.clone();
+            if claimed {
+                assert!(claim.install(), "the updater claims the install first");
+                assert_eq!(update.poll(), UpdateState::Installing, "the boot waits on the install");
+                assert_eq!(update.poll(), UpdateState::Installing, "and goes on waiting");
+                assert!(!download.watch().is_cancelled(), "a claimed install's download isn't cancelled");
+                let installation =
+                    Installation::open(patches.shipped.clone(), &patches.setup.dir.join(INSTALLED), &[])
+                        .expect("opens");
+                let up_to_date = Ok(InstallOutcome::UpToDate { version: 0 });
+                sender.send(Said::Installed(Box::new(installation), up_to_date)).expect("sends");
+                assert_eq!(update.poll(), UpdateState::Done(None), "the install's end ends the boot's wait");
+            } else {
+                assert_eq!(update.poll(), UpdateState::Done(None), "the boot gives up");
+                assert!(download.watch().is_cancelled(), "and cancels the download");
+                assert!(!claim.install(), "the updater can't install after");
+            }
+            download.cancel();
+            assert!(download.join().is_err(), "cancelled, or a host that never answered");
+        }
+    }
+
+    /// A boot that ends while its update runs gives it up (M6 K2c): the download is cancelled and the updater can't
+    /// claim the install after. One whose install was claimed first leaves it to run to its end.
+    #[test]
+    fn dropping_a_running_update_gives_it_up() {
+        let dir = TestDir::new("dropped-update");
+        let patches = patches(&dir, "http://127.0.0.1:9/".to_owned());
+        make_patch_dir(&patches.setup.dir).expect("makes the patch directory");
+        for claimed in [false, true] {
+            let (download, update, _sender) = checking(&patches, &format!("staging-{claimed}"));
+            let claim = update.claim.clone();
+            if claimed {
+                assert!(claim.install(), "the updater claims the install first");
+            }
+            drop(update);
+            assert!(download.watch().is_cancelled(), "the download is cancelled");
+            assert!(!claim.install(), "and the install is the updater's only if it claimed it first");
+            assert!(!claim.give_up(), "either way the claim is taken");
+            download.cancel();
+            assert!(download.join().is_err(), "cancelled");
+        }
+    }
+
+    /// An update past its check's deadline from its first poll, its download still checking a host that never
+    /// answers, staging under `staging` in the patch directory: the download, the update and its updater's sender.
+    fn checking(patches: &Patches, staging: &str) -> (Download, Update, mpsc::Sender<Said>) {
+        let installed = patches.installation.as_ref().expect("a release").installed().expect("reads");
+        let request = Request {
+            installed,
+            staging: patches.setup.dir.join(staging),
+            now: 0,
+            app_build: 1,
+            checking: Retries::ONCE,
+            retries: Retries::ONCE,
+            room: None,
+            group: None,
+        };
+        let download = Download::start(request, Unanswered).expect("starts");
+        let (sender, messages) = mpsc::channel();
+        let update = Update {
+            state: State::Running { watch: download.watch(), messages },
+            shown: UpdateState::Checking,
+            shipped: patches.shipped.clone(),
+            received: 0,
+            checking: Stopwatch::start(),
+            deadline: Duration::ZERO,
+            claim: Claim::default(),
+        };
+        (download, update, sender)
+    }
+
+    /// A host that never answers, until its download is cancelled: the download stays checking.
+    struct Unanswered;
+
+    impl sapphire_patch::Transport for Unanswered {
+        fn get(
+            &mut self,
+            _: &str,
+            _: Option<std::ops::Range<u64>>,
+            body: &mut sapphire_patch::Body<'_>,
+        ) -> Result<(), sapphire_patch::FetchError> {
+            loop {
+                // Fails once the download is cancelled.
+                body.write(&[])?;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    /// The patches of an app that shipped an empty cook (an unsigned release 0) and trusts `root_keys`, its host
+    /// `url`.
+    fn shipped_patches(dir: &TestDir, url: String, root_keys: Vec<PublicKey>) -> Patches {
+        let content = dir.0.join("content");
+        std::fs::create_dir_all(&content).expect("makes the content");
+        let shipped = Manifest {
+            version: 0,
+            expires: u64::MAX,
+            min_app_build: 0,
+            cook: "desktop".to_owned(),
+            successor_keys: Vec::new(),
+            packs: Vec::new(),
+            files: Vec::new(),
+        };
+        std::fs::write(content.join(manifest::FILE_NAME), shipped.encode(&[]).expect("encodes"))
+            .expect("writes the shipped manifest");
+        let setup = PatchSetup { dir: dir.0.join("patch"), host: Some(url), root_keys, app_build: 1 };
+        Patches::open(&Host::with_content_at(&content), setup)
+    }
+
+    /// `release`, signed by the test key ([`sapphire_patch::TEST_KEY`], from the seed of 32 `0x50`s).
+    fn signed_by_the_test_key(release: &Manifest) -> Vec<u8> {
+        use ed25519_dalek::{Signer, SigningKey};
+        let key = SigningKey::from_bytes(&[0x50; 32]);
+        let body = release.body().expect("a valid manifest");
+        let signature =
+            ManifestSignature { key: sapphire_patch::TEST_KEY, signature: key.sign(&body).to_bytes() };
+        release.encode(&[signature]).expect("encodes")
+    }
+
+    /// A host on this machine that answers every GET with `manifest`, a connection each, for as long as the test
+    /// runs: a release with no packs or files is its manifest alone. Its URL.
+    fn serve(manifest: Vec<u8>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().expect("its address").port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let (mut asked, mut buffer) = (Vec::new(), [0; 1024]);
+                while !asked.windows(4).any(|end| end == b"\r\n\r\n") {
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => asked.extend_from_slice(&buffer[..read]),
+                    }
+                }
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    manifest.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&manifest));
+            }
+        });
+        format!("http://127.0.0.1:{port}/")
     }
 
     /// A fetch's install is taken only by a process on its release, and a delete runs only on the process's
@@ -1067,22 +1292,7 @@ mod tests {
 
     /// The boot's check of a host at `url`, over an app that shipped an empty cook (an unsigned release 0).
     fn check(dir: &TestDir, url: String) -> Update {
-        let content = dir.0.join("content");
-        std::fs::create_dir_all(&content).expect("makes the content");
-        let shipped = Manifest {
-            version: 0,
-            expires: u64::MAX,
-            min_app_build: 0,
-            cook: "desktop".to_owned(),
-            successor_keys: Vec::new(),
-            packs: Vec::new(),
-            files: Vec::new(),
-        };
-        std::fs::write(content.join(manifest::FILE_NAME), shipped.encode(&[]).expect("encodes"))
-            .expect("writes the shipped manifest");
-        let setup =
-            PatchSetup { dir: dir.0.join("patch"), host: Some(url), root_keys: Vec::new(), app_build: 1 };
-        Patches::open(&Host::with_content_at(&content), setup).check().expect("the check starts")
+        patches(dir, url).check().expect("the check starts")
     }
 
     /// Polls `update` until it's done, as a boot does a frame at a time, and says how long it took since

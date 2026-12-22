@@ -223,7 +223,7 @@ const STREAK_SHEETS: u32 = 3;
 
 /// The columns a sheet's streaks hold in the table, its stride (M6 Y5e, WGSL `PRECIPITATION_STREAK_COLUMNS`): more
 /// than any of the first three sheets rounds its ring to at any count of sheets (the farthest of three, 115 m off,
-/// 481), so the table holds every column they draw. A column past it hashes, so a count the GPU's `pow` rounds one
+/// 480), so the table holds every column they draw. A column past it hashes, so a count the GPU's `pow` rounds one
 /// higher reads no wrong entry.
 const STREAK_COLUMNS: u32 = 512;
 
@@ -2200,7 +2200,7 @@ mod tests {
             let seed = KindLook::of(kind).seed();
             let words = streak_words(seed);
             assert_eq!(words.len(), STREAK_WORDS);
-            for (sheet, column) in [(0, 0), (0, 1), (1, 280), (1, 419), (2, 480), (2, STREAK_COLUMNS - 1)] {
+            for (sheet, column) in [(0, 0), (0, 1), (1, 280), (1, 419), (2, 479), (2, STREAK_COLUMNS - 1)] {
                 let entry = (sheet * STREAK_COLUMNS + column) as usize;
                 let key = particles_hash(seed ^ particles_hash(column ^ (sheet << 24)));
                 let pair = &words[entry / 2][2 * (entry % 2)..][..2];

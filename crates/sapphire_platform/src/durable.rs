@@ -331,7 +331,8 @@ mod tests {
     }
 
     /// The flush a commit follows (M6 K2d) takes a written file and its directory, and fails on a directory that
-    /// isn't there.
+    /// isn't there where it opens one to flush it: on Windows the rename writes through and a directory takes no
+    /// flush, as [`durable_replace`]'s doesn't.
     #[test]
     fn a_file_and_its_directory_flush_for_a_commit() {
         let dir = TestDir::new("for_commit");
@@ -339,7 +340,12 @@ mod tests {
         file.write_all(b"a part").expect("write");
         sync_for_commit(&file).expect("the file");
         sync_dir_for_commit(&dir.0).expect("its directory");
-        assert!(sync_dir_for_commit(&dir.0.join("missing")).is_err());
+        let missing = sync_dir_for_commit(&dir.0.join("missing"));
+        assert_eq!(
+            missing.is_err(),
+            cfg!(not(target_os = "windows")),
+            "a directory that isn't there: {missing:?}"
+        );
         durable_replace(&dir.temp().with_file_name("commit"), b"names it").expect("the commit");
         assert_eq!(fs::read(dir.file()).expect("read"), b"a part");
     }

@@ -47,7 +47,7 @@ mod surface;
 mod transient;
 
 pub use backend::{BACKEND_OVERRIDE_ENV, DEBUG_OVERRIDE_ENV, GpuDebug, GpuInstance, GpuInstanceDesc};
-pub use caps::{FormatSupport, GpuCaps};
+pub use caps::{FormatSupport, GpuCaps, PASSES_UNORDERED};
 pub use context::{GpuContext, GpuContextDesc};
 pub use error::RhiError;
 pub use pipeline_cache::PipelineCacheDesc;

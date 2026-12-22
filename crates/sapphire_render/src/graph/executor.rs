@@ -164,9 +164,11 @@ impl GraphExecutor {
         if self.frames == 1 {
             let passes: Vec<&str> = jobs.iter().map(|job| job.pass.name).collect();
             let culled = shape.passes.len() - jobs.len();
-            tracing::debug!(target: LOG_TARGET, ?passes, culled, serial = self.serial, "first frame graph");
+            let serial = self.serial || gpu.caps().waits_between_passes;
+            tracing::debug!(target: LOG_TARGET, ?passes, culled, serial, "first frame graph");
         }
-        if self.serial {
+        // On a driver that doesn't keep a frame's passes in order, waiting is what orders them (M6 line 76).
+        if self.serial || gpu.caps().waits_between_passes {
             let submitted = Self::execute_serially(
                 gpu,
                 &mut self.timer,
@@ -309,6 +311,9 @@ impl GraphExecutor {
     /// an overlapped frame's times are tails. Read them as that split, beside the overlapped frame,
     /// never as costs to add up: a pass run alone starts with other caches and clocks than in a
     /// frame. A serial frame's [`GpuTimings::span`] holds the CPU's waits between passes too.
+    ///
+    /// An adapter whose driver doesn't keep a frame's passes in order (`sapphire_rhi`'s
+    /// `GpuCaps::waits_between_passes`: CI's paravirtual Metal device) is run so whatever this says.
     pub fn set_serial(&mut self, serial: bool) {
         self.serial = serial;
     }

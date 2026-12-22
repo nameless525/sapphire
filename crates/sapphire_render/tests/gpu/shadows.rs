@@ -311,9 +311,8 @@ fn is_shaded(rgb: [f32; 3]) -> bool {
     (rgb[0] - ALBEDO * SHADE[0]).abs() < 0.06 && (rgb[2] - ALBEDO * SHADE[2]).abs() < 0.08
 }
 
-/// A renderer and the scene it draws.
-/// lavapipe, the software Vulkan rasterizer CI runs. Its LLVM rounds a path that loads a value apart from one that
-/// computes the same value in place, by a unit in the last place here and there (M6 Y4c, line 77's CI run
+/// lavapipe, the software Vulkan rasterizer CI runs. Its compiler rounds a path that loads a value apart from one
+/// that computes the same value in place, by a unit in the last place (M6 Y4c, line 77's CI run
 /// 51119003853), where Metal and WARP hold the two bit for bit; so a rewrite's twin test holds lavapipe to a bound,
 /// says what it read, and holds every other device to exactness.
 fn is_lavapipe(gpu: &GpuContext) -> bool {
@@ -328,6 +327,7 @@ fn parted(a: &[[u8; 4]], b: &[[u8; 4]]) -> (usize, u8) {
     (codes.iter().filter(|&&code| code > 0).count(), codes.into_iter().max().unwrap_or(0))
 }
 
+/// A renderer and the scene it draws.
 struct Harness {
     gpu: GpuContext,
     renderer: Renderer,

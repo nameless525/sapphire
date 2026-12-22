@@ -281,9 +281,7 @@ fn the_baked_deck_draws_the_hashed_decks_patches() {
         let lit = tones.iter().filter(|&&tone| tone == Some(true)).count();
         assert!(shaded > tones.len() / 20 && lit > tones.len() / 20, "{name}: {shaded} shaded, {lit} lit");
     }
-    let apart =
-        |pixel: (&[u8; 4], &[u8; 4])| (0..3).map(|c| pixel.0[c].abs_diff(pixel.1[c])).max().unwrap_or(0);
-    let worst = hashed.pixels.iter().zip(&baked.pixels).map(apart).max().unwrap_or(0);
+    let (_, worst) = parted(&hashed.pixels, &baked.pixels);
     // On Metal 28 pixels part, along the patch's edge inside the window, each by 1.
     assert!(worst <= 2, "the baked deck parts from the hashed by {worst} codes");
 }
@@ -291,25 +289,24 @@ fn the_baked_deck_draws_the_hashed_decks_patches() {
 /// The deck read from the lattice's table (M6 Y4c) draws the hashed deck's frame byte for byte: the open ground's
 /// patches from 3 km up under a key light 60° up on each of three frames of a drifting deck, and a character's box
 /// under a thick core close up. On Metal and WARP; lavapipe rounds the two reads a unit in the last place apart
-/// here and there (`is_lavapipe`), so there no pixel may part by more than one code, and the test says how many do.
+/// (`is_lavapipe`), so there no pixel may part by more than one code, and the test says how many do.
 #[test]
 #[ignore = "needs a GPU"]
 fn the_deck_read_from_its_table_draws_the_hashed_decks_frame_byte_for_byte() {
-    let mut lavapipe = false;
-    let mut open = |deck: DeckShadow| {
+    let open = |deck: DeckShadow| {
         let mut harness = open_ground(clouded_reading(true, deck));
-        lavapipe = is_lavapipe(&harness.gpu);
         harness.storm = storm(Vec2::new(40.0, 10.0));
-        (0..3)
+        let frames = (0..3)
             .map(|_| {
                 harness.time += 0.5;
                 let frame = harness.render();
                 assert!(frame.stats.shadows.clouds, "{deck:?}");
                 frame
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (is_lavapipe(&harness.gpu), frames)
     };
-    let (hashed, table) = (open(DeckShadow::Hashed), open(DeckShadow::Table));
+    let ((lavapipe, hashed), (_, table)) = (open(DeckShadow::Hashed), open(DeckShadow::Table));
     hashed[0].dump("clouds-table-hashed");
     table[0].dump("clouds-table");
     let tones = tones(&hashed[0]);

@@ -62,10 +62,10 @@
 //!   a receiver's pixel loads its eight corners in place of hashing them, about ten integer operations each. The
 //!   interpolation is the hash's own (`clouds.wgsl`'s `cloud_cell`, `cloud_mix` and `cloud_octaves`, which both
 //!   reads call), so the body is the hashed one bit for bit: every storm capture is byte-identical, and a GPU test
-//!   holds the two reads equal bit for bit at many points. That holds on Metal and WARP; lavapipe's LLVM rounds a
-//!   read that loads a value apart from one that computes it by a unit in the last place here and there, within
-//!   1e-6 and a code of a pixel, which its tests hold there instead. Its own pipeline constant (`CLOUD_DECK_TABLE`), so a tier
-//!   that hashes builds its receivers as before. Light shafts' mask (M6 V16, post's program, which binds no shadow
+//!   holds the two reads equal bit for bit at many points. That holds on Metal and WARP; lavapipe's compiler rounds
+//!   a read that loads a value apart from one that computes it by a unit in the last place, within 1e-6 and a code
+//!   of a pixel, which its tests hold there instead. Its own pipeline constant (`CLOUD_DECK_TABLE`), so a tier that
+//!   hashes builds its receivers as before. Light shafts' mask (M6 V16, post's program, which binds no shadow
 //!   uniforms) and a baked window's edge keep the hash.
 //! - **Insets** (showcases, cut-in stands) take none: they stand where no weather of the world reaches, so
 //!   they bind a copy of the receivers' uniforms whose `clouds` is always zero, and their heads skip the
@@ -94,7 +94,7 @@ pub enum DeckShadow {
     Baked,
     /// The body's eight lattice values a pixel read from their table in the receivers' shadow uniforms (`lattice`,
     /// M6 Y4c), into the hash's arithmetic: the hashed body bit for bit on Metal and WARP (lavapipe rounds the two
-    /// a unit in the last place apart here and there).
+    /// a unit in the last place apart).
     Table,
 }
 
@@ -599,7 +599,7 @@ mod tests {
     }
 
     /// The receivers' table of the lattice's values (M6 Y4c) reads the hashed body bit for bit on the GPU (on Metal
-    /// and WARP; within 1e-6 on lavapipe, whose LLVM rounds the two reads a unit in the last place apart):
+    /// and WARP; within 1e-6 on lavapipe, whose compiler rounds the two reads a unit in the last place apart):
     /// `frame.wgsl`'s own `cloud_sum_table` and `cloud_value_table`, over the table in a uniform as the shadow
     /// uniforms hold it, against `clouds.wgsl`'s hashed `cloud_sum` and `cloud_value`, at random points across the
     /// tile and on every lattice line and corner, either side of the tile's edge.
@@ -639,20 +639,17 @@ mod tests {
         );
         let table = lattice();
         let results = evaluator.evaluate(Some(bytemuck::bytes_of(&table)), &inputs);
-        // Bit for bit on Metal and WARP; lavapipe rounds the two reads a unit in the last place apart here and there
-        // (line 77's CI: a sum's bits 1059326831 against 1059326832), so there each is held within the CPU twin's
-        // bound and the test says how many parted.
+        // Bit for bit on Metal and WARP; lavapipe rounds the two reads a unit in the last place apart (line 77's CI:
+        // a sum's bits 1059326831 against 1059326832), so there each is held within the CPU twin's bound and the test
+        // says how many parted.
         let lavapipe = evaluator.is_lavapipe();
-        let alike = |what: &str, a: f32, b: f32| {
-            if lavapipe { (a - b).abs() <= 1e-6 } else { a.to_bits() == b.to_bits() }
-                .then_some(())
-                .ok_or_else(|| format!("{what}: {a} against {b}"))
-        };
+        let alike =
+            |a: f32, b: f32| if lavapipe { (a - b).abs() <= 1e-6 } else { a.to_bits() == b.to_bits() };
         let mut parted = 0;
         let mut distinct = std::collections::BTreeSet::new();
         for (input, result) in inputs.iter().zip(&results) {
-            alike("the sum", result[0], result[1]).unwrap_or_else(|e| panic!("{e} at {input:?}"));
-            alike("the finer octave", result[2], result[3]).unwrap_or_else(|e| panic!("{e} at {input:?}"));
+            assert!(alike(result[0], result[1]), "the sum at {input:?}: {result:?}");
+            assert!(alike(result[2], result[3]), "the finer octave at {input:?}: {result:?}");
             parted += usize::from(result[0] != result[1]) + usize::from(result[2] != result[3]);
             assert!((result[1] - sum((input[0], input[1]))).abs() <= 1e-6, "the CPU's twin at {input:?}");
             distinct.insert(result[0].to_bits());

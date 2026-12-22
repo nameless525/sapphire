@@ -869,6 +869,10 @@
 //!   buffer read only inside its square (`trail`) and a draw's runs found through its table (`runs`), the same
 //!   pictures. `lean` is the tiers' (both), `shipped` neither, as before, and a comma list those halves alone. The
 //!   `nature-field-vertex` and `nature-field-vertex-halves` probes' arms.
+//! - `--wind-margin directed|uniform` (`dev` builds): whether a listed foliage field chunk draws its plants only where
+//!   its box grown by the wind's push along the wind's direction meets the view (M6 G4f, `directed`, not exact), or
+//!   wherever its box grown by the wind's one reach every way does (`uniform`, the tiers', as before). The
+//!   `wind-margin` probes' arms.
 //! - `--grass-edge on|off`: whether the grass ring's blades take the ground's colour as they shrink toward its
 //!   edge (M6 G4b, `on`), or keep their own (`off`). Unset, the tier's: on. The `grass-ring-edge` probe's arms.
 //! - `--grass-levels on|off` (any build): whether the grass ring draws its clumps past about 20 and 40 m with a half

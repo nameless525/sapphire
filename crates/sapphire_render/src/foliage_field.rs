@@ -552,6 +552,17 @@ pub struct FieldSettings {
     /// in the main view alone, as before W28a (held for the maintainer: m6-plan's W28a row).
     #[serde(skip_serializing_if = "is_on")]
     pub impostor_prepass: bool,
+    /// Whether a chunk's plants draw only where its box grown by the wind's push along the wind's direction meets the
+    /// view (M6 G4f, the sandbox's `--wind-margin`, `dev`, the `wind-margin` probes' arms): a box grown toward each face
+    /// by what the wind can carry a vertex there ([`WindPush::faces`]), the global push's full reach downwind and only
+    /// its sway, bend and flutter across and against it. A chunk whose box grown by the wind's one reach every way
+    /// meets the view is still listed, so its level, its crossfade, its lights and every draw's distance are what they
+    /// were; only its plants are left out of the draws' runs. The cascades and the spot tiles alike. Off, every chunk
+    /// listed draws its plants, as before G4f. **Off on every tier:** it isn't exact. On Metal 22 nature scenes move
+    /// by 1 to 3 codes in a few pixels, from the main view's drop alone; in `forest-day` one hidden chunk does it, whose
+    /// box grown every way lies wholly out of the unpadded view too (m6-plan's G4f row). A probe arm only.
+    #[serde(skip_serializing_if = "is_off")]
+    pub directed_wind: bool,
 }
 
 /// The field's vertex work (M6 W28e, [`FieldSettings::vertex`]): two halves, each exact, so a plant's every vertex
@@ -633,6 +644,7 @@ impl Default for FieldSettings {
             vertex: FieldVertex::LEAN,
             grass_levels: false,
             impostor_prepass: true,
+            directed_wind: false,
         }
     }
 }
@@ -1046,6 +1058,10 @@ struct KindDraws {
     /// How far past its roots a plant reaches: its mesh's bounds at the largest scale, and the
     /// frame's wind margin.
     reach: f32,
+    /// How far past its roots a plant reaches toward each face of its chunk's box, low and high (M6 G4f): its mesh's
+    /// bounds at the largest scale and the wind's push toward that face ([`WindPush::faces`]), each no farther than
+    /// [`Self::reach`]. `None` where the tier lists by the reach alone ([`FieldSettings::directed_wind`] off).
+    faces: Option<[Vec3; 2]>,
     /// Per level, its foliage submeshes.
     levels: Vec<Vec<KindSubmesh>>,
     /// Its canopy proxy (M6 G3), opaque, in its leaves' material.
@@ -1076,6 +1092,13 @@ struct Listed {
     ground: u32,
     /// Its chunk's [`Chunk::air`] (M6 Y1c): a draw's block carries its chunks' together.
     air: u16,
+    /// Its plants lie out of the view at its level (M6 G4f): its box grown by the wind's directed push misses it
+    /// ([`directed_box`]), so it is listed, for its level, fade, lights and distance, but its plants are left out of its
+    /// draw's runs.
+    hidden: bool,
+    /// The same of its plants drawn as its kind's cards, which the main view's cap may turn it to (M6 G2f): its cards'
+    /// box ([`listing_box`]'s `main`) directed. Always [`Self::hidden`] or wider.
+    hidden_cards: bool,
 }
 
 /// A kind's chunks at a level in a view's list, drawn together: its level, its nearest chunk's
@@ -1103,6 +1126,9 @@ pub(crate) struct FieldFrameInputs<'a> {
     /// frame's wind pushes it there: its margin past its bounds, padded by the volumes that reach each chunk alone
     /// (M6 Y1c).
     pub air: &'a dyn Fn(&MeshRecord) -> f32,
+    /// How a mesh's materials respond to the wind's direction (M6 G4f, `foliage::wind_span` of each, the most of each
+    /// term), which its chunks' directed boxes read ([`WindPush::faces`]).
+    pub span: &'a dyn Fn(&MeshRecord) -> [f32; 4],
     pub push: &'a WindPush,
     /// The cascades this frame draws.
     pub cascades: [Option<CascadeFit>; MAX_CASCADES],
@@ -1247,7 +1273,8 @@ struct FieldLists {
     /// its level group's cards where the cap turns the group to them ([`Self::fit_impostors`]), and is culled
     /// otherwise, so it never weighs in the cap's ranking.
     card_only: Vec<Listed>,
-    /// How many of [`Self::card_only`] the main view's last listing joined to their cards, which count as drawn.
+    /// How many of [`Self::card_only`] the main view's last listing joined to their cards, and of the chunks hidden at
+    /// their level that it turned to cards that show (M6 G4f), which count as drawn.
     cards_joined: u32,
     /// Where the frame's cap draws trees it has no room for as impostors (M6 G2f, [`FieldSettings::cap_impostors`]),
     /// the light list an impostor's run takes (the empty one's index, 0 off the per-object path).
@@ -1788,6 +1815,7 @@ impl FieldLists {
     /// impostor's draw (M6 W16) reads none of its mesh's textures, only its atlas, which is whole and which
     /// streaming never lowers, so it's left out.
     fn reads(draws: &[FieldDraw], casting: bool, into: &mut Vec<FieldRead>) {
+        // Every draw listed, its plants hidden (M6 G4f) or not, as before G4f: its textures are wanted as near.
         into.clear();
         let read = draws
             .iter()
@@ -1798,6 +1826,12 @@ impl FieldLists {
             first_index: draw.indices.start,
             near: draw.near,
         }));
+    }
+
+    /// How many of `draws` are made: those with a plant to draw (M6 G4f: a draw whose every chunk's plants are hidden
+    /// keeps its place in the list, and isn't recorded).
+    fn made(draws: &[FieldDraw]) -> u32 {
+        draws.iter().filter(|draw| draw.plants > 0).count() as u32
     }
 
     /// Culls the chunks against the main view and each cascade of `frame`, choosing their levels,
@@ -1910,17 +1944,26 @@ impl FieldLists {
                 let far = far_x.hypot((eye.z - low.z).abs().max((eye.z - high.z).abs()));
                 let reached =
                     GRASS_LEVELS.iter().rev().find(|level| far > level.from - 0.5 * GRASS_LEVEL_BAND);
+                let grow = reached.map_or(1.0, |level| level.grow);
                 KindDraws {
-                    reach: kind.reach * reached.map_or(1.0, |level| level.grow),
+                    reach: kind.reach * grow,
+                    faces: kind.faces.map(|faces| faces.map(|face| face * grow)),
                     ..KindDraws::default()
                 }
             });
-            let (low, high) = listing_box(chunk, grown.as_ref().unwrap_or(kind), main(carded), frame.trail);
+            let listed_by = grown.as_ref().unwrap_or(kind);
+            let (low, high) = listing_box(chunk, listed_by, main(carded), frame.trail);
+            // Whether its plants, listed by that box, lie out of the view by its directed one (M6 G4f).
+            let hides = |kind: &KindDraws, main: (bool, f32)| {
+                let directed = directed_box(chunk, kind, main, frame.trail);
+                directed.is_some_and(|(low, high)| frame.frustum.excludes_box(low, high))
+            };
             if !drawable || frame.frustum.excludes_box(low, high) {
                 // A mesh level the cap may turn to its cards, which alone reach into the view: kept aside for it.
                 if drawable && impostor && !carded && self.cap_impostors.is_some() {
                     let (low, high) = listing_box(chunk, kind, main(true), frame.trail);
                     if !frame.frustum.excludes_box(low, high) {
+                        let hidden = hides(kind, main(true));
                         let (kind, first, count, near) =
                             (chunk.kind, chunk.first, chunk.count, distance.to_bits());
                         let list = 0;
@@ -1935,6 +1978,8 @@ impl FieldLists {
                             list,
                             ground: 0,
                             air: chunk.air,
+                            hidden,
+                            hidden_cards: hidden,
                         });
                     }
                 }
@@ -1947,6 +1992,11 @@ impl FieldLists {
                 // runs on the desktops, and the phones don't crossfade).
                 (chunk.held, chunk.fade) = (None, None);
             } else {
+                // Listed by its box every way, so its state is as ever; its plants drawn only where its directed box
+                // meets the view (M6 G4f), at its level and, where the cap may turn it to its kind's cards, as them.
+                let hidden = hides(listed_by, main(carded));
+                let hidden_cards =
+                    if carded || kind.impostor.is_none() { hidden } else { hides(kind, main(true)) };
                 chunk.held = Some(level);
                 // A switch from a held level that draws otherwise starts a crossfade from what it drew, afresh
                 // where one ran: between two of the mesh's levels, or from its last to its impostor and back.
@@ -1962,9 +2012,13 @@ impl FieldLists {
                 };
                 let step =
                     chunk.fade.and_then(|fade| fade_step((frame.time - fade.since) / CROSSFADE_SECONDS));
-                self.stats.chunks_drawn += 1;
-                if far {
-                    self.stats.far_drawn += chunk.count;
+                if hidden {
+                    self.stats.chunks_culled += 1;
+                } else {
+                    self.stats.chunks_drawn += 1;
+                    if far {
+                        self.stats.far_drawn += chunk.count;
+                    }
                 }
 
                 let fading = chunk.fade.zip(step);
@@ -2026,7 +2080,7 @@ impl FieldLists {
                 } else {
                     spans.push((0, [chunk.first, chunk.count]));
                 }
-                if to != IMPOSTOR_LEVEL {
+                if to != IMPOSTOR_LEVEL && !hidden {
                     for &(past, [_, count]) in spans.iter() {
                         self.stats.plants_by_level[usize::from(to + past)] += count;
                     }
@@ -2076,6 +2130,8 @@ impl FieldLists {
                         list,
                         ground,
                         air: chunk.air,
+                        hidden,
+                        hidden_cards,
                     }));
                 }
             }
@@ -2139,7 +2195,7 @@ impl FieldLists {
         self.main = start..self.draws.len();
         Self::reads(&self.draws[self.main.clone()], false, &mut self.main_reads);
         self.stats.light_lists = self.light_lists.len() as u32;
-        self.stats.draws = self.main.len() as u32;
+        self.stats.draws = Self::made(&self.draws[self.main.clone()]);
         self.stats.draws_over_cap = over;
 
         // Each cascade drawn: the kinds that cast, at the main view's level or by distance.
@@ -2165,7 +2221,10 @@ impl FieldLists {
                 let Some(level) = chunk.cast else { continue };
                 // What the map holds of it now (M6 W28c), the cap's leaving it out or not.
                 chunk.kept.hold(index, level);
-                self.stats.caster_chunks += 1;
+                // Its plants cast only where its directed box meets the map's (M6 G4f): out of it, no vertex reaches it.
+                let directed = directed_box(chunk, kind, (false, 0.0), frame.trail);
+                let hidden = directed.is_some_and(|directed| !holds(&box_sphere_of(directed)));
+                self.stats.caster_chunks += u32::from(!hidden);
                 let near = eye.clamp(min, max).distance(eye).to_bits();
                 self.listed.push(Listed {
                     level,
@@ -2178,6 +2237,8 @@ impl FieldLists {
                     list: 0,
                     ground: 0,
                     air: chunk.air,
+                    hidden,
+                    hidden_cards: hidden,
                 });
             }
             let start = self.draws.len();
@@ -2188,7 +2249,7 @@ impl FieldLists {
             self.stats.caster_draws_over_cap += self.list_draws(settings.max_draws, view);
             self.cascades[index] = start..self.draws.len();
             Self::reads(&self.draws[self.cascades[index].clone()], true, &mut self.cascade_reads[index]);
-            self.stats.caster_draws += self.cascades[index].len() as u32;
+            self.stats.caster_draws += Self::made(&self.draws[self.cascades[index].clone()]);
         }
 
         // Each spot tile drawn (M6 G2d): the kinds that cast, at the level they cast at in the cascades.
@@ -2205,7 +2266,10 @@ impl FieldLists {
                 if !fit.holds(&box_sphere_of(listing_box(chunk, kind, (false, 0.0), frame.trail))) {
                     continue;
                 }
-                self.stats.spot_chunks += 1;
+                // As in a cascade (M6 G4f).
+                let directed = directed_box(chunk, kind, (false, 0.0), frame.trail);
+                let hidden = directed.is_some_and(|directed| !fit.holds(&box_sphere_of(directed)));
+                self.stats.spot_chunks += u32::from(!hidden);
                 let near = fit.position.clamp(min, max).distance(fit.position).to_bits();
                 let (kind, order, first, count) = (chunk.kind, order as u32, chunk.first, chunk.count);
                 let ground = 0;
@@ -2220,6 +2284,8 @@ impl FieldLists {
                     list: 0,
                     ground,
                     air: chunk.air,
+                    hidden,
+                    hidden_cards: hidden,
                 });
             }
             let start = self.draws.len();
@@ -2228,7 +2294,7 @@ impl FieldLists {
             let view = ListView::Cascade { proxies: false };
             self.stats.spot_draws_over_cap += self.list_draws(settings.max_draws, view);
             self.spots[tile] = start..self.draws.len();
-            self.stats.spot_draws += self.spots[tile].len() as u32;
+            self.stats.spot_draws += Self::made(&self.draws[self.spots[tile].clone()]);
         }
         self.stats.runs = self.runs.len() as u32;
         // The tables follow the runs in the GPU's buffer.
@@ -2313,7 +2379,7 @@ impl FieldLists {
                 && self.ramps
                 && self.sink_grid > 0.0
                 && self.resolved[kind as usize].impostor.is_some();
-            for listed in &self.listed[at..end] {
+            for listed in self.listed[at..end].iter().filter(|listed| !listed.hidden) {
                 // A run's last word: an impostor kind's ramp share where it sinks, else its chunk's ground (M6 G4d).
                 let ramp =
                     if sinks { self.sink_ramp(f32::from_bits(listed.near)).to_bits() } else { listed.ground };
@@ -2344,7 +2410,7 @@ impl FieldLists {
                     table_of(self.vertex, runs, before, &mut self.tables, &mut self.stats.run_tables)
                 });
                 self.stats.impostors += before;
-                self.stats.impostor_draws += 1;
+                self.stats.impostor_draws += u32::from(before > 0);
                 let block = self.blocks.len() as u32;
                 let share = self.kinds[kind as usize]
                     .impostor
@@ -2622,7 +2688,10 @@ impl FieldLists {
             self.fit_last.push((kind, level));
             for listed in &mut self.listed[range] {
                 (listed.level, listed.list) = (IMPOSTOR_LEVEL, list);
-                self.stats.cap_impostors += listed.count;
+                // Its cards reach farther than its mesh (M6 G4f): a chunk hidden at its level may show as them.
+                self.cards_joined += u32::from(listed.hidden && !listed.hidden_cards);
+                listed.hidden = listed.hidden_cards;
+                self.stats.cap_impostors += if listed.hidden { 0 } else { listed.count };
             }
         }
         // The chunks only their cards reach into the view by (M6 W28e) join their group's: its kind's cards, one
@@ -2630,8 +2699,11 @@ impl FieldLists {
         for aside in self.card_only.iter().filter(|aside| self.fit_last.contains(&(aside.kind, aside.level)))
         {
             self.listed.push(Listed { level: IMPOSTOR_LEVEL, list, ..*aside });
-            self.stats.cap_impostors += aside.count;
-            self.cards_joined += 1;
+            // Unless its cards too lie out of the view by their directed box (M6 G4f).
+            if !aside.hidden {
+                self.stats.cap_impostors += aside.count;
+                self.cards_joined += 1;
+            }
         }
         let hold = (self.fit_held.len() + self.fit_joined.len()) as u32;
         Fit::Meshes { cap: cap.saturating_sub(hold), demoted }
@@ -3208,6 +3280,11 @@ impl FoliageField {
                     resolve(record, inputs.materials, resolved);
                     resolved.mesh = kind.mesh.index() as u32;
                     resolved.reach += inputs.push.margin((inputs.air)(record), 0);
+                    // Its directed faces (M6 G4f), each within the reach every way.
+                    resolved.faces = inputs.settings.directed_wind.then(|| {
+                        let (extent, reach) = (Vec3::splat(cast_reach(record)), Vec3::splat(resolved.reach));
+                        inputs.push.faces((inputs.span)(record)).map(|face| (extent + face).min(reach))
+                    });
                     // Drawn through its cards' material, framed by its bounds' sphere, once its pipeline is in.
                     let cards = resolved.levels.first().and_then(|level| {
                         let cut = level.iter().find(|submesh| submesh.coverage == Coverage::AlphaTest);
@@ -3216,7 +3293,7 @@ impl FoliageField {
                     let drawn = kind.impostor.is_some() && impostor_built;
                     resolved.impostor = cards.filter(|_| drawn).map(|cards| (cards, record.bounds));
                 }
-                None => resolved.format = None,
+                None => (resolved.format, resolved.faces) = (None, None),
             }
         }
         lists.follow_air(inputs.meshes, inputs.air, inputs.push);
@@ -3666,6 +3743,31 @@ fn listing_box(chunk: &Chunk, kind: &KindDraws, main: (bool, f32), trail: &Trail
     (low - Vec3::new(across, reach + sink, across), high + Vec3::new(across, reach, across))
 }
 
+/// The box a view draws `chunk`'s plants by where its kind's reach is directed (M6 G4f, [`KindDraws::faces`]):
+/// [`listing_box`]'s, its roots grown toward each face by the kind's face there in place of its one reach, and within
+/// [`listing_box`]'s, so it never takes a chunk that box doesn't. The volumes' margin, the cards' corners, the trail's
+/// push (by the highest a vertex stands over its root, the up face) and the sink as [`listing_box`] grows them. Every
+/// vertex of its plants lies in it as in that one. `None` where the kind has no faces.
+fn directed_box(
+    chunk: &Chunk,
+    kind: &KindDraws,
+    main: (bool, f32),
+    trail: &TrailArea,
+) -> Option<(Vec3, Vec3)> {
+    let [low_face, high_face] = kind.faces?;
+    let (listed_low, listed_high) = listing_box(chunk, kind, main, trail);
+    let (cards, sink) = main;
+    let card = kind.impostor.filter(|_| cards).map_or(0.0, |(_, bounds)| bounds.radius);
+    let pad = chunk.wind + (std::f32::consts::SQRT_2 - 1.0) * card * MAX_SCALE;
+    let (low_face, high_face) = (low_face + pad, high_face + pad);
+    let (low, high) = chunk.roots;
+    let pushed = trail.meets(Vec2::new(low.x, low.z), Vec2::new(high.x, high.z));
+    let shift = if pushed { trail_shift(high_face.y) } else { 0.0 };
+    let low = low - Vec3::new(low_face.x + shift, low_face.y + sink, low_face.z + shift);
+    let high = high + Vec3::new(high_face.x + shift, high_face.y, high_face.z + shift);
+    Some((low.max(listed_low), high.min(listed_high)))
+}
+
 /// Which of a frame's views a field pass draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FieldView {
@@ -3741,7 +3843,8 @@ impl FieldPass<'_> {
         let mut bound: Option<(PositionFormat, Coverage)> = None;
         let mut material: Option<MaterialHandle> = None;
         let mut impostor_bound = false;
-        for draw in self.draws {
+        // A draw whose plants all lie out of the view (M6 G4f) draws nothing.
+        for draw in self.draws.iter().filter(|draw| draw.plants > 0) {
             // An impostor (M6 W16): the main view's and the scene prepass's (M6 W28a), through its own pipeline, its
             // atlas at group 3.
             if let Some(kind) = draw.impostor {

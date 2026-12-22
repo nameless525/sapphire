@@ -7346,6 +7346,7 @@ impl Renderer {
         }
         let materials = &self.materials;
         let air = |record: &MeshRecord| wind_air(materials, record);
+        let span = |record: &MeshRecord| wind_span(materials, record);
         let view = packet.main_view();
         let inputs = FieldFrameInputs {
             meshes: &self.meshes,
@@ -7356,6 +7357,7 @@ impl Renderer {
             settings,
             preview: self.field_preview,
             air: &air,
+            span: &span,
             push,
             cascades: self.shadows.drawn_fits(),
             kept: self.shadows.kept_fits(),
@@ -8498,6 +8500,16 @@ fn wind_air(materials: &Materials, record: &MeshRecord) -> f32 {
         .filter_map(|slot| materials.foliage_wind(slot.material.handle))
         .map(foliage::wind_reach)
         .fold(0.0, f32::max)
+}
+
+/// How a foliage mesh's materials respond to the wind's direction (M6 G4f): the most of each of their
+/// `foliage::wind_span`'s terms, which the field's directed listing boxes read; 0 for every other mesh.
+fn wind_span(materials: &Materials, record: &MeshRecord) -> [f32; 4] {
+    if record.foliage.is_none() {
+        return [0.0; 4];
+    }
+    let spans = record.slots.iter().filter_map(|slot| materials.foliage_wind(slot.material.handle));
+    spans.map(foliage::wind_span).fold([0.0; 4], |most, span| std::array::from_fn(|i| most[i].max(span[i])))
 }
 
 /// Checks a material a mesh embeds, before anything is uploaded: valid, of a family meshes draw

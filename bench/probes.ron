@@ -4605,6 +4605,60 @@
                 settles: ["W28e"],
                 seen: [(row: "field run tables", arm: Some("runs"), least: 1)],
             ),
+            // G4f: the field's plants drawn by the wind's push directed (`directed`, a probe arm only, since it isn't exact: a listed chunk draws its
+            // plants only where its box grown toward each face by what the wind can carry a vertex there meets the view,
+            // the push's full reach downwind and only the sway, bend and flutter across and against it), against its
+            // one reach every way (`--wind-margin uniform`, the tiers'). `wind-margin-storm` is
+            // `day-storm`'s walk and arguments (exit test 15's), in the storm (2.5, gusts 0.8, turbulence 0.5, where the
+            // one reach is about 4.1 m on meadow grass) and in clear (the zone's 0.5, 0.35, 0: about 0.48 m), on the
+            // desktops; `wind-margin-blizzard`, `nature-rain`'s blizzard arm by its exact arguments (3.0, 0.9, 0.6, the
+            // windiest state), on Desktop-High. The saving is the vertex work of off-screen plants, read in `gpu
+            // prepasses` and `gpu main` (and `gpu shadows`, where a cascade's box misses them); `field chunks drawn` and
+            // `field plants at level 0` fall in the storm, `main triangles` with them, and a clear arm moves little.
+            (
+                name: "wind-margin-storm",
+                about: "the nature walk's first half at dusk in the tool's storm and in clear, the field's plants drawn by the wind's directed push and by its one reach every way",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--after-resolve-passes", "split",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "storm-directed", args: ["--weather-state", "storm", "--wind-margin", "directed"]),
+                    (name: "storm-uniform", args: ["--weather-state", "storm", "--wind-margin", "uniform"]),
+                    (name: "clear-directed", args: ["--weather-state", "clear", "--wind-margin", "directed"]),
+                    (name: "clear-uniform", args: ["--weather-state", "clear", "--wind-margin", "uniform"]),
+                ],
+                rows: [
+                    "gpu frame", "gpu main", "gpu prepasses", "gpu shadows", "field chunks drawn", "field plants at level 0",
+                    "main triangles", "field caster chunks",
+                ],
+                settles: ["G4f"],
+                seen: [(row: "field chunks drawn", least: 1)],
+            ),
+            (
+                name: "wind-margin-blizzard",
+                about: "the nature walk's first half in the tool's blizzard, the field's plants drawn by the wind's directed push and by its one reach every way",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "blizzard",
+                ],
+                tiers: ["desktop-high"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "directed", args: ["--wind-margin", "directed"]),
+                    (name: "uniform", args: ["--wind-margin", "uniform"]),
+                ],
+                rows: [
+                    "gpu frame", "gpu main", "gpu prepasses", "gpu shadows", "field chunks drawn", "field plants at level 0",
+                    "main triangles", "field caster chunks",
+                ],
+                settles: ["G4f"],
+                seen: [(row: "field chunks drawn", least: 1)],
+            ),
             // W28a: the nature walk's main pass on the scene prepass's depth, testing `Equal` (`prepass`, `--main-depth
             // prepass`: the field's plants and its impostor trees through their twins, the impostors drawn in the
             // prepass too, which only a renderer that may test `Equal` draws), against its own depth (`own`,

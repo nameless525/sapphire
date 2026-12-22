@@ -531,6 +531,67 @@ fn cascades_leave_out_the_kinds_that_cast_no_shadow() {
     );
 }
 
+/// M6 G4f: a chunk listed by its box grown by the wind's one reach every way, whose box grown by the wind's directed
+/// push misses the view, keeps its listing (its level held, as every listed chunk's) and draws none of its plants, in
+/// the main view and in a cascade alike; one the push reaches the view by draws them. Without the faces (the tier's
+/// `directed_wind` off), each draws as before.
+#[test]
+fn a_chunk_the_wind_carries_away_from_the_view_lists_but_draws_none_of_its_plants() {
+    // The wind blows toward −X: a plant reaches 4 m downwind, half a metre every other way.
+    let mut directed = kind(1);
+    directed.reach = 4.0;
+    directed.faces = Some([Vec3::new(4.0, 0.5, 0.5), Vec3::splat(0.5)]);
+    let uniform = KindDraws { faces: None, ..directed.clone() };
+    // Ten metres ahead, where the view's sides stand 9.7 m off: left and right of it 3.3 m past its sides, and one
+    // in it.
+    let (left, ahead, right) =
+        (chunk_plants(-14.5, -10.0, 2), chunk_plants(-1.0, -10.0, 3), chunk_plants(13.0, -10.0, 2));
+    let everything = |_: &Sphere| true;
+    // A cascade's fit holding what reaches past x = −11 m.
+    let east = |sphere: &Sphere| sphere.center.x + sphere.radius > -11.0;
+    let cascades =
+        [Some(&everything as &dyn Fn(&Sphere) -> bool), Some(&east as &dyn Fn(&Sphere) -> bool), None, None];
+    let camera = camera();
+    let roots = |lists: &FieldLists, range: Range<usize>| -> Vec<f32> {
+        let mut xs: Vec<f32> = (lists.draws[range].iter())
+            .flat_map(|draw| {
+                let block = &lists.blocks[draw.block as usize];
+                (0..draw.plants).map(move |index| plant_of(&lists.runs, block, index))
+            })
+            .map(|plant| lists.plants.image()[plant as usize].position[0])
+            .collect();
+        xs.sort_by(f32::total_cmp);
+        xs
+    };
+    for (resolved, hides) in [(directed, true), (uniform, false)] {
+        let mut lists = lists(&[true], vec![resolved]);
+        lists.place([0, 0], &[chunk(0, &left), chunk(0, &ahead), chunk(0, &right)]).unwrap();
+        cull(&mut lists, &CullFrame { cascades, ..frame(&camera, FieldSettings::default()) });
+        // Every chunk listed by its box every way, so each holds its level.
+        assert!(lists.cells[&[0, 0]].chunks.iter().all(|chunk| chunk.held == Some(0)));
+        let main = roots(&lists, lists.main.clone());
+        let [everywhere, east] = [0, 1].map(|index| roots(&lists, lists.cascades[index].clone()));
+        if hides {
+            // The left chunk's plants reach half a metre toward the view: none can.
+            assert_eq!(main, [-1.0, 0.0, 1.0, 13.0, 14.0]);
+            assert_eq!((lists.stats.chunks_drawn, lists.stats.chunks_culled), (2, 1));
+            assert_eq!(lists.stats.plants_by_level, [5, 0, 0, 0]);
+            assert_eq!(everywhere, [-14.5, -13.5, -1.0, 0.0, 1.0, 13.0, 14.0]);
+            assert_eq!(east, [-1.0, 0.0, 1.0, 13.0, 14.0]);
+            assert_eq!(lists.stats.caster_chunks, 3 + 2);
+        } else {
+            assert_eq!(main, [-14.5, -13.5, -1.0, 0.0, 1.0, 13.0, 14.0]);
+            assert_eq!((lists.stats.chunks_drawn, lists.stats.chunks_culled), (3, 0));
+            assert_eq!(east, everywhere);
+        }
+        // The draws are the same either way: one a view, its distance its nearest listed chunk's.
+        assert_eq!(lists.main.len(), 1);
+        assert_eq!(lists.stats.draws, 1);
+        // Every map lists the left chunk as before, so a kept map's bookkeeping (M6 W28c) is unchanged.
+        assert_eq!(lists.cells[&[0, 0]].chunks[0].kept.maps, 0b11);
+    }
+}
+
 #[test]
 fn draws_past_the_cap_are_left_out_coarsest_first() {
     let mut lists = lists(&[true, true, true], vec![kind(4), kind(4), kind(4)]);

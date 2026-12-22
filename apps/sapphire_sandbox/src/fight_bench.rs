@@ -1928,6 +1928,7 @@ mod tests {
                                 || arg == "--cloud-shadows"
                                 || arg == "--shadow-classify"
                                 || arg == "--field-vertex"
+                                || arg == "--wind-margin"
                                 || arg.starts_with("--tree-proxies")
                                 || arg == "--grass"
                                 || arg.starts_with("--darkness")

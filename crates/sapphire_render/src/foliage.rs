@@ -437,6 +437,19 @@ pub(crate) fn wind_reach(response: [f32; 4]) -> f32 {
     DROOP * (sway * (LEAN + SWING) + bend * BOB + flutter * WANDER)
 }
 
+/// A material's wind `response` (sway, bend, flutter, flutter frequency) as the field's directed listing boxes read it
+/// (M6 G4f, [`WindPush::faces`]): its sway downwind and upwind (the trunk leans along its sway's sign, never against
+/// it), its bend and its flutter, each at least 0. A kind takes the most of each among its materials, which bounds
+/// every one of them, since every face grows with each.
+pub(crate) fn wind_span(response: [f32; 4]) -> [f32; 4] {
+    let [sway, bend, flutter, _] = response;
+    [sway.max(0.0), (-sway).max(0.0), bend.abs(), flutter.abs()]
+}
+
+/// How much wider than [`offset`]'s and [`local_offset`]'s exact bounds [`WindPush::faces`] takes them: a 256th, for
+/// the GPU's `sin` and `cos`, which Metal's fast math lets stray past 1 by about 2⁻¹³, and for rounding.
+const FACES_WIDER: f32 = 1.0 + 1.0 / 256.0;
+
 // A volume's place in the masks is a bit of a byte: `WindPush::held`'s `u8`, and each byte of `held_box`'s
 // `u16` and of `FieldDrawBlock::air` (`foliage.wgsl`'s `& 0xffu` and `>> 8u`). More volumes than a byte holds
 // would drop the rest from the masks: the air would be wrong with no error.
@@ -450,6 +463,8 @@ const _: () = assert!(MAX_WIND_VOLUMES <= 8, "a volume mask is a byte");
 /// anywhere else, so a plant out of every volume's reach is padded as with no volumes at all.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct WindPush {
+    /// The global wind's horizontal unit direction, which its gusts swell and never turn (M6 G4f, [`Self::faces`]).
+    direction: Vec3,
     strength: f32,
     gusts: f32,
     /// Turbulence's fastest air, on a tier that draws local air.
@@ -501,7 +516,12 @@ const HELD_WIDER: f32 = 1.000_05;
 impl WindPush {
     pub(crate) fn new(wind: &WindField, settings: &RenderSettings) -> Self {
         let state = WindState::new(&wind.global, 0.0);
-        let mut push = Self { strength: state.strength(), gusts: 1.0 + state.time[1], ..Self::default() };
+        let mut push = Self {
+            direction: state.direction(),
+            strength: state.strength(),
+            gusts: 1.0 + state.time[1],
+            ..Self::default()
+        };
         if settings.foliage.local_air != LocalAir::Off {
             let resolved = wind.resolve(0.0);
             push.turbulence = resolved.state.strength() * resolved.state.time[2];
@@ -586,6 +606,41 @@ impl WindPush {
     /// [`shadows`](crate::shadows) module). With `held` 0 it is the margin of a frame without volumes, to the bit.
     pub(crate) fn margin(&self, reach: f32, held: u8) -> f32 {
         reach * self.strength * self.gusts + reach * self.local(held)
+    }
+
+    /// How far this wind carries a vertex of foliage whose materials span `span` ([`wind_span`]) toward each face of
+    /// a box, low (−x, −y, −z) and high (+x, +y, +z), each at least 0, with no volume held (M6 G4f): the field's
+    /// directed listing boxes, beside [`Self::margin`]'s one reach every way. [`offset`]'s global push lies along the
+    /// wind's direction `d` at the gusted strength `G` (strength × (1 + gustiness)): the trunk's lean and swing
+    /// downwind by at most its sway (upwind for a sway below 0), the branch's swing either way by its bend, so along an
+    /// axis `G · max(d · along, −d · against)`, `along` the downwind sway and the bend, `against` the upwind sway and the
+    /// bend; the leaf's wander, `G` times the flutter, along each world axis alike. Turbulence's air ([`local_offset`])
+    /// blows any way at up to its fastest `L`, so each axis takes `L` times the sway, bend and flutter. Up, the branch's
+    /// bob (0.4 of the bend) and the wander's (0.6 of the flutter), at `G + L`; down, the same and each push's droop, at
+    /// most its sideways length: `G` times the larger sway and the bend and √2 the flutter, and `L` alike. Every
+    /// weight is at most 1 and every gust at most `1 + gustiness`, and a tier's fewer levels drop terms, so it holds at
+    /// every level; [`FACES_WIDER`] for the GPU. The volumes' air stays [`Self::volume_margin`]'s, every way.
+    pub(crate) fn faces(&self, span: [f32; 4]) -> [Vec3; 2] {
+        const WANDER: f32 = std::f32::consts::SQRT_2;
+        let [down, up, bend, flutter] = span;
+        let (along, against, sway) = (down + bend, up + bend, down.max(up));
+        let (gusted, air) = (self.strength * self.gusts, self.turbulence);
+        let local = air * (sway + bend + flutter);
+        // Toward an axis's low and high side, `d` the wind's share of it.
+        let axis = |d: f32| {
+            let high = (d * along).max(-d * against);
+            let low = (-d * along).max(d * against);
+            [gusted * (low + flutter) + local, gusted * (high + flutter) + local]
+        };
+        let [x_low, x_high] = axis(self.direction.x);
+        let [z_low, z_high] = axis(self.direction.z);
+        let rise = (gusted + air) * (0.4 * bend + 0.6 * flutter);
+        let sideways =
+            gusted * (along.max(against) + WANDER * flutter) + air * (sway + bend + WANDER * flutter);
+        [
+            Vec3::new(x_low, rise + sideways, z_low) * FACES_WIDER,
+            Vec3::new(x_high, rise, z_high) * FACES_WIDER,
+        ]
     }
 
     /// How much farther than [`Self::margin`] with none held the volumes `held` carry foliage of `reach`.
@@ -875,6 +930,116 @@ mod tests {
         assert_eq!(both.held_box(Vec3::new(5.0, 0.0, -1.0), Vec3::new(6.0, 1.0, 1.0)), 0b01 | 0b01 << 8);
         assert_eq!(both.held_box(Vec3::new(100.0, 0.0, 0.0), Vec3::new(101.0, 1.0, 1.0)), 0);
         assert!(!WindPush::new(&WindField::new(gale), &RenderSettings::default()).has_volumes());
+    }
+
+    /// M6 G4f: the directed faces hold every vertex the wind can carry. Random winds (any direction, calm to a gale,
+    /// steady to fully gusted), turbulence, volumes, wind levels, local air sampled per vertex or at the root, kinds
+    /// of two materials (each sway, bend and flutter either sign), cooked weights at eight bits, hangs, places and
+    /// instants: every offset lies within the faces, each within the one reach as the field takes them, and the
+    /// volumes' margin every way, component by component.
+    /// The bound is tight (some face is met within a fifth) and, across the wind, well inside the one reach.
+    #[test]
+    fn the_wind_never_carries_a_vertex_past_its_directed_faces() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut unit = move || {
+            // SplitMix64, as a share of 1.
+            seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let mut nearest = 0.0f32;
+        for case in 0..400 {
+            let mut within = |low: f32, high: f32| low + (high - low) * unit();
+            let angle = within(0.0, TAU);
+            let direction = Vec3::new(angle.cos(), within(-1.0, 1.0), angle.sin());
+            let strength = if case % 9 == 0 { 0.0 } else { within(0.0, 4.0) };
+            let wind = Wind { direction, strength, gustiness: within(0.0, 1.0) };
+            let mut field = WindField::new(wind);
+            field.turbulence = if case % 3 == 0 { 0.0 } else { within(0.0, 1.0) };
+            if case % 4 == 1 {
+                let center = Vec3::new(within(-8.0, 8.0), within(0.0, 3.0), within(-8.0, 8.0));
+                field.push(WindVolume::vortex(
+                    center,
+                    within(2.0, 9.0),
+                    Vec3::Y,
+                    within(0.0, 5.0),
+                    within(0.0, 2.0),
+                ));
+                field.push(WindVolume::burst(center + Vec3::X * 3.0, within(1.0, 5.0), within(0.0, 9.0)));
+            }
+            let local_air = [LocalAir::Off, LocalAir::Vertex, LocalAir::Root][case % 3];
+            let wind_levels = (case / 3 % 4) as u32;
+            let settings = RenderSettings::default();
+            let settings = RenderSettings {
+                foliage: FoliageSettings { local_air, wind_levels, ..settings.foliage },
+                ..settings
+            };
+            let push = WindPush::new(&field, &settings);
+            let mut material = || WindResponse {
+                sway: within(-0.3, 0.6),
+                bend: within(-0.3, 0.5),
+                flutter: within(-0.1, 0.2),
+                flutter_frequency: within(0.5, 6.0),
+            };
+            let materials = [material(), material()];
+            let response = |m: &WindResponse| [m.sway, m.bend, m.flutter, m.flutter_frequency];
+            let span = materials
+                .iter()
+                .map(|m| wind_span(response(m)))
+                .fold([0.0f32; 4], |most, span| std::array::from_fn(|i| most[i].max(span[i])));
+            let reach = materials.iter().map(|m| wind_reach(response(m))).fold(0.0, f32::max);
+            let everywhere = Sphere { center: Vec3::ZERO, radius: 1.0e6 };
+            // As the field takes them: each face within the one reach of the global wind and turbulence, and the
+            // volumes' margin every way.
+            let volumes = Vec3::splat(push.volume_margin(reach, push.held(&everywhere)));
+            let margin = Vec3::splat(push.margin(reach, 0));
+            let [low, high] = push.faces(span).map(|face| face.min(margin) + volumes);
+            let mut reached = [Vec3::ZERO; 2];
+            for _ in 0..150 {
+                let byte = |u: f32| (u * 255.0).round() / 255.0;
+                let weight = |w: f32| if w < 0.15 { 0.0 } else { byte(w) };
+                let vertex = FoliageVertex {
+                    sway: weight(within(0.0, 1.15)).min(1.0),
+                    bend: weight(within(0.0, 1.15)).min(1.0),
+                    flutter: weight(within(0.0, 1.15)).min(1.0),
+                    phase: byte(within(0.0, 1.0)),
+                    gradient: 1.0,
+                    hang: if within(0.0, 1.0) < 0.3 { byte(within(0.0, 1.0)) } else { 0.0 },
+                };
+                let origin = Vec3::new(within(-60.0, 60.0), within(-2.0, 2.0), within(-60.0, 60.0));
+                let at = origin + Vec3::new(within(-3.0, 3.0), within(-3.0, 6.0), within(-3.0, 3.0));
+                let seconds = f64::from(within(0.0, 2.0)) * WIND_PERIOD;
+                let m = &materials[usize::from(within(0.0, 1.0) < 0.5)];
+                let moved = wind_offset(&field, seconds, &settings, m, &vertex, at, origin);
+                assert!(
+                    moved.cmpge(-low).all() && moved.cmple(high).all(),
+                    "case {case}: {moved} past {low} and {high} ({wind:?}, {m:?}, {vertex:?})"
+                );
+                reached = [reached[0].max(-moved), reached[1].max(moved)];
+            }
+            for (reached, face) in reached.iter().zip([low, high]) {
+                for axis in 0..3 {
+                    if face[axis] > 0.0 {
+                        nearest = nearest.max(reached[axis] / face[axis]);
+                    }
+                }
+            }
+        }
+        assert!(nearest > 0.8, "the faces are met within {nearest}");
+        // Meadow grass in the storm (`bench/nature`'s): the push's full reach downwind, much less across it.
+        let storm = Wind { direction: Vec3::X, strength: 2.5, gustiness: 0.8 };
+        let mut field = WindField::new(storm);
+        field.turbulence = 0.5;
+        let push = WindPush::new(&field, &RenderSettings::default());
+        let grass = [0.05, 0.25, 0.08, 3.0];
+        let [low, high] = push.faces(wind_span(grass));
+        let margin = push.margin(wind_reach(grass), 0);
+        assert!((margin - 4.11).abs() < 0.01, "{margin}");
+        assert!(high.x < 0.55 * margin && low.x < 0.5 * margin, "{low} {high} against {margin}");
+        assert!(high.z < 0.25 * margin && low.z == high.z, "{low} {high} against {margin}");
+        assert!(high.y < 0.25 * margin, "{high} against {margin}");
     }
 
     #[test]

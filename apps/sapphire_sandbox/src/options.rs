@@ -171,6 +171,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --impostor-prepass on|off      Impostor trees drawn in the scene prepass (the tier's), or the main view alone
   --field-crossfade on|off       Field level switches crossfade by dither (the tier's), or pop
   --field-vertex <how>           The field's vertex work: shipped, lean (the tiers'), or a half alone (trail, runs)
+  --wind-margin <how>            Field plants drawn by the wind's push directed, or uniform every way (the tiers')
   --vines on|off                 The vines wall strokes hang drawn (the tier's), or none
   --grass-edge on|off            Ring grass takes the ground's colour toward the ring's edge (on), or not
   --grass-levels on|off          Ring grass far out draws fewer, wider blades and thins at the edge, or not (the tier's)
@@ -1089,6 +1090,11 @@ pub(crate) struct Options {
     /// the halves on alone (`trail`, `runs`); the `nature-field-vertex` probes' arms. `None`, the default, is the
     /// tier's (lean).
     pub field_vertex: Option<FieldVertex>,
+    /// `--wind-margin uniform|directed` (`dev` builds): whether a listed field chunk draws its plants only where its box
+    /// grown by the wind's push along the wind's direction meets the view (M6 G4f, `FieldSettings::directed_wind`,
+    /// `directed`), or wherever its box grown by the wind's one reach every way does (`uniform`, as before); the
+    /// `wind-margin` probes' arms. `None`, the default, is the tier's (uniform: directed isn't exact).
+    pub directed_wind: Option<bool>,
     /// `--grass-edge on|off` (`dev` builds): whether the grass ring's blades take the ground's colour toward its
     /// edge (M6 G4b, `FieldSettings::grass_edge`), the edge's timed arms. `None`, the default, is the tier's (on).
     pub grass_edge: Option<bool>,
@@ -2030,6 +2036,7 @@ impl Options {
                 vines: self.vines.unwrap_or(tier.foliage_field.vines),
                 cast_masks: self.field_cast_masks.unwrap_or(tier.foliage_field.cast_masks),
                 vertex: self.field_vertex.unwrap_or(tier.foliage_field.vertex),
+                directed_wind: self.directed_wind.unwrap_or(tier.foliage_field.directed_wind),
                 grass_edge: self.grass_edge.unwrap_or(tier.foliage_field.grass_edge),
                 grass_levels: self.grass_levels.unwrap_or(tier.foliage_field.grass_levels),
                 palette: self.foliage_palette.or(tier.foliage_field.palette),
@@ -4117,6 +4124,19 @@ impl Options {
                         ));
                     }
                     options.field_vertex = Some(field_vertex(name, &value(name)?)?);
+                }
+                "--wind-margin" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the field's plants drawn by the wind's directed push against its one reach \
+                             every way, which only `dev` builds measure (`--features dev`)"
+                        ));
+                    }
+                    options.directed_wind = Some(match value(name)?.as_str() {
+                        "directed" => true,
+                        "uniform" => false,
+                        other => return Err(format!("{name} expects directed or uniform, got {other:?}")),
+                    });
                 }
                 "--grass-edge" => {
                     if cfg!(not(feature = "dev")) {
@@ -8548,12 +8568,13 @@ mod tests {
     /// `--ice`, V12's `--cloud-shadows`, W4's `--water-refraction`, H8a's `--water-look`, H6's `--rain-on-water`,
     /// W10's `--ssr`, H5's `--floaters`, H5b's `--floater-collisions`, W5's `--wakes`, H6b's `--wading` and
     /// `--rain-meets-water`, W11's `--planar-reflection`, N13's `--vfx-lights` and `--vfx-bends`, N6b's
-    /// `--strip-bands`, and S3's three shadow switches and `--shadow-classify`, W28e's `--field-vertex`, H8c's
+    /// `--strip-bands`, and S3's three shadow switches and `--shadow-classify`, W28e's `--field-vertex`, G4f's
+    /// `--wind-margin`, H8c's
     /// `--water-bank` and H8d's `--water-sheet`) sets its one switch in a dev build, the default is the shipping
     /// pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 85] = [
+        let flags: [&[&str]; 86] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -8598,6 +8619,7 @@ mod tests {
             &["--field-crossfade", "off"],
             &["--vines", "off"],
             &["--field-vertex", "shipped"],
+            &["--wind-margin", "uniform"],
             &["--foliage-weather", "off"],
             &["--effect-sheets", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--draw-list", "rebuild"],
@@ -8697,6 +8719,7 @@ mod tests {
                 && plain.field_crossfade.is_none()
                 && plain.vines.is_none()
                 && plain.field_vertex.is_none()
+                && plain.directed_wind.is_none()
                 && plain.foliage_weather.is_none()
                 && !plain.effect_sheets
                 && !plain.draw_list_rebuild
@@ -8782,6 +8805,7 @@ mod tests {
                 + usize::from(options.field_crossfade.is_some())
                 + usize::from(options.vines.is_some())
                 + usize::from(options.field_vertex.is_some())
+                + usize::from(options.directed_wind.is_some())
                 + usize::from(options.foliage_weather.is_some())
                 + usize::from(options.effect_sheets)
                 + usize::from(options.draw_list_rebuild)

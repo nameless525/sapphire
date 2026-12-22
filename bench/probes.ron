@@ -4091,6 +4091,11 @@
             // Each probe's base arm is `clear-one`, so the report's round-by-round table reads `storm-one − clear-one`
             // (`snow-one`'s), the line, then `storm − clear-one` (`snow`'s) and `clear − clear-one`, the split's own
             // price in the clear frame.
+            // Y5e: `storm-one-hashed` is `storm-one` with the far sheets' streaks hashed a pixel as before Y5e
+            // (`--sheet-streaks hash`, any build); `storm-one` reads them from the kind's table, every tier's
+            // default since Y5e, the same frame to the byte. Read `storm-one-hashed` less `storm-one` (both less
+            // `clear-one` in the round-by-round table): the hashing's own price, which Y5e takes off the storm
+            // line. The phones draw the sheets in the main pass, so there it reads in `gpu main`.
             (
                 name: "day-storm",
                 about: "the nature walk's first half at dusk in the tool's storm against a clear sky: exit test 15's storm line",
@@ -4105,6 +4110,7 @@
                     (name: "clear-one", args: ["--weather-state", "clear"]),
                     (name: "storm", args: ["--weather-state", "storm", "--after-resolve-passes", "split"]),
                     (name: "clear", args: ["--weather-state", "clear", "--after-resolve-passes", "split"]),
+                    (name: "storm-one-hashed", args: ["--weather-state", "storm", "--sheet-streaks", "hash"]),
                 ],
                 base: Some("clear-one"),
                 rows: [
@@ -4112,7 +4118,7 @@
                     "world effects", "precipitation drops", "precipitation layers", "cloud shadows",
                     "after-resolve passes",
                 ],
-                settles: ["Y9"],
+                settles: ["Y9", "Y5e"],
                 // Exit test 15: the storm within 1.5× its rows' sum, on each of two valid rounds, in the frame that ships.
                 lines: [
                     (test: 15, row: "gpu frame", arm: Some("storm-one"), less: Some("clear-one"), times: 1.5, ms: {"desktop-high": 0.55, "desktop-low": 0.5, "mobile-high": 0.55, "mobile-low": 0.35}),
@@ -4122,6 +4128,7 @@
                     (row: "storm deck", arm: Some("storm-one"), least: 1),
                     (row: "precipitation drops", arm: Some("storm"), least: 600, tier_least: {"desktop-high": 4000, "desktop-low": 3000}),
                     (row: "storm deck", arm: Some("storm"), least: 1),
+                    (row: "precipitation drops", arm: Some("storm-one-hashed"), least: 600, tier_least: {"desktop-high": 4000, "desktop-low": 3000}),
                 ],
             ),
             (
@@ -4925,14 +4932,24 @@
                     (name: "shipped", args: ["--precipitation-sheets", "quads", "--after-resolve-passes", "split"]),
                     (name: "split", args: ["--after-resolve-passes", "split"]),
                     (name: "off", args: ["--precipitation", "off"]),
+                    (name: "hashed", args: ["--sheet-streaks", "hash"]),
                 ],
                 rows: [
                     "gpu frame", "gpu after resolve", "gpu precipitation", "gpu effects", "gpu beams", "gpu froxels",
                     "after-resolve passes", "precipitation sheets", "precipitation pipelines",
                 ],
-                settles: ["Y5c"],
+                // Y5e: `hashed` is `fused` with the rain's far sheets hashing their streaks' columns a pixel as
+                // before Y5e (`--sheet-streaks hash`, any build); every other arm reads them from the kind's table
+                // (every tier's default since Y5e, the same frame to the byte), so `fused` against `shipped` still
+                // prices Y5c alone. Read `gpu frame` and `gpu after resolve` `hashed` less `fused`: the hashing's own
+                // price (the other families in the shared pass draw the same in both). Y5e's kill line: no saving
+                // beyond the spread on `gpu frame` p95 on two rounds here.
+                settles: ["Y5c", "Y5e"],
                 // The fused draw ran: its own pipeline beside the drops' (`shipped`, a quad a sheet, builds one).
-                seen: [(row: "precipitation pipelines", arm: Some("fused"), least: 2)],
+                seen: [
+                    (row: "precipitation pipelines", arm: Some("fused"), least: 2),
+                    (row: "precipitation pipelines", arm: Some("hashed"), least: 2),
+                ],
             ),
             (
                 name: "precip-sheets-overlook",

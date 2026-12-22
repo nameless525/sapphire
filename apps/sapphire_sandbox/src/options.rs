@@ -19,8 +19,8 @@ use sapphire_render::{
     InsetSettings, LateFogVolumes, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir,
     MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, OceanSettings, PostVariants,
     PrecipitationKinds, PrecipitationSettings, RainSurfaceSettings, RenderSettings, ResolveOutputs,
-    ShadowSettings, ShadowSwitches, SkySettings, SnowPressSettings, Supersample, TemporalUpscaler, Upscaler,
-    WaterSettings, Weather, Wind,
+    ShadowSettings, ShadowSwitches, SheetStreaks, SkySettings, SnowPressSettings, Supersample,
+    TemporalUpscaler, Upscaler, WaterSettings, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::ambience::AmbienceArm;
@@ -109,6 +109,7 @@ Common options:
   --caustics on|off         The sun's caustics on and under water, and the wobble there (the tier's: on), or neither
   --precipitation on|off    Whether the weather's precipitation falls (on), or nothing falls with off (roofs kept)
   --precipitation-kinds all|rain-snow  Every kind with far sheets and curl (all), or W6's rain and snow alone
+  --sheet-streaks table|hash  The far sheets' streaks from the kind's table (the tier's) or hashed, the same frame
   --storm-sky on|off        Whether the weather's storm sky draws (on), the plain sky with off
   --wet-characters on|off   Whether the weather wets and dusts the characters (on), or every one dry (off)
   --sky-optics on|off       Whether the sky's rainbow, halo, aurora and moon phase draw (on), the plain sky with off
@@ -763,6 +764,11 @@ pub(crate) struct Options {
     /// instruction, which older scenes that rain or snow pin and the `storm-precipitation` probe prices Y5 against.
     /// Not `dev`-gated, so a shipped golden can pin it.
     pub precipitation_kinds: Option<PrecipitationKinds>,
+    /// `--sheet-streaks table|hash`: where the weather's far sheets take their streaks' draws (M6 Y5e,
+    /// `PrecipitationSettings::sheet_streaks`), from the kind's table or hashed at every pixel, in place of the tier's
+    /// (the table on every tier): the `precip-sheets-storm` and `day-storm` probes' arms, the same frame to the byte
+    /// either way. Not `dev`-gated, so a capture can pin it.
+    pub sheet_streaks: Option<SheetStreaks>,
     /// `--storm-sky on|off`: whether the weather's storm sky draws (M6 Y4, `Scene::set_storm_sky`). On unless it
     /// says off: off draws the sky through its plain variants, which older scenes with a storm pin and the
     /// `storm-sky` probe prices the deck and its cells against. Not `dev`-gated, so a shipped golden can pin it.
@@ -2081,6 +2087,7 @@ impl Options {
                 kinds: self.precipitation_kinds.unwrap_or(tier.precipitation.kinds),
                 water: tier.precipitation.water && !self.rain_meets_water_off,
                 fused_sheets: tier.precipitation.fused_sheets && !self.precipitation_quads,
+                sheet_streaks: self.sheet_streaks.unwrap_or(tier.precipitation.sheet_streaks),
                 ..tier.precipitation
             },
             fog_volumes: FogVolumeSettings {
@@ -2822,6 +2829,13 @@ impl Options {
                         "all" => PrecipitationKinds::All,
                         "rain-snow" => PrecipitationKinds::RainSnow,
                         other => return Err(format!("{name} expects all or rain-snow, got {other:?}")),
+                    });
+                }
+                "--sheet-streaks" => {
+                    options.sheet_streaks = Some(match value(name)?.as_str() {
+                        "table" => SheetStreaks::Table,
+                        "hash" => SheetStreaks::Hash,
+                        other => return Err(format!("{name} expects table or hash, got {other:?}")),
                     });
                 }
                 "--storm-sky" => {
@@ -6455,6 +6469,23 @@ mod tests {
             parse(&[&bench[..], &["--precipitation-kinds", "hail"]].concat())
                 .unwrap_err()
                 .contains("all or rain-snow")
+        );
+        // The far sheets' streaks (M6 Y5e): the tier's table unless it says hash, in any build, and nothing else moves.
+        let plain = parse(&bench).unwrap().0.render_settings_quietly(RenderSettings::default());
+        assert_eq!(plain.precipitation.sheet_streaks, SheetStreaks::Table);
+        let hashed = parse(&[&bench[..], &["--sheet-streaks", "hash"]].concat()).unwrap().0;
+        let precipitation =
+            PrecipitationSettings { sheet_streaks: SheetStreaks::Hash, ..plain.precipitation };
+        assert_eq!(
+            hashed.render_settings_quietly(RenderSettings::default()),
+            RenderSettings { precipitation, ..plain }
+        );
+        let table = parse(&[&bench[..], &["--sheet-streaks", "table"]].concat()).unwrap().0;
+        assert_eq!(table.render_settings_quietly(RenderSettings::default()), plain);
+        assert!(
+            parse(&[&bench[..], &["--sheet-streaks", "keys"]].concat())
+                .unwrap_err()
+                .contains("table or hash")
         );
         // The storm sky (M6 Y4): on unless it says off.
         assert_eq!(parse(&bench).unwrap().0.storm_sky, None);

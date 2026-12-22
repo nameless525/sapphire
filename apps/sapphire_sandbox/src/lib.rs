@@ -335,6 +335,11 @@
 //!   `fight-springs-worst`'s control; with the phones' chain whole on the entry's tick, as Mobile-High ships;
 //!   or over the entry's tick and the next with the shirt's strands first, as Mobile-Low ships, for
 //!   `fight-springs-chain`.
+//! - `--spring-search shipped|full|check` (with `--arena`, `dev` builds): how a fight's clothes' clearance
+//!   searches a strand's turns (M6 J1d, `ClearanceSearch`): as every tier ships, measuring once and only what
+//!   can win; every turn measured whole, as J1c searched, for `fight-springs-search`'s control; or both on
+//!   every update, an untimed check that counts any update whose two differ in a bit (`clearance search
+//!   misses`). Every arm draws the same frames.
 //! - `--anim-levels on|off` and `--anim-jobs on|off` (with `--arena`): whether a fight's crowd is posed less
 //!   often far off and not at all out of sight, and whether it's posed in jobs, both on by default (M5 C1).
 //!   Neither moves anything the simulation reads; the fight bench's animation rows compare them.

@@ -1170,6 +1170,7 @@ pub(super) fn sum(a: AnimStats, b: AnimStats) -> AnimStats {
         clearance_solves: a.clearance_solves + b.clearance_solves,
         clearance_parts: a.clearance_parts + b.clearance_parts,
         clearance_whole: a.clearance_whole + b.clearance_whole,
+        clearance_measures: a.clearance_measures.plus(b.clearance_measures),
         wind_rigs: a.wind_rigs + b.wind_rigs,
         wind_chains: a.wind_chains + b.wind_chains,
         teleports: a.teleports + b.teleports,

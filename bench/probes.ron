@@ -1175,6 +1175,32 @@
                 settles: ["J1b", "J1c"],
                 seen: [(row: "spring rigs stepped", least: 1)],
             ),
+            // J1d: the district's fight on the Low tiers with the clothes' clearance searching as every tier ships
+            // (`shipped`: measuring once and only what can win) against every turn measured whole, as J1c searched
+            // (`full`, the control). Both turn every strand the same, bit for bit (`--spring-search check` counts
+            // any update they differ in, untimed); the done when reads `shipped`'s worst secondary-motion frame in
+            // the CPU phase (the swap back's tick 1002) on a frame whose CSV row says `core` = `p`: under exit test
+            // 4's lines, 0.925 ms on Mobile-Low and 0.479 on Desktop-Low.
+            (
+                name: "fight-springs-search",
+                about: "the district's fight on the Low tiers with the clothes' clearance searching bounded against every turn measured whole",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes",
+                ],
+                tiers: ["desktop-low", "mobile-low"],
+                frames: Count(1600),
+                read: [Cpu],
+                trace: true,
+                variants: [
+                    (name: "full", args: ["--spring-search", "full"]),
+                    (name: "shipped", args: ["--spring-search", "shipped"]),
+                ],
+                rows: ["secondary motion", "cpu frame", "animation and ik"],
+                settles: ["J1d"],
+                seen: [(row: "spring rigs stepped", least: 1)],
+            ),
             // M6 J7's counting arms: the far world's rows and the draws the finished depth hides (`--measure-occlusion`,
             // `dev` builds alone, its rows in the counts' `the far world` group), on the fight that ships by
             // `counted-ships`' arguments and on the tour by `counted`'s, read against the fight's ceiling (spec §3.9,

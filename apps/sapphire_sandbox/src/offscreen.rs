@@ -23,7 +23,7 @@ use sapphire_rhi::wgpu;
 
 use crate::LOG_TARGET;
 use crate::app::SandboxApp;
-use crate::options::{EffectFlags, OffscreenMode, Options, SpringSchedule};
+use crate::options::{EffectFlags, OffscreenMode, Options, SpringSchedule, SpringSearch};
 #[cfg(feature = "dev")]
 use crate::stats::Stages;
 use game_combat::combat::{Combat, CombatOption};
@@ -911,12 +911,14 @@ pub(crate) fn set_motion_tier(scene: &mut Scene, tier: TierId, options: &Options
 /// `tier`'s springs as the options change them, or `None` where they don't: the clothes' clearance solved
 /// every `--spring-interval` ticks near the camera, close-ups too unless `--spring-close` gives a band to
 /// solve every frame in (M6 B9, J1), springs entering as `--spring-entry` says (M6 J1), and the clearance
-/// spreading a solve as `--spring-schedule` says (M6 J1b, J1c).
+/// spreading a solve as `--spring-schedule` says (M6 J1b, J1c), and searching a strand's turns as
+/// `--spring-search` says (M6 J1d).
 fn motion_quality(tier: TierId, options: &Options) -> Option<sapphire_stage::animate::SpringQuality> {
     if options.spring_interval.is_none()
         && options.spring_close.is_none()
         && options.spring_entry.is_none()
         && options.spring_schedule.is_none()
+        && options.spring_search.is_none()
     {
         return None;
     }
@@ -933,6 +935,9 @@ fn motion_quality(tier: TierId, options: &Options) -> Option<sapphire_stage::ani
     }
     if let Some(SpringSchedule::Is(schedule)) = options.spring_schedule {
         quality.clearance.schedule = schedule;
+    }
+    if let Some(SpringSearch::Is(search)) = options.spring_search {
+        quality.clearance.search = search;
     }
     Some(quality)
 }
@@ -973,7 +978,7 @@ mod tests {
     /// `--spring-close` puts one back: the interval arms of J1's probe (M6 J1).
     #[test]
     fn the_spring_options_pace_the_tiers_clearance() {
-        use sapphire_stage::animate::{ClearanceSchedule, SpringEntry, spring_quality};
+        use sapphire_stage::animate::{ClearanceSchedule, ClearanceSearch, SpringEntry, spring_quality};
         let fight = ["--bench", "1", "--arena", "--replay", "a"];
         let quality = |tier, args: &[&str]| motion_quality(tier, &options(&[&fight[..], args].concat()));
         assert!(quality(TierId::DesktopHigh, &[]).is_none(), "the tier's own");
@@ -1004,6 +1009,18 @@ mod tests {
             assert_eq!(phone, split, "and nothing else");
             let chain = quality(TierId::MobileLow, &["--spring-schedule", "chain"]).unwrap();
             assert_eq!(chain.clearance, spring_quality(TierId::MobileHigh).clearance, "the chain whole");
+            // The search's arms (M6 J1d): every tier ships the bounded search.
+            for tier in [TierId::DesktopHigh, TierId::DesktopLow, TierId::MobileHigh, TierId::MobileLow] {
+                let shipped = quality(tier, &["--spring-search", "shipped"]).unwrap();
+                assert_eq!(shipped, spring_quality(tier), "{tier:?}'s own");
+                assert_eq!(shipped.clearance.search, ClearanceSearch::Bounded, "{tier:?}");
+                for (arm, search) in [("full", ClearanceSearch::Full), ("check", ClearanceSearch::Checked)] {
+                    let mut armed = quality(tier, &["--spring-search", arm]).unwrap();
+                    assert_eq!(armed.clearance.search, search, "{tier:?}");
+                    armed.clearance.search = ClearanceSearch::Bounded;
+                    assert_eq!(armed, shipped, "{tier:?}: {arm}, and nothing else");
+                }
+            }
         } else {
             let args: Vec<String> = ["sandbox"]
                 .iter()

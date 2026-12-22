@@ -37,6 +37,7 @@ use sapphire_render::{
     UnseenDraws,
 };
 use sapphire_stage::TextureStreamingStats;
+use sapphire_stage::animate::ClearanceMeasures;
 
 use super::{Phase, Traced, spread};
 use crate::LOG_TARGET;
@@ -116,6 +117,11 @@ pub(crate) struct Counted {
     pub clearance_solves: u32,
     pub clearance_parts: u32,
     pub clearance_whole: u32,
+    /// What the clothes' clearance measured to solve (M6 J1d, `ClearanceMeasures`): depth reads, probes read
+    /// against the garment, probes built, probes tested against an arm, garment reads on an axis posed since it
+    /// last refit (0 keeps the bounded search exact), and updates whose bounded and full searches differed
+    /// under `--spring-search check` (0).
+    pub clearance_measures: ClearanceMeasures,
     /// The air on hair and cloth (M6 Y3, `AnimStats`): characters whose springs stepped leaning into air that
     /// isn't calm, each one sample of the wind field, and the chains it moved, all told.
     pub wind_rigs: u32,
@@ -670,6 +676,7 @@ impl Counted {
             clearance_solves: anim.clearance_solves,
             clearance_parts: anim.clearance_parts,
             clearance_whole: anim.clearance_whole,
+            clearance_measures: anim.clearance_measures,
             wind_rigs: anim.wind_rigs,
             wind_chains: anim.wind_chains,
             face_clips_refused: anim.face_clips_refused,
@@ -1134,7 +1141,7 @@ const GROUPS: [&str; 26] = [
 /// zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's
 /// terrain's (M6 W13a) with its light lists (M6 W13d), the fog's volumes (M6 V2), eye adaptation's (M6 V4), the
 /// footprints (M6 V7), the glare's (M6 V15) and froxel fog's (M6 V14a).
-pub(crate) static COUNT_ROWS: [CountRow; 429] = [
+pub(crate) static COUNT_ROWS: [CountRow; 435] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1297,6 +1304,14 @@ pub(crate) static COUNT_ROWS: [CountRow; 429] = [
     row(ANIMATION, "clearance solves", |c| u64::from(c.clearance_solves)),
     row(ANIMATION, "clearance parts solved", |c| u64::from(c.clearance_parts)),
     row(ANIMATION, "clearance whole solves", |c| u64::from(c.clearance_whole)),
+    // What the clearance measured (M6 J1d): the bounded search's work against `--spring-search full`'s, the
+    // reads its bound rests on (0), and the checked arm's misses (0).
+    row(ANIMATION, "clearance depth reads", |c| u64::from(c.clearance_measures.depth_reads)),
+    row(ANIMATION, "clearance probe reads", |c| u64::from(c.clearance_measures.probe_reads)),
+    row(ANIMATION, "clearance probe builds", |c| u64::from(c.clearance_measures.probe_builds)),
+    row(ANIMATION, "clearance arm tests", |c| u64::from(c.clearance_measures.limb_tests)),
+    row(ANIMATION, "clearance stale reads", |c| u64::from(c.clearance_measures.stale_reads)),
+    row(ANIMATION, "clearance search misses", |c| u64::from(c.clearance_measures.search_misses)),
     // The air on hair and cloth (M6 Y3): spec §3.2's "Springs' and cloth's wind" row's work, one field sample
     // a rig.
     row(ANIMATION, "spring rigs in wind", |c| u64::from(c.wind_rigs)),
@@ -2083,8 +2098,10 @@ skinned_vertices,lights,admitted,decoded_waiting,reads_held,texture_pool,mesh_po
 given_back,mesh_pool_capacity,mesh_pool_floor,ambient_dispatches,probe_dispatches,animated,posed,held,thinned,\
 off_screen,animation_jobs,ambient_spawned,ambient_in_view,textures_in_debt,worst_texture_debt,levels_raised,\
 levels_lowered,streamed_bytes,streaming_us,lowers_waiting,texture_wanted,raising_us,coverage_us,\
-texture_starts,pipelines_character_prepass,pipelines_scene_prepass,pipelines_main,pipelines_cascades,\
-pipelines_character_maps,pipelines_insets,pipelines_spots,pipelines_debug,pipelines_planar_reflection";
+texture_starts,clearance_parts,clearance_depth_reads,clearance_probe_reads,clearance_probe_builds,\
+clearance_arm_tests,clearance_stale_reads,clearance_search_misses,pipelines_character_prepass,\
+pipelines_scene_prepass,pipelines_main,pipelines_cascades,pipelines_character_maps,pipelines_insets,\
+pipelines_spots,pipelines_debug,pipelines_planar_reflection";
 
 /// A frame's `--bench-trace` columns, from `walked`.
 pub(super) fn trace_into(frame: &Traced, line: &mut String) {
@@ -2167,6 +2184,19 @@ fn counted_into(walked: Option<f32>, core: Option<CoreKind>, c: &Counted, timed:
         timed.raising.as_micros(),
         timed.coverage.as_micros(),
         c.texture_starts,
+    );
+    // What the clothes' clearance solved and measured, a frame at a time (M6 J1d): an entry's tick reads here.
+    let measures = &c.clearance_measures;
+    let _ = write!(
+        line,
+        ",{},{},{},{},{},{},{}",
+        c.clearance_parts,
+        measures.depth_reads,
+        measures.probe_reads,
+        measures.probe_builds,
+        measures.limb_tests,
+        measures.stale_reads,
+        measures.search_misses,
     );
     for pipelines in c.pipelines_by_pass {
         let _ = write!(line, ",{pipelines}");

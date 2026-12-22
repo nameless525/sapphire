@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::{RagdollWork, SpringWork};
+use crate::{ClearanceMeasures, RagdollWork, SpringWork};
 
 /// How many jobs a frame's characters split into for each thread that runs them, the calling thread
 /// among them: more than one, so a dear character (the one on field, with its springs) doesn't leave
@@ -76,6 +76,9 @@ pub struct AnimStats {
     pub clearance_solves: u32,
     pub clearance_parts: u32,
     pub clearance_whole: u32,
+    /// What those clearances measured to solve (M6 J1d): depth reads, probes read and built, arm tests, stale
+    /// garment reads and the checked arm's misses, all characters together.
+    pub clearance_measures: ClearanceMeasures,
     /// Characters whose springs stepped in air that isn't calm with chains that lean into it (M6 Y3), and
     /// those chains, all told: spec §3.2's "Springs' and cloth's wind" row's counter. The field is sampled
     /// for every character whose springs lean, stepped or not, so this counts rigs that stepped, not samples.
@@ -145,6 +148,7 @@ impl AnimStats {
         self.clearance_solves += u32::from(work.clearance_parts > 0);
         self.clearance_parts += work.clearance_parts;
         self.clearance_whole += u32::from(work.clearance_whole);
+        self.clearance_measures = self.clearance_measures.plus(work.clearance_measures);
         self.wind_rigs += u32::from(work.wind_chains > 0);
         self.wind_chains += work.wind_chains;
     }

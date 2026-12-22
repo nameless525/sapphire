@@ -10,7 +10,9 @@ use sapphire_assets::skeleton::ArchivedSkeleton;
 use sapphire_math::{Affine3A, Quat, Vec3};
 use underarm::Underarm;
 
-use super::{CharacterPose, ClearanceSchedule, Frame, Placed, SpringEntry};
+use super::{
+    CharacterPose, ClearanceMeasures, ClearanceSchedule, ClearanceSearch, Frame, Placed, SpringEntry,
+};
 use crate::Bind;
 
 const CELL: f32 = 0.01;
@@ -226,6 +228,8 @@ struct Garment {
     reading: [Vec<usize>; 3],
     /// Per axis, how many times it has refit: a cell rastered for an earlier refit is stale.
     refits: [u32; 3],
+    /// Per axis, whether the garment has posed since it last refit ([`ClearanceMeasures::stale_reads`]).
+    posed: [bool; 3],
     min: Vec3,
     max: Vec3,
 }
@@ -295,6 +299,7 @@ impl Garment {
             read: std::array::from_fn(|_| vec![0; TILES * TILES]),
             reading: std::array::from_fn(|_| Vec::with_capacity(TILES * TILES)),
             refits: [0; 3],
+            posed: [false; 3],
             min: Vec3::ZERO,
             max: Vec3::ZERO,
         }
@@ -338,6 +343,7 @@ impl Garment {
 
     /// Poses the envelope at `vertices`, which its axes are then refit from, and bounds it.
     fn bound(&mut self, vertices: &[Vec3]) {
+        self.posed = [true; 3];
         self.vertices.copy_from_slice(vertices);
         self.min = vertices.iter().copied().fold(Vec3::splat(f32::INFINITY), Vec3::min);
         self.max = vertices.iter().copied().fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
@@ -360,6 +366,7 @@ impl Garment {
     /// Refits `axis` to where the garment was last posed, rastering every tile the garment reaches if
     /// `whole`, or else the tiles read since it last refit: the others raster as they're read.
     fn refit_axis(&mut self, axis: usize, whole: bool) {
+        self.posed[axis] = false;
         self.refits[axis] = self.refits[axis].wrapping_add(1);
         let mut reading = std::mem::take(&mut self.reading[axis]);
         if whole {
@@ -459,13 +466,16 @@ impl Garment {
         (self.min - point).cmple(margin).all() && (point - self.max).cmple(margin).all()
     }
 
-    fn depth(&mut self, point: Vec3, radius: f32) -> f32 {
+    /// How deep `point`, a ball of `radius`, lies in the envelope, 0 outside: the least over the three axes.
+    /// Counts in `measures` a read of an axis posed since it last refit.
+    fn depth(&mut self, point: Vec3, radius: f32, measures: &mut ClearanceMeasures) -> f32 {
         if !self.within(point, GARMENT_MARGIN + radius) || point.abs().max_element() >= HALF - CELL {
             return 0.0;
         }
         let sample = (point + Vec3::splat(HALF)) / CELL - Vec3::splat(0.5);
         let mut depth = f32::INFINITY;
         for axis in 0..3 {
+            measures.stale_reads += u32::from(self.posed[axis]);
             let u = (axis + 1) % 3;
             let v = (axis + 2) % 3;
             let x = sample[u] as usize;
@@ -541,6 +551,28 @@ pub(super) struct Clearance {
     /// An entry's spread is [`ClearanceSchedule::SplitChain`]'s chain: on the entry's own tick, the entry's
     /// window takes the strands lying in that wait for the next (M6 J1c, [`Self::begin`]).
     shirt_first: bool,
+    /// How it searches a strand's turns ([`Self::set_search`], M6 J1d).
+    search: ClearanceSearch,
+    /// What it has measured since it was last asked ([`Self::take_measures`]).
+    measures: ClearanceMeasures,
+    /// Per strand, its probes as this update built them, whole ([`Built`]).
+    built: Vec<Built>,
+    /// Per probe of the strand solving, the arms its turns can bring it within reach of, a bit each, and the
+    /// same for its forecast probes ([`reach_masks`]).
+    masks: Vec<u32>,
+    ahead_masks: Vec<u32>,
+}
+
+/// A strand's probes as an update built them ([`strand_probes`]): an update builds each strand's once and
+/// reads them for its ranking, its window and its solve alike, the pose standing through all three
+/// (M6 J1d).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Built {
+    probes: Vec<Probe>,
+    /// Which way the strand runs, or `None` where it has no length.
+    along: Option<Vec3>,
+    /// Whether this update built them.
+    fresh: bool,
 }
 
 /// Where a solve's parts fall in its interval, each on one tick, so that no tick carries much more than
@@ -851,6 +883,13 @@ impl Clearance {
         let placed = vec![Placed::default(); limbs.len()];
         let probe_count =
             strands.iter().map(|strand| strand.previous_probes.capacity()).max().unwrap_or_default();
+        let strands_built = strands
+            .iter()
+            .map(|strand| Built {
+                probes: Vec::with_capacity(strand.previous_probes.capacity()),
+                ..Built::default()
+            })
+            .collect();
         let garment = Garment::new(&rest, &triangles);
         Some(Self {
             chest,
@@ -886,6 +925,11 @@ impl Clearance {
             entering: false,
             ranking: false,
             shirt_first: false,
+            search: ClearanceSearch::Bounded,
+            measures: ClearanceMeasures::default(),
+            built: strands_built,
+            masks: Vec::with_capacity(probe_count),
+            ahead_masks: Vec::with_capacity(probe_count),
         })
     }
 
@@ -1018,6 +1062,16 @@ impl Clearance {
     /// Spreads its solve as `schedule` says from the next interval it fits ([`ClearanceSchedule`]).
     pub(super) fn set_schedule(&mut self, schedule: ClearanceSchedule) {
         self.schedule = schedule;
+    }
+
+    /// Searches a strand's turns as `search` says from the next update ([`ClearanceSearch`]).
+    pub(super) fn set_search(&mut self, search: ClearanceSearch) {
+        self.search = search;
+    }
+
+    /// What it has measured since it was last asked, which it forgets.
+    pub(super) fn take_measures(&mut self) -> ClearanceMeasures {
+        std::mem::take(&mut self.measures)
     }
 
     pub(super) fn reset(&mut self) {
@@ -1311,11 +1365,69 @@ impl Clearance {
     /// drawn since it last solved, and writes what the others last solved, as offsets on the pose as it
     /// is now. Parts go in order, so a strand solved here sees this frame's envelopes if they solved,
     /// and the residual and the face this frame's strands. Says what it solved: `due`, ordered by an
-    /// entry's ranking, and the strands its window turned.
-    fn run(&mut self, pose: &mut CharacterPose, mut due: u32, elapsed: impl Fn(f64) -> Option<f32>) -> u32 {
+    /// entry's ranking, and the strands its window turned. Searches as [`Self::search`] says: checked, it
+    /// solves on a copy by the full search first, then by the bounded one, and counts any bit they differ in.
+    fn run(&mut self, pose: &mut CharacterPose, due: u32, elapsed: impl Fn(f64) -> Option<f32>) -> u32 {
+        if self.search != ClearanceSearch::Checked {
+            return self.run_as(pose, due, &elapsed, self.search == ClearanceSearch::Bounded);
+        }
+        let mut full = self.clone();
+        let mut full_pose = pose.clone();
+        let full_due = full.run_as(&mut full_pose, due, &elapsed, false);
+        let solved = self.run_as(pose, due, &elapsed, true);
+        if solved != full_due || !self.solved_as(&full) || !same_pose(pose, &full_pose) {
+            self.measures.search_misses += 1;
+        }
+        solved
+    }
+
+    /// Whether it holds what `other` holds, bit for bit, but for what each has measured. The probes, the
+    /// posed garment and arms and the residual's, face's and underarm's state compare by their printing:
+    /// `Debug` writes each float so that it reads back to the same bits, and tells -0 from 0, so two that
+    /// print alike hold the same bits (but for a NaN's payload). Only the checked arm calls it.
+    fn solved_as(&self, other: &Self) -> bool {
+        let printed = |value: &dyn std::fmt::Debug| format!("{value:?}");
+        let alike = |a: &dyn std::fmt::Debug, b: &dyn std::fmt::Debug| printed(a) == printed(b);
+        let relief = |relief: &Relief| (bits(relief.rotation), relief.direction.to_array().map(f32::to_bits));
+        self.strands.len() == other.strands.len()
+            && self.strands.iter().zip(&other.strands).all(|(a, b)| {
+                relief(&a.relief) == relief(&b.relief)
+                    && a.before_window.as_ref().map(relief) == b.before_window.as_ref().map(relief)
+                    && alike(&a.previous_probes, &b.previous_probes)
+            })
+            && self
+                .pending
+                .iter()
+                .map(|ticks| ticks.to_bits())
+                .eq(other.pending.iter().map(|ticks| ticks.to_bits()))
+            && self
+                .held
+                .iter()
+                .map(|ticks| ticks.to_bits())
+                .eq(other.held.iter().map(|ticks| ticks.to_bits()))
+            && (self.last, self.phase, self.entering, self.ranking, self.shirt_first)
+                == (other.last, other.phase, other.entering, other.ranking, other.shirt_first)
+            && self.forecast.to_bits() == other.forecast.to_bits()
+            && self.spread == other.spread
+            && self.entry_spread == other.entry_spread
+            && alike(&self.posed_shirt, &other.posed_shirt)
+            && alike(&self.posed_limbs, &other.posed_limbs)
+            && alike(&self.residual, &other.residual)
+            && alike(&self.short_face, &other.short_face)
+            && alike(&self.underarm, &other.underarm)
+    }
+
+    /// [`Self::run`], by the bounded search where `bounded`, or else the full one.
+    fn run_as(
+        &mut self,
+        pose: &mut CharacterPose,
+        mut due: u32,
+        elapsed: &impl Fn(f64) -> Option<f32>,
+        bounded: bool,
+    ) -> u32 {
         // Posing the garment moves no joint, so the chest's frame stands through it.
         let chest_from_model = pose.model()[self.chest].inverse();
-        match take(&mut self.pending, due, POSE, &elapsed) {
+        match take(&mut self.pending, due, POSE, elapsed) {
             Some(elapsed) => self.pose_garment(pose, chest_from_model, elapsed),
             None => {
                 if let Some(underarm) = &self.underarm {
@@ -1328,27 +1440,38 @@ impl Clearance {
         let strands = (STRANDS..self.residual_part()).fold(0, |bits, part| bits | 1 << part);
         let whole = due & strands == 0;
         for axis in 0..3 {
-            if take(&mut self.pending, due, AXES + axis, &elapsed).is_some() {
+            if take(&mut self.pending, due, AXES + axis, elapsed).is_some() {
                 self.garment.refit_axis(axis, whole);
             }
-            if take(&mut self.pending, due, AHEAD_AXES + axis, &elapsed).is_some() && self.forecast > 0.0 {
+            if take(&mut self.pending, due, AHEAD_AXES + axis, elapsed).is_some() && self.forecast > 0.0 {
                 self.ahead_garment.refit_axis(axis, whole);
             }
+        }
+        // Each strand's probes are built at most once an update by the bounded search: nothing from here to
+        // the pose's `finish` below moves a joint.
+        self.built.resize_with(self.strands.len(), Built::default);
+        for built in &mut self.built {
+            built.fresh = false;
         }
         // An entry's strands take the spread's ticks deepest in first, once the garment and its three axes
         // have posed since the entry: at interval 8 the spread puts the last axis on its second tick, and a
         // tile from before the cut would rank by where the shirt was.
         let ranked = self.ranking && self.entering && (POSE..AHEAD_AXES).all(|part| self.pending[part] < CUT);
+        let mut depths = None;
         if ranked {
             self.ranking = false;
-            due = self.deepest_first(pose, chest_from_model, due, !self.shirt_first);
+            let (ordered, measured) =
+                self.deepest_first(pose, chest_from_model, due, !self.shirt_first, bounded);
+            due = ordered;
+            depths = bounded.then_some(measured);
         }
         // The entry's window: on each later tick of an entry's spread, and on a split chain's own tick, a
         // strand not solved since the entry, nor due, that lies in as it holds turns out now, as a steady
         // solve over the ticks since the entry at a cut's reach, and keeps its cut: on its own tick it solves
-        // as across the cut from what it held before ([`Self::lying_in`], M6 J1c).
+        // as across the cut from what it held before ([`Self::lying_in`], M6 J1c). On a split chain's own
+        // tick the ranking has just measured each such strand as it holds, which the bounded search reads.
         let window = if self.entering && (!ranked || self.shirt_first) {
-            self.lying_in(pose, chest_from_model, due, self.shirt_first)
+            self.lying_in(pose, chest_from_model, due, self.shirt_first, depths.as_ref(), bounded)
         } else {
             0
         };
@@ -1363,7 +1486,7 @@ impl Clearance {
                 strand.before_window.get_or_insert(strand.relief);
                 Some(Since::Window((self.pending[part] - CUT) as f32))
             } else {
-                take(&mut self.pending, due, part, &elapsed).map(|elapsed| match elapsed {
+                take(&mut self.pending, due, part, elapsed).map(|elapsed| match elapsed {
                     None => {
                         if let Some(held) = strand.before_window.take() {
                             strand.relief = held;
@@ -1377,10 +1500,14 @@ impl Clearance {
                 })
             };
             if let Some(since) = since {
-                let Some(along) = strand_probes(strand, pose.model(), chest_from_model, &mut self.probes)
+                let built = &mut self.built[index];
+                let Some(along) =
+                    build(built, strand, pose.model(), chest_from_model, bounded, &mut self.measures)
                 else {
                     continue;
                 };
+                self.probes.clear();
+                self.probes.extend_from_slice(&built.probes);
                 self.ahead_probes.clear();
                 if forecast > 0.0 {
                     self.ahead_probes.extend(self.probes.iter().zip(&strand.previous_probes).map(
@@ -1419,18 +1546,63 @@ impl Clearance {
                     let fore = ((middle.z - pivot(arm).z - 0.04) / 0.06).clamp(-0.8, 0.8);
                     Vec3::new(strand.side, 0.3, fore)
                 });
-                strand.relief =
-                    choose(strand.relief, since, along, strand.side, strand.front, route, |rotation| {
-                        let current =
-                            penetration(rotation, &mut self.garment, &self.posed_limbs, &self.probes);
-                        let ahead = penetration(
+                // The bounded search tests a probe only against the arms its solve's turns can bring it within
+                // reach of, found once the solve measures a second turn: every turn it measures lies within
+                // its limit of what the strand held.
+                let previous = strand.relief.rotation;
+                let turn = (turn_limit(since) * (1.0 + REACH_TURN_SLACK) + REACH_TURN_DEGREES).to_radians();
+                let cull = bounded && self.posed_limbs.len() <= 32;
+                let mut measured = 0;
+                strand.relief = choose(
+                    strand.relief,
+                    since,
+                    along,
+                    strand.side,
+                    strand.front,
+                    route,
+                    bounded,
+                    |rotation, loses| {
+                        measured += 1;
+                        if cull && measured == 2 {
+                            reach_masks(
+                                &mut self.masks,
+                                &self.probes,
+                                &self.posed_limbs,
+                                previous,
+                                turn,
+                                &mut self.measures,
+                            );
+                            reach_masks(
+                                &mut self.ahead_masks,
+                                &self.ahead_probes,
+                                &self.ahead_limbs,
+                                previous,
+                                turn,
+                                &mut self.measures,
+                            );
+                        }
+                        let masked = cull && measured >= 2;
+                        let current = depth_of(
+                            rotation,
+                            &mut self.garment,
+                            &self.posed_limbs,
+                            &self.probes,
+                            masked.then_some(&self.masks[..]),
+                            &mut self.measures,
+                            loses.map(|loses| move |present| loses(present, 0.0)),
+                        )?;
+                        let ahead = depth_of(
                             rotation,
                             &mut self.ahead_garment,
                             &self.ahead_limbs,
                             &self.ahead_probes,
-                        );
-                        (current, ahead)
-                    });
+                            masked.then_some(&self.ahead_masks[..]),
+                            &mut self.measures,
+                            loses.map(|loses| move |ahead| loses(current, ahead)),
+                        )?;
+                        Some((current, ahead))
+                    },
+                );
             }
             wrote |= write_relief(pose, chest, joint, strand.relief);
         }
@@ -1439,7 +1611,7 @@ impl Clearance {
         }
         let residual_part = self.residual_part();
         if let Some(residual) = &mut self.residual {
-            match take(&mut self.pending, due, residual_part, &elapsed) {
+            match take(&mut self.pending, due, residual_part, elapsed) {
                 Some(elapsed) => residual.apply(
                     pose,
                     chest_from_model,
@@ -1454,7 +1626,7 @@ impl Clearance {
         let face_part = self.face_part(0);
         if let Some(face) = &mut self.short_face {
             let elapsed = std::array::from_fn(|lock| {
-                take(&mut self.pending, due, face_part + lock, &elapsed).unwrap_or(Some(0.0))
+                take(&mut self.pending, due, face_part + lock, elapsed).unwrap_or(Some(0.0))
             });
             face.apply(pose, &self.strands, elapsed);
         }
@@ -1468,14 +1640,15 @@ impl Clearance {
     /// shirt solves on the entry's first ticks and one lying clear waits, the deepest taking the ticks in
     /// turn ([`deepest_first`]). The ticks are the same, so the loads are. With `through`, every strand
     /// lying in at all solves now where any strand does. Says what is due now, as `due` with its strands
-    /// so ordered.
+    /// so ordered, and each strand's depth as it holds (0 for one solved since the cut).
     fn deepest_first(
         &mut self,
         pose: &CharacterPose,
         chest_from_model: Affine3A,
         due: u32,
         through: bool,
-    ) -> u32 {
+        bounded: bool,
+    ) -> (u32, [f32; 32]) {
         let count = self.strands.len();
         let mut depths = [0.0; 32];
         let mut cut = 0;
@@ -1484,15 +1657,21 @@ impl Clearance {
                 continue;
             }
             cut |= 1 << index;
-            if strand_probes(strand, pose.model(), chest_from_model, &mut self.probes).is_some() {
-                depths[index] =
-                    penetration(strand.relief.rotation, &mut self.garment, &self.posed_limbs, &self.probes);
+            let built = &mut self.built[index];
+            if build(built, strand, pose.model(), chest_from_model, bounded, &mut self.measures).is_some() {
+                depths[index] = penetration(
+                    strand.relief.rotation,
+                    &mut self.garment,
+                    &self.posed_limbs,
+                    &built.probes,
+                    &mut self.measures,
+                );
             }
         }
         let strands = (1 << count) - 1;
         let ticks = &mut self.entry_spread.ticks[STRANDS..STRANDS + count];
         let ordered = deepest_first(ticks, &depths[..count], cut, due >> STRANDS & strands, through);
-        due & !(strands << STRANDS) | ordered << STRANDS
+        (due & !(strands << STRANDS) | ordered << STRANDS, depths)
     }
 
     /// The entry's window (M6 J1b): the strands not solved since the entry, nor due now, that lie in the
@@ -1504,7 +1683,8 @@ impl Clearance {
     /// into the shirt, so none waits for its own tick. Any span past the entry's frame counts (the entry's
     /// own frame holds exactly [`CUT`]), and the entry's own frame with `entry_frame`: a split chain's, whose
     /// strands on its second tick would otherwise be drawn through the shirt on the cut's frame (M6 J1c).
-    /// Nothing is measured past the window.
+    /// Nothing is measured past the window. `depths`, the ranking's of this update where it ranked, stands
+    /// for measuring each strand again (M6 J1d): the same strand, pose, garment and arms, as it holds.
     ///
     /// A strand it takes keeps its cut (M6 J1c): the window turns it out at once, cheaply, and on its own
     /// tick it solves as across the cut from what it held before the window, landing where a whole solve
@@ -1515,6 +1695,8 @@ impl Clearance {
         chest_from_model: Affine3A,
         due: u32,
         entry_frame: bool,
+        depths: Option<&[f32; 32]>,
+        bounded: bool,
     ) -> u32 {
         let mut lying = 0;
         for (index, strand) in self.strands.iter().enumerate() {
@@ -1523,10 +1705,26 @@ impl Clearance {
             if due & 1 << part != 0 || since < CUT || (since == CUT && !entry_frame) {
                 continue;
             }
-            if strand_probes(strand, pose.model(), chest_from_model, &mut self.probes).is_some()
-                && penetration(strand.relief.rotation, &mut self.garment, &self.posed_limbs, &self.probes)
-                    > 0.0
-            {
+            let deep = match depths {
+                Some(depths) => depths[index],
+                None => {
+                    let built = &mut self.built[index];
+                    if build(built, strand, pose.model(), chest_from_model, bounded, &mut self.measures)
+                        .is_some()
+                    {
+                        penetration(
+                            strand.relief.rotation,
+                            &mut self.garment,
+                            &self.posed_limbs,
+                            &built.probes,
+                            &mut self.measures,
+                        )
+                    } else {
+                        0.0
+                    }
+                }
+            };
+            if deep > 0.0 {
                 lying |= 1 << index;
             }
         }
@@ -1742,17 +1940,80 @@ fn spread(candidates: &[(Vec3, Point)]) -> Vec<Point> {
     result
 }
 
-fn penetration(rotation: Quat, garment: &mut Garment, limbs: &[Placed], probes: &[Probe]) -> f32 {
-    if probes.is_empty() {
-        return 0.0;
+/// How far past an arm's radius and a probe's a probe still counts as lying in the arm, in meters.
+const LIMB_GAP: f32 = 0.003;
+/// What [`reach_masks`] widens a solve's turn limit by, as a share of it and in degrees, and the reach it
+/// tests by, in meters: past any rounding in a turn, a point or a distance, so an arm it leaves out fails
+/// [`depth_of`]'s test by more than rounding could ever move it.
+const REACH_TURN_SLACK: f32 = 1e-3;
+const REACH_TURN_DEGREES: f32 = 0.05;
+const REACH_SLACK: f32 = 1e-3;
+
+/// Builds `strand`'s probes into `built` ([`strand_probes`]) unless this update built them and `reuse` says
+/// to read them again. Says which way it runs, or `None` where it has no length.
+fn build(
+    built: &mut Built,
+    strand: &Strand,
+    model: &[Affine3A],
+    chest_from_model: Affine3A,
+    reuse: bool,
+    measures: &mut ClearanceMeasures,
+) -> Option<Vec3> {
+    if !(reuse && built.fresh) {
+        measures.probe_builds += 1;
+        built.along = strand_probes(strand, model, chest_from_model, &mut built.probes);
+        built.fresh = true;
     }
+    built.along
+}
+
+/// How deep `probes` lie in `garment` and `limbs`, turned by `rotation`: the deepest and the root mean square
+/// over them, added. The solver's own measure, read whole.
+fn penetration(
+    rotation: Quat,
+    garment: &mut Garment,
+    limbs: &[Placed],
+    probes: &[Probe],
+    measures: &mut ClearanceMeasures,
+) -> f32 {
+    depth_of(rotation, garment, limbs, probes, None, measures, None::<fn(f32) -> bool>)
+        .expect("a whole read is never stopped")
+}
+
+/// [`penetration`], each probe tested only against the arms `masks` gives it where it gives any, and with
+/// `stop`, stopped as soon as `stop` says of the depth so far, `None`. The depth so far is never more than
+/// the whole read's: each term is a running greatest or a running sum of squares of depths that are never
+/// negative, and rounding to nearest keeps every step after it (the sum, the mean, the root, the add) in
+/// order. So a measure that would lose at what it has read so far loses at all of it (M6 J1d).
+fn depth_of(
+    rotation: Quat,
+    garment: &mut Garment,
+    limbs: &[Placed],
+    probes: &[Probe],
+    masks: Option<&[u32]>,
+    measures: &mut ClearanceMeasures,
+    stop: Option<impl Fn(f32) -> bool>,
+) -> Option<f32> {
+    if probes.is_empty() {
+        return Some(0.0);
+    }
+    if stop.as_ref().is_some_and(|stop| stop(0.0)) {
+        return None;
+    }
+    measures.depth_reads += 1;
+    let count = probes.len() as f32;
     let mut worst = 0.0_f32;
     let mut sum = 0.0;
-    for probe in probes {
+    for (index, probe) in probes.iter().enumerate() {
         let point = probe.fixed + rotation * probe.rotating;
-        let mut deep = garment.depth(point, probe.radius);
-        for limb in limbs {
-            let reach = limb.radius + probe.radius + 0.003;
+        measures.probe_reads += 1;
+        let mut deep = garment.depth(point, probe.radius, measures);
+        for (arm, limb) in limbs.iter().enumerate() {
+            if masks.is_some_and(|masks| masks[index] & 1 << arm == 0) {
+                continue;
+            }
+            measures.limb_tests += 1;
+            let reach = limb.radius + probe.radius + LIMB_GAP;
             let delta = point - limb.nearest(point);
             if delta.length_squared() < reach * reach {
                 deep = deep.max(reach - delta.length());
@@ -1760,8 +2021,76 @@ fn penetration(rotation: Quat, garment: &mut Garment, limbs: &[Placed], probes: 
         }
         worst = worst.max(deep);
         sum += deep * deep;
+        if deep > 0.0
+            && let Some(stop) = &stop
+            && stop(worst + (sum / count).sqrt())
+        {
+            return None;
+        }
     }
-    worst + (sum / probes.len() as f32).sqrt()
+    Some(worst + (sum / count).sqrt())
+}
+
+/// Per probe of `probes`, the arms of `limbs` (at most 32) that a turn of the strand within `turn` radians
+/// of `previous` can bring within [`depth_of`]'s reach of it, a bit each. A turn of θ moves a probe at most
+/// θ times its distance from the strand's root, and a point that far moves its distance from an arm no
+/// further, so an arm left out lies past the reach of every turn the solve can measure (M6 J1d).
+///
+/// Each probe's test against each arm counts in [`ClearanceMeasures::limb_tests`], as a read's does.
+fn reach_masks(
+    masks: &mut Vec<u32>,
+    probes: &[Probe],
+    limbs: &[Placed],
+    previous: Quat,
+    turn: f32,
+    measures: &mut ClearanceMeasures,
+) {
+    measures.limb_tests += u32::try_from(probes.len() * limbs.len()).unwrap_or(u32::MAX);
+    masks.clear();
+    masks.extend(probes.iter().map(|probe| {
+        let point = probe.fixed + previous * probe.rotating;
+        let moved = turn * probe.rotating.length() + REACH_SLACK;
+        limbs.iter().enumerate().fold(0, |mask, (arm, limb)| {
+            let reach = limb.radius + probe.radius + LIMB_GAP + moved;
+            if point.distance_squared(limb.nearest(point)) <= reach * reach { mask | 1 << arm } else { mask }
+        })
+    }));
+}
+
+/// The most a strand's solve turns it from what it held, in degrees ([`choose`]).
+fn turn_limit(since: Since) -> f32 {
+    let limit = match since {
+        Since::Ticks(dt) => dt.min(2.0) * MAX_TURN_PER_TICK,
+        Since::Cut | Since::Window(_) => CUT_TURN,
+    };
+    // A negative limit would turn the other way by its size while the arms' reach shrank (`reach_masks`);
+    // `SpringBones` never gives one, as its ticks never run back.
+    debug_assert!(limit >= 0.0, "a turn limit of {limit} from {since:?}");
+    limit
+}
+
+/// A rotation's bits, which tell a -0 from a 0.
+fn bits(rotation: Quat) -> [u32; 4] {
+    rotation.to_array().map(f32::to_bits)
+}
+
+/// Whether two poses are the same, bit for bit: their locals, their joints in the model and their weights.
+fn same_pose(a: &CharacterPose, b: &CharacterPose) -> bool {
+    let vector = |v: Vec3| v.to_array().map(f32::to_bits);
+    a.locals().len() == b.locals().len()
+        && a.locals().iter().zip(b.locals()).all(|(a, b)| {
+            (vector(a.translation), bits(a.rotation), vector(a.scale))
+                == (vector(b.translation), bits(b.rotation), vector(b.scale))
+        })
+        && a.model().len() == b.model().len()
+        && a.model()
+            .iter()
+            .zip(b.model())
+            .all(|(a, b)| a.to_cols_array().map(f32::to_bits) == b.to_cols_array().map(f32::to_bits))
+        && a.weights()
+            .iter()
+            .map(|weight| weight.to_bits())
+            .eq(b.weights().iter().map(|weight| weight.to_bits()))
 }
 
 fn degrees_between(a: Quat, b: Quat) -> f32 {
@@ -1775,6 +2104,24 @@ fn limited_turn(from: Quat, to: Quat, degrees: f32) -> Quat {
     if delta <= degrees { to } else { from.slerp(to, degrees / delta).normalize() }
 }
 
+/// Whether a turn loses by the depths it has read so far, now and ahead (M6 J1d): [`choose`]'s bound on a
+/// measure, `None` to measure it whole.
+type Loses<'a> = Option<&'a dyn Fn(f32, f32) -> bool>;
+
+/// A strand's relief from `previous` over `since`: the turn of least cost within its limit, by how deep each
+/// turn measured leaves it (`depth`, the garment and arms now and as forecast) and how far it turns. `depth`
+/// measures a turn whole when given no bound, or else stops and gives `None` as soon as the bound says the
+/// turn loses at what it has read so far ([`depth_of`]).
+///
+/// `bounded` (M6 J1d) measures only what can win, and turns the strand bit for bit as the full search does:
+/// - a turn it has measured in this solve isn't measured again (the hold, which is the release itself after
+///   a reset; a direction the same as one before it; a step of the bisection that comes back to the release),
+///   since its cost comes out the same and the best so far only falls;
+/// - a turn whose least possible cost, that of lying nowhere at all, can't beat the best so far isn't
+///   measured, and one is measured only until what it has read so far can't: the cost adds terms that never
+///   fall as a depth grows, in the same order every time, so under rounding to nearest it is never below
+///   its value at a lesser depth, and every win is by a strict `<`.
+#[allow(clippy::too_many_arguments)]
 fn choose(
     previous: Relief,
     since: Since,
@@ -1782,7 +2129,8 @@ fn choose(
     side: f32,
     front: f32,
     route: Option<Vec3>,
-    mut depth: impl FnMut(Quat) -> (f32, f32),
+    bounded: bool,
+    mut depth: impl FnMut(Quat, Loses<'_>) -> Option<(f32, f32)>,
 ) -> Relief {
     let elapsed = match since {
         Since::Cut => None,
@@ -1794,15 +2142,12 @@ fn choose(
     if elapsed == Some(0.0) && !reach {
         return previous;
     }
-    let limit = match elapsed {
-        Some(dt) if !reach => dt.min(2.0) * MAX_TURN_PER_TICK,
-        _ => CUT_TURN,
-    };
+    let limit = turn_limit(since);
     let fade = elapsed.map_or(0.0, |dt| (-dt / RELEASE_HALF_LIFE).exp2());
     let decayed = Quat::IDENTITY.slerp(previous.rotation, fade).normalize();
     let release = if degrees_between(decayed, Quat::IDENTITY) < 0.02 { Quat::IDENTITY } else { decayed };
     let decayed = limited_turn(previous.rotation, release, limit);
-    let (present, ahead) = depth(decayed);
+    let (present, ahead) = depth(decayed, None).expect("a whole measure");
     let release_angle = degrees_between(decayed, Quat::IDENTITY);
     if present < CLEAR && ahead < 0.002 {
         if let Some(direction) = route
@@ -1812,8 +2157,10 @@ fn choose(
             // to choose a direction can leave the sleeve between a strand and its escape path.
             let target = Relief::rotation(along, direction, release_angle);
             let rotation = limited_turn(previous.rotation, target, limit);
-            let (now, ahead) = depth(rotation);
-            if now < 0.003 && ahead < 0.003 {
+            let clear = |now: f32, ahead: f32| now < 0.003 && ahead < 0.003;
+            let fails = |now: f32, ahead: f32| !clear(now, ahead);
+            let measured = depth(rotation, bounded.then_some(&fails as &dyn Fn(f32, f32) -> bool));
+            if measured.is_some_and(|(now, ahead)| clear(now, ahead)) {
                 return Relief { direction, rotation };
             }
         }
@@ -1822,7 +2169,9 @@ fn choose(
     let preferred = route.unwrap_or(Vec3::new(side * 0.65, 0.0, front));
     let tangent = (preferred - along * preferred.dot(along)).try_normalize();
     let lateral = 0.68 * (1.0 - along.x * along.x).max(0.0).sqrt();
-    let cost = |q: Quat, present, ahead| {
+    // What a turn costs apart from its depths: how far it turns from none and from what the strand held, and
+    // how far it strays from the route.
+    let turned = |q: Quat| {
         let route_cost = if route.is_some() {
             tangent.zip((q * along - along).try_normalize()).map_or(0.0, |(preferred, actual)| {
                 14.0 * (1.0 - preferred.dot(actual)) + 82.0 * (lateral - side * actual.x).max(0.0)
@@ -1830,19 +2179,25 @@ fn choose(
         } else {
             0.0
         };
-        present * 2500.0
-            + ahead * 700.0
-            + degrees_between(q, Quat::IDENTITY)
-            + degrees_between(q, previous.rotation) * 0.6
-            + route_cost
+        (degrees_between(q, Quat::IDENTITY), degrees_between(q, previous.rotation), route_cost)
+    };
+    let cost = |(from_none, from_held, route_cost): (f32, f32, f32), present: f32, ahead: f32| {
+        present * 2500.0 + ahead * 700.0 + from_none + from_held * 0.6 + route_cost
     };
     let mut best = Relief { rotation: decayed, ..previous };
-    let mut best_cost = cost(decayed, present, ahead);
-    let (held_present, held_ahead) = depth(previous.rotation);
-    let hold_cost = cost(previous.rotation, held_present, held_ahead);
-    if hold_cost < best_cost {
-        best = previous;
-        best_cost = hold_cost;
+    let mut best_cost = cost(turned(decayed), present, ahead);
+    // After a reset the strand holds no turn and releases to none: the hold is the release.
+    if !(bounded && bits(previous.rotation) == bits(decayed)) {
+        let held = turned(previous.rotation);
+        let loses = |present: f32, ahead: f32| cost(held, present, ahead) >= best_cost;
+        let measured = depth(previous.rotation, bounded.then_some(&loses as &dyn Fn(f32, f32) -> bool));
+        if let Some((held_present, held_ahead)) = measured {
+            let hold_cost = cost(held, held_present, held_ahead);
+            if hold_cost < best_cost {
+                best = previous;
+                best_cost = hold_cost;
+            }
+        }
     }
     let previous_angle = degrees_between(previous.rotation, Quat::IDENTITY);
     let wanted = (previous_angle + (present + ahead * 0.6) * 600.0 + 7.0).clamp(8.0, CUT_TURN);
@@ -1851,15 +2206,28 @@ fn choose(
     let directions = [heading, preferred, Vec3::Z * front, Vec3::X * side, opposite, Vec3::NEG_Z * front];
     let mut try_turn = |direction: Vec3, target| {
         let q = limited_turn(previous.rotation, target, limit);
-        let (present, ahead) = depth(q);
         let bias = 1.6 * (1.0 - preferred.normalize().dot(direction.normalize()));
-        let score = cost(q, present, ahead) + bias;
-        if score < best_cost {
-            best_cost = score;
-            best = Relief { direction, rotation: q };
+        let terms = turned(q);
+        let best_cost_now = best_cost;
+        let loses = |present: f32, ahead: f32| cost(terms, present, ahead) + bias >= best_cost_now;
+        let measured = depth(q, bounded.then_some(&loses as &dyn Fn(f32, f32) -> bool));
+        if let Some((present, ahead)) = measured {
+            let score = cost(terms, present, ahead) + bias;
+            if score < best_cost {
+                best_cost = score;
+                best = Relief { direction, rotation: q };
+            }
         }
     };
-    for direction in directions {
+    for (index, &direction) in directions.iter().enumerate() {
+        // A direction the same as one before it (the heading is the preferred one until a strand first turns)
+        // turns to the same turns at the same bias.
+        let heading_bits = |direction: Vec3| direction.to_array().map(f32::to_bits);
+        if bounded
+            && directions[..index].iter().any(|&before| heading_bits(before) == heading_bits(direction))
+        {
+            continue;
+        }
         if elapsed.is_none() {
             // A cut can start with the strand already on the wrong side. Check intermediate
             // turns too, since the furthest turn may hit the other side of the sleeve.
@@ -1889,14 +2257,21 @@ fn choose(
     let mut fraction = 0.5;
     for _ in 0..3 {
         let candidate = release.rotation.slerp(strong.rotation, fraction).normalize();
-        let (present, ahead) = depth(candidate);
-        let score = cost(candidate, present, ahead);
-        if score < best_cost {
-            best_cost = score;
-            best = Relief { rotation: candidate, ..strong };
-            fraction *= 0.5;
+        let terms = turned(candidate);
+        // The release itself costs what it did, never less than the best.
+        let measured = if bounded && bits(candidate) == bits(decayed) {
+            None
         } else {
-            fraction = (fraction + 1.0) * 0.5;
+            let loses = |present: f32, ahead: f32| cost(terms, present, ahead) >= best_cost;
+            depth(candidate, bounded.then_some(&loses as &dyn Fn(f32, f32) -> bool))
+        };
+        match measured.map(|(present, ahead)| cost(terms, present, ahead)) {
+            Some(score) if score < best_cost => {
+                best_cost = score;
+                best = Relief { rotation: candidate, ..strong };
+                fraction *= 0.5;
+            }
+            _ => fraction = (fraction + 1.0) * 0.5,
         }
     }
     best.rotation = limited_turn(previous.rotation, best.rotation, limit);
@@ -1940,10 +2315,10 @@ mod tests {
         garment.refit(&vertices);
         let a = Vec3::NEG_X * 0.12;
         let b = Vec3::X * 0.12;
-        assert_eq!(garment.depth(a, 0.0), 0.0);
-        assert_eq!(garment.depth(b, 0.0), 0.0);
-        assert!(garment.depth(a.lerp(b, 0.5), 0.0) > 0.05);
-        assert_eq!(garment.depth(Vec3::Y * 0.12, 0.0), 0.0);
+        assert_eq!(garment.depth(a, 0.0, &mut ClearanceMeasures::default()), 0.0);
+        assert_eq!(garment.depth(b, 0.0, &mut ClearanceMeasures::default()), 0.0);
+        assert!(garment.depth(a.lerp(b, 0.5), 0.0, &mut ClearanceMeasures::default()) > 0.05);
+        assert_eq!(garment.depth(Vec3::Y * 0.12, 0.0, &mut ClearanceMeasures::default()), 0.0);
     }
 
     /// An axis rasters by tiles as they're read, or whole as it refits, and either way must leave every
@@ -2025,23 +2400,291 @@ mod tests {
         }
     }
 
+    /// A measure of a turn's depths, `depth`, read whole whatever bound it's given.
+    fn whole(depth: impl Fn(Quat) -> (f32, f32)) -> impl FnMut(Quat, Loses<'_>) -> Option<(f32, f32)> {
+        move |rotation, _| Some(depth(rotation))
+    }
+
+    /// A small generator for the property tests, the same on every run.
+    struct Draws(u32);
+
+    impl Draws {
+        fn next(&mut self) -> u32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 17;
+            self.0 ^= self.0 << 5;
+            self.0
+        }
+
+        /// In `[0, 1)`.
+        fn unit(&mut self) -> f32 {
+            (self.next() >> 8) as f32 / (1 << 24) as f32
+        }
+
+        fn between(&mut self, low: f32, high: f32) -> f32 {
+            low + (high - low) * self.unit()
+        }
+
+        fn vector(&mut self) -> Vec3 {
+            Vec3::new(self.between(-1.0, 1.0), self.between(-1.0, 1.0), self.between(-1.0, 1.0))
+        }
+    }
+
+    /// [`depth_of`]'s way of reading a measure, over depths `deep` gives each probe in turn: a running greatest
+    /// plus the root of a running mean of squares, stopped as soon as `stop` says of the depth so far.
+    fn read_as_depth_of(
+        deep: impl Iterator<Item = f32>,
+        count: usize,
+        stop: Option<impl Fn(f32) -> bool>,
+        reads: &mut u32,
+        stops: &mut u32,
+    ) -> Option<f32> {
+        if count == 0 {
+            return Some(0.0);
+        }
+        if stop.as_ref().is_some_and(|stop| stop(0.0)) {
+            *stops += 1;
+            return None;
+        }
+        let count = count as f32;
+        let (mut worst, mut sum) = (0.0_f32, 0.0);
+        for deep in deep {
+            *reads += 1;
+            worst = worst.max(deep);
+            sum += deep * deep;
+            if deep > 0.0
+                && let Some(stop) = &stop
+                && stop(worst + (sum / count).sqrt())
+            {
+                *stops += 1;
+                return None;
+            }
+        }
+        Some(worst + (sum / count).sqrt())
+    }
+
+    /// A field of depths for the property test: a garment's side as a plane, smooth, in steps (so that turns
+    /// tie on their depths), with a region that reads infinitely or hugely deep, or not a number, or clear.
+    #[derive(Clone, Copy, Debug)]
+    struct Field {
+        normal: Vec3,
+        offset: f32,
+        kind: u32,
+    }
+
+    impl Field {
+        fn depth(self, point: Vec3) -> f32 {
+            let deep = (self.offset - point.dot(self.normal)).max(0.0);
+            match self.kind {
+                0 => deep,
+                1 => (deep * 100.0).floor() / 100.0,
+                2 if deep > 0.05 => f32::INFINITY,
+                3 if deep > 0.05 => 1e30,
+                4 if deep > 0.08 => f32::NAN,
+                5 => 0.0,
+                _ => deep,
+            }
+        }
+    }
+
+    /// The bounded search turns a strand as the full one does, bit for bit, whatever the depths: ties on
+    /// their depths and on their costs (the hold at the release after a reset, the heading that is the
+    /// preferred direction, steps of depth), later turns of the same cost, measures stopped part way, and
+    /// depths infinite, huge or not a number (M6 J1d).
+    #[test]
+    fn the_bounded_choice_is_the_full_one_whatever_the_depths() {
+        let mut draws = Draws(0x2545_f491);
+        let (mut full_reads, mut bounded_reads, mut stops, mut resets) = (0, 0, 0, 0);
+        for case in 0..4000 {
+            let along = (Vec3::NEG_Y + draws.vector() * 0.3).normalize();
+            let previous = if draws.unit() < 0.3 {
+                resets += 1;
+                Relief::default()
+            } else {
+                let direction = draws.vector();
+                Relief { direction, rotation: Relief::rotation(along, direction, draws.between(0.0, 30.0)) }
+            };
+            let since = match draws.next() % 4 {
+                0 => Since::Cut,
+                1 => Since::Ticks(if draws.unit() < 0.1 { 0.0 } else { draws.between(0.0, 2.5) }),
+                2 => Since::Window(if draws.unit() < 0.3 { 0.0 } else { draws.between(0.0, 2.0) }),
+                _ => Since::Ticks(1.0),
+            };
+            let side = if draws.unit() < 0.5 { -1.0 } else { 1.0 };
+            let front = if draws.unit() < 0.5 { -1.0 } else { 1.0 };
+            let route = (draws.unit() < 0.4).then(|| draws.vector());
+            let probes: Vec<Vec3> = (1..=1 + draws.next() % 8)
+                .map(|at| along * 0.05 * at as f32 + draws.vector() * 0.02)
+                .collect();
+            let field = |draws: &mut Draws| Field {
+                normal: draws.vector().normalize_or(Vec3::Z),
+                offset: draws.between(-0.1, 0.2),
+                kind: draws.next() % 7,
+            };
+            let (now, ahead) = (field(&mut draws), field(&mut draws));
+            let choose_as = |bounded: bool, reads: &mut u32, stops: &mut u32| {
+                choose(previous, since, along, side, front, route, bounded, |rotation, loses| {
+                    let deep = |field: Field| probes.iter().map(move |&probe| field.depth(rotation * probe));
+                    let present = read_as_depth_of(
+                        deep(now),
+                        probes.len(),
+                        loses.map(|loses| move |present| loses(present, 0.0)),
+                        reads,
+                        stops,
+                    )?;
+                    let ahead = read_as_depth_of(
+                        deep(ahead),
+                        probes.len(),
+                        loses.map(|loses| move |ahead| loses(present, ahead)),
+                        reads,
+                        stops,
+                    )?;
+                    Some((present, ahead))
+                })
+            };
+            let full = choose_as(false, &mut full_reads, &mut 0);
+            let bounded = choose_as(true, &mut bounded_reads, &mut stops);
+            let relief =
+                |relief: Relief| (bits(relief.rotation), relief.direction.to_array().map(f32::to_bits));
+            assert_eq!(
+                relief(full),
+                relief(bounded),
+                "case {case}: {previous:?} {since:?} {route:?} {now:?} {ahead:?}: {full:?} against {bounded:?}"
+            );
+        }
+        assert!(stops > 1000 && resets > 1000, "{stops} measures stopped, {resets} resets");
+        assert!(bounded_reads < full_reads, "{bounded_reads} probes read bounded against {full_reads}");
+    }
+
+    /// An arm the solve's turns can bring within reach of a probe stays in its mask, one they can't is left
+    /// out, and a read masked so gives every turn within the limit the depth an unmasked one does, bit for
+    /// bit (M6 J1d).
+    #[test]
+    fn the_arms_left_out_of_a_probes_mask_are_out_of_its_reach() {
+        let rotating = Vec3::new(0.02, -0.3, 0.01);
+        let probe = Probe { fixed: Vec3::new(0.0, 0.1, 0.0), rotating, radius: 0.01 };
+        let previous = Quat::from_axis_angle(Vec3::Z, 0.2);
+        let point = probe.fixed + previous * rotating;
+        for since in [Since::Cut, Since::Ticks(0.25), Since::Ticks(1.0), Since::Window(0.5)] {
+            let turn = (turn_limit(since) * (1.0 + REACH_TURN_SLACK) + REACH_TURN_DEGREES).to_radians();
+            let edge = 0.04 + probe.radius + LIMB_GAP + turn_limit(since).to_radians() * rotating.length();
+            let away = Vec3::new(0.6, 0.0, 0.8);
+            let arm = |beyond: f32| Placed {
+                start: point + away * (edge + beyond),
+                axis: Vec3::ZERO,
+                radius: 0.04,
+            };
+            let limbs = [arm(-0.001), arm(0.0005), arm(0.002), arm(0.05)];
+            let mut masks = Vec::new();
+            let mut measures = ClearanceMeasures::default();
+            reach_masks(&mut masks, &[probe], &limbs, previous, turn, &mut measures);
+            assert_eq!(masks, [0b0011], "{since:?}");
+            assert_eq!(measures.limb_tests, 4, "{since:?}");
+        }
+
+        // Probes about a small box of garment, arms about them, and turns within the limit.
+        let vertices = [
+            [-1.0, -1.0, -1.0],
+            [1.0, -1.0, -1.0],
+            [-1.0, 1.0, -1.0],
+            [1.0, 1.0, -1.0],
+            [-1.0, -1.0, 1.0],
+            [1.0, -1.0, 1.0],
+            [-1.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0],
+        ]
+        .map(|p| Vec3::from_array(p) * 0.06);
+        let triangles = [
+            [0, 2, 1],
+            [1, 2, 3],
+            [4, 5, 6],
+            [5, 7, 6],
+            [0, 4, 2],
+            [2, 4, 6],
+            [1, 3, 5],
+            [3, 7, 5],
+            [0, 1, 4],
+            [1, 5, 4],
+            [2, 6, 3],
+            [3, 6, 7],
+        ];
+        let mut garment = Garment::new(&vertices, &triangles);
+        garment.refit(&vertices);
+        let mut draws = Draws(0x1b87_3593);
+        let (mut culled, mut kept) = (0, 0);
+        for _ in 0..200 {
+            let along = (Vec3::NEG_Y + draws.vector() * 0.3).normalize();
+            let probes: Vec<Probe> = (1..=6)
+                .map(|at| Probe {
+                    fixed: Vec3::new(0.0, 0.12, 0.0),
+                    rotating: along * 0.04 * at as f32 + draws.vector() * 0.01,
+                    radius: draws.between(0.0, 0.015),
+                })
+                .collect();
+            let previous =
+                Quat::from_axis_angle(draws.vector().normalize_or(Vec3::X), draws.between(0.0, 0.4));
+            let limbs: Vec<Placed> = (0..6)
+                .map(|_| Placed {
+                    start: draws.vector() * 0.3,
+                    axis: if draws.unit() < 0.3 { Vec3::ZERO } else { draws.vector() * 0.2 },
+                    radius: draws.between(0.01, 0.05),
+                })
+                .collect();
+            let since = [Since::Cut, Since::Ticks(draws.between(0.0, 2.5)), Since::Window(1.0)]
+                [draws.next() as usize % 3];
+            let limit = turn_limit(since);
+            let turn = (limit * (1.0 + REACH_TURN_SLACK) + REACH_TURN_DEGREES).to_radians();
+            let mut masks = Vec::new();
+            reach_masks(&mut masks, &probes, &limbs, previous, turn, &mut ClearanceMeasures::default());
+            let all = (1 << limbs.len()) - 1;
+            culled += masks.iter().filter(|&&mask| mask != all).count();
+            kept += masks.iter().filter(|&&mask| mask != 0).count();
+            for _ in 0..20 {
+                let target =
+                    Quat::from_axis_angle(draws.vector().normalize_or(Vec3::Y), draws.between(0.0, 1.2))
+                        * previous;
+                let rotation = limited_turn(previous, target, limit);
+                let read = |masks: Option<&[u32]>, garment: &mut Garment| {
+                    depth_of(
+                        rotation,
+                        garment,
+                        &limbs,
+                        &probes,
+                        masks,
+                        &mut ClearanceMeasures::default(),
+                        None::<fn(f32) -> bool>,
+                    )
+                };
+                let whole = read(None, &mut garment).expect("a whole read");
+                let masked = read(Some(&masks), &mut garment).expect("a whole read");
+                assert_eq!(whole.to_bits(), masked.to_bits(), "{since:?}: {rotation:?}");
+            }
+        }
+        assert!(culled > 100 && kept > 100, "{culled} probes with arms culled, {kept} with arms kept");
+    }
+
     #[test]
     fn relief_uses_presented_time_and_releases_without_a_branch_pop() {
         let tip = Vec3::NEG_Y * 0.35;
         let forward = |q: Quat| ((0.060 - (q * tip).z).max(0.0), 0.0);
         let backward = |q: Quat| ((0.060 + (q * tip).z).max(0.0), 0.0);
-        let mut relief = choose(Relief::default(), Since::Cut, Vec3::NEG_Y, 1.0, 1.0, None, forward);
+        let mut relief =
+            choose(Relief::default(), Since::Cut, Vec3::NEG_Y, 1.0, 1.0, None, true, whole(forward));
         assert!(forward(relief.rotation).0 < 0.004);
-        assert_eq!(choose(relief, Since::Ticks(0.0), Vec3::NEG_Y, 1.0, 1.0, None, backward), relief);
+        assert_eq!(
+            choose(relief, Since::Ticks(0.0), Vec3::NEG_Y, 1.0, 1.0, None, true, whole(backward)),
+            relief
+        );
         for tick in 0..25 {
             let old = relief.rotation;
-            relief = choose(relief, Since::Ticks(0.25), Vec3::NEG_Y, 1.0, 1.0, None, backward);
+            relief = choose(relief, Since::Ticks(0.25), Vec3::NEG_Y, 1.0, 1.0, None, true, whole(backward));
             assert!(degrees_between(old, relief.rotation) < 1.14, "tick {tick}");
         }
         assert!(backward(relief.rotation).0 < 0.004);
         for _ in 0..48 {
             let before = degrees_between(relief.rotation, Quat::IDENTITY);
-            relief = choose(relief, Since::Ticks(1.0), Vec3::NEG_Y, 1.0, 1.0, None, |_| (0.0, 0.0));
+            relief =
+                choose(relief, Since::Ticks(1.0), Vec3::NEG_Y, 1.0, 1.0, None, true, whole(|_| (0.0, 0.0)));
             assert!(degrees_between(relief.rotation, Quat::IDENTITY) <= before);
         }
         assert_eq!(relief.rotation, Quat::IDENTITY);
@@ -2053,7 +2696,8 @@ mod tests {
         let previous =
             Relief { direction: Vec3::NEG_Z, rotation: Relief::rotation(along, Vec3::NEG_Z, 18.0) };
         let route = Vec3::new(-1.0, 0.0, -0.5);
-        let next = choose(previous, Since::Ticks(1.0), along, -1.0, -1.0, Some(route), |_| (0.0, 0.0));
+        let next =
+            choose(previous, Since::Ticks(1.0), along, -1.0, -1.0, Some(route), true, whole(|_| (0.0, 0.0)));
         assert!((next.rotation * along).x < -0.02);
         assert!(degrees_between(previous.rotation, next.rotation) <= 4.501);
         assert!(degrees_between(Quat::IDENTITY, next.rotation) < 18.0);
@@ -2268,6 +2912,11 @@ mod tests {
             entering: false,
             ranking: false,
             shirt_first: false,
+            search: ClearanceSearch::Bounded,
+            measures: ClearanceMeasures::default(),
+            built: Vec::new(),
+            masks: Vec::new(),
+            ahead_masks: Vec::new(),
         };
         (pose, springs, frame, clearance)
     }
@@ -2489,6 +3138,7 @@ mod tests {
                 &mut clearance.garment,
                 &clearance.posed_limbs,
                 &clearance.probes,
+                &mut ClearanceMeasures::default(),
             )
         };
         clearance.posed_limbs = arms.to_vec();
@@ -2828,6 +3478,17 @@ mod tests {
                 rest: JointTransform { translation: [0.0, -0.35, 0.0], ..JointTransform::IDENTITY },
             });
         }
+        // An arm across the strands on the right, and its forearm out past them ([`armed_slab`]).
+        joints.push(Joint {
+            name: "arm".into(),
+            parent: Some(0),
+            rest: JointTransform { translation: [0.15, -0.22, 0.0], ..JointTransform::IDENTITY },
+        });
+        joints.push(Joint {
+            name: "forearm".into(),
+            parent: Some(SLAB_ARM as u16),
+            rest: JointTransform { translation: [0.35, 0.0, 0.0], ..JointTransform::IDENTITY },
+        });
         let skeleton = Skeleton::new(&joints).to_cooked().unwrap();
         let pose = CharacterPose::new(Skeleton::read(&skeleton).unwrap(), &[], &[], Vec::new());
         let (lo, hi) = (Vec3::new(-0.30, -0.30, -0.04), Vec3::new(0.0, -0.12, 0.04));
@@ -2876,12 +3537,130 @@ mod tests {
         (pose, clearance)
     }
 
+    /// [`slab_strands`]' arm joint, and its forearm's after it.
+    const SLAB_ARM: usize = 25;
+
+    /// [`slab_strands`] with an arm through the five strands on the right and a forearm out past every strand.
+    fn armed_slab() -> (CharacterPose, Clearance) {
+        let (pose, mut clearance) = slab_strands();
+        clearance.limbs = vec![
+            Limb { joint: SLAB_ARM, offset: Vec3::X * -0.12, tail: Vec3::X * 0.12, radius: 0.025 },
+            Limb { joint: SLAB_ARM + 1, offset: Vec3::ZERO, tail: Vec3::X * 0.1, radius: 0.03 },
+        ];
+        let placed = vec![Placed::default(); clearance.limbs.len()];
+        clearance.posed_limbs.clone_from(&placed);
+        clearance.previous_limbs.clone_from(&placed);
+        clearance.ahead_limbs = placed;
+        (pose, clearance)
+    }
+
+    /// `pose` as an animation puts it on `frame`: each strand swung back and forth and to the side, and the
+    /// arm too where there is one, each at its own rate.
+    fn swung(pose: &CharacterPose, frame: u32) -> CharacterPose {
+        let mut swung = pose.clone();
+        let at = frame as f32;
+        let joints = swung.locals().len();
+        for (index, joint) in (1..joints.min(25)).step_by(2).enumerate() {
+            let phase = at * 0.37 + index as f32;
+            swung.locals_mut()[joint].rotation =
+                Quat::from_rotation_x(0.5 * phase.sin()) * Quat::from_rotation_z(0.25 * (phase * 0.6).cos());
+        }
+        if joints > SLAB_ARM {
+            swung.locals_mut()[SLAB_ARM].rotation = Quat::from_rotation_z(0.3 * (at * 0.23).sin());
+        }
+        swung.finish();
+        swung
+    }
+
+    /// The bounded search turns every strand bit for bit as the full search does (M6 J1d): on each tier's
+    /// interval, entry, schedule and frame rate, through a reset's entry (the swap back's, as `district-fight`'s
+    /// tick 1002 enters), steady solves over an animated walk, a sleep and its wake, a second reset and a
+    /// settled entry, with an arm across half the strands and the shirt through the other half, every drawn
+    /// pose and every strand's relief the same in every bit, and the checked arm finding no update the two
+    /// differ in. No garment cell is read between a pose and its axis's refit, which keeps the bounded search's
+    /// unread tiles from mattering, and it measures less than the full search.
+    #[test]
+    fn the_bounded_search_turns_every_strand_as_the_full_search_does() {
+        for (rig, build) in
+            [("slab", slab_strands as fn() -> _), ("armed", armed_slab), ("twelve", twelve_strands)]
+        {
+            for quality in SpringQuality::SHIPPED {
+                let (pose, base) = build();
+                let interval = quality.clearance.interval;
+                let per_frame = if quality.entry == SpringEntry::Chain { 2 } else { 1 };
+                let chain = quality.entry == SpringEntry::Chain;
+                let mut arms = [ClearanceSearch::Full, ClearanceSearch::Bounded, ClearanceSearch::Checked]
+                    .map(|search| {
+                        let mut clearance = base.clone();
+                        clearance.set_schedule(quality.clearance.schedule);
+                        clearance.set_search(search);
+                        clearance
+                    });
+                let mut measures = [ClearanceMeasures::default(); 3];
+                let frames = 8 * interval.max(2) + 24;
+                for frame in 0..frames {
+                    let ticks = f64::from(100 + frame * per_frame);
+                    let animated = swung(&pose, frame);
+                    let mut drawn = [(); 3].map(|()| animated.clone());
+                    let mut solved = [(0, false); 3];
+                    for ((clearance, drawn), solved) in arms.iter_mut().zip(&mut drawn).zip(&mut solved) {
+                        *solved = if frame == 0 || frame == frames / 2 {
+                            // A reset entry: the first, and a swap back halfway.
+                            clearance.reset();
+                            clearance.enter(drawn, ticks, Some(interval), 0.0, chain)
+                        } else if frame == frames / 4 {
+                            // Asleep for a frame, then a wake.
+                            clearance.sleep();
+                            clearance.enter(drawn, ticks, Some(interval), 3.0, chain)
+                        } else if frame == 3 * frames / 4 {
+                            clearance.settle(drawn, 0.0)
+                        } else {
+                            clearance.update(
+                                drawn,
+                                ticks,
+                                f64::from(per_frame),
+                                Some(interval),
+                                quality.entry,
+                            )
+                        };
+                    }
+                    let tier =
+                        format!("{rig}, {:?} at {interval}, frame {frame}", quality.clearance.schedule);
+                    let solved_by_full = solved[0];
+                    assert!(solved.iter().all(|&solved| solved == solved_by_full), "{tier}: {solved:?}");
+                    for (arm, (clearance, pose)) in arms.iter().zip(&drawn).enumerate().skip(1) {
+                        assert!(clearance.solved_as(&arms[0]), "{tier}: arm {arm}'s strands");
+                        assert!(same_pose(pose, &drawn[0]), "{tier}: arm {arm}'s pose");
+                    }
+                    for (clearance, measures) in arms.iter_mut().zip(&mut measures) {
+                        *measures = measures.plus(clearance.take_measures());
+                    }
+                }
+                let [full, bounded, checked] = measures;
+                let tier = format!("{rig}, {:?} at {interval}", quality.clearance.schedule);
+                assert_eq!(checked.search_misses, 0, "{tier}");
+                assert_eq!((full.stale_reads, bounded.stale_reads), (0, 0), "{tier}");
+                assert!(bounded.probe_builds <= full.probe_builds, "{tier}: {bounded:?} against {full:?}");
+                // The twelve strands lie clear of everything, by no shirt: little is measured either way.
+                if rig == "twelve" {
+                    continue;
+                }
+                assert!(full.depth_reads > 0, "{tier}: {full:?}");
+                assert!(bounded.probe_reads < full.probe_reads, "{tier}: {bounded:?} against {full:?}");
+                if rig == "armed" {
+                    assert!(bounded.limb_tests < full.limb_tests, "{tier}: {bounded:?} against {full:?}");
+                }
+            }
+        }
+    }
+
     /// How deep `strand` lies in the shirt and arms at `rotation`, by the solver's measure.
     fn depth_at(clearance: &mut Clearance, pose: &CharacterPose, strand: usize, rotation: Quat) -> f32 {
         let chest_from_model = pose.model()[clearance.chest].inverse();
         let held = clearance.strands[strand].clone();
         strand_probes(&held, pose.model(), chest_from_model, &mut clearance.probes).expect("a strand");
-        penetration(rotation, &mut clearance.garment, &clearance.posed_limbs, &clearance.probes)
+        let measures = &mut ClearanceMeasures::default();
+        penetration(rotation, &mut clearance.garment, &clearance.posed_limbs, &clearance.probes, measures)
     }
 
     /// The swap back's cut on each tier (M6 J1c), with six of the twelve strands through the shirt: the

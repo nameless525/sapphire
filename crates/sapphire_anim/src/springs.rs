@@ -296,6 +296,62 @@ pub enum ClearanceSchedule {
     SplitChain,
 }
 
+/// How the clothes' clearance searches a strand's turns (M6 J1d). Every arm turns every strand the same,
+/// bit for bit: they differ only in what they measure to find it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClearanceSearch {
+    /// Measures once, and only what can win: no turn measured twice in a solve, each strand's probes built
+    /// once an update, the entry's window reading the ranking's depths, a turn whose least possible cost
+    /// can't beat the best so far left unmeasured or measured only until it can't, and an arm tested only
+    /// against the probes a solve's turns can bring within its reach. Every tier's.
+    #[default]
+    Bounded,
+    /// Every turn measured to its end, the window measuring again and each strand's probes built again, as
+    /// M6 J1c searched: only the probe's arm (`--spring-search full`), and the bounded search's reference.
+    Full,
+    /// Both: each update solves on a copy by [`Self::Full`] and then by [`Self::Bounded`], and counts an update
+    /// whose two differ in any bit ([`ClearanceMeasures::search_misses`]). The `dev` check
+    /// (`--spring-search check`), never a tier's: it costs a copy of the clearance and both searches.
+    Checked,
+}
+
+/// What the clothes' clearance measured (M6 J1d): what a strand's search costs, for the counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClearanceMeasures {
+    /// How deep a strand lies at a turn, measured: each a read of its probes against the garment and the arms,
+    /// a whole one or one stopped where it can't win.
+    pub depth_reads: u32,
+    /// Probes read against the garment, over every depth read.
+    pub probe_reads: u32,
+    /// Strands' probes built from the pose.
+    pub probe_builds: u32,
+    /// Probes tested against an arm, in a read and in finding the arms a solve can reach.
+    pub limb_tests: u32,
+    /// Garment cells read on an axis posed again since it last refit, which a lazy raster reads by where the
+    /// garment was last posed rather than where the axis refit. 0 keeps the bounded search exact: it leaves
+    /// tiles unread that the full search reads, so it rasters them later, and only a cell read between a
+    /// pose and its axis's refit could see the difference. Every ordered spread reads none (a strand follows
+    /// the axes it reads in [`ClearanceSchedule`]'s order); only a part due by starving could.
+    pub stale_reads: u32,
+    /// Updates whose bounded solve differed from the full one in any bit ([`ClearanceSearch::Checked`]): 0.
+    pub search_misses: u32,
+}
+
+impl ClearanceMeasures {
+    /// Both together.
+    #[must_use]
+    pub fn plus(self, other: Self) -> Self {
+        Self {
+            depth_reads: self.depth_reads + other.depth_reads,
+            probe_reads: self.probe_reads + other.probe_reads,
+            probe_builds: self.probe_builds + other.probe_builds,
+            limb_tests: self.limb_tests + other.limb_tests,
+            stale_reads: self.stale_reads + other.stale_reads,
+            search_misses: self.search_misses + other.search_misses,
+        }
+    }
+}
+
 /// How a quality tier runs springs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpringQuality {
@@ -480,13 +536,21 @@ pub struct ClearanceQuality {
     pub far: f32,
     /// How a solve spreads over its interval.
     pub schedule: ClearanceSchedule,
+    /// How it searches a strand's turns (M6 J1d).
+    pub search: ClearanceSearch,
 }
 
 impl ClearanceQuality {
     /// Every frame out to 12 m and every other tick out to 24 m: Desktop-High's until M6 J1b, and what
     /// `--spring-interval 1` gives a fight.
-    pub const FULL: Self =
-        Self { close: 0.0, interval: 1, near: 12.0, far: 24.0, schedule: ClearanceSchedule::Even };
+    pub const FULL: Self = Self {
+        close: 0.0,
+        interval: 1,
+        near: 12.0,
+        far: 24.0,
+        schedule: ClearanceSchedule::Even,
+        search: ClearanceSearch::Bounded,
+    };
     /// Desktop-High's since M6 J1b (built by M6 J1, whose probe `fight-springs-interval` priced it against
     /// [`Self::FULL`]: the CPU frame's p95 0.30 to 0.33 ms lower, past J1's kill line): every frame in a
     /// close-up, out to 4 m (the look-dev shots of the body and nearer, and a cut-in's stand), every
@@ -622,6 +686,8 @@ pub struct SpringWork {
     /// The chains it moved by wind (M6 Y3): those with a wind response, on an update that stepped in air
     /// that isn't calm; 0 otherwise.
     pub wind_chains: u32,
+    /// What the clearance measured to solve (M6 J1d).
+    pub clearance_measures: ClearanceMeasures,
 }
 
 /// A swinging joint's tail, in the world ([`SpringBones::tails`]).
@@ -1045,6 +1111,8 @@ pub struct SpringBones {
     clearance_interval: Option<u32>,
     /// How the clearance spreads a solve ([`Self::set_clearance_schedule`]).
     clearance_schedule: ClearanceSchedule,
+    /// How the clearance searches a strand's turns ([`Self::set_clearance_search`]).
+    clearance_search: ClearanceSearch,
     /// Sheets of its chains worn as cloth ([`Self::set_cloth`]).
     cloth: Option<Box<cloth::Cloth>>,
 
@@ -1329,6 +1397,7 @@ impl SpringBones {
             clearance: None,
             clearance_interval: Some(1),
             clearance_schedule: ClearanceSchedule::Even,
+            clearance_search: ClearanceSearch::Bounded,
             cloth: None,
             pace: SpringPace::Lead,
             entry: SpringEntry::Seed,
@@ -1364,6 +1433,7 @@ impl SpringBones {
     pub fn with_clearance(mut self, clearance: Option<HeroineClearance>) -> Self {
         self.clearance = clearance.map(|clearance| clearance.0);
         self.set_clearance_schedule(self.clearance_schedule);
+        self.set_clearance_search(self.clearance_search);
         self
     }
 
@@ -1449,6 +1519,20 @@ impl SpringBones {
     #[must_use]
     pub fn clearance_schedule(&self) -> ClearanceSchedule {
         self.clearance_schedule
+    }
+
+    /// Searches a strand's turns as `search` says from the next update ([`ClearanceSearch`], M6 J1d).
+    pub fn set_clearance_search(&mut self, search: ClearanceSearch) {
+        self.clearance_search = search;
+        if let Some(clearance) = &mut self.clearance {
+            clearance.set_search(search);
+        }
+    }
+
+    /// How the clearance searches a strand's turns.
+    #[must_use]
+    pub fn clearance_search(&self) -> ClearanceSearch {
+        self.clearance_search
     }
 
     /// Enters as `entry` says from now on ([`SpringEntry`]): seeded, as the desktops do; seeded with the
@@ -1554,6 +1638,7 @@ impl SpringBones {
         self.substeps = other.substeps;
         self.clearance_interval = other.clearance_interval;
         self.set_clearance_schedule(other.clearance_schedule);
+        self.set_clearance_search(other.clearance_search);
         for (rate, swing) in self.rates.iter_mut().zip(&self.swings) {
             *rate = Rate::new(swing.drag, self.substeps);
         }
@@ -1680,6 +1765,7 @@ impl SpringBones {
                     _ => clearance.update(pose, frame.ticks, 0.0, None, self.entry),
                 };
                 (work.clearance_parts, work.clearance_whole) = solved;
+                work.clearance_measures = clearance.take_measures();
             }
             return work;
         }
@@ -1746,6 +1832,7 @@ impl SpringBones {
                 _ => clearance.update(pose, ticks, 0.0, None, self.entry),
             };
             (work.clearance_parts, work.clearance_whole) = solved;
+            work.clearance_measures = clearance.take_measures();
         }
         work
     }
@@ -1759,10 +1846,12 @@ impl SpringBones {
             return SpringWork::default();
         }
         self.draw(pose, ticks);
+        let mut work = SpringWork { wrote_pose: true, ..SpringWork::default() };
         if let Some(clearance) = &mut self.clearance {
             clearance.update(pose, ticks, 0.0, None, self.entry);
+            work.clearance_measures = clearance.take_measures();
         }
-        SpringWork { wrote_pose: true, ..SpringWork::default() }
+        work
     }
 
     /// One step `length` sub-steps long, ending `between` of the way from the last frame to this one:

@@ -1951,6 +1951,7 @@ mod tests {
                                 || arg == "--raise-staging"
                                 || arg == "--texture-lowers"
                                 || arg == "--spring-schedule"
+                                || arg == "--spring-search"
                                 || arg.starts_with("--probe-cell-classes")
                                 || arg.starts_with("--probe-show")
                                 || arg == "--reflection-reshow"

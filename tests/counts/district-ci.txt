@@ -67,8 +67,14 @@ desktop-high-dusk | character prepass triangles | p50 63158 p95 109830 worst 119
 desktop-high-dusk | characters animated | p50 60 p95 60 worst 60 total 31920
 desktop-high-dusk | characters breathing | not exercised
 desktop-high-dusk | characters thinned | p50 57 p95 60 worst 60 total 30319
+desktop-high-dusk | clearance arm tests | not exercised
+desktop-high-dusk | clearance depth reads | not exercised
 desktop-high-dusk | clearance parts solved | not exercised
+desktop-high-dusk | clearance probe builds | not exercised
+desktop-high-dusk | clearance probe reads | not exercised
+desktop-high-dusk | clearance search misses | not exercised
 desktop-high-dusk | clearance solves | not exercised
+desktop-high-dusk | clearance stale reads | not exercised
 desktop-high-dusk | clearance whole solves | not exercised
 desktop-high-dusk | cloud deck texels baked | not exercised
 desktop-high-dusk | cloud shadows | not exercised
@@ -501,8 +507,14 @@ desktop-high-night | character prepass triangles | p50 63158 p95 109830 worst 11
 desktop-high-night | characters animated | p50 60 p95 60 worst 60 total 31920
 desktop-high-night | characters breathing | not exercised
 desktop-high-night | characters thinned | p50 57 p95 60 worst 60 total 30535
+desktop-high-night | clearance arm tests | not exercised
+desktop-high-night | clearance depth reads | not exercised
 desktop-high-night | clearance parts solved | not exercised
+desktop-high-night | clearance probe builds | not exercised
+desktop-high-night | clearance probe reads | not exercised
+desktop-high-night | clearance search misses | not exercised
 desktop-high-night | clearance solves | not exercised
+desktop-high-night | clearance stale reads | not exercised
 desktop-high-night | clearance whole solves | not exercised
 desktop-high-night | cloud deck texels baked | not exercised
 desktop-high-night | cloud shadows | not exercised
@@ -935,8 +947,14 @@ desktop-low-dusk | character prepass triangles | p50 68598 p95 112366 worst 1192
 desktop-low-dusk | characters animated | p50 60 p95 60 worst 60 total 31836
 desktop-low-dusk | characters breathing | not exercised
 desktop-low-dusk | characters thinned | p50 59 p95 60 worst 60 total 31016
+desktop-low-dusk | clearance arm tests | not exercised
+desktop-low-dusk | clearance depth reads | not exercised
 desktop-low-dusk | clearance parts solved | not exercised
+desktop-low-dusk | clearance probe builds | not exercised
+desktop-low-dusk | clearance probe reads | not exercised
+desktop-low-dusk | clearance search misses | not exercised
 desktop-low-dusk | clearance solves | not exercised
+desktop-low-dusk | clearance stale reads | not exercised
 desktop-low-dusk | clearance whole solves | not exercised
 desktop-low-dusk | cloud deck texels baked | not exercised
 desktop-low-dusk | cloud shadows | not exercised
@@ -1369,8 +1387,14 @@ desktop-low-night | character prepass triangles | p50 68598 p95 112366 worst 119
 desktop-low-night | characters animated | p50 60 p95 60 worst 60 total 31836
 desktop-low-night | characters breathing | not exercised
 desktop-low-night | characters thinned | p50 59 p95 60 worst 60 total 31160
+desktop-low-night | clearance arm tests | not exercised
+desktop-low-night | clearance depth reads | not exercised
 desktop-low-night | clearance parts solved | not exercised
+desktop-low-night | clearance probe builds | not exercised
+desktop-low-night | clearance probe reads | not exercised
+desktop-low-night | clearance search misses | not exercised
 desktop-low-night | clearance solves | not exercised
+desktop-low-night | clearance stale reads | not exercised
 desktop-low-night | clearance whole solves | not exercised
 desktop-low-night | cloud deck texels baked | not exercised
 desktop-low-night | cloud shadows | not exercised
@@ -1803,8 +1827,14 @@ exit-desktop-high-day | character prepass triangles | p50 36038 p95 36038 worst 
 exit-desktop-high-day | characters animated | not exercised
 exit-desktop-high-day | characters breathing | p50 1 p95 1 worst 1 total 558
 exit-desktop-high-day | characters thinned | not exercised
+exit-desktop-high-day | clearance arm tests | not exercised
+exit-desktop-high-day | clearance depth reads | not exercised
 exit-desktop-high-day | clearance parts solved | not exercised
+exit-desktop-high-day | clearance probe builds | not exercised
+exit-desktop-high-day | clearance probe reads | not exercised
+exit-desktop-high-day | clearance search misses | not exercised
 exit-desktop-high-day | clearance solves | not exercised
+exit-desktop-high-day | clearance stale reads | not exercised
 exit-desktop-high-day | clearance whole solves | not exercised
 exit-desktop-high-day | cloud deck texels baked | not exercised
 exit-desktop-high-day | cloud shadows | p50 0 p95 1 worst 1 total 257
@@ -2237,8 +2267,14 @@ exit-mobile-low-day | character prepass triangles | p50 21784 p95 21784 worst 21
 exit-mobile-low-day | characters animated | not exercised
 exit-mobile-low-day | characters breathing | p50 1 p95 1 worst 1 total 558
 exit-mobile-low-day | characters thinned | not exercised
+exit-mobile-low-day | clearance arm tests | not exercised
+exit-mobile-low-day | clearance depth reads | not exercised
 exit-mobile-low-day | clearance parts solved | not exercised
+exit-mobile-low-day | clearance probe builds | not exercised
+exit-mobile-low-day | clearance probe reads | not exercised
+exit-mobile-low-day | clearance search misses | not exercised
 exit-mobile-low-day | clearance solves | not exercised
+exit-mobile-low-day | clearance stale reads | not exercised
 exit-mobile-low-day | clearance whole solves | not exercised
 exit-mobile-low-day | cloud deck texels baked | not exercised
 exit-mobile-low-day | cloud shadows | not exercised
@@ -2671,8 +2707,14 @@ fight-effects-heavy-desktop-high-noon | character prepass triangles | p50 98440 
 fight-effects-heavy-desktop-high-noon | characters animated | p50 73 p95 73 worst 73 total 16081
 fight-effects-heavy-desktop-high-noon | characters breathing | not exercised
 fight-effects-heavy-desktop-high-noon | characters thinned | p50 60 p95 69 worst 70 total 13968
+fight-effects-heavy-desktop-high-noon | clearance arm tests | p50 0 p95 9401 worst 19589 total 727802
+fight-effects-heavy-desktop-high-noon | clearance depth reads | p50 0 p95 46 worst 116 total 2960
 fight-effects-heavy-desktop-high-noon | clearance parts solved | p50 0 p95 12 worst 23 total 1327
+fight-effects-heavy-desktop-high-noon | clearance probe builds | p50 0 p95 7 worst 12 total 696
+fight-effects-heavy-desktop-high-noon | clearance probe reads | p50 0 p95 3343 worst 7680 total 211033
+fight-effects-heavy-desktop-high-noon | clearance search misses | not exercised
 fight-effects-heavy-desktop-high-noon | clearance solves | p50 0 p95 1 worst 1 total 108
+fight-effects-heavy-desktop-high-noon | clearance stale reads | not exercised
 fight-effects-heavy-desktop-high-noon | clearance whole solves | p50 0 p95 0 worst 1 total 8
 fight-effects-heavy-desktop-high-noon | cloud deck texels baked | not exercised
 fight-effects-heavy-desktop-high-noon | cloud shadows | not exercised
@@ -3097,8 +3139,14 @@ fight-effects-heavy-mobile-low-noon | character prepass triangles | p50 91736 p9
 fight-effects-heavy-mobile-low-noon | characters animated | p50 43 p95 43 worst 43 total 9216
 fight-effects-heavy-mobile-low-noon | characters breathing | not exercised
 fight-effects-heavy-mobile-low-noon | characters thinned | p50 30 p95 42 worst 42 total 7451
+fight-effects-heavy-mobile-low-noon | clearance arm tests | p50 0 p95 5585 worst 19605 total 184578
+fight-effects-heavy-mobile-low-noon | clearance depth reads | p50 0 p95 23 worst 61 total 767
 fight-effects-heavy-mobile-low-noon | clearance parts solved | p50 0 p95 15 worst 15 total 623
+fight-effects-heavy-mobile-low-noon | clearance probe builds | p50 0 p95 11 worst 12 total 334
+fight-effects-heavy-mobile-low-noon | clearance probe reads | p50 0 p95 1447 worst 4642 total 48281
+fight-effects-heavy-mobile-low-noon | clearance search misses | not exercised
 fight-effects-heavy-mobile-low-noon | clearance solves | p50 0 p95 1 worst 1 total 106
+fight-effects-heavy-mobile-low-noon | clearance stale reads | not exercised
 fight-effects-heavy-mobile-low-noon | clearance whole solves | not exercised
 fight-effects-heavy-mobile-low-noon | cloud deck texels baked | not exercised
 fight-effects-heavy-mobile-low-noon | cloud shadows | not exercised
@@ -3523,8 +3571,14 @@ mobile-high-dusk | character prepass triangles | p50 33360 p95 59048 worst 64448
 mobile-high-dusk | characters animated | p50 30 p95 30 worst 30 total 15960
 mobile-high-dusk | characters breathing | not exercised
 mobile-high-dusk | characters thinned | p50 30 p95 30 worst 30 total 15559
+mobile-high-dusk | clearance arm tests | not exercised
+mobile-high-dusk | clearance depth reads | not exercised
 mobile-high-dusk | clearance parts solved | not exercised
+mobile-high-dusk | clearance probe builds | not exercised
+mobile-high-dusk | clearance probe reads | not exercised
+mobile-high-dusk | clearance search misses | not exercised
 mobile-high-dusk | clearance solves | not exercised
+mobile-high-dusk | clearance stale reads | not exercised
 mobile-high-dusk | clearance whole solves | not exercised
 mobile-high-dusk | cloud deck texels baked | not exercised
 mobile-high-dusk | cloud shadows | not exercised
@@ -3957,8 +4011,14 @@ mobile-high-night | character prepass triangles | p50 33360 p95 59048 worst 6444
 mobile-high-night | characters animated | p50 30 p95 30 worst 30 total 15960
 mobile-high-night | characters breathing | not exercised
 mobile-high-night | characters thinned | p50 30 p95 30 worst 30 total 15652
+mobile-high-night | clearance arm tests | not exercised
+mobile-high-night | clearance depth reads | not exercised
 mobile-high-night | clearance parts solved | not exercised
+mobile-high-night | clearance probe builds | not exercised
+mobile-high-night | clearance probe reads | not exercised
+mobile-high-night | clearance search misses | not exercised
 mobile-high-night | clearance solves | not exercised
+mobile-high-night | clearance stale reads | not exercised
 mobile-high-night | clearance whole solves | not exercised
 mobile-high-night | cloud deck texels baked | not exercised
 mobile-high-night | cloud shadows | not exercised
@@ -4391,8 +4451,14 @@ mobile-low-dusk | character prepass triangles | p50 34792 p95 59048 worst 67720 
 mobile-low-dusk | characters animated | p50 30 p95 30 worst 30 total 15960
 mobile-low-dusk | characters breathing | not exercised
 mobile-low-dusk | characters thinned | p50 30 p95 30 worst 30 total 15544
+mobile-low-dusk | clearance arm tests | not exercised
+mobile-low-dusk | clearance depth reads | not exercised
 mobile-low-dusk | clearance parts solved | not exercised
+mobile-low-dusk | clearance probe builds | not exercised
+mobile-low-dusk | clearance probe reads | not exercised
+mobile-low-dusk | clearance search misses | not exercised
 mobile-low-dusk | clearance solves | not exercised
+mobile-low-dusk | clearance stale reads | not exercised
 mobile-low-dusk | clearance whole solves | not exercised
 mobile-low-dusk | cloud deck texels baked | not exercised
 mobile-low-dusk | cloud shadows | not exercised
@@ -4825,8 +4891,14 @@ mobile-low-night | character prepass triangles | p50 34792 p95 59048 worst 67720
 mobile-low-night | characters animated | p50 30 p95 30 worst 30 total 15960
 mobile-low-night | characters breathing | not exercised
 mobile-low-night | characters thinned | p50 30 p95 30 worst 30 total 15637
+mobile-low-night | clearance arm tests | not exercised
+mobile-low-night | clearance depth reads | not exercised
 mobile-low-night | clearance parts solved | not exercised
+mobile-low-night | clearance probe builds | not exercised
+mobile-low-night | clearance probe reads | not exercised
+mobile-low-night | clearance search misses | not exercised
 mobile-low-night | clearance solves | not exercised
+mobile-low-night | clearance stale reads | not exercised
 mobile-low-night | clearance whole solves | not exercised
 mobile-low-night | cloud deck texels baked | not exercised
 mobile-low-night | cloud shadows | not exercised
@@ -5259,8 +5331,14 @@ nature-all-desktop-high-dusk | character prepass triangles | p50 36038 p95 36038
 nature-all-desktop-high-dusk | characters animated | not exercised
 nature-all-desktop-high-dusk | characters breathing | not exercised
 nature-all-desktop-high-dusk | characters thinned | not exercised
+nature-all-desktop-high-dusk | clearance arm tests | not exercised
+nature-all-desktop-high-dusk | clearance depth reads | not exercised
 nature-all-desktop-high-dusk | clearance parts solved | not exercised
+nature-all-desktop-high-dusk | clearance probe builds | not exercised
+nature-all-desktop-high-dusk | clearance probe reads | not exercised
+nature-all-desktop-high-dusk | clearance search misses | not exercised
 nature-all-desktop-high-dusk | clearance solves | not exercised
+nature-all-desktop-high-dusk | clearance stale reads | not exercised
 nature-all-desktop-high-dusk | clearance whole solves | not exercised
 nature-all-desktop-high-dusk | cloud deck texels baked | not exercised
 nature-all-desktop-high-dusk | cloud shadows | not exercised
@@ -5693,8 +5771,14 @@ nature-all-desktop-low-dusk | character prepass triangles | p50 36038 p95 36038 
 nature-all-desktop-low-dusk | characters animated | not exercised
 nature-all-desktop-low-dusk | characters breathing | not exercised
 nature-all-desktop-low-dusk | characters thinned | not exercised
+nature-all-desktop-low-dusk | clearance arm tests | not exercised
+nature-all-desktop-low-dusk | clearance depth reads | not exercised
 nature-all-desktop-low-dusk | clearance parts solved | not exercised
+nature-all-desktop-low-dusk | clearance probe builds | not exercised
+nature-all-desktop-low-dusk | clearance probe reads | not exercised
+nature-all-desktop-low-dusk | clearance search misses | not exercised
 nature-all-desktop-low-dusk | clearance solves | not exercised
+nature-all-desktop-low-dusk | clearance stale reads | not exercised
 nature-all-desktop-low-dusk | clearance whole solves | not exercised
 nature-all-desktop-low-dusk | cloud deck texels baked | not exercised
 nature-all-desktop-low-dusk | cloud shadows | not exercised
@@ -6127,8 +6211,14 @@ nature-all-mobile-high-dusk | character prepass triangles | p50 21784 p95 21784 
 nature-all-mobile-high-dusk | characters animated | not exercised
 nature-all-mobile-high-dusk | characters breathing | not exercised
 nature-all-mobile-high-dusk | characters thinned | not exercised
+nature-all-mobile-high-dusk | clearance arm tests | not exercised
+nature-all-mobile-high-dusk | clearance depth reads | not exercised
 nature-all-mobile-high-dusk | clearance parts solved | not exercised
+nature-all-mobile-high-dusk | clearance probe builds | not exercised
+nature-all-mobile-high-dusk | clearance probe reads | not exercised
+nature-all-mobile-high-dusk | clearance search misses | not exercised
 nature-all-mobile-high-dusk | clearance solves | not exercised
+nature-all-mobile-high-dusk | clearance stale reads | not exercised
 nature-all-mobile-high-dusk | clearance whole solves | not exercised
 nature-all-mobile-high-dusk | cloud deck texels baked | not exercised
 nature-all-mobile-high-dusk | cloud shadows | not exercised
@@ -6561,8 +6651,14 @@ nature-all-mobile-low-dusk | character prepass triangles | p50 21784 p95 21784 w
 nature-all-mobile-low-dusk | characters animated | not exercised
 nature-all-mobile-low-dusk | characters breathing | not exercised
 nature-all-mobile-low-dusk | characters thinned | not exercised
+nature-all-mobile-low-dusk | clearance arm tests | not exercised
+nature-all-mobile-low-dusk | clearance depth reads | not exercised
 nature-all-mobile-low-dusk | clearance parts solved | not exercised
+nature-all-mobile-low-dusk | clearance probe builds | not exercised
+nature-all-mobile-low-dusk | clearance probe reads | not exercised
+nature-all-mobile-low-dusk | clearance search misses | not exercised
 nature-all-mobile-low-dusk | clearance solves | not exercised
+nature-all-mobile-low-dusk | clearance stale reads | not exercised
 nature-all-mobile-low-dusk | clearance whole solves | not exercised
 nature-all-mobile-low-dusk | cloud deck texels baked | not exercised
 nature-all-mobile-low-dusk | cloud shadows | not exercised
@@ -6995,8 +7091,14 @@ nature-desktop-high-dusk | character prepass triangles | p50 36038 p95 36038 wor
 nature-desktop-high-dusk | characters animated | not exercised
 nature-desktop-high-dusk | characters breathing | not exercised
 nature-desktop-high-dusk | characters thinned | not exercised
+nature-desktop-high-dusk | clearance arm tests | not exercised
+nature-desktop-high-dusk | clearance depth reads | not exercised
 nature-desktop-high-dusk | clearance parts solved | not exercised
+nature-desktop-high-dusk | clearance probe builds | not exercised
+nature-desktop-high-dusk | clearance probe reads | not exercised
+nature-desktop-high-dusk | clearance search misses | not exercised
 nature-desktop-high-dusk | clearance solves | not exercised
+nature-desktop-high-dusk | clearance stale reads | not exercised
 nature-desktop-high-dusk | clearance whole solves | not exercised
 nature-desktop-high-dusk | cloud deck texels baked | not exercised
 nature-desktop-high-dusk | cloud shadows | not exercised
@@ -7429,8 +7531,14 @@ nature-desktop-low-dusk | character prepass triangles | p50 36038 p95 36038 wors
 nature-desktop-low-dusk | characters animated | not exercised
 nature-desktop-low-dusk | characters breathing | not exercised
 nature-desktop-low-dusk | characters thinned | not exercised
+nature-desktop-low-dusk | clearance arm tests | not exercised
+nature-desktop-low-dusk | clearance depth reads | not exercised
 nature-desktop-low-dusk | clearance parts solved | not exercised
+nature-desktop-low-dusk | clearance probe builds | not exercised
+nature-desktop-low-dusk | clearance probe reads | not exercised
+nature-desktop-low-dusk | clearance search misses | not exercised
 nature-desktop-low-dusk | clearance solves | not exercised
+nature-desktop-low-dusk | clearance stale reads | not exercised
 nature-desktop-low-dusk | clearance whole solves | not exercised
 nature-desktop-low-dusk | cloud deck texels baked | not exercised
 nature-desktop-low-dusk | cloud shadows | not exercised
@@ -7863,8 +7971,14 @@ nature-mobile-high-dusk | character prepass triangles | p50 21784 p95 21784 wors
 nature-mobile-high-dusk | characters animated | not exercised
 nature-mobile-high-dusk | characters breathing | not exercised
 nature-mobile-high-dusk | characters thinned | not exercised
+nature-mobile-high-dusk | clearance arm tests | not exercised
+nature-mobile-high-dusk | clearance depth reads | not exercised
 nature-mobile-high-dusk | clearance parts solved | not exercised
+nature-mobile-high-dusk | clearance probe builds | not exercised
+nature-mobile-high-dusk | clearance probe reads | not exercised
+nature-mobile-high-dusk | clearance search misses | not exercised
 nature-mobile-high-dusk | clearance solves | not exercised
+nature-mobile-high-dusk | clearance stale reads | not exercised
 nature-mobile-high-dusk | clearance whole solves | not exercised
 nature-mobile-high-dusk | cloud deck texels baked | not exercised
 nature-mobile-high-dusk | cloud shadows | not exercised
@@ -8297,8 +8411,14 @@ nature-mobile-low-dusk | character prepass triangles | p50 21784 p95 21784 worst
 nature-mobile-low-dusk | characters animated | not exercised
 nature-mobile-low-dusk | characters breathing | not exercised
 nature-mobile-low-dusk | characters thinned | not exercised
+nature-mobile-low-dusk | clearance arm tests | not exercised
+nature-mobile-low-dusk | clearance depth reads | not exercised
 nature-mobile-low-dusk | clearance parts solved | not exercised
+nature-mobile-low-dusk | clearance probe builds | not exercised
+nature-mobile-low-dusk | clearance probe reads | not exercised
+nature-mobile-low-dusk | clearance search misses | not exercised
 nature-mobile-low-dusk | clearance solves | not exercised
+nature-mobile-low-dusk | clearance stale reads | not exercised
 nature-mobile-low-dusk | clearance whole solves | not exercised
 nature-mobile-low-dusk | cloud deck texels baked | not exercised
 nature-mobile-low-dusk | cloud shadows | not exercised
@@ -8731,8 +8851,14 @@ nature-moon-desktop-high-night | character prepass triangles | p50 36038 p95 360
 nature-moon-desktop-high-night | characters animated | not exercised
 nature-moon-desktop-high-night | characters breathing | not exercised
 nature-moon-desktop-high-night | characters thinned | not exercised
+nature-moon-desktop-high-night | clearance arm tests | not exercised
+nature-moon-desktop-high-night | clearance depth reads | not exercised
 nature-moon-desktop-high-night | clearance parts solved | not exercised
+nature-moon-desktop-high-night | clearance probe builds | not exercised
+nature-moon-desktop-high-night | clearance probe reads | not exercised
+nature-moon-desktop-high-night | clearance search misses | not exercised
 nature-moon-desktop-high-night | clearance solves | not exercised
+nature-moon-desktop-high-night | clearance stale reads | not exercised
 nature-moon-desktop-high-night | clearance whole solves | not exercised
 nature-moon-desktop-high-night | cloud deck texels baked | not exercised
 nature-moon-desktop-high-night | cloud shadows | p50 1 p95 1 worst 1 total 543
@@ -9165,8 +9291,14 @@ nature-moon-desktop-low-night | character prepass triangles | p50 36038 p95 3603
 nature-moon-desktop-low-night | characters animated | not exercised
 nature-moon-desktop-low-night | characters breathing | not exercised
 nature-moon-desktop-low-night | characters thinned | not exercised
+nature-moon-desktop-low-night | clearance arm tests | not exercised
+nature-moon-desktop-low-night | clearance depth reads | not exercised
 nature-moon-desktop-low-night | clearance parts solved | not exercised
+nature-moon-desktop-low-night | clearance probe builds | not exercised
+nature-moon-desktop-low-night | clearance probe reads | not exercised
+nature-moon-desktop-low-night | clearance search misses | not exercised
 nature-moon-desktop-low-night | clearance solves | not exercised
+nature-moon-desktop-low-night | clearance stale reads | not exercised
 nature-moon-desktop-low-night | clearance whole solves | not exercised
 nature-moon-desktop-low-night | cloud deck texels baked | not exercised
 nature-moon-desktop-low-night | cloud shadows | p50 1 p95 1 worst 1 total 543
@@ -9599,8 +9731,14 @@ nature-moon-mobile-high-night | character prepass triangles | p50 21784 p95 2178
 nature-moon-mobile-high-night | characters animated | not exercised
 nature-moon-mobile-high-night | characters breathing | not exercised
 nature-moon-mobile-high-night | characters thinned | not exercised
+nature-moon-mobile-high-night | clearance arm tests | not exercised
+nature-moon-mobile-high-night | clearance depth reads | not exercised
 nature-moon-mobile-high-night | clearance parts solved | not exercised
+nature-moon-mobile-high-night | clearance probe builds | not exercised
+nature-moon-mobile-high-night | clearance probe reads | not exercised
+nature-moon-mobile-high-night | clearance search misses | not exercised
 nature-moon-mobile-high-night | clearance solves | not exercised
+nature-moon-mobile-high-night | clearance stale reads | not exercised
 nature-moon-mobile-high-night | clearance whole solves | not exercised
 nature-moon-mobile-high-night | cloud deck texels baked | not exercised
 nature-moon-mobile-high-night | cloud shadows | p50 1 p95 1 worst 1 total 543
@@ -10033,8 +10171,14 @@ nature-moon-mobile-low-night | character prepass triangles | p50 21784 p95 21784
 nature-moon-mobile-low-night | characters animated | not exercised
 nature-moon-mobile-low-night | characters breathing | not exercised
 nature-moon-mobile-low-night | characters thinned | not exercised
+nature-moon-mobile-low-night | clearance arm tests | not exercised
+nature-moon-mobile-low-night | clearance depth reads | not exercised
 nature-moon-mobile-low-night | clearance parts solved | not exercised
+nature-moon-mobile-low-night | clearance probe builds | not exercised
+nature-moon-mobile-low-night | clearance probe reads | not exercised
+nature-moon-mobile-low-night | clearance search misses | not exercised
 nature-moon-mobile-low-night | clearance solves | not exercised
+nature-moon-mobile-low-night | clearance stale reads | not exercised
 nature-moon-mobile-low-night | clearance whole solves | not exercised
 nature-moon-mobile-low-night | cloud deck texels baked | not exercised
 nature-moon-mobile-low-night | cloud shadows | not exercised

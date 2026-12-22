@@ -765,3 +765,116 @@ fn what_reads_a_cut_skeleton_folds_through_it_or_is_refused_by_its_field() {
         assert!(near(&place(&whole_model, before), &place(&cut_model, after)));
     }
 }
+
+/// M6 J1d's proof on the heroine's own clearance: the look-dev character with the heroine's fit, through her
+/// strike and its hold on each tier's springs (its sub-steps, entry, interval at the fight's 5 m, schedule and
+/// frame rate), entered by a reset at the start, again halfway as a party's swap back enters (the reset entry
+/// `district-fight`'s tick 1002 draws) and again near the end, by the full search, the bounded search and the
+/// checked arm. Every frame's pose and palette is the same in every bit by all three, the checked arm finds no
+/// update the two differ in, no garment cell is read between a pose and its axis's refit, and the bounded
+/// search measures less.
+#[test]
+fn the_heroines_clearance_turns_alike_by_every_search() {
+    use sapphire_anim::{ClearanceMeasures, ClearanceSearch, SpringEntry, SpringQuality};
+    let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+    let relative = "lookdev/character/character.vrm";
+    let (mesh, rig, path) = shipped(relative, JointCap::NONE, Cook::Desktop);
+    let sidecar = meta::read(&meta::sidecar_path(&path)).unwrap();
+    let cooked = cook::cook_mesh_as(&path, &sidecar.importer, Cook::Desktop).unwrap().0;
+    let motion = sapphire_anim::CharacterMotion::shipped().clone();
+    let document =
+        crate::keypose::read(&std::fs::read(content.join("lookdev/character/strike.keypose.ron")).unwrap())
+            .unwrap();
+    let skeleton = Skeleton::new(&mesh.skin.as_ref().unwrap().joints);
+    let sampled =
+        crate::keypose::sample(&document, "clip", &skeleton, &HumanMap::from_rig(&rig), &[]).unwrap();
+    let target = ClipTarget {
+        skeleton: Some((AssetId::from_bytes([7; 16]), &skeleton)),
+        morph_defaults: &[],
+        map: None,
+    };
+    let clip = crate::clip::cook(&sampled, &target, &ClipOptions::default()).to_cooked().unwrap();
+    let clip = Clip::read(&clip).unwrap();
+    let bits = |palette: &[Affine3A]| -> Vec<[u32; 12]> {
+        palette.iter().map(|joint| joint.to_cols_array().map(f32::to_bits)).collect()
+    };
+    let local_bits = |pose: &CharacterPose| -> Vec<[u32; 10]> {
+        let mut out = Vec::with_capacity(pose.locals().len());
+        for local in pose.locals() {
+            let mut joint = [0; 10];
+            let values = local
+                .translation
+                .to_array()
+                .into_iter()
+                .chain(local.rotation.to_array())
+                .chain(local.scale.to_array());
+            for (bits, value) in joint.iter_mut().zip(values) {
+                *bits = value.to_bits();
+            }
+            out.push(joint);
+        }
+        out
+    };
+    for quality in SpringQuality::SHIPPED {
+        let interval = quality.clearance.interval_at(5.0);
+        let per_frame = if quality.entry == SpringEntry::Chain { 2 } else { 1 };
+        let tier = format!("{:?} every {interval:?}, {:?}", quality.entry, quality.clearance.schedule);
+        let mut arms =
+            [ClearanceSearch::Full, ClearanceSearch::Bounded, ClearanceSearch::Checked].map(|search| {
+                let mut posed = Posed::new(&mesh, &rig, &motion, Some(&cooked));
+                posed.springs.set_substeps(quality.substeps);
+                posed.springs.set_entry(quality.entry);
+                posed.springs.set_clearance_interval(interval);
+                posed.springs.set_clearance_schedule(quality.clearance.schedule);
+                posed.springs.set_clearance_search(search);
+                posed
+            });
+        let mut measures = [ClearanceMeasures::default(); 3];
+        let frames = (u32::from(clip.ticks.to_native()) + 60) / per_frame;
+        let mut entries = Vec::with_capacity(3);
+        for frame in 0..=frames {
+            let ticks = f64::from(frame * per_frame);
+            for (posed, measures) in arms.iter_mut().zip(&mut measures) {
+                if frame == frames / 2 || frame == frames - 8 {
+                    posed.springs.reset();
+                }
+                let position = (ticks as f32).min(f32::from(clip.ticks.to_native()));
+                posed.pose.sample(clip, position);
+                posed.pose.finish();
+                let frame = SpringFrame {
+                    world_from_model: Affine3A::IDENTITY,
+                    ticks,
+                    pose_moved: true,
+                    active: true,
+                    wind: Vec3::ZERO,
+                };
+                let work = posed.springs.update(&mut posed.pose, &frame);
+                posed.pose.write_palette(&mut posed.palette);
+                *measures = measures.plus(work.clearance_measures);
+                entries.push(work.clearance_measures);
+            }
+            // The swap back's entry and the frame after, as `district-fight`'s ticks 1002 and 1004 draw it.
+            if frame == frames / 2 || frame == frames / 2 + 1 {
+                println!("{tier}: the swap back's frame {}: full {:?}", frame - frames / 2, entries[0]);
+                println!("{tier}: the swap back's frame {}: bounded {:?}", frame - frames / 2, entries[1]);
+            }
+            entries.clear();
+            let full = bits(&arms[0].palette);
+            for (arm, posed) in arms.iter().enumerate().skip(1) {
+                assert!(bits(&posed.palette) == full, "{tier}: arm {arm}'s palette at frame {frame}");
+                assert!(
+                    local_bits(&posed.pose) == local_bits(&arms[0].pose),
+                    "{tier}: arm {arm}'s pose at frame {frame}"
+                );
+            }
+        }
+        let [full, bounded, checked] = measures;
+        println!("{tier}: full {full:?}");
+        println!("{tier}: bounded {bounded:?}");
+        assert_eq!(checked.search_misses, 0, "{tier}");
+        assert_eq!((full.stale_reads, bounded.stale_reads, checked.stale_reads), (0, 0, 0), "{tier}");
+        assert!(full.depth_reads > 0, "{tier}: {full:?}");
+        assert!(bounded.probe_reads < full.probe_reads, "{tier}: {bounded:?} against {full:?}");
+        assert!(bounded.probe_builds <= full.probe_builds, "{tier}: {bounded:?} against {full:?}");
+    }
+}

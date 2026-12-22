@@ -39,7 +39,7 @@ use game_ui::hud::{HudMode, HudOptions};
 use sapphire_render::RaiseStaging;
 use sapphire_stage::LaidWeather;
 use sapphire_stage::anim_graph::GraphScript;
-use sapphire_stage::animate::{ClearanceSchedule, SpringEntry};
+use sapphire_stage::animate::{ClearanceSchedule, ClearanceSearch, SpringEntry};
 use sapphire_stage::audio::CueOption;
 use sapphire_stage::debug_shapes::DebugDrawDemo;
 use sapphire_stage::faces::{FaceLayout, MaterialOverrides};
@@ -91,6 +91,7 @@ Common options:
   --spring-close <meters>   Out to where the clothes' clearance solves every frame
   --spring-entry seed|chain|settle How springs enter: seeded, the chain solved, or settled
   --spring-schedule shipped|j1|chain|split The clearance's spread: the tier's, J1's, the phones' chain whole or split (dev)
+  --spring-search shipped|full|check The clearance's search: bounded, every turn measured whole, or both compared (dev)
   --spring-wind on|off      Whether hair and cloth lean into the wind field's air
   --light-latch off|<frames> The shadows' latch on the key light's steps, not the tier's
   --shadow-refit whole|split A held cascade's refit drawn whole or over two frames, not the tier's
@@ -295,6 +296,15 @@ pub enum SpringSchedule {
     Shipped,
     /// This one, whatever the tier's.
     Is(ClearanceSchedule),
+}
+
+/// `--spring-search`'s arms: how a fight's clothes' clearance searches a strand's turns (M6 J1d).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpringSearch {
+    /// The tier's own.
+    Shipped,
+    /// This one, whatever the tier's.
+    Is(ClearanceSearch),
 }
 
 /// What `--debug-draw` draws.
@@ -712,6 +722,12 @@ pub(crate) struct Options {
     /// (`SplitChain`, Mobile-Low's), for `fight-springs-chain`. Presentation only. Shipped unless it says.
     /// Needs `--arena`.
     pub spring_schedule: Option<SpringSchedule>,
+    /// `--spring-search shipped|full|check` (`dev` builds): how a fight's clothes' clearance searches a
+    /// strand's turns (`ClearanceSearch`, M6 J1d): as the tier ships, measuring once and only what can win;
+    /// every turn measured whole, as J1c searched, for `fight-springs-search`'s control; or both on every
+    /// update, counting any update whose two differ in a bit (`clearance search misses`, which must read 0),
+    /// an untimed check. Every arm draws the same frames. Shipped unless it says. Needs `--arena`.
+    pub spring_search: Option<SpringSearch>,
     /// `--anim-levels on|off`: whether a fight's crowd is posed less often far off and not at all out of
     /// sight (M5 C1). On unless it says off. Needs `--arena`.
     pub anim_levels: Option<bool>,
@@ -2707,6 +2723,19 @@ impl Options {
                         other => {
                             return Err(format!("{name} expects shipped, j1, chain or split, got {other:?}"));
                         }
+                    });
+                }
+                "--spring-search" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the clearance's search, which only `dev` builds change (`--features dev`)"
+                        ));
+                    }
+                    options.spring_search = Some(match value(name)?.as_str() {
+                        "shipped" => SpringSearch::Shipped,
+                        "full" => SpringSearch::Is(ClearanceSearch::Full),
+                        "check" => SpringSearch::Is(ClearanceSearch::Checked),
+                        other => return Err(format!("{name} expects shipped, full or check, got {other:?}")),
                     });
                 }
                 "--spring-floor" => {
@@ -4729,6 +4758,11 @@ impl Options {
         }
         if options.spring_schedule.is_some() && options.arena.is_none() {
             return Err("--spring-schedule spreads a fight's clothes' solves: it needs --arena".to_owned());
+        }
+        if options.spring_search.is_some() && options.arena.is_none() {
+            return Err(
+                "--spring-search sets how a fight's clothes' solves search: it needs --arena".to_owned()
+            );
         }
         if options.spring_floor.is_some()
             && options.clip.is_none()

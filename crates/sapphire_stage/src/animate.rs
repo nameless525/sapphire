@@ -54,7 +54,7 @@ use crate::scene::Figure;
 
 /// How a fight's springs run and enter, for the sandbox's `--spring-interval`, `--spring-close` and
 /// `--spring-entry` (M6 J1).
-pub use sapphire_anim::{ClearanceSchedule, SpringEntry, SpringQuality};
+pub use sapphire_anim::{ClearanceMeasures, ClearanceSchedule, ClearanceSearch, SpringEntry, SpringQuality};
 
 const _: () = assert!(SPRING_TICK_HZ == TICK_HZ, "springs count the ticks clocks do");
 
@@ -113,10 +113,12 @@ pub(crate) struct StandFrame {
     pub(crate) ticks: f64,
     pub(crate) world_from_model: Mat4,
     /// Its springs' sub-steps, and how often their clearance solves ([`SpringBones::set_clearance_interval`])
-    /// and spreads a solve ([`SpringBones::set_clearance_schedule`], M6 J1b).
+    /// and spreads and searches a solve ([`SpringBones::set_clearance_schedule`], M6 J1b;
+    /// [`SpringBones::set_clearance_search`], M6 J1d).
     pub(crate) substeps: Substeps,
     pub(crate) clearance: Option<u32>,
     pub(crate) schedule: ClearanceSchedule,
+    pub(crate) search: ClearanceSearch,
     /// How its springs enter ([`SpringBones::set_entry`], M6 J1).
     pub(crate) entry: SpringEntry,
     /// The air it stands in (M6 Y3, [`SpringFrame::wind`]).
@@ -135,6 +137,7 @@ impl StandFrame {
             substeps: quality.substeps,
             clearance: quality.clearance.interval_at(reach),
             schedule: quality.clearance.schedule,
+            search: quality.clearance.search,
             entry: SpringEntry::Settle,
             wind: Vec3::ZERO,
         }
@@ -331,6 +334,7 @@ impl SpringView {
         let distance = self.eye.distance(center);
         springs.set_clearance_interval(self.quality.clearance.interval_at(distance));
         springs.set_clearance_schedule(self.quality.clearance.schedule);
+        springs.set_clearance_search(self.quality.clearance.search);
         let pace = self.schedule.pace(key);
         let runs = pace.is_some() && level && self.sees(center, distance, springs.is_running());
         if let Some(pace) = pace {
@@ -545,7 +549,8 @@ impl ClipPlayer {
         render: &mut RenderPose,
         figure: &mut Figure,
     ) {
-        let StandFrame { ticks, world_from_model, substeps, clearance, schedule, entry, wind } = stand;
+        let StandFrame { ticks, world_from_model, substeps, clearance, schedule, search, entry, wind } =
+            stand;
         if !self.fits(clip, render) {
             return;
         }
@@ -556,6 +561,7 @@ impl ClipPlayer {
             springs.set_substeps(substeps);
             springs.set_clearance_interval(clearance);
             springs.set_clearance_schedule(schedule);
+            springs.set_clearance_search(search);
             springs.set_entry(entry);
             let frame = SpringFrame {
                 world_from_model: Affine3A::from_mat4(world_from_model),

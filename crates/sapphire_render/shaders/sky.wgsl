@@ -832,8 +832,8 @@ fn storm_cells(color: vec3<f32>, dir: vec3<f32>, footprint: f32, above: f32) -> 
 // thickest parts. Painted in three bands by its thickness: the lit tone where it is thin (lit from
 // above, the more toward the key light), the shade tone, and its thick cores darkened by its
 // darkness; a rim inside its dissolving edge; and the brightest flash lighting it from within over
-// where the strike fell, in two painted steps, the more where it is thin. Called in control flow
-// uniform per quad, like the cloud layers.
+// where the strike fell, in two painted steps, the more where it is thin. A pixel it covers whole is
+// its color alone. Called in control flow uniform per quad, like the cloud layers.
 fn storm_deck(color: vec3<f32>, dir: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> vec3<f32> {
     let lift = max(dir.y + DECK_LIFT, 0.5 * DECK_LIFT);
     let scale = sky.storm.z * sky.storm_drift.z;
@@ -882,7 +882,9 @@ fn storm_deck(color: vec3<f32>, dir: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) 
         }
         // It melts into the horizon as it recedes, the anime way of showing distance.
         deck = mix(deck, frame.sky_horizon.rgb, DECK_HAZE * saturate(1.0 - dir.y / 0.35));
-        result = mix(color, deck, alpha);
+        // Where it covers the pixel whole, the deck exactly (M6 W4c): a mix at 1 taken as
+        // `a + (b - a) * 1` may round off `b`, as a driver lowers it.
+        result = select(mix(color, deck, alpha), deck, alpha >= 1.0);
     }
     return result;
 }

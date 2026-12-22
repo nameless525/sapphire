@@ -1989,6 +1989,7 @@ mod tests {
                                 || arg == "--floater-collisions"
                                 || arg == "--wakes"
                                 || arg == "--wading"
+                                || arg.starts_with("--shelter-read")
                         };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
                             continue;

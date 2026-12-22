@@ -1275,6 +1275,37 @@ mod tests {
         assert!(held(&probes, "day-snowy-night", 15, "desktop-low").is_empty());
     }
 
+    /// Exit test 15 reads the frame the game ships (M6 Y5d, the orchestrator's ruling of 2026-12-22): its lines' arms
+    /// pass no `--after-resolve-passes`, so they draw every tier's one render pass after the resolve, each probe's
+    /// base arm is the shipping clear one, and each keeps Y5c's pass a family beside them, the same arms but for that
+    /// flag, as the breakdown.
+    #[test]
+    fn exit_test_15_reads_the_shipping_frame_with_the_split_pair_beside_it() {
+        let probes = committed("probes.ron");
+        let split = ["--after-resolve-passes".to_owned(), "split".to_owned()];
+        for (name, weather) in [("day-storm", "storm"), ("day-snowy-night", "snow")] {
+            let run = probes.run(name).unwrap();
+            assert!(!run.args.iter().any(|arg| arg == "--after-resolve-passes"), "{name}");
+            let arm = |arm: &str| &run.variants.iter().find(|variant| variant.name == arm).expect(arm).args;
+            let lines: Vec<_> = run.lines.iter().filter(|line| line.test == 15).collect();
+            assert!(!lines.is_empty(), "{name}");
+            // The report's differences read every arm against the shipping clear arm, the line first.
+            assert_eq!(run.variants[run.base_arm()].name, "clear-one", "{name}");
+            for line in lines {
+                let (arm_name, less) = (line.arm.as_deref().unwrap(), line.less.as_deref().unwrap());
+                assert_eq!((arm_name, less), (&*format!("{weather}-one"), "clear-one"), "{name}");
+                for (shipped, breakdown) in [(arm_name, weather), (less, "clear")] {
+                    assert!(!arm(shipped).contains(&split[0]), "{name}'s {shipped}");
+                    assert_eq!(
+                        *arm(breakdown),
+                        [&arm(shipped)[..], &split[..]].concat(),
+                        "{name}'s {breakdown}"
+                    );
+                }
+            }
+        }
+    }
+
     /// A probe without what proves its subject drew is refused (M6 Z3): `seen`, or why no count can say it. About
     /// twenty once pointed the camera where their subject wasn't, and read near nothing whatever it cost.
     #[test]

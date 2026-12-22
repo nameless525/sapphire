@@ -4081,29 +4081,45 @@
             // The day's walk itself (`--weather-plan bench/nature/day.weather_plan.ron`) is counted, not timed: a
             // timed phase reads one state, and the day changes state every few hundred frames. `Q_COUNTS=1` walks
             // read `world effects`, `precipitation drops`, `precipitation layers` and `cloud shadows`.
+            // Y5d: an exit test reads the frame the game ships (the orchestrator's ruling, 2026-12-22), so each line
+            // reads the arms with the shipping frame's one render pass after the resolve (`storm-one`, `snow-one` and
+            // `clear-one`: no `--after-resolve-passes`, every tier's `one`; `after-resolve passes` 1 in each, where the
+            // desktops draw those families after the resolve). The arms named as before Y5d keep Y5c's pass a family
+            // (`--after-resolve-passes split`, `dev` builds), the breakdown: their `gpu precipitation` and `gpu effects`
+            // are the rain's and the effects' own passes (in the `-one` arms the rain's row takes the shared pass
+            // whole), and their figures continue the rounds recorded before Y5d (3 passes in the storm, 2 in clear).
+            // Each probe's base arm is `clear-one`, so the report's round-by-round table reads `storm-one − clear-one`
+            // (`snow-one`'s), the line, then `storm − clear-one` (`snow`'s) and `clear − clear-one`, the split's own
+            // price in the clear frame.
             (
                 name: "day-storm",
                 about: "the nature walk's first half at dusk in the tool's storm against a clear sky: exit test 15's storm line",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
-                    "off", "--after-resolve-passes", "split",
+                    "off",
                 ],
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [
-                    (name: "storm", args: ["--weather-state", "storm"]),
-                    (name: "clear", args: ["--weather-state", "clear"]),
+                    (name: "storm-one", args: ["--weather-state", "storm"]),
+                    (name: "clear-one", args: ["--weather-state", "clear"]),
+                    (name: "storm", args: ["--weather-state", "storm", "--after-resolve-passes", "split"]),
+                    (name: "clear", args: ["--weather-state", "clear", "--after-resolve-passes", "split"]),
                 ],
+                base: Some("clear-one"),
                 rows: [
-                    "gpu frame", "cpu frame", "gpu main", "gpu precipitation", "gpu effects", "world effects",
-                    "precipitation drops", "precipitation layers", "cloud shadows",
+                    "gpu frame", "cpu frame", "gpu main", "gpu after resolve", "gpu precipitation", "gpu effects",
+                    "world effects", "precipitation drops", "precipitation layers", "cloud shadows",
+                    "after-resolve passes",
                 ],
                 settles: ["Y9"],
-                // Exit test 15: the storm within 1.5× its rows' sum, on each of two valid rounds.
+                // Exit test 15: the storm within 1.5× its rows' sum, on each of two valid rounds, in the frame that ships.
                 lines: [
-                    (test: 15, row: "gpu frame", arm: Some("storm"), less: Some("clear"), times: 1.5, ms: {"desktop-high": 0.55, "desktop-low": 0.5, "mobile-high": 0.55, "mobile-low": 0.35}),
+                    (test: 15, row: "gpu frame", arm: Some("storm-one"), less: Some("clear-one"), times: 1.5, ms: {"desktop-high": 0.55, "desktop-low": 0.5, "mobile-high": 0.55, "mobile-low": 0.35}),
                 ],
                 seen: [
+                    (row: "precipitation drops", arm: Some("storm-one"), least: 600, tier_least: {"desktop-high": 4000, "desktop-low": 3000}),
+                    (row: "storm deck", arm: Some("storm-one"), least: 1),
                     (row: "precipitation drops", arm: Some("storm"), least: 600, tier_least: {"desktop-high": 4000, "desktop-low": 3000}),
                     (row: "storm deck", arm: Some("storm"), least: 1),
                 ],
@@ -4113,24 +4129,31 @@
                 about: "the nature walk's first half at 23:00 in the tool's snow against a clear night: exit test 15's snowy night",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "23", "--no-hot-reload", "--live-link",
-                    "off", "--after-resolve-passes", "split",
+                    "off",
                 ],
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [
-                    (name: "snow", args: ["--weather-state", "snow"]),
-                    (name: "clear", args: ["--weather-state", "clear"]),
+                    (name: "snow-one", args: ["--weather-state", "snow"]),
+                    (name: "clear-one", args: ["--weather-state", "clear"]),
+                    (name: "snow", args: ["--weather-state", "snow", "--after-resolve-passes", "split"]),
+                    (name: "clear", args: ["--weather-state", "clear", "--after-resolve-passes", "split"]),
                 ],
+                base: Some("clear-one"),
                 rows: [
-                    "gpu frame", "cpu frame", "gpu main", "gpu precipitation", "gpu effects", "world effects",
-                    "precipitation drops", "precipitation layers", "characters breathing",
+                    "gpu frame", "cpu frame", "gpu main", "gpu after resolve", "gpu precipitation", "gpu effects",
+                    "world effects", "precipitation drops", "precipitation layers", "characters breathing",
+                    "after-resolve passes",
                 ],
                 settles: ["Y9"],
-                // Exit test 15: the snowy night within 1.5× its rows' sum on the two tiers the test names.
+                // Exit test 15: the snowy night within 1.5× its rows' sum on the two tiers the test names, in the frame
+                // that ships.
                 lines: [
-                    (test: 15, row: "gpu frame", arm: Some("snow"), less: Some("clear"), times: 1.5, ms: {"desktop-high": 0.66, "mobile-low": 0.22}),
+                    (test: 15, row: "gpu frame", arm: Some("snow-one"), less: Some("clear-one"), times: 1.5, ms: {"desktop-high": 0.66, "mobile-low": 0.22}),
                 ],
                 seen: [
+                    (row: "precipitation drops", arm: Some("snow-one"), least: 360, tier_least: {"desktop-high": 2400, "desktop-low": 1800}),
+                    (row: "characters breathing", arm: Some("snow-one"), least: 1),
                     (row: "precipitation drops", arm: Some("snow"), least: 360, tier_least: {"desktop-high": 2400, "desktop-low": 1800}),
                     (row: "characters breathing", arm: Some("snow"), least: 1),
                 ],
@@ -4882,10 +4905,11 @@
             // rain) keep a pass a family since (`--after-resolve-passes split`, `dev` builds, as the prepared sandbox
             // is), so a re-run reads as their recorded verdicts did: `precipitation`, `precipitation-night`,
             // `night-lamps`, `ambient-life`, `ambient-life-cap`, `storm-precipitation-*`, `cold-characters`,
-            // `cold-characters-fight`, `water-caustics`, `falling-leaves`, `day-storm`, `day-snowy-night`,
-            // `froxel-fog-lamps`, `froxel-lookups`, `late-fog-volumes`, `late-fog-volumes-shipped` and `stateless`. The
-            // district fights draw their effects alone, whose pass keeps its own name, and the phones draw these in
-            // the main pass.
+            // `cold-characters-fight`, `water-caustics`, `falling-leaves`, `froxel-fog-lamps`, `froxel-lookups`,
+            // `late-fog-volumes`, `late-fog-volumes-shipped` and `stateless`; and `day-storm` and `day-snowy-night` in
+            // their breakdown arms alone (`storm`, `snow` and `clear`), since their lines read the shipping arms (M6
+            // Y5d). The district fights draw their effects alone, whose pass keeps its own name, and the phones draw
+            // these in the main pass.
             (
                 name: "precip-sheets-storm",
                 about: "the nature walk's first half at dusk in the tool's storm, the far sheets fused and the draws after the resolve in one pass, against both as before Y5c",

@@ -2790,7 +2790,8 @@ mod tests {
         let expected = [
             // (tier, the array, the atlas, the refit map)
             (TierId::DesktopHigh, 5 * layer(2048), 4096 * 2048 * 4, layer(2048)),
-            (TierId::DesktopLow, 5 * layer(1024), 2048 * 1024 * 4, layer(1024)),
+            // Desktop-Low draws its refits whole since the batch's top read the split there (M6 S1b).
+            (TierId::DesktopLow, 5 * layer(1024), 2048 * 1024 * 4, 0),
             (TierId::MobileHigh, 2 * layer(1024), 4, 0),
             (TierId::MobileLow, 2 * layer(1024), 4, 0),
         ];
@@ -2808,7 +2809,7 @@ mod tests {
         }
         let desktop = |id| table.tiers().iter().find(|tier| tier.id == id).expect("shipped").shadows;
         let (high, low) = (desktop(TierId::DesktopHigh), desktop(TierId::DesktopLow));
-        assert_eq!((high.map_bytes(), low.map_bytes()), (128 * MIB, 32 * MIB));
+        assert_eq!((high.map_bytes(), low.map_bytes()), (128 * MIB, 28 * MIB));
         let whole = |settings| ShadowSettings { refit: CascadeRefit::Whole, ..settings }.map_bytes();
         assert_eq!((whole(high), whole(low)), (112 * MIB, 28 * MIB));
         // Classifying adds the bounds layer and the squares, which `bounds_bytes` counts.

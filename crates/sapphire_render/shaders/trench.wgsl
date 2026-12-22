@@ -14,9 +14,16 @@
 //   of the press, so a trench hides its near wall at a low camera.
 // - **The floor** (`trench_floor`): pressed snow, darker and cooler, its glints gone, and worn through where the snow
 //   is thin.
+//
+// The buffer also holds the window of the cover patches' lattice about the camera (M6 V5e, `cover_surfaces::lattice`),
+// after the press's texels, which every program that takes the cover reads through `cover_window_level` (foliage's
+// too, which includes this file for it).
 
 // The most reads of the press a pixel may take: 0 where nothing reads it (the tier has no press), 1 without relief.
 override COVER_TRENCHES: u32 = 0u;
+// Whether the cover's patches read their lattice from the window (M6 V5e, `CoverLattice::Window`): off, the cover's
+// level is cover.wgsl's hash, the shader as it was before the window.
+override COVER_WINDOW: bool = false;
 
 // The press as the fragment stage reads it (`trenches::TrenchHeader`, then the texels): what its last refill left,
 // copied after it.
@@ -29,8 +36,12 @@ struct SnowTrench {
     // Where anything is pressed, world (min x, min z, max x, max z), past which the press reads 0 with no texel read:
     // every pressed texel's reach. Empty (min over max) where nothing is.
     bounds: vec4<f32>,
+    // The cover patches' window (M6 V5e): its first cell (x, z), cells a side (a power of two; 0 for none, which reads
+    // as a window everything is past) and the word of `words` where its first slot starts, after the press's texels.
+    // Four words a slot, the corners' values as `cover_corners` orders them, slot (x mod side, z mod side) row by row.
+    lattice: vec4<i32>,
     // To the copy's alignment.
-    unused: array<vec4<u32>, 30>,
+    unused: array<vec4<u32>, 29>,
     // Two texels a word, the first in the low half, row by row: each 0 (untouched) to 65535 (pressed to the ground).
     words: array<u32>,
 }
@@ -200,4 +211,40 @@ fn trench_print(shade: vec3<f32>, position: vec3<f32>, view_dir: vec3<f32>, snow
     let left = trench_snow(snow, share, trench);
     let drawn = mix(vec3<f32>(1.0), TRENCH_FLOOR_TINT, trench_floor(trench) * left) * trench_light(snow, trench).x;
     return select(min(shade / drawn, vec3<f32>(1.0)), shade, shade > vec3<f32>(1.0));
+}
+
+// Word `at` of the buffer's words: the window's read (`cover_window_level`).
+fn cover_window_word(at: u32) -> u32 {
+    return snow_trench.words[at];
+}
+
+// The cover's patch level at `ground` (world x, z), cover.wgsl's `cover_level` to the bit (M6 V5e): with COVER_WINDOW
+// the four lattice values about its cell from the window where the cell is in it, else hashed, into the same
+// interpolation (`cover_mix`); without, the hash alone. Where the window lies, and whether there is one, changes
+// which values are loaded and which hashed, never the level.
+fn cover_window_level(ground: vec2<f32>) -> f32 {
+    if !COVER_WINDOW {
+        return cover_level(ground);
+    }
+    let p = ground / COVER_PATCH_CELL;
+    let cell = floor(p);
+    let corner = vec2<i32>(cell);
+    let window = snow_trench.lattice;
+    let side = bitcast<u32>(window.z);
+    var corners: vec4<f32>;
+    // The cell's place in the window, in wrapping unsigned arithmetic: past either edge is past `side`.
+    let inside = bitcast<vec2<u32>>(corner) - bitcast<vec2<u32>>(window.xy);
+    if all(inside < vec2<u32>(side)) {
+        let slot = bitcast<vec2<u32>>(corner) & vec2<u32>(side - 1u);
+        let at = bitcast<u32>(window.w) + 4u * (slot.y * side + slot.x);
+        corners = bitcast<vec4<f32>>(vec4<u32>(
+            cover_window_word(at),
+            cover_window_word(at + 1u),
+            cover_window_word(at + 2u),
+            cover_window_word(at + 3u),
+        ));
+    } else {
+        corners = cover_corners(corner);
+    }
+    return cover_mix(corners, p - cell);
 }

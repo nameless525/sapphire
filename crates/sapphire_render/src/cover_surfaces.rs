@@ -25,7 +25,9 @@
 //! [`CoverSurfaceSettings`], `tiers.ron`'s `cover_surfaces`: cover on every tier; glints at full strength on the
 //! desktops, half on Mobile-High (half the cells hold one) and none on Mobile-Low, where the pipelines are built
 //! without them (`COVER_GLINTS`). Cover is a setting so that the row's kill line is one too: the sandbox's
-//! `--cover off` (any build, so a golden can pin it) is the arm a bench prices it against.
+//! `--cover off` (any build, so a golden can pin it) is the arm a bench prices it against. The patches' lattice is read
+//! from a window about the camera on every tier (M6 V5e, [`CoverSurfaceSettings::lattice`], the [`lattice`] module),
+//! the same pixels as hashing it; `--cover-lattice hash` is the arm that prices it.
 //!
 //! # Counters (R9)
 //!
@@ -36,6 +38,10 @@ use bevy_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 
 use crate::Weather;
+
+pub mod lattice;
+
+pub use lattice::CoverLattice;
 
 /// The up-facing past which snow lies (`cover.wgsl`'s `COVER_SNOW_FACING`).
 pub const SNOW_FACING: f32 = 0.55;
@@ -87,12 +93,15 @@ pub struct CoverSurfaceSettings {
     pub cover: bool,
     /// How strongly snow and frost glint: [`Glints::Off`] builds the cover pipelines without them.
     pub glints: Glints,
+    /// Where the snow and sand patches take their lattice's values (M6 V5e, the [`lattice`] module): from a window
+    /// about the camera, hashed past it, on every tier; [`CoverLattice::Hash`] hashes every pixel, the same pixels.
+    pub lattice: CoverLattice,
 }
 
 impl Default for CoverSurfaceSettings {
     /// The desktop tiers'.
     fn default() -> Self {
-        Self { cover: true, glints: Glints::Full }
+        Self { cover: true, glints: Glints::Full, lattice: CoverLattice::Window }
     }
 }
 
@@ -293,6 +302,7 @@ mod tests {
         // The include follows frame.wgsl in its programs, whose shelter read this one never reaches (no map).
         let wgsl = format!(
             "fn shelter_open(map: texture_2d<u32>, shelter: vec4<f32>, probe: vec3<f32>) -> f32 {{ return 1.0; }}\n\
+             fn cover_window_level(ground: vec2<f32>) -> f32 {{ return cover_level(ground); }}\n\
              {}\n{}",
             crate::shaders::ShaderFile::Cover.compiled_in(),
             "fn shares(kind: f32) -> vec3<f32> {
@@ -341,6 +351,7 @@ mod tests {
         // glints past 40°, so the comparison reaches the bound.
         let wgsl = format!(
             "fn shelter_open(map: texture_2d<u32>, shelter: vec4<f32>, probe: vec3<f32>) -> f32 {{ return 1.0; }}\n\
+             fn cover_window_level(ground: vec2<f32>) -> f32 {{ return cover_level(ground); }}\n\
              {}\n{}",
             crate::shaders::ShaderFile::Cover.compiled_in(),
             "fn unbounded_glint(position: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, light_dir: vec3<f32>) -> f32 {
@@ -427,6 +438,7 @@ mod tests {
         let to = terrain.find("@fragment\nfn fs_terrain(").expect("terrain's entry point");
         let wgsl = format!(
             "fn shelter_open(map: texture_2d<u32>, shelter: vec4<f32>, probe: vec3<f32>) -> f32 {{ return 1.0; }}\n\
+             fn cover_window_level(ground: vec2<f32>) -> f32 {{ return cover_level(ground); }}\n\
              const TERRAIN_COVER_EDGE: f32 = {};\nconst TERRAIN_COVER_SOFT: f32 = {};\n{}\n{}\n{}",
             constant(crate::shaders::ShaderFile::TerrainDraw, "TERRAIN_COVER_EDGE"),
             constant(crate::shaders::ShaderFile::TerrainDraw, "TERRAIN_COVER_SOFT"),

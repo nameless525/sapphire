@@ -101,15 +101,35 @@ fn cover_facing(up: f32, threshold: f32) -> f32 {
     return smoothstep(threshold - COVER_SOFT, threshold, up);
 }
 
-// The patch mask's level at a point of the ground's plane, 0 to 1: value noise over COVER_PATCH_CELL cells.
+// The patch mask's level at a point of the ground's plane, 0 to 1: value noise over COVER_PATCH_CELL cells, the four
+// lattice values about the point's cell hashed (`cover_corners`). The cover's surfaces read those values from a
+// window about the camera where their tier does (trench.wgsl's `cover_window_level`, M6 V5e): the same values into
+// the same interpolation (`cover_mix`), so the same level to the bit.
 fn cover_level(ground: vec2<f32>) -> f32 {
     let p = ground / COVER_PATCH_CELL;
     let cell = floor(p);
-    let t = p - cell;
-    let corner = vec3<i32>(i32(cell.x), 0, i32(cell.y));
+    return cover_mix(cover_corners(vec2<i32>(cell)), p - cell);
+}
+
+// The patch mask's four lattice values about the cell whose first corner is `corner` (x, z): corners (x, z),
+// (x + 1, z), (x, z + 1) and (x + 1, z + 1), each `(hash >> 8) / 2^24`, exact in f32 (M6 V5e:
+// `cover_surfaces::lattice::corners` is the twin that fills the window).
+fn cover_corners(corner: vec2<i32>) -> vec4<f32> {
+    let at = vec3<i32>(corner.x, 0, corner.y);
+    return vec4<f32>(
+        cover_hash(at, 1u),
+        cover_hash(at + vec3<i32>(1, 0, 0), 1u),
+        cover_hash(at + vec3<i32>(0, 0, 1), 1u),
+        cover_hash(at + vec3<i32>(1, 0, 1), 1u),
+    );
+}
+
+// The patch mask's level from the four lattice values about a cell (`cover_corners`' order) at `t` across it, 0 to 1
+// each way: a smooth step of each, then across and along.
+fn cover_mix(corners: vec4<f32>, t: vec2<f32>) -> f32 {
     let u = t * t * (3.0 - 2.0 * t);
-    let low = mix(cover_hash(corner, 1u), cover_hash(corner + vec3<i32>(1, 0, 0), 1u), u.x);
-    let high = mix(cover_hash(corner + vec3<i32>(0, 0, 1), 1u), cover_hash(corner + vec3<i32>(1, 0, 1), 1u), u.x);
+    let low = mix(corners.x, corners.y, u.x);
+    let high = mix(corners.z, corners.w, u.x);
     return mix(low, high, u.y);
 }
 
@@ -179,12 +199,13 @@ fn cover_patch_floor(shares: vec3<f32>, soft: f32) -> f32 {
 // The patch mask's level at `ground` and its change across the pixel (`fwidth`), taken where `patched` (the caller's
 // `quad_any` past `cover_patch_floor`, so uniform per 2 × 2 quad, M6 V5c), else 0 and 0, which lay no patch on a face
 // at or below the floor. WGSL's uniformity analysis can't prove that branch uniform: the filter lets the level's
-// `fwidth` through, as it stays well defined.
+// `fwidth` through, as it stays well defined. The level is `cover_level`'s, its lattice read from the window where the
+// tier does (trench.wgsl's `cover_window_level`, M6 V5e), so every program that takes the cover includes trench.wgsl.
 @diagnostic(off, derivative_uniformity)
 fn cover_patch_level(ground: vec2<f32>, patched: bool) -> vec2<f32> {
     var mask = vec2<f32>(0.0);
     if patched {
-        let level = cover_level(ground);
+        let level = cover_window_level(ground);
         mask = vec2<f32>(level, fwidth(level));
     }
     return mask;

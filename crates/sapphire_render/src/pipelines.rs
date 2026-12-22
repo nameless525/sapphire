@@ -2761,6 +2761,10 @@ struct PipelineTarget {
     /// The cover pipelines' trenches constant (M6 V8b, `SnowPressSettings::trench_constant`): none on a tier without
     /// a press.
     trenches: Option<(&'static str, f64)>,
+    /// The cover pipelines' lattice window constant (M6 V5e, `CoverLattice::constant`): the environment's, terrain's
+    /// and foliage's snowy pipelines read the patches' lattice from the window where the tier does; none where it
+    /// hashes.
+    lattice: Option<(&'static str, f64)>,
     /// The renderer traces reflections (M6 W10, `screen_reflections::traces`): the outline mask's target
     /// takes the reflection ask, which the plain scene prepass writes, and the environment's wet surfaces
     /// read the trace. Off, both are as they were without it.
@@ -3293,8 +3297,8 @@ impl Pipelines {
         crate::ice_surfaces::IcePipelines { main, twin, prepass }
     }
 
-    /// `constants` with the weather's cover on (M6 V5), its glints where the tier glints and its trenches where the
-    /// tier presses snow (M6 V8b).
+    /// `constants` with the weather's cover on (M6 V5), its glints where the tier glints, its trenches where the
+    /// tier presses snow (M6 V8b) and its lattice window where the tier reads one (M6 V5e).
     fn covered_terrain(&self, constants: &[(&'static str, f64)]) -> Vec<(&'static str, f64)> {
         let mut covered = constants.to_vec();
         covered.push((crate::cover_surfaces::COVER_CONSTANT, 1.0));
@@ -3302,6 +3306,8 @@ impl Pipelines {
             covered.push((crate::cover_surfaces::GLINTS_CONSTANT, 1.0));
         }
         covered.extend(self.target.trenches);
+        // And the patches' lattice from the window, where the tier reads it (M6 V5e).
+        covered.extend(self.target.lattice);
         covered
     }
 
@@ -3563,6 +3569,7 @@ impl Pipelines {
             weather: SurfaceWeather::default(),
             glints: cover.glints(),
             trenches: press.trench_constant(),
+            lattice: cover.lattice.constant(),
             screen_reflections,
             cover: cover.cover,
             character_switches: character_switches.constants(),
@@ -4750,6 +4757,8 @@ fn build_surface(
                 }
                 // And the trenches pressed in the snow, on a tier with a press (M6 V8b).
                 constants.extend(target.trenches);
+                // And the patches' lattice from the window, where the tier reads it (M6 V5e).
+                constants.extend(target.lattice);
             }
             "environment"
         }
@@ -4808,6 +4817,10 @@ fn foliage_surface(
     // Left out of a bare dry frame's, which are the shader as it was before weather on foliage.
     if weathered {
         constants.push((foliage::override_constant::WEATHER, target.foliage.weather.constant(target.cover)));
+        // Its snow's patches read their lattice from the window where the tier does (M6 V5e).
+        if target.foliage.weather.snows(target.cover) {
+            constants.extend(target.lattice);
+        }
     }
     // Foliage reads no reflection probes, and its module doesn't declare their constant.
     let probes = ambient::override_constant::REFLECTION_PROBES;

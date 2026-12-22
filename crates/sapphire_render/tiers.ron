@@ -180,7 +180,11 @@
 //   by the shelter alone. The row's kill line (ripples over 0.1 ms on Desktop-Low) takes Desktop-Low's rings.
 // - `cover_surfaces` (M6 V5): whether snow, sand and frost lie on the environment's surfaces (on every tier) and
 //   the glints' strength in snow and frost: full on the desktops, half on Mobile-High (half the cells hold one),
-//   none on Mobile-Low, whose cover pipelines are built without them.
+//   none on Mobile-Low, whose cover pipelines are built without them. `lattice` (M6 V5e): where the snow and sand
+//   patches take their lattice's values, `Window` on every tier, a window of 128 × 128 cells about the camera in
+//   deep snow's buffer (a quarter of a MiB, made where a load declares a cover), the same pixels as `Hash`, which
+//   hashes four corners a covered pixel. Its kill line (no saving beyond the spread on `gpu frame` p95 on two
+//   rounds, probes `weather-cover` and `day-snowy-night`) takes every tier back to `Hash`.
 // - `ice_surfaces` (M6 V6): whether a frozen water body draws as ice (on every tier) and the parallax layers of
 //   cracks and bubbles under its top: 3 on the desktops, 2 on Mobile-High, 1 (the cracks) on Mobile-Low. Its
 //   glints are the cover's.
@@ -491,7 +495,7 @@
                           layers: 8, noise: true, normal_maps: true, slope_side: true, broad: true, broad_slope: true, object_lights: true, object_light_cap: 4, wet: false, wet_open: true),
                 fog_volumes: (volumes: 8, falloff: true, lifts: 4),
                 rain_surfaces: (ripples: 3, streaks: true),
-                cover_surfaces: (cover: true, glints: Full),
+                cover_surfaces: (cover: true, glints: Full, lattice: Window),
                 ice_surfaces: (ice: true, layers: 3),
                 reflections: (cube_size: 128),
                 inset: (max_side: 960, supersample: Two, cutin_side: 1920, cutin_supersample: Two, cutin_filter: false),
@@ -575,7 +579,7 @@
                           layers: 8, noise: true, normal_maps: true, slope_side: true, broad: true, broad_slope: true, object_lights: true, object_light_cap: 4, wet: false, wet_open: true),
                 fog_volumes: (volumes: 8, falloff: true, lifts: 4),
                 rain_surfaces: (ripples: 3, streaks: true),
-                cover_surfaces: (cover: true, glints: Full),
+                cover_surfaces: (cover: true, glints: Full, lattice: Window),
                 ice_surfaces: (ice: true, layers: 3),
                 reflections: (cube_size: 128),
                 inset: (max_side: 720, supersample: Two, cutin_side: 1440, cutin_supersample: Two, cutin_filter: false),
@@ -658,7 +662,7 @@
                           layers: 8, noise: true, normal_maps: true, slope_side: false, broad: true, broad_slope: true, object_lights: true, object_light_cap: 4, wet: false, wet_open: true),
                 fog_volumes: (volumes: 6, falloff: true, lifts: 4),
                 rain_surfaces: (ripples: 2, streaks: true),
-                cover_surfaces: (cover: true, glints: Half),
+                cover_surfaces: (cover: true, glints: Half, lattice: Window),
                 ice_surfaces: (ice: true, layers: 2),
                 reflections: (cube_size: 64),
                 inset: (max_side: 720, supersample: One, cutin_side: 1280, cutin_supersample: One, cutin_filter: false),
@@ -739,7 +743,7 @@
                           layers: 4, noise: false, normal_maps: false, slope_side: false, broad: false, broad_slope: true, object_lights: false, object_light_cap: 4, wet: false, wet_open: true),
                 fog_volumes: (volumes: 4, falloff: false, lifts: 2),
                 rain_surfaces: (ripples: 0, streaks: false),
-                cover_surfaces: (cover: true, glints: Off),
+                cover_surfaces: (cover: true, glints: Off, lattice: Window),
                 ice_surfaces: (ice: true, layers: 1),
                 reflections: (cube_size: 32),
                 inset: (max_side: 512, supersample: One, cutin_side: 960, cutin_supersample: One, cutin_filter: false),

@@ -7461,6 +7461,9 @@ impl Renderer {
                 settings: self.settings.snow_press,
                 grid: self.settings.snow_press.grid(&self.settings.grass_trail),
                 declared: self.press_declared,
+                // The cover patches' lattice window (M6 V5e), on a tier that draws the cover and reads it.
+                lattice: self.settings.cover_surfaces.cover
+                    && self.settings.cover_surfaces.lattice == crate::CoverLattice::Window,
                 time: packet.time_seconds,
                 snowfall: crate::snow_press::snowfall(&packet.precipitation),
                 trenches_in: view

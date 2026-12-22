@@ -10,7 +10,9 @@
 //! takes the texels in place (M6 V8c), so a frame that changes nothing writes nothing, and a frame lost never ran its
 //! refill. Half a mebibyte on the desktops and an eighth on Mobile-High, the press's bytes; where there is no press (a
 //! zone with no cover, Mobile-Low, `--snow-press off`) the group binds a stand-in whose square holds no texels, which
-//! reads as untouched snow.
+//! reads as untouched snow. After the texels it holds the cover patches' lattice window (M6 V5e,
+//! [`cover_surfaces::lattice`](crate::cover_surfaces::lattice), a quarter of a mebibyte) where the zone may lay a
+//! cover and the tier reads it, with the press or alone; its place is in the header (`TrenchHeader::lattice`).
 //!
 //! # What draws
 //!
@@ -48,6 +50,7 @@ use glam::{Vec2, Vec3};
 use sapphire_math::Frustum;
 use sapphire_rhi::wgpu;
 
+use crate::cover_surfaces::lattice::{LatticeWindow, WINDOW_CELLS};
 use crate::grass_trail::GrassTrailSettings;
 use crate::snow_press::{PRESS_UNITS, PressUniforms};
 
@@ -80,8 +83,11 @@ pub(crate) struct TrenchHeader {
     texels: u32,
     /// Where anything is pressed, world (min x, min z, max x, max z): [`TrenchMarks::bounds`].
     bounds: [f32; 4],
+    /// The cover patches' window (M6 V5e, `LatticeWindow::header`): its first cell (x, z), cells a side (0 for none)
+    /// and the word of the texels' words its slots start at.
+    lattice: [i32; 4],
     /// To the texels' offset (`snow_press.wgsl`'s `PRESS_HEADER_WORDS`).
-    unused: [u32; 120],
+    unused: [u32; 116],
 }
 
 /// Where the texels start: the alignment D3D12 copied a texture to a buffer at, when the press was a texture (until
@@ -92,39 +98,65 @@ const _: () = assert!(TEXELS_OFFSET == 512);
 pub(crate) const MIN_BYTES: u64 = TEXELS_OFFSET + 16;
 
 impl TrenchHeader {
-    fn of(uniforms: &PressUniforms, bounds: [f32; 4]) -> Self {
+    pub(crate) fn of(uniforms: &PressUniforms, bounds: [f32; 4], lattice: [i32; 4]) -> Self {
         Self {
             origin: [uniforms.origin[0], uniforms.origin[1]],
             texel: uniforms.grid[0],
             texels: uniforms.counts[0],
             bounds,
-            unused: [0; 120],
+            lattice,
+            unused: [0; 116],
         }
     }
 }
 
-/// The press as its refill leaves it and the cover's pipelines read it: the header and the texels.
+/// The press as its refill leaves it and the cover's pipelines read it: the header and the texels, then the cover
+/// patches' window where it holds one (M6 V5e).
 pub(crate) struct TrenchBuffer {
     buffer: wgpu::Buffer,
     texels: u32,
 }
 
 impl TrenchBuffer {
-    /// A buffer for `texels` a side, at rest: no press's stand-in for 0.
-    pub(crate) fn new(device: &wgpu::Device, texels: u32) -> Self {
-        // A new buffer holds zeros: a square of no texels until its header is written.
+    /// A buffer for `texels` a side, at rest, with room for the cover patches' window after them where `lattice`: no
+    /// press's stand-in for 0 texels and no window.
+    pub(crate) fn new(device: &wgpu::Device, texels: u32, lattice: bool) -> Self {
+        // A new buffer holds zeros: a square of no texels and no window until its header is written.
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("snow trenches"),
-            size: MIN_BYTES.max(Self::bytes(texels)),
+            size: MIN_BYTES.max(Self::bytes(texels, lattice)),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         Self { buffer, texels }
     }
 
-    /// The bytes of a press of `texels` a side: 0 for none.
-    pub(crate) fn bytes(texels: u32) -> u64 {
-        if texels == 0 { 0 } else { TEXELS_OFFSET + Self::texel_bytes(texels) }
+    /// The bytes of a press of `texels` a side and the cover patches' window where `lattice`: 0 for neither.
+    pub(crate) fn bytes(texels: u32, lattice: bool) -> u64 {
+        if texels == 0 && !lattice {
+            return 0;
+        }
+        let window = if lattice { LatticeWindow::bytes() } else { 0 };
+        TEXELS_OFFSET + Self::texel_bytes(texels) + window
+    }
+
+    /// The word of the texels' words the window's slots start at, after a press of `texels` a side.
+    pub(crate) fn lattice_word(texels: u32) -> u32 {
+        texels * texels / 2
+    }
+
+    /// Writes the window's slot rows `rows` from `window`'s words, after the press's texels.
+    pub(crate) fn write_lattice(
+        &self,
+        queue: &wgpu::Queue,
+        rows: std::ops::Range<u32>,
+        window: &LatticeWindow,
+    ) {
+        let row_words = (WINDOW_CELLS * 4) as usize;
+        let words = &window.words()[rows.start as usize * row_words..rows.end as usize * row_words];
+        let offset =
+            TEXELS_OFFSET + Self::texel_bytes(self.texels) + u64::from(rows.start) * row_words as u64 * 4;
+        queue.write_buffer(&self.buffer, offset, bytemuck::cast_slice(words));
     }
 
     fn texel_bytes(texels: u32) -> u64 {
@@ -136,9 +168,15 @@ impl TrenchBuffer {
         &self.buffer
     }
 
-    /// Writes where the square lies.
-    pub(crate) fn place(&self, queue: &wgpu::Queue, uniforms: &PressUniforms, bounds: [f32; 4]) {
-        queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&TrenchHeader::of(uniforms, bounds)));
+    /// Writes where the square and the window lie.
+    pub(crate) fn place(
+        &self,
+        queue: &wgpu::Queue,
+        uniforms: &PressUniforms,
+        bounds: [f32; 4],
+        lattice: [i32; 4],
+    ) {
+        queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&TrenchHeader::of(uniforms, bounds, lattice)));
     }
 
     /// The texels as the work submitted left them, row by row. For tests.
@@ -632,7 +670,7 @@ mod tests {
         let source = crate::shaders::ShaderFile::Trench.compiled_in();
         let held = format!(
             "var<private> snow_trench: SnowTrench = SnowTrench(vec2<i32>({}, {}), {:?}, {}u, \
-             vec4<f32>({:?}, {:?}, {:?}, {:?}), array<vec4<u32>, 30>());\n\
+             vec4<f32>({:?}, {:?}, {:?}, {:?}), vec4<i32>(0), array<vec4<u32>, 29>());\n\
              @group(0) @binding(0) var<storage, read> trench_words: array<u32, {}>;\n\
              fn trench_word(at: u32) -> u32 {{ return trench_words[at]; }}",
             uniforms.origin[0],
@@ -652,6 +690,8 @@ mod tests {
                 "snow_trench.words[row * words + ((at + 1u) & (words - 1u))];",
                 "trench_word(row * words + ((at + 1u) & (words - 1u)));",
             ),
+            // The cover patches' window's read (M6 V5e), which this program never reaches.
+            ("snow_trench.words[at];", "trench_word(at);"),
         ];
         assert!(source.contains(bound) && source.contains("    words: array<u32>,\n"));
         assert_eq!(

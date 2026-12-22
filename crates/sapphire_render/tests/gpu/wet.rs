@@ -282,6 +282,26 @@ impl Harness {
 
     fn draw(&mut self) {
         let scope = self.gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
+        self.prepare();
+        let view = self.target.create_view(&Default::default());
+        let mut graph = FrameGraph::new();
+        let target = graph.import_texture("target", &view);
+        self.renderer.record(&mut graph, target).expect("a view and a target");
+        self.graph.execute(&self.gpu, graph).expect("a valid graph");
+        let error = pollster::block_on(scope.pop());
+        assert!(error.is_none(), "{error:?}");
+    }
+
+    /// Prepares a frame never recorded, as an app does for a frame without a surface (M6 V5e).
+    fn lose(&mut self) {
+        let scope = self.gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
+        self.prepare();
+        let error = pollster::block_on(scope.pop());
+        assert!(error.is_none(), "{error:?}");
+    }
+
+    /// The frame's packet, prepared.
+    fn prepare(&mut self) {
         let packet = self.packets.begin();
         packet.views.push(ViewData::new(self.camera));
         packet.sun = DirectionalLight {
@@ -327,13 +347,6 @@ impl Harness {
             });
         }
         self.renderer.prepare(&self.gpu, self.packets.current());
-        let view = self.target.create_view(&Default::default());
-        let mut graph = FrameGraph::new();
-        let target = graph.import_texture("target", &view);
-        self.renderer.record(&mut graph, target).expect("a view and a target");
-        self.graph.execute(&self.gpu, graph).expect("a valid graph");
-        let error = pollster::block_on(scope.pop());
-        assert!(error.is_none(), "{error:?}");
     }
 
     /// Renders `frames` frames in `weather` and reads the last back.

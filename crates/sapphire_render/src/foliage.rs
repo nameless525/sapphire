@@ -221,9 +221,13 @@ impl FoliageWeather {
     /// snow, only where the tier draws the cover (`cover`, `CoverSurfaceSettings::cover`), as the environment's and
     /// terrain's snow lies only there; 2 the wet.
     pub(crate) fn constant(self, cover: bool) -> f64 {
-        let snow = self != Self::Off && cover;
         let wet = self == Self::SnowAndWet;
-        f64::from(u8::from(snow) | (u8::from(wet) << 1))
+        f64::from(u8::from(self.snows(cover)) | (u8::from(wet) << 1))
+    }
+
+    /// Whether its weathered pipelines lay snow (`FOLIAGE_SNOW`): any weather on a tier that draws the cover.
+    pub(crate) fn snows(self, cover: bool) -> bool {
+        self != Self::Off && cover
     }
 
     /// Whether foliage draws weathered in a frame of `wet` and `covered` (snow, sand or frost; the environment's

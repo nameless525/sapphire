@@ -142,7 +142,7 @@ const MEMORY: [(&str, &str); 25] = [
     ("ground_layers_mib", "Of it, the ground's layers footsteps read"),
     ("planar_reflection_mib", "Characters mirrored in water"),
     ("grass_trail_mib", "Grass's interaction buffer"),
-    ("snow_press_mib", "Deep snow's press in that buffer"),
+    ("snow_press_mib", "Deep snow's press in that buffer, and the cover patches' lattice window after it"),
     ("froxels_mib", "Froxel fog's grid"),
     ("shadows_mib", "Shadow maps: the cascades' array, the character atlas, the refit map"),
 ];

@@ -151,7 +151,8 @@ pub enum ShaderFile {
     /// environment's ice pipelines call.
     Ice,
     /// Trenches in deep snow (M6 V8b): the press read where the cover lies, after `cover.wgsl`, in the environment's
-    /// program, terrain's and the decals' (footprints' stamps).
+    /// program, terrain's and the decals' (footprints' stamps); and the cover patches' lattice window in the same
+    /// buffer (M6 V5e, `cover_window_level`), which foliage's program includes it for too.
     Trench,
     /// The waves on water (M6 H1a), the one wave model's sums, which the water surface reads after materials.wgsl.
     Waves,
@@ -556,9 +557,18 @@ impl Program {
             ],
             Self::Temporal => &[F::Temporal],
             Self::Shadows => &[F::Frame, F::Materials, F::Shadows],
-            Self::Foliage => {
-                &[F::Frame, F::Materials, F::Lights, F::Ambient, F::Wind, F::GrassTrail, F::Cover, F::Foliage]
-            }
+            // trench.wgsl for the cover patches' lattice window, which the snow's patches read (M6 V5e).
+            Self::Foliage => &[
+                F::Frame,
+                F::Materials,
+                F::Lights,
+                F::Ambient,
+                F::Wind,
+                F::GrassTrail,
+                F::Cover,
+                F::Trench,
+                F::Foliage,
+            ],
             Self::Ambient => &[F::Frame, F::Materials, F::Ambient, F::Probes, F::Occlusion],
             Self::DebugView => &[F::Frame, F::Materials, F::Lights, F::DebugView],
             Self::DebugDraw => &[F::DebugDraw],
@@ -2917,7 +2927,10 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 ambient::REFLECTION_PROBES,
                 // `rings.wgsl`'s (M6 W7), included before the environment's own.
                 crate::rain_surfaces::RAIN_RINGS,
-                // `trench.wgsl`'s (M6 V8b), included before the environment's own.
+                // `trench.wgsl`'s, included before the environment's own: the lattice window's (M6 V5e) first, as
+                // naga takes a declaration where it's first needed and `cover.wgsl`'s patch level, earlier, needs it
+                // before trench.wgsl declares the trenches' (M6 V8b).
+                crate::cover_surfaces::lattice::CONSTANT,
                 crate::trenches::CONSTANT,
                 "PERMUTATION_ALPHA_TEST",
                 "PERMUTATION_TRANSPARENT",
@@ -3085,6 +3098,10 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 crate::ambient::override_constant::MEASURE_PATHS,
                 // wind.wgsl's, before foliage's own (M6 Y1).
                 crate::wind::VOLUMES_CONSTANT,
+                // trench.wgsl's, which foliage includes for the cover patches' window its snow reads (M6 V5e): the
+                // window's first, as `cover.wgsl`'s patch level needs it first (the environment's list says why).
+                crate::cover_surfaces::lattice::CONSTANT,
+                crate::trenches::CONSTANT,
                 "PERMUTATION_ALPHA_TEST",
                 override_constant::SAMPLES,
                 override_constant::WIND_LEVELS,
@@ -3131,6 +3148,9 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             crate::terrain::override_constant::NORMAL_MAPS,
             crate::terrain::override_constant::SIDE,
             crate::terrain::override_constant::HOLES,
+            // The cover's trenches and its patches' window (M6 V8b, V5e).
+            crate::trenches::CONSTANT,
+            crate::cover_surfaces::lattice::CONSTANT,
         ];
         for name in set {
             assert!(overrides.contains(&name), "{name} in {overrides:?}");

@@ -4284,7 +4284,10 @@ fn a_rise_from_mobile_low_makes_the_press() {
     let place = Vec3::new(0.0, 0.0, 0.3);
     harness.bodies = vec![CharacterBody::capsule(place, place + Vec3::Y * 1.4, 0.3)];
     harness.render();
-    assert_eq!(harness.renderer.stats().grass_trail.press, sapphire_render::SnowPressStats::default());
+    assert_eq!(
+        pressed(harness.renderer.stats().grass_trail.press),
+        sapphire_render::SnowPressStats::default()
+    );
     let mut build = harness.renderer.build_tier(&harness.gpu, high).expect("builds");
     for _ in 0..600 {
         if build.is_ready() {
@@ -4303,6 +4306,12 @@ fn a_rise_from_mobile_low_makes_the_press() {
     assert_eq!(stats.pipelines.first_use_builds, builds, "the new tier's first frame builds nothing");
 }
 
+/// What a press's counters say of the press alone, without the cover patches' lattice window that shares its buffer
+/// where a load may lay a cover (M6 V5e, on every tier, Mobile-Low's and a press turned off's too).
+fn pressed(stats: sapphire_render::SnowPressStats) -> sapphire_render::SnowPressStats {
+    sapphire_render::SnowPressStats { lattice_cells: 0, lattice_bytes: 0, ..stats }
+}
+
 /// M6 V8a: a load that lays no cover makes no press and builds nothing for it; one that does with the press off,
 /// or on Mobile-Low (no press), neither, and Mobile-Low draws exactly as without the declaration.
 #[test]
@@ -4318,12 +4327,12 @@ fn a_load_without_snow_and_mobile_low_make_no_press() {
     let off = RenderSettings { snow_press: sapphire_render::SnowPressSettings::OFF, ..exact };
     let (press, _, _, stats) = press_walk(off, true, &walk, None, None, None);
     assert!(press.is_none());
-    assert_eq!(stats.grass_trail.press, none);
+    assert_eq!(pressed(stats.grass_trail.press), none);
     let low = TierTable::shipped().get(sapphire_render::quality::TierId::MobileLow).render_settings();
     assert_eq!(low.snow_press.texels, 0);
     let (press, _, declared, stats) = press_walk(low, true, &walk, None, None, None);
     assert!(press.is_none());
-    assert_eq!(stats.grass_trail.press, none);
+    assert_eq!(pressed(stats.grass_trail.press), none);
     let (_, _, undeclared, _) = press_walk(low, false, &walk, None, None, None);
     assert_eq!(declared.pixels, undeclared.pixels, "Mobile-Low draws as before, to the byte");
 }

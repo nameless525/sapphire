@@ -79,6 +79,7 @@ use sapphire_rhi::wgpu;
 use serde::{Deserialize, Serialize};
 
 use crate::CharacterBody;
+use crate::cover_surfaces::lattice::LatticeWindow;
 use crate::grass_trail::{
     GrassTrailSettings, MAX_TRAIL_BODIES, TrailBody, TrailFrames, cell_of, relax_units,
 };
@@ -138,9 +139,10 @@ impl SnowPressSettings {
         GrassTrailSettings { texels: self.texels, extent: trail.extent, near_bodies: 0 }
     }
 
-    /// The press's bytes: the trenches' buffer it lives in (M6 V8b, V8c), its header and its texels.
+    /// The press's bytes: the trenches' buffer it lives in (M6 V8b, V8c), its header and its texels (the cover
+    /// patches' window after them is the cover's, M6 V5e).
     pub fn bytes(&self) -> u64 {
-        TrenchBuffer::bytes(self.texels)
+        TrenchBuffer::bytes(self.texels, false)
     }
 
     /// The cover pipelines' trenches constant (M6 V8b): the most reads of the press a pixel takes. None on a tier
@@ -172,6 +174,12 @@ pub struct SnowPressStats {
     pub bytes: u64,
     /// Pipelines built: the refill's.
     pub pipelines: u32,
+    /// The cover patches' lattice cells hashed into their window this frame (M6 V5e,
+    /// [`cover_surfaces::lattice`](crate::cover_surfaces::lattice)): every one of its 16,384 as it first takes the
+    /// camera, 128 a row or column it steps into, none while it holds or where there is none.
+    pub lattice_cells: u32,
+    /// The window's bytes in the trenches' buffer, after the press's: 262,144 where it is held, else 0.
+    pub lattice_bytes: u64,
 }
 
 /// How much snow falls this frame, 0 to 1: the precipitation's snow layers' density, summed.
@@ -373,6 +381,9 @@ pub(crate) struct PressInputs {
     pub grid: GrassTrailSettings,
     /// A load declared it (a zone whose weather may lay a cover).
     pub declared: bool,
+    /// The tier's cover reads its patches' lattice from the window (M6 V5e, `CoverLattice::Window`, on a tier that
+    /// draws the cover): the buffer holds it wherever `declared`, with the press or alone.
+    pub lattice: bool,
     /// Presentation time, in seconds.
     pub time: f64,
     /// How much snow falls, 0 to 1 ([`snowfall`]).
@@ -394,8 +405,8 @@ pub(crate) struct SnowPress {
     /// trenches in: a stand-in that holds no texels while there is no press.
     trenches: TrenchBuffer,
     marks: TrenchMarks,
-    /// The trenches' header as last placed: the square and the bounds.
-    placed: Option<(PressUniforms, [f32; 4])>,
+    /// The trenches' header as last placed: the square, the bounds and the cover patches' window (M6 V5e).
+    placed: Option<(PressUniforms, [f32; 4], [i32; 4])>,
     /// Turned when the buffer is made again, so the world's frame group is made again.
     generation: u64,
     refill_layout: wgpu::BindGroupLayout,
@@ -405,6 +416,9 @@ pub(crate) struct SnowPress {
     /// This frame's: whether the press is refilled.
     draws: bool,
     stats: SnowPressStats,
+    /// The cover patches' lattice window in the buffer, after the press's texels (M6 V5e): where the zone may lay a
+    /// cover and the tier reads it ([`PressInputs::lattice`]).
+    lattice: Option<LatticeWindow>,
 }
 
 impl SnowPress {
@@ -422,7 +436,7 @@ impl SnowPress {
             bind_group_layouts: &[Some(&refill_layout)],
             immediate_size: 0,
         });
-        let trenches = TrenchBuffer::new(device, 0);
+        let trenches = TrenchBuffer::new(device, 0, false);
         let refill_group = refill_group(device, &refill_layout, &uniforms, &trenches);
         Self {
             grid: GrassTrailSettings { texels: 0, ..GrassTrailSettings::OFF },
@@ -439,6 +453,7 @@ impl SnowPress {
             pipeline: None,
             draws: false,
             stats: SnowPressStats::default(),
+            lattice: None,
         }
     }
 
@@ -486,12 +501,17 @@ impl SnowPress {
         profiling::scope!("SnowPress::prepare");
         let made = inputs.declared && inputs.settings.texels > 0 && self.pipeline.is_some();
         let grid = GrassTrailSettings { texels: if made { inputs.grid.texels } else { 0 }, ..inputs.grid };
+        // The cover patches' window (M6 V5e), with the press or alone, wherever the zone may lay a cover.
+        let lattice = inputs.declared && inputs.lattice;
         self.draws = false;
-        if grid.texels != self.grid.texels || (made && grid != self.grid) {
+        if grid.texels != self.grid.texels || (made && grid != self.grid) || lattice != self.lattice.is_some()
+        {
             self.grid = grid;
             self.frames.reset();
-            self.fit(device, queue);
+            self.fit(device, queue, lattice);
         }
+        let lattice_cells = self.follow(queue, eye);
+        let lattice_bytes = if self.lattice.is_some() { LatticeWindow::bytes() } else { 0 };
         let pipelines = u32::from(self.pipeline.is_some());
         let bytes = self.bytes();
         let Some(eye) = eye.filter(|_| self.grid.texels > 0) else {
@@ -502,7 +522,13 @@ impl SnowPress {
                 self.write(queue, PressUniforms::default());
             }
             self.place(queue);
-            self.stats = SnowPressStats { bytes, pipelines, ..SnowPressStats::default() };
+            self.stats = SnowPressStats {
+                bytes,
+                pipelines,
+                lattice_cells,
+                lattice_bytes,
+                ..SnowPressStats::default()
+            };
             return;
         };
         let frame = self.frames.frame(&self.grid, inputs.time, eye, bodies, inputs.snowfall);
@@ -522,7 +548,21 @@ impl SnowPress {
             trenches: inputs.trenches_in.map_or(0, |frustum| self.marks.in_view(&frustum)),
             bytes,
             pipelines,
+            lattice_cells,
+            lattice_bytes,
         };
+    }
+
+    /// Takes the cover patches' window to the eye at `eye` (M6 V5e), writing the slot rows it hashed: the cells hashed.
+    /// The queue lands the writes before the next work submitted, whether this frame runs or not, so a lost frame
+    /// leaves the buffer as the window says. No window, or no main view, writes nothing.
+    fn follow(&mut self, queue: &wgpu::Queue, eye: Option<Vec3>) -> u32 {
+        let (Some(window), Some(eye)) = (self.lattice.as_mut(), eye) else { return 0 };
+        let (rows, cells) = window.follow(LatticeWindow::first_about(eye));
+        for run in rows {
+            self.trenches.write_lattice(queue, run, window);
+        }
+        cells
     }
 
     /// The last frame prepared never ran: the next carries on from the press as the last one that ran left it.
@@ -543,11 +583,14 @@ impl SnowPress {
         }
     }
 
-    /// The trenches' header: where the square lies as last written, and the bounds of what's pressed in it.
+    /// The trenches' header: where the square lies as last written, the bounds of what's pressed in it and where the
+    /// cover patches' window lies (M6 V5e).
     fn place(&mut self, queue: &wgpu::Queue) {
-        let placed = (self.written, self.marks.bounds(self.written.grid[0]));
+        let word = TrenchBuffer::lattice_word(self.grid.texels);
+        let lattice = self.lattice.as_ref().map_or([0; 4], |window| window.header(word));
+        let placed = (self.written, self.marks.bounds(self.written.grid[0]), lattice);
         if Some(placed) != self.placed {
-            self.trenches.place(queue, &placed.0, placed.1);
+            self.trenches.place(queue, &placed.0, placed.1, placed.2);
             self.placed = Some(placed);
         }
     }
@@ -562,13 +605,15 @@ impl SnowPress {
         SnowPressSettings { texels: self.grid.texels, relief: 0 }.bytes()
     }
 
-    /// Makes the buffer for the square, or the stand-in, every texel at rest.
-    fn fit(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        // A new buffer holds zeros, every texel at rest, and no square until the next frame places one: what was
-        // written was the last buffer's, whose square may be bigger than this buffer holds.
-        self.trenches = TrenchBuffer::new(device, self.grid.texels);
-        self.trenches.place(queue, &PressUniforms::default(), trenches::NOWHERE);
-        self.placed = Some((PressUniforms::default(), trenches::NOWHERE));
+    /// Makes the buffer for the square, or the stand-in, every texel at rest, with room for the cover patches' window
+    /// where `lattice` (M6 V5e), which the next frame fills whole.
+    fn fit(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, lattice: bool) {
+        // A new buffer holds zeros, every texel at rest, and no square or window until the next frame places one: what
+        // was written was the last buffer's, whose square may be bigger than this buffer holds.
+        self.trenches = TrenchBuffer::new(device, self.grid.texels, lattice);
+        self.lattice = lattice.then(LatticeWindow::new);
+        self.trenches.place(queue, &PressUniforms::default(), trenches::NOWHERE, [0; 4]);
+        self.placed = Some((PressUniforms::default(), trenches::NOWHERE, [0; 4]));
         self.written = PressUniforms::default();
         self.refill_group = refill_group(device, &self.refill_layout, &self.uniforms, &self.trenches);
         self.generation += 1;

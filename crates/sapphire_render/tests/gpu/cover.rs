@@ -3,13 +3,14 @@
 //! one its pipelines as first uses, and a tier that draws no cover none; no snow or frost lies under the shelter;
 //! and snow glints on the desktops, on none on Mobile-Low; a footprint takes snow's shade only where the cover
 //! draws (M6 V7); and a body leaves a trench in the snow along its path and nowhere else, whose floor a print
-//! doesn't darken twice (M6 V8b). Run with
+//! doesn't darken twice (M6 V8b); and the patches read from their lattice's window draw as the hash draws them (M6
+//! V5e). Run with
 //! `cargo test -p sapphire_render --test gpu cover:: -- --ignored --test-threads=1`.
 //!
 //! The cover's thresholds are held to a CPU model by the library's own GPU test
 //! (`cover_surfaces::tests::the_include_s_cover_matches_the_cpu_model`).
 
-use sapphire_render::{CoverSurfaceSettings, CoverSurfaceStats, Glints, SnowPressSettings};
+use sapphire_render::{CoverLattice, CoverSurfaceSettings, CoverSurfaceStats, Glints, SnowPressSettings};
 
 use super::*;
 
@@ -195,7 +196,10 @@ fn snow_glints_on_the_desktops_and_not_on_mobile_low() {
     assert!(halved > 0 && halved < glints, "{halved} of {glints}");
     // Mobile-Low's shipped settings: none.
     let shipped = TierTable::shipped().get(TierId::MobileLow).render_settings().cover_surfaces;
-    assert_eq!(shipped, CoverSurfaceSettings { cover: true, glints: Glints::Off });
+    assert_eq!(
+        shipped,
+        CoverSurfaceSettings { cover: true, glints: Glints::Off, lattice: CoverLattice::Window }
+    );
     // Under Mobile-Low's specular a tier that glints would show them: Mobile-Low's own draws as glints off.
     let low = close(shipped, EnvironmentSpecular::Off);
     let low_glinting = close(full, EnvironmentSpecular::Off);
@@ -242,6 +246,77 @@ fn walked(
     (frame, pressed)
 }
 
+/// What a press's counters say of the press alone, without the cover patches' lattice window that shares its buffer
+/// (M6 V5e).
+fn pressed(stats: sapphire_render::SnowPressStats) -> sapphire_render::SnowPressStats {
+    sapphire_render::SnowPressStats { lattice_cells: 0, lattice_bytes: 0, ..stats }
+}
+
+/// The pixels of two frames more than a few code values apart in any channel.
+fn pixels_apart(a: &Frame, b: &Frame) -> usize {
+    a.pixels.iter().zip(&b.pixels).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 8)).count()
+}
+
+/// The patches' lattice read from its window (M6 V5e): a floor in half a share of snow, where the patches' edges cross
+/// it, draws to the byte as the hash draws it as the window first takes the camera, after a frame lost on its way to a
+/// step (the step's cells kept), as it holds, through a zone that may not cover (no window) and a zone that may (the
+/// window whole again), and bare and in full snow with the window held, on a tier whose window follows a press's
+/// texels in the buffer and on Mobile-Low, where it is alone; and the level shows: the half share lies on some of the
+/// floor and leaves some bare.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_patches_read_from_the_window_draw_as_the_hash_draws_them() {
+    let patchy = Weather { snow: 0.5, ..Weather::DRY };
+    let low = TierTable::shipped().get(TierId::MobileLow).render_settings();
+    let look = |eye: Vec3| CameraData::look_at(eye, Vec3::new(0.0, 0.0, -0.5), Vec3::Y, FOV, 1.0, 0.05);
+    for (name, tier) in [("Desktop-High", settings(EnvironmentSpecular::Full)), ("Mobile-Low", low)] {
+        let frames = |lattice: CoverLattice| {
+            let cover_surfaces = CoverSurfaceSettings { lattice, ..tier.cover_surfaces };
+            let mut harness = grey_floor(RenderSettings { cover_surfaces, ..tier });
+            harness
+                .renderer
+                .prewarm(&PipelineInventory { cover_surfaces: true, ..PipelineInventory::default() });
+            let first = harness.settle(patchy, 1);
+            // The eye's cell from (0, 1) to (2, -1) on a frame lost, then to (-1, 1).
+            harness.camera = look(Vec3::new(3.5, 2.0, -1.0));
+            harness.lose();
+            harness.camera = look(Vec3::new(-0.5, 2.0, 2.6));
+            let stepped = harness.settle(patchy, 1);
+            let still = harness.settle(patchy, 1);
+            harness.renderer.reset_interaction_buffer(false);
+            let away = harness.settle(patchy, 1);
+            harness.renderer.reset_interaction_buffer(true);
+            let back = harness.settle(patchy, 1);
+            let full = harness.settle(SNOW, 2);
+            let bare = harness.settle(Weather::DRY, 1);
+            [first, stepped, still, away, back, full, bare]
+        };
+        let window = frames(CoverLattice::Window);
+        let hashed = frames(CoverLattice::Hash);
+        let cells = |frame: &Frame| {
+            let press = frame.stats.grass_trail.press;
+            (press.lattice_cells, press.lattice_bytes)
+        };
+        let whole = (128 * 128, 262_144);
+        assert_eq!(cells(&window[0]), whole, "{name}: a first window hashes every cell");
+        assert_eq!(
+            cells(&window[1]),
+            (3 * 128 + 2 * 128 - 3 * 2, 262_144),
+            "{name}: the lost frame's step kept"
+        );
+        assert_eq!(cells(&window[2]), (0, 262_144), "{name}: a window that holds hashes nothing");
+        assert_eq!(cells(&window[3]), (0, 0), "{name}: no window where the zone may not cover");
+        assert_eq!(cells(&window[4]), whole, "{name}: a zone that may cover fills it whole");
+        assert!(hashed.iter().all(|frame| cells(frame) == (0, 0)), "{name}: hashing holds none");
+        for (index, (window, hashed)) in window.iter().zip(&hashed).enumerate() {
+            assert_eq!(window.differs_from(hashed), 0, "{name}, frame {index}: the window draws as the hash");
+        }
+        let (snowed, bared) = (pixels_apart(&window[2], &window[5]), pixels_apart(&window[2], &window[6]));
+        let floor = window[6].pixels.len() / 50;
+        assert!(snowed > floor && bared > floor, "{name}: patches, {bared} pixels, and bare, {snowed}");
+    }
+}
+
 /// Trenches on the environment's family (M6 V8b): a body's walk through the snow darkens the floor along its path, the
 /// side toward the light darker than the side that faces it, and leaves every pixel off its path as the snow without
 /// a press draws it, to the byte, relief or none; on bare ground and under a roof the press changes nothing; and
@@ -252,7 +327,7 @@ fn a_walk_leaves_a_trench_in_the_snow_and_nothing_beside_it() {
     let full = settings(EnvironmentSpecular::Full);
     let off = RenderSettings { snow_press: SnowPressSettings::OFF, ..full };
     let (smooth, none) = walked(off, SNOW, |_| {});
-    assert_eq!(none, sapphire_render::SnowPressStats::default());
+    assert_eq!(pressed(none), sapphire_render::SnowPressStats::default());
     for relief in [0, 1, 4] {
         let on = RenderSettings { snow_press: SnowPressSettings { relief, ..full.snow_press }, ..full };
         let (trench, stats) = walked(on, SNOW, |_| {});
@@ -295,7 +370,7 @@ fn a_walk_leaves_a_trench_in_the_snow_and_nothing_beside_it() {
 
     let low = TierTable::shipped().get(TierId::MobileLow).render_settings();
     let (low_walked, stats) = walked(low, SNOW, |_| {});
-    assert_eq!(stats, sapphire_render::SnowPressStats::default(), "Mobile-Low has no press");
+    assert_eq!(pressed(stats), sapphire_render::SnowPressStats::default(), "Mobile-Low has no press");
     let middle = Vec3::ZERO;
     assert_eq!(low_walked.at(middle), low_walked.at(Vec3::new(0.0, 0.0, 0.8)), "one flat white");
 }

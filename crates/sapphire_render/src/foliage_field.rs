@@ -740,6 +740,9 @@ pub struct FieldStats {
     pub casters_left_out: u32,
     pub caster_draws: u32,
     pub caster_draws_over_cap: u32,
+    /// Of [`Self::caster_draws`], those a balanced refit's second half drew as its first half listed them, through
+    /// the group binding that frame's wind (M6 S1f).
+    pub held_caster_draws: u32,
     /// Over the spot tiles drawn (M6 G2d): chunks that cast into them, their draws, and those past the
     /// cap left out (a tile's cap is a view's).
     pub spot_chunks: u32,
@@ -1079,9 +1082,12 @@ struct Listed {
 }
 
 /// A balanced refit's second half's share of the field's casters (M6 S1f), kept by its first half: drawn in its
-/// second as listed, at the first half's frame's levels, plant ranges and air.
-#[derive(Clone, Debug)]
+/// second as listed, at the first half's frame's levels, plant ranges and air. Refilled each first half, so a
+/// refit allocates nothing once its lists have grown.
+#[derive(Clone, Debug, Default)]
 struct RefitShare {
+    /// Whether it holds a first half's share its second half hasn't drawn.
+    live: bool,
     /// The refit's serial and its cascade (the shadow plan's [`BalancedHalves`]).
     serial: u64,
     cascade: usize,
@@ -1239,17 +1245,25 @@ struct FieldLists {
     texture_turns: u64,
     /// Turned whenever a balanced refit's kept share may no longer draw as listed (M6 S1f, [`FieldCasters::turn`]): a
     /// cell it lists placed again or taken, the plants laid out again, the kinds set, or a texture a casting kind
-    /// reads changed. A new cell takes free ranges alone, and one the share doesn't list moves none of its plants.
+    /// reads changed. A new cell takes free ranges alone and doesn't turn it, nor one the share doesn't list; a cell
+    /// whose casting plants change still forgets the kept maps, as under split, which spoils the refit in flight.
     turn: u64,
-    /// A balanced refit's second half's share of the field's casters, as its first half listed them (M6 S1f).
-    refit: Option<RefitShare>,
+    /// A balanced refit's second half's share of the field's casters, as its first half listed them (M6 S1f), and the
+    /// one a second half draws from, set aside at its frame's start so a first half then keeps its own in the other.
+    refit: RefitShare,
+    refit_drawn: RefitShare,
     /// The cascade whose draws this frame are a balanced refit's second half (M6 S1f), drawn through the group that
     /// binds its first half's wind.
     held_cascade: Option<usize>,
     /// This frame's first half kept a share for its second (M6 S1f), whose wind is the frame's.
     kept_share: bool,
-    /// A first half's scratch (M6 S1f): per chunk listed for its new fit, whether the trail can move it.
+    /// A first half's scratch (M6 S1f): per chunk listed for its new fit, whether the trail can move it and its cell
+    /// and index there; each listed chunk's triangles; those it draws. A second half's: what the fit lists now.
     pushable: Vec<bool>,
+    listed_ids: Vec<ChunkId>,
+    triangles: Vec<u64>,
+    taken: Vec<Listed>,
+    now: Vec<(u32, u8)>,
     /// The draws the texture coverage reads (M6 G2d): the main view's this frame, and each cascade's as
     /// the field last drew it, which a held cascade's map still holds.
     main_reads: Vec<FieldRead>,
@@ -1776,10 +1790,16 @@ impl FieldLists {
         Some(Self::cast_plants(&self.kinds, &removed).next().is_some())
     }
 
+    /// A balanced refit's share its second half hasn't drawn (M6 S1f).
+    #[cfg(test)]
+    fn share(&self) -> Option<&RefitShare> {
+        self.refit.live.then_some(&self.refit)
+    }
+
     /// Turns the field where a balanced refit's kept share lists chunks in cell `cell` (M6 S1f), which is placed again
     /// or taken out: their ranges are freed, for other plants to take before the second half draws them.
     fn turn_if_kept(&mut self, cell: [i32; 2]) {
-        if self.refit.as_ref().is_some_and(|share| share.cells.binary_search(&cell).is_ok()) {
+        if self.refit.live && self.refit.cells.binary_search(&cell).is_ok() {
             self.turn += 1;
         }
     }
@@ -2243,23 +2263,31 @@ impl FieldLists {
         // half (M6 S1f) lists its new fit and draws its share, its layer still holding the old fit's map; its second
         // half, the share its first kept for it, taken here so a first half this frame keeps its own.
         let halves = frame.refit;
-        let mut share = halves.second.and_then(|(index, serial)| {
-            self.refit.take().filter(|share| share.serial == serial && share.cascade == index)
+        let share = halves.second.and_then(|(index, serial)| {
+            let live = std::mem::replace(&mut self.refit.live, false);
+            (live && self.refit.serial == serial && self.refit.cascade == index).then_some(index)
         });
+        if share.is_some() {
+            std::mem::swap(&mut self.refit, &mut self.refit_drawn);
+        }
+        let mut share = share;
         let first = halves.first.map(|(index, _, serial)| (index, serial));
         self.held_cascade = None;
         self.kept_share = false;
         for index in 0..MAX_CASCADES {
             let first = first.filter(|&(at, _)| at == index);
             let Some(holds) = frame.cascades[index].or(first.and(frame.first)) else { continue };
-            let second = share.take_if(|share| share.cascade == index && frame.cascades[index].is_some());
+            let second = share.take_if(|&mut at| at == index && frame.cascades[index].is_some());
             // Drawn whole, its map holds what it lists now; a first half's layer holds the old fit's map, and a
             // second half's what its first listed.
             let holds_now = first.is_none() && second.is_none();
             self.listed.clear();
             self.pushable.clear();
-            for (order, chunk) in self.cells.values_mut().flat_map(|cell| cell.chunks.iter_mut()).enumerate()
-            {
+            self.listed_ids.clear();
+            let chunks = self.cells.iter_mut().flat_map(|(&at, cell)| {
+                cell.chunks.iter_mut().enumerate().map(move |(index, chunk)| ((at, index as u32), chunk))
+            });
+            for (order, (id, chunk)) in chunks.enumerate() {
                 let kind = &self.resolved[chunk.kind as usize];
                 // Far trees (M6 W16c) cast nothing.
                 if kind.format.is_none() || chunk.count == 0 || chunk.far {
@@ -2300,6 +2328,7 @@ impl FieldLists {
                         low.x <= x1 && high.x >= x0 && low.z <= z1 && high.z >= z0
                     };
                     self.pushable.push(reach.is_some_and(meets));
+                    self.listed_ids.push(id);
                 }
             }
             let start = self.draws.len();
@@ -2310,11 +2339,9 @@ impl FieldLists {
             if let Some((_, serial)) = first {
                 self.list_first_half(index, serial, proxies, settings.max_draws);
                 self.cascades[index] = start..self.draws.len();
-                if let Some(share) = &mut self.refit {
-                    Self::reads(&self.draws[self.cascades[index].clone()], true, &mut share.reads);
-                }
-            } else if let Some(second) = second {
-                self.list_second_half(index, second, settings.max_draws);
+                Self::reads(&self.draws[self.cascades[index].clone()], true, &mut self.refit.reads);
+            } else if second.is_some() {
+                self.list_second_half(index, settings.max_draws);
             } else {
                 let view = ListView::Cascade { proxies };
                 self.stats.caster_draws_over_cap += self.list_draws(settings.max_draws, view);
@@ -2390,58 +2417,75 @@ impl FieldLists {
     /// the map holds once whole. A listing over the cap draws all of it here, as a whole map would, and keeps none.
     fn list_first_half(&mut self, index: usize, serial: u64, proxies: bool, cap: u32) {
         let view = ListView::Cascade { proxies };
-        let cells = self.cells.iter();
-        let ids: Vec<ChunkId> = cells
-            .flat_map(|(&at, cell)| (0..cell.chunks.len() as u32).map(move |index| (at, index)))
-            .collect();
-        let all = self.listed.iter().map(|listed| (ids[listed.order as usize], listed.level)).collect();
-        let chunks = self.cells.values().flat_map(|cell| &cell.chunks);
-        let casts = ids.iter().zip(chunks).map(|(&id, chunk)| (id, chunk.cast)).collect();
-        let triangles: Vec<u64> = self.listed.iter().map(|listed| self.listed_triangles(listed)).collect();
+        let mut share = std::mem::take(&mut self.refit);
+        share.all.clear();
+        share.all.extend(self.listed_ids.iter().zip(&self.listed).map(|(&id, listed)| (id, listed.level)));
+        let chunks = self.cells.iter().flat_map(|(&at, cell)| {
+            cell.chunks.iter().enumerate().map(move |(index, chunk)| ((at, index as u32), chunk.cast))
+        });
+        share.casts.clear();
+        share.casts.extend(chunks);
+        let mut triangles = std::mem::take(&mut self.triangles);
+        triangles.clear();
+        triangles.extend(self.listed.iter().map(|listed| self.listed_triangles(listed)));
         let whole: u64 = triangles.iter().sum();
         let pushed = triangles.iter().zip(&self.pushable).filter(|(_, pushed)| **pushed);
         let mut drawn: u64 = pushed.map(|(triangles, _)| triangles).sum();
-        let (mut taken, mut rest) = (Vec::with_capacity(self.listed.len()), Vec::new());
-        for ((listed, &triangles), &pushed) in self.listed.iter().zip(&triangles).zip(&self.pushable) {
+        let mut taken = std::mem::take(&mut self.taken);
+        taken.clear();
+        share.rest.clear();
+        share.cells.clear();
+        let listed = self.listed.iter().zip(&triangles).zip(&self.pushable).zip(&self.listed_ids);
+        for (((listed, &triangles), &pushed), &(cell, _)) in listed {
             let take = pushed || drawn * 2 < whole;
             if take && !pushed {
                 drawn += triangles;
             }
-            if take { taken.push(*listed) } else { rest.push(*listed) }
+            if take {
+                taken.push(*listed);
+            } else {
+                share.rest.push(*listed);
+                if share.cells.last() != Some(&cell) {
+                    share.cells.push(cell);
+                }
+            }
         }
         // Over the cap as a whole, the cap leaves out what a whole map's would: all of it drawn here.
         let marks = (self.draws.len(), self.blocks.len(), self.runs.len(), self.tables.len());
         let run_tables = self.stats.run_tables;
         let over = self.list_draws(cap, view);
-        if over == 0 && !rest.is_empty() {
+        if over == 0 && !share.rest.is_empty() {
             let (draws, blocks, runs, tables) = marks;
             self.draws.truncate(draws);
             self.blocks.truncate(blocks);
             self.runs.truncate(runs);
             self.tables.truncate(tables);
             self.stats.run_tables = run_tables;
-            self.listed = taken;
+            std::mem::swap(&mut self.listed, &mut taken);
             self.list_draws(cap, view);
         } else {
-            rest.clear();
+            share.rest.clear();
+            share.cells.clear();
             self.stats.caster_draws_over_cap += over;
         }
-        self.kept_share = !rest.is_empty();
-        let mut cells: Vec<[i32; 2]> = rest.iter().map(|listed| ids[listed.order as usize].0).collect();
-        cells.dedup();
-        let reads = Vec::new();
-        self.refit = Some(RefitShare { serial, cascade: index, proxies, rest, cells, all, casts, reads });
+        self.kept_share = !share.rest.is_empty();
+        (share.live, share.serial, share.cascade, share.proxies) = (true, serial, index, proxies);
+        share.reads.clear();
+        (self.refit, self.triangles, self.taken) = (share, triangles, taken);
     }
 
     /// A balanced refit's second half (M6 S1f) in cascade `index`, with [`Self::listed`] what its new fit lists now:
     /// draws the share its first half kept, as listed. Its map then holds what the first half listed, both halves';
     /// where a chunk's casting level changed since and the fit lists it otherwise now, the map is stale, drawn again
     /// on its next turn, as a map drawn whole at the first half would be.
-    fn list_second_half(&mut self, index: usize, share: RefitShare, cap: u32) {
+    fn list_second_half(&mut self, index: usize, cap: u32) {
         fn find<K: Ord + Copy, V: Copy>(list: &[(K, V)], key: K) -> Option<V> {
             list.binary_search_by_key(&key, |&(at, _)| at).ok().map(|at| list[at].1)
         }
-        let now: Vec<(u32, u8)> = self.listed.iter().map(|listed| (listed.order, listed.level)).collect();
+        let share = std::mem::take(&mut self.refit_drawn);
+        let mut now = std::mem::take(&mut self.now);
+        now.clear();
+        now.extend(self.listed.iter().map(|listed| (listed.order, listed.level)));
         let chunks = self.cells.iter_mut().flat_map(|(&at, cell)| {
             cell.chunks.iter_mut().enumerate().map(move |(index, chunk)| ((at, index as u32), chunk))
         });
@@ -2467,6 +2511,8 @@ impl FieldLists {
         Self::reads(&self.draws[self.cascades[index].clone()], true, reads);
         reads.extend_from_slice(&share.reads);
         self.held_cascade = Some(index);
+        self.stats.held_caster_draws = self.cascades[index].len() as u32;
+        (self.refit_drawn, self.now) = (share, now);
     }
 
     /// About the triangles `listed`'s plants draw in a cascade: its level's foliage submeshes' a plant.
@@ -3425,7 +3471,7 @@ impl FoliageField {
         let Some((camera, size)) = inputs.camera.filter(|_| drawn) else {
             let cascades = inputs.cascades.iter().enumerate().filter(|(_, fit)| fit.is_some());
             // A balanced refit's second half draws none of the field's either (M6 S1f).
-            lists.refit = None;
+            lists.refit.live = false;
             lists.forget_levels(
                 cascades.fold(0, |bits, (index, _)| bits | 1 << index),
                 inputs.settings.cast_masks,

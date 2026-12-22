@@ -2401,12 +2401,11 @@ fn a_balanced_refits_halves_share_the_chunks_a_whole_draw_lists() {
     let first = drawn(&lists);
     assert!(lists.kept_share && lists.held_cascade.is_none());
     assert_eq!(plants(&first), 9, "1 + 2 + 3 + 1 + 2: past half of 15, the chunk crossing the line taken");
-    let kept: Vec<u32> =
-        lists.refit.as_ref().expect("a share").rest.iter().map(|listed| listed.order).collect();
+    let kept: Vec<u32> = lists.share().expect("a share").rest.iter().map(|listed| listed.order).collect();
     assert_eq!(kept, [5, 6, 7]);
     cull(&mut lists, &second_frame(&far));
     assert_eq!(lists.held_cascade, Some(1));
-    assert!(!lists.kept_share && lists.refit.is_none());
+    assert!(!lists.kept_share && lists.share().is_none());
     let second = drawn(&lists);
     assert_eq!(plants(&first) + plants(&second), plants(&whole));
     let by_level = |drawn: &[(u8, u32)]| {
@@ -2422,8 +2421,7 @@ fn a_balanced_refits_halves_share_the_chunks_a_whole_draw_lists() {
     // The trail reaching the farthest chunk: the first half draws it, past its order.
     let mut lists = placed();
     cull(&mut lists, &first_frame(&near, Some([-5.0, -42.0, 5.0, -40.0])));
-    let kept: Vec<u32> =
-        lists.refit.as_ref().expect("a share").rest.iter().map(|listed| listed.order).collect();
+    let kept: Vec<u32> = lists.share().expect("a share").rest.iter().map(|listed| listed.order).collect();
     assert_eq!(kept, [3, 4, 5, 6], "2 (pushed) + 1 + 2 + 3: past half, then the rest");
 
     // A second half whose first doesn't match its serial draws nothing of the field's share.

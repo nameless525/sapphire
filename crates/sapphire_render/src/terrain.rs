@@ -465,6 +465,9 @@ pub struct TerrainStats {
     pub patches: [u32; MAX_LEVELS],
     /// The shadow cascades' patches, every cascade's added up, a quarter counting as a patch.
     pub cast_patches: u32,
+    /// Of the cascades' quarters, those a balanced refit's second half drew as its first half chose them, through its
+    /// uniforms (M6 S1f); not in [`Self::cast_patches`].
+    pub held_quarters: u32,
     /// Tiles resident as pages.
     pub pages_resident: u32,
     /// Pages uploaded this frame.

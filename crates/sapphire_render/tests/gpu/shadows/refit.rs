@@ -210,6 +210,8 @@ fn a_balanced_refit_draws_what_a_whole_one_does_with_the_field_swaying_and_terra
     let (mut agreeing, mut split_differs) = ([0; 2], 0);
     // Each half's triangles over the walk, split and balanced: [first, second].
     let mut halves = [[0u64; 2]; 2];
+    // Balanced second halves, and those that drew field chunks and terrain quarters through the held groups.
+    let (mut seconds, mut held) = (0, 0);
     let steps = script();
     for (frame, step) in steps.iter().enumerate() {
         let time = frame as f64 / 60.0;
@@ -229,6 +231,14 @@ fn a_balanced_refit_draws_what_a_whole_one_does_with_the_field_swaying_and_terra
             });
         for (at, frame) in [&split_frame, &balanced_frame].into_iter().enumerate() {
             let (passes, masks) = (&frame.stats.passes, frame.stats.shadows.refit_masks);
+            let (field, terrain) = (&frame.stats.foliage_field, &frame.stats.terrain);
+            let through_held = (field.held_caster_draws, terrain.held_quarters);
+            if at == 1 && masks[1] != 0 {
+                seconds += 1;
+                held += usize::from(through_held.0 > 0 && through_held.1 > 0);
+            } else {
+                assert_eq!(through_held, (0, 0), "{step:?}: only a balanced second half draws held");
+            }
             for (half, mask) in masks.into_iter().enumerate() {
                 let drawing =
                     passes.cascades.iter().enumerate().filter(|(index, _)| mask & (1 << index) != 0);
@@ -256,6 +266,11 @@ fn a_balanced_refit_draws_what_a_whole_one_does_with_the_field_swaying_and_terra
         }
     }
     assert!(agreeing[1] >= 200, "{} cascades read under the same fit, balanced", agreeing[1]);
+    // The held groups are what the exactness rests on: the second halves draw their shares through them.
+    assert!(
+        seconds >= 8 && held == seconds,
+        "{held} of {seconds} balanced second halves drew field and terrain held"
+    );
     assert!(split_differs > 0, "split's second half sways the field at its own frame: no map differs");
     let [split_halves, balanced_halves] = halves;
     assert!(balanced_halves.iter().all(|&triangles| triangles > 0), "balanced halves: {balanced_halves:?}");

@@ -303,8 +303,10 @@ pub struct TerrainFrame {
     /// The halves of a balanced refit the frame draws (M6 S1f), which [`Self::prepare_casts`] splits a first half's
     /// quarters by and draws a second half's kept ones for.
     pub(crate) halves: BalancedHalves,
-    /// A balanced refit's second half's share of its quarters, as its first half chose them (M6 S1f).
-    kept: Option<KeptQuarters>,
+    /// A balanced refit's second half's share of its quarters, as its first half chose them (M6 S1f), and the one a
+    /// second half draws from, set aside at its frame's start so a first half then keeps its own in the other.
+    kept: KeptQuarters,
+    kept_drawn: KeptQuarters,
     /// The cascade whose quarters this frame are a balanced refit's second half (M6 S1f), drawn through the group
     /// that binds its first half's uniforms.
     held_cast: Option<usize>,
@@ -349,7 +351,8 @@ impl TerrainFrame {
             edited: 0,
             edits: 0,
             halves: BalancedHalves::default(),
-            kept: None,
+            kept: KeptQuarters::default(),
+            kept_drawn: KeptQuarters::default(),
             held_cast: None,
             kept_now: false,
             holed: Vec::new(),
@@ -661,6 +664,7 @@ impl TerrainFrame {
         self.stats = TerrainStats {
             patches: self.selection.by_level(),
             cast_patches: 0,
+            held_quarters: 0,
             pages_resident: self.pages.resident(),
             pages_uploaded: uploads.len() as u32,
             tiles_edited: std::mem::take(&mut self.edited),
@@ -686,17 +690,23 @@ impl TerrainFrame {
     pub fn prepare_casts(&mut self, cascades: &[(usize, Frustum, u32)]) {
         let stopwatch = sapphire_time::Stopwatch::start();
         let halves = self.halves;
-        // A second half's share, taken here so a first half this frame keeps its own.
-        let mut kept = halves.second.and_then(|(index, serial)| {
-            self.kept.take().filter(|kept| kept.serial == serial && kept.cascade == index)
+        // A second half's share, set aside here so a first half this frame keeps its own.
+        let kept = halves.second.and_then(|(index, serial)| {
+            let live = std::mem::replace(&mut self.kept.live, false);
+            (live && self.kept.serial == serial && self.kept.cascade == index).then_some(index)
         });
+        if kept.is_some() {
+            std::mem::swap(&mut self.kept, &mut self.kept_drawn);
+        }
+        let mut kept = kept;
         for (index, frustum, finest) in cascades {
-            if let Some(kept) = kept.take_if(|kept| kept.cascade == *index) {
+            if kept.take_if(|at| *at == *index).is_some() {
                 let first = self.instances.len() as u32;
-                self.instances.extend_from_slice(&kept.plain);
+                self.instances.extend_from_slice(&self.kept_drawn.plain);
                 let holes = self.instances.len() as u32;
-                self.instances.extend_from_slice(&kept.holes);
+                self.instances.extend_from_slice(&self.kept_drawn.holes);
                 let split = Split { plain: first..holes, holes: holes..self.instances.len() as u32 };
+                self.stats.held_quarters = self.instances.len() as u32 - first;
                 if !split.is_empty() {
                     self.casts.push((*index, split));
                 }
@@ -712,9 +722,13 @@ impl TerrainFrame {
                 let quarters = &self.instances[cut as usize..end as usize];
                 let at = split.holes.start.saturating_sub(cut).min(quarters.len() as u32) as usize;
                 let (plain, holes) = quarters.split_at(at);
-                let (plain, holes) = (plain.to_vec(), holes.to_vec());
                 self.kept_now = !plain.is_empty() || !holes.is_empty();
-                self.kept = Some(KeptQuarters { serial, cascade: *index, plain, holes });
+                let share = &mut self.kept;
+                (share.live, share.serial, share.cascade) = (true, serial, *index);
+                share.plain.clear();
+                share.plain.extend_from_slice(plain);
+                share.holes.clear();
+                share.holes.extend_from_slice(holes);
                 self.instances.truncate(cut as usize);
                 split = Split {
                     plain: split.plain.start..split.plain.end.min(cut),
@@ -831,9 +845,12 @@ fn texel(tile: &TerrainTile, index: usize) -> Texel {
 }
 
 /// A balanced refit's second half's share of a cascade's quarters, kept by its first half (M6 S1f): the refit's serial
-/// and cascade (the shadow plan's [`BalancedHalves`]), and its quarters with no hole and over one.
-#[derive(Clone, Debug)]
+/// and cascade (the shadow plan's [`BalancedHalves`]), and its quarters with no hole and over one; refilled each
+/// first half, so a refit allocates nothing once its lists have grown.
+#[derive(Clone, Debug, Default)]
 struct KeptQuarters {
+    /// Whether it holds a first half's share its second half hasn't drawn.
+    live: bool,
     serial: u64,
     cascade: usize,
     plain: Vec<QuarterInstance>,

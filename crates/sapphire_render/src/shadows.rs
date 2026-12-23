@@ -165,15 +165,17 @@
 //!     in both culls, so neither keeps nor replays a map under it (the field's `FieldCasters::trailed`, an entity's
 //!     foliage by its root, `plan::CasterCull::trail`). The trail's frame is prepared before the plan, so it is this
 //!     frame's. A chunk's listing box, which the trail grows, differs only where the trail bends, which it stirs, so
-//!     the field's kept records stay as the fit's. Before, the fit's own kept maps went stale under a moving trail.
+//!     the field's kept records stay as the fit's. An entity's foliage rooted in the stirred ground grows its sphere
+//!     by as far as the push may carry it (`grass_trail::trail_margin`), in both culls and the main view's, so a
+//!     cascade culled to the view draws a pushed plant wherever its shadow reaches a receiver. Before, the fit's own
+//!     kept maps went stale under a moving trail.
 //!   - **Left out of that claim:** what the fit's kept map holds of a state the plan doesn't track, which a replay
 //!     draws as it is now. A map kept from the frame the wind stops holds its last sway, where a replay after it
-//!     draws the plants at rest, the truth, and they can't sway back without the wind, which draws both again. And an
-//!     entity's foliage pushed past its bounding sphere (grown for the wind, not the trail's push, as the field's
-//!     listing boxes are) may be left out of a cascade culled to the view where the fit's cull draws it. Terrain's
-//!     hold (`TerrainHold`) can't lapse while a fresh map is kept: an edit forgets the kept maps
+//!     draws the plants at rest, the truth, and they can't sway back without the wind, which draws both again.
+//!     Terrain's hold (`TerrainHold`) can't lapse while a fresh map is kept: an edit forgets the kept maps
 //!     (`Renderer::edit_terrain`), and its page margin is metres where a fresh fit stands only while the eye moves
-//!     under a texel.
+//!     under a texel. Spot tiles aren't in it: they cull by their fits, and a kept tile doesn't track the trail (an
+//!     entity's foliage it moves doesn't leave the tile stale, as the wind's sway does).
 //!   - Off for a frame with an inset (its instances read the maps far from the view), with a scale view's cull pose
 //!     (the cascades fit to it while the passes draw from the camera), with a camera off its axis or not in
 //!     perspective, or where receivers classify (S3's bounds read squares past the tent).

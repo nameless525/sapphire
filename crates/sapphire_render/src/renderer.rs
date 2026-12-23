@@ -2780,6 +2780,7 @@ impl Renderer {
             slots: self.scene.slots(),
             meshes: self.meshes.records(),
             margin: |record: &MeshRecord, region: &Sphere| wind_margin(materials, record, wind, region),
+            trail: Some(self.field.trail().stirred()),
             reach: self.outlines.reach(),
             stands,
             views,

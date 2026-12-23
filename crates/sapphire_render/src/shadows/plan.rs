@@ -16,7 +16,7 @@ use super::{
 };
 use crate::bounds::{Sphere, max_stretch};
 use crate::characters::{CharacterTable, GpuReceived, HEAD_PROBE_RADIUS, RECEIVED_CAPSULE};
-use crate::grass_trail::TrailArea;
+use crate::grass_trail::{TrailArea, trail_margin};
 use crate::levels::{self, LevelSettings};
 use crate::mesh_pool::{MeshRecord, MeshStreams};
 use crate::pipelines::SurfaceVariant;
@@ -141,7 +141,8 @@ pub(crate) struct CasterCull<'a> {
     /// Where terrain casts, what a balanced refit's second half (M6 S1f) draws its patches by.
     pub terrain_hold: Option<TerrainHold>,
     /// Where grass's trail moves a plant (M6 S1g, `GrassTrail::stirred`), which moves an entity's foliage rooted there
-    /// as the wind does; `None` for nowhere.
+    /// as the wind does, and grows its sphere as the main view's culling does (`grass_trail::trail_margin`); `None`
+    /// for nowhere.
     pub trail: Option<&'a TrailArea>,
 }
 
@@ -1434,10 +1435,11 @@ impl ShadowPlan {
                             sphere.radius += margin;
                             windy = margin > 0.0;
                             // Grass's trail moves its plant from its root as the wind does (M6 S1g; `foliage.wgsl`'s
-                            // `foliage_trail` reads it there).
-                            let at = glam::Vec2::new(root.center.x, root.center.z);
-                            trailed = record.foliage.is_some()
-                                && cull.trail.is_some_and(|trail| trail.meets(at, at));
+                            // `foliage_trail` reads it there), and carries it past the wind's sphere by as far as the
+                            // main view's culling grows it.
+                            let trail = trail_margin(record, cull.trail, &sphere, root.center);
+                            sphere.radius += trail;
+                            trailed = trail > 0.0;
                             Some(sphere)
                         }
                         // A skinned or morphed instance that isn't a character: its posed bounds
@@ -2945,10 +2947,11 @@ mod tests {
 
     /// M6 S1g: grass's trail moving a casting plant draws the fresh cascades again, as the wind does, under both culls
     /// alike: the field's (`FieldCasters::trailed`) every fresh cascade, an entity's foliage rooted where it moves a
-    /// plant (`CasterCull::trail`) the fresh cascades its fits hold it in; never a cached cascade for it, nor for a mesh
-    /// that isn't foliage. So no frame the trail moves a plant replays a map culled to the view, whose receivers'
-    /// region moves (a reader stepping across behind the eye): both culls draw it from that frame's eye, and a map they
-    /// keep once it has let go holds what it left at rest.
+    /// plant (`CasterCull::trail`) the fresh cascades its fits hold it in; never a cached cascade for its motion, nor
+    /// for a mesh that isn't foliage, only one its sphere, grown by the push's reach, comes into or leaves, as for any
+    /// caster. So no frame the trail moves a plant replays a map culled to the view, whose receivers' region moves (a
+    /// reader stepping across behind the eye): both culls draw it from that frame's eye, and a map they keep once it
+    /// has let go holds what it left at rest.
     #[test]
     fn grass_trail_moving_a_plant_draws_the_fresh_cascades_again_in_both_culls() {
         let view = ShadowSettings { caster_cull: super::super::CasterCulling::View, ..KEPT };
@@ -3000,19 +3003,30 @@ mod tests {
                 update_culled(&mut plan, &settings, &packet, &mut slots, (MAX_CAPSULES, 0.0), cull);
                 slots.settle_drawn();
                 slots.apply(&InstanceDeltas::default());
-                (plan.drawn_mask(), plan.casters[0].fitted() & fresh)
+                (plan.drawn_mask(), plan.casters[0].fitted())
             };
             assert_eq!(frame(None).0, 0b1111, "{:?}: the first frame draws all", settings.caster_cull);
-            assert_eq!(frame(None).0, 0, "kept");
-            let (drawn, holds) = frame(Some(&on_bush));
+            let (drawn, at_rest) = frame(None);
+            assert_eq!(drawn, 0, "kept");
+            // Its sphere grows by the push's reach (`grass_trail::trail_margin`), into a cascade it didn't reach.
+            let (drawn, pushed) = frame(Some(&on_bush));
+            let (holds, reached) = (pushed & fresh, pushed & !at_rest);
             assert_ne!(holds, 0);
+            assert_eq!(pushed & at_rest, at_rest, "it only grows");
+            assert_ne!(reached & !fresh, 0, "{:?}: the push reaches a cached cascade", settings.caster_cull);
             assert_eq!(
-                drawn, holds,
-                "{:?}: the fresh cascades holding the bush, as in the wind",
+                drawn,
+                holds | reached,
+                "{:?}: the fresh cascades holding the bush, as in the wind, and those its push reached",
                 settings.caster_cull
             );
-            assert_eq!(frame(Some(&on_bush)).0, holds, "again while it moves it");
-            assert_eq!(frame(Some(&on_cube)).0, 0, "{:?}: the cube is no plant", settings.caster_cull);
+            assert_eq!(frame(Some(&on_bush)).0, holds, "again while it moves it, and no cached cascade");
+            assert_eq!(
+                frame(Some(&on_cube)).0,
+                reached,
+                "{:?}: the cube is no plant, and the bush stands back out of what its push reached",
+                settings.caster_cull
+            );
             assert_eq!(frame(Some(&beside)).0, 0, "beside the bush's root");
             assert_eq!(frame(None).0, 0, "kept once it lets go");
         }

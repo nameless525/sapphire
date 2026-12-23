@@ -20,7 +20,9 @@
 //!   jitter, and the spheres grow by a share of their size for rounding (the cooked positions'
 //!   quantization, the GPU's transforms), so a triangle that could cover a sample at the edge, or
 //!   a line of the wireframe view, is never left out.
-//! - **Foliage** grows by the frame's wind margin (`foliage::WindPush::margin`), as shadow casters do.
+//! - **Foliage** grows by the frame's wind margin (`foliage::WindPush::margin`), and by how far grass's trail may
+//!   carry it where its root lies in the trail's stirred ground (`grass_trail::trail_margin`, M6 S1g), as shadow
+//!   casters do.
 //! - **Fog cards** that face the camera turn about their instance's origin keeping their scale
 //!   (`fog_card.wgsl`): their sphere is the origin's, of the mesh's farthest reach from it.
 //! - **Outline hulls** reach past their surface by a width in screen pixels, or close up in
@@ -117,6 +119,7 @@ use serde::{Deserialize, Serialize};
 use crate::bounds::{Sphere, max_stretch};
 use crate::characters::CharacterTable;
 use crate::counts::FAR_METERS;
+use crate::grass_trail::{TrailArea, trail_margin};
 use crate::inset::MAX_INSETS;
 use crate::levels::{self, LevelSettings, LevelStats, LevelsMode};
 use crate::mesh_pool::MeshRecord;
@@ -327,7 +330,7 @@ pub(crate) struct CullCandidate {
     pub mesh: crate::MeshHandle,
     /// Its surface draws.
     pub draws: u32,
-    /// Some of its draws are foliage's: it grows by the wind's margin.
+    /// Some of its draws are foliage's: it grows by the wind's margin and the trail's.
     pub foliage: bool,
     /// Some of its draws are fog cards': camera-facing ones turn about its origin.
     pub fog_card: bool,
@@ -683,6 +686,9 @@ pub(crate) struct CullInputs<'a, M> {
     /// How far the wind carries a foliage mesh's vertices past its bounds, given a sphere holding every point its
     /// plant samples the local air at.
     pub margin: M,
+    /// Where grass's trail moves a plant (M6 S1g, `GrassTrail::stirred`): foliage rooted there grows by
+    /// `grass_trail::trail_margin` past its wind's sphere, as the shadow casters' does; `None` for nowhere.
+    pub trail: Option<&'a TrailArea>,
     /// Per instance slot, its hulls' and eyes' reach ([`CharacterReach`]).
     pub reach: &'a [CharacterReach],
     /// Per instance slot, the view it stands in: 0 the main view's, `n` inset `n − 1`'s.
@@ -1218,6 +1224,8 @@ fn verdict<M: Fn(&MeshRecord, &Sphere) -> f32>(
         // Padded by the volumes that may reach the points its plant samples: its bounds and its root (M6 Y1c).
         let root = Sphere { center: transform.w_axis.truncate(), radius: 0.0 };
         sphere.radius += (inputs.margin)(record, &sphere.union(root));
+        // And carried from its root by grass's trail (M6 S1g), by what the shadow casters' grows by.
+        sphere.radius += trail_margin(record, inputs.trail, &sphere, root.center);
     }
     if candidate.fog_card {
         // A facing card's vertices turn about the origin, each as far from it as its scaled

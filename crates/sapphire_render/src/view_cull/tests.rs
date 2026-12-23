@@ -206,7 +206,7 @@ fn scene(meshes: &[MeshRecord], instances: &[MeshInstance]) -> (InstanceSlots, D
 }
 
 /// One frame's culling of `slots`' instances from the main view of `camera`, at `SIZE`, with
-/// `reach` per slot and the wind's `margin`.
+/// `reach` per slot, the wind's `margin` and grass's trail's stirred ground.
 #[expect(clippy::too_many_arguments, reason = "a frame's inputs")]
 fn cull(
     culling: &mut ViewCull,
@@ -215,7 +215,7 @@ fn cull(
     meshes: &[MeshRecord],
     (slots, list): (&InstanceSlots, &DrawList),
     reach: &[CharacterReach],
-    margin: f32,
+    (margin, trail): (f32, Option<&TrailArea>),
     fresh: &[u32],
 ) {
     let characters = CharacterList::default();
@@ -237,6 +237,7 @@ fn cull(
         slots,
         meshes,
         margin: |_: &MeshRecord, _: &Sphere| margin,
+        trail,
         reach,
         stands: &[],
         views,
@@ -244,6 +245,34 @@ fn cull(
         cut: false,
     };
     culling.record(&inputs);
+}
+
+/// M6 S1g: grass's trail grows a foliage mesh's sphere by `trail_travel` of the height of its top over its root where
+/// the stirred ground holds the root (an edge counts), by nothing beside it, with no trail, or for a mesh that isn't
+/// foliage; a sphere whose top is under its root (nothing the trail moves) grows by nothing, and a tall one by no
+/// more than the push's peak.
+#[test]
+fn grass_trail_grows_a_foliage_sphere_by_its_travel_where_its_root_is_stirred() {
+    use crate::grass_trail::{TRAIL_PEAK, trail_travel};
+    let (bush, cube) = (record(true, false), record(false, false));
+    let root = Vec3::new(4.0, 1.0, -6.0);
+    // A bush 0.9 m tall, under the push's peak.
+    let sphere = Sphere { center: root + Vec3::new(0.3, 0.375, 0.0), radius: 0.525 };
+    let stirred = TrailArea::of(&[[3.0, -6.5, 4.0, -5.5]]);
+    let beside = TrailArea::of(&[[4.1, -6.5, 5.0, -5.5]]);
+    let grown = trail_margin(&bush, Some(&stirred), &sphere, root);
+    assert!((grown - trail_travel(0.9)).abs() < 1e-5, "{grown}");
+    assert!(
+        grown > 0.9 * 0.8 && grown < trail_travel(TRAIL_PEAK),
+        "{grown}: at least what lying down takes off"
+    );
+    assert_eq!(trail_margin(&bush, Some(&beside), &sphere, root), 0.0);
+    assert_eq!(trail_margin(&bush, None, &sphere, root), 0.0);
+    assert_eq!(trail_margin(&cube, Some(&stirred), &sphere, root), 0.0);
+    let buried = Sphere { center: root - Vec3::Y * 2.0, radius: 1.0 };
+    assert_eq!(trail_margin(&bush, Some(&stirred), &buried, root), 0.0);
+    let tree = Sphere { center: root + Vec3::Y * 8.0, radius: 8.0 };
+    assert_eq!(trail_margin(&bush, Some(&stirred), &tree, root), trail_travel(TRAIL_PEAK));
 }
 
 fn verdicts(culling: &ViewCull, count: u32) -> Vec<Verdict> {
@@ -284,22 +313,36 @@ fn every_kind_of_instance_is_tested_by_its_bounds() {
     // deformed instance and the character behind cull by their (cooked) bounds now; the
     // projective transform isn't tested.
     let calm = [Drawn, Frustum, Frustum, Frustum, Frustum, Frustum, Drawn, Drawn, Frustum, Frustum];
-    cull(&mut culling, on, &camera(), &meshes, (&slots, &list), &[], 0.0, &[]);
+    cull(&mut culling, on, &camera(), &meshes, (&slots, &list), &[], (0.0, None), &[]);
     assert_eq!(verdicts(&culling, 10), calm);
     assert_eq!((culling.stats().tested, culling.stats().culled), (9, 7));
-    cull(&mut culling, on, &camera(), &meshes, (&slots, &list), &[], 2.0, &[]);
+    cull(&mut culling, on, &camera(), &meshes, (&slots, &list), &[], (2.0, None), &[]);
     assert_eq!(verdicts(&culling, 10)[3], Drawn, "the wind carries the foliage into view");
+    // Grass's trail stirring the ground the foliage beside the view stands on carries it in as well (M6 S1g), by the
+    // shadow casters' growth; the trail beside its root, or under the environment mesh behind the eye, carries
+    // nothing.
+    let root = right.w_axis.truncate();
+    let under = TrailArea::of(&[[root.x - 0.1, root.z - 0.1, root.x + 0.1, root.z + 0.1]]);
+    let beside = TrailArea::of(&[[root.x + 0.5, root.z - 0.1, root.x + 1.0, root.z + 0.1]]);
+    let behind = Vec3::Z * 10.0;
+    let behind_area = TrailArea::of(&[[behind.x - 0.1, behind.z - 0.1, behind.x + 0.1, behind.z + 0.1]]);
+    cull(&mut culling, on, &camera(), &meshes, (&slots, &list), &[], (0.0, Some(&under)), &[]);
+    assert_eq!(verdicts(&culling, 10)[3], Drawn, "the trail carries the foliage into view");
+    cull(&mut culling, on, &camera(), &meshes, (&slots, &list), &[], (0.0, Some(&beside)), &[]);
+    assert_eq!(verdicts(&culling, 10), calm, "a trail beside its root");
+    cull(&mut culling, on, &camera(), &meshes, (&slots, &list), &[], (0.0, Some(&behind_area)), &[]);
+    assert_eq!(verdicts(&culling, 10), calm, "a trail under meshes that aren't foliage");
     // A hull that reaches a meter, or 300 pixels at 1080 rows (100 here), brings the character
     // back.
     let mut reach = vec![CharacterReach::default(); 10];
     reach[8] = CharacterReach { hulled: true, meters: 1.0, ..CharacterReach::default() };
-    cull(&mut culling, on, &camera(), &meshes, (&slots, &list), &reach, 0.0, &[]);
+    cull(&mut culling, on, &camera(), &meshes, (&slots, &list), &reach, (0.0, None), &[]);
     assert_eq!(verdicts(&culling, 10)[8], Drawn, "a hull's meters");
     reach[8] = CharacterReach { hulled: true, pixels: 300.0, ..CharacterReach::default() };
-    cull(&mut culling, on, &camera(), &meshes, (&slots, &list), &reach, 0.0, &[]);
+    cull(&mut culling, on, &camera(), &meshes, (&slots, &list), &reach, (0.0, None), &[]);
     assert_eq!(verdicts(&culling, 10)[8], Drawn, "a hull's pixels");
     reach[8] = CharacterReach { drift: 1.0, ..CharacterReach::default() };
-    cull(&mut culling, on, &camera(), &meshes, (&slots, &list), &reach, 0.0, &[]);
+    cull(&mut culling, on, &camera(), &meshes, (&slots, &list), &reach, (0.0, None), &[]);
     assert_eq!(verdicts(&culling, 10)[8], Drawn, "an eye's drift");
     // Off: nothing culled, nothing counted.
     cull(
@@ -309,7 +352,7 @@ fn every_kind_of_instance_is_tested_by_its_bounds() {
         &meshes,
         (&slots, &list),
         &[],
-        0.0,
+        (0.0, None),
         &[],
     );
     assert!(verdicts(&culling, 10).iter().all(|&verdict| verdict == Drawn));
@@ -350,7 +393,7 @@ fn each_instance_is_banded_by_its_nearest_point_from_the_camera() {
             &meshes,
             (&slots, &list),
             &[],
-            0.0,
+            (0.0, None),
             &[],
         );
         let bands: Vec<u8> = (0..8).map(|slot| culling.levels().band(slot)).collect();
@@ -365,7 +408,7 @@ fn each_instance_is_banded_by_its_nearest_point_from_the_camera() {
         &meshes,
         (&slots, &list),
         &[],
-        0.0,
+        (0.0, None),
         &[],
     );
     assert_eq!(culling.levels().band(5), 0);
@@ -407,7 +450,7 @@ fn a_cells_instances_take_the_least_band_among_them() {
         &meshes,
         (&slots, &list),
         &[],
-        0.0,
+        (0.0, None),
         &[],
     );
     let bands: Vec<u8> = (0..7).map(|slot| culling.levels().band(slot)).collect();
@@ -425,7 +468,7 @@ fn a_cells_instances_take_the_least_band_among_them() {
         &meshes,
         (&slots, &list),
         &[],
-        0.0,
+        (0.0, None),
         &[],
     );
     assert_eq!(culling.levels().cell_band(2), 3);
@@ -449,7 +492,7 @@ fn a_facing_fog_card_is_held_by_its_turn_about_its_origin() {
         &meshes,
         (&slots, &list),
         &[],
-        0.0,
+        (0.0, None),
         &[],
     );
     assert_eq!(verdicts(&culling, 1), [Verdict::Drawn], "the turned quad can reach back into view");
@@ -474,7 +517,7 @@ fn changes_over_120_frames(
             &meshes,
             (&slots, &list),
             &[],
-            0.0,
+            (0.0, None),
             fresh,
         );
         let verdict = verdicts(&culling, 1)[0];
@@ -586,6 +629,7 @@ fn a_warm_frame_culls_without_allocating() {
         slots: &slots,
         meshes: &meshes,
         margin: |_: &MeshRecord, _: &Sphere| 0.0,
+        trail: None,
         reach: &reach,
         stands: &[],
         views,
@@ -711,6 +755,7 @@ fn levels_over(
             slots: &slots,
             meshes: &meshes,
             margin: |_: &MeshRecord, _: &Sphere| 0.0,
+            trail: None,
             reach: &[],
             stands: &[],
             views,
@@ -834,6 +879,7 @@ fn character_levels(
             slots: &slots,
             meshes: &meshes,
             margin: |_: &MeshRecord, _: &Sphere| 0.0,
+            trail: None,
             reach: &[],
             stands: &[],
             views,
@@ -930,7 +976,7 @@ fn a_far_cell_swaps_to_its_proxy_and_back_past_a_margin() {
             &meshes,
             (&slots, &list),
             &[],
-            0.0,
+            (0.0, None),
             &[],
         );
         verdicts(culling, 4)

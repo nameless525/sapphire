@@ -92,6 +92,8 @@ use sapphire_rhi::wgpu;
 use serde::{Deserialize, Serialize};
 
 use crate::CharacterBody;
+use crate::bounds::Sphere;
+use crate::mesh_pool::MeshRecord;
 use crate::snow_press::{PressInputs, SnowPress, SnowPressStats};
 
 /// The foliage shader's constant: 0 off, 1 the buffer, 2 the nearest bodies alone ([`TrailRead`]).
@@ -154,6 +156,35 @@ pub(crate) const TRAIL_PEAK: f32 = 1.27;
 pub(crate) fn trail_shift(height: f32) -> f32 {
     let bend = std::f32::consts::SQRT_2 * f32::from(REST_BEND) / TRAIL_BEND_UNITS;
     (bend * TRAIL_LEAN + TRAIL_LIE) * height.clamp(0.0, TRAIL_PEAK)
+}
+
+/// The farthest a frame's trail moves a plant's vertex at all, in metres, the vertex at most `height` metres over its
+/// root (M6 S1g, a cull sphere's growth): across the ground by at most [`trail_shift`], and down by what lying down
+/// takes off its height (at most [`TRAIL_LIE`] of [`TRAIL_PEAK`]) and by the droop, which is never more than what it
+/// moves across. A flatten or a cut with no bend only lowers it, which is why the trail's whole stirred ground grows
+/// a sphere, not the bent ground alone.
+pub(crate) fn trail_travel(height: f32) -> f32 {
+    let across = trail_shift(height);
+    let down = across + TRAIL_LIE * height.clamp(0.0, TRAIL_PEAK);
+    (across * across + down * down).sqrt()
+}
+
+/// How far grass's trail may carry an entity's foliage mesh `record` rooted at `root` past `sphere`, a sphere holding
+/// every point of its plant after the wind (M6 S1g): [`trail_travel`] of the height of the sphere's top over the root
+/// where `stirred` (the frame's [`GrassTrail::stirred`]) holds the root, 0 elsewhere and for every other mesh. The
+/// main view's culling and the shadow casters' grow its sphere by it, as the field's listing boxes grow by
+/// [`trail_shift`], so neither can leave out a plant the other draws.
+pub(crate) fn trail_margin(
+    record: &MeshRecord,
+    stirred: Option<&TrailArea>,
+    sphere: &Sphere,
+    root: Vec3,
+) -> f32 {
+    let at = Vec2::new(root.x, root.z);
+    if record.foliage.is_none() || !stirred.is_some_and(|area| area.meets(at, at)) {
+        return 0.0;
+    }
+    trail_travel(sphere.center.y + sphere.radius - root.y)
 }
 
 /// Where a frame's trail can push a plant (M6 W28e, the field's listing boxes): rectangles of ground (x and z, least
@@ -1613,7 +1644,8 @@ mod tests {
 
     /// M6 W28e: the trail moves a vertex across the ground no farther than [`trail_shift`] of its height over its
     /// root, never up and never below the lower of it and its root, over random pushes as the buffer and the bodies
-    /// give them; and a vertex's height times its share of a push never passes [`TRAIL_PEAK`].
+    /// give them; and a vertex's height times its share of a push never passes [`TRAIL_PEAK`]. M6 S1g: nor moves it
+    /// farther at all than [`trail_travel`] of its height, which a cull sphere grows by.
     #[test]
     fn the_trail_moves_a_vertex_within_its_shift() {
         let peak = (0..=6000).map(|step| step as f32 * 0.001).map(|h| h * (1.0 - smoothstep(1.2, 2.2, h)));
@@ -1626,7 +1658,7 @@ mod tests {
             seed ^= seed << 17;
             (seed >> 40) as f32 / (1u64 << 24) as f32
         };
-        let mut moved_some = 0;
+        let (mut moved_some, mut farthest) = (0, 0.0f32);
         for _ in 0..200_000 {
             let root = Vec3::new(unit() * 40.0 - 20.0, unit() * 4.0 - 2.0, unit() * 40.0 - 20.0);
             let height = unit() * 6.0 - 1.0;
@@ -1655,9 +1687,14 @@ mod tests {
             let bound = trail_shift(height.max(0.0)) * 1.0001 + 1e-5;
             assert!(across <= bound, "{across} past {bound}: {world} over {root}, {push}, {weight}");
             assert!(to.y <= world.y && to.y >= world.y.min(root.y), "{to} from {world} over {root}");
+            let (moved_by, travel) = ((to - world).length(), trail_travel(height.max(0.0)) * 1.0001 + 1e-5);
+            assert!(moved_by <= travel, "{moved_by} past {travel}: {world} over {root}, {push}, {weight}");
+            farthest = farthest.max(moved_by / travel);
             moved_some += usize::from(across > 0.1);
         }
         assert!(moved_some > 10_000, "{moved_some}");
+        // Not so loose a bound that it grows spheres for nothing: some vertex moves most of it.
+        assert!(farthest > 0.6, "{farthest}");
     }
 
     /// `trail_blast` on the CPU.

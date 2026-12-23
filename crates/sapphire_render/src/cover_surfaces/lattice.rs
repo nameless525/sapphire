@@ -320,7 +320,11 @@ mod tests {
     /// The window's read and the hash, bit for bit, on a GPU (M6 V5e): a window walked through steps that wrap its
     /// slots both ways, read after 2,048 words standing for a press, at points across it, past each of its edges and on
     /// its cells' lines; the same with no window (the hash everywhere); and, with every slot's values poisoned, a read
-    /// that differs inside the window and nowhere past it, so the comparison reaches the window's slots.
+    /// that differs inside the window and nowhere past it, so the comparison reaches the window's slots. The window's
+    /// read reads the same bits with the window as without it, and as past it, on every device: what it loads is what
+    /// it would hash. Against the hash's own read it is bit for bit on Metal and WARP; lavapipe may compile the two
+    /// functions' arithmetic a unit in the last place apart, as it does Y4c's deck, so there within 1e-6, and the test
+    /// says how many parted.
     #[test]
     #[ignore = "needs a GPU"]
     fn the_include_s_window_reads_the_hash_bit_for_bit() {
@@ -355,15 +359,26 @@ mod tests {
         }
         let expression =
             "vec4<f32>(cover_window_level(input.xy), cover_level(input.xy), held(input.xy), 0.0)";
+        let (wgsl, bytes) = program([0; 4], ahead, window.words());
+        let evaluator = crate::shaders::GpuEvaluator::new(&wgsl, Some(bytes.len()), expression, inputs.len());
         let evaluate = |lattice: [i32; 4], words: &[u32]| {
-            let (wgsl, bytes) = program(lattice, ahead, words);
-            crate::shaders::evaluate_on_gpu(&wgsl, Some(&bytes), expression, &inputs)
+            let (again, bytes) = program(lattice, ahead, words);
+            assert_eq!(again, wgsl, "one program, whatever its buffer holds");
+            evaluator.evaluate(Some(&bytes), &inputs)
+        };
+        let lavapipe = evaluator.is_lavapipe();
+        let alike =
+            |a: f32, b: f32| if lavapipe { (a - b).abs() <= 1e-6 } else { a.to_bits() == b.to_bits() };
+        let mut parted = 0;
+        let mut apart = |result: &[f32; 4], input: &[f32; 4], what: &str| {
+            assert!(alike(result[0], result[1]), "{what}, at {input:?}: {result:?}");
+            parted += usize::from(result[0] != result[1]);
         };
         let header = window.header(ahead as u32);
         let results = evaluate(header, window.words());
         let mut held = 0;
         for (input, result) in inputs.iter().zip(&results) {
-            assert_eq!(result[0].to_bits(), result[1].to_bits(), "at {input:?}: {result:?}");
+            apart(result, input, "the window against the hash");
             held += u32::from(result[2] > 0.0);
         }
         assert!(
@@ -372,22 +387,35 @@ mod tests {
             inputs.len()
         );
         // No window: the header's side 0 reads every cell as past it.
-        for (input, result) in inputs.iter().zip(&evaluate([0; 4], window.words())) {
-            assert_eq!(result[0].to_bits(), result[1].to_bits(), "no window, at {input:?}");
+        for ((input, result), windowed) in inputs.iter().zip(&evaluate([0; 4], window.words())).zip(&results)
+        {
+            assert_eq!(
+                result[0].to_bits(),
+                windowed[0].to_bits(),
+                "no window, at {input:?}: as the window reads"
+            );
+            apart(result, input, "no window");
             assert_eq!(result[2], 0.0);
         }
         // Every slot's values a half: inside the window the read is what the slots hold, past it the hash.
         let poisoned = vec![0.5f32.to_bits(); WINDOW_WORDS];
         let mut differ = 0;
-        for (input, result) in inputs.iter().zip(&evaluate(header, &poisoned)) {
+        for ((input, result), windowed) in inputs.iter().zip(&evaluate(header, &poisoned)).zip(&results) {
             if result[2] > 0.0 {
                 assert!((result[0] - 0.5).abs() < 1e-6, "at {input:?}: {}", result[0]);
                 differ += u32::from(result[0] != result[1]);
             } else {
-                assert_eq!(result[0].to_bits(), result[1].to_bits(), "past the window, at {input:?}");
+                assert_eq!(result[0].to_bits(), windowed[0].to_bits(), "past the window, at {input:?}");
+                apart(result, input, "past a poisoned window");
             }
         }
         assert!(differ > held * 9 / 10, "{differ} of {held} read from the slots");
+        if lavapipe {
+            // Straight to stderr, which the test harness doesn't capture: CI's lavapipe job shows the count.
+            let report =
+                format!("{parted} reads of the window part from the hash's on lavapipe, each within 1e-6\n");
+            std::io::Write::write_all(&mut std::io::stderr(), report.as_bytes()).expect("stderr");
+        }
     }
 
     #[test]

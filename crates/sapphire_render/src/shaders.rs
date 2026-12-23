@@ -1367,9 +1367,9 @@ fn cs_evaluate(@builtin(global_invocation_id) id: vec3<u32>) {{
         Self { gpu, pipeline, input_buffer, result_buffer, read_buffer, bind_group, uniforms }
     }
 
-    /// lavapipe, the software Vulkan rasterizer CI runs, whose LLVM rounds a path that loads a value apart from one
-    /// that computes it in place by a unit in the last place here and there (M6 Y4c), where Metal and WARP hold them
-    /// bit for bit: a rewrite's twin test holds lavapipe to a bound and every other device to exactness.
+    /// lavapipe, the software Vulkan rasterizer CI runs, whose compiler rounds a path that loads a value apart from
+    /// one that computes it in place by a unit in the last place (M6 Y4c), where Metal and WARP hold them bit for
+    /// bit: a rewrite's twin test holds lavapipe to a bound and every other device to exactness.
     pub(crate) fn is_lavapipe(&self) -> bool {
         let info = self.gpu.adapter().get_info();
         info.backend == wgpu::Backend::Vulkan && info.device_type == wgpu::DeviceType::Cpu

@@ -262,7 +262,8 @@ fn pixels_apart(a: &Frame, b: &Frame) -> usize {
 /// step (the step's cells kept), as it holds, through a zone that may not cover (no window) and a zone that may (the
 /// window whole again), and bare and in full snow with the window held, on a tier whose window follows a press's
 /// texels in the buffer and on Mobile-Low, where it is alone; and the level shows: the half share lies on some of the
-/// floor and leaves some bare.
+/// floor and leaves some bare. To the byte on Metal and WARP; on lavapipe, which may compile the window's read and the
+/// hash's a unit in the last place apart as it does Y4c's deck (`is_lavapipe`), within a code, said on stderr.
 #[test]
 #[ignore = "needs a GPU"]
 fn the_patches_read_from_the_window_draw_as_the_hash_draws_them() {
@@ -289,10 +290,10 @@ fn the_patches_read_from_the_window_draw_as_the_hash_draws_them() {
             let back = harness.settle(patchy, 1);
             let full = harness.settle(SNOW, 2);
             let bare = harness.settle(Weather::DRY, 1);
-            [first, stepped, still, away, back, full, bare]
+            (crate::is_lavapipe(&harness.gpu), [first, stepped, still, away, back, full, bare])
         };
-        let window = frames(CoverLattice::Window);
-        let hashed = frames(CoverLattice::Hash);
+        let (lavapipe, window) = frames(CoverLattice::Window);
+        let (_, hashed) = frames(CoverLattice::Hash);
         let cells = |frame: &Frame| {
             let press = frame.stats.grass_trail.press;
             (press.lattice_cells, press.lattice_bytes)
@@ -309,7 +310,16 @@ fn the_patches_read_from_the_window_draw_as_the_hash_draws_them() {
         assert_eq!(cells(&window[4]), whole, "{name}: a zone that may cover fills it whole");
         assert!(hashed.iter().all(|frame| cells(frame) == (0, 0)), "{name}: hashing holds none");
         for (index, (window, hashed)) in window.iter().zip(&hashed).enumerate() {
-            assert_eq!(window.differs_from(hashed), 0, "{name}, frame {index}: the window draws as the hash");
+            let worst = window.differs_from(hashed);
+            if lavapipe {
+                // Straight to stderr, which the test harness doesn't capture: CI's lavapipe job shows it passing too.
+                let report =
+                    format!("{name}, frame {index}: the window parts from the hash by {worst} codes\n");
+                std::io::Write::write_all(&mut std::io::stderr(), report.as_bytes()).expect("stderr");
+                assert!(worst <= 1, "{name}, frame {index}: the window parts from the hash by {worst} codes");
+            } else {
+                assert_eq!(worst, 0, "{name}, frame {index}: the window draws as the hash");
+            }
         }
         let (snowed, bared) = (pixels_apart(&window[2], &window[5]), pixels_apart(&window[2], &window[6]));
         let floor = window[6].pixels.len() / 50;

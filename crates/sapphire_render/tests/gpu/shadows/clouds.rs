@@ -304,7 +304,7 @@ fn the_deck_read_from_its_table_draws_the_hashed_decks_frame_byte_for_byte() {
                 frame
             })
             .collect::<Vec<_>>();
-        (is_lavapipe(&harness.gpu), frames)
+        (crate::is_lavapipe(&harness.gpu), frames)
     };
     let ((lavapipe, hashed), (_, table)) = (open(DeckShadow::Hashed), open(DeckShadow::Table));
     hashed[0].dump("clouds-table-hashed");

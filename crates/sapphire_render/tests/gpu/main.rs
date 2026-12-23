@@ -62,6 +62,16 @@ mod water;
 mod wet;
 mod wind;
 
+/// lavapipe, the software Vulkan rasterizer CI runs. Its compiler rounds a path that loads a value apart from one
+/// that computes the same value in place, by a unit in the last place (M6 Y4c, line 77's CI run 51119003853), where
+/// Metal and WARP hold the two bit for bit; so a rewrite's twin test (Y4c's deck, V5e's patches) holds lavapipe to a
+/// bound, says what it read, and holds every other device to exactness.
+fn is_lavapipe(gpu: &sapphire_rhi::GpuContext) -> bool {
+    let info = gpu.adapter().get_info();
+    info.backend == sapphire_rhi::wgpu::Backend::Vulkan
+        && info.device_type == sapphire_rhi::wgpu::DeviceType::Cpu
+}
+
 /// The temporal upscaler the temporal AA tests run under (M6 W17a): TAAU unless `SAPPHIRE_TEMPORAL_UPSCALER`
 /// names another (`taau` or `metal-fx`), so `temporal::` and `outline::` run again under MetalFX with
 /// `SAPPHIRE_TEMPORAL_UPSCALER=metal-fx`. A device without MetalFX's temporal scaler runs TAAU whatever is asked

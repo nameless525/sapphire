@@ -93,10 +93,11 @@
 //!   its fit or something in it changed, the same depth as drawing it; `held` holds a cached
 //!   cascade's fit too until the view has moved a 64th of its width. `turns` draws each on its turn
 //!   whatever it holds, as before, for the bench's before and the golden scenes from before that move.
-//! - `--shadow-refit whole|split`: how a held cascade takes a new fit (M6 S1b, `ShadowSettings::refit`), as
-//!   the tier says by default (`split` on both desktop tiers). `whole` draws its map again on the frame it
-//!   takes the fit, as before; `split` draws it over two frames into a second map while receivers read the
-//!   old one. The `cascade-refit` probe's arms.
+//! - `--shadow-refit whole|split|balanced`: how a held cascade takes a new fit (M6 S1b, `ShadowSettings::refit`),
+//!   as the tier says by default (`balanced` on Desktop-High since M6 S1f's probes, line 78; `whole` on the other
+//!   tiers). `whole` draws its map again on the frame it takes the fit, as before; `split` draws it over two frames
+//!   into a second map while receivers read the old one; `balanced` splits the foliage field's and terrain's casters
+//!   between the halves too. The `cascade-refit` and `cascade-refit-balanced` probes' arms.
 //! - `--deck-shadow hashed|baked|table`: how the receivers read the storm deck's body under its shadow (M6 Y4b,
 //!   `ShadowSettings::deck`), as the tier says by default (`table` on every tier that casts it, since M6 Y4c):
 //!   `hashed` hashes its eight lattice points a pixel, `table` reads their values from a table in the shadow uniforms

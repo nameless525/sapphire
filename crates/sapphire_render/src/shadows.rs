@@ -92,7 +92,8 @@
 //!   golden scenes from before it that move (the sandbox's `--shadow-cache`). An instance the packet
 //!   names as casting into the fresh cascades alone (M6 H5, [`CasterReach::Fresh`](crate::CasterReach::Fresh), a floater riding
 //!   the waves) is none of a cached cascade's casters, so its motion never draws a cached one again.
-//! - **Refits over two frames** (M6 S1b, [`ShadowSettings::refit`], [`CascadeRefit`]; `Split` on both desktop tiers).
+//! - **Refits over two frames** (M6 S1b, [`ShadowSettings::refit`], [`CascadeRefit`]; split on Desktop-High, its halves
+//!   balanced since line 78, below; whole on the other tiers).
 //!   Held, a cached cascade that takes the view's place on its turn draws its whole map again on that frame, the frames
 //!   where a walk's shadows cost most. Split, it draws it on two of its turns: the first draws the casters of its first
 //!   meshes, half its triangles at their levels (the mesh crossing the line split, so the halves draw about the draws a
@@ -111,8 +112,9 @@
 //!   the view jumped a quarter radius from draw whole (the jump at once); a lost frame that drew its first half forgets
 //!   the refit, and one between its halves keeps it, since the refit map holds what it held. A still view never refits,
 //!   so a still picture is drawn as before. [`ShadowStats::refit_halves`] and [`ShadowStats::refits_split`] count them.
-//! - **Balanced halves** (M6 S1f, [`CascadeRefit::Balanced`]; an arm, no tier's yet). Split, the second half draws the
-//!   rest of the instances and all of the foliage field and terrain, so on a nature frame it is about the whole map.
+//! - **Balanced halves** (M6 S1f, [`CascadeRefit::Balanced`]; Desktop-High's since its timed probes, line 78). Split,
+//!   the second half draws the rest of the instances and all of the foliage field and terrain, so on a nature frame it
+//!   is about the whole map.
 //!   Balanced, those split too, each by half its triangles: the first half lists the field's casting chunks for the new
 //!   fit and draws those first in its order (a chunk whole in one half; the chunks the grass trail can push, rooted
 //!   within a cell of its square, all in the first, whose frame's trail they read), terrain its patches' quarters
@@ -613,13 +615,14 @@ pub enum CascadeRefit {
     Whole,
     /// Drawn over two frames into the refit map, a second map of the cascades' size, while receivers
     /// read the old fit and its map; the second frame copies it into the cascade and receivers take the
-    /// new fit with it. It costs that map: `resolution`² of 4-byte depth.
+    /// new fit with it. It costs that map: `resolution`² of 4-byte depth. Desktop-High's until line 78,
+    /// the arm `Balanced` is priced against.
     Split,
     /// As `Split`, the halves balanced (M6 S1f; the module docs' "Balanced halves"): the foliage field's casting
     /// chunks and terrain's cast patches split by half their triangles as the instances are, the second half's
     /// drawn as the first half's frame had them (its wind, its patches' levels), so the map is still a whole
     /// draw's, texel for texel, at the first half's frame, but for instances that sway. The same map, and a few
-    /// hundred bytes more.
+    /// hundred bytes more. Desktop-High's since its timed probes (line 78).
     Balanced,
 }
 

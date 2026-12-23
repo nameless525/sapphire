@@ -5083,8 +5083,9 @@
                     (row: "precipitation pipelines", arm: Some("fused"), least: 2),
                 ],
             ),
-            // S1b: a held cascade's refit drawn over two frames into the refit map (`split`, the desktops'), against
-            // its whole map drawn on the frame it takes the fit (`whole`, as before), on the units whose shadows set
+            // S1b: a held cascade's refit drawn over two frames into the refit map (`split`, Desktop-High's until S1f's
+            // `balanced` took it at line 78; Desktop-Low's until line 76), against its whole map drawn on the frame it
+            // takes the fit (`whole`, as before), on the units whose shadows set
             // Desktop-High's p95 (survey of 12-20: `gpu shadows` p95 1.05, 1.14 and 1.73 ms against p50 0.34, 0.34
             // and 1.03, cascades 2 and 3 drawing nothing at p50 and 23 and 38 at p95): `nature-walk` by its exact
             // arguments here, the batch's `nature-rain` storm arm in `cascade-refit-storm` and `nature-forest`'s walk
@@ -5157,9 +5158,10 @@
                 settles: ["S1b"],
                 seen: [(row: "cascade refit halves", arm: Some("split"), least: 1, at: Worst)],
             ),
-            // S1f: S1b's refit halves balanced (`balanced`), against split (`split`, Desktop-High's) and drawn whole
-            // (`whole`), on S1b's three units, Desktop-High alone (the only tier that splits). Split, the second half
-            // draws the rest of the instances and all of the foliage field and terrain, so it is about the whole map;
+            // S1f: S1b's refit halves balanced (`balanced`, Desktop-High's since this probe's two valid rounds at line
+            // 78), against split (`split`, Desktop-High's before) and drawn whole (`whole`), on S1b's three units,
+            // Desktop-High alone (the only tier that splits). Split, the second half draws the rest of the instances
+            // and all of the foliage field and terrain, so it is about the whole map;
             // balanced, those split by their own halves too. `refit first half triangles` and `refit second half
             // triangles` say how the halves divide (balanced, within 60/40 on the counted walks), and the done when
             // reads `gpu frame` and `gpu shadows` at p95, `balanced` less `split` (S1b's note on Metal's timestamps

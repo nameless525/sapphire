@@ -23,8 +23,9 @@
 //! compute dispatch of its own (`snow_press.wgsl`; its texels never match the trail's, 512 against 256) takes each
 //! word of the buffer in place, since a texel's next value reads only its own last one, so nothing is copied. It
 //! starts the texels the move brought in at rest, fills the rest back by the frame's whole units of snowfall, and
-//! keeps each body's press where it presses deeper than what's there. It takes only the words of its rectangle
-//! ([`refill_rect`], M6 V8d), every one that can change.
+//! keeps each body's press where it presses deeper than what's there. It takes every word of the square on every
+//! tier, or under the rectangle's arm only the words of its rectangle ([`refill_rect`], M6 V8d), every one that can
+//! change.
 //!
 //! - **Bodies:** the trail's, the same frame's (`TrailUniforms::bodies`, nearest the eye first, at most
 //!   [`MAX_TRAIL_BODIES`], each with its speed read from last frame's place): a body in the air presses nothing,
@@ -51,7 +52,9 @@
 //! frame's, which hold what its bodies press. The rectangle is the cells both cover, a whole side where they span
 //! one, laid on the square's texels with its wrap (so it is up to four rectangles of the square, one dispatch), and
 //! every texel it leaves out would have been written with the value it holds. A frame that starts the press over
-//! takes the whole square, as does [`PressRefill::Whole`], the frame before V8d (its arm, `--press-refill whole`).
+//! takes the whole square, as does [`PressRefill::Whole`], the frame before V8d. The rectangle is the arm
+//! (`--press-refill rect`): its timed probes saved nothing beyond the spread on two valid rounds, so its kill line
+//! (line 78) put every press tier back on the whole square.
 //!
 //! # Lost frames
 //!
@@ -130,9 +133,10 @@ pub struct SnowPressSettings {
 }
 
 impl Default for SnowPressSettings {
-    /// The desktops': 512 texels, trenches with 4 reads of relief, and the refill over its rectangle.
+    /// The desktops': 512 texels, trenches with 4 reads of relief, and the refill over the whole square (the
+    /// rectangle's kill line, line 78).
     fn default() -> Self {
-        Self { texels: 512, relief: 4, refill: PressRefill::Rect }
+        Self { texels: 512, relief: 4, refill: PressRefill::Whole }
     }
 }
 
@@ -142,17 +146,18 @@ impl Default for SnowPressSettings {
 #[type_path = "sapphire::render"]
 pub enum PressRefill {
     /// The texels that can change ([`refill_rect`]): those the buffer holds pressed and those the frame's bodies
-    /// press, and the whole square on a frame that starts it over.
-    #[default]
+    /// press, and the whole square on a frame that starts it over. The sandbox's `--press-refill rect`, an arm: no
+    /// tier's since its kill line (line 78).
     Rect,
-    /// Every texel of the square on every frame that refills it, as before V8d: the sandbox's `--press-refill
-    /// whole`, the arm that times the rectangle.
+    /// Every texel of the square on every frame that refills it, as before V8d: every press tier's again since the
+    /// rectangle's kill line (line 78), and the sandbox's `--press-refill whole`.
+    #[default]
     Whole,
 }
 
 impl SnowPressSettings {
     /// No press: the sandbox's `--snow-press off`, and Mobile-Low.
-    pub const OFF: Self = Self { texels: 0, relief: 0, refill: PressRefill::Rect };
+    pub const OFF: Self = Self { texels: 0, relief: 0, refill: PressRefill::Whole };
 
     /// Checks every knob is in its range, returning the field and what is wrong.
     pub fn validate(&self) -> Result<(), (&'static str, &'static str)> {
@@ -729,8 +734,8 @@ impl SnowPress {
         self.draws
     }
 
-    /// The press's part of the trail's pass: its refill over its rectangle (M6 V8d), in place in the trenches'
-    /// buffer.
+    /// The press's part of the trail's pass: its refill over the words [`PressUniforms::rect`] holds (the whole
+    /// square, or its rectangle under [`PressRefill::Rect`], M6 V8d), in place in the trenches' buffer.
     pub(crate) fn record(
         &self,
         encoder: &mut wgpu::CommandEncoder,

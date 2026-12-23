@@ -3591,10 +3591,11 @@
             // bodies`, `snow press bytes` and `snow trenches in view`. Its subject drew where
             // the `on` arm's press wrote texels and `snow trenches in view` (square metres of ground holding a trench in
             // the main view) reaches at least 1 at the p50, on both tiers (counted at V8b: p50 3, p95 4 on each; `off`
-            // holds none), its `seen`. Since V8d the press refills only its rectangle, so `on` writes what's pressed
-            // and the bodies' footprints, not the square: counted at V8d, `snow press texels` p50 38,170 on
-            // Desktop-High and 10,150 on Mobile-High (262,144 and 65,536 before), so its least is 8,000 on
-            // Mobile-High and stays 32,000 on Desktop-High.
+            // holds none), its `seen`. From V8d to line 78 the press refilled only its rectangle, so `on` wrote what's
+            // pressed and the bodies' footprints, not the square: counted at V8d, `snow press texels` p50 38,170 on
+            // Desktop-High and 10,150 on Mobile-High (262,144 and 65,536 whole), so its least is 8,000 on Mobile-High
+            // and 32,000 on Desktop-High. Since the rectangle's kill line (line 78) the tiers refill the whole square
+            // again, which those leasts hold too.
             (
                 name: "snow-press",
                 about: "the nature walk's first half in the snow, bodies pressing it or not",
@@ -4131,9 +4132,11 @@
             // V5d's kill line: no saving beyond the spread on `gpu frame` p95 on two rounds on Desktop-High, in either
             // probe, and the loads go back to being the default.
             // V8d: `day-snowy-night`'s `snow-one-whole` is `snow-one` with the press refilled over the whole square as
-            // before V8d (`--press-refill whole`; `snow-one` refills its rectangle, every press tier's default since
-            // V8d, the same press bit for bit): `snow-one − snow-one-whole` is V8d's share of the line. Mobile-Low has
-            // no press, so its two arms draw the same frame. `snow press texels` reads what each refilled.
+            // before V8d (`--press-refill whole`; `snow-one` refilled its rectangle while that was every press tier's
+            // default, V8d to line 78, the same press bit for bit): `snow-one − snow-one-whole` was V8d's share of the
+            // line. Its kill line put the tiers back on the whole square at line 78, so the two arms draw the same
+            // frame now; `--press-refill rect` is the arm. Mobile-Low has no press, so its two arms draw the same
+            // frame either way. `snow press texels` reads what each refilled.
             (
                 name: "day-storm",
                 about: "the nature walk's first half at dusk in the tool's storm against a clear sky: exit test 15's storm line",
@@ -4225,12 +4228,13 @@
             // replaces (the copies are gone from the code, so the before is the base's `day-snowy-night`). `Q_COUNTS=1`
             // walks read `snow press refills` (1 a snowy frame where something is pressed) and `snow press texels`.
             // V8d: `snow` refills only its rectangle (the texels that can change: what's pressed and what the frame's
-            // bodies press, `--press-refill rect`, every press tier's default since V8d) where `snow-whole` refills
-            // the whole square as before (`--press-refill whole`, 262,144 texels a snowy frame on the desktops); the
-            // press is the same bit for bit. Read `gpu grass trail` and `gpu frame` `snow` less `snow-whole`: V8d's
-            // saving, also exit test 15's snowy night's (`day-snowy-night`'s `snow-one` against `snow-one-whole`).
-            // V8d's kill line: no saving past the spread on `gpu frame` p95 on two rounds sets the tiers back to
-            // `Whole`.
+            // bodies press, `--press-refill rect`, the arm) where `snow-whole` refills the whole square as before V8d
+            // (`--press-refill whole`, 262,144 texels a snowy frame on the desktops, every press tier's default again
+            // since line 78); the press is the same bit for bit. Read `gpu grass trail` and `gpu frame` `snow` less
+            // `snow-whole`: V8d's saving, also exit test 15's snowy night's (`day-snowy-night`'s `snow-one` against
+            // `snow-one-whole` while the rectangle shipped). V8d's kill line (no saving past the spread on `gpu frame`
+            // p95 on two rounds) set the tiers back to `Whole` at line 78: Desktop-High's `snow` less `snow-whole`
+            // −0.050 ms against a spread of 0.129, Desktop-Low's +0.045.
             (
                 name: "snow-press-lean",
                 about: "the nature walk's first half at 23:00 in the tool's snow, its press refilled in place over its rectangle or whole, against none and a clear night",

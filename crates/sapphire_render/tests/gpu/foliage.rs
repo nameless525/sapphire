@@ -4174,8 +4174,10 @@ fn the_press_after_a_walk_matches_its_twin_and_a_still_frame_writes_nothing() {
     assert_eq!(side, 512);
     let made = stats.grass_trail.press;
     assert_eq!((made.refills, made.bodies, made.bytes, made.pipelines), (1, 1, PRESS_BYTES, 1), "{made:?}");
-    // The refill's rectangle (M6 V8d): the lane's bounds, about 2.3 m by 0.9 m, out of the square's 32 m by 32 m.
-    assert!((300..2_000).contains(&made.texels), "{made:?}");
+    // The whole square, every press tier's refill again since the rectangle's kill line (line 78); the rectangle's
+    // arm takes the lane's bounds alone (M6 V8d), which `the_press_refilled_over_its_rectangle_is_the_whole_squares_
+    // bit_for_bit` holds to this, bit for bit.
+    assert_eq!(made.texels, 512 * 512, "{made:?}");
     let off = press.iter().zip(&twin).filter(|(gpu, cpu)| gpu.abs_diff(**cpu) > 1).count();
     assert_eq!(off, 0, "texels more than a unit from the twin");
     let pressed = press.iter().filter(|&&texel| texel > 0).count();

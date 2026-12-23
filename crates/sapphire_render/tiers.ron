@@ -143,11 +143,12 @@
 //   256 on Mobile-High; none on Mobile-Low), in the buffer the cover reads and refilled there in place (M6 V8c;
 //   0.5, 0.5 and 0.125 MiB), which bodies press and falling snow fills back. The cover draws it as trenches (M6 V8b, `trenches`), over
 //   `relief` further reads of it a pixel along the sight, so a trench hides its near wall. Made only where a load declares a cover. Its kill line (with V8b, over 0.12 ms on
-//   Desktop-High or 0.10 on Mobile-High, spec §3.3's deformation row, probe `snow-press`). `refill` (M6 V8d): `Rect`
-//   refills only the texels that can change (what's pressed, and what the frame's bodies press), `Whole` every texel
-//   of the square, as before V8d; the press is the same bit for bit. Its kill line (no saving past the spread in `gpu
-//   frame` p95 on two rounds of `snow-press-lean` and `day-snowy-night`, `--press-refill whole` against `rect`) sets
-//   `Whole` back.
+//   Desktop-High or 0.10 on Mobile-High, spec §3.3's deformation row, probe `snow-press`). `refill` (M6 V8d): `Whole`
+//   refills every texel of the square, as before V8d, on the three press tiers; `Rect`, the arm, only the texels that
+//   can change (what's pressed, and what the frame's bodies press); the press is the same bit for bit. `Rect` shipped
+//   until its kill line (no saving past the spread in `gpu frame` p95 on two rounds of `snow-press-lean` and
+//   `day-snowy-night`, `--press-refill rect` against `whole`) set `Whole` back at line 78: Desktop-High's
+//   `snow-press-lean` read rect less whole at −0.050 ms against a spread of 0.129, Desktop-Low's +0.045.
 // - `terrain` (M6 W13a, `sapphire_render::terrain`): a zone's height field as a CDLOD quadtree of
 //   `patch`-square patches over `levels` levels, the finest drawn out to `near` patches and each level
 //   twice the last's, the last `morph` of each range sliding onto the next level's grid; levels below
@@ -500,7 +501,7 @@
                     rain_rings: 3, whitecaps: true, floaters: 64, ring_events: 32, caustics: Dive),
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true, crossfade: true, impostors: true, grass_ring: 60),
                 grass_trail: (texels: 256, extent: 32, near_bodies: 0),
-                snow_press: (texels: 512, relief: 4, refill: Rect),
+                snow_press: (texels: 512, relief: 4, refill: Whole),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
                           layers: 8, noise: true, normal_maps: true, slope_side: true, broad: true, broad_slope: true, object_lights: true, object_light_cap: 4, wet: false, wet_open: true),
                 fog_volumes: (volumes: 8, falloff: true, lifts: 4),
@@ -584,7 +585,7 @@
                     rain_rings: 3, whitecaps: true, floaters: 64, ring_events: 32, caustics: Dive),
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true, crossfade: true, impostors: true, grass_ring: 45),
                 grass_trail: (texels: 256, extent: 32, near_bodies: 0),
-                snow_press: (texels: 512, relief: 4, refill: Rect),
+                snow_press: (texels: 512, relief: 4, refill: Whole),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
                           layers: 8, noise: true, normal_maps: true, slope_side: true, broad: true, broad_slope: true, object_lights: true, object_light_cap: 4, wet: false, wet_open: true),
                 fog_volumes: (volumes: 8, falloff: true, lifts: 4),
@@ -667,7 +668,7 @@
                     rain_rings: 1, whitecaps: true, floaters: 32, ring_events: 16, caustics: Surface, bank: false),
                 foliage_field: (enabled: true, level_distances: (30, 70, 120), max_draws: 60, proxies: true, crossfade: false, impostors: true, grass_ring: 40, grass_density: 75),
                 grass_trail: (texels: 128, extent: 32, near_bodies: 0),
-                snow_press: (texels: 256, relief: 1, refill: Rect),
+                snow_press: (texels: 256, relief: 1, refill: Whole),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
                           layers: 8, noise: true, normal_maps: true, slope_side: false, broad: true, broad_slope: true, object_lights: true, object_light_cap: 4, wet: false, wet_open: true),
                 fog_volumes: (volumes: 6, falloff: true, lifts: 4),

@@ -3317,18 +3317,19 @@ fn a_trip_between_zones_without_a_field_starts_the_interaction_buffer_over() {
     walk.frame();
     let starts = |walk: &Walk| {
         let trail = walk.renderer.stats().grass_trail;
-        (trail.press.bytes > 0, trail.press.started)
+        (trail.press.bytes > 0, trail.press.refills, trail.press.started)
     };
-    // The character standing in the room is counted, though it presses nothing inside the press's square, so since
-    // V8d its frames refill no texel (`refills` 0, the rectangle empty) where the arrival's takes the whole square.
-    assert_eq!(starts(&walk), (true, 0), "{:?}", walk.renderer.stats().grass_trail);
+    // The character standing in the room presses it each frame: the whole square refilled, every press tier's since
+    // the rectangle's kill line (line 78). Under the rectangle's arm (M6 V8d) its frames refill no texel, since it
+    // presses nothing inside the press's square, and the arrival's takes the whole square.
+    assert_eq!(starts(&walk), (true, 1, 0), "{:?}", walk.renderer.stats().grass_trail);
     // To the next room, frame by frame as `Walk::trip` goes, to read the first frame after the arrival.
     walk.scene.prefetch_zone(room(1), settings);
     walk.scene.hurry_zone(room(1).zone);
     let mut frames = 0;
     while walk.scene.zone_load(room(1).zone) != ZoneLoad::Ready {
         walk.frame();
-        assert_eq!(starts(&walk), (true, 0), "the coming zone starts nothing over");
+        assert_eq!(starts(&walk), (true, 1, 0), "the coming zone starts nothing over");
         frames += 1;
         assert!(frames < 100_000, "it never came");
         std::thread::sleep(Duration::from_micros(100));
@@ -3336,11 +3337,11 @@ fn a_trip_between_zones_without_a_field_starts_the_interaction_buffer_over() {
     walk.scene.arrive_in_zone(room(1).zone, &mut walk.content).expect("it's ready");
     walk.frame();
     let arrived = walk.renderer.stats().grass_trail;
-    assert_eq!(starts(&walk), (true, 1), "{arrived:?}");
-    assert_eq!((arrived.press.refills, arrived.press.texels), (1, 512 * 512), "{:?}", arrived.press);
+    assert_eq!(starts(&walk), (true, 1, 1), "{arrived:?}");
+    assert_eq!(arrived.press.texels, 512 * 512, "{:?}", arrived.press);
     assert_eq!(arrived.press.texels_brought_in, 512 * 512, "{:?}", arrived.press);
     walk.frame();
-    assert_eq!(starts(&walk), (true, 0), "once");
+    assert_eq!(starts(&walk), (true, 1, 0), "once");
     // No cover the stage may lay, no press: its textures go, and its pipeline stays.
     walk.scene.set_weather(None);
     walk.frame();

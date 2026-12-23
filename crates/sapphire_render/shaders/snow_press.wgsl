@@ -10,8 +10,9 @@
 // a texel's next value reads only its own last one, so no copy of last frame's is kept. Each texel the camera's
 // move brought in starts at rest, the rest fill back by the frame's whole units of snowfall, and each body's
 // footprint, swept from where it stood the frame before, is kept where it presses deeper. It takes the words of
-// `press.rect` alone (M6 V8d, `snow_press::refill_rect`), carried on past the square's edge by its wrap: every
-// texel it leaves out holds rest and would stay at rest.
+// `press.rect` alone, carried on past the square's edge by its wrap: the whole square on every tier, or under the
+// rectangle's arm (M6 V8d, `snow_press::refill_rect`) the texels that can change, every one it leaves out holding
+// rest and staying at rest.
 
 const PRESS_MAX_BODIES: u32 = 8u;
 const PRESS_UNITS: f32 = 65535.0;

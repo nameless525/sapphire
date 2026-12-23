@@ -2414,18 +2414,19 @@ impl Renderer {
         self.shadows.light_axes()
     }
 
-    /// The eye each shadow cascade's terrain patches were chosen from on the last frame where that cascade was drawn
-    /// again only because the receivers in view left the region its map was culled to (M6 S1g), as the renderer
-    /// handed terrain them (`TerrainFrame::prepare_casts`); `None` for a cascade cast from the frame's own eye or not
-    /// cast, and everywhere without terrain. For tests that hold the hand-over.
+    /// The eyes the renderer handed terrain on the last frame prepared (M6 S1g, `TerrainFrame::prepare_casts`), one
+    /// per shadow cascade that frame replayed (drew again only because the receivers in view left the region its map
+    /// was culled to), each the eye its terrain patches were chosen from; `None` for a cascade that frame cast from its
+    /// own eye or didn't cast, and everywhere without terrain. For tests that hold the hand-over.
     #[doc(hidden)]
     pub fn terrain_replay_eyes(&self) -> [Option<[f32; 3]>; crate::shadows::MAX_CASCADES] {
         let frame = self.terrain.as_ref().map(|terrain| &terrain.frame);
         std::array::from_fn(|index| frame.and_then(|frame| frame.replay(index)))
     }
 
-    /// As [`Self::terrain_replay_eyes`], the eyes the renderer handed the foliage field to rank a replayed cascade's
-    /// chunks from (M6 S1g, `FieldFrameInputs::replay_eyes`). For tests that hold the hand-over.
+    /// As [`Self::terrain_replay_eyes`], the eyes the renderer handed the foliage field on the last frame prepared, to
+    /// rank each cascade that frame replayed's chunks from (M6 S1g, `FieldFrameInputs::replay_eyes`); `None` for the
+    /// rest. For tests that hold the hand-over.
     #[doc(hidden)]
     pub fn field_replay_eyes(&self) -> [Option<[f32; 3]>; crate::shadows::MAX_CASCADES] {
         self.field.replay_eyes().map(|eye| eye.map(|eye| eye.to_array()))
@@ -7435,9 +7436,9 @@ impl Renderer {
         }
     }
 
-    /// Grass's interaction buffer's frame (M6 W15b), before the shadows plan theirs: the foliage field's pipelines where
-    /// a shader edit or a tier change dropped them (the trail's refill among them), then the trail's writes from the
-    /// packet, so the shadow plan keeps the fresh cascades' maps by where it moves a plant (M6 S1g,
+    /// Grass's interaction buffer's frame (M6 W15b), before the shadows plan theirs: the foliage field's pipelines
+    /// where a shader edit or a tier change dropped them (the trail's refill among them), then the trail's writes from
+    /// the packet, so the shadow plan keeps the fresh cascades' maps by where it moves a plant (M6 S1g,
     /// `GrassTrail::stirred`). Whether the trail's textures were made again, which the world's frame group binds too
     /// ([`Self::prepare_field`]).
     fn prepare_trail(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, packet: &FramePacket) -> bool {

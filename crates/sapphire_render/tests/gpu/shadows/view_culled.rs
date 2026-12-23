@@ -371,8 +371,9 @@ fn walker_at(frame: usize) -> Vec3 {
 /// tall 6 to 9 m in front of the eye and 2.5 to 3 m left, along which a character runs and on (its disc a reader,
 /// part of it outside the view's hull, so the region of the receivers moves out of the one a culled map was culled to
 /// as it runs), then stands, then is set down among the plants and lifted off again: the trail presses the plants,
-/// refills to rest, and is still, the plants nearer the view in it the while. On the desktops' buffer, and Mobile-Low's nearest bodies, whose push goes the frame the body
-/// leaves. (Behind the eye, as the creep's character stands, the plants cast into no fresh cascade.)
+/// refills to rest, and is still, the plants nearer the view in it the while. On the desktops' buffer, and Mobile-Low's
+/// nearest bodies, whose push goes the frame the body leaves. (Behind the eye, as the creep's character stands, the
+/// plants cast into no fresh cascade.)
 #[test]
 #[ignore = "needs a GPU"]
 fn the_grass_trail_pushing_and_refilling_beside_a_still_eye_changes_no_texel_a_receiver_reads() {

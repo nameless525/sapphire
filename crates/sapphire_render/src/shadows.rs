@@ -168,14 +168,18 @@
 //!     the field's kept records stay as the fit's. An entity's foliage rooted in the stirred ground grows its sphere
 //!     by as far as the push may carry it (`grass_trail::trail_margin`), in both culls and the main view's, so a
 //!     cascade culled to the view draws a pushed plant wherever its shadow reaches a receiver. Before, the fit's own
-//!     kept maps went stale under a moving trail.
+//!     kept maps went stale under a moving trail. The cost: with a still eye in still air, a body standing or moving
+//!     within a casting chunk's 16 m square of roots keeps every fresh cascade drawn every frame, and a dash's or a
+//!     landing's cut keeps them drawn for about 20 s while it regrows; the counted walks' eyes move nearly every
+//!     frame, which draws the fresh cascades anyway, so their counts can't show it.
 //!   - **Left out of that claim:** what the fit's kept map holds of a state the plan doesn't track, which a replay
 //!     draws as it is now. A map kept from the frame the wind stops holds its last sway, where a replay after it
 //!     draws the plants at rest, the truth, and they can't sway back without the wind, which draws both again.
 //!     Terrain's hold (`TerrainHold`) can't lapse while a fresh map is kept: an edit forgets the kept maps
 //!     (`Renderer::edit_terrain`), and its page margin is metres where a fresh fit stands only while the eye moves
-//!     under a texel. Spot tiles aren't in it: they cull by their fits, and a kept tile doesn't track the trail (an
-//!     entity's foliage it moves doesn't leave the tile stale, as the wind's sway does).
+//!     under a texel. Spot tiles cull by their fits, so they are drawn alike under both culls, but a kept tile tracks
+//!     only the wind: under either cull it can hold the trail's push as it was when the tile was drawn, the field's
+//!     plants' and an entity's.
 //!   - Off for a frame with an inset (its instances read the maps far from the view), with a scale view's cull pose
 //!     (the cascades fit to it while the passes draw from the camera), with a camera off its axis or not in
 //!     perspective, or where receivers classify (S3's bounds read squares past the tent).

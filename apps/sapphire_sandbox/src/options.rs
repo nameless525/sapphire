@@ -109,7 +109,7 @@ Common options:
   --caustics on|off         The sun's caustics on and under water, and the wobble there (the tier's: on), or neither
   --precipitation on|off    Whether the weather's precipitation falls (on), or nothing falls with off (roofs kept)
   --precipitation-kinds all|rain-snow  Every kind with far sheets and curl (all), or W6's rain and snow alone
-  --sheet-streaks table|hash  The far sheets' streaks from the kind's table (the tier's) or hashed, the same frame
+  --sheet-streaks table|hash  The far sheets' streaks from the kind's table or hashed (the tier's), the same frame
   --storm-sky on|off        Whether the weather's storm sky draws (on), the plain sky with off
   --wet-characters on|off   Whether the weather wets and dusts the characters (on), or every one dry (off)
   --sky-optics on|off       Whether the sky's rainbow, halo, aurora and moon phase draw (on), the plain sky with off
@@ -771,8 +771,8 @@ pub(crate) struct Options {
     pub precipitation_kinds: Option<PrecipitationKinds>,
     /// `--sheet-streaks table|hash`: where the weather's far sheets take their streaks' draws (M6 Y5e,
     /// `PrecipitationSettings::sheet_streaks`), from the kind's table or hashed at every pixel, in place of the tier's
-    /// (the table on every tier): the `precip-sheets-storm` and `day-storm` probes' arms, the same frame to the byte
-    /// either way. Not `dev`-gated, so a capture can pin it.
+    /// (hashed on every tier since the table's kill line, line 78): the `precip-sheets-storm` and `day-storm` probes'
+    /// arms, the same frame to the byte either way. Not `dev`-gated, so a capture can pin it.
     pub sheet_streaks: Option<SheetStreaks>,
     /// `--storm-sky on|off`: whether the weather's storm sky draws (M6 Y4, `Scene::set_storm_sky`). On unless it
     /// says off: off draws the sky through its plain variants, which older scenes with a storm pin and the
@@ -6522,18 +6522,19 @@ mod tests {
                 .unwrap_err()
                 .contains("all or rain-snow")
         );
-        // The far sheets' streaks (M6 Y5e): the tier's table unless it says hash, in any build, and nothing else moves.
+        // The far sheets' streaks (M6 Y5e): the tier's hash (every tier's since the table's kill line, line 78)
+        // unless it says table, in any build, and nothing else moves.
         let plain = parse(&bench).unwrap().0.render_settings_quietly(RenderSettings::default());
-        assert_eq!(plain.precipitation.sheet_streaks, SheetStreaks::Table);
-        let hashed = parse(&[&bench[..], &["--sheet-streaks", "hash"]].concat()).unwrap().0;
+        assert_eq!(plain.precipitation.sheet_streaks, SheetStreaks::Hash);
+        let table = parse(&[&bench[..], &["--sheet-streaks", "table"]].concat()).unwrap().0;
         let precipitation =
-            PrecipitationSettings { sheet_streaks: SheetStreaks::Hash, ..plain.precipitation };
+            PrecipitationSettings { sheet_streaks: SheetStreaks::Table, ..plain.precipitation };
         assert_eq!(
-            hashed.render_settings_quietly(RenderSettings::default()),
+            table.render_settings_quietly(RenderSettings::default()),
             RenderSettings { precipitation, ..plain }
         );
-        let table = parse(&[&bench[..], &["--sheet-streaks", "table"]].concat()).unwrap().0;
-        assert_eq!(table.render_settings_quietly(RenderSettings::default()), plain);
+        let hashed = parse(&[&bench[..], &["--sheet-streaks", "hash"]].concat()).unwrap().0;
+        assert_eq!(hashed.render_settings_quietly(RenderSettings::default()), plain);
         assert!(
             parse(&[&bench[..], &["--sheet-streaks", "keys"]].concat())
                 .unwrap_err()

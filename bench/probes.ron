@@ -4112,10 +4112,10 @@
             // (`snow-one`'s), the line, then `storm − clear-one` (`snow`'s) and `clear − clear-one`, the split's own
             // price in the clear frame.
             // Y5e: `storm-one-hashed` is `storm-one` with the far sheets' streaks hashed a pixel as before Y5e
-            // (`--sheet-streaks hash`, any build); `storm-one` reads them from the kind's table, every tier's
-            // default since Y5e, the same frame to the byte. Read `storm-one-hashed` less `storm-one` (both less
-            // `clear-one` in the round-by-round table): the hashing's own price, which Y5e takes off the storm
-            // line. The phones draw the sheets in the main pass, so there it reads in `gpu main`.
+            // (`--sheet-streaks hash`, any build). `storm-one` read them from the kind's table until Y5e's kill line
+            // (line 78: no saving beyond the spread), the same frame to the byte; every tier hashes again since, so
+            // the two arms draw the same frame, and the table is the arm `--sheet-streaks table`. The phones draw
+            // the sheets in the main pass, so there it reads in `gpu main`.
             // V5d: `storm-one-loads` and `snow-one-loads` are the frame that ships with the shelter's filter read by
             // four loads, as before V5d (`--shelter-read loads`, `dev` builds), in place of its one gather, every
             // tier's default since V5d, but for the footprints' stamps, which take no receivers' constants and gather
@@ -4996,11 +4996,11 @@
                     "after-resolve passes", "precipitation sheets", "precipitation pipelines",
                 ],
                 // Y5e: `hashed` is `fused` with the rain's far sheets hashing their streaks' columns a pixel as
-                // before Y5e (`--sheet-streaks hash`, any build); every other arm reads them from the kind's table
-                // (every tier's default since Y5e, the same frame to the byte), so `fused` against `shipped` still
-                // prices Y5c alone. Read `gpu frame` and `gpu after resolve` `hashed` less `fused`: the hashing's own
-                // price (the other families in the shared pass draw the same in both). Y5e's kill line: no saving
-                // beyond the spread on `gpu frame` p95 on two rounds here.
+                // before Y5e (`--sheet-streaks hash`, any build). Until line 78 every other arm read them from the
+                // kind's table, Y5e's default then (the same frame to the byte), and `hashed` less `fused` on `gpu
+                // frame` and `gpu after resolve` was the hashing's own price. Its kill line (no saving beyond the
+                // spread on `gpu frame` p95 on two rounds here) killed it at line 78, so every tier hashes again and
+                // `hashed` draws what `fused` draws; the table is the arm `--sheet-streaks table`.
                 settles: ["Y5c", "Y5e"],
                 // The fused draw ran: its own pipeline beside the drops' (`shipped`, a quad a sheet, builds one).
                 seen: [

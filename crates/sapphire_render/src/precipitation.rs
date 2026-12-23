@@ -61,8 +61,9 @@
 //! streaks by an ulp). It hashes past the table (a fourth sheet and on, which no tier draws, as the test
 //! `a_kinds_streak_table_holds_its_columns_draws_as_the_shader_reads_them` holds the tiers' most at `STREAK_SHEETS`,
 //! or a column past its stride). [`PrecipitationSettings::sheet_streaks`] picks it through the pipeline constant
-//! `PRECIPITATION_SHEET_TABLE`, every tier's; [`SheetStreaks::Hash`] (the probes' arm, `--sheet-streaks hash`) hashes
-//! as before.
+//! `PRECIPITATION_SHEET_TABLE`: [`SheetStreaks::Table`] is the arm (`--sheet-streaks table`), and every tier hashes as
+//! before ([`SheetStreaks::Hash`]), since the table's timed probes showed no saving beyond the spread on two valid
+//! rounds (line 78, its kill line). The kinds' tables are made and bound either way.
 //!
 //! How much a tier draws is `tiers.ron`'s ([`PrecipitationSettings`]): drops a layer at its full density
 //! (8,000, 6,000, 3,000 and 1,200, Mobile-Low without splashes or hops), of which a layer draws its density's
@@ -308,10 +309,11 @@ pub enum PrecipitationKinds {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::render"]
 pub enum SheetStreaks {
-    /// From the kind's table where it holds them, the hash's bits exactly: every tier's.
-    #[default]
+    /// From the kind's table where it holds them, the hash's bits exactly: the arm (`--sheet-streaks table`), no
+    /// tier's since its kill line (line 78).
     Table,
-    /// Hashed at every pixel, as before M6 Y5e: the probes' arm.
+    /// Hashed at every pixel, as before M6 Y5e: every tier's again since the table's kill line (line 78).
+    #[default]
     Hash,
 }
 
@@ -374,9 +376,9 @@ pub struct PrecipitationSettings {
     /// draw"): on every tier, off only for the `precip-sheets` probe's arm (`--precipitation-sheets quads`), which
     /// draws each sheet as a quad of its own as before Y5c. In the main pass they are always quads.
     pub fused_sheets: bool,
-    /// Where the far sheets' streaks take their columns' draws (M6 Y5e): from the kind's table on every tier, the
-    /// hash's bits exactly; hashed for the probes' arm (`--sheet-streaks hash`). The pipeline constant
-    /// `PRECIPITATION_SHEET_TABLE`.
+    /// Where the far sheets' streaks take their columns' draws (M6 Y5e): hashed on every tier, as before Y5e, since
+    /// the table's kill line (line 78); from the kind's table, the hash's bits exactly, for the arm
+    /// (`--sheet-streaks table`). The pipeline constant `PRECIPITATION_SHEET_TABLE`.
     pub sheet_streaks: SheetStreaks,
 }
 
@@ -391,7 +393,7 @@ impl Default for PrecipitationSettings {
             kinds: PrecipitationKinds::All,
             water: true,
             fused_sheets: true,
-            sheet_streaks: SheetStreaks::Table,
+            sheet_streaks: SheetStreaks::Hash,
         }
     }
 }
@@ -1814,18 +1816,19 @@ mod tests {
                 ("PRECIPITATION_STORM", 1.0),
                 ("PRECIP_CURL", 1.0),
                 ("WIND_VOLUMES", 4.0),
-                ("PRECIPITATION_SHEET_TABLE", 1.0)
+                ("PRECIPITATION_SHEET_TABLE", 0.0)
             ]
         );
         let flat = PrecipitationSettings { curl: false, ..settings };
         assert_eq!(flat.constants(&wind)[2], ("PRECIP_CURL", 0.0));
-        // M6 Y5e: the sheets' streaks from their kind's table on every tier, hashed for the probes' arm alone.
+        // M6 Y5e: the sheets' streaks hashed on every tier since the table's kill line (line 78), read from their
+        // kind's table for the arm alone.
         for tier in crate::quality::TierTable::shipped().tiers() {
             let streaks = tier.render_settings().precipitation.sheet_streaks;
-            assert_eq!(streaks, SheetStreaks::Table, "{:?}", tier.id);
+            assert_eq!(streaks, SheetStreaks::Hash, "{:?}", tier.id);
         }
-        let hashed = PrecipitationSettings { sheet_streaks: SheetStreaks::Hash, ..settings };
-        assert_eq!(hashed.constants(&wind)[4], ("PRECIPITATION_SHEET_TABLE", 0.0));
+        let table = PrecipitationSettings { sheet_streaks: SheetStreaks::Table, ..settings };
+        assert_eq!(table.constants(&wind)[4], ("PRECIPITATION_SHEET_TABLE", 1.0));
     }
 
     /// M6 Y5: hail hops once, a short hop off what it lands on (its speed off it a share of its fall); no other

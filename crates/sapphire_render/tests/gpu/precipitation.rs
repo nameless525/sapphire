@@ -793,7 +793,8 @@ fn far_sheets_streaks_from_the_table_draw_the_hashed_frame_byte_for_byte() {
     for (path, settings, fused_sheets) in ways {
         for sheets in [3, 8] {
             let settings = fused(storm(settings, PrecipitationKinds::All, sheets), fused_sheets);
-            assert_eq!(settings.precipitation.sheet_streaks, SheetStreaks::Table, "every tier's");
+            // Hashed on every tier since the table's kill line (line 78): the table is the arm.
+            assert_eq!(settings.precipitation.sheet_streaks, SheetStreaks::Hash, "every tier's");
             let mut table = Harness::new(streaked(settings, SheetStreaks::Table));
             let mut hashed = Harness::new(streaked(settings, SheetStreaks::Hash));
             let mut bare = Harness::new(storm(settings, PrecipitationKinds::All, 0));

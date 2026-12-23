@@ -27,9 +27,9 @@ override PRECIPITATION_SPLASHES: bool = true;
 // the eye (`precipitation_water`). Set where the pipeline takes the water's fog, so a zone without water compiles
 // none of it.
 override PRECIPITATION_WATER: bool = false;
-// `precipitation::SHEET_TABLE_CONSTANT` (M6 Y5e, the tier's `sheet_streaks`, every tier's): the far sheets' streaks
-// read their columns' draws from the kind's table (`precipitation_streaks`) where it holds them, the hash's bits;
-// off, they hash at every pixel (`--sheet-streaks hash`).
+// `precipitation::SHEET_TABLE_CONSTANT` (M6 Y5e, the tier's `sheet_streaks`, the arm `--sheet-streaks table`): the
+// far sheets' streaks read their columns' draws from the kind's table (`precipitation_streaks`) where it holds them,
+// the hash's bits; off, as on every tier since its kill line (line 78), they hash at every pixel.
 override PRECIPITATION_SHEET_TABLE: bool = false;
 
 // A layer's kind (`PrecipitationKind`'s order).

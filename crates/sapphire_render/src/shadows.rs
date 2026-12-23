@@ -145,14 +145,26 @@
 //!   whole (the planar reflection mirrors one whatever of it the frame shows) and each head the face pass samples
 //!   around (the `region` module). Every texel a receiver reads is then written as the fit's cull writes it, and the
 //!   visibility it reads is the same to the bit; the texels no receiver reads may differ. The foliage field's chunks
-//!   and terrain's patches are culled into those cascades by the same test (a terrain node by its box's sphere).
-//!   Held cascades cull by their fits as before, so a held refit's halves (S1b, S1f) are untouched. A kept map
-//!   culled this way holds the instances it drew in their slots' records, so one coming into the region later leaves
-//!   it stale as any caster coming does; for the field's chunks and terrain's patches, which hold no slot, it is
-//!   stale unless the frame's region lies within the one it was culled to, with `region::KEEP_SLACK` the culling
-//!   grew by. Off for a frame with an inset (its instances read the maps far from the view), with a scale view's
-//!   cull pose (the cascades fit to it while the passes draw from the camera) or where receivers classify (S3's
-//!   bounds read squares past the tent).
+//!   and terrain's patches are culled into those cascades by the same test (a terrain node by its box's sphere). The
+//!   field lists every chunk its fit holds and ranks and counts them under its cap as the fit's listing does, drawing
+//!   only those that meet the region, so a cascade over the cap draws the fit's draws less what no receiver reads.
+//!   Held cascades cull by their fits as before, so a held refit's halves (S1b, S1f) are untouched.
+//!   - **Kept maps.** A fresh map culled this way is judged by what its fit holds: the instances' records
+//!     (`SlotCaster::fitted`) and the field's hold every caster the fit lists, culled or not, so it goes stale
+//!     wherever the fit's own map would. It goes stale too where the frame's region doesn't lie within the one it was
+//!     culled to (with `region::KEEP_SLACK` the culling grew by). Drawn again for that alone, where the fit's cull
+//!     keeps its map (replayed), it chooses its casters from the eye its map's were chosen from: the field ranks its
+//!     chunks under the cap from it, and terrain's patches are chosen and morph from it, through uniforms of that eye
+//!     (`TerrainDraw::draw_cast`), so it draws what the fit's kept map holds wherever a receiver reads.
+//!   - **Left out of that claim:** what the fit's kept map holds of a state the plan doesn't track, which a replay
+//!     draws as it is now: plants grass's trail pushes while it refills, a chunk whose listing box the trail grows
+//!     into or out of a fit, a map kept on the frame the wind stops, holding its last sway; and a replay whose eye
+//!     has moved past terrain's page margin (`TerrainHold`), which casts terrain from the frame's eye. Each
+//!     needs a fresh map kept (still air, no mover in it), the region leaving the one it was culled to and that state
+//!     changing, on one frame; the fit's own kept map is stale there.
+//!   - Off for a frame with an inset (its instances read the maps far from the view), with a scale view's cull pose
+//!     (the cascades fit to it while the passes draw from the camera), with a camera off its axis, or where receivers
+//!     classify (S3's bounds read squares past the tent).
 //! - **Casters** are the depth-writing surfaces of environment instances (opaque and
 //!   alpha-tested, drawn solid but for the anime character family's, below; transparent ones cast
 //!   nothing, as in the prepasses), culled per
@@ -643,8 +655,10 @@ pub enum CasterCulling {
     Fit,
     /// Of those, a caster whose disc in light space, grown by how far a lookup reads past its receiver, meets what
     /// the frame's receivers see of the cascade: the main view's frustum to the shadows' reach, and the characters
-    /// and their head probes. Every texel a receiver reads is written as `Fit` writes it. Off for a frame with an
-    /// inset, a scale view's cull pose or classified receivers.
+    /// and their head probes. The field's cap ranks and counts as `Fit`'s, and a kept map is stale wherever `Fit`'s
+    /// is and drawn again from its own eye where the region leaves it, so every texel a receiver reads is written as
+    /// `Fit` writes it, but for the states the module docs name ("Left out of that claim"). Off for a frame with an
+    /// inset, a scale view's cull pose, an off-axis camera or classified receivers.
     View,
 }
 
@@ -2140,6 +2154,19 @@ impl Shadows {
     /// those cascades by it, as the plan culls the instances.
     pub(crate) fn caster_regions(&self) -> region::CasterRegions<'_> {
         std::array::from_fn(|index| self.plan.caster_region(index).filter(|_| self.pipelines.is_some()))
+    }
+
+    /// Per cascade drawn again this frame only because the receivers in view left the region its map was culled to
+    /// (M6 S1g): the eye its map's casters were chosen from, which the foliage field ranks its chunks by under the
+    /// cap ([`plan::ShadowPlan::replay_eye`]).
+    pub(crate) fn replay_eyes(&self) -> [Option<Vec3>; MAX_CASCADES] {
+        std::array::from_fn(|index| self.plan.replay_eye(index).filter(|_| self.pipelines.is_some()))
+    }
+
+    /// As [`Self::replay_eyes`], for terrain's patches, which cast from it only while its pages and tiles stand
+    /// ([`plan::ShadowPlan::terrain_replay_eye`]).
+    pub(crate) fn terrain_replay_eyes(&self) -> [Option<Vec3>; MAX_CASCADES] {
+        std::array::from_fn(|index| self.plan.terrain_replay_eye(index).filter(|_| self.pipelines.is_some()))
     }
 
     /// The finest level of detail the instance in `slot` casts at into a cascade, a character map or

@@ -13,6 +13,12 @@ use sapphire_rhi::wgpu;
 use super::tests::{SETTINGS, SHAPE, corners, eyes, open_edges, raw, tiles};
 use super::*;
 use crate::shaders::ShaderFile;
+use crate::shadows::MAX_CASCADES;
+use crate::shadows::region::CasterRegions;
+
+/// No cascade culled to the receivers in view, and none replayed (M6 S1g).
+const NO_REGIONS: (&CasterRegions<'static>, &draw::ReplayEyes) =
+    (&[None; MAX_CASCADES], &[None; MAX_CASCADES]);
 
 /// A tile of `heights`, every sample's control map `control` and its tint white.
 pub(super) fn tile(heights: Vec<u16>, control: u32) -> TerrainTile {
@@ -912,7 +918,7 @@ fn a_cascade_casts_its_own_patches_after_the_main_views_from_the_same_eye() {
         sapphire_math::Frustum::from_view_proj(&(projection * view))
     };
     let (near, far) = (cascade(Vec3::ZERO), cascade(Vec3::new(5000.0, 0.0, 0.0)));
-    frame.prepare_casts(&[(0, near, 0), (1, near, 2), (2, far, 0)], &[None; crate::shadows::MAX_CASCADES]);
+    frame.prepare_casts(&[(0, near, 0), (1, near, 2), (2, far, 0)], NO_REGIONS);
     assert_eq!(frame.stats().patches, main_patches, "the main view's counts stand");
     assert_eq!(frame.cast_range(0).map(|split| split.plain.start), Some(main), "after the main view's");
     let (fine, coarse) = (frame.cast_range(0).expect("cast"), frame.cast_range(1).expect("cast"));
@@ -959,37 +965,37 @@ fn a_balanced_refits_halves_share_a_cascades_quarters() {
     // A whole draw at the first half's eye.
     let mut whole = fresh();
     whole.prepare(eye, None);
-    whole.prepare_casts(&[(1, cascade, 0)], &[None; crate::shadows::MAX_CASCADES]);
+    whole.prepare_casts(&[(1, cascade, 0)], NO_REGIONS);
     let all = quarters(&whole, 1);
     assert!(all.len() > 8, "{} quarters", all.len());
 
     let mut halves = fresh();
     halves.halves = BalancedHalves { first: Some((1, fit, 7)), second: None };
     halves.prepare(eye, None);
-    halves.prepare_casts(&[(1, cascade, 0)], &[None; crate::shadows::MAX_CASCADES]);
+    halves.prepare_casts(&[(1, cascade, 0)], NO_REGIONS);
     let first = quarters(&halves, 1);
     assert_eq!(first.len(), all.len().div_ceil(2), "the first half of them by count");
     assert_eq!(first[..], all[..first.len()]);
     // The second half, the eye moved: the rest as chosen at the first half, drawn through its uniforms.
     halves.halves = BalancedHalves { first: None, second: Some((1, 7)) };
     halves.prepare(moved, None);
-    halves.prepare_casts(&[(1, cascade, 0)], &[None; crate::shadows::MAX_CASCADES]);
+    halves.prepare_casts(&[(1, cascade, 0)], NO_REGIONS);
     let second = quarters(&halves, 1);
     assert_eq!([first, second].concat(), all, "each quarter once, as the whole draw chose it");
     // Drawn whole at the moved eye, the quarters differ: the second half's are its first half's.
     let mut now = fresh();
     now.prepare(moved, None);
-    now.prepare_casts(&[(1, cascade, 0)], &[None; crate::shadows::MAX_CASCADES]);
+    now.prepare_casts(&[(1, cascade, 0)], NO_REGIONS);
     assert_ne!(quarters(&now, 1), all);
 
     // A second half under another serial casts its cascade whole, as chosen now.
     let mut stray = fresh();
     stray.halves = BalancedHalves { first: Some((1, fit, 7)), second: None };
     stray.prepare(eye, None);
-    stray.prepare_casts(&[(1, cascade, 0)], &[None; crate::shadows::MAX_CASCADES]);
+    stray.prepare_casts(&[(1, cascade, 0)], NO_REGIONS);
     stray.halves = BalancedHalves { first: None, second: Some((1, 8)) };
     stray.prepare(moved, None);
-    stray.prepare_casts(&[(1, cascade, 0)], &[None; crate::shadows::MAX_CASCADES]);
+    stray.prepare_casts(&[(1, cascade, 0)], NO_REGIONS);
     assert_eq!(quarters(&stray, 1), quarters(&now, 1));
 }
 
@@ -1051,4 +1057,46 @@ fn the_grounds_colour_is_its_layers_means_as_terrain_draws_them() {
     // A look whose means don't fit is refused.
     tiles.look.mean[2] = [0.5, 1.5, 0.5];
     assert!(TerrainFrame::new(tiles, SETTINGS).is_err(), "a mean past 1");
+}
+
+/// M6 S1g: a cascade replayed (drawn again only because the receivers left the region its map was culled to) chooses
+/// its quarters from the eye its map's were chosen from, whatever the frame's eye, and its uniforms are that eye's;
+/// the next frame forgets it.
+#[test]
+fn a_replayed_cascade_casts_its_quarters_from_its_maps_eye() {
+    let view = look_to_mat4(Vec3::Y * 400.0, Vec3::NEG_Y, Vec3::NEG_Z);
+    let projection = directx::orthographic(-200.0, 200.0, -200.0, 200.0, 800.0, 1.0);
+    let cascade = sapphire_math::Frustum::from_view_proj(&(projection * view));
+    let quarters = |frame: &TerrainFrame, index: usize| -> Vec<QuarterInstance> {
+        frame.cast_range(index).map_or(Vec::new(), |split| {
+            let lists = [split.plain, split.holes].into_iter();
+            lists
+                .flat_map(|range| frame.instances()[range.start as usize..range.end as usize].to_vec())
+                .collect()
+        })
+    };
+    let (then, now) = ([0.0, 20.0, 0.0], [30.0, 20.0, 10.0]);
+    let mut kept = frame();
+    kept.prepare(then, None);
+    kept.prepare_casts(&[(0, cascade, 0)], NO_REGIONS);
+    let (chosen, uniforms) = (quarters(&kept, 0), kept.uniforms());
+    let mut replay = [None; MAX_CASCADES];
+    replay[0] = Some(then);
+    let mut replayed = frame();
+    replayed.prepare(now, None);
+    replayed.prepare_casts(&[(0, cascade, 0)], (&[None; MAX_CASCADES], &replay));
+    assert_eq!(quarters(&replayed, 0), chosen, "chosen from the map's eye");
+    assert_eq!(replayed.replay(0), Some(then));
+    assert_eq!(
+        bytemuck::bytes_of(&replayed.uniforms_at(then)),
+        bytemuck::bytes_of(&uniforms),
+        "that eye's uniforms"
+    );
+    let mut current = frame();
+    current.prepare(now, None);
+    current.prepare_casts(&[(0, cascade, 0)], NO_REGIONS);
+    assert_ne!(quarters(&current, 0), chosen, "the frame's eye chooses others");
+    assert_ne!(bytemuck::bytes_of(&current.uniforms()), bytemuck::bytes_of(&uniforms));
+    replayed.prepare(now, None);
+    assert_eq!(replayed.replay(0), None, "forgotten the next frame");
 }

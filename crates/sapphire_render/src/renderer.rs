@@ -4416,8 +4416,11 @@ impl Renderer {
         let (lights, gpu) = (&mut self.lights, (&self.device, &self.queue));
         let mut lists_replaced = false;
         // The fresh cascades culled to the receivers in view cull terrain's patches by them too (M6 S1g).
+        // One drawn again only because the receivers left the region its map was culled to casts its patches from the
+        // eye that map's were chosen from.
         let regions = self.shadows.caster_regions();
-        self.stats.terrain = terrain.prepare(gpu, (eye, &frustum), (&casts, &regions), |frame| {
+        let replays = self.shadows.terrain_replay_eyes().map(|eye| eye.map(|eye| eye.to_array()));
+        self.stats.terrain = terrain.prepare(gpu, (eye, &frustum), (&casts, &regions, &replays), |frame| {
             if object_lights {
                 lists_replaced = lights.place_terrain(gpu, frame.main_quarters());
             }
@@ -7438,6 +7441,7 @@ impl Renderer {
             push,
             cascades: self.shadows.drawn_fits(),
             regions: self.shadows.caster_regions(),
+            replay_eyes: self.shadows.replay_eyes(),
             refit: self.shadows.balanced_halves(),
             kept: self.shadows.kept_fits(),
             cascade_starts: self.shadows.slice_starts(),

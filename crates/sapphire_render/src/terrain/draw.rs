@@ -19,12 +19,16 @@ use sapphire_rhi::wgpu;
 
 use crate::counts::PassCounts;
 use crate::shadows::BalancedHalves;
+use crate::shadows::MAX_CASCADES;
 use crate::shadows::region::CasterRegions;
 
 use super::{
     GpuTerrain, PAGE_RETURN, Pages, Quadtree, Selection, TerrainError, TerrainSettings, TerrainShape,
     TerrainStats,
 };
+
+/// Per cascade, the eye a replayed cascade chooses and morphs its quarters from (M6 S1g; [`TerrainFrame::replay`]).
+pub(crate) type ReplayEyes = [Option<[f32; 3]>; MAX_CASCADES];
 
 /// The most layers a terrain has: the control map's three bits name one of eight.
 pub const MAX_LAYERS: usize = 8;
@@ -313,6 +317,10 @@ pub struct TerrainFrame {
     held_cast: Option<usize>,
     /// This frame's first half kept quarters for its second (M6 S1f), whose uniforms are the frame's.
     kept_now: bool,
+    /// Per cascade drawn again only because the receivers in view left the region its map was culled to (M6 S1g,
+    /// the shadow plan's): the eye its map's patches were chosen from, which this frame's are chosen and morph from
+    /// ([`TerrainDraw::draw_cast`] through uniforms of that eye), so they draw as that map holds them.
+    replays: ReplayEyes,
     /// A view's quarters over a hole while its list is made (kept, so a frame allocates nothing).
     holed: Vec<QuarterInstance>,
     eye: [f32; 3],
@@ -356,6 +364,7 @@ impl TerrainFrame {
             kept_drawn: KeptQuarters::default(),
             held_cast: None,
             kept_now: false,
+            replays: [None; MAX_CASCADES],
             holed: Vec::new(),
             tiles,
             tree,
@@ -655,7 +664,7 @@ impl TerrainFrame {
     pub fn prepare(&mut self, eye: [f32; 3], frustum: Option<&Frustum>) -> Vec<(u32, [u32; 2])> {
         let stopwatch = sapphire_time::Stopwatch::start();
         self.eye = eye;
-        (self.held_cast, self.kept_now) = (None, false);
+        (self.held_cast, self.kept_now, self.replays) = (None, false, [None; MAX_CASCADES]);
         let uploads = self.pages.follow([eye[0], eye[2]]).to_vec();
         self.tree.select(eye, frustum, 0, &mut self.selection);
         self.instances.clear();
@@ -689,8 +698,14 @@ impl TerrainFrame {
     /// and keeps the rest; its second half casts those kept, as chosen then, through its first half's uniforms
     /// (`TerrainDraw::draw_cast`), so they morph from the eye they were chosen from.
     ///
-    /// A cascade culled to the receivers in view (M6 S1g, its test in `regions`) casts only the patches that meet them.
-    pub(crate) fn prepare_casts(&mut self, cascades: &[(usize, Frustum, u32)], regions: &CasterRegions<'_>) {
+    /// A cascade culled to the receivers in view (M6 S1g, its test in `regions`) casts only the patches that meet them;
+    /// one drawn again only because the receivers left the region its map was culled to chooses them from the eye its
+    /// map's were (`replays`), and casts them through uniforms of that eye.
+    pub(crate) fn prepare_casts(
+        &mut self,
+        cascades: &[(usize, Frustum, u32)],
+        (regions, replays): (&CasterRegions<'_>, &ReplayEyes),
+    ) {
         let stopwatch = sapphire_time::Stopwatch::start();
         let halves = self.halves;
         // A second half's share, set aside here so a first half this frame keeps its own.
@@ -717,7 +732,17 @@ impl TerrainFrame {
                 continue;
             }
             let region = regions.get(*index).copied().flatten();
-            self.tree.select_within(self.eye, Some(frustum), region, *finest, &mut self.cast);
+            let replay = replays.get(*index).copied().flatten();
+            if let Some(slot) = self.replays.get_mut(*index) {
+                *slot = replay;
+            }
+            self.tree.select_within(
+                replay.unwrap_or(self.eye),
+                Some(frustum),
+                region,
+                *finest,
+                &mut self.cast,
+            );
             let squares = self.quarter_squares();
             let mut split = quarters(&self.cast, squares, &self.holes, &mut self.instances, &mut self.holed);
             if let Some((_, _, serial)) = halves.first.filter(|&(at, ..)| at == *index) {
@@ -769,6 +794,11 @@ impl TerrainFrame {
         crate::shadows::TerrainHold { eye, margin: reach * (PAGE_RETURN - 1.0), edits: self.edits }
     }
 
+    /// The eye cascade `index` chose its quarters from this frame where it is replayed (M6 S1g), else `None`.
+    pub(crate) fn replay(&self, index: usize) -> Option<[f32; 3]> {
+        self.replays.get(index).copied().flatten()
+    }
+
     /// The quarters cascade `index` casts this frame, if any.
     pub(crate) fn cast_range(&self, index: usize) -> Option<Split> {
         self.casts.iter().find(|(cast, _)| *cast == index).map(|(_, split)| split.clone())
@@ -806,6 +836,11 @@ impl TerrainFrame {
     /// The uniforms for the last prepared frame's eye.
     #[must_use]
     pub(crate) fn uniforms(&self) -> GpuTerrainDraw {
+        self.uniforms_at(self.eye)
+    }
+
+    /// [`Self::uniforms`], its patches morphing as seen from `eye` (M6 S1g: a replayed cascade's).
+    pub(crate) fn uniforms_at(&self, eye: [f32; 3]) -> GpuTerrainDraw {
         let shape = &self.tiles.shape;
         let look = &self.tiles.look;
         let swizzle =
@@ -815,7 +850,7 @@ impl TerrainFrame {
             *slot = 1.0 / metres;
         }
         GpuTerrainDraw {
-            terrain: GpuTerrain { lists: self.lights.range(), ..self.tree.gpu([self.eye[0], self.eye[2]]) },
+            terrain: GpuTerrain { lists: self.lights.range(), ..self.tree.gpu([eye[0], eye[2]]) },
             sizes: [self.quarter_squares(), self.tree.settings().coarse_level, shape.side(), shape.cells[0]],
             cells: [
                 shape.cells[1],
@@ -985,6 +1020,11 @@ pub(crate) struct TerrainGpu {
     held_group: wgpu::BindGroup,
     held_uniforms: wgpu::Buffer,
     held_used: bool,
+    /// Per cascade (M6 S1g): the uniforms of the eye a replayed cascade's patches were chosen from
+    /// ([`TerrainFrame::replays`]), written on its frame, and group 2 binding them; counted in [`Self::bytes`] once
+    /// a cascade has replayed.
+    replay: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    replay_used: bool,
     pages: wgpu::Texture,
     /// The coarse map, which an edited tile writes a rectangle of (M6 W14b).
     coarse: wgpu::Texture,
@@ -1216,12 +1256,21 @@ impl TerrainGpu {
             })
         };
         let (bind_group, held_group) = (group(&uniforms), group(&held_uniforms));
+        let replay = (0..MAX_CASCADES)
+            .map(|_| {
+                let buffer = uniforms_buffer("terrain replayed uniforms");
+                let group = group(&buffer);
+                (buffer, group)
+            })
+            .collect();
         Ok(Self {
             bind_group,
             uniforms,
             held_group,
             held_uniforms,
             held_used: false,
+            replay,
+            replay_used: false,
             pages,
             coarse: coarse_map,
             table,
@@ -1267,6 +1316,13 @@ impl TerrainGpu {
             queue.write_buffer(&self.held_uniforms, 0, bytemuck::bytes_of(&uniforms));
             self.held_used = true;
         }
+        // A replayed cascade's (M6 S1g): its patches morph from the eye they were chosen from.
+        for (index, eye) in frame.replays.iter().enumerate() {
+            if let (Some(eye), Some((buffer, _))) = (eye, self.replay.get(index)) {
+                queue.write_buffer(buffer, 0, bytemuck::bytes_of(&frame.uniforms_at(*eye)));
+                self.replay_used = true;
+            }
+        }
         let instances = frame.instances();
         let bytes = size_of_val(instances) as u64;
         if bytes > self.instances.size() {
@@ -1306,14 +1362,16 @@ impl TerrainGpu {
     /// What it holds on the GPU, in bytes ([`TerrainStats::gpu_bytes`]).
     pub(crate) fn bytes(&self) -> u64 {
         let held = if self.held_used { self.held_uniforms.size() } else { 0 };
-        self.fixed_bytes + self.instances.size() + held
+        let replay =
+            if self.replay_used { self.replay.iter().map(|(buffer, _)| buffer.size()).sum() } else { 0 };
+        self.fixed_bytes + self.instances.size() + held + replay
     }
 
     /// Draws the main view's quarters through the pipeline `pass` has bound, its group 2 bound here: both lists
     /// (a test's, which binds one pipeline for both).
     #[cfg(test)]
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_range(pass, self.main.plain.start..self.main.holes.end, Mesh::Triangles, false);
+        self.draw_range(pass, self.main.plain.start..self.main.holes.end, Mesh::Triangles, &self.bind_group);
     }
 
     /// Draws `split`'s two lists through `pipelines`' plain and alpha-tested variant: what it submitted.
@@ -1323,7 +1381,7 @@ impl TerrainGpu {
         pipelines: &[wgpu::RenderPipeline; 2],
         split: &Split,
     ) -> PassCounts {
-        self.draw_lists(pass, pipelines, split, Mesh::Triangles, false)
+        self.draw_lists(pass, pipelines, split, Mesh::Triangles, &self.bind_group)
     }
 
     /// As [`Self::draw_split`], through the group binding a balanced refit's first half's uniforms (M6 S1f): a
@@ -1334,7 +1392,20 @@ impl TerrainGpu {
         pipelines: &[wgpu::RenderPipeline; 2],
         split: &Split,
     ) -> PassCounts {
-        self.draw_lists(pass, pipelines, split, Mesh::Triangles, true)
+        self.draw_lists(pass, pipelines, split, Mesh::Triangles, &self.held_group)
+    }
+
+    /// As [`Self::draw_split`], through the group binding cascade `index`'s replayed uniforms (M6 S1g): a cascade
+    /// drawn again only because the receivers left the region its map was culled to.
+    fn draw_split_replayed(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipelines: &[wgpu::RenderPipeline; 2],
+        split: &Split,
+        index: usize,
+    ) -> PassCounts {
+        let group = self.replay.get(index).map_or(&self.bind_group, |(_, group)| group);
+        self.draw_lists(pass, pipelines, split, Mesh::Triangles, group)
     }
 
     /// As [`Self::draw_split`], each quarter's edges as line lists through line-list `pipelines` (M6 W13c, the
@@ -1345,7 +1416,7 @@ impl TerrainGpu {
         pipelines: &[wgpu::RenderPipeline; 2],
         split: &Split,
     ) -> PassCounts {
-        self.draw_lists(pass, pipelines, split, Mesh::Edges, false)
+        self.draw_lists(pass, pipelines, split, Mesh::Edges, &self.bind_group)
     }
 
     fn draw_lists(
@@ -1354,13 +1425,13 @@ impl TerrainGpu {
         pipelines: &[wgpu::RenderPipeline; 2],
         split: &Split,
         mesh: Mesh,
-        held: bool,
+        group: &wgpu::BindGroup,
     ) -> PassCounts {
         let mut counts = PassCounts::default();
         for (variant, range) in split.lists() {
             if !range.is_empty() {
                 pass.set_pipeline(&pipelines[variant]);
-                self.draw_range(pass, range.clone(), mesh, held);
+                self.draw_range(pass, range.clone(), mesh, group);
                 counts = counts.plus(&self.range_counts(range, mesh));
             }
         }
@@ -1369,7 +1440,13 @@ impl TerrainGpu {
 
     /// Draws the quarters `range` of the buffer as `mesh` through the pipeline `pass` has bound, its group 2 bound
     /// here: the held one (M6 S1f) where `held`.
-    fn draw_range(&self, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>, mesh: Mesh, held: bool) {
+    fn draw_range(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        range: Range<u32>,
+        mesh: Mesh,
+        group: &wgpu::BindGroup,
+    ) {
         if range.is_empty() {
             return;
         }
@@ -1377,7 +1454,7 @@ impl TerrainGpu {
             Mesh::Triangles => (&self.indices, self.index_count),
             Mesh::Edges => (&self.edges, self.edge_count),
         };
-        pass.set_bind_group(2, if held { &self.held_group } else { &self.bind_group }, &[]);
+        pass.set_bind_group(2, group, &[]);
         pass.set_vertex_buffer(0, self.instances.slice(..));
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..count, 0, range);
@@ -1536,12 +1613,12 @@ impl TerrainDraw {
         &mut self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         (eye, frustum): ([f32; 3], &Frustum),
-        (cascades, regions): (&[(usize, Frustum, u32)], &CasterRegions<'_>),
+        (cascades, regions, replays): (&[(usize, Frustum, u32)], &CasterRegions<'_>, &ReplayEyes),
         lights: impl FnOnce(&mut TerrainFrame),
     ) -> TerrainStats {
         let uploads = self.frame.prepare(eye, Some(frustum));
         if self.pipelines.caster.is_some() {
-            self.frame.prepare_casts(cascades, regions);
+            self.frame.prepare_casts(cascades, (regions, replays));
         }
         lights(&mut self.frame);
         self.gpu.upload(device, queue, &self.frame, &uploads);
@@ -1569,6 +1646,10 @@ impl TerrainDraw {
         // A balanced refit's second half's quarters (M6 S1f), morphing as its first half's frame had them.
         if self.frame.held_cast == Some(index) {
             return self.gpu.draw_split_held(pass, caster, &split);
+        }
+        // A replayed cascade's (M6 S1g), morphing from the eye its map's patches were chosen from.
+        if self.frame.replay(index).is_some() {
+            return self.gpu.draw_split_replayed(pass, caster, &split, index);
         }
         self.gpu.draw_split(pass, caster, &split)
     }

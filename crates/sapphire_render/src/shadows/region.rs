@@ -16,8 +16,8 @@
 //!   disc: every texel a receiver's tent reads it writes as the fit's cull would have, and every other texel no
 //!   receiver reads.
 //! - **A map kept** while it was culled holds what a later frame's region needs only while that region lies within
-//!   its own ([`ReceiverRegion::within`]); the shadow plan reads the casters with no instance slot (the foliage
-//!   field's chunks, terrain's patches) by that, and the instances by their slots, as for any other cull.
+//!   its own ([`ReceiverRegion::within`]): past it, the shadow plan draws it again from the eye its casters were
+//!   chosen from (the `shadows` module docs' "Kept maps").
 //!
 //! [`CasterCulling::View`]: super::CasterCulling::View
 
@@ -57,11 +57,16 @@ pub(crate) struct ReceiverRegion {
 
 impl ReceiverRegion {
     /// The region of `camera`'s view out to `reach` metres, seen along `light`, with no other reader yet. False, and
-    /// the region holds nothing, where the camera's frustum is degenerate: such a frame culls by the fits alone.
+    /// the region holds nothing, where the camera's frustum is degenerate or off its axis (a projection with a
+    /// shear, which [`Frustum::of`] doesn't read and `CameraData` allows: its frustum isn't the pyramid the hull is
+    /// made of): such a frame culls by the fits alone.
     pub(crate) fn of_view(&mut self, camera: &CameraData, reach: f32, light: &LightSpace) -> bool {
         (self.x, self.y) = (light.x, light.y);
         self.len = 0;
         self.discs.clear();
+        if camera.proj.z_axis.x != 0.0 || camera.proj.z_axis.y != 0.0 {
+            return false;
+        }
         let frustum = Frustum::of(camera);
         let world_from_view = camera.view.inverse();
         let tangents = frustum.tangents * (1.0 + SIDE_PAD);

@@ -1080,6 +1080,10 @@ struct Listed {
     ground: u32,
     /// Its chunk's [`Chunk::air`] (M6 Y1c): a draw's block carries its chunks' together.
     air: u16,
+    /// A cascade's chunk its fit lists that the receivers in view leave out (M6 S1g): it ranks its group and takes
+    /// its share of the cap as the fit's listing has it, and draws nothing. Last, so it never orders two listings
+    /// (`order` tells every chunk apart).
+    unseen: bool,
 }
 
 /// A balanced refit's second half's share of the field's casters (M6 S1f), kept by its first half: drawn in its
@@ -1139,9 +1143,13 @@ pub(crate) struct FieldFrameInputs<'a> {
     pub push: &'a WindPush,
     /// The cascades this frame draws.
     pub cascades: [Option<CascadeFit>; MAX_CASCADES],
-    /// Those of them culled to the receivers in view (M6 S1g, the shadow plan's), each with its test: a chunk casts
-    /// into one only where it meets it too.
+    /// Those of them culled to the receivers in view (M6 S1g, the shadow plan's), each with its test: a chunk its fit
+    /// lists that misses it is listed still, ranked and counted under the cap as the fit's listing has it, and drawn
+    /// nowhere, so the cascade draws the fit's draws less what the receivers can't see.
     pub regions: CasterRegions<'a>,
+    /// Per cascade drawn again only because the receivers left the region its map was culled to (M6 S1g, the shadow
+    /// plan's): the eye its map's casters were chosen from, which its chunks are ranked from under the cap.
+    pub replay_eyes: [Option<Vec3>; MAX_CASCADES],
     /// The halves of a balanced refit this frame draws (M6 S1f, the shadow plan's): a first half's cascade lists the
     /// field afresh for its new fit, draws half its casters' triangles and keeps the rest for its second half, which
     /// draws them as listed.
@@ -1478,6 +1486,9 @@ struct CullFrame<'a> {
     /// The frame's time in seconds, which a crossfade runs by.
     time: f64,
     cascades: [Option<HoldsSphere<'a>>; MAX_CASCADES],
+    /// [`FieldFrameInputs::regions`] and [`FieldFrameInputs::replay_eyes`] (M6 S1g).
+    regions: CasterRegions<'a>,
+    replay_eyes: [Option<Vec3>; MAX_CASCADES],
     /// [`FieldFrameInputs::refit`] (M6 S1f), and its first half's new fit as a test.
     refit: BalancedHalves,
     first: Option<HoldsSphere<'a>>,
@@ -2056,6 +2067,7 @@ impl FieldLists {
                             list,
                             ground: 0,
                             air: chunk.air,
+                            unseen: false,
                         });
                     }
                 }
@@ -2197,6 +2209,7 @@ impl FieldLists {
                         list,
                         ground,
                         air: chunk.air,
+                        unseen: false,
                     }));
                 }
             }
@@ -2282,6 +2295,10 @@ impl FieldLists {
             let first = first.filter(|&(at, _)| at == index);
             let Some(holds) = frame.cascades[index].or(first.and(frame.first)) else { continue };
             let second = share.take_if(|&mut at| at == index && frame.cascades[index].is_some());
+            // A fresh cascade culled to the receivers in view (M6 S1g), and the eye its casters are ranked from: the
+            // one its map's were, where it is drawn again only because the receivers left the region it was culled to.
+            let region = frame.regions[index].filter(|_| frame.cascades[index].is_some());
+            let cast_eye = frame.replay_eyes[index].unwrap_or(eye);
             // Drawn whole, its map holds what it lists now; a first half's layer holds the old fit's map, and a
             // second half's what its first listed.
             let holds_now = first.is_none() && second.is_none();
@@ -2299,7 +2316,8 @@ impl FieldLists {
                 }
                 let (min, max) =
                     (chunk.roots.0 - (kind.reach + chunk.wind), chunk.roots.1 + (kind.reach + chunk.wind));
-                if !holds(&box_sphere_of(listing_box(chunk, kind, (false, 0.0), frame.trail))) {
+                let casting = box_sphere_of(listing_box(chunk, kind, (false, 0.0), frame.trail));
+                if !holds(&casting) {
                     continue;
                 }
                 if !self.kinds[chunk.kind as usize].casts_shadows {
@@ -2307,12 +2325,16 @@ impl FieldLists {
                     continue;
                 }
                 let Some(level) = chunk.cast else { continue };
-                // What the map holds of it now (M6 W28c), the cap's leaving it out or not.
+                // What the map holds of it now (M6 W28c), the cap's leaving it out or not, and the receivers in
+                // view's (M6 S1g): a map is judged by what its fit lists.
                 if holds_now {
                     chunk.kept.hold(index, level);
                 }
-                self.stats.caster_chunks += 1;
-                let near = eye.clamp(min, max).distance(eye).to_bits();
+                // A chunk the receivers in view leave out (M6 S1g) is listed still, so the cap ranks and counts as
+                // the fit's listing does, and draws nothing.
+                let unseen = region.is_some_and(|region| !region.meets(&casting));
+                self.stats.caster_chunks += u32::from(!unseen);
+                let near = cast_eye.clamp(min, max).distance(cast_eye).to_bits();
                 self.listed.push(Listed {
                     level,
                     kind: chunk.kind,
@@ -2324,6 +2346,7 @@ impl FieldLists {
                     list: 0,
                     ground: 0,
                     air: chunk.air,
+                    unseen,
                 });
                 if first.is_some() {
                     let reach = frame.trail_reach;
@@ -2384,6 +2407,7 @@ impl FieldLists {
                     list: 0,
                     ground,
                     air: chunk.air,
+                    unseen: false,
                 });
             }
             let start = self.draws.len();
@@ -2545,7 +2569,9 @@ impl FieldLists {
     /// ([`Self::fit_impostors`]). With `view`'s proxies on, a kind with a
     /// canopy proxy draws its opaque submeshes and its proxy instead of its cut-out ones; only a
     /// cascade's count as casters. A crossfading chunk's levels group by their fade word, and draw
-    /// every submesh alpha-tested. Returns how many were left out: draws whose plants draw nowhere.
+    /// every submesh alpha-tested. A cascade's chunks the receivers in view leave out (M6 S1g, [`Listed::unseen`])
+    /// rank their groups and take the cap's room as listed, and draw nothing: a group of them alone makes no draw.
+    /// Returns how many were left out: draws whose plants draw nowhere.
     fn list_draws(&mut self, cap: u32, view: ListView) -> u32 {
         if matches!(view, ListView::Main { .. }) {
             // The main view's counts at draw time are its last listing's: a cap that ends the fades lists the
@@ -2592,7 +2618,7 @@ impl FieldLists {
                 && self.ramps
                 && self.sink_grid > 0.0
                 && self.resolved[kind as usize].impostor.is_some();
-            for listed in &self.listed[at..end] {
+            for listed in self.listed[at..end].iter().filter(|listed| !listed.unseen) {
                 // A run's last word: an impostor kind's ramp share where it sinks, else its chunk's ground (M6 G4d).
                 let ramp =
                     if sinks { self.sink_ramp(f32::from_bits(listed.near)).to_bits() } else { listed.ground };
@@ -2607,6 +2633,9 @@ impl FieldLists {
                 before += listed.count;
             }
             let run_count = self.runs.len() as u32 - first_run;
+            // A cascade's group the receivers in view leave wholly out (M6 S1g) takes its share of the cap and draws
+            // nothing.
+            let unseen = self.listed[at..end].iter().all(|listed| listed.unseen);
             // Its runs' table (M6 W28e), written once a draw of it is made, which its draws share.
             let mut table = None;
             let resolved = &self.resolved[kind as usize];
@@ -2618,6 +2647,9 @@ impl FieldLists {
                     continue;
                 }
                 made += 1;
+                if unseen {
+                    continue;
+                }
                 let buckets = *table.get_or_insert_with(|| {
                     let runs = &self.runs[first_run as usize..];
                     table_of(self.vertex, runs, before, &mut self.tables, &mut self.stats.run_tables)
@@ -2688,6 +2720,9 @@ impl FieldLists {
                     continue;
                 }
                 made += 1;
+                if unseen {
+                    continue;
+                }
                 let buckets = *table.get_or_insert_with(|| {
                     let runs = &self.runs[first_run as usize..];
                     table_of(self.vertex, runs, before, &mut self.tables, &mut self.stats.run_tables)
@@ -3503,12 +3538,7 @@ impl FoliageField {
             }
         }
         lists.follow_air(inputs.meshes, inputs.air, inputs.push);
-        let tests: [Option<_>; MAX_CASCADES] = std::array::from_fn(|index| {
-            let region = inputs.regions[index];
-            inputs.cascades[index].map(|fit| {
-                move |sphere: &Sphere| fit.holds(sphere) && region.is_none_or(|region| region.meets(sphere))
-            })
-        });
+        let tests = inputs.cascades.map(|fit| fit.map(|fit| move |sphere: &Sphere| fit.holds(sphere)));
         let first = inputs.refit.first.map(|(_, fit, _)| move |sphere: &Sphere| fit.holds(sphere));
         let kept = inputs.kept.map(|fit| fit.map(|fit| move |sphere: &Sphere| fit.holds(sphere)));
         let (spots, lights) = (inputs.spots, inputs.lights);
@@ -3523,6 +3553,8 @@ impl FoliageField {
             cascades: std::array::from_fn(|index| {
                 tests[index].as_ref().map(|test| test as &dyn Fn(&Sphere) -> bool)
             }),
+            regions: inputs.regions,
+            replay_eyes: inputs.replay_eyes,
             refit: inputs.refit,
             first: first.as_ref().map(|test| test as &dyn Fn(&Sphere) -> bool),
             trail_reach: self.trail.reach(),

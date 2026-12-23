@@ -130,6 +130,8 @@ fn frame(camera: &CameraData, settings: FieldSettings) -> CullFrame<'static> {
         cut: false,
         time: 0.0,
         cascades: [None; MAX_CASCADES],
+        regions: [None; MAX_CASCADES],
+        replay_eyes: [None; MAX_CASCADES],
         refit: BalancedHalves::default(),
         first: None,
         trail_reach: None,
@@ -563,6 +565,52 @@ fn within_a_level_the_cap_leaves_out_the_farthest_group_and_counts_caster_drops(
     assert_eq!(plants(lists.main.clone()), [1, 3]);
     assert_eq!(plants(lists.cascades[0].clone()), [1, 3]);
     assert_eq!((lists.stats.draws_over_cap, lists.stats.caster_draws_over_cap), (1, 1));
+}
+
+/// M6 S1g: a cascade culled to the receivers in view lists every chunk its fit holds, so the cap ranks and counts as
+/// the fit's listing does, and draws only those the receivers can see: the fit's draws less what lies behind the eye.
+/// Here the cap of 2 bites: the fit keeps the chunk 10 m behind the eye and the one 20 m ahead, and leaves out the one
+/// 30 m ahead. Culled to the view, the one behind still takes its room and draws nothing, the one 20 m ahead draws
+/// as before, and the one 30 m ahead, which the receivers would read, stays left out, as the fit leaves it.
+#[test]
+fn a_cascade_culled_to_the_view_draws_the_fits_capped_draws_less_those_no_receiver_reads() {
+    let mut lists = lists(&[true, true, true], vec![kind(1), kind(1), kind(1)]);
+    let settings = FieldSettings { max_draws: 2, ..FieldSettings::default() };
+    let (behind, far, ahead) =
+        (chunk_plants(-0.5, 10.0, 1), chunk_plants(-1.0, -30.0, 2), chunk_plants(-1.5, -20.0, 3));
+    lists.place([0, 0], &[chunk(0, &behind), chunk(1, &far), chunk(2, &ahead)]).unwrap();
+    let camera = camera();
+    let mut region = crate::shadows::region::ReceiverRegion::default();
+    assert!(region.of_view(&camera, 120.0, &crate::shadows::fit::LightSpace::new(Vec3::Y)));
+    let culled = crate::shadows::region::CasterRegion { region: &region, margin: 0.5 };
+    let everything = |_: &Sphere| true;
+    let cascades = [Some(&everything as &dyn Fn(&Sphere) -> bool), None, None, None];
+    let plants = |lists: &FieldLists| {
+        lists.draws[lists.cascades[0].clone()].iter().map(|draw| draw.plants).collect::<Vec<_>>()
+    };
+    cull(&mut lists, &CullFrame { cascades, ..frame(&camera, settings) });
+    assert_eq!(plants(&lists), [1, 3], "by the fit: behind and 20 m ahead");
+    let by_fit = (
+        lists.stats.caster_draws_over_cap,
+        lists.cells[&[0, 0]].chunks.iter().map(|chunk| chunk.kept).collect::<Vec<_>>(),
+    );
+    let regions = [Some(culled), None, None, None];
+    cull(&mut lists, &CullFrame { cascades, regions, ..frame(&camera, settings) });
+    assert_eq!(plants(&lists), [3], "culled to the view: 20 m ahead alone, the far one still past the cap");
+    assert_eq!(
+        (
+            lists.stats.caster_draws_over_cap,
+            lists.cells[&[0, 0]].chunks.iter().map(|chunk| chunk.kept).collect::<Vec<_>>()
+        ),
+        by_fit,
+        "the cap's count and what the map is judged to hold, the fit's"
+    );
+    assert_eq!((lists.stats.caster_chunks, lists.stats.caster_draws), (2, 1));
+    // Ranked from another eye (a replayed map's, 40 m ahead), the far one takes the room the fit gave the one behind.
+    let ahead_eye = Vec3::new(0.0, 2.0, -40.0);
+    let replay_eyes = [Some(ahead_eye), None, None, None];
+    cull(&mut lists, &CullFrame { cascades, regions, replay_eyes, ..frame(&camera, settings) });
+    assert_eq!(plants(&lists), [2, 3], "ranked from the replayed eye");
 }
 
 #[test]

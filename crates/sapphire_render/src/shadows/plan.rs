@@ -73,8 +73,8 @@ pub(crate) struct SlotCaster {
     /// `Culled::swapped`): no cascade or spot tile draws it, and none counts it as looked at.
     pub swapped: bool,
     /// Per cascade: the level of detail it draws the instance at (M5 D4, `levels::cascade_level`),
-    /// by the cascade's texel alone; 0 where it doesn't draw it, for a character and for whatever
-    /// draws level 0 alone.
+    /// by the cascade's texel alone, or would draw it at where the receivers in view left it out (M6 S1g,
+    /// [`Self::culled`]); 0 where it doesn't draw it, for a character and for whatever draws level 0 alone.
     pub levels: [u8; MAX_CASCADES],
     /// The level its character map draws it at (M5 D5), by the map's texel as a cascade chooses:
     /// 0 for a character that stays whole, and where no map draws it.
@@ -96,6 +96,12 @@ pub(crate) struct KeptCaster {
 }
 
 impl SlotCaster {
+    /// Bit `i`: cascade `i` draws the instance by its fit, distance and size, whether or not the receivers in view
+    /// left it out (M6 S1g): what a kept map is judged by.
+    pub(crate) fn fitted(&self) -> u8 {
+        self.cascades | self.culled
+    }
+
     /// Why cascade `cascade` doesn't draw the instance, by the first test that left it out: its
     /// volume ([`Verdict::Frustum`], the cascade's own pick), the tier's distance, then its size in
     /// the cascade's texels; `None` if it draws it.
@@ -163,14 +169,19 @@ impl HeldCasts {
     /// Whether what a first half listed at `self` still draws as listed at `now`: the field laid out as it was, and
     /// terrain's pages and tiles as they were.
     fn stands(&self, now: &HeldCasts) -> bool {
-        self.field == now.field
-            && match (self.terrain, now.terrain) {
-                (None, None) => true,
-                (Some(then), Some(now)) => {
-                    then.edits == now.edits && then.eye.distance(now.eye) <= then.margin
-                }
-                _ => false,
-            }
+        self.field == now.field && TerrainHold::stands(self.terrain, now.terrain)
+    }
+}
+
+impl TerrainHold {
+    /// Whether terrain's patches chosen under `then` still draw as chosen under `now`: its pages and tiles as they
+    /// were (M6 S1f; a map replayed from its eye, M6 S1g).
+    fn stands(then: Option<TerrainHold>, now: Option<TerrainHold>) -> bool {
+        match (then, now) {
+            (None, None) => true,
+            (Some(then), Some(now)) => then.edits == now.edits && then.eye.distance(now.eye) <= then.margin,
+            _ => false,
+        }
     }
 }
 
@@ -391,6 +402,16 @@ pub(crate) struct ShadowPlan {
     /// `culled` is set; a map drawn by its fit alone holds every caster any region needs.
     culled_to: [ReceiverRegion; MAX_CASCADES],
     culled: u8,
+    /// Per fresh cascade: the eye its map's casters were last chosen from, drawn because the fits' cull would draw it,
+    /// and terrain's hold then (M6 S1g): what a map drawn again only because the receivers left the region it was
+    /// culled to chooses its casters by, so it draws what the fits' cull keeps in that map.
+    cast_eyes: [Vec3; MAX_CASCADES],
+    cast_holds: [Option<TerrainHold>; MAX_CASCADES],
+    /// Bit `i`: fresh cascade `i` is drawn this frame only because the receivers in view left the region its map was
+    /// culled to, where the fits' cull keeps it (M6 S1g): its casters are chosen from `cast_eyes[i]`.
+    replayed: u8,
+    /// Terrain's hold this frame (M6 S1g), what a replayed map's eye is checked against.
+    terrain_now: Option<TerrainHold>,
     /// Per cascade: where its slice of the view begins this frame, in metres from the eye along it (M6 line 51),
     /// what the foliage field chooses a cascade's canopy proxies by.
     pub starts: [f32; MAX_CASCADES],
@@ -516,6 +537,7 @@ impl ShadowPlan {
         let keeps = settings.cache.keeps();
         self.balanced = settings.balances_refits();
         let held = HeldCasts { field: cull.field.turn, terrain: cull.terrain_hold };
+        self.terrain_now = cull.terrain_hold;
         if keeps {
             self.fit_kept_cascades(settings, camera, light, held);
         } else {
@@ -532,14 +554,14 @@ impl ShadowPlan {
         let (field, terrain) = (cull.field, cull.terrain);
         self.classify(characters, slots, (meshes, wind_margin), settings, camera, light, cull, capsules);
         if keeps {
-            self.choose_kept_cascades(settings, slots, field, held, field.placed || terrain);
+            self.choose_kept_cascades(settings, slots, field, held);
         }
         self.receive(settings, light);
         self.skip_empty(list, field.placed || terrain);
         if keeps {
             self.settle_kept_cascades(slots);
         }
-        self.record_culled();
+        self.record_culled(camera.position);
         self.split_casters(slots, meshes);
         self.mark_read_changed(slots.len(), false);
         self.uniforms = self.pack(settings, camera, light, characters.count, atlas);
@@ -931,14 +953,34 @@ impl ShadowPlan {
             .then(|| CasterRegion { region: &self.region, margin: Self::region_margin(&fit) })
     }
 
+    /// The eye fresh cascade `index` chooses its casters from this frame where it is drawn again only because the
+    /// receivers in view left the region its map was culled to (M6 S1g): the eye its map's casters were chosen from,
+    /// which the foliage field ranks its chunks by under the cap. `None` for a cascade drawn as the fits' cull draws
+    /// it, which chooses from the frame's eye.
+    pub(crate) fn replay_eye(&self, index: usize) -> Option<Vec3> {
+        (self.replayed & (1 << index) != 0 && self.drawn.get(index).copied().flatten().is_some())
+            .then(|| self.cast_eyes[index])
+    }
+
+    /// As [`Self::replay_eye`], for terrain's patches: only while every page they read then stays resident and no
+    /// tile was edited ([`TerrainHold`]). Past that, terrain casts from the frame's eye.
+    pub(crate) fn terrain_replay_eye(&self, index: usize) -> Option<Vec3> {
+        self.replay_eye(index).filter(|_| TerrainHold::stands(self.cast_holds[index], self.terrain_now))
+    }
+
     /// Remembers the region each cascade drawn this frame culled its casters to (M6 S1g), or that it culled by its
-    /// fit alone. A lost frame's cascades are fitted and drawn again with the next, which remembers anew.
-    fn record_culled(&mut self) {
+    /// fit alone, and the eye (`eye`) and terrain's hold each one drawn as the fits' cull draws it chose its casters
+    /// by. A lost frame's cascades are fitted and drawn again with the next, which remembers anew.
+    fn record_culled(&mut self, eye: Vec3) {
         let drawn = self.drawn_mask() & !self.first_half_mask();
+        self.replayed &= drawn;
         for index in 0..MAX_CASCADES {
             let bit = 1 << index;
             if drawn & bit == 0 {
                 continue;
+            }
+            if self.replayed & bit == 0 {
+                (self.cast_eyes[index], self.cast_holds[index]) = (eye, self.terrain_now);
             }
             if self.regioned && index < self.fresh {
                 self.culled_to[index].clone_from(&self.region);
@@ -1070,7 +1112,6 @@ impl ShadowPlan {
         slots: &InstanceSlots,
         field: FieldCasters,
         held: HeldCasts,
-        unslotted: bool,
     ) {
         let cascades = settings.cascades as usize;
         let fresh = cascades - settings.cached_cascades as usize;
@@ -1089,48 +1130,56 @@ impl ShadowPlan {
             changed |= kept.maps;
             *kept = KeptCaster::default();
         }
+        // What the fits hold of each instance (M6 S1g): those the receivers in view left out of a fresh cascade
+        // too, so a map culled to them is judged as the fits' cull judges its own, whatever the region.
         for &slot in slots.meshed() {
-            changed |= self.kept[slot as usize].maps | self.casters[slot as usize].cascades;
+            changed |= self.kept[slot as usize].maps | self.casters[slot as usize].fitted();
         }
         for (slot, _) in slots.live() {
             let slot = slot as usize;
             let (caster, kept) = (&self.casters[slot], &self.kept[slot]);
-            let mut differs = caster.cascades ^ kept.maps;
+            let fitted = caster.fitted();
+            let mut differs = fitted ^ kept.maps;
             for index in 0..cascades {
                 let bit = 1 << index;
-                if caster.cascades & kept.maps & bit != 0 && caster.levels[index] != kept.levels[index] {
+                if fitted & kept.maps & bit != 0 && caster.levels[index] != kept.levels[index] {
                     differs |= bit;
                 }
             }
             let moved = if self.moving[slot] {
-                caster.cascades | kept.maps
+                fitted | kept.maps
             } else if self.windy[slot] {
-                (caster.cascades | kept.maps) & fresh_mask
+                (fitted | kept.maps) & fresh_mask
             } else {
                 0
             };
             changed |= differs | moved;
         }
         self.check_refits(slots, held);
-        // A fresh map culled to the receivers in view (M6 S1g) lacks the field's chunks and terrain's patches no
-        // receiver read then, which hold no slot to tell by: it holds what this frame's receivers need only while
-        // they lie within the region it was culled to.
-        if unslotted {
-            for index in 0..fresh.min(cascades) {
-                let kept = &self.culled_to[index];
-                if self.culled & (1 << index) != 0 && !(self.regioned && self.region.within(kept)) {
-                    changed |= 1 << index;
-                }
+        // A fresh map culled to the receivers in view (M6 S1g) lacks the casters no receiver read then: it holds what
+        // this frame's receivers need only while they lie within the region it was culled to. Drawn again for that
+        // alone, where the fits' cull keeps its map, it chooses its casters from the eye that map's were chosen from
+        // (`replayed`), so it draws what that map holds wherever a receiver reads.
+        let mut left = 0u8;
+        for index in 0..fresh.min(cascades) {
+            let kept = &self.culled_to[index];
+            if self.culled & (1 << index) != 0 && !(self.regioned && self.region.within(kept)) {
+                left |= 1 << index;
             }
         }
         self.redrawn = 0;
+        self.replayed = 0;
         for index in 0..cascades {
-            self.stale[index] |= changed & (1 << index) != 0;
+            let bit = 1 << index;
+            let by_fit = self.stale[index] || changed & bit != 0;
+            self.stale[index] = by_fit || left & bit != 0;
             let on_turn = index < fresh || turn % period == (index - fresh) as u64;
             if self.drawn[index].is_none() && self.stale[index] && on_turn {
                 self.drawn[index] = self.cached[index];
                 if index >= fresh {
-                    self.redrawn |= 1 << index;
+                    self.redrawn |= bit;
+                } else if !by_fit {
+                    self.replayed |= bit;
                 }
             }
         }
@@ -1200,7 +1249,7 @@ impl ShadowPlan {
             let slot = slot as usize;
             let caster = &self.casters[slot];
             let kept = &mut self.kept[slot];
-            kept.maps = (kept.maps & !drawn) | (caster.cascades & drawn);
+            kept.maps = (kept.maps & !drawn) | (caster.fitted() & drawn);
             for index in 0..MAX_CASCADES {
                 if drawn & (1 << index) != 0 {
                     kept.levels[index] = caster.levels[index];
@@ -1412,10 +1461,12 @@ impl ShadowPlan {
                                 texels < limit
                             });
                         *small = if below { *small | bit } else { *small & !bit };
-                        if !caster.far && !caster.swapped && !below && !seen {
-                            caster.culled |= bit;
-                        } else if !caster.far && !caster.swapped && !below {
-                            caster.cascades |= bit;
+                        if !caster.far && !caster.swapped && !below {
+                            if seen {
+                                caster.cascades |= bit;
+                            } else {
+                                caster.culled |= bit;
+                            }
                             if let Some(errors) = errors {
                                 caster.levels[index] =
                                     cull.levels.forced(errors.len()).unwrap_or_else(|| {
@@ -1576,7 +1627,7 @@ impl ShadowPlan {
 
         let mut include = |slot: u32| {
             // What the receivers in view left out of a cascade (M6 S1g) holds it, as the fit's cull would.
-            cast |= self.casters.get(slot as usize).map_or(0, |caster| caster.cascades | caster.culled);
+            cast |= self.casters.get(slot as usize).map_or(0, SlotCaster::fitted);
         };
         for variant in SurfaceVariant::DEPTH_WRITING {
             for commands in &list.commands {
@@ -2761,8 +2812,61 @@ mod tests {
             assert_eq!(plan.drawn_mask() & fresh, redrawn, "{:?}: the reader behind", settings.caster_cull);
             if settings.caster_cull == super::super::CasterCulling::View {
                 assert!(plan.region.readers() > 0, "the character behind the eye");
+                // Drawn again for the region alone, where the fits' cull keeps its map: replayed, its casters chosen
+                // from the eye that map's were, terrain's too (no terrain hold then or now).
+                assert_eq!(plan.replayed, fresh, "replayed");
+                let eye = quiet.views[0].camera.position;
+                assert_eq!(plan.replay_eye(0), Some(eye));
+                assert_eq!(plan.terrain_replay_eye(0), Some(eye));
+            } else {
+                assert_eq!(plan.replayed, 0);
             }
         }
+    }
+
+    /// M6 S1g: a fresh map culled to the receivers in view is judged by what its fit holds, so it goes stale wherever
+    /// the fits' map would: a cube the region leaves out of cascade 0 moves, which leaves the fits' kept map stale,
+    /// and the map culled to the view goes stale with it, though neither drew the cube there; drawn as the fits' cull
+    /// draws it, not replayed. A frame where nothing changes keeps both.
+    #[test]
+    fn a_map_culled_to_the_view_goes_stale_wherever_the_fits_map_would() {
+        let view = ShadowSettings { caster_cull: super::super::CasterCulling::View, ..KEPT };
+        let fresh = (1u8 << (KEPT.cascades - KEPT.cached_cascades)) - 1;
+        // A ring of cubes 3 m round the camera at (0, 1.5, 4), which looks down -z.
+        let ring: Vec<MeshInstance> = (0..16)
+            .map(|index| {
+                let angle = index as f32 * std::f32::consts::TAU / 16.0;
+                instance(index + 1, 0, Vec3::new(3.0 * angle.sin(), 0.0, 4.0 + 3.0 * angle.cos()))
+            })
+            .collect();
+        let quiet = packet(Vec::new());
+        let (mut probe, mut probe_slots) = (ShadowPlan::default(), slots(&ring));
+        update(&mut probe, &view, &quiet, &mut probe_slots);
+        let out = (probe.casters.iter())
+            .position(|caster| caster.culled & 1 != 0 && caster.cascades & 1 == 0)
+            .expect("a cube behind the eye culled out of cascade 0");
+        let at = ring[out].transform.w_axis.truncate() + Vec3::new(0.01, 0.0, 0.0);
+        let moved = instance(ring[out].id.0, 0, at);
+        let mut masks = Vec::new();
+        for settings in [KEPT, view] {
+            let (mut plan, mut slots) = (ShadowPlan::default(), slots(&ring));
+            let mut drawn = Vec::new();
+            for frame in 0..5 {
+                if frame == 3 {
+                    slots.apply(&InstanceDeltas { changed: vec![moved], ..InstanceDeltas::default() });
+                }
+                update(&mut plan, &settings, &quiet, &mut slots);
+                slots.settle_drawn();
+                slots.apply(&InstanceDeltas::default());
+                assert_eq!(plan.replayed, 0, "{:?}, frame {frame}: never replayed", settings.caster_cull);
+                drawn.push(plan.drawn_mask() & fresh);
+            }
+            masks.push(drawn);
+        }
+        assert_eq!(masks[0], masks[1], "the same cascades drawn, frame by frame");
+        assert_eq!(masks[0][2], 0, "kept while nothing changes");
+        assert_ne!(masks[0][3] & 1, 0, "the cube moving leaves cascade 0 stale");
+        assert_eq!(masks[0][4], 0, "kept again");
     }
 
     /// M6 W28c: the cascades the foliage field names for a chunk's change of level are drawn again, each once, a

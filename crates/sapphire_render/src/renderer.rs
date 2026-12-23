@@ -2414,6 +2414,23 @@ impl Renderer {
         self.shadows.light_axes()
     }
 
+    /// The eye each shadow cascade's terrain patches were chosen from on the last frame where that cascade was drawn
+    /// again only because the receivers in view left the region its map was culled to (M6 S1g), as the renderer
+    /// handed terrain them (`TerrainFrame::prepare_casts`); `None` for a cascade cast from the frame's own eye or not
+    /// cast, and everywhere without terrain. For tests that hold the hand-over.
+    #[doc(hidden)]
+    pub fn terrain_replay_eyes(&self) -> [Option<[f32; 3]>; crate::shadows::MAX_CASCADES] {
+        let frame = self.terrain.as_ref().map(|terrain| &terrain.frame);
+        std::array::from_fn(|index| frame.and_then(|frame| frame.replay(index)))
+    }
+
+    /// As [`Self::terrain_replay_eyes`], the eyes the renderer handed the foliage field to rank a replayed cascade's
+    /// chunks from (M6 S1g, `FieldFrameInputs::replay_eyes`). For tests that hold the hand-over.
+    #[doc(hidden)]
+    pub fn field_replay_eyes(&self) -> [Option<[f32; 3]>; crate::shadows::MAX_CASCADES] {
+        self.field.replay_eyes().map(|eye| eye.map(|eye| eye.to_array()))
+    }
+
     /// Starts grass's interaction buffer over from the next frame (M6 V8a): the trail and deep snow's press at
     /// rest, every body read as standing. A zone's change calls it, whatever foliage the zones hold, so no zone
     /// shows the last one's lanes or trenches; setting a field's kinds ([`Self::set_field_kinds`]) does too.

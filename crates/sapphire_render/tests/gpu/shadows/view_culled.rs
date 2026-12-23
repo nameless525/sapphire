@@ -9,12 +9,17 @@
 //!   across 5 mm a frame, under a texel, then stands while a character behind it steps across, so the fresh maps are
 //!   kept by the fits' cull while the region of the receivers (the view's hull and the character's disc) moves out of
 //!   the one a culled map was culled to, which draws it again from the eye its casters were chosen from (replayed),
-//!   centimetres from the frame's. It holds what replays draw where receivers read, but it doesn't tell terrain cast
-//!   from the replay's eye from terrain cast from the frame's: a renderer that hands terrain no replay eyes passes it
-//!   too. Terrain's replay is held by the crate's `terrain::draw_tests` instead: the choice and uniforms from that eye
+//!   centimetres from the frame's. It holds what replays draw where receivers read, but its texels don't tell terrain
+//!   cast from the replay's eye from terrain cast from the frame's. So every comparison holds the hand-over itself
+//!   (review r3's R16): what the renderer gave terrain and the field of each replay (`Renderer::terrain_replay_eyes`,
+//!   `field_replay_eyes`) names exactly the cascades replayed, each with the eye of the last frame the fits' cull drew
+//!   it. Terrain's replay from that eye is held by the crate's `terrain::draw_tests`: the choice and uniforms
 //!   (`a_replayed_cascade_casts_its_quarters_from_its_maps_eye`), and on the GPU the upload and the cast's binding,
-//!   bit for bit (`a_replayed_cascade_draws_its_quarters_as_from_its_maps_eye`). What the renderer hands terrain is
-//!   held by none.
+//!   bit for bit (`a_replayed_cascade_draws_its_quarters_as_from_its_maps_eye`).
+//! - **The trail creep** (review r3's R15; the creep's still eye, still air and sun): a character runs along two rows
+//!   of casting plants beside the view, its disc partly outside the view's hull, so the region moves as it runs; the
+//!   trail presses the plants, refills to rest and is still, on the desktops' buffer and on Mobile-Low's nearest
+//!   bodies. Both culls draw the fresh cascades again while it moves a plant, and keep them once it has let go.
 //! - **The phone** (one fresh cascade of two, the 3 × 3 tent, in the wind): the walk with a field cap of one draw,
 //!   which the fit's listing goes over, turning about so the chunks the cap keeps lie behind the eye.
 //!
@@ -141,6 +146,10 @@ struct Compared {
 /// Walks `fit` and `view` (by the fits and to the view, warmed) through `script`, comparing every frame as the module
 /// docs say: `fresh` cascades drawn fresh, `readers` the characters' discs (centre and radius) the receivers read too
 /// at a frame, and `each` what changes in each scene (0 by the fits, 1 to the view) before a frame.
+///
+/// And every frame, what the renderers handed terrain and the foliage field of the replays (M6 S1g's review R16,
+/// `Renderer::terrain_replay_eyes` and `field_replay_eyes`): to the view, exactly the cascades replayed, each from the
+/// eye of the last frame the fits' cull drew it; by the fits, none.
 fn compare(
     [mut fit, mut view]: [Harness; 2],
     script: &[Step],
@@ -153,6 +162,8 @@ fn compare(
     let reach = ShadowSettings::default().distance as f32;
     let mut compared = Compared::default();
     let same = |a: f32, b: f32| a.to_bits() == b.to_bits();
+    // Per fresh cascade, the eye of the last frame drawn where the fits' cull drew it.
+    let mut drawn_from: [Option<[f32; 3]>; 4] = [None; 4];
     // The fresh maps by the fits, the first frame's and the last.
     let (mut first, mut last): (Vec<Vec<f32>>, Vec<Vec<f32>>) = (Vec::new(), Vec::new());
     for (frame, &step) in script.iter().enumerate() {
@@ -187,6 +198,36 @@ fn compare(
         compared.replays += u32::from(by_fit.iter().zip(&to_view).any(|(&fit, &view)| fit == 0 && view > 0));
         compared.fit_draws += u32::from(frame > 0 && by_fit.iter().any(|&fit| fit > 0));
         compared.over_cap += u32::from(fit_frame.stats.foliage_field.caster_draws_over_cap > 0);
+        // The replays' hand-over to terrain and the field.
+        let eye = fit_frame.camera.position.to_array();
+        for (arm, renderer) in [&fit.renderer, &view.renderer].into_iter().enumerate() {
+            let handed = [renderer.terrain_replay_eyes(), renderer.field_replay_eyes()];
+            for (index, (&fit, &view)) in by_fit.iter().zip(&to_view).enumerate() {
+                let replayed = arm == 1 && fit == 0 && view > 0;
+                let wanted = drawn_from[index].filter(|_| replayed);
+                assert!(
+                    !replayed || wanted.is_some(),
+                    "frame {frame}: cascade {index} replayed, never drawn"
+                );
+                for (to, eyes) in ["terrain", "the field"].into_iter().zip(&handed) {
+                    assert_eq!(
+                        eyes[index], wanted,
+                        "frame {frame} ({step:?}), arm {arm}, cascade {index}: the replay eye handed {to}"
+                    );
+                }
+            }
+            for (to, eyes) in ["terrain", "the field"].into_iter().zip(&handed) {
+                assert!(
+                    eyes[fresh..].iter().all(Option::is_none),
+                    "frame {frame}, arm {arm}: {to}'s held: {eyes:?}"
+                );
+            }
+        }
+        for (index, &fit) in by_fit.iter().enumerate() {
+            if fit > 0 {
+                drawn_from[index] = Some(eye);
+            }
+        }
         assert_eq!(
             fit_frame.stats.foliage_field.caster_draws_over_cap,
             view_frame.stats.foliage_field.caster_draws_over_cap,

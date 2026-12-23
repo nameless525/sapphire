@@ -1228,6 +1228,8 @@ struct FieldLists {
     /// Per kind, its plants placed that may cast: a far chunk's (M6 W16c) never do, so a field holding only
     /// far trees of a casting kind keeps the cascades as an empty one does, however the wind moves them.
     placed: Vec<u32>,
+    /// The replayed cascades' eyes the last frame handed it (M6 S1g, [`FieldFrameInputs::replay_eyes`]).
+    replay_eyes: [Option<Vec3>; MAX_CASCADES],
     /// The cells changed since [`Self::placed`] was counted: a frame counts them, and lays the plants out
     /// if an arrival found no room, once, however many cells were placed or taken out before it
     /// ([`Self::settle`]).
@@ -3519,6 +3521,12 @@ impl FoliageField {
         self.lists.stats
     }
 
+    /// The eyes of the cascades the last frame replayed (M6 S1g), as the renderer handed them over
+    /// ([`FieldFrameInputs::replay_eyes`]).
+    pub(crate) fn replay_eyes(&self) -> [Option<Vec3>; MAX_CASCADES] {
+        self.lists.replay_eyes
+    }
+
     /// Culls, chooses levels and lists the frame's draws, and writes what the GPU reads of them.
     pub(crate) fn prepare(
         &mut self,
@@ -3536,6 +3544,7 @@ impl FoliageField {
         let impostor_built = self.impostor_built();
         let lists = &mut self.lists;
         lists.begin();
+        lists.replay_eyes = inputs.replay_eyes;
         let drawn = inputs.settings.enabled && !self.gpu.pipelines.is_empty();
         let Some((camera, size)) = inputs.camera.filter(|_| drawn) else {
             let cascades = inputs.cascades.iter().enumerate().filter(|(_, fit)| fit.is_some());

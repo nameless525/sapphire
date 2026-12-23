@@ -155,15 +155,17 @@
 //!     culled to (with `region::KEEP_SLACK` the culling grew by). Drawn again for that alone, where the fit's cull
 //!     keeps its map (replayed), it chooses its casters from the eye its map's were chosen from: the field ranks its
 //!     chunks under the cap from it, and terrain's patches are chosen and morph from it, through uniforms of that eye
-//!     (`TerrainDraw::draw_cast`), so it draws what the fit's kept map holds wherever a receiver reads.
+//!     (`TerrainDraw::draw_cast`), so it draws what the fit's kept map holds wherever a receiver reads. A chunk of the
+//!     field changing its level on a replayed frame leaves the cascade stale as it leaves the fit's kept map, and a
+//!     replayed frame that is lost keeps its fits and owes the next a replay (`plan::ShadowPlan::not_drawn`).
 //!   - **Left out of that claim:** what the fit's kept map holds of a state the plan doesn't track, which a replay
 //!     draws as it is now: plants grass's trail pushes while it refills, a chunk whose listing box the trail grows
 //!     into or out of a fit, a map kept on the frame the wind stops, holding its last sway; and a replay whose eye
-//!     has moved past terrain's page margin (`TerrainHold`), which casts terrain from the frame's eye. Each
+//!     has moved past terrain's page margin or an edit since (`TerrainHold`), which casts terrain from the frame's eye. Each
 //!     needs a fresh map kept (still air, no mover in it), the region leaving the one it was culled to and that state
 //!     changing, on one frame; the fit's own kept map is stale there.
 //!   - Off for a frame with an inset (its instances read the maps far from the view), with a scale view's cull pose
-//!     (the cascades fit to it while the passes draw from the camera), with a camera off its axis, or where receivers
+//!     (the cascades fit to it while the passes draw from the camera), with a camera off its axis or not in perspective, or where receivers
 //!     classify (S3's bounds read squares past the tent).
 //! - **Casters** are the depth-writing surfaces of environment instances (opaque and
 //!   alpha-tested, drawn solid but for the anime character family's, below; transparent ones cast
@@ -658,7 +660,7 @@ pub enum CasterCulling {
     /// and their head probes. The field's cap ranks and counts as `Fit`'s, and a kept map is stale wherever `Fit`'s
     /// is and drawn again from its own eye where the region leaves it, so every texel a receiver reads is written as
     /// `Fit` writes it, but for the states the module docs name ("Left out of that claim"). Off for a frame with an
-    /// inset, a scale view's cull pose, an off-axis camera or classified receivers.
+    /// inset, a scale view's cull pose, an off-axis or non-perspective camera or classified receivers.
     View,
 }
 

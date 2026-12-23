@@ -250,10 +250,10 @@ fn cull(
 /// M6 S1g: grass's trail grows a foliage mesh's sphere by `trail_travel` of the height of its top over its root where
 /// the stirred ground holds the root (an edge counts), by nothing beside it, with no trail, or for a mesh that isn't
 /// foliage; a sphere whose top is under its root (nothing the trail moves) grows by nothing, and a tall one by no
-/// more than the push's peak.
+/// more than the push's top (`TRAIL_HEIGHT`'s second, over which nothing moves), about 3.44 m.
 #[test]
 fn grass_trail_grows_a_foliage_sphere_by_its_travel_where_its_root_is_stirred() {
-    use crate::grass_trail::{TRAIL_PEAK, trail_travel};
+    use crate::grass_trail::{TRAIL_HEIGHT, TRAIL_PEAK, trail_travel};
     let (bush, cube) = (record(true, false), record(false, false));
     let root = Vec3::new(4.0, 1.0, -6.0);
     // A bush 0.9 m tall, under the push's peak.
@@ -272,7 +272,9 @@ fn grass_trail_grows_a_foliage_sphere_by_its_travel_where_its_root_is_stirred() 
     let buried = Sphere { center: root - Vec3::Y * 2.0, radius: 1.0 };
     assert_eq!(trail_margin(&bush, Some(&stirred), &buried, root), 0.0);
     let tree = Sphere { center: root + Vec3::Y * 8.0, radius: 8.0 };
-    assert_eq!(trail_margin(&bush, Some(&stirred), &tree, root), trail_travel(TRAIL_PEAK));
+    let tall = trail_margin(&bush, Some(&stirred), &tree, root);
+    assert_eq!(tall, trail_travel(TRAIL_HEIGHT[1]));
+    assert!((tall - 3.44).abs() < 0.01, "{tall}");
 }
 
 fn verdicts(culling: &ViewCull, count: u32) -> Vec<Verdict> {

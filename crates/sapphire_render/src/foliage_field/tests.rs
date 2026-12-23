@@ -631,7 +631,7 @@ fn without_masks_a_casting_chunk_changing_level_leaves_every_cascade_stale() {
     let [trees, grass] = [0, 1].map(|index| lists.cells[&[0, 0]].chunks[index].cast);
     assert_eq!((trees, grass), (Some(1), None));
     // A frame that doesn't draw the field draws no casters either.
-    lists.forget_levels(0, false);
+    lists.forget_levels((0, 0), false);
     assert_eq!(lists.cast_changed, u8::MAX);
 }
 
@@ -739,6 +739,45 @@ fn a_change_of_level_leaves_stale_only_the_kept_maps_it_reaches() {
     assert_eq!(std::mem::take(&mut lists.cast_changed), 0b0010, "cascade 1 holds it at level 1");
 }
 
+/// M6 S1g: a change of level on a frame that replays a cascade (drawn again only because the receivers left the region
+/// its map was culled to, where the fits' cull keeps its map) leaves that cascade stale as it leaves the kept map it
+/// stands in for, so the plan draws it again next frame as the fits' cull does, from that frame's eye; frame by
+/// frame, the culled field's stale cascades are the fits'. A frame that doesn't draw the field likewise.
+#[test]
+fn a_change_of_level_on_a_replayed_frame_leaves_the_cascade_stale_as_the_fits_kept_map() {
+    let fits = sided_fits();
+    let settings = FieldSettings::default();
+    let field = || {
+        let mut lists = lists(&[true], vec![kind(4)]);
+        lists.place([0, 0], &[chunk(0, &chunk_plants(-0.5, -35.0, 1))]).unwrap();
+        lists
+    };
+    let (mut by_fit, mut culled) = (field(), field());
+    // Each frame: (camera, the cascades the fits' cull draws, those the culled one replays besides).
+    let frames = [(0.0, 0b1111, 0), (10.0, 0b0000, 0b0001), (10.0, 0b0001, 0), (10.5, 0b0000, 0b0001)];
+    for (frame, &(z, drawn, replayed)) in frames.iter().enumerate() {
+        let camera = walked(z);
+        let replay_eyes =
+            std::array::from_fn(|index| (replayed & 1 << index != 0).then_some(walked(0.0).position));
+        cull(&mut by_fit, &sided_frame(&camera, settings, &fits, drawn));
+        cull(
+            &mut culled,
+            &CullFrame { replay_eyes, ..sided_frame(&camera, settings, &fits, drawn | replayed) },
+        );
+        let [fit, view] = [&mut by_fit, &mut culled].map(|lists| std::mem::take(&mut lists.cast_changed));
+        assert_eq!(view, fit, "frame {frame}: the stale cascades");
+        if frame == 1 {
+            assert_eq!(fit, 0b0011, "the level changed: both maps that hold the trees");
+        }
+    }
+    // A frame that doesn't draw the field, replaying cascade 0: it holds none of the trees, as the fits' kept map
+    // it stands in for does.
+    by_fit.forget_levels((0, 0), true);
+    culled.forget_levels((0b0001, 0b0001), true);
+    assert_eq!(culled.cast_changed, by_fit.cast_changed);
+    assert_eq!(by_fit.cast_changed, 0b0011);
+}
+
 /// M6 W28c: a chunk that starts casting (a vine coming within the tier's reach) leaves stale the kept maps whose
 /// fit holds it, where without the masks (as before them) it leaves every map as it was; one that stops (the vine
 /// past the reach again) those whose map holds it; a frame that doesn't draw the field leaves stale each kept map
@@ -780,9 +819,9 @@ fn a_chunk_starting_or_stopping_casting_leaves_stale_the_kept_maps_it_enters_or_
     // Back in reach, all drawn; then a frame that doesn't draw the field, cascade 3 drawn.
     cull(&mut lists, &sided_frame(&walked(-10.0), settings, &fits, 0b1111));
     std::mem::take(&mut lists.cast_changed);
-    lists.forget_levels(0b1000, true);
+    lists.forget_levels((0b1000, 0), true);
     assert_eq!(std::mem::take(&mut lists.cast_changed), 0b0011, "the maps holding them");
-    lists.forget_levels(0b0001, true);
+    lists.forget_levels((0b0001, 0), true);
     assert_eq!(std::mem::take(&mut lists.cast_changed), 0, "no chunk casts any more");
     assert_eq!(kept(&lists).maps, 0b0010, "cascade 0 drawn without them");
 }

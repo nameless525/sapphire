@@ -1002,6 +1002,11 @@ impl KeptChunk {
     }
 }
 
+/// The cascades replayed this frame (M6 S1g, [`FieldFrameInputs::replay_eyes`]).
+fn replayed_mask(eyes: &[Option<Vec3>; MAX_CASCADES]) -> u8 {
+    (eyes.iter().enumerate()).filter(|(_, eye)| eye.is_some()).fold(0, |bits, (index, _)| bits | 1 << index)
+}
+
 /// A chunk's crossfade: the level it switched from, and the frame time it switched.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Fade {
@@ -1901,12 +1906,13 @@ impl FieldLists {
 
     /// A frame that doesn't draw the field: every chunk forgets its level. The cascades it draws (`drawn`) hold none of
     /// the field's plants, and a chunk that cast leaves stale each other kept map that holds it (M6 W28c), or every
-    /// one without `masks` ([`FieldSettings::cast_masks`]).
-    fn forget_levels(&mut self, drawn: u8, masks: bool) {
+    /// one without `masks` ([`FieldSettings::cast_masks`]); and each of `replayed` (M6 S1g), which stands in for the
+    /// map the fits' cull keeps.
+    fn forget_levels(&mut self, (drawn, replayed): (u8, u8), masks: bool) {
         for chunk in self.cells.values_mut().flat_map(|cell| cell.chunks.iter_mut()) {
             (chunk.held, chunk.fade) = (None, None);
             if chunk.cast.take().is_some() {
-                self.cast_changed |= if masks { chunk.kept.maps & !drawn } else { u8::MAX };
+                self.cast_changed |= if masks { chunk.kept.maps & !(drawn & !replayed) } else { u8::MAX };
             }
             chunk.kept.maps &= !drawn;
         }
@@ -1954,6 +1960,9 @@ impl FieldLists {
         let drawn = (frame.cascades.iter().enumerate())
             .filter(|(_, holds)| holds.is_some())
             .fold(0u8, |bits, (index, _)| bits | 1 << index);
+        // Of those, the ones a change of level still leaves stale: a replayed cascade (M6 S1g) stands in for the map
+        // the fits' cull keeps, which the change leaves stale, so it is drawn again next frame as that one is.
+        let fresh_drawn = drawn & !replayed_mask(&frame.replay_eyes);
         // The chunks' lights on the per-object path (M6 G2d), chosen again when the frame's change.
         if frame.lights.is_some_and(|lights| lights.changed) || frame.lights.is_some() != self.lit_last {
             self.light_turn += 1;
@@ -2230,7 +2239,7 @@ impl FieldLists {
             if cast != chunk.cast {
                 self.cast_changed |= if settings.cast_masks {
                     let casting = box_sphere_of(listing_box(chunk, kind, (false, 0.0), frame.trail));
-                    chunk.kept.reached(cast, &casting, &frame.kept, drawn)
+                    chunk.kept.reached(cast, &casting, &frame.kept, fresh_drawn)
                 } else if chunk.cast.is_some() {
                     u8::MAX
                 } else {
@@ -3512,7 +3521,7 @@ impl FoliageField {
             // A balanced refit's second half draws none of the field's either (M6 S1f).
             lists.refit.live = false;
             lists.forget_levels(
-                cascades.fold(0, |bits, (index, _)| bits | 1 << index),
+                (cascades.fold(0, |bits, (index, _)| bits | 1 << index), replayed_mask(&inputs.replay_eyes)),
                 inputs.settings.cast_masks,
             );
             return;

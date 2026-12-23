@@ -410,6 +410,9 @@ pub(crate) struct ShadowPlan {
     /// Bit `i`: fresh cascade `i` is drawn this frame only because the receivers in view left the region its map was
     /// culled to, where the fits' cull keeps it (M6 S1g): its casters are chosen from `cast_eyes[i]`.
     replayed: u8,
+    /// Bit `i`: fresh cascade `i` was replayed on a frame that was lost (M6 S1g), so its map still holds what it held,
+    /// the fits' kept map within the region it was culled to before: the next frame replays it again.
+    replay_owed: u8,
     /// Terrain's hold this frame (M6 S1g), what a replayed map's eye is checked against.
     terrain_now: Option<TerrainHold>,
     /// Per cascade: where its slice of the view begins this frame, in metres from the eye along it (M6 line 51),
@@ -727,6 +730,13 @@ impl ShadowPlan {
             if drawn.is_none() {
                 continue;
             }
+            // A replayed map (M6 S1g) stands in for one the fits' cull keeps, which keeps its fit: drawn again from
+            // the next frame's eye, it would hold casters chosen from that eye where the fits' holds its own. Its fit
+            // stands; the next frame owes it a replay from the eye its casters were chosen from.
+            if self.replayed & 1 << index != 0 {
+                self.replay_owed |= 1 << index;
+                continue;
+            }
             // Kept too (M5 D8): what the plan kept of its map is of what the lost frame would have
             // drawn, so it's fitted and drawn again, as drawing in turns does.
             self.empty[index] = false;
@@ -970,7 +980,8 @@ impl ShadowPlan {
 
     /// Remembers the region each cascade drawn this frame culled its casters to (M6 S1g), or that it culled by its
     /// fit alone, and the eye (`eye`) and terrain's hold each one drawn as the fits' cull draws it chose its casters
-    /// by. A lost frame's cascades are fitted and drawn again with the next, which remembers anew.
+    /// by. A lost frame's cascades are fitted and drawn again with the next, which remembers anew, but for a replayed
+    /// one, which the next replays again ([`Self::not_drawn`]).
     fn record_culled(&mut self, eye: Vec3) {
         let drawn = self.drawn_mask() & !self.first_half_mask();
         self.replayed &= drawn;
@@ -1159,8 +1170,9 @@ impl ShadowPlan {
         // A fresh map culled to the receivers in view (M6 S1g) lacks the casters no receiver read then: it holds what
         // this frame's receivers need only while they lie within the region it was culled to. Drawn again for that
         // alone, where the fits' cull keeps its map, it chooses its casters from the eye that map's were chosen from
-        // (`replayed`), so it draws what that map holds wherever a receiver reads.
-        let mut left = 0u8;
+        // (`replayed`), so it draws what that map holds wherever a receiver reads. One replayed on a lost frame is
+        // owed its replay (`replay_owed`).
+        let mut left = std::mem::take(&mut self.replay_owed);
         for index in 0..fresh.min(cascades) {
             let kept = &self.culled_to[index];
             if self.culled & (1 << index) != 0 && !(self.regioned && self.region.within(kept)) {
@@ -2822,6 +2834,49 @@ mod tests {
                 assert_eq!(plan.replayed, 0);
             }
         }
+    }
+
+    /// M6 S1g: a frame that replays the fresh maps and is lost leaves them holding what they held, the fits' kept maps
+    /// within the region they were culled to before, while their fits stand: the next frame replays them again, from
+    /// the eye their casters were chosen from, rather than fitting and drawing them from its own eye. A lost frame
+    /// where nothing was replayed draws them again as before.
+    #[test]
+    fn a_lost_frame_that_replayed_is_replayed_again_from_the_same_eye() {
+        let view = ShadowSettings { caster_cull: super::super::CasterCulling::View, ..KEPT };
+        let fresh = (1u8 << (KEPT.cascades - KEPT.cached_cascades)) - 1;
+        let terrain = CasterCull { terrain: true, ..CasterCull::NONE };
+        let behind = Vec3::new(0.0, 0.8, 9.0);
+        let body = CharacterBody::capsule(behind - 0.55 * Vec3::Y, behind + 0.55 * Vec3::Y, 0.25);
+        let (mut plan, mut slots) = (ShadowPlan::default(), near_and_far());
+        let quiet = packet(Vec::new());
+        for _ in 0..3 {
+            update_culled(&mut plan, &view, &quiet, &mut slots, (MAX_CAPSULES, 0.0), terrain);
+            slots.settle_drawn();
+            slots.apply(&InstanceDeltas::default());
+        }
+        let eye = quiet.views[0].camera.position;
+        // The reader comes behind the eye on a frame that is lost, which replays the fresh maps.
+        let with = packet(vec![character(7, body)]);
+        slots.apply(&InstanceDeltas { changed: vec![instance(7, 0, behind)], ..InstanceDeltas::default() });
+        update_culled(&mut plan, &view, &with, &mut slots, (MAX_CAPSULES, 0.0), terrain);
+        assert_eq!(plan.replayed, fresh, "replayed");
+        let fits = plan.cached;
+        plan.not_drawn();
+        assert_eq!(plan.cached, fits, "the replayed maps' fits stand");
+        slots.apply(&InstanceDeltas::default());
+        // The next frame's region lies within the lost one's, yet the maps hold the earlier region's casters.
+        update_culled(&mut plan, &view, &with, &mut slots, (MAX_CAPSULES, 0.0), terrain);
+        assert_eq!((plan.drawn_mask() & fresh, plan.replayed), (fresh, fresh), "replayed again");
+        assert_eq!(
+            (plan.replay_eye(0), plan.terrain_replay_eye(0)),
+            (Some(eye), Some(eye)),
+            "from the same eye"
+        );
+        slots.settle_drawn();
+        slots.apply(&InstanceDeltas::default());
+        // Drawn, the next frame keeps them.
+        update_culled(&mut plan, &view, &with, &mut slots, (MAX_CAPSULES, 0.0), terrain);
+        assert_eq!(plan.drawn_mask() & fresh, 0, "kept");
     }
 
     /// M6 S1g: a fresh map culled to the receivers in view is judged by what its fit holds, so it goes stale wherever

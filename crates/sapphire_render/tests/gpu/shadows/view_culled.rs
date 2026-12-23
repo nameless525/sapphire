@@ -18,8 +18,10 @@
 //!   bit for bit (`a_replayed_cascade_draws_its_quarters_as_from_its_maps_eye`).
 //! - **The trail creep** (review r3's R15; the creep's still eye, still air and sun): a character runs along two rows
 //!   of casting plants beside the view, its disc partly outside the view's hull, so the region moves as it runs; the
-//!   trail presses the plants, refills to rest and is still, on the desktops' buffer and on Mobile-Low's nearest
-//!   bodies. Both culls draw the fresh cascades again while it moves a plant, and keep them once it has let go.
+//!   trail presses the plants, refills to rest and is still; then the character is set down among them and lifted
+//!   off again, a push that comes and (on Mobile-Low) goes in a frame. On the desktops' buffer and on Mobile-Low's
+//!   nearest bodies. Both culls draw the fresh cascades again while it moves a plant, and keep them once it has let
+//!   go.
 //! - **The phone** (one fresh cascade of two, the 3 × 3 tent, in the wind): the walk with a field cap of one draw,
 //!   which the fit's listing goes over, turning about so the chunks the cap keeps lie behind the eye.
 //!
@@ -346,9 +348,13 @@ fn a_kept_map_culled_to_the_view_is_drawn_again_as_the_fits_keep_it() {
 
 /// Where the trail creep's walker stands at frame `frame`: 3.2 m left of the still eye's line of sight, walking away
 /// from 3 m in front of it at a tenth of a metre a frame (6 m/s, a run and no dash, which would cut a lane), through
-/// the plants from about its 20th frame to its 70th, and on until its 80th, 11 m in front, then standing.
+/// the plants from about its 20th frame to its 70th, and on until its 80th, 11 m in front, then standing; set down
+/// among the plants on its 200th, long after they came back to rest, and lifted back off on its 220th. A body set
+/// down pushes at once, and on Mobile-Low its push goes the frame it leaves: the frames a signal a frame late, or one
+/// that forgets the last frame that ran, would miss.
 fn walker_at(frame: usize) -> Vec3 {
-    Vec3::new(-3.2, 0.9, -9.0 - 0.1 * frame.min(80) as f32)
+    let z = if (200..220).contains(&frame) { -13.5 } else { -9.0 - 0.1 * frame.min(80) as f32 };
+    Vec3::new(-3.2, 0.9, z)
 }
 
 /// M6 S1g's review R15: grass's trail moves the plants its bodies push, which no kept map tracked, so a replay drew
@@ -359,8 +365,8 @@ fn walker_at(frame: usize) -> Vec3 {
 /// The creep's scene, the eye still, in still air under a sun straight above, with two rows of casting plants 1.8 m
 /// tall 6 to 9 m in front of the eye and 2.5 to 3 m left, along which a character runs and on (its disc a reader,
 /// part of it outside the view's hull, so the region of the receivers moves out of the one a culled map was culled to
-/// as it runs), then stands: the trail presses the plants, refills to rest, and is still, the plants nearer the view
-/// in it the while. On the desktops' buffer, and Mobile-Low's nearest bodies, whose push goes the frame the body
+/// as it runs), then stands, then is set down among the plants and lifted off again: the trail presses the plants,
+/// refills to rest, and is still, the plants nearer the view in it the while. On the desktops' buffer, and Mobile-Low's nearest bodies, whose push goes the frame the body
 /// leaves. (Behind the eye, as the creep's character stands, the plants cast into no fresh cascade.)
 #[test]
 #[ignore = "needs a GPU"]
@@ -415,7 +421,7 @@ fn the_grass_trail_pushing_and_refilling_beside_a_still_eye_changes_no_texel_a_r
                 harness.character(id, character_body(at), Some(at + Vec3::Y * 0.7));
             }
         };
-        let still = vec![Step::At(0.0, -6.0, 0.0); 220];
+        let still = vec![Step::At(0.0, -6.0, 0.0); 330];
         let readers = |frame: usize| vec![(walker_at(frame), 1.1)];
         let compared = compare(harnesses.map(|(harness, ..)| harness), &still, 3, &readers, &place);
         assert!(compared.read > 0);

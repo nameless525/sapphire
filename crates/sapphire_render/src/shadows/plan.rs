@@ -4230,12 +4230,16 @@ mod tests {
 
     /// A street of static cubes along the walk's view, out into the far cascades.
     fn street() -> InstanceSlots {
-        let cubes: Vec<MeshInstance> = (0..24)
+        slots(&street_cubes())
+    }
+
+    /// [`street`]'s cubes.
+    fn street_cubes() -> Vec<MeshInstance> {
+        (0..24)
             .map(|index| {
                 instance(index, 0, Vec3::new((index % 3) as f32 * 4.0, 0.0, -6.0 - 4.0 * index as f32))
             })
-            .collect();
-        slots(&cubes)
+            .collect()
     }
 
     /// One frame of a walk, as the renderer plans it: its packet, its slots settled after and the next
@@ -4280,6 +4284,43 @@ mod tests {
             }
         }
         assert!(halves > 20, "{halves} halves drawn");
+    }
+
+    /// M6 S1g's line review (L2): Desktop-High's shipped pair, balanced refits (S1f) with the fresh cascades culled to
+    /// the receivers in view, down the swaying street with a row of cubes behind the walk: the held cascade refits on
+    /// the frames, in the halves and with the casters the fits' cull gives it; the region leaves casters out of the
+    /// fresh cascades alone.
+    #[test]
+    fn a_balanced_refit_culled_to_the_view_holds_what_the_fits_cull_holds() {
+        let view = ShadowSettings { caster_cull: super::super::CasterCulling::View, ..BALANCED };
+        let fresh = (1u8 << (BALANCED.cascades - BALANCED.cached_cascades)) - 1;
+        // The street's cubes, then one every 2 m along the walk, 2.5 m behind the eye.
+        let walk = || {
+            let behind =
+                (0..16).map(|index| instance(100 + index, 0, Vec3::new(2.0 * index as f32, 0.0, 6.5)));
+            slots(&street_cubes().into_iter().chain(behind).collect::<Vec<_>>())
+        };
+        let [mut by_fit, mut to_view] =
+            [BALANCED, view].map(|settings| (settings, ShadowPlan::default(), walk()));
+        let (mut halves, mut left_out) = (0, 0);
+        for frame in 0..300 {
+            for (settings, plan, slots) in [&mut by_fit, &mut to_view] {
+                update_capped(plan, settings, &walked(0.1 * frame as f32), slots, MAX_CAPSULES, 0.5);
+                slots.settle_drawn();
+                slots.apply(&InstanceDeltas::default());
+            }
+            let ((_, by_fit, slots), (_, to_view, _)) = (&by_fit, &to_view);
+            assert_eq!(by_fit.refits, to_view.refits, "frame {frame}");
+            halves += to_view.refits.iter().flatten().count();
+            for slot in 0..slots.len() {
+                let (fit, view) = (&by_fit.casters[slot], &to_view.casters[slot]);
+                assert_eq!(fit.cascades & !fresh, view.cascades & !fresh, "frame {frame}, slot {slot}: held");
+                assert_eq!(view.culled & !fresh, 0, "frame {frame}, slot {slot}: a held cascade culled");
+                left_out += view.culled.count_ones();
+            }
+        }
+        assert!(halves > 20, "{halves} halves drawn");
+        assert!(left_out > 0, "the region left nothing out");
     }
 
     #[test]

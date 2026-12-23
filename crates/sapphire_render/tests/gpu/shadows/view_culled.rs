@@ -3,8 +3,9 @@
 //! plants along it, under a low sun), one culling the fresh cascades' casters by their fits and one to what the
 //! view's receivers read.
 //!
-//! - **The walk** (Desktop-High's shape, three fresh cascades, in a steady wind): down the street, about on the spot
-//!   to face away from it, a frame lost there, standing, and a jump.
+//! - **The walk** (Desktop-High's shape, three fresh cascades and the last held, in a steady wind): down the street,
+//!   about on the spot to face away from it, a frame lost there, standing, and a jump; the held cascade refitted in
+//!   balanced halves (M6 S1f), as Desktop-High ships since line 78's verdicts, then in halves split by draw.
 //! - **The creep** (the wind still, the sun straight above, 256 texels a cascade): the eye stands, then slides
 //!   across 5 mm a frame, under a texel, then stands while a character behind it steps across, so the fresh maps are
 //!   kept by the fits' cull while the region of the receivers (the view's hull and the character's disc) moves out of
@@ -43,15 +44,21 @@ use sapphire_render::{
     PipelineInventory,
 };
 
-/// The refit tests' cascades (Desktop-High's at 1024, the last one held and refitted in halves, without spots),
-/// culling as `cull`.
+/// The refit tests' cascades (Desktop-High's at 1024, the last one held and refitted in halves split by draw, as
+/// Desktop-High shipped them until line 78, without spots), culling as `cull`.
 fn culling(cull: CasterCulling) -> RenderSettings {
+    refitting_to(cull, CascadeRefit::Split)
+}
+
+/// [`culling`]'s cascades refitted as `refit`: Desktop-High's shipped shape since line 78's verdicts is
+/// `CascadeRefit::Balanced` (M6 S1f) with `CasterCulling::View`.
+fn refitting_to(cull: CasterCulling, refit: CascadeRefit) -> RenderSettings {
     let shadows = ShadowSettings {
         resolution: 1024,
         spots: 0,
         cached_cascades: 1,
         cache: CascadeCache::Held,
-        refit: CascadeRefit::Split,
+        refit,
         caster_cull: cull,
         ..ShadowSettings::default()
     };
@@ -148,6 +155,8 @@ struct Compared {
     fit_back: bool,
     /// Frames the field's cascade listing went over its cap.
     over_cap: u32,
+    /// Frames a held cascade's refit drew its second half (M6 S1b, S1f), the same in both.
+    second_halves: u32,
 }
 
 /// Walks `fit` and `view` (by the fits and to the view, warmed) through `script`, comparing every frame as the module
@@ -205,6 +214,12 @@ fn compare(
         compared.replays += u32::from(by_fit.iter().zip(&to_view).any(|(&fit, &view)| fit == 0 && view > 0));
         compared.fit_draws += u32::from(frame > 0 && by_fit.iter().any(|&fit| fit > 0));
         compared.over_cap += u32::from(fit_frame.stats.foliage_field.caster_draws_over_cap > 0);
+        let refits = fit_frame.stats.shadows.refit_masks;
+        assert_eq!(
+            refits, view_frame.stats.shadows.refit_masks,
+            "frame {frame} ({step:?}): the refits' halves"
+        );
+        compared.second_halves += u32::from(refits[1] != 0);
         // The replays' hand-over to terrain and the field.
         let eye = fit_frame.camera.position.to_array();
         for (arm, renderer) in [&fit.renderer, &view.renderer].into_iter().enumerate() {
@@ -284,12 +299,20 @@ fn compare(
 #[test]
 #[ignore = "needs a GPU"]
 fn casters_culled_to_the_receivers_in_view_change_no_texel_a_receiver_reads() {
-    let harnesses = [CasterCulling::Fit, CasterCulling::View].map(|cull| nature_in(culling(cull)));
-    let compared = compare(harnesses, &script(), 3, &|_| Vec::new(), &|_, _, _| {});
-    assert!(compared.read > 0);
-    assert!(compared.unread_differing > 0, "culling changed no texel at all");
-    let [by_fit, by_view] = compared.triangles;
-    assert!(by_view < by_fit, "the fresh cascades' triangles: {by_fit} by the fits, {by_view} to the view");
+    // Desktop-High's shipped refits (balanced halves, M6 S1f, since line 78's verdicts), then split ones.
+    for refit in [CascadeRefit::Balanced, CascadeRefit::Split] {
+        let harnesses =
+            [CasterCulling::Fit, CasterCulling::View].map(|cull| nature_in(refitting_to(cull, refit)));
+        let compared = compare(harnesses, &script(), 3, &|_| Vec::new(), &|_, _, _| {});
+        assert!(compared.read > 0, "{refit:?}");
+        assert!(compared.unread_differing > 0, "{refit:?}: culling changed no texel at all");
+        let [by_fit, by_view] = compared.triangles;
+        assert!(
+            by_view < by_fit,
+            "{refit:?}: the fresh cascades' triangles: {by_fit} by the fits, {by_view} to the view"
+        );
+        assert!(compared.second_halves > 0, "{refit:?}: no refit's second half drawn");
+    }
 }
 
 /// The creep (the module docs): a stand, a slide across of 5 mm a frame, then a stand while the character behind the

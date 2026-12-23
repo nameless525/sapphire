@@ -779,8 +779,9 @@ fn streaked(settings: RenderSettings, sheet_streaks: SheetStreaks) -> RenderSett
 /// draw, byte for byte: rain's and hail's, in the main pass (a quad a sheet) and after the resolve (fused, and a quad a
 /// sheet), with the desktops' three sheets, all in the table, and the most a tier may draw, eight, whose five past the
 /// table hash, on two frames of a wind that carries the pattern, over a wall that hides the farther sheets across part
-/// of the view. Snow's billows read no table: the same pipelines draw them, to the byte. Rain and hail falling together,
-/// each layer's draws read its own kind's table, the second offset changing between them in one pass, to the byte.
+/// of the view. Snow's billows read no table: the same pipelines draw them, to the byte. Rain and hail falling
+/// together, each layer's draws read its own kind's table, the second offset changing between them in one pass, to the
+/// byte.
 #[test]
 #[ignore = "needs a GPU"]
 fn far_sheets_streaks_from_the_table_draw_the_hashed_frame_byte_for_byte() {

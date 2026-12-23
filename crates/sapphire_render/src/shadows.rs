@@ -71,7 +71,8 @@
 //!   write. The plan keeps per slot what each map holds (its cascade bits and levels as last drawn)
 //!   and compares the frame's casters with it, so nothing is hashed: a caster that came, left,
 //!   changed level or moved by itself leaves the maps it is in or was in stale, and foliage in the
-//!   wind the fresh cascades it is in. Moving by itself means what changes its depth without the
+//!   wind, or where grass's trail moves it (M6 S1g, "Grass's trail" below), the fresh cascades it is
+//!   in. Moving by itself means what changes its depth without the
 //!   plan seeing a new caster list: a skinned or morphed environment instance (characters cast into
 //!   maps of their own, never the cascades), an instance moved this frame (its transform isn't the
 //!   one it was last drawn with), and one cast through a pipeline that reads a texture (alpha-tested
@@ -158,15 +159,24 @@
 //!     (`TerrainDraw::draw_cast`), so it draws what the fit's kept map holds wherever a receiver reads. A chunk of the
 //!     field changing its level on a replayed frame leaves the cascade stale as it leaves the fit's kept map, and a
 //!     replayed frame that is lost keeps its fits and owes the next a replay (`plan::ShadowPlan::not_drawn`).
+//!   - **Grass's trail** moves the plants its bodies and blasts push, while they push it and while it refills, and is
+//!     tracked as the wind is: wherever it moves a casting plant at all (its bend, its flatten or its cut not at rest,
+//!     this frame or as the last frame that ran left it: `GrassTrail::stirred`), the fresh cascades are drawn again
+//!     in both culls, so neither keeps nor replays a map under it (the field's `FieldCasters::trailed`, an entity's
+//!     foliage by its root, `plan::CasterCull::trail`). The trail's frame is prepared before the plan, so it is this
+//!     frame's. A chunk's listing box, which the trail grows, differs only where the trail bends, which it stirs, so
+//!     the field's kept records stay as the fit's. Before, the fit's own kept maps went stale under a moving trail.
 //!   - **Left out of that claim:** what the fit's kept map holds of a state the plan doesn't track, which a replay
-//!     draws as it is now: plants grass's trail pushes while it refills, a chunk whose listing box the trail grows
-//!     into or out of a fit, a map kept on the frame the wind stops, holding its last sway; and a replay whose eye
-//!     has moved past terrain's page margin or an edit since (`TerrainHold`), which casts terrain from the frame's eye. Each
-//!     needs a fresh map kept (still air, no mover in it), the region leaving the one it was culled to and that state
-//!     changing, on one frame; the fit's own kept map is stale there.
+//!     draws as it is now. A map kept from the frame the wind stops holds its last sway, where a replay after it
+//!     draws the plants at rest, the truth, and they can't sway back without the wind, which draws both again. And an
+//!     entity's foliage pushed past its bounding sphere (grown for the wind, not the trail's push, as the field's
+//!     listing boxes are) may be left out of a cascade culled to the view where the fit's cull draws it. Terrain's
+//!     hold (`TerrainHold`) can't lapse while a fresh map is kept: an edit forgets the kept maps
+//!     (`Renderer::edit_terrain`), and its page margin is metres where a fresh fit stands only while the eye moves
+//!     under a texel.
 //!   - Off for a frame with an inset (its instances read the maps far from the view), with a scale view's cull pose
-//!     (the cascades fit to it while the passes draw from the camera), with a camera off its axis or not in perspective, or where receivers
-//!     classify (S3's bounds read squares past the tent).
+//!     (the cascades fit to it while the passes draw from the camera), with a camera off its axis or not in
+//!     perspective, or where receivers classify (S3's bounds read squares past the tent).
 //! - **Casters** are the depth-writing surfaces of environment instances (opaque and
 //!   alpha-tested, drawn solid but for the anime character family's, below; transparent ones cast
 //!   nothing, as in the prepasses), culled per

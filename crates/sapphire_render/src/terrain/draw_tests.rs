@@ -935,8 +935,8 @@ fn a_cascade_casts_its_own_patches_after_the_main_views_from_the_same_eye() {
 
 /// M6 S1f: a balanced refit's first half casts the first half of its cascade's quarters by count and keeps the rest,
 /// which its second half casts as chosen then, from an eye moved since (through its first half's uniforms, which the
-/// shadow GPU test reads); the two cast the quarters a whole draw at the first half does, each once. A second half whose serial isn't the kept one's
-/// casts its cascade whole, as chosen now.
+/// shadow GPU test reads); the two cast the quarters a whole draw at the first half does, each once. A second half
+/// whose serial isn't the kept one's casts its cascade whole, as chosen now.
 #[test]
 fn a_balanced_refits_halves_share_a_cascades_quarters() {
     use crate::shadows::BalancedHalves;

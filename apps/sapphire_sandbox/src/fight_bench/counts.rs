@@ -197,8 +197,8 @@ pub(crate) struct Counted {
     /// Halves of held cascades' refits drawn this frame (M6 S1b, `ShadowStats::refit_halves`): 0 where every refit
     /// draws whole.
     pub cascade_refit_halves: u32,
-    /// Bit `i`: cascade `i` drew its refit's first half this frame, and its second (M6 S1f, `ShadowStats::refit_masks`):
-    /// which cascades' triangles each half's row sums.
+    /// Bit `i`: cascade `i` drew its refit's first half this frame, and its second (M6 S1f,
+    /// `ShadowStats::refit_masks`): which cascades' triangles each half's row sums.
     pub cascade_refit_masks: [u8; 2],
     /// The cascades the foliage field's chunks left stale this frame by changing their casting level (M6 W28c,
     /// `ShadowStats::field_restaled`): those whose kept maps the change reaches, or every one with

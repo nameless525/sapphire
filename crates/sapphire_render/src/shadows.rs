@@ -130,10 +130,10 @@
 //!   (`FieldCasters::turn`), a terrain tile edited or an eye moved far enough for a page its patches read to leave
 //!   (`TerrainHold`) draw the refit whole. A new cell takes free ranges and doesn't turn the field, but a cell whose
 //!   casting plants change still forgets the kept maps, as under split (the renderer's `forget_maps`), which spoils
-//!   the refit in flight and draws it whole too. A field over its tier's cap in the new fit draws all its chunks in the first
-//!   half. Where what casts into the new fit changed between the halves, the second half's map is left stale and drawn
-//!   again on its next turn. [`ShadowStats::refit_masks`] says which cascades draw which half, so the sandbox counts
-//!   each half's triangles.
+//!   the refit in flight and draws it whole too. A field over its tier's cap in the new fit draws all its chunks in the
+//!   first half. Where what casts into the new fit changed between the halves, the second half's map is left stale and
+//!   drawn again on its next turn. [`ShadowStats::refit_masks`] says which cascades draw which half, so the sandbox
+//!   counts each half's triangles.
 //! - **Casters** are the depth-writing surfaces of environment instances (opaque and
 //!   alpha-tested, drawn solid but for the anime character family's, below; transparent ones cast
 //!   nothing, as in the prepasses), culled per

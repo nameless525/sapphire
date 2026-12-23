@@ -198,7 +198,7 @@ fn snow_glints_on_the_desktops_and_not_on_mobile_low() {
     let shipped = TierTable::shipped().get(TierId::MobileLow).render_settings().cover_surfaces;
     assert_eq!(
         shipped,
-        CoverSurfaceSettings { cover: true, glints: Glints::Off, lattice: CoverLattice::Window }
+        CoverSurfaceSettings { cover: true, glints: Glints::Off, lattice: CoverLattice::Hash }
     );
     // Under Mobile-Low's specular a tier that glints would show them: Mobile-Low's own draws as glints off.
     let low = close(shipped, EnvironmentSpecular::Off);

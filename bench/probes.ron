@@ -2545,12 +2545,15 @@
             // `cover snow`, `cover sand` and `cover frost` (thousandths a frame), and the pipelines, none after the load.
             // Since V5, `nature-rain`'s blizzard arm prices the frost cover too (the blizzard keys frost 0.8), so its
             // figures aren't comparable with sittings before V5.
-            // V5e: `on` reads the patches' lattice from the window about the camera (every tier's default since V5e:
-            // four loads a patched pixel in place of four hashes, into the same arithmetic, so its frame is
+            // V5e: `on` reads the patches' lattice as the tier does, from the window about the camera on Mobile-High
+            // (four loads a patched pixel in place of four hashes, into the same arithmetic, so its frame is
             // `on-hashed`'s byte for byte); `on-hashed` (`--cover-lattice hash`, any build) hashes it as before V5e.
             // Read `gpu main` and `gpu frame`, `on-hashed` less `on`: the hashing's price, which the window takes off.
             // `cover lattice cells` (the cells hashed into the window a frame: 16,384 as it first takes the camera, 128
-            // a row or column it steps into) says the window was held; `on-hashed` reads 0.
+            // a row or column it steps into) says the window was held; `on-hashed` reads 0. The window was every
+            // tier's until its kill line took Desktop-High, Desktop-Low and Mobile-Low back to the hash (line 78:
+            // no saving beyond the spread there; Mobile-High −0.398 ms against 0.194), so on those three `on` hashes
+            // too, the two arms draw the same frame, and the window's count is judged on Mobile-High alone.
             (
                 name: "weather-cover",
                 about: "the nature walk's first half in the snow, the cover on its surfaces drawn or not",
@@ -2574,7 +2577,7 @@
                 seen: [
                     (row: "cover frames", arm: Some("on"), least: 1),
                     (row: "cover frames", arm: Some("on-hashed"), least: 1),
-                    (row: "cover lattice cells", arm: Some("on"), least: 128, at: Worst),
+                    (row: "cover lattice cells", arm: Some("on"), least: 128, tiers: ["mobile-high"], at: Worst),
                 ],
             ),
             // W15a: the nature zone's grass placed about the camera against none, on `nature-forest`'s walk into the
@@ -4185,8 +4188,9 @@
                     (name: "clear", args: ["--weather-state", "clear", "--after-resolve-passes", "split"]),
                     // V5e: the snow with its patches' lattice hashed a pixel as before V5e (`--cover-lattice hash`):
                     // `snow-one-hashed` less `snow-one` on `gpu frame` and `gpu main` is what the window takes off
-                    // exit test 15's snowy night (both draw the same pixels); `cover lattice cells` says `snow-one`
-                    // held the window.
+                    // exit test 15's snowy night (both draw the same pixels) on Mobile-High, the one tier that keeps
+                    // it since its kill line (line 78), where `cover lattice cells` says `snow-one` held the window;
+                    // on the other tiers both arms hash, the same frame.
                     (name: "snow-one-hashed", args: ["--weather-state", "snow", "--cover-lattice", "hash"]),
                     (name: "snow-one-whole", args: ["--weather-state", "snow", "--press-refill", "whole"]),
                 ],
@@ -4208,7 +4212,7 @@
                     (row: "precipitation drops", arm: Some("snow"), least: 360, tier_least: {"desktop-high": 2400, "desktop-low": 1800}),
                     (row: "characters breathing", arm: Some("snow"), least: 1),
                     (row: "precipitation drops", arm: Some("snow-one-loads"), least: 360, tier_least: {"desktop-high": 2400, "desktop-low": 1800}),
-                    (row: "cover lattice cells", arm: Some("snow-one"), least: 128, at: Worst),
+                    (row: "cover lattice cells", arm: Some("snow-one"), least: 128, tiers: ["mobile-high"], at: Worst),
                 ],
             ),
             // V8c: the lean press, on exit test 15's snowy night by `day-snowy-night`'s exact arguments, on the two

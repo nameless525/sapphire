@@ -225,10 +225,10 @@
 //!   Snow on the ground draws the trenches it holds (M6 V8b), and `off` draws none; the
 //!   `snow-press` probe's two arms.
 //! - `--cover-lattice window|hash`: where the snow and sand patches take their lattice's values (M6 V5e,
-//!   `CoverSurfaceSettings::lattice`), as the tier says by default (`window` on every tier): `window` reads them
-//!   from a window about the camera in deep snow's buffer, made where the load may lay a cover, and `hash` hashes
-//!   four corners a covered pixel, the same pixels to the bit. The arms that price the window on the
-//!   `weather-cover` and `day-snowy-night` probes.
+//!   `CoverSurfaceSettings::lattice`), as the tier says by default (`window` on Mobile-High, `hash` on the other
+//!   tiers since the window's kill line at line 78): `window` reads them from a window about the camera in deep
+//!   snow's buffer, made where the load may lay a cover, and `hash` hashes four corners a covered pixel, the same
+//!   pixels to the bit. The arms that price the window on the `weather-cover` and `day-snowy-night` probes.
 //! - `--press-refill rect|whole`: what the press's refill takes each frame (M6 V8d,
 //!   `SnowPressSettings::refill`; the tier's, `rect`, by default): the texels that can change, or
 //!   the whole square as before V8d, the press the same bit for bit. The `snow-press-lean` and

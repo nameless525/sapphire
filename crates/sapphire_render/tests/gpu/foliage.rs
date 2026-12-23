@@ -4403,7 +4403,8 @@ fn a_rise_from_mobile_low_makes_the_press() {
 }
 
 /// What a press's counters say of the press alone, without the cover patches' lattice window that shares its buffer
-/// where a load may lay a cover (M6 V5e, on every tier, Mobile-Low's and a press turned off's too).
+/// where a load may lay a cover and the tier reads it (M6 V5e: Mobile-High since line 78, and a press turned off's
+/// too).
 fn pressed(stats: sapphire_render::SnowPressStats) -> sapphire_render::SnowPressStats {
     sapphire_render::SnowPressStats { lattice_cells: 0, lattice_bytes: 0, ..stats }
 }

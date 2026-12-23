@@ -5928,10 +5928,11 @@ mod tests {
     }
 
     /// The shipped pipelines read the cover patches' lattice from the window where their tier does (M6 V5e): on each
-    /// shipped tier, as shipped and hashing, terrain's and the environment's covered surfaces and weathered foliage
-    /// whose snow lies take `COVER_WINDOW` exactly when the tier draws the cover and reads the window, and dry foliage
-    /// never does. The window and the hash draw the same bytes, so no frame can tell a wiring that never reaches the
-    /// pipelines from one that does.
+    /// shipped tier, as shipped, hashing and under the window's arm, terrain's and the environment's covered surfaces
+    /// and weathered foliage whose snow lies take `COVER_WINDOW` exactly when the tier draws the cover and reads the
+    /// window, and dry foliage never does. Mobile-High alone reads it as shipped since the window's kill line took the
+    /// other tiers back to the hash (line 78). The window and the hash draw the same bytes, so no frame can tell a
+    /// wiring that never reaches the pipelines from one that does.
     #[test]
     fn the_cover_pipelines_read_the_window_where_the_tier_does() {
         use crate::cover_surfaces::CoverLattice;
@@ -5941,7 +5942,7 @@ mod tests {
         let (mut read, mut snowy_read) = (0, 0);
         for tier in TierId::ALL {
             let shipped = tiers.get(tier).render_settings();
-            for lattice in [shipped.cover_surfaces.lattice, CoverLattice::Hash] {
+            for lattice in [shipped.cover_surfaces.lattice, CoverLattice::Hash, CoverLattice::Window] {
                 let cover_surfaces = CoverSurfaceSettings { lattice, ..shipped.cover_surfaces };
                 let cover = CoverConstants::of(&cover_surfaces, &shipped.snow_press);
                 let reads = cover_surfaces.cover && lattice == CoverLattice::Window;
@@ -5967,7 +5968,7 @@ mod tests {
                 assert!(dry.is_empty(), "{tier:?} {lattice:?}: dry foliage takes no weather");
             }
         }
-        assert_eq!(read, 4, "every shipped tier reads the window");
+        assert_eq!(read, 1 + 4, "Mobile-High reads the window as shipped, and every tier under its arm");
         assert!(snowy_read > 0, "some tier's foliage lays snow");
     }
 

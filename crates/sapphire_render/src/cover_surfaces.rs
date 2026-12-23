@@ -26,8 +26,9 @@
 //! desktops, half on Mobile-High (half the cells hold one) and none on Mobile-Low, where the pipelines are built
 //! without them (`COVER_GLINTS`). Cover is a setting so that the row's kill line is one too: the sandbox's
 //! `--cover off` (any build, so a golden can pin it) is the arm a bench prices it against. The patches' lattice is read
-//! from a window about the camera on every tier (M6 V5e, [`CoverSurfaceSettings::lattice`], the [`lattice`] module),
-//! the same pixels as hashing it; `--cover-lattice hash` is the arm that prices it.
+//! from a window about the camera on Mobile-High (M6 V5e, [`CoverSurfaceSettings::lattice`], the [`lattice`] module),
+//! the same pixels as hashing it, which the other tiers do since its kill line (line 78); `--cover-lattice hash|window`
+//! is the arm that prices it.
 //!
 //! # Counters (R9)
 //!
@@ -94,14 +95,15 @@ pub struct CoverSurfaceSettings {
     /// How strongly snow and frost glint: [`Glints::Off`] builds the cover pipelines without them.
     pub glints: Glints,
     /// Where the snow and sand patches take their lattice's values (M6 V5e, the [`lattice`] module): from a window
-    /// about the camera, hashed past it, on every tier; [`CoverLattice::Hash`] hashes every pixel, the same pixels.
+    /// about the camera, hashed past it, on Mobile-High; [`CoverLattice::Hash`] hashes every pixel, the same pixels,
+    /// on the other tiers since the window's kill line (line 78).
     pub lattice: CoverLattice,
 }
 
 impl Default for CoverSurfaceSettings {
     /// The desktop tiers'.
     fn default() -> Self {
-        Self { cover: true, glints: Glints::Full, lattice: CoverLattice::Window }
+        Self { cover: true, glints: Glints::Full, lattice: CoverLattice::Hash }
     }
 }
 

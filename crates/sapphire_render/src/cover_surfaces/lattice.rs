@@ -16,8 +16,9 @@
 //! binding 26 of the world's frame group, [`trenches`](crate::trenches)), after the press's texels, with its
 //! first cell, side and first word in the buffer's header (`TrenchHeader::lattice`), since no family's fragment
 //! stage has a binding left for a buffer of its own. It is made wherever the zone on stage may lay a cover and the
-//! tier reads the window ([`CoverLattice::Window`]), on every tier, with the press or alone (Mobile-Low has no
-//! press).
+//! tier reads the window ([`CoverLattice::Window`]): Mobile-High's since the window's kill line took the other three
+//! back to the hash (line 78), and any tier's under the arm `--cover-lattice window`, with the press or alone
+//! (Mobile-Low has no press).
 //!
 //! # Lost frames and zones
 //!
@@ -46,11 +47,12 @@ pub(crate) const CONSTANT: &str = "COVER_WINDOW";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::render"]
 pub enum CoverLattice {
-    /// Each pixel hashes its four corners: the shader as it was before M6 V5e.
-    Hash,
-    /// From the window about the camera, hashed past it: the same values, so the same pixels to the bit. Every
-    /// tier's.
+    /// Each pixel hashes its four corners: the shader as it was before M6 V5e. Desktop-High's, Desktop-Low's and
+    /// Mobile-Low's since the window's kill line (line 78).
     #[default]
+    Hash,
+    /// From the window about the camera, hashed past it: the same values, so the same pixels to the bit.
+    /// Mobile-High's, where it saved beyond the spread (line 78).
     Window,
 }
 

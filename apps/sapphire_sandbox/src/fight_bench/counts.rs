@@ -1197,8 +1197,11 @@ pub(crate) static COUNT_ROWS: [CountRow; 440] = [
     // A held cascade's refit over two frames (M6 S1b): each half drawn counts one; the `cascade-refit` probe reads
     // it beside `cascade 2 draws` and `cascade 3 draws`.
     row(PASSES, "cascade refit halves", |c| u64::from(c.cascade_refit_halves)),
-    // Each half's triangles (M6 S1f): the instances', the foliage field's and terrain's in the cascade drawing it, which
-    // `--shadow-refit balanced` holds within 60/40 of each other and `split` leaves the second about the whole map.
+    // Each half's triangles (M6 S1f): the instances', the foliage field's and terrain's in the cascade drawing
+    // it, which `--shadow-refit balanced` holds within 60/40 of each other and `split` leaves the second about the
+    // whole map. The second reads `not exercised` on CI's counted walks: under `--draw-every 7` it falls two frames
+    // after a counted first half, on a lost frame, which clears the kept map, so the next counted frame draws the
+    // map whole. Only the probes' every-frame walks read it.
     row(PASSES, "refit first half triangles", |c| refit_half_triangles(c, 0)),
     row(PASSES, "refit second half triangles", |c| refit_half_triangles(c, 1)),
     // The cascades a field chunk's change of casting level left stale (M6 W28c): only those whose kept maps it

@@ -686,8 +686,9 @@ impl ShadowPlan {
         }
         // A refit's first half it drew into the refit map is lost with it, and the fit drawn again whole (M6 S1b).
         // A frame between the halves drew nothing of it: the refit map still holds the first half, so the second
-        // comes on its turn (frames lost one in several, as the counted walks lose them, would otherwise never
-        // see one through).
+        // comes on its turn (a walk losing frames between them would otherwise never see one through). A second
+        // half on a lost frame goes with its cascade's kept map, cleared above, so the counted walks, which lose six
+        // frames in seven, draw none (the spec's S1f note).
         if self.refitting.is_some_and(|refitting| self.refits[refitting.cascade] == Some(RefitHalf::First)) {
             self.refitting = None;
         }

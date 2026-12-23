@@ -653,6 +653,18 @@ impl Raster {
         uploads: &[(u32, [u32; 2])],
         clip_from_world: Mat4,
     ) -> Vec<[f32; 2]> {
+        self.draw_quarters(frame, uploads, clip_from_world, None)
+    }
+
+    /// As [`Self::draw`], the quarters cascade `cast` casts, if given (through [`TerrainGpu::draw_cast`], as a
+    /// shadow pass draws them), else the main view's.
+    fn draw_quarters(
+        &mut self,
+        frame: &TerrainFrame,
+        uploads: &[(u32, [u32; 2])],
+        clip_from_world: Mat4,
+        cast: Option<usize>,
+    ) -> Vec<[f32; 2]> {
         let (device, queue) = (self.gpu.device().clone(), self.gpu.queue().clone());
         self.terrain.upload(&device, &queue, frame, uploads);
         queue.write_buffer(&self.view_buffer, 0, bytemuck::cast_slice(&clip_from_world.to_cols_array()));
@@ -683,7 +695,13 @@ impl Raster {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.view_group, &[]);
-            self.terrain.draw(&mut pass);
+            match cast {
+                Some(index) => {
+                    let pipelines = [self.pipeline.clone(), self.pipeline.clone()];
+                    self.terrain.draw_cast(&mut pass, &pipelines, frame, index);
+                }
+                None => self.terrain.draw(&mut pass),
+            }
         }
         let row = Self::row_bytes(self.size[0]);
         encoder.copy_texture_to_buffer(
@@ -1099,4 +1117,37 @@ fn a_replayed_cascade_casts_its_quarters_from_its_maps_eye() {
     assert_ne!(bytemuck::bytes_of(&current.uniforms()), bytemuck::bytes_of(&uniforms));
     replayed.prepare(now, None);
     assert_eq!(replayed.replay(0), None, "forgotten the next frame");
+}
+
+/// M6 S1g: a replayed cascade draws its quarters as its map drew them from the eye they were chosen from, though the
+/// frame's eye has moved metres: chosen from that eye, through uniforms of it that the upload writes into the cascade's
+/// own buffer and the cast binds ([`TerrainGpu::draw_cast`]), every pixel's height the same to the bit. Drawn from
+/// the frame's eye instead, the same cascade differs.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_replayed_cascade_draws_its_quarters_as_from_its_maps_eye() {
+    let view = look_to_mat4(Vec3::Y * 400.0, Vec3::NEG_Y, Vec3::NEG_Z);
+    let projection = directx::orthographic(-200.0, 200.0, -200.0, 200.0, 800.0, 1.0);
+    let clip_from_world = projection * view;
+    let cascade = sapphire_math::Frustum::from_view_proj(&clip_from_world);
+    let (then, now) = ([0.0, 20.0, 0.0], [6.0, 20.0, 4.0]);
+    let mut frame = frame();
+    let size = [512, 512];
+    let mut raster = Raster::new(&frame, size, Mode::Triangles);
+    let mut draw = |frame: &mut TerrainFrame, eye: [f32; 3], replay: Option<[f32; 3]>| {
+        let uploads = frame.prepare(eye, None);
+        let mut replays = [None; MAX_CASCADES];
+        replays[0] = replay;
+        frame.prepare_casts(&[(0, cascade, 0)], (&[None; MAX_CASCADES], &replays));
+        raster.draw_quarters(frame, &uploads, clip_from_world, Some(0))
+    };
+    let bits = |pixels: &[[f32; 2]]| pixels.iter().map(|pixel| pixel.map(f32::to_bits)).collect::<Vec<_>>();
+    let kept = bits(&draw(&mut frame, then, None));
+    assert!(kept.iter().filter(|pixel| f32::from_bits(pixel[1]) > 0.5).count() > 10_000, "the cascade casts");
+    let replayed = bits(&draw(&mut frame, now, Some(then)));
+    let differing = kept.iter().zip(&replayed).filter(|(a, b)| a != b).count();
+    assert_eq!(differing, 0, "replayed: pixels differ from the map drawn at its eye");
+    let afresh = bits(&draw(&mut frame, now, None));
+    let differing = kept.iter().zip(&afresh).filter(|(a, b)| a != b).count();
+    assert!(differing > 0, "drawn from the frame's eye, the cascade should differ");
 }

@@ -9,8 +9,12 @@
 //!   across 5 mm a frame, under a texel, then stands while a character behind it steps across, so the fresh maps are
 //!   kept by the fits' cull while the region of the receivers (the view's hull and the character's disc) moves out of
 //!   the one a culled map was culled to, which draws it again from the eye its casters were chosen from (replayed),
-//!   centimetres from the frame's. The unit test `a_replayed_cascade_casts_its_quarters_from_its_maps_eye` holds
-//!   terrain's choice and uniforms from that eye.
+//!   centimetres from the frame's. It holds what replays draw where receivers read, but it doesn't tell terrain cast
+//!   from the replay's eye from terrain cast from the frame's: a renderer that hands terrain no replay eyes passes it
+//!   too. Terrain's replay is held by the crate's `terrain::draw_tests` instead: the choice and uniforms from that eye
+//!   (`a_replayed_cascade_casts_its_quarters_from_its_maps_eye`), and on the GPU the upload and the cast's binding,
+//!   bit for bit (`a_replayed_cascade_draws_its_quarters_as_from_its_maps_eye`). What the renderer hands terrain is
+//!   held by none.
 //! - **The phone** (one fresh cascade of two, the 3 × 3 tent, in the wind): the walk with a field cap of one draw,
 //!   which the fit's listing goes over, turning about so the chunks the cap keeps lie behind the eye.
 //!
@@ -249,8 +253,8 @@ fn a_kept_map_culled_to_the_view_is_drawn_again_as_the_fits_keep_it() {
     // In still air under a sun straight above (the latch's slope (0, 0), light space's z the world's y), so a slide
     // across leaves every fresh fit's place along the light as it was: the fits' cull keeps the fresh maps while the
     // eye moves under a texel. A character stands 3 m behind the eye, whose disc the maps culled to the view draw.
-    // At 256 texels a cascade, so a fit holds while the eye slides centimetres, and a replay casts terrain from an
-    // eye that far from the frame's, which its morph tells apart.
+    // At 256 texels a cascade, so a fit holds while the eye slides centimetres and a replay casts from an eye that
+    // far from the frame's (which, for terrain, this scene doesn't tell apart: the module docs).
     let harnesses = [CasterCulling::Fit, CasterCulling::View].map(|cull| {
         let mut settings = culling(cull);
         settings.shadows.as_mut().expect("shadows").resolution = 256;

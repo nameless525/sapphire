@@ -1384,6 +1384,30 @@ impl TerrainGpu {
         self.draw_lists(pass, pipelines, split, Mesh::Triangles, &self.bind_group)
     }
 
+    /// Draws `frame`'s cascade `index`'s quarters through `pipelines`, if it casts any, through the group its
+    /// quarters morph by: a balanced refit's second half's through its first half's uniforms (M6 S1f), a replayed
+    /// cascade's through its own (M6 S1g), any other through the frame's. What it submitted.
+    pub(crate) fn draw_cast(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipelines: &[wgpu::RenderPipeline; 2],
+        frame: &TerrainFrame,
+        index: usize,
+    ) -> PassCounts {
+        let Some(split) = frame.cast_range(index) else {
+            return PassCounts::default();
+        };
+        // A balanced refit's second half's quarters (M6 S1f), morphing as its first half's frame had them.
+        if frame.held_cast == Some(index) {
+            return self.draw_split_held(pass, pipelines, &split);
+        }
+        // A replayed cascade's (M6 S1g), morphing from the eye its map's patches were chosen from.
+        if frame.replay(index).is_some() {
+            return self.draw_split_replayed(pass, pipelines, &split, index);
+        }
+        self.draw_split(pass, pipelines, &split)
+    }
+
     /// As [`Self::draw_split`], through the group binding a balanced refit's first half's uniforms (M6 S1f): a
     /// second half's kept quarters.
     fn draw_split_held(
@@ -1640,18 +1664,10 @@ impl TerrainDraw {
 
     /// Draws cascade `index`'s quarters through the caster pipelines, if it casts any: what it submitted.
     pub(crate) fn draw_cast(&self, pass: &mut wgpu::RenderPass<'_>, index: usize) -> PassCounts {
-        let (Some(caster), Some(split)) = (&self.pipelines.caster, self.frame.cast_range(index)) else {
+        let Some(caster) = &self.pipelines.caster else {
             return PassCounts::default();
         };
-        // A balanced refit's second half's quarters (M6 S1f), morphing as its first half's frame had them.
-        if self.frame.held_cast == Some(index) {
-            return self.gpu.draw_split_held(pass, caster, &split);
-        }
-        // A replayed cascade's (M6 S1g), morphing from the eye its map's patches were chosen from.
-        if self.frame.replay(index).is_some() {
-            return self.gpu.draw_split_replayed(pass, caster, &split, index);
-        }
-        self.gpu.draw_split(pass, caster, &split)
+        self.gpu.draw_cast(pass, caster, &self.frame, index)
     }
 
     /// Draws the prepared frame's quarters through `pipelines`, the plain one and its alpha-tested variant for

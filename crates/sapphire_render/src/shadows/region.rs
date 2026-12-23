@@ -42,8 +42,10 @@ pub(crate) const KEEP_SLACK: f32 = 0.01;
 const MAX_CORNERS: usize = 5;
 
 /// The receivers of a frame's cascades in light space (see the module docs): the main view's hull and the other
-/// readers' discs. Its vectors are reused, so a warm frame allocates nothing.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// readers' discs. Its vectors are reused, so a warm frame allocates nothing: its `Clone` is written by hand, so
+/// `clone_from` (a culled map's copy of the region, every frame a fresh cascade is drawn) reuses the copy's discs
+/// where a derived one would build them anew.
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct ReceiverRegion {
     /// The light space's x and y axes, which the hull and discs lie in.
     x: Vec3,
@@ -53,6 +55,17 @@ pub(crate) struct ReceiverRegion {
     len: usize,
     /// The other readers outside the hull: light space's x and y, and the radius.
     discs: Vec<Vec3>,
+}
+
+impl Clone for ReceiverRegion {
+    fn clone(&self) -> Self {
+        Self { x: self.x, y: self.y, corners: self.corners, len: self.len, discs: self.discs.clone() }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        (self.x, self.y, self.corners, self.len) = (source.x, source.y, source.corners, source.len);
+        self.discs.clone_from(&source.discs);
+    }
 }
 
 impl ReceiverRegion {
@@ -290,6 +303,31 @@ mod tests {
         assert_eq!(region.readers(), 1);
         assert!(region.meets(&at(Vec3::new(1.0, 0.0, 12.0), 0.4), 0.15));
         assert!(!region.meets(&at(Vec3::new(1.0, 0.0, 12.0), 0.4), 0.05));
+    }
+
+    /// M6 S1g's line review (L1): a culled map's copy of the region, warm, allocates nothing, keeping its discs'
+    /// vector, and copies the region whole.
+    #[test]
+    fn copying_a_region_into_a_warm_one_allocates_nothing() {
+        let camera = camera(Vec3::ZERO, Vec3::NEG_Z);
+        let light = light(Vec3::new(0.2, 1.0, 0.1));
+        let mut region = ReceiverRegion::default();
+        assert!(region.of_view(&camera, 30.0, &light));
+        for z in [12.0, 14.0, 16.0] {
+            region.add_reader(&at(Vec3::new(0.0, 0.0, z), 0.5), Vec3::ZERO, 30.0);
+        }
+        assert_eq!(region.readers(), 3);
+        let mut kept = region.clone();
+        assert_eq!(kept, region);
+        let (pointer, capacity) = (kept.discs.as_ptr(), kept.discs.capacity());
+        // The next frame's region: two readers behind the eye, fewer than the copy holds room for.
+        assert!(region.of_view(&camera, 30.0, &light));
+        region.add_reader(&at(Vec3::new(0.0, 0.0, 13.0), 0.5), Vec3::ZERO, 30.0);
+        region.add_reader(&at(Vec3::new(1.0, 0.0, 15.0), 0.5), Vec3::ZERO, 30.0);
+        let ((), allocated) = sapphire_core::alloc::count_in_scope(|| kept.clone_from(&region));
+        assert_eq!(allocated.allocations, 0, "{allocated:?}");
+        assert_eq!(kept, region);
+        assert_eq!((kept.discs.as_ptr(), kept.discs.capacity()), (pointer, capacity));
     }
 
     #[test]

@@ -3,7 +3,8 @@
 //! plants along it, under a low sun), one culling the fresh cascades' casters by their fits and one to what the
 //! view's receivers read.
 //!
-//! - **The walk** (Desktop-High's shape, three fresh cascades and the last held, in a steady wind): down the street,
+//! - **The walk** (Desktop-High's cascades with the last one held, as the refit tests hold one where Desktop-High holds
+//!   two, three fresh, in a steady wind): down the street,
 //!   about on the spot to face away from it, a frame lost there, standing, and a jump; the held cascade refitted in
 //!   balanced halves (M6 S1f), as Desktop-High ships since line 78's verdicts, then in halves split by draw.
 //! - **The creep** (the wind still, the sun straight above, 256 texels a cascade): the eye stands, then slides

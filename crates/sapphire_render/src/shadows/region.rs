@@ -63,8 +63,11 @@ impl Clone for ReceiverRegion {
     }
 
     fn clone_from(&mut self, source: &Self) {
-        (self.x, self.y, self.corners, self.len) = (source.x, source.y, source.corners, source.len);
-        self.discs.clone_from(&source.discs);
+        // Every field by name, so a field added to the region breaks the build here as in `clone`, rather than leaving
+        // a culled map's copy last frame's (`within` would then judge kept maps against it).
+        let Self { x, y, corners, len, discs } = source;
+        (self.x, self.y, self.corners, self.len) = (*x, *y, *corners, *len);
+        self.discs.clone_from(discs);
     }
 }
 
@@ -324,6 +327,7 @@ mod tests {
         assert!(region.of_view(&camera, 30.0, &light));
         region.add_reader(&at(Vec3::new(0.0, 0.0, 13.0), 0.5), Vec3::ZERO, 30.0);
         region.add_reader(&at(Vec3::new(1.0, 0.0, 15.0), 0.5), Vec3::ZERO, 30.0);
+        assert_eq!(region.readers(), 2);
         let ((), allocated) = sapphire_core::alloc::count_in_scope(|| kept.clone_from(&region));
         assert_eq!(allocated.allocations, 0, "{allocated:?}");
         assert_eq!(kept, region);

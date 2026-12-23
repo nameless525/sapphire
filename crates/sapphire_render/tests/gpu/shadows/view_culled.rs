@@ -1,18 +1,28 @@
-//! Casters culled to the receivers in view (M6 S1g, `CasterCulling::View`): two renderers walk the refit tests'
-//! nature scene (terrain, a street of boxes out into the far cascades and a foliage field of swaying plants along it,
-//! in a steady wind, under a low sun), one culling the fresh cascades' casters by their fits and one to what the
-//! view's receivers read. The walk goes down the street, turns about on the spot to face away from it, loses a frame
-//! there, stands, and jumps.
+//! Casters culled to the receivers in view (M6 S1g, `CasterCulling::View`): two renderers, each warmed first, draw the
+//! refit tests' nature scene (terrain, a street of boxes out into the far cascades and a foliage field of swaying
+//! plants along it, under a low sun), one culling the fresh cascades' casters by their fits and one to what the
+//! view's receivers read.
+//!
+//! - **The walk** (Desktop-High's shape, three fresh cascades, in a steady wind): down the street, about on the spot
+//!   to face away from it, a frame lost there, standing, and a jump.
+//! - **The creep** (the wind still, the sun straight above): the eye stands, then slides across a millimetre a frame,
+//!   under a texel, then stands while a character behind it steps across, so the fresh maps are kept by the fits'
+//!   cull while the region of the receivers (the view's hull and the character's disc) moves out of the one a culled
+//!   map was culled to, which draws it again from the eye its casters were chosen from (replayed). The eye moves a
+//!   few centimetres from that one, and casting terrain from the frame's eye instead passes this too: the unit test
+//!   `a_replayed_cascade_casts_its_quarters_from_its_maps_eye` holds terrain's replay.
+//! - **The phone** (one fresh cascade of two, the 3 × 3 tent, in the wind): the walk with a field cap of one draw,
+//!   which the fit's listing goes over, turning about so the chunks the cap keeps lie behind the eye.
 //!
 //! Every frame the two show the same pixels, read every cascade under the same fit and hold the same held map; and
-//! in each fresh cascade every texel the view's receivers can read (within eight of its texels of the view's frustum
-//! to the shadows' reach, seen along the light: past the normal offset and the tent) is the same to the bit, while
-//! the culled one draws fewer triangles and some texel no receiver reads differs.
+//! in each fresh cascade every texel the receivers can read (within eight of its texels of the view's frustum to the
+//! shadows' reach, seen along the light, past the normal offset and the tent, or of a character's disc) is the same
+//! to the bit, while the culled one draws fewer triangles and some texel no receiver reads differs.
 
 use super::refit::nature_in;
 use super::*;
 use glam::Vec2;
-use sapphire_render::{CascadeCache, CascadeRefit, CasterCulling};
+use sapphire_render::{CascadeCache, CascadeRefit, CasterCulling, FieldSettings};
 
 /// The refit tests' cascades (Desktop-High's at 1024, the last one held and refitted in halves, without spots),
 /// culling as `cull`.
@@ -101,19 +111,41 @@ fn outside(hull: &[Vec2], at: Vec2) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
-#[test]
-#[ignore = "needs a GPU"]
-fn casters_culled_to_the_receivers_in_view_change_no_texel_a_receiver_reads() {
-    let [mut fit, mut view] = [CasterCulling::Fit, CasterCulling::View].map(|cull| nature_in(culling(cull)));
-    let fresh = 3;
+/// What a comparison found over its frames.
+#[derive(Default)]
+struct Compared {
+    /// The fresh cascades' triangles, by the fits and to the view.
+    triangles: [u64; 2],
+    /// Texels the receivers read, all the same; texels no receiver reads that differ.
+    read: u64,
+    unread_differing: u64,
+    /// Frames a fresh cascade drew culled to the view where the fits' cull kept its map: replayed.
+    replays: u32,
+    /// Frames the field's cascade listing went over its cap.
+    over_cap: u32,
+}
+
+/// Walks `fit` and `view` (by the fits and to the view, warmed) through `script`, comparing every frame as the module
+/// docs say: `fresh` cascades drawn fresh, `readers` the characters' discs (centre and radius) the receivers read too,
+/// and `each` what changes in each scene (0 by the fits, 1 to the view) before a frame.
+fn compare(
+    [mut fit, mut view]: [Harness; 2],
+    script: &[Step],
+    fresh: usize,
+    readers: &[(Vec3, f32)],
+    each: &dyn Fn(&mut Harness, usize, usize),
+) -> Compared {
+    fit.warm();
+    view.warm();
     let reach = ShadowSettings::default().distance as f32;
-    let (mut triangles, mut read, mut unread_differing) = ([0u64; 2], 0u64, 0u64);
+    let mut compared = Compared::default();
     let same = |a: f32, b: f32| a.to_bits() == b.to_bits();
-    for (frame, step) in script().into_iter().enumerate() {
+    for (frame, &step) in script.iter().enumerate() {
         let time = frame as f64 / 60.0;
         let (Step::At(x, z, yaw) | Step::Lost(x, z, yaw)) = step;
-        for harness in [&mut fit, &mut view] {
+        for (arm, harness) in [&mut fit, &mut view].into_iter().enumerate() {
             (harness.camera, harness.time) = (camera_at(x, z, yaw), time);
+            each(harness, arm, frame);
         }
         if matches!(step, Step::Lost(..)) {
             fit.lose(Loss::Dropped);
@@ -128,10 +160,22 @@ fn casters_culled_to_the_receivers_in_view_change_no_texel_a_receiver_reads() {
         assert_eq!(axes, view.renderer.shadow_light_space(), "frame {frame}: the light");
         let axes = axes.map(Vec3::from);
         let hull = view_hull(&fit_frame.camera, reach, [axes[0], axes[1]]);
-        for (at, stats) in [&fit_frame.stats, &view_frame.stats].into_iter().enumerate() {
-            triangles[at] +=
-                stats.passes.cascades[..fresh].iter().map(|cascade| cascade.triangles).sum::<u64>();
-        }
+        let discs: Vec<(Vec2, f32)> = (readers.iter())
+            .map(|&(at, radius)| (Vec2::new(at.dot(axes[0]), at.dot(axes[1])), radius))
+            .collect();
+        let cascades = |frame: &Frame| -> Vec<u64> {
+            frame.stats.passes.cascades[..fresh].iter().map(|cascade| cascade.triangles).collect()
+        };
+        let (by_fit, to_view) = (cascades(&fit_frame), cascades(&view_frame));
+        compared.triangles[0] += by_fit.iter().sum::<u64>();
+        compared.triangles[1] += to_view.iter().sum::<u64>();
+        compared.replays += u32::from(by_fit.iter().zip(&to_view).any(|(&fit, &view)| fit == 0 && view > 0));
+        compared.over_cap += u32::from(fit_frame.stats.foliage_field.caster_draws_over_cap > 0);
+        assert_eq!(
+            fit_frame.stats.foliage_field.caster_draws_over_cap,
+            view_frame.stats.foliage_field.caster_draws_over_cap,
+            "frame {frame} ({step:?}): the field's draws over the cap"
+        );
         for (index, ((fit_area, fit_map), (view_area, view_map))) in
             fit_maps.iter().zip(&view_maps).enumerate()
         {
@@ -147,21 +191,103 @@ fn casters_culled_to_the_receivers_in_view_change_no_texel_a_receiver_reads() {
                 let (u, v) = (((at % side) as f32 + 0.5) / size, ((at / side) as f32 + 0.5) / size);
                 // Texture v runs down; light space's y up (frame.wgsl's `cascade_lookup`).
                 let center = Vec2::new(x + (u - 0.5) / scale, y - (v - 0.5) / scale);
-                if outside(&hull, center) <= 8.0 * texel {
-                    read += 1;
+                let margin = 8.0 * texel;
+                let near_disc = discs.iter().any(|&(disc, radius)| center.distance(disc) <= radius + margin);
+                if outside(&hull, center) <= margin || near_disc {
+                    compared.read += 1;
                     assert!(
                         same(a, b),
                         "frame {frame} ({step:?}), cascade {index}: texel {at} at {center} differs"
                     );
                 } else if !same(a, b) {
-                    unread_differing += 1;
+                    compared.unread_differing += 1;
                 }
             }
         }
         assert_eq!(differing(&fit_frame, &view_frame), 0, "frame {frame} ({step:?}): pixels differ");
     }
-    assert!(read > 0);
-    assert!(unread_differing > 0, "culling changed no texel at all");
-    let [by_fit, by_view] = triangles;
+    compared
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn casters_culled_to_the_receivers_in_view_change_no_texel_a_receiver_reads() {
+    let harnesses = [CasterCulling::Fit, CasterCulling::View].map(|cull| nature_in(culling(cull)));
+    let compared = compare(harnesses, &script(), 3, &[], &|_, _, _| {});
+    assert!(compared.read > 0);
+    assert!(compared.unread_differing > 0, "culling changed no texel at all");
+    let [by_fit, by_view] = compared.triangles;
     assert!(by_view < by_fit, "the fresh cascades' triangles: {by_fit} by the fits, {by_view} to the view");
+}
+
+/// The creep (the module docs): a stand, a slide across of a millimetre a frame, then a stand while the character
+/// behind the eye steps across, a tenth of a metre a frame.
+fn creep() -> Vec<Step> {
+    let mut steps = vec![Step::At(0.0, -6.0, 0.0); 4];
+    steps.extend((1..=40).map(|frame| Step::At(0.001 * frame as f32, -6.0, 0.0)));
+    steps.extend([Step::At(0.04, -6.0, 0.0); 21]);
+    steps
+}
+
+/// Where the creep's character stands at frame `frame`: 3 m behind the eye, stepping across from the creep's 45th.
+fn behind_at(frame: usize) -> Vec3 {
+    Vec3::new(-1.0 + 0.1 * frame.saturating_sub(44).min(20) as f32, 0.9, -3.0)
+}
+
+/// The creep's character's box, standing at `at`, and its body.
+fn character_box(at: Vec3) -> Mat4 {
+    Mat4::from_scale_rotation_translation(Vec3::new(0.5, 1.8, 0.5), Quat::IDENTITY, at)
+}
+
+fn character_body(at: Vec3) -> CharacterBody {
+    CharacterBody::capsule(at - Vec3::Y * 0.5, at + Vec3::Y * 0.5, 0.3)
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_kept_map_culled_to_the_view_is_drawn_again_as_the_fits_keep_it() {
+    // In still air under a sun straight above (the latch's slope (0, 0), light space's z the world's y), so a slide
+    // across leaves every fresh fit's place along the light as it was: the fits' cull keeps the fresh maps while the
+    // eye moves under a texel. A character stands 3 m behind the eye, whose disc the maps culled to the view draw.
+    let harnesses = [CasterCulling::Fit, CasterCulling::View].map(|cull| {
+        let mut harness = nature_in(culling(cull));
+        harness.wind = sapphire_render::WindField::default();
+        harness.sun_toward(Vec3::Y);
+        let material = harness.material(&surface(-0.2), &[]);
+        let mesh = harness.mesh(&cuboid(), material);
+        let at = behind_at(0);
+        let id = harness.add_mesh(mesh, character_box(at));
+        harness.character(id, character_body(at), Some(at + Vec3::Y * 0.7));
+        (harness, id, mesh)
+    });
+    let ids = harnesses.each_ref().map(|(_, id, mesh)| (*id, *mesh));
+    let place = move |harness: &mut Harness, arm: usize, frame: usize| {
+        let (id, mesh) = ids[arm];
+        let at = behind_at(frame);
+        if frame > 0 && behind_at(frame - 1) != at {
+            harness.added.push(MeshInstance { id, mesh, transform: character_box(at) });
+            harness.character(id, character_body(at), Some(at + Vec3::Y * 0.7));
+        }
+    };
+    let readers: Vec<(Vec3, f32)> = (0..=20).map(|step| (behind_at(44 + step), 1.1)).collect();
+    let compared = compare(harnesses.map(|(harness, ..)| harness), &creep(), 3, &readers, &place);
+    assert!(compared.read > 0);
+    assert!(compared.replays > 0, "no kept map was drawn again for the region alone");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_phone_culled_to_the_view_under_the_fields_cap_draws_what_the_fits_do() {
+    let phone = |cull: CasterCulling| {
+        let mut settings = culling(cull);
+        let shadows = settings.shadows.as_mut().expect("shadows");
+        (shadows.cascades, shadows.cached_cascades, shadows.filter) = (2, 1, ShadowFilter::Tent3);
+        shadows.refit = CascadeRefit::Whole;
+        settings.foliage_field = FieldSettings { max_draws: 1, ..settings.foliage_field };
+        nature_in(settings)
+    };
+    let compared =
+        compare([CasterCulling::Fit, CasterCulling::View].map(phone), &script(), 1, &[], &|_, _, _| {});
+    assert!(compared.read > 0);
+    assert!(compared.over_cap > 0, "the field never went over its cap");
 }

@@ -405,6 +405,21 @@ impl Harness {
         self.sun.direction = -toward;
     }
 
+    /// Builds what a warm-up builds and takes it in, with any warm-up already building (M6 S1g's review): two
+    /// renderers compared frame by frame then draw from their first frame through the same pipelines, whatever order
+    /// their threads finish in.
+    fn warm(&mut self) {
+        let request = self.renderer.warm(&sapphire_render::PipelineInventory::default());
+        for _ in 0..30_000 {
+            if self.renderer.is_warm(request) {
+                return;
+            }
+            self.renderer.take_in_warm_up();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("the warm-up is never taken in");
+    }
+
     fn material<D: MaterialDocument>(
         &mut self,
         document: &D,

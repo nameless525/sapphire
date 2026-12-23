@@ -57,14 +57,17 @@ pub(crate) struct ReceiverRegion {
 
 impl ReceiverRegion {
     /// The region of `camera`'s view out to `reach` metres, seen along `light`, with no other reader yet. False, and
-    /// the region holds nothing, where the camera's frustum is degenerate or off its axis (a projection with a
-    /// shear, which [`Frustum::of`] doesn't read and `CameraData` allows: its frustum isn't the pyramid the hull is
-    /// made of): such a frame culls by the fits alone.
+    /// the region holds nothing, where the camera's frustum is degenerate, off its axis (a projection with a shear,
+    /// which [`Frustum::of`] doesn't read and `CameraData` allows) or not a perspective one (an orthographic
+    /// projection's frustum is a box, not the pyramid from the eye the hull is made of): such a frame culls by the
+    /// fits alone.
     pub(crate) fn of_view(&mut self, camera: &CameraData, reach: f32, light: &LightSpace) -> bool {
         (self.x, self.y) = (light.x, light.y);
         self.len = 0;
         self.discs.clear();
-        if camera.proj.z_axis.x != 0.0 || camera.proj.z_axis.y != 0.0 {
+        let proj = camera.proj;
+        let perspective = proj.z_axis.w == -1.0 && proj.w_axis.w == 0.0;
+        if proj.z_axis.x != 0.0 || proj.z_axis.y != 0.0 || !perspective {
             return false;
         }
         let frustum = Frustum::of(camera);
@@ -329,5 +332,20 @@ mod tests {
         let mut region = ReceiverRegion::default();
         assert!(!region.of_view(&broken, 30.0, &light(Vec3::Y)));
         assert!(!region.of_view(&camera(Vec3::ZERO, Vec3::NEG_Z), 0.0, &light(Vec3::Y)));
+    }
+
+    /// M6 S1g review R5, R14: a projection whose frustum isn't the pyramid from the eye, sheared off its axis or
+    /// orthographic, culls by the fits alone; the camera's own perspective culls.
+    #[test]
+    fn a_view_off_its_axis_or_not_in_perspective_culls_by_the_fits_alone() {
+        let mut region = ReceiverRegion::default();
+        let upright = camera(Vec3::ZERO, Vec3::NEG_Z);
+        assert!(region.of_view(&upright, 30.0, &light(Vec3::Y)));
+        let mut sheared = upright;
+        sheared.proj.z_axis.x = 0.1;
+        assert!(!region.of_view(&sheared, 30.0, &light(Vec3::Y)), "sheared");
+        let mut boxed = upright;
+        boxed.proj = glam::camera::rh::proj::directx::orthographic(-10.0, 10.0, -10.0, 10.0, 100.0, 0.1);
+        assert!(!region.of_view(&boxed, 30.0, &light(Vec3::Y)), "orthographic");
     }
 }

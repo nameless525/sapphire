@@ -5,12 +5,12 @@
 //!
 //! - **The walk** (Desktop-High's shape, three fresh cascades, in a steady wind): down the street, about on the spot
 //!   to face away from it, a frame lost there, standing, and a jump.
-//! - **The creep** (the wind still, the sun straight above): the eye stands, then slides across a millimetre a frame,
-//!   under a texel, then stands while a character behind it steps across, so the fresh maps are kept by the fits'
-//!   cull while the region of the receivers (the view's hull and the character's disc) moves out of the one a culled
-//!   map was culled to, which draws it again from the eye its casters were chosen from (replayed). The eye moves a
-//!   few centimetres from that one, and casting terrain from the frame's eye instead passes this too: the unit test
-//!   `a_replayed_cascade_casts_its_quarters_from_its_maps_eye` holds terrain's replay.
+//! - **The creep** (the wind still, the sun straight above, 256 texels a cascade): the eye stands, then slides
+//!   across 5 mm a frame, under a texel, then stands while a character behind it steps across, so the fresh maps are
+//!   kept by the fits' cull while the region of the receivers (the view's hull and the character's disc) moves out of
+//!   the one a culled map was culled to, which draws it again from the eye its casters were chosen from (replayed),
+//!   centimetres from the frame's. The unit test `a_replayed_cascade_casts_its_quarters_from_its_maps_eye` holds
+//!   terrain's choice and uniforms from that eye.
 //! - **The phone** (one fresh cascade of two, the 3 × 3 tent, in the wind): the walk with a field cap of one draw,
 //!   which the fit's listing goes over, turning about so the chunks the cap keeps lie behind the eye.
 //!
@@ -220,12 +220,12 @@ fn casters_culled_to_the_receivers_in_view_change_no_texel_a_receiver_reads() {
     assert!(by_view < by_fit, "the fresh cascades' triangles: {by_fit} by the fits, {by_view} to the view");
 }
 
-/// The creep (the module docs): a stand, a slide across of a millimetre a frame, then a stand while the character
-/// behind the eye steps across, a tenth of a metre a frame.
+/// The creep (the module docs): a stand, a slide across of 5 mm a frame, then a stand while the character behind the
+/// eye steps across, a tenth of a metre a frame.
 fn creep() -> Vec<Step> {
     let mut steps = vec![Step::At(0.0, -6.0, 0.0); 4];
-    steps.extend((1..=40).map(|frame| Step::At(0.001 * frame as f32, -6.0, 0.0)));
-    steps.extend([Step::At(0.04, -6.0, 0.0); 21]);
+    steps.extend((1..=40).map(|frame| Step::At(0.005 * frame as f32, -6.0, 0.0)));
+    steps.extend([Step::At(0.2, -6.0, 0.0); 21]);
     steps
 }
 
@@ -249,8 +249,12 @@ fn a_kept_map_culled_to_the_view_is_drawn_again_as_the_fits_keep_it() {
     // In still air under a sun straight above (the latch's slope (0, 0), light space's z the world's y), so a slide
     // across leaves every fresh fit's place along the light as it was: the fits' cull keeps the fresh maps while the
     // eye moves under a texel. A character stands 3 m behind the eye, whose disc the maps culled to the view draw.
+    // At 256 texels a cascade, so a fit holds while the eye slides centimetres, and a replay casts terrain from an
+    // eye that far from the frame's, which its morph tells apart.
     let harnesses = [CasterCulling::Fit, CasterCulling::View].map(|cull| {
-        let mut harness = nature_in(culling(cull));
+        let mut settings = culling(cull);
+        settings.shadows.as_mut().expect("shadows").resolution = 256;
+        let mut harness = nature_in(settings);
         harness.wind = sapphire_render::WindField::default();
         harness.sun_toward(Vec3::Y);
         let material = harness.material(&surface(-0.2), &[]);

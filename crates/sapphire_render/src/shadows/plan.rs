@@ -16,6 +16,7 @@ use super::{
 };
 use crate::bounds::{Sphere, max_stretch};
 use crate::characters::{CharacterTable, GpuReceived, HEAD_PROBE_RADIUS, RECEIVED_CAPSULE};
+use crate::grass_trail::TrailArea;
 use crate::levels::{self, LevelSettings};
 use crate::mesh_pool::{MeshRecord, MeshStreams};
 use crate::pipelines::SurfaceVariant;
@@ -139,6 +140,9 @@ pub(crate) struct CasterCull<'a> {
     pub terrain: bool,
     /// Where terrain casts, what a balanced refit's second half (M6 S1f) draws its patches by.
     pub terrain_hold: Option<TerrainHold>,
+    /// Where grass's trail moves a plant (M6 S1g, `GrassTrail::stirred`), which moves an entity's foliage rooted there
+    /// as the wind does; `None` for nowhere.
+    pub trail: Option<&'a TrailArea>,
 }
 
 /// What terrain's patches a balanced refit's first half listed stand on (M6 S1f,
@@ -196,6 +200,7 @@ impl CasterCull<'_> {
         field: FieldCasters::NONE,
         terrain: false,
         terrain_hold: None,
+        trail: None,
     };
 }
 
@@ -210,6 +215,10 @@ pub(crate) struct FieldCasters {
     /// Some of them move in the frame's wind: with a cache that keeps, the fresh cascades are drawn
     /// every frame, as for a windy instance.
     pub windy: bool,
+    /// Some of them are rooted where grass's trail moves a plant (M6 S1g, `GrassTrail::stirred`: its bend, its flatten
+    /// or its cut not at rest, this frame or as the last frame that ran left it): with a cache that keeps, the fresh
+    /// cascades are drawn this frame, as in the wind.
+    pub trailed: bool,
     /// The cascades whose kept maps no longer hold what the field would cast into them, since a chunk
     /// changed its casting level after they drew (M6 W28c): those whose map holds it at another level, and
     /// those whose fit holds it where their map lacks it at its new one (every cascade with
@@ -234,6 +243,7 @@ impl FieldCasters {
     pub(crate) const NONE: FieldCasters = FieldCasters {
         placed: false,
         windy: false,
+        trailed: false,
         changed: 0,
         spots: [0; MAX_SPOT_SHADOWS],
         spots_windy: 0,
@@ -432,8 +442,9 @@ pub(crate) struct ShadowPlan {
     /// Per instance slot, this frame: it changes its depth without the plan seeing it (skinned or
     /// morphed, moved this frame, or reading a texture on a frame a texture changed).
     moving: Vec<bool>,
-    /// Per instance slot, this frame: foliage the wind carries, which the fresh cascades draw again
-    /// every frame and the cached ones leave at rest (the module docs).
+    /// Per instance slot, this frame: foliage the wind carries, or rooted where grass's trail moves a
+    /// plant (M6 S1g), which the fresh cascades draw again every frame and the cached ones leave at
+    /// rest (the module docs).
     windy: Vec<bool>,
     /// The cache the last frame planned with.
     cache: CascadeCache,
@@ -1115,8 +1126,9 @@ impl ShadowPlan {
     /// stale whose casters changed since it drew (one came or left, changed level, or changes its
     /// depth by itself), and draws, beside the cascades refitted, the fresh ones and the cached one
     /// whose turn it is that are stale. The foliage field's casters (M6 G2a) count as a windy
-    /// instance in every fresh cascade while they move in the wind, and change the cascades whose
-    /// maps a chunk's change of level reaches (M6 W28c, [`FieldCasters::changed`]).
+    /// instance in every fresh cascade while they move in the wind or grass's trail moves them (M6
+    /// S1g, [`FieldCasters::trailed`]), and change the cascades whose maps a chunk's change of level
+    /// reaches (M6 W28c, [`FieldCasters::changed`]).
     fn choose_kept_cascades(
         &mut self,
         settings: &ShadowSettings,
@@ -1133,7 +1145,7 @@ impl ShadowPlan {
         self.kept.resize(slots.len(), KeptCaster::default());
         let tier = ((1u16 << cascades) - 1) as u8;
         self.field_restaled = field.changed & tier;
-        let mut changed = field.changed | if field.windy { fresh_mask } else { 0 };
+        let mut changed = field.changed | if field.windy || field.trailed { fresh_mask } else { 0 };
         // What the maps held of an instance that left, and of one that came or changed mesh, in
         // its slot (whatever they held of the slot's last instance included).
         for &slot in slots.freed() {
@@ -1411,7 +1423,7 @@ impl ShadowPlan {
                     }
                 }
                 SlotCharacter::Environment => {
-                    let (mut windy, mut deformed) = (false, false);
+                    let (mut windy, mut deformed, mut trailed) = (false, false, false);
                     let sphere = match meshes.get(mesh.index()) {
                         Some(record) if matches!(record.streams, MeshStreams::Slab { .. }) => {
                             // Foliage reaches past its cooked bounds by as far as the wind
@@ -1421,6 +1433,11 @@ impl ShadowPlan {
                             let margin = wind_margin(record, &sphere.union(root));
                             sphere.radius += margin;
                             windy = margin > 0.0;
+                            // Grass's trail moves its plant from its root as the wind does (M6 S1g; `foliage.wgsl`'s
+                            // `foliage_trail` reads it there).
+                            let at = glam::Vec2::new(root.center.x, root.center.z);
+                            trailed = record.foliage.is_some()
+                                && cull.trail.is_some_and(|trail| trail.meets(at, at));
                             Some(sphere)
                         }
                         // A skinned or morphed instance that isn't a character: its posed bounds
@@ -1440,9 +1457,9 @@ impl ShadowPlan {
                         .map(|record| record.lod_errors.as_slice());
                     let stretch = max_stretch(transform);
                     // What changes its depth without the plan seeing it (M5 D8). Foliage in the
-                    // wind only in the fresh cascades: its flutter is under the cached cascades'
-                    // texels (the module docs).
-                    self.windy[slot as usize] = windy;
+                    // wind, or where grass's trail moves it (M6 S1g), only in the fresh cascades: its
+                    // flutter is under the cached cascades' texels (the module docs), which draw in turns.
+                    self.windy[slot as usize] = windy || trailed;
                     self.moving[slot as usize] =
                         deformed || slots.moved(slot) || self.read_changed[slot as usize];
                     // One that casts into the fresh cascades alone (M6 H5) is none of a cached one's, so its
@@ -1979,7 +1996,8 @@ mod tests {
         caster_cull: super::super::CasterCulling::Fit,
     };
 
-    /// A static unit cube (mesh 0), a deformable one (mesh 1), and two more static ones (meshes 2 and 3).
+    /// A static unit cube (mesh 0), a deformable one (mesh 1), two more static ones (meshes 2 and 3), and a static
+    /// one with a foliage stream (mesh 4), whose plant grass's trail moves (M6 S1g).
     fn meshes() -> Vec<MeshRecord> {
         let record = |streams| MeshRecord {
             streams,
@@ -2004,6 +2022,7 @@ mod tests {
             record(MeshStreams::Deformable(DeformSource::default())),
             record(slab()),
             record(slab()),
+            MeshRecord { foliage: Some(0), ..record(slab()) },
         ]
     }
 
@@ -2074,7 +2093,7 @@ mod tests {
         packet: &FramePacket,
         slots: &mut InstanceSlots,
         (capsules, wind): (usize, f32),
-        cull: CasterCull<'static>,
+        cull: CasterCull<'_>,
     ) {
         let mut list = CharacterList::default();
         list.update(packet, (&mut *slots, &[], &crate::characters::anime_family), false, None);
@@ -2922,6 +2941,81 @@ mod tests {
         assert_eq!(masks[0][2], 0, "kept while nothing changes");
         assert_ne!(masks[0][3] & 1, 0, "the cube moving leaves cascade 0 stale");
         assert_eq!(masks[0][4], 0, "kept again");
+    }
+
+    /// M6 S1g: grass's trail moving a casting plant draws the fresh cascades again, as the wind does, under both culls
+    /// alike: the field's (`FieldCasters::trailed`) every fresh cascade, an entity's foliage rooted where it moves a
+    /// plant (`CasterCull::trail`) the fresh cascades its fits hold it in; never a cached cascade for it, nor for a mesh
+    /// that isn't foliage. So no frame the trail moves a plant replays a map culled to the view, whose receivers'
+    /// region moves (a reader stepping across behind the eye): both culls draw it from that frame's eye, and a map they
+    /// keep once it has let go holds what it left at rest.
+    #[test]
+    fn grass_trail_moving_a_plant_draws_the_fresh_cascades_again_in_both_culls() {
+        let view = ShadowSettings { caster_cull: super::super::CasterCulling::View, ..KEPT };
+        let fresh = (1u8 << (KEPT.cascades - KEPT.cached_cascades)) - 1;
+        let placed = FieldCasters { placed: true, ..FieldCasters::NONE };
+        let mut runs = Vec::new();
+        for settings in [KEPT, view] {
+            let (mut plan, mut slots) = (ShadowPlan::default(), near_and_far());
+            let mut frames = Vec::new();
+            for frame in 0..9 {
+                let behind = Vec3::new(-1.0 + 0.3 * frame as f32, 0.8, 9.0);
+                let body = CharacterBody::capsule(behind - 0.55 * Vec3::Y, behind + 0.55 * Vec3::Y, 0.25);
+                slots.apply(&InstanceDeltas {
+                    changed: vec![instance(7, 0, behind)],
+                    ..InstanceDeltas::default()
+                });
+                // The trail moves a casting plant of the field on frames 3 to 5.
+                let field = FieldCasters { trailed: (3..6).contains(&frame), ..placed };
+                let cull = CasterCull { field, ..CasterCull::NONE };
+                let packet = packet(vec![character(7, body)]);
+                update_culled(&mut plan, &settings, &packet, &mut slots, (MAX_CAPSULES, 0.0), cull);
+                slots.settle_drawn();
+                frames.push((plan.drawn_mask() & fresh, plan.replayed, plan.drawn_mask() & !fresh));
+            }
+            runs.push(frames);
+        }
+        let (by_fit, to_view) = (&runs[0], &runs[1]);
+        for frame in 1..9 {
+            let trailed = (3..6).contains(&frame);
+            assert_eq!(by_fit[frame].0, if trailed { fresh } else { 0 }, "frame {frame}: {by_fit:?}");
+            assert_eq!(by_fit[frame].2, 0, "frame {frame}: no cached cascade drawn for it: {by_fit:?}");
+            assert_eq!(to_view[frame].0, by_fit[frame].0 | to_view[frame].1, "frame {frame}: {to_view:?}");
+            assert_eq!(
+                to_view[frame].1,
+                if trailed { 0 } else { fresh },
+                "frame {frame}: replayed: {to_view:?}"
+            );
+            assert_eq!(to_view[frame].2, 0, "frame {frame}: {to_view:?}");
+        }
+        // An entity's foliage (mesh 4) by the camera and a cube (mesh 0) beside it.
+        let (bush, cube) = (instance(1, 4, Vec3::ZERO), instance(2, 0, Vec3::new(3.0, 0.0, 0.0)));
+        let on = |x: f32, z: f32| TrailArea::of(&[[x - 0.5, z - 0.5, x + 0.5, z + 0.5]]);
+        let (on_bush, on_cube, beside) = (on(0.0, 0.0), on(3.0, 0.0), on(0.0, 1.0));
+        for settings in [KEPT, view] {
+            let (mut plan, mut slots) = (ShadowPlan::default(), slots(&[bush, cube]));
+            let packet = packet(Vec::new());
+            let mut frame = |trail: Option<&TrailArea>| {
+                let cull = CasterCull { trail, ..CasterCull::NONE };
+                update_culled(&mut plan, &settings, &packet, &mut slots, (MAX_CAPSULES, 0.0), cull);
+                slots.settle_drawn();
+                slots.apply(&InstanceDeltas::default());
+                (plan.drawn_mask(), plan.casters[0].fitted() & fresh)
+            };
+            assert_eq!(frame(None).0, 0b1111, "{:?}: the first frame draws all", settings.caster_cull);
+            assert_eq!(frame(None).0, 0, "kept");
+            let (drawn, holds) = frame(Some(&on_bush));
+            assert_ne!(holds, 0);
+            assert_eq!(
+                drawn, holds,
+                "{:?}: the fresh cascades holding the bush, as in the wind",
+                settings.caster_cull
+            );
+            assert_eq!(frame(Some(&on_bush)).0, holds, "again while it moves it");
+            assert_eq!(frame(Some(&on_cube)).0, 0, "{:?}: the cube is no plant", settings.caster_cull);
+            assert_eq!(frame(Some(&beside)).0, 0, "beside the bush's root");
+            assert_eq!(frame(None).0, 0, "kept once it lets go");
+        }
     }
 
     /// M6 W28c: the cascades the foliage field names for a chunk's change of level are drawn again, each once, a
@@ -3941,6 +4035,7 @@ mod tests {
                 field: FieldCasters::NONE,
                 terrain: false,
                 terrain_hold: None,
+                trail: None,
             };
             plan.update(
                 &SETTINGS,
@@ -4012,6 +4107,7 @@ mod tests {
                 field: FieldCasters::NONE,
                 terrain: false,
                 terrain_hold: None,
+                trail: None,
             };
             let table = characters.table();
             plan.update(

@@ -1904,6 +1904,23 @@ impl FieldLists {
         };
     }
 
+    /// Whether a chunk of a kind that casts, holding plants that may (not a cell's far trees, M6 W16c), has a root in
+    /// `area` (M6 S1g: where grass's trail moves a plant, `GrassTrail::stirred`), by the box its roots lie in.
+    fn casts_within(&self, area: &TrailArea) -> bool {
+        if area.is_empty() {
+            return false;
+        }
+        let mut chunks = self.cells.values().flat_map(|cell| cell.chunks.iter());
+        chunks.any(|chunk| {
+            let (low, high) = chunk.roots;
+            let casts = self.kinds.get(chunk.kind as usize).is_some_and(|kind| kind.casts_shadows);
+            casts
+                && chunk.count > 0
+                && !chunk.far
+                && area.meets(Vec2::new(low.x, low.z), Vec2::new(high.x, high.z))
+        })
+    }
+
     /// A frame that doesn't draw the field: every chunk forgets its level. The cascades it draws (`drawn`) hold none of
     /// the field's plants, and a chunk that cast leaves stale each other kept map that holds it (M6 W28c), or every
     /// one without `masks` ([`FieldSettings::cast_masks`]); and each of `replayed` (M6 S1g), which stands in for the
@@ -3155,7 +3172,8 @@ impl FoliageField {
     /// plants placed of a kind that casts, whether any of them moves in the wind, the cascades stale
     /// for the level changes the last frame found, and what casts into each spot tile (M6 G2d). A
     /// tile signs its chunks by the levels the last frame chose, so a chunk that changes level redraws
-    /// it the frame after, as a cascade is.
+    /// it the frame after, as a cascade is. And whether any of them is rooted where grass's trail moves
+    /// a plant (M6 S1g, [`GrassTrail::stirred`]), read after the trail's frame is prepared.
     pub(crate) fn casters(
         &mut self,
         enabled: bool,
@@ -3188,6 +3206,9 @@ impl FoliageField {
             casters.placed = true;
             casters.windy |= reach.is_some_and(|(_, windy)| windy);
         }
+        // Grass's trail moves a plant from its root (M6 S1g): a casting chunk rooted where it moves one, this frame or
+        // as the last frame that ran left it, is drawn again in the fresh cascades, as in the wind.
+        casters.trailed = casters.placed && lists.casts_within(self.trail.stirred());
         for (tile, fit) in spots {
             let Some(tile) = Some(usize::from(tile)).filter(|&tile| tile < MAX_SPOT_SHADOWS) else {
                 continue;

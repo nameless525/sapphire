@@ -26,7 +26,10 @@
 use super::refit::nature_in;
 use super::*;
 use glam::Vec2;
-use sapphire_render::{CascadeCache, CascadeRefit, CasterCulling, FieldSettings};
+use sapphire_render::{
+    CascadeCache, CascadeRefit, CasterCulling, FieldChunk, FieldInstance, FieldSettings, GrassTrailSettings,
+    PipelineInventory,
+};
 
 /// The refit tests' cascades (Desktop-High's at 1024, the last one held and refitted in halves, without spots),
 /// culling as `cull`.
@@ -125,18 +128,24 @@ struct Compared {
     unread_differing: u64,
     /// Frames a fresh cascade drew culled to the view where the fits' cull kept its map: replayed.
     replays: u32,
+    /// Frames after the first where the fits' cull drew a fresh cascade.
+    fit_draws: u32,
+    /// Texels of the fresh maps by the fits that moved from one frame drawn to the next, summed over the frames.
+    fit_moved: u64,
+    /// Whether the last frame's fresh maps by the fits are the first frame's, bit for bit.
+    fit_back: bool,
     /// Frames the field's cascade listing went over its cap.
     over_cap: u32,
 }
 
 /// Walks `fit` and `view` (by the fits and to the view, warmed) through `script`, comparing every frame as the module
-/// docs say: `fresh` cascades drawn fresh, `readers` the characters' discs (centre and radius) the receivers read too,
-/// and `each` what changes in each scene (0 by the fits, 1 to the view) before a frame.
+/// docs say: `fresh` cascades drawn fresh, `readers` the characters' discs (centre and radius) the receivers read too
+/// at a frame, and `each` what changes in each scene (0 by the fits, 1 to the view) before a frame.
 fn compare(
     [mut fit, mut view]: [Harness; 2],
     script: &[Step],
     fresh: usize,
-    readers: &[(Vec3, f32)],
+    readers: &dyn Fn(usize) -> Vec<(Vec3, f32)>,
     each: &dyn Fn(&mut Harness, usize, usize),
 ) -> Compared {
     fit.warm();
@@ -144,6 +153,8 @@ fn compare(
     let reach = ShadowSettings::default().distance as f32;
     let mut compared = Compared::default();
     let same = |a: f32, b: f32| a.to_bits() == b.to_bits();
+    // The fresh maps by the fits, the first frame's and the last.
+    let (mut first, mut last): (Vec<Vec<f32>>, Vec<Vec<f32>>) = (Vec::new(), Vec::new());
     for (frame, &step) in script.iter().enumerate() {
         let time = frame as f64 / 60.0;
         let (Step::At(x, z, yaw) | Step::Lost(x, z, yaw)) = step;
@@ -164,8 +175,8 @@ fn compare(
         assert_eq!(axes, view.renderer.shadow_light_space(), "frame {frame}: the light");
         let axes = axes.map(Vec3::from);
         let hull = view_hull(&fit_frame.camera, reach, [axes[0], axes[1]]);
-        let discs: Vec<(Vec2, f32)> = (readers.iter())
-            .map(|&(at, radius)| (Vec2::new(at.dot(axes[0]), at.dot(axes[1])), radius))
+        let discs: Vec<(Vec2, f32)> = (readers(frame).into_iter())
+            .map(|(at, radius)| (Vec2::new(at.dot(axes[0]), at.dot(axes[1])), radius))
             .collect();
         let cascades = |frame: &Frame| -> Vec<u64> {
             frame.stats.passes.cascades[..fresh].iter().map(|cascade| cascade.triangles).collect()
@@ -174,6 +185,7 @@ fn compare(
         compared.triangles[0] += by_fit.iter().sum::<u64>();
         compared.triangles[1] += to_view.iter().sum::<u64>();
         compared.replays += u32::from(by_fit.iter().zip(&to_view).any(|(&fit, &view)| fit == 0 && view > 0));
+        compared.fit_draws += u32::from(frame > 0 && by_fit.iter().any(|&fit| fit > 0));
         compared.over_cap += u32::from(fit_frame.stats.foliage_field.caster_draws_over_cap > 0);
         assert_eq!(
             fit_frame.stats.foliage_field.caster_draws_over_cap,
@@ -209,7 +221,15 @@ fn compare(
             }
         }
         assert_eq!(differing(&fit_frame, &view_frame), 0, "frame {frame} ({step:?}): pixels differ");
+        let maps: Vec<Vec<f32>> = fit_maps.into_iter().take(fresh).map(|(_, map)| map).collect();
+        let moved = |a: &[f32], b: &[f32]| a.iter().zip(b).filter(|&(&a, &b)| !same(a, b)).count() as u64;
+        compared.fit_moved += last.iter().zip(&maps).map(|(a, b)| moved(a, b)).sum::<u64>();
+        if first.is_empty() {
+            first.clone_from(&maps);
+        }
+        last = maps;
     }
+    compared.fit_back = first.iter().zip(&last).all(|(a, b)| a.iter().zip(b).all(|(&a, &b)| same(a, b)));
     compared
 }
 
@@ -217,7 +237,7 @@ fn compare(
 #[ignore = "needs a GPU"]
 fn casters_culled_to_the_receivers_in_view_change_no_texel_a_receiver_reads() {
     let harnesses = [CasterCulling::Fit, CasterCulling::View].map(|cull| nature_in(culling(cull)));
-    let compared = compare(harnesses, &script(), 3, &[], &|_, _, _| {});
+    let compared = compare(harnesses, &script(), 3, &|_| Vec::new(), &|_, _, _| {});
     assert!(compared.read > 0);
     assert!(compared.unread_differing > 0, "culling changed no texel at all");
     let [by_fit, by_view] = compared.triangles;
@@ -278,9 +298,96 @@ fn a_kept_map_culled_to_the_view_is_drawn_again_as_the_fits_keep_it() {
         }
     };
     let readers: Vec<(Vec3, f32)> = (0..=20).map(|step| (behind_at(44 + step), 1.1)).collect();
-    let compared = compare(harnesses.map(|(harness, ..)| harness), &creep(), 3, &readers, &place);
+    let compared = compare(harnesses.map(|(harness, ..)| harness), &creep(), 3, &|_| readers.clone(), &place);
     assert!(compared.read > 0);
     assert!(compared.replays > 0, "no kept map was drawn again for the region alone");
+}
+
+/// Where the trail creep's walker stands at frame `frame`: 3.2 m left of the still eye's line of sight, walking away
+/// from 3 m in front of it at a tenth of a metre a frame (6 m/s, a run and no dash, which would cut a lane), through
+/// the plants from about its 20th frame to its 70th, and on until its 80th, 11 m in front, then standing.
+fn walker_at(frame: usize) -> Vec3 {
+    Vec3::new(-3.2, 0.9, -9.0 - 0.1 * frame.min(80) as f32)
+}
+
+/// M6 S1g's review R15: grass's trail moves the plants its bodies push, which no kept map tracked, so a replay drew
+/// the push as it was then, where the fits' cull kept a map drawn before it. The trail is tracked as the wind is: both
+/// culls draw the fresh cascades again on every frame it moves a casting plant (`FieldCasters::trailed`), and keep
+/// them once it has let go.
+///
+/// The creep's scene, the eye still, in still air under a sun straight above, with two rows of casting plants 1.8 m
+/// tall 6 to 9 m in front of the eye and 2.5 to 3 m left, along which a character runs and on (its disc a reader,
+/// part of it outside the view's hull, so the region of the receivers moves out of the one a culled map was culled to
+/// as it runs), then stands: the trail presses the plants, refills to rest, and is still, the plants nearer the view
+/// in it the while. On the desktops' buffer, and Mobile-Low's nearest bodies, whose push goes the frame the body
+/// leaves. (Behind the eye, as the creep's character stands, the plants cast into no fresh cascade.)
+#[test]
+#[ignore = "needs a GPU"]
+fn the_grass_trail_pushing_and_refilling_beside_a_still_eye_changes_no_texel_a_receiver_reads() {
+    let phone = GrassTrailSettings { texels: 0, extent: 32, near_bodies: 4 };
+    for (trail, pushing) in [(GrassTrailSettings::default(), 100), (phone, 40)] {
+        let harnesses = [CasterCulling::Fit, CasterCulling::View].map(|cull| {
+            let mut settings = culling(cull);
+            settings.shadows.as_mut().expect("shadows").resolution = 256;
+            settings.grass_trail = trail;
+            let mut harness = nature_in(settings);
+            // Foliage reads the trail, as a load declaring it builds it.
+            harness
+                .renderer
+                .prewarm(&PipelineInventory { grass_trail: true, ..PipelineInventory::default() });
+            // Rooted 5 cm into the rolling ground (the terrain tests' `raw`, a metre a sample from (-64, -64)), scaled
+            // 2: the walker flattens the row at x = -3 and bends the one at -2.5.
+            let ground = |x: f32, z: f32| 1.5 * ((x + 64.0) / 9.0).sin() * ((z + 64.0) / 11.0).cos();
+            let plants: Vec<FieldInstance> = (0..14)
+                .map(|index| {
+                    let (x, z) = (if index < 7 { -3.0 } else { -2.5 }, -12.0 - 0.5 * (index % 7) as f32);
+                    let yaw = (index * 37 % 256) as u8;
+                    FieldInstance::new(Vec3::new(x, ground(x, z) - 0.05, z), yaw, 255, 0, 0)
+                })
+                .collect();
+            let roots = |pick: fn(Vec3, Vec3) -> Vec3| {
+                plants.iter().map(|plant| Vec3::from(plant.position)).reduce(pick).expect("plants")
+            };
+            let chunk = FieldChunk {
+                kind: 0,
+                roots_min: roots(Vec3::min),
+                roots_max: roots(Vec3::max),
+                instances: &plants,
+                far: false,
+            };
+            harness.renderer.place_field_cell([1, 0], &[chunk]).expect("a cell");
+            harness.wind = sapphire_render::WindField::default();
+            harness.sun_toward(Vec3::Y);
+            let material = harness.material(&surface(-0.2), &[]);
+            let mesh = harness.mesh(&cuboid(), material);
+            let at = walker_at(0);
+            let id = harness.add_mesh(mesh, character_box(at));
+            harness.character(id, character_body(at), Some(at + Vec3::Y * 0.7));
+            (harness, id, mesh)
+        });
+        let ids = harnesses.each_ref().map(|(_, id, mesh)| (*id, *mesh));
+        let place = move |harness: &mut Harness, arm: usize, frame: usize| {
+            let (id, mesh) = ids[arm];
+            let at = walker_at(frame);
+            if frame > 0 && walker_at(frame - 1) != at {
+                harness.added.push(MeshInstance { id, mesh, transform: character_box(at) });
+                harness.character(id, character_body(at), Some(at + Vec3::Y * 0.7));
+            }
+        };
+        let still = vec![Step::At(0.0, -6.0, 0.0); 220];
+        let readers = |frame: usize| vec![(walker_at(frame), 1.1)];
+        let compared = compare(harnesses.map(|(harness, ..)| harness), &still, 3, &readers, &place);
+        assert!(compared.read > 0);
+        assert!(compared.replays > 0, "{trail:?}: no kept map was drawn again for the region alone");
+        assert!(
+            compared.fit_draws >= pushing,
+            "{trail:?}: the fits' cull drew the fresh cascades on {} frames as the trail moved the plants",
+            compared.fit_draws
+        );
+        // The push moved the plants' shadows, and they stand back at rest.
+        assert!(compared.fit_moved > 0, "{trail:?}: the trail moved no plant's shadow");
+        assert!(compared.fit_back, "{trail:?}: the plants' shadows aren't back at rest");
+    }
 }
 
 #[test]
@@ -294,8 +401,13 @@ fn a_phone_culled_to_the_view_under_the_fields_cap_draws_what_the_fits_do() {
         settings.foliage_field = FieldSettings { max_draws: 1, ..settings.foliage_field };
         nature_in(settings)
     };
-    let compared =
-        compare([CasterCulling::Fit, CasterCulling::View].map(phone), &script(), 1, &[], &|_, _, _| {});
+    let compared = compare(
+        [CasterCulling::Fit, CasterCulling::View].map(phone),
+        &script(),
+        1,
+        &|_| Vec::new(),
+        &|_, _, _| {},
+    );
     assert!(compared.read > 0);
     assert!(compared.over_cap > 0, "the field never went over its cap");
 }

@@ -880,6 +880,33 @@ fn a_frame_lays_the_plants_out_once_and_only_casting_plants_stale_the_cascades()
     assert_eq!(lists.remove([1, 0]), None);
 }
 
+/// M6 S1g: the shadow plan draws the fresh cascades again while grass's trail moves a casting plant, as in the wind
+/// (`FieldCasters::trailed`): the field names a chunk of a kind that casts, with plants that may, whose roots' box
+/// meets where the trail moves one, this frame or as the last frame that ran left it (`GrassTrail::stirred`); never
+/// one of a kind that casts nothing, nor a cell's far trees, which cast nothing.
+#[test]
+fn a_casting_chunk_rooted_where_the_trail_moves_a_plant_draws_the_fresh_cascades_again() {
+    // Trees cast, grass doesn't: a row of trees from (-0.5, -35) to (0.5, -35), grass from (3, -35) to (5, -35).
+    let mut lists = lists(&[true, false], vec![kind(1), kind(1)]);
+    let (trees, grass, far_trees) =
+        (chunk_plants(-0.5, -35.0, 2), chunk_plants(3.0, -35.0, 3), chunk_plants(10.0, -35.0, 2));
+    let far = FieldChunk { far: true, ..chunk(0, &far_trees) };
+    lists.place([0, 0], &[chunk(0, &trees), chunk(1, &grass), far]).expect("a cell");
+    let at = |x: f32, z: f32| TrailArea::of(&[[x - 0.5, z - 0.5, x + 0.5, z + 0.5]]);
+    assert!(!lists.casts_within(&TrailArea::NONE), "no trail");
+    assert!(lists.casts_within(&at(0.0, -35.0)), "on the trees");
+    assert!(lists.casts_within(&at(0.9, -35.4)), "within half a metre of a tree's root");
+    assert!(!lists.casts_within(&at(1.6, -35.0)), "past them");
+    assert!(!lists.casts_within(&at(4.0, -35.0)), "on the grass, which casts nothing");
+    assert!(!lists.casts_within(&at(10.5, -35.0)), "on the far trees, which cast nothing");
+    assert!(!lists.casts_within(&at(0.0, -30.0)), "beside them");
+    // Either of two areas (this frame's and the last frame that ran's, joined).
+    assert!(lists.casts_within(&TrailArea::of(&[[20.0, 20.0, 21.0, 21.0], [-1.0, -36.0, -0.4, -34.0]])));
+    // Taken out, nothing casts there.
+    lists.place([0, 0], &[chunk(1, &grass)]).expect("the grass alone");
+    assert!(!lists.casts_within(&at(0.0, -35.0)));
+}
+
 /// A spot 5 m over the origin pointing straight down, its tile's view 60° across and 10 m deep.
 fn spot_fit() -> SpotFit {
     SpotFit {

@@ -185,6 +185,28 @@ impl TrailArea {
         self.bounds = self.rects.iter().copied().reduce(union).unwrap_or_default();
     }
 
+    /// Both `a`'s rectangles and `b`'s (M6 S1g, [`GrassTrail::stirred`]).
+    fn join(&mut self, a: &TrailArea, b: &TrailArea) {
+        self.rects.clear();
+        self.rects.extend_from_slice(&a.rects);
+        self.rects.extend_from_slice(&b.rects);
+        self.bounds = self.rects.iter().copied().reduce(union).unwrap_or_default();
+    }
+
+    /// Whether it is nowhere.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rects.is_empty()
+    }
+
+    /// The ground rectangles `rects` (x and z, least then most), for tests.
+    #[cfg(test)]
+    pub(crate) fn of(rects: &[[f32; 4]]) -> Self {
+        let mut area = Self::NONE;
+        area.rects.extend_from_slice(rects);
+        area.bounds = area.rects.iter().copied().reduce(union).unwrap_or_default();
+        area
+    }
+
     /// Whether the ground rectangle from `min` to `max` (x and z) meets it.
     pub(crate) fn meets(&self, min: Vec2, max: Vec2) -> bool {
         let hit = |[x0, z0, x1, z1]: [f32; 4]| min.x <= x1 && max.x >= x0 && min.y <= z1 && max.y >= z0;
@@ -202,12 +224,28 @@ const BENT_PER_SPAN: usize = MAX_TRAIL_BODIES + MAX_TRAIL_BLASTS;
 const BENT_SLACK: f32 = 0.05;
 
 /// Ground a frame bent (M6 W28e): a rectangle (x and z, least then most), the presentation time of the latest frame
-/// that bent it, which its bend relaxes from, and the span of time it merges frames within ([`BENT_SPANS`]).
+/// that bent it, which its bend relaxes from, and the span of time it merges frames within ([`BENT_SPANS`]); and
+/// whether some write in it cut (M6 S1g), which regrows over [`CUT_SECONDS`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Bent {
     rect: [f32; 4],
     time: f64,
     span: f64,
+    cut: bool,
+}
+
+impl Bent {
+    /// Whether what its writes left still moves a plant at presentation time `time` (M6 S1g): its bend, its flatten
+    /// or, where one cut, its cut not yet relaxed back to rest. A write is at most a whole bend ([`REST_BEND`] − 1
+    /// units) and a whole flatten and cut (255), and the units each relaxes by from its time on are the clock's alone
+    /// ([`relax_units`]), whatever later writes do (each keeps the harder push).
+    fn stirs(&self, time: f64) -> bool {
+        let rested =
+            |units: u8, seconds| relax_units(self.time, time, f64::from(units), seconds) >= u32::from(units);
+        !(rested(REST_BEND - 1, BEND_SECONDS)
+            && rested(u8::MAX, FLATTEN_SECONDS)
+            && (!self.cut || rested(u8::MAX, CUT_SECONDS)))
+    }
 }
 
 /// The least rectangle holding both.
@@ -222,11 +260,11 @@ fn clip(rect: [f32; 4], square: [f32; 4]) -> Option<[f32; 4]> {
     (x0 <= x1 && z0 <= z1).then_some([x0, z0, x1, z1])
 }
 
-/// Adds ground `rect` that a frame at presentation time `time` bends, in span `span`, to `bent`: within the buffer's
-/// `square` where there is one (all of it for a rectangle not finite, which on Mobile-Low is everywhere); merged into
-/// the span's rectangle it grows least where that grows it by no more than its own area, or where the span holds
-/// [`BENT_PER_SPAN`] already.
-fn bend(bent: &mut Vec<Bent>, rect: [f32; 4], square: Option<[f32; 4]>, time: f64, span: f64) {
+/// Adds ground `rect` that a frame at presentation time `time` bends, in span `span`, to `bent`, cutting it where
+/// `cut` says: within the buffer's `square` where there is one (all of it for a rectangle not finite, which on
+/// Mobile-Low is everywhere); merged into the span's rectangle it grows least where that grows it by no more than its
+/// own area, or where the span holds [`BENT_PER_SPAN`] already.
+fn bend(bent: &mut Vec<Bent>, rect: [f32; 4], square: Option<[f32; 4]>, (time, span): (f64, f64), cut: bool) {
     let finite = rect.iter().all(|bound| bound.is_finite());
     let rect = match square {
         Some(square) if !finite => square,
@@ -249,9 +287,9 @@ fn bend(bent: &mut Vec<Bent>, rect: [f32; 4], square: Option<[f32; 4]>, time: f6
     match least {
         Some((index, growth)) if growth <= area(rect) || held >= BENT_PER_SPAN => {
             let kept = &mut bent[index];
-            (kept.rect, kept.time) = (union(kept.rect, rect), kept.time.max(time));
+            (kept.rect, kept.time, kept.cut) = (union(kept.rect, rect), kept.time.max(time), kept.cut || cut);
         }
-        _ => bent.push(Bent { rect, time, span }),
+        _ => bent.push(Bent { rect, time, span, cut }),
     }
 }
 
@@ -467,14 +505,15 @@ struct Seen {
     velocity: Vec3,
 }
 
-/// What a frame leaves the next: its time, its square's first cell, its bodies, and the ground its buffer holds bent
-/// (M6 W28e).
+/// What a frame leaves the next: its time, its square's first cell, its bodies, the ground its buffer holds bent (M6
+/// W28e), and the ground where it moves a plant at all (M6 S1g).
 #[derive(Clone, Debug, Default)]
 struct Left {
     time: Option<f64>,
     origin: Option<[i32; 2]>,
     seen: Vec<Seen>,
     bent: Vec<Bent>,
+    stirred: Vec<Bent>,
 }
 
 impl Left {
@@ -484,6 +523,7 @@ impl Left {
         self.origin = None;
         self.seen.clear();
         self.bent.clear();
+        self.stirred.clear();
     }
 }
 
@@ -507,6 +547,11 @@ impl Left {
 /// a scroll drops what falls out, a teleport of the eye all of it. A rectangle is the ground whose cells' centres
 /// (where the refill writes) the write reaches, a cell wider each side (a root reads its cell, its position over a
 /// texel's metres rounded down).
+///
+/// **Where it moves a plant at all (M6 S1g, `TrailFrames::stirred`).** The same ground kept until each channel its
+/// writes left has relaxed back to rest, not the bend alone: the flatten over [`FLATTEN_SECONDS`] and, where a write
+/// cut, the cut over [`CUT_SECONDS`]. Lying down only lowers a plant, which moves no listing box, but it moves its
+/// shadow: the shadow plan keeps the fresh cascades' maps by this.
 #[derive(Clone, Debug, Default)]
 pub struct TrailFrames {
     ran: Left,
@@ -642,6 +687,7 @@ impl TrailFrames {
         // The ground the buffer holds bent once the refill has run (M6 W28e): the last frame's, less what has relaxed
         // to rest or left the square, and this frame's writes. Without the buffer, this frame's footprints alone.
         made.bent.clear();
+        made.stirred.clear();
         let size = settings.texel_metres();
         let square = buffer.then(|| {
             let (low, high) = (Vec2::new(now[0] as f32, now[1] as f32) - 1.0, settings.texels as f32 + 2.0);
@@ -655,13 +701,23 @@ impl TrailFrames {
                     made.bent.push(Bent { rect, ..*bent });
                 }
             }
+            for stirred in ran.stirred.iter().filter(|stirred| stirred.stirs(time)) {
+                if let Some(rect) = clip(stirred.rect, square) {
+                    made.stirred.push(Bent { rect, ..*stirred });
+                }
+            }
         }
+        // A body's flatten and cut lie within its footprint (`trail_body`'s `under` is 0 past 1.1 of its radius), and
+        // a blast's flatten within its ring.
         let (span, slack) = ((time * BENT_SPANS).floor(), BENT_SLACK + if buffer { size } else { 0.0 });
         for body in &uniforms.bodies[..written] {
-            bend(&mut made.bent, footprint(body, uniforms.grid[1], slack), square, time, span);
+            let (rect, cut) = (footprint(body, uniforms.grid[1], slack), body.motion[3] > 0.0);
+            bend(&mut made.bent, rect, square, (time, span), cut);
+            bend(&mut made.stirred, rect, square, (time, span), cut);
         }
         for blast in &uniforms.blasts[..blasts] {
-            bend(&mut made.bent, ring(blast, slack), square, time, span);
+            bend(&mut made.bent, ring(blast, slack), square, (time, span), false);
+            bend(&mut made.stirred, ring(blast, slack), square, (time, span), false);
         }
         let brought_in = if first {
             settings.texels * settings.texels
@@ -690,6 +746,12 @@ impl TrailFrames {
     /// after [`Self::frame`], before the next.
     pub(crate) fn area(&self, area: &mut TrailArea) {
         area.fill(&self.made.bent);
+    }
+
+    /// Where the frame last made leaves the trail moving a plant at all (M6 S1g): its bend, its flatten or its cut not
+    /// yet at rest, into `area`. Read after [`Self::frame`], before the next.
+    pub(crate) fn stirred(&self, area: &mut TrailArea) {
+        area.fill(&self.made.stirred);
     }
 }
 
@@ -731,6 +793,12 @@ pub(crate) struct GrassTrail {
     loads_all: bool,
     /// Where this frame's trail can push a plant (M6 W28e, [`TrailFrames::area`]).
     area: TrailArea,
+    /// Where the trail moves a plant at all (M6 S1g, [`TrailFrames::stirred`]): as the last frame that ran left it,
+    /// as this frame leaves it ([`Self::stirred_pending`] while it isn't known to have run), and the two together.
+    stirred_ran: TrailArea,
+    stirred_made: TrailArea,
+    stirred: TrailArea,
+    stirred_pending: bool,
     stats: GrassTrailStats,
     /// Deep snow's press (M6 V8a), drawn in the same pass.
     press: SnowPress,
@@ -843,6 +911,10 @@ impl GrassTrail {
             draws: false,
             loads_all: false,
             area: TrailArea::NONE,
+            stirred_ran: TrailArea::NONE,
+            stirred_made: TrailArea::NONE,
+            stirred: TrailArea::NONE,
+            stirred_pending: false,
             stats: GrassTrailStats::default(),
             press: SnowPress::new(device, queue),
         }
@@ -922,9 +994,12 @@ impl GrassTrail {
         let bodies_only = read == TrailRead::Bodies;
         self.draws = false;
         self.turned = false;
+        self.stirred_pending = true;
         let Some(eye) = eye.filter(|_| buffer || bodies_only) else {
             self.frames.reset();
             self.area.clear();
+            self.stirred_made.clear();
+            self.stirred.join(&self.stirred_ran, &self.stirred_made);
             // Whatever reads the trail reads rest: a square of no texels and no bodies.
             let rest = self.loading(TrailUniforms::default());
             if self.frame != rest {
@@ -943,6 +1018,8 @@ impl GrassTrail {
         }
         let frame = self.frames.frame(&self.settings, time, eye, bodies, wind);
         self.frames.area(&mut self.area);
+        self.frames.stirred(&mut self.stirred_made);
+        self.stirred.join(&self.stirred_ran, &self.stirred_made);
         self.frame = self.loading(frame.uniforms);
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&self.frame));
         self.draws = buffer;
@@ -985,6 +1062,14 @@ impl GrassTrail {
         &self.area
     }
 
+    /// Where the trail moves a plant rooted there at all (M6 S1g, [`TrailFrames::stirred`]), this frame or as the last
+    /// frame that ran left it, after [`Self::prepare`]: outside it, the plants stand this frame as that frame drew
+    /// them, at rest. Whatever starts the buffer over (a zone's change, new textures, a frame that couldn't draw it)
+    /// keeps what the last frame that ran left, which its texels held until this frame.
+    pub(crate) fn stirred(&self) -> &TrailArea {
+        &self.stirred
+    }
+
     /// The ground, x and z least then most, outside which this frame's trail moves no plant rooted there at all, its
     /// flatten and its cut as well as its bend (M6 S1f, a balanced refit's split): its buffer's square grown by a cell
     /// (`trail_read` reads none outside it), everywhere where its bodies or blasts write the push straight
@@ -1010,17 +1095,22 @@ impl GrassTrail {
     pub(crate) fn frame_lost(&mut self) {
         self.frames.frame_lost();
         self.press.frame_lost();
+        self.stirred_pending = false;
         // Its refill never ran: the texture it would have written isn't this frame's trail.
         if std::mem::take(&mut self.turned) {
             self.current = 1 - self.current;
         }
     }
 
-    /// The last frame prepared ran: deep snow's trenches keep what it pressed (M6 V8b), and its refill's texture is
-    /// the trail, whatever a later frame that prepares none does.
+    /// The last frame prepared ran: deep snow's trenches keep what it pressed (M6 V8b), its refill's texture is the
+    /// trail, whatever a later frame that prepares none does, and where it moves a plant is the last frame that ran's
+    /// (M6 S1g, [`Self::stirred`]).
     pub(crate) fn frame_ran(&mut self) {
         self.press.frame_ran();
         self.turned = false;
+        if std::mem::take(&mut self.stirred_pending) {
+            std::mem::swap(&mut self.stirred_ran, &mut self.stirred_made);
+        }
     }
 
     /// Starts over at a zone's load (its field's kinds set or cleared, or the renderer's
@@ -1597,12 +1687,14 @@ mod tests {
 
     /// The trail's buffer on the CPU (M6 W28e): `fs_grass_trail` twinned texel for texel, whole units and all, run
     /// on the frames that run; each one holds that every root whose cell's texel holds a bend lies in the frame's
-    /// area ([`TrailFrames::area`]), the cell's corners and middle.
+    /// area ([`TrailFrames::area`]), and every root whose texel holds any push (a bend, a flatten or a cut) in the
+    /// ground where it moves a plant (M6 S1g, [`TrailFrames::stirred`]), the cell's corners and middle.
     struct Twin {
         settings: GrassTrailSettings,
         frames: TrailFrames,
         units: Vec<[i32; 4]>,
         area: TrailArea,
+        stirred: TrailArea,
     }
 
     impl Twin {
@@ -1615,6 +1707,7 @@ mod tests {
                 frames: TrailFrames::default(),
                 units: vec![rest; 64 * 64],
                 area: TrailArea::NONE,
+                stirred: TrailArea::NONE,
             }
         }
 
@@ -1630,6 +1723,7 @@ mod tests {
         ) -> usize {
             let frame = self.frames.frame(&self.settings, time, eye, bodies, wind);
             self.frames.area(&mut self.area);
+            self.frames.stirred(&mut self.stirred);
             if !runs {
                 self.frames.frame_lost();
                 return self.units.iter().filter(|units| units[..2] != [128, 128]).count();
@@ -1668,10 +1762,19 @@ mod tests {
                 }
                 (units[2], units[3]) = (units[2].max(pushed[2]), units[3].max(pushed[3]));
                 *held = units.map(|unit| unit.clamp(0, 255));
+                let (low, high) = (middle - 0.499 * size, middle + 0.499 * size);
+                let corners = [low, high, Vec2::new(low.x, high.y), Vec2::new(high.x, low.y), middle];
+                if *held != [rest, rest, 0, 0] {
+                    for at in corners {
+                        assert!(
+                            self.stirred.meets(at, at),
+                            "{texel:?}'s cell {cell:?} pushed ({held:?}) at {at} outside the stirred ground"
+                        );
+                    }
+                }
                 if held[..2] != [rest, rest] {
                     bent += 1;
-                    let (low, high) = (middle - 0.499 * size, middle + 0.499 * size);
-                    for at in [low, high, Vec2::new(low.x, high.y), Vec2::new(high.x, low.y), middle] {
+                    for at in corners {
                         assert!(
                             self.area.meets(at, at),
                             "{texel:?}'s cell {cell:?} bent at {at} outside the area"
@@ -1685,6 +1788,17 @@ mod tests {
         /// Whether the frame's area holds ground point `at`.
         fn holds(&self, at: Vec2) -> bool {
             self.area.meets(at, at)
+        }
+
+        /// Whether the ground where the frame moves a plant holds `at` (M6 S1g).
+        fn stirs(&self, at: Vec2) -> bool {
+            self.stirred.meets(at, at)
+        }
+
+        /// How many texels hold any push.
+        fn pushed(&self) -> usize {
+            let rest = i32::from(REST_BEND);
+            self.units.iter().filter(|units| **units != [rest, rest, 0, 0]).count()
         }
     }
 
@@ -1773,6 +1887,77 @@ mod tests {
         );
         assert!(!twin.holds(Vec2::new(-6.0, 0.0)), "two seconds back");
         assert!(!twin.holds(Vec2::new(0.0, 6.0)) && !twin.holds(Vec2::new(-30.0, 0.0)), "where nothing bent");
+    }
+
+    /// M6 S1g: the ground where the trail moves a plant at all holds what a body left until each channel is back at
+    /// rest, not the bend alone. A walker's path is let go of by the bent area a second after it passed, and by the
+    /// stirred ground once its flatten has stood back up, half a second later; a dash's lane, cut, is held until the
+    /// cut regrows, twenty seconds on. On Mobile-Low, with no buffer, it is the frame's footprints alone, as the bent
+    /// area is. (The twin holds every pushed texel's cell inside it, every frame.)
+    #[test]
+    fn the_stirred_ground_holds_the_flatten_and_the_cut_till_they_rest() {
+        let eye = Vec3::new(0.0, 1.6, -3.0);
+        let path = Vec2::ZERO;
+        // A walker at 3 m/s from x = -6, over x = 0 at 12 s, on to x = 6 and standing there.
+        let mut twin = Twin::new();
+        let walk = |twin: &mut Twin, step: u32| {
+            let time = 10.0 + f64::from(step) / 60.0;
+            let x = (-6.0 + 0.05 * step as f32).min(6.0);
+            twin.frame(time, eye, &[walker(x, 0.0)], &WindField::CALM, true);
+        };
+        for step in 0..=120 {
+            walk(&mut twin, step);
+        }
+        assert!(twin.holds(path) && twin.stirs(path), "under the walker");
+        // Its last push reaches x = 0 within half a second and a span: bent until a second after that, stirred until
+        // its flatten has stood back up (1.5 s).
+        for step in 121..=225 {
+            walk(&mut twin, step);
+        }
+        assert!(!twin.holds(path) && twin.stirs(path), "at 13.75 s: no bend, the flatten standing back up");
+        for step in 226..=255 {
+            walk(&mut twin, step);
+        }
+        assert!(!twin.stirs(path), "at 14.25 s: at rest");
+        assert!(twin.stirs(Vec2::new(6.0, 0.0)), "where it stands");
+
+        // A dash at 10 m/s from x = -6 cuts a lane, then stands at x = 6.
+        let mut twin = Twin::new();
+        let lane = Vec2::new(0.0, 4.0);
+        let dash = |twin: &mut Twin, time: f64, x: f32| {
+            twin.frame(time, eye, &[walker(x.min(6.0), 4.0)], &WindField::CALM, true);
+        };
+        for step in 0..=72 {
+            dash(&mut twin, 20.0 + f64::from(step) / 60.0, -6.0 + 10.0 * step as f32 / 60.0);
+        }
+        let units = |twin: &Twin| {
+            twin.units
+                [texel_of([0, 8], origin(eye, &twin.settings), 64).map_or(0, |[x, z]| (z * 64 + x) as usize)]
+        };
+        assert!(units(&twin)[3] > 0, "the lane is cut: {:?}", units(&twin));
+        for tenth in 1..=50 {
+            dash(&mut twin, 21.2 + f64::from(tenth) / 10.0, 6.0);
+        }
+        assert!(!twin.holds(lane) && twin.stirs(lane), "five seconds on: no bend, the cut regrowing");
+        assert!(units(&twin)[3] > 0, "still cut: {:?}", units(&twin));
+        for tenth in 51..=200 {
+            dash(&mut twin, 21.2 + f64::from(tenth) / 10.0, 6.0);
+        }
+        assert_eq!(units(&twin), [128, 128, 0, 0], "regrown");
+        assert!(!twin.stirs(lane), "twenty seconds on: at rest");
+        assert!(twin.pushed() > 0 && twin.stirs(Vec2::new(6.0, 4.0)), "where it stands");
+
+        // Mobile-Low: the frame's footprints alone, whatever the frames before wrote.
+        let phone = GrassTrailSettings { texels: 0, extent: 32, near_bodies: 4 };
+        let (mut frames, mut area, mut stirred) = (TrailFrames::default(), TrailArea::NONE, TrailArea::NONE);
+        frames.frame(&phone, 1.0, eye, &[walker(0.0, 0.0)], &WindField::CALM);
+        frames.stirred(&mut stirred);
+        assert!(stirred.meets(path, path));
+        frames.frame(&phone, 1.0 + 1.0 / 60.0, eye, &[walker(5.0, 0.0)], &WindField::CALM);
+        frames.area(&mut area);
+        frames.stirred(&mut stirred);
+        assert_eq!(stirred, area);
+        assert!(!stirred.meets(path, path) && stirred.meets(Vec2::new(5.0, 0.0), Vec2::new(5.0, 0.0)));
     }
 
     /// M6 W28e, a teleport: an eye that jumps past the square starts every texel at rest, and the area lets go of

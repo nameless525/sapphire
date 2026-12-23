@@ -4767,6 +4767,9 @@ impl Renderer {
             self.characters.table(),
             fresh,
         );
+        // Grass's interaction buffer's frame (M6 W15b) before the shadows plan theirs, which keep the fresh cascades'
+        // maps by where it moves a plant (M6 S1g).
+        let trail_remade = self.prepare_trail(device, queue, packet);
         let materials = &self.materials;
         let push =
             WindPush::new(&packet.wind, &self.settings).with_previous(self.wind.last_drawn(), &self.settings);
@@ -4802,6 +4805,8 @@ impl Renderer {
                     .map(|(terrain, view)| {
                         terrain.frame.hold(glam::Vec2::new(view.camera.position.x, view.camera.position.z))
                     }),
+                // Where grass's trail moves a plant (M6 S1g), which moves an entity's foliage as the wind does.
+                trail: Some(self.field.trail().stirred()),
             },
             capsules,
         );
@@ -4809,7 +4814,7 @@ impl Renderer {
         if packet.main_view().is_some() {
             self.characters.receive(self.shadows.received());
         }
-        self.prepare_field(device, queue, packet, &push);
+        self.prepare_field(device, queue, packet, &push, trail_remade);
 
         // The interface's pipelines (the held frame's too, where it may hold) with its first quads. On a lost device
         // nothing draws.
@@ -7412,59 +7417,18 @@ impl Renderer {
         }
     }
 
-    /// The foliage field's frame (M6 G2a): its pipelines where a shader edit or a tier change dropped
-    /// them, then its culling, levels and draws in the main view and each cascade drawn.
-    fn prepare_field(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        packet: &FramePacket,
-        push: &WindPush,
-    ) {
+    /// Grass's interaction buffer's frame (M6 W15b), before the shadows plan theirs: the foliage field's pipelines where
+    /// a shader edit or a tier change dropped them (the trail's refill among them), then the trail's writes from the
+    /// packet, so the shadow plan keeps the fresh cascades' maps by where it moves a plant (M6 S1g,
+    /// `GrassTrail::stirred`). Whether the trail's textures were made again, which the world's frame group binds too
+    /// ([`Self::prepare_field`]).
+    fn prepare_trail(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, packet: &FramePacket) -> bool {
         let settings = self.settings.foliage_field;
         if settings.enabled && self.field.has_kinds() {
             let (pipelines, meshes) = (&self.pipelines, &self.meshes);
             self.field.build_pipelines(device, pipelines, meshes);
         }
-        let materials = &self.materials;
-        let air = |record: &MeshRecord| wind_air(materials, record);
         let view = packet.main_view();
-        let inputs = FieldFrameInputs {
-            meshes: &self.meshes,
-            materials: self.materials.records(),
-            camera: view.map(|view| (&view.camera, self.stats.scene_size)),
-            cut: view.is_some_and(|view| view.cut) || std::mem::take(&mut self.field_preview_cut),
-            time: packet.time_seconds,
-            settings,
-            preview: self.field_preview,
-            air: &air,
-            push,
-            cascades: self.shadows.drawn_fits(),
-            regions: self.shadows.caster_regions(),
-            replay_eyes: self.shadows.replay_eyes(),
-            refit: self.shadows.balanced_halves(),
-            kept: self.shadows.kept_fits(),
-            cascade_starts: self.shadows.slice_starts(),
-            spots: if settings.spot_casters {
-                self.shadows.drawn_spot_fits()
-            } else {
-                [None; MAX_SPOT_SHADOWS]
-            },
-            lights: self.lights.field_lights(),
-            foliage_materials: self.materials.buffer(MaterialFamily::Foliage),
-            wind: self.wind.buffer(),
-            // The ground the grass ring's edge takes its colour from (M6 G4d), where the zone has terrain.
-            ground: self.terrain.as_ref().map(|terrain| (&terrain.frame, self.ground_turn)),
-            weathered: self.pipelines.foliage_weathered(),
-            // An impostor tree sinks by the ground's error (M6 W16d) only where the zone has terrain, and the tier
-            // sinks them (every tier's does; `--impostor-sink off` prices it).
-            sink_grid: if self.terrain.is_some() && self.settings.foliage_field.impostor_sink {
-                self.settings.terrain.sink_grid()
-            } else {
-                0.0
-            },
-        };
-        // Grass's interaction buffer first (M6 W15b): the field's group binds what it fits.
         let trail = TrailFrameInputs {
             settings: self.settings.grass_trail,
             time: packet.time_seconds,
@@ -7505,11 +7469,64 @@ impl Renderer {
                 self.field.trail(),
             );
         }
+        remade
+    }
+
+    /// The foliage field's frame (M6 G2a), after grass's trail's ([`Self::prepare_trail`]) and the shadows': its
+    /// culling, levels and draws in the main view and each cascade drawn. `trail_remade`: the trail's textures were
+    /// made again this frame, which the world's frame group binds.
+    fn prepare_field(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        packet: &FramePacket,
+        push: &WindPush,
+        trail_remade: bool,
+    ) {
+        let settings = self.settings.foliage_field;
+        let materials = &self.materials;
+        let air = |record: &MeshRecord| wind_air(materials, record);
+        let view = packet.main_view();
+        let inputs = FieldFrameInputs {
+            meshes: &self.meshes,
+            materials: self.materials.records(),
+            camera: view.map(|view| (&view.camera, self.stats.scene_size)),
+            cut: view.is_some_and(|view| view.cut) || std::mem::take(&mut self.field_preview_cut),
+            time: packet.time_seconds,
+            settings,
+            preview: self.field_preview,
+            air: &air,
+            push,
+            cascades: self.shadows.drawn_fits(),
+            regions: self.shadows.caster_regions(),
+            replay_eyes: self.shadows.replay_eyes(),
+            refit: self.shadows.balanced_halves(),
+            kept: self.shadows.kept_fits(),
+            cascade_starts: self.shadows.slice_starts(),
+            spots: if settings.spot_casters {
+                self.shadows.drawn_spot_fits()
+            } else {
+                [None; MAX_SPOT_SHADOWS]
+            },
+            lights: self.lights.field_lights(),
+            foliage_materials: self.materials.buffer(MaterialFamily::Foliage),
+            wind: self.wind.buffer(),
+            // The ground the grass ring's edge takes its colour from (M6 G4d), where the zone has terrain.
+            ground: self.terrain.as_ref().map(|terrain| (&terrain.frame, self.ground_turn)),
+            weathered: self.pipelines.foliage_weathered(),
+            // An impostor tree sinks by the ground's error (M6 W16d) only where the zone has terrain, and the tier
+            // sinks them (every tier's does; `--impostor-sink off` prices it).
+            sink_grid: if self.terrain.is_some() && self.settings.foliage_field.impostor_sink {
+                self.settings.terrain.sink_grid()
+            } else {
+                0.0
+            },
+        };
         self.field.prepare(device, queue, &inputs);
         // Its chunks' light lists on the per-object path (M6 G2d), after the instances'.
         self.lights.set_field_lists(self.field.light_lists());
         // The world's frame group binds the press (M6 V8b).
-        if remade {
+        if trail_remade {
             self.rebuild_frame_bind_groups();
         }
     }

@@ -1223,11 +1223,11 @@ struct ImpostorVaryings {
     @builtin(position) @invariant clip_position: vec4<f32>,
     // The card's point in world space.
     @location(0) world_position: vec3<f32>,
-    // The card's point about the frame's centre, in the plant's object axes (its yaw undone), over the frame's
-    // radius.
+    // The card's point about the frame's centre and the direction to the eye, in the plant's object axes (its yaw
+    // undone), the point over the frame's radius.
     @location(1) card: vec3<f32>,
-    // The four views' weights (`ImpostorViews`), per card, as the eye's direction is the card centre's.
-    @location(2) @interpolate(flat) weights: vec4<f32>,
+    // The eye's direction is the card centre's, the same at every corner.
+    @location(2) @interpolate(flat) eye: vec3<f32>,
     // The plant's yaw's cosine and sine, the frame's radius in metres and a view's share of the atlas's side.
     @location(3) @interpolate(flat) yaw: vec4<f32>,
     @location(4) @interpolate(flat) material: u32,
@@ -1236,22 +1236,11 @@ struct ImpostorVaryings {
     @location(5) @interpolate(flat) crossfade: u32,
     // The plant's palette tint (M6 G4b, `field_tint`), as its last level takes it: the atlas bakes untinted.
     @location(6) @interpolate(flat) tint: vec3<f32>,
-    // The first of the four views' cells (`ImpostorViews`).
-    @location(7) @interpolate(flat) cell: vec2<f32>,
-    // The four views' screen axes (`impostor_frame`), each axis's x, y and z across the views in `ImpostorViews`'
-    // order: per card, so the vertex stage works them out and a pixel only projects its point onto them (M6 W16f).
-    // The right axes' y, always 0, is kept as data, as the old code's was, so the projections keep their old shape; the
-    // Metal captures hold the bits.
-    @location(8) @interpolate(flat) right_x: vec4<f32>,
-    @location(9) @interpolate(flat) right_y: vec4<f32>,
-    @location(10) @interpolate(flat) right_z: vec4<f32>,
-    @location(11) @interpolate(flat) up_x: vec4<f32>,
-    @location(12) @interpolate(flat) up_y: vec4<f32>,
-    @location(13) @interpolate(flat) up_z: vec4<f32>,
 }
 
 // A view's screen axes, right (level) and up, looking along `-direction`
-// (`bake::foliage::impostor::view_basis`). The vertex stage works out each view's (`impostor_frame`).
+// (`bake::foliage::impostor::view_basis`).
+// Chosen without a branch, so the atlas's samples after it stay in uniform control flow.
 fn impostor_right(direction: vec3<f32>) -> vec3<f32> {
     let level = length(direction.xz);
     let right = vec3<f32>(direction.z, 0.0, -direction.x) / max(level, 1e-4);
@@ -1298,38 +1287,6 @@ fn impostor_sink(byte: u32, distance: f32, grid_per_metre: f32) -> f32 {
     let step = f32(byte & 31u) / 31.0;
     let knee = f32(2u << (byte >> 5u));
     return 16.0 * step * step * min(grid_per_metre * distance / knee, 1.0);
-}
-
-// The four views of the atlas around the eye's direction `eye_direction` (in the plant's object axes), at or above the
-// horizon: the cells `cell`, `cell + (1, 0)`, `cell + (0, 1)` and `cell + (1, 1)`, and their weights by nearness.
-struct ImpostorViews {
-    cell: vec2<f32>,
-    weights: vec4<f32>,
-}
-
-fn impostor_views(eye_direction: vec3<f32>) -> ImpostorViews {
-    let eye = normalize(vec3<f32>(eye_direction.x, max(eye_direction.y, 0.0), eye_direction.z));
-    let at = (impostor_encode(eye) * 0.5 + 0.5) * IMPOSTOR_VIEWS - 0.5;
-    let base = clamp(floor(at), vec2<f32>(0.0), vec2<f32>(IMPOSTOR_VIEWS - 2.0));
-    let f = clamp(at - base, vec2<f32>(0.0), vec2<f32>(1.0));
-    var views: ImpostorViews;
-    views.cell = base;
-    views.weights = vec4<f32>((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
-    return views;
-}
-
-// A view's screen axes, right and up: those of the direction at the centre of its cell `cell`.
-struct ImpostorFrame {
-    right: vec3<f32>,
-    up: vec3<f32>,
-}
-
-fn impostor_frame(cell: vec2<f32>) -> ImpostorFrame {
-    let direction = impostor_direction((cell + 0.5) / IMPOSTOR_VIEWS * 2.0 - 1.0);
-    var frame: ImpostorFrame;
-    frame.right = impostor_right(direction);
-    frame.up = cross(direction, frame.right);
-    return frame;
 }
 
 // Where a card's corner stands before the wind (M6 W28a): what the main pass's and the scene prepass's vertex stages
@@ -1382,38 +1339,6 @@ fn impostor_swayed(corner: ImpostorCorner, state: WindState) -> vec3<f32> {
     return corner.world + wind_offset(state, corner.world, corner.origin, vec4<f32>(height * height, 0.0, 0.0, 0.0), 0.0, response);
 }
 
-// The card's four views (`ImpostorViews`) and their screen axes (`impostor_frame`), each axis's x, y and z across the
-// views in `ImpostorViews`' order: the eye's direction is the card centre's, the same at every corner, so they are the
-// card's (M6 W16f), worked out in the vertex stages and passed on flat.
-struct ImpostorCard {
-    weights: vec4<f32>,
-    cell: vec2<f32>,
-    right_x: vec4<f32>,
-    right_y: vec4<f32>,
-    right_z: vec4<f32>,
-    up_x: vec4<f32>,
-    up_y: vec4<f32>,
-    up_z: vec4<f32>,
-}
-
-fn impostor_card(corner: ImpostorCorner) -> ImpostorCard {
-    let views = impostor_views(impostor_unturn(corner.to_eye, corner.yaw));
-    let f00 = impostor_frame(views.cell);
-    let f10 = impostor_frame(views.cell + vec2<f32>(1.0, 0.0));
-    let f01 = impostor_frame(views.cell + vec2<f32>(0.0, 1.0));
-    let f11 = impostor_frame(views.cell + vec2<f32>(1.0, 1.0));
-    var card: ImpostorCard;
-    card.weights = views.weights;
-    card.cell = views.cell;
-    card.right_x = vec4<f32>(f00.right.x, f10.right.x, f01.right.x, f11.right.x);
-    card.right_y = vec4<f32>(f00.right.y, f10.right.y, f01.right.y, f11.right.y);
-    card.right_z = vec4<f32>(f00.right.z, f10.right.z, f01.right.z, f11.right.z);
-    card.up_x = vec4<f32>(f00.up.x, f10.up.x, f01.up.x, f11.up.x);
-    card.up_y = vec4<f32>(f00.up.y, f10.up.y, f01.up.y, f11.up.y);
-    card.up_z = vec4<f32>(f00.up.z, f10.up.z, f01.up.z, f11.up.z);
-    return card;
-}
-
 @vertex
 fn vs_foliage_impostor(
     @builtin(vertex_index) index: u32,
@@ -1426,35 +1351,31 @@ fn vs_foliage_impostor(
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     out.world_position = world;
     out.card = impostor_unturn(corner.across, corner.yaw);
+    out.eye = impostor_unturn(corner.to_eye, corner.yaw);
     out.yaw = vec4<f32>(corner.yaw, corner.radius * corner.scale, field_draw.position_scale.y);
     out.material = field_draw.material;
     out.crossfade = field_draw.crossfade;
     out.tint = unpack4x8unorm(field_tint(plant)).rgb;
-    let card = impostor_card(corner);
-    out.weights = card.weights;
-    out.cell = card.cell;
-    out.right_x = card.right_x;
-    out.right_y = card.right_y;
-    out.right_z = card.right_z;
-    out.up_x = card.up_x;
-    out.up_y = card.up_y;
-    out.up_z = card.up_z;
     return out;
 }
 
-// Where the card's point `card` falls in one view `cell` of the atlas, whose screen axes are `right` and `up`
-// (`impostor_frame`), as a texture coordinate. `inside` reaches the cell's edge, so at the sampler's held level (a
-// cell 10.6 texels on every atlas) a bilinear tap there reads half a texel of the neighbouring view (M6 W16d): left
-// so, since each view frames the mesh's bounding sphere, whose disc meets the cell's side at its middle alone, so the
-// ring a tap reaches holds next to no coverage.
-fn impostor_uv(cell: vec2<f32>, card: vec3<f32>, right: vec3<f32>, up: vec3<f32>, share: f32) -> vec2<f32> {
+// Where the card's point `card` falls in one view `cell` of the atlas, as a texture coordinate. `inside` reaches the
+// cell's edge, so at the sampler's held level (a cell 10.6 texels on every atlas) a bilinear tap there reads half a
+// texel of the neighbouring view (M6 W16d): left so, since each view frames the mesh's bounding sphere, whose disc
+// meets the cell's side at its middle alone, so the ring a tap reaches holds next to no coverage.
+fn impostor_uv(cell: vec2<f32>, card: vec3<f32>, share: f32) -> vec2<f32> {
+    let direction = impostor_direction((cell + 0.5) / IMPOSTOR_VIEWS * 2.0 - 1.0);
+    let right = impostor_right(direction);
+    let up = cross(direction, right);
     let inside = saturate(vec2<f32>(dot(card, right), -dot(card, up)) * 0.5 + 0.5);
     return (cell + inside) * share;
 }
 
-// A card's pixel's coverage (M6 W16e): the four views' albedo where its point `point` falls in each, `share` a view's
-// share of the atlas's side, weighted by the views' nearness. The main pass and the scene prepass read it alike
-// (M6 W28a), so the prepass keeps exactly the pixels the main pass keeps.
+// A card's pixel's coverage (M6 W16e): the four views around the eye's direction `eye_direction` (in the plant's
+// object axes, at or above the horizon), their albedo where its point `point` falls in each, `share` a view's share
+// of the atlas's side, weighted by the views' nearness. The main pass and the scene prepass read it alike (M6 W28a),
+// so the prepass keeps exactly the pixels the main pass keeps. Every pixel works out the views: passed flat from the
+// vertex stage they cost the far trees more than they saved (M6 W16f, killed by its kill line).
 struct ImpostorCoverage {
     uv00: vec2<f32>,
     uv10: vec2<f32>,
@@ -1468,26 +1389,23 @@ struct ImpostorCoverage {
     coverage: f32,
 }
 
-fn impostor_coverage(point: vec3<f32>, card: ImpostorCard, share: f32) -> ImpostorCoverage {
-    let base = card.cell;
-    let right00 = vec3<f32>(card.right_x.x, card.right_y.x, card.right_z.x);
-    let right10 = vec3<f32>(card.right_x.y, card.right_y.y, card.right_z.y);
-    let right01 = vec3<f32>(card.right_x.z, card.right_y.z, card.right_z.z);
-    let right11 = vec3<f32>(card.right_x.w, card.right_y.w, card.right_z.w);
-    let up00 = vec3<f32>(card.up_x.x, card.up_y.x, card.up_z.x);
-    let up10 = vec3<f32>(card.up_x.y, card.up_y.y, card.up_z.y);
-    let up01 = vec3<f32>(card.up_x.z, card.up_y.z, card.up_z.z);
-    let up11 = vec3<f32>(card.up_x.w, card.up_y.w, card.up_z.w);
+fn impostor_coverage(point: vec3<f32>, eye_direction: vec3<f32>, share: f32) -> ImpostorCoverage {
+    // The four views around the eye's direction, at or above the horizon, and their weights.
+    let eye = normalize(vec3<f32>(eye_direction.x, max(eye_direction.y, 0.0), eye_direction.z));
+    let at = (impostor_encode(eye) * 0.5 + 0.5) * IMPOSTOR_VIEWS - 0.5;
+    let base = clamp(floor(at), vec2<f32>(0.0), vec2<f32>(IMPOSTOR_VIEWS - 2.0));
+    let f = clamp(at - base, vec2<f32>(0.0), vec2<f32>(1.0));
     var out: ImpostorCoverage;
-    out.uv00 = impostor_uv(base, point, right00, up00, share);
-    out.uv10 = impostor_uv(base + vec2<f32>(1.0, 0.0), point, right10, up10, share);
-    out.uv01 = impostor_uv(base + vec2<f32>(0.0, 1.0), point, right01, up01, share);
-    out.uv11 = impostor_uv(base + vec2<f32>(1.0, 1.0), point, right11, up11, share);
+    out.uv00 = impostor_uv(base, point, share);
+    out.uv10 = impostor_uv(base + vec2<f32>(1.0, 0.0), point, share);
+    out.uv01 = impostor_uv(base + vec2<f32>(0.0, 1.0), point, share);
+    out.uv11 = impostor_uv(base + vec2<f32>(1.0, 1.0), point, share);
     out.a00 = textureSample(base_color_map, material_sampler, out.uv00);
     out.a10 = textureSample(base_color_map, material_sampler, out.uv10);
     out.a01 = textureSample(base_color_map, material_sampler, out.uv01);
     out.a11 = textureSample(base_color_map, material_sampler, out.uv11);
-    out.covered = card.weights * vec4<f32>(out.a00.a, out.a10.a, out.a01.a, out.a11.a);
+    let w = vec4<f32>((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    out.covered = w * vec4<f32>(out.a00.a, out.a10.a, out.a01.a, out.a11.a);
     out.coverage = out.covered.x + out.covered.y + out.covered.z + out.covered.w;
     return out;
 }
@@ -1520,17 +1438,15 @@ fn impostor_surface(coverage: ImpostorCoverage, yaw: vec2<f32>) -> ImpostorSurfa
 // The card's pixel: its coverage from the four views' albedo, then, for a 2 × 2 quad with a pixel it keeps, their
 // surfaces and the shading (M6 W16e). The bounding sphere's square leaves most of a card uncovered (its corners,
 // beside the trunk, between the crown's lobes), and those quads now read four texels each, not eight, and shade
-// nothing; a kept pixel's shading is the same. The views, their weights and their frames are the card's, from the
-// vertex stage (M6 W16f), so every pixel only projects its point onto each view's axes. The branch is uniform per
-// quad (`quad_any`, frame.wgsl), which WGSL's uniformity analysis can't prove: the filter lets the surfaces' samples
-// and the light split's `fwidth` through, as their derivatives stay well defined. Every pixel it cuts leaves at the
-// one exit. Testing `Equal` against the scene prepass's depth (M6 W28a), which the prepass's twin cut alike, a pixel
-// another surface hides fails its depth test before it shades.
+// nothing; a kept pixel's shading is the same. The branch is uniform per quad (`quad_any`, frame.wgsl), which
+// WGSL's uniformity analysis can't prove: the filter lets the surfaces' samples and the light split's `fwidth`
+// through, as their derivatives stay well defined. Every pixel it cuts leaves at the one exit. Testing `Equal`
+// against the scene prepass's depth (M6 W28a), which the prepass's twin cut alike, a pixel another surface hides
+// fails its depth test before it shades.
 @diagnostic(off, derivative_uniformity)
 @fragment
 fn fs_foliage_impostor(in: ImpostorVaryings) -> @location(0) vec4<f32> {
-    let card = ImpostorCard(in.weights, in.cell, in.right_x, in.right_y, in.right_z, in.up_x, in.up_y, in.up_z);
-    let coverage = impostor_coverage(in.card, card, in.yaw.w);
+    let coverage = impostor_coverage(in.card, in.eye, in.yaw.w);
     // Cut where the atlas covers nothing, and where a crossfade leaves the pixel to the tree's last level, at
     // its one exit.
     let kept = coverage.coverage >= IMPOSTOR_CUTOFF && field_fade_covers(in.crossfade, vec2<u32>(in.clip_position.xy));
@@ -1601,17 +1517,11 @@ struct ImpostorPrepassVaryings {
     @location(0) card: vec3<f32>,
     @location(1) current: vec4<f32>,
     @location(2) previous: vec4<f32>,
-    @location(3) @interpolate(flat) weights: vec4<f32>,
+    // The eye's direction, the card centre's, in the plant's object axes.
+    @location(3) @interpolate(flat) eye: vec3<f32>,
     // The plant's yaw's cosine and sine, and a view's share of the atlas's side in w.
     @location(4) @interpolate(flat) yaw: vec4<f32>,
     @location(5) @interpolate(flat) crossfade: u32,
-    @location(6) @interpolate(flat) cell: vec2<f32>,
-    @location(7) @interpolate(flat) right_x: vec4<f32>,
-    @location(8) @interpolate(flat) right_y: vec4<f32>,
-    @location(9) @interpolate(flat) right_z: vec4<f32>,
-    @location(10) @interpolate(flat) up_x: vec4<f32>,
-    @location(11) @interpolate(flat) up_y: vec4<f32>,
-    @location(12) @interpolate(flat) up_z: vec4<f32>,
 }
 
 // `vs_foliage_impostor` for the scene prepass (M6 W28a): the same card, by the same expressions, so its depth is the
@@ -1633,17 +1543,9 @@ fn vs_foliage_impostor_prepass(
         out.previous = view.previous_clip_from_world * vec4<f32>(previous, 1.0);
     }
     out.card = impostor_unturn(corner.across, corner.yaw);
+    out.eye = impostor_unturn(corner.to_eye, corner.yaw);
     out.yaw = vec4<f32>(corner.yaw, 0.0, field_draw.position_scale.y);
     out.crossfade = field_draw.crossfade;
-    let card = impostor_card(corner);
-    out.weights = card.weights;
-    out.cell = card.cell;
-    out.right_x = card.right_x;
-    out.right_y = card.right_y;
-    out.right_z = card.right_z;
-    out.up_x = card.up_x;
-    out.up_y = card.up_y;
-    out.up_z = card.up_z;
     return out;
 }
 
@@ -1653,8 +1555,7 @@ fn vs_foliage_impostor_prepass(
 @diagnostic(off, derivative_uniformity)
 @fragment
 fn fs_foliage_impostor_prepass(in: ImpostorPrepassVaryings) -> ScenePrepassTargets {
-    let card = ImpostorCard(in.weights, in.cell, in.right_x, in.right_y, in.right_z, in.up_x, in.up_y, in.up_z);
-    let coverage = impostor_coverage(in.card, card, in.yaw.w);
+    let coverage = impostor_coverage(in.card, in.eye, in.yaw.w);
     let kept = coverage.coverage >= IMPOSTOR_CUTOFF && field_fade_covers(in.crossfade, vec2<u32>(in.clip_position.xy));
     var normal = vec3<f32>(0.0, 1.0, 0.0);
     if quad_any(kept) {

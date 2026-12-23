@@ -426,8 +426,11 @@
 // `caster_cull` (M6 S1g, the shadows module docs' "Casters culled to the receivers in view"): what the cascades drawn
 // fresh cull their casters to. `View` on every tier: to those whose disc in light space, grown by how far a lookup
 // reads past its receiver, meets what the view's receivers see of the cascade (its frustum to the shadows' reach, the
-// characters and their heads), so every texel a receiver reads is drawn as by the fit alone and fewer casters draw.
-// `Fit` is the arm's before. A table without it culls by the fits.
+// characters and their heads), the field's cap ranked and counted as the fit's, and a kept map stale wherever the
+// fit's is and drawn again from its own eye where the region leaves it: so every texel a receiver reads is drawn as by
+// the fit alone (but for the untracked states the module docs name) and fewer casters draw. Timed on Desktop-High at
+// e15a1d64e (two rounds, `view` less `fit`, `gpu frame` p95): walk -0.020 ms, storm -0.018, forest -0.004, each
+// beyond its spread; the fight -0.005, within it. `Fit` is the arm's before. A table without it culls by the fits.
 //
 // Antialiasing (M1 R7, look pillar 6): desktop tiers resolve with temporal AA and MSAA off.
 // TAA's jittered history resolves edges inside a surface (painted shadow-bias steps, the

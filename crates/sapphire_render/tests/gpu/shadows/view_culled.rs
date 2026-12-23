@@ -22,6 +22,11 @@
 //!   off again, a push that comes and (on Mobile-Low) goes in a frame. On the desktops' buffer and on Mobile-Low's
 //!   nearest bodies. Both culls draw the fresh cascades again while it moves a plant, and keep them once it has let
 //!   go.
+//! - **The pushed bush** (review r4's gap; the creep's still eye, still air and sun): an entity's plant rooted
+//!   beside the view, its bounding sphere just outside the receivers' region, which a character runs past and is
+//!   lifted away from, so the trail leans it into the view as the character goes and its shadow reaches texels a
+//!   receiver reads, then lets it back up. Both culls grow its sphere by the push's reach
+//!   (`grass_trail::trail_margin`), so the view's cull draws it as the fits' does.
 //! - **The phone** (one fresh cascade of two, the 3 × 3 tent, in the wind): the walk with a field cap of one draw,
 //!   which the fit's listing goes over, turning about so the chunks the cap keeps lie behind the eye.
 //!
@@ -30,7 +35,7 @@
 //! shadows' reach, seen along the light, past the normal offset and the tent, or of a character's disc) is the same
 //! to the bit, while the culled one draws fewer triangles and some texel no receiver reads differs.
 
-use super::refit::nature_in;
+use super::refit::{level_crown, nature_in};
 use super::*;
 use glam::Vec2;
 use sapphire_render::{
@@ -435,6 +440,78 @@ fn the_grass_trail_pushing_and_refilling_beside_a_still_eye_changes_no_texel_a_r
         assert!(compared.fit_moved > 0, "{trail:?}: the trail moved no plant's shadow");
         assert!(compared.fit_back, "{trail:?}: the plants' shadows aren't back at rest");
     }
+}
+
+/// The pushed bush's root: beside the still eye's view, 5 m in front of it and 1.45 m outside its hull (seen from the
+/// sun straight above), between the nature field's rows: its sphere, 0.85 m across the hull's side from its root, and
+/// the region's twelve texels of cascade 0 (where the hull's sides are padded for the jitter too) miss the hull, and
+/// the push lays its shadow 0.6 m past the sphere, into the texels cascade 0's receivers read.
+const BUSH: Vec2 = Vec2::new(-3.43, -11.0);
+
+/// Where the pushed bush's walker stands at frame `frame`: running past the bush's root, 0.35 m to its left (out of
+/// reach of the flatten, which would lay the card under the rising ground), down the view at a tenth of a metre a
+/// frame (6 m/s, a run's whole push, no dash), from 2.5 m before it (clear of the field's plants); lifted away behind
+/// the eye on its 26th frame, level with the root, so the trail it leaves leans the bush toward the view, at most,
+/// the frame its disc is gone.
+fn bush_walker_at(frame: usize) -> Vec3 {
+    let ground = |x: f32, z: f32| 1.5 * ((x + 64.0) / 9.0).sin() * ((z + 64.0) / 11.0).cos();
+    let (x, z) = if frame <= 25 { (BUSH.x - 0.35, BUSH.y + 2.5 - 0.1 * frame as f32) } else { (-3.0, 30.0) };
+    Vec3::new(x, ground(x, z) + 0.9, z)
+}
+
+/// M6 S1g's review r4: an entity's foliage the trail pushed past its bounding sphere could be left out of a cascade
+/// culled to the view where the fits' cull draws it. Both culls grow the sphere of foliage rooted in the trail's
+/// stirred ground by the push's reach (`grass_trail::trail_margin`), as the main view's culling does.
+///
+/// The creep's scene, the eye still, in still air under a sun straight above, with an entity's plant (a level card
+/// 1.2 m up, scaled 2, taking the whole push) rooted beside the view, its sphere just outside the receivers' region;
+/// a character runs down past it and is lifted away behind the eye, and the trail it left leans the bush toward the
+/// view and lets it back up over a second, its shadow reaching into the texels the view's receivers read. Without the
+/// growth the view's cull leaves it out of cascade 0 from the frame the character goes (a texel read differs on frame
+/// 26). On the desktops' buffer, whose push outlasts the body (Mobile-Low's nearest bodies push only while the body
+/// stands by, whose disc then holds the bush).
+#[test]
+#[ignore = "needs a GPU"]
+fn an_entitys_bush_the_trail_lays_into_the_view_changes_no_texel_a_receiver_reads() {
+    let harnesses = [CasterCulling::Fit, CasterCulling::View].map(|cull| {
+        let mut settings = culling(cull);
+        settings.shadows.as_mut().expect("shadows").resolution = 256;
+        let mut harness = nature_in(settings);
+        harness.renderer.prewarm(&PipelineInventory { grass_trail: true, ..PipelineInventory::default() });
+        harness.wind = sapphire_render::WindField::default();
+        harness.sun_toward(Vec3::Y);
+        let ground = 1.5 * ((BUSH.x + 64.0) / 9.0).sin() * ((BUSH.y + 64.0) / 11.0).cos();
+        let plant = level_crown(&mut harness);
+        let root = Vec3::new(BUSH.x, ground - 0.05, BUSH.y);
+        harness
+            .add_mesh(plant, Mat4::from_scale_rotation_translation(Vec3::splat(2.0), Quat::IDENTITY, root));
+        let material = harness.material(&surface(-0.2), &[]);
+        let mesh = harness.mesh(&cuboid(), material);
+        let at = bush_walker_at(0);
+        let id = harness.add_mesh(mesh, character_box(at));
+        harness.character(id, character_body(at), Some(at + Vec3::Y * 0.7));
+        (harness, id, mesh)
+    });
+    let ids = harnesses.each_ref().map(|(_, id, mesh)| (*id, *mesh));
+    let place = move |harness: &mut Harness, arm: usize, frame: usize| {
+        let (id, mesh) = ids[arm];
+        let at = bush_walker_at(frame);
+        if frame > 0 && bush_walker_at(frame - 1) != at {
+            harness.added.push(MeshInstance { id, mesh, transform: character_box(at) });
+            harness.character(id, character_body(at), Some(at + Vec3::Y * 0.7));
+        }
+    };
+    let still = vec![Step::At(0.0, -6.0, 0.0); 160];
+    let readers = |frame: usize| vec![(bush_walker_at(frame), 1.1)];
+    let compared = compare(harnesses.map(|(harness, ..)| harness), &still, 3, &readers, &place);
+    assert!(compared.read > 0);
+    assert!(
+        compared.fit_draws >= 60,
+        "the fits' cull drew the fresh cascades on {} frames",
+        compared.fit_draws
+    );
+    assert!(compared.fit_moved > 0, "the trail moved no shadow");
+    assert!(compared.fit_back, "the bush's shadow isn't back at rest");
 }
 
 #[test]

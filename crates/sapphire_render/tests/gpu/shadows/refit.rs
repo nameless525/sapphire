@@ -153,6 +153,21 @@ fn swaying_plant(harness: &mut Harness) -> MeshHandle {
     harness.renderer.upload_mesh(plant, &[bark, leaves]).expect("upload")
 }
 
+/// A plant of one card, level, 0.6 m over its root, its leaves cut out of it, whose vertices take the whole of grass's
+/// trail's push (M6 S1g's pushed bush): a small sphere about a wide shadow, which the push carries farther than the
+/// sphere reaches.
+pub(super) fn level_crown(harness: &mut Harness) -> MeshHandle {
+    let map = card_map(&harness.gpu, |u, v| if (u - 0.5).abs() + (v - 0.5).abs() < 0.45 { 1.0 } else { 0.0 });
+    let leaves = harness.material(&flat(0.5, 0.5, STILL), &[(CARD, &map)]);
+    let data =
+        stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0, hang: 0.0 });
+    let mut plant = foliage_mesh(vec![square(Vec3::new(0.0, 0.6, 0.0), Vec3::Y, Vec3::X, 0.3)], None);
+    plant.streams = plant.streams.clone().with_foliage(&[data; 4]);
+    let bytes = plant.to_cooked().expect("cook");
+    let plant = Mesh::read(&bytes).expect("a valid mesh");
+    harness.renderer.upload_mesh(plant, &[leaves]).expect("upload")
+}
+
 /// [`street`] over the terrain tests' rolling ground in place of the flat one, in a steady wind, with a foliage
 /// field of swaying plants that cast along the street out into the far cascades: twelve chunks of eight plants each,
 /// scaled 2, so a refit's halves have chunks to share.

@@ -1802,7 +1802,7 @@ exit-desktop-high-day | adaptation passes | p50 1 p95 1 worst 1 total 1000
 exit-desktop-high-day | after-resolve passes | p50 1 p95 1 worst 1 total 914
 exit-desktop-high-day | ambient characters in view | not exercised
 exit-desktop-high-day | ambient characters spawned | not exercised
-exit-desktop-high-day | ambient dispatches | p50 36 p95 38 worst 38 total 37000
+exit-desktop-high-day | ambient dispatches | p50 31 p95 38 worst 38 total 34500
 exit-desktop-high-day | ambient in the far band | not exercised
 exit-desktop-high-day | ambient in the middle band | not exercised
 exit-desktop-high-day | ambient kinds | p50 0 p95 1 worst 1 total 103
@@ -5346,7 +5346,7 @@ nature-all-desktop-high-dusk | adaptation passes | p50 1 p95 1 worst 1 total 120
 nature-all-desktop-high-dusk | after-resolve passes | p50 1 p95 1 worst 1 total 1066
 nature-all-desktop-high-dusk | ambient characters in view | not exercised
 nature-all-desktop-high-dusk | ambient characters spawned | not exercised
-nature-all-desktop-high-dusk | ambient dispatches | p50 36 p95 38 worst 38 total 44400
+nature-all-desktop-high-dusk | ambient dispatches | p50 31 p95 38 worst 38 total 41400
 nature-all-desktop-high-dusk | ambient in the far band | not exercised
 nature-all-desktop-high-dusk | ambient in the middle band | not exercised
 nature-all-desktop-high-dusk | ambient kinds | p50 0 p95 1 worst 1 total 68
@@ -8906,7 +8906,7 @@ nature-moon-desktop-high-night | adaptation passes | p50 1 p95 1 worst 1 total 5
 nature-moon-desktop-high-night | after-resolve passes | p50 1 p95 1 worst 1 total 543
 nature-moon-desktop-high-night | ambient characters in view | not exercised
 nature-moon-desktop-high-night | ambient characters spawned | not exercised
-nature-moon-desktop-high-night | ambient dispatches | p50 13 p95 13 worst 38 total 5259
+nature-moon-desktop-high-night | ambient dispatches | p50 13 p95 13 worst 38 total 5244
 nature-moon-desktop-high-night | ambient in the far band | not exercised
 nature-moon-desktop-high-night | ambient in the middle band | not exercised
 nature-moon-desktop-high-night | ambient kinds | not exercised

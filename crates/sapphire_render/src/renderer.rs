@@ -5214,10 +5214,10 @@ impl Renderer {
         self.update_pool_stats();
         // The debug view (M1 F5): a comparison while none shows.
         if self.debug_view != DebugView::Off {
-            let generation = self.pipelines.generation();
+            let sources = self.stats.shader_rebuilds;
             self.checked_build(Self::prepare_debug_view);
-            // A copy that failed sent the renderer back to the compiled-in shaders: copy those.
-            if self.pipelines.generation() != generation {
+            // A failed replay reverts the shaders. Terrain can change without a new mesh generation.
+            if self.stats.shader_rebuilds != sources {
                 self.prepare_debug_view();
             }
         } else if let Some(views) = &mut self.debug_views {

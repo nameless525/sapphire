@@ -381,6 +381,26 @@ fn a_bad_edit_before_the_first_terrain_retries_the_pipeline_before_drawing() {
     assert!(harness.renderer.stats().terrain.patches_drawn() > 0);
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn a_bad_terrain_debug_entry_recovers_on_the_first_replay() {
+    let mut harness = Harness::new(flat_settings());
+    harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+    let mut edited = ShaderSources::compiled_in();
+    for (file, entry) in
+        [(ShaderFile::TerrainDraw, "fs_terrain_debug"), (ShaderFile::TerrainOpaque, "fs_opaque_debug")]
+    {
+        edited.set(file, edited.get(file).replace(entry, &format!("{entry}_missing")));
+    }
+    harness.renderer.set_shader_sources(&edited).expect("no debug pipelines yet");
+    harness.renderer.set_debug_view(DebugView::MaterialIds);
+    let errors = harness.gpu.errors();
+    let first = harness.render(view);
+    assert!(harness.renderer.shader_sources().is_compiled_in());
+    assert_eq!(harness.gpu.errors(), errors);
+    assert_eq!(first.pixels, harness.render(view).pixels);
+}
+
 /// A hole (M6 W13b): the quarters over it draw through the alpha-tested variants, so the sky shows through it in
 /// the main pass on every path (its prepass and the `Equal` twin's too, which a frame keeping the prepass's depth
 /// tests against), and the ground stands whole around it.

@@ -468,28 +468,42 @@ fn terrain_ground(
             steep = terrain_steep(slope.x, xz);
         }
     }
+    // The two heaviest slots. When every corner paints the same base without an overlay,
+    // only the slope rule can introduce a second slot. Keep the ordinary weights for rounding.
     let weights = terrain_weights(blend, at, steep);
-    // The two slots that weigh most: the second weighs nothing where one layer is the whole of the ground.
+    let controls = vec4<u32>(blend.corners[0].y, blend.corners[1].y, blend.corners[2].y, blend.corners[3].y);
+    let base = controls.x & TERRAIN_LAYER_MASK;
+    let mask = TERRAIN_LAYER_MASK | (0xffu << TERRAIN_BLEND_SHIFT);
     var a = 0u;
     var b = 0u;
     var weight_a = -1.0;
     var weight_b = -1.0;
-    for (var slot = 0u; slot < 8u; slot++) {
-        let weight = weights[slot];
-        if weight > weight_a {
-            b = a;
-            weight_b = weight_a;
-            a = slot;
-            weight_a = weight;
-        } else if weight > weight_b {
-            b = slot;
-            weight_b = weight;
+    if steep == 0.0 && all((controls & vec4<u32>(mask)) == vec4<u32>(base)) {
+        a = terrain_drawn(base);
+        b = select(0u, 1u, a == 0u); // First other slot, as in the scan.
+        weight_a = weights[a];
+        weight_b = 0.0;
+    } else {
+        for (var slot = 0u; slot < 8u; slot++) {
+            let weight = weights[slot];
+            if weight > weight_a {
+                b = a;
+                weight_b = weight_a;
+                a = slot;
+                weight_a = weight;
+            } else if weight > weight_b {
+                b = slot;
+                weight_b = weight;
+            }
         }
     }
     let tiling = vec2<f32>(terrain_tiling(a), terrain_tiling(b));
     let distance = length(view.position.xyz - position);
     var albedo_a = terrain_layer_albedo(a, xz, tiling.x, position_dx.xz, position_dy.xz, distance);
-    var albedo_b = terrain_layer_albedo(b, xz, tiling.y, position_dx.xz, position_dy.xz, distance);
+    var albedo_b = vec3<f32>(0.0);
+    if weight_b > 0.0 {
+        albedo_b = terrain_layer_albedo(b, xz, tiling.y, position_dx.xz, position_dy.xz, distance);
+    }
     // A tier drawing some layers through their stand-ins (Mobile-Low) draws them in their own colours; on the
     // rest, which hold every layer, nothing changes.
     if terrain_draw.cells.z < terrain_draw.cells.y {
@@ -517,7 +531,9 @@ fn terrain_ground(
         let uv = select(position.xy, position.zy, along_x) * terrain_tiling(side_slot);
         let dx = select(position_dx.xy, position_dx.zy, along_x) * terrain_tiling(side_slot);
         let dy = select(position_dy.xy, position_dy.zy, along_x) * terrain_tiling(side_slot);
-        side_albedo = terrain_albedo(side_slot, vec2<f32>(uv.x, -uv.y), vec2<f32>(dx.x, -dx.y), vec2<f32>(dy.x, -dy.y));
+        if side > 0.0 && (a == side_slot || b == side_slot) {
+            side_albedo = terrain_albedo(side_slot, vec2<f32>(uv.x, -uv.y), vec2<f32>(dx.x, -dx.y), vec2<f32>(dy.x, -dy.y));
+        }
     }
     let seen_a = mix(albedo_a, side_albedo, select(0.0, side, a == side_slot));
     let seen_b = mix(albedo_b, side_albedo, select(0.0, side, b == side_slot));
@@ -542,7 +558,10 @@ fn terrain_ground(
     out.normal = n;
     if TERRAIN_NORMAL_MAPS {
         let tilt_a = terrain_tilt(a, xz * tiling.x, position_dx.xz * tiling.x, position_dy.xz * tiling.x);
-        let tilt_b = terrain_tilt(b, xz * tiling.y, position_dx.xz * tiling.y, position_dy.xz * tiling.y);
+        var tilt_b = vec2<f32>(0.0);
+        if share_b > 0.0 {
+            tilt_b = terrain_tilt(b, xz * tiling.y, position_dx.xz * tiling.y, position_dy.xz * tiling.y);
+        }
         let tilt = look.blend.w * (tilt_a * share_a + tilt_b * share_b) / total;
         // Mapped over the ground's plane, X along +X and the map's Y along −Z, as frame.wgsl's `mapped_normal`
         // reads a map's Y against its V.

@@ -601,6 +601,15 @@ fn a_layer_drawn_through_its_stand_in_takes_its_stand_in_colour() {
         let mut harness = Harness::new(settings);
         harness.renderer.set_terrain(Some(tinted.clone())).expect("the test terrain draws");
         let frame = harness.render(view);
+        // Force the full layer search by painting the same ground as a full-strength overlay.
+        let mut overlay = tinted.clone();
+        for tile in &mut overlay.tiles {
+            for control in &mut tile.control {
+                *control = (*control << 4) | (255 << 8);
+            }
+        }
+        harness.renderer.set_terrain(Some(overlay)).expect("the overlay draws");
+        assert!(frame.pixels == harness.render(view).pixels, "base and overlay with {layers} layers");
         let mut plain = Harness::new(settings);
         plain.renderer.set_terrain(Some(six_layers())).expect("the test terrain draws");
         counted.push((reds(&frame), frame.pixels == plain.render(view).pixels));

@@ -21,7 +21,7 @@ use std::process::Command;
 
 use sapphire_testkit::golden::Image;
 
-/// The frames each run plays.
+/// The frames each sequence plays.
 const FRAMES: &str = "32";
 /// The most a sequence's last frame and a plain capture's may be apart with temporal AA, as two runs of either may:
 /// in code values, and in pixels.
@@ -45,7 +45,7 @@ fn capture(dir: &Path, args: &[&str]) -> (Vec<(String, Vec<u8>)>, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_sapphire_sandbox"))
         .current_dir(workspace())
         .args(["--capture", dir.join("shot.png").to_str().expect("UTF-8"), "--size", "320x180"])
-        .args(["--capture-frames", FRAMES, "--no-hot-reload", "--live-link", "off"])
+        .args(["--no-hot-reload", "--live-link", "off"])
         .args(args)
         .env("SAPPHIRE_LOG", "info")
         .env_remove("RUST_LOG")
@@ -93,7 +93,7 @@ fn every_run_of_a_streamed_walks_sequence_writes_the_same_frames() {
     for (tier, aa, first) in [("desktop-high", Some("msaa"), 40), ("mobile-low", None, 10)] {
         let mut args =
             vec!["--zone", "nature", "--zone-walk", "walk:32", "--time-of-day", "10", "--tier", tier];
-        args.extend(["--capture-ticks", "70", "--capture-every", "6"]);
+        args.extend(["--capture-frames", FRAMES, "--capture-ticks", "70", "--capture-every", "6"]);
         args.extend(aa.into_iter().flat_map(|aa| ["--aa", aa]));
         let (frames, log) = capture(&scratch(&format!("{tier}-first")), &args);
         let ticks = (first..=70).step_by(6).map(|tick| format!("shot-{tick:05}.png"));
@@ -129,6 +129,8 @@ fn a_sequences_last_frame_is_a_plain_captures_where_nothing_streams() {
         "tests/replays/arena-fight-won.sreplay",
         "--tier",
         "desktop-high",
+        "--capture-frames",
+        FRAMES,
         "--capture-ticks",
         "120",
     ];
@@ -146,4 +148,28 @@ fn a_sequences_last_frame_is_a_plain_captures_where_nothing_streams() {
     );
     let (_, moved) = apart(&capture, &read("sequence", "shot-00110.png"));
     assert!(moved > 100 * PIXELS, "the fight moves: {moved} pixels");
+}
+
+/// Mobile-Low's first rung sheds a level of bloom. A single frame must already show it at the hit.
+#[test]
+#[ignore = "needs a dev build, a GPU and the ci benchmark beside the cooked content"]
+fn the_first_frame_draws_the_forced_rung() {
+    let hit = |name: &str, flags: &[&str]| {
+        let dir = scratch(name);
+        let mut args = vec!["--look-dev", "hero", "--time-of-day", "12", "--tier", "mobile-low"];
+        args.extend(["--replay", "tests/replays/fight.sreplay", "--cues"]);
+        args.extend(["--capture-ticks", "71", "--capture-frames", "1"]);
+        args.extend_from_slice(flags);
+        capture(&dir, &args);
+        Image::read_png(&dir.join("shot.png")).expect("the hit")
+    };
+    let forced = hit("forced", &["--rung", "1"]);
+    let (most, differ) = apart(&forced, &hit("unforced", &[]));
+    assert!(most > CODES && differ > PIXELS, "the hit must show the difference in bloom");
+    let shed = hit("shed", &["--shed", "sky-face-rate", "--shed", "bloom-level"]);
+    let (most, differ) = apart(&forced, &shed);
+    assert!(
+        most <= CODES && differ <= PIXELS,
+        "{differ} pixels differ from explicit shedding by up to {most}"
+    );
 }

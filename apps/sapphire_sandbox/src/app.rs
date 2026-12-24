@@ -1081,6 +1081,9 @@ impl SandboxApp {
                 self.renderer.set_texture_tops(self.content.streamed_tops());
             }
             self.renderer.set_color_vision(sapphire_render::color_vision::COLOR_VISION.get());
+            if let Err(error) = self.quality.prepare_rung(&mut self.renderer) {
+                tracing::error!(target: LOG_TARGET, %error, "the thermal ladder's rung");
+            }
             self.renderer.prepare(&self.gpu, packet);
             // Heat after `prepare`, as the stage follows it, so the ladder reads whether this frame draws the
             // world (M6 Z3); a frame with no target draws none.
@@ -1959,15 +1962,11 @@ fn follow_heat(
     platform: &mut Platform,
     thermal: &ThermalReading,
 ) {
-    let step = quality.follow_heat(now, thermal);
-    if step.is_some_and(|step| step.from.frame_rate != step.to.frame_rate) {
+    let Some(step) = quality.follow_heat(now, thermal) else { return };
+    if step.from.frame_rate != step.to.frame_rate {
         platform.set_frame_rate(quality.frame_rate());
     }
-    // Every frame rather than on a step, so a renderer made since (a new tier, device loss) sheds too,
-    // and takes the rung's levels of detail (M5 D4).
-    let state = quality.ladder().state();
-    let applied = renderer.set_shed(state.shed).and_then(|()| renderer.set_rung_lod_bias(state.lod_bias));
-    if let Err(error) = applied {
+    if let Err(error) = step.to.apply_to(renderer) {
         tracing::error!(target: LOG_TARGET, %error, "the thermal ladder's rung");
     }
 }

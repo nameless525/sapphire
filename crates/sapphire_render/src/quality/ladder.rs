@@ -226,6 +226,12 @@ impl LadderState {
         tier: None,
     };
 
+    /// Apply the parts of a rung that change the renderer in place.
+    pub fn apply_to(self, renderer: &mut crate::Renderer) -> Result<(), crate::RenderError> {
+        renderer.set_shed(self.shed)?;
+        renderer.set_rung_lod_bias(self.lod_bias)
+    }
+
     /// What `rungs` hold together.
     pub fn of(rungs: &[Rung]) -> Self {
         rungs.iter().fold(Self { depth: rungs.len(), ..Self::TOP }, |state, rung| match rung {
@@ -388,7 +394,7 @@ impl Ladder {
     }
 
     /// The state with the first `depth` rungs taken, its scale 1 while the scale is held.
-    fn state_at(&self, depth: usize) -> LadderState {
+    pub(super) fn state_at(&self, depth: usize) -> LadderState {
         let state = LadderState::of(&self.rungs[..depth]);
         if self.scale_held { LadderState { scale: 1.0, ..state } } else { state }
     }

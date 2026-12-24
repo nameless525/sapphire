@@ -2790,7 +2790,7 @@ struct PipelineTarget {
     /// ([`FrameGroup::of`]), scene group and group 3: the passes that shade with it (its
     /// surfaces, and the anime character family's outlines).
     family_layouts: [wgpu::PipelineLayout; MESH_FAMILIES.len()],
-    /// Use the triangle-local derivatives entry on single-sample Metal mesh surfaces.
+    /// Keep Metal derivatives local to a triangle on terrain and single-sample opaque meshes.
     isolate_triangles: bool,
     color_format: wgpu::TextureFormat,
     sample_count: u32,
@@ -3200,6 +3200,8 @@ impl Pipelines {
         equal: bool,
     ) -> wgpu::RenderPipeline {
         let target = &self.target;
+        // Terrain takes its slope and texture gradients from the drawn face even with MSAA.
+        let fragment = if entry == "terrain" && target.isolate_triangles { "opaque" } else { entry };
         let compilation_options = wgpu::PipelineCompilationOptions { constants, ..Default::default() };
         tracing::debug!(target: LOG_TARGET, pipeline = label, samples, "building a terrain pipeline");
         let (depth_write, compare, stencil) = if equal {
@@ -3235,7 +3237,7 @@ impl Pipelines {
                 multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
                 fragment: Some(wgpu::FragmentState {
                     module,
-                    entry_point: Some(&format!("fs_{entry}")),
+                    entry_point: Some(&format!("fs_{fragment}")),
                     compilation_options,
                     targets,
                 }),
@@ -3412,8 +3414,10 @@ impl Pipelines {
         let mut holes_constants = constants.clone();
         holes_constants.push((crate::terrain::override_constant::HOLES, 1.0));
         let instances = [Some(crate::terrain::INSTANCE_LAYOUT)];
-        let writes =
-            if replay.replay == Replay::Values { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::empty() };
+        let values = replay.replay == Replay::Values;
+        let writes = if values { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::empty() };
+        let fragment =
+            if values && self.target.isolate_triangles { "fs_opaque_debug" } else { "fs_terrain_debug" };
         let color = [Some(wgpu::ColorTargetState {
             format: replay.replay.color_format(),
             blend: None,
@@ -3455,7 +3459,7 @@ impl Pipelines {
                     multisample: wgpu::MultisampleState::default(),
                     fragment: Some(wgpu::FragmentState {
                         module,
-                        entry_point: Some("fs_terrain_debug"),
+                        entry_point: Some(fragment),
                         compilation_options,
                         targets: &color,
                     }),
@@ -3611,8 +3615,7 @@ impl Pipelines {
             character_depth_layout,
             shares_characters,
             family_layouts,
-            isolate_triangles: sample_count == 1
-                && device.features().contains(wgpu::Features::SHADER_BARYCENTRICS),
+            isolate_triangles: device.features().contains(wgpu::Features::SHADER_BARYCENTRICS),
             color_format,
             sample_count,
             environment,
@@ -5629,7 +5632,8 @@ impl PipelineTarget {
     }
 
     fn opaque_entry(&self, coverage: Coverage) -> Option<&'static str> {
-        (self.isolate_triangles && coverage == Coverage::Opaque).then_some("fs_opaque")
+        (self.isolate_triangles && self.sample_count == 1 && coverage == Coverage::Opaque)
+            .then_some("fs_opaque")
     }
 
     /// The proximity fade's sample count constant for anime character pipelines of `coverage`

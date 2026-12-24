@@ -186,14 +186,15 @@ pub enum ShaderFile {
     Clouds,
     /// Shared mesh normal packing and the tangent frame used for outlines.
     Normals,
-    /// Single-sample opaque entry points on Metal with fragment barycentrics.
+    /// Opaque entry points on Metal with fragment barycentrics.
     EnvironmentOpaque,
     AnimeCharacterOpaque,
     FoliageOpaque,
+    TerrainOpaque,
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 63] = [
+    pub const ALL: [Self; 64] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -257,6 +258,7 @@ impl ShaderFile {
         Self::EnvironmentOpaque,
         Self::AnimeCharacterOpaque,
         Self::FoliageOpaque,
+        Self::TerrainOpaque,
     ];
 
     /// Its name in the renderer's shader directory, which errors name it by too.
@@ -325,6 +327,7 @@ impl ShaderFile {
             Self::EnvironmentOpaque => "environment_opaque.wgsl",
             Self::AnimeCharacterOpaque => "anime_character_opaque.wgsl",
             Self::FoliageOpaque => "foliage_opaque.wgsl",
+            Self::TerrainOpaque => "terrain_opaque.wgsl",
         }
     }
 
@@ -435,6 +438,7 @@ impl ShaderFile {
             Self::EnvironmentOpaque => include_str!("../shaders/environment_opaque.wgsl"),
             Self::AnimeCharacterOpaque => include_str!("../shaders/anime_character_opaque.wgsl"),
             Self::FoliageOpaque => include_str!("../shaders/foliage_opaque.wgsl"),
+            Self::TerrainOpaque => include_str!("../shaders/terrain_opaque.wgsl"),
         }
     }
 
@@ -664,6 +668,7 @@ impl Program {
             Self::Environment => Some(ShaderFile::EnvironmentOpaque),
             Self::AnimeCharacter => Some(ShaderFile::AnimeCharacterOpaque),
             Self::Foliage => Some(ShaderFile::FoliageOpaque),
+            Self::Terrain => Some(ShaderFile::TerrainOpaque),
             _ => None,
         }
     }
@@ -1940,11 +1945,14 @@ mod tests {
     fn opaque_entry_edits_rebuild_only_the_program_that_uses_them() {
         for barycentrics in [false, true] {
             let original = ShaderSources { barycentrics, ..ShaderSources::compiled_in() };
-            let mut edited = original.clone();
-            edited.set(ShaderFile::EnvironmentOpaque, "// changed");
-            for program in Program::ALL {
-                let changed = barycentrics && program == Program::Environment;
-                assert_eq!(edited.differs(&original, program), changed, "{program:?}");
+            for owner in Program::ALL {
+                let Some(file) = owner.opaque_entry() else { continue };
+                let mut edited = original.clone();
+                edited.set(file, "// changed");
+                for program in Program::ALL {
+                    let changed = barycentrics && program == owner;
+                    assert_eq!(edited.differs(&original, program), changed, "{file:?} in {program:?}");
+                }
             }
         }
     }
@@ -2233,7 +2241,11 @@ mod tests {
                         let mut metal = sources.clone();
                         metal.barycentrics = true;
                         let module = validate_at(program, &metal, precision).unwrap();
-                        check_entries(program, &module, &[entries, &["fs_opaque"]].concat()).unwrap();
+                        let extra: &[&str] = match program {
+                            Program::Terrain => &["fs_opaque", "fs_opaque_debug"],
+                            _ => &["fs_opaque"],
+                        };
+                        check_entries(program, &module, &[entries, extra].concat()).unwrap();
                     }
                 }
             }

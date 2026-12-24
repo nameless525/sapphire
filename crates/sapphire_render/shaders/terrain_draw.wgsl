@@ -553,6 +553,10 @@ fn terrain_ground(
 
 @fragment
 fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
+    return terrain_color(in);
+}
+
+fn terrain_color(in: TerrainVaryings) -> vec4<f32> {
     // Derivatives first, in uniform control flow.
     let geometric = safe_normalize(in.world_normal);
     let position_dx = dpdx(in.world_position);
@@ -686,6 +690,10 @@ const TERRAIN_DEBUG_DRAWN: f32 = 3.0;
 
 @fragment
 fn fs_terrain_debug(in: TerrainVaryings) -> @location(0) vec4<f32> {
+    return terrain_debug(in);
+}
+
+fn terrain_debug(in: TerrainVaryings) -> vec4<f32> {
     // Derivatives first, in uniform control flow.
     let position_dx = dpdx(in.world_position);
     let position_dy = dpdy(in.world_position);

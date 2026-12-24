@@ -1326,14 +1326,51 @@ fn the_slope_rule_covers_a_ledge_drawn_coarser_than_its_samples() {
     }
 }
 
-/// The frame from `camera` of `height`'s ground over `shape`, painted red, with the slope rule laying blue over it
-/// between the two angles of `rule`, in degrees, with equal heights and no noise.
+/// Level 1 draws a 4 m rise every 2 m. Both faces must be rock. The crest at x = 2 projects
+/// between columns 64 and 65 of one pixel quad. A derivative across the fold cancels the rise.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_drawn_slope_stays_steep_across_a_coarse_fold() {
+    let height = |[x, _]: [i32; 2]| 4.0 - 2.0 * (x.rem_euclid(4) - 2).abs() as f32;
+    let eye = Vec3::new(1.8, 104.0, 100.0);
+    let camera = CameraData::look_at(eye, Vec3::new(1.8, 4.0, 0.0), Vec3::Y, 0.18, 1.0, 0.05);
+    let interior = || (32..96).flat_map(|y| (16..112).map(move |x| (x, y)));
+    for msaa in [Msaa::Off, Msaa::X4] {
+        let mut harness = ruled_ground(SHAPE, [50.0, 51.0], height, msaa);
+        harness.render(seen_from(camera));
+        let frame = harness.render(seen_from(camera));
+        let painted = interior().filter(|&p| !is_rock(frame.linear(p))).count();
+        assert_eq!(painted, 0, "painted pixels at {msaa:?}");
+
+        // The slope rule covers the whole fold, so the layer view must show only grey stripes.
+        harness.renderer.set_debug_view(DebugView::MaterialIds);
+        let view = harness.render(seen_from(camera));
+        let unstriped =
+            interior().map(|p| view.linear(p)).filter(|c| c.min_element() != c.max_element()).count();
+        assert_eq!(unstriped, 0, "unstriped pixels at {msaa:?}");
+    }
+}
+
+/// The second frame of [`ruled_ground`] from `camera`.
 fn ruled(
     shape: TerrainShape,
     rule: [f32; 2],
     height: impl Fn([i32; 2]) -> f32,
     camera: CameraData,
 ) -> super::vfx::Frame {
+    let mut harness = ruled_ground(shape, rule, height, Msaa::Off);
+    harness.render(seen_from(camera));
+    harness.render(seen_from(camera))
+}
+
+/// Red ground with the slope rule laying blue over it between the two angles of `rule`
+/// in degrees, with equal heights and no noise.
+fn ruled_ground(
+    shape: TerrainShape,
+    rule: [f32; 2],
+    height: impl Fn([i32; 2]) -> f32,
+    msaa: Msaa,
+) -> Harness {
     let colors = [[170, 60, 60], [60, 60, 170]];
     let mut tiles = painted_over(shape, &colors, height, |_| 0);
     tiles.look.params.blend[1] = 0.0;
@@ -1342,10 +1379,9 @@ fn ruled(
     tiles.look.params.modes[2] = 2;
     let luminance = |color: [u8; 3]| luminance(Vec3::from_array(color.map(srgb_linear)));
     tiles.look.params.layers[1][3] = luminance(colors[0]) - luminance(colors[1]);
-    let mut harness = Harness::new(flat_settings());
+    let mut harness = Harness::new(RenderSettings { msaa, ..flat_settings() });
     harness.renderer.set_terrain(Some(tiles)).expect("the test terrain draws");
-    harness.render(seen_from(camera));
-    harness.render(seen_from(camera))
+    harness
 }
 
 /// Whether a pixel of [`ruled`]'s frame is the slope rule's blue.

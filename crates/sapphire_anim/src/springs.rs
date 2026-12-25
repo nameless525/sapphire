@@ -1756,8 +1756,9 @@ impl SpringBones {
         let same = self.layout == other.layout
             && self.steps == other.steps
             && self.anchors == other.anchors
-            && self.colliders.len() == other.colliders.len()
-            && self.centers.len() == other.centers.len();
+            // Where a collider or a center was is only a start for one on the same joint.
+            && self.colliders.iter().map(|c| c.anchor).eq(other.colliders.iter().map(|c| c.anchor))
+            && self.centers.iter().map(|c| (c.slot, c.whole)).eq(other.centers.iter().map(|c| (c.slot, c.whole)));
         if !same || other.settling {
             self.set_substeps(other.substeps);
             self.reset();

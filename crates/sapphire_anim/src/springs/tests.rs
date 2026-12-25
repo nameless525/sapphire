@@ -1345,6 +1345,29 @@ fn a_new_version_keeps_its_own_tuning() {
     assert_eq!(new.springs.centers, centers);
 }
 
+/// A new version whose chain is carried by another joint, or whose collider sits on another, settles: where the
+/// old one's was is no place to sweep the new one's from.
+#[test]
+fn a_new_version_carried_by_another_joint_settles() {
+    let sphere = ColliderShape::Sphere { offset: [0.0, 0.0, 5.0], radius: 0.01 };
+    let of = |joints: [u16; 3], center| CharacterRig {
+        colliders: joints.map(|joint| RigCollider { joint, shape: sphere }).into(),
+        ..rig(vec![Spring { center: Some(center), ..strand(0.5, 0.4, 0.1) }])
+    };
+    for (joints, center) in [([1, 2, 2], 2), ([1, 1, 2], 1)] {
+        let mut old = Character::new(&of([1, 2, 2], 1), Substeps::One);
+        for tick in 0..120 {
+            old.frame(still, f64::from(tick));
+        }
+        let mut new = Character::new(&of(joints, center), Substeps::One);
+        new.springs.continue_from(&old.springs);
+        assert_eq!(new.springs.anchors, old.springs.anchors, "the same joints, put to other uses");
+        assert!(new.frame(still, 120.0).entered, "colliders on {joints:?}, carried by {center}");
+        let moved = new.world_of(TIP).distance(old.world_of(TIP));
+        assert!(moved < 0.01, "a still character's hair moved {moved} m");
+    }
+}
+
 /// A tier change keeps a tail's place and its speed, so hair doesn't jump.
 #[test]
 fn a_new_substep_count_keeps_the_motion() {

@@ -406,6 +406,13 @@ class BakeTest(AddonTest):
             self.assertEqual(self.files(), plain, name)
             self.assertEqual(getattr(owner, name), value)
 
+    def test_bakes_with_the_scene_set_to_selected_to_active(self):
+        settings = bpy.context.scene.render.bake
+        self.addCleanup(setattr, settings, "use_selected_to_active", settings.use_selected_to_active)
+        settings.use_selected_to_active = True
+        self.face()
+        self.assertTrue(settings.use_selected_to_active)
+
     def test_negative_axes_and_worldless_body(self):
         for axis in ("up", "forward"):
             result = bpy.ops.sapphire.bake_face_masks(

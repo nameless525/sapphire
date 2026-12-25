@@ -264,6 +264,8 @@ def bake(session, obj, size, uv_map, margin, pass_type, slot_colors=None, sample
                 use_clear=True,
                 uv_layer=uv_map,
                 target="IMAGE_TEXTURES",
+                # Left out, it is the scene's bake setting, which wants a second object selected.
+                use_selected_to_active=False,
                 **options,
             )
             if result != {"FINISHED"}:

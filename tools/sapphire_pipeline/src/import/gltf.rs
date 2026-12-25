@@ -540,14 +540,27 @@ fn mark(extras: Option<&serde_json::Value>) -> Result<Option<String>, GltfImport
     }
 }
 
+/// A GLB's header: its magic, version and length, four bytes each.
+const GLB_HEADER_LEN: usize = 12;
+
 /// Parses and validates a document as [`Gltf::from_slice`] does: every importer's way in. The
 /// crate's validation panics on a primitive whose `POSITION` names no accessor (it indexes the
 /// accessors with it, unchecked, to read its bounds), so that is checked first. It never visits an
 /// animation channel's target, whose node and property the crate's readers then unwrap, so those
-/// are checked here too. And it refuses an accessor with neither a buffer view nor sparse values, which
-/// glTF 2.0 defines as zeros (Blender can write a shape key that moves nothing so), so that one fault is
-/// let through: the crate's readers give nothing for such an accessor, and what reads it fills in zeros.
+/// are checked here too. It also takes a GLB's header off the length the header gives, unchecked. And it
+/// refuses an accessor with neither a buffer view nor sparse values, which glTF 2.0 defines as zeros
+/// (Blender can write a shape key that moves nothing so), so that one fault is let through: the crate's
+/// readers give nothing for such an accessor, and what reads it fills in zeros.
 pub(crate) fn parse(bytes: &[u8]) -> Result<Gltf, ::gltf::Error> {
+    if let Some((header, _)) = bytes.split_first_chunk::<GLB_HEADER_LEN>()
+        && header.starts_with(b"glTF")
+    {
+        let length = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
+        if (length as usize) < GLB_HEADER_LEN {
+            let length_read = bytes.len();
+            return Err(::gltf::Error::Binary(::gltf::binary::Error::Length { length, length_read }));
+        }
+    }
     let Gltf { document, blob } = Gltf::from_slice_without_validation(bytes)?;
     let json = document.into_json();
     let mut faults = Vec::new();

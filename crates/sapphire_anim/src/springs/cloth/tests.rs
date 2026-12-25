@@ -313,6 +313,32 @@ fn cloth_takes_turns_at_30_20_and_15_hz() {
     }
 }
 
+/// A sheet put on again under a pose that holds still, as a reload of the motion does to a character lying down,
+/// takes its rest from the animation's pose and not from where the chains hung in it: it goes on to the bit.
+#[test]
+fn a_sheet_put_on_under_a_held_pose_rests_as_the_animation_has_it() {
+    let rig = Skirt::SMALL.rig().to_cooked().expect("cooked");
+    let rig = CharacterRig::read(&rig).expect("a valid rig");
+    for passed_by in [false, true] {
+        let mut reloaded = Character::new(&Skirt::SMALL, Substeps::Two, Some(4));
+        let mut kept = Character::new(&Skirt::SMALL, Substeps::Two, Some(4));
+        for tick in 0..38 {
+            reloaded.frame(strike, f64::from(tick));
+            kept.frame(strike, f64::from(tick));
+        }
+        reloaded.springs.set_cloth(rig, &[Skirt::SMALL.sheet()]).expect("the skirt's chains");
+        for tick in 38..58 {
+            for character in [&mut reloaded, &mut kept] {
+                // Out of sight for a frame first, or not.
+                let frame = character.frame_at(f64::from(tick), false, !(passed_by && tick == 38));
+                character.springs.update(&mut character.pose, &frame);
+            }
+            assert_eq!(reloaded.springs.targets, kept.springs.targets, "tick {tick}");
+            assert!(reloaded.bits() == kept.bits(), "tick {tick}, passed by {passed_by}");
+        }
+    }
+}
+
 /// A clock that stands still holds the cloth to the bit and runs nothing, and it carries on as if it
 /// never stopped.
 #[test]

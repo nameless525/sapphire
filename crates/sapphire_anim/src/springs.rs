@@ -1200,6 +1200,8 @@ pub struct SpringBones {
     settling: bool,
     /// The pose moved while nothing was reading it.
     targets_stale: bool,
+    /// Whether that pose is the one it last wrote its chains into, for a sheet put on under a held pose.
+    rereads: bool,
     /// Sub-steps every tail has stayed still.
     still_for: u32,
     /// Everything has stopped, so an update has nothing to do.
@@ -1513,6 +1515,7 @@ impl SpringBones {
             index: 0,
             settling: true,
             targets_stale: true,
+            rereads: false,
             still_for: 0,
             resting: false,
             clearance: None,
@@ -1893,15 +1896,18 @@ impl SpringBones {
         let torso_contact = torso_contact.clamp(0.0, 1.0);
         if !frame.active {
             self.sleep();
-            self.targets_stale |= frame.pose_moved;
+            self.leave_unread(frame);
             return SpringWork::default();
         }
         if !frame.world_from_model.is_finite() {
-            self.targets_stale |= frame.pose_moved;
+            self.leave_unread(frame);
             return SpringWork::default();
         }
         let read = frame.pose_moved || self.targets_stale;
         if read {
+            if self.rereads && !frame.pose_moved {
+                self.take_off(pose);
+            }
             self.read_pose(pose);
         }
         let world_moved = frame.world_from_model != self.world;
@@ -2056,6 +2062,23 @@ impl SpringBones {
         (ticks * f64::from(self.substeps.count())).floor() as i64
     }
 
+    /// Passes a frame by, its pose for the next update to read if it moved.
+    fn leave_unread(&mut self, frame: &SpringFrame) {
+        if frame.pose_moved {
+            self.targets_stale = true;
+            self.rereads = false;
+        }
+    }
+
+    /// Puts the chains in `pose` back as the animation had them, over what it drew.
+    fn take_off(&self, pose: &mut CharacterPose) {
+        let locals = pose.locals_mut();
+        for (swing, target) in self.swings.iter().zip(&self.targets) {
+            locals[usize::from(swing.joint)].rotation = *target;
+        }
+        pose.finish();
+    }
+
     /// Takes what it reads from a pose nothing has written over.
     fn read_pose(&mut self, pose: &CharacterPose) {
         for (target, swing) in self.targets.iter_mut().zip(&self.swings) {
@@ -2073,6 +2096,7 @@ impl SpringBones {
             self.cloth = Some(cloth);
         }
         self.targets_stale = false;
+        self.rereads = false;
     }
 
     /// Where the pose and the character put the anchors this frame, moving the simulation's space

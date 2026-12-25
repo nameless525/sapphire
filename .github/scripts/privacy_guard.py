@@ -72,6 +72,7 @@ GENERIC_HOMES = {b"...", b"runner", b"runneradmin", b"public", b"shared", b"defa
 PUBLIC_URL_ROOT = re.compile(rb"(?:\A|[^A-Za-z0-9+.-])https?://(?:[A-Za-z0-9-]{1,63}\.)+([A-Za-z]{2,24})"
                              rb"(?::[0-9]{1,5})?\Z", re.I)
 LOCAL_SUFFIXES = {b"local", b"localhost", b"internal", b"lan", b"home", b"corp", b"test"}
+ESCAPED_SLASH = re.compile(rb"\\+/")
 API_ROOT = re.compile(rb"(?:\A|[^A-Za-z0-9_.-])api(?:/v[0-9]{1,3})?\Z")
 SIGNATURE_FIELDS = {b"gpgsig", b"gpgsig-sha256"}
 ARMORED_BODY = re.compile(rb"[A-Za-z0-9+/=]*")
@@ -107,10 +108,11 @@ def ordinary_address(buf, match):
 
 
 def site_path(buf, match):
-    """A lowercase /home/ or /users/ right after a public URL's host or an API root."""
-    if not match.group().startswith((b"/home/", b"/users/")):
+    """A lowercase /home/ or /users/ right after a public URL's host or an API root, slashes escaped or not."""
+    if not ESCAPED_SLASH.sub(b"/", match.group()).startswith((b"/home/", b"/users/")):
         return False
-    before = buf[max(0, match.start() - 280):match.start()]
+    # The match starts at its slash, so that slash's escape ends what's before it.
+    before = ESCAPED_SLASH.sub(b"/", buf[max(0, match.start() - 280):match.start() + 1])[:-1]
     host = PUBLIC_URL_ROOT.search(before)
     return bool(API_ROOT.search(before)) or bool(host and host.group(1).lower() not in LOCAL_SUFFIXES)
 

@@ -189,6 +189,17 @@ class ContentTests(unittest.TestCase):
                           "https://example.com" + HOMES + "index.html",
                           "https://example.com:8443" + HOMES + "index.html"])
 
+    def test_site_paths_with_escaped_slashes_are_ordinary(self):
+        def escaped(value):
+            return value.replace("/", "\\/")
+
+        self.assert_none([escaped("https://api.github.com" + LOWER_USERS + "nameless525"),
+                          escaped("https://example.org" + HOMES + "news"),
+                          escaped("api/v2" + LOWER_USERS + "42")])
+        self.assert_all("personal-home-path", [escaped("http://localhost" + HOMES + "real-person"),
+                                               escaped("file://" + HOMES + "real-person"),
+                                               escaped("https://example.org" + USERS + "real-person")])
+
     def test_paths_near_site_paths_are_still_homes(self):
         self.assert_all("personal-home-path", [
             USERS + "real-person/work", LOWER_USERS + "real-person/work", HOMES + "real-person/work",

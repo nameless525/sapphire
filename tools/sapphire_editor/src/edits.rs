@@ -121,18 +121,23 @@ pub struct EntryRef {
 }
 
 /// Where the move at `mv` of `was` is in `now`: by its name, or where it was if it's only named anew. `None` when
-/// it's gone.
+/// it's gone, or another that was there already is in its place.
 #[must_use]
 pub fn follow_move(was: &MoveSetDocument, now: &MoveSetDocument, mv: usize) -> Option<usize> {
     let name = &was.moves.get(mv)?.name;
     if now.moves.get(mv).is_some_and(|there| there.name == *name) {
         return Some(mv);
     }
-    let named = now.moves.iter().position(|there| there.name == *name);
-    named.or_else(|| (now.moves.len() == was.moves.len()).then_some(mv))
+    if let Some(named) = now.moves.iter().position(|there| there.name == *name) {
+        return Some(named);
+    }
+    let there = &now.moves.get(mv)?.name;
+    let another = was.moves.iter().any(|other| other.name == *there);
+    (now.moves.len() == was.moves.len() && !another).then_some(mv)
 }
 
-/// Where `entry` of `was` is in `now`: by what it holds, or in its place if only it changed. `None` when it's gone.
+/// Where `entry` of `was` is in `now`: by what it holds, or in its place if it changed there. `None` when it's gone,
+/// or it changed and another that was there already is in its place.
 #[must_use]
 pub fn follow_entry(was: &MoveSetDocument, now: &MoveSetDocument, entry: EntryRef) -> Option<EntryRef> {
     fn follow<T: PartialEq>(was: &[T], now: &[T], index: usize) -> Option<usize> {
@@ -145,7 +150,7 @@ pub fn follow_entry(was: &MoveSetDocument, now: &MoveSetDocument, entry: EntryRe
         }
         let twins = was[..index].iter().filter(|other| *other == entry).count();
         let found = now.iter().enumerate().filter(|(_, other)| *other == entry).nth(twins);
-        found.map(|(at, _)| at).or_else(|| same_length.then_some(index))
+        found.map(|(at, _)| at).or_else(|| (same_length && !was.contains(&now[index])).then_some(index))
     }
     let mv = follow_move(was, now, entry.mv)?;
     let (was, now, at) = (was.moves.get(entry.mv)?, now.moves.get(mv)?, entry.index);
@@ -427,7 +432,7 @@ mod tests {
 
     use sapphire_document::{ReadFailure, kinds, registry_of};
 
-    use super::test_files::{ALL, PLAYER, WARRIOR};
+    use super::test_files::{ALL, PLAYER, SLICE, WARRIOR};
     use super::*;
 
     fn open(source: &str) -> MovesDocument {
@@ -469,6 +474,22 @@ mod tests {
         assert_ne!(text.text(), PLAYER);
         assert_eq!(section(text.text()), section(PLAYER));
         assert_eq!(movement(&text), Some(original));
+    }
+
+    /// A move renamed where it stands is followed, and one renamed as the list was put in another order isn't
+    /// mistaken for the move now in its place, nor its entries for that one's.
+    #[test]
+    fn a_move_renamed_as_the_list_shifts_isnt_another() {
+        let was = open(SLICE).value().expect("a document").clone();
+        let cue = EntryRef { mv: 0, track: Track::Cues, index: 1 };
+        let mut now = was.clone();
+        now.moves[0].name = "opener".to_owned();
+        assert_eq!(follow_move(&was, &now, 0), Some(0));
+        assert_eq!(follow_entry(&was, &now, cue), Some(cue));
+        now.moves.swap(0, 1);
+        assert_eq!(follow_move(&was, &now, 0), None);
+        assert_eq!(follow_entry(&was, &now, cue), None);
+        assert_eq!(follow_move(&was, &now, 1), Some(0));
     }
 
     /// The tree finds every value the parser reads, in all the documents there are: this is what lets a

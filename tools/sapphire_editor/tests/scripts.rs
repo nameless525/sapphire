@@ -1046,6 +1046,28 @@ mod ui {
         assert!(editor.selected_entry().is_none());
     }
 
+    /// The selected cue changed on disk and put after the next one: that one, now in its place, isn't selected.
+    #[test]
+    fn a_cue_moved_and_changed_on_disk_doesnt_leave_the_next_one_selected() {
+        let dir = TestDir::new("timeline_reordered");
+        let path = dir.write("slice.moves.ron", SLICE);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, &format!("Select(Some({FIRST_CUE}))"));
+        let (first, next) = ("(name: \"swing_windup\", at: 0),", "(name: \"swing\", at: 5),");
+        let between = "\n                    ";
+        let sorted = SLICE.replacen(
+            &format!("{first}{between}{next}"),
+            &format!("{next}{between}(name: \"swing_windup\", at: 9),"),
+            1,
+        );
+        assert_ne!(sorted, SLICE);
+        fs::write(&path, &sorted).expect("someone else's save");
+        editor.poll(100.0);
+        assert_same(&text_of(&editor), &sorted, "taken from the disk");
+        run(&mut editor, &dir, "Delete");
+        assert_same(&text_of(&editor), &sorted, "the next cue is still there");
+    }
+
     #[test]
     fn a_cue_deleted_in_the_middle_of_its_drag_takes_the_drag_with_it() {
         let dir = TestDir::new("drag_delete");

@@ -303,7 +303,7 @@ impl ZoneTerrain {
                     self.read_stand_ins(server);
                 }
                 #[cfg(any(feature = "dev", feature = "tools"))]
-                self.give_live(renderer);
+                self.give_live(server, renderer);
                 false
             }
             Ok(Err(error)) | Err(error) => {
@@ -410,7 +410,7 @@ impl ZoneTerrain {
     }
 
     /// Cell `cell`'s cover as its cooked tile holds it: `None` for a cell the terrain lacks, or a tile not in.
-    #[cfg(feature = "dev")]
+    #[cfg(any(feature = "dev", feature = "tools"))]
     fn cooked_cover(&self, server: &AssetServer, [x, z]: [i32; 2]) -> Option<Vec<[u8; 2]>> {
         let [i, j] = [x.checked_sub(self.shape.first[0])?, z.checked_sub(self.shape.first[1])?];
         let (i, j) = (usize::try_from(i).ok()?, usize::try_from(j).ok()?);
@@ -426,8 +426,11 @@ impl ZoneTerrain {
     /// caught up), and lays the rest again, so the drawing stays what the fight collides with. A refusal, which
     /// would need a terrain of another shape, drops them all.
     #[cfg(any(feature = "dev", feature = "tools"))]
-    fn give_live(&mut self, renderer: &mut Renderer) {
-        let again = still_live(&mut self.live, |cell| renderer.terrain_tile(cell).cloned());
+    fn give_live(&mut self, server: &AssetServer, renderer: &mut Renderer) {
+        let mut live = std::mem::take(&mut self.live);
+        let cover = |cell| self.cooked_cover(server, cell);
+        let again = still_live(&mut live, |cell| renderer.terrain_tile(cell).cloned(), cover);
+        self.live = live;
         if again.is_empty() {
             return;
         }
@@ -804,16 +807,21 @@ pub(crate) fn lay_runs(
     Ok(files)
 }
 
-/// The tiles of `live` the renderer's (`drawn`) differ from, to lay again after a re-give (M6 W14b); the rest, the
-/// cook having caught up with them or the terrain lacking them, are dropped from `live`.
+/// The tiles of `live` the cook's differ from, to lay again after a re-give (M6 W14b): the renderer's (`drawn`) and
+/// the cook's `cover`, which the renderer doesn't hold. The rest, the cook having caught up with them or the terrain
+/// lacking them, are dropped from `live`.
 #[cfg(any(feature = "dev", feature = "tools"))]
 fn still_live(
     live: &mut std::collections::BTreeMap<[i32; 2], sapphire_zone::terrain::TileFile>,
     drawn: impl Fn([i32; 2]) -> Option<DrawnTile>,
+    cover: impl Fn([i32; 2]) -> Option<Vec<[u8; 2]>>,
 ) -> Vec<([i32; 2], DrawnTile)> {
     live.retain(|&cell, file| {
         drawn(cell).is_some_and(|tile| {
-            tile.heights != file.heights || tile.control != file.control || tile.tint != file.tint
+            tile.heights != file.heights
+                || tile.control != file.control
+                || tile.tint != file.tint
+                || cover(cell).is_none_or(|cover| cover != file.cover)
         })
     });
     live.iter().map(|(cell, file)| (*cell, drawn_of(file))).collect()
@@ -911,6 +919,12 @@ mod tests {
         (cell == [0, 0] || cell == [1, 0]).then(cooked)
     }
 
+    /// Their cover, as the cook has it.
+    #[cfg(feature = "dev")]
+    fn cover(cell: [i32; 2]) -> Option<Vec<[u8; 2]>> {
+        drawn(cell).map(|file| file.cover)
+    }
+
     /// M6 W14b, a fix after its review: a push is laid on the tiles as the pushes left them, never on the tile the
     /// renderer draws now, so the cook's tiles given again between two pushes (a pack landing from an older save, a
     /// tier change) lose no dab, from the drawing (laid again) or from the fight (each cell's ground has both).
@@ -931,7 +945,7 @@ mod tests {
         let first = lay_runs(&push(vec![raise([0, 0], &[(0, 1000)])]), SIDE, 2, &live, drawn).expect("taken");
         live.extend(first);
         // The renderer took the cook's tiles again: the edited tile differs from them, so it's laid again.
-        let again = still_live(&mut live, |cell| drawn(cell).map(|file| super::drawn_of(&file)));
+        let again = still_live(&mut live, |cell| drawn(cell).map(|file| super::drawn_of(&file)), cover);
         assert_eq!(again.len(), 1);
         assert_eq!((again[0].0, again[0].1.heights[0]), ([0, 0], 1000));
         // A later push lands on the live tile, not the cook's: both dabs hold, drawn and collided.
@@ -943,7 +957,34 @@ mod tests {
         live.extend(second);
         // A cook that caught up drops the tile: nothing to lay again, and the next push starts from the cook's.
         let caught_up = live[&[0, 0]].clone();
-        assert!(still_live(&mut live, |_| Some(super::drawn_of(&caught_up))).is_empty());
+        let again =
+            still_live(&mut live, |_| Some(super::drawn_of(&caught_up)), |_| Some(caught_up.cover.clone()));
+        assert!(again.is_empty());
+        assert!(live.is_empty());
+    }
+
+    /// Grass painted alone changes nothing the renderer draws, but the tile is still ahead of its cook: dropped, the
+    /// next push would start from the cook's cover and take the grass painted before it away.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_push_of_cover_alone_outlives_the_cook_given_again() {
+        use std::collections::BTreeMap;
+
+        use super::{lay_runs, still_live};
+
+        let paint = |sample: usize| {
+            let at = sapphire_zone::terrain::tile::channel_offsets(SIDE)[3] + 2 * sample;
+            let write = sapphire_livelink::protocol::TileWrite { at: at as u32, bytes: vec![255, 1] };
+            push(vec![sapphire_livelink::protocol::TileWrites { cell: [0, 0], writes: vec![write] }])
+        };
+        let mut live = BTreeMap::new();
+        live.extend(lay_runs(&paint(0), SIDE, 2, &live, drawn).expect("taken"));
+        still_live(&mut live, |cell| drawn(cell).map(|file| super::drawn_of(&file)), cover);
+        let second = lay_runs(&paint(1), SIDE, 2, &live, drawn).expect("taken");
+        assert_eq!(&second[0].1.cover[..3], &[[255, 1], [255, 1], [0, 0]], "both dabs");
+        // A cook with the same cover has caught up.
+        let caught_up = live[&[0, 0]].clone();
+        still_live(&mut live, |_| Some(super::drawn_of(&caught_up)), |_| Some(caught_up.cover.clone()));
         assert!(live.is_empty());
     }
 

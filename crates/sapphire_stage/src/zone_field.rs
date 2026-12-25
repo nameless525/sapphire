@@ -60,6 +60,8 @@ use crate::texture_levels::TextureLevels;
 pub(crate) struct ZoneField {
     /// The zone on stage's foliage, if it has any.
     foliage: Option<Handle<Foliage>>,
+    /// The generation of it its kinds are taken from, from the first update that holds it ([`Self::follow_foliage`]).
+    foliage_version: Option<u32>,
     /// Its kinds' meshes, in its kinds' order, once asked for.
     meshes: Vec<Handle<Mesh>>,
     /// Its tree kinds' impostor atlases' textures (M6 W16), albedo then surface, kind by kind, once asked for: each
@@ -138,6 +140,7 @@ impl ZoneField {
         far: Option<Handle<ScatterSet>>,
     ) {
         let last = std::mem::replace(&mut self.foliage, foliage);
+        self.foliage_version = None;
         let meshes = std::mem::replace(&mut self.meshes, meshes);
         self.atlases_asked = atlases.is_some();
         self.atlases = atlases.unwrap_or_default();
@@ -375,6 +378,26 @@ impl ZoneField {
     #[cfg(feature = "dev")]
     pub(crate) fn grass_placed_again(&self) -> u32 {
         self.grass.placed_again()
+    }
+
+    /// Takes the kinds again from this update where a later version of the foliage landed (a cooked pack hot-reloaded
+    /// as the game runs): the sets cooked with it number its kinds in its own order. Their meshes and atlases are asked
+    /// for again, the last kinds' meshes held until then, and its grass, which its rules place, is made again. For a
+    /// zone whose streamer places the later sets: a layout's or a preview's stay as they were laid until laid again.
+    pub(crate) fn follow_foliage(&mut self, server: &AssetServer) {
+        let Some(foliage) = &self.foliage else { return };
+        let version = server.generation(foliage);
+        if self.foliage_version.replace(version).is_none_or(|last| last == version) {
+            return;
+        }
+        let meshes = std::mem::take(&mut self.meshes);
+        if self.leaving.is_none() {
+            self.leaving = Some((foliage.clone(), meshes));
+        }
+        (self.atlases_asked, self.atlas_levels_asked) = (false, false);
+        (self.kinds_wanted, self.kinds_set) = (true, false);
+        self.cells.clear_grass();
+        self.grass.foliage_reloaded();
     }
 
     /// A frame of it, after the uploads: the kinds set if they're wanted and in, then the cells' changes.

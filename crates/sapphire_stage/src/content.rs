@@ -2407,6 +2407,9 @@ impl Content {
         let (meshes, textures, levels) = (&self.gpu.meshes, &self.gpu.textures, &mut self.gpu.levels);
         let mesh = |id| meshes.get(&id).map(|held| held.object.handle);
         let texture = |id| textures.get(&id).map(|held| &held.object);
+        if self.zone_field.zone_on_stage && !self.layout_zone {
+            self.zone_field.follow_foliage(&self.server);
+        }
         self.zone_field.update(&mut self.server, mesh, texture, levels, renderer);
         self.gpu.hold_whole(&self.whole_meshes);
         self.gpu.follow_levels(&mut self.server, renderer, false);

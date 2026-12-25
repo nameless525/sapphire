@@ -429,6 +429,14 @@ impl ZoneGrass {
         tracing::debug!(target: PUSH_LOG_TARGET, chunks = marked, "a later terrain makes the grass again");
     }
 
+    /// A later version of the zone's foliage landed: the grass starts over, from a bed of its rules made at the next
+    /// follow, with the pushed cells still laid over the ground.
+    pub(crate) fn foliage_reloaded(&mut self) {
+        let pushed = std::mem::take(&mut self.pushed);
+        self.clear();
+        self.pushed = pushed;
+    }
+
     /// Marks the chunks whose ground the cells pushed since the last follow change to be placed again: every chunk
     /// whose square, grown by a sample (a plant's normal reads its neighbours), meets one of them. Says how many at
     /// debug, on [`PUSH_LOG_TARGET`].

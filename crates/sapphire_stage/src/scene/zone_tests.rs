@@ -597,6 +597,8 @@ struct RoomLook {
     beams: bool,
     /// It has [`SyntheticZone::room_foliage`]'s plants (M6 G2d).
     foliage: bool,
+    /// Its foliage has its tree alone, the grass kind left out: the same sets, cooked with another foliage.
+    tree_alone: bool,
     /// With its plants, its far trees ([`SyntheticZone::room_far_trees`], M6 W16c).
     far_trees: bool,
     /// Its far trees named but in no pack (a stale or partial cook): a trip to it warns and arrives.
@@ -650,6 +652,22 @@ impl RoomLook {
     /// The water material room `room`'s pond names where it's [`Self::lost_material`], in no pack.
     fn lost_material_id(room: u32) -> AssetId {
         SyntheticZone::room_id(room).sub_asset("water material")
+    }
+
+    /// Room `room`'s foliage without its grass kind ([`Self::tree_alone`]).
+    fn tree_alone(room: u32) -> sapphire_zone::foliage::Foliage {
+        use sapphire_zone::foliage::{CookedFoliageKind, Foliage, FoliageModel, ImpostorAtlas};
+        let tree = CookedFoliageKind {
+            id: sapphire_core::Name::new("tree").as_u64(),
+            name: "tree".to_owned(),
+            model: FoliageModel::Tree(SyntheticZone::room_foliage_mesh(room, 0)),
+            grass: false,
+            vine: false,
+            impostor: Some(ImpostorAtlas::of(SyntheticZone::room_foliage_id(room), "tree")),
+            shed: None,
+            palettes: 0,
+        };
+        Foliage { kinds: vec![tree], grass: String::new() }
     }
 
     fn reflections_id(room: u32) -> AssetId {
@@ -783,7 +801,13 @@ impl RoomLook {
             );
         }
         let foliage = self.foliage.then(|| {
-            let (plants, foliage) = zone.room_foliage(room);
+            let (mut plants, foliage) = zone.room_foliage(room);
+            if self.tree_alone {
+                let id = foliage.foliage;
+                let bytes = Self::tree_alone(room).to_cooked().expect("a foliage").into_vec();
+                *plants.iter_mut().find(|asset| asset.id == id).expect("the room's foliage") =
+                    PackAsset::encode(id, AssetKind::Foliage, Codec::Lz4, &bytes, Vec::new(), 3).unwrap();
+            }
             assets.extend(plants);
             // Its plants' meshes' key, listed as a cook lists every mesh's in its pack.
             let listed = LISTS_KEYS.sub_asset(&format!("foliage/{room}"));
@@ -4332,6 +4356,39 @@ fn a_zones_far_trees_stand_in_for_each_cell_it_doesnt_hold_every_frame() {
         "every cell with trees, by its far trees"
     );
     assert_eq!(walk.renderer.stats().foliage_field.far_trees, trees);
+}
+
+/// A recook of a zone's foliage as the game runs sets its kinds again: a scatter set names a kind by its place in the
+/// foliage it was cooked with, and the streamer places a recooked set at once. Here a kind goes, then comes back.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_recooked_zones_plants_draw_their_new_kinds() {
+    let look = RoomLook { foliage: true, ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&look), no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    walk.trip(0, small_settings());
+    walk.settle();
+    walk.frame();
+    let first = walk.renderer.stats().foliage_field;
+    assert!(first.kinds == 2 && first.plants > 0, "{first:?}");
+    for (tree_alone, kinds) in [(true, 1), (false, 2)] {
+        let recooked = dressed_room(SMALL, 0, 1, &RoomLook { tree_alone, ..look.clone() });
+        source.insert(&room_pack(0), recooked);
+        walk.content.remount(&room_pack(0)).expect("the new pack");
+        let mut frames = 0;
+        loop {
+            walk.frame();
+            let field = walk.renderer.stats().foliage_field;
+            if field.kinds == kinds && field.plants == first.plants {
+                break;
+            }
+            frames += 1;
+            assert!(frames < 2_000, "the recooked foliage's {kinds} kinds never came: {field:?}");
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        walk.field_follows_its_cells(frames);
+    }
 }
 
 /// A trip from a zone with foliage into another with foliage (M6 G2b, proved here for G2d): the coming zone's kinds

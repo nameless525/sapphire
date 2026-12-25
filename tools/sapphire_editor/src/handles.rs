@@ -756,6 +756,23 @@ mod tests {
         assert_eq!(scaled(-1.0), -SCALE_STEP, "never through 0");
     }
 
+    /// An arrow dragged up past the horizon, where its line's nearest point would be behind the eye, stays where the
+    /// pointer last found it rather than jumping back over the camera.
+    #[test]
+    fn an_arrow_dragged_past_the_horizon_does_not_jump_behind_the_eye() {
+        let mut grip = Grip::new(Vec3::ZERO);
+        grip.position = Some(Triple::at(PropertyPath::root().join(Step::Field("at".to_owned())), [0.0; 3]));
+        let eye = Vec3::new(0.0, 2.0, 10.0);
+        let toward = |point: Vec3| Ray { origin: eye, direction: (point - eye).normalize() };
+        let drag =
+            Drag::start(grip, Handle::Move(Axis::Z), Axes::World, toward(Vec3::ZERO)).expect("pressed");
+        let steps = Steps { grid: 0.05, yaw: 0.0 };
+        let under = drag.to(toward(Vec3::NEG_Z * 40.0), steps).expect("under the horizon");
+        assert_eq!(under.last().expect("its Z").value, -40.0);
+        let over = Ray { origin: eye, direction: Vec3::new(0.0, 0.1, -1.0).normalize() };
+        assert_eq!(drag.to(over, steps), None, "over it");
+    }
+
     /// A point dragged on its level lands on the grid, its height as it was.
     #[test]
     fn a_point_lands_on_the_grid() {

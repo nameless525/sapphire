@@ -314,7 +314,8 @@ pub fn along(origin: Vec3, axis: Axis, ray: Ray) -> Option<f32> {
 }
 
 /// How far along the line through `origin` along `direction`, a unit vector, its point nearest `ray` is, or
-/// `None` where the two run together.
+/// `None` where the two run together or that point is behind where the ray starts: past the line's vanishing
+/// point, the nearest would be over the eye's shoulder.
 #[must_use]
 pub fn along_line(origin: Vec3, direction: Vec3, ray: Ray) -> Option<f32> {
     let across = ray.direction.dot(direction);
@@ -324,7 +325,9 @@ pub fn along_line(origin: Vec3, direction: Vec3, ray: Ray) -> Option<f32> {
     }
     let between = origin - ray.origin;
     let t = (across * ray.direction.dot(between) - direction.dot(between)) / denominator;
-    t.is_finite().then_some(t)
+    let ahead = ray.direction.dot(between) + across * t;
+    // A line through the eye itself meets every ray there, give or take a rounding.
+    (t.is_finite() && ahead > -1e-3).then_some(t)
 }
 
 fn distance_to_segment(point: egui::Pos2, from: egui::Pos2, to: egui::Pos2) -> f32 {

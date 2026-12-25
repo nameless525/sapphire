@@ -35,7 +35,11 @@ impl Editor {
                 }
             };
             match plan {
-                Ok(plan) => self.cooker = Some(Cooker::new(Box::new(Pipeline::new(plan)))),
+                Ok(plan) => {
+                    self.cooker = Some(Cooker::new(Box::new(Pipeline::new(plan))));
+                    // An earlier save's reason no longer holds: the first cook has been made since.
+                    self.no_cooker = None;
+                }
                 Err(why) => {
                     self.no_cooker = Some(why);
                     return;

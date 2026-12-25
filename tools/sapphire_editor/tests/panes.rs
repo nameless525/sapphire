@@ -4240,6 +4240,45 @@ fn a_weather_key_is_let_go_when_the_focus_goes() {
     assert_eq!(text_of(&harness), PRESETS, "one step");
 }
 
+/// A repository's first cook, made after a save found none, is the one the next save remakes, and the top bar
+/// stops saying there's none. The current document is a zone: a cook is looked for beside whatever is open.
+#[test]
+fn a_first_cook_made_after_a_save_is_found_and_remade() {
+    let dir = TestDir::new("first_cook");
+    let path = dir.write("content/yard.zone.ron", YARD);
+    let mut harness = harness_without_content(&path);
+    harness.run_steps(3);
+    let resize = |harness: &mut Harness<'static, Editor>, size: &str| {
+        let set = Command::SetProperty { path: "grid.cell_size".into(), value: size.into() };
+        harness.state_mut().run(set).expect("an edit");
+        harness.state_mut().run(Command::Save).expect("a save");
+        harness.run_steps(2);
+    };
+    resize(&mut harness, "8.0");
+    assert!(harness.query_by_label("no cook").is_some(), "there's none yet");
+    fs::create_dir_all(dir.0.join("target/content/editor")).expect("a first cook's folder");
+    harness.run_steps(6);
+    resize(&mut harness, "16.0");
+    assert!(harness.state().cook_stats().is_some(), "the save asked for a cook");
+    assert!(harness.query_by_label("no cook").is_none(), "and the top bar says how it goes");
+}
+
+/// An editor on `path` as [`harness`] starts one, which looks for its cook itself.
+fn harness_without_content(path: &Path) -> Harness<'static, Editor> {
+    let options = Options {
+        file: Some(path.to_owned()),
+        content: None,
+        link: Some("127.0.0.1:9".parse().expect("an address")),
+        pipeline: Some(path.with_file_name("no_pipeline")),
+        game: None,
+    };
+    Harness::builder()
+        .with_size((1400.0, 900.0))
+        .with_accessibility_check(false)
+        .with_step_dt(0.5)
+        .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui), Editor::new(options))
+}
+
 /// Escape in the middle of a turn of the key light's dial takes it back (Z3's fix): the rigs are their bytes again with
 /// no step of undo, and the rest of the turn neither writes nor begins again.
 #[test]

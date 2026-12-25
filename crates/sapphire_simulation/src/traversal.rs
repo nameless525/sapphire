@@ -557,7 +557,10 @@ pub fn probe_traced(
             // Keep the measured world-space height. Converting it to an offset and back
             // can move the warp target even on a level floor.
             let target = landing.point;
-            probe.room(rise + across, Vec3::Y * (target.y - feet.y) - rise)?;
+            // On a slope or by a kerb the capsule meets the ground beside its axis, above the point under it. Up to a
+            // step's height that's ground to stand on, and what it meets higher is in the way.
+            let beside = (p.radius * (1.0 / landing.normal.y - 1.0)).max(p.step_height);
+            probe.room(rise + across, Vec3::Y * (target.y + beside - feet.y) - rise)?;
             return Ok(Ledge { kind: LedgeKind::Vault, height, target });
         }
     }

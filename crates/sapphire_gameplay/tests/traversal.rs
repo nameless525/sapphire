@@ -321,6 +321,43 @@ fn check_the_landing_axis_and_the_whole_descent_even_when_the_depth_ray_found_gr
     );
 }
 
+/// The ground past a wall may slope either way: the capsule comes down onto it, touching beside its axis.
+#[test]
+fn a_vault_lands_on_sloping_ground() {
+    let profile = ControllerProfile::default();
+    let back = FACE_Z + 0.4;
+    for degrees in [0.0_f32, 10.0, 20.0, -10.0, -20.0, -30.0] {
+        let turn = det::quat_from_axis_angle(Vec3::X, degrees.to_radians());
+        let half = Vec3::new(5.0, 1.0, 5.0);
+        let slope = StaticCollider {
+            id: ColliderId(2),
+            shape: StaticShape::Convex(Shape::Box { half_extents: half }),
+            pose: Pose::new(Vec3::new(0.0, 0.0, back) + turn * Vec3::new(0.0, -half.y, half.z), turn),
+            memberships: Group::World.mask(),
+        };
+        let level = block(0, Vec3::splat(-5.0), Vec3::new(5.0, 0.0, back));
+        let (found, _) = probe_before(vec![level, wall(1.0, 0.4), slope], 0.0, RUNNING, &profile);
+        assert_eq!(found.map(|ledge| ledge.kind), Ok(LedgeKind::Vault), "falling {degrees} degrees");
+    }
+}
+
+/// A kerb the capsule comes down beside is a step to stand by; one higher than a step is in the way.
+#[test]
+fn a_vault_lands_beside_a_kerb() {
+    let profile = ControllerProfile::default();
+    for (kerb, found) in [
+        (0.05, Ok(LedgeKind::Vault)),
+        (profile.step_height - 0.02, Ok(LedgeKind::Vault)),
+        (0.5, Err(Refused::NoRoom)),
+    ] {
+        for from in [1.2, 1.25, 1.3] {
+            let step = block(2, Vec3::new(-5.0, 0.0, FACE_Z + from), Vec3::new(5.0, kerb, 5.0));
+            let (ledge, _) = probe_before(vec![floor(), wall(1.0, 0.4), step], 0.0, RUNNING, &profile);
+            assert_eq!(ledge.map(|ledge| ledge.kind), found, "{kerb} m high, {from} m past the face");
+        }
+    }
+}
+
 /// A profile whose step is higher than its lowest mantle: a ledge within the step, the slack included, is
 /// stepped and never mantled, and one just past it is mantled (A14's rule, held on the slack's side).
 #[test]

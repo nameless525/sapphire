@@ -391,6 +391,8 @@ struct GpuAssets {
     wanted_grid: Option<AssetId>,
     /// Every grid uploaded, by ID: its slot and version, which one put on from its bytes is held by.
     grids: HashMap<AssetId, (AssetSlot, u32)>,
+    /// The wanted grid's version the renderer refused as it was put on: not tried again, a later one is.
+    refused_grid: Option<(AssetSlot, u32)>,
     /// Every set of reflection probes uploaded, by ID, as its handle on the renderer and its key hours (M5 L3).
     /// The renderer keeps their texels, which the server doesn't. Since M6 E4 that's the zone on stage's alone, but
     /// for the trip's wipe that brings the next: a zone coming next asks for none until a trip arrives in it, and
@@ -488,6 +490,7 @@ impl GpuAssets {
             studio_replaced: false,
             probe_grid: None,
             wanted_grid: None,
+            refused_grid: None,
             grids: HashMap::new(),
             reflections: HashMap::new(),
             wanted_reflections: None,
@@ -949,16 +952,22 @@ impl GpuAssets {
             }
         } else if let Some(grid) = upload.get::<ProbeGrid>() {
             // The renderer holds one grid, the one the stage wants: a new version (hot reload) replaces it there.
-            self.grids.insert(id, (slot, generation));
             if self.wanted_grid != Some(id)
                 || self
                     .probe_grid
                     .as_ref()
                     .is_some_and(|(_, held)| held.slot == slot && held.generation >= generation)
             {
+                self.grids.insert(id, (slot, generation));
                 return Ok(());
             }
-            renderer.set_probe_grid(Some(grid))?;
+            if let Err(error) = renderer.set_probe_grid(Some(grid)) {
+                // It took the last version off the renderer: the server keeps that one, and `follow_wanted_grid`
+                // puts it back from its bytes.
+                self.probe_grid = None;
+                return Err(error.into());
+            }
+            self.grids.insert(id, (slot, generation));
             self.probe_grid = Some((id, Held { slot, generation, object: grid.key_hours().collect() }));
         } else if let Some(mesh) = upload.get::<WaterMesh>() {
             if mesh.kind == ArchivedWaterKind::Ocean {
@@ -1107,6 +1116,9 @@ impl GpuAssets {
             return;
         };
         let Some(&(slot, generation)) = self.grids.get(&id) else { return };
+        if self.refused_grid == Some((slot, generation)) {
+            return;
+        }
         let Some(grid) = wanted.filter(|handle| handle.id() == id).and_then(|handle| server.get(handle))
         else {
             return;
@@ -1119,7 +1131,7 @@ impl GpuAssets {
                 // The renderer took its last grid off: the zone stays lit by its hemisphere.
                 tracing::error!(target: LOG_TARGET, %error, grid = %id, "a zone's probe grid didn't reach the renderer");
                 self.probe_grid = None;
-                self.wanted_grid = None;
+                self.refused_grid = Some((slot, generation));
             }
         }
     }

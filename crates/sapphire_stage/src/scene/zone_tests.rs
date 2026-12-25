@@ -564,6 +564,8 @@ struct TripHolds {
 #[derive(Clone, Default)]
 struct RoomLook {
     grid: Option<Vec<f32>>,
+    /// Its grid has more bricks than a renderer lights ([`too_large_grid`]).
+    grid_too_large: bool,
     sky: bool,
     day: bool,
     /// Its light rigs' document text, if it names any.
@@ -744,7 +746,8 @@ impl RoomLook {
     fn assets(&self, zone: SyntheticZone, room: u32) -> (Vec<PackAsset>, impl FnOnce(&mut Zone) + use<>) {
         let mut assets = Vec::new();
         if let Some(hours) = &self.grid {
-            let bytes = probe_grid(hours).to_cooked().expect("a grid").into_vec();
+            let grid = if self.grid_too_large { too_large_grid(hours) } else { probe_grid(hours) };
+            let bytes = grid.to_cooked().expect("a grid").into_vec();
             let grid = Self::grid_id(room);
             assets.push(
                 PackAsset::encode(grid, AssetKind::ProbeGrid, Codec::Lz4, &bytes, Vec::new(), 3).unwrap(),
@@ -1189,6 +1192,18 @@ fn probe_grid(hours: &[f32]) -> ProbeGrid {
         visibility: vec![half; probes * 4],
         bounce: vec![tenth; probes * hours.len() * BOUNCE_COEFFICIENTS as usize],
         probe_data: vec![ProbeData { free: [ProbeData::FULL; 6], valid: true }.to_bits(); probes],
+    }
+}
+
+/// [`probe_grid`]'s probes over so many bricks that relighting them takes more workgroups than a dispatch holds.
+fn too_large_grid(hours: &[f32]) -> ProbeGrid {
+    let bricks = [256, 256, 1];
+    let count = bricks[0] * bricks[1];
+    ProbeGrid {
+        bricks,
+        brick_table: (0..count).collect(),
+        brick_probes: (0..count).flat_map(|_| 0..BRICK_PROBES).collect(),
+        ..probe_grid(hours)
     }
 }
 
@@ -3642,6 +3657,45 @@ fn a_recooked_zone_on_stage_brings_its_look_again() {
         std::thread::sleep(Duration::from_micros(100));
     }
     assert_eq!(walk.scene.time_of_day().timeline(), &stage_day, "a day left out gives the stage's back");
+}
+
+/// A recooked probe grid the renderer refuses leaves the one before it lighting the zone, as any reload that fails
+/// keeps the last version, and a good cook after it goes on. One refused as its zone arrives is replaced by a good
+/// cook too.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_probe_grid_the_renderer_refuses_gives_way_to_the_last_good_one() {
+    let look = |hour: f32, grid_too_large| RoomLook {
+        grid: Some(vec![hour]),
+        grid_too_large,
+        ..RoomLook::default()
+    };
+    let lit = |walk: &Walk| (walk.renderer.stats().ambient.grid, walk.content.probe_hours().to_vec());
+    for refused_first in [false, true] {
+        let source = Arc::new(MemoryPackSource::new());
+        let first = [look(6.0, refused_first)];
+        let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &first, no_limits());
+        walk.trip(0, small_settings());
+        walk.frame();
+        assert_eq!(lit(&walk), if refused_first { (false, vec![]) } else { (true, vec![6.0]) });
+        let recook = |walk: &mut Walk, look: &RoomLook, landed: &dyn Fn(&Walk) -> bool| {
+            source.insert(&room_pack(0), dressed_room(SMALL, 0, 1, look));
+            walk.content.remount(&room_pack(0)).expect("the new pack");
+            for _ in 0..10_000 {
+                walk.frame();
+                if landed(walk) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            panic!("it never landed: {:?}", lit(walk));
+        };
+        if !refused_first {
+            recook(&mut walk, &look(9.0, true), &|walk| walk.content.stats().reload_failures == 1);
+            assert_eq!(lit(&walk), (true, vec![6.0]), "the last good grid lights the zone");
+        }
+        recook(&mut walk, &look(12.0, false), &|walk| lit(walk) == (true, vec![12.0]));
+    }
 }
 
 /// Exit test 2: a zone coming parses its day and rigs on a job, so a trip into one that names both builds nothing

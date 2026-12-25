@@ -7,6 +7,7 @@
 //! `water::a_lake_mirrors_the_wall_standing_in_it`, the character's `layers::a_metal_mirrors_the_floor_under_it`.
 //! Run with `cargo test -p sapphire_render --test gpu ssr:: -- --ignored --test-threads=1`.
 
+use sapphire_assets::material::AlphaMode;
 use sapphire_render::ScreenReflections;
 
 use super::*;
@@ -28,6 +29,11 @@ fn tracing(resolution: ScreenReflections) -> RenderSettings {
 
 /// A wall 2 m wide and 1.5 m tall standing on the floor 1.5 m behind its middle, facing the camera.
 fn wall() -> Mesh {
+    upright(-1.5, 0.0, 1.5)
+}
+
+/// An upright sheet 2 m wide from `low` to `high` at depth `z`, facing the camera.
+fn upright(z: f32, low: f32, high: f32) -> Mesh {
     let vertex = |position: Vec3| Vertex {
         position: position.to_array(),
         normal: Vec3::Z.to_array(),
@@ -36,12 +42,8 @@ fn wall() -> Mesh {
         color: VERTEX_COLOR_NEUTRAL,
         flags: VertexFlags::NONE,
     };
-    let corners = [
-        Vec3::new(-1.0, 0.0, -1.5),
-        Vec3::new(1.0, 0.0, -1.5),
-        Vec3::new(1.0, 1.5, -1.5),
-        Vec3::new(-1.0, 1.5, -1.5),
-    ];
+    let corners =
+        [Vec3::new(-1.0, low, z), Vec3::new(1.0, low, z), Vec3::new(1.0, high, z), Vec3::new(-1.0, high, z)];
     let vertices: Vec<Vertex> = corners.into_iter().map(vertex).collect();
     let document = EnvironmentMaterial::default();
     let swizzles = vec![Swizzle::IDENTITY; document.textures().len()];
@@ -100,6 +102,40 @@ fn a_ray_that_leaves_the_screen_reads_the_probe() {
         assert!(
             (edge - probe).abs().max_element() < 0.01,
             "the probe at the screen's edge: {edge} against {probe}"
+        );
+    }
+}
+
+/// [`walled`]'s flooded floor behind a pane of `polished` that hides [`UNDER_THE_WALL`], once it settles.
+fn paned(resolution: ScreenReflections, polished: &EnvironmentMaterial) -> Frame {
+    let mut harness = walled(resolution);
+    let polished = upload_material(&mut harness.renderer, polished);
+    let bytes = upright(0.0, 0.3, 0.9).to_cooked().expect("cook");
+    let mesh = harness.renderer.upload_mesh(Mesh::read(&bytes).expect("valid"), &[polished]).expect("upload");
+    harness.added.push(MeshInstance { id: InstanceId(2), mesh, transform: Mat4::IDENTITY });
+    harness.settle(FLOODED, 8)
+}
+
+/// Where the looks at [`UNDER_THE_WALL`] cross [`paned`]'s pane, at depth 0.
+fn on_the_pane(eye: Vec3) -> [Vec3; 2] {
+    UNDER_THE_WALL.map(|behind| eye.lerp(behind, eye.z / (eye.z - behind.z)))
+}
+
+/// A transparent surface isn't in the prepass, so the trace at its pixels is the puddle's behind it: a polished pane
+/// over the puddle that mirrors the wall keeps its own probe's reflection, as where nothing traces.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_transparent_pane_leaves_the_puddles_trace_behind_it() {
+    let polished = EnvironmentMaterial { alpha: AlphaMode::Blend, ..surface(0.9, 0.1, 1.0, None) };
+    let traced = paned(ScreenReflections::Half, &polished);
+    let probed = paned(ScreenReflections::Off, &polished);
+    assert!(traced.stats.screen_reflections.ran, "the puddle behind the pane asks");
+    for point in on_the_pane(traced.camera.position) {
+        let (pane, probe) = (traced.at(point), probed.at(point));
+        assert!(probe.x > 3.0 * probe.y, "the pane reflects its probe: {probe}");
+        assert!(
+            (pane - probe).abs().max_element() < 0.01,
+            "the pane's own reflection: {pane} against {probe}"
         );
     }
 }

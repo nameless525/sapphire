@@ -4815,8 +4815,9 @@ fn build_surface(
                 constants.push((environment::WET_CONSTANT, 1.0));
                 // And the rain rings its puddles (M6 W7).
                 constants.push((crate::rain_surfaces::RAIN_RINGS, 1.0));
-                // And reads the traced reflections where the renderer traces them (M6 W10).
-                if target.screen_reflections {
+                // And reads the traced reflections where the renderer traces them (M6 W10). A transparent surface
+                // isn't in the scene prepass, so the trace at its pixels is of what's behind it.
+                if target.screen_reflections && !transparent {
                     constants.push((crate::screen_reflections::override_constant::READ, 1.0));
                 }
             }

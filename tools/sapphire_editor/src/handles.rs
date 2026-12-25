@@ -676,9 +676,10 @@ impl Drag {
                 if pressed.abs() < 1e-4 {
                     return None;
                 }
-                // Never through 0 to a mirror: one step at least.
-                let scaled = snap(scale.value[axis.index()] * now / pressed, SCALE_STEP).max(SCALE_STEP);
-                put(scale.number(axis.index()), scaled);
+                // Never through 0 to its mirror, whichever side it's on: one step at least.
+                let from = scale.value[axis.index()];
+                let scaled = snap(from.abs() * now / pressed, SCALE_STEP).max(SCALE_STEP);
+                put(scale.number(axis.index()), scaled.copysign(from));
             }
             (Handle::Size(axis), Pressed::Along(pressed), Pressed::Along(now)) => {
                 let extents = &grip.size.as_ref()?.extents;
@@ -734,6 +735,25 @@ mod tests {
         }
         assert_eq!(snap(0.46, 0.05).to_string(), "0.45");
         assert_eq!(snap(0.104, SCALE_STEP).to_string(), "0.1");
+    }
+
+    /// A mirrored axis keeps its mirror as its bar scales it, and stops a step short of 0 as any other does.
+    #[test]
+    fn a_mirrored_axis_scales_as_a_mirror() {
+        let mut grip = Grip::new(Vec3::ZERO);
+        grip.scale =
+            Some(Triple::at(PropertyPath::root().join(Step::Field("scale".to_owned())), [-2.0, 1.0, 1.0]));
+        let steps = Steps { grid: 0.05, yaw: 0.0 };
+        let drag =
+            Drag::start(grip, Handle::Scale(Axis::X), Axes::World, ray_down(Vec3::X)).expect("pressed");
+        let scaled = |to: f32| {
+            let numbers = drag.to(ray_down(Vec3::X * to), steps).expect("moved");
+            numbers.iter().find(|number| number.path.to_string() == "scale[0]").expect("its X").value
+        };
+        assert_eq!(scaled(1.0), -2.0, "at rest");
+        assert_eq!(scaled(1.5), -3.0);
+        assert_eq!(scaled(0.5), -1.0);
+        assert_eq!(scaled(-1.0), -SCALE_STEP, "never through 0");
     }
 
     /// A point dragged on its level lands on the grid, its height as it was.

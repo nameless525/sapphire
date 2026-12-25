@@ -1170,8 +1170,9 @@ pub(crate) struct FieldFrameInputs<'a> {
     pub foliage_materials: &'a wgpu::Buffer,
     pub wind: &'a wgpu::Buffer,
     /// The ground the grass ring's edge takes its colour from (M6 G4d): the zone's terrain and its turn, which moves
-    /// whenever the renderer is given terrain or tiles again, so a ring grass chunk takes its ground once a turn
-    /// ([`TerrainFrame::ground_color`]); none where the zone has no terrain, whose grass keeps its own colour.
+    /// whenever the renderer is given terrain or tiles again or changes tier, so a ring grass chunk takes its ground
+    /// once a turn ([`TerrainFrame::ground_color`]); none where the zone has no terrain, whose grass keeps its own
+    /// colour.
     pub ground: Option<(&'a TerrainFrame, u32)>,
     /// The frame draws foliage weathered (M6 G4, [`Pipelines::foliage_weathered`]).
     pub weathered: bool,

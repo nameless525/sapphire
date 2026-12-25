@@ -1417,6 +1417,63 @@ fn grass_takes_the_grounds_colour_toward_the_rings_edge() {
     assert!(means[1] > means[0], "redder nearer the edge: {means:?}");
 }
 
+/// A chunk of the ring's grass across ground whose colour over it depends on the coarse map's level, `coarse_level`.
+fn ring_on_striped_ground(coarse_level: u32) -> Harness {
+    let defaults = RenderSettings::default();
+    let mut harness = Harness::new(RenderSettings {
+        msaa: Msaa::Off,
+        temporal: false,
+        shadows: None,
+        foliage_field: FieldSettings { grass_ring: 5, grass_edge: true, ..FieldSettings::default() },
+        terrain: TerrainSettings { coarse_level, ..defaults.terrain },
+        ..defaults
+    });
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
+    // Red, but for two columns 2 m each side of the middle, which every other sample falls on and every fourth misses.
+    let mut ground = red_ground();
+    let side = ground.shape.side() as usize;
+    for (index, tile) in ground.tiles.iter_mut().enumerate() {
+        let column = if index % 2 == 0 { side - 3 } else { 2 };
+        tile.tint.iter_mut().skip(column).step_by(side).for_each(|tint| *tint = [0, 0, 255, 255]);
+    }
+    harness.renderer.set_terrain(Some(ground)).expect("the ground");
+    let mesh = plant(&mut harness);
+    let kind =
+        FieldKind { mesh, casts_shadows: false, ring_grass: true, impostor: None, vine: false, palettes: 0 };
+    harness.renderer.set_field_kinds(&[kind]).expect("kinds");
+    let plants = [-3.0, -0.5, 0.5, 3.0].map(|x| FieldInstance::new(Vec3::X * x, 0, 255, 0, 0));
+    let (roots_min, roots_max) = (Vec3::X * -3.0, Vec3::X * 3.0);
+    let chunk = FieldChunk { kind: 0, roots_min, roots_max, instances: &plants, far: false };
+    harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    harness
+}
+
+/// A live tier change lays the terrain out again, on another coarse map, so the ring's grass takes its ground's colour
+/// again: before, it kept the last tier's.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_rings_edge_takes_a_new_tiers_ground() {
+    let mut fresh = ring_on_striped_ground(2);
+    fresh.render();
+    let mut changed = ring_on_striped_ground(1);
+    changed.render();
+    assert_ne!(changed.render().pixels, fresh.render().pixels, "the levels read other ground");
+    let mut build = changed.renderer.build_tier(&changed.gpu, *fresh.renderer.settings()).expect("builds");
+    for _ in 0..600 {
+        if build.is_ready() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    changed.renderer.take_tier(build, None).expect("taken");
+    let first = changed.render();
+    let fresh = fresh.render();
+    let moved = first.pixels.iter().zip(&fresh.pixels).filter(|(first, fresh)| first != fresh).count();
+    assert_eq!(moved, 0, "of {} pixels", fresh.pixels.len());
+    assert_eq!(changed.renderer.stats().foliage_field.grounds_taken, 1);
+}
+
 #[test]
 #[ignore = "needs a GPU"]
 fn the_field_builds_the_edge_only_once_its_kinds_hold_grass() {

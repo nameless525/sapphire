@@ -1362,8 +1362,9 @@ pub struct Renderer {
     water: Box<Water>,
     /// A zone's terrain (M6 W13a, [`Self::set_terrain`]): nothing, and no pipeline, without one.
     terrain: Option<Box<TerrainDraw>>,
-    /// The terrain's turn (M6 G4d): moved whenever it is given terrain or tiles again, so the field's ring grass takes
-    /// its chunks' ground again ([`FieldFrameInputs::ground`]). Never 0, which a chunk not yet taken holds.
+    /// The terrain's turn (M6 G4d): moved whenever it is given terrain or tiles again, or a tier change lays it out
+    /// again, so the field's ring grass takes its chunks' ground again ([`FieldFrameInputs::ground`]). Never 0, which a
+    /// chunk not yet taken holds.
     ground_turn: u32,
     /// Group 2 of every terrain pipeline (`TerrainGpu::group_layout`), made once, which a warm-up builds with.
     terrain_layout: wgpu::BindGroupLayout,

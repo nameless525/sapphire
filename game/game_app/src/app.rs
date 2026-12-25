@@ -440,7 +440,7 @@ impl App for GameApp {
 
     fn quit(&mut self, _platform: &mut Platform) {
         self.save_pipeline_cache();
-        self.settings.finish();
+        self.settings.finish_with(&self.chosen);
         // The run's file, if it keeps one, and the save's last write. A stage lost and not yet stood again
         // wrote both as it went, and a boot has neither yet.
         if let Some(show) = self.show_mut()
@@ -604,7 +604,7 @@ impl GameApp {
                         }
                     }
                 }
-                Duty::FlushSettings => self.settings.finish(),
+                Duty::FlushSettings => self.settings.finish_with(&self.chosen),
                 Duty::SuspendAudio | Duty::ResumeAudio => {
                     if let Some(audio) = &mut self.audio {
                         audio.set_background(duty == Duty::SuspendAudio, platform);

@@ -206,6 +206,16 @@ impl<S: Store> Kept<S> {
         }
     }
 
+    /// [`Self::finish`], then `value`, the latest asked for, once more if its write failed: the disk may have
+    /// room again, and nothing else would try it before the process ends.
+    pub fn finish_with(&mut self, value: &S::Value) {
+        self.finish();
+        if self.dirty() {
+            self.keep(value);
+            self.finish();
+        }
+    }
+
     fn report(&mut self, result: Result<(), String>) {
         match result {
             Ok(()) => {
@@ -373,5 +383,35 @@ mod tests {
         kept.finish();
         assert_eq!((kept.stats().failed, kept.stats().written), (1, 1));
         assert_eq!(kept.store().load().expect("loads").expect("a save").value, Kept1 { value: 2 });
+    }
+
+    /// Settings changed while the disk was full reach it at a quit once there's room, and a quit with nothing
+    /// unwritten writes nothing.
+    #[test]
+    fn a_quit_tries_a_failed_write_of_the_latest_value_again() {
+        let dir = Dir::new("late-room");
+        let (full, writes) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU32::new(0)));
+        let (fails, counted) = (Arc::clone(&full), Arc::clone(&writes));
+        let replace = move |path: &Path, bytes: &[u8]| {
+            if fails.load(Ordering::Relaxed) {
+                return Err(io::Error::other("the disk is full"));
+            }
+            counted.fetch_add(1, Ordering::Relaxed);
+            std::fs::write(path, bytes)
+        };
+        let mut kept = Kept::new(SettingsFile::<Kept1>::new(&dir.0, "settings", replace));
+        let chosen = Kept1 { value: 7 };
+        kept.finish_with(&chosen);
+        assert_eq!(kept.stats(), KeptStats::default(), "nothing was asked for");
+        kept.keep(&chosen);
+        kept.finish_with(&chosen);
+        assert!(kept.dirty());
+
+        full.store(false, Ordering::Relaxed);
+        kept.finish_with(&chosen);
+        assert!(!kept.dirty());
+        assert_eq!(kept.store().load().value, chosen);
+        kept.finish_with(&chosen);
+        assert_eq!(writes.load(Ordering::Relaxed), 1, "it's on disk already");
     }
 }

@@ -1135,3 +1135,28 @@ fn an_offer_cannot_remove_a_replacement_at_the_same_name() {
     assert!(next.forget_offer(&key).expect("same offer"));
     assert!(!file.exists() && !payload.exists());
 }
+
+#[test]
+fn an_offer_whose_file_or_bytes_are_gone_can_still_be_let_go() {
+    for (gone, taken) in [("entry", false), ("entry", true), ("bytes", false)] {
+        let dir = TestDir::new("gone_offer");
+        let (path, mut set, id) = open_tile(&dir, "tile.testtile", 1);
+        stamp(&mut set, id, 5);
+        let mut first = dir.journal();
+        assert!(first.write(&set).is_empty());
+        let file = the_entry_file(&first);
+        let bytes = first.session().join(the_entry(&first).bytes_file_name().expect("payload"));
+        drop(first);
+        let mut next = dir.journal();
+        let offer = next.offer(&path).expect("offer").clone();
+        fs::remove_file(if gone == "entry" { &file } else { &bytes }).expect("gone by hand");
+        if taken {
+            next.took(&offer);
+            assert!(next.write(&set).is_empty(), "nothing is left to take away");
+        } else {
+            assert!(next.forget_offer(&offer.key).expect(gone));
+        }
+        assert!(next.offers().is_empty(), "{gone}");
+        assert!(!file.exists() && !bytes.exists(), "{gone}");
+    }
+}

@@ -737,11 +737,14 @@ impl Journal {
         };
         let offer = &self.offers[at];
         let payload = offer.bytes_file();
-        if payload.is_some() {
+        // What's gone already can't be a later edit, and would otherwise be offered for good.
+        if payload.as_ref().is_some_and(|file| !is_gone(file)) {
             offer.bytes().map_err(io::Error::other)?;
         }
-        offer.check_file()?;
-        fs::remove_file(&offer.file)?;
+        if !is_gone(&offer.file) {
+            offer.check_file()?;
+            fs::remove_file(&offer.file)?;
+        }
         let offer = self.offers.remove(at);
         // The descriptor is gone. Any unreferenced payload we can't unlink goes with its
         // session when the last offer retires. Never queue a retry after releasing the lock.
@@ -1091,6 +1094,11 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
 /// Writes a path that isn't UTF-8 too, which `serde`'s own refuses: refusing would lose the text beside it.
 fn path_as_text<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&path.to_string_lossy())
+}
+
+/// Whether nothing is at `path`: a path that can't be looked at isn't gone.
+fn is_gone(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {

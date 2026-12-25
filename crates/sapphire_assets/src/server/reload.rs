@@ -269,8 +269,8 @@ impl AssetServer {
         self.reloads
     }
 
-    /// How many times a pack was mounted, or remounted with something changed. A load given up on, as no pack
-    /// held the asset or it failed, may work once this has moved.
+    /// How many times a pack was mounted, or remounted with something changed or in place of a file that failed a
+    /// read. A load given up on, as no pack held the asset or it failed, may work once this has moved.
     pub fn pack_changes(&self) -> u64 {
         self.pack_changes
     }

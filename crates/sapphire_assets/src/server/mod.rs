@@ -899,7 +899,7 @@ pub struct AssetServer {
     failures: u64,
     reloads: u64,
     reload_failures: u64,
-    /// Packs mounted, or remounted with something changed ([`Self::pack_changes`]).
+    /// Packs mounted, or remounted with something to try again ([`Self::pack_changes`]).
     pack_changes: u64,
 }
 

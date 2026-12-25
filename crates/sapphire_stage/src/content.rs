@@ -5821,11 +5821,7 @@ impl Content {
     pub fn remount(&mut self, name: &str) -> Result<RemountReport, MountError> {
         #[cfg(feature = "dev")]
         check_stock_inputs(self.stock_inputs_locked, name)?;
-        let report = self.server.remount(name)?;
-        if report.changed > 0 {
-            self.gpu.levels.retry_failed();
-        }
-        Ok(report)
+        self.server.remount(name)
     }
 
     /// Keeps this arena's shared cooked inputs immutable for a configured stock fight.
@@ -5925,11 +5921,7 @@ impl Content {
     #[cfg(feature = "dev")]
     pub fn apply_pack(&mut self, pack: PushedPack) -> Result<PackOutcome, MountError> {
         check_stock_inputs(self.stock_inputs_locked, pack.name())?;
-        let outcome = pack.apply(&self.live_packs, &mut self.server)?;
-        if outcome.changed > 0 {
-            self.gpu.levels.retry_failed();
-        }
-        Ok(outcome)
+        pack.apply(&self.live_packs, &mut self.server)
     }
 
     /// The asset server's counters (rule R9).
@@ -9962,6 +9954,44 @@ pub(crate) mod tests {
         assert_eq!(stage.split_top(), (1, 2), "level 0 is in no pack");
         land(&mut stage, split_texture_pack(&shades, 2));
         stage.frames_until(|stage| stage.split_top() == (0, 2));
+    }
+
+    /// The same, the level in the first pack's table but its block corrupt: the repaired copy has the same table.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_texture_level_in_a_repaired_copy_of_its_pack_raises_its_texture() {
+        use sapphire_assets::pack::PackReader;
+        let shades = [10, 20, 30, 40];
+        let whole = split_texture_pack(&shades, 2);
+        let mut bad = whole.clone();
+        let reader = PackReader::new(&whole).expect("a pack");
+        let level = reader.toc().find(TextureLevel::id(SPLIT, 0)).expect("held");
+        bad[reader.toc().blocks(level)[0].offset as usize] ^= 1;
+        let mut stage =
+            Stage::over_pack_with(bad, |_, _, _, mesh, bounds| Scene::with_character(mesh, bounds, false));
+        stage.content.set_texture_streaming(true);
+        stage.content.want_texture_top(SPLIT, Some(0));
+        stage.frames_until(|stage| stage.split_top() == (1, 2));
+        for _ in 0..3 {
+            stage.frame();
+        }
+        assert_eq!(stage.split_top(), (1, 2), "level 0 is corrupt");
+        stage.recook_as(whole);
+        stage.frames_until(|stage| stage.split_top() == (0, 2));
+    }
+
+    /// The same, the level in a pack mounted later.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_texture_level_in_a_pack_mounted_later_raises_its_texture() {
+        texture_level_mended_by(|stage, whole| {
+            use sapphire_assets::pack::PackReader;
+            let id = TextureLevel::id(SPLIT, 0);
+            let bytes = PackReader::new(&whole).expect("a pack").read(id).expect("the level");
+            let level = packed_with(id, AssetKind::TextureLevel, &bytes, vec![SPLIT]);
+            stage.source.insert("levels", write_pack(vec![level]).expect("a pack"));
+            stage.content.mount_pack("levels").expect("mounts");
+        });
     }
 
     #[test]

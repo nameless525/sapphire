@@ -479,6 +479,8 @@ pub(crate) struct TextureLevels {
     /// A memory warning let the kept levels go ([`Self::drop_kept`]): lowers go at [`MAX_LOWERS`] a frame until none
     /// waits (M6 J4c).
     draining: bool,
+    /// [`AssetServer::pack_changes`] as the failed levels were last given another try.
+    pack_changes: u64,
 }
 
 /// One texture's levels.
@@ -955,14 +957,6 @@ impl TextureLevels {
         }
     }
 
-    /// A pack changed: a level that failed may be in it again, under a tail that didn't change, so each is tried again.
-    #[cfg(any(feature = "dev", feature = "tools"))]
-    pub(crate) fn retry_failed(&mut self) {
-        for wanted in self.textures.values_mut() {
-            wanted.failed = None;
-        }
-    }
-
     /// The server unloaded the current tail, which takes its levels with it.
     pub(crate) fn tail_unloaded(&mut self, id: AssetId) {
         if let Some(mut wanted) = self.textures.remove(&id) {
@@ -1028,6 +1022,13 @@ impl TextureLevels {
         unlimited: bool,
     ) -> i64 {
         let stopwatch = Stopwatch::start();
+        // A level that failed may be in the pack that changed, under a tail that didn't.
+        if self.pack_changes != server.pack_changes() {
+            self.pack_changes = server.pack_changes();
+            for wanted in self.textures.values_mut() {
+                wanted.failed = None;
+            }
+        }
         for id in self.cancels.drain(..) {
             renderer.cancel_raise(id);
         }

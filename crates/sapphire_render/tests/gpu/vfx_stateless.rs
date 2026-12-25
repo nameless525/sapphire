@@ -147,6 +147,39 @@ fn stateless_particles_land_where_the_cpu_puts_them() {
     }
 }
 
+/// A velocity facing particle whose drag has all but stopped it still draws: its speed's square is too small for a
+/// float long before its speed is zero.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_particle_drag_has_all_but_stopped_still_draws() {
+    let emitter = StatelessEmitter::new(&StatelessParams {
+        spawn: StatelessSpawn::Burst { count: 1 },
+        lifetime: (8.0, 8.0),
+        source: StatelessSource::Point,
+        speed: (1.0, 1.0),
+        gravity: 0.0,
+        drag: 10.0,
+        noise: None,
+        facing: StatelessFacing::Velocity { stretch: 0.05 },
+        ..params()
+    });
+    let camera = camera_for((SIDE, SIDE));
+    let color = Vec3::from(COLOR[0].1);
+    for (path, settings) in paths() {
+        let mut harness = Harness::new(settings);
+        // Speeds of about 2e-9, 3e-20 and 4e-31 m/s.
+        for age in [2.0, 4.5, 7.0] {
+            let instance = StatelessInstance::new(PLACE, Quat::IDENTITY, age, 0x5EED_0001, 0);
+            let particle = emitter.particle(&instance, 0);
+            assert!(particle.alive && particle.velocity != Vec3::ZERO, "{path} at {age}s: it still moves");
+            let frame = harness.render(|packet| packet.vfx = frame_of(emitter, &[instance]));
+            let shown = frame.linear(pixel_of(&camera, particle.position).expect("on the frame"));
+            let shown = shown - Vec3::splat(GREY);
+            assert!(shown.cmpge(color * 0.75).all(), "{path} at {age}s: it shows {shown}, not its {color}");
+        }
+    }
+}
+
 /// Past the tier's particles slots are left out and counted through the renderer's draw: three instances of twelve
 /// slots under a cap of thirty draw 30 and leave 6 out, and under twelve one instance and two left out whole. Which
 /// instances take their slots (the nearest) is the slot plan's unit test (`vfx::stateless`).

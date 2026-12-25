@@ -31,6 +31,9 @@ struct StatelessUniforms {
 const STATELESS_SHEET_LIFE: u32 = 0u;
 const STATELESS_SHEET_LOOPED: u32 = 2u;
 const STATELESS_FACING_VELOCITY: u32 = 1u;
+// Meters a second under which a particle faces the camera, as one standing still: a slower one's speed can square to
+// zero before its velocity is zero, and dividing by it would put the quad nowhere.
+const STATELESS_LEAST_SPEED: f32 = 1e-18;
 // Halvings that find any slot's instance among `stateless::MAX_DRAWN_INSTANCES` (256).
 const STATELESS_SEARCH_STEPS: u32 = 9u;
 
@@ -106,10 +109,9 @@ fn vs_vfx_stateless(@builtin(vertex_index) vertex: u32, @builtin(instance_index)
     let right = vec3<f32>(v[0].x, v[1].x, v[2].x);
     let up = vec3<f32>(v[0].y, v[1].y, v[2].y);
     var world: vec3<f32>;
-    let moving = any(particle.velocity != vec3<f32>(0.0));
-    if ((kinds >> 4u) & 3u) == STATELESS_FACING_VELOCITY && moving {
+    let speed = length(particle.velocity);
+    if ((kinds >> 4u) & 3u) == STATELESS_FACING_VELOCITY && speed > STATELESS_LEAST_SPEED {
         // Its length along its velocity, its width turned as far toward the camera as that leaves, as a sprite's.
-        let speed = length(particle.velocity);
         let half_length = particle.half_width + speed * emitter.look.z;
         let along = particle.velocity / speed;
         let side = safe_normalize(cross(along, view.position.xyz - particle.position));

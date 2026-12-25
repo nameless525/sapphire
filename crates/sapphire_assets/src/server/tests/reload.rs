@@ -686,6 +686,41 @@ fn decode_all(server: &mut AssetServer) {
 }
 
 #[test]
+fn a_repaired_pack_with_the_same_table_retries_what_its_corrupt_blocks_failed() {
+    // The table of contents hashes what the blocks should hold, so a pack copied badly and its repair
+    // have the same one.
+    let whole = write_pack(character()).unwrap();
+    let source = Arc::new(MemoryPackSource::new());
+    source.insert("shared", corrupt(whole.clone(), id(TEXTURE)));
+    let mut server = AssetServer::new(source.clone(), unlimited());
+    server.mount_now("shared").unwrap();
+    let mesh: Handle<Mesh> = server.load(id(MESH)).unwrap();
+    assert!(server.finish(&mesh, |_| Ok(())).is_err());
+
+    source.insert("shared", whole);
+    let report = server.remount("shared").unwrap();
+    assert_eq!((report.changed, report.removed), (0, 0));
+    assert!(report.reloading > 0);
+    settle(&mut server, |_| Ok(()));
+    assert_eq!(server.state(&mesh), LoadState::Ready);
+
+    // The same for a new version of an asset that's ready.
+    let texture: Handle<TextureAsset> = server.load(id(TEXTURE)).unwrap();
+    let edited = character_pack(9, &same_material());
+    source.insert("shared", corrupt(edited.clone(), id(TEXTURE)));
+    server.remount("shared").unwrap();
+    settle(&mut server, |_| Ok(()));
+    assert_eq!(server.generation(&texture), 0);
+    source.insert("shared", edited);
+    assert_eq!(server.remount("shared").unwrap().reloading, 1);
+    settle(&mut server, |_| Ok(()));
+    assert_eq!(server.generation(&texture), 1);
+
+    // Nothing has failed since, so the same pack again changes nothing.
+    assert_eq!(server.remount("shared").unwrap(), RemountReport::default());
+}
+
+#[test]
 fn a_new_dependency_that_fails_fails_every_new_version_waiting_on_it() {
     // Two materials, edited in one cook to sample a new texture whose block is corrupt.
     let other = id(5);

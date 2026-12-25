@@ -283,10 +283,9 @@ fn an_identical_remount_replaces_a_failed_reader_without_changing_generations() 
     *source.stale.lock().unwrap() = Some(file);
     let held = server.load::<TextureAsset>(id(2)).unwrap();
     assert!(matches!(server.finish(&held, |_| Ok(())), Err(LoadError::Io { .. })));
-    assert_eq!(server.remount("shared").unwrap(), RemountReport::default());
-    let retry = server.load::<TextureAsset>(id(2)).unwrap();
-    server.finish(&retry, |_| Ok(())).unwrap();
-    assert_eq!(server.state(&held), LoadState::Ready);
+    let retried = RemountReport { reloading: 1, ..RemountReport::default() };
+    assert_eq!(server.remount("shared").unwrap(), retried, "what's still held, without another load");
+    server.finish(&held, |_| Ok(())).unwrap();
     assert_eq!(server.generation(&first), 0);
     assert_eq!(source.open_files(), 1);
     drop(server);

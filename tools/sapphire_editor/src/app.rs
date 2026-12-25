@@ -69,7 +69,7 @@ use sapphire_moves::{MoveDocument, MoveSet, MoveSetDocument};
 use sapphire_render::quality::TierId;
 use sapphire_time::Stopwatch;
 
-use crate::commands::Command;
+use crate::commands::{Command, tidy};
 use crate::cook::Cooker;
 use crate::cooked::{self, Cook};
 use crate::edits::{self, EditError, EntryRef, EntryValue, MovesDocument, Track};
@@ -688,14 +688,14 @@ impl Editor {
             });
             return;
         }
-        let absolute;
-        let path = if path.is_absolute() {
-            path
-        } else {
-            // The browser lists what's under the roots, which are absolute: a row names one file once.
-            absolute = std::env::current_dir().map_or_else(|_| path.to_owned(), |dir| dir.join(path));
-            &absolute
-        };
+        // The browser lists what's under the roots, which are absolute: a row names one file once. A script's path
+        // climbs out of its folder, and one climbing past a link leads elsewhere than its names say, so it stays.
+        let mut absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        let plain = tidy(&absolute);
+        if matches!((plain.canonicalize(), absolute.canonicalize()), (Ok(a), Ok(b)) if a == b) {
+            absolute = plain;
+        }
+        let path = absolute.as_path();
         // Refused, never guessed: opened as another kind it wouldn't read, and its first open would write that
         // kind's sidecar beside it, which a cook then reads.
         let Some(kind) = Kind::of(path) else {

@@ -1104,10 +1104,7 @@ impl UiTree {
     /// screen, how opaque, under what mask. Input reads this between frames and drawing writes it out.
     fn resolve(&mut self, now: Timestamp, laid_out: bool) {
         let scale = self.scale;
-        let scrolled = |placed: Placement, scroll: &Scroll| {
-            let moved = Placement { scale: 1.0, offset: -scroll.vector(scroll.offset(now)) };
-            placed.after(moved).snapped(scale)
-        };
+        let scrolled = |placed: Placement, scroll: &Scroll| scroll.place(placed, scroll.offset(now), scale);
         // With no timeline playing, the next pose is exactly what the node holds. A stopped
         // timeline may have left a new pose, and a drag, reset or final scroll step may have
         // moved the children even when the scroller no longer reports motion.

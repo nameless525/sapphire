@@ -246,6 +246,19 @@ impl Player {
         self.playing.len()
     }
 
+    /// Whether the last picture of `node`, at `at`, has it on its way to where a timeline leaves it. One that
+    /// loops never leaves it anywhere, so it doesn't count.
+    pub(super) fn moves(&self, at: u32, node: &Node) -> bool {
+        let plays = |looping: bool| {
+            self.playing.iter().map(|playing| &self.timelines[usize::from(playing.timeline)]).any(
+                |timeline| {
+                    timeline.looping == looping && timeline.tracks.iter().any(|track| track.node == at)
+                },
+            )
+        };
+        plays(false) || (node.pose != node.held && !plays(true))
+    }
+
     fn timeline_at(&self, name: &str) -> Option<u16> {
         self.timelines.iter().position(|timeline| &*timeline.name == name).map(|at| at as u16)
     }

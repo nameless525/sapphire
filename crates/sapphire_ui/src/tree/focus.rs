@@ -213,7 +213,7 @@ impl UiTree {
             if !self.focus_in_view() {
                 self.reveal(focus, now);
             }
-            if self.focus_in_view() || self.is_out_of_reach(focus, now) {
+            if self.focus_in_view() || self.is_out_of_reach(focus) {
                 self.activate(focus, now);
                 if !self.player.accepts_input() {
                     self.cancel_pointer();
@@ -594,14 +594,21 @@ impl UiTree {
         }
     }
 
-    /// Whether `node`, just asked into view, stays out of it: nothing it's in is scrolling, and the frame has
-    /// no room for it. A confirm that only ever scrolled would leave a player stuck on a screen that asks for
-    /// an answer. One faded out isn't: what plays may yet show it.
-    fn is_out_of_reach(&self, node: u32, now: Timestamp) -> bool {
+    /// Whether `node`, just asked into view, stays out of it: the last picture has all it's in where it will
+    /// rest, and the frame has no room for it. A confirm that only ever scrolled would leave a player stuck on
+    /// a screen that asks for an answer. Time alone doesn't tell: a late frame can outlast a scroll no picture
+    /// has shown yet. One faded out isn't: what plays may yet show it.
+    fn is_out_of_reach(&self, node: u32) -> bool {
+        if self.dirty {
+            return false;
+        }
         let mut walk = Some(node);
         while let Some(at) = walk {
             let over = &self.nodes[at as usize];
-            if over.scroll.is_some_and(|scroll| scroll.moving(now)) {
+            let scrolling = over.scroll.is_some_and(|scroll| {
+                over.child_placed != scroll.place(over.placed, scroll.target(), self.scale)
+            });
+            if scrolling || self.player.moves(at, over) {
                 return false;
             }
             walk = over.parent;

@@ -633,6 +633,51 @@ fn a_confirm_chooses_a_row_no_scroll_can_show() {
     assert_eq!(show.activated(&events), ["two"]);
 }
 
+/// A confirm goes by the picture the player saw. One late frame can be longer than a scroll or an entrance, so
+/// time alone says neither is over: the row is chosen once a frame has shown it.
+#[test]
+fn a_late_frame_never_confirms_a_row_nobody_saw() {
+    let confirm = UiInput { confirm: true, ..UiInput::default() };
+    let chosen = |show: &mut Show, input: &UiInput<'_>, seconds: f32| {
+        show.tree.input(input, at(seconds));
+        let events: Vec<_> = show.tree.drain_events().collect();
+        show.activated(&events)
+    };
+
+    // The wheel leaves focus behind, a confirm asks for it back, and the next frame comes after the scroll's end.
+    let mut show = Show::new(LIST);
+    show.tree.input(&UiInput { scroll: Vec2::new(0.0, 160.0), ..UiInput::default() }, at(1.0));
+    show.frame(2.0);
+    assert!(chosen(&mut show, &confirm, 2.0).is_empty());
+    show.frame(2.0);
+    assert!(chosen(&mut show, &confirm, 2.5).is_empty(), "still drawn out of view");
+    show.frame(2.5);
+    assert_eq!(chosen(&mut show, &confirm, 2.6), ["row0"]);
+
+    // A row coming in from past the frame's edge, on a screen that takes input meanwhile.
+    let mut show = Show::new(
+        r#"nodes: [
+        (name: "root"),
+        (name: "row", parent: "root", focus: (), layout: (width: Points(50), height: Points(40))),
+    ],
+    timelines: [(name: "slide", tracks: [
+        (node: "root", property: X, keys: [(at: 0, value: 3000), (at: 0.3, value: 0)]),
+    ])],
+    states: [(name: "open", play: "slide", input: true)],"#,
+    );
+    assert!(!show.tree.focus_in_view());
+    assert!(chosen(&mut show, &confirm, 0.1).is_empty(), "on its way");
+    assert!(chosen(&mut show, &confirm, 0.5).is_empty(), "there, and not yet drawn there");
+    show.frame(0.5);
+    assert_eq!(chosen(&mut show, &confirm, 0.6), ["row"]);
+
+    // A tree no frame has drawn.
+    let mut tree = UiTree::new(&document(LIST)).unwrap();
+    assert!(tree.set_focus(tree.find("row0").unwrap(), at(0.0)));
+    tree.input(&confirm, at(1.0));
+    assert!(!tree.drain_events().any(|event| matches!(event, UiEvent::Activated(_))));
+}
+
 #[test]
 fn transparent_controls_are_skipped_and_a_close_ends_input_immediately() {
     let mut show = Show::new(

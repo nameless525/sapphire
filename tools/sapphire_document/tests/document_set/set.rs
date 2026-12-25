@@ -197,6 +197,28 @@ fn a_clean_document_never_takes_the_text_of_one_given_its_name() {
     assert_eq!((set.path(id), set.any(id).expect("open").text()), (Some(b.as_path()), text.as_str()));
 }
 
+/// Opening it where it went, before any look, finds it open, its edits with it.
+#[test]
+fn a_document_whose_name_another_took_opens_where_it_went() {
+    let dir = TestDir::new("name_taken_open");
+    let text = read(PLAYER);
+    let (a, b) = (dir.write("a.moves.ron", &text), dir.0.join("b.moves.ron"));
+    let c = dir.write("c.moves.ron", &format!("// The other.\n{text}"));
+    let mut set = dir.set();
+    let id = open_moves(&mut set, &a).expect("opens");
+    let other = open_moves(&mut set, &c).expect("opens");
+    edit(&mut set, id);
+    let unsaved = set.any(id).expect("open").text().to_owned();
+    for (from, to) in [(&a, &b), (&c, &a)] {
+        fs::rename(from, to).expect("moved");
+        fs::rename(sidecar_path(from), sidecar_path(to)).expect("moved");
+    }
+    assert_eq!(open_moves(&mut set, &b).expect("open already"), id);
+    assert_eq!(open_moves(&mut set, &a).expect("open already"), other);
+    assert_eq!((set.path(id), set.path(other)), (Some(b.as_path()), Some(a.as_path())));
+    assert_eq!(set.any(id).expect("open").text(), unsaved);
+}
+
 /// A new file at the name a renamed document had, with no sidecar yet, isn't that document, though it says the
 /// same: a save goes where the document went, and gives the new file neither its text nor its ID.
 #[test]

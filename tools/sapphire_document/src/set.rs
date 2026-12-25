@@ -948,7 +948,7 @@ impl DocumentSet {
     }
 
     /// Whether the document with this ID is open already: at `path`, or at a place it has moved from without a look
-    /// since. Open somewhere else, it's a copy.
+    /// since, whatever has its name there now. Open somewhere else, it's a copy.
     fn open_already(
         &mut self,
         id: AssetId,
@@ -956,7 +956,7 @@ impl DocumentSet {
         accepts: impl FnOnce(&OpenFile) -> bool,
     ) -> Result<bool, SetError> {
         let Some(open) = self.files.get_mut(&id) else { return Ok(false) };
-        if identity::same_place(&open.path, path) || !open.path.exists() {
+        if identity::same_place(&open.path, path) || !open.path.exists() || name_lost(&open.path, id) {
             if !accepts(open) {
                 return Err(SetError::DoesNotRead {
                     path: path.to_owned(),

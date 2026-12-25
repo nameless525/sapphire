@@ -122,7 +122,7 @@ use std::path::{Path, PathBuf};
 
 use ::gltf::accessor::DataType;
 use ::gltf::buffer::Source;
-use ::gltf::json::validation::{self, Checked};
+use ::gltf::json::validation::{self, Checked, Validate as _};
 use ::gltf::mesh::{Mode, Semantic};
 use ::gltf::{Accessor, Document, Gltf, Material, Mesh, Node, Primitive, Scene};
 use glam::{Mat3, Mat4, Vec3};
@@ -461,7 +461,9 @@ fn mark(extras: Option<&serde_json::Value>) -> Result<Option<String>, GltfImport
 /// crate's validation panics on a primitive whose `POSITION` names no accessor (it indexes the
 /// accessors with it, unchecked, to read its bounds), so that is checked first. It never visits an
 /// animation channel's target, whose node and property the crate's readers then unwrap, so those
-/// are checked here too.
+/// are checked here too. And it refuses an accessor with neither a buffer view nor sparse values, which
+/// glTF 2.0 defines as zeros (Blender can write a shape key that moves nothing so), so that one fault is
+/// let through: the crate's readers give nothing for such an accessor, and what reads it fills in zeros.
 pub(crate) fn parse(bytes: &[u8]) -> Result<Gltf, ::gltf::Error> {
     let Gltf { document, blob } = Gltf::from_slice_without_validation(bytes)?;
     let json = document.into_json();
@@ -493,10 +495,25 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Gltf, ::gltf::Error> {
             }
         }
     }
+    if faults.is_empty() {
+        json.validate(&json, ::gltf::json::Path::new, &mut |path, error| {
+            let path = path();
+            if error != validation::Error::Missing || !is_accessor_view(path.as_str()) {
+                faults.push((path, error));
+            }
+        });
+    }
     if !faults.is_empty() {
         return Err(::gltf::Error::Validation(faults));
     }
-    Ok(Gltf { document: Document::from_json(json)?, blob })
+    Ok(Gltf { document: Document::from_json_without_validation(json), blob })
+}
+
+/// Whether `path` is an accessor's own `bufferView`: `accessors[3].bufferView`.
+fn is_accessor_view(path: &str) -> bool {
+    path.strip_prefix("accessors[")
+        .and_then(|rest| rest.strip_suffix("].bufferView"))
+        .is_some_and(|index| index.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// A scene as imported, with where the importer put the document's nodes and materials: what
@@ -913,7 +930,8 @@ fn inverse_bind_matrices(
         });
     }
     let reader = skin.reader(|buffer| buffers.get(buffer.index()).map(Vec::as_slice));
-    Ok(reader.read_inverse_bind_matrices().expect("a checked accessor reads").collect())
+    // A checked accessor the reader gives nothing for has no data: zeros.
+    Ok(reader.read_inverse_bind_matrices().map_or_else(|| vec![[[0.0; 4]; 4]; joints], Iterator::collect))
 }
 
 /// Loads every buffer of `document`: the GLB binary chunk, base64 `data:` URIs, or files
@@ -1602,8 +1620,8 @@ struct Attributes<'p> {
 
 impl Attributes<'_> {
     /// Reads a per-vertex attribute, if the primitive has it (`accessor`), once it can be read as
-    /// `kind`, with an element per vertex.
-    fn read<'a, T>(
+    /// `kind`, with an element per vertex. An accessor with no data (`read` gives nothing) is zeros.
+    fn read<'a, T: Clone + Default>(
         &self,
         semantic: &str,
         accessor: Option<Accessor<'a>>,
@@ -1622,10 +1640,7 @@ impl Attributes<'_> {
                 expected: self.vertex_count,
             });
         }
-        read(accessor).map(Some).ok_or_else(|| GltfImportError::UnreadableAccessor {
-            at: self.at.clone(),
-            semantic: semantic.to_owned(),
-        })
+        Ok(Some(read(accessor).unwrap_or_else(|| vec![T::default(); self.vertex_count])))
     }
 }
 

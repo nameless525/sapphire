@@ -5,7 +5,8 @@
 //! element size and stride fit the type they read, and compute its byte range in unchecked
 //! arithmetic from 64-bit numbers in the file. The crate's validation checks none of this. So
 //! every accessor the importer reads goes through [`check`] first, and an accessor that passes
-//! reads exactly `count` elements without a panic. Accessors nothing reads (`TANGENT`, a second UV
+//! reads exactly `count` elements without a panic, or reads as nothing if it has neither a buffer view
+//! nor sparse values, which its caller takes as `count` zeros. Accessors nothing reads (`TANGENT`, a second UV
 //! set) aren't checked: a fault in them costs nothing.
 
 use ::gltf::Accessor;

@@ -697,6 +697,63 @@ fn a_sparse_only_accessor_within_its_limits_reads() {
     import_slice(&file.bytes(), None).expect("a sparse-only displacement");
 }
 
+/// An accessor with neither a buffer view nor sparse elements holds zeros, which is how an exporter
+/// that leaves out empty data writes a shape that moves nothing.
+#[test]
+fn an_accessor_without_data_reads_as_zeros() {
+    let mut file = File::figure();
+    for name in ["POSITION", "NORMAL"] {
+        file.target(name).as_object_mut().expect("an accessor").remove("bufferView");
+    }
+    let mesh = import_slice(&file.bytes(), None).expect("a displacement of zeros");
+    assert_eq!(mesh.morph_targets.len(), 1, "a target that moves nothing keeps its place");
+
+    let mut file = File::figure();
+    file.attribute("TEXCOORD_0").as_object_mut().expect("an accessor").remove("bufferView");
+    let mesh = import_slice(&file.bytes(), None).expect("texture coordinates of zeros");
+    assert!(mesh.vertices[..3].iter().all(|vertex| vertex.uv == [0.0; 2]));
+
+    let mut file = File::figure();
+    file.matrices().as_object_mut().expect("an accessor").remove("bufferView");
+    import_slice(&file.bytes(), None).expect("inverse binds of zeros");
+
+    let mut file = File::animated();
+    for channel in [TRANSLATION, SCALE, WEIGHTS] {
+        file.output(channel).as_object_mut().expect("an accessor").remove("bufferView");
+    }
+    let (document, buffers, scene) = clips::import_scene(&file.bytes(), None).unwrap();
+    let settings = crate::clip::ClipSettings::default();
+    let clip = clips::sample(&document, &buffers, scene.clip_scene(), 0, &settings).expect("values of zeros");
+    let zeros = |tracks: &[(u16, Vec<Vec3>)]| tracks[0].1.iter().all(|&value| value == Vec3::ZERO);
+    assert!(zeros(&clip.translations) && zeros(&clip.scales));
+    assert!(clip.weights[0].1.iter().all(|&weight| weight == 0.0));
+}
+
+/// A mesh needs positions, and key times increase, so zeros there are refused, as is a view that isn't one.
+#[test]
+fn an_accessor_without_data_is_an_error_where_zeros_mean_nothing() {
+    fn dataless(accessor: &mut Value) {
+        accessor.as_object_mut().expect("an accessor").remove("bufferView");
+    }
+    assert_all_fail(&[
+        case("positions_without_data", |f| dataless(f.attribute("POSITION")), "POSITION"),
+        case("indices_without_data", |f| dataless(f.indices()), "indices"),
+        case(
+            "positions_without_data_huge",
+            |f| {
+                f.attribute("POSITION")["count"] = HUGE.into();
+                dataless(f.attribute("POSITION"));
+            },
+            "vertices",
+        ),
+        case("view_out_of_range", |f| f.target("POSITION")["bufferView"] = 999.into(), "not a valid glTF"),
+    ]);
+    assert_all_clips_fail(&[
+        case("times_without_data", |f| dataless(f.input(TRANSLATION)), "key 1"),
+        case("rotations_without_data", |f| dataless(f.output(ROTATION)), "rotation"),
+    ]);
+}
+
 /// Through the cook, on both cooks, the error names the file, as every failure must.
 #[test]
 fn a_cook_names_the_file_and_the_problem() {

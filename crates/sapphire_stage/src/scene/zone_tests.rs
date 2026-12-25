@@ -603,6 +603,8 @@ struct RoomLook {
     foliage: bool,
     /// Its foliage has its tree alone, the grass kind left out: the same sets, cooked with another foliage.
     tree_alone: bool,
+    /// Its grass kind's mesh doesn't read.
+    bad_grass: bool,
     /// With its plants, its far trees ([`SyntheticZone::room_far_trees`], M6 W16c).
     far_trees: bool,
     /// Its far trees named but in no pack (a stale or partial cook): a trip to it warns and arrives.
@@ -822,6 +824,11 @@ impl RoomLook {
                 let bytes = Self::tree_alone(room).to_cooked().expect("a foliage").into_vec();
                 *plants.iter_mut().find(|asset| asset.id == id).expect("the room's foliage") =
                     PackAsset::encode(id, AssetKind::Foliage, Codec::Lz4, &bytes, Vec::new(), 3).unwrap();
+            }
+            if self.bad_grass {
+                let id = SyntheticZone::room_foliage_mesh(room, 1);
+                *plants.iter_mut().find(|asset| asset.id == id).expect("the room's grass") =
+                    PackAsset::encode(id, AssetKind::Mesh, Codec::None, &[0; 64], Vec::new(), 0).unwrap();
             }
             assets.extend(plants);
             // Its plants' meshes' key, listed as a cook lists every mesh's in its pack.
@@ -4425,7 +4432,8 @@ fn a_zones_far_trees_stand_in_for_each_cell_it_doesnt_hold_every_frame() {
 }
 
 /// A recook of a zone's foliage as the game runs sets its kinds again: a scatter set names a kind by its place in the
-/// foliage it was cooked with, and the streamer places a recooked set at once. Here a kind goes, then comes back.
+/// foliage it was cooked with, and the streamer places a recooked set at once. Here a kind goes, then comes back; and
+/// goes, comes with a mesh that doesn't read, and stands once a later pack mends the mesh alone.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_recooked_zones_plants_draw_their_new_kinds() {
@@ -4438,22 +4446,30 @@ fn a_recooked_zones_plants_draw_their_new_kinds() {
     walk.frame();
     let first = walk.renderer.stats().foliage_field;
     assert!(first.kinds == 2 && first.plants > 0, "{first:?}");
-    for (tree_alone, kinds) in [(true, 1), (false, 2)] {
-        let recooked = dressed_room(SMALL, 0, 1, &RoomLook { tree_alone, ..look.clone() });
+    let cooks = [(true, false, 1), (false, false, 2), (true, false, 1), (false, true, 0), (false, false, 2)];
+    for (tree_alone, bad_grass, kinds) in cooks {
+        let recooked = dressed_room(SMALL, 0, 1, &RoomLook { tree_alone, bad_grass, ..look.clone() });
         source.insert(&room_pack(0), recooked);
         walk.content.remount(&room_pack(0)).expect("the new pack");
         let mut frames = 0;
         loop {
             walk.frame();
             let field = walk.renderer.stats().foliage_field;
-            if field.kinds == kinds && field.plants == first.plants {
+            // Nothing says the mesh failed but its kinds staying away.
+            if bad_grass && frames == 200 {
+                assert_eq!((field.kinds, field.plants), (0, 0), "{field:?}");
+                break;
+            }
+            if !bad_grass && field.kinds == kinds && field.plants == first.plants {
                 break;
             }
             frames += 1;
             assert!(frames < 2_000, "the recooked foliage's {kinds} kinds never came: {field:?}");
             std::thread::sleep(Duration::from_micros(200));
         }
-        walk.field_follows_its_cells(frames);
+        if !bad_grass {
+            walk.field_follows_its_cells(frames);
+        }
     }
 }
 

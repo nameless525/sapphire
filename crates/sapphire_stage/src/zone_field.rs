@@ -60,6 +60,8 @@ use crate::texture_levels::TextureLevels;
 pub(crate) struct ZoneField {
     /// The zone on stage's foliage, if it has any.
     foliage: Option<Handle<Foliage>>,
+    /// Its kinds were left out as one of their meshes failed to load.
+    meshes_failed: bool,
     /// The generation of it its kinds are taken from, from the first update that holds it ([`Self::follow_foliage`]).
     foliage_version: Option<u32>,
     /// Its kinds' meshes, in its kinds' order, once asked for.
@@ -140,7 +142,7 @@ impl ZoneField {
         far: Option<Handle<ScatterSet>>,
     ) {
         let last = std::mem::replace(&mut self.foliage, foliage);
-        self.foliage_version = None;
+        (self.foliage_version, self.meshes_failed) = (None, false);
         let meshes = std::mem::replace(&mut self.meshes, meshes);
         self.atlases_asked = atlases.is_some();
         self.atlases = atlases.unwrap_or_default();
@@ -396,7 +398,10 @@ impl ZoneField {
                     && !foliage.kinds.iter().map(|kind| kind.model.to_native().mesh()).eq(asked)
             }),
         };
-        if !later {
+        // One of its meshes failed, and has loaded since: a later pack mended it, the foliage the same.
+        let mended = self.meshes_failed
+            && !self.meshes.iter().any(|mesh| matches!(server.state(mesh), LoadState::Failed(_)));
+        if !later && !mended {
             return;
         }
         let meshes = std::mem::take(&mut self.meshes);
@@ -404,7 +409,7 @@ impl ZoneField {
             self.leaving = Some((foliage.clone(), meshes));
         }
         (self.atlases_asked, self.atlas_levels_asked) = (false, false);
-        (self.kinds_wanted, self.kinds_set) = (true, false);
+        (self.kinds_wanted, self.kinds_set, self.meshes_failed) = (true, false, false);
         self.cells.clear_grass();
         self.grass.foliage_reloaded();
     }
@@ -503,6 +508,7 @@ impl ZoneField {
                 self.renderer_kinds = true;
                 true
             };
+            self.meshes_failed = failed;
             self.cells.set_kinds(read.filter(|_| set));
             self.leaving = None;
             self.kinds_wanted = false;

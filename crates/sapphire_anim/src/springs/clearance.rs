@@ -1250,6 +1250,7 @@ impl Clearance {
         for strand in &mut self.strands {
             strand.relief = Relief::default();
             strand.before_window = None;
+            strand.previous_probes.clear();
         }
     }
 
@@ -1261,6 +1262,10 @@ impl Clearance {
         // A part that hasn't solved since a cut still lands as across it when it does.
         for pending in &mut self.pending {
             *pending = if *pending >= CUT { CUT } else { 0.0 };
+        }
+        // A forecast from where a strand last solved would take the gap for a tick's motion.
+        for strand in &mut self.strands {
+            strand.previous_probes.clear();
         }
         self.last = None;
         if let Some(residual) = &mut self.residual {
@@ -3997,6 +4002,50 @@ mod tests {
         }
         swung.finish();
         swung
+    }
+
+    /// A cut or a sleep ends the motion the forecast reads: a strand first solved after it, on an update that
+    /// poses the garment again and so forecasts, has nothing of its own to forecast from yet, and turns as one
+    /// with no motion behind it does.
+    #[test]
+    fn a_gap_leaves_no_strand_motion_from_before_it() {
+        for asleep in [false, true] {
+            for (interval, from) in
+                [2, 4].into_iter().flat_map(|interval| (0..12).map(move |from| (interval, from)))
+            {
+                let (pose, mut clearance) = armed_slab();
+                clearance.solve_all(&mut swung(&pose, from), None);
+                if asleep {
+                    clearance.sleep();
+                } else {
+                    clearance.reset();
+                }
+                let mut without = clearance.clone();
+                for strand in &mut without.strands {
+                    strand.previous_probes.clear();
+                }
+                for frame in 0..2 * interval {
+                    let animated = swung(&pose, from + 8 + frame);
+                    // A frame a tick long, but for a slow one right after the gap.
+                    let span = if frame == 1 { f64::from(interval) } else { 1.0 };
+                    let ticks = 100.0 + if frame == 0 { 0.0 } else { f64::from(interval + frame - 1) };
+                    for clearance in [&mut clearance, &mut without] {
+                        let mut drawn = animated.clone();
+                        if frame == 0 {
+                            clearance.enter(&mut drawn, ticks, Some(interval), 3.0, false);
+                        } else {
+                            clearance.update(&mut drawn, ticks, span, Some(interval), SpringEntry::Seed);
+                        }
+                    }
+                    for (strand, without) in clearance.strands.iter().zip(&without.strands) {
+                        assert_eq!(
+                            strand.relief, without.relief,
+                            "asleep {asleep}, interval {interval}, from {from}, frame {frame}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// The bounded search turns every strand bit for bit as the full search does (M6 J1d): on each tier's

@@ -2504,8 +2504,8 @@ impl GraphPlayer {
     /// began is judged up to and including its exit, so a plant on the hand-over tick fires once, and a plant still
     /// ahead in it that the state it went to already has behind it fires then, at the hand-over, if the state left
     /// would itself have passed it within the frame. **The limits:** a place the weights swing back past the clock,
-    /// faster than the clock moves, is passed again; a loop's place is passed only by a frame shorter than half its
-    /// cycle, so a hitch that long drops that plant (a landing's place doesn't wrap, and any frame passes it); only
+    /// faster than the clock moves, is passed again; a loop's place isn't passed by a frame from half its cycle to
+    /// a whole one, so such a hitch drops that plant (a landing's place doesn't wrap, and any frame passes it); only
     /// the base layer's exit is judged, so a machine layer's state left on a frame, or the base's left as a replaced
     /// graph comes in, judges nothing past its last frame; a state's first frame places its markers at its start by
     /// this frame's weights; and an unsynced heaviest sample keeps its clip's own window. A landing that gains speed
@@ -3546,8 +3546,8 @@ impl Layers {
     /// mid-cycle between gaits whose markers sit at different phases, and when the weights move the place forward or
     /// back, as long as the clock gains on it. A landing's foot that its shots start planted on reads a `Down` at
     /// tick 0, its touchdown. **The limits** are [`GraphPlayer::events`]': a place the weights swing back past the
-    /// clock, faster than the clock moves, is passed again; a loop's place is passed only by a frame shorter than
-    /// half its cycle, so a hitch that long drops that plant (a landing's place doesn't wrap, and any frame passes
+    /// clock, faster than the clock moves, is passed again; a loop's place isn't passed by a frame from half its
+    /// cycle to a whole one, so such a hitch drops that plant (a landing's place doesn't wrap, and any frame passes
     /// it); only the base layer's exit is judged, so a machine layer's state left on a frame, or the base's left as a
     /// replaced graph comes in, judges nothing past its last frame; a state's first frame places its markers at its
     /// start by this frame's weights; and an unsynced heaviest sample keeps its clip's own window. A landing that

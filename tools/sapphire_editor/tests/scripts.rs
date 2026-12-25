@@ -17,7 +17,7 @@ use sapphire_assets::cue::{Bus, Cue};
 use sapphire_assets::mix::Mix;
 use sapphire_editor::audio::Picked;
 use sapphire_editor::capture;
-use sapphire_editor::commands::{Command, SCRIPT_SUFFIX, Script};
+use sapphire_editor::commands::{Command, Picked as Field, SCRIPT_SUFFIX, Script};
 use sapphire_editor::link::Pushed;
 use sapphire_editor::screen::{Aspect, StandIn};
 use sapphire_editor::shell::Pane;
@@ -5058,6 +5058,46 @@ mod recorded {
         }
         harness.drop_at(to);
         harness.run_steps(3);
+    }
+
+    /// Every command a session kept, run on a second editor over documents of the same names in `again`.
+    fn replayed(session: &Editor, again: &TestDir) -> Editor {
+        let script = session.recorded().expect("recording").clone();
+        let kept = again.0.join(format!("session{SCRIPT_SUFFIX}"));
+        let from = session.current().expect("a document").path().parent().expect("its folder").to_owned();
+        fs::write(&kept, script.relative_to(&from.join(kept.file_name().expect("a name"))).to_text())
+            .expect("the recording");
+        let mut editor = editor(again, None);
+        editor.run_script(&Script::read(&kept).expect("it reads")).unwrap_or_else(|error| panic!("{error}"));
+        editor
+    }
+
+    /// A refused command isn't recorded, so it can't leave the session on another document unsaid: an edit after it
+    /// would be of one document here and of another when played back.
+    #[test]
+    fn a_refused_command_leaves_a_recording_on_the_sessions_document() {
+        let (session, again) = (TestDir::new("refused_current"), TestDir::new("refused_current_again"));
+        for dir in [&session, &again] {
+            dir.write("slice.moves.ron", SLICE);
+            dir.write("a_day.ron", LOOKDEV_DAY);
+        }
+        let mut live = editor(&session, Some(&session.0.join("slice.moves.ron")));
+        live.run(Command::Open(session.0.join("a_day.ron"))).expect("a day");
+        live.record_to(session.0.join(format!("session{SCRIPT_SUFFIX}")));
+
+        // An entry the timeline hasn't got: the day is still what's edited and saved.
+        refused(&mut live, "SetInstant(entry: (mv: 0, track: Cues, index: 99), at: 3)");
+        assert_eq!(live.current().expect("a document").file_name(), "a_day.ron");
+        // A field the moves haven't got: the row that names it goes to them all the same, and the recording says so.
+        let gone =
+            Field { document: session.0.join("slice.moves.ron"), path: "moves[0].no_such_field".to_owned() };
+        live.run(Command::SelectField(gone)).expect_err("no such field");
+        assert_eq!(live.current().expect("a document").file_name(), "slice.moves.ron");
+        run(&mut live, &session, r#"SetProperty(path: "moves[0].startup", value: "6")"#);
+
+        let replay = replayed(&live, &again);
+        assert_eq!(replay.current().expect("a document").file_name(), "slice.moves.ron");
+        assert_same(&text_of(&replay), &text_of(&live), "the edit, on the same document");
     }
 
     #[test]

@@ -129,6 +129,7 @@ impl Editor {
             _ => command,
         };
         let troubles = self.troubles;
+        let was_current = self.current;
         // A drag frame is timed from its command, all of its work in it, to the pass that draws it, if it changed
         // anything (M6 T12): a move under the snap's step isn't a frame.
         let dragged =
@@ -208,6 +209,13 @@ impl Editor {
                 (command, ..) => command,
             };
             self.record(command);
+        } else if self.depth == 0
+            && self.current != was_current
+            && let Some(path) = self.current.and_then(|id| self.documents.path(id)).map(Path::to_owned)
+        {
+            // Refused, yet it went to a document (a problem's row whose field is gone): what's kept from here on is
+            // of that one.
+            self.record(Command::Open(path));
         }
         // Refused or not: a refused command can have landed a typed value first, or left a gesture's middle.
         if self.depth == 0 && !self.in_frame {

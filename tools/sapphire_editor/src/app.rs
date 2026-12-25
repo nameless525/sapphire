@@ -2238,10 +2238,10 @@ impl Editor {
             return None;
         }
         let id = self.moves?;
-        self.go_to(id);
         let file = self.moves_document_mut()?;
         match file.together(label, edit) {
             Ok(result) => {
+                self.go_to(id);
                 self.notice = None;
                 self.refresh();
                 Some(result)

@@ -73,11 +73,26 @@ impl PressLatch {
         shown
     }
 
-    /// Forgets every press waiting, and lets go of what's down until it's pressed again. The lock is a level,
-    /// which has no press to repeat, so it reads as it's held.
+    /// Forgets every press waiting. What a step has shown down and is down still, with no press since, isn't a
+    /// press, so it stays down; the rest reads let go until it's pressed again. The lock is a level, which has
+    /// no press to repeat, so it reads as it's held.
     pub fn forget(&mut self) {
+        let mut shown = Buttons::NONE;
+        for (index, (button, _)) in BUTTON_ACTIONS.iter().enumerate() {
+            let shown_since = self.shown.contains(*button) && self.waiting[index] == 0;
+            if self.held.contains(*button) && (shown_since || *button == Buttons::LOCK_ON) {
+                shown = shown | *button;
+            }
+        }
         self.waiting = [0; BUTTON_ACTIONS.len()];
-        self.shown = if self.held.contains(Buttons::LOCK_ON) { Buttons::LOCK_ON } else { Buttons::NONE };
+        self.shown = shown;
+    }
+
+    /// [`Self::forget`], and lets go of what's down but the lock, for steps that have shown nothing yet: a new
+    /// run's, to which a button that stayed down would be a press.
+    pub fn let_go(&mut self) {
+        self.shown = Buttons::NONE;
+        self.forget();
     }
 
     /// Presses counted so far.

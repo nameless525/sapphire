@@ -721,10 +721,15 @@ impl GameShow {
     }
 
     /// Whether this step of the run waits: for the flow, a cutscene, a trip or a conversation. One that does
-    /// forgets what's been pressed: that was at what holds it, not meant for the run it gives way to.
+    /// forgets what's been pressed: that was at what holds it, not meant for the run it gives way to. What's
+    /// held goes on through a cutscene or a trip, and not into another run, which would read it as a press.
     fn holds_step(&mut self) -> bool {
         let runs = self.game.as_ref().map_or(!self.on_title(), |game| game.flow().runs_steps());
-        let holds = !runs || self.shown.fight.holds_step();
+        if !runs {
+            self.controls.let_go();
+            return true;
+        }
+        let holds = self.shown.fight.holds_step();
         if holds {
             self.controls.forget_presses();
         }
@@ -2426,6 +2431,53 @@ mod tests {
         frame(&mut show, &mut clock);
         assert!(show.fight_open && !show.controls.is_paused(), "the wipe hasn't covered the fight");
         press(&mut show, &mut clock, Scancode::J);
+        assert!(show.holds_step());
+        assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::NONE);
+    }
+
+    /// A button held as something in the run takes the steps is held after it. As a restart takes them it isn't:
+    /// the run it stands would read it as a press. A conversation holds them here, before its panel is up to take
+    /// the input too, as a cutscene or a trip does.
+    #[test]
+    fn a_held_button_goes_on_through_a_held_step_but_not_into_another_run() {
+        use game_combat::dialogue::DialogueRunner;
+        use sapphire_dialogue::DialogueDocument;
+
+        let document = FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).unwrap();
+        let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
+        let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
+        let greeting = DialogueDocument::from_ron(
+            r#"(type:"sapphire::dialogue::DialogueDocument",version:2,
+            data:(start:"ask",nodes:[
+            (name:"ask",say:(speaker:"dialogue-guide-name",line:"dialogue-guide-ask"))
+            ]))"#,
+        );
+        let greeting = greeting.unwrap().cook(&registry, |_| Ok(())).unwrap();
+        let game = Game::new(FlowContent { document, registered }, GameSetup::default()).unwrap();
+        let mut show = undrawn().with_game(game);
+        let mut clock = 0;
+        frame(&mut show, &mut clock);
+        show.choose(FlowCommand::NewGame);
+        frame(&mut show, &mut clock);
+        show.handle_event(&key(clock + 1, Scancode::LEFT_SHIFT, true));
+        frame(&mut show, &mut clock);
+        assert!(!show.holds_step());
+        assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::DODGE);
+
+        let option = CombatOption::Fight { script: None, party: false };
+        let fight = &mut show.shown.fight;
+        fight.attach_combat(Some(Combat::new(&option).unwrap()));
+        fight.dialogue = DialogueRunner::new(vec![std::sync::Arc::new(greeting)]);
+        fight.dialogue.open(DialogueId::from_raw(0), fight.combat.as_mut().unwrap()).unwrap();
+        assert!(show.holds_step());
+        assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::DODGE, "still held");
+
+        // The player falls, and the flow's restart takes the steps, with nothing else let go.
+        show.shown.fight.dialogue = DialogueRunner::default();
+        assert!(!show.holds_step());
+        let game = show.game.as_mut().unwrap();
+        game.command(FlowCommand::Pause);
+        game.command(FlowCommand::ToTitle);
         assert!(show.holds_step());
         assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::NONE);
     }

@@ -10,7 +10,7 @@ use sapphire_gameplay::Buttons;
 use sapphire_input::{MouseButton, PadAxis, PadButton, RawInput};
 use sapphire_math::Pcg32;
 use sapphire_platform::Scancode;
-use support::{D, Edges, L, N, Rig, axis, control, key, mouse, pad};
+use support::{D, Edges, H, L, N, Rig, axis, control, key, mouse, pad};
 
 struct Frame {
     input: Vec<RawInput>,
@@ -220,8 +220,8 @@ fn a_trigger_lingering_at_its_threshold_is_one_press() {
     .unwrap();
 }
 
-/// A step a cutscene or a wipe holds reads nothing, and neither what was pressed meanwhile nor what's still
-/// down is a press of the step after. The lock is a level, so it stays as it's held.
+/// A step a cutscene or a trip holds reads nothing, and what was pressed meanwhile is no press of the step
+/// after, still down or not. What was held before it, and the lock, stay as they're held.
 #[test]
 fn presses_forgotten_with_a_held_step_never_arrive() {
     let mut rig = Rig::new();
@@ -231,13 +231,49 @@ fn presses_forgotten_with_a_held_step_never_arrive() {
     rig.frame(&[key(Scancode::W, true), key(Scancode::W, false)]);
     rig.controls.forget_presses();
     let first = rig.controls.next_actions(0.0);
-    assert_eq!((first.buttons, first.stick), (Buttons::LOCK_ON, sapphire_gameplay::Stick::CENTER));
+    assert_eq!((first.buttons, first.stick), (D | Buttons::LOCK_ON, sapphire_gameplay::Stick::CENTER));
     rig.frame(&[]);
-    assert_eq!(rig.steps(2), [Buttons::LOCK_ON; 2], "held since, so not pressed again");
+    assert_eq!(rig.steps(2), [D | Buttons::LOCK_ON; 2], "the heavy was pressed at what held the step");
 
     rig.frame(&[key(Scancode::K, false), key(Scancode::L, false)]);
     rig.frame(&[key(Scancode::K, true)]);
-    assert_eq!(rig.steps(2), [Buttons::HEAVY; 2], "pressed again, it counts");
+    assert_eq!(rig.steps(2), [D | H; 2], "pressed again, it counts");
+
+    // Let go and pressed again at what holds the steps, the dodge isn't the one they read.
+    rig.frame(&[key(Scancode::LEFT_SHIFT, false), key(Scancode::LEFT_SHIFT, true)]);
+    rig.controls.forget_presses();
+    assert_eq!(rig.steps(2), [H; 2]);
+    // And let go there, a button's let go.
+    rig.frame(&[key(Scancode::K, false)]);
+    rig.controls.forget_presses();
+    assert_eq!(rig.steps(1), [N]);
+}
+
+/// A press as play goes on is the first step's, and a stick held through is read at once.
+#[test]
+fn what_comes_once_the_steps_go_on_is_read() {
+    let mut rig = Rig::new();
+    rig.frame(&[key(Scancode::W, true)]);
+    rig.controls.forget_presses();
+    rig.frame(&[key(Scancode::J, true), key(Scancode::J, false)]);
+    let first = rig.next();
+    assert_eq!((first.buttons, first.stick), (L, sapphire_gameplay::Stick::new(0, 127)));
+    assert_eq!(rig.steps(1), [N]);
+}
+
+/// A new run has read nothing, so a button held over from the last one would be a press to it.
+#[test]
+fn a_button_held_into_another_run_reads_released() {
+    let mut rig = Rig::new();
+    rig.frame(&[key(Scancode::LEFT_SHIFT, true), key(Scancode::L, true), key(Scancode::W, true)]);
+    assert_eq!(rig.steps(1), [D | Buttons::LOCK_ON]);
+    rig.controls.let_go();
+    rig.frame(&[]);
+    let first = rig.next();
+    assert_eq!((first.buttons, first.stick), (Buttons::LOCK_ON, sapphire_gameplay::Stick::new(0, 127)));
+    rig.frame(&[key(Scancode::LEFT_SHIFT, false)]);
+    rig.frame(&[key(Scancode::LEFT_SHIFT, true)]);
+    assert_eq!(rig.steps(1), [D | Buttons::LOCK_ON]);
 }
 
 #[test]
@@ -321,11 +357,11 @@ fn a_rebound_button_presses_as_before() {
 
     // A key held through the rebinding isn't a press of the new binding.
     rig.frame(&[key(Scancode::K, true)]);
-    assert_eq!(rig.steps(1), [support::H]);
+    assert_eq!(rig.steps(1), [H]);
     rig.controls.input_mut().rebind("heavy.gamepad", sapphire_input::Source::Pad(PadButton::DpadUp)).unwrap();
     rig.frame(&[]);
     assert_eq!(rig.steps(1), [N], "every binding starts afresh, so what's held reads released");
     rig.frame(&[key(Scancode::K, false)]);
     rig.frame(&[key(Scancode::K, true)]);
-    assert_eq!(rig.steps(1), [support::H]);
+    assert_eq!(rig.steps(1), [H]);
 }

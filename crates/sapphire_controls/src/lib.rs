@@ -37,7 +37,8 @@
 //!
 //! - A tap that starts and ends inside a frame, or between steps, reads as held on exactly one step.
 //! - At two steps a frame, a press held through both is one edge, and a tap reads down, then up.
-//! - A frame with no step keeps what it saw for the next one.
+//! - A frame with no step keeps what it saw for the next one. A step that a cutscene, a trip or a restart
+//!   holds doesn't: the app says so by [`CombatControls::forget_presses`] or [`CombatControls::let_go`].
 //! - Two presses too quick for the steps each get their edge, one step apart from the last: up,
 //!   down, up. At most four wait per button ([`ControlsStats::presses_over_limit`]).
 //!

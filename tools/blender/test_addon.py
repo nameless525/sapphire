@@ -255,6 +255,14 @@ class PanelTest(AddonTest):
         self.assertEqual(mesh_data.outline_width(material), 3.5)
         self.assertEqual(sapphire.materials.extras(material)["rim"], {"width": 2})
 
+    def test_a_color_with_alpha_is_as_valid_as_the_importer_takes_it(self):
+        material = bpy.data.materials.new("Skin")
+        material["shade_color"] = [0.5, 0.25, 0.125, 1.0]
+        self.assertEqual(sapphire.materials.extras(material), {"shade_color": [0.5, 0.25, 0.125, 1.0]})
+        material["shade_color"] = [0.5, 0.25]
+        with self.assertRaises(sapphire.materials.ExtrasError):
+            sapphire.materials.extras(material)
+
     def test_hull_follows_world_normal_at_constant_world_width(self):
         mesh_data.set_outline_normals(self.obj)
         mesh_data.show_hull(self.obj, 0.002)

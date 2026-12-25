@@ -25,6 +25,7 @@ DEFAULTS = {
     "outline_color": (0.08, 0.06, 0.1),
     "character_shading": (0.0, 0.02, 0.35, 5.5),
 }
+COLORS = ("shade_color", "outline_color")
 CHARACTER_SHADING = ("Light split", "Softness", "Rim strength", "Outline width")
 RIM_FIELDS = {
     "width": 4.0,
@@ -86,6 +87,9 @@ def remove_extra(material, key):
 def read_extra(material, key):
     """Read one custom property, including ones edited outside the add-on."""
     value = material[key]
+    if key in COLORS and hasattr(value, "__len__") and len(value) == 4:
+        # The importer takes RGBA too, as Blender's own color properties are, and ignores the alpha.
+        return _numbers(key, value, 4)
     if key in DEFAULTS:
         return _numbers(key, value, len(DEFAULTS[key]))
     if key == "rim":

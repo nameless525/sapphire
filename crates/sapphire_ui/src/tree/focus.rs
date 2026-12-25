@@ -26,6 +26,10 @@ const FLICK_GONE: f32 = 0.05;
 /// How much a later sample of a drag's speed counts.
 const FLICK_SMOOTHING: f32 = 0.5;
 
+/// The least time a sample of a drag's speed is taken over, in seconds, however often the pointer reports: a 120 Hz
+/// screen's touches, and a 125 Hz mouse's moves, are a sample each.
+const FLICK_SAMPLE: f32 = 0.0079;
+
 /// A direction focus moves in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiStep {
@@ -149,6 +153,9 @@ pub(super) struct Hold {
     start: Vec2,
     last: Vec2,
     last_at: Timestamp,
+    /// Where and when the speed was last sampled.
+    sampled: Vec2,
+    sampled_at: Timestamp,
     /// Along the scroller, in points a second.
     velocity: f32,
     /// What it pressed.
@@ -158,6 +165,14 @@ pub(super) struct Hold {
     /// The inset it turns, how far that was turned when it started, and where across it started turning.
     inset: Option<(u32, f32, f32)>,
     dragging: bool,
+}
+
+impl Hold {
+    /// How fast it has moved since its speed was last sampled, a second.
+    fn speed_since_sample(&self) -> Vec2 {
+        let seconds = self.last_at.saturating_duration_since(self.sampled_at).as_secs_f32();
+        (self.last - self.sampled) / seconds.max(FLICK_SAMPLE)
+    }
 }
 
 impl UiTree {
@@ -369,6 +384,8 @@ impl UiTree {
             start: position,
             last: position,
             last_at: at,
+            sampled: position,
+            sampled_at: at,
             velocity: 0.0,
             node,
             scroller,
@@ -407,29 +424,42 @@ impl UiTree {
         if !hold.dragging && moved.abs() >= DRAG_SLOP {
             hold.dragging = true;
         }
-        let seconds = at.saturating_duration_since(hold.last_at).as_secs_f32();
         if hold.dragging {
             scroll.hold_at(hold.start_offset - moved / scale);
-            if seconds > 0.0 {
-                // Events batched by the OS can arrive only microseconds apart.
-                let velocity = -scroll.along(position - hold.last) / scale / seconds.max(1.0 / 120.0);
+        }
+        hold.last = position;
+        hold.last_at = at;
+        // Events can arrive only microseconds apart, batched by the OS: those too close share a sample.
+        if !hold.dragging || at.saturating_duration_since(hold.sampled_at).as_secs_f32() >= FLICK_SAMPLE {
+            if hold.dragging {
+                let velocity = -scroll.along(hold.speed_since_sample()) / scale;
                 // The first sample has nothing to smooth with.
                 let smoothing = if hold.velocity == 0.0 { 1.0 } else { FLICK_SMOOTHING };
                 hold.velocity += (velocity - hold.velocity) * smoothing;
             }
+            hold.sampled = position;
+            hold.sampled_at = at;
         }
-        hold.last = position;
-        hold.last_at = at;
     }
 
     fn release(&mut self, position: Vec2, at: Timestamp) {
         let Some(hold) = self.hold.take() else { return };
         if hold.dragging {
-            if let Some(scroller) = hold.scroller
-                && let Some(scroll) = &mut self.nodes[scroller as usize].scroll
-            {
-                let stopped = at.saturating_duration_since(hold.last_at).as_secs_f32() > FLICK_GONE;
-                scroll.fling(if stopped { 0.0 } else { hold.velocity }, at);
+            if let Some(scroller) = hold.scroller {
+                let node = &mut self.nodes[scroller as usize];
+                let scale = node.placed.scale;
+                if let Some(scroll) = &mut node.scroll {
+                    let stopped = at.saturating_duration_since(hold.last_at).as_secs_f32() > FLICK_GONE;
+                    let velocity = if stopped {
+                        0.0
+                    } else if hold.velocity == 0.0 && scale > f32::EPSILON {
+                        // Too short a flick for a sample.
+                        -scroll.along(hold.speed_since_sample()) / scale
+                    } else {
+                        hold.velocity
+                    };
+                    scroll.fling(velocity, at);
+                }
             }
             return;
         }

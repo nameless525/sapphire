@@ -661,3 +661,27 @@ fn a_scaled_list_follows_the_finger_and_a_burst_does_not_launch_it() {
     show.frame(3.);
     assert!((8.0..180.0).contains(&offset(&show)), "{}", offset(&show));
 }
+
+/// A mouse reports a thousand times a second and a screen a hundred: the same flick goes as far.
+#[test]
+fn a_flick_goes_as_far_however_often_the_pointer_reports() {
+    let flicked = |every: u32| {
+        let mut show = Show::new(LIST);
+        let start = show.center("row1");
+        let moved = |milliseconds: u32| start - Vec2::new(0.0, milliseconds as f32 * 0.5);
+        let time = |milliseconds: u32| 1.0 + milliseconds as f32 * 0.001;
+        let mut pointers = vec![mouse(UiPointerPhase::Down, start, 1.0)];
+        for ms in (every..=60).step_by(every as usize) {
+            pointers.push(mouse(UiPointerPhase::Move, moved(ms), time(ms)));
+        }
+        pointers.push(mouse(UiPointerPhase::Up, moved(60), time(61)));
+        show.pointers(1.061, &pointers);
+        show.frame(9.0);
+        offset(&show)
+    };
+    let slow = flicked(10);
+    for every in [1, 2, 4, 5] {
+        let fast = flicked(every);
+        assert!((fast - slow).abs() < 2.0, "{fast} every {every} ms, {slow} every 10");
+    }
+}

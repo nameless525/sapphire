@@ -41,6 +41,7 @@ use sapphire_physics::{
 };
 use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
+use sapphire_time::SimDuration;
 use sapphire_zone::terrain::ArchivedCookedTerrainField;
 use sapphire_zone::water::{ArchivedCookedWaterVolume, ArchivedWaterShape, WaterSurface};
 use sapphire_zone::{Zone, ZoneError};
@@ -947,9 +948,17 @@ pub(crate) fn place(world: &mut World, actor: ActorId, position: Vec3, yaw: f32,
         *placed = transform;
     }
     let profile = entry.get::<CharacterController>().and_then(CharacterController::profile);
+    // Preparing its jumps is how it was set up, not something it was doing, so that stays with it.
+    let stood = ControllerState {
+        jump_preparation: entry
+            .get::<CharacterController>()
+            .and_then(|standing| standing.state.jump_preparation)
+            .map(|_| SimDuration::ZERO),
+        ..ControllerState::default()
+    };
     if capsule == Capsule::Moved {
         if let Some(mut standing) = entry.get_mut::<CharacterController>() {
-            standing.state = ControllerState::default();
+            standing.state = stood;
             standing.drive = ControllerDrive::NONE;
         }
         // What moves it, whose capsule this is. One off the field has none to move, and gets one where it
@@ -977,10 +986,9 @@ pub(crate) fn place(world: &mut World, actor: ActorId, position: Vec3, yaw: f32,
         if let Some(mut standing) = world.get_mut::<CharacterController>(entity) {
             if on_field {
                 *standing = controller;
-            } else {
-                standing.state = ControllerState::default();
-                standing.drive = ControllerDrive::NONE;
             }
+            standing.state = stood;
+            standing.drive = ControllerDrive::NONE;
         }
     });
     true

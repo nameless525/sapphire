@@ -8959,7 +8959,8 @@ pub(crate) struct FrameBindings<'a> {
     pub shelter: &'a wgpu::TextureView,
     /// Deep snow's press as the cover's pipelines read it (M6 V8b, the [`trenches`](crate::trenches) module).
     pub snow_trenches: &'a wgpu::Buffer,
-    /// Whether an inset's view binds these (M6 V12): its receivers take no storm deck's shadow.
+    /// Whether an inset's view binds these (M6 V12): its receivers take no storm deck's shadow, nor the main view's
+    /// ambient occlusion.
     pub inset: bool,
     /// The traced reflections (M6 W10), which the world's wet surfaces read on a renderer that traces them: the
     /// transparent stand-in elsewhere.
@@ -9006,7 +9007,7 @@ pub(crate) fn create_frame_bind_groups(
         probe_cubes,
         probe_cells,
         probe_uniforms,
-    ] = ambient.frame_entries();
+    ] = ambient.frame_entries(inset);
     let entries = [
         wgpu::BindGroupEntry { binding: 0, resource: frame_uniforms.as_entire_binding() },
         wgpu::BindGroupEntry { binding: 1, resource: lights.light_buffer().as_entire_binding() },

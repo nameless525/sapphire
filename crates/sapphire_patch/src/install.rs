@@ -290,7 +290,8 @@ impl<S: Shipped> Installation<S> {
     /// patch of an unsigned package. A patch starts only if a key in `root_keys`, or one the shipped release
     /// names, signed it (`verify_strict`): one signed only by a key a later patch rotated to starts nothing until
     /// an app build trusts that key, so a release that rotates is signed by the old key and the new while builds
-    /// move ([`Manifest`]'s "Keys").
+    /// move ([`Manifest`]'s "Keys"). Neither a download over this install nor [`Self::install`] takes one that
+    /// would start nothing, so the patch the app runs on stays.
     ///
     /// This unversioned entry point is for tools inspecting any release. Apps
     /// should use [`Self::open_for_build`] to enforce the release's build floor.
@@ -451,6 +452,7 @@ impl<S: Shipped> Installation<S> {
         Installed::read(self.current().clone(), self.held_groups(), |pack, offset, len| {
             readers.read_at(self, &self.pack_location(pack), pack, offset, len)
         })
+        .map(|installed| installed.started_by(self.trusted()))
     }
 
     /// Installs the release a download staged in `staging`, at `now` (seconds since the Unix epoch) in app
@@ -485,6 +487,9 @@ impl<S: Shipped> Installation<S> {
             }
             Err(error) => return Err(InstallError::Refused(error)),
         };
+        // The current patch may name a key this build doesn't trust: a release only that key signed would start
+        // nothing, and its commit would lose the patch.
+        Manifest::verify(&signed, &self.trusted()).map_err(InstallError::Refused)?;
         if let Some(path) = self.current().unpatchable_change(&next) {
             return Err(InstallError::NotPatchable { version: next.version, path: path.to_owned() });
         }
@@ -817,8 +822,7 @@ impl<S: Shipped> Installation<S> {
             Err(source) => return Err(InstallError::Io { path, source }),
         };
         let shipped = &self.layout.shipped_release;
-        let trusted: Vec<PublicKey> = self.root_keys.iter().chain(&shipped.successor_keys).copied().collect();
-        let patch = Manifest::verify(&bytes, &trusted).map_err(|error| {
+        let patch = Manifest::verify(&bytes, &self.trusted()).map_err(|error| {
             InstallError::Refresh(format!("its manifest isn't one this build takes: {error}"))
         })?;
         if patch.version <= shipped.version {
@@ -862,6 +866,11 @@ impl<S: Shipped> Installation<S> {
             }
         }
         Ok(Some(Patch { manifest: patch, signed: bytes.into() }))
+    }
+
+    /// The keys a patch starts by: the build's, and those the shipped release names (see [`Self::open`]).
+    fn trusted(&self) -> Vec<PublicKey> {
+        self.root_keys.iter().chain(&self.layout.shipped_release.successor_keys).copied().collect()
     }
 
     /// Where any release keeps `pack` ([`Layout::pack_location`]).

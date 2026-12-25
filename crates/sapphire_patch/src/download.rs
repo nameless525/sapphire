@@ -403,7 +403,7 @@ impl<T: Transport> Patcher<T> {
 
         self.shared.set_phase(Phase::Checking);
         let (signed, ()) = self.fetch(MANIFEST_PATH, None, manifest::MAX_LEN, self.checking, |_| Some(()))?;
-        let accepted = current.accept_successor(&signed, request.now, request.app_build);
+        let accepted = installed.accept_successor(&signed, request.now, request.app_build);
         let (plan, group) = match (accepted, request.group.clone()) {
             // A group is fetched of the release the app runs on only: a newer one is the boot's to install, and a
             // process keeps the release it opened.

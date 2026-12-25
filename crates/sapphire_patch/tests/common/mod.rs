@@ -259,12 +259,25 @@ impl Content {
 
     /// Its manifest, signed by `signer`.
     pub fn signed(&self, version: u64, expires: u64, signer: u8) -> Vec<u8> {
-        let manifest = self.manifest(version, expires);
+        self.signed_naming(version, expires, &[signer], TRUSTED)
+    }
+
+    /// [`Self::signed`] by each of `signers`, naming `successor`'s key for the release after it.
+    pub fn signed_naming(&self, version: u64, expires: u64, signers: &[u8], successor: u8) -> Vec<u8> {
+        let mut manifest = self.manifest(version, expires);
+        manifest.successor_keys = vec![key(successor).verifying_key().to_bytes()];
         let body = manifest.body().expect("a valid manifest");
-        let key = key(signer);
-        let signature =
-            ManifestSignature { key: key.verifying_key().to_bytes(), signature: key.sign(&body).to_bytes() };
-        manifest.encode(&[signature]).expect("encodes")
+        let signatures: Vec<ManifestSignature> = signers
+            .iter()
+            .map(|&signer| {
+                let key = key(signer);
+                ManifestSignature {
+                    key: key.verifying_key().to_bytes(),
+                    signature: key.sign(&body).to_bytes(),
+                }
+            })
+            .collect();
+        manifest.encode(&signatures).expect("encodes")
     }
 
     /// A static host's files for it: `xtask release`'s layout, with `manifest` as the current release.

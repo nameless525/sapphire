@@ -1197,6 +1197,35 @@ fn an_install_refuses_what_it_cant_trust_or_finish() {
     assert!(fs::read(target).unwrap() == second.packs["audio"], "the damaged cue must be replaced");
 }
 
+/// A patch may name a key this build doesn't trust for its successor. One signed by that key alone would start
+/// nothing, so it neither downloads nor replaces the patch the app runs on; signed by the old key too, it does.
+#[test]
+fn a_release_only_a_rotated_key_signed_leaves_the_installed_patch() {
+    const ROTATED: u8 = UNTRUSTED;
+    let dir = TestDir::new("rotated_key");
+    let (first, second, third) = (first_release(), second_release(), third_release());
+    let app = App::new(&dir, &first);
+    let manifest = app.staging.join("release.smanifest");
+    stage(&app.staging, &first, &second, 2);
+    fs::write(&manifest, second.signed_naming(2, EXPIRES, &[TRUSTED], ROTATED)).unwrap();
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 1, to: 2 });
+
+    let alone = third.signed_naming(3, EXPIRES, &[ROTATED], ROTATED);
+    stage(&app.staging, &second, &third, 3);
+    fs::write(&manifest, &alone).unwrap();
+    let refused = app.install().unwrap_err();
+    assert_eq!(app.open().version(), 2, "the patch stays, after {refused}");
+    assert!(matches!(refused, InstallError::Refused(ManifestError::Untrusted)), "{refused}");
+    let host = Host::start(third.host(&alone));
+    let refused = app.download(&host, None, None).unwrap_err();
+    assert!(matches!(refused, DownloadError::Refused(ManifestError::Untrusted)), "{refused}");
+
+    stage(&app.staging, &second, &third, 3);
+    fs::write(&manifest, third.signed_naming(3, EXPIRES, &[TRUSTED, ROTATED], ROTATED)).unwrap();
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 2, to: 3 });
+    assert_eq!(app.open().version(), 3);
+}
+
 #[test]
 fn a_manifest_read_error_cannot_retire_the_installed_release() {
     let dir = TestDir::new("manifest_unreadable");

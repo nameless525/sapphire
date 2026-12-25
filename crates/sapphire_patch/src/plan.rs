@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::Range;
 
-use sapphire_assets::manifest::{Manifest, ReleasedFile, ReleasedPack};
+use sapphire_assets::manifest::{Manifest, ManifestError, PublicKey, ReleasedFile, ReleasedPack};
 use sapphire_assets::pack::{Block, HEADER_LEN, PackError, PackHeader, Toc};
 
 /// An install as a plan sees it: its manifest, the optional groups it holds (M6 U13b), and where each block of
@@ -16,6 +16,8 @@ pub struct Installed {
     held: Vec<String>,
     /// Each block's stored bytes by their hash: the first place they lie.
     blocks: HashMap<[u8; 32], InstalledBlock>,
+    /// The keys the app starts a patch by, if it says ([`Self::started_by`]).
+    trusted: Option<Vec<PublicKey>>,
 }
 
 /// Where an installed block's stored bytes lie.
@@ -82,11 +84,33 @@ impl Installed {
                     .or_insert_with(|| InstalledBlock { pack: pack.name.clone(), range: block.range() });
             }
         }
-        Ok(Self { manifest, held, blocks })
+        Ok(Self { manifest, held, blocks, trusted: None })
     }
 
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
+    }
+
+    /// Holds its successor to `trusted` too, the keys the app starts a patch by: a patch may name a key for its
+    /// successor that this app build doesn't trust yet.
+    #[must_use]
+    pub fn started_by(mut self, trusted: Vec<PublicKey>) -> Self {
+        self.trusted = Some(trusted);
+        self
+    }
+
+    /// Takes `next` as its release's successor ([`Manifest::accept_successor`]), if the app would start on it.
+    pub(crate) fn accept_successor(
+        &self,
+        next: &[u8],
+        now: u64,
+        app_build: u32,
+    ) -> Result<Manifest, ManifestError> {
+        let accepted = self.manifest.accept_successor(next, now, app_build)?;
+        if let Some(trusted) = &self.trusted {
+            Manifest::verify(next, trusted)?;
+        }
+        Ok(accepted)
     }
 
     /// Whether it holds the optional group `name`.

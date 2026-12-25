@@ -7,7 +7,7 @@
 //! `water::a_lake_mirrors_the_wall_standing_in_it`, the character's `layers::a_metal_mirrors_the_floor_under_it`.
 //! Run with `cargo test -p sapphire_render --test gpu ssr:: -- --ignored --test-threads=1`.
 
-use sapphire_assets::material::AlphaMode;
+use sapphire_assets::material::{AlphaMode, AnimeCharacterMaterial, CharacterRegion, Outline, Rim};
 use sapphire_render::ScreenReflections;
 
 use super::*;
@@ -107,7 +107,7 @@ fn a_ray_that_leaves_the_screen_reads_the_probe() {
 }
 
 /// [`walled`]'s flooded floor behind a pane of `polished` that hides [`UNDER_THE_WALL`], once it settles.
-fn paned(resolution: ScreenReflections, polished: &EnvironmentMaterial) -> Frame {
+fn paned(resolution: ScreenReflections, polished: &impl MaterialDocument) -> Frame {
     let mut harness = walled(resolution);
     let polished = upload_material(&mut harness.renderer, polished);
     let bytes = upright(0.0, 0.3, 0.9).to_cooked().expect("cook");
@@ -137,6 +137,30 @@ fn a_transparent_pane_leaves_the_puddles_trace_behind_it() {
             (pane - probe).abs().max_element() < 0.01,
             "the pane's own reflection: {pane} against {probe}"
         );
+    }
+}
+
+/// The same of a character's transparent metal: its reflection add keeps the sky's (black here), so the pane shows its
+/// own light alone, as where nothing traces.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_transparent_character_metal_leaves_the_puddles_trace_behind_it() {
+    let region = CharacterRegion { metallic: 1.0, roughness: 0.1, ..CharacterRegion::default() };
+    let polished = AnimeCharacterMaterial {
+        base_color: [0.3, 0.3, 0.3, 1.0],
+        alpha: AlphaMode::Blend,
+        regions: vec![region],
+        rim: Rim { strength: 0.0, ..Rim::default() },
+        outline: Outline { width: 0.0, ..Outline::default() },
+        ..AnimeCharacterMaterial::default()
+    };
+    let traced = paned(ScreenReflections::Half, &polished);
+    let probed = paned(ScreenReflections::Off, &polished);
+    assert!(traced.stats.screen_reflections.ran, "the puddle behind the pane asks");
+    for point in on_the_pane(traced.camera.position) {
+        let (pane, plain) = (traced.at(point), probed.at(point));
+        assert!(plain.max_element() < 0.9, "room for the wall's light: {plain}");
+        assert!((pane - plain).abs().max_element() < 0.01, "the pane's own light: {pane} against {plain}");
     }
 }
 

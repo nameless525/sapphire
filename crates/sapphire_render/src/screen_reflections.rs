@@ -42,9 +42,10 @@
 //!   box-corrected probe's or sky's reflection by its confidence and their own roughness, the read moved by their
 //!   shading normal's tilt from the mesh's (water's waves and ripples, the rain's rings, a wet film's normal map). A
 //!   miss, a ray that leaves the screen and a hit whose last place was off it are 0 and keep that fallback; a hit
-//!   fades out toward the screen's edges and the reach's end. The environment's transparent surfaces, which the
-//!   prepass leaves out, keep their probe's: the trace at their pixels is of the puddle behind them. The insets,
-//!   which draw other views through the same pipelines, bind a transparent stand-in.
+//!   fades out toward the screen's edges and the reach's end. Transparent surfaces of the
+//!   environment and the characters (but an eye's layers), which the prepass leaves out, keep that fallback too:
+//!   the trace at their pixels is of what's behind them. The insets, which draw other views through the same
+//!   pipelines, bind a transparent stand-in.
 //!
 //! # Tiers
 //!

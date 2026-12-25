@@ -4801,8 +4801,10 @@ fn build_surface(
             }
             constants.extend(target.character_switches.iter().copied());
             // The reflection add reads the traced reflections where the renderer traces them (M6 W10): only the
-            // variants with the layers' code, which holds it.
-            if target.screen_reflections && variant.layers {
+            // variants with the layers' code, which holds it. A transparent one isn't in the scene prepass, so the
+            // trace at its pixels is of what's behind it; an eye's layers lie on the eye that asked.
+            let behind = transparent && variant != SurfaceVariant::EYE_LAYERS;
+            if target.screen_reflections && variant.layers && !behind {
                 constants.push((crate::screen_reflections::override_constant::READ, 1.0));
             }
             "anime character"

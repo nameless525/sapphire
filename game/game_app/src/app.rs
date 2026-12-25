@@ -297,13 +297,7 @@ impl App for GameApp {
                         for event in platform.connected_gamepads() {
                             stage.show.handle_event(&event);
                         }
-                        // A boot that installed a release stood on it: so does every boot after.
-                        if let Some(running) = &boot.report().updated
-                            && let Some(patches) = &mut self.patches
-                            && let Err(error) = patches.reopen(running)
-                        {
-                            tracing::warn!(target: LOG_TARGET, %error, "deferring release confirmation and optional packs");
-                        }
+                        follow_release(self.patches.as_mut(), boot);
                         *game = Game::Stood(stage);
                     }
                     Ok(None) => {}
@@ -675,6 +669,8 @@ impl GameApp {
                 Game::Booting(boot) => {
                     // Lost building its renderer, the next boot builds the tier below (M4 H9).
                     self.ceiling = boot.ceiling_after_loss();
+                    // The release it installed is on disk, and no later boot looks for an update.
+                    follow_release(self.patches.as_mut(), boot);
                     tracing::warn!(
                         target: LOG_TARGET,
                         step = boot.step().name(),
@@ -901,6 +897,17 @@ enum Failure {
 struct Failed {
     error: AppInitError,
     reason: Failure,
+}
+
+/// A boot that installed a release stands on it, and so does every boot after, even if this one's device was
+/// lost before it stood the game.
+fn follow_release(patches: Option<&mut Patches>, boot: &Boot) {
+    if let Some(running) = &boot.report().updated
+        && let Some(patches) = patches
+        && let Err(error) = patches.reopen(running)
+    {
+        tracing::warn!(target: LOG_TARGET, %error, "deferring release confirmation and optional packs");
+    }
 }
 
 /// The device with the release the game stands on: `patches`', else what the app shipped.

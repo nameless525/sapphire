@@ -228,6 +228,43 @@ fn marks_offer_a_quoted_command_only_for_a_readable_run_and_tick() {
     assert!(!report.to_text().contains("--at-tick"));
 }
 
+/// A session's document comes off a tester's device: the files its runs name are read and written in the
+/// session's directory alone.
+#[test]
+fn a_run_that_names_a_file_outside_its_session_is_refused() {
+    let scratch = Scratch::new("outside");
+    let dir = session_of(&scratch, "dodge-counter", &[]);
+    let kept = sapphire_playtest::Kept::read(&dir).unwrap();
+    let run = &kept.document.runs[0];
+    let (file, journal) = (run.file.clone(), run.journal.clone().unwrap());
+    let outside = scratch.0.join("duel-1.sreplay");
+    fs::write(&outside, "someone's").unwrap();
+    fs::copy(dir.join(&journal), scratch.0.join("duel-1.journal")).unwrap();
+    fs::create_dir(dir.join("runs/1/checksums.x")).unwrap();
+    let absolute = |name: &str| scratch.0.join(name).to_str().unwrap().replace('\\', "/");
+    for (file, journal, architecture) in [
+        ("../../duel-1.sreplay", journal.as_str(), ARCHITECTURE),
+        (&absolute("duel-1.sreplay"), &journal, ARCHITECTURE),
+        ("", &journal, ARCHITECTURE),
+        (&file, "runs/../../../duel-1.journal", ARCHITECTURE),
+        (&file, &absolute("duel-1.journal"), ARCHITECTURE),
+        (&file, &journal, "x/../../../../../checksums"),
+    ] {
+        let mut document = kept.document.clone();
+        document.runs[0].file = file.to_owned();
+        document.runs[0].journal = Some(journal.to_owned());
+        document.device.architecture = architecture.to_owned();
+        fs::write(dir.join(DOCUMENT_FILE), sapphire_serialize::to_ron(&document).unwrap()).unwrap();
+        let read = sapphire_playtest::Kept::read(&dir).unwrap();
+        let settled = read.settle(&dir);
+        assert!(fs::read(&outside).unwrap() == b"someone's", "{file:?} was written");
+        assert!(!scratch.0.join("checksums.txt").exists(), "{architecture:?} was written");
+        settled.unwrap();
+        let error = read.runs[0].as_ref().expect_err(&format!("{file:?} from {journal:?} was read"));
+        assert!(error.contains("isn't a path inside the session"), "{error}");
+    }
+}
+
 #[test]
 fn old_reports_retain_the_minimum_without_inventing_a_peak() {
     let scratch = Scratch::new("old-forecast");

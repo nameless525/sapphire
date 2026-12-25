@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use sapphire_gameplay::replay::{ChecksumFile, Replay, checksums_file_name};
 
@@ -148,6 +148,14 @@ fn stem(file: &str) -> &str {
 
 /// One run's file and checksums, from its journal or, before version 2, the files themselves.
 fn read_run(dir: &Path, run: &KeptRun, architecture: &str) -> Result<RunFiles, String> {
+    // The document came off a device: what it names is read, and written by `settle`, in the session alone.
+    let beside = checksums_file_name(architecture);
+    for path in [&run.file, &beside].into_iter().chain(&run.journal) {
+        let inside = Path::new(path).components().all(|part| matches!(part, Component::Normal(_)));
+        if path.is_empty() || !inside {
+            return Err(format!("{path:?} isn't a path inside the session"));
+        }
+    }
     let name = stem(&run.file);
     let (replay, checksums) = match &run.journal {
         Some(path) => {

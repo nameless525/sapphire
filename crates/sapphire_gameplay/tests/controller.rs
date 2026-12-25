@@ -971,30 +971,75 @@ fn a_hole_narrower_than_the_capsule_can_be_jumped_out_of() {
     }
 }
 
+/// A face `lean` degrees off upright, `away` from the middle of a pit at the origin's height, on its side at
+/// `yaw` degrees.
+fn pit_face(id: u32, yaw: f32, lean: f32, away: f32) -> StaticCollider {
+    let turn = det::quat_from_rotation_y(yaw.to_radians());
+    let rotation = turn * det::quat_from_axis_angle(Vec3::Z, -lean.to_radians());
+    let half_extents = Vec3::new(2.0, 20.0, 8.0);
+    StaticCollider {
+        id: ColliderId(id),
+        shape: StaticShape::Convex(Shape::Box { half_extents }),
+        pose: Pose::new(turn * Vec3::X * away + rotation * Vec3::X * half_extents.x, rotation),
+        memberships: Group::World.mask(),
+    }
+}
+
+/// The stick held each of eight ways, then let go.
+fn eight_ways_and_none() -> impl Iterator<Item = Vec2> {
+    (0..8).map(|eighth| det::vec2_from_angle(std::f32::consts::FRAC_PI_4 * eighth as f32)).chain([Vec2::ZERO])
+}
+
 /// A pit of four faces, each 30° off upright and one of them turned a little: what it slides along leaves
 /// it speed that takes it nowhere. At rest there it's wedged all the same, and a press jumps.
 #[test]
 fn a_pit_of_steep_faces_can_be_jumped_in() {
-    let face = |id: u32, yaw: f32| {
-        let turn = det::quat_from_rotation_y(yaw.to_radians());
-        let rotation = turn * det::quat_from_axis_angle(Vec3::Z, -30.0_f32.to_radians());
-        let half_extents = Vec3::new(2.0, 20.0, 8.0);
-        StaticCollider {
-            id: ColliderId(id),
-            shape: StaticShape::Convex(Shape::Box { half_extents }),
-            pose: Pose::new(turn * Vec3::X * 0.3 + rotation * Vec3::X * half_extents.x, rotation),
-            memberships: Group::World.mask(),
-        }
-    };
-    let pit = vec![face(1, 0.0), face(2, 100.0), face(3, 180.0), face(4, 270.0)];
-    for eighth in 0..=8 {
-        let turn = std::f32::consts::FRAC_PI_4 * eighth as f32;
-        let stick = if eighth == 8 { Vec2::ZERO } else { det::vec2_from_angle(turn) };
+    let pit = [0.0, 100.0, 180.0, 270.0];
+    let pit: Vec<_> = (1..).zip(pit).map(|(id, yaw)| pit_face(id, yaw, 30.0, 0.3)).collect();
+    for stick in eight_ways_and_none() {
         let mut rig = Rig::new(pit.clone(), Vec3::new(0.0, 2.5, 0.0));
         rig.sticks(stick, 240);
         assert_eq!(rig.mode(), GroundMode::Sliding, "stick {stick}: at {}", rig.feet());
         rig.jump(stick);
         assert!(rig.state.events.jumped, "stick {stick}: {} at {}", rig.state.velocity, rig.feet());
+    }
+}
+
+/// A pit with one face less steep than the rest, the one under its middle. Sliding down that one, it rests in
+/// the crease of two others, a little short of where all three would hold it, with speed that takes it nowhere.
+/// Once the stick is let go that's rest too, and a press jumps.
+#[test]
+fn a_slide_that_gets_nowhere_can_jump_once_the_stick_is_let_go() {
+    let pit = [(0.0, 37.0), (100.0, 25.0), (180.0, 25.0), (270.0, 25.0)];
+    let pit: Vec<_> = (1..).zip(pit).map(|(id, (yaw, lean))| pit_face(id, yaw, lean, 0.1)).collect();
+    for stick in eight_ways_and_none() {
+        let mut rig = Rig::new(pit.clone(), Vec3::new(0.0, 2.5, 0.0));
+        rig.sticks(stick, 240);
+        rig.sticks(Vec2::ZERO, 60);
+        assert_eq!(rig.mode(), GroundMode::Sliding, "stick {stick}: at {}", rig.feet());
+        rig.jump(Vec2::ZERO);
+        assert!(rig.state.events.jumped, "stick {stick}: {} at {}", rig.state.velocity, rig.feet());
+    }
+}
+
+/// The stick can hold a slide still in a crease it would slide down, and it takes a tick or more to get going
+/// once that's let go. A press then doesn't jump, or tapping the stick would climb the crease.
+#[test]
+fn a_tapped_stick_doesnt_climb_a_crease() {
+    let crease = vec![pit_face(1, 0.0, 15.0, 0.1), pit_face(2, 190.0, 15.0, 0.1)];
+    let mut rig = Rig::new(crease, Vec3::new(0.0, 1.5, 0.0));
+    rig.sticks(Vec2::ZERO, 90);
+    let start = rig.feet();
+    for tap in 0..80 {
+        rig.sticks(det::vec2_from_angle(150.0_f32.to_radians()), 3);
+        rig.stick(Vec2::ZERO);
+        rig.jump(Vec2::ZERO);
+        assert!(
+            rig.feet().y < start.y + 0.1,
+            "tap {tap}: {:?} at {}, {start} before",
+            rig.mode(),
+            rig.feet()
+        );
     }
 }
 

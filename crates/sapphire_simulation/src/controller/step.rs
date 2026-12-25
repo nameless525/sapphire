@@ -34,6 +34,10 @@ const STEP_MARGIN: f32 = 0.02;
 const STEP_PERCH: f32 = 0.04;
 /// A slide slower than this can jump: it's wedged, and would otherwise never get out, in m/s.
 const WEDGED_SPEED: f32 = 0.1;
+/// A tick that gets along slower than this, whatever speed it has, gets nowhere, in m/s.
+const STILL_SPEED: f32 = 0.006;
+/// A slide that gains less than this share of what gravity would give it isn't speeding up.
+const STILL_SHARE: f32 = 0.01;
 /// Upward speed under this is what's left of a landing's rounding, not a rise, in m/s.
 const RISING: f32 = 0.01;
 /// Dividing by a surface's upward part stops meaning anything below this.
@@ -168,7 +172,7 @@ pub(super) fn step_counting(
 
     let request = input.jump || waited;
     let jump = release_jump(state, request, just_landed, drive, want, delta);
-    if jump && drive.gravity && can_jump(state, profile) {
+    if jump && drive.gravity && (can_jump(state, profile) || tick.rests(state, &drive, want, dt)?) {
         state.velocity.y = profile.authored().jump_speed;
         state.mode = GroundMode::Airborne;
         state.coyote = SimDuration::ZERO;
@@ -832,6 +836,33 @@ impl Tick<'_> {
         let met = self.slide(&mut falling, Vec3::NEG_Y * self.profile.authored().skin, false)?;
         self.place(center)?;
         Ok(met.way_down().is_none())
+    }
+
+    /// Whether a slide that has speed is at rest all the same: with the stick let go, a tick from here takes
+    /// it nowhere and adds nothing to its speed, so it would lie there for good. In a pit, sliding down the
+    /// face under its middle can press it into the crease of two others, short of where all three would hold
+    /// it. Only a press asks, and nothing is moved. While a stick is held this is never rest, since a stick
+    /// can hold it still on faces it would slide down, and jumping from there would climb them.
+    fn rests(
+        &mut self,
+        state: &ControllerState,
+        drive: &ControllerDrive,
+        want: Vec3,
+        dt: f32,
+    ) -> Result<bool, WorldError> {
+        let let_go = drive.locomotion && want == Vec3::ZERO && drive.root_motion == Vec3::ZERO;
+        if self.legacy || !let_go || state.mode != GroundMode::Sliding {
+            return Ok(false);
+        }
+        let start = self.center;
+        let mut next = *state;
+        slide_velocity(&mut next, self.profile, want, drive.gravity, dt, self.legacy);
+        let motion = (state.velocity + next.velocity) * (0.5 * dt);
+        self.slide(&mut next, motion, false)?;
+        let moved = self.center.distance(start);
+        self.place(start)?;
+        let gained = next.velocity.distance(state.velocity);
+        Ok(moved <= STILL_SPEED * dt && gained <= STILL_SHARE * self.profile.authored().gravity * dt)
     }
 
     /// Moves the feet by `drop` onto the ground. Down has been cast, so it's clear. Up happens when a

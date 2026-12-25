@@ -608,6 +608,8 @@ struct RoomLook {
     tree_alone: bool,
     /// Its grass kind's mesh doesn't read.
     bad_grass: bool,
+    /// Its grass kind's mesh is in no pack.
+    lost_grass: bool,
     /// With its plants, its far trees ([`SyntheticZone::room_far_trees`], M6 W16c).
     far_trees: bool,
     /// Its far trees named but in no pack (a stale or partial cook): a trip to it warns and arrives.
@@ -870,6 +872,9 @@ impl RoomLook {
                 let id = SyntheticZone::room_foliage_mesh(room, 1);
                 *plants.iter_mut().find(|asset| asset.id == id).expect("the room's grass") =
                     PackAsset::encode(id, AssetKind::Mesh, Codec::None, &[0; 64], Vec::new(), 0).unwrap();
+            }
+            if self.lost_grass {
+                plants.retain(|asset| asset.id != SyntheticZone::room_foliage_mesh(room, 1));
             }
             assets.extend(plants);
             // Its plants' meshes' key, listed as a cook lists every mesh's in its pack.
@@ -4474,7 +4479,7 @@ fn a_zones_far_trees_stand_in_for_each_cell_it_doesnt_hold_every_frame() {
 
 /// A recook of a zone's foliage as the game runs sets its kinds again: a scatter set names a kind by its place in the
 /// foliage it was cooked with, and the streamer places a recooked set at once. Here a kind goes, then comes back; and
-/// goes, comes with a mesh that doesn't read, and stands once a later pack mends the mesh alone.
+/// goes, comes with a mesh that doesn't read or that no pack holds, and stands once a later pack mends the mesh alone.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_recooked_zones_plants_draw_their_new_kinds() {
@@ -4487,9 +4492,21 @@ fn a_recooked_zones_plants_draw_their_new_kinds() {
     walk.frame();
     let first = walk.renderer.stats().foliage_field;
     assert!(first.kinds == 2 && first.plants > 0, "{first:?}");
-    let cooks = [(true, false, 1), (false, false, 2), (true, false, 1), (false, true, 0), (false, false, 2)];
-    for (tree_alone, bad_grass, kinds) in cooks {
-        let recooked = dressed_room(SMALL, 0, 1, &RoomLook { tree_alone, bad_grass, ..look.clone() });
+    let tree_alone = RoomLook { tree_alone: true, ..look.clone() };
+    let bad_grass = RoomLook { bad_grass: true, ..look.clone() };
+    let lost_grass = RoomLook { lost_grass: true, ..look.clone() };
+    let cooks = [
+        (&tree_alone, 1),
+        (&look, 2),
+        (&tree_alone, 1),
+        (&bad_grass, 0),
+        (&look, 2),
+        (&tree_alone, 1),
+        (&lost_grass, 0),
+        (&look, 2),
+    ];
+    for (look, kinds) in cooks {
+        let recooked = dressed_room(SMALL, 0, 1, look);
         source.insert(&room_pack(0), recooked);
         walk.content.remount(&room_pack(0)).expect("the new pack");
         let mut frames = 0;
@@ -4497,18 +4514,18 @@ fn a_recooked_zones_plants_draw_their_new_kinds() {
             walk.frame();
             let field = walk.renderer.stats().foliage_field;
             // Nothing says the mesh failed but its kinds staying away.
-            if bad_grass && frames == 200 {
+            if kinds == 0 && frames == 200 {
                 assert_eq!((field.kinds, field.plants), (0, 0), "{field:?}");
                 break;
             }
-            if !bad_grass && field.kinds == kinds && field.plants == first.plants {
+            if kinds > 0 && field.kinds == kinds && field.plants == first.plants {
                 break;
             }
             frames += 1;
             assert!(frames < 2_000, "the recooked foliage's {kinds} kinds never came: {field:?}");
             std::thread::sleep(Duration::from_micros(200));
         }
-        if !bad_grass {
+        if kinds > 0 {
             walk.field_follows_its_cells(frames);
         }
     }
@@ -4671,6 +4688,34 @@ fn a_trip_arrives_in_a_zone_whose_far_trees_are_in_no_pack() {
     walk.frame();
     let field = walk.renderer.stats().foliage_field;
     assert!(field.plants > 0 && field.far_trees == 0, "room 1's own plants, no far trees: {field:?}");
+}
+
+/// A zone's far trees in no mounted pack come once a later pack holds them, the zone itself as it was.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_zones_far_trees_in_no_pack_come_with_a_later_one() {
+    let look = |far_trees_unpacked| RoomLook {
+        foliage: true,
+        far_trees: true,
+        far_trees_unpacked,
+        ..RoomLook::default()
+    };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &[look(true)], no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    walk.trip(0, small_settings());
+    walk.settle();
+    walk.frame();
+    assert_eq!(walk.content.zone_field_stats().far_trees, 0, "no pack holds them");
+    source.insert(&room_pack(0), dressed_room(SMALL, 0, 1, &look(false)));
+    walk.content.remount(&room_pack(0)).expect("a new cook");
+    let mut frames = 0;
+    while walk.content.zone_field_stats().far_trees == 0 {
+        walk.frame();
+        frames += 1;
+        assert!(frames < 2_000, "the far trees never came: {:?}", walk.content.zone_field_stats());
+        std::thread::sleep(Duration::from_micros(200));
+    }
 }
 
 /// A new renderer (a device lost, or the sandbox's new tier: M6 W16) takes the zone's foliage, its kinds' meshes

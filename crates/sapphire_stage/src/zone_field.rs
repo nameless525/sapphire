@@ -62,6 +62,8 @@ pub(crate) struct ZoneField {
     foliage: Option<Handle<Foliage>>,
     /// Its kinds were left out as one of their meshes failed to load.
     meshes_failed: bool,
+    /// [`AssetServer::pack_changes`] when no pack held one of them, so they're asked for again once a pack changes.
+    meshes_absent: Option<u64>,
     /// The generation of it its kinds are taken from, from the first update that holds it ([`Self::follow_foliage`]).
     foliage_version: Option<u32>,
     /// Its kinds' meshes, in its kinds' order, once asked for.
@@ -109,6 +111,8 @@ pub(crate) struct ZoneField {
     far_zone: Option<(AssetId, Option<AssetId>)>,
     far: Option<Handle<ScatterSet>>,
     far_placed: Option<(u32, bool)>,
+    /// [`AssetServer::pack_changes`] when no pack held them, so a later pack's are asked for.
+    far_absent: Option<u64>,
     /// The far trees a trip brought with the zone it arrived in ([`Self::take`]), taken as its own at the next follow
     /// rather than asked for then, so they go in the cells with its kinds.
     far_coming: Option<Handle<ScatterSet>>,
@@ -142,7 +146,7 @@ impl ZoneField {
         far: Option<Handle<ScatterSet>>,
     ) {
         let last = std::mem::replace(&mut self.foliage, foliage);
-        (self.foliage_version, self.meshes_failed) = (None, false);
+        (self.foliage_version, self.meshes_failed, self.meshes_absent) = (None, false, None);
         let meshes = std::mem::replace(&mut self.meshes, meshes);
         self.atlases_asked = atlases.is_some();
         self.atlases = atlases.unwrap_or_default();
@@ -152,6 +156,7 @@ impl ZoneField {
         self.cells.clear();
         self.grass.clear();
         (self.far_zone, self.far, self.far_placed, self.far_coming) = (None, None, None, far);
+        self.far_absent = None;
         self.kinds_wanted = true;
         self.kinds_set = false;
         self.atlas_levels.clear();
@@ -263,11 +268,12 @@ impl ZoneField {
         let cell_size = read.presentation.cell_size.to_native();
         let wanted = read.presentation.far_trees.as_ref().copied();
         let selection = (zone.id(), wanted);
-        if self.far_zone != Some(selection) {
+        let packs = server.pack_changes();
+        if self.far_zone != Some(selection) || self.far_absent.is_some_and(|at| at != packs) {
             if self.far.is_some() {
                 self.cells.clear_far();
             }
-            self.far_placed = None;
+            (self.far_placed, self.far_absent) = (None, None);
             self.far_zone = Some(selection);
             let brought = self.far_coming.take().filter(|far| Some(far.id()) == wanted);
             self.far = brought.or_else(|| {
@@ -275,6 +281,7 @@ impl ZoneField {
                     Ok(handle) => Some(handle),
                     Err(error) => {
                         tracing::warn!(target: LOG_TARGET, %error, "a zone's far trees can't be asked for");
+                        self.far_absent = Some(packs);
                         None
                     }
                 })
@@ -401,7 +408,9 @@ impl ZoneField {
         // One of its meshes failed, and has loaded since: a later pack mended it, the foliage the same.
         let mended = self.meshes_failed
             && !self.meshes.iter().any(|mesh| matches!(server.state(mesh), LoadState::Failed(_)));
-        if !later && !mended {
+        // One was in no pack, and a pack has changed since.
+        let found = self.meshes_absent.is_some_and(|at| at != server.pack_changes());
+        if !later && !mended && !found {
             return;
         }
         let meshes = std::mem::take(&mut self.meshes);
@@ -409,7 +418,8 @@ impl ZoneField {
             self.leaving = Some((foliage.clone(), meshes));
         }
         (self.atlases_asked, self.atlas_levels_asked) = (false, false);
-        (self.kinds_wanted, self.kinds_set, self.meshes_failed) = (true, false, false);
+        (self.kinds_wanted, self.kinds_set) = (true, false);
+        (self.meshes_failed, self.meshes_absent) = (false, None);
         self.cells.clear_grass();
         self.grass.foliage_reloaded();
     }
@@ -438,13 +448,11 @@ impl ZoneField {
             if self.foliage.as_ref().is_some_and(|foliage| server.state(foliage) == LoadState::Loading) {
                 return;
             }
-            let meshes = match self.ask_meshes(server, LoadPriority::High) {
-                Ok(meshes) => meshes,
-                Err(error) => {
-                    tracing::warn!(target: LOG_TARGET, %error, "a zone's foliage meshes can't be asked for");
-                    &[]
-                }
-            };
+            if let Some(error) = self.ask_meshes(server, LoadPriority::High).err() {
+                tracing::warn!(target: LOG_TARGET, %error, "a zone's foliage meshes can't be asked for");
+                self.meshes_absent = Some(server.pack_changes());
+            }
+            let meshes = &self.meshes;
             let failed = meshes.iter().any(|handle| matches!(server.state(handle), LoadState::Failed(_)));
             if !failed && meshes.iter().any(|handle| mesh(handle.id()).is_none()) {
                 // The last zone's plants go meanwhile, and with them what held its kinds' meshes.

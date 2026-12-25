@@ -188,7 +188,7 @@ pub(super) fn step_counting(
     let mut before = state.velocity;
     match state.mode {
         GroundMode::Grounded => ground_velocity(state, profile, want, drive.locomotion, dt),
-        GroundMode::Sliding => slide_velocity(state, profile, want, drive.gravity, dt),
+        GroundMode::Sliding => slide_velocity(state, profile, want, drive.gravity, dt, tick.legacy),
         GroundMode::Airborne if gliding => glide::steer(state, &mut transform.yaw, profile, want, dt),
         GroundMode::Airborne => air_velocity(state, profile, want, drive.gravity, dt),
     }
@@ -493,6 +493,7 @@ fn slide_velocity(
     want: Vec3,
     gravity: bool,
     dt: f32,
+    legacy: bool,
 ) {
     let p = profile.authored();
     let normal = state.ground_normal;
@@ -500,7 +501,8 @@ fn slide_velocity(
     if gravity {
         velocity.y -= p.gravity * dt;
     }
-    if want != Vec3::ZERO && profile.walkable(normal) {
+    let walks = want != Vec3::ZERO && profile.walkable(normal);
+    if walks {
         let planar = move_towards(flat(velocity), want, p.acceleration * dt);
         velocity = Vec3::new(planar.x, velocity.y, planar.z);
     } else if let Some(downhill) = horizontal(normal) {
@@ -510,6 +512,11 @@ fn slide_velocity(
         velocity += across * (next - now);
     }
     velocity -= normal * velocity.dot(normal).min(0.0);
+    // A run onto a face too steep to stand on goes into it, and turned along it would throw the runner up
+    // it, as it still does in recordings on the old timing.
+    if !walks && !legacy {
+        velocity = no_lift(velocity, state.velocity, RISING);
+    }
     state.velocity = velocity.clamp_length_max(p.max_slide_speed);
 }
 
@@ -1027,6 +1034,21 @@ mod tests {
         let (sin, cos) = det::sin_cos(30.0_f32.to_radians());
         let on_slope = along_ground(Vec3::X, 1.0, Vec3::new(-sin, cos, 0.0));
         assert!((on_slope - Vec3::new(cos, sin, 0.0)).length() < 1e-6, "{on_slope}");
+    }
+
+    /// A run at 6 m/s that has just reached a face of 60 degrees, straight into it.
+    #[test]
+    fn a_run_onto_a_steep_face_isnt_thrown_up_it() {
+        let profile = ResolvedProfile::new(&super::super::ControllerProfile::default()).unwrap();
+        let (sin, cos) = det::sin_cos(60.0_f32.to_radians());
+        let mut state = ControllerState {
+            mode: GroundMode::Sliding,
+            velocity: Vec3::X * 6.0,
+            ground_normal: Vec3::new(-sin, cos, 0.0),
+            ..ControllerState::default()
+        };
+        slide_velocity(&mut state, &profile, Vec3::X * 6.0, true, 1.0 / 60.0, false);
+        assert!(state.velocity.y <= RISING, "{}", state.velocity);
     }
 
     #[test]

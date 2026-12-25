@@ -525,6 +525,29 @@ impl Subscriptions {
     }
 }
 
+/// The push that closed the connection. It gets one more try on the next connection, then waits for
+/// another save, so an edit that takes the app down doesn't take it down again at every restart.
+#[derive(Default)]
+struct Retry(Option<Item>);
+
+impl Retry {
+    /// Forgets a push the new session doesn't take. `reconcile` drops a shader batch to build it again,
+    /// so `shaders` says whether one is still to come.
+    fn keep(&mut self, items: &VecDeque<Item>, shaders: bool) {
+        self.0.take_if(|item| match item {
+            Item::Shaders(_) => !shaders,
+            _ => !items.contains(item),
+        });
+    }
+
+    /// Whether `item` is that push, whose one more try this is.
+    fn is(&mut self, item: &Item) -> bool {
+        self.0
+            .take_if(|tried| matches!((&*tried, item), (Item::Shaders(_), Item::Shaders(_))) || tried == item)
+            .is_some()
+    }
+}
+
 /// `watch`: pushes what changes, `extra` documents among it, reconnecting when the device goes
 /// away.
 fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> anyhow::Result<()> {
@@ -547,7 +570,7 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
     let mut moves = PackMoves::default();
     let mut items = VecDeque::new();
     let mut since = sapphire_time::calendar_seconds();
-    let mut retry = None;
+    let mut retry = Retry::default();
     let mut shader_retry: Option<Stopwatch> = None;
     loop {
         let mut shaders_changed =
@@ -566,9 +589,7 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
             let next = Subscriptions::install(&mut watcher, content, &extra, &status)?;
             items.extend(moves.drain());
             shaders_changed |= next.reconcile(&active, &mut items, since)?;
-            if items.front() != retry.as_ref() {
-                retry = None;
-            }
+            retry.keep(&items, shaders_changed && !next.shader_files.is_empty());
             watcher.retain(|id| {
                 id == shaders
                     || next.packs.as_ref().is_some_and(|(watch, _)| *watch == id)
@@ -615,7 +636,7 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
             shader_retry = queue_shaders(&shader_dir, &active.shader_files, &mut items);
         }
         while let Some(item) = items.pop_front() {
-            let retried = retry.take().as_ref() == Some(&item);
+            let retried = retry.is(&item);
             if let Err(error) = item.push(&mut client, &mut moves, &mut items) {
                 eprintln!("error: {error:#}");
                 if matches!(item, Item::Shaders(_)) && error.is::<std::io::Error>() {
@@ -624,7 +645,7 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
                 if client.is_closed() {
                     // The next pass checks the whole queue against the new session before retrying.
                     if !retried {
-                        retry = Some(item.clone());
+                        retry = Retry(Some(item.clone()));
                         items.push_front(item);
                     }
                     break;
@@ -930,6 +951,33 @@ mod tests {
         assert!(queue_shaders(&dir, &accepted, &mut items).is_none());
         assert_eq!(items, [doc, Item::Shaders(vec![dir.join("a.wgsl"), dir.join("b.wgsl")])]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A shader batch is built again for each session, behind what already waited, with whatever files
+    /// the folder holds by then. It's still the push that closed the connection.
+    #[test]
+    fn a_push_that_closes_the_connection_twice_is_not_tried_a_third_time() {
+        let shaders = |names: &[&str]| Item::Shaders(names.iter().map(PathBuf::from).collect());
+        let doc = Item::Document("move.ron".into());
+        let mut retry = Retry(Some(shaders(&["lit.wgsl"])));
+        // `reconcile` dropped the batch and asks for another, which lands behind the document.
+        let mut items = VecDeque::from([doc.clone()]);
+        retry.keep(&items, true);
+        items.push_back(shaders(&["lit.wgsl", "post.wgsl"]));
+        let tried: Vec<bool> = items.iter().map(|item| retry.is(item)).collect();
+        assert_eq!(tried, [false, true]);
+        assert!(!retry.is(&items[1]), "the next save starts afresh");
+
+        // The new app takes no shaders, or not that document: nothing to try again.
+        let mut retry = Retry(Some(shaders(&["lit.wgsl"])));
+        retry.keep(&VecDeque::new(), false);
+        assert!(!retry.is(&items[1]));
+        let mut retry = Retry(Some(doc.clone()));
+        retry.keep(&VecDeque::new(), true);
+        assert!(!retry.is(&doc));
+        let mut retry = Retry(Some(doc.clone()));
+        retry.keep(&items, false);
+        assert!(retry.is(&doc));
     }
 
     #[test]

@@ -134,14 +134,28 @@ fn opaque_len(text: &str) -> Option<usize> {
     if !matches!(quote, '\'' | '"') {
         return None;
     }
-    let mut escaped = false;
+    let (mut escaped, mut crossed_line) = (false, false);
     for (at, c) in token[1..].char_indices() {
         if c == quote && !escaped {
-            return Some(prefix + 1 + at + c.len_utf8());
+            let end = 1 + at + c.len_utf8();
+            // On a later line it may be the next string's opening quote: this one was left open.
+            if crossed_line && !ends_a_value(&token[end..]) {
+                break;
+            }
+            return Some(prefix + end);
         }
+        crossed_line |= c == '\n';
         escaped = c == '\\' && !escaped;
     }
     Some(line_len(text))
+}
+
+/// Whether `text` could follow a whole value: a separator, a closing bracket, a comment or the line's end.
+fn ends_a_value(text: &str) -> bool {
+    text.trim_start_matches([' ', '\t', '\r'])
+        .chars()
+        .next()
+        .is_none_or(|c| matches!(c, ',' | ':' | ')' | ']' | '}' | '/' | '\n'))
 }
 
 fn trivia_len(text: &str) -> usize {
@@ -308,6 +322,9 @@ mod tests {
     fn a_string_left_open_ends_at_its_line() {
         let text = "(data: (\n    a: \"open,\n    b: 2,\n))";
         assert_eq!(pairs(text), [("a", "\"open,"), ("b", "2")]);
+        // The next string's opening quote doesn't close it.
+        let text = "(data: (\n    a: \"open,\n    b: 2,\n    c: \"x\",\n    d: (\"y\", 3),\n))";
+        assert_eq!(pairs(text), [("a", "\"open,"), ("b", "2"), ("c", "\"x\""), ("d", "(\"y\", 3)")]);
     }
 
     #[test]

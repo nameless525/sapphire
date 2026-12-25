@@ -307,6 +307,8 @@ pub(crate) struct Startup {
     pub help: bool,
     pub version: bool,
     pub offscreen: bool,
+    /// `--offscreen` itself, which draws until it's told to quit.
+    pub serves: bool,
 }
 
 impl Startup {
@@ -2402,6 +2404,7 @@ impl Options {
                 early.help |= is_help_flag(arg);
                 early.version |= game_ui::version::is_version_flag(arg);
                 early.offscreen |= is_offscreen_flag(arg);
+                early.serves |= arg == OFFSCREEN_FLAG;
             }
             // `--name=value` or `--name value`.
             let (name, mut inline) = match arg.split_once('=') {
@@ -7094,6 +7097,7 @@ mod tests {
             assert_eq!(flags.version, label == "--version");
             assert_eq!(flags.help, label == "--help");
             assert_eq!(flags.offscreen, is_offscreen_flag(label));
+            assert_eq!(flags.serves, label == "--offscreen");
         }
     }
 

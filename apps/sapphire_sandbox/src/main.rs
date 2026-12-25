@@ -4,7 +4,6 @@
 use std::io::Write as _;
 use std::process::ExitCode;
 
-use sapphire_platform::RunOptions;
 use sapphire_sandbox::{OffscreenApp, SandboxApp};
 
 fn main() -> ExitCode {
@@ -21,7 +20,7 @@ fn main() -> ExitCode {
     let exit = if sapphire_sandbox::offscreen_requested() {
         // Capture, bench or `--offscreen`: no window or display at all, and the process never
         // comes to the foreground.
-        sapphire_platform::run_with::<OffscreenApp>(RunOptions { background: true, headless: true })
+        sapphire_platform::run_with::<OffscreenApp>(sapphire_sandbox::offscreen_options())
     } else {
         sapphire_platform::run::<SandboxApp>()
     };

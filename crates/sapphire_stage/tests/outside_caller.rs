@@ -169,5 +169,5 @@ fn main() -> ExitCode {
         // SAFETY: nothing else runs yet: the platform's loop and its threads start below.
         unsafe { std::env::set_var("SAPPHIRE_CONTENT_DIR", cook) };
     }
-    run_with::<OutsideCaller>(RunOptions { background: true, headless: true })
+    run_with::<OutsideCaller>(RunOptions { background: true, headless: true, signals_end: false })
 }

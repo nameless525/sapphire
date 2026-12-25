@@ -467,7 +467,45 @@ impl App for Flood {
     }
 }
 
-const HEADLESS: RunOptions = RunOptions { background: true, headless: true };
+const HEADLESS: RunOptions = RunOptions { background: true, headless: true, signals_end: false };
+
+/// Names the run a child of this test does, for [`check_signals`].
+#[cfg(unix)]
+const SIGNALLED: &str = "SAPPHIRE_TEST_SIGNALLED";
+
+/// Works in `init`, as a capture does, and is interrupted there.
+#[cfg(unix)]
+struct Interrupted;
+
+#[cfg(unix)]
+impl App for Interrupted {
+    const METADATA: AppMetadata = METADATA;
+    fn init(_: &mut Platform) -> Result<Self, AppInitError> {
+        // SAFETY: raising a signal in this process touches no memory of its own.
+        unsafe { libc::raise(libc::SIGINT) };
+        Ok(Self)
+    }
+    fn event(&mut self, _: &mut Platform, event: &Event) -> AppControl {
+        if matches!(event, Event::Quit { .. }) { AppControl::Exit } else { AppControl::Continue }
+    }
+    fn iterate(&mut self, _: &mut Platform) -> AppControl {
+        AppControl::Continue
+    }
+}
+
+/// Ctrl-C ends a run that asked for it where it is, and reaches any other as a quit once `init` is done.
+#[cfg(unix)]
+fn check_signals() {
+    use std::os::unix::process::ExitStatusExt as _;
+    let run = |signals_end: &str| {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .env(SIGNALLED, signals_end)
+            .status()
+            .expect("run this test again")
+    };
+    assert_eq!(run("true").signal(), Some(libc::SIGINT), "ended in init");
+    assert_eq!(run("false").code(), Some(0), "heard as a quit");
+}
 
 /// How many callbacks left their thread, overlapped or followed `quit`, since the last call.
 fn callback_faults() -> [usize; 3] {
@@ -486,7 +524,15 @@ fn checked_run<A: App>(name: &str) -> Vec<String> {
     trace()
 }
 
-fn main() {
+fn main() -> ExitCode {
+    #[cfg(unix)]
+    {
+        if let Ok(signals_end) = std::env::var(SIGNALLED) {
+            return run_with::<Interrupted>(RunOptions { signals_end: signals_end == "true", ..HEADLESS });
+        }
+        check_signals();
+    }
+
     // A slow loop: the app's thread sleeps between frames, as a worker's push lands there.
     // SAFETY: nothing else runs yet; this is the only thread.
     unsafe { std::env::set_var("SDL_MAIN_CALLBACK_RATE", "20") };
@@ -542,4 +588,5 @@ fn main() {
     assert!(trace().is_empty(), "quit is skipped after a panic");
 
     eprintln!("worker_events: ok");
+    ExitCode::SUCCESS
 }

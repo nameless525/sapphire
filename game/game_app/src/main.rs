@@ -23,7 +23,12 @@ fn main() -> ExitCode {
     game_app::startup();
     let exit = if game_app::offscreen_requested() {
         // `--capture`: no window or display at all, and the process never comes to the foreground.
-        sapphire_platform::run_with::<OffscreenGame>(RunOptions { background: true, headless: true })
+        // It draws all its frames in `init`, so Ctrl-C has to end it rather than wait for the loop.
+        sapphire_platform::run_with::<OffscreenGame>(RunOptions {
+            background: true,
+            headless: true,
+            signals_end: true,
+        })
     } else {
         sapphire_platform::run::<GameApp>()
     };

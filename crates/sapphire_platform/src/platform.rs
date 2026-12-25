@@ -14,8 +14,8 @@ use sdl3_sys::gamepad::{
 };
 use sdl3_sys::hints::{
     SDL_HINT_IOS_HIDE_HOME_INDICATOR, SDL_HINT_MAC_BACKGROUND_APP, SDL_HINT_MOUSE_TOUCH_EVENTS,
-    SDL_HINT_ORIENTATIONS, SDL_HINT_PEN_MOUSE_EVENTS, SDL_HINT_PEN_TOUCH_EVENTS, SDL_HINT_TOUCH_MOUSE_EVENTS,
-    SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN,
+    SDL_HINT_NO_SIGNAL_HANDLERS, SDL_HINT_ORIENTATIONS, SDL_HINT_PEN_MOUSE_EVENTS, SDL_HINT_PEN_TOUCH_EVENTS,
+    SDL_HINT_TOUCH_MOUSE_EVENTS, SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN,
 };
 use sdl3_sys::init::{SDL_INIT_EVENTS, SDL_INIT_GAMEPAD, SDL_INIT_VIDEO, SDL_Init, SDL_SetAppMetadata};
 use sdl3_sys::joystick::SDL_JoystickID;
@@ -437,6 +437,9 @@ fn apply_hints() {
         // shown (see `RunOptions::background`).
         sdl::set_hint(SDL_HINT_MAC_BACKGROUND_APP, c"1");
         sdl::set_hint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, c"0");
+    }
+    if crate::app::signals_end_requested() {
+        sdl::set_hint(SDL_HINT_NO_SIGNAL_HANDLERS, c"1");
     }
     if cfg!(any(target_os = "ios", target_os = "android")) {
         // Landscape only (spec §5.1). The Info.plist / AndroidManifest must allow these

@@ -1060,6 +1060,12 @@ pub fn offscreen_requested() -> bool {
     startup_options().offscreen
 }
 
+/// How `main` runs [`OffscreenApp`]: in the background, with no display. `--offscreen` hears Ctrl-C as a quit, and
+/// writes its recording then; the other modes do all their work before the loop starts, so it ends them.
+pub fn offscreen_options() -> sapphire_platform::RunOptions {
+    sapphire_platform::RunOptions { background: true, headless: true, signals_end: !startup_options().serves }
+}
+
 /// Whether `args` ask for an offscreen mode: [`offscreen_requested`] for arguments that aren't the
 /// process's. Android's `SDL_main` asks it of the launching intent's, and runs [`OffscreenApp`] for
 /// a yes (M3 Z2b), so a capture or a bench, and a replay with either, runs on the emulator too.

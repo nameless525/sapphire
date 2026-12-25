@@ -192,8 +192,14 @@ impl FlowView for RunView<'_> {
 
     fn player_fallen(&self) -> bool {
         let Some(player) = self.player else { return false };
-        let on_field = self.sim.party().on_field(player);
-        self.sim.actor(on_field).is_some_and(|actor| actor.fighter.is_defeated())
+        let fallen = |id| self.sim.actor(id).is_some_and(|actor| actor.fighter.is_defeated());
+        // A party falls with its last member: until then, a fall only brings in the next.
+        let party = self.sim.party();
+        if party.input_actor() == Some(player) {
+            party.slots().all(|slot| fallen(slot.actor))
+        } else {
+            fallen(player)
+        }
     }
 }
 
@@ -844,6 +850,33 @@ mod tests {
         let mut neutral = |_: u64, _: &[ActorId]| sapphire_gameplay::TickActions::NEUTRAL;
         combat.step(&mut neutral);
         game.after_step(combat);
+    }
+
+    /// A party's member falling only brings in the next: the run is lost with the last of them, as a fight is.
+    #[test]
+    fn a_party_falls_with_its_last_member() {
+        let fight = CombatOption::Fight { script: None, party: true };
+        let mut combat = Combat::new(&fight).unwrap();
+        let seen = RunSeen::default();
+        let fallen = |combat: &Combat| {
+            let player = combat.cast().first().copied();
+            RunView { sim: combat.simulation(), home: true, player, seen: &seen, timelines: &[] }
+                .player_fallen()
+        };
+        let standing = |combat: &Combat| {
+            let sim = combat.simulation();
+            let standing = |id| sim.actor(id).is_some_and(|actor| !actor.fighter.is_defeated());
+            sim.party().slots().filter(|slot| standing(slot.actor)).count()
+        };
+        let mut left = standing(&combat);
+        assert_eq!(left, 3);
+        while left > 0 {
+            assert!(!fallen(&combat), "{left} still stand at tick {}", combat.simulation().tick());
+            combat.step(&mut |_: u64, _: &[ActorId]| sapphire_gameplay::TickActions::NEUTRAL);
+            assert!(combat.simulation().tick() < 60_000, "nobody hits them");
+            left = standing(&combat);
+        }
+        assert!(fallen(&combat));
     }
 
     /// The flow's checkpoints and encounters are its zone's, by their places there. On a trip into the

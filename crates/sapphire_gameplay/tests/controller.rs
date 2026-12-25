@@ -863,6 +863,36 @@ fn a_shallow_approach_rests_without_a_corrective_lift() {
     near(rig.feet().y, 0.0, 2e-4, "on the floor");
 }
 
+/// Coming down on a block's edge with the axis short of it, the stick held toward the block. What it
+/// meets never lifts it, and near the axis the stick's 18 m/s² pushes harder than gravity's 22 slides
+/// off, but the push can't hold it there: it comes down beside the block, or is on top by then.
+#[test]
+fn a_fall_onto_an_edge_comes_off_with_the_stick_held_toward_it() {
+    for height in [0.25, 0.4, 0.6] {
+        let block = solid(2, Vec3::new(0.0, 0.0, -20.0), Vec3::new(20.0, height, 20.0));
+        for degrees in [0.0_f32, 45.0] {
+            let stick = det::vec2_from_angle(degrees.to_radians());
+            let mut longest = 0;
+            for away in 60..120 {
+                let start = Vec3::new(-0.01 * away as f32, 1.1, 0.0);
+                let mut rig = Rig::new(vec![floor(1), block.clone()], start);
+                let mut last = start.y;
+                let mut ticks = 0;
+                while rig.mode() != GroundMode::Grounded {
+                    rig.stick(stick);
+                    let what = format!("{height} m, {degrees}°, from {start}: at {}", rig.feet());
+                    assert!(rig.feet().y - last < 1e-3, "lifted: {what}");
+                    last = rig.feet().y;
+                    ticks += 1;
+                    assert!(ticks < 90, "never came down: {what}");
+                }
+                longest = longest.max(ticks);
+            }
+            println!("onto the edge of a {height} m block at {degrees}°: down within {longest} ticks");
+        }
+    }
+}
+
 /// A slow walker's round foot would roll off slowly: it still goes at the stance radius, and comes
 /// down off the edge however slowly it was going.
 #[test]

@@ -185,7 +185,7 @@ pub(super) fn step_counting(
         // A move's table is all the motion, from its first tick, so what it moves by is exact.
         state.velocity = Vec3::new(0.0, state.velocity.y, 0.0);
     }
-    let before = state.velocity;
+    let mut before = state.velocity;
     match state.mode {
         GroundMode::Grounded => ground_velocity(state, profile, want, drive.locomotion, dt),
         GroundMode::Sliding => slide_velocity(state, profile, want, drive.gravity, dt),
@@ -210,8 +210,27 @@ pub(super) fn step_counting(
     };
 
     let starting_normal = state.ground_normal;
-    tick.slide(state, motion, drive.mode == MovementMode::Free)?;
+    let mut aimed = state.velocity;
+    let mut met = tick.slide(state, motion, drive.mode == MovementMode::Free)?;
     tick.settle(state, &drive, start, fall_speed)?;
+    if drive.locomotion && drive.gravity && !tick.legacy {
+        // The stick can push into an edge at least as hard as gravity slides off it, and what it meets
+        // never lifts someone in the air, so the push would hold it there for good. It falls without it.
+        for _ in 0..MAX_SLIDES {
+            if state.mode != GroundMode::Airborne {
+                break;
+            }
+            let moved = tick.center - start;
+            let hung = |into: &Vec3| moved.y > -SETTLE && moved.dot(*into) < SETTLE;
+            let Some(into) = met.holding(before, aimed).filter(hung) else { break };
+            before -= into * before.dot(into).max(0.0);
+            aimed -= into * (aimed.dot(into) - before.dot(into)).max(0.0);
+            state.velocity = aimed;
+            tick.place(start)?;
+            met = tick.slide(state, (before + aimed) * (0.5 * dt) + root, false)?;
+            tick.settle(state, &drive, start, fall_speed)?;
+        }
+    }
     if state.events.ledge_held {
         state.ground_normal = starting_normal;
     }
@@ -534,17 +553,19 @@ impl Tick<'_> {
     /// Each move makes one sweep rather than leaving the sliding to `move_and_collide`, whose slide
     /// would carry a character up any slope it meets. A move with no motion still resolves any
     /// overlap (a spawn inside a wall), so only a character standing on the ground skips it.
+    ///
+    /// Returns the surfaces it met, after the ground it walked on.
     fn slide(
         &mut self,
         state: &mut ControllerState,
         mut motion: Vec3,
         may_step: bool,
-    ) -> Result<(), WorldError> {
+    ) -> Result<Planes, WorldError> {
         let walking = state.mode == GroundMode::Grounded;
-        if walking && motion.length_squared() < MIN_MOTION * MIN_MOTION {
-            return Ok(());
-        }
         let mut planes = Planes::default();
+        if walking && motion.length_squared() < MIN_MOTION * MIN_MOTION {
+            return Ok(planes);
+        }
         if walking {
             planes.push(state.ground_normal);
         }
@@ -586,7 +607,7 @@ impl Tick<'_> {
                 break;
             }
         }
-        Ok(())
+        Ok(planes)
     }
 
     /// Tries to take the step in front of a walker: room overhead, room over the step, then ground to
@@ -818,6 +839,19 @@ impl Planes {
             self.normals[self.len] = normal;
             self.len += 1;
         }
+    }
+
+    /// The way into the first surface a tick's push holds a fall up on, leaving it no more than
+    /// [`RISING`] down the surface. `before` and `aimed` are the tick's velocities before it met
+    /// anything, and the push is what the tick added into the surface between them: the speed it came
+    /// with isn't one, since a few ticks spend it.
+    fn holding(&self, before: Vec3, aimed: Vec3) -> Option<Vec3> {
+        let fall = before.y - aimed.y;
+        self.normals[..self.len].iter().find_map(|normal| {
+            let into = horizontal(-*normal).filter(|_| aimed.y < 0.0 && normal.y > 0.0)?;
+            let push = aimed.dot(into) - before.dot(into).max(0.0);
+            (push * normal.y + RISING > -normal.dot(into) * fall).then_some(into)
+        })
     }
 
     /// What's left of `motion` after meeting a surface facing `normal`: along it, or in the crease

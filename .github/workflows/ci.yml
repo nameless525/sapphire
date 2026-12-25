@@ -402,6 +402,8 @@ jobs:
 
   golden-build-windows:
     name: Prepare golden inputs (dx12-warp)
+    outputs:
+      uploaded: ${{ steps.upload.outcome == 'success' }}
     runs-on: windows-2025
     # 28 m 18 s and 29 m 58 s on M3's last two runs (2026-11-10): the Windows build is the slowest step.
     # Since A16b's dev build it takes 34 to 45 minutes with the cache cold (2026-12-07: 27 to 30 building,
@@ -453,6 +455,7 @@ jobs:
           "$ci_python" .github/scripts/golden_bundle.py create --archive "$RUNNER_TEMP/golden-bundle.tar.gz" \
             --commit "$GITHUB_SHA" --family "$GOLDEN_FAMILY"
       - name: Upload golden inputs
+        id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: golden-inputs-dx12-warp
@@ -460,7 +463,8 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
-      # Reuse the cooked district and WARP after packaging. These tests rebuild the sandbox with dev.
+      # Reuse the cooked district and WARP after packaging. These tests rebuild the sandbox with dev. They come
+      # after the upload, so a failure here still lets the shards and the cook comparison run.
       - name: Live move, cue and terrain edits on WARP
         shell: bash
         env:
@@ -482,6 +486,7 @@ jobs:
   cooks-agree:
     name: Cooks agree (Linux, Windows)
     needs: [golden-build-linux, golden-build-windows]
+    if: ${{ !cancelled() && needs.golden-build-linux.result == 'success' && needs.golden-build-windows.outputs.uploaded == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -717,6 +722,7 @@ jobs:
   golden-windows:
     name: Golden images (dx12-warp ${{ matrix.shard }}/22)
     needs: golden-build-windows
+    if: ${{ !cancelled() && needs.golden-build-windows.outputs.uploaded == 'true' }}
     strategy:
       fail-fast: false
       matrix:

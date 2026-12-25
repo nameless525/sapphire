@@ -296,6 +296,32 @@ class CiStepsTests(unittest.TestCase):
             self.assertEqual(len(downloads), 1, job)
             self.assertEqual(re.findall(r"^          name: (.+)$", downloads[0], re.M), [expected], job)
 
+    def test_a_failure_after_an_upload_leaves_the_jobs_that_read_it_running(self):
+        text = WORKFLOW.read_text()
+        jobs = {name: job_body(text, name) for name in re.findall(r"^  ([\w-]+):$", text, re.M)}
+        producers = set()
+        for name, body in jobs.items():
+            header, *steps = re.split(r"^      - ", body, flags=re.M)
+            uploads = [at for at, step in enumerate(steps) if "uses: actions/upload-artifact@" in step]
+            # Each leg of a matrix uploads its own part, which one output can't speak for.
+            if "matrix:" in header or not uploads or uploads[-1] + 1 == len(steps):
+                continue
+            readers = {
+                reader: re.search(r"^    if: (.+)$", other, re.M) for reader, other in jobs.items()
+                if re.search(rf"^    needs: .*(?<![\w-]){re.escape(name)}(?![\w-])", other, re.M)
+            }
+            if not readers:
+                continue
+            producers.add(name)
+            self.assertIn("uploaded: ${{ steps.upload.outcome == 'success' }}", header, name)
+            self.assertRegex(steps[uploads[-1]], r"(?m)^        id: upload$", name)
+            for reader, guard in readers.items():
+                self.assertIsNotNone(guard, f"{reader} is skipped when {name} fails after its upload")
+                if guard[1] != "always()":
+                    self.assertIn("!cancelled()", guard[1], reader)
+                    self.assertIn(f"needs.{name}.outputs.uploaded == 'true'", guard[1], reader)
+        self.assertEqual(producers, {"golden-build-windows", "gpu-tests-build"})
+
     def test_every_step_runs_a_built_target_and_names_tests_that_exist(self):
         text = WORKFLOW.read_text()
         # What the App tests' producer builds, not what another job's `cargo test` names.

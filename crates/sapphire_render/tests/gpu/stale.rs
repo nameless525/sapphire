@@ -1787,8 +1787,11 @@ fn a_frame_that_keeps_draws_as_one_that_draws_it_all_again() {
     let kept = unheld(&shipped, |settings| {
         settings.cover_surfaces.lattice = CoverLattice::Window;
     });
+    // Both arms read the window on lavapipe, which may round it a unit in the last place from the hash
+    // (`is_lavapipe`): `cover`'s twin test holds the two there.
+    let lavapipe = crate::is_lavapipe(&fixtures.gpu);
     let plain = unheld(&shipped, |settings| {
-        settings.cover_surfaces.lattice = CoverLattice::Hash;
+        settings.cover_surfaces.lattice = if lavapipe { CoverLattice::Window } else { CoverLattice::Hash };
         settings.patch_draw_list = false;
         if let Some(shadows) = &mut settings.shadows {
             shadows.cache = CascadeCache::Turns;

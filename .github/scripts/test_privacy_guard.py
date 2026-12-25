@@ -41,6 +41,10 @@ class ContentTests(unittest.TestCase):
                  ("\\\\" + "wsl$\\Ubuntu\\home\\real-person", "personal-home-path"),
                  ("file://" + "%2FUs" + "ers%2Freal-person%2Fwork", "personal-home-path"),
                  ("/ho" + "me/\u00e9lodie/work", "personal-home-path"),
+                 # Some JSON writers escape every slash (Apple's do), and a joined path can double one.
+                 (HOME.replace("/", "\\/"), "personal-home-path"),
+                 (HOMES.replace("/", "\\/") + "real-person", "personal-home-path"),
+                 (USERS + "/real-person/work", "personal-home-path"),
                  (PRIVATE, "non-public-email"), (TOKEN, "access-token"),
                  ("-----BEGIN " + "OPENSSH PRIVATE KEY-----", "private-key"),
                  ("https://" + "user:password" + "@" + "host.test", "credential-url")]

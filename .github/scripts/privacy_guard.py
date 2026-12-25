@@ -29,7 +29,8 @@ def oid(ref, kind="commit"):
 
 
 EMAIL = re.compile(rb"[A-Za-z0-9_.+%~-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}")
-HOME = re.compile(rb"(?:/Users/|/home/|%2FUsers%2F|%2Fhome%2F|[A-Za-z]:[\\/]+(?:Users|Documents and Settings)[\\/]+"
+# A slash may be escaped, as JSON allows, or doubled.
+HOME = re.compile(rb"(?:/(?:Users|home)(?:\\*/)+|%2FUsers%2F|%2Fhome%2F|[A-Za-z]:[\\/]+(?:Users|Documents and Settings)[\\/]+"
                   rb"|\\\\[^\\/\s]+\\[^\\/\s]+\\(?:Users|home)\\)([A-Za-z0-9_.@\x80-\xff-]+)", re.I)
 # Claude Code names its directories after a working directory, with slashes and dots as dashes.
 ENCODED_HOME = re.compile(rb"-(?:Users|home)-([A-Za-z0-9_.]+)", re.I)

@@ -13,21 +13,38 @@ pub fn free_space(path: &Path) -> io::Result<u64> {
 
 #[cfg(unix)]
 fn os_free_space(path: &Path) -> io::Result<u64> {
+    let stats = file_system(path)?;
+    // The fields' widths differ by OS; both are at most 64 bits.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let (available, unit) = (stats.f_bavail, u64::from(stats.f_bsize));
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[expect(clippy::useless_conversion, reason = "u64 on some targets, narrower on others")]
+    let (available, unit) = (u64::from(stats.f_bavail), u64::from(stats.f_frsize));
+    Ok(available.saturating_mul(unit))
+}
+
+/// Apple's `statvfs` counts blocks in 32 bits, which wrap at 16 TiB of 4 KiB blocks: a big disk read as nearly full.
+/// Its `statfs` counts them in 64.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use libc::statfs as query_file_system;
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+use libc::statvfs as query_file_system;
+
+/// What the OS says of the volume holding `path`.
+#[cfg(unix)]
+fn file_system(path: &Path) -> io::Result<query_file_system> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
     let path = CString::new(path.as_os_str().as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a path with a NUL byte"))?;
-    // SAFETY: `statvfs` is plain old data, which zeroes make valid, and the call writes it whole on success.
-    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `path` is a valid C string, and `stats` a valid place to write one `statvfs`.
-    if unsafe { libc::statvfs(path.as_ptr(), &raw mut stats) } != 0 {
+    // SAFETY: the struct is plain old data, which zeroes make valid, and the call writes it whole on success.
+    let mut stats: query_file_system = unsafe { std::mem::zeroed() };
+    // SAFETY: `path` is a valid C string, and `stats` a valid place to write one of the call's structs.
+    if unsafe { query_file_system(path.as_ptr(), &raw mut stats) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    // The fields' widths differ by OS; both are at most 64 bits.
-    #[expect(clippy::useless_conversion, reason = "u64 on some targets, narrower on others")]
-    let (available, fragment) = (u64::from(stats.f_bavail), u64::from(stats.f_frsize));
-    Ok(available.saturating_mul(fragment))
+    Ok(stats)
 }
 
 #[cfg(windows)]

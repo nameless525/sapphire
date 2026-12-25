@@ -685,3 +685,22 @@ fn a_flick_goes_as_far_however_often_the_pointer_reports() {
         assert!((fast - slow).abs() < 2.0, "{fast} every {every} ms, {slow} every 10");
     }
 }
+
+/// A drag that stops, then twitches as the finger lifts, has stopped all the same.
+#[test]
+fn a_twitch_after_a_stop_does_not_bring_the_flick_back() {
+    for every in [1, 8] {
+        let mut show = Show::new(LIST);
+        let start = show.center("row1");
+        let moved = |points: f32| start - Vec2::new(0.0, points);
+        let mut pointers = vec![finger(UiPointerPhase::Down, start, 1.0)];
+        for ms in (every..=56).step_by(every as usize) {
+            pointers.push(finger(UiPointerPhase::Move, moved(ms as f32 * 0.5), 1.0 + ms as f32 * 0.001));
+        }
+        pointers.push(finger(UiPointerPhase::Move, moved(29.0), 1.5));
+        pointers.push(finger(UiPointerPhase::Up, moved(29.0), 1.501));
+        show.pointers(1.501, &pointers);
+        show.frame(9.0);
+        assert!((offset(&show) - 29.0).abs() < 1.5, "{} every {every} ms", offset(&show));
+    }
+}

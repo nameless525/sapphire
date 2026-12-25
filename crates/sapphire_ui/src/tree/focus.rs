@@ -430,11 +430,14 @@ impl UiTree {
         hold.last = position;
         hold.last_at = at;
         // Events can arrive only microseconds apart, batched by the OS: those too close share a sample.
-        if !hold.dragging || at.saturating_duration_since(hold.sampled_at).as_secs_f32() >= FLICK_SAMPLE {
+        let since_sample = at.saturating_duration_since(hold.sampled_at).as_secs_f32();
+        if !hold.dragging || since_sample >= FLICK_SAMPLE {
             if hold.dragging {
                 let velocity = -scroll.along(hold.speed_since_sample()) / scale;
-                // The first sample has nothing to smooth with.
-                let smoothing = if hold.velocity == 0.0 { 1.0 } else { FLICK_SMOOTHING };
+                // The first sample has nothing to smooth with, nor has one after a stop: a twitch on letting go
+                // of a list held still mustn't fling it at half its old speed.
+                let fresh = hold.velocity == 0.0 || since_sample > FLICK_GONE;
+                let smoothing = if fresh { 1.0 } else { FLICK_SMOOTHING };
                 hold.velocity += (velocity - hold.velocity) * smoothing;
             }
             hold.sampled = position;

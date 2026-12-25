@@ -47,6 +47,9 @@
 //! A stick that would hold a fall up on an edge is dropped for the tick, so it slides off: with the rise
 //! taken away and the push left in, it would hang there for as long as the stick was held.
 //!
+//! A gap narrower than the capsule, closed on every side, holds a fall up with no ground in reach. That
+//! counts as a level slide, like another character's top: the stick has it, and a press jumps out.
+//!
 //! # Climbing (M6 A16a)
 //!
 //! A character holding a climbable face ([`ControllerState::climb`], put there by a press of jump in

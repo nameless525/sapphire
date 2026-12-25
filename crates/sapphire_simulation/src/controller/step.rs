@@ -220,11 +220,8 @@ pub(super) fn step_counting(
             if state.mode != GroundMode::Airborne {
                 break;
             }
-            let moved = tick.center - start;
-            let hung = |into: &Vec3| moved.y > -SETTLE && moved.dot(*into) < SETTLE;
-            let Some(into) = met.holding(before, aimed).filter(hung) else { break };
-            before -= into * before.dot(into).max(0.0);
-            aimed -= into * (aimed.dot(into) - before.dot(into)).max(0.0);
+            let Some(freed) = met.unheld(before, aimed, tick.center - start) else { break };
+            (before, aimed) = freed;
             state.velocity = aimed;
             tick.place(start)?;
             met = tick.slide(state, (before + aimed) * (0.5 * dt) + root, false)?;
@@ -793,9 +790,31 @@ impl Tick<'_> {
                 state.mode = GroundMode::Sliding;
                 state.ground_normal = normal;
             }
+            Footing::Nothing
+                if drive.gravity
+                    && !self.legacy
+                    && start.y - self.center.y < SETTLE
+                    && self.wedged(state)? =>
+            {
+                // Nothing here is ground, and nothing lets it fall: level, as on another character's
+                // top, so that the stick moves it where there's room and a press always jumps out.
+                state.mode = GroundMode::Sliding;
+                state.ground_normal = Vec3::Y;
+                state.velocity = Vec3::ZERO;
+            }
             Footing::Nothing => state.mode = GroundMode::Airborne,
         }
         Ok(())
+    }
+
+    /// Whether what a fall from here meets holds it up on all sides, as the rim of a hole narrower than
+    /// the capsule does. Swept with the skin, which catches on a rim the bare capsule would pass.
+    fn wedged(&mut self, state: &ControllerState) -> Result<bool, WorldError> {
+        let center = self.center;
+        let mut falling = ControllerState { mode: GroundMode::Airborne, velocity: Vec3::NEG_Y, ..*state };
+        let met = self.slide(&mut falling, Vec3::NEG_Y * self.profile.authored().skin, false)?;
+        self.place(center)?;
+        Ok(met.way_down().is_none())
     }
 
     /// Moves the feet by `drop` onto the ground. Down has been cast, so it's clear. Up happens when a
@@ -833,6 +852,9 @@ struct Planes {
 impl Planes {
     /// How far into a plane counts as rounding, in metres.
     const INTO: f32 = -1e-7;
+    /// A way down less steep than this is level, and one this little into a surface isn't blocked by it, as
+    /// a sweep passes what it only grazes (about 0.06°).
+    const LEVEL: f32 = 1e-3;
 
     fn push(&mut self, normal: Vec3) {
         if self.len < self.normals.len() {
@@ -841,17 +863,55 @@ impl Planes {
         }
     }
 
-    /// The way into the first surface a tick's push holds a fall up on, leaving it no more than
-    /// [`RISING`] down the surface. `before` and `aimed` are the tick's velocities before it met
-    /// anything, and the push is what the tick added into the surface between them: the speed it came
-    /// with isn't one, since a few ticks spend it.
-    fn holding(&self, before: Vec3, aimed: Vec3) -> Option<Vec3> {
-        let fall = before.y - aimed.y;
-        self.normals[..self.len].iter().find_map(|normal| {
-            let into = horizontal(-*normal).filter(|_| aimed.y < 0.0 && normal.y > 0.0)?;
+    /// The steepest way down these surfaces leave open, and whether it's along just one of them rather
+    /// than straight down or down the crease of two. None if they hold up whatever rests on them.
+    fn way_down(&self) -> Option<(Vec3, bool)> {
+        let planes = &self.normals[..self.len];
+        let mut steepest: Option<(Vec3, bool)> = None;
+        let mut consider = |way: Vec3, along_one: bool| {
+            let way = way.normalize_or_zero();
+            let open = way.y < -Self::LEVEL && planes.iter().all(|plane| way.dot(*plane) > -Self::LEVEL);
+            if open && steepest.is_none_or(|(other, _)| way.y < other.y) {
+                steepest = Some((way, along_one));
+            }
+        };
+        consider(Vec3::NEG_Y, false);
+        for (at, plane) in planes.iter().enumerate() {
+            consider(*plane * plane.y - Vec3::Y, true);
+            for other in &planes[..at] {
+                let crease = plane.cross(*other);
+                consider(if crease.y > 0.0 { -crease } else { crease }, false);
+            }
+        }
+        steepest
+    }
+
+    /// `before` and `aimed`, a tick's velocities before it met these surfaces, without the push that
+    /// holds its fall up on them, if one does. The push is what the tick added between the two: the speed it
+    /// came with isn't one, since a few ticks spend it. `moved` is how far the tick got.
+    fn unheld(&self, before: Vec3, aimed: Vec3, moved: Vec3) -> Option<(Vec3, Vec3)> {
+        if aimed.y >= 0.0 || moved.y <= -SETTLE {
+            return None;
+        }
+        let (down, along_one) = self.way_down()?;
+        if along_one {
+            // Enough of a push to leave no more than rounding of the fall down the surface.
+            let into = horizontal(-down)?;
             let push = aimed.dot(into) - before.dot(into).max(0.0);
-            (push * normal.y + RISING > -normal.dot(into) * fall).then_some(into)
-        })
+            let fall = before.y - aimed.y;
+            let held = push > 0.0 && RISING - push * down.dot(into) > -down.y * fall;
+            return (held && moved.dot(into) < SETTLE).then(|| {
+                let before = before - into * before.dot(into).max(0.0);
+                (before, aimed - into * (aimed.dot(into) - before.dot(into)).max(0.0))
+            });
+        }
+        // Between surfaces any push turns off one into another, so none of it is left once it's more than
+        // what the tick came with.
+        if flat(aimed - before).length_squared() <= flat(before).length_squared() {
+            return None;
+        }
+        let kept = horizontal(down).map_or(Vec3::ZERO, |out| out * before.dot(out).max(0.0));
+        Some((kept.with_y(before.y), kept.with_y(aimed.y)))
     }
 
     /// What's left of `motion` after meeting a surface facing `normal`: along it, or in the crease

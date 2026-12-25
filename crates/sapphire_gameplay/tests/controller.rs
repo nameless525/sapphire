@@ -893,6 +893,39 @@ fn a_fall_onto_an_edge_comes_off_with_the_stick_held_toward_it() {
     }
 }
 
+/// Dropped into a square hole its capsule doesn't fit through, with no floor in reach: it rests on the
+/// rim, and whichever way the stick has been held for a second and a half, a press jumps out.
+#[test]
+fn a_hole_narrower_than_the_capsule_can_be_jumped_out_of() {
+    for gap in [0.4, 0.5, 0.58, 0.6] {
+        let (g, far) = (gap / 2.0, 20.0);
+        let statics = vec![
+            solid(1, Vec3::new(-far, -2.0, -far), Vec3::new(far, -1.0, far)),
+            solid(2, Vec3::new(g, -1.0, -far), Vec3::new(far, 0.0, far)),
+            solid(3, Vec3::new(-far, -1.0, -far), Vec3::new(-g, 0.0, far)),
+            solid(4, Vec3::new(-g, -1.0, g), Vec3::new(g, 0.0, far)),
+            solid(5, Vec3::new(-g, -1.0, -far), Vec3::new(g, 0.0, -g)),
+        ];
+        for off in [0.0, 0.2] {
+            for eighth in 0..=8 {
+                let turn = std::f32::consts::FRAC_PI_4 * eighth as f32;
+                let stick = if eighth == 8 { Vec2::ZERO } else { det::vec2_from_angle(turn) };
+                let mut rig = Rig::new(statics.clone(), Vec3::new(g * off, 0.5, 0.0));
+                rig.sticks(Vec2::ZERO, 60);
+                rig.sticks(stick, 90);
+                let rests = rig.feet();
+                let what = format!("a hole of {gap} m, {off} off centre, stick {stick}: rests at {rests}");
+                assert!(rests.y < -0.05 && rests.y > -0.35, "on the rim: {what}");
+                assert_eq!(rig.mode(), GroundMode::Sliding, "{what}");
+                rig.jump(stick);
+                assert!(rig.state.events.jumped, "{what}");
+                rig.sticks(stick, 10);
+                assert!(rig.feet().y > 0.3, "out of it: {what}, then {}", rig.feet());
+            }
+        }
+    }
+}
+
 /// A slow walker's round foot would roll off slowly: it still goes at the stance radius, and comes
 /// down off the edge however slowly it was going.
 #[test]

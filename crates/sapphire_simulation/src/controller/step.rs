@@ -441,7 +441,8 @@ fn release_jump(
 
 /// Whether a press jumps from where it is: from the ground, off a ledge just left, out of a wedge, and from
 /// the one slide gentle enough to walk, on another character's top ([`slide_velocity`]), where a stick has it
-/// walking and a press can't wait for it to stop.
+/// walking and a press can't wait for it to stop. Where none of these holds, [`Tick::rests`] can still find it
+/// at rest.
 fn can_jump(state: &ControllerState, profile: &ResolvedProfile) -> bool {
     match state.mode {
         GroundMode::Grounded => true,
@@ -838,11 +839,13 @@ impl Tick<'_> {
         Ok(met.way_down().is_none())
     }
 
-    /// Whether a slide that has speed is at rest all the same: with the stick let go, a tick from here takes
-    /// it nowhere and adds nothing to its speed, so it would lie there for good. In a pit, sliding down the
-    /// face under its middle can press it into the crease of two others, short of where all three would hold
-    /// it. Only a press asks, and nothing is moved. While a stick is held this is never rest, since a stick
-    /// can hold it still on faces it would slide down, and jumping from there would climb them.
+    /// Whether a slide or a fall is at rest though its speed or its mode says otherwise: with the stick let go,
+    /// a tick from here takes it nowhere, and it would stay for good. In a pit, sliding down the face under its
+    /// middle can press it into the crease of two others, short of where all three would hold it, with speed a
+    /// tick adds nothing to. In the air, what it meets can leave no way down where a fall from a hair above
+    /// finds one ([`Self::wedged`]). Only a press asks, and nothing is moved. While a stick is held this is
+    /// never rest, since a stick can hold it still on faces it would slide down, and jumping from there would
+    /// climb them.
     fn rests(
         &mut self,
         state: &ControllerState,
@@ -851,18 +854,27 @@ impl Tick<'_> {
         dt: f32,
     ) -> Result<bool, WorldError> {
         let let_go = drive.locomotion && want == Vec3::ZERO && drive.root_motion == Vec3::ZERO;
-        if self.legacy || !let_go || state.mode != GroundMode::Sliding {
+        let airborne = state.mode == GroundMode::Airborne && state.traversal != TraversalMode::Gliding;
+        if self.legacy || !let_go || !(airborne || state.mode == GroundMode::Sliding) {
             return Ok(false);
         }
         let start = self.center;
         let mut next = *state;
-        slide_velocity(&mut next, self.profile, want, drive.gravity, dt, self.legacy);
+        if airborne {
+            air_velocity(&mut next, self.profile, want, drive.gravity, dt);
+        } else {
+            slide_velocity(&mut next, self.profile, want, drive.gravity, dt, self.legacy);
+        }
         let motion = (state.velocity + next.velocity) * (0.5 * dt);
-        self.slide(&mut next, motion, false)?;
+        let met = self.slide(&mut next, motion, false)?;
         let moved = self.center.distance(start);
         self.place(start)?;
-        let gained = next.velocity.distance(state.velocity);
-        Ok(moved <= STILL_SPEED * dt && gained <= STILL_SHARE * self.profile.authored().gravity * dt)
+        let held = if airborne {
+            met.way_down().is_none()
+        } else {
+            next.velocity.distance(state.velocity) <= STILL_SHARE * self.profile.authored().gravity * dt
+        };
+        Ok(held && moved <= STILL_SPEED * dt)
     }
 
     /// Moves the feet by `drop` onto the ground. Down has been cast, so it's clear. Up happens when a

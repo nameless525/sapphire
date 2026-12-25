@@ -1022,25 +1022,75 @@ fn a_slide_that_gets_nowhere_can_jump_once_the_stick_is_let_go() {
     }
 }
 
-/// The stick can hold a slide still in a crease it would slide down, and it takes a tick or more to get going
-/// once that's let go. A press then doesn't jump, or tapping the stick would climb the crease.
+/// A pit whose faces leave no way down where it stops in the air, though a fall from a hair above would find
+/// one: it neither falls nor counts as wedged. Once the stick is let go a press jumps from there too.
 #[test]
-fn a_tapped_stick_doesnt_climb_a_crease() {
-    let crease = vec![pit_face(1, 0.0, 15.0, 0.1), pit_face(2, 190.0, 15.0, 0.1)];
-    let mut rig = Rig::new(crease, Vec3::new(0.0, 1.5, 0.0));
-    rig.sticks(Vec2::ZERO, 90);
-    let start = rig.feet();
-    for tap in 0..80 {
-        rig.sticks(det::vec2_from_angle(150.0_f32.to_radians()), 3);
-        rig.stick(Vec2::ZERO);
+fn a_fall_that_gets_nowhere_can_jump_once_the_stick_is_let_go() {
+    let pit = [0.0, 115.0, 180.0, 270.0];
+    let pit: Vec<_> = (1..).zip(pit).map(|(id, yaw)| pit_face(id, yaw, 39.0, 0.1)).collect();
+    let profile = ControllerProfile { gravity: 5.0, jump_speed: 3.0, ..ControllerProfile::default() };
+    let mut hung = 0;
+    for stick in eight_ways_and_none() {
+        let mut rig = Rig::with_profile(pit.clone(), Vec3::new(0.0, 1.5, 0.0), profile);
+        rig.sticks(stick, 120);
+        rig.sticks(Vec2::ZERO, 240);
+        if rig.mode() != GroundMode::Airborne {
+            continue;
+        }
+        let rest = rig.feet();
+        rig.sticks(Vec2::ZERO, 60);
+        assert_eq!(rig.feet(), rest, "stick {stick}");
         rig.jump(Vec2::ZERO);
-        assert!(
-            rig.feet().y < start.y + 0.1,
-            "tap {tap}: {:?} at {}, {start} before",
-            rig.mode(),
-            rig.feet()
-        );
+        assert!(rig.state.events.jumped, "stick {stick}: {} at {rest}", rig.state.velocity);
+        hung += 1;
     }
+    assert!(hung > 0, "none stops in the air");
+}
+
+/// The stick can hold a slide still in a crease it would slide down. A press doesn't jump then, nor just after
+/// it's let go, when the slide has yet to get going, or jumping with the stick held or tapped would climb the
+/// crease.
+#[test]
+fn neither_a_held_nor_a_tapped_stick_climbs_a_crease() {
+    let crease = vec![pit_face(1, 0.0, 15.0, 0.1), pit_face(2, 190.0, 15.0, 0.1)];
+    let into = det::vec2_from_angle(150.0_f32.to_radians());
+    // The press comes a tick after the stick is let go, on the tick it is, or with it held.
+    for (held, gone, pressed) in [(3, 1, Vec2::ZERO), (5, 0, Vec2::ZERO), (12, 0, into)] {
+        let mut rig = Rig::new(crease.clone(), Vec3::new(0.0, 1.5, 0.0));
+        rig.sticks(Vec2::ZERO, 90);
+        let start = rig.feet();
+        for press in 0..80 {
+            rig.sticks(into, held);
+            rig.sticks(Vec2::ZERO, gone);
+            rig.jump(pressed);
+            assert!(
+                rig.feet().y < start.y + 0.1,
+                "held {held}, press {press}: {:?} at {}, {start} before",
+                rig.mode(),
+                rig.feet()
+            );
+        }
+    }
+}
+
+/// A slide at its top speed gains nothing from a tick, and a jump's top can fall so that a tick moves it
+/// nowhere. Neither is at rest, so a press doesn't jump.
+#[test]
+fn a_steady_slide_and_a_jumps_top_arent_rest() {
+    let profile = ControllerProfile { max_slide_speed: 2.0, ..ControllerProfile::default() };
+    let mut rig = Rig::with_profile(vec![pit_face(1, 0.0, 30.0, 0.1)], Vec3::new(0.0, 1.5, 0.0), profile);
+    rig.sticks(Vec2::ZERO, 60);
+    let speed = rig.state.velocity;
+    rig.stick(Vec2::ZERO);
+    assert_eq!((rig.mode(), rig.state.velocity), (GroundMode::Sliding, speed));
+    rig.jump(Vec2::ZERO);
+    assert!(!rig.state.events.jumped, "{speed} at {}", rig.feet());
+
+    let mut rig = Rig::new(vec![], Vec3::new(0.0, 1.5, 0.0));
+    rig.state.mode = GroundMode::Airborne;
+    rig.state.velocity = Vec3::Y * (ControllerProfile::default().gravity * TICK.as_secs_f32() * 0.5);
+    rig.jump(Vec2::ZERO);
+    assert!(!rig.state.events.jumped, "{} at {}", rig.state.velocity, rig.feet());
 }
 
 /// Two faces 5° off upright and not quite parallel, whose crease falls away one way. Held up the other way in

@@ -336,6 +336,8 @@ pub struct Editor {
     /// The text no longer compiles, so the preview is of what last did.
     stale: bool,
     selected_move: usize,
+    /// The moves as they last read, which what's selected is followed from.
+    read: Option<MoveSetDocument>,
     selected_entry: Option<EntryRef>,
     /// Objects by document and path, across documents, in the order they were picked.
     selection: Vec<ObjectId>,
@@ -536,6 +538,7 @@ impl Editor {
             preview: None,
             stale: false,
             selected_move: 0,
+            read: None,
             selected_entry: None,
             selection: Vec::new(),
             problems: Vec::new(),
@@ -991,6 +994,7 @@ impl Editor {
     fn reset_timeline(&mut self) {
         self.view_fit = ViewFit::Pending;
         self.selected_move = 0;
+        self.read = None;
         self.selected_entry = None;
         self.tick = 0;
         self.play_from = 0;
@@ -1759,16 +1763,39 @@ impl Editor {
             // What a device last said was about the text before this.
             self.link.clear_push();
         }
-        let moves = self.document().map_or(0, |document| document.moves.len());
-        if self.selected_move >= moves {
+        if let Some(now) = self.document().cloned() {
+            self.follow_moves(&now);
+            self.read = Some(now);
+            // The move may have got shorter, or be another.
+            let last = self.last_tick();
+            self.tick = self.tick.min(last);
+            self.play_from = self.play_from.min(last);
+        }
+        self.remake_run();
+    }
+
+    /// Keeps the move and the entry selected on what they were as their lists shift: another entry in its place
+    /// isn't what Delete or a drag was about.
+    fn follow_moves(&mut self, now: &MoveSetDocument) {
+        if let Some(was) = &self.read {
+            if let Some(entry) = self.selected_entry {
+                self.selected_entry = edits::follow_entry(was, now, entry);
+                if self.selected_entry != Some(entry) {
+                    // The timeline's drag, which selected it, holds it by its place.
+                    self.drag = None;
+                }
+            }
+            if let Some(index) = edits::follow_move(was, now, self.selected_move)
+                && index != self.selected_move
+            {
+                self.selected_move = index;
+                self.drag = None;
+            }
+        }
+        if self.selected_move >= now.moves.len() {
             self.selected_move = 0;
             self.selected_entry = None;
         }
-        // The move may have got shorter, or be another.
-        let last = self.last_tick();
-        self.tick = self.tick.min(last);
-        self.play_from = self.play_from.min(last);
-        self.remake_run();
     }
 
     fn remake_run(&mut self) {

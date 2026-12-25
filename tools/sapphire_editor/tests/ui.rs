@@ -1346,6 +1346,39 @@ fn opening_another_document_takes_what_is_being_typed() {
     assert_eq!(harness.state().current().expect("a file").undo_label(), Some("edit name"));
 }
 
+/// Delete while a cue is held takes it out, and its drag with it: the cue that comes to its place in the list isn't
+/// moved by the rest of the drag.
+#[test]
+fn a_cue_deleted_in_the_middle_of_its_drag_takes_the_drag_with_it() {
+    let dir = TestDir::new("drag_delete");
+    let path = dir.write("slice.moves.ron", SLICE);
+    let mut harness = harness(&path);
+    harness.run_steps(3);
+    let from = harness.get_by_label("cues swing_windup at 0").rect().center();
+    let other = harness.get_by_label("cues swing at 5").rect().center();
+    let per_tick = (other.x - from.x) / 5.0;
+    let to = |ticks: f32| from + egui::vec2(ticks * per_tick, 0.0);
+    harness.hover_at(from);
+    harness.run_steps(2);
+    harness.drag_at(from);
+    harness.step();
+    for ticks in [1.0, 2.0, 3.0] {
+        harness.hover_at(to(ticks));
+        harness.step();
+    }
+    assert_ne!(text_of(&harness), SLICE, "it's held, and moves");
+    harness.key_press(Key::Delete);
+    harness.run_steps(2);
+    for ticks in [8.0, 9.0] {
+        harness.hover_at(to(ticks));
+        harness.step();
+    }
+    harness.drop_at(to(9.0));
+    harness.run_steps(3);
+    let gone = SLICE.replacen("                    (name: \"swing_windup\", at: 0),\n", "", 1);
+    assert_same(&text_of(&harness), &gone, "the cue is gone, the other as it was");
+}
+
 /// While a value the text won't have waits in its field, a command that would edit changes nothing, so it's refused
 /// rather than kept in the recording, and an undo lets go of the value alone.
 #[test]

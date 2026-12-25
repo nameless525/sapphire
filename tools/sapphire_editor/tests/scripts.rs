@@ -1009,6 +1009,59 @@ mod ui {
         assert_same(&text_of(&editor), &nudged, "the nudge stays");
     }
 
+    /// The slice with a line out of the first move's cues.
+    fn without_the_first_cue(text: &str) -> String {
+        text.replacen("                    (name: \"swing_windup\", at: 0),\n", "", 1)
+    }
+
+    /// What's selected on the timeline is an entry, not a place in a list: a cue someone else puts ahead of it, or
+    /// a move taken out ahead of its own, doesn't hand Delete another.
+    #[test]
+    fn a_timeline_selection_stays_on_its_entry_as_the_lists_shift() {
+        let dir = TestDir::new("timeline_follow");
+        let path = dir.write("slice.moves.ron", SLICE);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, &format!("Select(Some({FIRST_CUE}))"));
+        let first = r#"(name: "swing_windup", at: 0),"#;
+        let ahead =
+            SLICE.replacen(first, &format!("(name: \"whoosh\", at: 0),\n                    {first}"), 1);
+        fs::write(&path, &ahead).expect("someone else's save");
+        editor.poll(100.0);
+        assert_same(&text_of(&editor), &ahead, "taken from the disk");
+        run(&mut editor, &dir, "Delete");
+        assert_same(&text_of(&editor), &without_the_first_cue(&ahead), "the cue that was selected");
+        assert!(editor.selected_entry().is_none());
+
+        run(&mut editor, &dir, r#"SelectMove("light_2"), RemoveEntry("moves[0]")"#);
+        assert_eq!(editor.selected_move_name(), Some("light_2"));
+        run(&mut editor, &dir, "Undo");
+        assert_eq!(editor.selected_move_name(), Some("light_2"));
+
+        // The selected one itself taken out: nothing's selected, rather than what took its place.
+        run(
+            &mut editor,
+            &dir,
+            &format!(r#"SelectMove("light_1"), Select(Some({FIRST_CUE})), RemoveEntry("moves[0].cues[0]")"#),
+        );
+        assert!(editor.selected_entry().is_none());
+    }
+
+    #[test]
+    fn a_cue_deleted_in_the_middle_of_its_drag_takes_the_drag_with_it() {
+        let dir = TestDir::new("drag_delete");
+        let path = dir.write("slice.moves.ron", SLICE);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Select(Some({FIRST_CUE})), Begin("move cues swing_windup"),
+                SetInstant(entry: {FIRST_CUE}, at: 2), Tick(2), Delete, End"#
+            ),
+        );
+        assert_same(&text_of(&editor), &without_the_first_cue(SLICE), "the cue is gone, the other as it was");
+    }
+
     #[test]
     fn a_fields_typing_is_one_step_of_undo() {
         let dir = TestDir::new("typed_undo");

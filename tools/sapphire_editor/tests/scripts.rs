@@ -5027,6 +5027,7 @@ mod docking {
 /// What a person does in a window, kept by `--record` while kittest input drives the editor, and replayed by the
 /// binary's `--run`: the same bytes saved, and the same frame drawn.
 mod recorded {
+    use super::zone_ids::POSTS;
     use super::*;
 
     fn focused_field<'a>(harness: &'a Harness<'static, Editor>) -> egui_kittest::Node<'a> {
@@ -5098,6 +5099,64 @@ mod recorded {
         let replay = replayed(&live, &again);
         assert_eq!(replay.current().expect("a document").file_name(), "slice.moves.ron");
         assert_same(&text_of(&replay), &text_of(&live), "the edit, on the same document");
+    }
+
+    /// The commands that select the first placement of each of two zones, written to `dir`, the first one current.
+    fn two_zones(dir: &TestDir) -> String {
+        let pick = |name: &str| format!(r#"(document: "{name}", path: "placements[0]")"#);
+        dir.write("one.zone.ron", POSTS);
+        dir.write("two.zone.ron", POSTS);
+        format!(
+            r#"Open("two.zone.ron"), Open("one.zone.ron"), SelectObjects([{}, {}])"#,
+            pick("one.zone.ron"),
+            pick("two.zone.ron")
+        )
+    }
+
+    /// An edit of what's selected is the current document's edit, though another document was opened since: an undo
+    /// right after it takes it back.
+    #[test]
+    fn a_shared_edit_goes_to_a_document_it_edited() {
+        let dir = TestDir::new("shared_elsewhere");
+        let select = two_zones(&dir);
+        dir.write("slice.moves.ron", SLICE);
+        let mut editor = editor(&dir, None);
+        run(&mut editor, &dir, &format!(r#"{select}, Open("slice.moves.ron")"#));
+        run(&mut editor, &dir, r#"SetShared(path: "at[1]", value: "9.0")"#);
+        assert!(text_of(&editor).contains("(-6.0, 9.0, -6.0)"), "one of the zones is current");
+        run(&mut editor, &dir, "Undo");
+        for name in ["one.zone.ron", "two.zone.ron"] {
+            run(&mut editor, &dir, &format!(r#"Open("{name}")"#));
+            assert_same(&text_of(&editor), POSTS, name);
+        }
+    }
+
+    /// A zone's layer has its undo with its zone, which stays the current one when an object of the layer's is edited.
+    #[test]
+    fn a_shared_edit_in_a_layer_leaves_its_zone_current() {
+        let dir = TestDir::new("shared_layer");
+        let layer = r#"(
+    type: "sapphire::zone::ZoneLayer",
+    version: 1,
+    data: (
+        placements: [(id: "gate", prefab: "1ff3290e-5fa9-4f61-b891-2ca6d76b285f", at: (6.0, 0.0, 0.0))],
+    ),
+)
+"#;
+        dir.write("dress.zonelayer.ron", layer);
+        let grid = "        grid: (cell_size: 16.0),\n";
+        let zone = POSTS.replacen(grid, &format!("{grid}        layers: [\"./dress.zonelayer.ron\"],\n"), 1);
+        let path = dir.write("posts.zone.ron", &zone);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            r#"SelectObjects([(document: "dress.zonelayer.ron", path: "placements[0]")]),
+            SetShared(path: "at[1]", value: "9.0")"#,
+        );
+        assert_eq!(editor.current().expect("a document").file_name(), "posts.zone.ron");
+        run(&mut editor, &dir, "Undo, SaveAll");
+        assert_same(&file(&dir.0.join("dress.zonelayer.ron")), layer, "taken back from the zone");
     }
 
     #[test]
@@ -5304,7 +5363,7 @@ mod zone_ids {
 
     use super::*;
 
-    const POSTS: &str = r#"(
+    pub(super) const POSTS: &str = r#"(
     type: "sapphire::zone::ZoneDocument",
     version: 2,
     data: (

@@ -305,8 +305,17 @@ impl Editor {
             for (id, paths) in &by_document {
                 spell_all(documents, *id, &label, paths, literal)?;
             }
-            Ok(())
-        })
+            Ok::<_, EditError>(())
+        })?;
+        // Undo and Save act on the current document and those it shares a history with, a zone's layers with its zone,
+        // so one of those just edited is among them.
+        let ours = self.current.map(|id| self.history_members(id)).unwrap_or_default();
+        if let Some((last, _)) = by_document.last()
+            && !by_document.iter().any(|(id, _)| Some(*id) == self.current || ours.contains(id))
+        {
+            self.go_to(sapphire_document::zone::zone_of(&self.documents, *last).unwrap_or(*last));
+        }
+        Ok(())
     }
 
     /// Sets one property of a document, as spelled, joining the set's gesture if one's under way: a zone's through

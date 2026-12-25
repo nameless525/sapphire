@@ -492,6 +492,33 @@ fn a_rate_owes_the_same_with_room_or_without() {
     assert_eq!(owed(0), with_room);
 }
 
+/// A finite rate gives as many as its rate times its seconds, though the nearest `f32` to those seconds is a hair
+/// under them, however the time is divided.
+#[test]
+fn a_rate_gives_its_last_particle_at_its_duration() {
+    for (per_second, duration, count) in [(10.0, 0.7, 7), (40.0, 0.7, 28), (10.0, 0.35, 3), (60.0, 0.5, 30)] {
+        let stream = Effect {
+            name: "stream".to_owned(),
+            emitters: vec![dots("dots", Spawn::Rate { per_second, duration })],
+            trail: None,
+            mark: false,
+            meshes: Vec::new(),
+            decals: Vec::new(),
+            thinned_on_mobile_low: false,
+        };
+        for step in [1.0 / 60.0, 0.04, 1.0] {
+            let mut world =
+                world_of(vec![stream.clone()], VfxBudget { max_particles: 0, ..VfxBudget::DESKTOP_LOW });
+            world.spawn(EffectId(0), OwnerId(1), Placement::default()).expect("spawned");
+            for _ in 0..80 {
+                world.advance(&OwnerSteps { world: step, owners: &[] });
+            }
+            let owed = world.stats().dropped_particles;
+            assert_eq!(owed, count, "{duration} s at {per_second}, in steps of {step}");
+        }
+    }
+}
+
 /// A step too long to count owes as much as a count holds.
 #[test]
 fn a_step_too_long_to_count_owes_what_a_count_holds() {

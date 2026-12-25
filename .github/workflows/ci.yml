@@ -49,7 +49,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # The event too: a group holds one waiting run, so on the ref alone a push to `main` cancelled a nightly or a
+  # dispatched run that waited behind another push, and with it the jobs only those two run.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

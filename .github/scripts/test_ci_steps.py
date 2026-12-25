@@ -243,6 +243,19 @@ class CiStepsTests(unittest.TestCase):
             for tier in ("desktop_high", "mobile_low"):
                 self.assertEqual(selectors.count([f"{environment(text)[walk]}_on_{tier}"]), 1)
 
+    def test_a_push_never_cancels_a_waiting_nightly(self):
+        # GitHub keeps one waiting run a concurrency group: a newer one cancels it, whatever `cancel-in-progress` says.
+        group = re.search(r"^concurrency:\n(?: +#.*\n)*  group: (.+)$", WORKFLOW.read_text(), re.M).group(1)
+
+        def named(event, ref):
+            filled = group.replace("${{ github.event_name }}", event).replace("${{ github.ref }}", ref)
+            self.assertNotIn("${{", filled, "this test reads the event and the ref alone")
+            return filled
+
+        main = "refs/heads/main"
+        self.assertEqual(len({named(event, main) for event in ("push", "schedule", "workflow_dispatch")}), 3)
+        self.assertNotEqual(named("pull_request", "refs/pull/1/merge"), named("pull_request", "refs/pull/2/merge"))
+
     def test_each_app_bundle_carries_just_its_lanes_targets(self):
         text = WORKFLOW.read_text()
         built = {"shared": set(), "rest": set()}

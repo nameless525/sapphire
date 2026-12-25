@@ -4302,6 +4302,7 @@ impl Options {
                         ));
                     }
                     let raw = value(name)?;
+                    options.tree_proxy_distance = None;
                     options.tree_proxies = Some(match raw.as_str() {
                         "on" => true,
                         "off" => false,
@@ -9452,6 +9453,13 @@ mod tests {
             assert_eq!((field.proxies, field.proxy_distance), (true, 40));
             let field = plain.render_settings_quietly(RenderSettings::default()).foliage_field;
             assert_eq!(field.proxy_distance, sapphire_render::foliage_field::PROXY_DISTANCE, "the tier's");
+            // The last of two wins whole: `on` after a distance is the tier's distance again.
+            let (options, _) = parse(&["--tree-proxies", "40", "--tree-proxies", "on"]).expect("two arms");
+            let field = options.render_settings_quietly(RenderSettings::default()).foliage_field;
+            assert_eq!(
+                (field.proxies, field.proxy_distance),
+                (true, sapphire_render::foliage_field::PROXY_DISTANCE)
+            );
             assert!(parse(&["--tree-proxies", "near"]).unwrap_err().contains("whole metres"));
             // M6 W28b: `view`, the shipping skip, is the default; `rays` and `off` are its probe's arms.
             let skip = |flag: &[&str]| {

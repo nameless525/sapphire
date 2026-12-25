@@ -616,9 +616,10 @@ class _BakeOptions:
     )
 
     def common(self):
-        words = ["--out", self.out, "--size", str(self.size)]
+        # Joined by `=`, so a name that starts with `-` isn't read as an option.
+        words = [f"--out={self.out}", f"--size={self.size}"]
         if self.uv_map:
-            words += ["--uv-map", self.uv_map]
+            words.append(f"--uv-map={self.uv_map}")
         if self.overwrite:
             words.append("--overwrite")
         return words
@@ -656,9 +657,9 @@ class SAPPHIRE_OT_bake_face_masks(_BakeOptions, bpy.types.Operator):
         return context.active_object is not None and context.active_object.type == "MESH"
 
     def execute(self, context):
-        words = self.common() + ["--face", context.active_object.name, "--horizontal", self.horizontal]
+        words = self.common() + [f"--face={context.active_object.name}", f"--horizontal={self.horizontal}"]
         if self.vertical:
-            words += ["--vertical", self.vertical]
+            words.append(f"--vertical={self.vertical}")
         return self.bake(words + [f"--forward={self.forward}", f"--up={self.up}"])
 
 
@@ -678,10 +679,10 @@ class SAPPHIRE_OT_bake_body_masks(_BakeOptions, bpy.types.Operator):
         return any(obj.type == "MESH" for obj in context.selected_objects)
 
     def execute(self, context):
-        words = self.common() + ["--material-ids", self.material_ids, "--ao-samples", str(self.ao_samples)]
+        words = self.common() + [f"--material-ids={self.material_ids}", f"--ao-samples={self.ao_samples}"]
         for obj in context.selected_objects:
             if obj.type == "MESH":
-                words += ["--body", obj.name]
+                words.append(f"--body={obj.name}")
         return self.bake(words)
 
 

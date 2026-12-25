@@ -421,6 +421,13 @@ class BakeTest(AddonTest):
         self.face()
         self.assertTrue(settings.use_selected_to_active)
 
+    def test_panel_bakes_names_that_start_with_a_dash(self):
+        self.obj.name = self.obj.data.uv_layers[0].name = "-Head"
+        self.obj.select_set(True)
+        options = {"out": str(self.folder), "size": 16, "uv_map": "-Head", "overwrite": True}
+        self.assertEqual(bpy.ops.sapphire.bake_face_masks(horizontal="0,90", **options), {"FINISHED"})
+        self.assertEqual(bpy.ops.sapphire.bake_body_masks(ao_samples=1, **options), {"FINISHED"})
+
     def test_negative_axes_and_worldless_body(self):
         for axis in ("up", "forward"):
             result = bpy.ops.sapphire.bake_face_masks(

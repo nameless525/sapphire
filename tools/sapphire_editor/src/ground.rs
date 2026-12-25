@@ -24,6 +24,7 @@
 //! crates stacked and snapped together leave the top one where the lower one's top was.
 
 use std::borrow::Cow;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use sapphire_assets::AssetId;
@@ -37,6 +38,7 @@ use sapphire_zone::terrain::{
     CookedFieldCell, CookedTerrainField, SPACING, TerrainDocument, TileFile, field_cell,
 };
 
+use crate::audio::Stamp;
 use crate::gizmo::Ray;
 
 /// How far over an object a ray for the ground under it starts, in metres: one sunk this far still lands on top,
@@ -313,19 +315,37 @@ fn normal_at(field: &CookedTerrainField, x: f32, z: f32) -> Vec3 {
 #[derive(Debug)]
 struct HeightTile {
     id: AssetId,
-    revision: Option<u64>,
+    read: ReadAt,
+    /// Whether its file has changed since it was read from it ([`Heights::look_at_files`]).
+    moved: bool,
     extrema: (u16, u16),
+}
+
+/// What a tile was read from, as it was then.
+#[derive(Debug)]
+enum ReadAt {
+    /// Its open document, at this revision.
+    Open(u64),
+    File(PathBuf, Option<Stamp>),
+}
+
+impl ReadAt {
+    const fn revision(&self) -> Option<u64> {
+        match self {
+            Self::Open(revision) => Some(*revision),
+            Self::File(..) => None,
+        }
+    }
 }
 
 /// A terrain's heights as the editor has them (M6 T13b, see the [module docs](self)): the field a cook makes of
 /// its tiles, each tile as its open document holds it or, while it isn't open, as its file is, read again a cell at
-/// a time as its tile's document changes. The brush's disc and its dabs, placing and the snap read it.
+/// a time as its tile's document or file changes. The brush's disc and its dabs, placing and the snap read it.
 #[derive(Debug, Default)]
 pub struct Heights {
     /// The terrain document, and the revision of it the cells were laid out by.
     terrain: Option<(AssetId, u64)>,
-    /// Each cell's tile, in the field's order, and the revision of its open document it was read at (`None`: read
-    /// from its file).
+    /// Each cell's tile, in the field's order, and what it was read from.
     tiles: Vec<HeightTile>,
     bounds: Option<(Vec3, Vec3)>,
     field: Option<Arc<CookedTerrainField>>,
@@ -361,7 +381,7 @@ impl Heights {
                         cell.x, cell.z
                     ));
                 }
-                tiles.push(HeightTile { id: tile, revision: at, extrema: extrema(&made) });
+                tiles.push(HeightTile { id: tile, read: at, moved: false, extrema: extrema(&made) });
                 cells.push(made);
             }
             let side = side.ok_or("the terrain names no tiles yet")?;
@@ -379,7 +399,7 @@ impl Heights {
         let field = self.field.as_mut().ok_or("the terrain's heights didn't read")?;
         for (index, tile) in self.tiles.iter_mut().enumerate() {
             let now = documents.binary(tile.id).map(sapphire_document::binary::BinaryDocument::revision);
-            if now == tile.revision {
+            if now == tile.read.revision() && !tile.moved {
                 continue;
             }
             let [x, z] = field.cells[index].coord;
@@ -390,13 +410,22 @@ impl Heights {
             self.bounds = None;
             tile.extrema = extrema(&made);
             Arc::make_mut(field).cells[index] = made;
-            tile.revision = read_at;
+            (tile.read, tile.moved) = (read_at, false);
             self.cells_read += 1;
         }
         if self.bounds.is_none() {
             self.bounds = bounds(field, self.tiles.iter().map(|tile| tile.extrema));
         }
         Ok(Arc::clone(field))
+    }
+
+    /// Looks at the files of the tiles read from them: one that has changed is read again when next followed.
+    pub(crate) fn look_at_files(&mut self) {
+        for tile in &mut self.tiles {
+            if let ReadAt::File(path, stamp) = &tile.read {
+                tile.moved |= Stamp::of(path) != *stamp;
+            }
+        }
     }
 
     /// Cast a brush ray using the bounds of the same revision the disc will draw on.
@@ -424,16 +453,18 @@ fn read_tile(
     documents: &DocumentSet,
     cell: CellCoord,
     tile: AssetId,
-) -> Result<((CookedFieldCell, u32), Option<u64>), String> {
+) -> Result<((CookedFieldCell, u32), ReadAt), String> {
     let (bytes, at) = match documents.binary(tile) {
-        Some(open) => (Cow::Borrowed(open.bytes()), Some(open.revision())),
+        Some(open) => (Cow::Borrowed(open.bytes()), ReadAt::Open(open.revision())),
         None => {
             let path = documents
                 .sidecars()
                 .source_of(tile)
                 .ok_or_else(|| format!("the tile {tile} isn't under the editor's roots"))?;
+            // Before it's read: a change between the two is read twice rather than missed.
+            let stamp = Stamp::of(&path);
             let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-            (Cow::Owned(bytes), None)
+            (Cow::Owned(bytes), ReadAt::File(path, stamp))
         }
     };
     let read =

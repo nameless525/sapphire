@@ -315,6 +315,34 @@ fn field_of(editor: &Editor) -> CookedTerrainField {
     CookedTerrainField::of_tiles(tiles[0].1.side, range, tiles.iter().map(|(cell, tile)| (*cell, tile)))
 }
 
+/// Tiles no one has opened are read from their files, and again once those change (a generator run again, another
+/// branch checked out): a drop lands on the ground as it is, not as it was when first read.
+#[test]
+fn a_drop_lands_on_unopened_tiles_as_their_files_are_now() {
+    let mut zone = on_terrain("tiles_on_disk");
+    zone.run("SaveAll");
+    zone.editor = editor_on(&zone.dir.0, &zone.zone);
+    let height = |zone: &mut Zone, id: &str| {
+        zone.run(&format!(r#"PlaceAtAs(prefab: "{PREFAB}", {}, id: "{id}")"#, down_onto(17.0, 15.5)));
+        zone.value().placements.last().expect("placed").at[1]
+    };
+    let before = height(&mut zone, "before");
+    let mut raised = 0;
+    for file in fs::read_dir(zone.dir.0.join("z")).expect("the zone's folder") {
+        let path = file.expect("a file").path();
+        if path.extension().is_some_and(|extension| extension == "tile") {
+            let mut tile = TileFile::read(&fs::read(&path).expect("its bytes")).expect("a tile");
+            tile.heights.iter_mut().for_each(|height| *height += 1000);
+            fs::write(&path, tile.to_bytes()).expect("the tile, a metre up");
+            raised += 1;
+        }
+    }
+    assert_eq!(raised, 4, "a tile a cell");
+    zone.editor.poll(10.0);
+    let after = height(&mut zone, "after");
+    assert!((after - before - 1.0).abs() < 1e-3, "a metre up: {before}, then {after}");
+}
+
 /// In a zone with a terrain (M6 T13b), a drop that meets it lands on its surface, as the editor holds its tiles, to
 /// within a millimetre: straight down or at a slant, on the grid; the snap to ground stands a placement lifted over
 /// it back on it; off the terrain the ground level still takes one, and over a hole in it a drop is refused.

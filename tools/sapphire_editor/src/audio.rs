@@ -131,13 +131,13 @@ pub struct AudioList {
 /// look reads only what changed since; a write of the same length within the file system's clock's step is missed
 /// until the next that isn't.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Stamp {
+pub(crate) struct Stamp {
     len: u64,
     written: std::time::SystemTime,
 }
 
 impl Stamp {
-    fn of(path: &Path) -> Option<Self> {
+    pub(crate) fn of(path: &Path) -> Option<Self> {
         let metadata = std::fs::metadata(path).ok()?;
         Some(Self { len: metadata.len(), written: metadata.modified().ok()? })
     }

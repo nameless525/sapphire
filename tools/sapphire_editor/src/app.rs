@@ -2398,6 +2398,7 @@ impl Editor {
             let look = Stopwatch::start();
             let noticed = if now >= self.next_whole_look {
                 self.next_whole_look = now + RESCAN_SECONDS;
+                self.brush.look_at_tiles();
                 self.documents.refresh()
             } else {
                 self.documents.refresh_moved()

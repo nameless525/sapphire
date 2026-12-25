@@ -115,6 +115,11 @@ pub(super) struct BrushPanel {
 }
 
 impl BrushPanel {
+    /// Looks at the files of the ground's tiles that aren't open ([`Heights::look_at_files`]).
+    pub(super) fn look_at_tiles(&mut self) {
+        self.heights.look_at_files();
+    }
+
     /// Whether a stroke is under way: a script's passes hold the button for it, as a hand does.
     pub(super) const fn stroking(&self) -> bool {
         self.stroke.is_some()

@@ -475,7 +475,9 @@ const SIGNALLED: &str = "SAPPHIRE_TEST_SIGNALLED";
 
 /// Works in `init`, as a capture does, and is interrupted there.
 #[cfg(unix)]
-struct Interrupted;
+struct Interrupted {
+    frames: u32,
+}
 
 #[cfg(unix)]
 impl App for Interrupted {
@@ -483,13 +485,14 @@ impl App for Interrupted {
     fn init(_: &mut Platform) -> Result<Self, AppInitError> {
         // SAFETY: raising a signal in this process touches no memory of its own.
         unsafe { libc::raise(libc::SIGINT) };
-        Ok(Self)
+        Ok(Self { frames: 0 })
     }
     fn event(&mut self, _: &mut Platform, event: &Event) -> AppControl {
         if matches!(event, Event::Quit { .. }) { AppControl::Exit } else { AppControl::Continue }
     }
     fn iterate(&mut self, _: &mut Platform) -> AppControl {
-        AppControl::Continue
+        self.frames += 1;
+        if self.frames < MOST_SLOW_FRAMES { AppControl::Continue } else { AppControl::Fail }
     }
 }
 
@@ -528,6 +531,9 @@ fn main() -> ExitCode {
     #[cfg(unix)]
     {
         if let Ok(signals_end) = std::env::var(SIGNALLED) {
+            // A job a script puts in the background inherits SIGINT ignored, and SDL leaves that as it is.
+            // SAFETY: nothing else runs yet, and the default handler is no code of this process's.
+            unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
             return run_with::<Interrupted>(RunOptions { signals_end: signals_end == "true", ..HEADLESS });
         }
         check_signals();

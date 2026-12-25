@@ -735,6 +735,8 @@ pub(super) struct Crowd {
     /// The zone it's for, while one's on stage and the crowd is on.
     zone: Option<AssetId>,
     load: Load,
+    /// [`AssetServer::pack_changes`] at the last follow.
+    packs: u64,
     seed: u32,
     /// The zone's grid's cells' size, which people belong to cells of.
     cell_size: f32,
@@ -767,6 +769,7 @@ impl Default for Crowd {
             levels: AnimLevels::DESKTOP_HIGH,
             zone: None,
             load: Load::None,
+            packs: 0,
             seed: 0,
             cell_size: 32.0,
             people: Vec::new(),
@@ -947,7 +950,10 @@ impl Scene {
 
     fn follow_ambient_waiting(&mut self, content: &mut Content, mut wait: Wait<'_>) {
         let wanted = if self.ambient.on { self.zone_on_stage() } else { None };
-        if self.ambient.zone != wanted {
+        let packs = content.streaming_parts().0.pack_changes();
+        let pack_changed = std::mem::replace(&mut self.ambient.packs, packs) != packs;
+        // A later pack may hold the section no pack did.
+        if self.ambient.zone != wanted || (pack_changed && matches!(self.ambient.load, Load::None)) {
             self.ambient.clear(self.ecs.world_mut());
             self.ambient.zone = wanted;
             if let Some(zone) = wanted {
@@ -971,7 +977,8 @@ impl Scene {
                 && server.generation(&loading.ambient) != loading.version)
                 .then(|| loading.ambient.clone()),
             Load::Failed(loading, state) => {
-                (loading.state(server) != *state).then(|| loading.ambient.clone())
+                // What no pack held isn't in its state.
+                (pack_changed || loading.state(server) != *state).then(|| loading.ambient.clone())
             }
             Load::Ready(cast) => {
                 (server.generation(&cast.ambient) != cast.version).then(|| cast.ambient.clone())

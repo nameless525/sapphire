@@ -596,6 +596,9 @@ struct RoomLook {
     /// Its crowd's posts, if it has a crowd (M5 C10); none stands for a section that doesn't read.
     #[cfg(feature = "dev")]
     crowd: Option<Option<u32>>,
+    /// Its crowd's one mesh is in no pack.
+    #[cfg(feature = "dev")]
+    lost_cast: bool,
     /// How many reflection probes it has, if any (M6 E4): one key each, at [`REFLECTION_SIZE`].
     reflections: Option<u32>,
     /// Its fog volumes (M6 V2).
@@ -788,7 +791,8 @@ impl RoomLook {
         #[cfg(feature = "dev")]
         if let Some(posts) = self.crowd {
             use sapphire_zone::ambient::{ANYONE, CookedCastMember, CookedPost};
-            let (cast, mesh, graph) = crate::content::tests::crowd();
+            let (mut cast, mesh, graph) = crate::content::tests::crowd();
+            cast.retain(|asset| !self.lost_cast || asset.id != mesh);
             assets.extend(cast);
             let joint = |index: u32| format!("joint {index}");
             let member = CookedCastMember {
@@ -5119,6 +5123,35 @@ fn a_recooked_ponds_material_mended_alone_brings_its_water() {
         };
         assert!(!recook(&mut walk, found_material), "the last water stays: {found_material:?}");
         assert!(recook(&mut walk, Some(true)), "the pond's own water came: {found_material:?}");
+    }
+}
+
+/// A zone's crowd stands once a pack holds what no pack did as it opened: its section, or one of its cast's meshes.
+#[cfg(feature = "dev")]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_crowd_in_no_pack_comes_with_a_later_one() {
+    let whole = RoomLook { crowd: Some(Some(2)), ..RoomLook::default() };
+    for first in [RoomLook::default(), RoomLook { lost_cast: true, ..whole.clone() }] {
+        let source = Arc::new(MemoryPackSource::new());
+        let mut walk =
+            Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&first), no_limits());
+        walk.trip(0, small_settings());
+        walk.look_from(Vec3::new(8.0, 0.0, 8.0));
+        for _ in 0..200 {
+            walk.frame();
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        assert_eq!(walk.scene.ambient_stats().people, 0, "lost cast: {}", first.lost_cast);
+        source.insert(&room_pack(0), dressed_room(SMALL, 0, 1, &whole));
+        walk.content.remount(&room_pack(0)).expect("a new cook");
+        let mut frames = 0;
+        while walk.scene.ambient_stats().spawned != 2 {
+            walk.frame();
+            frames += 1;
+            assert!(frames < 5_000, "lost cast: {}, {:?}", first.lost_cast, walk.scene.ambient_stats());
+            std::thread::sleep(Duration::from_micros(200));
+        }
     }
 }
 

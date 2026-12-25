@@ -995,6 +995,20 @@ mod ui {
         assert_same(&file(&path), SLICE, "nothing was saved");
     }
 
+    /// Undo with a value in its field the text won't have lets go of that alone, which a script says as `DropTyped`:
+    /// the edit before it stays.
+    #[test]
+    fn a_command_waiting_on_a_refused_value_isnt_recorded() {
+        let dir = TestDir::new("typed_waits");
+        let path = dir.write("slice.moves.ron", SLICE);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, &format!("Select(Some({FIRST_CUE})), Nudge(1)"));
+        let nudged = text_of(&editor);
+        refused(&mut editor, &format!(r#"SetValue(entry: {FIRST_CUE}, path: "name", value: "\"half")"#));
+        run(&mut editor, &dir, "DropTyped");
+        assert_same(&text_of(&editor), &nudged, "the nudge stays");
+    }
+
     #[test]
     fn a_fields_typing_is_one_step_of_undo() {
         let dir = TestDir::new("typed_undo");

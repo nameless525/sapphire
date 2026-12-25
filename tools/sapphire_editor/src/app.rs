@@ -2032,6 +2032,11 @@ impl Editor {
             }
             Err(error) => {
                 self.typed = Some(Typed { refused: Some(error.0), ..typed });
+                // A command that wanted it in first does nothing now, so it's refused: a replay, with nothing being
+                // typed, would do it.
+                if self.depth > 0 {
+                    self.refuse("fix or drop the typed value first: it can't go in");
+                }
                 false
             }
         }
@@ -2379,12 +2384,14 @@ impl Editor {
         let width = span.to.saturating_sub(span.from);
         let from = i64::from(span.from).saturating_add(by).clamp(0, i64::from(u32::MAX - width)) as u32;
         let to = from + width;
-        if entry.track.is_instant() {
-            self.edit("nudge an instant", |text| edits::set_instant(text, entry, from));
+        let nudged = if entry.track.is_instant() {
+            self.edit("nudge an instant", |text| edits::set_instant(text, entry, from))
         } else {
-            self.edit("nudge a window", |text| edits::set_window(text, entry, from, to));
+            self.edit("nudge a window", |text| edits::set_window(text, entry, from, to))
+        };
+        if nudged.is_some() {
+            self.set_tick(from);
         }
-        self.set_tick(from);
     }
 
     /// Looks at the files (the documents and the screens' model files) and the cook again, and takes what live

@@ -164,6 +164,11 @@ impl Editor {
                 self.stand_selection();
             }
         }
+        // Undo takes back a typed value that can't go in by itself, and that's all it does then.
+        let command = match command {
+            Command::Undo if self.depth == 0 && !self.take_typed() => Command::DropTyped,
+            command => command,
+        };
         self.depth += 1;
         self.perform(&command);
         self.depth -= 1;

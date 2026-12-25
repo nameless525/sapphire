@@ -16,6 +16,7 @@ use egui_kittest::kittest::{By, NodeT, Queryable};
 use egui_kittest::{Harness, Node};
 use sapphire_assets::MemoryPackSource;
 use sapphire_editor::capture::{self, Textures};
+use sapphire_editor::commands::Command as EditorCommand;
 use sapphire_editor::edits::{self, EntryRef, Track};
 use sapphire_editor::judge::judge;
 use sapphire_editor::link::Pushed;
@@ -1343,6 +1344,50 @@ fn opening_another_document_takes_what_is_being_typed() {
     harness.run_steps(3);
     assert_same(&text_of(&harness), &slice_with_typed_name(), "it went in");
     assert_eq!(harness.state().current().expect("a file").undo_label(), Some("edit name"));
+}
+
+/// While a value the text won't have waits in its field, a command that would edit changes nothing, so it's refused
+/// rather than kept in the recording, and an undo lets go of the value alone.
+#[test]
+fn a_command_waiting_on_a_refused_value_isnt_recorded() {
+    let half = "\"half";
+    let dir = TestDir::new("typed_waits");
+    let path = dir.write("slice.moves.ron", SLICE);
+    let mut harness = harness(&path);
+    type_over_the_cue_name(&mut harness, half);
+    // An edit before the typing, which the undo mustn't reach: made here, as the field keeps what's typed.
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    harness.state_mut().nudge_selected(1);
+    harness.run_steps(2);
+    let nudged = text_of(&harness);
+    assert_ne!(nudged, SLICE);
+    harness.state_mut().record_to(dir.0.join("session.commands.ron"));
+    let opened = harness.state().recorded().expect("recording").commands.len();
+    let kept = |harness: &Harness<'static, Editor>| -> Vec<String> {
+        let recorded = &harness.state().recorded().expect("recording").commands[opened..];
+        recorded.iter().map(EditorCommand::to_text).collect()
+    };
+    field(&harness, CUE_NAME).focus();
+    harness.run_steps(1);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run_steps(1);
+    field(&harness, CUE_NAME).type_text(half);
+    harness.run_steps(2);
+
+    let tick = harness.state().tick();
+    let startup = EditorCommand::SetProperty { path: "moves[0].startup".to_owned(), value: "6".to_owned() };
+    for command in [EditorCommand::Nudge(1), EditorCommand::Redo, startup, EditorCommand::Close] {
+        let named = command.to_text();
+        assert!(harness.state_mut().run(command).is_err(), "{named} did nothing");
+    }
+    assert_same(&text_of(&harness), &nudged, "nothing went in");
+    assert_eq!(harness.state().tick(), tick, "nor did the playhead go with the nudge");
+    assert_eq!(kept(&harness), Vec::<String>::new());
+
+    harness.state_mut().run(EditorCommand::Undo).expect("it lets go of what's typed");
+    assert_same(&text_of(&harness), &nudged, "and of nothing else");
+    assert!(kept(&harness).iter().all(|command| command != "Undo"), "a replay would take back the nudge");
 }
 
 /// Text the document couldn't read stops a save rather than being saved or dropped: it stays where it was

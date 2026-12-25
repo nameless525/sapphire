@@ -375,6 +375,23 @@ fn most_moved(camera: &mut CameraDirector, frames: impl Iterator<Item = Vec2>) -
     })
 }
 
+/// A second shot while the first is still blending out: an ultimate's cinematic right after another's.
+#[test]
+fn a_new_takeover_comes_in_over_the_one_blending_out() {
+    let mut camera = director();
+    camera.update(&alone(), &open_ground());
+    camera.set_takeover_terms(EXACT);
+    camera.set_takeover(Some(shot_at(Vec3::new(8.0, 2.0, 0.0))));
+    most_moved(&mut camera, [Vec2::ZERO; 120].into_iter());
+    camera.set_takeover(None);
+    most_moved(&mut camera, [Vec2::ZERO; 5].into_iter());
+    let next = CameraPose { rotation: Quat::from_rotation_y(-1.2), ..shot_at(Vec3::new(-8.0, 2.0, 0.0)) };
+    camera.set_takeover(Some(next));
+    let (moved, turned) = most_moved(&mut camera, [Vec2::ZERO; 120].into_iter());
+    assert!(moved < 2.0 && turned < 0.3, "{moved} m and {turned} rad in a frame");
+    assert_eq!(camera.pose(), next);
+}
+
 /// A shot that faces the player, handing back as a thumb turns the view past opposite to it.
 #[test]
 fn a_blend_out_past_opposite_keeps_going_round_the_same_way() {

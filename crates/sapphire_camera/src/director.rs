@@ -130,6 +130,16 @@ impl Way {
     }
 }
 
+/// A takeover's shot coming in over the last one's, which still had some of the view.
+#[derive(Clone, Copy, Debug)]
+struct ShotFade {
+    from: CameraPose,
+    /// How far over to the new shot it is, 0 to 1, and how fast that's moving.
+    done: f32,
+    speed: f32,
+    way: Way,
+}
+
 /// How many besides its target a frame can ask the combat rig to keep in the shot.
 pub const MAX_BYSTANDERS: usize = 3;
 
@@ -317,6 +327,9 @@ pub struct CameraDirector {
     takeover: Option<CameraPose>,
     /// The takeover pose a fade-out blends from once the sequencer stops giving one.
     last_takeover: Option<CameraPose>,
+    /// The shot the view last blended with, and what a new takeover blends from while that has any of the view.
+    shown_takeover: Option<CameraPose>,
+    takeover_fade: Option<ShotFade>,
     takeover_way: Way,
     /// The eye, from a takeover's first share of the view until it's back where the rigs have theirs.
     takeover_eye: Option<TakeoverEye>,
@@ -482,6 +495,8 @@ impl CameraDirector {
             shakes: ShakeStack::new(seed),
             takeover: None,
             last_takeover: None,
+            shown_takeover: None,
+            takeover_fade: None,
             takeover_way: Way::default(),
             takeover_eye: None,
             exact_eye: None,
@@ -543,12 +558,17 @@ impl CameraDirector {
     /// it, so the view they hand back to is current, but look and zoom input don't reach them: nobody's
     /// seeing what they'd turn, and it would turn the handing back. Shakes still apply on top. A shot
     /// requires a finite eye, a unit rotation and a field of view strictly between zero and pi.
-    /// An invalid shot leaves the current one in place.
+    /// An invalid shot leaves the current one in place. A shot given while the last takeover is still blending
+    /// out comes in over that one's, at the same half-life.
     ///
     /// [`Self::set_takeover_terms`] changes the half-life and takes the eye out of the collision's rule.
     pub fn set_takeover(&mut self, pose: Option<CameraPose>) {
         if pose.is_some_and(|pose| !pose.is_valid()) {
             return;
+        }
+        if pose.is_some() && self.takeover.is_none() {
+            self.takeover_fade =
+                self.shown_takeover.map(|from| ShotFade { from, done: 0.0, speed: 0.0, way: Way::default() });
         }
         self.wanted[Rig::Takeover as usize] = pose.is_some();
         self.takeover = pose;
@@ -840,7 +860,7 @@ impl CameraDirector {
             self.tuning.climb.blend_half_life,
             self.tuning.glide.blend_half_life,
             self.tuning.swim.blend_half_life,
-            self.takeover_terms.map_or(self.tuning.takeover.blend_half_life, |terms| terms.blend_half_life),
+            self.takeover_half_life(),
         ];
         for rig in [Rig::Combat, Rig::LockOn, Rig::Climb, Rig::Glide, Rig::Swim, Rig::Takeover] {
             let index = rig as usize;
@@ -872,11 +892,14 @@ impl CameraDirector {
         let previous_exact = self.exact_eye.take();
         let takeover = self.weight(Rig::Takeover);
         let shot = self.takeover.or(self.last_takeover).filter(|_| takeover > 0.0);
+        let shot = shot.map(|shot| self.faded_shot(shot, dt, snap));
+        self.shown_takeover = shot;
         if takeover <= 0.0 && !self.wanted[Rig::Takeover as usize] && self.takeover_eye.is_none() {
             self.takeover_terms = None;
         }
         if shot.is_none() {
             self.takeover_way = Way::default();
+            self.takeover_fade = None;
             if self.takeover_eye.is_none() {
                 return;
             }
@@ -912,6 +935,30 @@ impl CameraDirector {
             self.takeover_eye = None;
             self.takeover_terms = None;
         }
+    }
+
+    /// The takeover's `shot`, or the way to it from the last one's while that fades.
+    fn faded_shot(&mut self, shot: CameraPose, dt: f32, snap: bool) -> CameraPose {
+        let half_life = self.takeover_half_life();
+        let Some(fade) = self.takeover_fade.as_mut().filter(|_| !snap && half_life > 0.0) else {
+            self.takeover_fade = None;
+            return shot;
+        };
+        fade.done = damp(fade.done, 1.0, &mut fade.speed, half_life, dt).clamp(0.0, 1.0);
+        if 1.0 - fade.done < WEIGHT_SNAP {
+            self.takeover_fade = None;
+            return shot;
+        }
+        let share = fade.done * fade.done * (3.0 - 2.0 * fade.done);
+        CameraPose {
+            eye: fade.from.eye.lerp(shot.eye, share),
+            rotation: fade.way.between(fade.from.rotation, shot.rotation, share),
+            fov_y: fade.from.fov_y + (shot.fov_y - fade.from.fov_y) * share,
+        }
+    }
+
+    fn takeover_half_life(&self) -> f32 {
+        self.takeover_terms.map_or(self.tuning.takeover.blend_half_life, |terms| terms.blend_half_life)
     }
 
     /// Whether a takeover's share of the view has the eye out of the collision's rule.

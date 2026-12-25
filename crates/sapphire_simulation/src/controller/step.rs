@@ -1038,12 +1038,57 @@ fn move_towards_scalar(from: f32, to: f32, max_step: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use sapphire_physics::{ColliderId, Shape, StaticCollider, StaticShape};
+
+    use super::super::ControllerProfile;
     use super::*;
 
     #[test]
     fn a_slide_keeps_what_runs_along_the_surface() {
         let mut planes = Planes::default();
         assert_eq!(planes.clip(Vec3::new(3.0, 0.0, -4.0), Vec3::Z), Vec3::new(3.0, 0.0, 0.0));
+    }
+
+    /// A square hole a little narrower than the capsule, with nothing under it, holds a character in the air. A
+    /// press jumps from there, but not in a recording on the old timing, where it didn't.
+    #[test]
+    fn a_recording_on_the_old_timing_keeps_its_refused_jump() {
+        let edge = |(id, way): (u32, Vec3)| StaticCollider {
+            id: ColliderId(id),
+            shape: StaticShape::Convex(Shape::Box { half_extents: Vec3::new(2.0, 0.5, 2.0) }),
+            pose: Pose::at(way * 2.25 - Vec3::Y * 0.5),
+            memberships: Group::World.mask(),
+        };
+        let hole = [(1, Vec3::X), (2, Vec3::NEG_X), (3, Vec3::Z), (4, Vec3::NEG_Z)].map(edge);
+        let profile = ResolvedProfile::new(&ControllerProfile::default()).unwrap();
+        let (body, feet) = (BodyId(1), Vec3::Y * 0.5);
+        for (legacy, jumps) in [(true, false), (false, true)] {
+            let mut world = PhysicsWorld::new(hole.to_vec(), 1).unwrap();
+            world.add_body(profile.body(body, feet, 0.0)).unwrap();
+            let mut transform = ActorTransform { position: feet, yaw: 0.0 };
+            let mut state = ControllerState::default();
+            let mut context = StepContext { legacy, ..StepContext::default() };
+            for jump in [false; 120].into_iter().chain([true]) {
+                let input = ControllerInput { jump, ..ControllerInput::default() };
+                let tick = SimDuration::from_ticks(1);
+                let stepped = step_counting(
+                    &mut world,
+                    body,
+                    &mut transform,
+                    &mut state,
+                    &profile,
+                    &input,
+                    tick,
+                    &mut context,
+                );
+                stepped.unwrap();
+            }
+            assert_eq!(
+                state.events.jumped, jumps,
+                "legacy {legacy}: {:?} at {}",
+                state.mode, transform.position
+            );
+        }
     }
 
     /// Into a corner of walls facing +x and +z: along the first would run back into the second, so
@@ -1085,7 +1130,7 @@ mod tests {
     /// A run at 6 m/s that has just reached a face of 60 degrees, straight into it.
     #[test]
     fn a_run_onto_a_steep_face_isnt_thrown_up_it() {
-        let profile = ResolvedProfile::new(&super::super::ControllerProfile::default()).unwrap();
+        let profile = ResolvedProfile::new(&ControllerProfile::default()).unwrap();
         let (sin, cos) = det::sin_cos(60.0_f32.to_radians());
         let mut state = ControllerState {
             mode: GroundMode::Sliding,

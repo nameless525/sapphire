@@ -8,7 +8,7 @@
 
 use sapphire_gameplay::{
     ActorTransform, ControllerDrive, ControllerEvents, ControllerInput, ControllerProfile, ControllerState,
-    GroundMode, MovementMode, ResolvedProfile, step_controller,
+    GroundMode, MovementMode, ResolvedProfile, TraversalMode, step_controller,
 };
 use sapphire_math::{Quat, Vec2, Vec3, det};
 use sapphire_physics::{
@@ -1005,15 +1005,19 @@ fn a_pit_of_steep_faces_can_be_jumped_in() {
     }
 }
 
-/// A pit with one face less steep than the rest, the one under its middle. Sliding down that one, it rests in
-/// the crease of two others, a little short of where all three would hold it, with speed that takes it nowhere.
-/// Once the stick is let go that's rest too, and a press jumps.
+/// A pit with one face less steep than the rest, the one under its middle.
+fn uneven_pit() -> Vec<StaticCollider> {
+    let pit = [(0.0, 37.0), (100.0, 25.0), (180.0, 25.0), (270.0, 25.0)];
+    (1..).zip(pit).map(|(id, (yaw, lean))| pit_face(id, yaw, lean, 0.1)).collect()
+}
+
+/// Sliding down the face under an uneven pit's middle, it rests in the crease of two others, a little short of
+/// where all three would hold it, with speed that takes it nowhere. Once the stick is let go that's rest too,
+/// and a press jumps.
 #[test]
 fn a_slide_that_gets_nowhere_can_jump_once_the_stick_is_let_go() {
-    let pit = [(0.0, 37.0), (100.0, 25.0), (180.0, 25.0), (270.0, 25.0)];
-    let pit: Vec<_> = (1..).zip(pit).map(|(id, (yaw, lean))| pit_face(id, yaw, lean, 0.1)).collect();
     for stick in eight_ways_and_none() {
-        let mut rig = Rig::new(pit.clone(), Vec3::new(0.0, 2.5, 0.0));
+        let mut rig = Rig::new(uneven_pit(), Vec3::new(0.0, 2.5, 0.0));
         rig.sticks(stick, 240);
         rig.sticks(Vec2::ZERO, 60);
         assert_eq!(rig.mode(), GroundMode::Sliding, "stick {stick}: at {}", rig.feet());
@@ -1022,29 +1026,84 @@ fn a_slide_that_gets_nowhere_can_jump_once_the_stick_is_let_go() {
     }
 }
 
-/// A pit whose faces leave no way down where it stops in the air, though a fall from a hair above would find
-/// one: it neither falls nor counts as wedged. Once the stick is let go a press jumps from there too.
+/// A character come down in a pit whose faces leave no way down where it stops in the air, though a fall from a
+/// hair above would find one, if it stopped so with the stick held that way and let go: it neither falls nor
+/// counts as wedged.
+fn hung_in_a_pit(stick: Vec2) -> Option<Rig> {
+    let pit = [0.0, 115.0, 180.0, 270.0];
+    let pit = (1..).zip(pit).map(|(id, yaw)| pit_face(id, yaw, 39.0, 0.1)).collect();
+    let profile = ControllerProfile { gravity: 5.0, jump_speed: 3.0, ..ControllerProfile::default() };
+    let mut rig = Rig::with_profile(pit, Vec3::new(0.0, 1.5, 0.0), profile);
+    rig.sticks(stick, 120);
+    rig.sticks(Vec2::ZERO, 240);
+    let rest = rig.feet();
+    rig.sticks(Vec2::ZERO, 60);
+    (rig.mode() == GroundMode::Airborne && rig.feet() == rest).then_some(rig)
+}
+
+/// Once the stick is let go a press jumps from there too, but for one gliding, whose press is the glide's.
 #[test]
 fn a_fall_that_gets_nowhere_can_jump_once_the_stick_is_let_go() {
-    let pit = [0.0, 115.0, 180.0, 270.0];
-    let pit: Vec<_> = (1..).zip(pit).map(|(id, yaw)| pit_face(id, yaw, 39.0, 0.1)).collect();
-    let profile = ControllerProfile { gravity: 5.0, jump_speed: 3.0, ..ControllerProfile::default() };
-    let mut hung = 0;
-    for stick in eight_ways_and_none() {
-        let mut rig = Rig::with_profile(pit.clone(), Vec3::new(0.0, 1.5, 0.0), profile);
-        rig.sticks(stick, 120);
-        rig.sticks(Vec2::ZERO, 240);
-        if rig.mode() != GroundMode::Airborne {
-            continue;
+    let hung: Vec<Vec2> = eight_ways_and_none().filter(|stick| hung_in_a_pit(*stick).is_some()).collect();
+    assert!(!hung.is_empty(), "none stops in the air");
+    for stick in hung {
+        for (traversal, jumps) in [(TraversalMode::default(), true), (TraversalMode::Gliding, false)] {
+            let mut rig = hung_in_a_pit(stick).unwrap();
+            rig.state.traversal = traversal;
+            rig.jump(Vec2::ZERO);
+            assert_eq!(
+                rig.state.events.jumped, jumps,
+                "stick {stick}, {traversal:?}: {}",
+                rig.state.velocity
+            );
         }
-        let rest = rig.feet();
-        rig.sticks(Vec2::ZERO, 60);
-        assert_eq!(rig.feet(), rest, "stick {stick}");
-        rig.jump(Vec2::ZERO);
-        assert!(rig.state.events.jumped, "stick {stick}: {} at {rest}", rig.state.velocity);
-        hung += 1;
     }
-    assert!(hung > 0, "none stops in the air");
+}
+
+/// While a move has the stick, or moves the body itself, a slide that gets nowhere isn't at rest: it may be the
+/// move that holds it there. A press jumps once the move is over.
+#[test]
+fn a_move_holding_a_slide_still_isnt_rest() {
+    let still = ControllerDrive::default();
+    let reaction = ControllerDrive { locomotion: false, ..still };
+    let table = ControllerDrive { root_motion: Vec3::X * 1e-5, ..still };
+    for (drive, jumps) in [(reaction, false), (table, false), (still, true)] {
+        let mut rig = Rig::new(uneven_pit(), Vec3::new(0.0, 2.5, 0.0));
+        rig.sticks(Vec2::X, 240);
+        rig.sticks(Vec2::ZERO, 60);
+        rig.input(ControllerInput { jump: true, drive, ..ControllerInput::default() });
+        assert_eq!(rig.state.events.jumped, jumps, "{drive:?}: {}", rig.state.velocity);
+    }
+}
+
+/// Falling into a pit, no press jumps on a tick that still brings it down, even the one that gets it to where
+/// nothing leaves it a way down. A press that doesn't jump changes nothing.
+#[test]
+fn a_fall_that_isnt_over_isnt_rest() {
+    let even = [(0.0, 39.0), (90.0, 39.0), (180.0, 39.0), (270.0, 39.0)];
+    let even: Vec<_> = (1..).zip(even).map(|(id, (yaw, lean))| pit_face(id, yaw, lean, 0.1)).collect();
+    for pit in [uneven_pit(), even] {
+        let fall = |ticks| {
+            let mut rig = Rig::new(pit.clone(), Vec3::new(0.0, 2.5, 0.0));
+            rig.sticks(Vec2::ZERO, ticks);
+            rig
+        };
+        let mut jumped = false;
+        for ticks in 0..60 {
+            let (mut waits, mut presses) = (fall(ticks), fall(ticks));
+            let before = waits.feet();
+            waits.stick(Vec2::ZERO);
+            presses.jump(Vec2::ZERO);
+            if presses.state.events.jumped {
+                let moved = waits.feet().distance(before);
+                assert!(moved < 1e-3, "after {ticks}: {moved} m on {before}");
+                jumped = true;
+            } else {
+                assert_eq!((presses.feet(), presses.state), (waits.feet(), waits.state), "after {ticks}");
+            }
+        }
+        assert!(jumped, "it never comes to rest");
+    }
 }
 
 /// The stick can hold a slide still in a crease it would slide down. A press doesn't jump then, nor just after
@@ -2193,7 +2252,7 @@ fn a_swim_start_and_a_plunge_integrate_across_substeps_and_honour_facing() {
             )
             .unwrap();
         }
-        assert_eq!(rig.state.traversal, sapphire_gameplay::TraversalMode::Swimming);
+        assert_eq!(rig.state.traversal, TraversalMode::Swimming);
         rig
     };
     let whole = run(1, None, -10.0, RIGHT);

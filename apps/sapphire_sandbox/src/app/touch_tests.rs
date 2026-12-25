@@ -14,7 +14,7 @@ use sapphire_platform::{
 use sapphire_render::MeshHandle;
 use sapphire_ui::{HudLayout, Insets, UiMetrics};
 
-use super::{PointerState, focus_lost, game_event, read_touch};
+use super::{PointerState, focus_lost, game_event, holds_step, read_touch};
 use crate::input::{PLAYER, SandboxInput};
 use game_combat::combat::Combat;
 use game_combat::combat::CombatOption;
@@ -686,4 +686,40 @@ fn a_session_played_by_touch_replays_to_its_checksum() {
     let played = player.finish();
     assert_eq!(played.trail.end(), ended, "the file plays to where the app got");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What's pressed while something holds the fight's steps isn't the first step's after. A conversation holds
+/// them here, as a timeline does.
+#[test]
+fn a_press_while_the_fight_holds_its_steps_never_reaches_one() {
+    use game_combat::dialogue::DialogueRunner;
+    use sapphire_dialogue::{DialogueDocument, FlagRegistry};
+    use sapphire_gameplay::{Buttons, DialogueId};
+
+    let registry = FlagRegistry::from_ron(include_str!("../../../../content/flags.ron")).unwrap();
+    let greeting = DialogueDocument::from_ron(
+        r#"(type:"sapphire::dialogue::DialogueDocument",version:2,
+        data:(start:"ask",nodes:[
+        (name:"ask",say:(speaker:"dialogue-guide-name",line:"dialogue-guide-ask"))
+        ]))"#,
+    );
+    let greeting = greeting.unwrap().cook(&registry, |_| Ok(())).unwrap();
+    let mut rig = Rig::desktop_fight();
+    let fight = &mut rig.show.fight;
+    let option = CombatOption::Fight { script: None, party: false };
+    fight.attach_combat(Some(Combat::new(&option).expect("the scenario starts")));
+    fight.dialogue = DialogueRunner::new(vec![std::sync::Arc::new(greeting)]);
+    fight.dialogue.open(DialogueId::from_raw(0), fight.combat.as_mut().unwrap()).unwrap();
+    rig.tap_key(Scancode::J);
+    rig.frame();
+    assert!(holds_step(&mut rig.show.fight, &mut rig.input));
+
+    rig.show.fight.dialogue = DialogueRunner::default();
+    rig.frame();
+    assert!(!holds_step(&mut rig.show.fight, &mut rig.input));
+    assert_eq!(rig.read().buttons, Buttons::NONE, "pressed at what held it");
+    rig.tap_key(Scancode::J);
+    rig.frame();
+    assert!(!holds_step(&mut rig.show.fight, &mut rig.input));
+    assert_eq!(rig.read().buttons, Buttons::LIGHT);
 }

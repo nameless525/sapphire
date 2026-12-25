@@ -142,6 +142,9 @@ pub fn capture_timed(
 ) -> Result<Captured, AppInitError> {
     show.stand_for(capture.display);
     let gpu = headless_gpu()?;
+    // Before anything draws at the size: a boot at one the device can't draw blames each quality tier in turn.
+    let (width, height) = capture.size;
+    let readback = Readback::try_new(&gpu, width, height).map_err(AppInitError::msg)?;
     let (mut stage, boot) = if capture.boot {
         if capture.shadow_cache.is_some() || capture.local_air.is_some() || capture.spring_wind.is_some() {
             return Err(AppInitError::msg(
@@ -190,8 +193,6 @@ pub fn capture_timed(
         stage.show.choose_unattended(command)?;
     }
 
-    let (width, height) = capture.size;
-    let readback = Readback::try_new(&stage.gpu, width, height).map_err(AppInitError::msg)?;
     let target = stage.target(width, height, wgpu::TextureUsages::COPY_SRC);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let small = stage.target(

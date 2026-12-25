@@ -476,6 +476,31 @@ fn a_run_vaults_a_low_wall_and_a_walk_mantles_it() {
     }
 }
 
+/// A vault that comes down on the edge of a kerb with the stick still held: she slides off it or is on top,
+/// and goes on over the kerb, wherever its edge is.
+#[test]
+fn a_vault_onto_a_kerbs_edge_goes_on_with_the_stick_held() {
+    let forward = Stick::new(0, 127);
+    for kerb in [0.1, 0.2, 0.28] {
+        for from in 115..140 {
+            let edge = FACE_Z + from as f32 / 100.0;
+            let step = block(2, Vec3::new(-5.0, 0.0, edge), Vec3::new(5.0, kerb, 30.0));
+            let statics = vec![floor(), wall(1.0, 0.4), step];
+            let (mut sim, actor) = heroine(statics, Vec3::new(0.0, 0.0, FACE_Z - 3.0), 0.0);
+            let mut pressed = false;
+            for _ in 0..180 {
+                let near = feet(&sim, actor).z > FACE_Z - 0.75;
+                let buttons = if near && !pressed { Buttons::JUMP } else { Buttons::NONE };
+                pressed |= near;
+                sim.step(&act(actor, buttons, forward));
+            }
+            let at = feet(&sim, actor);
+            assert_eq!(sim.stats().vaults_started, 1, "{kerb} m high, {from} cm past the face");
+            assert!(at.z > edge + 1.0, "{kerb} m high, {from} cm past the face: stopped at {at}");
+        }
+    }
+}
+
 /// At any approach within 45° of square, a mantle's hands hold its ledge's edge (M6 A18): the points presentation
 /// reaches for are along the face, either side of where the probe met it, a little onto the top and over it, for
 /// as long as the clip holds them. The face's own normal places them, not the heading she pressed along.

@@ -4,7 +4,7 @@
 //! the commands a session ran does what the session did. A command a command runs on its own behalf isn't kept
 //! (running the outer one again runs it again), but a value typed that lands in the text is: it lands as the
 //! `SetValue` or `SetProperty` it amounts to, before whatever made it land. A command that's refused is kept out
-//! too, since it changed nothing.
+//! too, since it changed nothing, unless it went to another document, which is kept as an `Open` of that one.
 //!
 //! What a command leaves to write (the recording, the journal) is written once its frame is over, not once a
 //! command: a drag runs a command or two on each frame it moves, and a long session's file, or a large

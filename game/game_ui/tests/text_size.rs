@@ -9,8 +9,8 @@
 mod support;
 
 use game_ui::menus::{
-    GameMenus, HudModel, MenuScreen, MenuSetup, PARTY_DOWN, PARTY_NEXT, PlayerSettings, SubtitleSize,
-    Subtitles, TextSize,
+    DialogueModel, GameMenus, HudModel, MenuScreen, MenuSetup, PARTY_DOWN, PARTY_NEXT, PlayerSettings,
+    SubtitleSize, Subtitles, TextSize,
 };
 use sapphire_look::UiDrawList;
 use sapphire_math::Vec2;
@@ -397,6 +397,47 @@ fn short_phones_keep_the_heading_and_reachable_actions_at_both_largest_sizes() {
                     assert!(actions.height() >= 48.);
                 }
             }
+        }
+    }
+}
+
+/// A conversation's answers give way to its line in a small window, down to a list that scrolls: at both
+/// largest sizes it's still wholly on screen, with the first answer in it, for a finger or a mouse to reach.
+#[test]
+fn a_small_windows_conversation_keeps_its_answers_on_screen() {
+    for language in ["en", "ja"] {
+        let mut menus = menus_with(PlayerSettings { size: "large".to_owned(), ..largest(language) });
+        let scale = menus.settings().scale();
+        let mut list = UiDrawList::default();
+        let mut frame = 0;
+        menus.open(MenuScreen::DIALOGUE);
+        for size in [(667, 375), (480, 270), (400, 250), (393, 300), (320, 400), (320, 240), (640, 200)] {
+            // The guide's question, with its three answers.
+            let model = menus.model_mut::<DialogueModel>(MenuScreen::DIALOGUE).unwrap();
+            model.speaker = "dialogue-guide-name".to_owned();
+            model.line = "dialogue-guide-ask".to_owned();
+            model.next = false;
+            for (choice, line) in [
+                (&mut model.first, "dialogue-guide-choice-light"),
+                (&mut model.second, "dialogue-guide-choice-again"),
+                (&mut model.third, "dialogue-guide-choice-leave"),
+            ] {
+                line.clone_into(&mut choice.line);
+            }
+            model.fourth.shown = false;
+            for _ in 0..30 {
+                frame += 1;
+                menus.update(Timestamp::from_nanos(1_000_000_000 + frame * 16_666_667));
+                list.reset();
+                menus.draw(size, &mut list);
+            }
+            let tree = menus.tree(MenuScreen::DIALOGUE).unwrap();
+            let [answers, first, panel] =
+                ["choices", "first", "panel"].map(|node| tree.screen_rect(tree.find(node).unwrap()));
+            let at = format!("{language} at {size:?}: {answers:?}, over {panel:?}");
+            assert!(answers.min.y >= 0.0 && answers.max.y <= panel.min.y, "{at}");
+            assert!(panel.max.y <= size.1 as f32 / scale, "{at}");
+            assert!(answers.contains_rect(first), "{at}: {first:?}");
         }
     }
 }

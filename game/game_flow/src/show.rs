@@ -1621,6 +1621,7 @@ mod tests {
 
     use super::*;
     use crate::document::FlowDocument;
+    use crate::flow::Run;
 
     const SIZE: (u32, u32) = (1280, 720);
     /// Longer than anything a screen does.
@@ -2480,6 +2481,50 @@ mod tests {
         game.command(FlowCommand::ToTitle);
         assert!(show.holds_step());
         assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::NONE);
+    }
+
+    /// Paused, let go on and paused again under a restart's wipe, the way to the title still goes there, and what's
+    /// chosen on it is acted on, whichever run the wipe stood.
+    #[test]
+    fn a_title_reached_from_a_pause_under_a_wipe_takes_its_choices() {
+        for chosen in [FlowCommand::Continue, FlowCommand::NewGame] {
+            let document = FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).unwrap();
+            let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
+            let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
+            let game = Game::new(FlowContent { document, registered }, GameSetup::default()).unwrap();
+            let mut show = undrawn().with_game(game);
+            let mut clock = 0;
+            let state = |show: &GameShow| show.game().unwrap().flow().state();
+            frame(&mut show, &mut clock);
+            for command in [FlowCommand::NewGame, FlowCommand::Pause, FlowCommand::ToTitle] {
+                show.choose(command);
+            }
+            let wipe = |show: &mut GameShow, clear| show.game.as_mut().unwrap().wipe(true, clear);
+            assert!(wipe(&mut show, false).is_some() && wipe(&mut show, true).is_none());
+            frame(&mut show, &mut clock);
+            assert!(show.on_title());
+            // Over the saved run, a new game restarts, and the wipe uncovers the fight.
+            show.choose(FlowCommand::NewGame);
+            assert!(wipe(&mut show, false).is_some());
+            frame(&mut show, &mut clock);
+            assert!(!show.on_title());
+            for paused in [true, false, true] {
+                press(&mut show, &mut clock, Scancode::ESCAPE);
+                assert_eq!(show.controls.is_paused(), paused);
+            }
+            show.choose(FlowCommand::ToTitle);
+            frame(&mut show, &mut clock);
+            assert!(show.on_title() && !show.controls.is_paused());
+            show.choose(chosen);
+            assert!(wipe(&mut show, true).is_none());
+            let wanted = if chosen == FlowCommand::NewGame {
+                FlowState::Playing
+            } else {
+                // The run that stands is a new game's, so the save's stands in its place.
+                FlowState::Restarting { run: Run::Saved, then: After::Playing, covered: false }
+            };
+            assert_eq!(state(&show), wanted);
+        }
     }
 
     /// A restart ends the old run a frame before the next stands. The app leaving in between pauses the next.

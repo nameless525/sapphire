@@ -827,6 +827,20 @@ impl<'a> PackReader<'a> {
         &self.toc
     }
 
+    /// Checks every block against its hash, without decoding: every byte of the data a reader uses.
+    pub fn check_blocks(&self) -> Result<(), PackError> {
+        for entry in self.toc.entries() {
+            for (index, block) in (0..).zip(self.toc.blocks(entry)) {
+                let range = block.range();
+                let stored = &self.bytes[range.start as usize..range.end as usize];
+                if blake3::hash(stored).as_bytes() != &block.hash {
+                    return Err(PackError::BlockHash { id: entry.id, block: index });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Decodes asset `id` whole.
     pub fn read(&self, id: AssetId) -> Result<AlignedVec, PackError> {
         let entry = self.toc.find(id).ok_or(PackError::Missing(id))?;

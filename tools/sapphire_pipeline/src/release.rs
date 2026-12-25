@@ -48,7 +48,7 @@ use sapphire_assets::documents::{GameDocuments, MANIFEST_FILE, SHIPPED_DIR, ship
 use sapphire_assets::manifest::{
     self, Manifest, ManifestError, ManifestSignature, PublicKey, ReleasedFile, ReleasedPack,
 };
-use sapphire_assets::pack::{HEADER_LEN, PACK_EXTENSION, PackError, PackHeader};
+use sapphire_assets::pack::{HEADER_LEN, PACK_EXTENSION, PackError, PackHeader, PackReader};
 
 use crate::cook::Cook;
 use crate::meta;
@@ -101,6 +101,12 @@ pub enum ReleaseError {
     TooLarge { path: PathBuf },
     #[error("{}: the content changed since its cook wrote the manifest: cook again", path.display())]
     Stale { path: PathBuf },
+    #[error("{}: {source}. Delete it and cook again", path.display())]
+    Corrupt {
+        path: PathBuf,
+        #[source]
+        source: PackError,
+    },
     #[error("{} already holds release {existing}, and release {version} isn't newer", out.display())]
     NotNewer { out: PathBuf, existing: u64, version: u64 },
     #[error("{} holds the {existing} cook's releases, not the {cook} cook's", out.display())]
@@ -353,6 +359,13 @@ pub fn publish(
         };
         if !named {
             return Err(ReleaseError::Stale { path: from.clone() });
+        }
+        // The header hash a pack is named by covers its blocks' hashes, not the blocks. The cook trusts an
+        // unchanged size and time, so it says nothing of a file that rotted since.
+        if matches!(expected, Expected::Pack(..)) {
+            PackReader::new(&bytes)
+                .and_then(|pack| pack.check_blocks())
+                .map_err(|source| ReleaseError::Corrupt { path: from.clone(), source })?;
         }
         written += usize::from(write_once(to, &bytes)?);
     }

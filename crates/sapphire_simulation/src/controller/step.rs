@@ -894,6 +894,10 @@ impl Planes {
             return None;
         }
         let (down, along_one) = self.way_down()?;
+        if down == Vec3::NEG_Y {
+            // Nothing here holds a fall up. At the top of a jump it has only yet to begin.
+            return None;
+        }
         if along_one {
             // Enough of a push to leave no more than rounding of the fall down the surface.
             let into = horizontal(-down)?;

@@ -893,6 +893,26 @@ fn a_fall_onto_an_edge_comes_off_with_the_stick_held_toward_it() {
     }
 }
 
+/// The tick a jump turns over in ends no lower than it began, as one held up on an edge does. The stick
+/// has that tick like any other, in the open and along a wall.
+#[test]
+fn the_stick_has_the_tick_a_jump_turns_over_in() {
+    let wall = solid(2, Vec3::new(1.0, 0.0, -20.0), Vec3::new(3.0, 9.0, 20.0));
+    for (x, stick) in [(0.0, RIGHT), (0.69, Vec2::Y), (0.69, det::vec2_from_angle(0.8))] {
+        for rising in 0..=40 {
+            let mut rig = Rig::new(vec![floor(1), wall.clone()], Vec3::new(x, 3.0, 0.0));
+            rig.stick(Vec2::ZERO);
+            rig.state.velocity = Vec3::Y * (0.01 * rising as f32);
+            rig.stick(stick);
+            let along = Vec3::new(if x > 0.0 { 0.0 } else { stick.x }, 0.0, stick.y);
+            let gained = along * ControllerProfile::default().air_acceleration * DT;
+            let velocity = rig.state.velocity;
+            let off = Vec3::new(velocity.x, 0.0, velocity.z) - gained;
+            assert!(off.length() < 1e-3, "rising at {rising} cm/s, stick {stick}: {velocity}");
+        }
+    }
+}
+
 /// Dropped into a square hole its capsule doesn't fit through, with no floor in reach: it rests on the
 /// rim, and whichever way the stick has been held for a second and a half, a press jumps out.
 #[test]

@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import bmesh
 import bpy
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -51,6 +52,21 @@ def normals(path):
                     offset = 28 + length + view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
                     streams.append((name, data[offset : offset + 12 * accessor["count"]]))
     return streams
+
+
+def accessors(path, name, scalar, width):
+    """Each primitive's values of the attribute `name` in a packed GLB, primitives without it left out."""
+    data = path.read_bytes()
+    length = struct.unpack_from("<I", data, 12)[0]
+    gltf = json.loads(data[20 : 20 + length])
+    found = []
+    for primitive in (primitive for mesh in gltf["meshes"] for primitive in mesh["primitives"]):
+        if name in primitive["attributes"]:
+            accessor = gltf["accessors"][primitive["attributes"][name]]
+            offset = 28 + length + gltf["bufferViews"][accessor["bufferView"]].get("byteOffset", 0)
+            values = np.frombuffer(data, scalar, accessor["count"] * width, offset + accessor.get("byteOffset", 0))
+            found.append(values.reshape(-1, width))
+    return found
 
 
 class ExportTest(AddonTest):
@@ -100,6 +116,19 @@ class ExportTest(AddonTest):
         export.export_glb(str(control))
         self.assertEqual(path.read_bytes(), control.read_bytes())
         self.assertEqual(list(self.folder.glob("*.writing.glb")), [])
+
+    def test_data_color_reaches_faces_without_a_material(self):
+        mesh_data.set_data_channel(self.obj.data, "WIDTH", 0.25)
+        path = self.folder / "cube.glb"
+        for materials, slots in (([], 1), ([bpy.data.materials.new("Skin"), None], 2)):
+            self.obj.data.materials.clear()
+            for material in materials:
+                self.obj.data.materials.append(material)
+            for polygon in self.obj.data.polygons:
+                polygon.material_index = polygon.index % slots
+            export.export_glb(str(path))
+            widths = [colors[:, 1].tolist() for colors in accessors(path, "COLOR_0", "<u2", 4)]
+            self.assertEqual(widths, [[16384] * (24 // slots)] * slots)
 
     def test_frame_restoration(self):
         scene = bpy.data.scenes.new("Other")

@@ -214,7 +214,8 @@ def every_materials_data_color(objects, warnings):
     """Works around Blender 5.2's glTF exporter writing a mesh's vertex colors into its first material's
     primitive only: for every later material it records the color attribute's name where the glTF
     attribute's (`COLOR_0`) belongs, then writes those corners white. Puts the glTF attribute back before
-    the colors are written, for the block's length. The method patched is the exporter's own, private: on
+    the colors are written, for the block's length, and gives it to the faces without a material too, which
+    the exporter leaves out (white, or no colors at all in a mesh with no material). The method patched is the exporter's own, private: on
     a Blender without it (or without its module or class) the export goes on unpatched, with a line in
     `warnings` naming each mesh of `objects` it may write wrong (one with a data color and more than one
     material)."""
@@ -255,6 +256,20 @@ def every_materials_data_color(objects, warnings):
                 self.material_idxs_using_vc[material] = by_key.get(used, used)
             else:
                 self.material_idxs_using_vc[material] = [by_key.get(name, name) for name in used]
+        if self.blender_mesh.color_attributes.find(mesh_data.DATA_COLOR) != -1:
+            if not self.vc_infos:
+                self.vc_infos.append(
+                    {
+                        "color": mesh_data.DATA_COLOR,
+                        "alpha": mesh_data.DATA_COLOR,
+                        "add_alpha": True,
+                        "gltf_name": "COLOR_0",
+                        "forced": False,
+                    }
+                )
+                self.vc_infos_index += 1
+            for material in self.prim_indices:
+                self.material_idxs_using_vc.setdefault(material, "COLOR_0")
         write_colors(self)
 
     setattr(creator, name, fixed)

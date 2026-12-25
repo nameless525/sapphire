@@ -4172,6 +4172,74 @@ fn escape_mid_drag_takes_a_weather_key_back() {
     assert!(!harness.state().current().expect("w").in_gesture());
 }
 
+/// What the window does when its focus goes with a button down: the button is up, and nothing is dragged.
+fn lose_focus(harness: &mut Harness<'static, Editor>) {
+    harness.ctx.input_mut_for(egui::ViewportId::ROOT, |input| input.pointer = egui::PointerState::default());
+    harness.ctx.stop_dragging();
+    harness.run_steps(2);
+}
+
+/// A press at `from`, dragged to `to` and let go there.
+fn drag(harness: &mut Harness<'static, Editor>, from: egui::Pos2, to: egui::Pos2) {
+    harness.hover_at(from);
+    harness.run_steps(1);
+    harness.drag_at(from);
+    harness.run_steps(1);
+    harness.hover_at(to);
+    harness.run_steps(1);
+    harness.drop_at(to);
+    harness.run_steps(2);
+}
+
+/// An effects curve's key whose drag lost its button with the window's focus is let go: a press on the curve away
+/// from every key, later, doesn't bring it there.
+#[test]
+fn an_effect_curves_key_is_let_go_when_the_focus_goes() {
+    let dir = TestDir::new("curve_focus");
+    let mut harness = on_the_effects_pane(&dir);
+    let (key, between) = (on_size(&harness, 0.3, 0.3), on_size(&harness, 0.4, 0.2));
+    harness.hover_at(key);
+    harness.run_steps(1);
+    harness.drag_at(key);
+    harness.run_steps(1);
+    harness.hover_at(between);
+    harness.run_steps(1);
+    lose_focus(&mut harness);
+    let moved = text_of(&harness);
+    assert_ne!(moved, EFFECTS, "dragged");
+    let (from, to) = (on_size(&harness, 0.7, 0.3), on_size(&harness, 0.75, 0.28));
+    drag(&mut harness, from, to);
+    assert_eq!(text_of(&harness), moved, "nothing held");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), EFFECTS, "one step");
+}
+
+/// A weather state's key whose drag lost its button with the window's focus is let go, as an effects curve's is.
+#[test]
+fn a_weather_key_is_let_go_when_the_focus_goes() {
+    let dir = TestDir::new("weather_focus");
+    let path = dir.write("w/presets.weather.ron", PRESETS);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    press(&mut harness, "overcast");
+    bring(&mut harness, "State curves");
+    let curves = harness.get_by_label("State curves").rect();
+    let at = |hour: f32| egui::pos2(curves.left() + curves.width() * hour / 24.0, curves.bottom() - 6.0);
+    harness.hover_at(at(12.0));
+    harness.run_steps(1);
+    harness.drag_at(at(12.0));
+    harness.run_steps(1);
+    harness.hover_at(at(13.0));
+    harness.run_steps(1);
+    lose_focus(&mut harness);
+    let moved = text_of(&harness);
+    assert_ne!(moved, PRESETS, "dragged");
+    drag(&mut harness, at(15.0), at(16.0));
+    assert_eq!(text_of(&harness), moved, "nothing held");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), PRESETS, "one step");
+}
+
 /// Escape in the middle of a turn of the key light's dial takes it back (Z3's fix): the rigs are their bytes again with
 /// no step of undo, and the rest of the turn neither writes nor begins again.
 #[test]

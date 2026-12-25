@@ -2054,6 +2054,10 @@ impl Editor {
         self.drag = None;
         self.drag_label = None;
         self.materials.release();
+        // egui says a drag stopped only where the button came up: a key or a dial held as the focus went is still
+        // held to its pane, and the next press anywhere on the curve would move it.
+        self.let_go_of_keys();
+        self.effects_let_go();
         if self.documents.in_gesture()
             || self.documents.ids().any(|id| self.documents.file(id).is_some_and(|file| file.in_gesture()))
         {

@@ -2377,6 +2377,40 @@ mod panes {
         assert_eq!(editor.current().expect("the rigs").document().history(), (0, 0), "no step");
     }
 
+    /// The kittest's lost focus is `End`: what was dragged by then is one step, and nothing after it is.
+    #[test]
+    fn an_effect_curves_key_is_let_go_when_the_focus_goes() {
+        let dir = TestDir::new("curve_focus");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Begin("move a curve's key"), MoveCurveKey({SIZE}, key: 1, at: 0.4, value: [0.2]), End"#
+            ),
+        );
+        assert_ne!(text_of(&editor), EFFECTS, "dragged");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), EFFECTS, "one step");
+    }
+
+    /// The kittest's lost focus is `End`, as for an effects curve's key.
+    #[test]
+    fn a_weather_key_is_let_go_when_the_focus_goes() {
+        let dir = TestDir::new("weather_focus");
+        let path = dir.write("w/presets.weather.ron", PRESETS);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            r#"Begin("move a key"), SetProperty(path: "states[1].look?.keys[2].time", value: "13.0"), End"#,
+        );
+        assert_ne!(text_of(&editor), PRESETS, "dragged");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), PRESETS, "one step");
+    }
+
     /// The kittest's Escape is `Cancel`: the drag's writes are taken back with no step, and nothing is held after.
     #[test]
     fn escape_mid_drag_takes_a_days_key_back() {

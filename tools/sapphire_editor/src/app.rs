@@ -2445,7 +2445,9 @@ impl Editor {
             return cook.is_stale();
         }
         if self.content.is_none() {
-            self.content = self.moves.and_then(|id| self.documents.path(id)).and_then(find_cook);
+            // Beside the current document too: a zone's or a look's first cook, with no moves open.
+            let mut open = [self.moves, self.current].into_iter().flatten();
+            self.content = open.find_map(|id| find_cook(self.documents.path(id)?));
             self.check_interrupted_cook();
         }
         let current = self.content.as_deref().map(cooked::pack_stamp);

@@ -2428,6 +2428,27 @@ mod panes {
         assert_same(&text_of(&editor), PRESETS, "one step");
     }
 
+    /// A repository's first cook, made after a save found none, is the one the next save remakes, whatever is open:
+    /// here a zone, with no moves on the timeline.
+    #[test]
+    fn a_first_cook_made_after_a_save_is_found_and_remade() {
+        let dir = TestDir::new("first_cook");
+        let path = dir.write("content/yard.zone.ron", YARD);
+        let mut editor = Editor::new(Options {
+            file: Some(path.clone()),
+            content: None,
+            link: Some("127.0.0.1:9".parse().expect("an address")),
+            pipeline: Some(path.with_file_name("no_pipeline")),
+            game: None,
+        });
+        run(&mut editor, &dir, r#"SetProperty(path: "grid.cell_size", value: "8.0"), Save"#);
+        assert!(editor.cook_stats().is_none(), "there's none yet");
+        fs::create_dir_all(dir.0.join("target/content/editor")).expect("a first cook's folder");
+        editor.poll(10.0);
+        run(&mut editor, &dir, r#"SetProperty(path: "grid.cell_size", value: "16.0"), Save"#);
+        assert!(editor.cook_stats().is_some(), "the save asked for a cook");
+    }
+
     /// The kittest's Escape is `Cancel`: the drag's writes are taken back with no step, and nothing is held after.
     #[test]
     fn escape_mid_drag_takes_a_days_key_back() {

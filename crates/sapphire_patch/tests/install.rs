@@ -745,7 +745,7 @@ fn a_release_is_committed_by_the_manifest_s_two_full_flushes() {
     }
 
     // A group the app doesn't hold, made required unchanged: its packs go where release 1 names them, which a
-    // launch reads as the group held by their size alone, so each takes the full flush.
+    // launch reads as the group held by their tables, not their blocks, so each takes the full flush.
     let dir = TestDir::new("install_flushes_named");
     let unheld = voiced(0);
     let mut required = unheld.clone();
@@ -1111,7 +1111,7 @@ fn a_fault_at_every_step_of_an_install_with_full_flushes_leaves_one_whole_releas
 
 /// A file at the place of a pack of a group the new release has and the app doesn't hold, torn as a power cut leaves
 /// another install's part (M6 K2d), is checked whole before the commit and removed: the release never counts it as
-/// its group's by its size. One that's whole stays.
+/// its group's by its tables alone. One that's whole stays.
 #[test]
 fn a_torn_file_where_an_unheld_group_s_pack_goes_is_removed_before_the_commit() {
     let dir = TestDir::new("install_unheld_torn");

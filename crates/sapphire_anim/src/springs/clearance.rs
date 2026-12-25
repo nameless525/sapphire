@@ -3389,6 +3389,27 @@ mod tests {
         }
     }
 
+    /// A joint the clearance turns that no spring swings, here a chain's last whose tip is a joint, takes the
+    /// turn once under a pose that holds still while the springs run, not again on every frame.
+    #[test]
+    fn a_held_pose_takes_an_unswung_joints_turn_once() {
+        let (mut pose, springs, mut frame, mut clearance) = turned_strand();
+        clearance.strands[0].joints = vec![2];
+        let animated = pose.locals()[2].rotation;
+        let relief = clearance.strands[0].relief.rotation;
+        let mut springs = springs.with_clearance(Some(HeroineClearance(Box::new(clearance))));
+        springs.set_clearance_interval(None);
+        frame.pose_moved = true;
+        for _ in 0..8 {
+            frame.ticks += 1.0;
+            springs.update(&mut pose, &frame);
+            frame.pose_moved = false;
+            let turned = degrees_between(pose.locals()[2].rotation, animated);
+            let once = degrees_between(relief, Quat::IDENTITY);
+            assert!((turned - once).abs() < 0.1, "at {}, turned {turned} degrees, not {once}", frame.ticks);
+        }
+    }
+
     /// [`turned_strand`]'s clearance with twelve strands, as the heroine has, each turned alike.
     fn twelve_strands() -> (CharacterPose, Clearance) {
         let (mut pose, _, _, mut clearance) = turned_strand();

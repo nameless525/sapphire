@@ -1164,6 +1164,9 @@ pub struct SpringBones {
     torso_sides: Vec<f32>,
     /// Each swing's turn from its parent in the pose: what its stiffness pulls toward.
     targets: Vec<Quat>,
+    /// The joints the clearance turns that don't swing, as a chain's last whose tip is a joint, and their turns
+    /// in that pose, once it's read.
+    unswung: Vec<(usize, Option<Quat>)>,
     /// The anchors in the model's space, in the pose.
     model_anchors: Vec<Frame>,
     /// The anchors as the last frame had them, in the simulation's space, and as this frame does.
@@ -1492,6 +1495,7 @@ impl SpringBones {
             solved: vec![[Quat::IDENTITY; 2]; swing_count],
             torso_sides: vec![0.0; swing_count],
             targets: vec![Quat::IDENTITY; swing_count],
+            unswung: Vec::new(),
             model_anchors: vec![Frame::IDENTITY; anchor_count],
             anchors_was: vec![Frame::IDENTITY; anchor_count],
             anchors_now: vec![Frame::IDENTITY; anchor_count],
@@ -1556,6 +1560,15 @@ impl SpringBones {
     #[must_use]
     pub fn with_clearance(mut self, clearance: Option<HeroineClearance>) -> Self {
         self.clearance = clearance.map(|clearance| clearance.0);
+        self.unswung.clear();
+        if let Some(clearance) = &self.clearance {
+            let swings = |joint| self.swings.iter().any(|swing| usize::from(swing.joint) == joint);
+            while let Some((_, joint)) = clearance.protected_write(|joint| {
+                !swings(joint) && self.unswung.iter().all(|&(known, _)| known != joint)
+            }) {
+                self.unswung.push((joint, None));
+            }
+        }
         self.set_clearance_schedule(self.clearance_schedule);
         self.set_clearance_search(self.clearance_search);
         self
@@ -2080,6 +2093,7 @@ impl SpringBones {
         for (swing, target) in self.swings.iter().zip(&self.targets) {
             locals[usize::from(swing.joint)].rotation = *target;
         }
+        self.lay_unswung(pose);
         pose.finish();
     }
 
@@ -2087,6 +2101,9 @@ impl SpringBones {
     fn read_pose(&mut self, pose: &CharacterPose) {
         for (target, swing) in self.targets.iter_mut().zip(&self.swings) {
             *target = pose.locals()[usize::from(swing.joint)].rotation;
+        }
+        for (joint, turn) in &mut self.unswung {
+            *turn = Some(pose.locals()[*joint].rotation);
         }
         for (frame, &joint) in self.model_anchors.iter_mut().zip(&self.anchors) {
             *frame = if joint == NO_PARENT {
@@ -2193,10 +2210,7 @@ impl SpringBones {
             };
             self.slots[anchors + index] = Frame { rotation, position, scale };
         }
-        for (swing, target) in self.swings.iter().zip(&self.targets) {
-            pose.locals_mut()[usize::from(swing.joint)].rotation = *target;
-        }
-        pose.finish();
+        self.take_off(pose);
     }
 
     /// One sub-step, `between` of the way from the last frame's pose and place to this frame's.
@@ -2434,7 +2448,18 @@ impl SpringBones {
         for (swing, [before, last]) in self.swings.iter().zip(&self.solved) {
             locals[usize::from(swing.joint)].rotation = before.lerp(*last, along);
         }
+        self.lay_unswung(pose);
         pose.finish();
+    }
+
+    /// Puts the joints the clearance turns without a swing back as the animation had them, so that a held pose
+    /// takes each frame's turn and not every frame's.
+    fn lay_unswung(&self, pose: &mut CharacterPose) {
+        for &(joint, turn) in &self.unswung {
+            if let Some(turn) = turn {
+                pose.locals_mut()[joint].rotation = turn;
+            }
+        }
     }
 }
 

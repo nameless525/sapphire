@@ -164,6 +164,40 @@ fn a_ray_at_a_rotated_ramps_shared_edge_never_slips_through_to_the_floor() {
     }
 }
 
+/// A ray through a shared edge also runs along the edge of the boxes around the triangles, which are flat here.
+/// Each box can round to just past the ray, and with both left out nothing was met.
+#[test]
+fn a_ray_onto_a_flat_meshs_shared_edges_never_slips_between_its_boxes() {
+    const SIDE: u32 = 8;
+    let corners = 0..=SIDE;
+    let vertices =
+        corners.clone().flat_map(|z| corners.clone().map(move |x| Vec3::new(x as f32, 0.0, z as f32)));
+    let indices = (0..SIDE).flat_map(|z| {
+        (0..SIDE).flat_map(move |x| {
+            let a = z * (SIDE + 1) + x;
+            let c = a + SIDE + 1;
+            [[a, c, c + 1], [a, c + 1, a + 1]]
+        })
+    });
+    let ground = StaticCollider {
+        id: ColliderId(1),
+        shape: StaticShape::Mesh { vertices: vertices.collect(), indices: indices.collect() },
+        pose: Pose::IDENTITY,
+        memberships: Group::World.mask(),
+    };
+    let world = world(vec![ground]);
+    for i in 0..4_000u32 {
+        // Along the edges at x = 1 to 7, from both sides and all heights.
+        let on = Vec3::new((1 + i % 7) as f32, 0.0, 1.0 + (i * 37 % 600) as f32 * 0.01);
+        let lean = Vec3::new((i * 53 % 200) as f32 * 0.01 - 1.0, -1.0, (i * 91 % 200) as f32 * 0.01 - 1.0);
+        let way = lean.normalize();
+        let length = 0.5 + (i * 17 % 90) as f32 * 0.1;
+        let hit = world.cast_ray(on - way * length, way, 20.0, &ALL);
+        let hit = hit.unwrap_or_else(|| panic!("the ray along {way} to {on} fell through"));
+        assert!((hit.distance - length).abs() < 1e-4, "{on}: {hit:?}, not {length}");
+    }
+}
+
 #[test]
 fn a_ray_reports_the_nearest_of_statics_and_bodies() {
     let mut world = world(vec![collider(1, UNIT_BOX, Vec3::new(10.0, 0.0, 0.0))]);

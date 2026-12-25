@@ -281,6 +281,20 @@ fn sweep_cost(node: &BvhNode, shape_box: &Aabb, direction: &Ray, best: f32) -> f
     sum.cast_local_ray(direction, best, true).unwrap_or(f32::MAX)
 }
 
+/// How far along `ray` it reaches `node`, or `f32::MAX`. A ray through an edge or corner of a node's box can
+/// round past it, and past the box beside it the other way, so one the plain test leaves out is asked for again
+/// with room for that rounding: a ray through a shared edge must reach one of its triangles.
+fn ray_cost(node: &BvhNode, ray: &Ray, best: f32) -> f32 {
+    let cost = node.cast_ray(ray, best);
+    if cost < best {
+        return cost;
+    }
+    let (mins, maxs) = (node.mins(), node.maxs());
+    let largest = ray.origin.abs().max(mins.abs()).max(maxs.abs()).max_element();
+    let room = Vec3::splat(4.0 * f32::EPSILON * largest);
+    Aabb { mins: mins - room, maxs: maxs + room }.cast_local_ray(ray, best, true).unwrap_or(f32::MAX)
+}
+
 /// What ray casts made through [`PhysicsWorld::cast_ray_tallied`] have done, counted by whoever holds
 /// it rather than by the world: presentation casting between fixed steps (the stage's occlusion rays,
 /// M6 U6) keeps its work out of [`PhysicsWorld::take_stats`], so the simulation's per-step tally reads
@@ -438,7 +452,7 @@ impl PhysicsWorld {
     ) -> Option<(u32, LeafRay)> {
         self.tree.find_best(
             limit,
-            |node: &BvhNode, best| node.cast_ray(ray, best),
+            |node: &BvhNode, best| ray_cost(node, ray, best),
             |leaf, best| {
                 let entry = &self.statics[leaf as usize];
                 if !selector.takes_static(entry) {
@@ -462,7 +476,7 @@ impl PhysicsWorld {
                         let local = ray.inverse_transform_by(&entry.pose);
                         let (_, hit) = mesh.bvh().find_best(
                             best,
-                            |node: &BvhNode, bound| node.cast_ray(&local, bound),
+                            |node: &BvhNode, bound| ray_cost(node, &local, bound),
                             |index, bound| ray_triangle(&local, &mesh.triangle(index), bound),
                         )?;
                         (hit.transform_by(&entry.pose), None)

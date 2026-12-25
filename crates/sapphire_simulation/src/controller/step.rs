@@ -865,6 +865,8 @@ impl Planes {
     /// A way down less steep than this is level, and one this little into a surface isn't blocked by it, as
     /// a sweep passes what it only grazes (about 0.06°).
     const LEVEL: f32 = 1e-3;
+    /// A surface facing up less than this is a wall, but for rounding: nothing rests on it.
+    const UPRIGHT: f32 = 1e-5;
 
     fn push(&mut self, normal: Vec3) {
         if self.len < self.normals.len() {
@@ -904,7 +906,7 @@ impl Planes {
             return None;
         }
         let (down, along_one) = self.way_down()?;
-        if down == Vec3::NEG_Y {
+        if self.normals[..self.len].iter().all(|normal| normal.y < Self::UPRIGHT) {
             // Nothing here holds a fall up. At the top of a jump it has only yet to begin.
             return None;
         }

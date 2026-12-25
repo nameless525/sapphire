@@ -913,19 +913,44 @@ fn the_stick_has_the_tick_a_jump_turns_over_in() {
     }
 }
 
+/// Level ground at y = 0 with a square hole through it, and a floor a metre down.
+fn square_hole(gap: f32) -> Vec<StaticCollider> {
+    let (g, far) = (gap / 2.0, 20.0);
+    vec![
+        solid(1, Vec3::new(-far, -2.0, -far), Vec3::new(far, -1.0, far)),
+        solid(2, Vec3::new(g, -1.0, -far), Vec3::new(far, 0.0, far)),
+        solid(3, Vec3::new(-far, -1.0, -far), Vec3::new(-g, 0.0, far)),
+        solid(4, Vec3::new(-g, -1.0, g), Vec3::new(g, 0.0, far)),
+        solid(5, Vec3::new(-g, -1.0, -far), Vec3::new(g, 0.0, -g)),
+    ]
+}
+
+/// A hole as wide as the capsule and its skin: the rim it settles on is all but upright, and whichever
+/// way the stick is held, a press soon jumps, there or on the floor below.
+#[test]
+fn a_hole_that_just_fits_the_capsule_can_be_jumped_out_of() {
+    for off in [0.0, 0.1, 0.2, 0.4] {
+        for eighth in 0..8 {
+            let stick = det::vec2_from_angle(std::f32::consts::FRAC_PI_4 * eighth as f32);
+            let mut rig = Rig::new(square_hole(0.62), Vec3::new(0.31 * off, 0.5, 0.155 * off));
+            rig.sticks(Vec2::ZERO, 60);
+            rig.sticks(stick, 180);
+            let rests = rig.feet();
+            let jumped = (0..3).any(|_| {
+                rig.jump(stick);
+                rig.state.events.jumped
+            });
+            assert!(jumped, "{off} off centre, stick {stick}: at {rests}");
+        }
+    }
+}
+
 /// Dropped into a square hole its capsule doesn't fit through, with no floor in reach: it rests on the
 /// rim, and whichever way the stick has been held for a second and a half, a press jumps out.
 #[test]
 fn a_hole_narrower_than_the_capsule_can_be_jumped_out_of() {
     for gap in [0.4, 0.5, 0.58, 0.6] {
-        let (g, far) = (gap / 2.0, 20.0);
-        let statics = vec![
-            solid(1, Vec3::new(-far, -2.0, -far), Vec3::new(far, -1.0, far)),
-            solid(2, Vec3::new(g, -1.0, -far), Vec3::new(far, 0.0, far)),
-            solid(3, Vec3::new(-far, -1.0, -far), Vec3::new(-g, 0.0, far)),
-            solid(4, Vec3::new(-g, -1.0, g), Vec3::new(g, 0.0, far)),
-            solid(5, Vec3::new(-g, -1.0, -far), Vec3::new(g, 0.0, -g)),
-        ];
+        let (g, statics) = (gap / 2.0, square_hole(gap));
         for off in [0.0, 0.2] {
             for eighth in 0..=8 {
                 let turn = std::f32::consts::FRAC_PI_4 * eighth as f32;

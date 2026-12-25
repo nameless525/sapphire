@@ -167,6 +167,14 @@ class SapphireFoliage(bpy.types.PropertyGroup):
     )
 
 
+def absolute(path):
+    """`path` with Blender's `//` read as the .blend's folder. An unsaved file has none, and Blender would
+    read it as whatever folder the program was started in, so it is refused."""
+    if path.startswith("//") and not bpy.data.filepath:
+        raise ValueError(f"{path} is relative to the .blend, which isn't saved yet: save it, or choose a full path")
+    return bpy.path.abspath(path)
+
+
 def clear_check(settings, _context):
     """A report belongs to the tree that was checked."""
     settings.measured.clear()

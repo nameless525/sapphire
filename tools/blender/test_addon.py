@@ -2,6 +2,7 @@
 # Copyright (c) 2026 nameless525
 """Run with blender --background --factory-startup --python-exit-code 1 --python tools/blender/test_addon.py"""
 
+import contextlib
 import json
 import shutil
 import struct
@@ -153,6 +154,20 @@ class ExportTest(AddonTest):
         self.assertIn("Cube: Halves turns the mesh but not its _OUTLINE_NORMAL", warnings[0])
         mesh_data.clear_outline_normals(self.obj.data)
         self.assertEqual(export.export_glb(path, apply_modifiers=True)[1], [])
+
+    def test_paths_beside_an_unsaved_blend_are_refused(self):
+        self.assertEqual(bpy.data.filepath, "")
+        with contextlib.chdir(self.folder):
+            with self.assertRaisesRegex(ValueError, "isn't saved yet"):
+                export.export_glb("//cube.glb")
+            with self.assertRaisesRegex(ValueError, "isn't saved yet"):
+                export.send_glb(str(self.folder / "cube.glb"), "//")
+            with self.assertRaisesRegex(bake.BakeError, "isn't saved yet"):
+                bake.run(bake.parse_arguments(["--out", "//masks", "--face", self.obj.name]))
+            with patch.object(pipeline, "binary", return_value="pipeline"):
+                with self.assertRaisesRegex(pipeline.PipelineError, "isn't saved yet"):
+                    check.run(bpy.context, "//")
+        self.assertEqual(list(self.folder.iterdir()), [])
 
     def test_frame_restoration(self):
         scene = bpy.data.scenes.new("Other")

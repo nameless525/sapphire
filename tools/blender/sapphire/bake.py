@@ -38,6 +38,7 @@ import numpy as np
 from bpy.props import BoolProperty, IntProperty, StringProperty
 
 from . import export, mesh_data, pipeline
+from .settings import absolute
 
 # Levels of material IDs in the ILM map's alpha (sapphire_assets::character_maps).
 MATERIAL_IDS = 8
@@ -565,7 +566,10 @@ def run(args):
         raise BakeError("need a positive size, nonnegative margin and positive AO samples")
     if not (math.isfinite(args.ao_distance) and args.ao_distance >= 0 and math.isfinite(args.terminator)):
         raise BakeError("need a finite terminator and finite nonnegative AO distance")
-    out = Path(bpy.path.abspath(args.out)).resolve()
+    try:
+        out = Path(absolute(args.out)).resolve()
+    except ValueError as error:
+        raise BakeError(str(error)) from None
     outputs = planned_outputs(args)
     objects = [mesh_object(name) for name in ([args.face] if args.face else []) + args.body]
     if args.face:

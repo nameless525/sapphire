@@ -36,6 +36,7 @@ import numpy as np
 from bpy.props import StringProperty
 
 from . import foliage, mesh_data, pipeline
+from .settings import absolute
 
 # The add-on's version, from its manifest, and the glTF scene extras key that carries it.
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "blender_manifest.toml"), "rb") as _manifest:
@@ -359,7 +360,7 @@ def export_glb(filepath, *, selected_only=False, animations=False, images=False,
     """Exports the scene (or the selection) to `filepath` with the engine's settings, and returns the path and
     the export's warnings. The file is written under a hidden name and renamed into place, so whoever reads
     it (`cargo xtask content --watch`) sees it whole."""
-    filepath = bpy.path.abspath(filepath)
+    filepath = absolute(filepath)
     if not filepath.lower().endswith(".glb"):
         raise ValueError(f"{filepath}: the export writes a .glb")
     os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
@@ -396,7 +397,7 @@ def export_glb(filepath, *, selected_only=False, animations=False, images=False,
 
 def inside(path, folder):
     """Whether `path` is in the tree at `folder`, both as Blender's paths (`//` relative to the .blend)."""
-    path, folder = (os.path.realpath(bpy.path.abspath(p)) for p in (path, folder))
+    path, folder = (os.path.realpath(absolute(p)) for p in (path, folder))
     return os.path.commonpath([path, folder]) == folder
 
 

@@ -131,10 +131,24 @@ def normal_transform(obj, objects):
     return np.array(armature.matrix_world.to_3x3() @ relative.to_3x3().inverted_safe().transposed())
 
 
-# Modifiers that mirror or bend a mesh but copy its custom vectors as they are.
+# Modifiers that mirror or bend a mesh but copy its custom vectors as they are, and the settings each does
+# nothing without.
 TURNING_MODIFIERS = {
-    "CURVE", "HOOK", "LATTICE", "MESH_DEFORM", "MIRROR", "SCREW", "SIMPLE_DEFORM", "SURFACE_DEFORM", "WARP"
+    "CURVE": ("object",),
+    "HOOK": ("object",),
+    "LATTICE": ("object",),
+    "MESH_DEFORM": ("object", "is_bound"),
+    "MIRROR": (),
+    "SCREW": (),
+    "SIMPLE_DEFORM": (),
+    "SURFACE_DEFORM": ("target", "is_bound"),
+    "WARP": ("object_from", "object_to"),
 }
+
+
+def _turns(modifier):
+    needed = TURNING_MODIFIERS.get(modifier.type)
+    return needed is not None and modifier.show_viewport and all(getattr(modifier, name) for name in needed)
 
 
 def warn_of_turned_outlines(objects, warnings):
@@ -143,7 +157,7 @@ def warn_of_turned_outlines(objects, warnings):
     for obj in objects:
         if obj.type != "MESH" or mesh_data.OUTLINE_NORMAL not in obj.data.attributes:
             continue
-        turning = [m.name for m in obj.modifiers if m.show_viewport and m.type in TURNING_MODIFIERS]
+        turning = [modifier.name for modifier in obj.modifiers if _turns(modifier)]
         if turning:
             warnings.append(
                 f"{obj.name}: {', '.join(turning)} turns the mesh but not its {mesh_data.OUTLINE_NORMAL}, so its "

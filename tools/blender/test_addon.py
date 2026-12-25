@@ -155,6 +155,18 @@ class ExportTest(AddonTest):
         mesh_data.clear_outline_normals(self.obj.data)
         self.assertEqual(export.export_glb(path, apply_modifiers=True)[1], [])
 
+    def test_a_modifier_without_its_target_turns_nothing(self):
+        mesh_data.set_outline_normals(self.obj)
+        for kind in ("CURVE", "HOOK", "LATTICE", "MESH_DEFORM", "SURFACE_DEFORM", "WARP"):
+            self.obj.modifiers.new(kind, kind)
+        path = str(self.folder / "cube.glb")
+        self.assertEqual(export.export_glb(path, apply_modifiers=True)[1], [])
+        lattice = bpy.data.objects.new("Lattice", bpy.data.lattices.new("Lattice"))
+        self.obj.modifiers["LATTICE"].object = lattice
+        warnings = export.export_glb(path, apply_modifiers=True)[1]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("Cube: LATTICE turns the mesh", warnings[0])
+
     def test_paths_beside_an_unsaved_blend_are_refused(self):
         self.assertEqual(bpy.data.filepath, "")
         with contextlib.chdir(self.folder):

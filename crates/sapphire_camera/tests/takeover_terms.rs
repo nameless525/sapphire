@@ -4,7 +4,7 @@
 mod common;
 
 use common::{Moment, director, eye_overlaps, ground_with, open_ground};
-use sapphire_camera::{CameraFrame, CameraPose, ShotEye, TakeoverTerms};
+use sapphire_camera::{CameraDirector, CameraFrame, CameraPose, ShotEye, TakeoverTerms};
 use sapphire_math::{Quat, Vec2, Vec3};
 use sapphire_physics::Shape;
 
@@ -360,4 +360,33 @@ fn enabling_collision_keeps_a_clear_shot_across_a_wall_and_frees_an_embedded_one
             assert_eq!(pose.eye, shot.eye);
         }
     }
+}
+
+/// The most the view moves and turns in one frame of `frames`, each a look input to give it.
+fn most_moved(camera: &mut CameraDirector, frames: impl Iterator<Item = Vec2>) -> (f32, f32) {
+    let world = open_ground();
+    let mut last = camera.pose();
+    frames.fold((0.0, 0.0), |(moved, turned): (f32, f32), look| {
+        let pose = camera.update(&CameraFrame { look, ..alone() }, &world);
+        let most =
+            (moved.max(pose.eye.distance(last.eye)), turned.max(last.rotation.angle_between(pose.rotation)));
+        last = pose;
+        most
+    })
+}
+
+/// A shot that faces the player, handing back as a thumb turns the view past opposite to it.
+#[test]
+fn a_blend_out_past_opposite_keeps_going_round_the_same_way() {
+    let mut camera = director();
+    camera.look_from(-0.15, 0.2);
+    camera.update(&alone(), &open_ground());
+    camera.set_takeover_terms(EXACT);
+    let facing = Quat::from_rotation_y(std::f32::consts::PI);
+    camera.set_takeover(Some(CameraPose { rotation: facing, ..shot_at(Vec3::new(0.0, 1.5, 3.0)) }));
+    most_moved(&mut camera, [Vec2::ZERO; 120].into_iter());
+    camera.set_takeover(None);
+    let (_, turned) = most_moved(&mut camera, [Vec2::X * 0.03; 120].into_iter());
+    // A blend this quick turns half way round at up to 0.45 rad a frame.
+    assert!(turned < 0.6, "the view turned {turned} rad in a frame");
 }

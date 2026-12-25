@@ -106,6 +106,30 @@ fn turned_toward(from: Vec3, to: Vec3, share: f32, turn: &mut f32) -> Vec3 {
     Vec3::new(sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch)
 }
 
+/// The way round from a view to a shot, kept from frame to frame so that a blend between them never flips. The
+/// short way swaps sides as the two pass opposite each other, which part of the way over is a view flipping in a
+/// frame. So it goes on round the way it was going, and takes the short way again at either end of the blend, as
+/// [`turned_toward`] does.
+#[derive(Clone, Copy, Debug, Default)]
+struct Way {
+    /// The last turn from the view to the shot.
+    turn: Option<Quat>,
+}
+
+impl Way {
+    /// `share` of the way from `from` to `to`.
+    fn between(&mut self, from: Quat, to: Quat, share: f32) -> Quat {
+        let turn = from.inverse() * to;
+        let short = if turn.w < 0.0 { -turn } else { turn };
+        let blending = (SWAP_SHOWS..=1.0 - SWAP_SHOWS).contains(&share);
+        let kept = self.turn.filter(|last| blending && last.dot(short) < 0.0).map(|_| -short);
+        self.turn = Some(kept.unwrap_or(short));
+        let Some(long) = kept else { return from.slerp(to, share) };
+        let (axis, angle) = long.to_axis_angle();
+        (from * Quat::from_axis_angle(axis, angle * share)).normalize()
+    }
+}
+
 /// How many besides its target a frame can ask the combat rig to keep in the shot.
 pub const MAX_BYSTANDERS: usize = 3;
 
@@ -293,6 +317,7 @@ pub struct CameraDirector {
     takeover: Option<CameraPose>,
     /// The takeover pose a fade-out blends from once the sequencer stops giving one.
     last_takeover: Option<CameraPose>,
+    takeover_way: Way,
     /// The eye, from a takeover's first share of the view until it's back where the rigs have theirs.
     takeover_eye: Option<TakeoverEye>,
     /// Last unshaken exact eye. Switching to collision checks starts here if it fits.
@@ -457,6 +482,7 @@ impl CameraDirector {
             shakes: ShakeStack::new(seed),
             takeover: None,
             last_takeover: None,
+            takeover_way: Way::default(),
             takeover_eye: None,
             exact_eye: None,
             takeover_terms: None,
@@ -849,8 +875,11 @@ impl CameraDirector {
         if takeover <= 0.0 && !self.wanted[Rig::Takeover as usize] && self.takeover_eye.is_none() {
             self.takeover_terms = None;
         }
-        if shot.is_none() && self.takeover_eye.is_none() {
-            return;
+        if shot.is_none() {
+            self.takeover_way = Way::default();
+            if self.takeover_eye.is_none() {
+                return;
+            }
         }
         let mut goal = pose.eye;
         if let Some(shot) = shot {
@@ -858,9 +887,10 @@ impl CameraDirector {
                 goal = shot.eye;
                 pose.rotation = shot.rotation;
                 pose.fov_y = shot.fov_y;
+                self.takeover_way = Way::default();
             } else {
                 goal = goal.lerp(shot.eye, takeover);
-                pose.rotation = pose.rotation.slerp(shot.rotation, takeover);
+                pose.rotation = self.takeover_way.between(pose.rotation, shot.rotation, takeover);
                 pose.fov_y += (shot.fov_y - pose.fov_y) * takeover;
             }
         }

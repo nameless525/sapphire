@@ -54,11 +54,13 @@ struct AnimeCharacterParams {
     // x: ramp mix; y: specular softness; z, w: matcap strength lit and in shadow.
     terms: vec4<f32>,
     // Face: x shadow softness, y nose line threshold, z highlight strength, w highlight reveal.
-    // Hair: x highlight strength, y width, z shift. Eye: x the parallax's depth in meters (M1 C6).
+    // Hair: x highlight strength, y width, z shift, w transmission strength (M1 C8). Eye: x the
+    // parallax's depth in meters (M1 C6).
     surface: vec4<f32>,
-    // Face: rgb blush color. Hair: rgb highlight color. Eye (M1 C6), by layer: the eye and iris
-    // layers' iris ellipse, xy its center and zw its radii in texture coordinates (zero for
-    // none); a highlight's motion, x drift in meters, y its rate, z sparkle, w its rate.
+    // Face: rgb blush color. Hair: rgb highlight color, w transmission sharpness (M1 C8). Eye
+    // (M1 C6), by layer: the eye and iris layers' iris ellipse, xy its center and zw its radii in
+    // texture coordinates (zero for none); a highlight's motion, x drift in meters, y its rate, z
+    // sparkle, w its rate.
     surface_color: vec4<f32>,
     // x: flags; y: region count; z: surface (CHARACTER_SURFACE_*); w: specular model | a hair's
     // highlight style << 8 | an eye's layer << 16 (CHARACTER_EYE_LAYER_*).
@@ -78,7 +80,7 @@ struct AnimeCharacterParams {
     // The depth-offset rim (M1 C5; `Rim`): x the depth step in meters; y the Fresnel extent; z
     // the light gate; w the back-light weighting.
     rim: vec4<f32>,
-    // A face's hair shadow (`HairShadow`): x distance in meters; y strength.
+    // A face's hair shadow (`HairShadow`): x distance in meters; y strength; z softness in meters.
     hair_shadow: vec4<f32>,
     // Eyes through hair (`ThroughHair`): x opacity (0 for none); y, z the cosines of the yaw and
     // pitch at which they have faded; w how far behind the hair, in meters.

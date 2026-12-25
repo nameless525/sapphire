@@ -704,3 +704,22 @@ fn a_twitch_after_a_stop_does_not_bring_the_flick_back() {
         assert!((offset(&show) - 29.0).abs() < 1.5, "{} every {every} ms", offset(&show));
     }
 }
+
+/// A flick whose events come in one burst after a hitch, microseconds apart, goes about as far as any other rather
+/// than to the end of the list.
+#[test]
+fn a_flick_that_comes_in_one_burst_does_not_launch_the_list() {
+    for apart in [0.0, 1e-6, 1e-5] {
+        let mut show = Show::new(LIST);
+        let start = show.center("row1");
+        let moved = |points: f32| start - Vec2::new(0.0, points);
+        let mut pointers = vec![mouse(UiPointerPhase::Down, start, 1.0)];
+        for step in 1..=60 {
+            pointers.push(mouse(UiPointerPhase::Move, moved(step as f32 * 0.5), 1.0 + step as f32 * apart));
+        }
+        pointers.push(mouse(UiPointerPhase::Up, moved(30.0), 1.0 + 61.0 * apart));
+        show.pointers(1.01, &pointers);
+        show.frame(9.0);
+        assert!((60.0..150.0).contains(&offset(&show)), "{} with {apart} s between events", offset(&show));
+    }
+}

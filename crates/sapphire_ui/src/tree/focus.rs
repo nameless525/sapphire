@@ -168,10 +168,10 @@ pub(super) struct Hold {
 }
 
 impl Hold {
-    /// How fast it has moved since its speed was last sampled, a second.
-    fn speed_since_sample(&self) -> Vec2 {
+    /// How fast it has moved since its speed was last sampled, a second, taken over `least` seconds or more.
+    fn speed_since_sample(&self, least: f32) -> Vec2 {
         let seconds = self.last_at.saturating_duration_since(self.sampled_at).as_secs_f32();
-        (self.last - self.sampled) / seconds.max(FLICK_SAMPLE)
+        (self.last - self.sampled) / seconds.max(least)
     }
 }
 
@@ -433,7 +433,7 @@ impl UiTree {
         let since_sample = at.saturating_duration_since(hold.sampled_at).as_secs_f32();
         if !hold.dragging || since_sample >= FLICK_SAMPLE {
             if hold.dragging {
-                let velocity = -scroll.along(hold.speed_since_sample()) / scale;
+                let velocity = -scroll.along(hold.speed_since_sample(FLICK_SAMPLE)) / scale;
                 // The first sample has nothing to smooth with, nor has one after a stop: a twitch on letting go
                 // of a list held still mustn't fling it at half its old speed.
                 let fresh = hold.velocity == 0.0 || since_sample > FLICK_GONE;
@@ -456,8 +456,9 @@ impl UiTree {
                     let velocity = if stopped {
                         0.0
                     } else if hold.velocity == 0.0 && scale > f32::EPSILON {
-                        // Too short a flick for a sample.
-                        -scroll.along(hold.speed_since_sample()) / scale
+                        // No hand drags this far in less than a sample: its events came late, in one burst, and
+                        // their times say nothing of how fast it went. Take it for a flick, not for a launch.
+                        -scroll.along(hold.speed_since_sample(FLICK_GONE)) / scale
                     } else {
                         hold.velocity
                     };

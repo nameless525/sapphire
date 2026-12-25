@@ -322,6 +322,13 @@ class CiStepsTests(unittest.TestCase):
                     self.assertIn(f"needs.{name}.outputs.uploaded == 'true'", guard[1], reader)
         self.assertEqual(producers, {"golden-build-windows", "gpu-tests-build"})
 
+    def test_one_nightly_failure_hides_no_other_step(self):
+        steps = re.split(r"^      - ", job_body(WORKFLOW.read_text(), "nightly-metal"), flags=re.M)
+        cook = next(at for at, step in enumerate(steps) if re.search(r"^        id: cook$", step, re.M))
+        # The step after the cook runs only when it was made. Each one past that has a test step before it.
+        for step in steps[cook + 2:]:
+            self.assertRegex(step, r"(?m)^        if: \$\{\{ !cancelled\(\)", step.splitlines()[0])
+
     def test_every_step_runs_a_built_target_and_names_tests_that_exist(self):
         text = WORKFLOW.read_text()
         # What the App tests' producer builds, not what another job's `cargo test` names.

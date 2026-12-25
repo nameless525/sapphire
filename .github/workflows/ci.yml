@@ -1676,10 +1676,11 @@ jobs:
             fight::content_tests::every_look_of_the_heroine_stands_the_same_fight \
             fight::content_tests::the_stock_arena_starts_over_off_the_frame_on_the_bodies_it_kept | tee "$RUNNER_TEMP/combat.txt"
           grep -q '^test result: ok. 4 passed;' "$RUNNER_TEMP/combat.txt"
-      - name: The editor's cook and viewport
-        run: cargo test --package sapphire_editor --locked --lib --test cook --test viewport -- --ignored --test-threads=1
       # The GPU steps below read the cook, so they run only when it was made (a failed build or cook fails the job
       # once, not at every step); the long CPU runs after them run whatever happened above.
+      - name: The editor's cook and viewport
+        if: ${{ !cancelled() && steps.cook.outcome == 'success' }}
+        run: cargo test --package sapphire_editor --locked --lib --test cook --test viewport -- --ignored --test-threads=1
       # By name what `the-rest` runs on lavapipe, so nothing runs twice, but the graph edit's test, which runs in
       # both: its first frames once raced the asset server only in a whole suite (M6 line 51). Every other test of
       # the file runs here, the panes' among them: G2c's cell, H7's views, and W14c's stroke against a capture of

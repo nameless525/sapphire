@@ -405,7 +405,9 @@ impl Heights {
             let [x, z] = field.cells[index].coord;
             let ((made, side), read_at) = read_tile(documents, CellCoord { x, z }, tile.id)?;
             if side != field.side {
-                return Err(format!("cell ({x}, {z})'s tile is another size than the others"));
+                // They may all be another size by now: laid out again, which says so if they aren't.
+                self.terrain = None;
+                return self.follow(documents, terrain);
             }
             self.bounds = None;
             tile.extrema = extrema(&made);

@@ -517,10 +517,17 @@ impl Command {
         ron::from_str(text.trim()).map_err(|error| error.to_string())
     }
 
-    /// The command as a script writes it.
+    /// The command as a script writes it, a path that isn't UTF-8 as near as text can say it.
     #[must_use]
     pub fn to_text(&self) -> String {
-        ron::to_string(self).expect("a command is plain data")
+        ron::to_string(self).unwrap_or_else(|_| {
+            // Only such a path refuses to be written.
+            let mut said = self.clone();
+            for named in said.paths_mut() {
+                *named = PathBuf::from(named.to_string_lossy().into_owned());
+            }
+            ron::to_string(&said).expect("a command is plain data")
+        })
     }
 
     /// Makes the relative paths it names start from `folder`: a script's, of commands or of Luau (M6 T20).
@@ -1254,5 +1261,14 @@ mod tests {
             written.commands,
             [Command::Open(Path::new("..").join("repo").join("content").join("a.zone.ron"))]
         );
+    }
+
+    /// A folder's name needn't be UTF-8 on Linux: recording a document there never takes the editor down.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_on_a_path_that_is_not_utf8_still_writes() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/caf\xe9")).join("a.moves.ron");
+        assert_eq!(Command::Open(path).to_text(), "Open(\"/caf\u{fffd}/a.moves.ron\")");
     }
 }

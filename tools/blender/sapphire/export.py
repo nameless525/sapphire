@@ -266,10 +266,10 @@ def every_materials_data_color(objects, warnings):
     primitive only: for every later material it records the color attribute's name where the glTF
     attribute's (`COLOR_0`) belongs, then writes those corners white. Puts the glTF attribute back before
     the colors are written, for the block's length, and gives it to the faces without a material too, which
-    the exporter leaves out (white, or no colors at all in a mesh with no material). The method patched is the exporter's own, private: on
-    a Blender without it (or without its module or class) the export goes on unpatched, with a line in
-    `warnings` naming each mesh of `objects` it may write wrong (one with a data color and more than one
-    material)."""
+    the exporter leaves out (white, or no colors at all in a mesh with no material). The method patched is
+    the exporter's own, private: on a Blender without it (or without its module or class) the export goes on
+    unpatched, with a line in `warnings` naming each mesh of `objects` it may write wrong (one with a data
+    color and anything but one material on every face)."""
     name = "_PrimitiveCreator__manage_color_attributes"
     try:
         from io_scene_gltf2.blender.exp import primitive_extract
@@ -279,17 +279,21 @@ def every_materials_data_color(objects, warnings):
         creator = None
     write_colors = getattr(creator, name, None)
     if write_colors is None:
-        meshes = {obj.data.name: obj.data for obj in objects if obj.type == "MESH"}
         wrong = sorted(
-            mesh_name
-            for mesh_name, mesh in meshes.items()
-            if mesh_data.DATA_COLOR in mesh.attributes and len(mesh.materials) > 1
+            {
+                obj.data.name
+                for obj in objects
+                if obj.type == "MESH"
+                and mesh_data.DATA_COLOR in obj.data.attributes
+                and (len(obj.material_slots) != 1 or obj.material_slots[0].material is None)
+            }
         )
         if wrong:
             warnings.append(
                 f"this Blender's glTF exporter has no {name} for the add-on to patch, so it may write the data "
-                f"color of {', '.join(wrong)} white past each mesh's first material (ambient occlusion 1, full "
-                "outline width and Z offset): export with Blender 5.2, which the add-on is tested on"
+                f"color of {', '.join(wrong)} white past each mesh's first material and leave it out where there "
+                "is none (ambient occlusion 1, full outline width and Z offset): export with Blender 5.2, which the "
+                "add-on is tested on"
             )
         yield
         return

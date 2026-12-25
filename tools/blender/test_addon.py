@@ -131,6 +131,20 @@ class ExportTest(AddonTest):
             widths = [colors[:, 1].tolist() for colors in accessors(path, "COLOR_0", "<u2", 4)]
             self.assertEqual(widths, [[16384] * (24 // slots)] * slots)
 
+    def test_an_exporter_without_the_patched_method_warns_of_faces_without_a_material(self):
+        from io_scene_gltf2.blender.exp import primitive_extract
+
+        mesh_data.set_data_channel(self.obj.data, "WIDTH", 0.25)
+        for materials, warned in (([], 1), ([None], 1), ([bpy.data.materials.new("Skin")], 0)):
+            self.obj.data.materials.clear()
+            for material in materials:
+                self.obj.data.materials.append(material)
+            warnings = []
+            with patch.object(primitive_extract, "PrimitiveCreator", None):
+                with export.every_materials_data_color([self.obj], warnings):
+                    pass
+            self.assertEqual(len(warnings), warned, materials)
+
     def test_export_keeps_the_active_objects_mode(self):
         rig = bpy.data.objects.new("Rig", bpy.data.armatures.new("Rig"))
         bpy.context.scene.collection.objects.link(rig)

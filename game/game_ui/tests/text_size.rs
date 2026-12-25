@@ -403,6 +403,8 @@ fn short_phones_keep_the_heading_and_reachable_actions_at_both_largest_sizes() {
 
 /// A conversation's answers give way to its line in a small window, down to a list that scrolls: at both
 /// largest sizes it's still wholly on screen, with the first answer in it, for a finger or a mouse to reach.
+/// Where not even that fits, what runs off is the top: the first answer's middle stays, and a line's "next",
+/// under it, stays whole.
 #[test]
 fn a_small_windows_conversation_keeps_its_answers_on_screen() {
     for language in ["en", "ja"] {
@@ -412,32 +414,44 @@ fn a_small_windows_conversation_keeps_its_answers_on_screen() {
         let mut frame = 0;
         menus.open(MenuScreen::DIALOGUE);
         for size in [(667, 375), (480, 270), (400, 250), (393, 300), (320, 400), (320, 240), (640, 200)] {
-            // The guide's question, with its three answers.
-            let model = menus.model_mut::<DialogueModel>(MenuScreen::DIALOGUE).unwrap();
-            model.speaker = "dialogue-guide-name".to_owned();
-            model.line = "dialogue-guide-ask".to_owned();
-            model.next = false;
-            for (choice, line) in [
-                (&mut model.first, "dialogue-guide-choice-light"),
-                (&mut model.second, "dialogue-guide-choice-again"),
-                (&mut model.third, "dialogue-guide-choice-leave"),
-            ] {
-                line.clone_into(&mut choice.line);
+            let height = size.1 as f32 / scale;
+            // The guide's greeting, which goes on by "next", and the question, with its three answers.
+            for (line, asks) in [("dialogue-guide-greet", false), ("dialogue-guide-ask", true)] {
+                let model = menus.model_mut::<DialogueModel>(MenuScreen::DIALOGUE).unwrap();
+                model.speaker = "dialogue-guide-name".to_owned();
+                model.line = line.to_owned();
+                model.next = !asks;
+                for (choice, line) in [
+                    (&mut model.first, "dialogue-guide-choice-light"),
+                    (&mut model.second, "dialogue-guide-choice-again"),
+                    (&mut model.third, "dialogue-guide-choice-leave"),
+                ] {
+                    choice.shown = asks;
+                    line.clone_into(&mut choice.line);
+                }
+                model.fourth.shown = false;
+                for _ in 0..30 {
+                    frame += 1;
+                    menus.update(Timestamp::from_nanos(1_000_000_000 + frame * 16_666_667));
+                    list.reset();
+                    menus.draw(size, &mut list);
+                }
+                let tree = menus.tree(MenuScreen::DIALOGUE).unwrap();
+                let [answers, first, panel, next] = ["choices", "first", "panel", "next"]
+                    .map(|node| tree.screen_rect(tree.find(node).unwrap()));
+                let at = format!("{language} {line} at {size:?}: {answers:?}, over {panel:?}");
+                assert!(panel.max.y <= height, "{at}");
+                if !asks {
+                    assert!(next.min.y >= 0.0 && next.max.y <= height, "{at}: {next:?}");
+                    continue;
+                }
+                assert!(answers.max.y <= panel.min.y, "{at}");
+                assert!(answers.contains_rect(first) && first.center().y > 0.0, "{at}: {first:?}");
+                // The list's 44 points, the gap under it and the root's padding.
+                if panel.max.y - panel.min.y + 44.0 + 6.0 + 20.0 <= height {
+                    assert!(answers.min.y >= 0.0, "{at}");
+                }
             }
-            model.fourth.shown = false;
-            for _ in 0..30 {
-                frame += 1;
-                menus.update(Timestamp::from_nanos(1_000_000_000 + frame * 16_666_667));
-                list.reset();
-                menus.draw(size, &mut list);
-            }
-            let tree = menus.tree(MenuScreen::DIALOGUE).unwrap();
-            let [answers, first, panel] =
-                ["choices", "first", "panel"].map(|node| tree.screen_rect(tree.find(node).unwrap()));
-            let at = format!("{language} at {size:?}: {answers:?}, over {panel:?}");
-            assert!(answers.min.y >= 0.0 && answers.max.y <= panel.min.y, "{at}");
-            assert!(panel.max.y <= size.1 as f32 / scale, "{at}");
-            assert!(answers.contains_rect(first), "{at}: {first:?}");
         }
     }
 }

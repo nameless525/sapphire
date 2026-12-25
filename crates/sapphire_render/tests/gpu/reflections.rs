@@ -477,12 +477,13 @@ impl Harness {
         assert!(error.is_none(), "{error:?}");
     }
 
-    /// Renders `frames` frames and waits for them, reading nothing back.
+    /// Renders `frames` frames, waiting for each, and reads nothing back. With two still on the GPU the upload belt
+    /// takes a third chunk, a buffer that would count in [`Self::resources`] on a busy machine alone.
     fn frames(&mut self, frames: u32) {
         for _ in 0..frames {
             self.draw();
+            self.gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("frame complete");
         }
-        self.gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("frames complete");
     }
 
     /// Renders `frames` frames and reads the last back.

@@ -377,6 +377,22 @@ class BakeTest(AddonTest):
         self.assertNotEqual(outputs[0], outputs[1])
         self.assertEqual(outputs[0], outputs[2])
 
+    def test_a_mesh_parented_to_a_bone_bakes_at_rest(self):
+        rig = bpy.data.objects.new("Rig", bpy.data.armatures.new("Rig"))
+        bpy.context.scene.collection.objects.link(rig)
+        bpy.context.view_layer.objects.active = rig
+        bpy.ops.object.mode_set(mode="EDIT")
+        rig.data.edit_bones.new("Head").tail = (0.0, 0.0, 1.0)
+        bpy.ops.object.mode_set(mode="OBJECT")
+        self.obj.parent, self.obj.parent_type, self.obj.parent_bone = rig, "BONE", "Head"
+        self.face()
+        rest = self.files()
+        rig.pose.bones["Head"].rotation_mode = "XYZ"
+        rig.pose.bones["Head"].rotation_euler.y = 1.5
+        self.face("--overwrite")
+        self.assertEqual(self.files(), rest)
+        self.assertEqual(rig.data.pose_position, "POSE")
+
     def test_negative_axes_and_worldless_body(self):
         for axis in ("up", "forward"):
             result = bpy.ops.sapphire.bake_face_masks(

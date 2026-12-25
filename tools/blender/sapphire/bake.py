@@ -189,9 +189,15 @@ def prepare(session, objects):
     session.set(scene.render, "engine", "CYCLES")
     session.set(scene.cycles, "device", "CPU")
     for obj in objects:
-        for modifier in obj.modifiers:
-            if modifier.type == "ARMATURE" and modifier.object is not None:
-                session.set(modifier.object.data, "pose_position", "REST")
+        # A mesh parented to a bone, or to anything a rig moves, follows the pose with no modifier.
+        posed = [modifier.object for modifier in obj.modifiers if modifier.type == "ARMATURE"]
+        posed.append(obj.parent)
+        while posed:
+            owner = posed.pop()
+            if owner is not None:
+                if owner.type == "ARMATURE":
+                    session.set(owner.data, "pose_position", "REST")
+                posed.append(owner.parent)
     view_layer = bpy.context.view_layer
     for obj in view_layer.objects:
         if obj.select_get():

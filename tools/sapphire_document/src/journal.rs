@@ -45,7 +45,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use sapphire_assets::AssetId;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::disk::Temporary;
 use crate::document::UnsavedMark;
@@ -97,7 +97,8 @@ pub struct JournalEntry {
     pub version: u32,
     /// The document's ID, from its sidecar.
     pub id: AssetId,
-    /// Where its file was.
+    /// Where its file was, as near as text can say a path that isn't UTF-8: its ID finds the file.
+    #[serde(serialize_with = "path_as_text")]
     pub path: PathBuf,
     /// The blake3 hash, in hex, of the bytes the file held when its edits began: what says whether the file
     /// has moved on since.
@@ -1087,6 +1088,11 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Writes a path that isn't UTF-8 too, which `serde`'s own refuses: refusing would lose the text beside it.
+fn path_as_text<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&path.to_string_lossy())
+}
+
 fn same_path(a: &Path, b: &Path) -> bool {
     let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     a == b
@@ -1132,5 +1138,18 @@ mod tests {
         }
         file[0] = 0xff;
         assert!(JournalEntry::read_bytes(&file).is_err(), "a corrupt whole entry is refused");
+    }
+
+    /// A folder's name needn't be UTF-8 on Linux, and its documents still open and edit.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_utf8_is_kept_as_near_as_text_can() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/zones/caf\xe9")).join("a.moves.ron");
+        let id = AssetId::from_bytes([1; 16]);
+        let entry = JournalEntry::new(id, path, b"base", "edited".into(), None);
+        let read = JournalEntry::parse(&entry.to_text()).expect("reads");
+        assert_eq!(read.path, Path::new("/zones/caf\u{fffd}/a.moves.ron"));
+        assert_eq!((read.id, read.text.as_str()), (id, "edited"));
     }
 }

@@ -283,6 +283,16 @@ class PanelTest(AddonTest):
         widths = self.obj.data.attributes[mesh_data.HULL_WIDTH].data
         self.assertEqual({width.value for width in widths}, {3.5})
 
+    def test_hiding_a_hull_keeps_another_objects_of_the_same_mesh(self):
+        twin = self.obj.copy()
+        bpy.context.scene.collection.objects.link(twin)
+        for obj in (self.obj, twin):
+            mesh_data.show_hull(obj, 0.002)
+        mesh_data.hide_hull(self.obj)
+        self.assertIn(mesh_data.HULL_WIDTH, twin.data.attributes)
+        mesh_data.hide_hull(twin)
+        self.assertNotIn(mesh_data.HULL_WIDTH, twin.data.attributes)
+
     def test_select_then_assign_repaints_only_the_matching_faces(self):
         mesh = self.obj.data
         mesh_data.assign_material_id(mesh, 3, [2])

@@ -420,12 +420,13 @@ def show_hull(obj, pixel):
 
 
 def hide_hull(obj):
-    """Removes `obj`'s hull preview and the widths it read."""
+    """Removes `obj`'s hull preview, and the widths it read unless another object's preview of the same mesh
+    reads them too."""
     modifier = hull_modifier(obj)
     if modifier is not None:
         obj.modifiers.remove(modifier)
     layer = obj.data.attributes.get(HULL_WIDTH)
-    if layer is not None:
+    if layer is not None and not any(o.data == obj.data and hull_modifier(o) for o in bpy.data.objects):
         obj.data.attributes.remove(layer)
 
 

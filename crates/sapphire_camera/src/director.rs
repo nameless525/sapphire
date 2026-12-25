@@ -108,12 +108,15 @@ fn turned_toward(from: Vec3, to: Vec3, share: f32, turn: &mut f32) -> Vec3 {
 
 /// The way round from a view to a shot, kept from frame to frame so that a blend between them never flips. The
 /// short way swaps sides as the two pass opposite each other, which part of the way over is a view flipping in a
-/// frame. So it goes on round the way it was going, and takes the short way again at either end of the blend, as
-/// [`turned_toward`] does.
+/// frame. So it goes on round the way it was going, any number of times, and takes the short way again at either
+/// end of the blend, as [`turned_toward`] does.
 #[derive(Clone, Copy, Debug, Default)]
 struct Way {
-    /// The last turn from the view to the shot.
-    turn: Option<Quat>,
+    /// The last short turn from the view to the shot.
+    short: Option<Quat>,
+    /// The whole turns it makes on top of the short one, and what they go round.
+    laps: f32,
+    axis: Vec3,
 }
 
 impl Way {
@@ -121,12 +124,30 @@ impl Way {
     fn between(&mut self, from: Quat, to: Quat, share: f32) -> Quat {
         let turn = from.inverse() * to;
         let short = if turn.w < 0.0 { -turn } else { turn };
-        let blending = (SWAP_SHOWS..=1.0 - SWAP_SHOWS).contains(&share);
-        let kept = self.turn.filter(|last| blending && last.dot(short) < 0.0).map(|_| -short);
-        self.turn = Some(kept.unwrap_or(short));
-        let Some(long) = kept else { return from.slerp(to, share) };
-        let (axis, angle) = long.to_axis_angle();
-        (from * Quat::from_axis_angle(axis, angle * share)).normalize()
+        let last = self.short.replace(short);
+        if !(SWAP_SHOWS..=1.0 - SWAP_SHOWS).contains(&share) {
+            self.laps = 0.0;
+        } else if last.is_some_and(|last| last.dot(short) < 0.0) {
+            // The short way swapped sides: a whole turn back the other way makes up for it.
+            let back = (-short.xyz()).normalize_or(Vec3::Y);
+            if self.laps > 0.0 && self.axis.dot(back) < 0.0 {
+                self.laps -= 1.0;
+            } else {
+                self.laps += 1.0;
+                self.axis = back;
+            }
+        }
+        if self.laps <= 0.0 {
+            return from.slerp(to, share);
+        }
+        // The laps' axis goes with the short turn's, so that the two agree when it next swaps. A short turn near
+        // nothing has an axis pointing anywhere, and hardly moves it.
+        let about = short.xyz();
+        let pull = about.length_squared().min(1.0);
+        let along = about * about.length() * about.dot(self.axis).signum();
+        self.axis = (self.axis * (1.0 - pull) + along).normalize_or(self.axis);
+        let laps = Quat::from_axis_angle(self.axis, std::f32::consts::TAU * self.laps * share);
+        (from * laps * Quat::IDENTITY.slerp(short, share)).normalize()
     }
 }
 

@@ -407,3 +407,20 @@ fn a_blend_out_past_opposite_keeps_going_round_the_same_way() {
     // A blend this quick turns half way round at up to 0.45 rad a frame.
     assert!(turned < 0.6, "the view turned {turned} rad in a frame");
 }
+
+/// A shot that looks up a little, handing back as a flick takes the view right round and past it again: with the
+/// two alike once more, the way between them still has a whole turn in it.
+#[test]
+fn a_blend_out_past_a_whole_turn_keeps_going_round_the_same_way() {
+    let mut camera = director();
+    camera.look_from(2.8, 0.2);
+    camera.update(&alone(), &open_ground());
+    camera.set_takeover_terms(TakeoverTerms { blend_half_life: 0.4, ..EXACT });
+    let shot = CameraPose { rotation: Quat::from_rotation_x(0.3), ..shot_at(Vec3::new(0.0, 1.5, 3.0)) };
+    camera.set_takeover(Some(shot));
+    most_moved(&mut camera, [Vec2::ZERO; 240].into_iter());
+    camera.set_takeover(None);
+    let (_, turned) = most_moved(&mut camera, [Vec2::X * 0.15; 240].into_iter());
+    // The whole turn unwinds at up to 0.2 rad a frame, over the flick's own 0.15.
+    assert!(turned < 0.4, "the view turned {turned} rad in a frame");
+}

@@ -549,6 +549,23 @@ mod ui {
         assert_same(&text_of(&editor), PLAYER, "one undo for the rest of the drag");
     }
 
+    /// A move made shorter under the playhead brings it back to the move's last tick, where it plays from too.
+    #[test]
+    fn a_move_made_shorter_keeps_the_playhead_on_it() {
+        let dir = TestDir::new("shorter");
+        let path = dir.write("warrior.moves.ron", WARRIOR);
+        let mut editor = editor(&dir, Some(&path));
+        let ticks = parse(WARRIOR).moves.iter().find(|mv| mv.name == "swipe").expect("there").ticks();
+        run(&mut editor, &dir, &format!(r#"SelectMove("swipe"), Tick({})"#, ticks - 1));
+        assert_eq!(editor.tick(), ticks - 1);
+        let shorter = hand_edit(WARRIOR, "swipe", "recovery: 31", "recovery: 21");
+        let shorter = hand_edit(&shorter, "swipe", "(from: 46, to: 60,", "(from: 46, to: 50,");
+        fs::write(&path, &shorter).expect("written outside");
+        poll_until(&mut editor, "the shorter move", |editor| text_of(editor) == shorter);
+        assert_eq!(editor.tick(), ticks - 11, "the last tick there is");
+        assert_eq!(editor.play_from(), ticks - 11);
+    }
+
     #[test]
     fn a_drag_that_loses_its_button_ends() {
         let dir = TestDir::new("lost_button");

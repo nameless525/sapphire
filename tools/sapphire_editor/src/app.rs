@@ -1637,12 +1637,15 @@ impl Editor {
         self.play_from = self.tick;
     }
 
-    fn move_playhead(&mut self, tick: u32) {
-        let last = self
-            .document()
+    /// The last tick of the move selected.
+    fn last_tick(&self) -> u32 {
+        self.document()
             .and_then(|document| document.moves.get(self.selected_move))
-            .map_or(0, |mv| mv.ticks().saturating_sub(1));
-        self.tick = tick.min(last);
+            .map_or(0, |mv| mv.ticks().saturating_sub(1))
+    }
+
+    fn move_playhead(&mut self, tick: u32) {
+        self.tick = tick.min(self.last_tick());
         if let Some(run) = &self.run {
             self.frame = run.frame_at_tick(self.tick).unwrap_or(0);
         }
@@ -1750,6 +1753,10 @@ impl Editor {
             self.selected_move = 0;
             self.selected_entry = None;
         }
+        // The move may have got shorter, or be another.
+        let last = self.last_tick();
+        self.tick = self.tick.min(last);
+        self.play_from = self.play_from.min(last);
         self.remake_run();
     }
 

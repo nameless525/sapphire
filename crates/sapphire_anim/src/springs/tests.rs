@@ -125,9 +125,13 @@ struct Character {
 
 impl Character {
     fn new(rig: &CharacterRig, substeps: Substeps) -> Self {
+        Self::with_joints(rig, &joints(), substeps)
+    }
+
+    fn with_joints(rig: &CharacterRig, joints: &[Joint], substeps: Substeps) -> Self {
         let bytes = rig.to_cooked().expect("cooked");
         let rig = CharacterRig::read(&bytes).expect("a valid rig");
-        let skeleton_bytes = Skeleton::new(&joints()).to_cooked().expect("cooked");
+        let skeleton_bytes = Skeleton::new(joints).to_cooked().expect("cooked");
         let skeleton = Skeleton::read(&skeleton_bytes).expect("a valid skeleton");
         let pose = CharacterPose::new(skeleton, &[], &[], Vec::new());
         let mut springs = SpringBones::new(rig, &pose).expect("it has springs");
@@ -376,6 +380,28 @@ fn a_chain_with_no_gravity_rests_where_the_pose_puts_it() {
     }
     let tip = character.world_of(TIP);
     assert!(tip.abs_diff_eq(character.posed_tip(), 1e-5), "{tip} against {}", character.posed_tip());
+}
+
+/// A joint scaled to nothing at rest, as a file hides what hangs from it, has no space to point its tail
+/// in: it doesn't swing, and the rest of the character stays whole.
+#[test]
+fn a_joint_with_no_size_at_rest_does_not_swing() {
+    for scale in [[0.0; 3], [1.0, 1.0, 0.0], [1.0, 0.0, 1.0]] {
+        // Under a first joint with no size nothing would be left to swing.
+        for &index in &STRAND[1..] {
+            let mut joints = joints();
+            joints[usize::from(index)].rest.scale = scale;
+            let mut character = Character::with_joints(&hair(), &joints, Substeps::Two);
+            for tick in 0..60 {
+                character.frame(sway, f64::from(tick));
+                let model = character.pose.model();
+                assert!(
+                    model.iter().all(|joint| joint.is_finite()),
+                    "joint {index} at {scale:?}, tick {tick}"
+                );
+            }
+        }
+    }
 }
 
 /// One sub-step a tick is VRM's own step at 60 Hz: checked against the specification's formula, written

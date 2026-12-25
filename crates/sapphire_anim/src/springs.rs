@@ -1344,10 +1344,10 @@ impl SpringBones {
                 };
                 let Some(tail) = tail else { continue };
                 // In its own space, so the length carries its scale. A joint in two chains swings for
-                // the first, and one on top of its tail has nowhere to point.
+                // the first, and one on top of its tail, or with no size to undo, has nowhere to point.
                 let tail = own.inverse().transform_point3(tail);
                 let length = tail.length();
-                if length < 1e-6 || swings.iter().any(|swing| swing.joint == joint) {
+                if !length.is_finite() || length < 1e-6 || swings.iter().any(|swing| swing.joint == joint) {
                     continue;
                 }
                 let gravity = Vec3::from(entry.gravity_dir.map(|c| c.to_native()));

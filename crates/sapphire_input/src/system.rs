@@ -1130,6 +1130,10 @@ impl InputSystem {
             match (state.active, state.include) {
                 (false, true) => {
                     state.memory = entering(map, &self.devices, index, self.frame, self.dt);
+                    // An axis held through a loss reads 0 until it reports, but it's held all the same.
+                    let was = state.held_through_loss;
+                    state.held_through_loss = !state.memory.actuated()
+                        && may_be_held(map, &self.devices, index, self.frame, self.dt, was);
                     state.captured = self.devices.was_captured(map.bindings()[index].source);
                     state.output = Output::default();
                     // Closed until the evaluation after this rebuild opens it.

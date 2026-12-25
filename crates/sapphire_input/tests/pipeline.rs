@@ -1216,6 +1216,73 @@ fn an_idle_axis_coming_back_first_does_not_end_a_hold_through_a_loss() {
     assert!(rig.update(200).contains(&ev("flick", Triggered, 190)));
 }
 
+/// Leaving a menu, or a remap, starts bindings afresh, and one ignores what's held as it starts. A trigger
+/// held through a loss reads zero until it reports, but it's held all the same.
+#[test]
+fn a_binding_starting_after_a_loss_knows_what_is_still_held() {
+    let new_rig = || {
+        let map = map(
+            r#"(name: "fire", kind: Button), (name: "ok", kind: Button)"#,
+            r#"(name: "fight", bindings: [
+                (action: "fire", source: PadAxis(RightTrigger), trigger: DownFromPress, name: "fire"),
+                (action: "ok", source: Key(E), name: "ok"),
+            ])"#,
+        );
+        let mut rig = Rig::new(map, &["fight"]);
+        rig.push(1, RawInput::GamepadAdded { pad: 0, kind: GamepadType::XboxOne });
+        rig
+    };
+    let trigger = |value| RawInput::PadAxis { pad: 0, axis: PadAxis::RightTrigger, value };
+    // Focus goes with a menu up, with one opening after it, and before a remap.
+    for case in 0..3 {
+        let mut rig = new_rig();
+        let fight = rig.input.map().context("fight").unwrap();
+        rig.push(2, trigger(0.9));
+        rig.update(5);
+        if case == 0 {
+            rig.input.disable_context(fight);
+            rig.update(10);
+        }
+        rig.focus_lost(20);
+        rig.update(30);
+        match case {
+            0 => rig.input.enable_context(fight, 0),
+            1 => {
+                rig.input.disable_context(fight);
+                rig.update(35);
+                rig.input.enable_context(fight, 0);
+            }
+            _ => {
+                rig.input.rebind("ok", Source::Key(Key::F)).unwrap();
+            }
+        }
+        rig.update(40);
+        rig.push(50, trigger(0.89));
+        assert_eq!(rig.update_for(60, "fire"), [], "case {case}: the same hold");
+        rig.push(70, trigger(0.0));
+        assert_eq!(rig.update_for(80, "fire"), [], "case {case}");
+        rig.push(90, trigger(0.9));
+        assert!(rig.update(100).contains(&ev("fire", Triggered, 90)), "case {case}: a new press");
+    }
+
+    // It let go while the binding was away, so what follows the next loss is a press.
+    let mut rig = new_rig();
+    let fight = rig.input.map().context("fight").unwrap();
+    rig.push(2, trigger(0.9));
+    rig.update(5);
+    rig.focus_lost(10);
+    rig.input.disable_context(fight);
+    rig.update(15);
+    rig.push(20, trigger(0.01));
+    rig.update(25);
+    rig.input.enable_context(fight, 0);
+    rig.update(30);
+    rig.focus_lost(40);
+    rig.update(45);
+    rig.push(50, trigger(0.9));
+    assert!(rig.update(60).contains(&ev("fire", Triggered, 50)));
+}
+
 /// A rebinding UI's capture is a choice, so a trigger still down from before the loss isn't one.
 #[test]
 fn an_axis_held_through_a_loss_is_not_captured() {

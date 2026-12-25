@@ -6637,7 +6637,7 @@ pub(crate) mod new_renderer_tests {
 }
 
 #[cfg(all(test, feature = "dev"))]
-mod tests {
+pub(crate) mod tests {
     use sapphire_anim::{ClipSource, Joint, JointTransform};
     use sapphire_assets::material::AnimeCharacterMaterial;
     use sapphire_assets::mesh::{
@@ -6754,6 +6754,11 @@ mod tests {
     /// The first pack, with `graph` naming `clip`.
     fn pack_of_graph(x: f32, extra: usize, graph: GraphProgram, clip: AssetId, recovery: u32) -> Vec<u8> {
         write_pack(pack_assets(x, extra, graph, clip, recovery)).expect("a pack")
+    }
+
+    /// The test character's assets, its mesh and its graph, for a zone's crowd of it.
+    pub(crate) fn crowd() -> (Vec<PackAsset>, AssetId, AssetId) {
+        (pack_assets(0.0, 0, swing_graph(5), SWING, 0), MESH, GRAPH)
     }
 
     /// What [`pack_of_graph`] packs.

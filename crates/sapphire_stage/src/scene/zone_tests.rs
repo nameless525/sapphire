@@ -593,6 +593,9 @@ struct RoomLook {
     lost_material: bool,
     /// The water material a [`Self::lost_material`] pond names is in its pack after all: whole, or cut short.
     found_material: Option<bool>,
+    /// Its crowd's posts, if it has a crowd (M5 C10); none stands for a section that doesn't read.
+    #[cfg(feature = "dev")]
+    crowd: Option<Option<u32>>,
     /// How many reflection probes it has, if any (M6 E4): one key each, at [`REFLECTION_SIZE`].
     reflections: Option<u32>,
     /// Its fog volumes (M6 V2).
@@ -779,6 +782,44 @@ impl RoomLook {
             assets.push(
                 PackAsset::encode(id, AssetKind::WaterMesh, Codec::Lz4, &bytes, Vec::new(), 3).unwrap(),
             );
+        }
+        #[cfg(feature = "dev")]
+        if let Some(posts) = self.crowd {
+            use sapphire_zone::ambient::{ANYONE, CookedCastMember, CookedPost};
+            let (cast, mesh, graph) = crate::content::tests::crowd();
+            assets.extend(cast);
+            let joint = |index: u32| format!("joint {index}");
+            let member = CookedCastMember {
+                name: "someone".to_owned(),
+                mesh,
+                head: joint(1),
+                feet: [joint(2), joint(3)],
+            };
+            let post = |index: u32| CookedPost {
+                name: format!("post {index}"),
+                position: [8.0 + index as f32, 0.0, 8.0],
+                yaw: 0.0,
+                cast: ANYONE,
+                gestures: Vec::new(),
+                every: [5.0, 6.0],
+            };
+            let posts = posts.map(|posts| (0..posts).map(post).collect());
+            let bytes = posts.map_or_else(
+                || vec![0; 64],
+                |posts| {
+                    let crowd = sapphire_zone::Ambient {
+                        seed: 1,
+                        graph,
+                        cast: vec![member],
+                        posts,
+                        walks: Vec::new(),
+                    };
+                    crowd.to_cooked().expect("a crowd").into_vec()
+                },
+            );
+            let id = SyntheticZone::room_id(room).sub_asset(sapphire_zone::AMBIENT_PART);
+            assets
+                .push(PackAsset::encode(id, AssetKind::Ambient, Codec::Lz4, &bytes, Vec::new(), 3).unwrap());
         }
         if let Some(whole) = self.found_material {
             let water = sapphire_assets::material::WaterMaterial::default();
@@ -5033,5 +5074,34 @@ fn a_recooked_ponds_material_mended_alone_brings_its_water() {
         };
         assert!(!recook(&mut walk, found_material), "the last water stays: {found_material:?}");
         assert!(recook(&mut walk, Some(true)), "the pond's own water came: {found_material:?}");
+    }
+}
+
+/// A zone's crowd follows its section as the zone recooks: from one that doesn't read to a good one, and on to one with
+/// other posts.
+#[cfg(feature = "dev")]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_recooked_crowd_stands_its_new_people() {
+    let look = |posts| RoomLook { crowd: Some(posts), ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &[look(None)], no_limits());
+    walk.trip(0, small_settings());
+    walk.look_from(Vec3::new(8.0, 0.0, 8.0));
+    for _ in 0..200 {
+        walk.frame();
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    assert_eq!(walk.scene.ambient_stats().people, 0, "a section that doesn't read has no one");
+    for posts in [2, 5, 1] {
+        source.insert(&room_pack(0), dressed_room(SMALL, 0, 1, &look(Some(posts))));
+        walk.content.remount(&room_pack(0)).expect("a new cook");
+        let mut frames = 0;
+        while walk.scene.ambient_stats().people != posts || walk.scene.ambient_stats().spawned != posts {
+            walk.frame();
+            frames += 1;
+            assert!(frames < 5_000, "{posts} posts: {:?}", walk.scene.ambient_stats());
+            std::thread::sleep(Duration::from_micros(200));
+        }
     }
 }

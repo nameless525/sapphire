@@ -105,6 +105,7 @@
 
 mod backend;
 mod events;
+mod floor;
 mod kira_backend;
 mod latency;
 pub mod loudness;

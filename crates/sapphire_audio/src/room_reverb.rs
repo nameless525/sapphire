@@ -28,6 +28,8 @@ use kira::info::Info;
 use kira::{Decibels, Frame, Mix as Share, Tween};
 use sapphire_assets::mix::Reverb;
 
+use crate::floor::Floored;
+
 /// What the voices send the room in one buffer: each frame's two sides, summed as each voice is mixed. Made with
 /// room for kira's whole internal buffer.
 pub(crate) struct RoomTap {
@@ -138,7 +140,10 @@ impl EffectBuilder for RoomReverbBuilder {
 
 impl RoomReverbBuilder {
     fn parts(self) -> (RoomReverb, RoomHandle) {
-        let reverb = || ReverbBuilder::new().mix(Share::WET).build();
+        let reverb = || {
+            let (reverb, handle) = ReverbBuilder::new().mix(Share::WET).build();
+            (Box::new(Floored(reverb)), handle)
+        };
         let ((first, first_handle), (second, second_handle)) = (reverb(), reverb());
         let (change, changes) = command_writer_and_reader();
         let effect = RoomReverb {
@@ -467,6 +472,24 @@ mod tests {
         assert!(rig.effect.levels[1] < before && rig.effect.levels[1] > before * 0.9);
         rig.settle(0.2);
         assert_eq!(rig.effect.levels[1], Decibels(next.volume_db).as_amplitude());
+    }
+
+    /// A room heard with nothing sounding in it, as while the game's paused, is silent once it has rung out: its
+    /// reverbs don't go round for good on what rounding leaves.
+    #[test]
+    fn a_quiet_room_rings_out_to_silence() {
+        let mut rig = Rig::new(2);
+        rig.handle.set_room(Some(&Reverb { damping: 0.45, ..reverb("shelter", 0.72) }), Duration::ZERO);
+        rig.buffer();
+        let info = MockInfoBuilder::new().build();
+        for buffer in 0..(15 * RATE as usize / BUFFER) {
+            let mut out = [Frame::ZERO; BUFFER];
+            rig.effect.on_start_processing();
+            rig.effect.process(&mut out, 1.0 / f64::from(RATE), &info);
+            let subnormal = out.iter().any(|frame| frame.left.is_subnormal() || frame.right.is_subnormal());
+            assert!(!subnormal, "buffer {buffer}: {:?}", out[0]);
+            assert!(buffer * BUFFER < 10 * RATE as usize || out == [Frame::ZERO; BUFFER], "{:?}", out[0]);
+        }
     }
 
     /// M6 U5's review: whatever rooms came before, none playing runs no reverb once its fade is done and the

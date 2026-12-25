@@ -55,6 +55,7 @@ use crate::backend::{
     AudioBackend, BusId, BusParams, DeviceStatus, MixRefused, STOP_FADE, StartError, StemStart, VoiceParams,
     VoiceSlot, VoiceStart,
 };
+use crate::floor::Floored;
 use crate::master::{DynamicRange, MasterBuilder, MasterControl};
 use crate::meter::{BusMeter, MeterBuilder, MeterReading};
 use crate::output::Output;
@@ -422,8 +423,10 @@ fn build_mix<O: Output>(
             .flat_map(|snapshot| &snapshot.buses)
             .any(|change| change.bus == bus.name && change.low_pass_hz.is_some());
         let filter = filtered.then(|| {
-            builder
-                .add_effect(FilterBuilder::new().mode(FilterMode::LowPass).cutoff(20_000.0).mix(Share::DRY))
+            let (effect, handle) =
+                FilterBuilder::new().mode(FilterMode::LowPass).cutoff(20_000.0).mix(Share::DRY).build();
+            builder.add_built_effect(Box::new(Floored(effect)));
+            handle
         });
         for effect in &bus.effects {
             builder.add_built_effect(build_effect(effect));
@@ -459,10 +462,12 @@ fn build_mix<O: Output>(
 fn build_effect(effect: &BusEffect) -> Box<dyn Effect> {
     match *effect {
         BusEffect::LowPass { cutoff_hz } => {
-            FilterBuilder::new().mode(FilterMode::LowPass).cutoff(f64::from(cutoff_hz)).build().0
+            let filter = FilterBuilder::new().mode(FilterMode::LowPass).cutoff(f64::from(cutoff_hz));
+            Box::new(Floored(filter.build().0))
         }
         BusEffect::HighPass { cutoff_hz } => {
-            FilterBuilder::new().mode(FilterMode::HighPass).cutoff(f64::from(cutoff_hz)).build().0
+            let filter = FilterBuilder::new().mode(FilterMode::HighPass).cutoff(f64::from(cutoff_hz));
+            Box::new(Floored(filter.build().0))
         }
         BusEffect::Eq { kind, frequency_hz, gain_db, q } => {
             let kind = match kind {
@@ -470,7 +475,8 @@ fn build_effect(effect: &BusEffect) -> Box<dyn Effect> {
                 EqKind::LowShelf => EqFilterKind::LowShelf,
                 EqKind::HighShelf => EqFilterKind::HighShelf,
             };
-            EqFilterBuilder::new(kind, f64::from(frequency_hz), Decibels(gain_db), f64::from(q)).build().0
+            let filter = EqFilterBuilder::new(kind, f64::from(frequency_hz), Decibels(gain_db), f64::from(q));
+            Box::new(Floored(filter.build().0))
         }
         BusEffect::Compressor { threshold_db, ratio, attack_ms, release_ms, makeup_db } => {
             CompressorBuilder::new()

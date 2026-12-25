@@ -497,8 +497,8 @@ def bake_face(session, args, forward, sides):
     save_document(path, document)
 
 
-def material_ids(obj, text):
-    """Each material slot's ID: from `text` by material name, else the slot's index."""
+def named_ids(text):
+    """The ID `text` gives each material name, as `material=ID` pairs."""
     named = {}
     for pair in filter(None, (part.strip() for part in text.split(","))):
         name, _, value = pair.rpartition("=")
@@ -509,6 +509,11 @@ def material_ids(obj, text):
         except ValueError:
             raise BakeError(f"material ID {pair!r}: expected Material=ID with ID from 0 to 7") from None
         named[name] = material_id
+    return named
+
+
+def material_ids(obj, named):
+    """Each material slot's ID: from `named` by material name, else the slot's index."""
     ids = []
     for index, slot in enumerate(obj.material_slots or [None]):
         name = slot.material.name if slot is not None and slot.material is not None else ""
@@ -552,7 +557,8 @@ def bake_body(session, args, name, ids):
 
 
 def run(args):
-    """Bakes what `args` (from `parse_arguments`) asks for: the face's masks and document, each body's."""
+    """Bakes what `args` (from `parse_arguments`) asks for: the face's masks and document, each body's.
+    Returns the bake's warnings, printed too."""
     if not args.out.strip():
         raise BakeError("choose a folder for the masks")
     if args.size < 1 or args.margin < 0 or args.ao_samples < 1:
@@ -564,7 +570,11 @@ def run(args):
     objects = [mesh_object(name) for name in ([args.face] if args.face else []) + args.body]
     if args.face:
         forward, sides = directions(args)
-    bodies = {name: material_ids(mesh_object(name), args.material_ids) for name in args.body}
+    named = named_ids(args.material_ids)
+    bodies = {name: material_ids(mesh_object(name), named) for name in args.body}
+    held = {slot.material.name for name in args.body for slot in mesh_object(name).material_slots if slot.material}
+    unused = sorted(named.keys() - held)
+    warnings = [f"no mesh baked has a material named {name!r}: its ID was not used" for name in unused]
     check_outputs([out / path for path in outputs], args.overwrite)
     documents = [path for path in outputs if path.suffix == ".ron"]
     check_documents([out / path for path in documents])
@@ -590,6 +600,9 @@ def run(args):
         publish(stage, out, outputs, stale, args.overwrite)
     for path in outputs:
         print(f"wrote {out / path}")
+    for warning in warnings:
+        print(f"warning: {warning}")
+    return warnings
 
 
 class _BakeOptions:
@@ -612,10 +625,12 @@ class _BakeOptions:
 
     def bake(self, words):
         try:
-            run(parse_arguments(words))
+            warnings = run(parse_arguments(words))
         except (BakeError, OSError, RuntimeError, UnicodeError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
+        for warning in warnings:
+            self.report({"WARNING"}, warning)
         self.report({"INFO"}, f"baked into {bpy.path.abspath(self.out)}")
         return {"FINISHED"}
 

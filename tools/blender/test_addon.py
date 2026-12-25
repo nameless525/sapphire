@@ -359,6 +359,14 @@ class BakeTest(AddonTest):
             cycles.assert_not_called()
         self.assertEqual(self.files(), {})
 
+    def test_a_material_id_no_slot_takes_is_warned_of(self):
+        self.obj.data.materials.append(bpy.data.materials.new("Skin"))
+        words = ["--out", str(self.folder), "--body", self.obj.name, "--size", "16", "--ao-samples", "1", "--overwrite"]
+        self.assertFalse(bake.run(bake.parse_arguments([*words, "--material-ids", "Skin=2"])))
+        warnings = bake.run(bake.parse_arguments([*words, "--material-ids", "Skni=3,Skin=2"]))
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("'Skni'", warnings[0])
+
     def test_sheet_is_per_document(self):
         self.face()
         outputs = []

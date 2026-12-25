@@ -770,6 +770,28 @@ fn a_dry_metals_reflection_mask_is_the_same_in_separate_prepasses() {
     }
 }
 
+/// A transparent metal is in no prepass, so nothing asks at its pixels, and it reads no trace (M6 W10): a dry frame
+/// that draws one alone adds no pass.
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn a_transparent_metal_alone_traces_nothing() {
+    let ran = |alpha| {
+        let mut harness = Harness::with(RenderSettings {
+            msaa: Msaa::Off,
+            temporal: true,
+            screen_reflections: ScreenReflections::Half,
+            ..RenderSettings::default()
+        });
+        ball(&mut harness, &AnimeCharacterMaterial { alpha, ..metal([0.9; 3], 1.0, 0.0) });
+        for _ in 0..3 {
+            harness.complete();
+        }
+        harness.render().stats.screen_reflections.ran
+    };
+    assert!(ran(AlphaMode::Opaque) && ran(AlphaMode::Mask { cutoff: 0.3 }), "a metal in the prepass asks");
+    assert!(!ran(AlphaMode::Blend), "a transparent one doesn't");
+}
+
 /// Screen-space reflections on a metal (M6 W10): on a renderer that traces, a metal ball's reflection add takes
 /// the trace over the black sky's where its rays meet the glowing floor it stands over, on a dry frame (its
 /// material asks: a region at metallic 1, roughness 0); the counted march marches about the ball's pixels; a ball

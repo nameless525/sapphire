@@ -482,7 +482,12 @@ impl GameShow {
     /// Whether someone's playing the run that's open: past the title, and not a script or a replay.
     #[must_use]
     pub fn is_played(&self) -> bool {
-        self.fight_open && self.shown.fight.combat.as_ref().is_some_and(Combat::is_played)
+        // Between a restart's two runs, the one that's about to stand.
+        let next = match &self.run_standing {
+            Some(RunStanding::Ending(next) | RunStanding::Standing(next)) => Some(&**next),
+            _ => None,
+        };
+        self.fight_open && self.shown.fight.combat.as_ref().or(next).is_some_and(Combat::is_played)
     }
 
     /// The app is leaving the foreground (spec §6.5), and a phone may never bring it back (M4 S6). A run
@@ -2414,6 +2419,18 @@ mod tests {
         press(&mut show, &mut clock, Scancode::J);
         assert!(show.holds_step());
         assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::NONE);
+    }
+
+    /// A restart ends the old run a frame before the next stands. The app leaving in between pauses the next.
+    #[test]
+    fn the_app_leaving_between_a_restarts_wipe_s_runs_still_pauses() {
+        let (mut show, mut clock) = fight();
+        let option = CombatOption::Fight { script: None, party: false };
+        show.run_standing = Some(RunStanding::Standing(Box::new(Combat::new(&option).unwrap())));
+        assert!(show.shown.fight.combat.is_none());
+        show.leave_foreground();
+        frame(&mut show, &mut clock);
+        assert!(show.controls.is_paused() && is_open(&show, MenuScreen::PAUSE));
     }
 
     #[test]

@@ -911,8 +911,6 @@ fn phi(series: &[f32; 9], z: f32, direct: f32) -> f32 {
     }
 }
 
-/// The ABC flow at `cells` (Arnold, Beltrami and Childress, with its three constants 1, halved): the curl of
-/// a field of sines, so it neither gathers nor spreads, each component within ±1.
 /// How far an endless emitter's age wraps by: [`STATELESS_CYCLES`] of its periods, seconds.
 fn wrap_seconds(period: f32) -> f64 {
     f64::from(period) * f64::from(STATELESS_CYCLES)
@@ -930,6 +928,8 @@ fn whole_drift(drift: f32, period: f32) -> f32 {
     ((f64::from(drift) * wrap / 2.0).round() * 2.0 / wrap) as f32
 }
 
+/// The ABC flow at `cells` (Arnold, Beltrami and Childress, with its three constants 1, halved): the curl of
+/// a field of sines, so it neither gathers nor spreads, each component within ±1.
 fn abc_flow(cells: Vec3) -> Vec3 {
     let (sin_x, cos_x) = turn(cells.x - cells.x.floor());
     let (sin_y, cos_y) = turn(cells.y - cells.y.floor());

@@ -411,6 +411,12 @@ def meta(rig_id, figure, name):
 '''
 
 
+def root_key(tick, place):
+    x, z, yaw = place
+    yaw_text = f', yaw: {number(yaw)}' if yaw else ''
+    return f'(at: {tick}, offset: ({number(x)}, 0.0, {number(z)}){yaw_text}),'
+
+
 def motion(clip, samples, weapon):
     """A move's `motion` for a clip, in `.moves.ron`'s words: the root where a key moves it, and the
     weapon's hit path at each authored key and every tick of a dense span. `weapon` is the path's name
@@ -418,14 +424,17 @@ def motion(clip, samples, weapon):
     name, along = weapon
     ticks = authored_ticks(clip)
     ticks.add(samples[-1][0])
-    root, path, last = [], [], None
+    root, path, last, held = [], [], None, None
     for tick, key, pose, _ in samples:
         if tick not in ticks:
             continue
         place = (key['root'][0], key['root'][1], math.radians(key['turn']))
         if place != last and tick > 0:
-            yaw_text = f', yaw: {number(place[2])}' if place[2] else ''
-            root.append(f'(at: {tick}, offset: ({number(place[0])}, 0.0, {number(place[1])}){yaw_text}),')
+            # A move goes straight from key to key, so a root that stood still needs the tick it leaves at.
+            if held:
+                root.append(root_key(held, last))
+            root.append(root_key(tick, place))
+        held = tick if place == last else None
         last = place
         slot, rotation = pose.slot('Right')
         point = add(slot, mul(qrot(rotation, Z), along))

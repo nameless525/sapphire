@@ -5925,7 +5925,11 @@ impl Content {
     #[cfg(feature = "dev")]
     pub fn apply_pack(&mut self, pack: PushedPack) -> Result<PackOutcome, MountError> {
         check_stock_inputs(self.stock_inputs_locked, pack.name())?;
-        pack.apply(&self.live_packs, &mut self.server)
+        let outcome = pack.apply(&self.live_packs, &mut self.server)?;
+        if outcome.changed > 0 {
+            self.gpu.levels.retry_failed();
+        }
+        Ok(outcome)
     }
 
     /// The asset server's counters (rule R9).
@@ -9900,12 +9904,47 @@ pub(crate) mod tests {
             self.source.insert(PACK, pack);
             self.content.remount(PACK).expect("the new pack");
         }
+
+        /// The pack re-cooked as `pack`, as live link pushes it.
+        #[cfg(feature = "dev")]
+        fn push_as(&mut self, pack: Vec<u8>) {
+            use sapphire_livelink::{Client, LinkMode, LiveLink, Push};
+            let mode = LinkMode::Listen(([127, 0, 0, 1], 0).into());
+            let link = LiveLink::start(mode, self.content.live_packs()).expect("a link");
+            let address = link.address();
+            let tool = std::thread::spawn(move || {
+                Client::connect(address).expect("a device").push_pack(PACK, &pack).expect("the new pack")
+            });
+            while !tool.is_finished() {
+                match link.poll() {
+                    Some(Push::Pack { pack, reply }) => {
+                        let outcome = self.content.apply_pack(pack).expect("the new pack");
+                        reply.reply(sapphire_livelink::protocol::ReplyBody::PackApplied(outcome));
+                    }
+                    Some(_) => panic!("the tool only pushes a pack"),
+                    None => std::thread::sleep(std::time::Duration::from_millis(1)),
+                }
+            }
+            tool.join().expect("the tool");
+        }
     }
 
     /// A level a cook left out keeps its texture under it; the cook that brings it back, the tail as it was, raises it.
     #[test]
     #[ignore = "needs a GPU"]
     fn a_texture_level_mended_alone_raises_its_texture() {
+        texture_level_mended_by(Stage::recook_as);
+    }
+
+    /// The same, the later cook pushed over live link rather than read from its file.
+    #[cfg(feature = "dev")]
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_texture_level_mended_by_a_push_raises_its_texture() {
+        texture_level_mended_by(Stage::push_as);
+    }
+
+    fn texture_level_mended_by(land: impl Fn(&mut Stage, Vec<u8>)) {
         let shades = [10, 20, 30, 40];
         let without = |level| {
             let whole = split_texture_assets(&shades, 2);
@@ -9921,7 +9960,7 @@ pub(crate) mod tests {
             stage.frame();
         }
         assert_eq!(stage.split_top(), (1, 2), "level 0 is in no pack");
-        stage.recook_as(split_texture_pack(&shades, 2));
+        land(&mut stage, split_texture_pack(&shades, 2));
         stage.frames_until(|stage| stage.split_top() == (0, 2));
     }
 

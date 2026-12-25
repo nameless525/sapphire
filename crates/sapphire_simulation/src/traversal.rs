@@ -21,8 +21,8 @@
 //!    apex if higher.
 //! 4. **The far side:** a vault needs walkable ground both just beyond the depth limit and under the landing
 //!    axis. Without it the probe tries the mantle at its own standing point.
-//! 5. **Room to cross:** the capsule cast at the height it rose to, and for a vault down to the landing too.
-//!    A blocked arc refuses the press outright.
+//! 5. **Room to cross:** the capsule cast at the height it rose to, and for a vault down to the landing too: to a
+//!    step's height over it, or to where a steeper slope holds the capsule. A blocked arc refuses the press outright.
 //!
 //! A mantle takes four casts, a vault seven and a mantle after checking both far points eight. A tick with
 //! no press costs none: [`crate::SimStats::ledge_casts`] counts them. Only

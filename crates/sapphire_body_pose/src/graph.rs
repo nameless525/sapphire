@@ -2616,6 +2616,8 @@ impl GraphPlayer {
                     }
                     continue;
                 }
+                // A whole cycle passes everything in it, wherever it ends.
+                let lap = reads == Reads::FullLoop;
                 // Deduplicate emission, never the next layer's or incoming state's history.
                 let passed = match &event.from {
                     EventFrom::Foot { foot, marker, .. } => {
@@ -2635,7 +2637,7 @@ impl GraphPlayer {
                             .peekable();
                         judged |= markers.peek().is_some();
                         match feet_at {
-                            None => markers.any(|tick| crossed(tick, from, to, reads.loops())),
+                            None => markers.any(|tick| lap || crossed(tick, from, to, reads.loops())),
                             Some(feet_at) => {
                                 let ahead = markers
                                     .map(|tick| (feet_at(*foot, *marker, tick), tick))
@@ -2648,7 +2650,7 @@ impl GraphPlayer {
                                 let before = std::mem::replace(&mut placed[layer][index], ahead);
                                 let was = std::mem::replace(&mut placed_in[layer][index], here);
                                 let before = place_before(before, was, here, (handed.get(), beyond[index]));
-                                passed_place(before, ahead, reads.loops())
+                                lap || passed_place(before, ahead, reads.loops())
                             }
                         }
                     }
@@ -2656,8 +2658,7 @@ impl GraphPlayer {
                         events.is_some_and(|weight| weight >= event.min_weight)
                             && clip.events.iter().any(|found| {
                                 let tick = f32::from(found.tick.to_native());
-                                found.name.as_str() == name
-                                    && (reads == Reads::FullLoop || crossed(tick, from, to, reads.loops()))
+                                found.name.as_str() == name && (lap || crossed(tick, from, to, reads.loops()))
                             })
                     }
                 };

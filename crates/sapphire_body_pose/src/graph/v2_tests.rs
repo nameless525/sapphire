@@ -979,6 +979,28 @@ fn a_whole_lap_sends_each_named_event_once() {
     }
 }
 
+/// A frame long enough for a whole cycle passes every plant in it, in a synced blend or not, wherever in the
+/// cycle it ends.
+#[test]
+fn a_whole_lap_sends_the_footstep_once() {
+    let humanoid = feature_humanoid();
+    let source = humanoid.source();
+    for synced in [false, true] {
+        let text = features(OVER).replace(
+            r#"(clip: "run", at: (0.0, 5.0))"#,
+            &format!(r#"(clip: "run", at: (0.0, 5.0), sync: {synced})"#),
+        );
+        let graph = humanoid.bind(&feature_program(&text, Target::Presentation));
+        let mut player = GraphPlayer::new(graph, humanoid.pose(), 1);
+        for ticks in [0.0, 30.0, 91.0, 91.0] {
+            let held = player.drawn == Some(ticks);
+            player.evaluate(&walking(ticks, 5.0), source.as_slice(), 0);
+            let count = player.events().iter().filter(|event| event.name == Name::new("footstep")).count();
+            assert_eq!(count, usize::from(ticks > 0.0 && !held), "tick {ticks}, synced {synced}");
+        }
+    }
+}
+
 #[test]
 fn matching_layers_keep_independent_foot_histories_and_send_one_plant() {
     let humanoid = feature_humanoid();

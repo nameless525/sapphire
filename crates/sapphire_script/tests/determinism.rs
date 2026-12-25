@@ -389,6 +389,17 @@ fn arithmetic_literals_are_checked_before_the_cooker_folds_them() {
     cook("return { hook = function(x) return string.len(x) end }").expect("allowed");
 }
 
+/// The compiler folds a local only if nothing assigns to it again, so a `%` of one that changes runs in the VM.
+#[test]
+fn a_remainder_of_a_changing_local_isnt_a_folded_one() {
+    assert_eq!(marked("local n = 10 n -= 3 sapphire.mark(n % 4)")[..1], [3.0]);
+    let halved = "local n, steps = 8, 0 repeat local odd = 9 % n n /= 2 steps += odd until n < 2";
+    assert_eq!(marked(&format!("{halved} sapphire.mark(steps)"))[..1], [3.0]);
+    for body in ["local n = 10 return n % 4", "local n = 10 n -= 3 return n % 4 + 5.3 % 1.1"] {
+        assert!(refused(&format!("return {{ hook = function() {body} end }}")).contains("two literals"));
+    }
+}
+
 /// These are baked numeric tokens and a carried power. Dynamic string coercion is tested separately.
 #[test]
 fn baked_numbers_cross_target_corpus() {

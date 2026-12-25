@@ -110,10 +110,10 @@ pub fn cook(source: &str) -> Result<CookedScript, CookError> {
         return Err(CookError::Refused("a script doesn't choose its own compile options".to_owned()));
     }
     let unfolded = scan::scan(&compile_unchecked(source, 0)?)?;
-    if let Some(rule) = unfolded.violation_unfolded() {
+    let bytes = compile_unchecked(source, SHIPPING_LEVEL)?;
+    if let Some(rule) = unfolded.violation_unfolded(&scan::scan(&bytes)?) {
         return Err(CookError::Refused(rule));
     }
-    let bytes = compile_unchecked(source, SHIPPING_LEVEL)?;
     check(&bytes)?;
     Ok(CookedScript { bytes })
 }

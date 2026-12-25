@@ -946,6 +946,33 @@ fn a_hole_narrower_than_the_capsule_can_be_jumped_out_of() {
     }
 }
 
+/// A pit of four faces, each 30° off upright and one of them turned a little: what it slides along leaves
+/// it speed that takes it nowhere. At rest there it's wedged all the same, and a press jumps.
+#[test]
+fn a_pit_of_steep_faces_can_be_jumped_in() {
+    let face = |id: u32, yaw: f32| {
+        let turn = det::quat_from_rotation_y(yaw.to_radians());
+        let rotation = turn * det::quat_from_axis_angle(Vec3::Z, -30.0_f32.to_radians());
+        let half_extents = Vec3::new(2.0, 20.0, 8.0);
+        StaticCollider {
+            id: ColliderId(id),
+            shape: StaticShape::Convex(Shape::Box { half_extents }),
+            pose: Pose::new(turn * Vec3::X * 0.3 + rotation * Vec3::X * half_extents.x, rotation),
+            memberships: Group::World.mask(),
+        }
+    };
+    let pit = vec![face(1, 0.0), face(2, 100.0), face(3, 180.0), face(4, 270.0)];
+    for eighth in 0..=8 {
+        let turn = std::f32::consts::FRAC_PI_4 * eighth as f32;
+        let stick = if eighth == 8 { Vec2::ZERO } else { det::vec2_from_angle(turn) };
+        let mut rig = Rig::new(pit.clone(), Vec3::new(0.0, 2.5, 0.0));
+        rig.sticks(stick, 240);
+        assert_eq!(rig.mode(), GroundMode::Sliding, "stick {stick}: at {}", rig.feet());
+        rig.jump(stick);
+        assert!(rig.state.events.jumped, "stick {stick}: {} at {}", rig.state.velocity, rig.feet());
+    }
+}
+
 /// A slow walker's round foot would roll off slowly: it still goes at the stance radius, and comes
 /// down off the edge however slowly it was going.
 #[test]

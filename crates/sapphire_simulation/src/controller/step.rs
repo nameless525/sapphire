@@ -789,6 +789,16 @@ impl Tick<'_> {
             Footing::Steep { normal } => {
                 state.mode = GroundMode::Sliding;
                 state.ground_normal = normal;
+                if drive.gravity
+                    && !self.legacy
+                    && !self.profile.walkable(normal)
+                    && self.center.distance(start) < SETTLE
+                    && state.velocity.length() >= WEDGED_SPEED
+                    && self.wedged(state)?
+                {
+                    // Speed that moves it nowhere is no slide: kept, it would refuse a wedge's jump.
+                    state.velocity = Vec3::ZERO;
+                }
             }
             Footing::Nothing
                 if drive.gravity

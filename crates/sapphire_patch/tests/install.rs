@@ -22,6 +22,7 @@ use common::{
     toc, voiced,
 };
 use sapphire_assets::manifest::ManifestError;
+use sapphire_assets::pack::HEADER_LEN;
 use sapphire_patch::{
     DISK_RESERVE, Download, DownloadError, Group, GroupOutcome, HttpTransport, InstallError, InstallOutcome,
     InstallSteps, Installation, Location, Outcome, Request, Roots, Shipped, ShippedFile, Timeouts, pack_path,
@@ -1338,6 +1339,87 @@ fn an_install_replaces_a_patch_the_app_no_longer_starts_on() {
     assert_starts_on(&app.open(), &app.shipped, &second, 4);
 }
 
+/// Flips a byte of the file at `path`, `at` bytes in, as storage that rots does: its length stays.
+fn rot(path: &Path, at: usize) {
+    let mut bytes = fs::read(path).unwrap();
+    bytes[at] ^= 0x10;
+    fs::write(path, bytes).unwrap();
+}
+
+/// A patch that rotted where a launch reads it, at its size still, starts nothing: a pack's header or tables, which
+/// a mount refuses, or a document. The app starts on what it shipped, and the same patch installs over it.
+#[test]
+fn a_patch_whose_tables_or_documents_rotted_is_none_and_installs_again() {
+    let (first, second) = (first_release(), second_release());
+    let tables = header(&second.packs["shared"]).data_offset as usize;
+    for at in [0, 40, HEADER_LEN, tables - 1] {
+        let dir = TestDir::new(&format!("install_rot_{at}"));
+        let app = App::new(&dir, &first);
+        stage(&app.staging, &first, &second, 2);
+        app.install().expect("installs");
+        let Some(Location::Patched(shared)) = app.open().pack("shared") else { panic!("a patched pack") };
+        rot(&shared, at);
+        assert_starts_on(&app.open(), &app.shipped, &first, 1);
+        app.open().installed().expect("an update can still be planned");
+        stage(&app.staging, &first, &second, 2);
+        assert_eq!(app.install().expect("installs again"), InstallOutcome::Installed { from: 1, to: 2 });
+        assert_starts_on(&app.open(), &app.shipped, &second, 2);
+    }
+
+    let dir = TestDir::new("install_rot_document");
+    let app = App::new(&dir, &first);
+    stage(&app.staging, &first, &second, 2);
+    app.install().expect("installs");
+    let menus = app.open().file("documents/ui/menus.ron");
+    let Some(Location::Patched(menus)) = menus else { panic!("a patched document") };
+    rot(&menus, 0);
+    let mut installation = app.open();
+    assert_starts_on(&installation, &app.shipped, &first, 1);
+    installation.confirm_launch().expect("confirms");
+    assert_eq!(listing(&app.root), ["lock"], "the first good launch without it clears it");
+}
+
+/// A pack or a document that can't be read just now says nothing of what it holds: the app starts on what it
+/// shipped, nothing replaces or removes the patch, and it's back once it reads.
+#[cfg(unix)]
+#[test]
+fn a_patch_that_cant_be_read_for_now_is_kept() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = TestDir::new("install_unreadable");
+    let (first, second) = (voiced(0), voiced(1));
+    let app = App::without(&dir, &first, &[GROUP]);
+    stage_group(&app.staging, &first, 1, GROUP);
+    app.open().install_group(&app.staging, GROUP).expect("installs the group");
+    stage(&app.staging, &first, &second, 2);
+    app.install().expect("installs");
+    let before = listing(&app.root);
+    let readable = |path: &Path, on: bool| {
+        fs::set_permissions(path, fs::Permissions::from_mode(if on { 0o644 } else { 0 })).unwrap();
+        fs::read(path).is_ok()
+    };
+    let Some(Location::Patched(shared)) = app.open().pack("shared") else { panic!("a patched pack") };
+    if readable(&shared, false) {
+        return; // Root reads it whatever its mode.
+    }
+    let mut fallback = app.open();
+    assert_eq!(fallback.version(), 1);
+    assert!(matches!(fallback.confirm_launch(), Err(InstallError::Io { .. })));
+    stage(&app.staging, &first, &second, 2);
+    assert!(matches!(fallback.install(&app.staging, NOW, APP_BUILD), Err(InstallError::Io { .. })));
+    assert_eq!(listing(&app.root), before);
+    assert!(readable(&shared, true));
+    assert_starts_on(&app.open(), &app.shipped, &second, 2);
+
+    // A group's pack the same: still held, so a confirmed launch keeps it.
+    let Some(Location::Patched(part)) = app.open().pack("vo_ja.1") else { panic!("a patched part") };
+    assert!(!readable(&part, false));
+    let mut patched = app.open();
+    assert!(patched.version() == 2 && patched.holds(GROUP));
+    patched.confirm_launch().expect("confirms");
+    assert!(readable(&part, true), "it's still there");
+}
+
 // Optional groups (M6 U13b): a voice language fetched, installed beside the release, patched and deleted.
 
 impl App {
@@ -1640,6 +1722,37 @@ fn an_app_update_past_a_patch_and_a_lost_group_file_start_on_what_they_should() 
         listing(&app.root).into_iter().filter(|name| name.starts_with("packs/")).collect();
     assert_eq!(packs.len(), 2, "the group's two parts, and nothing of release 2's patch: {packs:?}");
     assert!(app.open().holds(GROUP));
+}
+
+/// A held group whose pack's tables rotted is only not held: the release starts and plans without it, a patch installs
+/// past it, and the group installs again.
+#[test]
+fn a_group_whose_tables_rotted_is_not_held_and_installs_again() {
+    let dir = TestDir::new("group_rot");
+    let (first, second) = (voiced(0), voiced(1));
+    let app = App::without(&dir, &first, &[GROUP]);
+    let fetch = |release: &Content, version| {
+        stage_group(&app.staging, release, version, GROUP);
+        app.open().install_group(&app.staging, GROUP).expect("installs the group");
+        assert!(app.open().holds(GROUP));
+    };
+    let rot_part = |name| {
+        let Some(Location::Patched(part)) = app.open().pack(name) else { panic!("a patched part") };
+        rot(&part, HEADER_LEN);
+        assert!(!app.open().holds(GROUP));
+        app.open().installed().expect("an update can still be planned");
+    };
+    fetch(&first, 1);
+    rot_part("vo_ja.1");
+    fetch(&first, 1);
+    // The part release 2 leaves as it was: its install can't carry it over.
+    rot_part("vo_ja");
+    stage(&app.staging, &first, &second, 2);
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 1, to: 2 });
+    let installed = app.open();
+    assert!(!installed.holds(GROUP));
+    assert_starts_on(&installed, &app.shipped, &second, 2);
+    fetch(&second, 2);
 }
 
 /// A group that won't fit is refused before a block of it is fetched, and an install that finds the room gone

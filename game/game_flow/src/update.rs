@@ -326,8 +326,8 @@ impl Patches {
         }
     }
 
-    /// Takes the install a finished [`GroupFetch`] ended on (M6 U13b), read on its threads, so nothing of the
-    /// disk is read here but the stats that place its files: the content follows. One on another release than
+    /// Takes the install a finished [`GroupFetch`] ended on (M6 U13b), read on its threads, so little of the
+    /// disk is read here, the tables of the groups it holds: the content follows. One on another release than
     /// this process runs on is left for the next launch's. Whether it took it: only then is the fetch's content the
     /// one to follow.
     #[must_use]
@@ -1172,6 +1172,69 @@ mod tests {
         assert!(!patches.setup.dir.join(STAGED).exists(), "the install ended");
         patches.reopen(&installed.expect("an installed release")).expect("reopens");
         assert_eq!(patches.version(), Some(1), "release 1 is installed");
+    }
+
+    /// A patch whose pack rotted in its header or tables, at its size still: a stage can't mount it, which ended every
+    /// launch, so the launch stands on what the app shipped.
+    #[test]
+    fn a_launch_over_a_rotted_patch_stands_on_what_the_app_shipped() {
+        use sapphire_assets::AssetKind;
+        use sapphire_assets::manifest::ReleasedPack;
+        use sapphire_assets::pack::{Codec, HEADER_LEN, PackAsset, PackHeader, write_pack};
+        use sapphire_stage::Content;
+        use sapphire_stage::content::{CHARACTER, SKY};
+
+        // A pack a stage mounts: it holds the character it starts loading, whose bytes nothing here reads.
+        let shared = |byte: u8| {
+            let mesh = PackAsset::encode(CHARACTER, AssetKind::Mesh, Codec::Lz4, &[byte; 64], vec![], 3);
+            write_pack(vec![mesh.expect("encodes")]).expect("a pack")
+        };
+        let release = |version, pack: &[u8]| Manifest {
+            version,
+            expires: u64::MAX,
+            min_app_build: 0,
+            cook: "desktop".to_owned(),
+            successor_keys: Vec::new(),
+            packs: vec![ReleasedPack {
+                name: "shared".to_owned(),
+                size: pack.len() as u64,
+                header_hash: PackHeader::read(pack).expect("its header").hash(),
+                group: None,
+            }],
+            files: Vec::new(),
+        };
+        let (shipped, patched) = (shared(1), shared(2));
+        for at in [None, Some(0), Some(HEADER_LEN)] {
+            let dir = TestDir::new(&format!("rotted-{at:?}"));
+            let (content, root) = (dir.0.join("content"), dir.0.join("patch").join(INSTALLED));
+            std::fs::create_dir_all(root.join("packs")).expect("makes the root");
+            std::fs::create_dir_all(&content).expect("makes the content");
+            std::fs::write(content.join("shared.spack"), &shipped).expect("ships the pack");
+            let manifest = release(0, &shipped).encode(&[]).expect("encodes");
+            std::fs::write(content.join(manifest::FILE_NAME), manifest).expect("ships the manifest");
+            let next = release(1, &patched);
+            let mut bytes = patched.clone();
+            if let Some(at) = at {
+                bytes[at] ^= 1;
+            }
+            let pack = root.join(sapphire_patch::pack_path(&next.packs[0].header_hash));
+            std::fs::write(pack, bytes).expect("installs the pack");
+            std::fs::write(root.join(manifest::FILE_NAME), signed_by_the_test_key(&next))
+                .expect("installs the manifest");
+
+            let setup = PatchSetup {
+                dir: dir.0.join("patch"),
+                host: None,
+                root_keys: vec![sapphire_patch::TEST_KEY],
+                app_build: 1,
+            };
+            let mut patches = Patches::open(&Host::with_content_at(&content), setup);
+            if let Err(error) = Content::new(patches.host(), CHARACTER, SKY) {
+                panic!("the launch ends, a byte wrong at {at:?}: {error}");
+            }
+            assert_eq!(patches.version(), Some(u64::from(at.is_none())), "a byte wrong at {at:?}");
+            patches.confirm_launch();
+        }
     }
 
     /// The boot's poll past the check's deadline, its download still checking as it last read (M6 K2c): it gives up

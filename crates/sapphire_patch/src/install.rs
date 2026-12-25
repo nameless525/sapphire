@@ -152,7 +152,7 @@ pub struct Group {
     pub name: String,
     /// Its packs' bytes in all, from the manifest: what fetching it moves at most, and what it holds on the disk.
     pub size: u64,
-    /// Whether the install holds it whole: every pack of it in place at its size.
+    /// Whether the install holds it whole: every pack of it in place at its size, its header and tables whole.
     pub held: bool,
     /// Whether the app shipped it, so it can't be deleted.
     pub shipped: bool,
@@ -343,9 +343,10 @@ impl<S: Shipped> Installation<S> {
 
     /// The current release: the installed patch's if it's newer than the shipped release, of the same cook,
     /// leaves what the simulation reads as the app shipped it, and has every required pack and file it installed
-    /// at its size; else the shipped release. So an app updated past a patch starts on its own release, and a
-    /// patch that lost a file starts nothing of its own. An optional group the install doesn't hold never fails a
-    /// release (M6 U13b).
+    /// at its size, each pack's header and tables and each file as the release names them; else the shipped release.
+    /// So an app updated past a patch starts on its own release, and a patch that lost a file, or whose pack
+    /// couldn't mount, starts nothing of its own and is installed again. An optional group the install doesn't hold
+    /// never fails a release (M6 U13b).
     pub fn current(&self) -> &Manifest {
         self.patch.as_ref().map_or(&self.layout.shipped_release, |patch| &patch.manifest)
     }
@@ -843,26 +844,20 @@ impl<S: Shipped> Installation<S> {
             )));
         }
         // An optional group the install doesn't hold, or lost a file of, is only not held (M6 U13b).
-        let sizes = patch
+        let packs = patch
             .packs
             .iter()
             .filter(|pack| !pack.is_optional())
-            .map(|pack| (self.pack_location(pack), pack.size))
-            .chain(patch.files.iter().map(|file| (self.file_location(file), file.size)));
-        for (location, size) in sizes {
-            if let Location::Patched(path) = location {
-                match fs::metadata(&path) {
-                    Ok(metadata) if metadata.len() == size => continue,
-                    Err(source) if source.kind() != io::ErrorKind::NotFound => {
-                        return Err(InstallError::Io { path, source });
-                    }
-                    _ => {
-                        return Err(InstallError::Refresh(format!(
-                            "{} is missing or the wrong size",
-                            path.display()
-                        )));
-                    }
-                }
+            .map(|pack| (self.pack_location(pack), Placed::Pack(pack)));
+        let files = patch.files.iter().map(|file| (self.file_location(file), Placed::File(file)));
+        // The release this handle stands on was read through when it was taken: its sizes say it's still there.
+        let read_before = self.patch.as_ref().is_some_and(|patch| *patch.signed == *bytes);
+        for (location, placed) in packs.chain(files) {
+            let Location::Patched(path) = location else { continue };
+            // A failed read says nothing of what's there: only an answer retires the patch.
+            let usable = if read_before { placed.is_at_size(&path) } else { placed.is_usable(&path) };
+            if !usable.map_err(io_error(&path))? {
+                return Err(InstallError::Refresh(format!("{} is missing or damaged", path.display())));
             }
         }
         Ok(Some(Patch { manifest: patch, signed: bytes.into() }))
@@ -900,6 +895,45 @@ impl<S: Shipped> Installation<S> {
             Ok(()) => Ok(lock),
             Err(TryLockError::WouldBlock) => Err(InstallError::Busy { dir: self.root().to_owned() }),
             Err(TryLockError::Error(source)) => Err(InstallError::Io { path, source }),
+        }
+    }
+}
+
+/// A pack or a file of a release, as a launch checks the one installed at its place.
+enum Placed<'a> {
+    Pack(&'a ReleasedPack),
+    File(&'a ReleasedFile),
+}
+
+impl Placed<'_> {
+    /// Whether the one at `path` is there, at its size.
+    fn is_at_size(&self, path: &Path) -> io::Result<bool> {
+        let size = match self {
+            Self::Pack(pack) => pack.size,
+            Self::File(file) => file.size,
+        };
+        match fs::metadata(path) {
+            Ok(metadata) => Ok(metadata.len() == size),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// [`Self::is_at_size`], and that a launch can start on it: a pack's header and tables, which its mount and the
+    /// next update's check refuse if a byte of them is wrong, or a file whole: the game's documents, KiB of text.
+    /// A pack's blocks aren't read, which would be the whole install at every launch: a load checks each it reads.
+    fn is_usable(&self, path: &Path) -> io::Result<bool> {
+        if !self.is_at_size(path)? {
+            return Ok(false);
+        }
+        let mut file = File::open(path)?;
+        match self {
+            Self::Pack(pack) => Ok(read_toc(&mut file, pack)?.is_some()),
+            Self::File(released) => {
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)?;
+                Ok(*blake3::hash(&bytes).as_bytes() == released.hash)
+            }
         }
     }
 }
@@ -949,14 +983,16 @@ impl Layout {
     }
 
     /// Whether `release`'s optional group `name` is held: it has one, and every pack of it is where the app
-    /// shipped it or under the root at its size, as a launch checks a release's required packs.
+    /// shipped it or under the root, as a launch checks a release's required packs ([`Placed::is_usable`]). One that
+    /// can't be read now is held if it's there at its size, so a read that fails for a moment doesn't lose it.
     fn holds(&self, release: &Manifest, name: &str) -> bool {
         let mut packs = release.group_packs(name).peekable();
         packs.peek().is_some()
             && packs.all(|pack| match self.pack_location(pack) {
                 Location::Shipped => true,
                 Location::Patched(path) => {
-                    fs::metadata(path).is_ok_and(|metadata| metadata.len() == pack.size)
+                    let placed = Placed::Pack(pack);
+                    placed.is_usable(&path).unwrap_or_else(|_| placed.is_at_size(&path).unwrap_or(false))
                 }
             })
     }
@@ -1152,7 +1188,7 @@ impl<S: Shipped> Assembler<'_, S> {
     ///
     /// A target the current release names takes the full flush however it's committed (M6 K2d): a pack of a group it
     /// doesn't hold, which the new release makes required as it was, say. A launch reads the current release's packs
-    /// and files as held by their size alone ([`Layout::holds`], `read_patch`), so a power cut before the manifest's
+    /// and files as held without reading a pack's blocks ([`Placed::is_usable`]), so a power cut before the manifest's
     /// flush mustn't leave one there whole in size and torn in its bytes.
     fn sync(&self, part: &File, target: &Path, steps: &mut impl InstallSteps) -> io::Result<()> {
         if self.committed && !self.named(target) { steps.sync_part(part) } else { steps.sync_temp(part) }
@@ -1170,8 +1206,8 @@ impl<S: Shipped> Assembler<'_, S> {
 
     /// Checks a file at the place of the new release's `pack` of a group the install doesn't hold (M6 K2d), and
     /// removes it unless it's whole: a part a power cut tore before another install's commit, say, which this release
-    /// would count as its group's by its size alone ([`Layout::holds`]). One a current pack is ([`Self::in_place`])
-    /// was checked whole at its install. There's almost never a file there, so it costs nothing.
+    /// would count as its group's without reading its blocks ([`Layout::holds`]). One a current pack is
+    /// ([`Self::in_place`]) was checked whole at its install. There's almost never a file there, so it costs nothing.
     fn unheld(&self, pack: &ReleasedPack, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
         let Location::Patched(target) = self.installation.pack_location(pack) else { return Ok(()) };
         if !target.exists() || self.in_place(&target) {
@@ -1579,6 +1615,23 @@ impl Base {
     }
 }
 
+/// The table of contents of `file`, if it's `pack`'s: its length, its header by the hash the release names, and its
+/// table by the header's hash of it.
+fn read_toc(file: &mut File, pack: &ReleasedPack) -> io::Result<Option<Toc>> {
+    if file.metadata()?.len() != pack.size {
+        return Ok(None);
+    }
+    let header = read_at(file, 0, HEADER_LEN)?;
+    let Some(header) = PackHeader::read(&header).ok().filter(|header| header.hash() == pack.header_hash)
+    else {
+        return Ok(None);
+    };
+    let toc_range = header.toc_range();
+    let Ok(toc_len) = usize::try_from(toc_range.end - toc_range.start) else { return Ok(None) };
+    let bytes = read_at(file, toc_range.start, toc_len)?;
+    Ok(Toc::read(header, &bytes, pack.size).ok())
+}
+
 /// Whether the file at `path` is `pack` whole: its length and header hash, its table of contents, and every
 /// block's stored bytes by their hash. Every byte a reader uses, so a pack that passes reads as the release
 /// built it.
@@ -1593,20 +1646,10 @@ fn verify_pack(
     kept: Option<&BTreeMap<u64, ([u8; 32], u32)>>,
 ) -> io::Result<bool> {
     let mut file = File::open(path)?;
-    if file.metadata()?.len() != pack.size {
-        return Ok(false);
-    }
-    let header = read_at(&mut file, 0, HEADER_LEN)?;
-    let Some(header) = PackHeader::read(&header).ok().filter(|header| header.hash() == pack.header_hash)
-    else {
-        return Ok(false);
-    };
-    let toc_range = header.toc_range();
-    let Ok(toc_len) = usize::try_from(toc_range.end - toc_range.start) else { return Ok(false) };
-    let mut bytes = read_at(&mut file, toc_range.start, toc_len)?;
-    let Ok(toc) = Toc::read(header, &bytes, pack.size) else { return Ok(false) };
-    // The checked table lists blocks in file order. Reuse its buffer and seek only over padding or kept blocks.
-    let mut at = toc_range.end;
+    let Some(toc) = read_toc(&mut file, pack)? else { return Ok(false) };
+    // The checked table lists blocks in file order. Seek only over padding or kept blocks.
+    let mut bytes = Vec::new();
+    let mut at = toc.header().data_offset;
     for entry in toc.entries() {
         for block in toc.blocks(entry) {
             if kept.is_some_and(|kept| kept.get(&block.offset) == Some(&(block.hash, block.stored_len))) {

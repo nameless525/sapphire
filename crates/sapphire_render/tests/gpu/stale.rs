@@ -3,9 +3,13 @@
 //! materials, lights, tiers, rungs, sizes, insets, lost frames), then the world holds still and a new renderer given
 //! only the world as it stands draws the same frames.
 //!
-//! A few seeds run by default. `SAPPHIRE_STALE_SEED` and `_SEEDS` choose others, `_FRAMES` how long each runs, `_TIER`
-//! one tier, `_ONLY` and `_WITHOUT` which of `FEATURES` change, `_SHRINK` cuts a failing sequence to the steps it
-//! needs and prints them, and `_DUMP` names a folder for its pictures.
+//! A few seeds run by default, since each tier and look they reach compiles its shaders, which on a cold cache takes
+//! far longer than drawing. They catch a fault put back: both of the kept twins' a draw list told nothing of a replaced
+//! mesh, the lost twins' a lost frame's shadows, insets and poses taken for drawn, and the held world's 72 an inset
+//! that reads the main view's occlusion and 100 grass that keeps the last tier's ground. `SAPPHIRE_STALE_SEED` and
+//! `_SEEDS` choose others, `_FRAMES` how long each runs, `_TIER` one tier, `_ONLY` and `_WITHOUT` which of `FEATURES`
+//! change, `_SHRINK` cuts a failing sequence to the steps it needs and prints them, and `_DUMP` names a folder for its
+//! pictures.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -1729,8 +1733,23 @@ fn twin(
     None
 }
 
+/// The seeds a test runs: `few`, or those the environment names.
+fn seeds(few: &[u64]) -> Vec<u64> {
+    if ["SAPPHIRE_STALE_SEED", "SAPPHIRE_STALE_SEEDS"].iter().all(|name| std::env::var(name).is_err()) {
+        return few.to_vec();
+    }
+    let from = env("SAPPHIRE_STALE_SEED", 1);
+    (from..from + env("SAPPHIRE_STALE_SEEDS", 4)).collect()
+}
+
 /// Runs the twins of each seed, shrinking what parts them if asked.
-fn twins(settings: &[RenderSettings], plain: &[RenderSettings], fixtures: &Fixtures, lose: bool, what: &str) {
+fn twins(
+    settings: &[RenderSettings],
+    plain: &[RenderSettings],
+    fixtures: &Fixtures,
+    (lose, few): (bool, &[u64]),
+    what: &str,
+) {
     let mut bits = features();
     if lose {
         // The sky's cube and the grass's trail catch up over the frames after a lost one, and the picture a hold
@@ -1742,9 +1761,8 @@ fn twins(settings: &[RenderSettings], plain: &[RenderSettings], fixtures: &Fixtu
         }
     }
     let mut bad = Vec::new();
-    let from = env("SAPPHIRE_STALE_SEED", 1);
-    for seed in from..from + env("SAPPHIRE_STALE_SEEDS", 4) {
-        let mut steps = script(seed, bits, env("SAPPHIRE_STALE_FRAMES", 120) as u32);
+    for seed in seeds(few) {
+        let mut steps = script(seed, bits, env("SAPPHIRE_STALE_FRAMES", 60) as u32);
         let found = twin(fixtures, (settings, plain), seed, &steps, lose, None);
         eprintln!("{what} seed {seed}: {found:?}");
         let Some((at, pixels, most)) = found else { continue };
@@ -1798,7 +1816,7 @@ fn a_frame_that_keeps_draws_as_one_that_draws_it_all_again() {
             shadows.caster_cull = CasterCulling::Fit;
         }
     });
-    twins(&kept, &plain, &fixtures, false, "kept");
+    twins(&kept, &plain, &fixtures, (false, &[1, 3]), "kept");
 }
 
 /// A frame prepared and never run is not taken for drawn: what runs after it is as if it had run.
@@ -1807,7 +1825,7 @@ fn a_frame_that_keeps_draws_as_one_that_draws_it_all_again() {
 fn frames_after_a_lost_one_draw_as_if_it_had_run() {
     let fixtures = Fixtures::new();
     let settings = unheld(&fixtures.settings, |_| {});
-    twins(&settings, &settings, &fixtures, true, "lost");
+    twins(&settings, &settings, &fixtures, (true, &[2, 3]), "lost");
 }
 
 /// Shadow maps, draw lists, pictures and uniforms kept through a seed's changes hold what a renderer that saw none of
@@ -1817,9 +1835,8 @@ fn frames_after_a_lost_one_draw_as_if_it_had_run() {
 fn a_world_held_still_draws_as_a_new_renderer_draws_it() {
     let fixtures = Fixtures::new();
     let bits = features();
-    let (from, count) = (env("SAPPHIRE_STALE_SEED", 1), env("SAPPHIRE_STALE_SEEDS", 4));
     let mut bad = Vec::new();
-    for seed in from..from + count {
+    for seed in seeds(&[1, 72, 100]) {
         let steps = script(seed, bits, env("SAPPHIRE_STALE_FRAMES", seed % 30) as u32);
         let (first, _) = part(&fixtures, seed, &steps, None);
         eprintln!("seed {seed}: {first:?}");

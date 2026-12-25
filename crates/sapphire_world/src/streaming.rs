@@ -301,7 +301,7 @@ enum Meshes {
     Asking(Vec<Handle<Mesh>>),
     Loading(Loads),
     Loaded(Loads),
-    /// Stays so, and takes no time, until the focus has been past [`StreamSettings::release`].
+    /// Stays so, and takes no time, until the focus has been past [`StreamSettings::release`] or a pack changes.
     Failed,
 }
 
@@ -498,6 +498,8 @@ pub struct Streamer<P> {
     built: Option<u32>,
     /// Last publication checked for changed scatter in resident cells.
     reloads: u64,
+    /// [`AssetServer::pack_changes`] as the failed places were last given another try.
+    pack_changes: u64,
     places: Vec<StreamPlace<P>>,
     /// Places with work to do, nearest the focus first, as of the last rescan.
     pending: Vec<u32>,
@@ -527,6 +529,7 @@ impl<P> Streamer<P> {
             settings,
             built: None,
             reloads: 0,
+            pack_changes: 0,
             places: Vec::new(),
             pending: Vec::new(),
             scanned: None,
@@ -863,6 +866,7 @@ impl<P> Streamer<P> {
             }
             self.build(generation, server);
         }
+        self.retry_failed(server);
         true
     }
 
@@ -880,7 +884,24 @@ impl<P> Streamer<P> {
             self.clear(host);
             self.build(generation, server);
         }
+        self.retry_failed(server);
         true
+    }
+
+    /// Lets the failed places be asked for again once a pack has changed: it may hold what they lacked, with the
+    /// zone the same.
+    fn retry_failed(&mut self, server: &AssetServer) {
+        if self.pack_changes == server.pack_changes() {
+            return;
+        }
+        self.pack_changes = server.pack_changes();
+        for place in &mut self.places {
+            if matches!(place.meshes, Meshes::Failed) {
+                place.meshes = Meshes::None;
+                place.shelter_handle = None;
+                self.scanned = None;
+            }
+        }
     }
 
     fn build(&mut self, generation: u32, server: &AssetServer) {
@@ -959,7 +980,7 @@ impl<P> Streamer<P> {
                 place.meshes = Meshes::None;
                 place.shelter_handle = None;
             }
-            // Coming back is what tries a failed place again.
+            // Coming back tries a failed place again.
             if place.want == Want::Nothing && matches!(place.meshes, Meshes::Failed) {
                 place.meshes = Meshes::None;
                 place.shelter_handle = None;

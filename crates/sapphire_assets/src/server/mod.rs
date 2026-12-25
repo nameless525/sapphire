@@ -899,6 +899,8 @@ pub struct AssetServer {
     failures: u64,
     reloads: u64,
     reload_failures: u64,
+    /// Packs mounted, or remounted with something changed ([`Self::pack_changes`]).
+    pack_changes: u64,
 }
 
 impl fmt::Debug for AssetServer {
@@ -966,6 +968,7 @@ impl AssetServer {
             failures: 0,
             reloads: 0,
             reload_failures: 0,
+            pack_changes: 0,
         }
     }
 

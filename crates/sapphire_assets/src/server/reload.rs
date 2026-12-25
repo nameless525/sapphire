@@ -157,6 +157,7 @@ impl AssetServer {
     /// hold join them, and what changed starts loading. Returns how many assets are now loading
     /// a new version, or loading again.
     pub(super) fn settle_mount(&mut self, mount: MountKey, parts: &Parts) -> u32 {
+        self.pack_changes += 1;
         // An ID under another kind isn't this asset: `gone` reported it when it left.
         let keys: Vec<SlotKey> = self
             .slots
@@ -266,6 +267,12 @@ impl AssetServer {
     /// A reader of many handles can skip comparing their generations while this stays the same.
     pub fn reload_count(&self) -> u64 {
         self.reloads
+    }
+
+    /// How many times a pack was mounted, or remounted with something changed. A load given up on, as no pack
+    /// held the asset or it failed, may work once this has moved.
+    pub fn pack_changes(&self) -> u64 {
+        self.pack_changes
     }
 
     /// How many new versions replaced `handle`'s asset since it loaded (hot reload), and times a

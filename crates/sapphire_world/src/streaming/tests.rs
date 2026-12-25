@@ -644,6 +644,47 @@ fn a_place_that_cant_load_is_counted_and_comes_back_with_its_pack() {
     assert_eq!((streamer.stats().failed, streamer.stats().active, host.live()), (0, 2, 2));
 }
 
+/// A place that failed is tried again where it stands once a pack changes: one whose mesh didn't load, and one
+/// whose meshes no pack held.
+#[test]
+fn a_failed_place_near_the_focus_comes_in_once_a_pack_changes() {
+    use sapphire_assets::pack::{Codec, PackAsset};
+    let zone = SyntheticZone { side: 1, instances: 0, lights: 0, ..SMALL };
+    let (mut server, source) = server_over(zone);
+    let mut host = Ledger::default();
+    let mut streamer = streamer(&mut server, StreamSettings { backdrop: false, ..settings() });
+    let focus = [16.0, 0.0, 16.0];
+    while streamer.stats().failed == 0 {
+        server.update();
+        server.upload(|_| Err("mesh upload refused".into()));
+        streamer.update(focus, &mut server, &mut host);
+        server.wait(Duration::from_millis(1));
+    }
+    settle(&mut streamer, focus, &mut server, &mut host);
+    assert_eq!((streamer.stats().failed, host.live()), (1, 0), "nothing changed, so it isn't tried again");
+    let other = PackAsset::encode(
+        SyntheticZone::backdrop_mesh().sub_asset("other"),
+        AssetKind::Scatter,
+        Codec::Lz4,
+        &[0; 16],
+        vec![],
+        3,
+    );
+    source.insert(PACK, zone.pack(vec![other.unwrap()]).unwrap());
+    server.remount(PACK).unwrap();
+    settle(&mut streamer, focus, &mut server, &mut host);
+    assert_eq!((streamer.stats().failed, host.live()), (0, 1));
+
+    settle(&mut streamer, FAR, &mut server, &mut host);
+    server.unmount(PACK).unwrap();
+    server.update();
+    settle(&mut streamer, focus, &mut server, &mut host);
+    assert_eq!((streamer.stats().failed, host.live()), (1, 0));
+    server.mount_now(PACK).unwrap();
+    settle(&mut streamer, focus, &mut server, &mut host);
+    assert_eq!((streamer.stats().failed, host.live()), (0, 1));
+}
+
 #[test]
 fn closing_with_cells_active_removes_them_and_the_pack_can_go() {
     let (mut server, source) = server_over(SMALL);

@@ -24,7 +24,7 @@
                     retreat: 0.3,
                     circle: 0.35,
                     circle_share: 0.7,
-                    // A third of the player's turn: a big thing, slow to come round.
+                    // Two fifths of the player's turn: a big thing, slow to come round.
                     turn_rate_degrees: 300.0,
                 ),
                 // On a patrol, if it's given one: a walk of about 1.5 m/s, a foe noticed from 10 m with a clear

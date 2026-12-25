@@ -21,7 +21,7 @@
                     retreat: 0.35,
                     circle: 0.6,
                     circle_share: 0.85,
-                    // Half the player's turn: quicker than the warrior.
+                    // Three quarters of the player's turn: quicker than the warrior.
                     turn_rate_degrees: 540.0,
                 ),
                 // 0.5 to 1.5 s of keeping its distance before it looks for an attack: impatient.

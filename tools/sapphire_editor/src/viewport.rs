@@ -216,6 +216,13 @@ enum Preview {
     Look(LookView, AssetId, Arc<TownLook>, Option<EffectAt>),
 }
 
+impl Preview {
+    /// The effect's playhead is left out: a stage that failed would be made again each tick it plays.
+    fn look(view: LookView, character: AssetId, look: &Arc<TownLook>, effect: Option<EffectAt>) -> Self {
+        Self::Look(view, character, Arc::clone(look), effect.map(|effect| EffectAt { ticks: 0, ..effect }))
+    }
+}
+
 /// The look-dev stage the look pane shows (M6 T15a), and what it was last handed. Nothing plays on it.
 struct LookState {
     stage: Stage,
@@ -2565,7 +2572,7 @@ impl StageView {
         effect: Option<EffectAt>,
         pane: &mut ViewportPane,
     ) -> bool {
-        let request = Preview::Look(*view, character, Arc::clone(look), effect.clone());
+        let request = Preview::look(*view, character, look, effect.clone());
         if !self.should_stand(&request, pane) {
             return false;
         }
@@ -2732,6 +2739,22 @@ mod tests {
         stage.failed = Some(Preview::Stage(Stood::Zone));
         assert!(!stage.should_stand(&Preview::Stage(Stood::Zone), &mut pane));
         assert!(stage.should_stand(&request(13.0), &mut pane));
+    }
+
+    #[test]
+    fn a_failed_look_stays_quiet_while_its_effect_plays() {
+        let look = Arc::new(TownLook::default());
+        let character = AssetId::from_bytes([4; 16]);
+        let library = Arc::new(sapphire_vfx::EffectLibrary::default_effects());
+        let request = |place, ticks| {
+            let view = crate::effects::EffectsView { place, ticks, ..Default::default() };
+            Preview::look(LookView::default(), character, &look, Some(view.effect_at(Arc::clone(&library))))
+        };
+        let mut pane = ViewportPane::default();
+        let failed = Some(request(crate::effects::Place::Ground, 0));
+        let stage = StageView { failed, ..StageView::default() };
+        assert!(!stage.should_stand(&request(crate::effects::Place::Ground, 1), &mut pane), "the next tick");
+        assert!(stage.should_stand(&request(crate::effects::Place::Hit, 1), &mut pane), "another place");
     }
 
     #[test]

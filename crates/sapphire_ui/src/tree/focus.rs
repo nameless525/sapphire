@@ -209,15 +209,16 @@ impl UiTree {
             && let Some(focus) = self.focus
         {
             self.focus_shown = true;
-            if self.focus_in_view() {
+            // A wheel or a finger can leave focus behind. The first confirm brings it back.
+            if !self.focus_in_view() {
+                self.reveal(focus, now);
+            }
+            if self.focus_in_view() || self.is_out_of_reach(focus, now) {
                 self.activate(focus, now);
                 if !self.player.accepts_input() {
                     self.cancel_pointer();
                     return;
                 }
-            } else {
-                // A wheel or a finger can leave focus behind. The first confirm brings it back.
-                self.reveal(focus, now);
             }
         }
         if input.scroll.is_finite() && input.scroll != Vec2::ZERO {
@@ -571,13 +572,15 @@ impl UiTree {
             let Some(scroll) = &mut over.scroll else { continue };
             let start = scroll.along(over.rect.min);
             let view = scroll.along(over.rect.max) - start;
-            let (first, last) =
-                (scroll.along(near) - start - REVEAL_ROOM, scroll.along(far) - start + REVEAL_ROOM);
+            let (first, last) = (scroll.along(near) - start, scroll.along(far) - start);
+            // Only the room there is, and one longer than the view from its start, so asking again stays put.
+            let room = REVEAL_ROOM.min(((view - (last - first)) * 0.5).max(0.0));
+            let (first, last) = (first - room, last + room);
             let target = scroll.target();
             let wanted = if first < target {
                 first
             } else if last > target + view {
-                last - view
+                (last - view).min(first)
             } else {
                 target
             };
@@ -589,6 +592,22 @@ impl UiTree {
             near -= moved;
             far -= moved;
         }
+    }
+
+    /// Whether `node`, just asked into view, stays out of it: nothing it's in is scrolling, and the frame has
+    /// no room for it. A confirm that only ever scrolled would leave a player stuck on a screen that asks for
+    /// an answer. One faded out isn't: what plays may yet show it.
+    fn is_out_of_reach(&self, node: u32, now: Timestamp) -> bool {
+        let mut walk = Some(node);
+        while let Some(at) = walk {
+            let over = &self.nodes[at as usize];
+            if over.scroll.is_some_and(|scroll| scroll.moving(now)) {
+                return false;
+            }
+            walk = over.parent;
+        }
+        let node = &self.nodes[node as usize];
+        node.visible && node.final_opacity > 0.0
     }
 
     /// Goes through what the pointer is over, or else what holds focus, or else the first thing that

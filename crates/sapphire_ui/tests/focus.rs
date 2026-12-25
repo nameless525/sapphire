@@ -601,6 +601,38 @@ fn a_clipped_confirm_reveals_before_it_activates() {
     assert!(last.tree.focus_in_view());
 }
 
+/// A frame too short for what's under a list pushes the list off its top, where no scroll brings a row into
+/// view. A confirm still chooses the row that has focus, once the list has done what it can.
+#[test]
+fn a_confirm_chooses_a_row_no_scroll_can_show() {
+    let mut show = Show::new(
+        r#"nodes: [
+        (name: "root", layout: (direction: Column, justify: End)),
+        (name: "list", parent: "root", mask: true, scroll: Vertical,
+            layout: (direction: Column, height: Points(40), shrink: 0)),
+        (name: "one", parent: "list", focus: (), layout: (height: Points(40), shrink: 0)),
+        (name: "two", parent: "list", focus: (), layout: (height: Points(40), shrink: 0)),
+        (name: "line", parent: "root", layout: (height: Points(300), shrink: 0)),
+    ],"#,
+    );
+    show.size = [400.0, 200.0];
+    show.frame(1.0);
+    assert!(!show.tree.focus_in_view());
+    let confirm = UiInput { confirm: true, ..UiInput::default() };
+    show.tree.input(&confirm, at(1.0));
+    let events: Vec<_> = show.tree.drain_events().collect();
+    assert_eq!(show.activated(&events), ["one"]);
+
+    // The next row is the list's to scroll to first.
+    show.tree.input(&UiInput { step: Some(UiStep::Down), confirm: true, ..UiInput::default() }, at(2.0));
+    let events: Vec<_> = show.tree.drain_events().collect();
+    assert!(show.activated(&events).is_empty());
+    show.frame(3.0);
+    show.tree.input(&confirm, at(3.0));
+    let events: Vec<_> = show.tree.drain_events().collect();
+    assert_eq!(show.activated(&events), ["two"]);
+}
+
 #[test]
 fn transparent_controls_are_skipped_and_a_close_ends_input_immediately() {
     let mut show = Show::new(

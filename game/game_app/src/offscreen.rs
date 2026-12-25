@@ -127,8 +127,9 @@ impl Picture {
 }
 
 fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), AppInitError> {
-    let file = BufWriter::new(File::create(path)?);
-    encode_png(file, width, height, rgba).map_err(AppInitError::msg)
+    let named = |error: String| AppInitError::msg(format!("--capture {}: {error}", path.display()));
+    let file = BufWriter::new(File::create(path).map_err(|error| named(error.to_string()))?);
+    encode_png(file, width, height, rgba).map_err(|error| named(error.to_string()))
 }
 
 #[cfg(test)]
@@ -141,5 +142,13 @@ mod tests {
         let error = Picture::default().saved(true).expect_err("asked, none taken");
         assert!(error.to_string().contains("no picture was taken"), "{error}");
         assert!(Picture::default().saved(false).is_ok());
+    }
+
+    /// A capture into a folder that isn't there names the file it couldn't write.
+    #[test]
+    fn a_picture_that_cannot_be_written_names_its_file() {
+        let path = std::env::temp_dir().join("sapphire-no-such-folder").join("title.png");
+        let error = write_png(&path, 1, 1, &[0; 4]).expect_err("no such folder").to_string();
+        assert!(error.contains("title.png"), "{error}");
     }
 }

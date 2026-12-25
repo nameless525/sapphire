@@ -731,6 +731,28 @@ impl GameShow {
         holds
     }
 
+    /// After a step: the conversation whose trigger fired opens, if one's waiting. It waits while the flow has
+    /// anything else up, as a cutscene the same trigger's encounter began or a fall: over those it would hold
+    /// the steps they run on. The runner isn't asked until play goes on, and still has the trigger due then.
+    fn follow_triggers(&mut self) {
+        if self.game.as_ref().is_some_and(|game| game.flow().state() != FlowState::Playing) {
+            return;
+        }
+        let fight = &mut self.shown.fight;
+        let Some(combat) = &mut fight.combat else { return };
+        match fight.dialogue.follow(combat) {
+            Ok(Some(_)) => {
+                if let Some(game) = &mut self.game {
+                    game.save(combat.simulation());
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(target: LOG_TARGET, %error, "a trigger's conversation didn't open")
+            }
+        }
+    }
+
     /// A conversation a beat opened that's ended, as the fight's runner says once: the flow goes on from it.
     /// One a trigger opened is the fight's own, and says nothing to the flow. A show with no game leaves the
     /// end for [`Self::take_dialogue_ended`].
@@ -1426,20 +1448,7 @@ impl SceneShow for GameShow {
         let followed = self.shown.fight.follow_step(scene, laps);
         self.shown.hear(followed);
         self.shown.queue_damage();
-        let fight = &mut self.shown.fight;
-        if let Some(combat) = &mut fight.combat {
-            match fight.dialogue.follow(combat) {
-                Ok(Some(_)) => {
-                    if let Some(game) = &mut self.game {
-                        game.save(combat.simulation());
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::warn!(target: LOG_TARGET, %error, "a trigger's conversation didn't open")
-                }
-            }
-        }
+        self.follow_triggers();
     }
 
     fn end_steps(&mut self, scene: &mut Scene, dt: f32) {
@@ -2431,6 +2440,73 @@ mod tests {
         show.leave_foreground();
         frame(&mut show, &mut clock);
         assert!(show.controls.is_paused() && is_open(&show, MenuScreen::PAUSE));
+    }
+
+    /// A trigger's conversation waits for play: the trigger that starts the court's fight starts its beat's
+    /// cutscene on the same step. It opens once the cutscene and the beat's own conversation are over.
+    #[test]
+    fn a_triggers_conversation_waits_for_play() {
+        use game_combat::dialogue::DialogueRunner;
+        use sapphire_dialogue::DialogueDocument;
+        use sapphire_gameplay::{ActorActions, Stick, TickActions};
+        use std::sync::Arc;
+
+        let document = FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).unwrap();
+        let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
+        let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
+        let cook = |text: &str| {
+            let cooked = DialogueDocument::from_ron(text).unwrap().cook(&registry, |source| {
+                sapphire_script::cook(source).map(drop).map_err(|error| error.to_string())
+            });
+            Arc::new(cooked.unwrap())
+        };
+        let guide = cook(include_str!("../../../content/dialogue/ward_guide.dialogue.ron"));
+        let greeting = cook(
+            r#"(type:"sapphire::dialogue::DialogueDocument",version:2,
+            data:(start:"ask",opens_on:"court_entered",nodes:[
+            (name:"ask",say:(speaker:"dialogue-guide-name",line:"dialogue-guide-ask"))
+            ]))"#,
+        );
+        let mut game = Game::new(FlowContent { document, registered }, GameSetup::default()).unwrap();
+        let mut combat = Combat::new(&game.first_run()).unwrap();
+        combat.return_to_checkpoint("court").unwrap();
+        let mut show = undrawn().with_game(game);
+        show.shown.fight.attach_combat(Some(combat));
+        show.shown.fight.dialogue = DialogueRunner::new(vec![guide, greeting]);
+        show.choose(FlowCommand::NewGame);
+        let state = |show: &GameShow| show.game().unwrap().flow().state();
+        // Back out of the court's checkpoint through its threshold.
+        let step = |show: &mut GameShow| {
+            let mut walk = |_: u64, cast: &[ActorId]| {
+                let stick = Stick::new(0, 127);
+                let mut actions = TickActions::NEUTRAL;
+                actions.set(cast[0], ActorActions { stick, ..ActorActions::NEUTRAL }).unwrap();
+                actions
+            };
+            show.shown.fight.combat.as_mut().unwrap().step(&mut walk);
+            show.follow_game_step();
+            show.follow_triggers();
+        };
+        for _ in 0..240 {
+            if state(&show) != FlowState::Playing {
+                break;
+            }
+            step(&mut show);
+        }
+        assert_eq!(state(&show), FlowState::Cutscene { beat: 0 }, "the court's cutscene plays");
+        assert!(!show.shown.fight.dialogue.is_open(), "over the cutscene");
+        // With no stage holding the run, its next step ends the cutscene, and the guide speaks.
+        step(&mut show);
+        assert_eq!(state(&show), FlowState::Dialogue { beat: 1 });
+        assert_eq!(show.shown.fight.dialogue.open_dialogue(), Some(DialogueId::from_raw(0)));
+        for _ in 0..8 {
+            show.commands.extend([MenuCommand::DialogueNext, MenuCommand::DialogueChose(0)]);
+            show.update_menus(Timestamp::from_nanos(1));
+        }
+        assert_eq!(state(&show), FlowState::Playing);
+        assert!(!show.shown.fight.dialogue.is_open());
+        step(&mut show);
+        assert_eq!(show.shown.fight.dialogue.open_dialogue(), Some(DialogueId::from_raw(1)), "it kept");
     }
 
     #[test]

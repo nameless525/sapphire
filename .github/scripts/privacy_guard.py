@@ -425,7 +425,7 @@ class Guard:
 
 
 def tree_entries(revision):
-    for record in git("ls-tree", "-r", "-z", revision, "--").split(b"\0"):
+    for record in git("ls-tree", "-r", "-z", "--full-tree", revision, "--").split(b"\0"):
         if record:
             meta, path = record.split(b"\t", 1)
             mode, _, object_id = meta.split()

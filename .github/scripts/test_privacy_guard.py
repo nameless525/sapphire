@@ -1,5 +1,6 @@
 """Adversarial privacy fixtures stay in disposable repos and never use real user data."""
 
+import contextlib
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import os
@@ -421,6 +422,16 @@ class RepositoryTests(unittest.TestCase):
         code, output = self.check("--commit-msg", str(path))
         self.assertEqual(code, 1)
         self.assertNotIn(PRIVATE, output)
+
+    def test_whole_tree_is_scanned_from_a_subfolder(self):
+        self.write("notes.txt", TOKEN)
+        base = self.commit()
+        self.write("docs/guide.md", "safe\n")
+        self.commit()
+        with contextlib.chdir(self.root / "docs"):
+            code, output = self.check("--head", "HEAD", "--base", base)
+        self.assertEqual(code, 1)
+        self.assertIn("access-token", output)
 
     def test_transient_secret_removed_in_later_commit_is_still_rejected(self):
         self.write("notes.txt", TOKEN)

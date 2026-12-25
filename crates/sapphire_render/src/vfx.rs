@@ -412,6 +412,10 @@ fn sane_color(color: Vec3) -> [f32; 3] {
     color.max(Vec3::ZERO).min(Vec3::splat(COLOR_MAX)).to_array()
 }
 
+/// The squared length under which a sprite's axis is packed as a unit vector: above `safe_normalize`'s 1e-12
+/// (`frame.wgsl`), with room for rounding.
+const SHORT_AXIS_SQUARED: f32 = 1e-10;
+
 impl GpuVfxSprite {
     /// `sprite`, unless where it stands isn't finite: its colors and sizes are made safe, so nothing
     /// a document or a bad step wrote can reach bloom as an infinity.
@@ -419,7 +423,13 @@ impl GpuVfxSprite {
         if !sprite.position.is_finite() {
             return None;
         }
-        let axis = if sprite.axis.is_finite() { sprite.axis } else { Vec3::ZERO };
+        let axis = match sprite.axis {
+            axis if !axis.is_finite() => Vec3::ZERO,
+            // Any length is a direction (a spark drag has all but stopped), but the shader's `safe_normalize` reads
+            // one this short as none, which would leave the quad no area.
+            axis if axis.length_squared() < SHORT_AXIS_SQUARED => axis.normalize_or_zero(),
+            axis => axis,
+        };
         let rotation = if sprite.rotation.is_finite() { sprite.rotation } else { 0.0 };
         let lit = match sprite.light {
             VfxLight::Emissive => 0,

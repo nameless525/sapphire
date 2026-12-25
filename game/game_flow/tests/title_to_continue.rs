@@ -448,3 +448,34 @@ fn only_the_latest_confirmed_progress_is_resumable() {
     let reopened = game(&dir);
     assert_eq!(reopened.progress().unwrap().start.checkpoint.as_deref(), Some("platform"));
 }
+
+/// Progress whose retries ran out while the disk was full is written by a quit once there's room.
+#[test]
+fn a_quit_writes_progress_whose_retries_ran_out() {
+    use game_flow::game::SaveStatus;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static FULL: AtomicBool = AtomicBool::new(true);
+    let dir = Scratch::new("late-room");
+    let store = progress_store(&dir.0, |path, bytes| {
+        if FULL.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("full"));
+        }
+        std::fs::write(path, bytes)
+    });
+    let content = FlowContent { document: FlowDocument::from_ron(FLOW).unwrap(), registered: vec![] };
+    let mut playing = Game::new(content, GameSetup { store: Some(store), ..GameSetup::default() }).unwrap();
+    let mut combat = Combat::new(&playing.first_run()).unwrap();
+    playing.command(FlowCommand::NewGame);
+    combat.return_to_checkpoint("platform").unwrap();
+    steps(&mut playing, &mut combat, 5);
+    // Each trip to the background spends a try.
+    for _ in 0..3 {
+        playing.finish();
+    }
+    assert_eq!(playing.save_status(), SaveStatus::Failed);
+    FULL.store(false, Ordering::Relaxed);
+    playing.finish();
+    assert_eq!(playing.save_status(), SaveStatus::Ready);
+    assert_eq!(game(&dir).progress().unwrap().start.checkpoint.as_deref(), Some("platform"));
+}

@@ -530,7 +530,7 @@ impl Game {
     }
 
     /// Check the latest request only. A newer snapshot replaces any failed one. Allow two retries,
-    /// one second apart while playing, or one per flush if the game suspends before then.
+    /// one second apart while playing. A flush always tries once more: the process may end after it.
     fn follow_save(&mut self, seconds: f32, flush: bool) {
         let Some(kept) = &mut self.kept else { return };
         if flush {
@@ -544,11 +544,10 @@ impl Game {
         if kept.dirty() {
             self.save_status = SaveStatus::Failed;
             self.retry_in -= seconds;
-            if self.retries > 0
-                && (flush || self.retry_in <= 0.0)
+            if (flush || self.retries > 0 && self.retry_in <= 0.0)
                 && let Some(progress) = &self.progress
             {
-                self.retries -= 1;
+                self.retries = self.retries.saturating_sub(1);
                 self.retry_in = 1.0;
                 kept.keep(progress);
                 if flush {

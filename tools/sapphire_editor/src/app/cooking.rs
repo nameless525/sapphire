@@ -71,6 +71,7 @@ impl Editor {
 
     /// Finds the document the cook refused among those open, once, so Properties compares IDs as it draws.
     fn cook_ended(&mut self, ended: &CookResult) {
+        self.cooked_since_play = true;
         if let Ok(cooked) = ended {
             self.cook_interrupted = false;
             self.push_packs_to_game(cooked);

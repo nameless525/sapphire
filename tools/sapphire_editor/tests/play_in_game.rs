@@ -1115,6 +1115,41 @@ fn window_stop_keeps_drawing_while_the_recording_finishes() {
     assert_eq!(fs::read(&keep).unwrap(), b"finished", "headless Stop remains synchronous");
 }
 
+/// Play starts beside an old refusal when nothing cooks, so waiting for a recording to save mustn't change that.
+#[test]
+fn play_after_a_recording_starts_beside_an_old_refusal() {
+    let dir = TestDir::new("replay");
+    let mut editor = editor_with_an_edit(&dir.0);
+    editor.cook_with(Box::new(Publish { landed: Arc::default(), ready: true, refuse: true }));
+    editor.run(Command::Save).expect("save");
+    editor.finish_cooks();
+    assert!(editor.cook_refusal().is_some());
+    editor.play_with(Box::new(StandIn(format!("record {}", dir.0.display()))));
+    let play = Command::PlayInGame(GameTarget::Scenario {
+        name: "duel".to_owned(),
+        script: "attempts".to_owned(),
+        keep: Some(dir.0.join("kept.sreplay")),
+    });
+    let ctx = egui::Context::default();
+    let ask = |editor: &mut Editor, command: Command| {
+        editor.ask(command);
+        ctx.run_ui(egui::RawInput::default(), |ui| editor.ui(ui)).textures_delta.clear();
+    };
+    ask(&mut editor, play.clone());
+    assert!(editor.game().is_some(), "{:?}", editor.notice());
+    ask(&mut editor, Command::StopGame);
+    ask(&mut editor, play);
+    assert!(editor.game().is_none(), "the first recording is still being saved");
+    fs::write(dir.0.join("release"), b"").expect("release");
+    let started = Stopwatch::start();
+    while editor.game().is_none() {
+        let notice = editor.notice();
+        assert!(started.elapsed() < PATIENCE && !notice.is_some_and(|notice| notice.trouble), "{notice:?}");
+        editor.poll(started.elapsed().as_secs_f64());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn stop_kills_the_game_and_gives_the_link_back() {
     let dir = TestDir::new("stop");

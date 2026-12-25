@@ -299,6 +299,9 @@ pub struct Editor {
     game: Option<Game>,
     /// Play waiting for the saved sources to cook before the child mounts its first packs.
     waiting_game: Option<crate::game::GameTarget>,
+    /// Whether a cook has ended since Play was last asked for: one that refused stops a Play that waited for it, and
+    /// an older refusal doesn't.
+    cooked_since_play: bool,
     /// A stopped scenario still writing its recording. Joined on completion or editor shutdown.
     saving_game: Option<std::thread::JoinHandle<Result<String, String>>>,
     /// The last game that stopped by itself, and the end of its log, until another plays.
@@ -516,6 +519,7 @@ impl Editor {
             launcher: None,
             game: None,
             waiting_game: None,
+            cooked_since_play: false,
             saving_game: None,
             game_died: None,
             link_before_game: None,

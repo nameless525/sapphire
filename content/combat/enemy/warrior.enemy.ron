@@ -27,8 +27,8 @@
                     // Two fifths of the player's turn: a big thing, slow to come round.
                     turn_rate_degrees: 300.0,
                 ),
-                // On a patrol, if it's given one: a walk of about 1.5 m/s, a foe noticed from 10 m with a clear
-                // line, and given up on past 20 m.
+                // On a patrol, if it's given one: a walk of about 1 m/s, a foe noticed from 9 m with a clear
+                // line, and given up on past 12 m.
                 watch: (sight: 9.0, lose: 12.0, walk: 0.25),
                 // 0.7 to 2.2 s of keeping its distance before it looks for an attack.
                 patience: (min: 40, max: 130),

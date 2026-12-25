@@ -1631,8 +1631,12 @@ impl SpringBones {
 
     /// Solves the clothes' clearance every `interval` ticks from now on, on tick boundaries, holding
     /// what it last solved between; `Some(1)`, as it starts, solves on every update, and `None` holds
-    /// ([`ClearanceQuality::interval_at`]). A character with no clearance ignores it.
+    /// ([`ClearanceQuality::interval_at`]). A character with no clearance ignores it. One at rest that held
+    /// till now wakes, for its strands to solve on the pose it came to rest in.
     pub fn set_clearance_interval(&mut self, interval: Option<u32>) {
+        if self.clearance.is_some() && self.clearance_interval.is_none() && interval.is_some() {
+            self.wake();
+        }
         self.clearance_interval = interval;
     }
 

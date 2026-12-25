@@ -2554,6 +2554,7 @@ fn choose(
 
 #[cfg(test)]
 mod tests {
+    use super::super::HeroineClearance;
     use super::*;
     use crate::{Joint, JointTransform, Skeleton, SpringBones, SpringFrame, SpringPace, SpringQuality};
     use sapphire_assets::rig::{CharacterRig, Spring, SpringJoint, SpringTip};
@@ -3357,6 +3358,35 @@ mod tests {
             ahead_masks: Vec::new(),
         };
         (pose, springs, frame, clearance)
+    }
+
+    /// A character that came to rest past the far band, where its clearance holds, solves it once it's nearer,
+    /// though nothing about it moves; one that solved all along rests on.
+    #[test]
+    fn a_resting_character_coming_nearer_solves_its_clearance() {
+        for far in [true, false] {
+            let (mut pose, springs, mut frame, clearance) = turned_strand();
+            let mut springs = springs.with_clearance(Some(HeroineClearance(Box::new(clearance))));
+            springs.set_clearance_interval(if far { None } else { Some(4) });
+            let turned = |springs: &SpringBones| {
+                springs.clearance.as_ref().expect("its own").strands[0].relief.rotation.to_axis_angle().1
+            };
+            let start = turned(&springs);
+            while !springs.is_resting() {
+                frame.ticks += 1.0;
+                springs.update(&mut pose, &frame);
+            }
+            let rested = turned(&springs);
+            assert_eq!(rested == start, far, "it holds only past the far band");
+            springs.set_clearance_interval(Some(2));
+            frame.ticks += 1.0;
+            assert_eq!(springs.is_due(frame.ticks, &frame.world_from_model, frame.wind), far);
+            for _ in 0..12 {
+                springs.update(&mut pose, &frame);
+                frame.ticks += 1.0;
+            }
+            assert_eq!(turned(&springs) < rested, far, "from {rested} to {}", turned(&springs));
+        }
     }
 
     /// [`turned_strand`]'s clearance with twelve strands, as the heroine has, each turned alike.

@@ -1916,6 +1916,28 @@ mod panes {
     }
 
     #[test]
+    fn typing_in_a_shared_field_goes_to_its_document() {
+        let dir = TestDir::new("shared_typed_elsewhere");
+        let path = dir.write("yard.zone.ron", YARD);
+        dir.write("yard.colliders.ron", YARD_COLLIDERS);
+        dir.write("yard.colliders.ron.meta", YARD_COLLIDERS_META);
+        dir.write("hit_heavy.cue.ron", CUE);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            r#"SelectObjects([
+            (document: "yard.zone.ron", path: "placements[0]"),
+            (document: "yard.zone.ron", path: "placements[1]"),
+        ]), Open("hit_heavy.cue.ron"), Open("yard.zone.ron"), SetShared(path: "at[1]", value: "9.0")"#,
+        );
+        assert_eq!(editor.current().expect("a document").file_name(), "yard.zone.ron");
+        assert!(text_of(&editor).contains("(-6.0, 9.0, -6.0)"));
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), YARD, "undone");
+    }
+
+    #[test]
     fn clicking_another_placement_commits_shared_typing_before_selecting_it() {
         let dir = TestDir::new("shared_click");
         let path = dir.write("y/yard.zone.ron", YARD);

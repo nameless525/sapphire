@@ -139,7 +139,12 @@ impl Editor {
                     }
                 }
                 TypedAt::Property { document, .. } => self.make_current(*document),
-                TypedAt::Shared { .. } => {}
+                // Gone to now rather than as it goes in: that can be in the middle of a command of another document.
+                TypedAt::Shared { objects, .. } => {
+                    if let Some(id) = self.elsewhere(objects.iter().map(|object| object.document)) {
+                        self.make_current(id);
+                    }
+                }
             }
             self.typed = (typed.text != literal).then_some(typed);
         }

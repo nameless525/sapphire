@@ -1384,6 +1384,43 @@ fn clicking_another_placement_commits_shared_typing_before_selecting_it() {
     assert_eq!(open_text(&mut h, &colliders).as_deref(), Some(YARD_COLLIDERS));
 }
 
+/// Typing in a field the selected objects share goes to their document as it begins, as typing in any field does: gone
+/// to only as the value went in, it was in the middle of a command given to the document that was shown.
+#[test]
+fn typing_in_a_shared_field_goes_to_its_document() {
+    let dir = TestDir::new("shared_typed_elsewhere");
+    let path = dir.write("yard.zone.ron", YARD);
+    dir.write("yard.colliders.ron", YARD_COLLIDERS);
+    dir.write("yard.colliders.ron.meta", YARD_COLLIDERS_META);
+    let cue = dir.write("hit_heavy.cue.ron", CUE);
+    let mut h = harness(&path);
+    let pick = |index: usize| sapphire_editor::commands::Picked {
+        document: path.clone(),
+        path: format!("placements[{index}]"),
+    };
+    h.state_mut().run(Command::SelectObjects(vec![pick(0), pick(1)])).expect("two posts");
+    h.state_mut().run(Command::Open(cue)).expect("a cue");
+    h.state_mut().run(Command::OpenPane(Pane::Properties)).expect("the pane");
+    h.run_steps(3);
+    beside(&h, "at[1]", Role::TextInput).click();
+    h.run_steps(2);
+    assert_eq!(h.state().current().expect("a document").file_name(), "hit_heavy.cue.ron");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    for typed in ["9", ".0"] {
+        beside(&h, "at[1]", Role::TextInput).type_text(typed);
+        h.run_steps(2);
+        assert_eq!(h.state().current().expect("a document").file_name(), "yard.zone.ron");
+    }
+    assert_eq!(text_of(&h), YARD, "not in yet");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let raised = text_of(&h);
+    assert!(raised.contains("(-6.0, 9.0, -6.0)") && raised.contains("(6.35, 9.0, -6.0)"), "{raised}");
+    undo(&mut h);
+    assert_eq!(text_of(&h), YARD);
+}
+
 const EVERY_KIND: &str = include_str!("zones/every_kind.zone.ron");
 
 /// What a document's undo and redo hold, in bytes and steps, by its path.

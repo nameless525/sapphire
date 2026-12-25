@@ -307,15 +307,25 @@ impl Editor {
             }
             Ok::<_, EditError>(())
         })?;
-        // Undo and Save act on the current document and those it shares a history with, a zone's layers with its zone,
-        // so one of those just edited is among them.
-        let ours = self.current.map(|id| self.history_members(id)).unwrap_or_default();
-        if let Some((last, _)) = by_document.last()
-            && !by_document.iter().any(|(id, _)| Some(*id) == self.current || ours.contains(id))
-        {
-            self.go_to(sapphire_document::zone::zone_of(&self.documents, *last).unwrap_or(*last));
+        if let Some(id) = self.elsewhere(by_document.iter().map(|(id, _)| *id)) {
+            self.go_to(id);
         }
         Ok(())
+    }
+
+    /// The document to go to for an edit of `edited`, if it isn't one of the current one's. Undo and Save act on the
+    /// current document and those it shares a history with, a zone's layers with its zone, so one of those edited is
+    /// to be among them.
+    pub(super) fn elsewhere(&self, edited: impl Iterator<Item = AssetId>) -> Option<AssetId> {
+        let ours = self.current.map(|id| self.history_members(id)).unwrap_or_default();
+        let mut last = None;
+        for id in edited {
+            if Some(id) == self.current || ours.contains(&id) {
+                return None;
+            }
+            last = Some(id);
+        }
+        last.map(|id| sapphire_document::zone::zone_of(&self.documents, id).unwrap_or(id))
     }
 
     /// Sets one property of a document, as spelled, joining the set's gesture if one's under way: a zone's through

@@ -401,6 +401,42 @@ fn short_phones_keep_the_heading_and_reachable_actions_at_both_largest_sizes() {
     }
 }
 
+/// What a party's slots say stays level with each slot, which `sapphire_ui::CombatHud` draws at one height
+/// whatever the text's size, at the smallest and the largest text and at every aspect.
+#[test]
+fn a_partys_words_stay_level_with_their_slots_at_every_text_size() {
+    let mut wrong = Vec::new();
+    for settings in ["en", "ja"].iter().flat_map(|language| [smallest(language), largest(language)]) {
+        // The interface's default size, which the slots are laid out at.
+        let settings = PlayerSettings { size: "normal".to_owned(), ..settings };
+        for size in SIZES {
+            let mut menus = menus_with(settings.clone());
+            let layout = HudLayout::designed(
+                UiMetrics::of_pixels(size, settings.scale(), Insets::default()),
+                HudDesign::shipped(),
+            );
+            each_screen(&mut menus, size, |_, menus, screen| {
+                if screen != MenuScreen::HUD {
+                    return;
+                }
+                let tree = menus.tree(screen).expect("open");
+                for (row, slot) in
+                    ["party-first", "party-second", "party-third"].iter().zip(&layout.party.rows)
+                {
+                    let middle = tree.screen_rect(tree.find(row).expect("a row")).center().y;
+                    if (middle - slot.chip.y).abs() > 0.5 {
+                        wrong.push(format!(
+                            "{}, {:?} text at {size:?}: {row}'s middle is at {middle}, its slot's at {}",
+                            settings.language, settings.text_size, slot.chip.y
+                        ));
+                    }
+                }
+            });
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[test]
 fn slow_loading_text_follows_the_menu_scale_without_resizing_the_wipe() {
     use game_ui::wipe::{WipeAsk, ZoneWipe};

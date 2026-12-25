@@ -50,18 +50,19 @@
             ),
             // What the party's slots say (M5 C9), each beside its slot's health, which `sapphire_ui::CombatHud`
             // draws with the slot down the left (`default_hud.ron`'s `party`): who a press of the swap brings in
-            // next, and who has fallen. A row a slot, as tall as a slot's, on a plate of its own so it reads over
-            // anything.
+            // next, and who has fallen. A row a slot, as tall as from one slot to the next, which has room for the
+            // largest text, so the words stay level with the slots at every size, on a plate of its own so it
+            // reads over anything.
             (
                 name: "party",
                 parent: "root",
-                layout: (anchored: (left: Points(120), top: Points(80)), direction: Column, gap: 4),
+                layout: (anchored: (left: Points(120), top: Points(78)), direction: Column),
                 binds: [(to: Shown, path: "has_party"), (to: Opacity, path: "fight_words")],
             ),
             (
                 name: "party-first",
                 parent: "party",
-                layout: (direction: Row, align: Center, min_height: Points(24)),
+                layout: (direction: Row, align: Center, min_height: Points(28)),
             ),
             // Who the slot holds, by her kind's name, when the party's members are kinds of their own (M5 C8): clear
             // of where the slot's seconds are drawn, before what the slot says.
@@ -99,7 +100,7 @@
             (
                 name: "party-second",
                 parent: "party",
-                layout: (direction: Row, align: Center, min_height: Points(24)),
+                layout: (direction: Row, align: Center, min_height: Points(28)),
             ),
             // Who the slot holds, by her kind's name, when the party's members are kinds of their own (M5 C8): clear
             // of where the slot's seconds are drawn, before what the slot says.
@@ -137,7 +138,7 @@
             (
                 name: "party-third",
                 parent: "party",
-                layout: (direction: Row, align: Center, min_height: Points(24)),
+                layout: (direction: Row, align: Center, min_height: Points(28)),
             ),
             // Who the slot holds, by her kind's name, when the party's members are kinds of their own (M5 C8): clear
             // of where the slot's seconds are drawn, before what the slot says.

@@ -911,6 +911,10 @@ impl CameraDirector {
     /// eye goes where the blend wants it by the collision's rule, until it's back where the rigs have theirs.
     fn step_takeover(&mut self, pose: &mut CameraPose, world: &PhysicsWorld, dt: f32, snap: bool) {
         let previous_exact = self.exact_eye.take();
+        if snap {
+            // A cut's new shot has no winding history with the last one.
+            self.takeover_way = Way::default();
+        }
         let takeover = self.weight(Rig::Takeover);
         let shot = self.takeover.or(self.last_takeover).filter(|_| takeover > 0.0);
         let shot = shot.map(|shot| self.faded_shot(shot, dt, snap));

@@ -424,3 +424,27 @@ fn a_blend_out_past_a_whole_turn_keeps_going_round_the_same_way() {
     // The whole turn unwinds at up to 0.2 rad a frame, over the flick's own 0.15.
     assert!(turned < 0.4, "the view turned {turned} rad in a frame");
 }
+
+/// A cut between shots while the blend in is still going, the first having turned past opposite the view.
+#[test]
+fn a_cut_during_the_blend_takes_the_short_way_to_the_new_shot() {
+    let world = open_ground();
+    let blended = |cut_from: Option<[f32; 2]>| {
+        let mut camera = director();
+        let home = camera.update(&alone(), &world).rotation;
+        let turned = |yaw: f32| CameraPose {
+            rotation: (home * Quat::from_rotation_y(yaw)).normalize(),
+            ..shot_at(Vec3::new(3.0, 2.0, 0.0))
+        };
+        camera.set_takeover_terms(EXACT);
+        for frame in 0..8 {
+            let yaw = cut_from.map_or(-1.7, |[first, then]| if frame < 4 { first } else { then });
+            camera.set_takeover(Some(turned(yaw)));
+            camera.update(&alone(), &world);
+        }
+        camera.set_takeover(Some(turned(-1.7)));
+        camera.cut_takeover();
+        camera.update(&alone(), &world)
+    };
+    assert_eq!(blended(Some([2.9, 3.4])), blended(None));
+}

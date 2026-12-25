@@ -410,8 +410,12 @@ impl<B: AsRef<[u8]> + Clone> VorbisPackets<B> {
             return Err(SoundError::Decode("the comment header's lengths run past its end".into()));
         }
         read_header_comment(&comments).map_err(|error| decode_error(error.into()))?;
+        let setup = header()?.data;
+        if !codebooks_fit(&setup) {
+            return Err(SoundError::Decode("the setup header's codebooks are too large".into()));
+        }
         let blocks = (ident.blocksize_0, ident.blocksize_1);
-        let setup = read_header_setup(&header()?.data, ident.audio_channels, blocks)
+        let setup = read_header_setup(&setup, ident.audio_channels, blocks)
             .map_err(|error| decode_error(error.into()))?;
         packets.delete_unread_packets();
         let channels = u32::from(ident.audio_channels);
@@ -453,6 +457,71 @@ fn comments_fit(packet: &[u8]) -> bool {
         (0..length(&mut rest)?).try_for_each(|_| skip(&mut rest))
     };
     walk().is_some()
+}
+
+/// The most numbers a stream's codebooks may unfold to together: what libvorbis lets one of them hold.
+const MAX_CODEBOOK_NUMBERS: u64 = 1 << 24;
+
+/// Whether a setup header's codebooks unfold to at most [`MAX_CODEBOOK_NUMBERS`]. A few bytes can describe
+/// one of `2^24` entries by `2^16` dimensions, which lewton would fill memory with. One cut short is
+/// lewton's to refuse.
+fn codebooks_fit(packet: &[u8]) -> bool {
+    // Past the packet's type and "vorbis", which lewton checks.
+    let mut at = 7 * 8;
+    let mut take = |bits: u32| {
+        let value = (0..bits as usize).try_fold(0_u32, |value, bit| {
+            let byte = packet.get((at + bit) / 8)?;
+            Some(value | u32::from(byte >> ((at + bit) % 8) & 1) << bit)
+        })?;
+        at += bits as usize;
+        Some(value)
+    };
+    let mut room = MAX_CODEBOOK_NUMBERS;
+    let mut walk = || {
+        for _ in 0..=take(8)? {
+            let (_sync, dimensions, entries) = (take(24)?, take(16)?, take(24)?);
+            let ordered = take(1)? == 1;
+            if ordered {
+                take(5)?;
+                let mut left = entries;
+                while left > 0 {
+                    left = left.checked_sub(take(u32::BITS - left.leading_zeros())?)?;
+                }
+            } else {
+                let sparse = take(1)? == 1;
+                for _ in 0..entries {
+                    if !sparse || take(1)? == 1 {
+                        take(5)?;
+                    }
+                }
+            }
+            let lookup = take(4)?;
+            let numbers = u64::from(entries) * if lookup == 0 { 1 } else { u64::from(dimensions) };
+            if numbers > room || (lookup != 0 && dimensions == 0) {
+                return Some(false);
+            }
+            room -= numbers;
+            if lookup != 0 {
+                take(32)?;
+                take(32)?;
+                let bits = take(4)? + 1;
+                take(1)?;
+                let values = match (lookup, dimensions) {
+                    (1, 1) => entries,
+                    // The largest whole number whose power of the dimensions is within the entries.
+                    (1, _) => (1_u32..)
+                        .take_while(|v| v.checked_pow(dimensions).is_some_and(|power| power <= entries))
+                        .count() as u32,
+                    _ => numbers as u32,
+                };
+                for _ in 0..values {
+                    take(bits)?;
+                }
+            }
+        }
+        Some(true)
+    };
+    walk().unwrap_or(true)
 }
 
 /// Finds a complete, unmultiplexed logical stream using Ogg page framing only. Lewton still
@@ -688,6 +757,40 @@ mod tests {
             let error = decode_vorbis(&file).unwrap_err().to_string();
             assert!(error.contains("comment header's lengths"), "byte {at}: {error}");
         }
+    }
+
+    #[test]
+    fn codebooks_that_unfold_past_the_most_are_refused_before_they_do() {
+        let whole = sample();
+        assert!(decode_vorbis(&whole).is_ok());
+        let setup = whole.windows(7).position(|bytes| bytes == b"\x05vorbis").unwrap() + 7;
+        // One codebook: 2^14 entries by 1,025 dimensions, every code 14 bits long, each number the same one.
+        let fields: [(u32, u32); 12] = [
+            (0, 8),
+            (0x0056_4342, 24),
+            (1025, 16),
+            (1 << 14, 24),
+            (1, 1),
+            (13, 5),
+            (1 << 14, 15),
+            (1, 4),
+            (0, 32),
+            (0, 32),
+            (0, 4),
+            (0, 2),
+        ];
+        let mut file = whole;
+        let mut at = setup * 8;
+        for (value, bits) in fields {
+            for bit in 0..bits {
+                let set = u8::from(value >> bit & 1 == 1);
+                file[at / 8] = file[at / 8] & !(1 << (at % 8)) | set << (at % 8);
+                at += 1;
+            }
+        }
+        edit_pages(&mut file, |_| ());
+        let error = decode_vorbis(&file).unwrap_err().to_string();
+        assert!(error.contains("codebooks are too large"), "{error}");
     }
 
     #[test]

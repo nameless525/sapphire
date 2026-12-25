@@ -98,6 +98,14 @@ impl Scroll {
         }
     }
 
+    /// Makes a motion that's over a rest where it stopped. A flick may have aimed past the end, and would
+    /// go on there if the end moved away.
+    pub(super) fn settle(&mut self, now: Timestamp) {
+        if !self.moving(now) {
+            self.hold_at(self.offset(now));
+        }
+    }
+
     /// Whether it's on its way somewhere at `now`.
     pub(super) fn moving(&self, now: Timestamp) -> bool {
         match self.motion {

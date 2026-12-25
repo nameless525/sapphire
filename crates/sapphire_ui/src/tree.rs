@@ -737,6 +737,11 @@ impl UiTree {
         let laid_out = self.dirty;
         if laid_out {
             self.dirty = false;
+            for node in &mut self.nodes {
+                if let Some(scroll) = &mut node.scroll {
+                    scroll.settle(frame.now);
+                }
+            }
             self.lay_out(fonts);
             for node in &mut self.nodes {
                 if let Some(scroll) = &mut node.scroll {

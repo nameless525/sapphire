@@ -441,6 +441,37 @@ fn a_flick_carries_on_by_the_clock() {
     assert_eq!(offset(&show), moving);
 }
 
+/// A flick aims past the end and stops there. A list that grows later, as a new language or text size makes
+/// it, stays where the player left it.
+#[test]
+fn a_list_flicked_to_its_end_stays_put_when_it_grows() {
+    let growing = LIST
+        .replace("nodes: [", r#"model: "m.model.ron", nodes: ["#)
+        .replace(r#"(name: "row5","#, r#"(name: "row5", binds: [(to: Shown, path: "player.shown")],"#);
+    let mut show = Show::new(&growing);
+    show.model.player.shown = false;
+    show.frame(0.5);
+    let start = show.center("row1");
+    let moved = |y: f32| start + Vec2::new(0.0, y);
+    show.pointers(
+        1.0,
+        &[
+            finger(UiPointerPhase::Down, start, 1.0),
+            finger(UiPointerPhase::Move, moved(-30.0), 1.01),
+            finger(UiPointerPhase::Move, moved(-60.0), 1.02),
+            finger(UiPointerPhase::Up, moved(-60.0), 1.03),
+        ],
+    );
+    show.frame(9.0);
+    let end = offset(&show);
+    assert!(end > 60.0 && !show.tree.is_moving(), "{end}");
+    show.model.player.shown = true;
+    show.frame(9.1);
+    assert_eq!(offset(&show), end, "the new row is further down");
+    show.frame(10.0);
+    assert_eq!(offset(&show), end);
+}
+
 #[test]
 fn a_wheel_moves_the_list_under_the_mouse() {
     let data = LIST.replace("(name: \"root\"),", "(name: \"root\", layout: (direction: Row)),").replace(

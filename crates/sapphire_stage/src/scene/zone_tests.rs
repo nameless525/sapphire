@@ -591,6 +591,8 @@ struct RoomLook {
     /// Its pond names a water material its pack doesn't hold (M6 H7's review): a layout with its water fails to
     /// mount partway.
     lost_material: bool,
+    /// The water material a [`Self::lost_material`] pond names is in its pack after all: whole, or cut short.
+    found_material: Option<bool>,
     /// How many reflection probes it has, if any (M6 E4): one key each, at [`REFLECTION_SIZE`].
     reflections: Option<u32>,
     /// Its fog volumes (M6 V2).
@@ -775,6 +777,16 @@ impl RoomLook {
             assets.push(
                 PackAsset::encode(id, AssetKind::WaterMesh, Codec::Lz4, &bytes, Vec::new(), 3).unwrap(),
             );
+        }
+        if let Some(whole) = self.found_material {
+            let water = sapphire_assets::material::WaterMaterial::default();
+            let swizzles = [Swizzle::IDENTITY; sapphire_assets::material::WaterMaterial::TEXTURE_SLOTS.len()];
+            let material = Material::from_document(&water, &swizzles).expect("a water material");
+            let bytes = material.to_cooked().expect("it cooks").into_vec();
+            let bytes = if whole { &bytes[..] } else { &[0; 64] };
+            let id = Self::lost_material_id(room);
+            assets
+                .push(PackAsset::encode(id, AssetKind::Material, Codec::Lz4, bytes, Vec::new(), 3).unwrap());
         }
         if let Some(count) = self.reflections {
             // Probes 4 m apart along the room's middle, each in a box of its own, black and shut to the sky.
@@ -4976,5 +4988,34 @@ fn a_recooked_pond_changes_the_draw_and_twin_together() {
             assert_eq!(walk.renderer.stats().ice_surfaces.draws, u32::from(frozen));
             assert_eq!(walk.content.water_volumes().len(), usize::from(water));
         }
+    }
+}
+
+/// A recooked pond whose material is broken, or in no pack, keeps the last water; a later pack with that material good,
+/// the zone's own cook unchanged, brings the pond's.
+#[cfg(any(feature = "dev", feature = "tools"))]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_recooked_ponds_material_mended_alone_brings_its_water() {
+    for found_material in [None, Some(false)] {
+        let source = Arc::new(MemoryPackSource::new());
+        let pond = RoomLook { water: true, ..RoomLook::default() };
+        let mut walk =
+            Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&pond), no_limits());
+        walk.trip(0, small_settings());
+        walk.look_from(Vec3::new(8.0, 0.5, 8.0));
+        walk.frame();
+        let recook = |walk: &mut Walk, found_material| {
+            let look = RoomLook { frozen: true, lost_material: true, found_material, ..pond.clone() };
+            source.insert(&room_pack(0), dressed_room(SMALL, 0, 1, &look));
+            walk.content.remount(&room_pack(0)).expect("a new cook");
+            for _ in 0..200 {
+                walk.frame();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            walk.scene.water_twin().bodies()[0].frozen
+        };
+        assert!(!recook(&mut walk, found_material), "the last water stays: {found_material:?}");
+        assert!(recook(&mut walk, Some(true)), "the pond's own water came: {found_material:?}");
     }
 }

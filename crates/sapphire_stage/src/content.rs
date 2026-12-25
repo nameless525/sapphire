@@ -3740,11 +3740,14 @@ impl Content {
                 return;
             }
             let version = self.server.generation(&source.zone);
+            if source.absent.is_some_and(|id| self.server.contains(id)) {
+                source.seen = None;
+            }
             if source.seen != Some(version) {
                 let Some(zone) = self.server.get(&source.zone) else { return };
                 let volumes = WaterSource::volumes(zone);
                 source.seen = Some(version);
-                source.pending = None;
+                (source.pending, source.absent) = (None, None);
                 source.blocked = true;
                 if source.pinned && volumes != source.volumes {
                     tracing::warn!(target: LOG_TARGET, zone = %source.zone.id(), "water physics changed, restart the fight to take the new water");
@@ -3757,10 +3760,14 @@ impl Content {
                 let inventory = PipelineInventory { water: water_pass, ocean, ice, ..Default::default() };
                 match ComingWater::ask(&mut self.server, (&water, sea), twin, LoadPriority::High) {
                     Ok(next) => {
-                        source.pending = Some(WaterChange { next, volumes, inventory, request: None })
+                        source.pending =
+                            Some(WaterChange { next, volumes, inventory, request: None, failed: false })
                     }
                     Err(error) => {
-                        tracing::error!(target: LOG_TARGET, %error, "keeping the previous zone water")
+                        tracing::error!(target: LOG_TARGET, %error, "keeping the previous zone water");
+                        let bodies = water.iter().flat_map(|body| [Some(body.mesh), body.look.material]);
+                        let sea = sea.iter().flat_map(|(sea, _)| [sea.material, sea.coast]);
+                        source.absent = bodies.chain(sea).flatten().find(|&id| !self.server.contains(id));
                     }
                 }
             }
@@ -3776,8 +3783,10 @@ impl Content {
                 }
                 match change.next.follow(&self.server) {
                     Err(error) => {
-                        tracing::error!(target: LOG_TARGET, %error, "keeping the previous zone water");
-                        source.pending = None;
+                        if !std::mem::replace(&mut change.failed, true) {
+                            tracing::error!(target: LOG_TARGET, %error, "keeping the previous zone water");
+                        }
+                        return;
                     }
                     Ok(true) if renderer.is_warm(request) => {
                         let change = source.pending.take().expect("the replacement just finished");
@@ -3790,7 +3799,10 @@ impl Content {
                         source.volumes = change.volumes;
                         self.install_water(change.next);
                     }
-                    _ => return,
+                    Ok(_) => {
+                        change.failed = false;
+                        return;
+                    }
                 }
             }
             if self.water_source.as_ref().is_some_and(|source| source.blocked) {
@@ -10794,6 +10806,8 @@ struct WaterSource {
     seen: Option<u32>,
     volumes: Vec<CookedWaterVolume>,
     pending: Option<WaterChange>,
+    /// The asset no pack held when the replacement was asked for: it's asked for again once one does.
+    absent: Option<AssetId>,
     blocked: bool,
     pinned: bool,
 }
@@ -10803,6 +10817,8 @@ struct WaterChange {
     volumes: Vec<CookedWaterVolume>,
     inventory: PipelineInventory,
     request: Option<WarmUpRequest>,
+    /// Part of it failed, which is logged. It stays held, so the server loads that part again from a later pack.
+    failed: bool,
 }
 
 impl WaterSource {
@@ -10812,6 +10828,7 @@ impl WaterSource {
             seen: Some(server.generation(zone)),
             volumes: Self::volumes(server.get(zone).expect("the installed zone is ready")),
             pending: None,
+            absent: None,
             blocked: false,
             pinned: false,
         }

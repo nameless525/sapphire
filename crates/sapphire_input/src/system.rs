@@ -213,7 +213,8 @@ struct BindingState {
     /// A captured analog source remains physical state, but cannot dispatch until it's at rest: its
     /// value zero once its modifiers have had it, so at or under its dead zone, whatever its threshold.
     captured: bool,
-    /// Whether this binding was actually actuated when focus went away.
+    /// Whether this binding was held as focus went away, by an axis that may be held still: it hasn't
+    /// reported since.
     held_through_loss: bool,
     /// Scratch for rebuilding the active set.
     include: bool,
@@ -938,7 +939,7 @@ impl InputSystem {
     /// `axis` has reported for the first time since everything let go, which it was held through.
     /// Its bindings take that as a binding becoming active takes what's held: edge triggers wait for it
     /// to let go, and a level reads on. One that another pad keeps actuated has no edge to lose. A stick's
-    /// binding, or one two pads drive, goes on waiting while an axis that may be the held one hasn't reported.
+    /// binding, or one two pads drive, goes on waiting while the axes that haven't reported may hold it.
     fn enter_held_axis(&mut self, axis: PadAxis) {
         for &index in &self.active {
             let source = self.map.bindings()[index].source;
@@ -948,8 +949,8 @@ impl InputSystem {
             if !self.bindings[index].memory.actuated() {
                 self.bindings[index].memory = entering(&self.map, &self.devices, index, self.frame, self.dt);
             }
-            let state = &mut self.bindings[index];
-            state.held_through_loss = !state.memory.actuated() && self.devices.awaits_held_axis(source);
+            self.bindings[index].held_through_loss = !self.bindings[index].memory.actuated()
+                && may_be_held(&self.map, &self.devices, index, self.frame, self.dt, true);
         }
     }
 
@@ -1166,6 +1167,13 @@ fn entering(map: &InputMap, devices: &Devices, index: usize, frame: u64, dt: f32
     let raw = devices.value(binding.source, frame);
     let value = modifier::apply_all(map.modifiers(binding), raw, dt);
     Memory::entering(is_actuated(value, binding.threshold, false))
+}
+
+/// Whether a binding is actuated, given whether it `was`, if what hasn't reported since a loss is still held.
+fn may_be_held(map: &InputMap, devices: &Devices, index: usize, frame: u64, dt: f32, was: bool) -> bool {
+    let binding = &map.bindings()[index];
+    let raw = devices.value_if_still_held(binding.source, frame);
+    is_actuated(modifier::apply_all(map.modifiers(binding), raw, dt), binding.threshold, was)
 }
 
 /// Whether a binding reading `value` is actuated, given whether it was: it takes `threshold` to start,

@@ -69,9 +69,9 @@ struct Pad {
     buttons: u64,
     /// SDL's conventions: sticks −1..=1 with +y down, triggers 0..=1.
     axes: [f32; 6],
-    /// Axes away from rest when everything let go that haven't reported since. An axis reports only as
+    /// What each axis read when everything let go, 0 once it has reported since. An axis reports only as
     /// it moves, so nothing else says one is still held.
-    held_through_loss: [bool; 6],
+    held_through_loss: [f32; 6],
     /// Capture tracks physical travel across focus loss, independently of the restored game level.
     capture_down: [bool; 6],
     /// A captured pull, remembered across map and context changes.
@@ -224,14 +224,9 @@ impl Devices {
     /// Whether this report is the first since everything let go from an axis that wasn't at rest then:
     /// it may well be the same hold, not a press. True once per loss.
     pub fn take_held_through_loss(&mut self, pad: usize, axis: PadAxis) -> bool {
-        self.pads.get_mut(pad).is_some_and(|slot| std::mem::take(&mut slot.held_through_loss[axis.index()]))
-    }
-
-    /// Whether an axis `source` reads was away from rest when everything let go and hasn't reported since.
-    pub fn awaits_held_axis(&self, source: SourceId) -> bool {
-        self.pads.iter().filter(|pad| pad.connected).any(|pad| {
-            PadAxis::ALL.iter().any(|&axis| pad.held_through_loss[axis.index()] && source.reads_axis(axis))
-        })
+        self.pads
+            .get_mut(pad)
+            .is_some_and(|slot| std::mem::take(&mut slot.held_through_loss[axis.index()]) != 0.0)
     }
 
     pub fn set_press(&mut self, down: bool) -> bool {
@@ -288,7 +283,9 @@ impl Devices {
         for pad in &mut self.pads {
             pad.buttons = 0;
             for (held, axis) in pad.held_through_loss.iter_mut().zip(pad.axes) {
-                *held |= axis != 0.0;
+                if axis != 0.0 {
+                    *held = axis;
+                }
             }
             pad.axes = [0.0; 6];
         }
@@ -299,10 +296,22 @@ impl Devices {
 
     /// What `source` reads, before modifiers, in the update numbered `frame`.
     pub fn value(&self, source: SourceId, frame: u64) -> Vec2 {
+        self.read(source, frame, |pad, axis| pad.axes[axis.index()])
+    }
+
+    /// [`Self::value`], if every axis that hasn't reported since everything let go is still where it was.
+    pub fn value_if_still_held(&self, source: SourceId, frame: u64) -> Vec2 {
+        self.read(source, frame, |pad, axis| {
+            let held = pad.held_through_loss[axis.index()];
+            if held != 0.0 { held } else { pad.axes[axis.index()] }
+        })
+    }
+
+    fn read(&self, source: SourceId, frame: u64, axis_of: impl Fn(&Pad, PadAxis) -> f32) -> Vec2 {
         let button = |on: bool| if on { Vec2::X } else { Vec2::ZERO };
         let pads = || self.pads.iter().filter(|pad| pad.connected);
         let axis = |pad: &Pad, axis: PadAxis| {
-            let value = pad.axes[axis.index()];
+            let value = axis_of(pad, axis);
             if axis.is_vertical() { -value } else { value }
         };
         let motion = |channel: Channel| {

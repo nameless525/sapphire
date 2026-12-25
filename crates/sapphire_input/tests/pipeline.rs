@@ -1204,6 +1204,16 @@ fn an_idle_axis_coming_back_first_does_not_end_a_hold_through_a_loss() {
     rig.push(131, axis(1, PadAxis::RightTrigger, 0.9));
     let fired = rig.update(140);
     assert!(fired.contains(&ev("flick", Triggered, 130)) && fired.contains(&ev("fire", Triggered, 131)));
+
+    // The axis that held it is back at rest, so the other's first report is a push the other way.
+    rig.push(150, axis(0, PadAxis::LeftY, 0.01));
+    rig.update(155);
+    rig.focus_lost(160);
+    rig.update(170);
+    rig.push(180, axis(0, PadAxis::LeftX, 0.0));
+    rig.update(185);
+    rig.push(190, axis(0, PadAxis::LeftY, 0.9));
+    assert!(rig.update(200).contains(&ev("flick", Triggered, 190)));
 }
 
 /// A rebinding UI's capture is a choice, so a trigger still down from before the loss isn't one.

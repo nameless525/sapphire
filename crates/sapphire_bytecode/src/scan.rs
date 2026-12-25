@@ -192,6 +192,13 @@ impl Findings {
         if self.pow > 0 {
             return Some("`^` by anything but the literals 2, 3 and 0.5 reaches the C library".to_owned());
         }
+        // These bytes hold a literal exponent as a `POWK`, so a `POW` here is by a local that changes. What
+        // it was loaded with says nothing of what it is by then, as when a loop comes round.
+        if !self.pow_literals.is_empty() {
+            return Some(
+                "`^` by a local that changes reaches the C library, whatever it's set to".to_owned(),
+            );
+        }
         if let Some(constant) = self.pow_constants.first() {
             return Some(format!("`^ {constant}` reaches the C library: only 2, 3 and 0.5 are exact"));
         }

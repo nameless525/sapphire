@@ -179,6 +179,8 @@ pub struct TimelinePlayer {
     origin: Origin,
     /// Unrolled camera bearings at the keys, so a seek through a pole agrees with a slow tilt.
     bearings: Vec<Bearing>,
+    /// Whether the way to each key from the one before passes straight over or under the eye.
+    through_pole: Vec<bool>,
     /// Real-time accumulation stays precise even on hour-long timelines.
     elapsed: f64,
     /// Sample in track precision.
@@ -196,14 +198,16 @@ impl TimelinePlayer {
     /// Ready at its first moment. The timeline's tracks were checked when it was read.
     #[must_use]
     pub fn new(timeline: Arc<Timeline>, origin: Origin) -> Self {
-        let mut bearings = Vec::new();
+        let (mut bearings, mut through_pole) = (Vec::new(), Vec::new());
         if let Some(camera) = &timeline.presentation.camera {
             let mut bearing = Bearing::default();
             for key in &camera.keys {
                 if key.ease == Ease::Cut {
                     bearing = Bearing::default();
                 }
-                bearing = bearing.follow(Vec3::from(key.look_at) - Vec3::from(key.eye));
+                let next = bearing.follow(Vec3::from(key.look_at) - Vec3::from(key.eye));
+                through_pole.push(next.inverted != bearing.inverted);
+                bearing = next;
                 bearings.push(bearing);
             }
             // An opening vertical shot borrows its first defined side, up to the first cut.
@@ -215,6 +219,7 @@ impl TimelinePlayer {
         }
         Self {
             bearings,
+            through_pole,
             timeline,
             origin,
             elapsed: 0.0,
@@ -334,7 +339,13 @@ impl TimelinePlayer {
         let cut = camera.keys[from..to].iter().any(|key| key.ease == Ease::Cut);
         let (before, after, share) = between(&camera.keys, self.playhead, |key| key.at, |key| key.ease);
         let focus = ShotFocus::between(before, after, share, &self.origin);
-        let bearing = self.bearings[to.saturating_sub(1)].follow(forward);
+        let bearing = self.bearings[to.saturating_sub(1)];
+        // The keys say which way the view goes, not each sample: rounding turns a bearing this near the pole.
+        let bearing = if self.through_pole.get(to) == Some(&true) {
+            bearing.held(forward)
+        } else {
+            bearing.follow(forward)
+        };
         let rotation = (Quat::from_rotation_y(self.origin.yaw) * bearing.rotation(forward, roll)).normalize();
         Some(Shot { eye, rotation, fov_y: fov.to_radians(), cut, focus })
     }
@@ -547,10 +558,16 @@ impl Bearing {
         let Some(side) = Vec3::Y.cross(forward).try_normalize() else { return self };
         // Interpolated eye and aim give a straight segment in the horizontal plane.
         // Opposite bearings pass through the pole. Keep the same side across it.
-        let crossed = self.side.is_some_and(|previous| {
-            previous.dot(side) < 0.0 && previous.cross(side).length_squared() < 1e-12
-        });
+        // Opposite is within a thousandth of a radian: positions far from the origin round.
+        let crossed = self
+            .side
+            .is_some_and(|previous| previous.dot(side) < 0.0 && previous.cross(side).length_squared() < 1e-6);
         Self { side: Some(side), inverted: self.inverted ^ crossed }
+    }
+
+    /// The same side on the way through the pole, square to `forward`.
+    fn held(self, forward: Vec3) -> Self {
+        Self { side: self.side.map(|side| (side - forward * side.dot(forward)).normalize()), ..self }
     }
 
     fn rotation(self, forward: Vec3, roll: f32) -> Quat {
@@ -719,6 +736,31 @@ mod tests {
                     player.advance(1.0 / 32.0, None);
                     let now = player.shot().unwrap().rotation;
                     assert!(now.dot(previous).abs() > 0.999, "tick {tick}, roll {roll}");
+                    previous = now;
+                }
+            }
+        }
+    }
+
+    /// Interpolated positions round, so the view's horizontal bearing is never quite opposite past the pole.
+    #[test]
+    fn a_diagonal_tilt_away_from_the_origin_keeps_its_side_through_vertical() {
+        for eye in [[1.3, 2.1, 3.7], [41.3, 2.1, -63.7]] {
+            for height in [2.0, -2.0] {
+                let mut film = timeline(CUTSCENE);
+                let camera = Arc::make_mut(&mut film).presentation.camera.as_mut().unwrap();
+                for (key, lean) in camera.keys.iter_mut().zip([1.0, -1.0, -1.5]) {
+                    key.eye = eye;
+                    key.look_at = [eye[0] + 0.06 * lean, eye[1] + height, eye[2] + 0.08 * lean];
+                    key.roll_degrees = 0.0;
+                    key.ease = Ease::Linear;
+                }
+                let mut player = TimelinePlayer::new(film, Origin::default());
+                let mut previous = player.shot().unwrap().rotation;
+                for tick in 1..=300 {
+                    player.advance(0.01, None);
+                    let now = player.shot().unwrap().rotation;
+                    assert!(now.dot(previous).abs() > 0.999, "eye {eye:?}, height {height}, tick {tick}");
                     previous = now;
                 }
             }

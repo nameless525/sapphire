@@ -240,7 +240,6 @@ impl Underarm {
         pose.weights_mut()[self.target] = 0.0;
     }
 
-    /// Lets the relief go, as a cut does: nothing held until it solves again.
     /// Keep only the last solved weight. The incoming fit owns its trees and scratch.
     pub(super) fn continue_from(&mut self, old: Option<&Self>) {
         self.weight = old
@@ -261,6 +260,7 @@ impl Underarm {
             .map_or(0.0, |old| old.weight);
     }
 
+    /// Lets the relief go, as a cut does: nothing held until it solves again.
     pub(super) fn reset(&mut self) {
         self.weight = 0.0;
     }

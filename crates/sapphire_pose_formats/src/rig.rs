@@ -1,7 +1,7 @@
 //! Character rigs (`.srig`, M1 A6): what a character source says about its skeleton and face
 //! beyond the mesh, kept for animation (`sapphire_anim`) to read. Its constraints run after every
-//! pose since M2 N2, and its springs simulate beside it since M2 N5; nothing applies its expressions
-//! and look-at yet.
+//! pose since M2 N2, its springs simulate beside it since M2 N5, its look-at aims the eyes, and its
+//! expressions drive the face's morphs, material colors and UV transforms.
 //!
 //! A [`CharacterRig`] holds, in VRM 1.0's model (the pipeline migrates VRM 0.x into it):
 //!

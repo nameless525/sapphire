@@ -1237,17 +1237,18 @@ impl DocumentSet {
                 continue;
             }
             let read = fs::read(&file.path);
-            // What's there is another document's once a rename gave it this one's name.
-            let taken = read.is_ok() && name_taken(&file.path, *id);
+            // What's there may be another file, given this one's name once this one was renamed.
+            let lost = read.is_ok() && name_lost(&file.path, *id);
             let on_disk = match read {
-                Ok(on_disk) if !taken => on_disk,
+                Ok(on_disk) if !lost => on_disk,
                 Err(error) if error.kind() != io::ErrorKind::NotFound => continue,
                 read => {
                     // Once when it goes, since it's most likely a rename just now. After that, the
                     // timer's looks will find it, and a file that stays gone costs no walk a second. Nor does one
-                    // whose name was taken and whose ID is nowhere: only a look that still has it there is old.
-                    let old = if taken {
-                        self.sidecars.source_of(*id).is_some_and(|at| name_taken(&at, *id))
+                    // whose sidecar isn't its own and whose ID is nowhere: only a look that still has it there is
+                    // old.
+                    let old = if lost {
+                        self.sidecars.source_of(*id).is_some_and(|at| name_lost(&at, *id))
                     } else {
                         !file.gone
                     };
@@ -1258,7 +1259,7 @@ impl DocumentSet {
                             install(&mut self.sidecars, &mut self.look_changes, sidecars);
                         }
                     }
-                    match (self.sidecars.source_of(*id).filter(|at| !name_taken(at, *id)), read) {
+                    match (self.sidecars.source_of(*id).filter(|at| !name_lost(at, *id)), read) {
                         (Some(now), _) => {
                             let from = std::mem::replace(&mut file.path, now.clone());
                             noticed.push(Noticed::Moved { id: *id, from, to: now });
@@ -1270,7 +1271,7 @@ impl DocumentSet {
                                 Err(_) => continue,
                             }
                         }
-                        // Its sidecar was given another ID where it is: a save says so.
+                        // It's where it was: a save puts back a sidecar that's gone, and refuses another's.
                         (None, Ok(on_disk)) => on_disk,
                         (None, Err(_)) => {
                             if !file.gone {
@@ -1303,7 +1304,7 @@ impl DocumentSet {
     /// Writes its bytes if it holds edits, in one step, so a watcher or a crash never sees half a file. A file
     /// with nothing to save isn't touched. One changed on disk since it was read is refused, whatever it
     /// changed to, and one that can't be read is too, since there's no telling what would be lost. One that's
-    /// gone, or whose name another was given, is looked for by its ID, and if a gone one isn't anywhere it's
+    /// gone, or whose sidecar isn't beside it, is looked for by its ID, and if a gone one isn't anywhere it's
     /// written again, edits or none, since nothing would be lost and this is the only copy. A document that's a
     /// link stays one: the file it leads to is what's replaced. A sidecar that's gone comes back with the ID it
     /// held, since the next cook would otherwise make a new one. A binary document whose bytes its layout no
@@ -1363,10 +1364,10 @@ impl DocumentSet {
         Ok(())
     }
 
-    /// Finds a file that's gone, or whose name another document's was given, by its ID.
+    /// Finds a file that's gone, or whose sidecar isn't beside it, by its ID.
     fn relocate(&mut self, id: AssetId) {
         let Some(file) = self.files.get_mut(&id) else { return };
-        if fs::symlink_metadata(&file.path).is_ok() && !name_taken(&file.path, id) {
+        if fs::symlink_metadata(&file.path).is_ok() && !name_lost(&file.path, id) {
             return;
         }
         self.scans += 1;
@@ -1811,9 +1812,14 @@ fn where_written(path: &Path) -> PathBuf {
     target
 }
 
-/// Whether the sidecar beside `path` holds another ID than `id`. One that's missing or doesn't read says nothing.
-fn name_taken(path: &Path, id: AssetId) -> bool {
-    identity::read_id(&identity::sidecar_path(path)).is_ok_and(|held| held != id)
+/// Whether the sidecar beside `path` is gone or holds another ID than `id`, as it does once the document was renamed
+/// and another file given its name. One that doesn't read says nothing.
+fn name_lost(path: &Path, id: AssetId) -> bool {
+    match identity::read_id(&identity::sidecar_path(path)) {
+        Ok(held) => held != id,
+        Err(IdentityError::Io { source, .. }) => source.kind() == io::ErrorKind::NotFound,
+        Err(_) => false,
+    }
 }
 
 /// The file's bytes, if they're still what a journal's entry's edits began on.

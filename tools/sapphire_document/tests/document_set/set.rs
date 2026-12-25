@@ -197,6 +197,37 @@ fn a_clean_document_never_takes_the_text_of_one_given_its_name() {
     assert_eq!((set.path(id), set.any(id).expect("open").text()), (Some(b.as_path()), text.as_str()));
 }
 
+/// A new file at the name a renamed document had, with no sidecar yet, isn't that document, though it says the
+/// same: a save goes where the document went, and gives the new file neither its text nor its ID.
+#[test]
+fn a_new_file_at_a_renamed_documents_name_is_left_alone() {
+    let text = read(PLAYER);
+    for new in [text.clone(), format!("// Another.\n{text}")] {
+        for (edited, looked) in [(true, true), (true, false), (false, true)] {
+            let dir = TestDir::new("name_reused");
+            let (a, b) = (dir.write("a.moves.ron", &text), dir.0.join("b.moves.ron"));
+            let mut set = dir.set();
+            let id = open_moves(&mut set, &a).expect("opens");
+            if edited {
+                edit(&mut set, id);
+            }
+            let held = set.any(id).expect("open").text().to_owned();
+            fs::rename(&a, &b).expect("moved");
+            fs::rename(sidecar_path(&a), sidecar_path(&b)).expect("moved");
+            fs::write(&a, &new).expect("another file");
+            if looked {
+                assert_eq!(set.refresh(), [Noticed::Moved { id, from: a.clone(), to: b.clone() }]);
+            }
+            set.save(id).expect("saves where it is now");
+            assert_eq!(set.path(id), Some(b.as_path()));
+            assert_eq!(set.any(id).expect("open").text(), held);
+            assert_eq!(fs::read_to_string(&b).expect("reads"), held);
+            assert_eq!(fs::read_to_string(&a).expect("reads"), new);
+            assert!(!sidecar_path(&a).exists(), "the ID stays with the document");
+        }
+    }
+}
+
 #[test]
 fn a_file_moved_without_its_sidecar_stops_and_says_so() {
     let dir = TestDir::new("without_sidecar");

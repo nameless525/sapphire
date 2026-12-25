@@ -184,7 +184,7 @@ def mesh_object(name):
     return obj
 
 
-def prepare(session, objects):
+def prepare(session):
     """Cycles on the CPU, armatures at rest, nothing selected."""
     scene = bpy.context.scene
     session.set(scene.render, "engine", "CYCLES")
@@ -192,16 +192,9 @@ def prepare(session, objects):
     # Either would change the emission the coverage and the IDs are read from, down to black.
     session.set(scene.cycles, "film_exposure", 1.0)
     session.set(bpy.context.view_layer, "material_override", None)
-    for obj in objects:
-        # A mesh parented to a bone, or to anything a rig moves, follows the pose with no modifier.
-        posed = [modifier.object for modifier in obj.modifiers if modifier.type == "ARMATURE"]
-        posed.append(obj.parent)
-        while posed:
-            owner = posed.pop()
-            if owner is not None:
-                if owner.type == "ARMATURE":
-                    session.set(owner.data, "pose_position", "REST")
-                posed.append(owner.parent)
+    # All of them: a mesh can follow a rig by a modifier, a parent anywhere above it or a constraint.
+    for armature in bpy.data.armatures:
+        session.set(armature, "pose_position", "REST")
     view_layer = bpy.context.view_layer
     for obj in view_layer.objects:
         if obj.select_get():
@@ -291,6 +284,21 @@ def coverage(session, obj, args):
     return texels[:, 0] > 0.5
 
 
+def world_matrix(obj):
+    """`obj`'s matrix now, at rest. Blender leaves a hidden or excluded object's own as it last was shown, so
+    it is read from a visible copy, as the bake reads the normals."""
+    scene = bpy.context.scene
+    copy = obj.copy()
+    try:
+        copy.hide_viewport = False
+        scene.collection.objects.link(copy)
+        copy.hide_set(False)
+        bpy.context.view_layer.update()
+        return copy.matrix_world.copy()
+    finally:
+        bpy.data.objects.remove(copy)
+
+
 def world_normals(session, obj, args):
     """Unit shading normals per texel, in world space."""
     texels = bake(
@@ -309,7 +317,7 @@ def world_normals(session, obj, args):
     # The bake stores the world normal taken into object space as a direction (by the
     # inverse of the object's linear part), so the object's linear part takes it back; under
     # non-uniform scale that differs from the inverse transpose normals usually need.
-    to_world = np.array(obj.matrix_world.to_3x3(), dtype=np.float64)
+    to_world = np.array(world_matrix(obj).to_3x3(), dtype=np.float64)
     world = local @ to_world.T
     length = np.linalg.norm(world, axis=1, keepdims=True)
     return world / np.maximum(length, 1e-12)
@@ -571,8 +579,8 @@ def run(args):
     except ValueError as error:
         raise BakeError(str(error)) from None
     outputs = planned_outputs(args)
-    objects = [mesh_object(name) for name in ([args.face] if args.face else []) + args.body]
     if args.face:
+        mesh_object(args.face)
         forward, sides = directions(args)
     named = named_ids(args.material_ids)
     bodies = {name: material_ids(mesh_object(name), named) for name in args.body}
@@ -590,7 +598,7 @@ def run(args):
         staged = argparse.Namespace(**vars(args))
         staged.out = folder
         with mesh_data.EditSelection(bpy.context), export.hull_previews_off(), Session() as session:
-            prepare(session, objects)
+            prepare(session)
             if args.face:
                 bake_face(session, staged, forward, sides)
             for name, ids in bodies.items():

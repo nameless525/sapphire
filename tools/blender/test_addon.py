@@ -492,18 +492,44 @@ class BakeTest(AddonTest):
         self.assertNotEqual(outputs[0], outputs[1])
         self.assertEqual(outputs[0], outputs[2])
 
-    def test_a_mesh_parented_to_a_bone_bakes_at_rest(self):
+    def rig(self):
+        """A rig of one bone, Head, and the function that turns it."""
         rig = bpy.data.objects.new("Rig", bpy.data.armatures.new("Rig"))
         bpy.context.scene.collection.objects.link(rig)
         bpy.context.view_layer.objects.active = rig
         bpy.ops.object.mode_set(mode="EDIT")
         rig.data.edit_bones.new("Head").tail = (0.0, 0.0, 1.0)
         bpy.ops.object.mode_set(mode="OBJECT")
+
+        def turn():
+            rig.pose.bones["Head"].rotation_mode = "XYZ"
+            rig.pose.bones["Head"].rotation_euler.y = 1.5
+            bpy.context.view_layer.update()
+
+        return rig, turn
+
+    def test_a_mesh_parented_to_a_bone_bakes_at_rest(self):
+        rig, turn = self.rig()
         self.obj.parent, self.obj.parent_type, self.obj.parent_bone = rig, "BONE", "Head"
         self.face()
         rest = self.files()
-        rig.pose.bones["Head"].rotation_mode = "XYZ"
-        rig.pose.bones["Head"].rotation_euler.y = 1.5
+        turn()
+        self.face("--overwrite")
+        self.assertEqual(self.files(), rest)
+        # Blender stops updating a hidden object, so its own matrix stays the posed one.
+        turn()
+        self.obj.hide_viewport = True
+        self.face("--overwrite")
+        self.assertEqual(self.files(), rest)
+        self.assertEqual(rig.data.pose_position, "POSE")
+
+    def test_a_mesh_constrained_to_a_bone_bakes_at_rest(self):
+        rig, turn = self.rig()
+        follow = self.obj.constraints.new("COPY_ROTATION")
+        follow.target, follow.subtarget = rig, "Head"
+        self.face()
+        rest = self.files()
+        turn()
         self.face("--overwrite")
         self.assertEqual(self.files(), rest)
         self.assertEqual(rig.data.pose_position, "POSE")

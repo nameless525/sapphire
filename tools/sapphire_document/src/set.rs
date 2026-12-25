@@ -1319,7 +1319,7 @@ impl DocumentSet {
         file.document.end_gesture();
         let path = file.path.clone();
         let io_error = |source| SetError::Io { path: path.clone(), source };
-        let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let target = where_written(&path);
         let gone = fs::metadata(&path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
         let write = gone || file.document.is_dirty();
         if write {
@@ -1795,6 +1795,20 @@ fn settle(id: AssetId, file: &mut OpenFile, on_disk: Vec<u8>, noticed: Option<&m
             Err(on_disk) => file.conflict = Some(on_disk),
         }
     }
+}
+
+/// The file a write of `path` is to replace: where it leads if it's a link, whether or not that's there.
+fn where_written(path: &Path) -> PathBuf {
+    if let Ok(target) = fs::canonicalize(path) {
+        return target;
+    }
+    let mut target = path.to_owned();
+    // More links than any system follows, so a loop of them ends.
+    for _ in 0..64 {
+        let Ok(to) = fs::read_link(&target) else { break };
+        target = target.parent().map_or_else(|| to.clone(), |folder| folder.join(&to));
+    }
+    target
 }
 
 /// Whether the sidecar beside `path` holds another ID than `id`. One that's missing or doesn't read says nothing.

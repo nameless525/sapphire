@@ -28,6 +28,7 @@ use sapphire_document::Kind;
 use sapphire_document::identity::Sidecars;
 
 use super::{Editor, Notice};
+use crate::commands::tidy;
 
 /// A document `New` made this session.
 #[derive(Debug)]
@@ -225,20 +226,4 @@ fn remove_empty_folders<'a>(folders: impl IntoIterator<Item = &'a PathBuf>) {
     for folder in folders {
         let _ = fs::remove_dir(folder);
     }
-}
-
-/// `path` with each `.` dropped and each `..` taking off the name before it, as a script's paths from its own
-/// folder have them (`../../../content/…`): the document set knows a file by one path.
-fn tidy(path: &Path) -> PathBuf {
-    let mut tidied = PathBuf::new();
-    for part in path.components() {
-        match part {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir if tidied.file_name().is_some() => {
-                tidied.pop();
-            }
-            other => tidied.push(other),
-        }
-    }
-    tidied
 }

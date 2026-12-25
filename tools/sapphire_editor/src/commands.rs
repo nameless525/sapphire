@@ -1073,7 +1073,7 @@ impl Script {
     /// runs.
     #[must_use]
     pub fn relative_to(&self, path: &Path) -> Self {
-        let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        let absolute = |path: &Path| tidy(&std::path::absolute(path).unwrap_or_else(|_| path.to_owned()));
         let folder =
             absolute(path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new(".")));
         let commands = self
@@ -1089,6 +1089,22 @@ impl Script {
             .collect();
         Self { version: self.version, commands }
     }
+}
+
+/// `path` with each `.` dropped and each `..` taking off the name before it, as a script's paths from its own
+/// folder have them (`../../../content/…`): the document set knows a file by one path.
+pub(crate) fn tidy(path: &Path) -> PathBuf {
+    let mut tidied = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if tidied.file_name().is_some() => {
+                tidied.pop();
+            }
+            other => tidied.push(other),
+        }
+    }
+    tidied
 }
 
 /// `path` from `folder`, both absolute, or `path` as it is if they share no root.
@@ -1226,5 +1242,17 @@ mod tests {
         let relative = Script::new(vec![Command::Open("relative.moves.ron".into())]);
         let written = relative.relative_to(&Path::new("target").join("session.commands.ron"));
         assert_eq!(written.commands, [Command::Open(Path::new("..").join("relative.moves.ron"))]);
+    }
+
+    /// `--record ../out/s.commands.ron` writes beside the working folder, and its paths climb from there.
+    #[test]
+    fn a_recording_beside_the_working_folder_names_its_documents_from_there() {
+        let repo = std::env::temp_dir().join("work").join("repo");
+        let script = Script::new(vec![Command::Open(repo.join("content").join("a.zone.ron"))]);
+        let written = script.relative_to(&repo.join("..").join("out").join("session.commands.ron"));
+        assert_eq!(
+            written.commands,
+            [Command::Open(Path::new("..").join("repo").join("content").join("a.zone.ron"))]
+        );
     }
 }

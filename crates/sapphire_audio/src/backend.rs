@@ -338,7 +338,8 @@ pub trait AudioBackend {
 
     /// Fades the stem at `stem` of the segment playing (the last [`Self::load_music`]'s, or the last
     /// [`Self::enter_segment`]'s) to `gain_db` over `fade`, beginning on the music clock's beat `beat`, or as soon as
-    /// the command lands if that's past: beat 0 is at once once the clock runs. A fade not yet begun is replaced.
+    /// the command lands if that's past: beat 0 is at once once the clock runs. A fade not yet begun is replaced; one
+    /// under way goes on until this one begins, which starts from wherever that got to.
     fn fade_stem(&mut self, stem: usize, gain_db: f32, beat: u64, fade: Duration);
 
     /// Fades the music out over `fade`, and stops its clock.

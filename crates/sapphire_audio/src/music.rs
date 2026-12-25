@@ -4,7 +4,8 @@
 //! Every stem of the segment playing loops from the same first frame, the silent ones at [`SILENCE_DB`], so they
 //! stay in time with one another; a phase is a segment and the set of its stems that's up. A change of phase within
 //! the segment fades the stems that differ on its next bar line of the music's clock, as the mixer counts it, so the
-//! frame that asks only has to ask a little ahead: [`LEAD_SECONDS`].
+//! frame that asks only has to ask a little ahead: [`LEAD_SECONDS`]. Nothing changes before the line: a stem still
+//! fading from the last change goes on, and the new fade starts from wherever that got to.
 //!
 //! **Transitions** (M6 U9). A change to a phase of another segment readies that segment's stems on the frame it's
 //! asked ([`AudioBackend::ready_segment`]), each a voice not yet played, its stream opened if it streams; once every
@@ -254,7 +255,8 @@ struct Playing {
     /// The intensity its stems' levels were last sent at, and those levels, in decibels.
     intensity: f32,
     levels: [f32; MAX_STEMS],
-    /// Each stem's fade under way, on the bar of a phase change.
+    /// Each stem's last fade asked, on the bar of a phase change: while it waits for its line, one before it may
+    /// still be under way in the mixer.
     fades: [Option<Fade>; MAX_STEMS],
     moving: Option<Move>,
     /// The beat of its clock the last score's stems are surely silent by, which they fade out over in real time

@@ -197,6 +197,9 @@ pub enum PadAxis {
 }
 
 impl PadAxis {
+    pub(crate) const ALL: [Self; 6] =
+        [Self::LeftX, Self::LeftY, Self::RightX, Self::RightY, Self::LeftTrigger, Self::RightTrigger];
+
     pub fn from_platform(axis: GamepadAxis) -> Self {
         match axis {
             GamepadAxis::LeftX => Self::LeftX,

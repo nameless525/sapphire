@@ -934,17 +934,19 @@ impl InputSystem {
 
     /// `axis` has reported for the first time since everything let go, which it was held through.
     /// Its bindings take that as a binding becoming active takes what's held: edge triggers wait for it
-    /// to let go, and a level reads on. One that another pad keeps actuated has no edge to lose.
+    /// to let go, and a level reads on. One that another pad keeps actuated has no edge to lose. A stick's
+    /// binding, or one two pads drive, goes on waiting while an axis that may be the held one hasn't reported.
     fn enter_held_axis(&mut self, axis: PadAxis) {
         for &index in &self.active {
-            let binding = &self.map.bindings()[index];
-            let reads = binding.source.reads_axis(axis);
-            if reads
-                && std::mem::take(&mut self.bindings[index].held_through_loss)
-                && !self.bindings[index].memory.actuated()
-            {
+            let source = self.map.bindings()[index].source;
+            if !source.reads_axis(axis) || !self.bindings[index].held_through_loss {
+                continue;
+            }
+            if !self.bindings[index].memory.actuated() {
                 self.bindings[index].memory = entering(&self.map, &self.devices, index, self.frame, self.dt);
             }
+            let state = &mut self.bindings[index];
+            state.held_through_loss = !state.memory.actuated() && self.devices.awaits_held_axis(source);
         }
     }
 

@@ -227,6 +227,13 @@ impl Devices {
         self.pads.get_mut(pad).is_some_and(|slot| std::mem::take(&mut slot.held_through_loss[axis.index()]))
     }
 
+    /// Whether an axis `source` reads was away from rest when everything let go and hasn't reported since.
+    pub fn awaits_held_axis(&self, source: SourceId) -> bool {
+        self.pads.iter().filter(|pad| pad.connected).any(|pad| {
+            PadAxis::ALL.iter().any(|&axis| pad.held_through_loss[axis.index()] && source.reads_axis(axis))
+        })
+    }
+
     pub fn set_press(&mut self, down: bool) -> bool {
         std::mem::replace(&mut self.press, down) != down
     }

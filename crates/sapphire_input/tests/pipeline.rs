@@ -1156,6 +1156,56 @@ fn an_axis_held_through_a_loss_comes_back_as_held_not_pressed() {
     assert!(rig.update(350).contains(&ev("fire", Triggered, 340)));
 }
 
+/// A stick reads two axes and a trigger any pad's, and each axis comes back with its own report. One that
+/// was barely off rest coming back first doesn't say the held one let go.
+#[test]
+fn an_idle_axis_coming_back_first_does_not_end_a_hold_through_a_loss() {
+    let map = map(
+        r#"(name: "flick", kind: Button), (name: "fire", kind: Button)"#,
+        r#"(name: "main", bindings: [
+            (action: "flick", source: PadStick(Left), trigger: Pressed),
+            (action: "fire", source: PadAxis(RightTrigger), trigger: DownFromPress),
+        ])"#,
+    );
+    let axis = |pad, axis, value| RawInput::PadAxis { pad, axis, value };
+    let mut rig = Rig::new(map, &["main"]);
+    rig.push(1, RawInput::GamepadAdded { pad: 0, kind: GamepadType::XboxOne });
+    rig.push(1, RawInput::GamepadAdded { pad: 1, kind: GamepadType::XboxOne });
+    rig.push(2, axis(0, PadAxis::LeftY, 0.01));
+    rig.push(3, axis(0, PadAxis::LeftX, 0.9));
+    rig.push(4, axis(0, PadAxis::RightTrigger, 0.01));
+    rig.push(5, axis(1, PadAxis::RightTrigger, 0.9));
+    let fired = rig.update(10);
+    assert!(fired.contains(&ev("flick", Triggered, 3)) && fired.contains(&ev("fire", Triggered, 5)));
+
+    rig.focus_lost(20);
+    rig.update(30);
+    rig.push(40, axis(0, PadAxis::LeftY, 0.02));
+    rig.push(41, axis(0, PadAxis::LeftX, 0.89));
+    rig.push(42, axis(0, PadAxis::RightTrigger, 0.02));
+    rig.push(43, axis(1, PadAxis::RightTrigger, 0.89));
+    assert_eq!(rig.update(50), [], "the same holds");
+
+    // Let go, the next presses count.
+    rig.push(60, axis(0, PadAxis::LeftX, 0.0));
+    rig.push(61, axis(1, PadAxis::RightTrigger, 0.0));
+    assert_eq!(rig.update(70), []);
+    rig.push(80, axis(0, PadAxis::LeftX, 0.9));
+    rig.push(81, axis(1, PadAxis::RightTrigger, 0.9));
+    let fired = rig.update(90);
+    assert!(fired.contains(&ev("flick", Triggered, 80)) && fired.contains(&ev("fire", Triggered, 81)));
+
+    // Released while focus was away, as the first reports say.
+    rig.focus_lost(100);
+    rig.update(110);
+    rig.push(120, axis(0, PadAxis::LeftX, 0.0));
+    rig.push(121, axis(1, PadAxis::RightTrigger, 0.0));
+    rig.push(130, axis(0, PadAxis::LeftX, 0.9));
+    rig.push(131, axis(1, PadAxis::RightTrigger, 0.9));
+    let fired = rig.update(140);
+    assert!(fired.contains(&ev("flick", Triggered, 130)) && fired.contains(&ev("fire", Triggered, 131)));
+}
+
 /// A rebinding UI's capture is a choice, so a trigger still down from before the loss isn't one.
 #[test]
 fn an_axis_held_through_a_loss_is_not_captured() {

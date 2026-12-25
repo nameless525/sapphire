@@ -422,10 +422,9 @@ fn what_the_densest_cells_grass_costs() {
     );
 }
 
-#[test]
-fn grass_uses_the_initiating_zones_terrain_and_history() {
+/// The grove, its zone, and another zone sharing its foliage on ground of its own, one tile of it.
+fn two_zones(dir: &TestDir) -> (Grove, PathBuf, PathBuf) {
     use sapphire_document::identity::{sidecar_path, sidecar_text};
-    let dir = TestDir::new("shared");
     let grove = Grove::on_terrain(&dir.0);
     let write = |name: &str, id: AssetId, bytes: &[u8]| {
         let path = grove.foliage.with_file_name(name);
@@ -456,8 +455,17 @@ fn grass_uses_the_initiating_zones_terrain_and_history() {
         .as_bytes(),
     );
     let cell = CellCoord { x: -1, z: -1 };
+    write("other.-1.-1.tile", tile, &grove.tile(cell).to_bytes());
+    (grove, zone, other)
+}
+
+#[test]
+fn grass_uses_the_initiating_zones_terrain_and_history() {
+    let dir = TestDir::new("shared");
+    let (grove, zone, other) = two_zones(&dir);
+    let cell = CellCoord { x: -1, z: -1 };
     let original = grove.tile(cell).to_bytes();
-    let other_tile = write("other.-1.-1.tile", tile, &original);
+    let other_tile = zone.with_file_name("other.-1.-1.tile");
     let mut editor = on_the_grove(&grove);
     let clear = r#"FoliageStroke(kind:"clump", from:(-20.0,-20.0), to:(-20.0,-20.0), radius:4.0, density:0)"#;
     assert!(refused(&mut editor, clear).contains("different ground"));
@@ -477,6 +485,26 @@ fn grass_uses_the_initiating_zones_terrain_and_history() {
         assert!(grove.tile(cell).to_bytes() == changed[&cell]);
         assert!(fs::read(&other_tile).expect("other ground") == original);
         run(&mut editor, &dir, "Undo, SaveAll");
+    }
+}
+
+/// Either zone may be the first open one that names the foliage, and the grass be stroked on the other's ground.
+#[test]
+fn closing_foliage_names_the_grass_stroked_on_any_zones_ground() {
+    let dir = TestDir::new("shared_close");
+    let (grove, zone, other) = two_zones(&dir);
+    let mut editor = on_the_grove(&grove);
+    editor.run(Command::Open(other.clone())).expect("other zone");
+    for (zone, tile) in [(zone, "hills.-1.-1.tile"), (other, "other.-1.-1.tile")] {
+        editor.run(Command::Open(zone)).expect("the zone");
+        let clear =
+            r#"FoliageStroke(kind:"clump", from:(-20.0,-20.0), to:(-20.0,-20.0), radius:4.0, density:0)"#;
+        run(&mut editor, &dir, clear);
+        editor.run(Command::Open(grove.foliage.clone())).expect("the foliage");
+        editor.request_close();
+        let note = editor.closing_note().unwrap_or_else(|| panic!("closed with {tile} unsaved"));
+        assert!(note.contains(tile), "{note}");
+        run(&mut editor, &dir, "CancelClose, SaveAll");
     }
 }
 

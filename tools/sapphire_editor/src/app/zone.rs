@@ -803,7 +803,7 @@ impl Editor {
     }
 
     /// The foliage document zone `zone` names, if it's open (M6 T13b).
-    fn open_foliage_of(&self, zone: AssetId) -> Option<AssetId> {
+    pub(super) fn open_foliage_of(&self, zone: AssetId) -> Option<AssetId> {
         let document = self.documents.get::<ZoneDocument>(zone)?;
         let foliage = document.value().or_else(|| document.last_good())?.foliage?;
         self.documents.get::<sapphire_zone::FoliageDocument>(foliage).map(|_| foliage)

@@ -32,7 +32,7 @@
 //! W16's and G2b's impostors as previews beside the plan, and T13b's brush for a stroke (and a wall stroke) drawn on
 //! the viewport.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use egui::{Color32, RichText, Sense, Ui, vec2};
@@ -458,13 +458,18 @@ impl Editor {
         self.open_named(terrain, Kind::Terrain)
     }
 
-    /// The tiles with unsaved edits of the open terrain beside foliage document `id`, which strokes of its grass write:
-    /// none for any other document.
+    /// The tiles with unsaved edits of the open terrains beside foliage document `id`, which strokes of its grass write:
+    /// each open zone that names it can have a terrain of its own. None for any other document.
     pub(super) fn strokes_beside(&self, id: AssetId) -> Vec<AssetId> {
-        let terrain = (self.documents.get::<FoliageDocument>(id))
-            .and_then(|_| self.open_terrain_of(self.zone_naming(id)?));
-        let tiles = terrain.map(|terrain| self.owned_tiles(terrain)).unwrap_or_default();
-        tiles.into_iter().filter(|tile| self.documents.is_dirty(*tile)).collect()
+        if self.documents.get::<FoliageDocument>(id).is_none() {
+            return Vec::new();
+        }
+        let terrains: BTreeSet<AssetId> = (self.documents.ids())
+            .filter(|zone| self.open_foliage_of(*zone) == Some(id))
+            .filter_map(|zone| self.open_terrain_of(zone))
+            .collect();
+        let tiles = terrains.into_iter().flat_map(|terrain| self.owned_tiles(terrain));
+        tiles.filter(|tile| self.documents.is_dirty(*tile)).collect()
     }
 
     /// A wall stroke (M6 G10): `brush` cast against the zone's colliders and terrain, its vines written as stroke

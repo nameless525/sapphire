@@ -40,6 +40,8 @@ enum Since {
     Window(f32),
 }
 const LOOKAHEAD_TICKS: f32 = 2.0;
+/// A solve this long after the last says nothing of the motion now, so it forecasts none.
+const FORECAST_TICKS: f32 = 4.0;
 /// A solve's parts, in the order a frame takes them ([`Clearance::parts`]): the garment posed, its
 /// envelope's three axes, the forecast envelope's three, then each strand, the residual and the face's
 /// locks.
@@ -1686,7 +1688,10 @@ impl Clearance {
                 self.probes.clear();
                 self.probes.extend_from_slice(&built.probes);
                 self.ahead_probes.clear();
-                if forecast > 0.0 {
+                // The garment's forecast is over its own ticks. A strand held longer, as past the far band, has
+                // no motion of its own to forecast from, as the garment hasn't once it's held as long.
+                let held = matches!(since, Since::Ticks(dt) if dt >= FORECAST_TICKS);
+                if forecast > 0.0 && !held {
                     self.ahead_probes.extend(self.probes.iter().zip(&strand.previous_probes).map(
                         |(now, before)| Probe {
                             fixed: predict(now.fixed, before.fixed),
@@ -1928,8 +1933,8 @@ impl Clearance {
             underarm.clear(pose);
         }
         let forecast = elapsed
-            .filter(|&dt| self.has_history && dt > 0.0 && dt < 4.0)
-            .map_or(0.0, |dt| LOOKAHEAD_TICKS / dt.max(0.125) * ((4.0 - dt) * 0.5).min(1.0));
+            .filter(|&dt| self.has_history && dt > 0.0 && dt < FORECAST_TICKS)
+            .map_or(0.0, |dt| LOOKAHEAD_TICKS / dt.max(0.125) * ((FORECAST_TICKS - dt) * 0.5).min(1.0));
         self.forecast = forecast;
         let predict = |now: Vec3, before: Vec3| now + ((now - before) * forecast).clamp_length_max(0.07);
         std::mem::swap(&mut self.previous_shirt, &mut self.posed_shirt);
@@ -4043,6 +4048,31 @@ mod tests {
                             "asleep {asleep}, interval {interval}, from {from}, frame {frame}"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    /// A character back from past the far band, where nothing solves, forecasts a strand first solved after a slow
+    /// frame no motion from before it left: the garment has posed twice since, and the strand not once.
+    #[test]
+    fn a_return_from_the_far_band_leaves_no_strand_motion_from_before_it() {
+        let interval = 2;
+        for from in 0..12 {
+            let (pose, mut clearance) = armed_slab();
+            clearance.solve_all(&mut swung(&pose, from), None);
+            clearance.update(&mut swung(&pose, from + 7), 107.0, 7.0, None, SpringEntry::Seed);
+            let mut without = clearance.clone();
+            for strand in &mut without.strands {
+                strand.previous_probes.clear();
+            }
+            for (frame, (ticks, span)) in [(108.0, 1.0), (110.0, 2.0), (111.0, 1.0)].into_iter().enumerate() {
+                let animated = swung(&pose, from + 8 + frame as u32);
+                for clearance in [&mut clearance, &mut without] {
+                    clearance.update(&mut animated.clone(), ticks, span, Some(interval), SpringEntry::Seed);
+                }
+                for (strand, without) in clearance.strands.iter().zip(&without.strands) {
+                    assert_eq!(strand.relief, without.relief, "from {from}, frame {frame}");
                 }
             }
         }

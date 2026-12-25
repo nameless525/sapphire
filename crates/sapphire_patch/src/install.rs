@@ -542,7 +542,7 @@ impl<S: Shipped> Installation<S> {
         let pointer = self.root().join(manifest::FILE_NAME);
         let committed = durable_replace_with(&pointer, &signed, steps);
         // The rename may have happened even if a step after it failed: read back what's current.
-        let refreshed = self.refresh();
+        let refreshed = self.read_patch().and_then(|disk| self.stand_on(disk));
         committed.map_err(|source| InstallError::Io { path: pointer, source })?;
         refreshed?;
         tracing::info!(target: "sapphire::patch", from, to = self.version(), "release installed");
@@ -771,8 +771,19 @@ impl<S: Shipped> Installation<S> {
 
     /// A writer must decide against the release under the lock. Falling back to
     /// shipped content on a read failure could let it overwrite a newer release.
+    /// One that stands on the shipped content already takes an unusable patch as none, as
+    /// [`Self::confirm_launch`] does: an app update past it, or a lost pack, mustn't refuse the patch that
+    /// replaces it.
     fn refresh(&mut self) -> Result<(), InstallError> {
-        let disk = self.read_patch()?;
+        let disk = match self.read_patch() {
+            Err(InstallError::Refresh(_)) if self.patch.is_none() => None,
+            result => result?,
+        };
+        self.stand_on(disk)
+    }
+
+    /// Makes `disk`, just read, the current release, unless it's a newer build's.
+    fn stand_on(&mut self, disk: Option<Patch>) -> Result<(), InstallError> {
         if let Some(patch) = &disk
             && patch.manifest.min_app_build > self.app_build
         {

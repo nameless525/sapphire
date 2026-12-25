@@ -1276,6 +1276,39 @@ fn an_app_starts_on_what_it_shipped_when_the_patch_is_stale_or_broken() {
     assert_starts_on(&installation, &app.shipped, &rebuilt, 1);
 }
 
+/// A patch the app no longer starts on doesn't hold up the next: an install or a group's over a pointer that an
+/// app update passed, or whose pack was lost, stands on what the app shipped, as the launch does.
+#[test]
+fn an_install_replaces_a_patch_the_app_no_longer_starts_on() {
+    let dir = TestDir::new("install_over_stale");
+    let (first, second, third) = (voiced(0), voiced(1), voiced(2));
+    let app = App::without(&dir, &first, &[GROUP]);
+    stage(&app.staging, &first, &second, 2);
+    app.install().expect("installs");
+
+    // A patched pack lost: the app starts on release 1, and the same patch installs again.
+    let Some(Location::Patched(shared)) = app.open().pack("shared") else { panic!("a patched pack") };
+    fs::remove_file(&shared).unwrap();
+    stage(&app.staging, &first, &second, 2);
+    assert_eq!(app.install().expect("installs again"), InstallOutcome::Installed { from: 1, to: 2 });
+    assert_starts_on(&app.open(), &app.shipped, &second, 2);
+
+    // An app update ships release 3, past the patch: a group and then release 4 install before any launch on it
+    // is confirmed.
+    let _ = fs::remove_dir_all(&app.shipped);
+    third.write_install_without(&app.shipped, 3, &[GROUP]);
+    let mut updated = app.open();
+    stage_group(&app.staging, &third, 3, GROUP);
+    updated.install_group(&app.staging, GROUP).expect("installs the group");
+    assert!(updated.holds(GROUP));
+    stage(&app.staging, &third, &second, 4);
+    assert_eq!(
+        updated.install(&app.staging, NOW, APP_BUILD).expect("installs"),
+        InstallOutcome::Installed { from: 3, to: 4 }
+    );
+    assert_starts_on(&app.open(), &app.shipped, &second, 4);
+}
+
 // Optional groups (M6 U13b): a voice language fetched, installed beside the release, patched and deleted.
 
 impl App {

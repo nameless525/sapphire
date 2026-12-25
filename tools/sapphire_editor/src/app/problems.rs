@@ -110,6 +110,7 @@ impl Editor {
         let zone = (entry.as_ref())
             .and_then(|_| sapphire_document::zone::zone_of(&self.documents, id))
             .filter(|zone| *zone != id);
+        let here = self.current;
         self.go_to(zone.unwrap_or(id));
         self.graph_select_field(id, &picked.path);
         if zone.is_none() {
@@ -126,6 +127,13 @@ impl Editor {
             }
             Some(Err(error)) => {
                 self.field = None;
+                // Refused, so what a recording keeps is an `Open` of where it went: it does what that does, moves put
+                // on the timeline among it.
+                if self.current != here
+                    && let Some(path) = self.documents.path(id).map(Path::to_owned)
+                {
+                    self.open(&path);
+                }
                 self.refuse(format!("the document has no field `{written}`: {error}"));
             }
         }

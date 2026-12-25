@@ -5245,6 +5245,31 @@ mod recorded {
         assert_same(&text_of(&replay), &text_of(&live), "the edit, on the same document");
     }
 
+    /// Going to moves that aren't the ones on the timeline is kept as opening them, which puts them on it, so a
+    /// refusal that went there has done that too: what the timeline edits next is of the same moves in both.
+    #[test]
+    fn a_refused_field_of_other_moves_puts_them_on_the_timeline_as_its_recording_does() {
+        let (session, again) = (TestDir::new("refused_moves"), TestDir::new("refused_moves_again"));
+        for dir in [&session, &again] {
+            dir.write("one.moves.ron", SLICE);
+            dir.write("two.moves.ron", SLICE);
+        }
+        let mut live = editor(&session, Some(&session.0.join("one.moves.ron")));
+        live.run(Command::Open(session.0.join("two.moves.ron"))).expect("the other moves");
+        live.record_to(session.0.join(format!("session{SCRIPT_SUFFIX}")));
+        let gone =
+            Field { document: session.0.join("one.moves.ron"), path: "moves[0].no_such_field".to_owned() };
+        live.run(Command::SelectField(gone)).expect_err("no such field");
+        run(&mut live, &session, &format!("SetInstant(entry: {FIRST_CUE}, at: 3)"));
+
+        let mut replay = replayed(&live, &again);
+        for name in ["one.moves.ron", "two.moves.ron"] {
+            live.run(Command::Open(session.0.join(name))).expect("open");
+            replay.run(Command::Open(again.0.join(name))).expect("open");
+            assert_same(&text_of(&replay), &text_of(&live), name);
+        }
+    }
+
     /// The commands that select the first placement of each of two zones, written to `dir`, the first one current.
     fn two_zones(dir: &TestDir) -> String {
         let pick = |name: &str| format!(r#"(document: "{name}", path: "placements[0]")"#);

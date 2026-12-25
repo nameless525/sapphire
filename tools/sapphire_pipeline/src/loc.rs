@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 
 use bevy_reflect::TypePath;
 use fluent_syntax::ast;
-use fluent_syntax::parser::parse;
+use fluent_syntax::parser::{ErrorKind, ParserError, parse};
 use icu_locale_core::Locale;
 use sapphire_reflect::Versioned;
 use sapphire_serialize::{DocumentError, from_ron};
@@ -202,6 +202,41 @@ pub fn cook(
     Ok(bytes)
 }
 
+/// Parses a Fluent source, or says everything wrong with it.
+///
+/// Where a string literal's `\u` or `\U` escape is cut short by a character of more than one byte, `parse` slices
+/// inside that character and panics. A copy with those characters blanked, byte for byte, parses to the same place
+/// and gives its errors instead.
+pub(crate) fn parse_ftl(text: &str) -> Result<ast::Resource<&str>, Vec<ParserError>> {
+    let mut blanked = String::new();
+    let mut copied = 0;
+    for (at, _) in text.match_indices('\\') {
+        let digits = match text.as_bytes().get(at + 1) {
+            Some(b'u') => 4,
+            Some(b'U') => 6,
+            _ => continue,
+        };
+        let found = text[at + 2..].bytes().take(digits).take_while(u8::is_ascii_hexdigit).count();
+        let end = at + 2 + found;
+        if found < digits
+            && let Some(wide) = text[end..].chars().next().filter(|next| !next.is_ascii())
+        {
+            blanked.push_str(&text[copied..end]);
+            blanked.extend(std::iter::repeat_n('?', wide.len_utf8()));
+            copied = end + wide.len_utf8();
+        }
+    }
+    if copied > 0 {
+        blanked.push_str(&text[copied..]);
+        if let Err((_, errors)) = parse(blanked.as_str())
+            && errors.iter().any(|error| matches!(error.kind, ErrorKind::InvalidUnicodeEscapeSequence(_)))
+        {
+            return Err(errors);
+        }
+    }
+    parse(text).map_err(|(_, errors)| errors)
+}
+
 /// Lowers a locale's sources to its table. See the [module docs](self).
 pub fn compile(
     tag: &str,
@@ -226,7 +261,7 @@ pub fn compile(
     let mut builder = Builder::default();
     let mut seen: HashMap<String, &Path> = HashMap::new();
     for (path, text) in sources {
-        let resource = parse(text.as_str()).map_err(|(_, errors)| {
+        let resource = parse_ftl(text).map_err(|errors| {
             let first = errors.first().map_or(0, |error| error.pos.start);
             let message = errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
             let before = &text[..first.min(text.len())];

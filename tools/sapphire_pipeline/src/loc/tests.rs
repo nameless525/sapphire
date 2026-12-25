@@ -271,6 +271,21 @@ fn a_duplicate_across_a_locales_files_names_both() {
 }
 
 #[test]
+fn an_escape_cut_short_by_a_wide_character_names_its_line() {
+    for escape in ["\\u日本", "\\u00é1", "\\U1F60é"] {
+        let tree =
+            Tree::new("cut-short", "title = One\n", &format!("title = 題\nopen = {{ \"{escape}\" }}\n"));
+        let message = tree.failure();
+        assert!(message.contains("a.ftl:2:") && message.contains("nicode escape"), "{message}");
+    }
+    // Outside a string literal a backslash is text, and so is one that's escaped.
+    let tree = Tree::new("cut-short-text", "title = One\n", "title = \\u日\nopen = { \"\\\\u本\" }\n");
+    tree.cook().unwrap();
+    let table = tree.table("ja");
+    assert!(table.pool.contains("\\u日") && table.pool.contains("\\u本"), "{table:?}");
+}
+
+#[test]
 fn the_limits_a_format_runs_under_are_refused_at_cook() {
     // Sixty-four references deep.
     let mut deep = String::from("m0 = end\n");

@@ -387,7 +387,16 @@ impl ZoneField {
     pub(crate) fn follow_foliage(&mut self, server: &AssetServer) {
         let Some(foliage) = &self.foliage else { return };
         let version = server.generation(foliage);
-        if self.foliage_version.replace(version).is_none_or(|last| last == version) {
+        let later = match self.foliage_version.replace(version) {
+            Some(last) => last != version,
+            // A trip asked for its kinds' meshes as it came, maybe of the version before.
+            None => server.get(foliage).is_some_and(|foliage| {
+                let asked = self.meshes.iter().map(Handle::id);
+                !self.meshes.is_empty()
+                    && !foliage.kinds.iter().map(|kind| kind.model.to_native().mesh()).eq(asked)
+            }),
+        };
+        if !later {
             return;
         }
         let meshes = std::mem::take(&mut self.meshes);
@@ -822,6 +831,58 @@ mod tests {
                 server.wait(std::time::Duration::from_millis(1));
             }
             assert!(observed, "far trees did not follow the edit (present = {present})");
+        }
+    }
+
+    /// A trip asks for its kinds' meshes as its foliage lands, and a recook may land before it arrives: the field asks
+    /// again for the kinds it has now.
+    #[test]
+    fn a_foliage_recooked_on_the_way_has_its_new_kinds_meshes_asked_for() {
+        use sapphire_assets::pack::{Codec, PackAsset, write_pack};
+        use sapphire_assets::{AssetBudgets, AssetKind, MemoryPackSource};
+        use sapphire_zone::foliage::{CookedFoliageKind, FoliageModel};
+        use std::sync::Arc;
+
+        let foliage = AssetId::from_bytes([1; 16]);
+        let mesh = |index: u8| AssetId::from_bytes([2 + index; 16]);
+        let pack = |kinds: u8| {
+            let encode = |id, kind, bytes: &[u8]| {
+                PackAsset::encode(id, kind, Codec::None, bytes, Vec::new(), 0).unwrap()
+            };
+            let kinds = (0..kinds).map(|index| CookedFoliageKind {
+                id: sapphire_core::Name::new(&format!("kind {index}")).as_u64(),
+                name: format!("kind {index}"),
+                model: FoliageModel::Tree(mesh(index)),
+                grass: false,
+                vine: false,
+                impostor: None,
+                shed: None,
+                palettes: 0,
+            });
+            let cooked = Foliage { kinds: kinds.collect(), grass: String::new() }.to_cooked().unwrap();
+            let meshes = (0..2).map(|index| encode(mesh(index), AssetKind::Mesh, &[0; 64]));
+            write_pack(meshes.chain([encode(foliage, AssetKind::Foliage, &cooked)]).collect()).unwrap()
+        };
+        let source = Arc::new(MemoryPackSource::new());
+        source.insert("zone", pack(1));
+        let mut server = AssetServer::new(source.clone(), AssetBudgets::UNLIMITED);
+        server.mount_now("zone").unwrap();
+        let handle = server.load::<Foliage>(foliage).unwrap();
+        server.finish(&handle, |_| Ok(())).unwrap();
+        let meshes = ask_kind_meshes(&mut server, &handle, LoadPriority::Normal).unwrap().unwrap();
+        for recooked in [false, true] {
+            if recooked {
+                source.insert("zone", pack(2));
+                server.remount("zone").unwrap();
+                while server.generation(&handle) == 0 {
+                    server.update();
+                    server.wait(std::time::Duration::from_millis(10));
+                }
+            }
+            let mut field = ZoneField::default();
+            field.take(Some(handle.clone()), meshes.clone(), None, None);
+            field.follow_foliage(&server);
+            assert_eq!(field.meshes.is_empty(), recooked, "asked for again once recooked");
         }
     }
 

@@ -1762,7 +1762,7 @@ fn wait(
 }
 
 /// Asks the server for `texture`'s levels from `top` to `on_gpu`, the texture's top, that aren't on their
-/// way, the nearest first, at `start`'s priority; with `None`, it asks for none it hasn't already. A level
+/// way, the nearest first, at `start`'s priority; with `None`, it asks for none that hasn't already come. A level
 /// that failed stops the texture under it; one the server says is ready but never handed over here (it was
 /// uploaded for another renderer) goes back, to be asked for again.
 fn ask_levels(
@@ -1795,7 +1795,10 @@ fn ask_levels(
             }
             continue;
         }
-        let Some(priority) = start else { continue };
+        // One come without a handle was let go of while it loaded, and is wanted again since. Held from here, so the
+        // lower that drops it gives it back.
+        let come = wanted.arrived.contains_key(&index).then_some(LoadPriority::Normal);
+        let Some(priority) = start.or(come) else { continue };
         match server.load_with::<TextureLevel>(TextureLevel::id(texture, index), priority) {
             Ok(handle) => {
                 wanted.handles.insert(index, handle);

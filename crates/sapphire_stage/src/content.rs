@@ -9895,6 +9895,38 @@ mod tests {
         assert!(stage.content.texture_top(SPLIT).is_none());
     }
 
+    /// Levels let go of while they load can't be unloaded yet, so they still arrive. Wanted again as they do, they
+    /// raise the texture without having been asked for again, and a later lower must still give them back: kept, the
+    /// server counts them against the pool with nothing drawn from them.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn levels_let_go_of_while_loading_and_wanted_as_they_land_go_back_at_the_next_lower() {
+        let mut stage = Stage::split_texture(&[10, 20, 30, 40], 2);
+        stage.content.set_texture_streaming(true);
+        let held = stage.content.server.in_use(AssetKind::Texture);
+        // Asked for, and let go of before the server has applied either read.
+        stage.content.want_texture_top(SPLIT, Some(0));
+        stage.frame();
+        stage.content.want_texture_top(SPLIT, Some(2));
+        let content = &mut stage.content;
+        content.gpu.follow_levels(&mut content.server, &mut stage.renderer, false);
+        assert!(stage.content.gpu.levels.waiting().is_empty(), "both let go of");
+        while stage.content.server.wait(std::time::Duration::from_secs(10)) {}
+        // Wanted again in the frame that uploads them.
+        stage.content.want_texture_top(SPLIT, Some(0));
+        stage.frames_until(|stage| stage.split_top() == (0, 2));
+        stage.content.want_texture_top(SPLIT, Some(2));
+        stage.frames_until(|stage| stage.split_top() == (2, 2));
+        stage.frame();
+        for level in 0..2 {
+            assert!(
+                !stage.content.server.is_resident(TextureLevel::id(SPLIT, level)),
+                "level {level} went back"
+            );
+        }
+        assert_eq!(stage.content.server.in_use(AssetKind::Texture), held);
+    }
+
     /// M5 M4: a material is ready, and draws, once its texture's tail is, and the stage raises the texture to
     /// whole as its levels load, which it asked for. Hot reload writes a changed tail and a changed level
     /// in place, and a chain that grows makes a new texture, which rises in turn. A texture asked to a top

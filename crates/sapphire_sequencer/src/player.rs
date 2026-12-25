@@ -342,7 +342,7 @@ impl TimelinePlayer {
         let bearing = self.bearings[to.saturating_sub(1)];
         // The keys say which way the view goes, not each sample: rounding turns a bearing this near the pole.
         let bearing = if self.through_pole.get(to) == Some(&true) {
-            bearing.held(forward)
+            bearing.through_pole(forward)
         } else {
             bearing.follow(forward)
         };
@@ -565,9 +565,16 @@ impl Bearing {
         Self { side: Some(side), inverted: self.inverted ^ crossed }
     }
 
-    /// The same side on the way through the pole, square to `forward`.
-    fn held(self, forward: Vec3) -> Self {
-        Self { side: self.side.map(|side| (side - forward * side.dot(forward)).normalize()), ..self }
+    /// [`Self::follow`] on the way through the pole, where rounding can turn the bearing: then the side stays.
+    fn through_pole(self, forward: Vec3) -> Self {
+        let next = self.follow(forward);
+        let Some((side, turned)) = self.side.zip(next.side) else { return next };
+        let along = side.dot(forward);
+        // An aim that passes through the eye itself has no way to look, so `forward` is no part of the tilt.
+        if turned.cross(side).length_squared() < 1e-6 || along.abs() > 0.5 {
+            return next;
+        }
+        Self { side: Some((side - forward * along).normalize()), ..self }
     }
 
     fn rotation(self, forward: Vec3, roll: f32) -> Quat {
@@ -764,6 +771,45 @@ mod tests {
                     previous = now;
                 }
             }
+        }
+    }
+
+    /// The keys of a tilt over the eye, from `lean` to its opposite.
+    fn tilt_over(eye: [f32; 3], lean: [f32; 3]) -> Arc<Timeline> {
+        let mut film = timeline(CUTSCENE);
+        let camera = Arc::make_mut(&mut film).presentation.camera.as_mut().unwrap();
+        for (key, along) in camera.keys.iter_mut().zip([1.0, -1.0, -1.5]) {
+            key.eye = eye;
+            key.look_at = [eye[0] + lean[0] * along, eye[1] + lean[1], eye[2] + lean[2] * along];
+            key.roll_degrees = 0.0;
+            key.ease = Ease::Linear;
+        }
+        film
+    }
+
+    /// Up to the pole a tilt is what any other shot is, to the bit: only a bearing that rounding turned is replaced.
+    #[test]
+    fn a_tilt_up_to_the_pole_keeps_the_bits_of_an_ordinary_shot() {
+        let film = tilt_over([0.0; 3], [0.06, 2.0, 0.08]);
+        let mut player = TimelinePlayer::new(film.clone(), Origin::default());
+        for tick in 0..120 {
+            let (eye, look_at, roll, _) =
+                sample_camera(film.presentation.camera.as_ref().unwrap(), player.playhead());
+            let ordinary = looking(Vec3::from(eye), Vec3::from(look_at), roll);
+            let ordinary = (Quat::from_rotation_y(0.0) * ordinary).normalize();
+            assert_eq!(player.shot().unwrap().rotation, ordinary, "tick {tick}");
+            player.advance(0.01, None);
+        }
+    }
+
+    /// An aim that passes through the eye itself has no way to look at that moment, and it's still a rotation.
+    #[test]
+    fn an_aim_through_the_eye_is_a_rotation() {
+        let mut player = TimelinePlayer::new(tilt_over([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]), Origin::default());
+        for tick in 0..20 {
+            let rotation = player.shot().unwrap().rotation;
+            assert!(rotation.is_normalized(), "tick {tick}: {rotation}");
+            player.advance(0.125, None);
         }
     }
 

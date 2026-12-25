@@ -376,7 +376,7 @@ const CODE_SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "nav-patrol",
-        about: "the arena's square on its real navmesh: input drives the player, and four real warriors walk \
+        about: "the arena's square on its real navmesh: input drives the player, and two real warriors walk \
                 the document's patrols until they notice them, fight, and go back when they've lost them",
         config: SimConfig {
             seed: 13,

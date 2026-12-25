@@ -495,10 +495,14 @@ impl GameShow {
     }
 
     /// Whether the run holds a desktop's pointer: the mouse turns its camera, which a cursor reaching the
-    /// screen's edge would stop. A pause gives it back, and so does a cutscene while the HUD offers its skip.
+    /// screen's edge would stop. A pause gives it back, and so do a cutscene while the HUD offers its skip and
+    /// a conversation, whose answers a click chooses.
     #[must_use]
     pub fn holds_pointer(&self) -> bool {
-        self.is_played() && !self.controls.is_paused() && !self.offers_skip
+        self.is_played()
+            && !self.controls.is_paused()
+            && !self.offers_skip
+            && !self.shown.fight.dialogue.is_open()
     }
 
     /// The app is leaving the foreground (spec §6.5), and a phone may never bring it back (M4 S6). A run
@@ -2712,6 +2716,35 @@ mod tests {
         frame(&mut show, &mut clock);
         assert_ne!(show.controls.look(), Vec2::ZERO);
         assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::LIGHT);
+    }
+
+    /// A conversation lets the pointer go for its rows, which a click chooses as a finger's tap does. None of it
+    /// is the fight's, which has the pointer again once the conversation's over.
+    #[test]
+    fn a_conversation_gives_the_mouse_to_its_answers() {
+        let guide = conversation(include_str!("../../../content/dialogue/ward_guide.dialogue.ron"));
+        let (mut show, mut clock) = at_the_gates_cutscene(vec![guide]);
+        walk_out(&mut show);
+        assert_eq!(flow_state(&show), FlowState::Dialogue { beat: 1 });
+        assert!(!show.holds_pointer(), "from the step it opens on");
+        // On to the question, then "not now".
+        for row in ["next", "third"] {
+            // Drawn twice: the panel opens, then it's laid out and settled.
+            frame(&mut show, &mut clock);
+            frame(&mut show, &mut clock);
+            assert!(!show.holds_pointer());
+            let tree = show.menus().unwrap().tree(MenuScreen::DIALOGUE).unwrap();
+            let at = tree.screen_rect(tree.find(row).unwrap()).center();
+            show.handle_event(&mouse_motion(clock + 1, at, Vec2::new(300.0, -200.0)));
+            show.handle_event(&mouse_button(clock + 2, at, true));
+            show.handle_event(&mouse_button(clock + 3, at, false));
+            frame(&mut show, &mut clock);
+            assert_eq!(show.controls.look(), Vec2::ZERO, "the camera stays");
+        }
+        assert!(!show.shown.fight.dialogue.is_open(), "answered");
+        assert_eq!(flow_state(&show), FlowState::Playing);
+        assert!(show.holds_pointer());
+        assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::NONE, "no click swings");
     }
 
     /// A pause over a cutscene, asked for or as focus goes, has the pointer free before, through and after it. A

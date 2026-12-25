@@ -573,6 +573,10 @@ struct FbxImages<'a> {
     bound: BTreeMap<(String, &'static str), AssetId>,
     /// The role each image bound where it lies keeps, by its canonical path ([`Self::plan`]).
     roles: BTreeMap<PathBuf, Role>,
+    /// The asset of each image bound where it lies so far, by its canonical path. A later use can't go
+    /// by the sidecar: a plan writes none, and one just written holds the run's size caps besides the
+    /// role's settings, so it would look like one still to switch.
+    placed: BTreeMap<PathBuf, AssetId>,
     conflicts: Vec<RoleConflict>,
 }
 
@@ -596,7 +600,15 @@ impl<'a> FbxImages<'a> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => dir.to_owned(),
             Err(error) => return Err(ExtractError::Read { path: dir.to_owned(), source: error }),
         };
-        Ok(Self { dir, folder, names, bound: BTreeMap::new(), roles: BTreeMap::new(), conflicts: Vec::new() })
+        Ok(Self {
+            dir,
+            folder,
+            names,
+            bound: BTreeMap::new(),
+            roles: BTreeMap::new(),
+            placed: BTreeMap::new(),
+            conflicts: Vec::new(),
+        })
     }
 
     /// Where the file `texture` names lies. One not inside the FBX's folder tree (outside it, or
@@ -803,18 +815,28 @@ impl<'a> FbxImages<'a> {
             });
             return Ok(None);
         }
+        if let Some(&id) = self.placed.get(path) {
+            return Ok(Some(id));
+        }
+        let id = Self::place(path, role, writer)?;
+        self.placed.insert(path.to_owned(), id);
+        Ok(Some(id))
+    }
+
+    /// The ID of the texture source at `path`, its sidecar created or switched as `role` says.
+    fn place(path: &Path, role: Role, writer: &mut Writer<'_>) -> Result<AssetId, ExtractError> {
         let sidecar = meta::sidecar_path(path);
-        let Some(class) = role.writes else { return Ok(Some(meta::read(&sidecar)?.id)) };
+        let Some(class) = role.writes else { return Ok(meta::read(&sidecar)?.id) };
         let settings = ImportSettings::Texture(TextureSettings::from(class));
         if !sidecar.exists() {
-            return writer.sidecar(path, settings).map(Some);
+            return writer.sidecar(path, settings);
         }
         let mut meta = meta::read(&sidecar)?;
         if meta.importer != settings {
             meta.importer = settings;
             writer.edit(&sidecar, &meta)?;
         }
-        Ok(Some(meta.id))
+        Ok(meta.id)
     }
 }
 

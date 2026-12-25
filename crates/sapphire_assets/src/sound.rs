@@ -21,8 +21,7 @@ use std::io::{Cursor, SeekFrom};
 
 use bevy_reflect::TypePath;
 use lewton::audio::{PreviousWindowRight, read_audio_packet_generic};
-use lewton::header::{IdentHeader, SetupHeader};
-use lewton::inside_ogg::read_headers;
+use lewton::header::{IdentHeader, SetupHeader, read_header_comment, read_header_ident, read_header_setup};
 use lewton::samples::InterleavedSamples;
 use ogg::PacketReader;
 use sapphire_reflect::Versioned;
@@ -403,7 +402,18 @@ impl<B: AsRef<[u8]> + Clone> VorbisPackets<B> {
         let part = Part { bytes: self.bytes.clone(), range: self.next..self.next + length };
         self.next += length;
         let mut packets = PacketReader::new(Cursor::new(part));
-        let ((ident, _, setup), _) = read_headers(&mut packets).map_err(decode_error)?;
+        // As lewton's read_headers does, in a stream logical_stream has found unmultiplexed.
+        let mut header = || packets.read_packet_expected().map_err(|error| decode_error(error.into()));
+        let ident = read_header_ident(&header()?.data).map_err(|error| decode_error(error.into()))?;
+        let comments = header()?.data;
+        if !comments_fit(&comments) {
+            return Err(SoundError::Decode("the comment header's lengths run past its end".into()));
+        }
+        read_header_comment(&comments).map_err(|error| decode_error(error.into()))?;
+        let blocks = (ident.blocksize_0, ident.blocksize_1);
+        let setup = read_header_setup(&header()?.data, ident.audio_channels, blocks)
+            .map_err(|error| decode_error(error.into()))?;
+        packets.delete_unread_packets();
         let channels = u32::from(ident.audio_channels);
         let sample_rate = ident.audio_sample_rate;
         if let Some((expected_rate, expected_channels)) = self.format {
@@ -421,6 +431,28 @@ impl<B: AsRef<[u8]> + Clone> VorbisPackets<B> {
             Some(Reader { packets, ident, setup, window: PreviousWindowRight::new(), position: 0, end });
         Ok(())
     }
+}
+
+/// Whether a comment header's lengths stay within it. Lewton makes room for each, and for as many comments
+/// as the header counts, before it reads any: up to 200 GB for a few bytes, and a failed allocation aborts.
+fn comments_fit(packet: &[u8]) -> bool {
+    fn length(rest: &mut &[u8]) -> Option<u32> {
+        let (length, after) = rest.split_first_chunk()?;
+        *rest = after;
+        Some(u32::from_le_bytes(*length))
+    }
+    fn skip(rest: &mut &[u8]) -> Option<()> {
+        let text = length(rest)?;
+        *rest = rest.get(text as usize..)?;
+        Some(())
+    }
+    // Past the packet's type and "vorbis", which lewton checks: the vendor, then the comments.
+    let mut rest = packet.get(7..).unwrap_or_default();
+    let mut walk = || {
+        skip(&mut rest)?;
+        (0..length(&mut rest)?).try_for_each(|_| skip(&mut rest))
+    };
+    walk().is_some()
 }
 
 /// Finds a complete, unmultiplexed logical stream using Ogg page framing only. Lewton still
@@ -637,6 +669,24 @@ mod tests {
             }
             bytes[start + 22..start + 26].copy_from_slice(&crc.to_le_bytes());
             start = end;
+        }
+    }
+
+    #[test]
+    fn comment_lengths_past_the_header_are_refused_before_room_is_made_for_them() {
+        let whole = sample();
+        let vendor = whole.windows(7).position(|bytes| bytes == b"\x03vorbis").unwrap() + 7;
+        let length = u32::from_le_bytes(whole[vendor..vendor + 4].try_into().unwrap()) as usize;
+        let count = vendor + 4 + length;
+        for at in [vendor, count, count + 4] {
+            let mut file = whole.clone();
+            if at > count {
+                file[count..count + 4].copy_from_slice(&1_u32.to_le_bytes());
+            }
+            file[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            edit_pages(&mut file, |_| ());
+            let error = decode_vorbis(&file).unwrap_err().to_string();
+            assert!(error.contains("comment header's lengths"), "byte {at}: {error}");
         }
     }
 

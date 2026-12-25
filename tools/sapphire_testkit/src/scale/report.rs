@@ -2145,9 +2145,6 @@ fn memory_table(out: &mut String, tier: &Tier, rounds: &Rounds, beside: Option<&
 /// what the first raised. Exit test 2 reads the worse.
 const LAPS: [(&str, &str); 2] = [("first", "cold lap"), ("cpu", "warm lap")];
 
-/// Exit test 2's rows: a counting walk's one phase, or a timed walk's two laps side by side, the worse lap's
-/// figure over its budget named.
-#[allow(clippy::too_many_arguments, reason = "one table's inputs, each named")]
 /// Whether a run is paced at the tier's rate on this tier, and so whether exit test 2's 30 frames judge its waits
 /// (M5 Z2, the orchestrator's ruling).
 fn pace_note(run: &Run, tier: &Tier) -> String {
@@ -2164,6 +2161,8 @@ fn pace_note(run: &Run, tier: &Tier) -> String {
     }
 }
 
+/// Exit test 2's rows: a counting walk's one phase, or a timed walk's two laps side by side, the worse lap's
+/// figure over its budget named.
 fn streaming_table(
     out: &mut String,
     run: &Run,
@@ -2681,7 +2680,6 @@ fn ms(micros: f64) -> String {
     }
 }
 
-/// A number without trailing zeros: 4.9, 12, 0.5.
 /// [`MAIN_DEPTH_PREPASS`]'s cell: every frame, none, or a mix, which no arm should read as clean.
 fn main_depth_share(percent: f64) -> String {
     if percent >= 100.0 {
@@ -2693,6 +2691,7 @@ fn main_depth_share(percent: f64) -> String {
     }
 }
 
+/// A number without trailing zeros: 4.9, 12, 0.5.
 fn trim(value: f64) -> String {
     let text = format!("{value:.3}");
     text.trim_end_matches('0').trim_end_matches('.').to_owned()

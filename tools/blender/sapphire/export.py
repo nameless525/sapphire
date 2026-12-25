@@ -130,6 +130,26 @@ def normal_transform(obj, objects):
     return np.array(armature.matrix_world.to_3x3() @ relative.to_3x3().inverted_safe().transposed())
 
 
+# Modifiers that mirror or bend a mesh but copy its custom vectors as they are.
+TURNING_MODIFIERS = {
+    "CURVE", "HOOK", "LATTICE", "MESH_DEFORM", "MIRROR", "SCREW", "SIMPLE_DEFORM", "SURFACE_DEFORM", "WARP"
+}
+
+
+def warn_of_turned_outlines(objects, warnings):
+    """A line in `warnings` for each object whose applied modifiers turn its surface and not its
+    `_OUTLINE_NORMAL`: a mirrored half's hull would grow along the other half's normals."""
+    for obj in objects:
+        if obj.type != "MESH" or mesh_data.OUTLINE_NORMAL not in obj.data.attributes:
+            continue
+        turning = [m.name for m in obj.modifiers if m.show_viewport and m.type in TURNING_MODIFIERS]
+        if turning:
+            warnings.append(
+                f"{obj.name}: {', '.join(turning)} turns the mesh but not its {mesh_data.OUTLINE_NORMAL}, so its "
+                "outline may grow the wrong way: apply the modifier in Blender and transfer the normals again"
+            )
+
+
 def outline_transforms(objects):
     """Each mesh with `_OUTLINE_NORMAL` among `objects`' with the one transform its objects give its normals,
     as (mesh, transform) pairs. A mesh shared by objects that would turn its normals differently can't hold
@@ -346,6 +366,8 @@ def export_glb(filepath, *, selected_only=False, animations=False, images=False,
     writing = _writing(filepath)
     objects = exported_objects(selected_only)
     warnings = []
+    if apply_modifiers:
+        warn_of_turned_outlines(objects, warnings)
     try:
         with (
             object_mode(),

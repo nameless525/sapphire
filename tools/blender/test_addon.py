@@ -142,6 +142,18 @@ class ExportTest(AddonTest):
                 bpy.ops.object.mode_set(mode="OBJECT")
                 self.assertEqual(kept, mode)
 
+    def test_applying_a_mirror_warns_of_outline_normals(self):
+        mesh_data.set_outline_normals(self.obj)
+        self.obj.modifiers.new("Halves", "MIRROR")
+        self.obj.modifiers.new("Smooth", "SUBSURF")
+        path = str(self.folder / "cube.glb")
+        self.assertEqual(export.export_glb(path)[1], [])
+        warnings = export.export_glb(path, apply_modifiers=True)[1]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("Cube: Halves turns the mesh but not its _OUTLINE_NORMAL", warnings[0])
+        mesh_data.clear_outline_normals(self.obj.data)
+        self.assertEqual(export.export_glb(path, apply_modifiers=True)[1], [])
+
     def test_frame_restoration(self):
         scene = bpy.data.scenes.new("Other")
         self.addCleanup(bpy.data.scenes.remove, scene)

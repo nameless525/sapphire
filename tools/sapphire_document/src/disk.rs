@@ -87,10 +87,12 @@ impl Drop for Temporary {
 }
 
 /// A hidden sibling, which the cook and a watcher's documents pass over. The process's ID keeps two editors
-/// off each other's names, for speed: `create_new` is what makes a name this save's own.
+/// off each other's names, for speed: `create_new` is what makes a name this save's own. So a long name gives only
+/// its start, to leave room for the rest in the 255 bytes a file system takes.
 #[must_use]
 pub fn temporary_path(target: &Path, attempt: u32) -> PathBuf {
-    let name = target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let name = &name[..name.floor_char_boundary(200)];
     target.with_file_name(format!(".{name}.{}.{attempt}.sapphire_editor", std::process::id()))
 }
 

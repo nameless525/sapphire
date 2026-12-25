@@ -281,18 +281,42 @@ fn sweep_cost(node: &BvhNode, shape_box: &Aabb, direction: &Ray, best: f32) -> f
     sum.cast_local_ray(direction, best, true).unwrap_or(f32::MAX)
 }
 
-/// How far along `ray` it reaches `node`, or `f32::MAX`. A ray through an edge or corner of a node's box can
-/// round past it, and past the box beside it the other way, so one the plain test leaves out is asked for again
-/// with room for that rounding: a ray through a shared edge must reach one of its triangles.
-fn ray_cost(node: &BvhNode, ray: &Ray, best: f32) -> f32 {
-    let cost = node.cast_ray(ray, best);
-    if cost < best {
-        return cost;
+/// A ray as the walks down a tree read it against each node's box, its direction inverted once for all of them.
+struct RayWalk {
+    origin: Vec3,
+    /// One over the direction. Along an axis the ray doesn't move on it's positive infinity, so a box beside the
+    /// ray there is never reached, and one the ray runs in the face of gives `NaN`, which bounds nothing.
+    inverse: Vec3,
+}
+
+impl RayWalk {
+    /// How much later a ray may seem to enter a box than leave it and still meet it. Each time along the ray
+    /// takes three roundings, so two that are equal can come out seven half steps of a float apart.
+    const ROUNDING: f32 = 1.0 + 4.0 * f32::EPSILON;
+
+    fn new(ray: &Ray) -> Self {
+        let over = |d: f32| if d == 0.0 { f32::INFINITY } else { d.recip() };
+        Self { origin: ray.origin, inverse: Vec3::new(over(ray.dir.x), over(ray.dir.y), over(ray.dir.z)) }
     }
-    let (mins, maxs) = (node.mins(), node.maxs());
-    let largest = ray.origin.abs().max(mins.abs()).max(maxs.abs()).max_element();
-    let room = Vec3::splat(4.0 * f32::EPSILON * largest);
-    Aabb { mins: mins - room, maxs: maxs + room }.cast_local_ray(ray, best, true).unwrap_or(f32::MAX)
+
+    /// How far along the ray it reaches `node`, or `f32::MAX` if not by `best`. A ray through an edge or corner
+    /// of a box rounds to either side of it, and past the box beside it the other way, so it gets the benefit of
+    /// the doubt: a ray through a shared edge must reach one of its triangles.
+    fn cost(&self, node: &BvhNode, best: f32) -> f32 {
+        let (mins, maxs) = (node.mins(), node.maxs());
+        let (mut enter, mut leave) = (0.0_f32, best);
+        for axis in 0..3 {
+            let (from, over) = (self.origin[axis], self.inverse[axis]);
+            let (near, far) = if over < 0.0 { (maxs[axis], mins[axis]) } else { (mins[axis], maxs[axis]) };
+            enter = enter.max((near - from) * over);
+            leave = leave.min((far - from) * over);
+        }
+        if enter > leave * Self::ROUNDING {
+            return f32::MAX;
+        }
+        // A walk takes only what's under `best`, which one at the very end of the ray can round past.
+        enter.min(best * (1.0 - f32::EPSILON))
+    }
 }
 
 /// What ray casts made through [`PhysicsWorld::cast_ray_tallied`] have done, counted by whoever holds
@@ -450,9 +474,10 @@ impl PhysicsWorld {
         exits: Exits,
         tests: &Cell<u32>,
     ) -> Option<(u32, LeafRay)> {
+        let walk = RayWalk::new(ray);
         self.tree.find_best(
             limit,
-            |node: &BvhNode, best| ray_cost(node, ray, best),
+            |node: &BvhNode, best| walk.cost(node, best),
             |leaf, best| {
                 let entry = &self.statics[leaf as usize];
                 if !selector.takes_static(entry) {
@@ -474,9 +499,10 @@ impl PhysicsWorld {
                     }
                     StaticGeometry::Mesh(mesh) => {
                         let local = ray.inverse_transform_by(&entry.pose);
+                        let walk = RayWalk::new(&local);
                         let (_, hit) = mesh.bvh().find_best(
                             best,
-                            |node: &BvhNode, bound| ray_cost(node, &local, bound),
+                            |node: &BvhNode, bound| walk.cost(node, bound),
                             |index, bound| ray_triangle(&local, &mesh.triangle(index), bound),
                         )?;
                         (hit.transform_by(&entry.pose), None)

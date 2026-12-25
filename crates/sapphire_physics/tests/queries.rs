@@ -198,6 +198,39 @@ fn a_ray_onto_a_flat_meshs_shared_edges_never_slips_between_its_boxes() {
     }
 }
 
+/// Rays straight along an axis, on the outer edges and corners of a flat mesh and just off them, from both sides.
+/// Such a ray runs in the faces of the tree's boxes, where the time to reach a face is neither early nor late.
+#[test]
+fn a_ray_along_an_axis_meets_a_flat_meshs_rim_and_nothing_past_it() {
+    let square = |side: f32| {
+        let at = |x: f32, y: f32| [Vec3::new(x, y, 0.0), Vec3::new(0.0, x, y), Vec3::new(y, 0.0, x)];
+        let corners = [at(-side, -side), at(side, -side), at(side, side), at(-side, side), at(0.0, 0.0)];
+        [0, 1, 2].map(|axis| corners.map(|corner| corner[axis]).to_vec())
+    };
+    for (vertices, way) in square(2.0).into_iter().zip([Vec3::Z, Vec3::X, Vec3::Y]) {
+        let mesh = StaticCollider {
+            id: ColliderId(1),
+            shape: StaticShape::Mesh {
+                vertices: vertices.clone(),
+                indices: vec![[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]],
+            },
+            pose: Pose::IDENTITY,
+            memberships: Group::World.mask(),
+        };
+        let world = world(vec![mesh]);
+        for i in 0..4 {
+            for on in [vertices[i], (vertices[i] + vertices[(i + 1) % 4]) * 0.5] {
+                // Negated, so the other two parts of the direction are zeros of either sign.
+                for way in [way, -way] {
+                    let hit = world.cast_ray(on - way * 3.0, way, 3.0, &ALL);
+                    assert_eq!(hit.map(|hit| hit.distance), Some(3.0), "along {way} to {on}");
+                    assert_eq!(world.cast_ray(on * 1.001 - way * 3.0, way, 9.0, &ALL), None, "past {on}");
+                }
+            }
+        }
+    }
+}
+
 /// A ray in a slope's own plane meets it edge on, so not at all. Rounding left it facing the slope a hair, and
 /// the distance that gave was anywhere: here 2 m, well short of the triangle.
 #[test]

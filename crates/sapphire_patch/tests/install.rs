@@ -1227,6 +1227,35 @@ fn a_release_only_a_rotated_key_signed_leaves_the_installed_patch() {
     assert_eq!(app.open().version(), 3);
 }
 
+/// A rotation to its end: a patch names the new key, the next is signed by both, and the new key alone signs from
+/// then on. A build that trusts it takes that release over the patch; one that doesn't keeps the patch.
+#[test]
+fn a_rotation_ends_on_the_new_key_alone_for_a_build_that_trusts_it() {
+    const ROTATED: u8 = UNTRUSTED;
+    let dir = TestDir::new("rotation");
+    let (first, second, third) = (first_release(), second_release(), third_release());
+    let app = App::new(&dir, &first);
+    let staged = |from: &Content, to: &Content, version, signers: &[u8]| {
+        stage(&app.staging, from, to, version);
+        let signed = to.signed_naming(version, EXPIRES, signers, ROTATED);
+        fs::write(app.staging.join("release.smanifest"), signed).unwrap();
+    };
+    staged(&first, &second, 2, &[TRUSTED]);
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 1, to: 2 });
+    staged(&second, &third, 3, &[TRUSTED, ROTATED]);
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 2, to: 3 });
+
+    staged(&third, &second, 4, &[ROTATED]);
+    assert!(matches!(app.install(), Err(InstallError::Refused(ManifestError::Untrusted))));
+    assert_eq!(app.open().version(), 3);
+    let trusts = [common::key(ROTATED).verifying_key().to_bytes()];
+    let updated = || Installation::open(ShippedDir(app.shipped.clone()), &app.root, &trusts).expect("opens");
+    assert_eq!(updated().version(), 3, "the shipped release still names the old key");
+    let outcome = updated().install(&app.staging, NOW, APP_BUILD).expect("installs");
+    assert_eq!(outcome, InstallOutcome::Installed { from: 3, to: 4 });
+    assert_eq!(updated().version(), 4);
+}
+
 #[test]
 fn a_manifest_read_error_cannot_retire_the_installed_release() {
     let dir = TestDir::new("manifest_unreadable");

@@ -37,7 +37,8 @@
 //! (M3 Z5c): a shader reload's pipelines (or the fallback to the compiled-in shaders), a mesh or
 //! material reloaded in place or adopted, or a probe grid set. Each is caught where the renderer
 //! replaces it, not compared each frame. Time alone doesn't move a held picture, so a breathing
-//! emission or an eye highlight's drift stops while nothing else moves.
+//! emission or an eye highlight's drift stops while nothing else moves. Nor does the sky cube, whose faces
+//! follow the clouds and the sky's colors: metal and glass in a held picture keep the sky they last reflected.
 //!
 //! # Memory
 //!

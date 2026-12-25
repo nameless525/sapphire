@@ -5803,7 +5803,7 @@ The `resolve` module's "A perfect dodge", `moves`'s "A counter window" and `test
     | MToon (1.0) | Sapphire | How |
     |---|---|---|
     | `baseColorFactor`, `baseColorTexture` (glTF) | `base_color`, `base_color_map` | As they are |
-    | `alphaMode`, `alphaCutoff` (glTF) | `alpha` | Opaque, `Mask { cutoff }` (clamped to 1), `Blend` |
+    | `alphaMode`, `alphaCutoff` (glTF) | `alpha` | Opaque, `Mask { cutoff }` (glTF: above 1 is refused; 0.x: clamped to 1), `Blend` |
     | `normalTexture` (glTF) | `normal_map` | As it is; its `scale` is dropped |
     | `shadeColorFactor`, `shadeMultiplyTexture` | band mode with two tones, `regions[0].shade_color` | `shadeColor / baseColor` per channel; exact when the shade texture is the base color's image, as exporters write it, else approximated by it |
     | `shadingShiftFactor`, `shadingToonyFactor` | `light_split` | Exact: threshold `−shift`, softness `1 − toony` |

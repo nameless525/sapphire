@@ -28,7 +28,7 @@
 //! | MToon (1.0 name) | Sapphire | How |
 //! |---|---|---|
 //! | `baseColorFactor`, `baseColorTexture` (glTF) | `base_color`, `base_color_map` | As they are: linear RGBA, an sRGB color texture |
-//! | `alphaMode`, `alphaCutoff` (glTF) | `alpha` | Opaque, `Mask { cutoff }` (clamped to 1), `Blend` |
+//! | `alphaMode`, `alphaCutoff` (glTF) | `alpha` | Opaque, `Mask { cutoff }` (glTF: above 1 is refused; 0.x: clamped to 1), `Blend` |
 //! | `normalTexture` (glTF) | `normal_map` | As it is, as a normal map; its `scale` is dropped |
 //! | `shadeColorFactor` | `diffuse: Bands` with two tones, `regions[0].shade_color` | `shadeColor / baseColor` per channel, since the shade side is `albedo × shade_color`; a black base channel keeps the shade value |
 //! | `shadeMultiplyTexture` | (the ratio above) | Exact when it is the base color's image, as exporters write it; otherwise approximated by the base texture. Extracted as a color texture either way |

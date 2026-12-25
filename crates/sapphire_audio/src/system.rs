@@ -1929,7 +1929,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// waits: frozen or held, on a paused bus, the output not running, or its stream short of frames (M6 Z3). A voice told to wait plays on through
     /// the fade to its stop, the freeze's or its bus's pause's, and its playhead counts that much of the wait
     /// (fixed after M6 U2's review: it fell behind what was heard by the fade, each pause and each freeze). A
-    /// virtual one-shot whose playhead has passed its end has ended unheard; a virtual loop goes round.
+    /// virtual one-shot whose playhead has passed its end has ended unheard; a loop goes round.
     fn advance_voices(&mut self, dt: f32, state: DeviceState) {
         if state != DeviceState::Running || !(dt > 0.0 && dt.is_finite()) {
             return;
@@ -1957,6 +1957,9 @@ impl<B: AudioBackend> AudioSystem<B> {
                     let held_back = voice.sat_out_owed.min(f64::from(played));
                     voice.sat_out_owed -= held_back;
                     voice.seconds += (f64::from(played) - held_back) * f64::from(voice.sent.pitch);
+                    if voice.looped && voice.length > 0.0 {
+                        voice.seconds %= voice.length;
+                    }
                 }
                 Mode::Virtual => {
                     voice.seconds += f64::from(played) * f64::from(voice.params.pitch);
@@ -4736,6 +4739,34 @@ mod tests {
         system.update(&frame(&[], &[]), &mut rng);
         assert_eq!(stopped(&system.backend_mut().take_calls()), [(VoiceSlot(0), STOP_FADE)]);
         assert_eq!(system.stats().voices, 1, "fading out");
+    }
+
+    /// A loop's playhead goes round with its sound, so its mouth ducks the music each time round, not only the first.
+    #[test]
+    fn a_loop_ducks_by_its_mouth_every_time_round() {
+        let rate = 48_000;
+        let samples = (0..rate / 2).map(|frame| 0.5 * (frame as f32 * 0.05).sin()).collect();
+        let sound = DecodedSound { sample_rate: rate, channels: 1, samples };
+        let mut system = system_with(Cue { looped: true, bus: Bus::Voice, ..plain_cue() });
+        system.add_sound(SOUND_A, &sound);
+        system.add_mouth(SOUND_A, MouthCurve::analyze(&sound));
+        system.set_mix(&shipped()).unwrap();
+        let mut rng = CueRng::new(1);
+        let here = [actor_at(Vec3::ZERO)];
+        system.update(&frame(&here, &play(CueTarget::On(ACTOR))), &mut rng);
+        // Half way through the sound, the first time round and the fourth.
+        for frames in [15, 90] {
+            for _ in 0..frames {
+                system.update(&frame(&here, &[]), &mut rng);
+            }
+            let gain_db = system.backend().calls().iter().rev().find_map(|call| match *call {
+                MockCall::SetBusGain { bus, gain_db, .. } if bus == music_bus() => Some(gain_db),
+                _ => None,
+            });
+            assert!(gain_db.is_some_and(|gain| (gain + 9.0).abs() < 0.2), "{gain_db:?}");
+            let voice = system.playing().next().expect("the loop plays on");
+            assert!((voice.seconds - 0.25).abs() < 0.02, "{}", voice.seconds);
+        }
     }
 
     /// M6 U3: the caps are held to what there's room for.

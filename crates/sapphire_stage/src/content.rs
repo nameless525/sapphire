@@ -5797,7 +5797,11 @@ impl Content {
     pub fn remount(&mut self, name: &str) -> Result<RemountReport, MountError> {
         #[cfg(feature = "dev")]
         check_stock_inputs(self.stock_inputs_locked, name)?;
-        self.server.remount(name)
+        let report = self.server.remount(name)?;
+        if report.changed > 0 {
+            self.gpu.levels.retry_failed();
+        }
+        Ok(report)
     }
 
     /// Keeps this arena's shared cooked inputs immutable for a configured stock fight.
@@ -9745,6 +9749,11 @@ mod tests {
     /// A pack with the mannequin character drawn through a material that binds [`SPLIT`], cooked as a tail
     /// and `above` levels above it, its levels [`split_levels`]`(shades)`.
     fn split_texture_pack(shades: &[u8], above: u32) -> Vec<u8> {
+        write_pack(split_texture_assets(shades, above)).expect("a pack")
+    }
+
+    /// What [`split_texture_pack`] packs.
+    fn split_texture_assets(shades: &[u8], above: u32) -> Vec<PackAsset> {
         use sapphire_assets::mesh::SlotMaterial;
         use sapphire_assets::texture::{Texture, TextureDesc, TextureFormat};
         let levels = split_levels(shades);
@@ -9794,7 +9803,7 @@ mod tests {
         mesh.materials[0].material = SlotMaterial::Asset(SPLIT_MATERIAL);
         let bytes = mesh.to_cooked().expect("cooked");
         assets.push(packed_with(MESH, AssetKind::Mesh, &bytes, vec![SPLIT_MATERIAL]));
-        write_pack(assets).expect("a pack")
+        assets
     }
 
     impl Stage {
@@ -9862,6 +9871,29 @@ mod tests {
             self.source.insert(PACK, pack);
             self.content.remount(PACK).expect("the new pack");
         }
+    }
+
+    /// A level a cook left out keeps its texture under it; the cook that brings it back, the tail as it was, raises it.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_texture_level_mended_alone_raises_its_texture() {
+        let shades = [10, 20, 30, 40];
+        let without = |level| {
+            let whole = split_texture_assets(&shades, 2);
+            let left = whole.into_iter().filter(|asset| asset.id != TextureLevel::id(SPLIT, level));
+            write_pack(left.collect()).expect("a pack")
+        };
+        let mut stage = Stage::split_texture(&shades, 2);
+        stage.content.set_texture_streaming(true);
+        stage.recook_as(without(0));
+        stage.content.want_texture_top(SPLIT, Some(0));
+        stage.frames_until(|stage| stage.split_top() == (1, 2));
+        for _ in 0..3 {
+            stage.frame();
+        }
+        assert_eq!(stage.split_top(), (1, 2), "level 0 is in no pack");
+        stage.recook_as(split_texture_pack(&shades, 2));
+        stage.frames_until(|stage| stage.split_top() == (0, 2));
     }
 
     #[test]

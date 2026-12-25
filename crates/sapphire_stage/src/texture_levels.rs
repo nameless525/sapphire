@@ -498,7 +498,8 @@ struct Wanted {
     arrived: BTreeMap<u32, Arrived>,
     /// The version of each level above the tail on the GPU.
     written: BTreeMap<u32, Version>,
-    /// The deepest level that failed to load or raise: the texture stays under it until its tail changes.
+    /// The deepest level that failed to load or raise: the texture stays under it until its tail or a pack
+    /// changes.
     failed: Option<u32>,
     /// The deepest level the server let go of while it was on the GPU: the texture goes under it.
     lost: Option<u32>,
@@ -951,6 +952,14 @@ impl TextureLevels {
             wanted.let_go(texture, |_| false, &mut self.give_back);
             wanted.written.clear();
             (wanted.failed, wanted.lost) = (None, None);
+        }
+    }
+
+    /// A pack changed: a level that failed may be in it again, under a tail that didn't change, so each is tried again.
+    #[cfg(any(feature = "dev", feature = "tools"))]
+    pub(crate) fn retry_failed(&mut self) {
+        for wanted in self.textures.values_mut() {
+            wanted.failed = None;
         }
     }
 

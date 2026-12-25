@@ -120,7 +120,8 @@ def set_foliage(pipeline, source, normals, slots, blend, canopy_from, levels=(),
     words and its `account` the binary's whole chain."""
     arguments = [pipeline, "set-foliage", source, "--normals", normals]
     for slot in slots:
-        arguments += ["--slot", slot]
+        # Joined, since the binary takes a value of its own that starts with `--` as the next option.
+        arguments.append(f"--slot={slot}")
     arguments += ["--blend", repr(float(blend)), "--canopy-from", repr(float(canopy_from))]
     for level in levels:
         arguments += ["--level", level]

@@ -370,6 +370,13 @@ class PanelTest(AddonTest):
         calls = panel.layout.column.return_value.grid_flow.return_value.operator.call_args_list
         self.assertEqual([call.kwargs["text"] for call in calls], [material.name, "Missing"])
 
+    def test_a_slot_that_starts_with_dashes_reaches_the_binary_as_a_name(self):
+        finished = SimpleNamespace(returncode=0, stdout="", stderr="set")
+        with patch.object(pipeline, "_run", return_value=finished) as run:
+            pipeline.set_foliage("binary", "tree.glb", "up", ("--Leaves", "Bark"), 1.0, 0.0)
+        arguments = run.call_args.args[0]
+        self.assertEqual([a for a in arguments if "Leaves" in a or "Bark" in a], ["--slot=--Leaves", "--slot=Bark"])
+
     def test_levels_stop_at_minimum_share(self):
         settings = self.obj.sapphire_foliage
         self.assertTrue(foliage.add_level(settings))

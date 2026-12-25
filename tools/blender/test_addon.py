@@ -273,6 +273,16 @@ class PanelTest(AddonTest):
         test_character.build(sapphire)
         test_character.confirm_hull(sapphire)
 
+    def test_hull_width_follows_a_material_on_the_object(self):
+        self.obj.data.materials.append(bpy.data.materials.new("Mesh"))
+        material = bpy.data.materials.new("Object")
+        sapphire.materials.set_extras(material, character_shading=[0, 0.5, 0.5, 3.5])
+        self.obj.material_slots[0].link = "OBJECT"
+        self.obj.material_slots[0].material = material
+        mesh_data.show_hull(self.obj, 0.002)
+        widths = self.obj.data.attributes[mesh_data.HULL_WIDTH].data
+        self.assertEqual({width.value for width in widths}, {3.5})
+
     def test_select_then_assign_repaints_only_the_matching_faces(self):
         mesh = self.obj.data
         mesh_data.assign_material_id(mesh, 3, [2])

@@ -404,7 +404,8 @@ def show_hull(obj, pixel):
     """Adds (or refreshes) `obj`'s hull preview: each face's width from its material's extras, times the
     data color's G, at `pixel` meters a pixel."""
     mesh = obj.data
-    widths = np.array([outline_width(material) for material in mesh.materials] or [DEFAULT_OUTLINE_WIDTH])
+    # The object's slots, as the export takes them: a slot may hold its material on the object, not the mesh.
+    widths = np.array([outline_width(slot.material) for slot in obj.material_slots] or [DEFAULT_OUTLINE_WIDTH])
     slots = np.empty(len(mesh.polygons), dtype=np.int32)
     mesh.polygons.foreach_get("material_index", slots)
     layer = mesh.attributes.get(HULL_WIDTH) or mesh.attributes.new(HULL_WIDTH, "FLOAT", "FACE")

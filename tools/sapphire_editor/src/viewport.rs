@@ -1081,6 +1081,13 @@ impl GraphSource {
 
 const RELOAD_FAILED: &str = "The preview kept the previous version of ";
 
+/// Whether `at` is on `response`'s widget with no window, menu or popup over it there. egui's `contains_pointer` says so
+/// a few points inside such a window's edge too, and of where the pointer is now rather than where it was pressed.
+pub(crate) fn uncovered(response: &egui::Response, at: egui::Pos2) -> bool {
+    response.interact_rect.contains(at)
+        && response.ctx.layer_id_at(at).is_none_or(|layer| layer == response.layer_id)
+}
+
 impl ViewportPane {
     /// The pilot needs the frame's motion before sizing its key's marks.
     fn take_motion(&mut self) -> Option<(Vec2, f32)> {

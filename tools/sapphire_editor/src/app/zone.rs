@@ -556,16 +556,15 @@ impl ZonePanel {
             return true;
         }
         // A press on a window, menu or popup lying over the viewport is that one's, as a brush's is.
-        let on_view = response.contains_pointer();
-        if let Some(taken) = self.draw_box(&pointer, on_view, modifiers, camera, rect, asked) {
+        let on_view = |at: &egui::Pos2| crate::viewport::uncovered(response, *at);
+        let pressed = pointer.press_origin().filter(|_| pointer.primary_pressed()).filter(on_view);
+        if let Some(taken) = self.draw_box(&pointer, pressed, modifiers, camera, rect, asked) {
             return taken;
         }
         let gizmo = self.gripped(documents, zone, selection).map(|gripped| self.gizmo_of(&gripped, camera));
         if self.held.is_none()
-            && pointer.primary_pressed()
-            && on_view
             && let Some(gizmo) = &gizmo
-            && let Some(at) = pointer.press_origin().filter(|at| rect.contains(*at))
+            && let Some(at) = pressed
             && let Some(handle) = gizmo.pick(camera, rect, at)
         {
             let ray = camera.ray(at, rect);
@@ -578,7 +577,7 @@ impl ZonePanel {
             return true;
         }
         let Some((handle, sent)) = self.held else {
-            self.hot = (pointer.hover_pos().filter(|_| on_view))
+            self.hot = (pointer.hover_pos().filter(on_view))
                 .zip(gizmo.as_ref())
                 .and_then(|(at, gizmo)| gizmo.pick(camera, rect, at));
             if self.hot.is_none() {
@@ -612,11 +611,12 @@ impl ZonePanel {
 
     /// A box drawn with Shift held from a press in the pane, until its release selects what it holds (beside what's
     /// selected with Cmd held too): `Some` whether it took the pointer while one's under way, `None` otherwise. A
-    /// release before the pointer's gone [`BOX_START`] leaves it to the click.
+    /// release before the pointer's gone [`BOX_START`] leaves it to the click. `pressed` is where the pass's press on
+    /// the viewport was, if there was one.
     fn draw_box(
         &mut self,
         pointer: &egui::PointerState,
-        on_view: bool,
+        pressed: Option<egui::Pos2>,
         modifiers: egui::Modifiers,
         camera: &ViewCamera,
         rect: egui::Rect,
@@ -624,10 +624,8 @@ impl ZonePanel {
     ) -> Option<bool> {
         if self.held.is_none()
             && self.boxing.is_none()
-            && pointer.primary_pressed()
-            && on_view
             && modifiers.shift
-            && let Some(at) = pointer.press_origin().filter(|at| rect.contains(*at))
+            && let Some(at) = pressed
         {
             self.boxing = Some((at, at));
         }
@@ -2168,8 +2166,9 @@ mod tests {
             .flat_map(|x| (0..40).map(move |y| egui::pos2(x as f32 * 10.0 + 5.0, y as f32 * 10.0 + 5.0)))
             .find(|at| gizmo.pick(&camera, rect, *at).is_some())
             .expect("a handle in view");
-        // A press at `at`: whether it took hold of a handle, and whether it began a box.
-        let pressed = |at: egui::Pos2, modifiers: egui::Modifiers, covered: bool| {
+        // A press at `at`, that far into a window over the viewport if there's one, with the pointer then at `after` by
+        // the pass's end: whether it took hold of a handle, and whether it began a box.
+        let pressed_then = |at: egui::Pos2, modifiers: egui::Modifiers, into: Option<f32>, after| {
             let context = egui::Context::default();
             let mut panel = new_panel();
             let mut asked = Vec::new();
@@ -2181,13 +2180,13 @@ mod tests {
             };
             let moved = [egui::Event::ModifiersChanged(modifiers), egui::Event::PointerMoved(at)];
             // egui knows where a window is from the pass before, and sizes a new one in its first.
-            for events in [moved.to_vec(), Vec::new(), vec![press]] {
+            for events in [moved.to_vec(), Vec::new(), vec![press, egui::Event::PointerMoved(after)]] {
                 let input = egui::RawInput { screen_rect: Some(rect), events, ..Default::default() };
                 let mut output = context.run_ui(input, |ui| {
                     let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
-                    if covered {
+                    if let Some(into) = into {
                         egui::Area::new(egui::Id::unique("a window over the viewport"))
-                            .fixed_pos(at - egui::vec2(20.0, 20.0))
+                            .fixed_pos(at - egui::Vec2::splat(into))
                             .show(ui.ctx(), |ui| ui.add_sized([120.0, 60.0], egui::Button::new("over")));
                     }
                     panel.pointer(
@@ -2204,11 +2203,17 @@ mod tests {
             }
             (panel.held.is_some(), panel.boxing.is_some())
         };
+        let pressed = |at, modifiers, into| pressed_then(at, modifiers, into, at);
         let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
-        assert_eq!(pressed(on_a_handle, none, false), (true, false), "a press on the handle takes it");
-        assert_eq!(pressed(on_a_handle, none, true), (false, false), "a press on the window over it");
-        assert_eq!(pressed(rect.center(), shift, false), (false, true), "a Shift press starts a box");
-        assert_eq!(pressed(rect.center(), shift, true), (false, false), "a Shift press on the window");
+        assert_eq!(pressed(on_a_handle, none, None), (true, false), "a press on the handle takes it");
+        assert_eq!(pressed(on_a_handle, none, Some(20.0)), (false, false), "a press on the window over it");
+        assert_eq!(pressed(rect.center(), shift, None), (false, true), "a Shift press starts a box");
+        assert_eq!(pressed(rect.center(), shift, Some(20.0)), (false, false), "a Shift press on the window");
+        assert_eq!(pressed(on_a_handle, none, Some(2.0)), (false, false), "a press just inside its edge");
+        assert_eq!(pressed(rect.center(), shift, Some(2.0)), (false, false), "a Shift press there");
+        let away = on_a_handle + egui::vec2(-60.0, -60.0);
+        let taken = pressed_then(on_a_handle, none, Some(20.0), away);
+        assert_eq!(taken, (false, false), "a press on it, the pointer off it by the pass's end");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

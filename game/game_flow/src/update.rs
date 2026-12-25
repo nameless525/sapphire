@@ -1237,6 +1237,48 @@ mod tests {
         }
     }
 
+    /// A boot that installed a release and lost its device reopens on it before any game has stood. That confirms
+    /// nothing, however often it's done: what the release before left stays until a stood game has shown a frame.
+    #[test]
+    fn reopening_on_an_update_confirms_nothing() {
+        let dir = TestDir::new("unconfirmed");
+        let release = Manifest {
+            version: 1,
+            expires: u64::MAX,
+            min_app_build: 0,
+            cook: "desktop".to_owned(),
+            successor_keys: Vec::new(),
+            packs: Vec::new(),
+            files: Vec::new(),
+        };
+        let url = serve(signed_by_the_test_key(&release));
+        let mut patches = shipped_patches(&dir, url, vec![sapphire_patch::TEST_KEY]);
+        let packs = patches.setup.dir.join(INSTALLED).join("packs");
+        std::fs::create_dir_all(&packs).expect("makes the packs' directory");
+        let earlier = packs.join("earlier.spack");
+        std::fs::write(&earlier, b"the release before's").expect("writes");
+        let mut update = patches.check().expect("the check starts");
+        update.deadline = Duration::from_secs(60);
+        let stopwatch = Stopwatch::start();
+        let running = loop {
+            match update.poll() {
+                UpdateState::Done(installed) => break installed.expect("an installed release"),
+                state => assert!(stopwatch.elapsed() < Duration::from_secs(60), "still {state:?}"),
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        for _ in 0..2 {
+            patches.reopen(&running).expect("reopens");
+            assert_eq!(patches.version(), Some(1));
+            assert!(earlier.exists(), "nothing has stood on the update yet");
+        }
+        let killed = Patches::open(&Host::with_content_at(&dir.0.join("content")), patches.setup.clone());
+        assert_eq!(killed.version(), Some(1), "a launch killed before it stood was on the update");
+        assert!(earlier.exists(), "and confirmed nothing either");
+        patches.confirm_launch();
+        assert!(!earlier.exists(), "a stood game's frame confirms it");
+    }
+
     /// The boot's poll past the check's deadline, its download still checking as it last read (M6 K2c): it gives up
     /// on an update nobody claimed, and then the updater can't install it; one whose updater claimed the install
     /// first holds the boot on that install until the updater's word, and never gives up on it.

@@ -900,7 +900,9 @@ struct Failed {
 }
 
 /// A boot that installed a release stands on it, and so does every boot after, even if this one's device was
-/// lost before it stood the game.
+/// lost before it stood the game. It confirms nothing: a stood game's first frame does. One lost while it still
+/// made its show again on the release isn't followed, and the session stays on the release before: nothing says
+/// yet that the new one's content loads, and a boot whose content doesn't ends the game.
 fn follow_release(patches: Option<&mut Patches>, boot: &Boot) {
     if let Some(running) = &boot.report().updated
         && let Some(patches) = patches

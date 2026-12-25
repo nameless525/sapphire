@@ -100,10 +100,11 @@ pub(crate) struct ZoneField {
     instances: Vec<FieldInstance>,
     /// The zone on stage's far trees (M6 W16c), asked for at the first follow after it opens or arrives and handed
     /// to the cells once they're in and the kinds are set ([`Self::follow_far`]). Track both the zone's
-    /// selection and the generation of the set itself, since either can change independently.
+    /// selection and the generation of the set itself, since either can change independently, and whether that one
+    /// was placed: a set that failed at first has the same generation once a good one lands.
     far_zone: Option<(AssetId, Option<AssetId>)>,
     far: Option<Handle<ScatterSet>>,
-    far_placed: Option<u32>,
+    far_placed: Option<(u32, bool)>,
     /// The far trees a trip brought with the zone it arrived in ([`Self::take`]), taken as its own at the next follow
     /// rather than asked for then, so they go in the cells with its kinds.
     far_coming: Option<Handle<ScatterSet>>,
@@ -287,19 +288,21 @@ impl ZoneField {
     fn place_far(&mut self, server: &AssetServer) {
         let Some(far) = self.far.as_ref().filter(|_| self.kinds_set) else { return };
         let generation = server.generation(far);
-        if self.far_placed == Some(generation) {
+        if self.far_placed == Some((generation, true)) {
             return;
         }
         match server.state(far) {
             LoadState::Failed(error) => {
-                tracing::warn!(target: LOG_TARGET, %error, "a zone's far trees didn't load: none draws past its cells");
-                self.far_placed = Some(generation);
+                if self.far_placed != Some((generation, false)) {
+                    tracing::warn!(target: LOG_TARGET, %error, "a zone's far trees didn't load: none draws past its cells");
+                    self.far_placed = Some((generation, false));
+                }
             }
             _ => {
                 if let Some(set) = server.get(far) {
                     let (cell_size, offset) = self.far_at;
                     self.cells.place_far(set, cell_size, offset);
-                    self.far_placed = Some(generation);
+                    self.far_placed = Some((generation, true));
                 }
             }
         }
@@ -797,6 +800,47 @@ mod tests {
             }
             assert!(observed, "far trees did not follow the edit (present = {present})");
         }
+    }
+
+    /// A failed first load leaves the set at the generation the good one after it lands at.
+    #[test]
+    fn far_trees_that_failed_stand_once_a_good_cook_lands() {
+        use sapphire_assets::pack::{Codec, PackAsset};
+        use sapphire_assets::{AssetBudgets, AssetKind, MemoryPackSource};
+        use sapphire_synthetic_zone::SyntheticZone;
+        use std::sync::Arc;
+
+        let source = Arc::new(MemoryPackSource::new());
+        let write = |good: bool| {
+            let room = SyntheticZone::SMALL;
+            let (mut assets, foliage) = room.room_foliage(0);
+            let (far, id) = room.room_far_trees(0);
+            let broken = || PackAsset::encode(id, AssetKind::Scatter, Codec::None, &[0; 64], Vec::new(), 0);
+            assets.push(if good { far } else { broken().unwrap() });
+            let bytes = room
+                .dressed_room_pack(0, Vec::new(), assets, |look| {
+                    look.foliage = Some(foliage);
+                    look.far_trees = Some(id);
+                })
+                .unwrap();
+            source.insert("room", bytes);
+        };
+        write(false);
+        let mut server = AssetServer::new(source.clone(), AssetBudgets::UNLIMITED);
+        server.mount_now("room").unwrap();
+        let zone = server.load::<Zone>(SyntheticZone::room_id(0)).unwrap();
+        server.finish(&zone, |_| Ok(())).unwrap();
+        let mut field = ZoneField { kinds_set: true, zone_on_stage: true, ..ZoneField::default() };
+        field.follow_far(&mut server, &zone, [0.0; 3]);
+        server.finish(field.far.as_ref().unwrap(), |_| Ok(())).unwrap_err();
+        field.follow_far(&mut server, &zone, [0.0; 3]);
+        assert!(!field.far_waits(), "the zone waits for no trees that can't load");
+        write(true);
+        server.remount("room").unwrap();
+        server.finish(field.far.as_ref().unwrap(), |_| Ok(())).unwrap();
+        field.follow_far(&mut server, &zone, [0.0; 3]);
+        field.cells.flush(|_| {});
+        assert!(field.stats().far_trees > 0, "the good cook's trees stand");
     }
 
     /// Desktop-Low takes the impostor atlases from half the desktop cook's side (M6 W16b); the rest take every

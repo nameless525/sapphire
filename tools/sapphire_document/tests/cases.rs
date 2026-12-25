@@ -508,6 +508,41 @@ fn a_placement_moves_by_its_place_alone() {
     assert_eq!(zone.text(), text, "one gesture, one undo");
 }
 
+/// A script sets a whole place at once: `SetProperty(path: "placements[2].at", value: "(1.0, 2.0, 3.0)")`.
+#[test]
+fn an_array_and_a_tuple_are_set_whole() {
+    let mut zone = open("content/zones/proving_ground/proving_ground.zone.ron", kinds::zone());
+    let text = zone.text().to_owned();
+    let at = path("placements[2].at");
+    assert_eq!(zone.set_literal("move the cart", &at, "(9.5, 0.0, 11.25)"), Ok(Outcome::Changed));
+    let moved = text.replace("at: (9.0, 0.0, 10.0)", "at: (9.5, 0.0, 11.25)");
+    assert_eq!(zone.text(), moved);
+    assert_eq!(zone.set("move the cart", &at, &[9.0_f32, 0.0, 10.0]), Ok(Outcome::Changed));
+    assert_eq!(zone.text(), text);
+    assert!(zone.undo());
+    assert_eq!(zone.text(), moved);
+    for wrong in ["(1.0, 2.0)", "(1.0, 2.0, 3.0, 4.0)", "(1.0, 2.0, \"3\")", "1.0"] {
+        let refused = zone.set_literal("move the cart", &at, wrong);
+        assert!(matches!(refused, Err(Refused::WrongType { .. })), "{wrong}: {refused:?}");
+    }
+    assert!(matches!(zone.set("short", &at, &[1.0_f32, 2.0]), Err(Refused::WrongType { .. })));
+    assert_eq!(zone.text(), moved);
+
+    #[derive(Clone, Debug, PartialEq, Reflect, Serialize, Deserialize)]
+    #[reflect(Serialize, Deserialize)]
+    struct Keys(Vec<(f32, Vec<u32>)>);
+    let schema = Schema {
+        parse: |text| ron::from_str::<Keys>(text).map_err(|error| error.to_string()),
+        check: |_| Vec::new(),
+        in_place: Some(kinds::serde_alone),
+        importer: None,
+    };
+    let mut keys =
+        Document::open("([(0.0, [1, 2, 3]), (1.0, [])])".to_owned(), schema, Arc::new(registry_of::<Keys>()));
+    assert_eq!(keys.set_text("a key", &path("[0][0]"), "(0.5, [4])"), Ok(Outcome::Changed));
+    assert_eq!(keys.value().expect("reads").0, [(0.5, vec![4]), (1.0, Vec::new())]);
+}
+
 /// M6 V1: an atmosphere volume comes into a zone as a list left out does (every field written, since the zone's
 /// entries are built by reflection, as its weather regions are), and a negative blend or a shape with no size is
 /// refused by the field it's in, the text left as it was. A look that's missing is the cook's and

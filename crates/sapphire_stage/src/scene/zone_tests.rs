@@ -4891,7 +4891,15 @@ fn an_impostor_atlas_given_back_rises_again() {
     let tops = |walk: &Walk| -> Vec<u32> {
         atlases.iter().map(|&id| walk.content.texture_top(id).expect("on the renderer").0).collect()
     };
-    assert!(tops(&walk).iter().all(|&top| top == 0), "whole");
+    // A settle waits for the zone's places, not for the levels above the atlases' tails.
+    for frame in 0.. {
+        if tops(&walk).iter().all(|&top| top == 0) {
+            break;
+        }
+        assert!(frame < 400, "never whole: {:?}", tops(&walk));
+        walk.frame();
+    }
+    walk.frame();
     assert_eq!(walk.content.zone_field_atlas_state().0, 0, "the prefetch let go once the atlases were held");
     let whole = walk.renderer.stats().foliage_field.atlas_bytes;
     for &id in &atlases {

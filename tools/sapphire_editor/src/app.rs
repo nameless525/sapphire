@@ -1785,11 +1785,11 @@ impl Editor {
                     self.drag = None;
                 }
             }
-            if let Some(index) = edits::follow_move(was, now, self.selected_move)
-                && index != self.selected_move
-            {
-                self.selected_move = index;
+            let index = edits::follow_move(was, now, self.selected_move);
+            if index != Some(self.selected_move) {
+                // Gone, or elsewhere: a phase's drag holds the move by its place too.
                 self.drag = None;
+                self.selected_move = index.unwrap_or(self.selected_move);
             }
         }
         if self.selected_move >= now.moves.len() {
@@ -2383,6 +2383,8 @@ impl Editor {
         let label = format!("delete from {}", timeline::title(entry.track));
         if self.edit(&label, |text| edits::delete_entry(text, entry)).is_some() {
             self.selected_entry = None;
+            // An entry like it may be in its place, which a drag of the one that's gone doesn't hold.
+            self.drag = None;
         }
     }
 

@@ -1379,6 +1379,73 @@ fn a_cue_deleted_in_the_middle_of_its_drag_takes_the_drag_with_it() {
     assert_same(&text_of(&harness), &gone, "the cue is gone, the other as it was");
 }
 
+/// The same with a cue like the one dragged next in the list: where it's dropped to, nothing tells them apart.
+#[test]
+fn a_cue_deleted_in_the_middle_of_its_drag_leaves_its_twin_alone() {
+    let dir = TestDir::new("drag_delete_twin");
+    let twins = SLICE.replacen("\"swing_windup\"", "\"swing\"", 1);
+    let path = dir.write("slice.moves.ron", &twins);
+    let mut harness = harness(&path);
+    harness.run_steps(3);
+    let from = harness.get_by_label("cues swing at 0").rect().center();
+    let other = harness.get_by_label("cues swing at 5").rect().center();
+    let per_tick = (other.x - from.x) / 5.0;
+    let to = |ticks: f32| from + egui::vec2(ticks * per_tick, 0.0);
+    harness.hover_at(from);
+    harness.run_steps(2);
+    harness.drag_at(from);
+    harness.step();
+    for ticks in [1.0, 3.0, 5.0] {
+        harness.hover_at(to(ticks));
+        harness.step();
+    }
+    assert_eq!(text_of(&harness).matches("(name: \"swing\", at: 5)").count(), 2, "one on the other");
+    harness.key_press(Key::Delete);
+    harness.run_steps(2);
+    for ticks in [8.0, 9.0] {
+        harness.hover_at(to(ticks));
+        harness.step();
+    }
+    harness.drop_at(to(9.0));
+    harness.run_steps(3);
+    let gone = twins.replacen("                    (name: \"swing\", at: 0),\n", "", 1);
+    assert_same(&text_of(&harness), &gone, "one is gone, the other as it was");
+}
+
+/// A phase's edge held as its move goes, by a redo, isn't the next move's: the rest of the drag does nothing.
+#[test]
+fn a_move_redone_away_in_the_middle_of_a_phase_drag_takes_the_drag_with_it() {
+    let dir = TestDir::new("phase_drag_redo");
+    let path = dir.write("slice.moves.ron", SLICE);
+    let mut harness = harness(&path);
+    harness.state_mut().run(EditorCommand::RemoveEntry("moves[0]".to_owned())).expect("the first move");
+    let without = text_of(&harness);
+    harness.state_mut().run(EditorCommand::Undo).expect("back");
+    harness.state_mut().run(EditorCommand::SelectMove("light_1".to_owned())).expect("it's there");
+    harness.run_steps(3);
+    let per_tick = (harness.get_by_label("cues swing at 5").rect().center().x
+        - harness.get_by_label("cues swing_windup at 0").rect().center().x)
+        / 5.0;
+    let from = harness.get_by_label("phases startup end 5").rect().center();
+    let to = |ticks: f32| from + egui::vec2(ticks * per_tick, 0.0);
+    harness.hover_at(from);
+    harness.run_steps(2);
+    harness.drag_at(from);
+    harness.step();
+    harness.hover_at(to(0.45));
+    harness.step();
+    assert_same(&text_of(&harness), SLICE, "held, and not moved yet");
+    harness.state_mut().run(EditorCommand::Redo).expect("the move goes again");
+    assert_same(&text_of(&harness), &without, "gone");
+    for ticks in [1.0, 2.0] {
+        harness.hover_at(to(ticks));
+        harness.step();
+    }
+    harness.drop_at(to(2.0));
+    harness.run_steps(3);
+    assert_same(&text_of(&harness), &without, "the next move is as it was");
+}
+
 /// While a value the text won't have waits in its field, a command that would edit changes nothing, so it's refused
 /// rather than kept in the recording, and an undo lets go of the value alone.
 #[test]

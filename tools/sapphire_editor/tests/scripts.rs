@@ -1085,6 +1085,39 @@ mod ui {
     }
 
     #[test]
+    fn a_cue_deleted_in_the_middle_of_its_drag_leaves_its_twin_alone() {
+        let dir = TestDir::new("drag_delete_twin");
+        let twins = SLICE.replacen(CUE_NAME, "\"swing\"", 1);
+        let path = dir.write("slice.moves.ron", &twins);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Select(Some({FIRST_CUE})), Begin("move cues swing"), SetInstant(entry: {FIRST_CUE}, at: 5),
+                Tick(5), Delete, End"#
+            ),
+        );
+        let gone = twins.replacen("                    (name: \"swing\", at: 0),\n", "", 1);
+        assert_same(&text_of(&editor), &gone, "one is gone, the other as it was");
+    }
+
+    #[test]
+    fn a_move_redone_away_in_the_middle_of_a_phase_drag_takes_the_drag_with_it() {
+        let dir = TestDir::new("phase_drag_redo");
+        let path = dir.write("slice.moves.ron", SLICE);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, r#"RemoveEntry("moves[0]")"#);
+        let without = text_of(&editor);
+        run(
+            &mut editor,
+            &dir,
+            r#"Undo, SelectMove("light_1"), Begin("move startup end of light_1"), Redo, End"#,
+        );
+        assert_same(&text_of(&editor), &without, "the move is gone, the next one as it is");
+    }
+
+    #[test]
     fn a_fields_typing_is_one_step_of_undo() {
         let dir = TestDir::new("typed_undo");
         let path = dir.write("slice.moves.ron", SLICE);

@@ -393,6 +393,19 @@ class BakeTest(AddonTest):
         self.assertEqual(self.files(), rest)
         self.assertEqual(rig.data.pose_position, "POSE")
 
+    def test_the_scenes_look_leaves_the_masks_alone(self):
+        self.face()
+        plain = self.files()
+        cycles, layer = bpy.context.scene.cycles, bpy.context.view_layer
+        for owner, name, value in (
+            (cycles, "film_exposure", 0.25), (layer, "material_override", bpy.data.materials.new("Clay"))
+        ):
+            self.addCleanup(setattr, owner, name, getattr(owner, name))
+            setattr(owner, name, value)
+            self.face("--overwrite")
+            self.assertEqual(self.files(), plain, name)
+            self.assertEqual(getattr(owner, name), value)
+
     def test_negative_axes_and_worldless_body(self):
         for axis in ("up", "forward"):
             result = bpy.ops.sapphire.bake_face_masks(

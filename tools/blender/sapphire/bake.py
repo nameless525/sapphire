@@ -188,6 +188,9 @@ def prepare(session, objects):
     scene = bpy.context.scene
     session.set(scene.render, "engine", "CYCLES")
     session.set(scene.cycles, "device", "CPU")
+    # Either would change the emission the coverage and the IDs are read from, down to black.
+    session.set(scene.cycles, "film_exposure", 1.0)
+    session.set(bpy.context.view_layer, "material_override", None)
     for obj in objects:
         # A mesh parented to a bone, or to anything a rig moves, follows the pose with no modifier.
         posed = [modifier.object for modifier in obj.modifiers if modifier.type == "ARMATURE"]

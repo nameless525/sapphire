@@ -713,12 +713,7 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
                 continue;
             }
             let mut rounds = gather(inputs, &units, &statuses, run_index, tier_index, None);
-            // Only the detail tables read frame traces. Loading them in `gather` would read
-            // these large files again for each exit test and each reference figure.
-            for round in &mut rounds.rounds {
-                let name = super::manifest::unit_name(run, tier, None, None, round.round);
-                round.trace = std::fs::read_to_string(inputs.logs.join(format!("{name}.csv"))).ok();
-            }
+            read_traces(&mut rounds, inputs.logs, run, tier, None);
             let beside = run.beside.as_deref().and_then(|name| baseline(inputs, name, tier));
             section(&mut out, &mut failures, manifest, run, tier, &rounds, beside.as_ref());
         }
@@ -2636,6 +2631,15 @@ fn gather(
     }
     rounds.sort_by_key(|round| round.round);
     Rounds { rounds }
+}
+
+/// Reads the frame traces of rounds [`gather`] made. Only the detail tables and the one-off labels read them:
+/// loading them in `gather` would read these large files again for each exit test and each reference figure.
+fn read_traces(rounds: &mut Rounds, logs: &Path, run: &Run, tier: &Tier, variant: Option<usize>) {
+    for round in &mut rounds.rounds {
+        let name = super::manifest::unit_name(run, tier, variant, None, round.round);
+        round.trace = std::fs::read_to_string(logs.join(format!("{name}.csv"))).ok();
+    }
 }
 
 /// The baseline's rounds of the run `name` on `tier`: its folder's `<name>.<tier>.r<n>.log`, every round there.

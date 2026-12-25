@@ -37,7 +37,7 @@ use std::fmt::Write as _;
 use super::recurrence::{self, OneOff};
 use super::studio::RESTART;
 use super::verdict::{DEPTH_ONLY, DEPTH_ROWS};
-use super::{Inputs, Rounds, gather, ms, spread, title};
+use super::{Inputs, Rounds, gather, ms, read_traces, spread, title};
 use crate::scale::log::Entry;
 use crate::scale::manifest::{Run, Stated, Unit};
 use crate::scale::reference::{Factor, How, Key, Percentile, Reference};
@@ -167,7 +167,11 @@ pub(super) fn section(
             if !run.on(&tier.name) || !run.devices.is_empty() || !run.timed {
                 continue;
             }
-            let read = |variant| gather(inputs, units, statuses, run_index, tier_index, variant);
+            let read = |variant| {
+                let mut rounds = gather(inputs, units, statuses, run_index, tier_index, variant);
+                read_traces(&mut rounds, inputs.logs, run, tier, variant);
+                rounds
+            };
             let mut judged: Vec<(Option<&str>, Vec<Line>)> = Vec::new();
             // A probe whose subject didn't draw fails on its lines too (its note says why, and fails the report).
             let counted = super::companion(inputs, units, statuses, run, tier);
@@ -636,13 +640,18 @@ mod tests {
 
     /// A run called `name`, with `fields` beside its own: read as the batch reads its manifest.
     fn unit(name: &str, fields: &str) -> Run {
+        batch(name, fields).runs.remove(0)
+    }
+
+    /// The batch of [`unit`]'s run alone.
+    fn batch(name: &str, fields: &str) -> ScaleBench {
         let text = format!(
             "(type: \"sapphire::testkit::ScaleBench\", version: 1, data: (preset: \"ci\", rounds: 2, \
              sitting_seconds: 600, load_bound: 8.0, tiers: [(name: \"desktop-high\", size: \"2560x1440\", \
              cook: desktop, lap: 100, frames_a_second: 100, startup_seconds: 5)], runs: [(name: \"{name}\", \
              about: \"\", args: [], frames: Count(100), read: [Gpu], {fields})]))"
         );
-        ScaleBench::parse(&text).unwrap().runs.remove(0)
+        ScaleBench::parse(&text).unwrap()
     }
 
     const FRAME: &str = "(run: \"fight\", tier: \"desktop-high\", row: \"gpu frame\", at: P95, macbook: 10.0, \
@@ -894,7 +903,23 @@ mod tests {
         frame: &dyn Fn(u32, &str, u64) -> f64,
         slow: &dyn Fn(u32, &str, u64) -> bool,
     ) -> Rounds {
-        let mut rounds = Vec::new();
+        let rounds = (1..).zip(stepped_files(steps, frame, slow)).map(|(round, (log, trace))| Round {
+            round,
+            log: Log::parse(&log),
+            busy: None,
+            end_load: None,
+            trace: Some(trace),
+        });
+        Rounds { rounds: rounds.collect() }
+    }
+
+    /// The log and the trace of each of [`stepped`]'s rounds, as the runner leaves them.
+    fn stepped_files(
+        steps: u64,
+        frame: &dyn Fn(u32, &str, u64) -> f64,
+        slow: &dyn Fn(u32, &str, u64) -> bool,
+    ) -> Vec<(String, String)> {
+        let mut files = Vec::new();
         for round in 1..=2 {
             let mut trace =
                 "phase,frame,fight,tick,cpu,restart,scene_step,simulation,packet,camera,prepare,record,\
@@ -930,26 +955,62 @@ mod tests {
                         .replace("worst_tick=1", &format!("worst_tick={}", worst.1)),
                 );
             }
-            rounds.push(Round {
-                round,
-                log: Log::parse(&log),
-                busy: None,
-                end_load: None,
-                trace: Some(trace),
-            });
+            files.push((log, trace));
         }
-        Rounds { rounds }
+        files
     }
+
+    const SPRINGS: &str = "(run: \"fight\", tier: \"desktop-high\", row: \"secondary motion\", at: Worst, \
+                           macbook: 1.0, source: \"a record\", studio: Some(0.5))";
 
     /// The worst-frame line of `springs`' rounds, and its table row and failure as printed.
     fn tail(rounds: &Rounds) -> (Line, String, Vec<String>) {
-        let figure = "(run: \"fight\", tier: \"desktop-high\", row: \"secondary motion\", at: Worst, macbook: 1.0, \
-                      source: \"a record\", studio: Some(0.5))";
-        let lines = judge(rounds, &reference(figure, ""), &unit("fight", ""), None, "desktop-high");
+        let lines = judge(rounds, &reference(SPRINGS, ""), &unit("fight", ""), None, "desktop-high");
         let line = lines.into_iter().find(|line| line.at == Percentile::Worst).expect("a worst frame's line");
         let (mut out, mut failures, mut unproven) = (String::new(), Vec::new(), Vec::new());
         print(&mut out, &mut failures, &mut unproven, "desktop-high", "`fight`", &line);
         (line, out, failures)
+    }
+
+    /// The label needs the frame traces, which the section reads from the batch's folder itself.
+    #[test]
+    fn the_section_labels_a_one_off_from_the_batchs_traces() {
+        let batch = batch("fight", "");
+        let dir = std::env::temp_dir().join(format!("sapphire_scale_one_off_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = stepped_files(
+            1,
+            &|round, phase, tick| if (round, phase, tick) == (1, "cpu", 20) { 1_300.0 } else { 200.0 },
+            &|_, _, _| false,
+        );
+        let units = batch.every_unit(None);
+        for (unit, (log, trace)) in units.iter().zip(files) {
+            std::fs::write(dir.join(format!("{}.log", unit.name)), log).unwrap();
+            std::fs::write(dir.join(format!("{}.csv", unit.name)), trace).unwrap();
+        }
+        let status = Status {
+            exit: Some(0),
+            timed_out: false,
+            seconds: 1.0,
+            load: None,
+            load_end: None,
+            opened: true,
+            command: String::new(),
+        };
+        let statuses = units.iter().map(|unit| (unit.name.as_str(), Some(status.clone()))).collect();
+        let inputs = Inputs {
+            manifest: &batch,
+            logs: &dir,
+            baseline: None,
+            reference: None,
+            commit: "test",
+            smoke: false,
+        };
+        let (mut out, mut failures) = (String::new(), Vec::new());
+        section(&mut out, &mut failures, &inputs, &reference(SPRINGS, ""), &units, &statuses);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(out.contains("; one-off at tick 20 (r1)"), "{out}");
+        assert!(out.contains("**One-off worst frames**"), "{out}");
     }
 
     /// A worst frame no other reading of its tick repeats is labelled a one-off, its verdict unchanged, with the

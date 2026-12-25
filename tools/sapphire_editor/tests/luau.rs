@@ -292,6 +292,30 @@ end)
     assert_eq!(ward.files(), before);
 }
 
+/// Passes of the interface let go of the step's gesture, as they do of a drag whose button came up unseen: they're
+/// refused in a step, which is taken back, so a save after the error, caught, writes every file as it was.
+#[test]
+fn a_step_refuses_passes_and_takes_back_what_it_edited_before_them() {
+    let ward = Ward::new("idle");
+    let before = ward.files();
+    let script = ward.script(
+        "idle_in_step.edit.luau",
+        r#"
+editor.run(string.format("Open(%q)", editor.documents("Zone")[1].path))
+local ok, why = pcall(editor.step, "rename and draw", function()
+    editor.run('SetProperty(path: "spawners[\\"boss\\"].name", value: "\\"court_dais\\"")')
+    editor.run("Idle(passes: 2, width: 800, height: 600)")
+end)
+assert(not ok, "refused")
+editor.run("SaveAll")
+"#,
+    );
+    let mut editor = ward.editor();
+    editor.run_luau(&script).unwrap_or_else(|why| panic!("{why}"));
+    assert!(editor.documents().dirty().is_empty(), "taken back");
+    assert_eq!(ward.files(), before);
+}
+
 /// A grab would end the step's gesture and begin its own, and a script could never let go of it, so a script's
 /// grab is refused: inside a step, the step is taken back, the edit before it too, and a save after the error,
 /// caught, writes every file as it was.

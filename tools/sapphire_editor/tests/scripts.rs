@@ -1520,6 +1520,28 @@ mod panes {
         assert_same(&text_of(&editor), CUE, "the text");
     }
 
+    /// A script's typing is `SetProperty`, in the document it's typed in; a field picked in another goes to that one.
+    #[test]
+    fn a_field_picked_elsewhere_while_typing_is_gone_to() {
+        let dir = TestDir::new("typed_then_picked");
+        let path = dir.write("hit_heavy.cue.ron", CUE);
+        dir.write("player.moves.ron", PLAYER);
+        let mut editor = editor(&dir, Some(&path));
+        let (first_sound, other) =
+            ("\"777260c4-e322-4f49-9a56-69565c28b7a0\"", "\"11111111-2222-4333-8444-555555555555\"");
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"SetProperty(path: "play[0].of[0][0]", value: {other:?}),
+                SelectField((document: "player.moves.ron", path: "moves[0].startup"))"#
+            ),
+        );
+        assert_eq!(editor.current().expect("a document").file_name(), "player.moves.ron");
+        run(&mut editor, &dir, r#"Open("hit_heavy.cue.ron")"#);
+        assert_same(&text_of(&editor), &CUE.replacen(first_sound, other, 1), "what was typed went in");
+    }
+
     #[test]
     fn a_capture_of_the_panes_reads() {
         let dir = TestDir::new("capture");

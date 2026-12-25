@@ -73,8 +73,9 @@ impl Editor {
     /// the entry the field is of, where it's of one (M6 T9b), so the viewport's mark, the gizmo and the zone pane's
     /// row are on it too: the entry, by its key, not a part of it such as a probe's box.
     pub(super) fn select_field(&mut self, picked: &Picked) {
-        if !self.can_select() {
-            return;
+        // Typed in the document this leaves, so it goes in there first, or the field it's in would take the editor back.
+        if !self.take_typed() {
+            return self.refuse("fix or drop the typed value before going to another field");
         }
         let written = match picked.path.parse::<PropertyPath>() {
             Ok(path) => path,

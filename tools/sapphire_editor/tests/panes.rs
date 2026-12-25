@@ -681,6 +681,39 @@ fn properties_edit_a_document_the_editor_knows_nothing_of() {
     assert_eq!(text_of(&harness), CUE);
 }
 
+/// A click on a problem's row, a field of another document, comes after what was being typed: the value goes in, and
+/// the editor is where the click went, not back where the value was typed.
+#[test]
+fn a_field_picked_elsewhere_while_typing_is_gone_to() {
+    let dir = TestDir::new("typed_then_picked");
+    let path = dir.write("hit_heavy.cue.ron", CUE);
+    let moves = dir.write("player.moves.ron", PLAYER);
+    let mut harness = harness(&path);
+    harness.state_mut().run(Command::Open(moves.clone())).expect("the moves");
+    harness.state_mut().run(Command::Open(path)).expect("the cue");
+    harness.state_mut().run(Command::OpenPane(Pane::Properties)).expect("the pane");
+    harness.run_steps(3);
+    for name in ["play", "0", "of"] {
+        expand(&mut harness, name);
+    }
+    expand_nth(&mut harness, "0", 1);
+    let first_sound = "\"777260c4-e322-4f49-9a56-69565c28b7a0\"";
+    let other = "\"11111111-2222-4333-8444-555555555555\"";
+    harness.get(By::new().role(Role::TextInput).value(first_sound)).click();
+    harness.run_steps(2);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run_steps(1);
+    harness.get(By::new().role(Role::TextInput).value(first_sound)).type_text(other);
+    harness.run_steps(2);
+
+    let picked = sapphire_editor::commands::Picked { document: moves, path: "moves[0].startup".to_owned() };
+    harness.state_mut().run(Command::SelectField(picked)).expect("the field");
+    harness.run_steps(3);
+    assert_eq!(harness.state().current().expect("a document").file_name(), "player.moves.ron");
+    harness.state_mut().run(Command::Open(dir.0.join("hit_heavy.cue.ron"))).expect("the cue");
+    assert_eq!(text_of(&harness), CUE.replacen(first_sound, other, 1), "what was typed went in");
+}
+
 /// What the panes look like, with no window: for a person, or an agent, to read.
 #[test]
 fn a_capture_of_the_panes_reads() {

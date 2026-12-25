@@ -2406,7 +2406,7 @@ impl Editor {
             self.say_noticed(noticed);
         }
         self.screen.poll_models(&self.documents);
-        self.weather.poll_library();
+        self.weather.poll_files();
         // The look at the roots is walked on a thread of its own and landed by a later pass (M6 T12g).
         self.order_roots_look(now);
         self.persist_layout();

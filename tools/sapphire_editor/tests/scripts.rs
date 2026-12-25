@@ -4059,6 +4059,31 @@ mod panes {
         assert_eq!(cold(&mut editor), old, "the open dirty library wins");
     }
 
+    /// The look of the volume the scrub stands in, read from its file while it isn't open, is read again once that
+    /// changes: broken it's said, and mended the refusal goes.
+    #[test]
+    fn a_closed_volume_look_follows_its_file() {
+        let dir = TestDir::new("closed_volume_look");
+        let mut editor = editor(&dir, Some(&weather_day(&dir)));
+        run(&mut editor, &dir, r#"WeatherStand(Some("cave"))"#);
+        let exposure = |editor: &mut Editor| {
+            let scrubbed = editor.weather_scrub().expect("a scrub").ok()?;
+            Some(scrubbed.over.as_ref().expect("the cave").1.keys()[0].exposure.expect("its exposure"))
+        };
+        assert_eq!(exposure(&mut editor), Some(1.2));
+        let changed = CAVE_DAY.replacen("exposure: 1.2", "exposure: 0.5", 1);
+        assert_ne!(changed, CAVE_DAY);
+        let path = dir.write("w/cave_day.ron", &changed);
+        editor.poll(10.0);
+        assert_eq!(exposure(&mut editor), Some(0.5), "changed on disk");
+        fs::write(&path, "incomplete").expect("a broken look");
+        editor.poll(20.0);
+        assert_eq!(exposure(&mut editor), None, "it doesn't read");
+        fs::write(&path, CAVE_DAY).expect("the look mended");
+        editor.poll(30.0);
+        assert_eq!(exposure(&mut editor), Some(1.2), "mended");
+    }
+
     #[test]
     fn weather_replay_follows_the_last_zone_even_without_pane_draws() {
         for reverse in [false, true] {

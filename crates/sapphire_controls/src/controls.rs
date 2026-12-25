@@ -426,6 +426,15 @@ impl CombatControls {
         ControlsSource { controls: self, camera_yaw }
     }
 
+    /// Forgets what no step has read, for a step that doesn't come: one a cutscene or a wipe holds, unlike a
+    /// frame too short for one, whose presses wait. A press made meanwhile was at nothing the player could
+    /// act on, so it isn't the next step's, and a button held through it reads released until it's pressed
+    /// again, as through a pause. The stick and the lock are levels, and read as they're held.
+    pub fn forget_presses(&mut self) {
+        self.latch.forget();
+        self.stick_tap = None;
+    }
+
     /// The stick as the player pushed it, before any camera: length at most 1, +x right and +y
     /// forward, as of the latest update. It's for presentation, such as a camera that leans with it.
     /// The simulation's stick comes from [`Self::next_actions`], and [`Self::look`] is the right

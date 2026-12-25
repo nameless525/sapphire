@@ -715,6 +715,17 @@ impl GameShow {
         }
     }
 
+    /// Whether this step of the run waits: for the flow, a cutscene, a trip or a conversation. One that does
+    /// forgets what's been pressed: that was at what holds it, not meant for the run it gives way to.
+    fn holds_step(&mut self) -> bool {
+        let runs = self.game.as_ref().map_or(!self.on_title(), |game| game.flow().runs_steps());
+        let holds = !runs || self.shown.fight.holds_step();
+        if holds {
+            self.controls.forget_presses();
+        }
+        holds
+    }
+
     /// A conversation a beat opened that's ended, as the fight's runner says once: the flow goes on from it.
     /// One a trigger opened is the fight's own, and says nothing to the flow. A show with no game leaves the
     /// end for [`Self::take_dialogue_ended`].
@@ -1393,8 +1404,7 @@ impl SceneShow for GameShow {
     }
 
     fn step(&mut self, scene: &mut Scene, laps: &mut FrameLaps) {
-        let runs = self.game.as_ref().map_or(!self.on_title(), |game| game.flow().runs_steps());
-        if !runs || self.shown.fight.holds_step() {
+        if self.holds_step() {
             return;
         }
         let mut stopwatch = Stopwatch::start();
@@ -2378,6 +2388,32 @@ mod tests {
             assert!(flags.contains(&(Name::new(flag).as_u64(), 1)), "{flag}");
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What's pressed at a run the wipe is covering isn't the next run's: only a press made once steps run is.
+    #[test]
+    fn a_press_while_the_flow_holds_the_steps_never_reaches_one() {
+        let document = FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).unwrap();
+        let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
+        let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
+        let game = Game::new(FlowContent { document, registered }, GameSetup::default()).unwrap();
+        let mut show = undrawn().with_game(game);
+        let mut clock = 0;
+        frame(&mut show, &mut clock);
+        show.choose(FlowCommand::NewGame);
+        frame(&mut show, &mut clock);
+        press(&mut show, &mut clock, Scancode::J);
+        assert!(!show.holds_step());
+        assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::LIGHT, "play reads its press");
+        assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::NONE);
+
+        press(&mut show, &mut clock, Scancode::ESCAPE);
+        show.choose(FlowCommand::ToTitle);
+        frame(&mut show, &mut clock);
+        assert!(show.fight_open && !show.controls.is_paused(), "the wipe hasn't covered the fight");
+        press(&mut show, &mut clock, Scancode::J);
+        assert!(show.holds_step());
+        assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::NONE);
     }
 
     #[test]

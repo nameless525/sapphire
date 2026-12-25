@@ -220,6 +220,26 @@ fn a_trigger_lingering_at_its_threshold_is_one_press() {
     .unwrap();
 }
 
+/// A step a cutscene or a wipe holds reads nothing, and neither what was pressed meanwhile nor what's still
+/// down is a press of the step after. The lock is a level, so it stays as it's held.
+#[test]
+fn presses_forgotten_with_a_held_step_never_arrive() {
+    let mut rig = Rig::new();
+    rig.frame(&[key(Scancode::LEFT_SHIFT, true), key(Scancode::L, true)]);
+    assert_eq!(rig.steps(1), [D | Buttons::LOCK_ON]);
+    rig.frame(&[key(Scancode::J, true), key(Scancode::J, false), key(Scancode::K, true)]);
+    rig.frame(&[key(Scancode::W, true), key(Scancode::W, false)]);
+    rig.controls.forget_presses();
+    let first = rig.controls.next_actions(0.0);
+    assert_eq!((first.buttons, first.stick), (Buttons::LOCK_ON, sapphire_gameplay::Stick::CENTER));
+    rig.frame(&[]);
+    assert_eq!(rig.steps(2), [Buttons::LOCK_ON; 2], "held since, so not pressed again");
+
+    rig.frame(&[key(Scancode::K, false), key(Scancode::L, false)]);
+    rig.frame(&[key(Scancode::K, true)]);
+    assert_eq!(rig.steps(2), [Buttons::HEAVY; 2], "pressed again, it counts");
+}
+
 #[test]
 fn presses_past_the_limit_are_counted() {
     let mut rig = Rig::new();

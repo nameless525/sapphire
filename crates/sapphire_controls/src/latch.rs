@@ -73,6 +73,13 @@ impl PressLatch {
         shown
     }
 
+    /// Forgets every press waiting, and lets go of what's down until it's pressed again. The lock is a level,
+    /// which has no press to repeat, so it reads as it's held.
+    pub fn forget(&mut self) {
+        self.waiting = [0; BUTTON_ACTIONS.len()];
+        self.shown = if self.held.contains(Buttons::LOCK_ON) { Buttons::LOCK_ON } else { Buttons::NONE };
+    }
+
     /// Presses counted so far.
     pub fn presses(&self) -> u64 {
         self.presses

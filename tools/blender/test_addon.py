@@ -191,6 +191,29 @@ class FixtureTest(AddonTest):
         self.assertEqual(capture.SLIDE, 0.05)
 
 
+class OutlineTest(AddonTest):
+    def quads(self, *corners):
+        """A mesh of quads that share no vertices."""
+        mesh = bpy.data.meshes.new("Quads")
+        points = [point for quad in corners for point in quad]
+        mesh.from_pydata(points, [], [range(first, first + 4) for first in range(0, len(points), 4)])
+        return mesh_data.welded_normals(mesh)
+
+    def test_weld_reaches_over_a_rounding_edge(self):
+        # Two walls that meet at a corner whose copies lie 0.2 µm apart, each side of a half cell.
+        for x in (1.00005 - 1e-7, 1.00005 + 1e-7):
+            normals = self.quads(
+                [(1.00005 - 1e-7, 0, 0), (1.00005 - 1e-7, 0, 1), (0, 0, 1), (0, 0, 0)],
+                [(x, 0, 0), (x, 1, 0), (x, 1, 1), (x, 0, 1)],
+            )
+            np.testing.assert_allclose(normals[0], normals[4], atol=1e-6)
+
+    def test_a_double_sided_sheet_keeps_each_sides_normal(self):
+        front = [(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)]
+        normals = self.quads(front, front[::-1])
+        np.testing.assert_allclose(normals, [[0, -1, 0]] * 4 + [[0, 1, 0]] * 4, atol=1e-6)
+
+
 class PanelTest(AddonTest):
     def test_malformed_extras_can_be_removed(self):
         material = bpy.data.materials.new("Shading")

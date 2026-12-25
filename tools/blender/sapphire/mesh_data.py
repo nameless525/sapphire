@@ -18,6 +18,9 @@ gltf.rs`), as mesh attributes the export writes:
 The functions here work on a mesh in object mode and are what scripts call; the operators wrap them for
 edit mode's selection. The hull preview draws each mesh's inverted hull with a geometry nodes modifier."""
 
+import itertools
+import math
+
 import bmesh
 import bpy
 import numpy as np
@@ -38,6 +41,10 @@ CHANNELS = {"AO": 0, "WIDTH": 1, "Z_OFFSET": 2}
 # Positions this close weld when the mesh's own outline normals are made: the cook's weld tolerance
 # (a mesh sidecar's `outline: (weld_tolerance: 0.0001)`).
 WELD = 1e-4
+# As the cook's bake has them (`bake.rs`): a triangle whose cross product is under this share of its longest
+# edge squared is a sliver, and faces whose normals sum to under this share of their angles cancel out.
+SLIVER_ASPECT = 1e-3
+CANCELLATION_RATIO = 1e-3
 
 # The hull preview: its modifier, node group, material and the per-face width it reads.
 HULL_MODIFIER = "Sapphire hull"
@@ -46,6 +53,10 @@ HULL_MATERIAL = "Sapphire hull"
 HULL_WIDTH = "sapphire_hull_width"
 # A generated material's outline width in pixels when its extras set none (`Outline::default`).
 DEFAULT_OUTLINE_WIDTH = 5.5
+
+
+# The cells around a cell, itself first.
+_NEIGHBORS = sorted(itertools.product((-1, 0, 1), repeat=3), key=lambda offset: offset != (0, 0, 0))
 
 
 class MeshDataError(Exception):
@@ -125,10 +136,32 @@ def set_data_channel(mesh, channel, value, vertices=None):
     mesh.update()
 
 
+def _weld_groups(positions):
+    """Each position's weld group: that of the first position within `WELD` of it, as the cook welds. Found by
+    the cells around it, since rounded positions would part neighbors on two sides of a cell's edge."""
+    cells = {}
+    firsts = []
+    groups = np.empty(len(positions), dtype=np.int64)
+    for index, (x, y, z) in enumerate(positions.tolist()):
+        cell = tuple(math.floor(value / WELD) for value in (x, y, z))
+        for offset in _NEIGHBORS:
+            near = cells.get((cell[0] + offset[0], cell[1] + offset[1], cell[2] + offset[2]), ())
+            group = next((group for group in near if math.dist(firsts[group], (x, y, z)) <= WELD), None)
+            if group is not None:
+                break
+        else:
+            group = len(firsts)
+            firsts.append((x, y, z))
+            cells.setdefault(cell, []).append(group)
+        groups[index] = group
+    return groups
+
+
 def welded_normals(mesh):
     """Each vertex's normal averaged over every face around its position, weighted by the face's angle
     there: the vertices at one position (a hard edge's or a UV seam's split, or separate parts that touch)
-    all get the same unit normal."""
+    all get the same unit normal. Slivers don't count, and where the faces around a position cancel out (a
+    double-sided sheet) each vertex keeps the normal of its own faces, as in the cook's bake."""
     mesh.calc_loop_triangles()
     count = len(mesh.vertices)
     positions = np.empty(count * 3, dtype=np.float64)
@@ -145,7 +178,10 @@ def welded_normals(mesh):
     face_normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
     lengths = np.linalg.norm(face_normals, axis=1, keepdims=True)
     face_normals = face_normals / np.maximum(lengths, 1e-30)
+    longest = np.max([np.sum((corners[:, k] - corners[:, k - 1]) ** 2, axis=1) for k in range(3)], axis=0)
+    usable = lengths[:, 0] > SLIVER_ASPECT * longest
     sums = np.zeros((count, 3))
+    weights = np.zeros(count)
     for corner in range(3):
         to_next = corners[:, (corner + 1) % 3] - corners[:, corner]
         to_previous = corners[:, (corner + 2) % 3] - corners[:, corner]
@@ -153,14 +189,16 @@ def welded_normals(mesh):
             np.linalg.norm(to_next, axis=1) * np.linalg.norm(to_previous, axis=1), 1e-30
         )
         angle = np.arccos(np.clip(cosine, -1.0, 1.0))
+        angle = np.where(usable, angle, 0.0)
         np.add.at(sums, triangles[:, corner], face_normals * angle[:, None])
-    # Weld: one key per position, at the cook's tolerance.
-    keys = np.round(positions / WELD).astype(np.int64)
-    _, group = np.unique(keys, axis=0, return_inverse=True)
-    group = group.ravel()
+        np.add.at(weights, triangles[:, corner], angle)
+    group = _weld_groups(positions)
     welded = np.zeros((group.max() + 1 if count else 0, 3))
     np.add.at(welded, group, sums)
-    normals = welded[group]
+    welded_weights = np.zeros(len(welded))
+    np.add.at(welded_weights, group, weights)
+    cancelled = np.linalg.norm(welded, axis=1) <= CANCELLATION_RATIO * welded_weights
+    normals = np.where(cancelled[group, None], sums, welded[group])
     lengths = np.linalg.norm(normals, axis=1, keepdims=True)
     return np.where(lengths > 1e-12, normals / np.maximum(lengths, 1e-30), [0.0, 0.0, 1.0])
 

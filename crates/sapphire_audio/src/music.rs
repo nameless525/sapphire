@@ -1421,6 +1421,34 @@ mod tests {
         assert_eq!((stats.music_phase_changes, stats.music_transitions, stats.music_stingers), (3, 2, 1));
     }
 
+    /// A stinger is silent until its line, so a rule its bus sets off holds off until then too.
+    #[test]
+    fn a_stinger_ducks_from_its_line_on() {
+        let sfx = BusId::category(Bus::Sfx);
+        let ducked = |calls: &[MockCall]| {
+            calls.iter().rev().find_map(|call| match *call {
+                MockCall::SetBusGain { bus, gain_db, .. } if bus == sfx => Some(gain_db),
+                _ => None,
+            })
+        };
+        let mut mix = ducking_mix();
+        mix.ducking[0].when = "music".to_owned();
+        mix.ducking[0].duck[0].bus = "sfx".to_owned();
+        let mut system = system();
+        system.set_mix(&mix).unwrap();
+        for _ in 0..2 {
+            update(&mut system, Some("waiting"), &[]);
+        }
+        system.backend_mut().set_music_beats(Some(5.3));
+        let calls = update(&mut system, Some("furious"), &[]);
+        assert_eq!(stinger_of(&calls).map(|(_, beat)| beat), Some(Some(6)));
+        assert_eq!(ducked(&calls), None, "nothing sounds yet: {calls:?}");
+        system.backend_mut().set_music_beats(Some(5.9));
+        assert_eq!(ducked(&update(&mut system, Some("furious"), &[])), None);
+        system.backend_mut().set_music_beats(Some(6.01));
+        assert_eq!(ducked(&update(&mut system, Some("furious"), &[])), Some(-10.0));
+    }
+
     #[test]
     fn a_stinger_waits_for_the_beat_even_at_double_pitch() {
         let mut system = playing();

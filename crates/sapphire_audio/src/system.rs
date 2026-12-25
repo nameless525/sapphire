@@ -2645,7 +2645,9 @@ impl<B: AudioBackend> AudioSystem<B> {
                 .iter()
                 .filter(|voice| {
                     let bus = BusId::category(voice.bus).index();
+                    // A stinger waiting for its line isn't heard yet.
                     matches!(voice.mode, Mode::Real(_))
+                        && voice.beat.is_none()
                         && !voice.frozen
                         && mix.is_under(bus, when)
                         && !mix.now(bus).held

@@ -1742,8 +1742,8 @@ impl FieldLists {
                 let reach = self.cast_reach.get(chunk.kind as usize).copied().flatten();
                 let Some((reach, moves)) = reach.filter(|_| chunk.count > 0 && !chunk.far) else { continue };
                 let reach = reach + chunk.wind;
-                // Wherever the trail may push it (M6 W28e): this runs before the frame's trail is prepared, so it
-                // signs every chunk the tile's listing box could take, the trail's push or not.
+                // Wherever the trail may push it (M6 W28e), not where this frame's does: every chunk the tile's
+                // listing box could take is signed, and the signature stays the same as the trail comes and goes.
                 let reach = reach + trail_shift(reach);
                 if !fit.holds(&box_sphere(chunk.roots.0 - reach, chunk.roots.1 + reach)) {
                     continue;

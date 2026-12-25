@@ -4258,6 +4258,7 @@ fn a_first_cook_made_after_a_save_is_found_and_remade() {
     assert!(harness.query_by_label("no cook").is_some(), "there's none yet");
     fs::create_dir_all(dir.0.join("target/content/editor")).expect("a first cook's folder");
     harness.run_steps(6);
+    assert!(harness.query_by_label("no cook").is_none(), "it's found before the next save");
     resize(&mut harness, "16.0");
     assert!(harness.state().cook_stats().is_some(), "the save asked for a cook");
     assert!(harness.query_by_label("no cook").is_none(), "and the top bar says how it goes");

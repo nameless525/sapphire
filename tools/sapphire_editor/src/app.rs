@@ -603,6 +603,15 @@ impl Editor {
         editor
     }
 
+    /// Takes the cook a look for the first `found`, if it did: a save before it had none to remake, and said so.
+    fn take_cook(&mut self, found: Option<PathBuf>) {
+        if found.is_some() {
+            self.no_cooker = None;
+        }
+        self.content = found;
+        self.check_interrupted_cook();
+    }
+
     fn check_interrupted_cook(&mut self) {
         self.cook_interrupted =
             self.content.as_deref().is_some_and(|dir| crate::cook::interrupted_marker(dir).exists());
@@ -733,8 +742,7 @@ impl Editor {
                 | Kind::Foliage
         ) && self.content.is_none()
         {
-            self.content = find_cook(path);
-            self.check_interrupted_cook();
+            self.take_cook(find_cook(path));
         }
         // Establish the initial pack stamp before previews cache their first frame.
         if self.content.is_some() && self.cook.tried.is_none() {
@@ -969,8 +977,7 @@ impl Editor {
         }
         self.moves = Some(id);
         if self.content.is_none() {
-            self.content = find_cook(path);
-            self.check_interrupted_cook();
+            self.take_cook(find_cook(path));
         }
         self.reset_timeline();
         self.load_cook();
@@ -2448,8 +2455,8 @@ impl Editor {
         if self.content.is_none() {
             // Beside the current document too: a zone's or a look's first cook, with no moves open.
             let mut open = [self.moves, self.current].into_iter().flatten();
-            self.content = open.find_map(|id| find_cook(self.documents.path(id)?));
-            self.check_interrupted_cook();
+            let found = open.find_map(|id| find_cook(self.documents.path(id)?));
+            self.take_cook(found);
         }
         let current = self.content.as_deref().map(cooked::pack_stamp);
         current.is_some() && current != self.cook.tried

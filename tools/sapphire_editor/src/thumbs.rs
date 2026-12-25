@@ -711,9 +711,19 @@ fn make_off_the_frame(content: &Path, gpu: &Arc<GpuContext>, packs: Vec<String>)
             let warming = renderer.warm(&content.pipeline_inventory());
             Ok((Box::new(content), renderer, warming))
         };
-        let _ = sender.send(make());
+        hand_over(&sender, make());
     });
     Making { made, arrived: None, warm: false, abandoned }
+}
+
+/// Sends `made` to who asked for it. Where they've let go since, it's dropped on a thread of its own, not on this one of
+/// the warm-up pool: a renderer waits as it's dropped for the warm-up it started, which a pool of one thread runs next.
+fn hand_over<T: Send + 'static>(to: &mpsc::Sender<T>, made: T) {
+    let Err(mpsc::SendError(unsent)) = to.send(made) else { return };
+    let dropping = std::thread::Builder::new().name("thumbs let go".to_owned()).spawn(move || drop(unsent));
+    if let Err(error) = dropping {
+        tracing::warn!(%error, "couldn't start a thread to let go of the thumbnails' stage");
+    }
 }
 
 /// The stage from what the warm-up pool made ([`Stage::new_with_renderer`]), and the warm-ups it waits on: the
@@ -902,6 +912,59 @@ mod tests {
         thumbnails.forget_gpu();
         assert!(thumbnails.recent.is_empty());
         assert!(thumbnails.evicted.is_empty());
+    }
+
+    /// What waits, as it's dropped, for something the thread it's handed over on does next: a renderer's warm-up, on
+    /// a pool of one thread.
+    struct WaitsAsItDrops {
+        next: mpsc::Receiver<()>,
+        came: mpsc::Sender<bool>,
+    }
+
+    impl Drop for WaitsAsItDrops {
+        fn drop(&mut self) {
+            let came = self.next.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
+            let _ = self.came.send(came);
+        }
+    }
+
+    #[test]
+    fn what_no_one_takes_is_not_dropped_on_the_thread_that_made_it() {
+        let (sender, let_go) = mpsc::channel();
+        drop(let_go);
+        let (go_on, next) = mpsc::channel();
+        let (came, dropped) = mpsc::channel();
+        hand_over(&sender, WaitsAsItDrops { next, came });
+        let _ = go_on.send(());
+        assert_eq!(dropped.recv(), Ok(true), "the drop held up the thread it waits for");
+    }
+
+    /// A make let go as its worker hands it over drops a renderer whose warm-up is queued behind that worker, on a
+    /// pool of one thread when this test runs alone.
+    #[test]
+    #[ignore = "needs a GPU and a cook"]
+    fn a_make_let_go_as_it_is_handed_over_leaves_the_warm_up_pool_running() {
+        let one = sapphire_jobs::JobConfig { warm_up_threads: Some(1), ..Default::default() };
+        let config = sapphire_jobs::init(one).config();
+        assert_eq!(config, one, "run it alone: another test has started the pools");
+        let gpu = Arc::new(sapphire_stage::headless_gpu().expect("a GPU"));
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).expect("the workspace");
+        let make =
+            || make_off_the_frame(&root.join("target/content/editor"), &gpu, vec!["shared".to_owned()]);
+        let made = make().made.recv_timeout(WARM_WAIT).expect("an answer");
+        drop(made.expect("made, with its warm-up started"));
+        let mut making = make();
+        // Let go without the worker told, as when that comes after the last time it looks.
+        making.made = mpsc::channel().1;
+        // The worker's own hold on the device, and its renderer's, go with them.
+        let waited = Stopwatch::start();
+        while Arc::strong_count(&gpu) > 1 {
+            assert!(
+                waited.elapsed().as_secs() < 60,
+                "the worker still waits for the warm-up queued behind it"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
     }
 
     #[test]

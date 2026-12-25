@@ -252,6 +252,16 @@ class OutlineTest(AddonTest):
         normals = self.quads(front, front[::-1])
         np.testing.assert_allclose(normals, [[0, -1, 0]] * 4 + [[0, 1, 0]] * 4, atol=1e-6)
 
+    def test_slivers_and_cancelled_faces_leave_the_shading_normal(self):
+        # A strip 1 m by 0.5 mm, whose triangles are all slivers.
+        strip = self.quads([(0, 0, 0), (1, 0, 0), (1, 0, 0.0005), (0, 0, 0.0005)])
+        np.testing.assert_allclose(strip, [[0, -1, 0]] * 4, atol=1e-6)
+        front = [(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)]
+        mesh = bpy.data.meshes.new("Card")
+        mesh.from_pydata(front + front[::-1], [], [range(4), range(4, 8)])
+        mesh.normals_split_custom_set([(0.6, 0, 0.8)] * 8)
+        np.testing.assert_allclose(mesh_data.welded_normals(mesh), [[0.6, 0, 0.8]] * 8, atol=1e-3)
+
 
 class PanelTest(AddonTest):
     def test_malformed_extras_can_be_removed(self):

@@ -157,11 +157,24 @@ def _weld_groups(positions):
     return groups
 
 
+def _shading_normals(mesh):
+    """Each vertex's shading normal, the mean of its corners', to six decimals: the last bits of Blender's
+    follow the face order, which can vary between runs."""
+    corners = np.empty(len(mesh.loops) * 3, dtype=np.float32)
+    mesh.corner_normals.foreach_get("vector", corners)
+    vertices = np.empty(len(mesh.loops), dtype=np.int32)
+    mesh.loops.foreach_get("vertex_index", vertices)
+    normals = np.zeros((len(mesh.vertices), 3))
+    np.add.at(normals, vertices, corners.reshape(-1, 3))
+    return np.round(normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-30), 6)
+
+
 def welded_normals(mesh):
     """Each vertex's normal averaged over every face around its position, weighted by the face's angle
     there: the vertices at one position (a hard edge's or a UV seam's split, or separate parts that touch)
-    all get the same unit normal. Slivers don't count, and where the faces around a position cancel out (a
-    double-sided sheet) each vertex keeps the normal of its own faces, as in the cook's bake."""
+    all get the same unit normal. Slivers don't count. Where the faces around a position cancel out (a
+    double-sided sheet) or are all slivers (a thin strip), each vertex keeps its shading normal, custom normals
+    included, as in the cook's bake; the mean of its corners' where an edge splits it."""
     mesh.calc_loop_triangles()
     count = len(mesh.vertices)
     positions = np.empty(count * 3, dtype=np.float64)
@@ -198,7 +211,7 @@ def welded_normals(mesh):
     welded_weights = np.zeros(len(welded))
     np.add.at(welded_weights, group, weights)
     cancelled = np.linalg.norm(welded, axis=1) <= CANCELLATION_RATIO * welded_weights
-    normals = np.where(cancelled[group, None], sums, welded[group])
+    normals = np.where(cancelled[group, None], _shading_normals(mesh), welded[group])
     lengths = np.linalg.norm(normals, axis=1, keepdims=True)
     return np.where(lengths > 1e-12, normals / np.maximum(lengths, 1e-30), [0.0, 0.0, 1.0])
 

@@ -1191,6 +1191,34 @@ fn grouped_sweeps_reject_misses_and_keep_boundary_contacts() {
     }
 }
 
+/// A group may be skipped only if every contact in it misses, however little of the path is left
+/// when it touches, and whether the collider moved this sub-step or already stands at its end.
+#[test]
+fn a_cleared_group_holds_no_contact_wherever_the_path_ends() {
+    let capsule = |x: f32| Placed { start: Vec3::new(x, -1.0, 0.0), axis: 2.0 * Vec3::Y, radius: 0.125 };
+    let now = capsule(0.0);
+    let from = Vec3::new(-1.0, 0.0, 0.05);
+    for (was, fixed) in [(now, false), (capsule(0.5), false), (capsule(0.5), true)] {
+        let sweep = Sweep {
+            ids: [0; 4],
+            was: Axes::of([was; 4]),
+            now: Axes::of([now; 4]),
+            radius: Vec4::splat(now.radius),
+        };
+        let start = if fixed { &now } else { &was };
+        let (mut cleared, mut touched) = (0, 0);
+        for step in 0..512 {
+            let to = Vec3::new(-1.0 + step as f32 / 256.0, 0.0, 0.05);
+            let clear = sweep.clear(from, to, 0.0, fixed);
+            let hit = contact(from, to, start, &now, 0.0).is_some();
+            assert!(!(clear && hit), "skipped a contact on the way to {to}, fixed {fixed}");
+            cleared += u32::from(clear);
+            touched += u32::from(hit);
+        }
+        assert!(cleared > 100 && touched > 100, "{cleared} cleared, {touched} touched");
+    }
+}
+
 /// A chain with a center doesn't swing when the center moves, as far as its tails are carried.
 #[test]
 fn a_center_carries_its_chain_along() {

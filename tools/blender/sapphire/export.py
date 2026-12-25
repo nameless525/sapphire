@@ -172,6 +172,22 @@ def outline_transforms(objects):
 
 
 @contextlib.contextmanager
+def object_mode():
+    """Object mode for the block's length, which makes edits current and is where the exporter leaves the
+    active object; its own mode (edit, pose, a paint or sculpt mode) put back after."""
+    active = bpy.context.view_layer.objects.active
+    mode = active.mode if active is not None else "OBJECT"
+    if mode == "OBJECT":
+        yield
+        return
+    bpy.ops.object.mode_set(mode="OBJECT")
+    try:
+        yield
+    finally:
+        bpy.ops.object.mode_set(mode=mode)
+
+
+@contextlib.contextmanager
 def at_export_frame(selected_only):
     """The exported scenes at the frame the exporter gathers at, frame 0 (it asks for the current frame only with
     `export_current_frame`, which `ENGINE_SETTINGS` leaves off), for the block's length, so the transforms read
@@ -332,7 +348,7 @@ def export_glb(filepath, *, selected_only=False, animations=False, images=False,
     warnings = []
     try:
         with (
-            mesh_data.EditSelection(bpy.context),
+            object_mode(),
             at_export_frame(selected_only),
             marked_scenes(),
             every_materials_data_color(objects, warnings),

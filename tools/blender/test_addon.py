@@ -130,6 +130,18 @@ class ExportTest(AddonTest):
             widths = [colors[:, 1].tolist() for colors in accessors(path, "COLOR_0", "<u2", 4)]
             self.assertEqual(widths, [[16384] * (24 // slots)] * slots)
 
+    def test_export_keeps_the_active_objects_mode(self):
+        rig = bpy.data.objects.new("Rig", bpy.data.armatures.new("Rig"))
+        bpy.context.scene.collection.objects.link(rig)
+        for obj, modes in ((self.obj, ("SCULPT", "WEIGHT_PAINT", "EDIT")), (rig, ("POSE", "EDIT"))):
+            bpy.context.view_layer.objects.active = obj
+            for mode in modes:
+                bpy.ops.object.mode_set(mode=mode)
+                export.export_glb(str(self.folder / "scene.glb"))
+                kept = obj.mode
+                bpy.ops.object.mode_set(mode="OBJECT")
+                self.assertEqual(kept, mode)
+
     def test_frame_restoration(self):
         scene = bpy.data.scenes.new("Other")
         self.addCleanup(bpy.data.scenes.remove, scene)

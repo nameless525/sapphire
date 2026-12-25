@@ -23,13 +23,13 @@ use game_flow::document::FlowDocument;
 use game_flow::flow::{FlowCommand, FlowState, Run};
 use game_flow::game::GameSetup;
 use game_flow::progress::{self, Progress, progress_store};
-use game_ui::menus::PlayerSettings;
+use game_ui::menus::{MenuScreen, PlayerSettings};
 use sapphire_core::Name;
 use sapphire_gameplay::replay::find_scenario;
 use sapphire_gameplay::{EncounterPhase, FlagValues, ZoneStart};
 use sapphire_platform::{
-    App, AppControl, AppInitError, AppMetadata, Event, KeyEvent, Keycode, Modifiers, Platform, Scancode,
-    Timestamp, WindowId,
+    App, AppControl, AppInitError, AppMetadata, Event, KeyEvent, Keycode, Modifiers, MouseButton,
+    MouseButtonEvent, Platform, Scancode, Timestamp, WindowId,
 };
 use sapphire_rhi::wgpu;
 use sapphire_serialize::AssetId;
@@ -47,8 +47,10 @@ const COURT: &str = "3e7d6965-beed-4aee-86c8-ea292239a816";
 /// The court's checkpoint, inside its gate, where the gate's cutscene is framed from.
 const CHECKPOINT: &str = "court";
 const CHECKPOINT_AT: [f32; 3] = [0.0, 0.0, -63.0];
-/// Longer than the wipe, a walk back through the gate or a skip takes.
+/// Longer than the wipe or a walk back through the gate takes.
 const MOST_FRAMES: u32 = 600;
+/// Longer than a skip takes to end the gate's cutscene, and far short of its nine seconds.
+const SKIP_FRAMES: u32 = 60;
 
 fn id(raw: &str) -> AssetId {
     raw.parse().expect("an ID")
@@ -134,6 +136,25 @@ fn back_through_the_gate(stage: &mut Stage<GameShow>, clock: &mut u64) -> Result
     Ok(frames)
 }
 
+/// The left button clicked on `screen`'s `node`, as the window would send it.
+fn click(stage: &mut Stage<GameShow>, clock: u64, screen: MenuScreen, node: &str) {
+    let tree = stage.show.menus().expect("the menus stand").tree(screen).expect("the screen's up");
+    let node = tree.find(node).expect("the document's node");
+    assert!(tree.is_visible(node), "nothing to click");
+    let at = tree.screen_rect(node).center();
+    for (after, down) in [(1, true), (2, false)] {
+        stage.show.handle_event(&Event::MouseButton(MouseButtonEvent {
+            timestamp: Timestamp::from_nanos(clock + after),
+            window: WindowId::from_raw(1),
+            button: MouseButton::Left,
+            down,
+            clicks: 1,
+            x: at.x,
+            y: at.y,
+        }));
+    }
+}
+
 /// Does it all in `init`, and the first frame exits.
 struct OutsideCaller;
 
@@ -217,11 +238,13 @@ impl App for OutsideCaller {
         }
         assert!(near(player(&stage), CHECKPOINT_AT), "aligned: {:?}", player(&stage));
 
-        // A skip ends it, and the guide opens on the fight's runner, the fight held while it talks.
-        stage.show.choose(FlowCommand::Skip);
+        // The mouse, let go for it, clicks the skip that ends it, and the guide opens on the fight's runner, the
+        // fight held while it talks.
+        assert!(!stage.show.holds_pointer(), "the HUD offers the skip");
+        click(&mut stage, clock, MenuScreen::HUD, "skip");
         let mut frames = 0;
         while !stage.show.shown.fight.dialogue.is_open() {
-            assert!(frames < MOST_FRAMES, "the guide never opened: {:?}", state(&stage));
+            assert!(frames < SKIP_FRAMES, "the click never skipped it: {:?}", state(&stage));
             play(&mut stage, &mut clock)?;
             frames += 1;
         }

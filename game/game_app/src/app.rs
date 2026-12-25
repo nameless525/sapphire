@@ -526,11 +526,11 @@ impl GameApp {
         Ok(())
     }
 
-    /// A fight someone's playing at a desktop holds the pointer: the mouse turns its camera, which a cursor
-    /// reaching the screen's edge would stop. A pause gives it back, once for each change.
+    /// Gives a run someone's playing at a desktop the pointer or takes it back, as [`GameShow::holds_pointer`]
+    /// says, once for each change.
     fn follow_pointer(&mut self) {
-        let playing = self.show().is_some_and(|show| show.is_played() && !show.controls.is_paused());
-        let held = !self.suspended && self.desktop && playing && self.window.has_keyboard_focus();
+        let holds = self.show().is_some_and(GameShow::holds_pointer);
+        let held = !self.suspended && self.desktop && holds && self.window.has_keyboard_focus();
         if let Some(show) = self.show_mut() {
             show.controls.input_mut().set_relative_mouse(held);
         }

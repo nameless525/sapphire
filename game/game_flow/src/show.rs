@@ -138,6 +138,9 @@ pub struct GameShow {
     game: Option<Game>,
     /// Whether the player's left, from the flow.
     left: bool,
+    /// Whether the HUD offers to skip what's playing, as of the last frame that asked the flow: the pointer is
+    /// let go and taken again by frames, so what the mouse does between two of them goes by the last.
+    offers_skip: bool,
     /// The conversation a beat opened, until it ends.
     beat_dialogue: Option<DialogueId>,
     /// What a frame with no window stands for ([`Self::stand_for`]).
@@ -249,6 +252,7 @@ impl GameShow {
             first_uses: 0,
             game: None,
             left: false,
+            offers_skip: false,
             beat_dialogue: None,
             offscreen: OffscreenDisplay::default(),
             mark_asked: false,
@@ -490,6 +494,13 @@ impl GameShow {
         self.fight_open && self.shown.fight.combat.as_ref().or(next).is_some_and(Combat::is_played)
     }
 
+    /// Whether the run holds a desktop's pointer: the mouse turns its camera, which a cursor reaching the
+    /// screen's edge would stop. A pause gives it back, and so does a cutscene while the HUD offers its skip.
+    #[must_use]
+    pub fn holds_pointer(&self) -> bool {
+        self.is_played() && !self.controls.is_paused() && !self.offers_skip
+    }
+
     /// The app is leaving the foreground (spec §6.5), and a phone may never bring it back (M4 S6). A run
     /// someone's playing pauses, so the return lands on the pause's screen, which is the "tap to continue": the
     /// steps stop, as any pause stops them, and no clock is scaled. Then what's on its way to disk gets there: a
@@ -651,6 +662,7 @@ impl GameShow {
     /// run plays. What's under a wipe that's covering stays as it was.
     fn follow_flow(&mut self) {
         let Some(game) = &self.game else { return };
+        self.offers_skip = game.flow().can_skip();
         let title = match game.flow().state() {
             FlowState::Title { .. }
             | FlowState::Retry
@@ -1097,8 +1109,9 @@ impl GameShow {
     }
 
     /// A platform event for the game. The menus hear them all, and a press with a menu up, or on the HUD's
-    /// pause, goes no further, so it doesn't also swing. Then the HUD's zones take what lands on them, which
-    /// with a menu up is only what's left of the fingers they hold, and the bindings the rest.
+    /// pause, goes no further, so it doesn't also swing; nor does what the mouse does while the HUD offers a
+    /// skip. Then the HUD's zones take what lands on them, which with a menu up is only what's left of the
+    /// fingers they hold, and the bindings the rest.
     pub fn handle_event(&mut self, event: &Event) {
         let modal = !self.fight_open || self.menus.as_deref().is_some_and(GameMenus::is_modal);
         // Ownership is decided on arrival. A confirm in this very batch may open the fight before
@@ -1113,6 +1126,16 @@ impl GameShow {
             }
         }
         if modal && is_press(event) {
+            return;
+        }
+        // The pointer's free for the skip, so the mouse is the menus' alone: its motion is the cursor's, and a
+        // click on the skip would swing on the step after. A button that was down already is still let go.
+        let mouse = match event {
+            Event::MouseMotion(_) => true,
+            Event::MouseButton(button) => button.down,
+            _ => false,
+        };
+        if self.offers_skip && mouse {
             return;
         }
         if !self.shown.hud.as_mut().is_some_and(|hud| hud.handle_event(event)) {
@@ -1610,13 +1633,18 @@ impl SceneShow for GameShow {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use game_combat::dialogue::DialogueRunner;
     use game_ui::menus::SIZES;
     use sapphire_assets::ui::UiDocument;
     use sapphire_core::Name;
-    use sapphire_dialogue::FlagRegistry;
-    use sapphire_gameplay::Buttons;
+    use sapphire_dialogue::{Dialogue, DialogueDocument, FlagRegistry};
+    use sapphire_gameplay::{ActorActions, Buttons, Stick, TickActions};
     use sapphire_loc::StringTable;
-    use sapphire_platform::{KeyEvent, Keycode, Modifiers, Scancode, WindowId};
+    use sapphire_platform::{
+        KeyEvent, Keycode, Modifiers, MouseButton, MouseButtonEvent, MouseMotionEvent, Scancode, WindowId,
+    };
     use sapphire_stage::content::ScreenAssets;
 
     use super::*;
@@ -1763,7 +1791,7 @@ mod tests {
         frame(&mut show, &mut clock);
         list.reset();
         show.draw_interface(SIZE, &mut list);
-        assert!(std::sync::Arc::ptr_eq(&image, list.atlas.as_ref().expect("the HUD's atlas")));
+        assert!(Arc::ptr_eq(&image, list.atlas.as_ref().expect("the HUD's atlas")));
         let first = list.quads.clone();
         show.open_fight();
         list.reset();
@@ -1855,7 +1883,7 @@ mod tests {
             frame(&mut show, &mut clock);
             assert!(!show.on_title());
             for _ in 0..2 {
-                assert_eq!(show.controls.next_actions(0.0), sapphire_gameplay::ActorActions::NEUTRAL);
+                assert_eq!(show.controls.next_actions(0.0), ActorActions::NEUTRAL);
                 frame(&mut show, &mut clock);
             }
             show.handle_event(&axis(clock + 1, trigger, 0.0));
@@ -2153,7 +2181,7 @@ mod tests {
         };
         let mut combat = Combat::new(&option).expect("the run stands");
         for _ in 0..3 {
-            combat.step(&mut |_: u64, _: &[ActorId]| sapphire_gameplay::TickActions::default());
+            combat.step(&mut |_: u64, _: &[ActorId]| TickActions::default());
         }
         show.shown.fight.combat = Some(combat);
         assert!(show.take_ended_runs().is_empty(), "the run goes on");
@@ -2441,9 +2469,6 @@ mod tests {
     /// the input too, as a cutscene or a trip does.
     #[test]
     fn a_held_button_goes_on_through_a_held_step_but_not_into_another_run() {
-        use game_combat::dialogue::DialogueRunner;
-        use sapphire_dialogue::DialogueDocument;
-
         let document = FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).unwrap();
         let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
         let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
@@ -2468,7 +2493,7 @@ mod tests {
         let option = CombatOption::Fight { script: None, party: false };
         let fight = &mut show.shown.fight;
         fight.attach_combat(Some(Combat::new(&option).unwrap()));
-        fight.dialogue = DialogueRunner::new(vec![std::sync::Arc::new(greeting)]);
+        fight.dialogue = DialogueRunner::new(vec![Arc::new(greeting)]);
         fight.dialogue.open(DialogueId::from_raw(0), fight.combat.as_mut().unwrap()).unwrap();
         assert!(show.holds_step());
         assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::DODGE, "still held");
@@ -2539,71 +2564,193 @@ mod tests {
         assert!(show.controls.is_paused() && is_open(&show, MenuScreen::PAUSE));
     }
 
+    /// The conversation in `text`, cooked over the content's flags.
+    fn conversation(text: &str) -> Arc<Dialogue> {
+        let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
+        let cooked = DialogueDocument::from_ron(text).unwrap().cook(&registry, |source| {
+            sapphire_script::cook(source).map(drop).map_err(|error| error.to_string())
+        });
+        Arc::new(cooked.unwrap())
+    }
+
+    /// A game's show, drawn once, as the court's gate starts its cutscene, and its clock. The run has
+    /// `conversations`.
+    fn at_the_gates_cutscene(conversations: Vec<Arc<Dialogue>>) -> (GameShow, u64) {
+        let document = FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).unwrap();
+        let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
+        let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
+        let mut game = Game::new(FlowContent { document, registered }, GameSetup::default()).unwrap();
+        let mut combat = Combat::new(&game.first_run()).unwrap();
+        combat.return_to_checkpoint("court").unwrap();
+        let mut show = undrawn().with_game(game);
+        let mut clock = 0;
+        frame(&mut show, &mut clock);
+        show.shown.fight.attach_combat(Some(combat));
+        show.shown.fight.dialogue = DialogueRunner::new(conversations);
+        show.choose(FlowCommand::NewGame);
+        for _ in 0..240 {
+            if flow_state(&show) != FlowState::Playing {
+                break;
+            }
+            walk_out(&mut show);
+        }
+        assert_eq!(flow_state(&show), FlowState::Cutscene { beat: 0 }, "the court's cutscene plays");
+        (show, clock)
+    }
+
+    fn flow_state(show: &GameShow) -> FlowState {
+        show.game().unwrap().flow().state()
+    }
+
+    /// A step of the run and the flow, the player walking back out of the court's checkpoint through its
+    /// threshold.
+    fn walk_out(show: &mut GameShow) {
+        let mut walk = |_: u64, cast: &[ActorId]| {
+            let stick = Stick::new(0, 127);
+            let mut actions = TickActions::NEUTRAL;
+            actions.set(cast[0], ActorActions { stick, ..ActorActions::NEUTRAL }).unwrap();
+            actions
+        };
+        show.shown.fight.combat.as_mut().unwrap().step(&mut walk);
+        show.follow_game_step();
+        show.follow_triggers();
+    }
+
     /// A trigger's conversation waits for play: the trigger that starts the court's fight starts its beat's
     /// cutscene on the same step. It opens once the cutscene and the beat's own conversation are over.
     #[test]
     fn a_triggers_conversation_waits_for_play() {
-        use game_combat::dialogue::DialogueRunner;
-        use sapphire_dialogue::DialogueDocument;
-        use sapphire_gameplay::{ActorActions, Stick, TickActions};
-        use std::sync::Arc;
-
-        let document = FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).unwrap();
-        let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
-        let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
-        let cook = |text: &str| {
-            let cooked = DialogueDocument::from_ron(text).unwrap().cook(&registry, |source| {
-                sapphire_script::cook(source).map(drop).map_err(|error| error.to_string())
-            });
-            Arc::new(cooked.unwrap())
-        };
-        let guide = cook(include_str!("../../../content/dialogue/ward_guide.dialogue.ron"));
-        let greeting = cook(
+        let guide = conversation(include_str!("../../../content/dialogue/ward_guide.dialogue.ron"));
+        let greeting = conversation(
             r#"(type:"sapphire::dialogue::DialogueDocument",version:2,
             data:(start:"ask",opens_on:"court_entered",nodes:[
             (name:"ask",say:(speaker:"dialogue-guide-name",line:"dialogue-guide-ask"))
             ]))"#,
         );
-        let mut game = Game::new(FlowContent { document, registered }, GameSetup::default()).unwrap();
-        let mut combat = Combat::new(&game.first_run()).unwrap();
-        combat.return_to_checkpoint("court").unwrap();
-        let mut show = undrawn().with_game(game);
-        show.shown.fight.attach_combat(Some(combat));
-        show.shown.fight.dialogue = DialogueRunner::new(vec![guide, greeting]);
-        show.choose(FlowCommand::NewGame);
-        let state = |show: &GameShow| show.game().unwrap().flow().state();
-        // Back out of the court's checkpoint through its threshold.
-        let step = |show: &mut GameShow| {
-            let mut walk = |_: u64, cast: &[ActorId]| {
-                let stick = Stick::new(0, 127);
-                let mut actions = TickActions::NEUTRAL;
-                actions.set(cast[0], ActorActions { stick, ..ActorActions::NEUTRAL }).unwrap();
-                actions
-            };
-            show.shown.fight.combat.as_mut().unwrap().step(&mut walk);
-            show.follow_game_step();
-            show.follow_triggers();
-        };
-        for _ in 0..240 {
-            if state(&show) != FlowState::Playing {
-                break;
-            }
-            step(&mut show);
-        }
-        assert_eq!(state(&show), FlowState::Cutscene { beat: 0 }, "the court's cutscene plays");
+        let (mut show, _) = at_the_gates_cutscene(vec![guide, greeting]);
         assert!(!show.shown.fight.dialogue.is_open(), "over the cutscene");
         // With no stage holding the run, its next step ends the cutscene, and the guide speaks.
-        step(&mut show);
-        assert_eq!(state(&show), FlowState::Dialogue { beat: 1 });
+        walk_out(&mut show);
+        assert_eq!(flow_state(&show), FlowState::Dialogue { beat: 1 });
         assert_eq!(show.shown.fight.dialogue.open_dialogue(), Some(DialogueId::from_raw(0)));
         for _ in 0..8 {
             show.commands.extend([MenuCommand::DialogueNext, MenuCommand::DialogueChose(0)]);
             show.update_menus(Timestamp::from_nanos(1));
         }
-        assert_eq!(state(&show), FlowState::Playing);
+        assert_eq!(flow_state(&show), FlowState::Playing);
         assert!(!show.shown.fight.dialogue.is_open());
-        step(&mut show);
+        walk_out(&mut show);
         assert_eq!(show.shown.fight.dialogue.open_dialogue(), Some(DialogueId::from_raw(1)), "it kept");
+    }
+
+    fn mouse_button(clock: u64, at: Vec2, down: bool) -> Event {
+        Event::MouseButton(MouseButtonEvent {
+            timestamp: Timestamp::from_nanos(clock),
+            window: WindowId::from_raw(1),
+            button: MouseButton::Left,
+            down,
+            clicks: 1,
+            x: at.x,
+            y: at.y,
+        })
+    }
+
+    fn mouse_motion(clock: u64, to: Vec2, by: Vec2) -> Event {
+        Event::MouseMotion(MouseMotionEvent {
+            timestamp: Timestamp::from_nanos(clock),
+            window: WindowId::from_raw(1),
+            x: to.x,
+            y: to.y,
+            dx: by.x,
+            dy: by.y,
+        })
+    }
+
+    /// A cutscene lets the pointer go for the HUD's skip, which a click then reaches, and nothing the mouse does
+    /// meanwhile is the fight's: not the click, which would swing on the step after, nor the way to it, which
+    /// would turn the camera.
+    #[test]
+    fn a_cutscene_gives_the_mouse_to_its_skip_and_not_to_the_fight() {
+        let (mut show, mut clock) = at_the_gates_cutscene(Vec::new());
+        assert!(show.holds_pointer(), "until a frame offers the skip");
+        frame(&mut show, &mut clock);
+        assert!(!show.holds_pointer(), "the skip's there to click");
+        // Drawn once more, for its layout.
+        frame(&mut show, &mut clock);
+        let skip = {
+            let tree = show.menus().unwrap().tree(MenuScreen::HUD).unwrap();
+            let skip = tree.find("skip").unwrap();
+            assert!(tree.is_visible(skip));
+            tree.screen_rect(skip).center()
+        };
+
+        show.handle_event(&mouse_motion(clock + 1, skip, Vec2::new(300.0, -200.0)));
+        show.handle_event(&mouse_button(clock + 2, skip, true));
+        show.handle_event(&mouse_button(clock + 3, skip, false));
+        clock += SETTLE;
+        let now = Timestamp::from_nanos(clock);
+        let menus = show.menus.as_mut().unwrap();
+        menus.update(now);
+        let asked: Vec<MenuCommand> = menus.take_commands().collect();
+        assert_eq!(asked, [MenuCommand::Skip]);
+        show.commands.extend(asked);
+        show.update_menus(now);
+        show.follow_input(now);
+        assert_eq!(show.controls.look(), Vec2::ZERO, "the camera stays");
+        assert!(!show.holds_step(), "with no stage's timeline, the next step is the run's");
+        assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::NONE, "and swings at nothing");
+
+        // The cutscene ends, and the beat's conversation with it: the pointer's the fight's again.
+        walk_out(&mut show);
+        assert_eq!(flow_state(&show), FlowState::Playing);
+        show.handle_event(&mouse_motion(clock + 1, skip, Vec2::new(50.0, 0.0)));
+        frame(&mut show, &mut clock);
+        assert!(show.holds_pointer());
+        assert_eq!(show.controls.look(), Vec2::ZERO, "the cursor moved before it was held");
+        show.handle_event(&mouse_motion(clock + 1, skip, Vec2::new(50.0, 0.0)));
+        show.handle_event(&mouse_button(clock + 2, skip, true));
+        frame(&mut show, &mut clock);
+        assert_ne!(show.controls.look(), Vec2::ZERO);
+        assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::LIGHT);
+    }
+
+    /// A pause over a cutscene, asked for or as focus goes, has the pointer free before, through and after it. A
+    /// button held as the cutscene began is still let go in it.
+    #[test]
+    fn a_pause_over_a_cutscene_never_takes_the_pointer() {
+        let (mut show, mut clock) = at_the_gates_cutscene(Vec::new());
+        show.handle_event(&mouse_button(clock + 1, Vec2::ZERO, true));
+        frame(&mut show, &mut clock);
+        assert!(show.controls.next_actions(0.0).buttons.contains(Buttons::LIGHT));
+        show.handle_event(&mouse_button(clock + 1, Vec2::ZERO, false));
+        frame(&mut show, &mut clock);
+        assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::NONE);
+
+        show.handle_event(&Event::Window {
+            timestamp: Timestamp::from_nanos(clock + 1),
+            window: WindowId::from_raw(1),
+            event: WindowEvent::FocusLost,
+        });
+        show.controls.set_paused(true);
+        frame(&mut show, &mut clock);
+        assert!(matches!(flow_state(&show), FlowState::Paused { .. }) && !show.holds_pointer());
+        show.handle_event(&key(clock + 1, Scancode::ESCAPE, true));
+        for _ in 0..3 {
+            frame(&mut show, &mut clock);
+            assert!(!show.holds_pointer());
+        }
+        assert_eq!(flow_state(&show), FlowState::Cutscene { beat: 0 });
+        assert!(!show.controls.is_paused());
+
+        // Paused again as it ends: the pause has the pointer, then the fight.
+        walk_out(&mut show);
+        show.controls.set_paused(true);
+        frame(&mut show, &mut clock);
+        assert!(!show.holds_pointer());
+        show.controls.set_paused(false);
+        frame(&mut show, &mut clock);
+        assert_eq!(flow_state(&show), FlowState::Playing);
+        assert!(show.holds_pointer());
     }
 
     #[test]

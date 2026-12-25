@@ -324,7 +324,11 @@ struct Turn {
 impl Carry {
     /// How `was` going to `now` carries what it names, if it moved or turned.
     fn of(was: &Placed, now: &Placed) -> Option<Self> {
-        let turned = was.turn != now.turn || was.rotation != now.rotation;
+        let turned = match (was.yaw(), now.yaw()) {
+            // The same turn, however it's said: `turn` or `rotation`, or whole turns apart.
+            (Some(from), Some(to)) => (to - from) % 360.0 != 0.0,
+            _ => was.turn != now.turn || was.rotation != now.rotation,
+        };
         if now.at == was.at && !turned {
             return None;
         }

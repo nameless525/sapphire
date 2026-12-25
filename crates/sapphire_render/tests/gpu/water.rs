@@ -183,7 +183,7 @@ impl Lake {
     }
 
     /// The same water running along +z at `speed` metres a second, every texel (M6 H3b).
-    fn running(mut self, speed: f32) -> Self {
+    pub(super) fn running(mut self, speed: f32) -> Self {
         for held in &mut self.texels {
             let [depth, shore, ..] = read(*held);
             *held = texel(depth, shore, [0.0, speed]);
@@ -201,7 +201,7 @@ impl Lake {
         self
     }
 
-    fn surface(&self) -> WaterSurface<'_> {
+    pub(super) fn surface(&self) -> WaterSurface<'_> {
         let side = (2.0 * HALF) as u32;
         WaterSurface {
             vertices: &self.vertices,

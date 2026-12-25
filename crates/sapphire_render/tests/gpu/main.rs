@@ -42,6 +42,7 @@ mod rim_hair;
 mod scene_prepass;
 mod shadows;
 mod shafts;
+mod stale;
 mod temporal;
 mod terrain;
 mod texture;

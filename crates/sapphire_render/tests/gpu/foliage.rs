@@ -3033,7 +3033,7 @@ fn a_near_field_plant_asks_for_finer_levels_of_its_texture() {
 /// An impostor atlas of 48² texels whose every view is a green, front-facing disc, its radius squared
 /// `radius_squared` of a cell's side squared (M6 W16): the surface's octahedral normal faces the view (0.5, 0.5 folds to +Z), with full occlusion, at the
 /// centre's depth.
-fn disc_atlas(gpu: &GpuContext, radius_squared: f32) -> FieldImpostor {
+pub(super) fn disc_atlas(gpu: &GpuContext, radius_squared: f32) -> FieldImpostor {
     let side = 48;
     let disc = |u: f32, v: f32| {
         // Each view's cell is a twelfth of the side: a disc in each.

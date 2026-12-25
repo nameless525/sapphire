@@ -143,6 +143,7 @@ impl TemporalScaler {
     /// [`MetalFxError::Unsupported`] where MetalFX doesn't run; a format, usage or creation error where
     /// MetalFX refuses `desc`.
     pub fn new(device: &wgpu::Device, desc: &TemporalScalerDesc) -> Result<Self, MetalFxError> {
+        check_output(desc)?;
         #[cfg(all(target_vendor = "apple", not(target_abi = "sim")))]
         {
             let (raw, cost) = apple::RawTemporalScaler::new(device, desc)?;
@@ -345,6 +346,18 @@ fn metal_usage(format: TextureFormat, usage: TextureUsages) -> u64 {
     bits
 }
 
+/// The shortest side MetalFX's temporal scaler writes. Asked for a shorter one it answers no error: it makes a
+/// texture of no width or height for itself, and Metal ends the process.
+const SHORTEST_OUTPUT: u32 = 4;
+
+fn check_output(desc: &TemporalScalerDesc) -> Result<(), MetalFxError> {
+    let (input, output) = (desc.input_size, desc.output_size);
+    if output.0.min(output.1) < SHORTEST_OUTPUT {
+        return Err(MetalFxError::Creation { input, output });
+    }
+    Ok(())
+}
+
 /// Checks that a texture made with `given` has every Metal usage bit in `needs`.
 #[cfg_attr(
     not(any(test, all(target_vendor = "apple", not(target_abi = "sim")))),
@@ -364,6 +377,27 @@ mod apple;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A side under four pixels aborts inside Metal, so the scaler refuses it before asking.
+    #[test]
+    fn an_output_too_small_for_metalfx_is_refused() {
+        let texture =
+            ScalerTexture { format: TextureFormat::Rgba16Float, usage: TextureUsages::TEXTURE_BINDING };
+        let desc = |output_size| TemporalScalerDesc {
+            input_size: (2, 2),
+            output_size,
+            color: texture,
+            depth: texture,
+            motion: texture,
+            reactive: texture,
+            output: texture,
+        };
+        for output in [(1, 1), (3, 64), (64, 3)] {
+            let refused = MetalFxError::Creation { input: (2, 2), output };
+            assert_eq!(check_output(&desc(output)), Err(refused));
+        }
+        assert_eq!(check_output(&desc((4, 4))), Ok(()));
+    }
 
     #[test]
     fn usages_map_as_wgpu_hal_makes_them() {

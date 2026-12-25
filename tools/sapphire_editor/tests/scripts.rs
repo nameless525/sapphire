@@ -2626,6 +2626,10 @@ mod panes {
         assert!(
             matches!(editor.audio_picked(), Some(Picked::Bus(bus)) if bus.name == "sfx" && bus.cues.len() == 1)
         );
+        // As a recording kept in a folder beside the cue's names it.
+        run(&mut editor, &dir, r#"SelectAudio(Cue("a/../a/hit_heavy.cue.ron"))"#);
+        assert!(matches!(editor.audio_picked(), Some(Picked::Cue(cue)) if cue.path == heavy));
+        run(&mut editor, &dir, r#"SelectAudio(Bus("sfx"))"#);
         assert!(refused(&mut editor, r#"SelectAudio(Bus("sfx/nowhere"))"#).contains("sfx/nowhere"));
         // A pick the list doesn't hold as a cue is refused, and the bus stays picked.
         dir.write("a/player.moves.ron", PLAYER);

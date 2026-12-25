@@ -1114,6 +1114,17 @@ pub(crate) fn tidy(path: &Path) -> PathBuf {
     tidied
 }
 
+/// `path` as a look under the roots names the same file, so a row names one file once: absolute, with no `..`. One
+/// climbing past a link leads elsewhere than its names say, and stays as it is.
+pub(crate) fn as_listed(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let plain = tidy(&absolute);
+    match (plain.canonicalize(), absolute.canonicalize()) {
+        (Ok(a), Ok(b)) if a == b => plain,
+        _ => absolute,
+    }
+}
+
 /// `path` from `folder`, both absolute, or `path` as it is if they share no root.
 fn relative(path: &Path, folder: &Path) -> PathBuf {
     if !path.is_absolute() || !folder.is_absolute() {

@@ -9,7 +9,7 @@ use sapphire_document::Kind;
 
 use super::Editor;
 use crate::audio::{AudioList, AudioPick, AudioSlot, AudioSlotContext, NoAudition, Picked};
-use crate::commands::Command;
+use crate::commands::{Command, as_listed};
 
 /// What the pane keeps between passes.
 #[derive(Debug)]
@@ -94,13 +94,7 @@ impl Editor {
         self.audio.list.refresh(&self.documents);
         match pick {
             AudioPick::Cue(path) => {
-                let absolute;
-                let path = if path.is_absolute() {
-                    path.as_path()
-                } else {
-                    absolute = std::env::current_dir().map_or_else(|_| path.clone(), |dir| dir.join(path));
-                    absolute.as_path()
-                };
+                let path = &as_listed(path);
                 if self.audio.list.cue(path).is_none() {
                     let what =
                         if Kind::of_text(path, || None) == Some(Kind::Cue) { "listed" } else { "a cue" };

@@ -245,7 +245,13 @@ impl ScriptHost {
                 self.conditions_vm.get_or_init(|| vm)
             }
         };
-        let table = vm.load(&chunk, name)?;
+        let table = vm.load(&chunk, name);
+        // A paused fight may take any number of edits before a step collects, including rejected ones.
+        {
+            let _vm = alloc::VmAllocations::enter();
+            vm.gc_step()?;
+        }
+        let table = table?;
         let functions = table.conditions()?;
         if functions.len() != expected {
             return Err(VmError::ConditionCount { name: name.to_owned(), expected, found: functions.len() });

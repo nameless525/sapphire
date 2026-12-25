@@ -5173,6 +5173,30 @@ mod recorded {
         assert_same(&file(&dir.0.join("dress.zonelayer.ron")), layer, "taken back from the zone");
     }
 
+    /// A step of two documents undone in one, the other closed since, is said and is done: a script goes on past it,
+    /// and a recording has it.
+    #[test]
+    fn a_step_undone_in_one_document_alone_is_recorded() {
+        let (session, again) = (TestDir::new("alone"), TestDir::new("alone_again"));
+        let select = two_zones(&session);
+        two_zones(&again);
+        let mut live = editor(&session, None);
+        live.record_to(session.0.join(format!("session{SCRIPT_SUFFIX}")));
+        run(
+            &mut live,
+            &session,
+            &format!(
+                r#"{select}, SetShared(path: "at[1]", value: "9.0"), SaveAll, Open("two.zone.ron"), Close,
+                Open("one.zone.ron"), Undo"#
+            ),
+        );
+        assert_same(&text_of(&live), POSTS, "undone here");
+        let said = live.notice().expect("it says what it left").text.clone();
+        assert!(said.contains("two.zone.ron"), "{said}");
+        let replay = replayed(&live, &again);
+        assert_same(&text_of(&replay), POSTS, "and in the replay");
+    }
+
     #[test]
     fn a_recorded_session_replays_to_the_same_bytes_and_frame() {
         let session = TestDir::new("session");

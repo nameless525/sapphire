@@ -2202,7 +2202,8 @@ impl Editor {
                     .map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
             })
             .collect();
-        self.say(Notice {
+        // A warning, but not a refusal: the step went in, so a script goes on and a recording keeps it.
+        self.notice = Some(Notice {
             text: format!(
                 "`{label}` applied here alone because part of its history was unavailable. No changes to {}.",
                 names.join(", ")

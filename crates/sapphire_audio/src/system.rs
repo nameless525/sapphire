@@ -1217,8 +1217,8 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// on the caller's thread: the audio thread only finishes the stopped voices.
     pub fn remove_voice_lines(&mut self, locale: &str) -> bool {
         let Some(mut cues) = self.voice.remove(locale) else { return false };
-        // A cue another language's line names stays.
-        cues.retain(|&cue| !self.voice.speaks_by(cue));
+        // A cue another language's line or a score's transition names stays.
+        cues.retain(|&cue| !self.named(cue));
         self.drop_cues(&cues);
         tracing::info!(target: LOG_TARGET, locale, cues = cues.len(), "a voice language's lines left the mixer");
         true
@@ -1232,14 +1232,21 @@ impl<B: AudioBackend> AudioSystem<B> {
 
     /// Takes cue `id` out of the mixer (M6 line 51), as [`Self::remove_voice_lines`] takes a language's: every voice
     /// it plays stopped at once, the cue, and each sound and mouth curve no cue left and no score uses. Whether it
-    /// had it; one a voice line names stays. Allocates nothing, so a frame may let go of a cue whose last voice has
-    /// ended: load-time work, on the caller's thread, the audio thread only finishing the voices it stopped.
+    /// had it; one a voice line names, or a score as a stinger, stays. Allocates nothing, so a frame may let go of a
+    /// cue whose last voice has ended: load-time work, on the caller's thread, the audio thread only finishing the
+    /// voices it stopped.
     pub fn remove_cue(&mut self, id: AssetId) -> bool {
-        if !self.cues.contains_key(&id) || self.voice.speaks_by(id) {
+        if !self.cues.contains_key(&id) || self.named(id) {
             return false;
         }
         self.drop_cues(&[id]);
         true
+    }
+
+    /// Whether a voice line speaks by `cue`, or a score plays it as a stinger.
+    fn named(&self, cue: AssetId) -> bool {
+        self.voice.speaks_by(cue)
+            || self.music.scores().any(|(_, score)| score.stingers().any(|stinger| stinger == cue))
     }
 
     /// Stops every voice of `cues` and takes them out, with each sound and mouth curve no cue left and no score uses.

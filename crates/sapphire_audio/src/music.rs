@@ -1451,6 +1451,20 @@ mod tests {
         assert_eq!(ducked(&update(&mut system, Some("furious"), &[])), Some(-10.0));
     }
 
+    /// A stinger's cue stays while its score is held, whoever else lets go of it: a language whose line speaks by it,
+    /// or a zone that plays it too. Without it the next transition would have none.
+    #[test]
+    fn a_stingers_cue_outlasts_its_other_uses() {
+        let mut system = playing();
+        let line = VoiceLine { key: "toll".to_owned(), cue: STINGER };
+        system.add_voice_lines(&VoiceLines { locale: "fr".to_owned(), lines: vec![line] }).unwrap();
+        assert!(system.remove_voice_lines("fr"));
+        assert!(!system.remove_cue(STINGER), "the score names it");
+        system.backend_mut().set_music_beats(Some(5.3));
+        assert!(stinger_of(&update(&mut system, Some("furious"), &[])).is_some());
+        assert_eq!(system.stats().music_stingers_refused, 0);
+    }
+
     #[test]
     fn a_stinger_waits_for_the_beat_even_at_double_pitch() {
         let mut system = playing();

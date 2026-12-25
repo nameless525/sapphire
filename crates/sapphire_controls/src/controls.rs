@@ -428,12 +428,12 @@ impl CombatControls {
 
     /// Forgets what no step has read, for a step that doesn't come: one a cutscene or a trip holds, unlike a
     /// frame too short for one, whose presses wait. A press made meanwhile was at nothing the player could
-    /// act on, so it isn't the next step's, and its button reads released until it's pressed again. A button
-    /// the steps have read and that's held through is no press, and goes on being held. The stick and the lock
-    /// are levels, and read as they're held.
+    /// act on, so it isn't the next step's, and its button reads released until it's pressed again, whether
+    /// it's held or toggles. A button the steps have read and that's held through is no press, and goes on
+    /// being held. The stick and the lock are levels, and read as they're held.
     pub fn forget_presses(&mut self) {
         self.latch.forget();
-        self.stick_tap = None;
+        self.drop_what_was_forgotten();
     }
 
     /// [`Self::forget_presses`], for a step held while a new run stands: every button but the lock reads
@@ -441,7 +441,18 @@ impl CombatControls {
     /// held over from the last one is a press.
     pub fn let_go(&mut self) {
         self.latch.let_go();
+        self.drop_what_was_forgotten();
+    }
+
+    fn drop_what_was_forgotten(&mut self) {
         self.stick_tap = None;
+        // A toggle left latched would take the player's next press to let go of what already reads released.
+        let dropped = self.latch.dropped();
+        for (id, (button, _)) in self.ids.buttons.iter().zip(BUTTON_ACTIONS) {
+            if dropped.contains(button) {
+                self.input.release_toggle(*id);
+            }
+        }
     }
 
     /// The stick as the player pushed it, before any camera: length at most 1, +x right and +y

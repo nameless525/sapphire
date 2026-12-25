@@ -95,6 +95,11 @@ impl PressLatch {
         self.forget();
     }
 
+    /// What's down but reads let go until it's pressed again.
+    pub fn dropped(&self) -> Buttons {
+        self.held.minus(self.shown)
+    }
+
     /// Presses counted so far.
     pub fn presses(&self) -> u64 {
         self.presses

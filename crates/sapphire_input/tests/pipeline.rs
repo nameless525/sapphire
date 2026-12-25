@@ -918,6 +918,29 @@ fn only_a_button_toggles() {
     assert!(refused.to_string().contains("toggle"), "{refused}");
 }
 
+/// Let go by the app, a latched toggle completes before the next update's input, so that a press in it latches
+/// again. With nothing latched, nothing happens.
+#[test]
+fn a_toggle_the_app_lets_go_is_latched_by_the_next_press() {
+    let map = map(
+        r#"(name: "guard", kind: Button)"#,
+        r#"(name: "main", bindings: [(action: "guard", source: Key(G), trigger: Toggle)])"#,
+    );
+    let mut rig = Rig::new(map, &["main"]);
+    let guard = rig.action("guard");
+    rig.input.release_toggle(guard);
+    assert_eq!(rig.update(5), []);
+    rig.key(10, Scancode::G, true);
+    rig.key(20, Scancode::G, false);
+    assert_eq!(rig.update(30), [ev("guard", Started, 10), ev("guard", Triggered, 10)]);
+    rig.input.release_toggle(guard);
+    rig.key(40, Scancode::G, true);
+    assert_eq!(
+        rig.update(50),
+        [ev("guard", Completed, 30), ev("guard", Started, 40), ev("guard", Triggered, 40)]
+    );
+}
+
 /// On-screen controls and device events take two roads to the queue, so what's pushed later can have
 /// happened earlier. An update plays it all in time order, and pushes at one instant as they came.
 #[test]

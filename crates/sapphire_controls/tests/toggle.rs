@@ -155,3 +155,35 @@ fn a_pause_lets_a_toggle_go_as_it_lets_a_hold_go() {
         }
     }
 }
+
+/// A toggle pressed while a cutscene holds the steps isn't left latched under a button that reads let go: the
+/// next press after it is a press, not what lets it go. One latched before goes on, as a hold does, except into
+/// another run. The lock is a level, and stays as it's latched.
+#[test]
+fn a_toggle_forgotten_with_a_held_step_is_pressed_again_by_one_press() {
+    let base = default_bindings().expect("the default bindings");
+    for (action, _, scancode) in HELD {
+        let map = || InputMap::new(layered(&base, &[], &[action])).unwrap();
+        let press = [key(scancode, true), key(scancode, false)];
+        let is_lock = action == "lock_on";
+
+        let mut rig = Rig::on(CombatControls::new(map()).unwrap());
+        rig.frame(&press);
+        rig.controls.forget_presses();
+        assert_eq!(rig.steps(1)[0].is_empty(), !is_lock, "{action}: pressed at the cutscene");
+        rig.frame(&press);
+        assert_eq!(rig.steps(1)[0].is_empty(), is_lock, "{action}: the next press");
+
+        let mut rig = Rig::on(CombatControls::new(map()).unwrap());
+        rig.frame(&press);
+        assert!(!rig.steps(1)[0].is_empty(), "{action}: latched");
+        rig.controls.forget_presses();
+        rig.frame(&[]);
+        assert!(!rig.steps(1)[0].is_empty(), "{action}: latched through a cutscene");
+        rig.controls.let_go();
+        rig.frame(&[]);
+        assert_eq!(rig.steps(1)[0].is_empty(), !is_lock, "{action}: into another run");
+        rig.frame(&press);
+        assert_eq!(rig.steps(1)[0].is_empty(), is_lock, "{action}: the next press there");
+    }
+}

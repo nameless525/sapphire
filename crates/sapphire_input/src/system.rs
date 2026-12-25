@@ -349,6 +349,8 @@ pub struct InputSystem {
     contexts: Vec<EnabledContext>,
     next_context_order: u64,
     contexts_changed: bool,
+    /// A toggle was let go since the last update, which judges that before its input.
+    toggle_released: bool,
     /// Active binding indices, grouped by action in evaluation order.
     active: Vec<usize>,
     /// Each action's range of `active`.
@@ -392,6 +394,7 @@ impl InputSystem {
             contexts: Vec::with_capacity(map.context_count()),
             next_context_order: 0,
             contexts_changed: true,
+            toggle_released: false,
             active: Vec::with_capacity(bindings),
             action_ranges: vec![(0, 0); map.action_count()],
             blockers: Vec::with_capacity(map.blocker_capacity()),
@@ -436,6 +439,13 @@ impl InputSystem {
 
     pub fn is_enabled(&self, context: ContextId) -> bool {
         self.contexts.iter().any(|c| c.id == context)
+    }
+
+    /// Lets go of `action` if a [`Trigger::Toggle`](crate::Trigger::Toggle) has it latched, so that its next
+    /// press latches it again. The action completes at the next update, before that update's input.
+    pub fn release_toggle(&mut self, action: ActionId) {
+        let state = &mut self.actions[action.index()];
+        self.toggle_released |= std::mem::take(&mut state.toggled);
     }
 
     /// The window's size in window coordinates. Resizes arriving through
@@ -588,9 +598,11 @@ impl InputSystem {
             .last_update
             .map_or(0.0, |last| now.saturating_duration_since(last).min(MAX_UPDATE_DELTA).as_secs_f32());
         self.last_update = Some(now);
-        if self.contexts_changed {
-            self.contexts_changed = false;
+        let rebuild = std::mem::take(&mut self.contexts_changed);
+        if rebuild {
             self.rebuild_active();
+        }
+        if std::mem::take(&mut self.toggle_released) || rebuild {
             self.evaluate(self.time, MotionPass::Keep, Abort::No);
         }
 

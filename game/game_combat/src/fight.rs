@@ -1488,8 +1488,8 @@ impl FightShow {
     }
 
     fn show_timeline(&mut self, show: TimelineShow) {
-        if show.player().camera_terms().is_none()
-            && let Some(previous) = &self.timeline
+        // A camera of the new one's then comes in over the last one's shot, on its own blend.
+        if let Some(previous) = &self.timeline
             && let Some(director) = self.arena.as_mut().and_then(|arena| arena.director_mut())
         {
             previous.set_shot(director, None);

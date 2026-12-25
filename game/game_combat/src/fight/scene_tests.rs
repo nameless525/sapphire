@@ -1211,6 +1211,27 @@ fn replacing_a_shot_with_post_only_blends_home() {
     assert!(scene.camera().eye().distance(home) < 0.01);
 }
 
+#[test]
+fn replacing_a_shot_with_another_blends_to_it() {
+    const FRAME: f32 = 1.0 / 60.0;
+    let (mut scene, _) = arena_stage(ArenaShot::Director);
+    scene.show.play_timeline(square_look(), Origin::default());
+    for _ in 0..90 {
+        timeline_frame(&mut scene, FRAME);
+    }
+    let (first, _) = timeline_frame(&mut scene, FRAME);
+    let aside = Origin { position: Vec3::X * 5.0, yaw: 0.0 };
+    scene.show.play_timeline(square_look(), aside);
+    let (mut last, mut most) = (first, 0.0_f32);
+    for _ in 0..90 {
+        let (eye, _) = timeline_frame(&mut scene, FRAME);
+        most = most.max(eye.distance(last));
+        last = eye;
+    }
+    assert!(last.distance(first) > 3.0, "it's on the new one's shot: {last} from {first}");
+    assert!(most < 1.0, "a blend, not a cut: {most} m in a frame");
+}
+
 /// A shot of the square keyed to keep a plane `distance` metres out sharp all its length (M5 L8).
 fn focused_look(distance: f32) -> Arc<Timeline> {
     let focus = format!("focus: Some((on: Distance({distance}), near: 1.0, far: 3.0, blur: 0.01))");

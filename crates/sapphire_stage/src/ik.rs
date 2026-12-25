@@ -235,6 +235,8 @@ pub struct IkDriver {
     dt: f32,
     /// What the last solve ran on: `None` before the first.
     solved: Option<(IkControls, Mat4)>,
+    /// Whether its body's numbers were edited since the last solve.
+    edited: bool,
     /// Whether its feet and look let go, for a character too far for them to show (M5 C1).
     resting: bool,
     /// The face it climbs, which its hands and feet hold (M6 A16b; round a corner, M6 A18): `None` off a face.
@@ -283,6 +285,7 @@ impl IkDriver {
             presented: None,
             dt: 0.0,
             solved: None,
+            edited: false,
             resting: false,
             face: None,
             limb_rays: 0,
@@ -335,6 +338,7 @@ impl IkDriver {
     /// document, on a character already standing.
     pub(crate) fn set_body(&mut self, body: &BodyTuning) {
         self.ik.set_settings(body.feet, body.look);
+        self.edited = true;
     }
 
     /// How much of the feet shows on the ground.
@@ -372,14 +376,15 @@ impl IkDriver {
     }
 
     /// Whether anything it answers for wants the pose evaluated again, its clock now at `ticks` and the
-    /// character at `transform`. See the [module docs](self).
+    /// character at `transform`. See the [module docs](self). Only a clip asks, whose IK is told of its controls
+    /// and its body's numbers; a face, a hold and a rest are told to a graph's, which has its own key.
     pub(crate) fn wants_evaluation(&mut self, ticks: f64, transform: Mat4) -> bool {
         self.take_time(ticks);
         let Some((controls, place)) = self.solved else { return true };
         if self.dt == 0.0 {
             return controls.weapon != self.controls.weapon;
         }
-        controls != self.controls || place != transform || !self.ik.is_settled()
+        controls != self.controls || place != transform || self.edited || !self.ik.is_settled()
     }
 
     /// Its clock is now at `ticks`: the next solve takes the time since it was last told.
@@ -458,6 +463,7 @@ impl IkDriver {
         self.limb_rays = tally.rays;
         self.ik.solve_hands_on(pose, &world_from_model, hands_on, dt);
         self.solved = Some((self.controls, transform));
+        self.edited = false;
         // A later solve in the same presented time, for a grip, must not take this time again.
         self.dt = 0.0;
     }
@@ -957,6 +963,43 @@ mod tests {
         }
         assert!(!driver.wants_evaluation(500.0, place));
         assert!(driver.wants_evaluation(501.0, Mat4::from_translation(Vec3::X)));
+    }
+
+    /// An edit of the body's document shows on a character whose clip holds one position, once its clock runs:
+    /// it settles where one built on the edited document stands.
+    #[test]
+    fn an_edited_body_solves_again_under_a_held_position() {
+        let world = Arc::new(IkGround::Step.world());
+        let place = Mat4::from_translation(Vec3::Y * IkGround::stand(&world, 0.0, 0.0));
+        let mut edited = *BodyTuning::shipped();
+        edited.feet.max_drop = 0.02;
+        let settle = |pose: &mut CharacterPose, driver: &mut IkDriver, from: u32| {
+            for tick in from..from + 240 {
+                if driver.wants_evaluation(f64::from(tick), place) {
+                    pose.reset();
+                    driver.solve(pose, place);
+                    pose.finish();
+                }
+            }
+            assert!(driver.ik.is_settled());
+        };
+        let built = |body: &BodyTuning| {
+            let (pose, rig) = character();
+            let controls = IkControls::default();
+            (pose, IkDriver::new(rig, world.clone(), controls, CharacterMotion::shipped(), body))
+        };
+        let (mut pose, mut driver) = built(BodyTuning::shipped());
+        settle(&mut pose, &mut driver, 0);
+        let before = pose.model()[0].translation.y;
+        driver.set_body(&edited);
+        assert!(!driver.wants_evaluation(239.0, place), "a frozen character holds its bytes");
+        settle(&mut pose, &mut driver, 240);
+        let (mut fresh, mut reference) = built(&edited);
+        settle(&mut fresh, &mut reference, 0);
+        let (hips, wanted) = (pose.model()[0].translation.y, fresh.model()[0].translation.y);
+        assert!((before - wanted).abs() > 0.01, "the edit shows: {before} against {wanted}");
+        assert!((hips - wanted).abs() < 1e-3, "the hips stand at {hips}, not {wanted}");
+        assert!(!driver.wants_evaluation(480.0, place), "and it solves no more");
     }
 
     /// Casting from `evaluate_all`'s jobs needs this; a test rather than a comment, since a `Cell` in a

@@ -3552,6 +3552,23 @@ mod panes {
         assert_eq!(editor.current().expect("layout").document().history().1, 1);
     }
 
+    /// A layout opens with its graph and can't be opened alone, so a recording couldn't say a refusal went to one: it
+    /// stays on the document it was on.
+    #[test]
+    fn a_refused_field_of_a_layout_stays_on_the_current_document() {
+        let dir = TestDir::new("graph_layout_field");
+        let mut editor = on_pair(&dir);
+        let node = r#"("machines[\"locomotion\"].states[\"air\"]", (300.0, 40.5))"#;
+        run(&mut editor, &dir, &format!(r#"GraphMove([{node}]), Open("pair.animgraph.ron")"#));
+        editor.record_to(dir.0.join(format!("session{SCRIPT_SUFFIX}")));
+        let kept = editor.recorded().expect("recording").commands.len();
+        let document = dir.0.join("pair.animgraph.layout.ron");
+        let gone = Field { document, path: "no_such_field".to_owned() };
+        editor.run(Command::SelectField(gone)).expect_err("no such field");
+        assert_eq!(editor.current().expect("a document").file_name(), "pair.animgraph.ron");
+        assert_eq!(editor.recorded().expect("recording").commands.len(), kept);
+    }
+
     #[test]
     fn a_closed_layout_is_opened_again_for_the_next_move() {
         let dir = TestDir::new("graph_closed_layout");

@@ -99,17 +99,17 @@ mod tests {
     #[test]
     fn a_floored_effect_plays_the_same_and_never_goes_subnormal() {
         let filter = |mode| FilterBuilder::new().mode(mode).cutoff(900.0).build().0;
-        let effects: [(&str, &dyn Fn() -> Box<dyn Effect>); 4] = [
-            ("low-pass", &|| filter(FilterMode::LowPass)),
-            ("high-pass", &|| filter(FilterMode::HighPass)),
-            ("eq", &|| EqFilterBuilder::new(EqFilterKind::Bell, 900.0, 6.0, 1.0).build().0),
-            ("reverb", &|| ReverbBuilder::new().feedback(0.72).damping(0.45).mix(Share::WET).build().0),
-        ];
-        for (name, effect) in effects {
+        let effect = |name| match name {
+            "low-pass" => filter(FilterMode::LowPass),
+            "high-pass" => filter(FilterMode::HighPass),
+            "eq" => EqFilterBuilder::new(EqFilterKind::Bell, 900.0, 6.0, 1.0).build().0,
+            _ => ReverbBuilder::new().feedback(0.72).damping(0.45).mix(Share::WET).build().0,
+        };
+        for name in ["low-pass", "high-pass", "eq", "reverb"] {
             let count = || Arc::new(AtomicU64::new(0));
             let (bare, floored) = (count(), count());
-            let was = heard(Box::new(Probe(effect(), Arc::clone(&bare))));
-            let now = heard(Box::new(Floored(Box::new(Probe(effect(), Arc::clone(&floored))))));
+            let was = heard(Box::new(Probe(effect(name), Arc::clone(&bare))));
+            let now = heard(Box::new(Floored(Box::new(Probe(effect(name), Arc::clone(&floored))))));
             assert!(bare.load(Ordering::Relaxed) > 0, "{name}: the bare effect no longer needs a floor");
             assert_eq!(floored.load(Ordering::Relaxed), 0, "{name}: subnormal");
             for (n, (was, now)) in was.iter().zip(&now).enumerate() {

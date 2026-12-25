@@ -149,6 +149,54 @@ fn a_save_after_a_move_nobody_looked_at_follows_the_id() {
     assert_eq!(fs::read_to_string(&moved).expect("reads"), set.any(id).expect("open").text());
 }
 
+/// Another document renamed to the name an open one had: each is found by its ID, and neither takes the other's text.
+#[test]
+fn a_document_whose_name_another_took_follows_its_id() {
+    for looked in [true, false] {
+        let dir = TestDir::new("name_taken");
+        let text = read(PLAYER);
+        let (a, b) = (dir.write("a.moves.ron", &text), dir.0.join("b.moves.ron"));
+        let c = dir.write("c.moves.ron", &format!("// The other.\n{text}"));
+        let mut set = dir.set();
+        let edited = open_moves(&mut set, &a).expect("opens");
+        let other = open_moves(&mut set, &c).expect("opens");
+        edit(&mut set, edited);
+        let unsaved = set.any(edited).expect("open").text().to_owned();
+        for (from, to) in [(&a, &b), (&c, &a)] {
+            fs::rename(from, to).expect("moved");
+            fs::rename(sidecar_path(from), sidecar_path(to)).expect("moved");
+        }
+        if looked {
+            let mut noticed = set.refresh();
+            noticed.sort_by_key(|noticed| matches!(noticed, Noticed::Moved { id, .. } if *id == other));
+            let moved = |id, from: &Path, to: &Path| Noticed::Moved { id, from: from.into(), to: to.into() };
+            assert_eq!(noticed, [moved(edited, &a, &b), moved(other, &c, &a)]);
+        }
+        set.save(edited).expect("saves where it is now");
+        assert_eq!(set.path(edited), Some(b.as_path()));
+        assert_eq!(fs::read_to_string(&b).expect("reads"), unsaved);
+        assert_eq!(fs::read_to_string(&a).expect("reads"), format!("// The other.\n{text}"));
+    }
+}
+
+/// The same with nothing unsaved: it doesn't become the other document.
+#[test]
+fn a_clean_document_never_takes_the_text_of_one_given_its_name() {
+    let dir = TestDir::new("name_taken_clean");
+    let text = read(PLAYER);
+    let (a, b) = (dir.write("a.moves.ron", &text), dir.0.join("b.moves.ron"));
+    let c = dir.write("c.moves.ron", &format!("// The other.\n{text}"));
+    let mut set = dir.set();
+    let id = open_moves(&mut set, &a).expect("opens");
+    identity::write_sidecar(&sidecar_path(&c), identity::new_id().expect("an ID"), None).expect("writes");
+    for (from, to) in [(&a, &b), (&c, &a)] {
+        fs::rename(from, to).expect("moved");
+        fs::rename(sidecar_path(from), sidecar_path(to)).expect("moved");
+    }
+    assert_eq!(set.refresh(), [Noticed::Moved { id, from: a, to: b.clone() }]);
+    assert_eq!((set.path(id), set.any(id).expect("open").text()), (Some(b.as_path()), text.as_str()));
+}
+
 #[test]
 fn a_file_moved_without_its_sidecar_stops_and_says_so() {
     let dir = TestDir::new("without_sidecar");

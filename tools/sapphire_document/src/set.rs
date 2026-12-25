@@ -1185,7 +1185,7 @@ impl DocumentSet {
         if self.gesture.is_some() {
             self.end_gesture();
         }
-        self.relocate_if_gone(id);
+        self.relocate(id);
         let file = self.files.get_mut(&id).ok_or(SetError::NotOpen(id))?;
         file.document.end_gesture();
         let path = file.path.clone();
@@ -1236,20 +1236,30 @@ impl DocumentSet {
             if !whole && stamp.is_some() && stamp == file.stamp {
                 continue;
             }
-            let on_disk = match fs::read(&file.path) {
-                Ok(on_disk) => on_disk,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let read = fs::read(&file.path);
+            // What's there is another document's once a rename gave it this one's name.
+            let taken = read.is_ok() && name_taken(&file.path, *id);
+            let on_disk = match read {
+                Ok(on_disk) if !taken => on_disk,
+                Err(error) if error.kind() != io::ErrorKind::NotFound => continue,
+                read => {
                     // Once when it goes, since it's most likely a rename just now. After that, the
-                    // timer's looks will find it, and a file that stays gone costs no walk a second.
-                    if !looked && !file.gone {
+                    // timer's looks will find it, and a file that stays gone costs no walk a second. Nor does one
+                    // whose name was taken and whose ID is nowhere: only a look that still has it there is old.
+                    let old = if taken {
+                        self.sidecars.source_of(*id).is_some_and(|at| name_taken(&at, *id))
+                    } else {
+                        !file.gone
+                    };
+                    if !looked && old {
                         looked = true;
                         self.scans += 1;
                         if let Ok(sidecars) = Sidecars::scan(&self.roots) {
                             install(&mut self.sidecars, &mut self.look_changes, sidecars);
                         }
                     }
-                    match self.sidecars.source_of(*id) {
-                        Some(now) => {
+                    match (self.sidecars.source_of(*id).filter(|at| !name_taken(at, *id)), read) {
+                        (Some(now), _) => {
                             let from = std::mem::replace(&mut file.path, now.clone());
                             noticed.push(Noticed::Moved { id: *id, from, to: now });
                             file.gone = false;
@@ -1260,7 +1270,9 @@ impl DocumentSet {
                                 Err(_) => continue,
                             }
                         }
-                        None => {
+                        // Its sidecar was given another ID where it is: a save says so.
+                        (None, Ok(on_disk)) => on_disk,
+                        (None, Err(_)) => {
                             if !file.gone {
                                 noticed.push(Noticed::Gone { id: *id });
                             }
@@ -1271,7 +1283,6 @@ impl DocumentSet {
                         }
                     }
                 }
-                Err(_) => continue,
             };
             file.gone = false;
             self.reads += 1;
@@ -1292,17 +1303,18 @@ impl DocumentSet {
     /// Writes its bytes if it holds edits, in one step, so a watcher or a crash never sees half a file. A file
     /// with nothing to save isn't touched. One changed on disk since it was read is refused, whatever it
     /// changed to, and one that can't be read is too, since there's no telling what would be lost. One that's
-    /// gone is looked for by its ID, and if it isn't anywhere it's written again, edits or none, since nothing
-    /// would be lost and this is the only copy. A document that's a link stays one: the file it leads to is
-    /// what's replaced. A sidecar that's gone comes back with the ID it held, since the next cook would
-    /// otherwise make a new one. A binary document whose bytes its layout no longer passes isn't written at all.
+    /// gone, or whose name another was given, is looked for by its ID, and if a gone one isn't anywhere it's
+    /// written again, edits or none, since nothing would be lost and this is the only copy. A document that's a
+    /// link stays one: the file it leads to is what's replaced. A sidecar that's gone comes back with the ID it
+    /// held, since the next cook would otherwise make a new one. A binary document whose bytes its layout no
+    /// longer passes isn't written at all.
     pub fn save(&mut self, id: AssetId) -> Result<(), SetError> {
         self.check_layer_moves(id)?;
         // A save ends a gesture, the set's too: what follows is a step of its own.
         if self.gesture.is_some() {
             self.end_gesture();
         }
-        self.relocate_if_gone(id);
+        self.relocate(id);
         let file = self.files.get_mut(&id).ok_or(SetError::NotOpen(id))?;
         file.document.end_gesture();
         let path = file.path.clone();
@@ -1351,9 +1363,10 @@ impl DocumentSet {
         Ok(())
     }
 
-    fn relocate_if_gone(&mut self, id: AssetId) {
+    /// Finds a file that's gone, or whose name another document's was given, by its ID.
+    fn relocate(&mut self, id: AssetId) {
         let Some(file) = self.files.get_mut(&id) else { return };
-        if fs::symlink_metadata(&file.path).is_ok() {
+        if fs::symlink_metadata(&file.path).is_ok() && !name_taken(&file.path, id) {
             return;
         }
         self.scans += 1;
@@ -1782,6 +1795,11 @@ fn settle(id: AssetId, file: &mut OpenFile, on_disk: Vec<u8>, noticed: Option<&m
             Err(on_disk) => file.conflict = Some(on_disk),
         }
     }
+}
+
+/// Whether the sidecar beside `path` holds another ID than `id`. One that's missing or doesn't read says nothing.
+fn name_taken(path: &Path, id: AssetId) -> bool {
+    identity::read_id(&identity::sidecar_path(path)).is_ok_and(|held| held != id)
 }
 
 /// The file's bytes, if they're still what a journal's entry's edits began on.

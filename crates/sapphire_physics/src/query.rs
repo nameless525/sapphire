@@ -812,6 +812,9 @@ impl StaticEntry {
     }
 }
 
+/// A ray this near a triangle's own plane, by the sine of the angle between them, runs in it but for rounding.
+const EDGE_ON: f32 = 1e-6;
+
 /// A local ray against one triangle. Project along the ray onto the plane perpendicular to
 /// its largest component. A shared edge uses the same two products in either triangle,
 /// subtracted in reverse order. Independent barycentric sums can round both sides out.
@@ -820,7 +823,8 @@ pub(crate) fn ray_triangle(ray: &Ray, triangle: &Triangle, bound: f32) -> Option
     let Triangle { a, b, c } = *triangle;
     let normal = (b - a).cross(c - a);
     let facing = normal.dot(ray.dir);
-    if facing == 0.0 {
+    // Edge on, what's left of the facing is rounding, and dividing by it would put a hit anywhere along the ray.
+    if facing * facing <= EDGE_ON * EDGE_ON * normal.length_squared() {
         return None;
     }
     let offset = (a - ray.origin).dot(normal);

@@ -198,6 +198,29 @@ fn a_ray_onto_a_flat_meshs_shared_edges_never_slips_between_its_boxes() {
     }
 }
 
+/// A ray in a slope's own plane meets it edge on, so not at all. Rounding left it facing the slope a hair, and
+/// the distance that gave was anywhere: here 2 m, well short of the triangle.
+#[test]
+fn a_ray_running_in_a_slopes_plane_doesnt_hit_it() {
+    let (run, rise) = (1.281_616_9, 1.880_425_2);
+    let slope = StaticCollider {
+        id: ColliderId(1),
+        shape: StaticShape::Mesh {
+            vertices: vec![Vec3::ZERO, Vec3::Z, Vec3::new(run, rise, 0.0)],
+            indices: vec![[0, 1, 2]],
+        },
+        pose: Pose::IDENTITY,
+        memberships: Group::World.mask(),
+    };
+    let world = world(vec![slope]);
+    let up = Vec3::new(run, rise, 0.0).normalize();
+    let from = Vec3::new(-1.934_437_8, -2.838_262_6, 0.526_801_8);
+    assert_eq!(world.cast_ray(from, up, 50.0, &ALL), None);
+    // Turned off the plane by a thousandth, it meets the slope where it lies.
+    let hit = world.cast_ray(from + Vec3::Y * 0.004, up - Vec3::Y * 0.001, 50.0, &ALL).expect("the slope");
+    assert!((3.4..5.8).contains(&hit.distance), "{hit:?}");
+}
+
 #[test]
 fn a_ray_reports_the_nearest_of_statics_and_bodies() {
     let mut world = world(vec![collider(1, UNIT_BOX, Vec3::new(10.0, 0.0, 0.0))]);

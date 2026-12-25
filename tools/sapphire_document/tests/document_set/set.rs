@@ -387,6 +387,28 @@ fn a_blank_made_with_an_id_is_deleted_with_its_sidecar() {
     assert_eq!(Kind::Zone.create(&mut set, &zone, Some(id)).expect("made again"), id);
 }
 
+/// The files are gone by the time the roots are looked at again, so a look that fails doesn't fail the delete.
+#[cfg(unix)]
+#[test]
+fn a_delete_is_done_though_the_look_after_it_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TestDir::new("delete_unlooked");
+    let mut set = dir.set();
+    let path = dir.0.join("made.colliders.ron");
+    let id = Kind::Colliders.create(&mut set, &path, None).expect("made");
+    let closed = dir.0.join("closed");
+    fs::create_dir(&closed).expect("a folder");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("closed");
+    // Unless whoever runs this may read any folder.
+    let looks = set.rescan().is_ok();
+    let deleted = set.delete(id);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("opened");
+    assert!(!path.exists() && !sidecar_path(&path).exists());
+    assert!(looks || deleted.is_ok(), "{deleted:?}");
+    assert_eq!(set.sidecars().source_of(id), None, "nothing says it's there still");
+    assert_eq!(Kind::Colliders.create(&mut set, &path, Some(id)).expect("made again"), id);
+}
+
 #[test]
 fn a_missing_sidecar_blocks_the_whole_delete_until_the_pair_is_restored() {
     let dir = TestDir::new("missing_meta");

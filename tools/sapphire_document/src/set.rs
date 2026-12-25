@@ -1669,6 +1669,7 @@ impl DocumentSet {
     pub fn delete(&mut self, id: AssetId) -> Result<(), SetError> {
         let file = self.files.get(&id).ok_or(SetError::NotOpen(id))?;
         let path = &file.path;
+        let deleted = path.clone();
         let meta = identity::sidecar_text(id, file.importer);
         let verify = |source: &Path| {
             for (path, expected) in [
@@ -1705,7 +1706,11 @@ impl DocumentSet {
             return Err(SetError::Io { path: staged, source });
         }
         self.close(id);
-        self.look()?;
+        // The delete is done, whether or not the roots can be looked at: a look that fails leaves the last one
+        // standing, without this file.
+        if self.look().is_err() && Arc::make_mut(&mut self.sidecars).forget(&deleted) {
+            self.look_changes += 1;
+        }
         Ok(())
     }
 

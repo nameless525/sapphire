@@ -701,7 +701,10 @@ impl InputSystem {
                 });
             }
         }
+        // Every binding keeps its place, so another rebind before the next update still knows which are active.
+        let active = std::mem::take(&mut self.active);
         self.replace_map(map);
+        self.active = active;
         Ok(previous)
     }
 

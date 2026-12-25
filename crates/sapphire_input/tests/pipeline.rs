@@ -2259,6 +2259,30 @@ fn rebinding_the_last_toggle_releases_only_its_action() {
 }
 
 #[test]
+fn two_rebinds_before_an_update_keep_an_untouched_toggle() {
+    // A swap of two buttons is two rebinds with no update between them.
+    let mut rig = Rig::new(
+        map(
+            r#"(name: "sprint", kind: Button), (name: "light", kind: Button), (name: "heavy", kind: Button)"#,
+            r#"(name: "main", bindings: [
+            (action: "sprint", source: Key(LeftShift), trigger: Toggle),
+            (action: "light", source: Key(J), name: "light"),
+            (action: "heavy", source: Key(K), name: "heavy"),
+        ])"#,
+        ),
+        &["main"],
+    );
+    rig.key(1, Scancode::LEFT_SHIFT, true);
+    rig.key(2, Scancode::LEFT_SHIFT, false);
+    rig.update(5);
+    assert!(rig.input.state(rig.action("sprint")).is_triggered());
+    rig.input.rebind("light", Source::Key(Key::K)).unwrap();
+    rig.input.rebind("heavy", Source::Key(Key::J)).unwrap();
+    assert_eq!(rig.update(6), []);
+    assert!(rig.input.state(rig.action("sprint")).is_triggered());
+}
+
+#[test]
 fn a_reused_contact_cancels_the_old_hold_before_starting_its_tap() {
     use sapphire_input::PointerPhase::{Canceled as Cancel, Down, Up};
     let mut rig = Rig::new(

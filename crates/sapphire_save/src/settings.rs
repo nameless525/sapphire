@@ -172,8 +172,8 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
             "the settings wouldn't parse; kept what could be read"
         );
         let kept_aside = keep_aside(&self.path, error);
-        // A failure here leaves the damaged file for the next launch to repair again, which only
-        // costs another copy aside: this launch has its value either way.
+        // A failure here leaves the damaged file for the next launch to repair again: this launch
+        // has its value either way.
         match self.snapshot(&value) {
             Ok(snapshot) => {
                 if let Err(error) = (self.replace)(&self.path, &snapshot.bytes) {

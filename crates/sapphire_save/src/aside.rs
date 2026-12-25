@@ -2,8 +2,8 @@
 //! what it held.
 
 use std::ffi::OsStr;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::LOG_TARGET;
@@ -14,8 +14,10 @@ pub const KEPT_ASIDE: usize = 8;
 
 /// Copies `file` to `<file>.bad.<n>`, numbered past any earlier copy, and logs it. It's a copy so
 /// that a process dying right after leaves the damaged file where the next load sees it again,
-/// never no file at all. A failure is logged and returned as `None`: a player can't be stuck on a
-/// file that can't even be copied.
+/// never no file at all. The copy is on the disk before this returns, since the caller replaces the
+/// file next, and a file whose newest copy already holds the same bytes isn't copied again: a full disk
+/// can fail its replacement time after time. A failure is logged and returned as `None`: a player
+/// can't be stuck on a file that can't even be copied.
 pub(crate) fn keep_aside(file: &Path, why: &str) -> Option<PathBuf> {
     match copy_aside(file) {
         Ok(aside) => {
@@ -54,8 +56,18 @@ fn copy_aside(file: &Path) -> io::Result<PathBuf> {
         .last()
         .map_or(Some(1), |last| last.checked_add(1))
         .ok_or_else(|| io::Error::other("damaged-file numbering is exhausted"))?;
+    let bytes = fs::read(file)?;
+    if let Some(newest) = numbers.last().map(|newest| dir.join(format!("{prefix}{newest}")))
+        && fs::read(&newest).is_ok_and(|kept| kept == bytes)
+    {
+        return Ok(newest);
+    }
     let aside = dir.join(format!("{prefix}{number}"));
-    fs::copy(file, &aside)?;
+    if let Err(error) = write_new(&aside, &bytes) {
+        // Cut short, it would hold nothing worth a place among the kept.
+        let _ = fs::remove_file(&aside);
+        return Err(error);
+    }
     // This new one and the newest before it make up the kept.
     let oldest_kept = (numbers.len() + 1).saturating_sub(KEPT_ASIDE);
     for old in &numbers[..oldest_kept] {
@@ -66,10 +78,31 @@ fn copy_aside(file: &Path) -> io::Result<PathBuf> {
     Ok(aside)
 }
 
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::TestDir;
+
+    /// A replacement that fails again and again finds the same damage each time, which mustn't push out copies
+    /// of other damage.
+    #[test]
+    fn the_same_damage_is_copied_once() {
+        let dir = TestDir::new("aside_same");
+        let file = dir.path().join("settings.ron");
+        fs::write(&file, "first").expect("write");
+        let first = keep_aside(&file, "test").expect("keep");
+        fs::write(&file, "second").expect("write");
+        for _ in 0..=KEPT_ASIDE {
+            assert_eq!(keep_aside(&file, "test"), Some(dir.path().join("settings.ron.bad.2")));
+        }
+        assert_eq!(fs::read_to_string(first).expect("the first damage is kept"), "first");
+    }
 
     #[test]
     fn copies_are_numbered_and_only_the_newest_stay() {

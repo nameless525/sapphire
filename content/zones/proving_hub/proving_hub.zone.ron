@@ -6,7 +6,7 @@
 // It has a look of its own (M5 M6), which a trip into it brings and one out of it takes away: the blue hour
 // after sunset at every hour (`proving_hub_day.ron`), its rigs' stronger camera rim (`proving_hub_rigs.ron`), a
 // probe grid of its posts and ground (`proving_hub.probes.ron`, whose meshes are the prefabs, cooked for it),
-// a gustier breeze than the stage's, wet paving after rain (which no shader draws until M5 L4's wet surfaces),
+// a gustier breeze than the stage's, wet paving after rain,
 // and haze half again as thick as the day's, its height layer on the paving. The `zone-trip-hub` golden shows it.
 // One reflection probe (M5 L2) stands in the open square among the posts, its box the paving's whole square.
 (

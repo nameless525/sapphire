@@ -723,3 +723,38 @@ fn a_flick_that_comes_in_one_burst_does_not_launch_the_list() {
         assert!((60.0..150.0).contains(&offset(&show)), "{} with {apart} s between events", offset(&show));
     }
 }
+
+/// A flick a hitch cuts through, its events held up and then all at once, goes as far as any other, whether it ends
+/// in that burst or goes on after it.
+#[test]
+fn a_flick_that_a_hitch_cuts_through_goes_as_far_as_any_other() {
+    // Half a point a millisecond, which a flick carries 500 / 6 points on.
+    for every in [1_u32, 4, 8] {
+        for hitch in [60_u32, 100] {
+            for after in [0_u32, 9, 17] {
+                let mut show = Show::new(LIST);
+                let start = show.center("row1");
+                let (from, to) = (32, 32 + hitch);
+                let end = to + after;
+                let mut pointers = vec![mouse(UiPointerPhase::Down, start, 1.0)];
+                let mut last = 0;
+                for ms in (every..=end).step_by(every as usize) {
+                    let held = if ms > from && ms < to { to as f32 + ms as f32 * 1e-4 } else { ms as f32 };
+                    let position = start - Vec2::new(0.0, ms as f32 * 0.5);
+                    pointers.push(mouse(UiPointerPhase::Move, position, 1.0 + held * 0.001));
+                    last = ms;
+                }
+                pointers.push(mouse(
+                    UiPointerPhase::Up,
+                    start - Vec2::new(0.0, last as f32 * 0.5),
+                    1.0 + (end as f32 + 0.1) * 0.001,
+                ));
+                show.pointers(1.2, &pointers);
+                show.frame(9.0);
+                let flung = offset(&show) - last as f32 * 0.5;
+                let case = format!("every {every} ms, a hitch of {hitch}, {after} after");
+                assert!((60.0..100.0).contains(&flung), "{flung} on, {case}");
+            }
+        }
+    }
+}

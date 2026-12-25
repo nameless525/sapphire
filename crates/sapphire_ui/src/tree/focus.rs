@@ -156,6 +156,9 @@ pub(super) struct Hold {
     /// Where and when the speed was last sampled.
     sampled: Vec2,
     sampled_at: Timestamp,
+    /// The same of the sample before that.
+    before: Vec2,
+    before_at: Timestamp,
     /// Along the scroller, in points a second.
     velocity: f32,
     /// What it pressed.
@@ -168,10 +171,16 @@ pub(super) struct Hold {
 }
 
 impl Hold {
-    /// How fast it has moved since its speed was last sampled, a second, taken over `least` seconds or more.
-    fn speed_since_sample(&self, least: f32) -> Vec2 {
-        let seconds = self.last_at.saturating_duration_since(self.sampled_at).as_secs_f32();
-        (self.last - self.sampled) / seconds.max(least)
+    /// Where and when to measure its speed from: its last sample or, where that came over `gap` seconds after the
+    /// one before with more moves close behind it, the one before. A hitch held those moves up along with the
+    /// sample, so they took the gap too, and not only the moment since.
+    fn measured_from(&self, gap: f32) -> (Vec2, Timestamp) {
+        let before = self.sampled_at.saturating_duration_since(self.before_at).as_secs_f32();
+        if self.last != self.sampled && before > gap {
+            (self.before, self.before_at)
+        } else {
+            (self.sampled, self.sampled_at)
+        }
     }
 }
 
@@ -386,6 +395,8 @@ impl UiTree {
             last_at: at,
             sampled: position,
             sampled_at: at,
+            before: position,
+            before_at: at,
             velocity: 0.0,
             node,
             scroller,
@@ -427,22 +438,25 @@ impl UiTree {
         if hold.dragging {
             scroll.hold_at(hold.start_offset - moved / scale);
         }
-        hold.last = position;
-        hold.last_at = at;
         // Events can arrive only microseconds apart, batched by the OS: those too close share a sample.
         let since_sample = at.saturating_duration_since(hold.sampled_at).as_secs_f32();
-        if !hold.dragging || since_sample >= FLICK_SAMPLE {
-            if hold.dragging {
-                let velocity = -scroll.along(hold.speed_since_sample(FLICK_SAMPLE)) / scale;
-                // The first sample has nothing to smooth with, nor has one after a stop: a twitch on letting go
-                // of a list held still mustn't fling it at half its old speed.
-                let fresh = hold.velocity == 0.0 || since_sample > FLICK_GONE;
-                let smoothing = if fresh { 1.0 } else { FLICK_SMOOTHING };
-                hold.velocity += (velocity - hold.velocity) * smoothing;
-            }
-            hold.sampled = position;
-            hold.sampled_at = at;
+        if !hold.dragging {
+            (hold.before, hold.before_at) = (position, at);
+            (hold.sampled, hold.sampled_at) = (position, at);
+        } else if since_sample >= FLICK_SAMPLE {
+            let (from, from_at) = hold.measured_from(2.0 * since_sample);
+            let seconds = at.saturating_duration_since(from_at).as_secs_f32();
+            let velocity = -scroll.along(position - from) / scale / seconds;
+            // The first sample has nothing to smooth with, nor has one after a stop: a twitch on letting go
+            // of a list held still mustn't fling it at half its old speed.
+            let fresh = hold.velocity == 0.0 || seconds > FLICK_GONE;
+            let smoothing = if fresh { 1.0 } else { FLICK_SMOOTHING };
+            hold.velocity += (velocity - hold.velocity) * smoothing;
+            (hold.before, hold.before_at) = (hold.sampled, hold.sampled_at);
+            (hold.sampled, hold.sampled_at) = (position, at);
         }
+        hold.last = position;
+        hold.last_at = at;
     }
 
     fn release(&mut self, position: Vec2, at: Timestamp) {
@@ -453,12 +467,14 @@ impl UiTree {
                 let scale = node.placed.scale;
                 if let Some(scroll) = &mut node.scroll {
                     let stopped = at.saturating_duration_since(hold.last_at).as_secs_f32() > FLICK_GONE;
+                    let (from, from_at) = hold.measured_from(FLICK_GONE);
                     let velocity = if stopped {
                         0.0
-                    } else if hold.velocity == 0.0 && scale > f32::EPSILON {
-                        // No hand drags this far in less than a sample: its events came late, in one burst, and
-                        // their times say nothing of how fast it went. Take it for a flick, not for a launch.
-                        -scroll.along(hold.speed_since_sample(FLICK_GONE)) / scale
+                    } else if scale > f32::EPSILON && (hold.velocity == 0.0 || from_at < hold.sampled_at) {
+                        // Let go before a sample, or in the burst after a hitch. A whole flick can come in one burst
+                        // too, whose times say nothing of how fast it went: take it for a flick, not for a launch.
+                        let seconds = hold.last_at.saturating_duration_since(from_at).as_secs_f32();
+                        -scroll.along(hold.last - from) / scale / seconds.max(FLICK_GONE)
                     } else {
                         hold.velocity
                     };

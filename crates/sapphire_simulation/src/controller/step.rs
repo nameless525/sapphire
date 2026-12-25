@@ -224,7 +224,7 @@ pub(super) fn step_counting(
             if state.mode != GroundMode::Airborne {
                 break;
             }
-            let Some(freed) = met.unheld(before, aimed, tick.center - start) else { break };
+            let Some(freed) = met.unheld(before, aimed, tick.center - start, dt) else { break };
             (before, aimed) = freed;
             state.velocity = aimed;
             tick.place(start)?;
@@ -938,8 +938,9 @@ impl Planes {
 
     /// `before` and `aimed`, a tick's velocities before it met these surfaces, without the push that
     /// holds its fall up on them, if one does. The push is what the tick added between the two: the speed it
-    /// came with isn't one, since a few ticks spend it. `moved` is how far the tick got.
-    fn unheld(&self, before: Vec3, aimed: Vec3, moved: Vec3) -> Option<(Vec3, Vec3)> {
+    /// came with isn't one while it still gets it somewhere, since a few ticks spend it. `moved` is how far
+    /// the tick got, in `dt` seconds.
+    fn unheld(&self, before: Vec3, aimed: Vec3, moved: Vec3, dt: f32) -> Option<(Vec3, Vec3)> {
         if aimed.y >= 0.0 || moved.y <= -SETTLE {
             return None;
         }
@@ -960,8 +961,9 @@ impl Planes {
             });
         }
         // Between surfaces any push turns off one into another, so none of it is left once it's more than
-        // what the tick came with.
-        if flat(aimed - before).length_squared() <= flat(before).length_squared() {
+        // what the tick came with, or the tick got nowhere, which spends nothing.
+        let spends = moved.length() > STILL_SPEED * dt;
+        if spends && flat(aimed - before).length_squared() <= flat(before).length_squared() {
             return None;
         }
         let kept = horizontal(down).map_or(Vec3::ZERO, |out| out * before.dot(out).max(0.0));

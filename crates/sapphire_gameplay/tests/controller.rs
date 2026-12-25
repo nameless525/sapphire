@@ -1043,6 +1043,20 @@ fn a_tapped_stick_doesnt_climb_a_crease() {
     }
 }
 
+/// Two faces 5° off upright and not quite parallel, whose crease falls away one way. Held up the other way in
+/// the air, a character gets nowhere, so what speed it has along the crease is never spent: it comes down the
+/// crease all the same.
+#[test]
+fn speed_that_gets_nowhere_doesnt_hold_a_fall_up_in_a_crease() {
+    let crease = vec![pit_face(1, 0.0, 5.0, 0.1), pit_face(2, 183.0, 5.0, 0.1)];
+    let mut rig = Rig::new(crease, Vec3::new(0.0, 2.5, 0.0));
+    let up = det::vec2_from_angle(3.0 * std::f32::consts::FRAC_PI_4);
+    rig.sticks(up, 240);
+    let held = rig.feet();
+    rig.sticks(up, 120);
+    assert!(rig.feet().y < held.y - 0.03, "{:?} at {}, {held} before", rig.mode(), rig.feet());
+}
+
 /// A slow walker's round foot would roll off slowly: it still goes at the stance radius, and comes
 /// down off the edge however slowly it was going.
 #[test]

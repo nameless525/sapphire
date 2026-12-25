@@ -767,6 +767,7 @@ fn run(command: Command) -> anyhow::Result<()> {
             );
         }
         Command::Release { packs, out, options } => {
+            options.check_expiry(sapphire_time::calendar_seconds())?;
             let keys = release::keys_from_env(std::env::var(release::KEY_VAR).ok().as_deref())?;
             let published = release::publish(&packs, &out, &options, &keys)?;
             eprintln!(

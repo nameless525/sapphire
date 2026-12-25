@@ -559,6 +559,16 @@ fn dates_are_utc_midnights() {
     }
 }
 
+/// An install takes a release until its expiry, that second not included.
+#[test]
+fn a_release_that_expired_is_refused() {
+    let options = options(4);
+    options.check_expiry(options.expires - 1).unwrap();
+    for now in [options.expires, options.expires + 1] {
+        assert!(matches!(options.check_expiry(now), Err(ReleaseError::Expired { version: 4 })));
+    }
+}
+
 #[test]
 fn only_clips_the_stock_program_plays_are_protected() {
     use sapphire_assets::clip::{Clip, DEFAULT_RATE, PackedRotation, RotationTrack};

@@ -135,6 +135,10 @@ pub enum ReleaseError {
     #[error("{0:?} isn't a date as YYYY-MM-DD")]
     BadDate(String),
     #[error(
+        "release {version} would be expired already: no game takes it on or after its --expires day, in UTC"
+    )]
+    Expired { version: u64 },
+    #[error(
         "{path} isn't release {from}'s, and the simulation reads it: a patch can't add, change, drop or unmark it, \
          so only an app build may"
     )]
@@ -187,6 +191,17 @@ pub struct ReleaseOptions {
     /// install of that release takes as its successor, and carry only what a patch may (m4-plan §3 "What a
     /// patch may carry").
     pub patch_from: Option<PathBuf>,
+}
+
+impl ReleaseOptions {
+    /// Refuses a release no game would take at `now`, in seconds since the Unix epoch. [`publish`] reads no
+    /// clock, so its caller asks.
+    pub fn check_expiry(&self, now: u64) -> Result<(), ReleaseError> {
+        if now >= self.expires {
+            return Err(ReleaseError::Expired { version: self.version });
+        }
+        Ok(())
+    }
 }
 
 /// What the cook's directory `packs` ships, as an unsigned manifest of `cook` (see the module docs).

@@ -35,8 +35,9 @@ use sapphire_rhi::wgpu;
 use sapphire_serialize::AssetId;
 use sapphire_stage::{Readback, Stage};
 
-const WIDTH: u32 = 160;
-const HEIGHT: u32 = 90;
+/// Large enough for the conversation's answers: one a frame clips is scrolled to by a confirm, not chosen.
+const WIDTH: u32 = 640;
+const HEIGHT: u32 = 360;
 /// The ward's zone, and the encounters a save at the court has fought: the market's and the garden's.
 const WARD: &str = "f15b7d04-631d-59b5-8c42-338147fc4e86";
 const MARKET: &str = "9c124ff2-ab3d-4b6c-a281-79dc6eade2ec";

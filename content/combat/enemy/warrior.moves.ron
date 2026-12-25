@@ -143,8 +143,8 @@
             (
                 // 1.67 s. The telegraphed heavy: 750 ms with the blade raised over its head, turning
                 // to follow, then a chop straight down its front after the off hand releases, reaching about 2.3 m and
-                // landing with the tip low. It lands as `Melee_2H_Attack_Chop`'s blade finishes coming
-                // down, ticks 41 to 46 of 98, since a graph plays a clip at its move's own ticks. It can't
+                // landing with the tip low. It lands as `overhead.keypose.ron`'s blade comes down, ticks
+                // 45 to 51 of 100, since a graph plays a clip at its move's own ticks. It can't
                 // get out of the recovery: this is the opening.
                 name: "overhead",
                 startup: 45,

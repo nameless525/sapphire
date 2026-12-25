@@ -311,6 +311,41 @@ fn a_level_starts_only_with_room_beside_everything_the_server_holds() {
     assert_eq!(start(pool, pool), (false, 1), "the tail alone is over what's left: counted");
 }
 
+/// A level that lands wanted after the nearer one went back leaves that one missing behind it: it starts in a pool with
+/// room for the plan and nothing more. Counted as held too, it never would, and the level held would stay in the pool
+/// with nothing drawn from it.
+#[test]
+fn a_level_missing_behind_one_held_starts_with_no_more_room_than_the_plans() {
+    use sapphire_assets::pack::{Codec, PackAsset, write_pack};
+    use sapphire_assets::{AssetBudgets, MemoryPackSource};
+    let (far, near) = (ABOVE - 2, ABOVE - 1);
+    let id = TextureLevel::id(A, far);
+    let level = PackAsset::encode(id, AssetKind::TextureLevel, Codec::None, &[0; 64], Vec::new(), 0);
+    let source = MemoryPackSource::new();
+    source.insert("levels", write_pack(vec![level.expect("encoded")]).expect("a pack"));
+    let mut server = AssetServer::new(source, AssetBudgets::UNLIMITED);
+    server.mount_now("levels").expect("the pack");
+
+    let whole = whole();
+    let mut levels = TextureLevels::default();
+    levels.bind(A, false);
+    let handle = server.load(id).expect("loading");
+    levels.textures.get_mut(&A).expect("bound").handles.insert(far, handle);
+    let reads = [read(A, far as f32 + MARGIN)];
+    let coverage = TextureCoverageFrame { frame: 1, textures: &reads };
+    let shape = |_| Some(Shape { whole, top: ABOVE, above: ABOVE });
+    // What the server holds: the tail, the far level and what other textures take.
+    let in_use = bytes_from(&whole, ABOVE) + whole.level_byte_len(far);
+    for others in [0, 2 * whole.level_byte_len(near)] {
+        let streaming = TextureStreaming { pool: bytes_from(&whole, far) + others, raise: u64::MAX };
+        levels.plan(shape, coverage, streaming, u64::MAX, in_use + others, false);
+        let wanted = &levels.textures[&A];
+        assert_eq!(wanted.choice.planned, far, "the pool has room for the plan");
+        assert!(!wanted.holds(near));
+        assert!(wanted.choice.start.is_some(), "the missing level starts beside {others} bytes");
+    }
+}
+
 /// A trip's wipe holds for the first view's textures (M5 Z2): while a streamed texture is short of its plan the
 /// arrival isn't over; once it's there, or with streaming off, or a pool too small for the tails, it is. Under
 /// the wipe the levels raise at the wipe's budget, and at the tier's once the zone has arrived.

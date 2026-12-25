@@ -510,6 +510,8 @@ struct Wanted {
     /// [`TextureLevels::follow`], what it left on the renderer, for the count straight after it.
     shape: Option<Shape>,
     lowest: u32,
+    /// The bytes it holds at this plan, on the GPU and on their way.
+    held: u64,
     /// Its bytes from each top down, for its whole texture's shape.
     bytes: LevelBytes,
     /// The top a raise staged off the frame's thread takes it to, until it lands or is dropped (M6 J4).
@@ -1195,7 +1197,13 @@ impl TextureLevels {
             let lowest = wanted.lowest_held(texture.top);
             wanted.lowest = lowest;
             wanted.bytes.follow(&whole);
-            counted += wanted.bytes.from(lowest);
+            // A nearer level can be missing: it went back unwanted before a finer one came wanted again.
+            let missing: u64 = (lowest..texture.top)
+                .filter(|&index| !wanted.holds(index))
+                .map(|index| whole.level_byte_len(index))
+                .sum();
+            wanted.held = wanted.bytes.from(lowest) - missing;
+            counted += wanted.held;
             let choice = &mut wanted.choice;
             (choice.start, choice.lower) = (None, false);
             let before = choice.target;
@@ -1375,7 +1383,7 @@ impl TextureLevels {
         for (&id, wanted) in &self.textures {
             let Some(texture) = wanted.shape else { continue };
             let top = texture.top;
-            held += wanted.bytes.from(wanted.lowest);
+            held += wanted.held;
             if top < wanted.choice.planned {
                 self.order.push((rank(&texture, &wanted.choice, wanted.held_whole()), id));
             }
@@ -1399,7 +1407,7 @@ impl TextureLevels {
                 .filter(|index| wanted.handles.contains_key(index) && !wanted.arrived.contains_key(index))
                 .map(|index| texture.whole.level_byte_len(index))
                 .sum();
-            held -= wanted.bytes.from(lowest) - wanted.bytes.from(wanted.choice.planned) - loading;
+            held -= wanted.held - wanted.bytes.from(wanted.choice.planned) - loading;
             wanted.choice.lower = true;
         }
         self.stats.lowers_waiting = (self.order.len() - lowering) as u32;

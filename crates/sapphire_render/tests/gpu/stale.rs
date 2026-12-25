@@ -29,9 +29,9 @@ use sapphire_render::{
     CharacterInstance, CharacterLighting, CoverLattice, DirectionalLight, FieldChunk, FieldImpostor,
     FieldInstance, FieldKind, Fog, FogVolume, FogVolumeShape, FramePacketRing, FroxelAir, HeightFog,
     InsetView, InstanceId, LightKind, LocalLight, MaterialDrive, MaterialHandle, MeshHandle, MeshInstance,
-    PrecipitationFrame, ProbeKeys, ReflectionProbesHandle, RenderSettings, RenderStats, Renderer, RingEvent,
-    ShelterMap, SkyDisc, SkyGradient, SkyLayers, StormDeck, StormSky, UiDrawList, UiQuad, Underwater,
-    ViewData, WaterHandle, WaterLook, Weather, Wind, WindField, WindVolume,
+    PrecipitationFrame, ProbeKeys, ReflectionProbesHandle, RenderSettings, RenderStats, Renderer, ShelterMap,
+    SkyDisc, SkyGradient, SkyLayers, StormDeck, StormSky, UiDrawList, UiQuad, Underwater, ViewData,
+    WaterHandle, WaterLook, Weather, Wind, WindField, WindVolume,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, TransientDesc, wgpu};
 
@@ -229,7 +229,6 @@ struct Look {
     exposure: f32,
     probe_key: usize,
     froxels: bool,
-    ring: bool,
     celestial: Celestial,
     layers: SkyLayers,
     day_night: f32,
@@ -269,7 +268,6 @@ struct World {
     lights: Vec<LocalLight>,
     inset: Option<u32>,
     walkers: Vec<Vec3>,
-    made: u32,
 }
 
 /// What a sequence may change, one bit each: a failure shrinks by leaving some out.
@@ -338,8 +336,7 @@ fn wind(rng: &mut Rng) -> WindField {
     field
 }
 
-fn field_of(kinds: u32, variant: u64) -> Vec<(u32, bool, Vec<FieldInstance>)> {
-    let _ = kinds;
+fn field_of(variant: u64) -> Vec<(u32, bool, Vec<FieldInstance>)> {
     let mut rng = Rng::new(variant);
     (0..1 + rng.below(4))
         .map(|_| {
@@ -404,7 +401,6 @@ impl World {
                 exposure: 0.0,
                 probe_key: 0,
                 froxels: false,
-                ring: false,
                 celestial: Celestial::default(),
                 layers: SkyLayers::default(),
                 day_night: 0.0,
@@ -426,7 +422,6 @@ impl World {
             lights: Vec::new(),
             inset: None,
             walkers: Vec::new(),
-            made: 1,
         };
         for index in 0..SHAPES.len() + 2 {
             let shape = index % SHAPES.len();
@@ -1137,7 +1132,7 @@ impl<'a> Rig<'a> {
         }
         for (cell, variant) in &world.field {
             if replanted || told.field.get(cell) != Some(variant) {
-                self.place(world.kinds, *cell, *variant);
+                self.place(*cell, *variant);
             }
         }
         self.tell_water(&told, world);
@@ -1176,9 +1171,9 @@ impl<'a> Rig<'a> {
             .collect();
     }
 
-    fn place(&mut self, kinds: u32, cell: [i32; 2], variant: u64) {
+    fn place(&mut self, cell: [i32; 2], variant: u64) {
         let origin = Vec3::new(cell[0] as f32 * 32.0, 0.0, cell[1] as f32 * 32.0);
-        let mut plants = field_of(kinds, variant);
+        let mut plants = field_of(variant);
         for plant in plants.iter_mut().flat_map(|(.., plants)| plants) {
             plant.position = (Vec3::from(plant.position) + origin).to_array();
         }
@@ -1457,15 +1452,6 @@ impl Look {
                 tint: Vec3::new(0.1, 0.4, 0.5),
                 density: 0.1,
                 frozen: false,
-            });
-        }
-        if self.ring {
-            packet.ring_events.push(RingEvent {
-                at: Vec3::new(0.0, 1.6, -2.0),
-                age: 0.5,
-                velocity: [0.0; 2],
-                strength: 1.0,
-                size: 1.0,
             });
         }
     }

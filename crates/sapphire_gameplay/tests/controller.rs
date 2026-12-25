@@ -1093,6 +1093,17 @@ fn a_steady_slide_and_a_jumps_top_arent_rest() {
     assert!(!rig.state.events.jumped, "{} at {}", rig.state.velocity, rig.feet());
 }
 
+/// A spawn starts in the air, and its first tick finds the floor it's on: a press on that tick lands first.
+#[test]
+fn a_press_on_a_spawns_first_tick_lands() {
+    let mut rig = Rig::new(vec![floor(1)], Vec3::ZERO);
+    assert_eq!(rig.state.mode, GroundMode::Airborne);
+    rig.jump(Vec2::ZERO);
+    assert!(rig.state.events.landed && !rig.state.events.jumped, "{:?}", rig.state.events);
+    rig.jump(Vec2::ZERO);
+    assert!(rig.state.events.jumped);
+}
+
 /// Two faces 5° off upright and not quite parallel, whose crease falls away one way. Held up the other way in
 /// the air, a character gets nowhere, so what speed it has along the crease is never spent: it comes down the
 /// crease all the same.

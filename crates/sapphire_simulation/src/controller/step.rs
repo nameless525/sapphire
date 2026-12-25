@@ -870,7 +870,8 @@ impl Tick<'_> {
         let moved = self.center.distance(start);
         self.place(start)?;
         let held = if airborne {
-            met.way_down().is_none()
+            // On ground it's about to land, as a spawn's first tick does: that comes first.
+            met.way_down().is_none() && !matches!(self.footing(0.0, 0.0)?, Footing::Ground { .. })
         } else {
             next.velocity.distance(state.velocity) <= STILL_SHARE * self.profile.authored().gravity * dt
         };

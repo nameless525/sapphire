@@ -1529,6 +1529,48 @@ fn fixing_unused_terrain_invalidates_the_cached_check() {
     assert_eq!(build(true), (0, true, false));
 }
 
+#[test]
+fn fixing_a_stroke_tile_no_zone_reads_invalidates_the_cached_check() {
+    use crate::index;
+
+    let tree = Tree::new("unused_strokes");
+    let products = TempDir::new("strokes_products");
+    let cache = products.path().join("cache");
+    let out = products.path().join("loose");
+    let gltf = plant_importer(&tree);
+    let grove = include_str!("../../../../crates/sapphire_zone/testdata/grove.foliage.ron");
+    let ids = [
+        "2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21",
+        "8f5a7c1e-0c3d-4e1b-a2f6-3d9e4b7c5a10",
+        "4d2c6b8a-1e3f-4a5b-9c7d-0e1f2a3b4c5d",
+    ];
+    let grove = ids.into_iter().enumerate().fold(grove.to_owned(), |text, (n, from)| {
+        let mesh = tree.source(&format!("plants/{n}.glb"), &plant(), gltf.clone(), None);
+        text.replace(from, &mesh.to_string())
+    });
+    let settings = ImportSettings::FoliageTile(foliage::FoliageTileSettings::default());
+    let tile = tree.source("wood/grove.0.0.foliagetile", b"not a tile", settings, None);
+    let strokes = format!("        strokes: [(cell: (0, 0), tile: \"{tile}\")],\n        kinds: [");
+    let text = grove.replace("        kinds: [", &strokes).replace("impostor: true", "impostor: false");
+    let importer = ImportSettings::Foliage(foliage::FoliageDocumentSettings::default());
+    tree.source("wood/grove.foliage.ron", text.as_bytes(), importer, None);
+    let build = |cached: bool| {
+        let cook = Cook::Desktop;
+        let cache = cached.then_some(cache.as_path());
+        let options = CookOptions { cook, cache, locked: true, editor: false };
+        let report = cook_dir(tree.root(), &out, &options).unwrap();
+        let audit = audit::write(tree.root(), &out, cook, cache, &report).unwrap();
+        let idx = index::write(tree.root(), &out, cook, cache, &report, &audit.audit).unwrap();
+        (index::AssetIndex::read(&idx.path).unwrap().check.errors, idx.checked.is_some())
+    };
+    assert_eq!(build(true), (1, true));
+    let cell = sapphire_zone::grid::CellCoord { x: 0, z: 0 };
+    let whole = sapphire_zone::foliage::edit::new_tile(sapphire_zone::grid::Grid { cell_size: 32.0 }, cell);
+    fs::write(tree.root().join("wood/grove.0.0.foliagetile"), whole).unwrap();
+    assert_eq!(build(true), (0, true));
+    assert_eq!(build(true), (0, false));
+}
+
 /// A terrain (M6 W12a) is held by its field as a cook holds it: a zone whose cells don't fit its tiles, a document
 /// naming a tile that isn't one of the tree's, and a tile whose header is malformed; the same terrain under a zone
 /// of the right cells passes.

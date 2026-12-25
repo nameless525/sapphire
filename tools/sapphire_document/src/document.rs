@@ -1624,17 +1624,25 @@ where
                 {
                     return Ok(Outcome::Changed);
                 }
-                // Replay an explicit spelling only where the source spelling still agrees.
-                // Older records kept no distinction between two spellings of one value.
+                // The guard held, so the file at most respelled the value a new one replaces, or left it
+                // out. A change of spelling alone replays only where the source spelling still agrees,
+                // and no comment of the file's is written over. Older records kept no distinction
+                // between two spellings of one value.
                 let parsed = self.ready()?;
                 let root = parsed.value.as_partial_reflect();
                 let (node, taken) = walk::place(root, body(&parsed.tree), &self.text, path)?;
                 let now = node.text(&self.text);
-                if taken == path.steps().len() && record.old.as_deref() != Some(new) {
+                let was = write::canonical(walk::get(root, path)?, &self.registry)?;
+                let new_value = write::canonical(value.as_ref(), &self.registry)? != was;
+                if taken < path.steps().len() {
+                    if new_value {
+                        return self.set_literal(label, path, new);
+                    }
+                } else if record.old.as_deref() != Some(new) {
                     if now == new {
                         return Ok(Outcome::Unchanged);
                     }
-                    if Some(now) == record.old.as_deref() {
+                    if Some(now) == record.old.as_deref() || (new_value && text::comments(now).is_empty()) {
                         return self.set_literal(label, path, new);
                     }
                 }

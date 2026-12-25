@@ -1765,3 +1765,24 @@ fn a_rebase_reads_the_undo_base_once_and_rewrite_reuses_its_checked_value() {
     assert!(doc.undo());
     assert_eq!(doc.text(), base);
 }
+
+/// What the file did to the spelling around an edit is no clash with it, however the edit was typed.
+#[test]
+fn a_typed_literal_lands_over_the_same_value_spelled_another_way() {
+    let source = LAID_OUT.replace("0.25", "0.5");
+    for typed in ["0.35", "0.350"] {
+        for respelled in ["    share: 0.50,\n", "    share: 5e-1,\n", ""] {
+            let mut document = sample(&source);
+            document.set_literal("type", &path("share"), typed).unwrap();
+            let result = document.rebase_on_disk(source.replace("    share: 0.5,\n", respelled));
+            assert!(result.refused.is_empty(), "{typed} over {respelled:?}: {result:?}");
+            assert_eq!(document.value().unwrap().share, 0.35);
+        }
+    }
+    // The file's own comment inside the value isn't written over.
+    let mut document = sample(LAID_OUT);
+    document.set_literal("type", &path("nested"), "( depth: 2 )").unwrap();
+    let disk = LAID_OUT.replace("// deep", "// theirs");
+    let result = document.rebase_on_disk(disk.clone());
+    assert_eq!((result.refused.len(), document.text()), (1, disk.as_str()));
+}

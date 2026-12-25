@@ -1325,6 +1325,26 @@ fn a_new_version_with_another_collider_keeps_running() {
     assert!(new.world_of(TIP).is_finite());
 }
 
+/// A new version's tuning is its own, as its cloth and wind are: a party swap between kinds with one
+/// skeleton hands the motion over, not how the last kind's hair hangs.
+#[test]
+fn a_new_version_keeps_its_own_tuning() {
+    let mut old = Character::new(&hair(), Substeps::One);
+    for tick in 0..34 {
+        old.frame(strike, f64::from(tick));
+    }
+    let own = SpringTuning { root_inertia: 0.25, anchor_inertia: 0.5, swing_limit: 0.4, bend_limit: 0.2 };
+    let mut new = Character::new(&hair(), Substeps::One);
+    new.springs.set_tuning(own);
+    let (swing, bend, centers) = (new.springs.swing_cone, new.springs.bend_cone, new.springs.centers.clone());
+    new.springs.continue_from(&old.springs);
+    assert_eq!(new.springs.tails, old.springs.tails, "the motion carries over");
+    assert_eq!(new.springs.tuning, own);
+    assert!(new.springs.limited);
+    assert_eq!((new.springs.swing_cone, new.springs.bend_cone), (swing, bend));
+    assert_eq!(new.springs.centers, centers);
+}
+
 /// A tier change keeps a tail's place and its speed, so hair doesn't jump.
 #[test]
 fn a_new_substep_count_keeps_the_motion() {

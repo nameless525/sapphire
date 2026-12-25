@@ -1746,7 +1746,8 @@ impl SpringBones {
 
     /// Takes over `other`'s motion for a new version of the character: its tails and clock, when it
     /// swings the same joints the same way. Otherwise this settles at its next update. Cloth carries
-    /// its iterations over; the sheets are this one's own ([`Self::set_cloth`]), set first.
+    /// its iterations over; the tuning and the sheets are this one's own ([`Self::set_tuning`],
+    /// [`Self::set_cloth`]), set first.
     pub fn continue_from(&mut self, other: &Self) {
         self.entry = other.entry;
         if let (Some(cloth), Some(old)) = (&mut self.cloth, &other.cloth) {
@@ -1780,7 +1781,6 @@ impl SpringBones {
         self.colliders_now.clone_from(&other.colliders_now);
         self.colliders_was.clone_from(&other.colliders_was);
         self.centers_was.clone_from(&other.centers_was);
-        self.set_tuning(other.tuning);
         self.world = other.world;
         if let Some(cloth) = &mut self.cloth {
             cloth.scale = Frame::of(&self.world).scale;

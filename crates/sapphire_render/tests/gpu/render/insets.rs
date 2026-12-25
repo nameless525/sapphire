@@ -5,18 +5,21 @@
 //! of each picture pixel's footprint. And an inset takes no storm deck's shadow (M6 V12).
 
 use glam::Vec2;
-use sapphire_assets::material::Material;
+use sapphire_assets::material::{EnvironmentMaterial, Material};
 use sapphire_assets::texture::Swizzle;
 use sapphire_render::{
-    CharacterBody, CharacterFace, CharacterInstance, CharacterLighting, DepthOfFieldSettings, InsetCutIn,
-    InsetSettings, InsetView, MaterialDrive, ShaderFile, ShaderSources, ShadowSettings, SpeedLines,
-    StormDeck, StormSky, Supersample, UiDrawList, UiQuad,
+    CharacterBody, CharacterFace, CharacterInstance, CharacterLighting, DepthOfFieldSettings, FramePacket,
+    InsetCutIn, InsetSettings, InsetView, MaterialDrive, ShaderFile, ShaderSources, ShadowSettings,
+    SpeedLines, StormDeck, StormSky, Supersample, UiDrawList, UiQuad,
 };
 
 use super::*;
 
 const SIZE: (u32, u32) = (64, 64);
 const SPHERE: u64 = 1;
+
+/// Writes a packet's world.
+type SetWorld = fn(&mut FramePacket);
 
 /// A renderer showing one inset of a unit sphere across its whole target.
 struct Showcase {
@@ -30,6 +33,8 @@ struct Showcase {
     mesh: MeshHandle,
     /// The sphere's delta, sent with the first frame only.
     first: bool,
+    /// What each packet says of the world past the sun, sky and ambient light.
+    world: SetWorld,
 }
 
 impl Showcase {
@@ -44,7 +49,7 @@ impl Showcase {
         let mut ui = UiDrawList { viewport: [SIZE.0 as f32, SIZE.1 as f32], ..UiDrawList::default() };
         ui.push_inset_quad(1, UiQuad::picture([0.0, 0.0], [SIZE.0 as f32, 0.0], [0.0, SIZE.1 as f32], 255));
         let camera = framing_camera(38.0, SIZE, 0.6);
-        Self { frames, texture, view, camera, ui, material, mesh, first: true }
+        Self { frames, texture, view, camera, ui, material, mesh, first: true, world: |_| {} }
     }
 
     /// Draws a frame, returning how many insets it drew and the linear color at the sphere's center.
@@ -61,6 +66,7 @@ impl Showcase {
         packet.sky = frames.sky;
         packet.ambient = frames.ambient;
         packet.post = frames.post;
+        (self.world)(packet);
         if std::mem::take(&mut self.first) {
             packet.instances.changed.push(instance(SPHERE, self.mesh, Mat4::IDENTITY));
         }
@@ -169,6 +175,44 @@ fn a_held_inset_follows_the_sun_but_not_the_clock() {
     assert_eq!(showcase.frame(&gpu).0, 0);
     showcase.frames.sun.direction = -showcase.frames.sun.direction;
     assert_eq!(showcase.frame(&gpu).0, 1);
+}
+
+/// A held picture takes the rest of the world's light and its weather as it takes the sun: before, one drawn under
+/// one shadow tint kept it under the next.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_held_inset_follows_the_worlds_shadow_tint_emission_and_weather() {
+    let gpu = gpu();
+    let mut showcase = Showcase::new(&gpu);
+    // A surface of the world's, lit from behind, so its shadowed side shows.
+    let swizzles = [Swizzle::IDENTITY; EnvironmentMaterial::TEXTURE_SLOTS.len()];
+    let material = Material::from_document(&EnvironmentMaterial::default(), &swizzles).expect("valid");
+    let bytes = material.to_cooked().expect("cook");
+    let renderer = &mut showcase.frames.renderer;
+    let material =
+        renderer.upload_material(Material::read(&bytes).expect("valid"), |_| None).expect("upload");
+    showcase.mesh = upload_with(renderer, material);
+    showcase.frames.sun.direction = -showcase.frames.sun.direction;
+    showcase.world = |packet| packet.shadow_tint = Vec3::ZERO;
+    let (drawn, dark) = showcase.frame(&gpu);
+    assert_eq!(drawn, 1);
+    assert_eq!(showcase.frame(&gpu).0, 0, "a still world holds the picture");
+    showcase.world = |packet| packet.shadow_tint = Vec3::ONE;
+    let (drawn, tinted) = showcase.frame(&gpu);
+    assert!(drawn == 1 && tinted[0] > dark[0], "{tinted:?} versus {dark:?}");
+    let worlds: [(&str, SetWorld); 6] = [
+        ("emission", |packet| packet.emission_scale = 0.5),
+        ("night", |packet| packet.day_night = 1.0),
+        ("damp", |packet| packet.weather.wetness = 0.4),
+        ("wet", |packet| packet.weather.wetness = 0.8),
+        ("frost", |packet| packet.frost = 0.4),
+        ("hard frost", |packet| packet.frost = 0.8),
+    ];
+    for (name, world) in worlds {
+        showcase.world = world;
+        assert_eq!(showcase.frame(&gpu).0, 1, "{name}");
+        assert_eq!(showcase.frame(&gpu).0, 0, "{name} holds");
+    }
 }
 
 /// Each replacement draws the held picture again on the next frame, showing the new result, and the

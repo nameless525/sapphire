@@ -978,6 +978,11 @@ fn held_it_asks_and_places_nothing_and_let_go_it_catches_up() {
 
 /// A pack of [`SMALL`] as room 0 with shelter tiles for `cells` (M6 W6), 4 m texels, every texel 3 m up.
 fn sheltered_pack(cells: &[[i32; 2]]) -> Vec<u8> {
+    sheltered_pack_without(cells, None)
+}
+
+/// The same, with the tile `lost` listed but not in it.
+fn sheltered_pack_without(cells: &[[i32; 2]], lost: Option<AssetId>) -> Vec<u8> {
     use sapphire_assets::pack::{Codec, PackAsset};
     use sapphire_zone::shelter::{CookedShelterCell, CookedZoneShelter, shelter_part};
     use sapphire_zone::{CellCoord, Grid};
@@ -996,6 +1001,7 @@ fn sheltered_pack(cells: &[[i32; 2]]) -> Vec<u8> {
         listed.push(CookedShelterCell { coord: [x, z], tile: id });
     }
     listed.sort_unstable_by_key(|cell| cell.coord);
+    extra.retain(|asset| Some(asset.id) != lost);
     SMALL
         .dressed_room_pack(0, Vec::new(), extra, |presentation| {
             presentation.shelter = Some(CookedZoneShelter { texel: 4.0, cells: listed });
@@ -1033,6 +1039,35 @@ fn a_cells_shelter_tile_comes_and_goes_with_its_meshes() {
     while server.wait(Duration::from_secs(10)) {}
     assert!(streamer.shelter_tile([0, 0], &server).is_none(), "let go with its cell");
     assert!(streamer.shelter_tile([7, 7], &server).is_some());
+}
+
+/// A tile no pack held as its cell came in is asked for again where it stands once a pack changes, the cell as it was.
+#[test]
+fn a_shelter_tile_in_no_pack_comes_with_a_later_one() {
+    let tile = SyntheticZone::room_id(0)
+        .sub_asset(&sapphire_zone::shelter::shelter_part(sapphire_zone::CellCoord { x: 0, z: 0 }));
+    let source = Arc::new(MemoryPackSource::new());
+    source.insert(PACK, sheltered_pack_without(&[[0, 0], [1, 0]], Some(tile)));
+    let mut server = AssetServer::new(source.clone(), unlimited());
+    server.mount_now(PACK).unwrap();
+    let zone: Handle<Zone> = server.load(SyntheticZone::room_id(0)).unwrap();
+    server.finish(&zone, accept).unwrap();
+    let mut streamer = Streamer::new(zone, settings());
+    let mut host = Ledger::default();
+    let focus = [16.0, 0.0, 16.0];
+    settle(&mut streamer, focus, &mut server, &mut host);
+    while server.wait(Duration::from_secs(10)) {}
+    assert!(streamer.shelter_tile([0, 0], &server).is_none(), "in no pack");
+    assert!(streamer.shelter_tile([1, 0], &server).is_some());
+
+    let (placed, generation) = (streamer.stats().total_placed, server.generation(streamer.zone()));
+    source.insert(PACK, sheltered_pack(&[[0, 0], [1, 0]]));
+    server.remount(PACK).unwrap();
+    settle(&mut streamer, focus, &mut server, &mut host);
+    while server.wait(Duration::from_secs(10)) {}
+    assert!(streamer.shelter_tile([0, 0], &server).is_some());
+    assert_eq!((streamer.stats().total_placed, streamer.stats().total_removed), (placed, 0));
+    assert_eq!(server.generation(streamer.zone()), generation);
 }
 
 #[test]

@@ -854,7 +854,7 @@ impl<P> Streamer<P> {
 
     /// Whether the zone can be read now, with `places` made from its version, for code that has no host
     /// yet as nothing can have been placed.
-    fn settled_on_zone(&mut self, server: &AssetServer) -> bool {
+    fn settled_on_zone(&mut self, server: &mut AssetServer) -> bool {
         let Some(generation) = ready_generation(&self.zone, server) else {
             return false;
         };
@@ -874,7 +874,7 @@ impl<P> Streamer<P> {
     /// whatever the old one placed, as its cells' indices and items mean something else now.
     fn settled_on_zone_hosted<H: CellHost<Placed = P>>(
         &mut self,
-        server: &AssetServer,
+        server: &mut AssetServer,
         host: &mut H,
     ) -> bool {
         let Some(generation) = ready_generation(&self.zone, server) else {
@@ -888,18 +888,23 @@ impl<P> Streamer<P> {
         true
     }
 
-    /// Lets the failed places be asked for again once a pack has changed: it may hold what they lacked, with the
-    /// zone the same.
-    fn retry_failed(&mut self, server: &AssetServer) {
+    /// Lets the failed places be asked for again once a pack has changed, and asks for the shelter tiles no pack held:
+    /// it may hold what they lacked, with the zone the same.
+    fn retry_failed(&mut self, server: &mut AssetServer) {
         if self.pack_changes == server.pack_changes() {
             return;
         }
         self.pack_changes = server.pack_changes();
         for place in &mut self.places {
-            if matches!(place.meshes, Meshes::Failed) {
-                place.meshes = Meshes::None;
-                place.shelter_handle = None;
-                self.scanned = None;
+            match place.meshes {
+                Meshes::Failed => {
+                    place.meshes = Meshes::None;
+                    place.shelter_handle = None;
+                    self.scanned = None;
+                }
+                // Its tile never held it back, so nothing else asks for it again.
+                Meshes::Loading(_) | Meshes::Loaded(_) => ask_shelter(place, server, LoadPriority::Normal),
+                Meshes::None | Meshes::Asking(_) => {}
             }
         }
     }
@@ -1151,15 +1156,7 @@ fn ask<P>(
     priority: LoadPriority,
     limit: usize,
 ) -> usize {
-    // Its shelter tile beside its meshes (M6 W6), never holding them back: a tile that isn't in any pack is open sky.
-    if let Some(id) = place.shelter.filter(|_| place.shelter_handle.is_none()) {
-        match server.load_with(id, priority) {
-            Ok(handle) => place.shelter_handle = Some(handle),
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, place = place.index, %error, "a cell's shelter isn't in any pack");
-            }
-        }
-    }
+    ask_shelter(place, server, priority);
     let mut meshes = match std::mem::replace(&mut place.meshes, Meshes::None) {
         Meshes::None => Vec::new(),
         Meshes::Asking(meshes) => meshes,
@@ -1190,6 +1187,18 @@ fn ask<P>(
         }
     };
     asked
+}
+
+/// Asks for its shelter tile beside its meshes (M6 W6), if it has one and doesn't hold it. It never holds them back: a
+/// tile that isn't in any pack is open sky.
+fn ask_shelter<P>(place: &mut StreamPlace<P>, server: &mut AssetServer, priority: LoadPriority) {
+    let Some(id) = place.shelter.filter(|_| place.shelter_handle.is_none()) else { return };
+    match server.load_with(id, priority) {
+        Ok(handle) => place.shelter_handle = Some(handle),
+        Err(error) => {
+            tracing::warn!(target: LOG_TARGET, place = place.index, %error, "a cell's shelter isn't in any pack");
+        }
+    }
 }
 
 /// Moves a place on, if what it asked for has all landed, or some of it can't.

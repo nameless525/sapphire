@@ -645,6 +645,28 @@ fn a_material_is_as_opaque_as_its_opacity_says() {
     }
 }
 
+/// A texture linked to a Blender material's alpha takes its place too, and the file still holds what the alpha
+/// was before: 0 there doesn't hide the mesh.
+#[test]
+fn a_texture_takes_the_place_of_a_blender_alpha() {
+    let generated = |transparency: f64, objects: &str, connections: &str| {
+        let properties = format!("\t\t\tP: \"TransparencyFactor\", \"Number\", \"\", \"A\",{transparency}\n");
+        let bytes = material_triangle(&properties, objects, connections);
+        let text = String::from_utf8(bytes).unwrap();
+        // The header's `Creator` has ufbx read the material as Blender's.
+        let version = "\tFBXVersion: 7400\n";
+        let creator = format!("{version}\tCreator: \"Blender (stable FBX IO) - 5.2.5 - 5.15.0\"\n");
+        let mesh = import_slice(text.replacen(version, &creator, 1).as_bytes()).expect("import");
+        let material = &mesh.materials[0].generated;
+        (material.base_color[3], material.alpha)
+    };
+    assert_eq!(generated(0.75, "", ""), (0.25, AlphaMode::Blend), "no texture");
+    let texture = "\tTexture: 300, \"Texture::Cutout\", \"\" {\n\t\tType: \"TextureVideoClip\"\n\
+                   \t\tVersion: 202\n\t\tFileName: \"cutout.png\"\n\t\tRelativeFilename: \"cutout.png\"\n\t}\n";
+    let connected = "\tC: \"OP\",300,200, \"TransparencyFactor\"\n";
+    assert_eq!(generated(1.0, texture, connected), (1.0, AlphaMode::Opaque));
+}
+
 /// A user property named as an extra that can't be read as it, such as Blender's FBX export of a property
 /// group or an array of arrays (Python's text for them), keeps the setting's default and is a `check` warning
 /// naming the material, the property and the fix; one not named as an extra is never read, so a string that

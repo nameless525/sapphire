@@ -149,6 +149,7 @@ pub(crate) mod tests;
 /// step with `Cargo.lock`: a ufbx upgrade can change what a file imports to. Bump the version
 /// whenever import output changes for the same file.
 ///
+/// 15: a texture on a shader's opacity takes the opacity's place.
 /// 14: the opacity of FBX's own Lambert and Phong.
 /// 13: a texture on a material's color takes the color's place.
 /// 12: a cook with clips makes a joint of a node that moves only by its pivots, offsets, or pre- and
@@ -166,7 +167,7 @@ pub(crate) mod tests;
 /// palette, evaluated in Rust, as clips are, the same bits on every architecture (M6 A2).
 /// 3: reject nonfinite morph deltas before noise filtering.
 /// 2: generated materials take a material's double-sided feature (M1 C8).
-pub const IMPORTER: Stage = Stage { name: "fbx (ufbx 0.11.5)", version: 14 };
+pub const IMPORTER: Stage = Stage { name: "fbx (ufbx 0.11.5)", version: 15 };
 
 /// The color set the data color is read from (the Blender add-on's name for its attribute).
 pub const DATA_COLOR_SET: &str = "sapphire_data";
@@ -307,8 +308,8 @@ pub struct FbxWarnings {
     /// `fbx-srgb-ids`: each mesh whose material IDs are all among 0, 4, 6 and 7, with a 4 or a 6: what IDs 2
     /// and 5 read as when the ID set was exported as sRGB, which no tolerance can tell apart.
     pub srgb_ids: Vec<String>,
-    /// `fbx-transparency-texture`: each material with a texture on its transparency, which isn't read, so the
-    /// material is as see-through all over as its opacity says.
+    /// `fbx-transparency-texture`: each material with a texture on its transparency, which isn't read, so
+    /// nothing is cut out or see-through where it says.
     pub transparency_textures: Vec<String>,
     /// `texture-wrap`: each material with a color or normal texture that is clamped where the UVs leave 0 to 1,
     /// since every material map repeats. FBX has no mirroring.
@@ -1224,11 +1225,14 @@ fn generated_material(
 
 /// The opacity a material holds, if any. ufbx maps one for the shaders that have it as an input; FBX's own
 /// Lambert and Phong hold it in `Opacity`, beside a transparency color and factor that programs disagree on.
-/// A texture on the transparency takes the value's place, so the value says nothing then.
+/// A texture on the transparency takes the value's place, so the value says nothing then: Blender still writes
+/// what its alpha held before. 3ds Max's glTF material multiplies the two, as with its color.
 fn opacity(material: &ufbx::Material) -> Option<f64> {
     let (pbr, fbx) = (&material.pbr, &material.fbx);
     if pbr.opacity.has_value {
-        return Some(pbr.opacity.value_vec4.x);
+        let replaced =
+            pbr.opacity.texture.is_some() && material.shader_type != ufbx::ShaderType::GltfMaterial;
+        return (!replaced).then_some(pbr.opacity.value_vec4.x);
     }
     if fbx.transparency_color.texture.is_some() || fbx.transparency_factor.texture.is_some() {
         return None;

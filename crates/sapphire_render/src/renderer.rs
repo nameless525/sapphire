@@ -2224,6 +2224,12 @@ impl Renderer {
         result
     }
 
+    /// Whether a zone may use this mesh in a field kind. A trip can check the incoming
+    /// zone's meshes without replacing the field still on screen.
+    pub fn is_field_mesh(&self, mesh: MeshHandle) -> bool {
+        FoliageField::draws_mesh(mesh, &self.meshes, self.materials.records())
+    }
+
     /// Sets the kinds of the foliage field (M6 G2a, the [`foliage_field`](crate::foliage_field)
     /// module): the plants a zone's cells place, each a static foliage mesh uploaded already, in
     /// the order its scatter sets number them. Takes every cell out, and builds the field's pipelines

@@ -59,7 +59,8 @@
 //!   its shapes' vertices carry the ID as `_MATERIAL_ID` (M6 K4).
 //! - **Shapes** each belong to one region and are skinned to the `bones` they name ([`Shape`]).
 //!   `mirror` adds a copy across X with `.l` and `.r` swapped in its bones' names. A bone ending in
-//!   `*` names every joint whose name starts with what comes before it.
+//!   `*` names every joint whose name starts with what comes before it. Mirroring swaps a sided
+//!   prefix (`sleeve.l*` to `sleeve.r*`) before matching. An unsided prefix keeps all its matches.
 //!
 //! The rest pose is a T-pose: arms out along X, which key-pose documents assume.
 //!

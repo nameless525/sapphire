@@ -170,7 +170,9 @@ use crate::{audit, character_maps, merge, procedural};
 /// 7, too: `input-outside-tree`, of a map document's image that `..` takes out of the tree.
 /// 8: M6 C13, the `fbx-set-name`, `fbx-material-property` and `fbx-srgb-ids` rules.
 /// 9: M6 C14, the `lod-names` rule.
-pub const CHECKER: Stage = Stage { name: "content check", version: 9 };
+/// 10: measure shared meshes against the owner's skeleton on each cook.
+/// 11: a field model must bake foliage and bind a foliage material.
+pub const CHECKER: Stage = Stage { name: "content check", version: 11 };
 
 /// The cook a check runs beside, under whose keys it keeps what it measures of each source
 /// ([`check_resolved`]).
@@ -1182,7 +1184,13 @@ impl<'a> Checker<'a> {
             }
         }
         let merged: Vec<Input<'_>> = merged.iter().map(Input::from).collect();
-        let key = self.key(asset, "mesh", &(cook.name(), merged));
+        // The mesh's key holds its owner's skeleton key for the cook we ran beside. The other
+        // cook can have a different cut, even when only that cap changed.
+        let cap = asset.meta.importer.shared_rig().and_then(|id| {
+            let ImportSettings::Vrm(settings) = &by_id.get(&id)?.meta.importer else { return None };
+            settings.joints.of(cook)
+        });
+        let key = self.key(asset, "mesh", &(cook.name(), cap, merged));
         kept(key, &mut self.work.meshes, || {
             let mesh = cook::cook_mesh_of(asset, &lookup, cook, files).map_err(cook_error)?;
             Ok(MeshFacts::of(&mesh))
@@ -1672,9 +1680,23 @@ impl<'a> Checker<'a> {
                     })?,
                     None => false,
                 };
-                if !is_static {
+                let mut foliage = false;
+                if is_static
+                    && let Some(settings) = self.by_id[&id].meta.importer.mesh()
+                    && settings.foliage.is_some()
+                {
+                    for material in settings.materials.values().filter_map(|id| self.by_id.get(id)) {
+                        if matches!(material.meta.importer, ImportSettings::Material(_))
+                            && matches!(read_material(material, self.files)?, AnyMaterialDocument::Foliage(_))
+                        {
+                            foliage = true;
+                            break;
+                        }
+                    }
+                }
+                if !foliage {
                     let message = format!(
-                        "`kinds[{index}].model`: {id} isn't a static mesh source of this content tree"
+                        "`kinds[{index}].model`: {id} must be a static mesh baked with `foliage` and bound to a foliage material"
                     );
                     self.find(asset, Rule::FoliageDocument, None, message);
                 }

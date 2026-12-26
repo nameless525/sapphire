@@ -426,6 +426,20 @@ fn an_environment_material_reads_a_procedural_set() {
     assert!(cook_dir(&source, &dir.path().join("swapped"), &options).is_err());
 }
 
+#[test]
+fn a_procedural_source_must_fit_before_a_cook_drops_top_levels() {
+    let settings = ProceduralSettings {
+        map: SurfaceMap::Color,
+        max_size: MaxSize { mobile: std::num::NonZeroU32::new(64), ..MaxSize::NONE },
+    };
+    let size = |side| {
+        let text = BRICK.replace("size: 32", &format!("size: {side}"));
+        cooked_size(text.as_bytes(), &settings, Cook::Mobile)
+    };
+    assert_eq!(size(8192).unwrap(), (64, 64));
+    assert!(matches!(size(8196), Err(ProceduralError::Invalid { field: "size", .. })));
+}
+
 /// A procedural map takes a texture's cap by the same field (M5 M1): one document cooks to its whole
 /// size on desktop and to the levels under its cap on mobile, the uncapped cook's levels byte for byte.
 #[test]

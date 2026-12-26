@@ -66,6 +66,16 @@ fn a_map_of_another_size_reads_the_control_maps_regions_by_nearest_texel() {
 }
 
 #[test]
+fn off_centre_control_boundaries_are_sampled_at_the_layer_texel_centres() {
+    // Layer centres land on columns 1, 4, 7, 10 and rows 1, 5, 8.
+    let control = image(12, 10, |x, y| [0.0, 0.0, 0.0, encoded(u8::from(x >= 4 && y >= 4))]);
+    let layers = image(4, 3, |x, y| [if x >= 1 && y >= 1 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]);
+    let audit = channels(&layers, Some(&RegionIds::of(&control)), &[0]);
+    assert_eq!(audit.regions, [RegionTexels { id: 0, texels: 6 }, RegionTexels { id: 1, texels: 6 }]);
+    assert_eq!(audit.channels[0].shape, ChannelShape::PerRegion);
+}
+
+#[test]
 fn values_within_half_an_8_bit_step_are_one() {
     let near =
         image(2, 1, |x, _| [0.5 + x as f32 * SAME_VALUE * 0.9, 0.5 + x as f32 * SAME_VALUE * 1.5, 0.0, 0.0]);

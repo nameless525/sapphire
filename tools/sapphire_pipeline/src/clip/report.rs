@@ -75,6 +75,11 @@ impl Positions {
         Self { ticks }
     }
 
+    /// The furthest a joint gets from the model's yaw axis, after lifting root motion.
+    pub(super) fn off_axis(&self) -> f32 {
+        self.ticks.iter().flatten().map(|p| p.x * p.x + p.z * p.z).fold(0.0, f32::max).sqrt()
+    }
+
     /// Joint `joint`'s position at `tick`.
     pub fn at(&self, tick: usize, joint: usize) -> Vec3 {
         self.ticks[tick][joint]

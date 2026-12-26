@@ -96,6 +96,45 @@ fn a_loft_faces_outward_and_its_mirror_across_x() {
 }
 
 #[test]
+fn mirrored_prefixes_bind_the_same_joints_as_the_exact_names() {
+    for side in ["l", "r"] {
+        let mut figure = small();
+        let selectors = [format!("upperarm.{side}"), format!("lowerarm.{side}")];
+        let Shape::Loft(arm) = &mut figure.shapes[1] else { unreachable!() };
+        arm.bones = selectors.to_vec();
+        let exact = build(&figure).unwrap().to_glb();
+        let Shape::Loft(arm) = &mut figure.shapes[1] else { unreachable!() };
+        arm.bones = selectors.map(|name| format!("{name}*")).to_vec();
+        assert!(build(&figure).unwrap().to_glb() == exact, "side {side}");
+    }
+    let mut figure = small();
+    let Shape::Loft(arm) = &mut figure.shapes[1] else { unreachable!() };
+    arm.bones = vec!["upperleg.l*".into()];
+    let Err(error) = build(&figure) else { panic!("the right leg is missing") };
+    assert!(error.to_string().contains("upperleg.r*"), "{error}");
+}
+
+#[test]
+fn overlapping_bone_selectors_have_no_extra_influence_on_either_arm() {
+    let mut figure = small();
+    let Shape::Loft(arm) = &mut figure.shapes[1] else { unreachable!() };
+    arm.bones = vec!["*".into()];
+    let baseline = build(&figure).unwrap().to_glb();
+    let Shape::Loft(arm) = &mut figure.shapes[1] else { unreachable!() };
+    arm.bones.push("upperarm.l".into());
+    let built = build(&figure).unwrap();
+    assert!(built.to_glb() == baseline);
+    let set = &built.primitives[0].geometry.influences[0];
+    for (joints, weights) in set.joints.iter().zip(&set.weights) {
+        for (i, &weight) in weights.iter().enumerate() {
+            if weight > 0.0 {
+                assert!(!joints[..i].contains(&joints[i]));
+            }
+        }
+    }
+}
+
+#[test]
 fn its_uvs_lie_in_their_regions_cells() {
     let figure = small();
     let built = build(&figure).unwrap();
@@ -295,11 +334,11 @@ fn every_figure_cooks_under_its_budget() {
         let meta = crate::meta::read(&crate::meta::sidecar_path(&model)).unwrap();
         let settings = meta.importer.mesh().expect("a mesh's sidecar").clone();
         for cook in Cook::ALL {
-            // A model that merges materials (M5 L15) cooks with the tree it's in.
-            let mesh = if settings.merge.is_empty() {
+            // Merges and shared rigs can both reference sources outside the model's folder.
+            let mesh = if settings.merge.is_empty() && meta.importer.shared_rig().is_none() {
                 cook_mesh(&model, &settings, cook).unwrap()
             } else {
-                cook_mesh_in(&content.join(&figure.dir), &model, cook).unwrap()
+                cook_mesh_in(&content, &model, cook).unwrap()
             };
             let triangles: Vec<u32> = mesh
                 .lods

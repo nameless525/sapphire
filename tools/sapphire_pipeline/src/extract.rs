@@ -79,7 +79,8 @@
 //! They are decided over every slot of the source and every image its MToon materials use, not
 //! only what one run extracts, so a file name always stands for the same slot, texture or map
 //! while the source stays the same, and a later run reuses exactly the files an earlier one
-//! wrote.
+//! wrote. On re-export, material documents a binding still names keep their stems, even if a
+//! new slot earlier in the file would claim the same name.
 //!
 //! # Running it again
 //!
@@ -173,6 +174,8 @@ pub enum ExtractError {
         #[source]
         source: crate::material::MaterialCookError,
     },
+    #[error("cannot update {} in place: {why}", path.display())]
+    Edit { path: PathBuf, why: &'static str },
     #[error("failed to write {}", path.display())]
     Write {
         path: PathBuf,
@@ -309,9 +312,15 @@ pub(crate) fn extract<E: From<ExtractError>>(
         }
     };
     let (slots, mesh, import) = match &asset.importer {
-        ImportSettings::Gltf(_) => {
-            let mesh = gltf::import_slice(&bytes, gltf::Beside::of(source, &Sources::default()))
-                .map_err(|error| ExtractError::Gltf { path: source.to_owned(), source: error })?;
+        ImportSettings::Gltf(settings) => {
+            let files = Sources::default();
+            let beside = gltf::Beside::of(source, &files);
+            let mesh = if settings.lods.is_authored() {
+                gltf::import_level(&bytes, beside, 0)
+            } else {
+                gltf::import_slice(&bytes, beside)
+            }
+            .map_err(|error| ExtractError::Gltf { path: source.to_owned(), source: error })?;
             let slots = mesh
                 .materials
                 .iter()
@@ -324,8 +333,13 @@ pub(crate) fn extract<E: From<ExtractError>>(
                 .collect();
             (slots, Some(mesh), None)
         }
-        ImportSettings::Fbx(_) => {
-            let import = fbx::import_with_textures(&bytes)
+        ImportSettings::Fbx(settings) => {
+            let levels = if settings.lods.is_authored() {
+                crate::import::Levels::Only(0)
+            } else {
+                crate::import::Levels::All
+            };
+            let import = fbx::import_with_textures(&bytes, levels)
                 .map_err(|error| ExtractError::Fbx { path: source.to_owned(), source: Box::new(error) })?;
             let slots = import
                 .mesh
@@ -423,7 +437,8 @@ pub(crate) fn extract<E: From<ExtractError>>(
     }
 
     let root = folder(source)?;
-    let names = Names::new(&slots, import.as_ref());
+    let materials = material_stems(&root, &slots, bindings)?;
+    let names = Names::new(&slots, materials, import.as_ref());
     let mut writer = Writer { written: Vec::new(), ids, max_size: options.max_size, plan: plan.is_some() };
     let mut resolved = Resolved::default();
     let mut images = FbxImages::new(source, fbx_image_names(&slots))?;
@@ -479,10 +494,7 @@ pub(crate) fn extract<E: From<ExtractError>>(
     for (slot, id) in &bound {
         settings.materials.insert(slot.clone(), *id);
     }
-    if plan.is_none() {
-        meta::rewrite(&sidecar, &asset).map_err(ExtractError::from)?;
-    }
-    writer.written.push(sidecar);
+    writer.edit(&sidecar, &asset)?;
     extraction.written = writer.written;
     extraction.bound = bound;
     extraction.conflicts = images.conflicts;
@@ -800,8 +812,7 @@ impl<'a> FbxImages<'a> {
         let mut meta = meta::read(&sidecar)?;
         if meta.importer != settings {
             meta.importer = settings;
-            meta::rewrite(&sidecar, &meta)?;
-            writer.written.push(sidecar);
+            writer.edit(&sidecar, &meta)?;
         }
         Ok(Some(meta.id))
     }
@@ -897,11 +908,53 @@ struct Names {
     classes: BTreeMap<(usize, &'static str), TextureClass>,
 }
 
+/// A re-export can change slot order. Reserve the actual stems of retained bindings by ID before
+/// allocating stems for new slots. Unbound documents remain available to restore deleted bindings.
+fn material_stems(
+    root: &Path,
+    slots: &[Slot],
+    bindings: &BTreeMap<String, AssetId>,
+) -> Result<Vec<String>, ExtractError> {
+    let mut names = UniqueNames::default();
+    let mut retained: BTreeMap<_, _> = bindings.values().map(|&id| (id, None)).collect();
+    let folder = root.join("materials");
+    if !bindings.is_empty() && folder.is_dir() {
+        let read_error = |source| ExtractError::Read { path: folder.clone(), source };
+        let suffix = format!("{}.{}", crate::material::SOURCE_SUFFIX, meta::SIDECAR_EXTENSION);
+        for entry in fs::read_dir(&folder).map_err(read_error)? {
+            let path = entry.map_err(read_error)?.path();
+            let Some(stem) =
+                path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_suffix(&suffix))
+            else {
+                continue;
+            };
+            let id = meta::read(&path)?.id;
+            if let Some(bound) = retained.get_mut(&id) {
+                names.taken.insert(stem.to_lowercase());
+                *bound = Some(stem.to_owned());
+            }
+        }
+    }
+    // For bindings elsewhere, or a missing sidecar, hold the slot's usual name too. Its shading
+    // files may still live here, and another slot must not take them by accident.
+    let mut stems = vec![String::new(); slots.len()];
+    for (slot, stem) in slots.iter().zip(&mut stems) {
+        if let Some(id) = bindings.get(&slot.name) {
+            *stem = retained[id].clone().unwrap_or_else(|| names.claim(&file_name(&slot.name), "material"));
+        }
+    }
+    for (slot, stem) in slots.iter().zip(&mut stems) {
+        if stem.is_empty() {
+            *stem = names.claim(&file_name(&slot.name), "material");
+        }
+    }
+    Ok(stems)
+}
+
 impl Names {
-    fn new(slots: &[Slot], import: Option<&VrmImport>) -> Self {
-        let mut materials = UniqueNames::default();
+    fn new(slots: &[Slot], materials: Vec<String>, import: Option<&VrmImport>) -> Self {
         let mut names = Self {
-            materials: slots.iter().map(|slot| materials.claim(&file_name(&slot.name), "material")).collect(),
+            materials,
             textures: BTreeMap::new(),
             inputs: BTreeMap::new(),
             maps: BTreeMap::new(),
@@ -1118,6 +1171,22 @@ impl Writer<'_> {
     /// Whether this writer only plans ([`Plan`]), so a caller can skip making what it won't write.
     pub(crate) fn planning(&self) -> bool {
         self.plan
+    }
+
+    /// Validate the same sidecar splice in both passes. A new model's sidecar exists only on the real pass.
+    fn edit(&mut self, path: &Path, meta: &AssetMeta) -> Result<(), ExtractError> {
+        if !self.plan || path.exists() {
+            let text = fs::read_to_string(path)
+                .map_err(|source| ExtractError::Read { path: path.to_owned(), source })?;
+            let edited = crate::sidecar_edit::with_extraction(&text, meta)
+                .map_err(|why| ExtractError::Edit { path: path.to_owned(), why })?;
+            if !self.plan {
+                meta::replace_file(path, edited.as_bytes())
+                    .map_err(|source| ExtractError::Write { path: path.to_owned(), source })?;
+            }
+        }
+        self.written.push(path.to_owned());
+        Ok(())
     }
 
     /// Writes `path` with `contents()` unless it exists.

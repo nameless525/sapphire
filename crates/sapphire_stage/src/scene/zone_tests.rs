@@ -3856,6 +3856,10 @@ impl Walk {
 #[ignore = "needs a GPU"]
 fn a_zones_cells_reach_the_field_at_once_and_leave_it_with_the_focus() {
     let mut walk = Walk::foliage(SMALL, field_settings(1_000, 2), Vec3::new(16.0, 0.0, 16.0));
+    // An incompatible kind from an older pack must fail before it can replace this field.
+    let ordinary = walk.content.streaming_parts().0.load_with(CHARACTER, LoadPriority::Critical).unwrap();
+    let error = walk.content.check_field_meshes(&[ordinary]).expect_err("no foliage stream");
+    assert!(error.contains("kinds[0].model") && error.contains(&CHARACTER.to_string()), "{error}");
     let mut activated = walk.scene.stream_stats().expect("a zone is open").scatter_sets;
     let mut frames = 0;
     // In the west half, where the plants are.

@@ -521,6 +521,29 @@ fn a_preset_scatters_trees() {
     assert!(ci_trees > 300 && budget_trees > 2 * ci_trees, "{ci_trees} against {budget_trees}");
 }
 
+#[test]
+fn shed_tints_start_at_the_atlas_fill_in_linear_light() {
+    let nature = document();
+    let forest = forest::document(&nature, *nature.presets.get(Preset::Ci));
+    for species in ["broadleaf", "blossom", "conifer", "willow"] {
+        let path = dir().join(format!("../trees/species/{species}.tree.ron"));
+        let tree = crate::tree::read(&path).unwrap();
+        let tint = crate::tree::color(&tree.leaves.fill).unwrap().to_array();
+        let sheds = matches!(species, "broadleaf" | "blossom");
+        let kinds = forest.kinds.iter().filter(|kind| kind.name.starts_with(species));
+        let mut ages = 0;
+        for kind in kinds {
+            if sheds {
+                assert_eq!(kind.shed.as_ref().unwrap().color, Some(tint), "{}", kind.name);
+            } else {
+                assert!(kind.shed.is_none(), "{}", kind.name);
+            }
+            ages += 1;
+        }
+        assert_eq!(ages, 3, "{species}");
+    }
+}
+
 /// Every effect the forest's trees shed (M6 G5) is mesh particles in banded light and nothing else: the two families
 /// a trip into a zone with plants warms before its foliage can be read, which names them (`Content::zone_draws`, M6
 /// N16, line 51). A shed of sprites, strips, stateless particles, mesh layers, decals or bends would build on its first

@@ -3055,6 +3055,15 @@ impl FoliageField {
         }
     }
 
+    pub(crate) fn draws_mesh(mesh: MeshHandle, meshes: &MeshPool, materials: &[MaterialRecord]) -> bool {
+        if !meshes.is_current(mesh) {
+            return false;
+        }
+        let mut resolved = KindDraws::default();
+        resolve(&meshes.records()[mesh.index()], materials, &mut resolved);
+        resolved.format.is_some()
+    }
+
     /// Sets the kinds a zone's cells name, checked against `meshes`, and takes out every cell; grass's interaction
     /// buffer starts over with the zone.
     pub(crate) fn set_kinds(
@@ -3067,10 +3076,7 @@ impl FoliageField {
             if !meshes.is_current(kind.mesh) {
                 return Err(FieldError::StaleMesh { kind: index });
             }
-            let record = &meshes.records()[kind.mesh.index()];
-            let mut resolved = KindDraws::default();
-            resolve(record, materials, &mut resolved);
-            if resolved.format.is_none() {
+            if !Self::draws_mesh(kind.mesh, meshes, materials) {
                 return Err(FieldError::NotFoliage { kind: index });
             }
         }

@@ -755,7 +755,7 @@ fn a_color_map_reads_as_its_texture_does() {
                 output_hash: None,
             })
         };
-        let read = color_map(Some(AssetId::from_bytes([1; 16])), &input);
+        let read = color_map(Some(AssetId::from_bytes([1; 16])), &input, None);
         match read {
             Ok(Some(map)) if map.mean(|_| true) == Vec3::splat(expected) => {}
             Ok(Some(map)) => wrong.push(format!("{name}: {} for {expected}", map.mean(|_| true))),
@@ -782,9 +782,64 @@ fn a_color_map_reads_as_its_texture_does() {
             output_hash: None,
         })
     };
-    let map = color_map(Some(AssetId::from_bytes([1; 16])), &input).unwrap().unwrap();
+    let map = color_map(Some(AssetId::from_bytes([1; 16])), &input, None).unwrap().unwrap();
     assert!(map.alpha.iter().all(|&alpha| alpha == 128.0 / 255.0));
     assert_eq!((map.width, map.height), (4, 4));
+}
+
+#[test]
+fn procedural_maps_tint_light_and_keep_their_texels_in_impostors() {
+    let scratch = TempDir::new("probe_procedural");
+    let path = scratch.path().join("bark.ptex.ron");
+    let map = AssetId::from_bytes([1; 16]);
+    let bark = AssetId::from_bytes([2; 16]);
+    let material = scratch.path().join("bark.material.ron");
+    let document = FoliageMaterial { base_color_map: Some(map), ..Default::default() };
+    fs::write(&material, sapphire_serialize::to_ron(&document).unwrap()).unwrap();
+    let importer = ImportSettings::Material(Default::default());
+    let settings = ImportSettings::ProceduralTexture(crate::procedural::ProceduralSettings {
+        max_size: texture::MaxSize { desktop: None, mobile: std::num::NonZeroU32::new(16) },
+        ..Default::default()
+    });
+    for (color, channel) in [("#ff0000", 0), ("#0000ff", 2)] {
+        let text = format!(
+            r##"(type: "sapphire::pipeline::ProceduralTexture", version: 1, data: (
+            size: 32, seed: 7, pattern: Blocks((columns: 4, rows: 8, joint: 0.03, stagger: 0.5, bevel: 0.03)),
+            colors: [(0.0, "{color}"), (1.0, "{color}")], joint_color: "#000000",
+            relief: 0.02, roughness: (0.6, 0.95), specular: 0.2,
+        ))"##
+        );
+        fs::write(&path, text).unwrap();
+        let files = Sources::default();
+        let slots = MeshSlots::default();
+        let input = |id| {
+            let (source, settings) = if id == bark { (&material, &importer) } else { (&path, &settings) };
+            Some(ProbeInput {
+                source,
+                settings,
+                mesh: false,
+                cooked: None,
+                files: &files,
+                slots: &slots,
+                output_hash: None,
+            })
+        };
+        let mut means = BTreeMap::new();
+        let light = mean_color(Some(map), &input, &mut means).unwrap();
+        assert!(light[channel] > 0.1 && light[2 - channel] == 0.0, "{light:?}");
+        assert_eq!(mean_color(Some(map), &|_| panic!("already read"), &mut means).unwrap(), light);
+        for (cook, side) in [(Cook::Desktop, 32), (Cook::Mobile, 16)] {
+            let mut maps = BTreeMap::new();
+            let mut sample =
+                || impostor_material(bark, &input, cook, &mut maps).unwrap().unwrap().map.unwrap();
+            let image = sample();
+            assert!(Arc::ptr_eq(&sample().texels, &image.texels));
+            assert_eq!((image.width, image.height), (side, side));
+            assert!(image.texels.iter().any(|rgba| rgba[channel] > 0.1));
+            assert!(image.texels.iter().all(|rgba| rgba[2 - channel] == 0.0));
+            assert!(image.texels.windows(2).any(|pair| pair[0] != pair[1]), "the joints are visible");
+        }
+    }
 }
 
 /// An emissive floor's bounce follows its map past one: at 1 and 4 a grid baked from a map read in 8

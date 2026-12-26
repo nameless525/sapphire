@@ -501,9 +501,14 @@ impl NextZone {
             if content.prewarms_pack(pack) {
                 return;
             }
-            let (server, _) = content.streaming_parts();
-            streamer.prefetch(self.focus, server, self.hurried);
-            if let Err(error) = self.look.follow(server, self.priority()) {
+            let following = {
+                let (server, _) = content.streaming_parts();
+                streamer.prefetch(self.focus, server, self.hurried);
+                self.look.follow(server, self.priority())
+            };
+            if let Err(error) = following.and_then(|()| {
+                if self.look.ready { content.check_field_meshes(&self.look.foliage_meshes) } else { Ok(()) }
+            }) {
                 self.coming = Coming::Failed(error);
             }
         }

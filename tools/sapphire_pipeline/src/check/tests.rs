@@ -579,16 +579,31 @@ fn plant() -> Vec<u8> {
     writer.to_glb()
 }
 
+fn plant_importer(tree: &Tree) -> ImportSettings {
+    let path = "plants/leaf.material.ron";
+    let material = sapphire_assets::material::FoliageMaterial::default();
+    let id = tree.source(
+        path,
+        sapphire_serialize::to_ron(&material).unwrap().as_bytes(),
+        ImportSettings::Material(Default::default()),
+        None,
+    );
+    let mut settings = MeshSettings { foliage: Some(Default::default()), ..Default::default() };
+    settings.materials.insert("#default".into(), id);
+    ImportSettings::Gltf(settings)
+}
+
 /// A foliage document (M6 G1a) that doesn't read, or names what isn't a static mesh (a texture, a skinned
 /// mesh), or a stroke tile that isn't one of the tree's, doesn't read, isn't its entry's cell's or is named by
 /// another document too (M6 G7), is refused by its field as the cook refuses it, and one that's right passes.
 #[test]
 fn a_malformed_foliage_document_is_refused_by_its_field() {
     let tree = Tree::new("foliage");
-    let gltf = || ImportSettings::Gltf(MeshSettings::default());
+    let gltf = plant_importer(&tree);
     let meshes: Vec<AssetId> =
-        (0..3).map(|n| tree.source(&format!("plants/{n}.glb"), &plant(), gltf(), None)).collect();
-    let skinned = tree.source("plants/rigged.glb", &figure(2, 1, 1), gltf(), None);
+        (0..3).map(|n| tree.source(&format!("plants/{n}.glb"), &plant(), gltf.clone(), None)).collect();
+    let bare = tree.source("plants/bare.glb", &plant(), ImportSettings::Gltf(MeshSettings::default()), None);
+    let skinned = tree.source("plants/rigged.glb", &figure(2, 1, 1), gltf, None);
     let map = tree.texture("maps/leaf.png", 4, MaxSize::NONE, None);
     let grove = include_str!("../../../../crates/sapphire_zone/testdata/grove.foliage.ron");
     let ids = [
@@ -606,6 +621,8 @@ fn a_malformed_foliage_document_is_refused_by_its_field() {
     tree.source("wood/leafy.foliage.ron", leafy.as_bytes(), importer(), None);
     let rigged = grove.replace(&meshes[1].to_string(), &skinned.to_string());
     tree.source("wood/rigged.foliage.ron", rigged.as_bytes(), importer(), None);
+    let unbaked = grove.replace(&meshes[1].to_string(), &bare.to_string());
+    tree.source("wood/unbaked.foliage.ron", unbaked.as_bytes(), importer(), None);
     let steep = grove.replace("slope_degrees: (0.0, 30.0)", "slope_degrees: (30.0, 0.0)");
     tree.source("wood/steep.foliage.ron", steep.as_bytes(), importer(), None);
     let tile = || ImportSettings::FoliageTile(foliage::FoliageTileSettings::default());
@@ -629,7 +646,7 @@ fn a_malformed_foliage_document_is_refused_by_its_field() {
         .filter(|finding| finding.rule == Rule::FoliageDocument)
         .map(|finding| (finding.source.as_str(), finding.message.as_str()))
         .collect();
-    assert_eq!(foliage.len(), 7, "{report}");
+    assert_eq!(foliage.len(), 8, "{report}");
     assert_eq!(foliage[0].0, "wood/leafy.foliage.ron");
     assert!(foliage[0].1.contains("kinds[2].model"), "{}", foliage[0].1);
     assert_eq!(foliage[1].0, "wood/rigged.foliage.ron");
@@ -643,6 +660,7 @@ fn a_malformed_foliage_document_is_refused_by_its_field() {
             .iter()
             .any(|(path, message)| *path == document && message.contains(field) && message.contains(says))
     };
+    assert!(has("wood/unbaked.foliage.ron", "kinds[1].model", "baked"), "{report}");
     let stray = "wood/stray.foliage.ron";
     // Files by their content path, as a finding's source is, on every platform.
     assert!(has(stray, "strokes[0].tile", "tile`: wood/grove.1.0.foliagetile: "), "{report}");
@@ -669,7 +687,7 @@ fn a_tiles_strokes_of_grass_are_said_to_do_nothing() {
     use sapphire_zone::foliage::StrokeTile;
     use sapphire_zone::foliage::edit::{self, Stroke};
     let tree = Tree::new("idle_strokes");
-    let gltf = || ImportSettings::Gltf(MeshSettings::default());
+    let gltf = plant_importer(&tree);
     let grove = include_str!("../../../../crates/sapphire_zone/testdata/grove.foliage.ron");
     let ids = [
         "2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21",
@@ -677,7 +695,7 @@ fn a_tiles_strokes_of_grass_are_said_to_do_nothing() {
         "4d2c6b8a-1e3f-4a5b-9c7d-0e1f2a3b4c5d",
     ];
     let grove = ids.into_iter().enumerate().fold(grove.to_owned(), |text, (n, from)| {
-        let mesh = tree.source(&format!("plants/{n}.glb"), &plant(), gltf(), None);
+        let mesh = tree.source(&format!("plants/{n}.glb"), &plant(), gltf.clone(), None);
         text.replace(from, &mesh.to_string())
     });
     let grid = sapphire_zone::grid::Grid { cell_size: 32.0 };

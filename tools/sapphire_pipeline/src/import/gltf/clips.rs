@@ -52,7 +52,8 @@ use crate::import::gltf::Beside;
 /// 4: morph channels address selected-scene instances; sample relative to the time origin and
 /// refuse nonfinite derived samples.
 /// 3: root motion naming a bone two joints share is an error, where it took the first.
-pub const IMPORTER: Stage = Stage { name: "gltf clips", version: 4 };
+/// 5: shifted STEP keys switch on their authored ticks, including the last.
+pub const IMPORTER: Stage = Stage { name: "gltf clips", version: 5 };
 
 /// How much of an animation one source may bring into a cook, checked before data is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -422,7 +423,8 @@ fn sample_within(
     let seconds = if tracks.is_empty() { 0.0 } else { end - start };
     let rate = f64::from(settings.rate);
     // A hair over a whole tick is the source's rounding, not a tick more.
-    let ticks = (f64::from(seconds) * rate - 1e-3).ceil().max(0.0);
+    const TICK_ROUNDING: f64 = 1e-3;
+    let ticks = (f64::from(seconds) * rate - TICK_ROUNDING).ceil().max(0.0);
     if ticks > f64::from(MAX_TICKS) {
         return Err(ClipImportError::TooLong { animation: name, seconds, ticks, rate: settings.rate });
     }
@@ -452,10 +454,25 @@ fn sample_within(
     // timestamp can round whole groups of ticks to the same f32 before interpolation sees them.
     for (_, keys, _) in &mut tracks {
         for time in &mut keys.times {
+            let source = *time;
             *time -= start;
+            if keys.interpolation == Interpolation::Step {
+                // Subtraction can leave an on-tick key just past the tick. Only snap when
+                // the tick itself encodes to this exact source timestamp, never its neighbour.
+                let tick = f64::from(*time) * rate;
+                let nearest = tick.round();
+                if (tick - nearest).abs() <= TICK_ROUNDING
+                    && (f64::from(start) + nearest / rate) as f32 == source
+                {
+                    *time = (nearest / rate) as f32;
+                }
+            }
         }
     }
-    let time_of = |tick: usize| (tick as f64 / rate) as f32;
+    let time_of = |tick: usize| {
+        let time = (tick as f64 / rate) as f32;
+        if tick + 1 == count { time.max(seconds) } else { time }
+    };
     let mut rotations = BTreeMap::new();
     let mut translations = BTreeMap::new();
     let mut scales = BTreeMap::new();

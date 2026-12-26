@@ -293,6 +293,7 @@ type CoastVersion = (AssetSlot, u32);
 #[derive(Clone, Copy)]
 struct GpuMesh {
     handle: MeshHandle,
+    field: bool,
     bounds: [[f32; 3]; 2],
     canopy: Option<[[f32; 3]; 2]>,
 }
@@ -410,6 +411,16 @@ enum GiveBack {
 }
 
 impl GpuAssets {
+    fn check_field_meshes(&self, meshes: &[Handle<Mesh>]) -> Result<(), String> {
+        for (index, mesh) in meshes.iter().enumerate() {
+            let id = mesh.id();
+            if !self.meshes.get(&id).is_some_and(|held| held.object.field) {
+                return Err(format!("foliage `kinds[{index}].model`: {id} cannot draw in the field"));
+            }
+        }
+        Ok(())
+    }
+
     /// Nothing uploaded yet, for `character`, whose mesh is copied while one is wanted.
     fn new(character: AssetId, keep_character: bool) -> Self {
         Self {
@@ -802,8 +813,8 @@ impl GpuAssets {
                 }
                 (old.unwrap_or(prepared), copies)
             };
-            if let Some(previous) =
-                self.meshes.insert(id, Held { slot, generation, object: GpuMesh { handle, bounds, canopy } })
+            let object = GpuMesh { handle, bounds, canopy, field: renderer.is_field_mesh(handle) };
+            if let Some(previous) = self.meshes.insert(id, Held { slot, generation, object })
                 && previous.object.handle != handle
             {
                 renderer.free_mesh(previous.object.handle);
@@ -3316,6 +3327,12 @@ impl Content {
         Ok(())
     }
 
+    /// A pack from an older cook may contain an incompatible kind. Refuse the zone before
+    /// arrival, while the previous zone's field is still intact.
+    pub(crate) fn check_field_meshes(&self, meshes: &[Handle<Mesh>]) -> Result<(), String> {
+        self.gpu.check_field_meshes(meshes)
+    }
+
     /// Zone `id`'s foliage, `foliage`, in the foliage field (M6 G2b): its kinds, with their meshes and its trees'
     /// impostor atlases on `renderer` before it draws, which the field takes at the next update, every cell held
     /// before let go of. A zone's load and a layout of its pack's ([`Self::mount_zone_layout`], M6 W14c) both take
@@ -3354,6 +3371,7 @@ impl Content {
                 .finish(mesh, |upload| assets.upload(upload, renderer, gpu))
                 .map_err(failed("foliage mesh"))?;
         }
+        assets.check_field_meshes(meshes).map_err(AppInitError::msg)?;
         // Its trees' impostor atlases (M6 W16), on the renderer before the field draws. One that won't load is
         // warned of and leaves its kind drawing its coarsest level, as at the field's update: never the zone's
         // failure.
@@ -3977,6 +3995,7 @@ impl Content {
                 .finish(mesh, |upload| assets.upload(upload, renderer, gpu))
                 .map_err(|error| AppInitError::msg(format!("a preview's foliage mesh: {error}")))?;
         }
+        assets.check_field_meshes(meshes).map_err(AppInitError::msg)?;
         // Its trees' impostor atlases (M6 W16), as a zone's load asks for them: one that won't load is warned of
         // and leaves its kind drawing its coarsest level.
         let atlases = self.zone_field.ask_atlases(&mut self.server, LoadPriority::Critical);

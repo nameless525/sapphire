@@ -798,7 +798,7 @@ fn a_generated_instance_name_cannot_take_a_later_authored_target() {
 fn the_bad_addon_list_moves_the_importer() {
     assert_eq!(
         (BAD_ADDON_VERSIONS.len(), IMPORTER.version),
-        (1, 12),
+        (1, 15),
         "a version was added to BAD_ADDON_VERSIONS without bumping IMPORTER"
     );
 }

@@ -123,6 +123,8 @@ def parse_arguments(argv):
     arguments = parser.parse_args(argv)
     if not arguments.face and not arguments.body:
         parser.error("nothing to bake: give --face, --body or both")
+    # The mesh each name stands for where the caller knows it.
+    arguments.objects = {}
     return arguments
 
 
@@ -177,8 +179,9 @@ class Session:
             undo()
 
 
-def mesh_object(name):
-    obj = bpy.data.objects.get(name)
+def mesh_object(args, name):
+    """The mesh `name` of `args`: the operator's own, or the file's. A linked object may share a local one's name."""
+    obj = args.objects.get(name) or bpy.data.objects.get(name)
     if obj is None or obj.type != "MESH":
         raise BakeError(f"no mesh object named {name!r}")
     return obj
@@ -475,7 +478,7 @@ def directions(args):
 
 
 def bake_face(session, args, forward, sides):
-    obj = mesh_object(args.face)
+    obj = mesh_object(args, args.face)
     covered = coverage(session, obj, args)
     normals = world_normals(session, obj, args)
 
@@ -534,7 +537,7 @@ def material_ids(obj, named):
 
 
 def bake_body(session, args, name, ids):
-    obj = mesh_object(name)
+    obj = mesh_object(args, name)
     scene = bpy.context.scene
     with Session() as local:
         if scene.world is None:
@@ -580,11 +583,12 @@ def run(args):
         raise BakeError(str(error)) from None
     outputs = planned_outputs(args)
     if args.face:
-        mesh_object(args.face)
+        mesh_object(args, args.face)
         forward, sides = directions(args)
     named = named_ids(args.material_ids)
-    bodies = {name: material_ids(mesh_object(name), named) for name in args.body}
-    held = {slot.material.name for name in args.body for slot in mesh_object(name).material_slots if slot.material}
+    meshes = {name: mesh_object(args, name) for name in args.body}
+    bodies = {name: material_ids(obj, named) for name, obj in meshes.items()}
+    held = {slot.material.name for obj in meshes.values() for slot in obj.material_slots if slot.material}
     unused = sorted(named.keys() - held)
     warnings = [f"no mesh baked has a material named {name!r}: its ID was not used" for name in unused]
     check_outputs([out / path for path in outputs], args.overwrite)
@@ -636,9 +640,11 @@ class _BakeOptions:
             words.append("--overwrite")
         return words
 
-    def bake(self, words):
+    def bake(self, words, objects):
         try:
-            warnings = run(parse_arguments(words))
+            arguments = parse_arguments(words)
+            arguments.objects = {obj.name: obj for obj in objects}
+            warnings = run(arguments)
         except (BakeError, OSError, RuntimeError, UnicodeError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
@@ -672,7 +678,8 @@ class SAPPHIRE_OT_bake_face_masks(_BakeOptions, bpy.types.Operator):
         words = self.common() + [f"--face={context.active_object.name}", f"--horizontal={self.horizontal}"]
         if self.vertical:
             words.append(f"--vertical={self.vertical}")
-        return self.bake(words + [f"--forward={self.forward}", f"--up={self.up}"])
+        words += [f"--forward={self.forward}", f"--up={self.up}"]
+        return self.bake(words, [context.active_object])
 
 
 class SAPPHIRE_OT_bake_body_masks(_BakeOptions, bpy.types.Operator):
@@ -692,10 +699,8 @@ class SAPPHIRE_OT_bake_body_masks(_BakeOptions, bpy.types.Operator):
 
     def execute(self, context):
         words = self.common() + [f"--material-ids={self.material_ids}", f"--ao-samples={self.ao_samples}"]
-        for obj in context.selected_objects:
-            if obj.type == "MESH":
-                words.append(f"--body={obj.name}")
-        return self.bake(words)
+        meshes = [obj for obj in context.selected_objects if obj.type == "MESH"]
+        return self.bake(words + [f"--body={obj.name}" for obj in meshes], meshes)
 
 
 class SAPPHIRE_OT_face_sheet(bpy.types.Operator):

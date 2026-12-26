@@ -69,7 +69,10 @@ use std::collections::hash_map::Entry;
 use gltf::image::Source;
 use gltf::texture::WrappingMode;
 use gltf::{Document, Gltf};
-use sapphire_assets::material::{EyeLayer, EyeShading, HighlightMotion, IrisShape, RegionGi, ThroughHair};
+use sapphire_assets::material::{
+    AnimeCharacterMaterial, AnimeCharacterParams, EyeLayer, EyeShading, HighlightMotion, IrisShape, RegionGi,
+    ThroughHair,
+};
 use sapphire_assets::mesh::VERTEX_COLOR_NEUTRAL;
 use sapphire_assets::rig::{
     CharacterRig, Expression, ExpressionOverride, MaterialColor, MaterialColorBind, RIG_EXTENSION,
@@ -538,6 +541,49 @@ pub fn import_rig_with_slots(bytes: &[u8], version: Option<VrmVersion>) -> Resul
         turn_joints(&mut joints);
     }
     Ok(RigImport { rig, slots, joints })
+}
+
+/// An expression that sets a material's emission to a color that isn't black.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmissionBind {
+    pub expression: String,
+    /// The mesh's material slot, by name.
+    pub slot: String,
+    /// The material the importer makes for the slot has an emission of its own.
+    pub lit: bool,
+}
+
+/// Whether the shader draws `material`'s emission: only with a region's own above black, whatever an expression sets.
+pub fn draws_emission(material: &AnimeCharacterMaterial) -> bool {
+    material.gpu_params(&[]).modes[0] & AnimeCharacterParams::FLAG_EMISSION != 0
+}
+
+/// What `check`'s `unlit-emission` asks of a VRM: the emission its expressions set, the file's in `import` and then
+/// its sidecar's. Reads the materials only for a file with any.
+pub fn emission_binds(
+    bytes: &[u8],
+    settings: &VrmSettings,
+    import: RigImport,
+) -> Result<Vec<EmissionBind>, VrmImportError> {
+    let RigImport { mut rig, slots, .. } = import;
+    add_expressions(&mut rig, &slots, &settings.expressions)?;
+    let binds: Vec<(&str, usize)> = rig
+        .expressions
+        .iter()
+        .flat_map(|expression| expression.material_colors.iter().map(|bind| (expression.name.as_str(), bind)))
+        .filter(|(_, bind)| bind.color == MaterialColor::Emission && bind.value[..3].iter().any(|&c| c > 0.0))
+        .map(|(expression, bind)| (expression, bind.slot as usize))
+        .collect();
+    if binds.is_empty() {
+        return Ok(Vec::new());
+    }
+    let materials = self::import(bytes, settings.version)?.mesh.materials;
+    let bind = |(expression, slot): (&str, usize)| EmissionBind {
+        expression: expression.to_owned(),
+        slot: slots[slot].clone(),
+        lit: draws_emission(&materials[slot].generated),
+    };
+    Ok(binds.into_iter().map(bind).collect())
 }
 
 /// What both imports start from.

@@ -28,14 +28,15 @@
 //! than playing on. A bad document fails [`super::SCENARIOS`]' first reader, naming the file and the field.
 //!
 //! **A kind's name** is its file's, before `.moves.ron` for a set of moves or `.enemy.ron` for a kind of
-//! enemy (M3 B3). That's what a cast member's `moves` and a zone's spawner's `spawns` say. A kind of enemy
+//! enemy (M3 B3). That's what a cast member's `moves` and a zone's spawner's `spawns` say, and a name both a set
+//! of moves and a kind of enemy have means the kind. A kind of enemy
 //! plays the set its document names, which has to be one of `moves`: it's added beside that set, and a second
 //! kind on the same moves adds them again, after the rest, so the sets `moves` lists keep their IDs. Who
 //! thinks for themselves has to be a kind of enemy, whose brains they fight with.
 //!
 //! **What a zone can spawn is the zone's** (M3 C2): its spawners' `spawns`, by the kind's name, as its cook
 //! keeps them. So a scenario on a zone lists in `enemies` only the kinds its cast needs, and every kind its
-//! encounters' spawners name that `moves` and `enemies` don't is added after them, with its moves if `moves`
+//! encounters' spawners name that `enemies` doesn't is added after them, with its moves if `moves`
 //! hasn't got those, from the kind of that name this build holds: `build.rs` compiles in every `.enemy.ron`
 //! under `content/combat/`, the moves each names and its script. That holds for an encounter `cleared` lists too,
 //! so a save's start loads what it would have loaded fresh. A kind listed anyway keeps its place, and so its
@@ -272,8 +273,8 @@ pub struct DocumentScript {
     pub source: &'static str,
 }
 
-/// What a scenario plays: its `moves` and `enemies`, then what its zone's encounters spawn that those don't
-/// say (see the [module docs](self)). Paths from the repository's root.
+/// What a scenario plays: its `moves` and `enemies`, then the kinds its zone's encounters spawn that `enemies`
+/// doesn't say (see the [module docs](self)). Paths from the repository's root.
 pub(crate) struct Roster<'a> {
     moves: Vec<&'a str>,
     enemies: Vec<&'a str>,
@@ -534,7 +535,7 @@ pub(crate) trait ScenarioSetUp {
     /// reaches every set it plays.
     fn set_documents(&self) -> Result<Vec<&str>, ScenarioError>;
 
-    /// What it plays: `moves` and `enemies`, then each kind its zone's encounters spawn that those don't
+    /// What it plays: `moves` and `enemies`, then each kind its zone's encounters spawn that `enemies` doesn't
     /// say, and that kind's moves if they're not there yet (see the [module docs](self)). A spawner of a
     /// name this build holds no kind of is left for giving the zone to refuse, by the spawner's name.
     fn roster(&self) -> Result<Roster<'_>, ScenarioError>;
@@ -634,7 +635,8 @@ impl ScenarioSetUp for ScenarioDocument {
                         continue;
                     };
                     let spawns = spawner.spawns.as_str();
-                    if moves.iter().chain(&enemies).any(|path| kind_of(path) == spawns) {
+                    // A set of moves of that name isn't the kind: another kind can play it.
+                    if enemies.iter().any(|path| kind_of(path) == spawns) {
                         continue;
                     }
                     let Some(kind) = kind_named(spawns) else { continue };
@@ -825,22 +827,26 @@ impl ScenarioSetUp for ScenarioDocument {
         let read = read.collect::<Result<Vec<_>, ScenarioError>>()?;
         super::cinematics::add_cinematics(sim, read.iter().map(|(path, set)| (*path, set)))?;
         let controller = Some(sim.add_controller_profile(&ControllerProfile::default())?);
+        let mut loaded = Vec::with_capacity(roster.moves.len());
         let mut sets = Vec::with_capacity(roster.moves.len() + roster.enemies.len());
         for (path, set) in read {
-            sets.push((kind_of(path), sim.add_move_set(set)));
+            let id = sim.add_move_set(set);
+            loaded.push(id);
+            sets.push((kind_of(path), id));
         }
         let planned = roster.planned()?;
         for (path, plan) in roster.enemies.iter().zip(&planned) {
             let source = &mut sources[plan.moves];
             let enemy = plan.document.compile(source.document()?)?;
             let set = match plan.again {
-                false => sets[plan.moves].1,
+                false => loaded[plan.moves],
                 true => sim.add_move_set(source.load()?),
             };
             sim.add_enemy(set, enemy.mind)?;
-            // A kind of enemy named as its moves are is those moves, already listed.
-            if !sets.contains(&(kind_of(path), set)) {
-                sets.push((kind_of(path), set));
+            // A name its moves have too means the kind, which is on a copy if another kind took them first.
+            match sets.iter_mut().find(|(name, _)| *name == kind_of(path)) {
+                Some((_, named)) => *named = set,
+                None => sets.push((kind_of(path), set)),
             }
         }
         drop(sources);
@@ -1535,6 +1541,63 @@ mod tests {
         assert_eq!(sets, [1, 2]);
         assert_eq!(sim.move_library().set_count(), 3);
         assert_eq!(sim.move_library().mind(kinds[1].set).and_then(|mind| mind.boss()), Some("boss-captain"));
+    }
+
+    /// The Lancer's set of moves and its kind of enemy are both called `lancer`, and the Ember Lancer plays the
+    /// same moves. So with an Ember Lancer listed, the ward's spawners still bring Lancers, whose kind nobody
+    /// listed, rather than whoever plays the set of that name. Nor is a set of moves a kind: with no warrior
+    /// listed beside the warrior's moves, its spawners bring the kind.
+    #[test]
+    fn a_zones_kind_comes_as_itself_when_another_kind_has_its_moves() {
+        const EMBER: &str = "content/combat/ember_lancer/ember_lancer.enemy.ron";
+        let text = SCENARIO_DOCUMENTS.iter().find(|(name, _)| *name == "ward-market").expect("held").1;
+        let listed: ScenarioDocument = sapphire_serialize::from_ron(text).expect("reads");
+        let mut swapped = listed.clone();
+        let lancer = swapped.enemies.iter_mut().find(|path| kind_of(path) == "lancer").expect("listed");
+        *lancer = EMBER.to_owned();
+        let mut alone = listed;
+        alone.enemies = vec![EMBER.to_owned()];
+        for document in [swapped, alone] {
+            let mut sim = Simulation::new(document.config());
+            document.set_up(&mut sim, ZONES).expect("sets up");
+            let kinds = document.kinds_of_enemy().expect("it plans");
+            let zone = named(document.zone.as_deref().expect("a zone")).expect("held");
+            let zone = ZoneDocument::from_ron(zone).expect("reads");
+            let mut lancers = 0;
+            for held in sim.zone().expect("in it").encounters() {
+                let path = encounter_path(held.id()).expect("held");
+                let waves = EncounterDocument::from_ron(named(path).expect("held")).expect("reads").waves;
+                let called = waves.iter().flat_map(|wave| &wave.spawners);
+                for (called, set) in called.zip(held.sets_to_come()) {
+                    let spawner = zone.spawners.iter().find(|spawner| spawner.name == *called);
+                    let spawns = &spawner.expect("there").spawns;
+                    let kind = id_of(kind_named(spawns).expect("held")).expect("a sidecar");
+                    let plays = kinds.iter().find(|planned| Some(planned.set) == set).expect("a kind's set");
+                    assert_eq!(plays.kind, kind, "`{called}` spawns `{spawns}`, and it's {}", plays.name);
+                    lancers += usize::from(spawns == "lancer");
+                }
+            }
+            assert!(lancers > 0, "the ward has Lancers");
+        }
+    }
+
+    /// A cast member called what a set of moves and a kind of enemy both are is the kind, in whichever order
+    /// `enemies` lists the kinds on those moves.
+    #[test]
+    fn a_cast_member_is_the_kind_it_names_in_any_order() {
+        let (warrior, captain) =
+            ("content/combat/enemy/warrior.enemy.ron", "content/combat/enemy/captain.enemy.ron");
+        for enemies in [[warrior, captain], [captain, warrior]] {
+            let mut document = arena_fight();
+            document.enemies = enemies.map(str::to_owned).to_vec();
+            let mut sim = Simulation::new(document.config());
+            let cast = document.set_up(&mut sim, ZONES).expect("it starts");
+            assert_eq!(document.cast[1].moves, "warrior");
+            let kinds = document.kinds_of_enemy().expect("it plans");
+            let kind = kinds.iter().find(|kind| kind.kind == id_of(warrior).expect("a sidecar"));
+            let set = sim.actor(cast[1]).expect("there").moves.set;
+            assert_eq!(set, kind.map(|kind| kind.set), "{enemies:?}");
+        }
     }
 
     /// The benchmark district's fight, as the replay runner holds it (M5 B5).

@@ -46,14 +46,14 @@ impl Temporary {
         Self::write_beside(target, bytes, false)
     }
 
-    fn write_beside(target: &Path, bytes: &[u8], flush: bool) -> io::Result<Self> {
+    fn write_beside(target: &Path, bytes: &[u8], durable: bool) -> io::Result<Self> {
         let (mut file, temporary) = Self::create(target)?;
         if let Ok(metadata) = fs::metadata(target) {
             file.set_permissions(metadata.permissions())?;
         }
         file.write_all(bytes)?;
-        if flush {
-            file.sync_all()?;
+        if durable {
+            flush(&file)?;
         }
         Ok(temporary)
     }
@@ -108,7 +108,7 @@ fn create_whole_with(
 ) -> io::Result<bool> {
     let (mut file, temporary) = Temporary::create(path)?;
     file.write_all(bytes)?;
-    file.sync_all()?;
+    flush(&file)?;
     drop(file);
     match publish(&temporary.path, path) {
         Ok(()) => Ok(true),
@@ -117,6 +117,36 @@ fn create_whole_with(
         // A create_new/write fallback would expose partial bytes to another editor or cook.
         Err(error) => Err(error),
     }
+}
+
+/// Flushes `file` to its disk, as far as its volume can: macOS's full flush is refused on some network volumes, which
+/// may send the file only at a plain one, so that's where a full server says so.
+pub fn flush(file: &fs::File) -> io::Result<()> {
+    flush_with(file.sync_all(), || plain_flush(file))
+}
+
+/// `full`, a full flush's result, or `plain`'s where the volume refused it.
+fn flush_with(full: io::Result<()>, plain: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    let Err(error) = &full else { return full };
+    // `ENOTTY` and macOS's `ENOTSUP`, which have no kind of their own.
+    let unknown_call = cfg!(unix) && matches!(error.raw_os_error(), Some(25 | 45));
+    let unsupported = matches!(error.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported);
+    if unknown_call || unsupported { plain() } else { full }
+}
+
+/// `fsync`, which [`fs::File::sync_all`] isn't on macOS and iOS.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn plain_flush(file: &fs::File) -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+
+    // SAFETY: the descriptor is the open file `file` holds through the call.
+    if unsafe { libc::fsync(file.as_raw_fd()) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Nothing more to ask for: [`fs::File::sync_all`] is the plain flush.
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+fn plain_flush(_file: &fs::File) -> io::Result<()> {
+    Ok(())
 }
 
 /// Moves a regular file to a name nothing's at: `false`, and nothing moved, if something's there.
@@ -154,5 +184,20 @@ mod tests {
         assert_eq!(result.expect_err("publication refused").kind(), io::ErrorKind::Unsupported);
         assert!(!target.exists());
         assert!(!temporary_path(&target, 0).exists());
+    }
+
+    /// `/dev` refuses the full flush on macOS, as some network volumes do.
+    #[cfg(unix)]
+    #[test]
+    fn a_volume_without_the_full_flush_is_no_failure() {
+        flush(&fs::File::open("/dev").unwrap()).unwrap();
+    }
+
+    /// A network volume can refuse the full flush and send the file only at the plain one, whose failure stands.
+    #[test]
+    fn a_plain_flush_that_failed_is_a_failure() {
+        let refused = Err(io::ErrorKind::Unsupported.into());
+        let error = flush_with(refused, || Err(io::ErrorKind::StorageFull.into())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
     }
 }

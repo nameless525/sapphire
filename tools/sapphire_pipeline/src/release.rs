@@ -458,7 +458,7 @@ fn create_key_file(path: &Path) -> Result<fs::File, ReleaseError> {
 fn fill_key_file(mut file: fs::File, path: &Path, key: &SigningKey) -> Result<PublicKey, ReleaseError> {
     let mut text = hex(key.as_bytes());
     text.push('\n');
-    let written = file.write_all(text.as_bytes()).and_then(|()| file.sync_all());
+    let written = file.write_all(text.as_bytes()).and_then(|()| sapphire_document::disk::flush(&file));
     drop(file);
     if let Err(source) = written {
         let _ = fs::remove_file(path);

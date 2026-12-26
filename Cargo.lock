@@ -4519,6 +4519,7 @@ dependencies = [
  "bevy_reflect",
  "blake3",
  "getrandom 0.4.3",
+ "libc",
  "ron",
  "sapphire_assets",
  "sapphire_colliders",

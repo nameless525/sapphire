@@ -185,6 +185,7 @@ impl Held {
 /// A stroke under way.
 #[derive(Clone, Debug)]
 struct Stroke {
+    serial: u64,
     label: String,
     /// Each run it has touched, by where it starts, with the bytes it found there: sorted, disjoint, and never
     /// touching, since runs that meet or touch are merged.
@@ -194,6 +195,7 @@ struct Stroke {
 /// What a [`Mark`] of a binary document holds: its stroke's runs, and the bytes in them then.
 #[derive(Clone, Debug)]
 pub(crate) struct BinaryMark {
+    serial: Option<u64>,
     found: Option<BTreeMap<usize, Vec<u8>>>,
     now: Vec<(usize, Vec<u8>)>,
 }
@@ -449,13 +451,14 @@ impl BinaryDocument {
     /// of its own.
     pub fn begin_gesture(&mut self, label: &str) {
         self.end_gesture();
-        self.stroke = Some(Stroke { label: label.to_owned(), found: BTreeMap::new() });
+        self.stroke =
+            Some(Stroke { serial: next_revision(), label: label.to_owned(), found: BTreeMap::new() });
     }
 
     /// Ends a stroke as one step, of the runs it left other than it found them. One that changed nothing is no
     /// step, and redo stays.
     pub fn end_gesture(&mut self) {
-        let Some(Stroke { label, found }) = self.stroke.take() else { return };
+        let Some(Stroke { label, found, .. }) = self.stroke.take() else { return };
         let runs: Vec<Run> = found
             .into_iter()
             .filter_map(|(at, old)| {
@@ -489,19 +492,23 @@ impl BinaryDocument {
     /// documents back to.
     #[must_use]
     pub fn mark(&self) -> Mark {
+        let serial = self.stroke.as_ref().map(|stroke| stroke.serial);
         let found = self.stroke.as_ref().map(|stroke| stroke.found.clone());
         let now = found
             .iter()
             .flatten()
             .map(|(at, old)| (*at, self.bytes[*at..*at + old.len()].to_vec()))
             .collect();
-        Mark(Marked::Binary(BinaryMark { found, now }))
+        Mark(Marked::Binary(BinaryMark { serial, found, now }))
     }
 
     /// Takes the bytes back to `mark`, inside the stroke it was made in. A stroke that has ended since keeps what
     /// it did: nothing is taken back, nor by a mark of another kind of document.
     pub fn roll_back(&mut self, mark: Mark) {
-        let Marked::Binary(BinaryMark { found: Some(marked), now }) = mark.0 else { return };
+        let Marked::Binary(BinaryMark { serial, found: Some(marked), now }) = mark.0 else { return };
+        if self.stroke.as_ref().map(|stroke| stroke.serial) != serial {
+            return;
+        }
         let Some(mut stroke) = self.stroke.take() else { return };
         // Back to what the stroke found, then what it had written by the mark, which is all inside those runs.
         for (at, old) in &stroke.found {
@@ -905,5 +912,28 @@ mod tests {
             document.last_step().expect("a step").runs,
             vec![Run { at: HEADER, old: vec![0; 4], new: vec![1; 4] }]
         );
+    }
+
+    #[test]
+    fn only_the_same_strokes_mark_can_roll_it_back() {
+        let mut document = open(64);
+        document.begin_gesture("first");
+        document.write("first", HEADER, &[1]).expect("lands");
+        let stale = document.mark();
+        document.write("first", HEADER, &[2]).expect("lands");
+        document.end_gesture();
+        let mut other = open(64);
+        other.begin_gesture("elsewhere");
+        document.begin_gesture("second");
+        document.write("second", HEADER + 1, &[3]).expect("lands");
+        let revision = document.revision();
+        document.roll_back(stale);
+        document.roll_back(other.mark());
+        assert_eq!(document.revision(), revision);
+        assert_eq!(&document.bytes()[HEADER..HEADER + 2], &[2, 3]);
+        document.cancel_gesture();
+        assert_eq!(&document.bytes()[HEADER..HEADER + 2], &[2, 0]);
+        assert!(document.undo());
+        assert!(!document.is_dirty());
     }
 }

@@ -183,3 +183,37 @@ fn a_version_one_zone_refuses_what_would_shift_its_ids() {
     assert_eq!(text, old.replace("at: (6.0, 0.0, -6.0)", "at: (7.0, 0.0, -6.0)"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn equivalent_version_literals_select_the_same_migration() {
+    for spelling in ["0x1", "0_1", "1u32"] {
+        let source = OLD.replace("version: 1", &format!("version: {spelling}"));
+        assert_eq!(zone(&source).written_version(), Some(1), "{spelling}");
+        assert_eq!(migrate(&source).expect("migrates").as_deref(), Some(NEW));
+    }
+}
+
+#[test]
+fn only_explicit_placement_ids_survive_a_reorder() {
+    for source in [OLD, NEW] {
+        let mut doc = zone(source);
+        let key = path(r#"placements["placement-1"].at[1]"#);
+        doc.set_literal("raise", &key, "8.0").expect("lands");
+        let mut reordered = zone(NEW);
+        reordered.reorder("swap", &path("placements"), 1, 0).expect("lands");
+        let disk =
+            reordered.text().replace("version: 2", if source == OLD { "version: 1" } else { "version: 2" });
+        let merged =
+            sapphire_document::merge::merge(std::path::Path::new("yard.zone.ron"), source, &disk, doc.text());
+        assert!(!merged.is_clean(), "reorder meets a move");
+        let rebased = doc.rebase_on_disk(disk);
+        let entries = &doc.value().expect("reads").placements;
+        assert_eq!(entries[1].at[1], 0.0, "the new occupant never moves");
+        if source == OLD {
+            assert_eq!(rebased.refused.len(), 1);
+        } else {
+            assert_eq!(rebased.kept, 1);
+            assert_eq!(entries[0].at[1], 8.0);
+        }
+    }
+}

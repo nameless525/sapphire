@@ -65,34 +65,42 @@ impl Editor {
 
     /// A number's drag, or its typing, is one step of undo on its document.
     pub(super) fn number_gesture(&mut self, response: &egui::Response, label: &str, id: AssetId) {
-        if response.drag_started() {
-            self.begin_number_gesture(id, label);
-        }
-        if response.drag_stopped() && self.documents.any(id).is_some_and(|file| file.in_gesture()) {
-            self.act(Command::End);
+        let idle = self.documents.any(id).is_some_and(|file| !file.in_gesture());
+        // Save and Undo close the gesture while egui still holds the drag. Its next write starts
+        // the next step. Leave End to settle_gesture, after the pane's queued writes on release.
+        if response.drag_started() || response.dragged() || response.drag_stopped() {
+            if response.drag_started() || (idle && response.changed()) {
+                self.begin_number_gesture(id, label);
+            }
+            return;
         }
         let held = response.ctx.input(|input| input.pointer.any_down());
-        let idle = self.documents.any(id).is_some_and(|file| !file.in_gesture());
-        if response.has_focus() && !held && idle {
-            self.begin_number_gesture(id, label);
+        if response.has_focus() && !held && idle && self.begin_number_gesture(id, label) {
             self.typing_number = Some((response.id, id));
         }
     }
 
     /// Starts a gesture on `id`, which becomes the current document first.
-    fn begin_number_gesture(&mut self, id: AssetId, label: &str) {
+    fn begin_number_gesture(&mut self, id: AssetId, label: &str) -> bool {
+        if !self.take_typed() {
+            return false;
+        }
         self.make_current(id);
-        self.act(Command::Begin(label.to_owned()));
+        self.current == Some(id) && self.run(Command::Begin(label.to_owned())).is_ok()
     }
 
     /// What [`Command::Begin`] does: what's being typed goes in first, as a step of its own.
-    pub(super) fn begin_gesture_on(&mut self, id: AssetId, label: &str) {
-        self.take_typed();
+    pub(super) fn begin_gesture_on(&mut self, id: AssetId, label: &str) -> bool {
+        if !self.take_typed() {
+            self.refuse("can't begin a gesture while a typed value is refused");
+            return false;
+        }
         self.typing_number = None;
         self.go_to(id);
         // The set's gesture, which the document joins now: another document an edit reaches joins it too.
         self.documents.begin_gesture(label);
         self.documents.edit(id);
+        true
     }
 
     pub(super) fn value_row(&mut self, ui: &mut Ui, entry: EntryRef, value: &EntryValue) {

@@ -220,8 +220,8 @@ pub fn probe_literal(body: &WaterBody, at: [f32; 3]) -> Result<String, String> {
     let (min, max) = (Vec3::from(placed.parallax.min) + shift, Vec3::from(placed.parallax.max) + shift);
     let triple = |v: Vec3| format!("({:?}, {:?}, {:?})", v.x, v.y, v.z);
     Ok(format!(
-        "(name: {:?}, position: {}, parallax: (min: {}, max: {}))",
-        probe_name(&body.name),
+        "(name: {}, position: {}, parallax: (min: {}, max: {}))",
+        ron::to_string(&probe_name(&body.name)).map_err(|error| error.to_string())?,
         triple(Vec3::from(at)),
         triple(min),
         triple(max)

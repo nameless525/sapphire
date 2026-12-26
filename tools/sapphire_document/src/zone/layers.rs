@@ -22,16 +22,22 @@ use crate::path::{PropertyPath, Step};
 use crate::set::DocumentSet;
 use crate::walk;
 
-/// The zone `id` is, or is a layer of: `id` itself for a zone, the zone open that names it for a layer. `None` for
-/// anything else, or a layer no zone open names.
+/// A zone to display for `id`: itself, or the first open zone naming the layer.
+/// Edits must consider every parent.
 #[must_use]
 pub fn zone_of(set: &DocumentSet, id: AssetId) -> Option<AssetId> {
+    zones_of(set, id).into_iter().next()
+}
+
+/// Every open zone whose effective contents change when `id` changes.
+pub(super) fn zones_of(set: &DocumentSet, id: AssetId) -> Vec<AssetId> {
     if set.get::<ZoneDocument>(id).is_some() {
-        return Some(id);
+        return vec![id];
     }
-    set.get::<ZoneLayer>(id)?;
-    let path = lexical(set.path(id)?);
-    set.ids().find(|&zone| layers_of(set, zone).iter().any(|(_, at, _)| *at == path))
+    if set.get::<ZoneLayer>(id).is_none() {
+        return Vec::new();
+    }
+    set.ids().filter(|&zone| layers_of(set, zone).iter().any(|(_, _, open)| *open == Some(id))).collect()
 }
 
 /// Each layer the zone `zone` names, in its order: as it names it, where that is, and the document open there, if
@@ -70,14 +76,23 @@ pub fn open_layers(set: &mut DocumentSet, zone: AssetId) -> Vec<ZoneEditError> {
         .collect()
 }
 
-/// Whether every layer the zone of `id` names is open, refused by the first that isn't: what an edit that must
-/// know every ID and claim of the zone's asks first, since a layer not open has its own that nothing sees.
+/// Checks that every ID and claim is known for each parent. Last-good values are for display only.
 pub fn all_open(set: &DocumentSet, id: AssetId) -> Result<(), ZoneEditError> {
-    let Some(zone) = zone_of(set, id) else { return Ok(()) };
-    match layers_of(set, zone).into_iter().find(|(_, _, open)| open.is_none()) {
-        Some((named, _, _)) => Err(ZoneEditError::NotOpen(named)),
-        None => Ok(()),
+    for zone in zones_of(set, id) {
+        require_readable(set, zone)?;
+        for (named, _, open) in layers_of(set, zone) {
+            require_readable(set, open.ok_or(ZoneEditError::NotOpen(named))?)?;
+        }
     }
+    Ok(())
+}
+
+pub(super) fn require_readable(set: &DocumentSet, id: AssetId) -> Result<(), ZoneEditError> {
+    if !matches!(dressing(set, id), Some((_, Some(_)))) {
+        let name = set.path(id).map_or_else(|| id.to_string(), |path| path.display().to_string());
+        return Err(Refused::ReadOnly(format!("{name} doesn't read")).into());
+    }
+    Ok(())
 }
 
 /// Each ID the documents of the zone of `id` other than `id` have.
@@ -86,11 +101,22 @@ pub(super) fn others_ids(set: &DocumentSet, id: AssetId) -> Vec<String> {
     family.filter_map(|member| dressing(set, member)?.1).flat_map(Dressing::ids).map(str::to_owned).collect()
 }
 
-/// The zone of `id` and each layer of it open, the zone first.
+/// Each parent and its open layers, shared members only once.
 fn family(set: &DocumentSet, id: AssetId) -> Vec<AssetId> {
-    let Some(zone) = zone_of(set, id) else { return vec![id] };
-    let mut family = vec![zone];
-    family.extend(layers_of(set, zone).into_iter().filter_map(|(_, _, open)| open));
+    let mut family = Vec::new();
+    for zone in zones_of(set, id) {
+        family.push(zone);
+        for (_, _, open) in layers_of(set, zone) {
+            if let Some(layer) = open
+                && !family.contains(&layer)
+            {
+                family.push(layer);
+            }
+        }
+    }
+    if family.is_empty() {
+        family.push(id);
+    }
     family
 }
 
@@ -124,8 +150,12 @@ pub fn move_to_layer(
     to: AssetId,
     label: &str,
 ) -> Result<(), ZoneEditError> {
-    let zone = zone_of(set, from).ok_or(ZoneEditError::NotOfTheZone(from))?;
-    if zone_of(set, to) != Some(zone) {
+    let zones = zones_of(set, from);
+    if zones.is_empty() {
+        return Err(ZoneEditError::NotOfTheZone(from));
+    }
+    // Moving into or out of a shared layer would add or remove entries in other zones.
+    if zones_of(set, to) != zones {
         return Err(ZoneEditError::NotOfTheZone(to));
     }
     if from == to || entries.is_empty() {

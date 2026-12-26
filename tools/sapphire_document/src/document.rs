@@ -182,6 +182,7 @@ pub enum Outcome {
 /// What a text says, and where.
 #[derive(Clone, Debug)]
 struct Parsed<T> {
+    version: Option<u32>,
     value: T,
     tree: Node,
     /// Whether the value equals itself, once a set in place has asked ([`Document::selfsame`]): not if it holds a
@@ -321,8 +322,7 @@ where
     /// says none (a document with no envelope).
     #[must_use]
     pub fn written_version(&self) -> Option<u32> {
-        let tree = &self.parsed.as_ref().ok()?.tree;
-        tree.field("version").filter(|_| tree.field("type").is_some())?.text(&self.text).parse().ok()
+        self.parsed.as_ref().ok()?.version
     }
 
     /// What the text says now, if it reads.
@@ -515,14 +515,15 @@ where
         }
         let old = walk::get(old_root, &place)?;
         let value = self.read_as(old, path, literal)?;
-        let (old_text, new_text) =
-            (write::canonical(old, &self.registry)?, write::canonical(value.as_ref(), &self.registry)?);
+        // A literal may change only its spelling. Keep the two spellings through gesture
+        // compression and journal recovery. Its guard still compares canonical values.
+        let old_text = node.text(&self.text).to_owned();
         let guard = spans::timed(Part::Looks, || self.guard_at(path, &place))?;
         let record = |comments_lost| ChangeRecord {
             path: path.clone(),
             op: Op::Set,
             old: Some(old_text.clone()),
-            new: Some(new_text.clone()),
+            new: Some(literal.to_owned()),
             comments_lost,
             rewrote_whole: false,
             guard: guard.clone(),
@@ -532,6 +533,7 @@ where
         let rules = self
             .schema
             .in_place
+            .filter(|_| parsed.tree.field("type").is_none() || crate::kinds::direct_read::<T>(parsed.version))
             .filter(|_| walk::number_in_place(old_root, &place, node, value.as_ref(), literal));
         if let Some(rules) = rules
             && self.selfsame()
@@ -658,7 +660,7 @@ where
         if old_text == new_text {
             return Ok(Outcome::Unchanged);
         }
-        let guard = self.guard_of(path, Some(path.owner()))?;
+        let guard = self.guard_at(path, place)?;
         // A field going to `None` leaves the file, which only the struct around it can do.
         let plan_at = match place.split_last() {
             Some((parent, Step::Field(_))) if walk::is_none(new) => parent,
@@ -759,8 +761,8 @@ where
         let new_item = walk::get(expected.as_partial_reflect(), &list.join(Step::Index(at)))?;
         let new_text = write::canonical(new_item, &self.registry)?;
         let guard = match walk::name_of(new_item) {
-            Some(_) => Guard { owner: list.clone(), was: None },
-            None => self.guard_of(list, Some(list.clone()))?,
+            Some(_) if self.positional_zone_list(list).is_none() => Guard { owner: list.clone(), was: None },
+            _ => self.guard_of(list, Some(list.clone()))?,
         };
         let old_root = parsed.value.as_partial_reflect();
         let (node, taken) = walk::place(old_root, body(&parsed.tree), &self.text, list)?;
@@ -923,18 +925,31 @@ where
         Ok(self.land(label, parsed, next, record))
     }
 
+    /// Generated keys in a v1 zone are positions. Guard the list even when the supplied
+    /// path uses the same spelling as a stable v2 key.
+    fn positional_zone_list(&self, path: &PropertyPath) -> Option<PropertyPath> {
+        if self.written_version() == Some(1)
+            && std::any::TypeId::of::<T>() == std::any::TypeId::of::<sapphire_zone::ZoneDocument>()
+            && let Some(Step::Field(field)) = path.steps().first()
+            && sapphire_zone::IdList::of_field(field).is_some()
+        {
+            return Some(path.prefix(1));
+        }
+        None
+    }
+
     /// [`Self::guard_of`] of a set at `path`, its owner looked at by its place in `place`, which is `path` with its
     /// entries by their places: no keyed step looked up again.
     fn guard_at(&self, path: &PropertyPath, place: &PropertyPath) -> Result<Guard, Refused> {
         let parsed = self.ready()?;
-        let owner = path.owner();
+        let owner = self.positional_zone_list(path).unwrap_or_else(|| path.owner());
         let at = walk::get(parsed.value.as_partial_reflect(), &place.prefix(owner.steps().len()))?;
         Ok(Guard { owner, was: Some(write::canonical(at, &self.registry)?) })
     }
 
     fn guard_of(&self, path: &PropertyPath, owner: Option<PropertyPath>) -> Result<Guard, Refused> {
         let parsed = self.ready()?;
-        let owner = owner.unwrap_or_else(|| path.clone());
+        let owner = self.positional_zone_list(path).or(owner).unwrap_or_else(|| path.clone());
         let was = write::canonical(walk::get(parsed.value.as_partial_reflect(), &owner)?, &self.registry)?;
         Ok(Guard { owner, was: Some(was) })
     }
@@ -1356,17 +1371,20 @@ where
             let HistoryStep { label, records, .. } = step;
             // A step goes back as one step.
             self.begin_gesture(&label);
-            let mut refused_owners = Vec::new();
+            let mut checked = std::collections::HashSet::new();
             for record in records {
-                // Absorption keeps one guard per owner in a gesture. A later record whose guard
-                // was absorbed depends on that first replay having succeeded.
-                let result = if record.guard_absorbed && refused_owners.contains(&record.guard.owner) {
-                    Err(Refused::Document(format!("an earlier edit of `{}` was refused", record.guard.owner)))
+                // Older journals could absorb a positional guard into an unguarded insertion.
+                // Require a successful check, even when no replay has failed yet.
+                let owner = &record.guard.owner;
+                let result = if record.guard_absorbed && !checked.contains(owner) {
+                    Err(Refused::Document(format!("no successful earlier check of `{owner}`")))
                 } else {
                     self.replay(&label, &record)
                 };
-                if result.is_err() && !refused_owners.contains(&record.guard.owner) {
-                    refused_owners.push(record.guard.owner.clone());
+                if result.is_err() {
+                    checked.remove(owner);
+                } else if record.guard.was.is_some() {
+                    checked.insert(owner.clone());
                 }
                 match result {
                     Ok(_) => rebased.kept += 1,
@@ -1398,6 +1416,12 @@ where
         let root = parsed.value.as_partial_reflect();
         let path = &record.path;
         let stale = |why: String| Refused::Document(why);
+        // An older journal, or a v2 edit over a downgrade, can carry only a keyed field guard.
+        if let Some(list) = self.positional_zone_list(path)
+            && (record.guard.owner != list || (record.guard.was.is_none() && !record.guard_absorbed))
+        {
+            return Err(stale(format!("`{list}` has positional IDs in a version 1 zone")));
+        }
         match (&record.guard.was, walk::get(root, &record.guard.owner)) {
             (Some(was), Ok(now)) => {
                 if write::canonical(now, &self.registry)? != *was {
@@ -1410,7 +1434,29 @@ where
         match record.op {
             Op::Set => {
                 let new = record.new.as_deref().ok_or_else(|| stale("a set with no value".to_owned()))?;
-                self.set_text(label, path, new)
+                // A value edit always records canonical RON. Another spelling, including a
+                // comment, came from set_literal and would be lost through a value edit.
+                let value = self.read_as(walk::get(root, path)?, path, new)?;
+                if write::canonical(value.as_ref(), &self.registry)? == new
+                    && self.set(label, path, value.as_ref())? == Outcome::Changed
+                {
+                    return Ok(Outcome::Changed);
+                }
+                // Replay an explicit spelling only where the source spelling still agrees.
+                // Older records kept no distinction between two spellings of one value.
+                let parsed = self.ready()?;
+                let root = parsed.value.as_partial_reflect();
+                let (node, taken) = walk::place(root, body(&parsed.tree), &self.text, path)?;
+                let now = node.text(&self.text);
+                if taken == path.steps().len() && record.old.as_deref() != Some(new) {
+                    if now == new {
+                        return Ok(Outcome::Unchanged);
+                    }
+                    if Some(now) == record.old.as_deref() {
+                        return self.set_literal(label, path, new);
+                    }
+                }
+                Err(stale(format!("the spelling of `{path}` could not be carried")))
             }
             Op::Insert { at } => {
                 let new =
@@ -1530,7 +1576,7 @@ fn read<T: Reflect>(text: &str, schema: Schema<T>) -> Result<Parsed<T>, ReadFail
     let tree = spans::timed(Part::Scan, || scanned(text))?;
     spans::timed(Part::Agree, || walk::agreement(value.as_partial_reflect(), body(&tree), text))
         .map_err(ReadFailure::Scan)?;
-    Ok(Parsed { value, tree, selfsame: None })
+    Ok(Parsed { value, version: tree.version(text), tree, selfsame: None })
 }
 
 /// [`read`], untimed: a debug build's check of a set in place, which isn't a part of the set.
@@ -1538,7 +1584,7 @@ fn read_whole<T: Reflect>(text: &str, schema: Schema<T>) -> Result<Parsed<T>, Re
     let value = (schema.parse)(text).map_err(ReadFailure::Parse)?;
     let tree = scanned(text)?;
     walk::agreement(value.as_partial_reflect(), body(&tree), text).map_err(ReadFailure::Scan)?;
-    Ok(Parsed { value, tree, selfsame: None })
+    Ok(Parsed { value, version: tree.version(text), tree, selfsame: None })
 }
 
 /// `value == value`: false for one that holds a NaN.

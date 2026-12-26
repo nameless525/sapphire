@@ -9,7 +9,7 @@ use std::fmt;
 use sapphire_assets::AssetId;
 use serde::{Deserialize, Serialize};
 
-use crate::path::PropertyPath;
+use crate::path::{PropertyPath, Step};
 
 /// The smallest splice between two texts: what a record does to a file's bytes, so undoing it is giving
 /// those bytes back, whatever they spelled.
@@ -234,16 +234,38 @@ impl Absorbed {
     }
 }
 
-/// Adds `record` to those of a gesture so far, so that they stay one per property however long the gesture
-/// runs. A set of what's already been set this gesture changes that record, unless the list it's in has
-/// changed shape since, and a value dragged back to where it began leaves no record. Says what it did, to take
-/// back.
+/// Whether two paths could name the same value or one inside the other. A keyed
+/// and a positional step may alias, even if a subsequent edit has changed the key.
+fn overlaps(a: &PropertyPath, b: &PropertyPath) -> bool {
+    a.steps().iter().zip(b.steps()).all(|(left, right)| {
+        left == right
+            || matches!((left, right), (Step::Index(_), Step::Key(_)) | (Step::Key(_), Step::Index(_)))
+    })
+}
+
+/// Even disjoint fields reached by key can name another entry after a rename.
+fn changes_key(record: &ChangeRecord) -> bool {
+    matches!(record.path.steps(), [.., Step::Index(_) | Step::Key(_), Step::Field(field)] if matches!(field.as_str(), "name" | "id"))
+}
+
+/// Coalesce repeated independent writes. Moving a set earlier must not cross
+/// a structural edit, an overlapping set, or a guard that observed its old value.
 pub(crate) fn absorb(records: &mut Vec<ChangeRecord>, mut record: ChangeRecord) -> Absorbed {
     if record.op == Op::Set {
         let earlier = records
             .iter()
-            .rposition(|earlier| earlier.op != Op::Set || earlier.path == record.path)
-            .filter(|at| records[*at].op == Op::Set);
+            .rposition(|earlier| {
+                earlier.op != Op::Set
+                    || changes_key(earlier)
+                    || overlaps(&earlier.path, &record.path)
+                    || (earlier.guard.was.is_some() && overlaps(&earlier.guard.owner, &record.path))
+            })
+            .filter(|at| {
+                let previous = &records[*at];
+                // A trailing comment in a literal remains outside the next value's span.
+                // Folding that next edit into this one would discard it during replay.
+                previous.op == Op::Set && previous.path == record.path && previous.new == record.old
+            });
         if let Some(at) = earlier {
             let was = records[at].clone();
             let merged = &mut records[at];
@@ -257,7 +279,10 @@ pub(crate) fn absorb(records: &mut Vec<ChangeRecord>, mut record: ChangeRecord) 
             // Its look at the owner goes to the next record that relied on it.
             let heir = records
                 .iter()
+                .skip(at)
+                .take_while(|next| next.op == Op::Set)
                 .position(|next| next.guard_absorbed && next.guard.owner == gone.guard.owner)
+                .map(|offset| at + offset)
                 .map(|heir| {
                     let next = &mut records[heir];
                     let before = (heir, next.guard.was.take(), next.guard_absorbed);
@@ -268,9 +293,16 @@ pub(crate) fn absorb(records: &mut Vec<ChangeRecord>, mut record: ChangeRecord) 
             return Absorbed::Dropped { at, was, heir };
         }
     }
-    // What a gesture wrote itself isn't what the file might have changed: only its first look at an owner
-    // has to hold when the records go back on a changed file.
-    if record.guard.was.is_some() && records.iter().any(|earlier| earlier.guard.owner == record.guard.owner) {
+    // Only an actual check in the same run of sets establishes this owner's identity.
+    // In particular a named insertion doesn't establish the order for a later move.
+    if record.op == Op::Set
+        && record.guard.was.is_some()
+        && records
+            .iter()
+            .rev()
+            .take_while(|earlier| earlier.op == Op::Set && !changes_key(earlier))
+            .any(|earlier| earlier.guard.was.is_some() && earlier.guard.owner == record.guard.owner)
+    {
         record.guard.was = None;
         record.guard_absorbed = true;
     }

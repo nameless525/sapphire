@@ -354,3 +354,27 @@ fn a_mark_takes_the_text_back_without_a_copy() {
     document.roll_back(marked);
     assert_eq!(at(&document)[0], 3.0, "another gesture's mark takes nothing back");
 }
+
+#[test]
+fn an_upgraded_rim_does_not_accept_a_threshold_its_reader_ignores() {
+    use sapphire_assets::material::AnimeCharacterMaterial;
+    for version in ["1", "0x1", "2"] {
+        let source = format!(
+            r#"(type:"sapphire::render::AnimeCharacterMaterial", version:{version}, data:(rim:(threshold:0.1)))"#
+        );
+        let schema = kinds::material();
+        let mut document =
+            Document::open(source.clone(), schema, Arc::new(registry_of::<AnimeCharacterMaterial>()));
+        let before = document.revision();
+        let outcome = document.set_literal("threshold", &"rim.threshold".parse().unwrap(), "0.2");
+        if version == "2" {
+            assert_eq!(outcome, Ok(Outcome::Changed));
+        } else {
+            assert!(outcome.is_err());
+            assert_eq!(document.text(), source);
+            assert_eq!(document.revision(), before);
+            assert!(document.last_step().is_none());
+        }
+        assert_eq!(document.value(), (schema.parse)(document.text()).ok().as_ref());
+    }
+}

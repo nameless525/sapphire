@@ -1339,6 +1339,35 @@ mod panes {
     }
 
     #[test]
+    fn a_number_held_across_save_or_undo_restarts_one_step() {
+        for boundary in ["Save", "Undo"] {
+            let dir = TestDir::new("drag_boundary");
+            let path = dir.write("hit_heavy.cue.ron", CUE);
+            let mut editor = editor(&dir, Some(&path));
+            run(
+                &mut editor,
+                &dir,
+                r#"OpenPane(Properties), Begin("edit 0"),
+                SetProperty(path: "volume_db[0]", value: "-2.80")"#,
+            );
+            run(&mut editor, &dir, boundary);
+            let saved = text_of(&editor);
+            assert_same(&saved, &file(&path), boundary);
+            run(
+                &mut editor,
+                &dir,
+                r#"Begin("edit 0"),
+                SetProperty(path: "volume_db[0]", value: "-2.70"),
+                SetProperty(path: "volume_db[0]", value: "-2.60"),
+                SetProperty(path: "volume_db[0]", value: "-2.50"), End"#,
+            );
+            assert_ne!(text_of(&editor), saved);
+            run(&mut editor, &dir, "Undo");
+            assert_same(&text_of(&editor), &saved, "one step after the boundary");
+        }
+    }
+
+    #[test]
     fn properties_edit_a_document_the_editor_knows_nothing_of() {
         let dir = TestDir::new("properties");
         let path = dir.write("hit_heavy.cue.ron", CUE);
@@ -7625,6 +7654,27 @@ mod water {
         let why = refused(&mut editor, r#"WaterView("wireframe")"#);
         assert!(why.contains("no water view `wireframe`"), "{why}");
         assert_eq!(DEBUG_VIEW.get(), DebugView::Off);
+    }
+
+    #[test]
+    fn a_water_probe_keeps_the_exact_body_name_in_both_paths() {
+        let dir = TestDir::new("water_name");
+        let shore = Shore::new(&dir.0);
+        let text = ZONE.replace("brook", r"po\nd");
+        fs::write(&shore.zone, &text).expect("written");
+        let mut editor = water_cook::editor(&shore);
+        let place = r#"PlaceWaterProbe(body: "po\nd", at: (14.0, 3.0, 14.0))"#;
+        run(&mut editor, &dir, place);
+        let edited = text_of(&editor);
+        let zone = ZoneDocument::from_ron(&edited).expect("a zone");
+        assert_eq!(zone.water[0].probe, None);
+        assert_eq!(zone.water[1].probe.as_deref(), Some("po\nd probe"));
+        assert_eq!(zone.reflections[1].name, "po\nd probe");
+        assert_eq!(editor.selection()[0].path.to_string(), "reflections[\"po\nd probe\"]");
+        assert!(refused(&mut editor, place).contains("already"));
+        assert_eq!(text_of(&editor), edited);
+        run(&mut editor, &dir, "Undo");
+        assert_eq!(text_of(&editor), text);
     }
 
     /// A body that names a probe, and one the zone hasn't, are refused one of their own, saying why.

@@ -959,7 +959,7 @@ impl DocumentSet {
         let id = match id {
             Some(id) => {
                 self.look()?;
-                let held = self.sidecars.source_of(id).map(|source| identity::sidecar_path(&source));
+                let held = self.sidecars.reservation(id);
                 let held =
                     held.or_else(|| self.files.get(&id).map(|open| identity::sidecar_path(&open.path)));
                 if let Some(first) = held {
@@ -1091,9 +1091,9 @@ impl DocumentSet {
         self.files.get(&id)?.conflict.as_deref()
     }
 
-    /// Why [`Self::save`] of `id` would be refused as things stand, writing nothing: its text doesn't read, or its
-    /// file changed on disk under its edits. What a save of several documents as one asks of each before it
-    /// writes any (M6 T8b), so it writes all or none. It looks as a save does: a gesture under way ends, and what's
+    /// Checks identity, file conflicts and binary layout without writing. A missing sidecar can be restored.
+    /// As with [`Self::save`], any UTF-8 text can be saved, including a parse error restored by undo.
+    /// A group save checks every member before the first write (M6 T8b). A gesture ends, and what's
     /// on disk is settled, so a change under edits is the conflict a save would have recorded, for the author to
     /// settle, and one under no edits is taken. A document with no edits saves as it is.
     pub fn can_save(&mut self, id: AssetId) -> Result<(), SetError> {
@@ -1115,6 +1115,7 @@ impl DocumentSet {
         if file.conflict.is_some() {
             return Err(SetError::ChangedOnDisk { path });
         }
+        identity::check_sidecar(&identity::sidecar_path(&path), id)?;
         Ok(())
     }
 

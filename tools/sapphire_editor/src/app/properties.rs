@@ -417,13 +417,18 @@ impl Editor {
 /// A drag uses the reflected type, never a guess based on how its current value was spelled.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum NumberKind {
-    Integer,
+    Integer(i64, i64),
     Float,
 }
 
 pub(super) fn number_kind(value: &dyn PartialReflect) -> Option<NumberKind> {
     match value.reflect_type_path() {
-        "u8" | "u16" | "u32" | "i8" | "i16" | "i32" => Some(NumberKind::Integer),
+        "u8" => Some(NumberKind::Integer(u8::MIN.into(), u8::MAX.into())),
+        "u16" => Some(NumberKind::Integer(u16::MIN.into(), u16::MAX.into())),
+        "u32" => Some(NumberKind::Integer(u32::MIN.into(), u32::MAX.into())),
+        "i8" => Some(NumberKind::Integer(i8::MIN.into(), i8::MAX.into())),
+        "i16" => Some(NumberKind::Integer(i16::MIN.into(), i16::MAX.into())),
+        "i32" => Some(NumberKind::Integer(i32::MIN.into(), i32::MAX.into())),
         "f32" | "f64" => Some(NumberKind::Float),
         // Wider integers and opaque numeric wrappers retain their exact text, including small values.
         _ => None,
@@ -470,8 +475,8 @@ fn zone_asked(
 }
 
 fn number_literal(value: f64, kind: NumberKind, decimals: usize, exponent: bool) -> String {
-    if matches!(kind, NumberKind::Integer) {
-        return format!("{}", value.round() as i64);
+    if let NumberKind::Integer(min, max) = kind {
+        return (value.round() as i64).clamp(min, max).to_string();
     }
     let fixed = format!("{value:.decimals$}");
     if !exponent && fixed.parse::<f64>().ok() == Some(value) {
@@ -496,7 +501,9 @@ pub(super) fn number_widget(
     let decimals = literal.split_once('.').map_or(2, |(_, fraction)| fraction.len().max(2));
     let mut shown = number;
     let drag = match kind {
-        NumberKind::Integer => egui::DragValue::new(&mut shown).speed(0.25).max_decimals(0),
+        NumberKind::Integer(min, max) => {
+            egui::DragValue::new(&mut shown).speed(0.25).max_decimals(0).range(min as f64..=max as f64)
+        }
         NumberKind::Float => egui::DragValue::new(&mut shown)
             .speed(0.01)
             .min_decimals(decimals)
@@ -910,6 +917,12 @@ mod tests {
 
     #[test]
     fn numeric_controls_follow_reflected_types_and_round_trip_fractional_and_small_values() {
+        let byte = number_kind(&0_u8).expect("a byte");
+        assert_eq!(number_literal(-15.0, byte, 0, false), "0");
+        assert_eq!(number_literal(270.0, byte, 0, false), "255");
+        let signed = number_kind(&0_i8).expect("a signed byte");
+        assert_eq!(number_literal(-15.0, signed, 0, false), "-15");
+        assert_eq!(number_literal(-150.0, signed, 0, false), "-128");
         assert!(number_kind(&0_u64).is_none(), "a small u64 still needs exact text for larger edits");
         assert!(matches!(number_kind(&1.0_f32), Some(NumberKind::Float)));
         for value in [1e-30, 1.0, 2.5, 0.1234567890123456, 1e30] {

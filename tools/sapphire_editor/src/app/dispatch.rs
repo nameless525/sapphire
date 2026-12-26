@@ -196,7 +196,7 @@ impl Editor {
                 (Command::PlaceAt { prefab, from, toward }, Some(id), _) => {
                     Command::PlaceAtAs { prefab, from, toward, id }
                 }
-                (Command::Duplicate, ..) if !self.drawn_ids.is_empty() => {
+                (Command::Duplicate | Command::DuplicateAs(_), ..) if !self.drawn_ids.is_empty() => {
                     Command::DuplicateAs(std::mem::take(&mut self.drawn_ids))
                 }
                 (command, ..) => command,
@@ -349,7 +349,9 @@ impl Editor {
             Command::DropTyped => self.typed = None,
             Command::ShowTyped => self.show_typed(),
             Command::Begin(label) => match self.current {
-                Some(id) => self.begin_gesture_on(id, label),
+                Some(id) => {
+                    self.begin_gesture_on(id, label);
+                }
                 None => self.refuse("no document to begin a gesture on"),
             },
             Command::End => self.end_gestures(),

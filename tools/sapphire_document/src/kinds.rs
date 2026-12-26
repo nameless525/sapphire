@@ -84,6 +84,33 @@ pub fn serde_alone<T>(_: &T) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether an envelope was decoded directly. An upgrade can ignore a field that
+/// happens to spell the current default, so a matching number alone proves too little.
+/// Unknown envelopes take the whole-read path.
+pub(crate) fn direct_read<T: 'static>(version: Option<u32>) -> bool {
+    use std::any::TypeId;
+    fn current<T: 'static, D: Versioned + 'static>(version: Option<u32>) -> bool {
+        TypeId::of::<T>() == TypeId::of::<D>() && version == Some(D::VERSION)
+    }
+    current::<T, ZoneDocument>(version)
+        || current::<T, ZoneLayer>(version)
+        || current::<T, Assembly>(version)
+        || current::<T, TerrainDocument>(version)
+        || current::<T, FoliageDocument>(version)
+        || current::<T, ProbeGridDocument>(version)
+        || current::<T, AnimeCharacterMaterial>(version)
+        || current::<T, EnvironmentMaterial>(version)
+        || current::<T, WaterMaterial>(version)
+        || current::<T, RampMap>(version)
+        || current::<T, AnimGraph>(version)
+        || current::<T, Cue>(version)
+        || current::<T, TimelineDocument>(version)
+        || current::<T, UiDocument>(version)
+        || current::<T, EncounterDocument>(version)
+        || current::<T, DialogueDocument>(version)
+        || current::<T, ScenarioDocument>(version)
+}
+
 /// A registry that holds `T` and all it's made of.
 #[must_use]
 pub fn registry_of<T: GetTypeRegistration>() -> TypeRegistry {

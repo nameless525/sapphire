@@ -427,6 +427,45 @@ fn a_copy_made_with_its_sidecar_says_so_once() {
     edit.expect("still editable");
 }
 
+#[test]
+fn a_number_held_across_save_or_undo_restarts_one_step() {
+    for boundary in [Command::Save, Command::Undo] {
+        let dir = TestDir::new("drag_boundary");
+        let path = dir.write("hit_heavy.cue.ron", CUE);
+        let mut harness = harness(&path);
+        harness.run_steps(2);
+        harness.get_by_label("Properties").click();
+        harness.run_steps(3);
+        expand(&mut harness, "volume_db");
+        let field = harness
+            .get_all(By::new().role(Role::SpinButton))
+            .find(|number| number.accesskit_node().numeric_value() == Some(-3.0))
+            .expect("the volume's lower end")
+            .rect()
+            .center();
+        harness.hover_at(field);
+        harness.run_steps(1);
+        harness.drag_at(field);
+        harness.run_steps(1);
+        let point = |x| field + egui::vec2(x, 0.0);
+        harness.hover_at(point(20.0));
+        harness.run_steps(1);
+        assert_ne!(text_of(&harness), CUE);
+        harness.state_mut().run(boundary).expect("a step boundary");
+        let saved = text_of(&harness);
+        for x in [30.0, 40.0, 50.0] {
+            harness.hover_at(point(x));
+            harness.run_steps(1);
+        }
+        harness.hover_at(point(60.0));
+        harness.drop_at(point(60.0));
+        harness.run_steps(2);
+        assert_ne!(text_of(&harness), saved);
+        undo(&mut harness);
+        assert_eq!(text_of(&harness), saved);
+    }
+}
+
 /// A cue is nothing the timeline knows. Every kind of value of it is edited from its reflection alone: a number,
 /// a word that's refused and one that isn't, an `Option`, a variant and a list's entry, and each is a step of its
 /// document's undo.
@@ -514,6 +553,9 @@ fn properties_edit_a_document_the_editor_knows_nothing_of() {
     harness.run_steps(3);
     assert_eq!(text_of(&harness), CUE);
     assert!(harness.query_by_label_contains("can't go in 0").is_some());
+    assert!(harness.state_mut().run(Command::Begin("drag".into())).is_err());
+    assert!(!harness.state().documents().in_gesture());
+    assert!(!harness.state().current().expect("open").in_gesture());
     harness.get_by_label("Drop it").click();
     harness.run_steps(3);
     assert_eq!(text_of(&harness), CUE);
@@ -3130,9 +3172,8 @@ fn an_effect_curves_keys_are_added_removed_and_refused() {
     assert_eq!(text_of(&harness), EFFECTS, "five steps back");
 }
 
-/// A layer's number dragged, its last move and its drop in one frame, is one step of undo (M6 T14). This guards
-/// egui, which applies no drag's move on the frame it's let go (so the pane's last edit comes before the gesture's
-/// end), more than the pane: if egui ever moves the value on that frame, this fails.
+/// A layer's number dragged, its last move and its drop in one frame, is one step of undo (M6 T14).
+/// The pane's queued writes all land before the gesture ends.
 #[test]
 fn a_layer_number_dragged_and_dropped_in_a_frame_is_one_step() {
     let dir = TestDir::new("effects_number");

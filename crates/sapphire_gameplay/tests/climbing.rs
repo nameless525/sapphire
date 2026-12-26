@@ -763,9 +763,9 @@ fn a_climb_to_the_top_tops_out_by_a_mantle() {
     assert!(view.position.z > FACE_Z + 0.3, "past the edge: {}", view.position);
 }
 
-/// A wall 3 m high with a taller part beside it, and a slab over the low part's top that refuses the top-out: held
-/// up and sideways, or up again once beside the taller part, she climbs on up it, though her hands reached the low
-/// part's lip on the way.
+/// A wall 3 m high with a taller part beside it, and a slab over the low part's top that refuses the top-out: along
+/// the top to beside the taller part, by the stick sideways or up and sideways, and then straight up, she climbs on
+/// up it, though her hands reached the low part's lip on the way.
 #[test]
 fn a_lip_reached_low_doesnt_hold_her_down_beside_a_taller_part() {
     for diagonal in [false, true] {
@@ -781,9 +781,9 @@ fn a_lip_reached_low_doesnt_hold_her_down_beside_a_taller_part() {
         let held = feet(&sim, actor);
         let hold = sim.actor(actor).unwrap().controller.state.climb.expect("climbing");
         assert_eq!(hold.lip, Lip::Refused, "no room on the low part");
-        // Along the low part's top at the climbing speed, each tick asking once more whether the face goes on up.
+        // Along the low part's top at the climbing speed.
         for _ in 0..30 {
-            assert_eq!(step(&mut sim, actor, Buttons::NONE, EAST), 4, "a sweep, the hold, ahead and above");
+            assert_eq!(step(&mut sim, actor, Buttons::NONE, EAST), 3, "a sweep, the hold and ahead");
         }
         let along = feet(&sim, actor);
         assert!((along.x - held.x - 0.5 * CLIMB_SPEED).abs() < 0.01, "{held} to {along}");
@@ -799,6 +799,31 @@ fn a_lip_reached_low_doesnt_hold_her_down_beside_a_taller_part() {
         let rose = feet(&sim, actor).y - from;
         assert!((rose - CLIMB_SPEED).abs() < 0.03, "diagonal {diagonal}: rose {rose}");
     }
+}
+
+/// The stick held up and sideways at a top that refuses the top-out takes her along it first: past a part a little
+/// taller, which would refuse her too, to where she tops out.
+#[test]
+fn a_diagonal_at_a_refused_top_goes_along_it_before_it_goes_up() {
+    let part = |id, west, east, height| {
+        let (min, max) = (Vec3::new(west, 0.0, FACE_Z), Vec3::new(east, height, FACE_Z + 2.0));
+        block(id, min, max, climbable())
+    };
+    let slab = block(4, Vec3::new(-3.0, 3.5, FACE_Z), Vec3::new(1.0, 4.0, FACE_Z + 2.0), Group::World.mask());
+    let wall = vec![floor(), part(1, -3.0, 0.0, 3.0), part(2, 0.0, 1.0, 3.3), part(3, 1.0, 3.0, 3.0), slab];
+    let (mut sim, actor) = heroine(wall, -0.5);
+    grab(&mut sim, actor);
+    for _ in 0..100 {
+        step(&mut sim, actor, Buttons::NONE, TOWARD);
+    }
+    let hold = sim.actor(actor).unwrap().controller.state.climb.expect("climbing");
+    assert_eq!(hold.lip, Lip::Refused, "no room under the slab");
+    for _ in 0..240 {
+        if sim.stats().climb_top_outs == 0 {
+            step(&mut sim, actor, Buttons::NONE, Stick::new(127, 127));
+        }
+    }
+    assert_eq!(sim.stats().climb_top_outs, 1, "{}", feet(&sim, actor));
 }
 
 /// A base 3 m high with an upper part set back over its east half, and a slab over its west half that refuses the

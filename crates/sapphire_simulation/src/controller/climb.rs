@@ -36,8 +36,10 @@
 //!    capsule to follow its hands, or, when the upward part alone found no face, at its top: the hands have
 //!    reached the lip ([`Lip::Reached`]), and from there the stick takes it no higher. A top-out is a move, which
 //!    [`crate::traversal`] starts from there; a refused one ([`Lip::Refused`]) is tried again once the climber
-//!    has moved along the top. Each tick along the top casts one more ray, two ticks' climb over the hands: where
-//!    the face goes on up there, no further back than the capsule can follow, the hands are below its top again.
+//!    has moved along the top.
+//! 7. **On up from a refused lip:** where the stick asks for higher and takes the climber nowhere along the top,
+//!    its upward part is tried again, as from below, so beside a taller part of the wall it climbs on. The way
+//!    along comes first, since it may lead to where a top-out finds room.
 //!
 //! # A corner takes ticks (M6 A16c)
 //!
@@ -70,13 +72,13 @@
 //!
 //! A tick hanging still casts the hold's ray, 1 (and a sweep to the gap on a grab's first tick); a tick moving
 //! up or down a flat face 2, the sweep and the hold, and 3 when it settles back to the gap; a tick moving along
-//! it 1 more, the ray ahead for an inside corner, and along its top another, the ray above. The tick finding an
-//! inside corner ahead casts 4, the sweep, the hold, the ray ahead and the hold where the turn ends; one already in
-//! it (a sweep met it) 2, the sweep and the corner's ray; the tick finding an outside corner 6, the sweep, the hold
-//! that misses, the corner's ray, the hold where the turn ends and the two sweeps round that find room there. Each
-//! tick of a turn casts 1, its sweep, and its last 2 or 3, the sweep, the hold and a settle. A diagonal past a side
-//! end casts up to 3 more for its upward part. A tick that tries all of them, a corner ray that misses, an outside
-//! corner whose room is taken and the upward part, is at most 10. On a square corner the heroine casts 6 + 24 = 30
+//! it 1 more, the ray ahead for an inside corner. The tick finding an inside corner ahead casts 4, the sweep, the
+//! hold, the ray ahead and the hold where the turn ends; one already in it (a sweep met it) 2, the sweep and the
+//! corner's ray; the tick finding an outside corner 6, the sweep, the hold that misses, the corner's ray, the hold
+//! where the turn ends and the two sweeps round that find room there. Each tick of a turn casts 1, its sweep, and
+//! its last 2 or 3, the sweep, the hold and a settle. A diagonal past a side end, or a push up at a refused lip,
+//! casts up to 4 more for its upward part. A tick that tries all of them, a corner ray that misses, an outside
+//! corner whose room is taken and the upward part, is at most 11. On a square corner the heroine casts 6 + 24 = 30
 //! over an outside one's 23 ticks and the tick before, and 4 + 16 = 20 over an inside one's 15. Only static scenery
 //! in [`Group::Climbable`] is held: a face in [`Group::World`] alone is never climbed, and the move's sweep meets
 //! whatever the capsule meets.
@@ -659,10 +661,11 @@ fn on_face(
     // On losing the hold at a lip we return to the previous pose. Keep the last rise
     // inside the range checked by ControllerProfile::can_top_out, even under haste.
     let p = climb.profile.authored();
-    let mut motion = way * (p.climb_speed * dt);
-    if motion.y > p.climb_rise_limit() {
-        motion *= p.climb_rise_limit() / motion.y;
-    }
+    let capped = |way: Vec3| {
+        let motion = way * (p.climb_speed * dt);
+        if motion.y > p.climb_rise_limit() { motion * (p.climb_rise_limit() / motion.y) } else { motion }
+    };
+    let motion = capped(way);
     let moving = motion.length_squared() >= MIN_MOTION * MIN_MOTION;
     // The way it goes along the face, if it goes along it: what a corner turns from.
     let along = motion.dot(side);
@@ -674,6 +677,25 @@ fn on_face(
         // is it the top.
         climb.world.set_body_pose(climb.body, Pose::new(start, pose.rotation))?;
         went = climb.go(start, hold.normal, up * rising, None)?;
+    }
+    if hold.lip == Lip::Refused && reading.way.y > 0.0 && !climb.legacy {
+        // Asked for higher at a top that refused a top-out. Along it may lead to where one finds room; where that
+        // leads nowhere, the face may go on up.
+        let stayed = match &went {
+            Went::Held { at, .. } => (at.distance(start) <= SETTLE).then_some(*at),
+            Went::Missed => moving.then_some(start),
+            _ => None,
+        };
+        if let Some(stayed) = stayed {
+            climb.world.set_body_pose(climb.body, Pose::new(start, pose.rotation))?;
+            let higher = climb.go(start, hold.normal, up * capped(reading.way).dot(up), None)?;
+            if matches!(higher, Went::Held { at, .. } if at.y > start.y + MIN_MOTION) {
+                hold.lip = Lip::Below;
+                went = higher;
+            } else {
+                climb.world.set_body_pose(climb.body, Pose::new(stayed, pose.rotation))?;
+            }
+        }
     }
     let cornered = matches!(went, Went::Turning(_));
     let center = match went {
@@ -702,14 +724,9 @@ fn on_face(
     };
     if motion.y < 0.0 {
         hold.lip = Lip::Below;
-    } else if sideways.is_some() && hold.lip != Lip::Below {
-        // Along the top to somewhere else on it, where a top-out may find room, or where the face goes on up
-        // past what a top-out reaches. After a corner, the turn's end asks.
-        let above = center + up * climb.profile.authored().climb_rise_limit();
-        let goes_on = !cornered
-            && !climb.legacy
-            && climb.hold(above, hold.normal).is_some_and(|held| held.distance <= follows(climb.profile));
-        hold.lip = if goes_on { Lip::Below } else { Lip::Reached };
+    } else if sideways.is_some() && hold.lip == Lip::Refused {
+        // Along the top to somewhere else on it, where a top-out may find room.
+        hold.lip = Lip::Reached;
     }
     if cornered {
         // The stick keeps the meaning it had on the face it left until it's released or swings.

@@ -609,6 +609,30 @@ fn a_precleared_walk_parks_the_preview_warrior_and_its_blade_until_needed() {
     }
 }
 
+/// The preview warrior stands where the first zone's encounter would bring one. A trip that leaves before the
+/// encounter starts leaves it behind too, rather than taking it to those coordinates in the next zone, and it's
+/// there for a wave on the way back.
+#[test]
+fn a_trip_leaves_the_preview_warrior_behind() {
+    use sapphire_gameplay::replay::{GROUND_START, HUB_FROM_GROUND, SCENARIOS, find_scenario};
+
+    let (mut scene, _) = arena_stage(ArenaShot::Director);
+    let (body, blade) = pair(&scene.show.warriors[0]);
+    let scenario = find_scenario(&SCENARIOS, "ground-trip").expect("listed");
+    let (mut sim, cast) = scenario.start(scenario.config).expect("starts");
+    scene.follow_simulation(&sim, &cast);
+    assert!(scene.world().get::<RenderMesh>(body).is_some(), "it waits for the yard's first wave");
+    for entry in [HUB_FROM_GROUND, GROUND_START] {
+        sim.enter_zone(entry, cast[0]).expect("on the shelf");
+        scene.follow_simulation(&sim, &cast);
+        for entity in [body, blade] {
+            assert!(scene.world().get::<RenderMesh>(entity).is_none(), "{entry:?}");
+        }
+        assert!(scene.show.warriors.is_empty());
+        assert!(scene.show.spares.iter().any(|spare| spare.body == body), "it stands by");
+    }
+}
+
 /// An encounter's waves come in fixed steps, with the fight well under way, so the warriors who'll draw them
 /// were there before its first step. Their arrival takes the heap for nothing, here or in the simulation, and
 /// the spares cost a frame nothing until then.

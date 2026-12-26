@@ -1419,14 +1419,19 @@ impl ArenaActors {
             }
         }
         // Keep the preview warrior for a wave still to come. A cleared walk has nobody left
-        // to bind it to, so put it with the hidden spares until a later run needs it.
+        // to bind it to, and a trip leaves the zone it stood in, so put it with the hidden
+        // spares until a later wave or run needs it.
+        let cleared = || {
+            simulation.zone().is_some_and(|zone| {
+                !zone.encounters().is_empty()
+                    && zone
+                        .encounters()
+                        .iter()
+                        .all(|encounter| encounter.phase() == sapphire_gameplay::EncounterPhase::Cleared)
+            })
+        };
         if let Some(free) = self.seen.iter().skip(1).position(Option::is_none)
-            && let Some(zone) = simulation.zone()
-            && !zone.encounters().is_empty()
-            && zone
-                .encounters()
-                .iter()
-                .all(|encounter| encounter.phase() == sapphire_gameplay::EncounterPhase::Cleared)
+            && (simulation.current_zone().is_some() || cleared())
         {
             return Some(self.take_off(free + 1));
         }

@@ -639,14 +639,16 @@ pub struct CurvePoint {
 #[rkyv(derive(Debug))]
 #[type_path = "sapphire::assets"]
 pub enum CurveTarget {
-    /// Decibels on the voice's gain, straight between points. Volume curves add.
+    /// Decibels on the voice's gain, straight between points. Volume curves add, and one at [`SILENCE_DB`] silences
+    /// the voice whatever the others add.
     Volume,
     /// A playback rate multiplying the voice's, straight between points. Pitch curves multiply.
     Pitch,
     /// The voice's low-pass cutoff in hertz, straight along the log of frequency between points; the top of
     /// [`LOW_PASS_RANGE`] is open. The lowest of the curves' cutoffs and an occluded emitter's wins.
     LowPass,
-    /// Decibels on the voice's level to the room's reverb, straight between points. Send curves add.
+    /// Decibels on the voice's level to the room's reverb, straight between points. Send curves add as volume curves
+    /// do.
     Send,
 }
 

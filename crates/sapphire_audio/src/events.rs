@@ -484,18 +484,20 @@ impl CuePlan {
             followed.tree_db += share;
         }
         let (mut gain_db, mut pitch, mut low_pass, mut send_db) = (0.0, 1.0, f32::INFINITY, 0.0);
+        // A curve at the floor is no amplitude at all, which no other curve's boost can bring back.
+        let level = |value: f32| if value > SILENCE_DB { value } else { f32::NEG_INFINITY };
         for curve in self.curves.iter().flatten() {
             let x = inputs.number(curve.on).unwrap_or(curve.default);
             let Some(value) = curve.at(x) else { continue };
             match curve.target {
-                CurveTarget::Volume => gain_db += value,
+                CurveTarget::Volume => gain_db += level(value),
                 CurveTarget::Pitch => pitch *= value,
                 CurveTarget::LowPass => low_pass = low_pass.min(value.exp2()),
-                CurveTarget::Send => send_db += value,
+                CurveTarget::Send => send_db += level(value),
             }
         }
-        followed.gain_db = f32::min(gain_db, MAX_VOLUME_DB);
-        followed.send_db = f32::min(send_db, MAX_VOLUME_DB);
+        followed.gain_db = gain_db.clamp(SILENCE_DB, MAX_VOLUME_DB);
+        followed.send_db = send_db.clamp(SILENCE_DB, MAX_VOLUME_DB);
         followed.pitch = pitch.clamp(*PITCH_RANGE.start(), *PITCH_RANGE.end());
         let open = *LOW_PASS_RANGE.end();
         followed.low_pass_hz =
@@ -1026,6 +1028,27 @@ mod tests {
         let held = followed(&loud, &CueParameters::NONE);
         assert_eq!((held.gain_db, held.pitch), (MAX_VOLUME_DB, *PITCH_RANGE.end()));
         assert_eq!(followed(&plan_of(&CueNode::Sound(sound(1))), &CueParameters::NONE), Followed::NONE);
+    }
+
+    /// A curve at the silence floor mutes its target, whichever order the curves come in: rain that's silent in dry
+    /// weather stays so as a gust raises it.
+    #[test]
+    fn a_curve_at_the_floor_silences_whatever_the_others_add() {
+        let muted = |target| curve("rain", target, &[(0.0, SILENCE_DB), (1.0, 0.0)]);
+        let raised = |target| curve("gust", target, &[(0.0, 0.0), (1.0, 6.0)]);
+        let level = |curves: Vec<CueCurve>, rain: f32| {
+            let parameters = at("rain", rain).with(Name::new("gust"), ParameterValue::Number(1.0));
+            let followed = followed(&curved(curves), &parameters);
+            (followed.gain_db, followed.send_db)
+        };
+        let (volume, send) = (CurveTarget::Volume, CurveTarget::Send);
+        assert_eq!(level(vec![muted(volume), raised(volume)], 0.0), (SILENCE_DB, 0.0));
+        assert_eq!(level(vec![raised(volume), muted(volume)], 0.0), (SILENCE_DB, 0.0));
+        assert_eq!(level(vec![muted(send), raised(send)], 0.0), (0.0, SILENCE_DB));
+        assert_eq!(level(vec![muted(volume), raised(volume)], 0.5), (-24.0, 0.0), "over the floor they add");
+        // Two that only add up to the floor are quiet, not silent: a third still raises them.
+        let low = |on| curve(on, CurveTarget::Volume, &[(0.0, -40.0)]);
+        assert_eq!(level(vec![low("a"), low("b"), curve("c", volume, &[(0.0, 24.0)])], 0.0), (-56.0, 0.0));
     }
 
     /// M6 U4b: a value is read from the emitter first, then the frame, then the start, then the curve's default;

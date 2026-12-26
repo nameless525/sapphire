@@ -1466,10 +1466,12 @@ pub struct StageView {
 struct ScreenState {
     id: AssetId,
     language: String,
-    /// The document it last took or refused, and the model file it read that against.
-    document: UiDocument,
-    model: UiModel,
+    /// The document it last took or refused, and the model file it read that against: `None` once a cook lands,
+    /// which it's taken again over.
+    taken: Option<(UiDocument, UiModel)>,
     values: Vec<(String, StandIn)>,
+    /// A cook has landed since its strings and fonts were read, which nothing keeps loaded for a remount to swap.
+    stale: bool,
 }
 
 impl StageView {
@@ -1908,6 +1910,9 @@ impl StageView {
         if let Some((.., landed)) = &mut self.field {
             *landed = None;
         }
+        if let Some(screen) = &mut self.screen {
+            (screen.taken, screen.stale) = (None, true);
+        }
         self.settling = SETTLING_FRAMES;
         Ok(true)
     }
@@ -2176,8 +2181,8 @@ impl StageView {
         self.piloted = true;
     }
 
-    /// Shows `shown` over the stage: loaded from the cook when it's a new screen or language, and as its document
-    /// and values read now when they've changed. What doesn't show says why, and what showed stays.
+    /// Shows `shown` over the stage: loaded from the cook when it's a new screen or language or a cook has landed, and
+    /// as its document and values read now when they've changed. What doesn't show says why, and what showed stays.
     fn follow_screen(&mut self, shown: &ScreenShown<'_>, pane: &mut ViewportPane) {
         let Some(stage) = &mut self.stage else { return };
         let new =
@@ -2196,22 +2201,38 @@ impl StageView {
             self.screen = Some(ScreenState {
                 id: shown.id,
                 language: shown.language.to_owned(),
-                document: shown.document.clone(),
-                model: shown.model.clone(),
+                taken: Some((shown.document.clone(), shown.model.clone())),
                 values: shown.values.to_vec(),
+                stale: false,
             });
             self.settling = SETTLING_FRAMES;
             self.stand_showcase();
             return;
         }
-        let (Some(state), Some(stack)) = (&mut self.screen, &mut stage.show.screen) else { return };
+        let Some(state) = &mut self.screen else { return };
         // A path the model file didn't have may be there now, with the document as it was.
-        if state.document != *shown.document || state.model != *shown.model {
-            pane.note = stack.replace_document(shown.document, shown.model).err();
-            state.document = shown.document.clone();
-            state.model = shown.model.clone();
+        let same =
+            |(document, model): &(UiDocument, UiModel)| document == shown.document && model == shown.model;
+        if !state.taken.as_ref().is_some_and(same) {
+            let fresh = state.stale.then(|| screen_stack(stage, shown)).transpose();
+            pane.note = match fresh {
+                Ok(Some(stack)) => {
+                    stage.show.screen = Some(stack);
+                    state.stale = false;
+                    None
+                }
+                // Over the strings it has, which are a cook behind if the new one's can't be read.
+                kept => {
+                    let stack = stage.show.screen.as_mut();
+                    let refused =
+                        stack.and_then(|stack| stack.replace_document(shown.document, shown.model).err());
+                    kept.err().or(refused)
+                }
+            };
+            state.taken = Some((shown.document.clone(), shown.model.clone()));
             self.settling = SETTLING_FRAMES;
         }
+        let Some(stack) = &mut stage.show.screen else { return };
         if state.values != shown.values {
             stack.set_model(model_of(shown.values));
             state.values = shown.values.to_vec();

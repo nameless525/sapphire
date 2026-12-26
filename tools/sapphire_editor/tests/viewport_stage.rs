@@ -3395,6 +3395,92 @@ fn an_inset_added_to_a_screen_shows_the_character() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Cooks the English strings of the cook at `cook` again with `old` as `new`, of the same length.
+fn recook_english(cook: &Path, old: &str, new: &str) {
+    use sapphire_assets::pack::{self, Codec, PackAsset, PackReader};
+    assert_eq!(old.len(), new.len(), "a table's spans are bytes");
+    let path = cook.join(pack::file_name("loc"));
+    let bytes = std::fs::read(&path).expect("the strings");
+    let reader = PackReader::new(&bytes).expect("a pack");
+    let mut changed = 0;
+    let assets = reader.toc().entries().iter().map(|entry| {
+        let mut table = reader.read(entry.id).expect("a table").to_vec();
+        if entry.id == sapphire_stage::content::LOCALES[0] {
+            while let Some(at) = table.windows(old.len()).position(|window| window == old.as_bytes()) {
+                table[at..at + old.len()].copy_from_slice(new.as_bytes());
+                changed += 1;
+            }
+        }
+        let needs = reader.toc().dependencies(entry).to_vec();
+        PackAsset::encode(entry.id, entry.kind, Codec::Lz4, &table, needs, 1).expect("an asset")
+    });
+    let packed = pack::write_pack(assets.collect()).expect("a pack");
+    assert!(changed > 0, "the strings say `{old}`");
+    std::fs::write(&path, packed).expect("written");
+    release_too(cook, "loc");
+}
+
+/// A cook that lands with a string changed shows it in the screen's preview. One that lands while the document is
+/// refused leaves the strings that showed, and the document mended brings the cook's in.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn a_cooks_new_strings_show_on_the_screen() {
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    // In a folder of its own, since the viewport keeps a lock beside the cook.
+    let cooks = std::env::temp_dir().join(format!("sapphire_editor_strings_cook_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cooks);
+    let content = cooks.join("desktop");
+    copy_folder(&cook(), &content);
+    let of = ("settings", "menu.model.ron");
+    let (dir, mut harness) = screen_copy(&painter, of, content.clone(), |text| text);
+    harness.state_mut().cook_with(Box::new(LandsAtOnce));
+    let mut view = StageView::default();
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let says = |view: &mut StageView| {
+        let screen = view.stage().expect("stood").show.screen.as_ref().expect("a screen");
+        screen.text("settings-title").to_owned()
+    };
+    assert_eq!(says(&mut view), "Settings");
+    let before = read_texture(&gpu, view.frame().expect("drawn"));
+
+    recook_english(&content, "Settings", "Adjusted");
+    save_gap(&mut harness, "8.5");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(harness.state().cooks_landed(), 1);
+    assert_eq!(harness.state_mut().viewport().note(), None);
+    assert_eq!(says(&mut view), "Adjusted");
+    assert_eq!(view.stands(), 1, "the stage took the cook");
+    let after = read_texture(&gpu, view.frame().expect("drawn"));
+    assert!(against(&after, &before).1 > 100, "the title draws the new string");
+
+    // The document reads a path the model lacks when the next cook lands: the old strings stay under the note until
+    // the document's mended, and then the cook's show.
+    recook_english(&content, "Adjusted", "Selected");
+    set_in_node(&mut harness, "language-value", "text?.key_from?.path", "\"tongue\"");
+    save_gap(&mut harness, "8.0");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(harness.state().cooks_landed(), 2);
+    let note = harness.state_mut().viewport().note().map(str::to_owned);
+    assert!(note.as_deref().is_some_and(|note| note.contains("tongue")), "{note:?}");
+    assert_eq!(says(&mut view), "Adjusted");
+    set_in_node(&mut harness, "language-value", "text?.key_from?.path", "\"language\"");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(harness.state_mut().viewport().note(), None);
+    assert_eq!(says(&mut view), "Selected");
+    drop((harness, view));
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(cooks);
+}
+
+/// Sets the settings panel's gap and saves, which asks for a cook, and lands it.
+fn save_gap(harness: &mut Harness<'_, Editor>, gap: &str) {
+    set_in_node(harness, "panel", "layout.gap", gap);
+    let save = Script::parse("(version: 1, commands: [Save])").expect("a script");
+    harness.state_mut().run_script(&save).expect("saves");
+    harness.state_mut().finish_cooks();
+}
+
 /// What the screen pane and its preview cost against the editor's frame: a pass of egui, the stage's frame and
 /// egui's paint, with the GPU's share waited for; at rest, and with the document edited every frame.
 #[test]

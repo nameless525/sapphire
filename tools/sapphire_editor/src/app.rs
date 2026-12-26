@@ -1339,7 +1339,10 @@ impl Editor {
     fn load_cook(&mut self) {
         let generation = self.cook.generation + 1;
         self.cook = CookState { generation, ..CookState::default() };
-        self.view_fit = ViewFit::Pending;
+        // A save's cook lands here too: a view turned or zoomed by hand stays where it was put.
+        if !matches!(self.view_fit, ViewFit::Manual) {
+            self.view_fit = ViewFit::Pending;
+        }
         let Some(dir) = self.content.clone() else {
             self.cook.why_none = Some("no cook found: `cargo xtask content` makes one".to_owned());
             return;
@@ -3003,6 +3006,10 @@ mod tests {
         editor.set_tick(20);
         pump(&mut editor, Vec::new());
         assert_eq!(editor.view, manual);
+        // As a save's cook lands.
+        editor.load_cook();
+        pump(&mut editor, Vec::new());
+        assert_eq!(editor.view, manual, "a cook landing leaves a manual view");
         fs::remove_dir_all(dir).expect("cleanup");
     }
 

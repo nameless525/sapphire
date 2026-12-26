@@ -602,8 +602,8 @@ impl SimZone {
         self.checkpoints.latest()
     }
 
-    /// [`Self::latest_checkpoint`], if it was reached since the zone was last entered: `None` back in a zone a
-    /// trip had left, until another is.
+    /// [`Self::latest_checkpoint`], if it was reached since the zone was last entered or the run started:
+    /// `None` at a zone start's checkpoint, or back in a zone a trip had left, until another is.
     #[must_use]
     pub fn checkpoint_this_visit(&self) -> Option<CheckpointId> {
         self.checkpoints.this_visit()
@@ -640,6 +640,7 @@ impl SimZone {
         }
         Ok(checkpoint.map(|id| {
             self.checkpoints.set_latest(id);
+            self.checkpoints.visit();
             self.checkpoints.place(id).expect("found in the list")
         }))
     }

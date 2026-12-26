@@ -35,6 +35,9 @@ impl FlowView for Quiet {
     fn checkpoint_reached(&self, name: &str) -> bool {
         name == self.checkpoint
     }
+    fn checkpoint_reached_this_run(&self, name: &str) -> bool {
+        name == self.checkpoint
+    }
     fn latest_checkpoint(&self) -> Option<&str> {
         Some(self.checkpoint)
     }

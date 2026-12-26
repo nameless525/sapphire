@@ -29,8 +29,11 @@ pub trait FlowView {
     /// Whether another timeline than this one is playing, as a move's cinematic: a run plays one at a time, so
     /// this one can't start yet.
     fn plays_another(&self, timeline: AssetId) -> bool;
-    /// Whether the checkpoint, by its name, has been reached.
+    /// Whether the checkpoint, by its name, has been reached: the one a run starts at counts.
     fn checkpoint_reached(&self, name: &str) -> bool;
+    /// Whether it has been reached in this run: the one a run starts at hasn't, until the player comes back to
+    /// it.
+    fn checkpoint_reached_this_run(&self, name: &str) -> bool;
     /// The checkpoint reached last on this visit to the run's zone, by name.
     fn latest_checkpoint(&self) -> Option<&str>;
     /// A flag's value: 0 when nothing set it.
@@ -293,6 +296,10 @@ impl Flow {
                     When::Started(encounter) => view.encounter_started(*encounter),
                     When::Cleared(encounter) => view.encounter_cleared(*encounter),
                     When::Ended(timeline) => view.timeline_ended(*timeline),
+                    // A win is saved where it's reached, and would be won again by every continue.
+                    When::Reached(checkpoint) if beat.then == Then::Victory => {
+                        view.checkpoint_reached_this_run(checkpoint)
+                    }
                     When::Reached(checkpoint) => view.checkpoint_reached(checkpoint),
                 }
         })?;
@@ -530,6 +537,9 @@ mod tests {
         }
         fn checkpoint_reached(&self, name: &str) -> bool {
             self.reached.contains(&name)
+        }
+        fn checkpoint_reached_this_run(&self, name: &str) -> bool {
+            self.checkpoint_reached(name)
         }
         fn latest_checkpoint(&self) -> Option<&str> {
             self.reached.last().copied()

@@ -340,6 +340,47 @@ fn the_title_uses_the_latest_compatible_place_or_stands_fresh_without_writing() 
     }
 }
 
+/// `ward-ground-trip`, which reaching the court wins.
+const REACH_FLOW: &str = r#"(type: "sapphire::game::FlowDocument", version: 1, data: (
+    scenario: "ward-ground-trip",
+    zone: "f15b7d04-631d-59b5-8c42-338147fc4e86",
+    beats: [(when: Reached("court"), then: Victory)],
+    music: (title: "waiting", victory: "cleared", defeat: "waiting"),
+    holds: (banner: 2.0, defeat: 3.0, victory: 5.0),
+))"#;
+
+/// A run won by reaching a checkpoint is saved there, so a continue stands on it. Like one won by a fight, it
+/// plays on rather than winning again, until the player reaches the checkpoint anew.
+#[test]
+fn a_run_won_at_a_checkpoint_continues_there_without_winning_again() {
+    let content =
+        FlowContent { document: FlowDocument::from_ron(REACH_FLOW).expect("reads"), registered: Vec::new() };
+    let mut game = Game::new(content, GameSetup::default()).expect("the game has what it names");
+    let mut combat = Combat::new(&game.first_run()).expect("the run behind the title stands");
+    game.command(FlowCommand::NewGame);
+    steps(&mut game, &mut combat, 1);
+    combat.return_to_checkpoint("court").expect("the ward has one");
+    steps(&mut game, &mut combat, 1);
+    assert!(matches!(game.flow().state(), FlowState::Victory { .. }), "{:?}", game.flow().state());
+    assert_eq!(game.progress().and_then(|saved| saved.start.checkpoint.as_deref()), Some("court"));
+
+    // The win's hold ends at the title, over the run the save says.
+    game.update(6.0);
+    let option = game.wipe(true, false).expect("covered: the saved run stands");
+    let mut combat = Combat::new(&option).expect("the saved run stands");
+    game.wipe(true, true);
+    assert_eq!(game.flow().state(), FlowState::Title { stood: Run::Saved });
+    game.command(FlowCommand::Continue);
+    steps(&mut game, &mut combat, 10);
+    assert_eq!(game.flow().state(), FlowState::Playing, "won before this run, so not won again");
+    combat.return_to_checkpoint("start").expect("the ward has one");
+    steps(&mut game, &mut combat, 10);
+    assert_eq!(game.flow().state(), FlowState::Playing, "nor as the player leaves it");
+    combat.return_to_checkpoint("court").expect("the ward has one");
+    steps(&mut game, &mut combat, 1);
+    assert!(matches!(game.flow().state(), FlowState::Victory { .. }), "reached in this run");
+}
+
 /// A beat's step that saves nothing allocates nothing either: a continue at the court, which the save
 /// already holds, plays the gate on its first step, aligned to the court, both recorded commands.
 #[test]

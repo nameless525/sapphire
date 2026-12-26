@@ -116,6 +116,8 @@ pub struct GameStats {
 struct RunSeen {
     /// By checkpoint, one bit each: past 64, a checkpoint counts as reached only while it's the latest.
     reached: u64,
+    /// As [`Self::reached`], but not the one the run started at until it's reached again.
+    reached_this_run: u64,
     /// An encounter's awarded retry point, until the next physical checkpoint activation.
     retry: Option<(u64, CheckpointId)>,
     /// By place in [`Game::timelines`], allocated before the first step.
@@ -141,6 +143,7 @@ impl RunSeen {
 
     fn reset(&mut self) {
         self.reached = 0;
+        self.reached_this_run = 0;
         self.retry = None;
         self.ended.fill(false);
         self.playing = None;
@@ -183,7 +186,13 @@ impl FlowView for RunView<'_> {
     fn checkpoint_reached(&self, name: &str) -> bool {
         let Some(zone) = self.sim.zone().filter(|_| self.home) else { return false };
         let Some(id) = zone.checkpoint(name) else { return false };
-        zone.latest_checkpoint() == Some(id) || (id.raw() < 64 && self.seen.reached & (1 << id.raw()) != 0)
+        zone.latest_checkpoint() == Some(id) || self.seen.reached & checkpoint_bit(id) != 0
+    }
+
+    fn checkpoint_reached_this_run(&self, name: &str) -> bool {
+        let Some(zone) = self.sim.zone().filter(|_| self.home) else { return false };
+        let Some(id) = zone.checkpoint(name) else { return false };
+        zone.checkpoint_this_visit() == Some(id) || self.seen.reached_this_run & checkpoint_bit(id) != 0
     }
 
     /// Wherever the run is: a banner shows for another zone's checkpoint too, but not for one a trip only came
@@ -409,11 +418,9 @@ impl Game {
                 *cleared = encounter.phase() == EncounterPhase::Cleared;
             }
         }
-        if let Some(zone) = sim.zone().filter(|_| home)
-            && let Some(latest) = zone.latest_checkpoint()
-            && latest.raw() < 64
-        {
-            self.seen.reached |= 1 << latest.raw();
+        if let Some(zone) = sim.zone().filter(|_| home) {
+            self.seen.reached |= zone.latest_checkpoint().map_or(0, checkpoint_bit);
+            self.seen.reached_this_run |= zone.checkpoint_this_visit().map_or(0, checkpoint_bit);
         }
         if let Some(place) = self.seen.playing {
             let id = self.timelines[place].1;
@@ -628,6 +635,11 @@ fn play_beat(
             seen.ended[place] = true;
         }
     }
+}
+
+/// A checkpoint's bit in [`RunSeen::reached`]: none past 64.
+fn checkpoint_bit(id: CheckpointId) -> u64 {
+    1_u64.checked_shl(id.raw()).unwrap_or(0)
 }
 
 /// Whether `sim`'s run is in `zone`: a run that's taken no trip is in the zone it started in, which no shelf row

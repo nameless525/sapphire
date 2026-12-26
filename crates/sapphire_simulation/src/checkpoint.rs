@@ -134,7 +134,8 @@ pub(crate) struct Checkpoints {
     latest: Option<CheckpointId>,
     /// Times the latest has changed: a report, not in the checksum.
     pub(crate) reached: u64,
-    /// What [`Self::reached`] was when this visit to the zone began: a report too.
+    /// What [`Self::reached`] was when this visit to the zone began, a start's own checkpoint counted: a
+    /// report too.
     before_visit: u64,
 }
 

@@ -266,6 +266,11 @@ pub struct FramePacket {
     /// drawn (M6 Z3), and one with none, as a paused fight's, only its interface. False, the default, draws every
     /// frame.
     pub hold_scene: bool,
+    /// The ground starts over from this frame, as a run started again in the same place asks: grass's interaction
+    /// buffer and deep snow's press at rest, whatever bodies did before it (as
+    /// [`Renderer::reset_interaction_buffer`](crate::Renderer::reset_interaction_buffer) does for a zone's change).
+    /// Said once: a frame that is skipped, held or lost doesn't lose it.
+    pub ground_starts_over: bool,
 }
 
 impl FramePacket {
@@ -346,6 +351,7 @@ impl FramePacket {
             insets,
             inset_instances,
             hold_scene,
+            ground_starts_over,
         } = self;
         *number = frame;
         views.clear();
@@ -392,6 +398,7 @@ impl FramePacket {
         insets.clear();
         inset_instances.clear();
         *hold_scene = false;
+        *ground_starts_over = false;
     }
 
     /// Adds inset view `view`, drawing `instances`, which draw nowhere else this frame: appends them to
@@ -476,6 +483,7 @@ impl Default for FramePacket {
             insets: Vec::new(),
             inset_instances: Vec::new(),
             hold_scene: false,
+            ground_starts_over: false,
         }
     }
 }

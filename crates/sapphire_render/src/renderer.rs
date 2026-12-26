@@ -4765,6 +4765,10 @@ impl Renderer {
         self.mip_streaming.submit(queue);
         self.pipeline_builds.frame_started();
         self.settle_last_frame();
+        // After the last frame's trail is settled, and before a held frame returns: no later packet says it again.
+        if packet.ground_starts_over {
+            self.field.trail_mut().reset();
+        }
         // The rung's bias one step nearer its target, for everything this frame chooses levels by.
         self.rung_lod_bias.step();
         self.device_lost = gpu.is_lost();

@@ -4293,6 +4293,40 @@ fn a_trip_between_zones_without_a_field_starts_the_interaction_buffer_over() {
     assert_eq!((gone.bytes, gone.refills, gone.pipelines), (0, 0, 1), "{gone:?}");
 }
 
+/// A run started over in the zone it stands in starts the interaction buffer over as a trip does: the new run's first
+/// frame sets every texel at rest, so it shows none of the last run's trenches or cut grass, and the next goes on
+/// from it. A frame without a view in between, as a window whose surface gives no image prepares, doesn't lose it.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_run_started_over_starts_the_interaction_buffer_over() {
+    let settings = small_settings();
+    let mut walk = Walk::rooms(SMALL, 2, no_limits(), Vec::new());
+    let inventory = PipelineInventory { cover_surfaces: true, ..PipelineInventory::default() };
+    walk.renderer.prewarm(&inventory);
+    walk.scene.set_weather(Some(Weather { snow: 0.8, ..Weather::DRY }));
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    walk.trip(0, settings);
+    walk.frame();
+    let starts = |walk: &Walk| {
+        let press = walk.renderer.stats().grass_trail.press;
+        (press.refills, press.started, press.texels_brought_in)
+    };
+    assert_eq!(starts(&walk), (1, 0, 0), "{:?}", walk.renderer.stats().grass_trail);
+    for skipped in [false, true] {
+        walk.scene.start_run_over();
+        if skipped {
+            let packet = walk.scene.frame_packet(1.0, None, &mut ());
+            walk.renderer.prepare(&walk.gpu, packet);
+            walk.renderer.finish_skipped_frame(&walk.gpu);
+            walk.scene.end_frame();
+        }
+        walk.frame();
+        assert_eq!(starts(&walk), (1, 1, 512 * 512), "the new run's first frame, one skipped: {skipped}");
+        walk.frame();
+        assert_eq!(starts(&walk), (1, 0, 0), "once, one skipped: {skipped}");
+    }
+}
+
 /// A memory warning between a trip's exit and its swap (M6 X2): on iOS the game trims on the frame's thread
 /// between frames, whatever is under way, so a trip's zone may be coming as it does. Trimmed every frame of the
 /// zone's coming and once more when it's ready, the trip still swaps, and it ends holding what a trip without

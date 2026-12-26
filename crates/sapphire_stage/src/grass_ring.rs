@@ -15,7 +15,7 @@
 //!   (`GrassRing::again`), at once if the bed is made, forgetting what one still on the pool places on the old
 //!   ground; the field keeps a placed chunk's plants until its new ones replace them. A cooked pack landing while
 //!   the game runs makes the bed again from the new tiles and places every chunk held again on it (M6 W14d,
-//!   `ZoneGrass::terrain_reloaded`).
+//!   `ZoneGrass::terrain_reloaded`), and so does a later version of the zone itself.
 //! - **A frame** follows the eye: the ring lets go of the chunks past it and starts its budget of those it lacks,
 //!   nearest first, each a task of the async compute pool ([`sapphire_jobs::spawn_async`]), none on the frame's
 //!   thread. A later frame's content update takes the ones done and leaves the rest running for the next
@@ -344,6 +344,8 @@ pub(crate) struct ZoneGrass {
     ring: GrassRing,
     /// The zone's bed: `None` until it's made, `Some(None)` for a zone that grows no grass.
     bed: Option<Option<Arc<GrassBed>>>,
+    /// The zone's generation its bed is made from.
+    zone_version: u32,
     /// The bed on its way from a job, until it's made.
     making: Option<mpsc::Receiver<Option<GrassBed>>>,
     batches: InFlight,
@@ -427,6 +429,19 @@ impl ZoneGrass {
         let marked = self.ring.again(|_| true);
         self.batches.forget(|_| true);
         tracing::debug!(target: PUSH_LOG_TARGET, chunks = marked, "a later terrain makes the grass again");
+    }
+
+    /// A later version of the zone itself landed: its grass is made again from it, as from a later terrain's
+    /// ([`Self::terrain_reloaded`]). On a grid of another size the chunks lie in other cells, so what's placed goes.
+    fn zone_reloaded(&mut self, server: &AssetServer, zone: &Handle<Zone>, cells: &mut FieldCells) {
+        let cell_size = server.get(zone).map(|zone| zone.presentation.cell_size.to_native());
+        match &self.bed {
+            Some(Some(bed)) if cell_size.is_some_and(|size| size != bed.cell_size) => {
+                cells.clear_grass();
+                self.foliage_reloaded();
+            }
+            _ => self.terrain_reloaded(),
+        }
     }
 
     /// A later version of the zone's foliage landed: the grass starts over, from a bed of its rules made at the next
@@ -520,6 +535,11 @@ impl ZoneGrass {
     ) {
         if !kinds_set {
             return;
+        }
+        // A recooked zone may plan other cells, and lay its terrain, water and splines elsewhere.
+        let version = server.generation(zone);
+        if std::mem::replace(&mut self.zone_version, version) != version {
+            self.zone_reloaded(server, zone, cells);
         }
         if self.bed.is_none() && !self.make_bed(server, (zone, foliage, tiles)) {
             return;
@@ -875,7 +895,7 @@ mod tests {
                 grass: [(name: "floor", kind: "clump", on: ["meadow"], per_m2: 2.0)]))"#,
         )
         .expect("reads");
-        let mut zone = ZoneDocument::from_ron(
+        let mut zone_document = ZoneDocument::from_ron(
             r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (
                 grid: (cell_size: 16.0),
                 spawners: [(name: "start", position: (1.0, 0.0, 1.0), spawns: "player")]))"#,
@@ -889,17 +909,25 @@ mod tests {
             let cover = if coord.z == 3 { [0, 0] } else { [255, 0] };
             TileFile::filled(17, Control::default(), [255; 4], 6_554, cover)
         };
-        let field = CookedTerrainField {
-            spacing: 1.0,
-            side: 17,
-            height_min: 0.0,
-            height_max: 100.0,
-            cells: coords.iter().map(|&coord| field_cell(coord, &file(coord))).collect(),
+        let field_of = |height: u16| {
+            let cell = |&coord: &CellCoord| {
+                let mut file = file(coord);
+                file.heights.fill(height);
+                field_cell(coord, &file)
+            };
+            CookedTerrainField {
+                spacing: 1.0,
+                side: 17,
+                height_min: 0.0,
+                height_max: 100.0,
+                cells: coords.iter().map(cell).collect(),
+            }
         };
+        let field = field_of(6_554);
         let tile_id = |coord: CellCoord| ZONE.sub_asset(&format!("{}.{}", coord.x, coord.z));
         let drawn =
             |&coord: &CellCoord| CookedTerrainCell { coord: [coord.x, coord.z], tile: tile_id(coord) };
-        zone.presentation.terrain = Some(CookedZoneTerrain {
+        zone_document.presentation.terrain = Some(CookedZoneTerrain {
             layers: AssetId::from_bytes([0x63; 16]),
             spacing: field.spacing,
             side: field.side,
@@ -907,22 +935,29 @@ mod tests {
             height_max: field.height_max,
             cells: coords.iter().map(drawn).collect(),
         });
-        zone.simulation.terrain = Some(field);
+        zone_document.simulation.terrain = Some(field);
         let encode = |id, kind, bytes: &[u8]| {
             PackAsset::encode(id, kind, Codec::None, bytes, Vec::new(), 1).expect("encoded")
         };
         let cooked = document.cook(FOLIAGE, |_| Vec::new()).expect("cooks");
-        let mut assets = vec![
-            encode(ZONE, AssetKind::Zone, &zone.to_cooked().expect("cooked")),
-            encode(FOLIAGE, AssetKind::Foliage, &cooked.to_cooked().expect("cooked")),
-        ];
-        for &coord in &coords {
-            let tile = TerrainTile::of(coord, file(coord), 1, [0.0, 100.0], None);
-            assets.push(encode(tile_id(coord), AssetKind::TerrainTile, &tile.to_cooked().expect("cooked")));
-        }
+        let pack = |zone: &Zone| {
+            let mut assets = vec![
+                encode(ZONE, AssetKind::Zone, &zone.to_cooked().expect("cooked")),
+                encode(FOLIAGE, AssetKind::Foliage, &cooked.to_cooked().expect("cooked")),
+            ];
+            for &coord in &coords {
+                let tile = TerrainTile::of(coord, file(coord), 1, [0.0, 100.0], None);
+                assets.push(encode(
+                    tile_id(coord),
+                    AssetKind::TerrainTile,
+                    &tile.to_cooked().expect("cooked"),
+                ));
+            }
+            write_pack(assets).expect("a pack")
+        };
         let source = Arc::new(MemoryPackSource::new());
-        source.insert("hills", write_pack(assets).expect("a pack"));
-        let mut server = AssetServer::new(source, AssetBudgets::UNLIMITED);
+        source.insert("hills", pack(&zone_document));
+        let mut server = AssetServer::new(source.clone(), AssetBudgets::UNLIMITED);
         server.mount_now("hills").expect("mounted");
         let zone: Handle<Zone> = server.load(ZONE).expect("there");
         let foliage: Handle<Foliage> = server.load(FOLIAGE).expect("there");
@@ -955,15 +990,15 @@ mod tests {
         };
         let (mut grass, mut cells) = (ZoneGrass::default(), FieldCells::default());
         grass.set_waits(true);
-        let follow = |grass: &mut ZoneGrass, cells: &mut FieldCells| {
+        let follow = |server: &AssetServer, grass: &mut ZoneGrass, cells: &mut FieldCells| {
             let parts = (&zone, Some(&foliage), &tiles[..]);
             let ring = Ring { radius: 20.0, budget: 1_000, density: 100 };
-            grass.follow(&server, parts, true, cells, [32.0, 32.0], [0.0; 3], ring);
+            grass.follow(server, parts, true, cells, [32.0, 32.0], [0.0; 3], ring);
             grass.take_placed(cells);
             assert!(grass.settled(), "every chunk about the eye is in");
             flushed(cells)
         };
-        let first = follow(&mut grass, &mut cells);
+        let first = follow(&server, &mut grass, &mut cells);
         // The corners' chunks are past 20 m of the middle, and the last row's hold nothing.
         let about: Vec<[i32; 2]> = (coords.iter().map(|coord| [coord.x, coord.z]))
             .filter(|[x, z]| !([0, 3].contains(x) && [0, 3].contains(z)) && *z != 3)
@@ -979,7 +1014,24 @@ mod tests {
                 assert!((y - 10.0).abs() < 0.01, "on the ground: {y}");
             }
         }
-        assert!(follow(&mut grass, &mut cells).is_empty(), "nothing moved, so nothing is placed again");
+        assert!(
+            follow(&server, &mut grass, &mut cells).is_empty(),
+            "nothing moved, so nothing is placed again"
+        );
+
+        // A recook of the zone alone lays its field elsewhere, its tiles as they were.
+        zone_document.simulation.terrain = Some(field_of(20_000));
+        source.insert("hills", pack(&zone_document));
+        server.remount("hills").expect("a new cook");
+        while server.generation(&zone) == 0 {
+            server.update();
+            server.wait(std::time::Duration::from_millis(1));
+        }
+        let moved = follow(&server, &mut grass, &mut cells);
+        assert_eq!(moved.keys().copied().collect::<Vec<_>>(), about, "every chunk placed again");
+        let height = 20_000.0 / 65_535.0 * 100.0;
+        let on_it = |at: &[u32; 3]| (f32::from_bits(at[1]) - height).abs() < 0.01;
+        assert!(moved.values().flatten().all(on_it), "on the recooked field");
 
         #[cfg(feature = "dev")]
         {
@@ -996,7 +1048,7 @@ mod tests {
             let mut pushed = PushedGround::default();
             pushed.lay([2, 1], &raised, &shape);
             grass.terrain_pushed(pushed, &[[2, 1]]);
-            let again = follow(&mut grass, &mut cells);
+            let again = follow(&server, &mut grass, &mut cells);
             // Its own chunk and those a sample's normal reaches it from, of the ones held.
             let touched = |[x, z]: &[i32; 2]| (1..=3).contains(x) && (0..=2).contains(z);
             let expected: Vec<[i32; 2]> = about.iter().copied().filter(touched).collect();

@@ -1367,6 +1367,34 @@ fn a_body_overlapping_from_both_sides_still_goes_on() {
 }
 
 #[test]
+fn a_push_out_of_a_character_stops_at_a_wall() {
+    // Two characters on nearly the same spot beside walls 0.2 thick: a push clear of the other is longer
+    // than a wall is thick, and would leave the one pushed in it or beyond it.
+    let options = MoveOptions::default();
+    let across_x = Shape::Box { half_extents: Vec3::new(0.1, 5.0, 5.0) };
+    let across_z = Shape::Box { half_extents: Vec3::new(5.0, 5.0, 0.1) };
+    let wall = collider(1, across_x, Vec3::new(0.62, 0.0, 0.0));
+    let corner = collider(2, across_z, Vec3::new(0.0, 0.0, 0.62));
+    for (what, walls, other) in [
+        ("a wall", vec![wall.clone()], Vec3::new(-0.05, 0.0, 0.0)),
+        ("a wall, aslant", vec![wall.clone()], Vec3::new(-0.05, 0.0, 0.03)),
+        ("a corner", vec![wall, corner], Vec3::new(-0.04, 0.0, -0.04)),
+    ] {
+        let mut world = world(walls);
+        world.add_body(character(1, Vec3::ZERO)).expect("fits");
+        world.add_body(character(2, other)).expect("fits");
+        for tick in 0..4 {
+            let outcome =
+                world.move_and_collide(BodyId(1), Vec3::new(1e-3, 0.0, 1e-3), &options).expect("moves");
+            let at = outcome.position;
+            // The walls' near faces are at 0.52, less the radius: 0.02 of play, with the skin in it.
+            assert!(at.x < 0.021, "{what}, move {tick}: {outcome:?}");
+            assert!(what != "a corner" || at.z < 0.021, "{what}, move {tick}: {outcome:?}");
+        }
+    }
+}
+
+#[test]
 fn bodies_block_by_their_groups() {
     let mut world = world(vec![]);
     world.add_body(character(1, Vec3::ZERO)).expect("fits");

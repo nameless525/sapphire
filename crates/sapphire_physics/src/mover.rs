@@ -1,18 +1,19 @@
 //! Move-and-collide: the kinematic sweep character controllers build on.
 //!
-//! A move pushes the body out of anything it overlaps, then sweeps along the motion, stopping a
-//! [skin](MoveOptions::skin) short of what it hits and sliding along it. Everything a controller
-//! decides from comes back in the [`MoveOutcome`]: each surface's normal and how far along the
-//! motion it was met. What the controller decides (what counts as ground, what a step is, when to
-//! stop sliding) is M2 G1's, built from these and the queries.
+//! A move pushes the body out of anything it overlaps, though never out of another body into a wall,
+//! then sweeps along the motion, stopping a [skin](MoveOptions::skin) short of what it hits and
+//! sliding along it. Everything a controller decides from comes back in the [`MoveOutcome`]: each
+//! surface's normal and how far along the motion it was met. What the controller decides (what counts
+//! as ground, what a step is, when to stop sliding) is M2 G1's, built from these and the queries.
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use parry3d::bounding_volume::Aabb;
 use parry3d::math::Pose as ParryPose;
+use sapphire_colliders::GroupMask;
 
 use crate::narrow::{GRAZE, SweepMode};
-use crate::query::{Penetration, Selector, ShapeHit, shape_hit};
-use crate::shape::{Pose, Shape};
+use crate::query::{Penetration, QueryFilter, Selector, ShapeHit, shape_hit};
+use crate::shape::{Convex, Pose, Shape};
 use crate::stats::Counters;
 use crate::world::{BodyId, HitTarget, PhysicsWorld, WorldError};
 
@@ -23,6 +24,8 @@ pub const MAX_MOVE_HITS: usize = 8;
 const MIN_MOTION: f32 = 1e-5;
 /// How many times a move pushes out of overlaps before going on regardless.
 const MAX_OVERLAP_PUSHES: u32 = 4;
+/// How many walls a push out of another body slides along: a corner's two and the floor.
+const MAX_PUSH_SLIDES: u32 = 3;
 /// An overlap shallower than this doesn't need resolving, in metres: rounding leaves this much.
 const MIN_OVERLAP: f32 = 1e-5;
 
@@ -185,16 +188,29 @@ impl PhysicsWorld {
         };
 
         let convex = body.shape.to_convex();
-        let overlap_at = |position, area: &Aabb| {
+        let walls = Selector::Query(QueryFilter::new(body.groups.filter).excluding_groups(GroupMask::ALL));
+        let overlap_at = |position, area: &Aabb, with| {
             let at = ParryPose::from_parts(position, body.rotation);
-            self.deepest_overlap(&convex, &at, area, selector).filter(|overlap| overlap.depth >= MIN_OVERLAP)
+            self.deepest_overlap(&convex, &at, area, with).filter(|overlap| overlap.depth >= MIN_OVERLAP)
         };
         let mut area = body.aabb;
         let mut pushes = 0;
+        // Once a wall has stopped a push out of a body, only walls push: more of the other would
+        // just press it against the wall again.
+        let mut stopped = false;
         while pushes < MAX_OVERLAP_PUSHES
-            && let Some(Penetration { normal, depth, .. }) = overlap_at(position, &area)
+            && let Some(Penetration { target, normal, depth, .. }) =
+                overlap_at(position, &area, if stopped { walls } else { selector })
         {
-            position += normal * (depth + skin);
+            let push = normal * (depth + skin);
+            let clear = position + push;
+            position = match target {
+                HitTarget::Body(_) if !legacy => {
+                    self.pushed_to(position, push, body.rotation, (&convex, &clearance), mode, walls)
+                }
+                _ => clear,
+            };
+            stopped |= position != clear;
             if !position.is_finite() {
                 return Err(WorldError::InvalidBody(id));
             }
@@ -206,7 +222,8 @@ impl PhysicsWorld {
         outcome.overlap_push = position - start;
         outcome.started_overlapping = pushes > 0;
         // Only a squeezed body looks again, so a move through open space pays nothing for this.
-        outcome.still_overlapping = pushes == MAX_OVERLAP_PUSHES && overlap_at(position, &area).is_some();
+        outcome.still_overlapping =
+            (stopped || pushes == MAX_OVERLAP_PUSHES) && overlap_at(position, &area, selector).is_some();
         if outcome.still_overlapping {
             Counters::add(&self.counters.overlaps_unresolved, 1);
         } else if outcome.started_overlapping {
@@ -297,6 +314,47 @@ impl PhysicsWorld {
         }
         self.bodies[slot].set_pose(Pose::new(position, body.rotation))?;
         Ok(outcome)
+    }
+
+    /// Where a push out of another body leaves a mover of the shape `convex`: at its end, or short of the
+    /// `walls` in its way by the skin in `clearance`, slid along them. A push can be longer than a wall is
+    /// thick, so its end alone doesn't say whether it went through one.
+    fn pushed_to(
+        &self,
+        from: Vec3,
+        push: Vec3,
+        rotation: Quat,
+        (convex, clearance): (&Convex, &Convex),
+        mode: SweepMode,
+        walls: Selector,
+    ) -> Vec3 {
+        let sweep = |shape: &Convex, position, motion: Vec3, mode| {
+            let length = motion.length();
+            let at = ParryPose::from_parts(position, rotation);
+            let bounds = shape.checked_bounds(&at)?;
+            let direction = motion / length;
+            let (_, hit) = self.first_sweep(shape, (&at, &bounds), direction, length, walls, mode)?;
+            Some((direction * hit.distance.min(length), hit.normal))
+        };
+        // Nearly every push is clear of walls, and then it's taken whole.
+        if sweep(convex, from, push, SweepMode::Blocking).is_none() {
+            return from + push;
+        }
+        let mut position = from;
+        let mut remaining = push;
+        let mut last_normal = None;
+        for _ in 0..MAX_PUSH_SLIDES {
+            if remaining.length() < MIN_MOTION {
+                break;
+            }
+            let Some((advance, normal)) = sweep(clearance, position, remaining, mode) else {
+                return position + remaining;
+            };
+            position += advance;
+            remaining = slide(remaining - advance, normal, last_normal);
+            last_normal = Some(normal);
+        }
+        position
     }
 
     /// What a body would hit moving `direction` from where it stands, as [`Self::move_and_collide`]

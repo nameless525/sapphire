@@ -11,6 +11,7 @@ import difflib
 import hashlib
 import os
 import sys
+from functools import lru_cache
 
 from pose import *
 
@@ -476,14 +477,14 @@ def numbers_text(clips, movement=MOVEMENT):
 
 def _read(path):
     try:
-        with open(path, newline='') as f:
+        with open(path, encoding='utf-8', newline='') as f:
             return f.read()
     except FileNotFoundError:
         return None
 
 
-def _code(text):
-    """Characters outside RON comments and literals, retaining their original offsets.
+def _code(text, literals=False):
+    """Characters outside comments, optionally including whole literals, with original offsets.
 
     An incomplete literal/comment is an error: guessing here could discard authored movement,
     even when the caller explicitly permits replacing the generated numbers.
@@ -519,8 +520,11 @@ def _code(text):
                 finish = text.find(closing, end + 1)
                 if finish < 0:
                     raise ValueError('unterminated raw string')
+                if literals:
+                    yield at, text[at:finish + len(closing)]
                 at = finish + len(closing)
             elif text[at] in "\"'":
+                start = at
                 quote = text[at]
                 at += 1
                 while at < len(text) and text[at] != quote:
@@ -528,9 +532,82 @@ def _code(text):
                 if at >= len(text):
                     raise ValueError('unterminated literal')
                 at += 1
+                if literals:
+                    yield start, text[start:at]
             else:
                 yield at, text[at]
                 at += 1
+
+
+def ron_items(text, delimiters='[]'):
+    """Split one RON list or tuple, dropping comments and whitespace outside literals.
+
+    This reads just the fields the offline tools need. The pipeline validates their types.
+    """
+    tokens = [c for _, c in _code(text, literals=True) if not c.isspace()]
+    if len(tokens) < 2 or tokens[0] != delimiters[0] or tokens[-1] != delimiters[1]:
+        raise ValueError(f'expected {delimiters}')
+    items, stack = [], []
+    start = 1
+    for index, token in enumerate(tokens[1:-1], 1):
+        if token in '([{':
+            stack.append(token)
+        elif token in ')]}':
+            if not stack or stack.pop() != {')': '(', ']': '[', '}': '{'}[token]:
+                raise ValueError('unbalanced delimiters')
+        elif token == ',' and not stack:
+            if start == index:
+                raise ValueError('empty item')
+            items.append(''.join(tokens[start:index]))
+            start = index + 1
+    if stack:
+        raise ValueError('unbalanced delimiters')
+    if start < len(tokens) - 1:
+        items.append(''.join(tokens[start:-1]))
+    return items
+
+
+def ron_fields(text):
+    """The immediate fields of a RON struct, with nested values left together."""
+    fields = {}
+    for item in ron_items(text, '()'):
+        name, _, value = item.partition(':')
+        if not name or not value or name in fields:
+            raise ValueError(f'missing or duplicate field: {name}')
+        fields[name] = value
+    return fields
+
+
+def move_set(path):
+    """Read the current move set, indexing moves by their quoted names."""
+    return _parse_moves(path, path.read_text(encoding='utf-8'))
+
+
+@lru_cache(maxsize=2)
+def _parse_moves(path, text):
+    try:
+        data = ron_fields(ron_fields(text)['data'])
+        moves = {}
+        for item in ron_items(data['moves']):
+            row = ron_fields(item)
+            name = row['name']
+            if name in moves:
+                raise ValueError(f'duplicate move {name}')
+            moves[name] = row
+        return ron_fields(data['fighter']), moves
+    except (ValueError, KeyError) as error:
+        raise ValueError(f'{path}: invalid move set ({error})') from error
+
+
+def move_keys(text):
+    """Read a root or weapon path's tick, offset and optional rotation at each key."""
+    for item in ron_items(text):
+        fields = ron_fields(item)
+        position = tuple(map(float, ron_items(fields['offset'], '()')))
+        rotation = tuple(map(float, ron_items(fields.get('rotation', '()'), '()')))
+        if len(position) != 3 or len(rotation) not in (0, 4):
+            raise ValueError(f'invalid motion key: {item}')
+        yield int(fields['at']), position, rotation
 
 
 def _movement_span(text):
@@ -609,7 +686,7 @@ def _movement_of(held):
 
 
 def _digest(text):
-    return hashlib.sha256(_without_movement(text).encode()).hexdigest()
+    return hashlib.sha256(_without_movement(text).replace('\r\n', '\n').encode()).hexdigest()
 
 
 def _last_written(stamp):
@@ -634,7 +711,7 @@ def numbers_note(folder, clips):
         name, numbers, ticks = error.args[0]
         return (f'frames.py has {name} at {numbers} ticks and its clip at {ticks}. If {NUMBERS} does too, the cook '
                 'will refuse it: a move plays its clip tick for tick.')
-    if held == text:
+    if held is not None and held.replace('\r\n', '\n') == text.replace('\r\n', '\n'):
         return None
     return f'{NUMBERS} is not what frames.py would write. --write left it alone; --write-numbers writes it.'
 
@@ -649,13 +726,15 @@ def write_numbers(folder, clips, stamp, force=False):
         text = numbers_text(clips, _movement_of(held))
     except ValueError as error:
         sys.exit(f'{path}: cannot preserve movement: {error}; nothing was written')
+    if held is not None and held.replace('\r\n', '\n') == text.replace('\r\n', '\n'):
+        text = held
     edited = held is not None and held != text and _digest(held) != _last_written(stamp)
     if edited and not force:
         sys.exit(f'{path} has changed since this tool last wrote it, so nothing was written.\n'
                  f'Copy what you want to keep into frames.py, or pass --force to replace the file. Its differences:\n'
                  f'{_changes(held, text)}')
     if held != text:
-        with open(path, 'w', newline='') as f:
+        with open(path, 'w', encoding='utf-8', newline='') as f:
             f.write(text)
     stamp_text = (f'# What tools/motion/moves.py --write-numbers last wrote to {NUMBERS}. A file that no longer '
                   f'matches has been edited since, and it\'s not replaced unless forced.\n{_digest(text)}\n')
@@ -675,7 +754,7 @@ def write_numbers(folder, clips, stamp, force=False):
 def write_changed(path, text):
     """Publish tool-owned text only when its bytes change, preserving no-op mtimes."""
     if _read(path) != text:
-        with open(path, 'w', newline='') as f:
+        with open(path, 'w', encoding='utf-8', newline='') as f:
             f.write(text)
 
 

@@ -1,6 +1,7 @@
 """Regression tests for the authoring solver's joint and contact frames."""
 import unittest
 
+from moves import check_ground
 from pose import (
     Foot, Pose, QI, REST, add, angle_between, cross, forearm_twist, length, norm, qaxis, qrot,
     reach_chain, solve_leg, solve_right_arm, sub, to_euler, turn,
@@ -8,6 +9,16 @@ from pose import (
 
 
 class PoseTests(unittest.TestCase):
+    def test_sole_limits_name_the_failing_attack_side_and_tick(self):
+        row = dict(t=3, Left=[(0, 0, 0)], Right=[(0, 0, 0)])
+        check_ground('light_1', [row])
+        row['Right'].append((0, -.0102, 0))
+        check_ground('skill', [row])
+        with self.assertRaisesRegex(SystemExit, 'light_1 Right sole at tick 3'):
+            check_ground('light_1', [row])
+        with self.assertRaisesRegex(SystemExit, 'skill Right sole at tick 5'):
+            check_ground('skill', [dict(row, t=5)])
+
     def assert_near(self, a, b, epsilon=1e-6):
         self.assertLess(length(sub(a, b)), epsilon, (a, b))
 

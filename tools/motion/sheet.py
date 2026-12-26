@@ -51,9 +51,16 @@ def main(args=None):
     sandbox = binaries[0]
     os.makedirs(OUT, exist_ok=True)
     env = dict(os.environ, SAPPHIRE_CONTENT_DIR=os.path.join(REPO, 'target/content/desktop/'))
-    for spec in args.specs:
-        name, _, ticks = spec.partition(':')
-        path = os.path.join(OUT, name + '.png')
+    requests = [spec.partition(':') for spec in args.specs]
+    names = {name for name, _, _ in requests}
+    counts = {}
+    for name, _, ticks in requests:
+        count = counts.get(name, 0) + 1
+        while count > 1 and f'{name}.{count}' in names:
+            count += 1
+        counts[name] = count
+        stem = name if count == 1 else f'{name}.{count}'
+        path = os.path.join(OUT, stem + '.png')
         command = [sandbox, '--contact-sheet', name, path, '--sheet-views', args.views, '--size', args.size, '--blade', 'on',
                    '--springs', 'off']
         if ticks:

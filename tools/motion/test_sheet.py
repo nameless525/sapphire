@@ -16,6 +16,20 @@ import sheet
 
 
 class Sheet(unittest.TestCase):
+    def test_repeated_tick_selections_keep_their_own_sheet(self):
+        artifact = {'reason': 'compiler-artifact', 'executable': 'sandbox',
+                    'target': {'name': 'sapphire_sandbox', 'kind': ['bin']}}
+        completed = types.SimpleNamespace(stdout=json.dumps(artifact))
+        with tempfile.TemporaryDirectory() as out, patch.object(sheet, 'OUT', out), \
+                patch.object(sheet, 'checked', return_value=completed) as run, \
+                contextlib.redirect_stdout(io.StringIO()):
+            sheet.main(['--no-write', 'light_3:1,2', 'ultimate', 'light_3:7,8'])
+        captures = [call.args[0] for call in run.call_args_list[2:]]
+        self.assertEqual([os.path.basename(cmd[3]) for cmd in captures],
+                         ['light_3.png', 'ultimate.png', 'light_3.2.png'])
+        self.assertEqual([cmd[cmd.index('--sheet-ticks') + 1] for cmd in captures if '--sheet-ticks' in cmd],
+                         ['1,2', '7,8'])
+
     def test_uses_the_cargo_reported_executable_and_keeps_generator_warnings_visible(self):
         artifact = {'reason': 'compiler-artifact', 'executable': '/custom-target/debug/sapphire_sandbox',
                     'target': {'name': 'sapphire_sandbox', 'kind': ['bin']}}

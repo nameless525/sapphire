@@ -8,7 +8,7 @@ is solved by inverse kinematics from targets blended between them, so an arc sta
 
 A figure's module (`lancer.py`, `knell_colossus.py`) lists its clips as keys and calls `main`.
 It writes nothing unless told to with `--write`, and fails when a written file differs from what it
-would write, so a clean checkout is what it makes.
+would write beyond the tolerance for four-decimal rounding and the two signs of a half turn.
 
 Spaces, as `pose.py`'s: +X is the figure's left, +Y up, +Z forward. Feet are in the clip's world
 (where the figure stood at tick 0, facing +Z), so a planted foot stays put while the root travels;
@@ -17,6 +17,7 @@ the weapon and hands are in the model's space, which travels and turns with the 
 import argparse
 import json
 import math
+import re
 import struct
 import uuid
 from pathlib import Path
@@ -135,6 +136,8 @@ def grip_rotation(direction, roll):
     """The rotation taking a slot's rest axes (its weapon along +Z, its top along +Y) to a weapon
     pointing along `direction` with its top toward `roll`."""
     forward = norm(direction)
+    if length(forward) == 0:
+        raise ValueError('a weapon needs a nonzero aim')
     up = norm(reject(roll, forward))
     if length(up) < 1e-6:
         up = norm(reject(X if abs(forward[0]) < .9 else Y, forward))
@@ -215,6 +218,12 @@ def blend(a, b, share):
                 out[field] = value if share < 1 else other
         elif field == 'hold':
             out[field] = value + (other - value) * share
+        elif field == 'aim' and dot(norm(value), norm(other)) <= -1 + 1e-12:
+            # A half turn has no unique plane. Sweep toward the model's left, or up for a lateral aim.
+            start = norm(value)
+            side = norm(reject(X if abs(start[0]) < .9 else Y, start))
+            angle = math.pi * share
+            out[field] = add(mul(start, math.cos(angle)), mul(side, math.sin(angle)))
         elif field in VECTORS:
             out[field] = norm(lerp(value, other, share))
         elif isinstance(value, tuple):
@@ -288,15 +297,22 @@ class Clip:
         self.name, self.description, self.ticks, self.keys, self.step = name, description, ticks, keys, step
 
 
+def authored_ticks(clip):
+    """Keys shared by the clip and weapon path, including every tick of a dense span."""
+    ticks = set()
+    for key in clip.keys:
+        start, span = key['tick'], key.get('dense', 0)
+        if not 0 <= start <= clip.ticks:
+            raise ValueError(f'{clip.name}: key at {start} outside 0..{clip.ticks}')
+        if not isinstance(span, int) or not 0 <= span <= clip.ticks - start:
+            raise ValueError(f'{clip.name}: dense span {span} at tick {start} outside 0..{clip.ticks}')
+        ticks.update(range(start, start + span + 1))
+    return ticks
+
+
 def sample(rig, clip):
     keys = keys_of(rig, clip.keys)
-    if keys[-1]['tick'] > clip.ticks:
-        raise ValueError(f'{clip.name}: a key past its {clip.ticks} ticks')
-    dense = set()
-    for key in clip.keys:
-        if 'dense' in key:
-            dense.update(range(key['tick'], key['tick'] + key['dense'] + 1))
-    ticks = sorted({key['tick'] for key in keys} | dense | set(range(0, keys[-1]['tick'] + 1, clip.step)))
+    ticks = sorted(authored_ticks(clip) | set(range(0, keys[-1]['tick'] + 1, clip.step)))
     samples = []
     for tick in ticks:
         key = at_tick(keys, tick)
@@ -332,6 +348,26 @@ def number(value):
     return f'{value:.4f}'.rstrip('0').rstrip('.') if abs(value) >= .00005 else '0'
 
 
+def angle(value):
+    """Both signs of a half turn describe the same rotation."""
+    text = number(value)
+    return '180' if text == '-180' else text
+
+
+def same_pose(made, held):
+    """Allow libm rounding at four decimals and either sign of an existing half-turn axis."""
+    # The writer uses x/y/z fields only for joint angles. Never wrap translations or tick numbers.
+    half_turn = re.compile(r'(\b[xyz]: )-180(?=[,)])')
+    made = half_turn.sub(r'\g<1>180', made)
+    held = half_turn.sub(r'\g<1>180', held)
+    if made == held:
+        return True
+    numeric = re.compile(r'(-?\d+(?:\.\d+)?)')
+    actual, expected = numeric.split(made), numeric.split(held)
+    return (actual[::2] == expected[::2] and
+            all(abs(float(a) - float(b)) <= 2e-4 for a, b in zip(actual[1::2], expected[1::2])))
+
+
 def ron(tool, clip, samples):
     travels = any(key['root'] != (0.0, 0.0) or key['turn'] != 0.0 for _, key, _, _ in samples)
     lines = [
@@ -351,7 +387,7 @@ def ron(tool, clip, samples):
         lines.append(head + ', pose: {')
         values = []
         for bone, rotation in pose.turns.items():
-            angles = ', '.join(f'{axis}: {number(v)}' for axis, v in zip('xyz', to_euler(rotation)))
+            angles = ', '.join(f'{axis}: {angle(v)}' for axis, v in zip('xyz', to_euler(rotation)))
             values.append(f'{bone}: ({angles}),')
         for i in range(0, len(values), 2):
             lines.append('                ' + ' '.join(values[i:i + 2]))
@@ -380,11 +416,8 @@ def motion(clip, samples, weapon):
     weapon's hit path at each authored key and every tick of a dense span. `weapon` is the path's name
     and how far along the weapon from the slot its middle is; the path's +Y runs along the weapon."""
     name, along = weapon
-    ticks = {key['tick'] for key in clip.keys}
-    for key in clip.keys:
-        if 'dense' in key:
-            ticks.update(range(key['tick'], key['tick'] + key['dense'] + 1))
-    ticks.add(clip.ticks if clip.ticks in {tick for tick, *_ in samples} else max(tick for tick, *_ in samples))
+    ticks = authored_ticks(clip)
+    ticks.add(samples[-1][0])
     root, path, last = [], [], None
     for tick, key, pose, _ in samples:
         if tick not in ticks:
@@ -416,6 +449,9 @@ def main(tool, figure, rig_id, clips, description, weapon=None, folder=None, mod
     parser.add_argument('--motion', action='store_true', help="print each clip's move motion: root and hit path")
     parser.add_argument('-v', '--verbose', action='store_true', help='print each sample')
     args = parser.parse_args()
+    unknown = set(args.clips) - {clip.name for clip in clips}
+    if unknown:
+        parser.error(f"unknown clips: {', '.join(sorted(unknown))}")
     folder = REPO / (folder or f'content/combat/{figure}')
     rig = Rig(REPO / model if model else folder / f'{figure}.glb')
     problems = []
@@ -428,10 +464,12 @@ def main(tool, figure, rig_id, clips, description, weapon=None, folder=None, mod
         problems += check(rig, clip, samples, args.verbose)
         path = folder / f'{clip.name}.keypose.ron'
         for file, contents in ((path, ron(tool, clip, samples)), (path.with_suffix('.ron.meta'), meta(rig_id, figure, clip.name))):
-            if file.exists() and file.read_text() == contents:
-                continue
+            if file.exists():
+                held = file.read_text(encoding='utf-8')
+                if held == contents or (file == path and same_pose(contents, held)):
+                    continue
             if not args.write:
                 parser.exit(1, f'{file.name} differs; run {tool} --write\n')
-            file.write_text(contents)
+            file.write_text(contents, encoding='utf-8')
     for problem in problems:
         print('warning:', problem)

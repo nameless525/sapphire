@@ -1,12 +1,12 @@
 // The Lancer (M3 C2): the ward's second enemy, a quick flanker that darts in with a spear and hops
 // back out while the warriors hold the front. It stands 1.45 m to the crown of its mask, 1.58 m to
 // its hat's peak: below the character's 1.62 m and the warrior's 1.87 m. Slim, in an indigo-black
-// robe split front and back, wide sleeves, a conical rain hat and a 2.1 m spear with a red tassel,
+// robe split front and back, wide sleeves, a conical rain hat and a 2.39 m spear with a red tassel,
 // its glow a cool jade where the warrior's smoulders. Dark against the ward's white plaster.
 //
 // `sapphire_pipeline gen-figures --specs tools/figures --out content` writes `content/combat/lancer/`
 // (`sapphire_pipeline::figure`). Metres, +Y up, facing +Z, its left toward +X, in a T-pose. The
-// spear is skinned to `handslot.r`, whose +Y runs along the shaft toward the tip, 1.33 m out.
+// spear is skinned to `handslot.r`, whose +Y runs along the shaft toward the tip, 1.49 m out.
 (
     type: "sapphire::pipeline::Figure",
     version: 1,

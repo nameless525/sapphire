@@ -29,6 +29,8 @@ def distances(shoulder,upper,elbow,forearm,grip,blade):
     model=(g["offset5"]@_rotation(upper).T+g["weight5"][:,None]*shoulder+
            g["offset6"]@_rotation(forearm).T+g["weight6"][:,None]*elbow)
     local=(model-grip)@_rotation(blade)
+    if not np.isfinite(local).all():
+        raise ValueError("nonfinite cuff position in guard frame")
     x=(local-g["origin"])/g["step"]
     table=g["table"]
     valid=((x>=0)&(x<np.array(table.shape)-1)).all(axis=1)
@@ -56,6 +58,8 @@ def floor_penalty(grip,blade,wrist,hand):
     g=_geometry()
     blade_y=grip[1]+(np.einsum("ij,j->i",g["blade"],_rotation(blade)[1])).min()
     hand_y=wrist[1]+(np.einsum("ij,j->i",g["hand"],_rotation(hand)[1])).min()
+    if not np.isfinite(blade_y) or not np.isfinite(hand_y):
+        raise ValueError("nonfinite blade or hand floor height")
     # Keep a small margin for the native renderer's interpolated pose.
     return float(max(0,.015-blade_y)**2+max(0,.009-hand_y)**2)
 
@@ -75,3 +79,18 @@ def _swipe_track():
 
 def swipe_approach(tick):
     return _swipe_track()[str(tick)]
+
+
+def check_coverage(name, track, first, last):
+    ticks = {str(tick) for tick in range(first, last + 1)}
+    if set(track) != ticks:
+        tick = min(set(track) ^ ticks, key=int)
+        raise ValueError(f"{name} is stale at tick {tick}, expected ticks {first}..{last}. "
+                         "See tools/motion/README.md for the warrior inputs.")
+
+
+def check_approach(name, ticks):
+    if name == "swipe":
+        check_coverage("swipe-cuff-approach.json", _swipe_track(), 40, ticks)
+    elif name == "death":
+        check_coverage("defeat-cuff-approach.json", _defeat_track(), 1, 68)

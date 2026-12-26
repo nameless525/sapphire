@@ -167,12 +167,20 @@ class SapphireFoliage(bpy.types.PropertyGroup):
     )
 
 
+def clear_check(settings, _context):
+    """A report belongs to the tree that was checked."""
+    settings.measured.clear()
+    settings.findings.clear()
+    settings.check_summary = ""
+
+
 class SapphireSettings(bpy.types.PropertyGroup):
     export_path: StringProperty(
         name="File",
         description="The .glb the export writes, inside the content tree with its .meta sidecar",
         subtype="FILE_PATH",
         default="",
+        update=clear_check,
     )
     selected_only: BoolProperty(name="Selected only", description="Export the selected objects alone")
     animations: BoolProperty(
@@ -201,6 +209,7 @@ class SapphireSettings(bpy.types.PropertyGroup):
         ),
         subtype="DIR_PATH",
         default="",
+        update=clear_check,
     )
     material_id: IntProperty(name="ID", description="The material ID to paint", min=0, max=7, default=0)
     ambient_occlusion: FloatProperty(

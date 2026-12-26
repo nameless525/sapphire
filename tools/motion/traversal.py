@@ -27,14 +27,13 @@ swung out; the stage's limb probes correct only how far the face they meet is fr
 import argparse
 import math
 import os
-import re
 import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from frames import write_changed
+from frames import move_keys, move_set, ron_fields, write_changed
 from moves import FIST, IDLE_BODY, IDLE_HIPS, LEFT_OPEN, finish
 from pose import REST, RIG as BONES, Foot, Move, Pose, add, from_basis, length, qaxis, qmul, sub, turn
 from rig import REPO
@@ -104,22 +103,22 @@ MOVES = Path(REPO, 'content/combat/player/player.moves.ron')
 
 
 def profile_number(field):
-    """A number of the heroine's profile in the moves document, by its field: the first at a line's start."""
-    found = re.search(rf'^\s+{field}: ([-\d.]+),', MOVES.read_text(), re.MULTILINE)
-    if found is None:
-        raise ValueError(f'no {field} in {MOVES}')
-    return float(found.group(1))
+    """Read only the fighter's movement profile, ignoring similarly named hitbox fields."""
+    fighter, _ = move_set(MOVES)
+    try:
+        return float(ron_fields(fighter['movement'])[field])
+    except (ValueError, KeyError) as error:
+        raise ValueError(f'{MOVES}: invalid or missing fighter movement {field}') from error
 
 
 def move_root(name):
     """A move's root table in the moves document: (tick, (x, y, z)) for each key, in its order."""
-    text = MOVES.read_text()
-    at = text.index(f'name: "{name}"')
-    table = re.search(r'root: \[(.*?)\]', text[at:], re.DOTALL)
-    if table is None:
-        raise ValueError(f'{name} keys no root in {MOVES}')
-    keys = re.findall(r'\(at: (\d+), offset: \(([-\d.]+), ([-\d.]+), ([-\d.]+)\)\)', table.group(1))
-    return [(int(tick), (float(x), float(y), float(z))) for tick, x, y, z in keys]
+    _, moves = move_set(MOVES)
+    try:
+        motion = ron_fields(moves[f'"{name}"']['motion'])
+        return [(tick, offset) for tick, offset, _ in move_keys(motion['root'])]
+    except (ValueError, KeyError) as error:
+        raise ValueError(f'{MOVES}: invalid or missing root for {name} ({error})') from error
 
 
 # The heroine's profile: her capsule's radius and skin, and how fast she climbs.

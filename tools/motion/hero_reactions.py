@@ -12,7 +12,7 @@ from locomotion import (
     RUN_HANDS, RUN_LANDING_TICK, RUN_SPEED, RUN_TICKS, arm_aim, curve, gait, leg_ceiling, running_shoe, soften_limit,
     trunk_in_model_space,
 )
-from moves import HANDS, IDLE_ARMS, LEFT_FLAT, LEFT_OPEN, finish, idle_feet, sidecar, start
+from moves import HANDS, IDLE_ARMS, LEFT_FLAT, LEFT_OPEN, finish, idle_feet, create_sidecar, sidecar, start
 from pose import (
     EDGE_R, Foot, Move, lerp, norm, polar, qinv, qrot, set_rot, slerp, solve_left_arm, sub, to_euler, turn,
 )
@@ -773,11 +773,11 @@ def main():
         apply_hem_folds(move)
         if args.write:
             path = OUT / f'reaction_{name}.keypose.ron'
-            write_changed(path, move.ron())
             meta = Path(str(path) + '.meta')
-            # A side variant is for whoever plays its row: it takes the row's `also` line.
-            row = OUT / f'reaction_{ROWS[name]}.keypose.ron.meta' if name in ROWS else meta
-            write_changed(meta, sidecar(row, SOURCES[name]))
+            row = ROWS.get(name)
+            inherit = (OUT / f'reaction_{row}.keypose.ron.meta', SOURCES[row]) if row else None
+            create_sidecar(meta, sidecar(meta, SOURCES[name], inherit))
+            write_changed(path, move.ron())
         else:
             move.check()
 

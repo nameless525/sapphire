@@ -472,3 +472,20 @@ fn a_material_that_couldnt_bind_a_new_texture_is_sent_again_as_a_new_generation(
     settle(&mut server, recording(&mut uploads));
     assert_eq!(uploads, [(id(1), 1), (id(MATERIAL), 1)]);
 }
+
+#[test]
+fn a_mount_reads_what_failed_for_want_of_it_once() {
+    // The texture was asked for first, so what depends on it comes to it before its own turn.
+    let material = packed(id(MATERIAL), AssetKind::Material, &material_bytes(Some(id(1))));
+    let (mut server, _) = serve_two(vec![texture(5, 5)], vec![texture(1, 1), material]);
+    let texture: Handle<TextureAsset> = server.load(id(1)).unwrap();
+    let material: Handle<Material> = server.load(id(MATERIAL)).unwrap();
+    server.unmount(B).unwrap();
+    settle(&mut server, |_| Ok(()));
+    assert!(matches!(server.state(&material), LoadState::Failed(_)));
+
+    server.mount_now(B).unwrap();
+    assert_eq!(server.stats().reads_in_flight, 2);
+    settle(&mut server, |_| Ok(()));
+    assert_eq!((server.state(&texture), server.state(&material)), (LoadState::Ready, LoadState::Ready));
+}

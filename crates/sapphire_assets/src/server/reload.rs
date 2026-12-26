@@ -186,7 +186,7 @@ impl AssetServer {
         for key in keys {
             let slot = &mut self.slots[key];
             let (id, kind) = (slot.handle.id(), slot.handle.kind());
-            let was_present = slot.entry.is_some();
+            let (was_present, request) = (slot.entry.is_some(), slot.request);
             slot.mount = mount;
             slot.retry_dependencies.clear();
             let found = parts.position(id);
@@ -196,13 +196,13 @@ impl AssetServer {
                 // The loads below may give out admission before `gone` reaches this one.
                 self.unhold(key);
             }
-            moved.push((key, found_kind, was_present));
+            moved.push((key, found_kind, was_present, request));
         }
         // Drop changed, unused parents before deciding whether to reload
         // their children. The dependency depth bounds the number of passes.
         loop {
             let mut removed = false;
-            for &(key, _, _) in &moved {
+            for &(key, _, _, _) in &moved {
                 if let Some(slot) = self.slots.get(key)
                     && slot.state == SlotState::Ready
                     && !slot.wanted()
@@ -224,7 +224,7 @@ impl AssetServer {
             .map(|(key, _)| key)
             .collect();
         // What a failed asset of the pack held up may be loading again already, under parents still failed.
-        for &(key, _, _) in &moved {
+        for &(key, _, _, _) in &moved {
             if let Some(slot) = self.slots.get(key)
                 && slot.entry.is_some()
                 && matches!(slot.state, SlotState::Failed(_))
@@ -233,20 +233,23 @@ impl AssetServer {
             }
         }
         let mut reloading = 0;
-        for &(key, found_kind, was_present) in &moved {
+        for &(key, found_kind, was_present, request) in &moved {
             // Loading one asset never unloads another, but stay safe against it.
             let Some(slot) = self.slots.get(key) else { continue };
             if slot.entry.is_none() {
                 if was_present {
                     self.gone(key, found_kind);
                 }
+            } else if slot.request != request {
+                // Tried again already, from the new pack, by what depends on it.
+                reloading += 1;
             } else if self.relocate(key, parts) {
                 reloading += 1;
             }
         }
         // New versions waiting on one that was dropped (an edit undone, an asset gone from the
         // pack, a reload that couldn't start) go on with the version it has.
-        for &(key, _, _) in &moved {
+        for &(key, _, _, _) in &moved {
             if self.slots.get(key).is_some_and(|slot| slot.next.is_none()) {
                 for parent in self.parents(key) {
                     self.try_queue_next(parent);

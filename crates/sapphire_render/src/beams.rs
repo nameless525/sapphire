@@ -415,7 +415,7 @@ pub(crate) struct BeamDraw {
     /// Those beams, each at its share of its light, until [`Self::write`].
     beams: Vec<Beam>,
     /// The group its draws last read and the depth view it was made with, made again only when that changes.
-    bound: Mutex<Option<(Option<wgpu::TextureView>, wgpu::BindGroup)>>,
+    bound: Mutex<crate::bind_cache::DepthBindings<()>>,
 }
 
 /// What the pass's one pipeline is built for (see the [module docs](self#how-it-draws)).
@@ -491,7 +491,7 @@ impl BeamDraw {
             offered: 0,
             kept: Vec::with_capacity(KEPT_ROOM),
             beams: Vec::with_capacity(DRAWN_ROOM),
-            bound: Mutex::new(None),
+            bound: Mutex::default(),
         }
     }
 
@@ -505,6 +505,9 @@ impl BeamDraw {
             Beam { light: beam.light * kept.share, ..beam }
         }));
         self.drawn = self.kept.len() as u32;
+        if self.drawn == 0 {
+            self.bound = Mutex::default();
+        }
     }
 
     /// Writes the uniforms of the beams [`Self::prepare`] chose, each with those of the frame's drawn fog `volumes` it
@@ -522,6 +525,7 @@ impl BeamDraw {
 
     /// Has the frame draw nothing.
     pub(crate) fn skip(&mut self) {
+        self.bound = Mutex::default();
         (self.drawn, self.offered) = (0, 0);
     }
 
@@ -602,8 +606,8 @@ impl BeamDraw {
     /// frame before while the depth's view is the same, made again when the transient pool hands out another.
     fn bind(&self, depth: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
         let mut bound = self.bound.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, group)) = bound.as_ref().filter(|(held, _)| held.as_ref() == depth) {
-            return group.clone();
+        if let Some(group) = bound.get(depth, |_| true) {
+            return group;
         }
         let mut entries =
             vec![wgpu::BindGroupEntry { binding: 8, resource: self.uniforms.as_entire_binding() }];
@@ -618,7 +622,7 @@ impl BeamDraw {
             layout: &self.layout,
             entries: &entries,
         });
-        *bound = Some((depth.cloned(), group.clone()));
+        bound.insert((), depth, &group);
         group
     }
 

@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 
+use crate::{look_tiers::passthrough, srgb_to_linear};
 use glam::{Mat4, Vec3};
 use half::f16;
 use sapphire_assets::AssetId;
@@ -33,9 +34,9 @@ use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBloom, CharacterBody, CharacterFace, CharacterInstance,
-    CharacterLighting, ColorGrade, DirectionalLight, FramePacketRing, HalfPrecision, HeadBasis, InstanceId,
+    CharacterLighting, DirectionalLight, FramePacketRing, HalfPrecision, HeadBasis, InstanceId,
     MaterialDrive, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, RenderSettings, RenderStats,
-    Renderer, ScreenReflections, SkyGradient, ToneCurve, ViewData, Vignette,
+    Renderer, ScreenReflections, SkyGradient, ViewData,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -52,31 +53,6 @@ const CARD: &str = "0c7a1c4e-4444-4c7a-8c7a-0000000000a4";
 
 fn id(text: &str) -> AssetId {
     text.parse().expect("a valid asset ID")
-}
-
-/// Post-processing that shows linear values below about 0.98 as they are.
-fn passthrough() -> PostParams {
-    PostParams {
-        exposure: 0.0,
-        bloom: BloomParams { intensity: 0.0, ..BloomParams::default() },
-        tone_curve: ToneCurve {
-            linear_start: 0.001,
-            linear_length: 0.99,
-            black_tightness: 1.0,
-            ..ToneCurve::default()
-        },
-        grade_a: ColorGrade::NEUTRAL,
-        grade_b: ColorGrade::NEUTRAL,
-        grade_blend: 0.0,
-        filter_strength: 1.0,
-        vignette: Vignette { intensity: 0.0, ..Vignette::default() },
-        ..PostParams::default()
-    }
-}
-
-fn srgb_to_linear(value: u8) -> f32 {
-    let c = f32::from(value) / 255.0;
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
 fn assert_near(actual: [f32; 3], expected: [f32; 3], what: &str) {

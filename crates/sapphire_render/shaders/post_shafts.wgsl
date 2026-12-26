@@ -115,5 +115,5 @@ fn fs_bloom_up_shafts(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     let own = textureLoad(texture1, vec2<i32>(in.position.xy), 0).rgb;
     let share = textureSampleLevel(shaft_light, linear_clamp, in.uv, 0.0).r;
     let bloom = mix(own, wide / 12.0, post.bloom.w);
-    return vec4<f32>(min(bloom + share * shafts.light.rgb, vec3<f32>(BLOOM_MAX)), 1.0);
+    return vec4<f32>(min(bloom + share * shafts.light.rgb, vec3<f32>(COLOR_MAX)), 1.0);
 }

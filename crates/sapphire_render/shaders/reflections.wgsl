@@ -49,6 +49,9 @@ const NO_CHARACTER_PROBE: u32 = 0xffffffffu;
 
 // The two probes the cell around `position` names, or `NO_CELL_PROBE` outside the table.
 fn cell_probes(position: vec3<f32>) -> vec2<u32> {
+    if reflection.cells.w == 0u {
+        return vec2<u32>(NO_CELL_PROBE);
+    }
     let dims = vec3<f32>(reflection.cells.xyz);
     let cell = floor((position - reflection.cells_origin.xyz) / reflection.cells_origin.w);
     let inside = all(cell >= vec3<f32>(0.0)) && all(cell < dims);

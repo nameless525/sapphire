@@ -204,8 +204,13 @@ impl CellTable {
         let mut side = CELL_SIDE;
         let dims = loop {
             let dims = (extent / side).ceil().max(Vec3::ONE).as_uvec3();
-            let cells = (dims.x as usize) * (dims.y as usize) * (dims.z as usize);
-            if cells <= MAX_CELLS && dims.max_element() <= max_side {
+            if dims.max_element() <= max_side
+                && dims
+                    .to_array()
+                    .into_iter()
+                    .try_fold(1u32, u32::checked_mul)
+                    .is_some_and(|cells| cells as usize <= MAX_CELLS)
+            {
                 break dims;
             }
             if dims == glam::UVec3::ONE {
@@ -1023,6 +1028,9 @@ mod tests {
         }
         assert_eq!(CellTable::build(&[street], 4096).expect("fits").side, 1.0, "within both at 1 m");
         assert!(CellTable::build(&[street], 0).is_none());
+        let vast = probe(Vec3::ZERO, Vec3::ZERO, Vec3::splat(1e12));
+        let table = CellTable::build(&[vast], 256).expect("coarsens before multiplying");
+        assert!(table.cells.len() <= MAX_CELLS);
         let endless = probe(Vec3::ZERO, Vec3::ZERO, Vec3::new(f32::INFINITY, 3.0, 2.0));
         assert!(CellTable::build(&[endless], 2048).is_none());
     }

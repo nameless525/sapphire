@@ -626,6 +626,15 @@ impl Pipelines {
         built
     }
 
+    /// A tier change combines the new defaults and already used variants from the old tier.
+    fn missing(&self, slots: impl IntoIterator<Item = Slot>) -> Vec<Slot> {
+        let mut seen = [false; Slot::SLOTS];
+        slots
+            .into_iter()
+            .filter(|&slot| !std::mem::replace(&mut seen[slot.index()], true) && !self.built(slot))
+            .collect()
+    }
+
     /// [`Self::build`] of a batch, where `on` says.
     pub(super) fn build_all(
         &mut self,
@@ -634,7 +643,7 @@ impl Pipelines {
         slots: impl IntoIterator<Item = Slot>,
         on: BuildOn,
     ) -> u32 {
-        let missing: Vec<Slot> = slots.into_iter().filter(|&slot| !self.built(slot)).collect();
+        let missing = self.missing(slots);
         let builds = missing.iter().map(|&slot| move || builder.build(modules, slot)).collect();
         for (&slot, pipeline) in missing.iter().zip(on.run(builds)) {
             self.set(slot, pipeline);
@@ -672,6 +681,12 @@ mod tests {
     use sapphire_look::post::{
         ChromaticAberration, Duotone, EffectCoverage, Inversion, RadialBlur, SpeedLines,
     };
+
+    #[test]
+    fn overlapping_post_requests_build_each_missing_slot_once_in_order() {
+        let slots = [Slot::Down, Slot::Flare, Slot::Down, Slot::Up, Slot::Flare];
+        assert_eq!(Pipelines::default().missing(slots), [Slot::Down, Slot::Flare, Slot::Up]);
+    }
 
     fn count(variants: PostVariants, bloom_levels: u32) -> usize {
         Slot::within(variants, bloom_levels).count()

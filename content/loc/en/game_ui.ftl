@@ -237,6 +237,7 @@ photo-distance-middle = Middle
 photo-distance-far = Far
 photo-focus = Focus
 photo-focus-off = Off
+photo-focus-unavailable = Unavailable at this quality
 photo-focus-character = On her
 photo-focus-background = Far away
 photo-look = Look

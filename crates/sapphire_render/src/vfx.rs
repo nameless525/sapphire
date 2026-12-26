@@ -156,6 +156,7 @@
 //! The views replay the main pass's meshes, and effects aren't meshes, so they don't show there.
 
 use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
 pub(crate) mod atlas;
 pub(crate) mod decal;
@@ -494,6 +495,19 @@ impl GpuVfxRibbonPoint {
 /// before it, and there alone a stretch may pinch. Any sharp turn narrows the strip at its apex (to cos(θ/2) of its
 /// width at a turn of θ as seen, the sides being the way's central differences); neither crosses.
 fn pack_ribbon_points(points: &[VfxRibbonPoint], eye: Vec3, packed: &mut Vec<GpuVfxRibbonPoint>) {
+    // Split before computing either tangent. A rejected neighbour is invisible from both sides.
+    for strip in points.split(|point| {
+        if point.faces_camera() {
+            !(point.base.abs().max_element() + point.half_width).is_finite() || !point.base.is_finite()
+        } else {
+            !point.base.is_finite() || !point.tip.is_finite()
+        }
+    }) {
+        pack_strip(strip, eye, packed);
+    }
+}
+
+fn pack_strip(points: &[VfxRibbonPoint], eye: Vec3, packed: &mut Vec<GpuVfxRibbonPoint>) {
     let mut last: Option<(Vec3, Vec3)> = None;
     for (index, point) in points.iter().enumerate() {
         let railed;
@@ -518,6 +532,7 @@ fn pack_ribbon_points(points: &[VfxRibbonPoint], eye: Vec3, packed: &mut Vec<Gpu
         match GpuVfxRibbonPoint::new(point) {
             Some(point) => packed.push(point),
             None => {
+                last = None;
                 if let Some(last) = packed.last_mut() {
                     last.ends = 1;
                 }
@@ -528,6 +543,13 @@ fn pack_ribbon_points(points: &[VfxRibbonPoint], eye: Vec3, packed: &mut Vec<Gpu
     if let Some(last) = packed.last_mut() {
         last.ends = 1;
     }
+}
+
+fn banded_strips(points: &[GpuVfxRibbonPoint]) -> u32 {
+    points
+        .split_inclusive(|point| point.ends != 0)
+        .filter(|strip| strip.iter().any(|point| point.flags & RIBBON_BANDED != 0))
+        .count() as u32
 }
 
 /// Whether `side` lies across a stretch the same way as `last` (the side at its other end), its rails then apart on
@@ -561,9 +583,9 @@ fn way_along(points: &[VfxRibbonPoint], index: usize) -> Vec3 {
         None
     } else {
         // Up to and including its ribbon's last point.
-        let rest = &points[index + 1..];
+        let rest = &points[index + 1..points.len().min(index + 1 + WAY_REACH)];
         let last = rest.iter().position(|after| after.ends).map_or(rest.len(), |end| end + 1);
-        rest[..last].iter().take(WAY_REACH).find(|p| apart(p))
+        rest[..last].iter().find(|p| apart(p))
     };
     after.map_or(here, |after| after.base) - before.map_or(here, |before| before.base)
 }
@@ -972,7 +994,7 @@ impl VfxPipelines {
             + self.meshes.as_ref().map_or(0, MeshPipelines::count)
             + self.decals.as_ref().map_or(0, |_| DecalPipelines::COUNT)
             + self.stamps.as_ref().map_or(0, |_| StampPipeline::COUNT)
-            + u32::from(self.distortion.is_some())
+            + self.distortion.as_ref().map_or(0, |_| DistortionPipeline::COUNT)
             + self.stateless.as_ref().map_or(0, StatelessPipelines::count)
     }
 }
@@ -1106,8 +1128,16 @@ impl SpritePipelines {
     }
 }
 
+/// Shared by the render thread and its warm-up jobs. Either family can be the first or only user.
+#[derive(Debug, Default)]
+struct VfxResources {
+    map: OnceLock<wgpu::TextureView>,
+    meshes: OnceLock<(mesh::Shapes, wgpu::TextureView)>,
+}
+
 /// What makes effects' builder and layouts, on any thread ([`Vfx::build`], [`Vfx::warm`]).
 struct VfxMaker {
+    resources: Arc<VfxResources>,
     device: wgpu::Device,
     frame_layout: wgpu::BindGroupLayout,
     view_layout: wgpu::BindGroupLayout,
@@ -1121,6 +1151,17 @@ struct VfxMaker {
 }
 
 impl VfxMaker {
+    fn map(&self, queue: &wgpu::Queue) -> wgpu::TextureView {
+        self.resources.map.get_or_init(|| upload_map(&self.device, queue)).clone()
+    }
+
+    fn meshes(&self, queue: &wgpu::Queue) -> (mesh::Shapes, wgpu::TextureView) {
+        self.resources
+            .meshes
+            .get_or_init(|| (mesh::Shapes::new(&self.device), mesh::upload_patterns(&self.device, queue)))
+            .clone()
+    }
+
     fn builder(&self) -> (Builder, Layouts) {
         let device = &self.device;
         let layouts = Layouts::new(device);
@@ -1428,12 +1469,13 @@ fn upload_map(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
 
 impl VfxGpu {
     fn new(
-        device: &wgpu::Device,
+        maker: &VfxMaker,
         queue: &wgpu::Queue,
         builder: Builder,
         pipelines: SpritePipelines,
         layouts: Layouts,
     ) -> Self {
+        let device = &maker.device;
         let limit = device.limits().max_storage_buffer_binding_size;
         let storage = |label, item: usize| {
             let capacity = INITIAL_ITEMS * item as u64;
@@ -1456,7 +1498,7 @@ impl VfxGpu {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let map = upload_map(device, queue);
+        let map = maker.map(queue);
         let stand_in = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("vfx depth stand-in"),
@@ -1545,6 +1587,7 @@ fn lookups_group(
 /// The frame's effects' share of the renderer.
 #[derive(Debug)]
 pub(crate) struct Vfx {
+    resources: Arc<VfxResources>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     frame_layout: wgpu::BindGroupLayout,
@@ -1632,6 +1675,7 @@ impl Vfx {
         builds: &PipelineBuilds,
     ) -> Self {
         Self {
+            resources: Arc::default(),
             device: gpu.device().clone(),
             queue: gpu.queue().clone(),
             frame_layout: frame_layout.clone(),
@@ -1680,11 +1724,11 @@ impl Vfx {
     pub(crate) fn build(&mut self, sources: &ShaderSources, parts: VfxParts, on: BuildOn) {
         if parts.sprites {
             if self.gpu.is_none() {
-                let (builder, layouts) = self.maker().builder();
+                let maker = self.maker();
+                let (builder, layouts) = maker.builder();
                 let module = shaders::module(&self.device, Program::Vfx, sources);
                 let pipelines = SpritePipelines::new(module);
-                self.gpu =
-                    Some(Box::new(VfxGpu::new(&self.device, &self.queue, builder, pipelines, layouts)));
+                self.gpu = Some(Box::new(VfxGpu::new(&maker, &self.queue, builder, pipelines, layouts)));
             }
             let gpu = self.gpu.as_mut().expect("made above");
             gpu.pipelines.build_missing(&gpu.builder, parts.sprite_parts().wanted(), on);
@@ -1699,7 +1743,7 @@ impl Vfx {
             self.stamps.build(&self.maker(), &self.queue, sources, on);
         }
         if parts.distortion {
-            self.distortions.build(&self.maker(), &self.queue, sources);
+            self.distortions.build(&self.maker(), &self.queue, sources, on);
         }
         if parts.stateless {
             self.stateless.build(&self.maker(), &self.queue, sources, parts.stateless_sheets, on);
@@ -1817,9 +1861,8 @@ impl Vfx {
         keep(&frame.distortions, &owners.distortions, seen, (&mut kept.distortions, &mut to.distortions));
         keep(&frame.sprite_bends, &owners.sprite_bends, seen, (&mut kept.sprite_bends, &mut to.sprite_bends));
         keep(&frame.stateless, &owners.stateless, seen, (&mut kept.stateless, &mut to.stateless));
-        // The emitters' table whole: an instance names its emitter by its place in it. And the bounds whole, so
+        // Kept instances still index the original emitter table. Keep the bounds whole so
         // the kept owners still name their effect's place in them (M6 N10).
-        kept.stateless_emitters.extend_from_slice(&frame.stateless_emitters);
         kept.effects.extend_from_slice(&frame.effects);
         kept.appended_from = frame.appended_from;
         kept.stats = frame.stats;
@@ -1940,7 +1983,7 @@ impl Vfx {
             let module = shaders::module(&maker.device, Program::Vfx, sources);
             let mut pipelines = SpritePipelines::new(module);
             pipelines.build_missing(&builder, parts.wanted(), on);
-            WarmedSprites::Made(Box::new(VfxGpu::new(&maker.device, &queue, builder, pipelines, layouts)))
+            WarmedSprites::Made(Box::new(VfxGpu::new(&maker, &queue, builder, pipelines, layouts)))
         }))
     }
 
@@ -1985,6 +2028,7 @@ impl Vfx {
 
     fn maker(&self) -> VfxMaker {
         VfxMaker {
+            resources: self.resources.clone(),
             device: self.device.clone(),
             frame_layout: self.frame_layout.clone(),
             view_layout: self.view_layout.clone(),
@@ -2120,6 +2164,11 @@ impl Vfx {
         };
         let bends = self.distortions.resolution().any();
         let atlases = &self.atlases;
+        let referenced = frame
+            .stateless
+            .iter()
+            .filter_map(|instance| frame.stateless_emitters.get(instance.emitter() as usize));
+        let sheets = VfxStateless::frame_atlas(referenced, atlases).is_some();
         let parts_of = |frame: &VfxFrame| VfxParts {
             sprites: !(frame.sprites.is_empty() && frame.ribbon_points.is_empty()),
             meshes: !(frame.meshes.is_empty() && frame.mesh_particles.is_empty()),
@@ -2132,8 +2181,7 @@ impl Vfx {
             mesh_bands: frame.mesh_particles.iter().any(|particle| particle.banded),
             strip_bands: frame.ribbon_points.iter().any(|point| point.banded),
             stateless: !frame.stateless.is_empty(),
-            stateless_sheets: !frame.stateless.is_empty()
-                && VfxStateless::frame_atlas(&frame.stateless_emitters, atlases).is_some(),
+            stateless_sheets: !frame.stateless.is_empty() && sheets,
             lookups: over_grid,
         };
         let (built, parts) = (parts_of(frame), parts_of(drawn));
@@ -2182,7 +2230,7 @@ impl Vfx {
             self.distortions.forget_depth();
         }
         if parts.stateless {
-            let (emitters, instances) = (&drawn.stateless_emitters, &drawn.stateless);
+            let (emitters, instances) = (&frame.stateless_emitters, &drawn.stateless);
             let cap = self.stateless_cap;
             // Where the world's own instances start, after combat's (after M6 Z3's review): combat's take the cap
             // first.
@@ -2278,9 +2326,7 @@ impl Vfx {
         pack_ribbon_points(&points[..split], camera.position, &mut self.points);
         self.points_from = self.points.len();
         pack_ribbon_points(&points[split..], camera.position, &mut self.points);
-        self.stats.banded_strips =
-            self.points.iter().filter(|point| point.ends != 0 && point.flags & RIBBON_BANDED != 0).count()
-                as u32;
+        self.stats.banded_strips = banded_strips(&self.points);
         plan_color_draws(&self.sprites, &self.order, &self.points, camera, &mut self.plan);
         self.screen_share = pixels::screen_share(
             &self.sprites,
@@ -2319,7 +2365,7 @@ impl Vfx {
         post_input: (u32, u32),
         grid: Option<&wgpu::TextureView>,
     ) -> Option<(VfxUpload<'_>, VfxDraw<'_>)> {
-        // The sprites and ribbons draw at the output's size after the resolve, else at the scene's in the main pass,
+        // Sprites, meshes and ribbons draw at output size after the resolve, else at scene size,
         // which is what post reads there.
         let (width, height) = if self.after_resolve { output } else { post_input };
         let to_pixels = |share: f64| (share * f64::from(width) * f64::from(height)).round() as u64;
@@ -2435,7 +2481,8 @@ impl Vfx {
         // Counted only where they draw: a frame whose colour pipeline isn't built yet shades none.
         self.stats.pixels = if sprites.is_some() { pixels } else { 0 };
         self.stats.world_pixels = if sprites.is_some() { world_pixels } else { 0 };
-        let meshes = self.meshes.split_for_record(output, self.emissive, self.after_resolve, self.mask_read);
+        let meshes =
+            self.meshes.split_for_record((width, height), self.emissive, self.after_resolve, self.mask_read);
         let decals = self.decals.split_for_record(self.emissive);
         let stamps = self.stamps.split_for_record();
         let distortion = self.distortions.split_for_record(post_input);
@@ -3154,6 +3201,32 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn a_rejected_point_breaks_tangents_and_lighting_counts_the_whole_strip() {
+        let mut points = ribbon("ooXoo|");
+        for (index, point) in points.iter_mut().enumerate() {
+            if index != 2 {
+                point.half_width = 0.5;
+            }
+        }
+        points[2].base = Vec3::Y;
+        points[2].ends = false;
+        points[0].banded = true;
+        points[3].banded = true;
+        points[4].banded = true;
+        let mut packed = Vec::new();
+        let eye = Vec3::Z * 10.0;
+        pack_ribbon_points(&points, eye, &mut packed);
+        assert_eq!(packed.len(), 5);
+        assert_eq!(banded_strips(&packed), 2);
+        let mut apart = Vec::new();
+        pack_ribbon_points(&points[..2], eye, &mut apart);
+        pack_ribbon_points(&points[3..], eye, &mut apart);
+        for (actual, expected) in packed.iter().zip(&apart) {
+            assert_eq!((actual.base, actual.tip, actual.ends), (expected.base, expected.tip, expected.ends));
+        }
     }
 
     /// M6 N6: a point facing the camera is packed with its rails across the way its own ribbon runs there (from the

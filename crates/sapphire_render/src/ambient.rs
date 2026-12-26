@@ -1828,13 +1828,14 @@ impl Ambient {
                 let origin = grid.origin();
                 let spacing = grid.spacing.to_native();
                 let bricks = grid.bricks();
-                let atlas = atlas_layout(grid.brick_count() as u32);
+                let [x, y, z, layer_depth] = self.grid.as_ref().expect("just installed").relight.atlas;
+                let atlas = [x, y, z];
                 let texels = atlas.map(|bricks| bricks * BRICK_SIDE);
                 uniforms.grid_origin = [origin[0], origin[1], origin[2], spacing];
                 let cells = bricks.map(|bricks| (bricks * BRICK_CELLS) as f32);
                 uniforms.grid_cells = [cells[0], cells[1], cells[2], 0.0];
                 uniforms.grid_bricks = [bricks[0], bricks[1], bricks[2], 1];
-                uniforms.atlas = [atlas[0], atlas[1], atlas[2], texels[2]];
+                uniforms.atlas = [x, y, z, layer_depth];
                 let depth = texels[2] * ATLAS_SUB_VOLUMES;
                 uniforms.atlas_texel[..3]
                     .copy_from_slice(&[texels[0], texels[1], depth].map(|size| (size as f32).recip()));
@@ -1844,7 +1845,7 @@ impl Ambient {
                     bricks: grid.brick_count() as u32,
                     brick_positions: grid.brick_table.len() as u32,
                     keys: grid.key_hours.len() as u32,
-                    grid_bytes: grid_bytes(grid),
+                    grid_bytes: grid_bytes(grid, atlas),
                     ..*stats
                 };
                 tracing::info!(
@@ -2607,17 +2608,17 @@ fn compute_frame_group(
 
 /// The atlas's bricks along each axis for `kept` bricks: rows of up to [`ATLAS_ROW`], up to
 /// [`ATLAS_ROW`] rows a layer.
-fn atlas_layout(kept: u32) -> [u32; 3] {
+fn atlas_layout(kept: u32, max_side: u32) -> [u32; 3] {
+    let row = (max_side / BRICK_SIDE).clamp(1, ATLAS_ROW);
     let kept = kept.max(1);
-    let x = kept.min(ATLAS_ROW);
-    let y = kept.div_ceil(ATLAS_ROW).min(ATLAS_ROW);
-    let z = kept.div_ceil(ATLAS_ROW * ATLAS_ROW);
+    let x = kept.min(row);
+    let y = kept.div_ceil(row).min(row);
+    let z = kept.div_ceil(row * row);
     [x, y, z]
 }
 
 /// The GPU memory a grid takes: its words, the atlas and the brick table.
-fn grid_bytes(grid: &ArchivedProbeGrid) -> u64 {
-    let atlas = atlas_layout(grid.brick_count() as u32);
+fn grid_bytes(grid: &ArchivedProbeGrid, atlas: [u32; 3]) -> u64 {
     let texels = atlas.iter().map(|&bricks| u64::from(bricks * BRICK_SIDE)).product::<u64>();
     let atlas_bytes = texels * u64::from(ATLAS_SUB_VOLUMES) * 8;
     let table_bytes = grid.brick_table.len() as u64 * 4;
@@ -2715,11 +2716,11 @@ impl GpuGrid {
     ) -> Result<Self, RenderError> {
         let kept = grid.brick_count() as u32;
         let limits = device.limits();
-        let atlas = atlas_layout(kept);
-        let texels = kept * BRICK_PROBES;
         let max_side = limits.max_texture_dimension_3d;
-        let fits = atlas[2] * BRICK_SIDE * ATLAS_SUB_VOLUMES <= max_side
-            && atlas[0] * BRICK_SIDE <= max_side
+        let atlas = atlas_layout(kept, max_side);
+        let texels = kept.checked_mul(BRICK_PROBES).ok_or(RenderError::ProbeGridTooLarge { bricks: kept })?;
+        let fits = atlas[2] <= max_side / (BRICK_SIDE * ATLAS_SUB_VOLUMES)
+            && atlas[0].max(atlas[1]) <= max_side / BRICK_SIDE
             && grid.bricks().iter().all(|&bricks| bricks <= max_side)
             && texels.div_ceil(WORKGROUP) <= limits.max_compute_workgroups_per_dimension;
         if !fits {
@@ -3457,11 +3458,13 @@ mod tests {
 
     #[test]
     fn the_atlas_lays_bricks_in_rows_and_layers() {
-        assert_eq!(atlas_layout(0), [1, 1, 1]);
-        assert_eq!(atlas_layout(80), [64, 2, 1]);
-        assert_eq!(atlas_layout(64 * 64 + 1), [64, 64, 2]);
+        assert_eq!(atlas_layout(52, 256), [51, 2, 1]);
+        assert_eq!(atlas_layout(51 * 51 + 1, 256), [51, 51, 2]);
+        assert_eq!(atlas_layout(0, 2048), [1, 1, 1]);
+        assert_eq!(atlas_layout(80, 2048), [64, 2, 1]);
+        assert_eq!(atlas_layout(64 * 64 + 1, 2048), [64, 64, 2]);
         for kept in [1, 63, 64, 65, 4096, 5000] {
-            let [x, y, z] = atlas_layout(kept);
+            let [x, y, z] = atlas_layout(kept, 2048);
             assert!(x * y * z >= kept, "{kept} bricks fit");
         }
     }
@@ -3518,7 +3521,7 @@ mod tests {
             let index = (3 + 2) * 12 + 4;
             assert_eq!(decode(words[bounce + index / 2], index % 2 == 1), -(index as f32));
             assert_eq!(words.len(), bounce + probes * 3 * 6);
-            assert_eq!(grid_bytes(archived), {
+            assert_eq!(grid_bytes(archived, [1, 1, 1]), {
                 let atlas = 5 * 5 * 5 * 5 * 8;
                 (atlas + 2 * 4 + words.len() * 4) as u64
             });

@@ -151,6 +151,13 @@ fn free_pair(packed: f32) -> vec2<f32> {
 // With `AMBIENT_PROBE_CLASSES` on it is `grid_lookup_by_class`, the same function read cheaper; the
 // body below is the lookup as it was before it, which the constant off compiles alone.
 fn grid_lookup(position: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>) -> GridSample {
+    // The grid variant can be warm before the zone's grid arrives.
+    if ambient.grid_bricks.w == 0u {
+        if MEASURE_PROBE_PATHS {
+            probe_lookup_path = 5u;
+        }
+        return GridSample();
+    }
     if AMBIENT_PROBE_CLASSES {
         return grid_lookup_by_class(position, normal, view_dir);
     }
@@ -163,7 +170,7 @@ fn grid_lookup(position: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>) -> G
     let f = clamp(g - cell, vec3<f32>(0.0), vec3<f32>(1.0));
     let cell_index = vec3<u32>(cell);
     let entry = textureLoad(probe_bricks, vec3<i32>(cell_index / BRICK_CELLS), 0).r;
-    let kept = entry != EMPTY_BRICK && ambient.grid_bricks.w != 0u;
+    let kept = entry != EMPTY_BRICK;
     let brick = select(0u, entry, kept);
     let atlas = ambient.atlas;
     let atlas_brick = vec3<u32>(brick % atlas.x, (brick / atlas.x) % atlas.y, brick / (atlas.x * atlas.y));
@@ -241,7 +248,7 @@ fn grid_lookup_by_class(position: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f
     let f = clamp(g - cell, vec3<f32>(0.0), vec3<f32>(1.0));
     let cell_index = vec3<u32>(cell);
     let entry = textureLoad(probe_bricks, vec3<i32>(cell_index / BRICK_CELLS), 0).r;
-    let kept = entry != EMPTY_BRICK && ambient.grid_bricks.w != 0u;
+    let kept = entry != EMPTY_BRICK;
     let brick = select(0u, entry, kept);
     let atlas = ambient.atlas;
     let atlas_brick = vec3<u32>(brick % atlas.x, (brick / atlas.x) % atlas.y, brick / (atlas.x * atlas.y));

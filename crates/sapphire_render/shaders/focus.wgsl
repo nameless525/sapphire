@@ -186,7 +186,7 @@ fn fs_focus_composite(in: FullscreenVaryings) -> @location(0) vec4<f32> {
 fn fs_soft_backdrop(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(in.position.xy);
     let dimensions = vec2<i32>(textureDimensions(texture0));
-    let middle = textureLoad(texture0, pixel, 0);
+    let middle = inset_hdr(textureLoad(texture0, pixel, 0));
     let reach = post.focus_blur.z * f32(dimensions.y);
     var total = vec4<f32>(middle.rgb * middle.a, middle.a);
     for (var ring = 1u; ring <= 3u; ring++) {
@@ -199,7 +199,7 @@ fn fs_soft_backdrop(in: FullscreenVaryings) -> @location(0) vec4<f32> {
         for (var tap = 0u; tap < count; tap++) {
             // Whole texels, so a tap never mixes a character's light into the backdrop's.
             let at = clamp(pixel + vec2<i32>(round(direction * distance)), vec2<i32>(0), dimensions - 1);
-            let taken = textureLoad(texture0, at, 0);
+            let taken = inset_hdr(textureLoad(texture0, at, 0));
             total += vec4<f32>(taken.rgb, 1.0) * taken.a;
             direction = vec2<f32>(
                 direction.x * turn.x - direction.y * turn.y,

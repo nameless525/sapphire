@@ -480,6 +480,8 @@ impl CullView {
 pub(crate) struct SlotCull {
     /// Whether the view it stands in draws it.
     pub verdict: Verdict,
+    /// At least one surface of the current variant made the draw list.
+    listed: bool,
     /// Past the tier's distance (with hysteresis): no view draws it.
     pub far: bool,
     /// Below the least size in the main view (with hysteresis).
@@ -524,6 +526,7 @@ impl SlotCull {
     pub(crate) fn of(verdicts: &[Verdict]) -> Vec<SlotCull> {
         let cull = |&verdict| SlotCull {
             verdict,
+            listed: true,
             far: verdict == Verdict::Distance,
             group: NO_GROUP,
             character: NO_GROUP,
@@ -957,11 +960,12 @@ impl ViewCull {
             let end = start + chunk.len();
             let (mut counts, mut counted_draws, mut seen, mut switches) = ([0u32; 3], 0, 0, [0u32; 2]);
             for cull in chunk.iter_mut() {
-                (cull.verdict, cull.band) = (Verdict::Drawn, 0);
+                (cull.verdict, cull.band, cull.listed) = (Verdict::Drawn, 0, false);
             }
             let within = candidates[first..].iter().take_while(|candidate| (candidate.slot as usize) < end);
             for candidate in within {
                 let cull = &mut chunk[candidate.slot as usize - start];
+                cull.listed = true;
                 // The level the main view drew last frame, which the hysteresis holds: none after a
                 // cut, for a new instance, or for one the main view didn't draw.
                 let held = (!inputs.cut && !cull.fresh && cull.drawn_by & BY_VIEW != 0).then_some(cull.level);
@@ -1101,6 +1105,11 @@ impl ViewCull {
         shadow: impl Fn(u32) -> Option<u8>,
     ) {
         for (slot, cull) in (0..).zip(&mut self.slots) {
+            if !cull.listed {
+                cull.drawn_by = 0;
+                cull.finest = 0;
+                continue;
+            }
             let stand = stands.get(slot as usize).copied().unwrap_or(0);
             let drawn =
                 cull.verdict == Verdict::Drawn && views.get(usize::from(stand)).copied().unwrap_or(false);
@@ -1254,10 +1263,10 @@ fn verdict<M: Fn(&MeshRecord, &Sphere) -> f32>(
     };
     let outside = frustum
         && if reach.hulled { view.hulled.excludes_beside(&sphere) } else { view.frustum.excludes(&sphere) };
-    let verdict = if outside {
-        Verdict::Frustum
-    } else if cull.swapped && stand == 0 {
+    let verdict = if frustum && cull.swapped && stand == 0 {
         Verdict::Swapped
+    } else if outside {
+        Verdict::Frustum
     } else if cull.far && stand == 0 {
         Verdict::Distance
     } else if cull.small {

@@ -325,6 +325,12 @@ impl StatelessInstance {
         }
     }
 
+    /// Whether every transform, motion and timing component sent to the GPU is finite.
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        [self.position, self.rotation, self.wind, self.wrap_center].into_iter().flatten().all(f32::is_finite)
+    }
+
     /// With the wind where it plays, meters a second.
     #[must_use]
     pub fn with_wind(mut self, wind: Vec3) -> Self {

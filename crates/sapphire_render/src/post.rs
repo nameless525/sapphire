@@ -94,7 +94,7 @@
 //! - **The vignette's tint** ([`Vignette::color`], and [`VignetteTint`], a screen effect's over it, M6 W27): the corners multiply toward a color rather
 //!   than black.
 //! - **Sharpening** ([`PostParams::sharpening`], the player's): RCAS (FSR 1's robust
-//!   contrast-adaptive sharpening) on exposed light compressed by its luma, five taps a pixel
+//!   contrast-adaptive sharpening) on exposed light compressed by its brightest channel, five taps a pixel
 //!   at the fused pass's resolution (bilinear from a smaller scene, which makes it a bilinear
 //!   upscale with sharpening; the scene's own where the edge upscaler follows). Off by default:
 //!   spec §5.12's R7 and P2 notes measure where it helps and where it doesn't.
@@ -600,7 +600,8 @@ pub struct PostStats {
     pub settled: bool,
     /// The vignette tinted the corners.
     pub vignette_tint: bool,
-    /// Sharpening ran.
+    /// Sharpening ran on the visible scene read. A reduced-flash reference read alone
+    /// does not count.
     pub sharpening: bool,
     /// The screen effects that drew (M1 P3).
     pub effects: DrawnEffects,
@@ -643,7 +644,7 @@ pub struct PostStats {
     pub cloud_shaft_pipelines: u32,
     /// Post's pipelines built so far, of 16 variants and the inset's, color vision's, depth of
     /// field's (M5 L8), the distorted composites (M5 L6) and the upscaler's (M5 L14) beside them:
-    /// the variants built ahead of the frames
+    /// including exposure adaptation where enabled. Counts variants built ahead of the frames
     /// ([`RenderSettings::post_variants`](crate::RenderSettings::post_variants),
     /// [`Renderer::prewarm_post`](crate::Renderer::prewarm_post)) and those frames built.
     pub pipelines: u32,
@@ -1228,7 +1229,7 @@ impl PostProcess {
         // Light shafts' with them (M5 L13): the frame a key's strength first rises from zero builds nothing.
         let shafting = ShaftPass::ALL.map(Slot::Shafts).into_iter().filter(|_| shafts);
         // The glare's (M6 V15) likewise, where the chain reaches the quarter that makes its arms.
-        let glaring = (glare.on() && bloom_levels > 2).then_some(Slot::Glare);
+        let glaring = glare.draws(bloom_levels).then_some(Slot::Glare);
         let slots = Slot::within(variants, bloom_levels).chain(upscaling).chain(shafting).chain(glaring);
         // Eye adaptation (M6 V4) writes the adapted exposure into these, and the flares' step (M6 V10b) their eased
         // visibility, as storage.
@@ -1526,12 +1527,19 @@ impl PostProcess {
     }
 
     /// What the colour-vision view draws `dichromacy` with, once [`Self::build_color_vision`] built it.
-    pub(crate) fn color_vision_draw(&self, dichromacy: Dichromacy) -> Option<ColorVisionDraw> {
+    pub(crate) fn color_vision_draw(
+        &self,
+        dichromacy: Dichromacy,
+        previous: Option<ColorVisionDraw>,
+    ) -> Option<ColorVisionDraw> {
+        let layout = &self.builder.layouts.one;
+        let cache = previous.filter(|old| &old.layout == layout).map(|old| old.cache).unwrap_or_default();
         Some(ColorVisionDraw {
             device: self.builder.device.clone(),
             pipeline: self.pipelines.get(Slot::ColorVision(dichromacy))?.clone(),
             shared: self.shared.clone(),
-            layout: self.builder.layouts.one.clone(),
+            layout: layout.clone(),
+            cache,
         })
     }
 
@@ -1764,6 +1772,14 @@ impl PostProcess {
             self.bind_groups.prefilter = CachedBindGroup::default();
             self.bind_groups.down = Default::default();
             self.bind_groups.up = Default::default();
+        } else {
+            // Each additional bloom level uses one down and one up group.
+            let pairs = (self.bloom_levels - self.shed_levels - 1) as usize;
+            self.bind_groups.down[pairs..].fill_with(Default::default);
+            self.bind_groups.up[pairs..].fill_with(Default::default);
+            if self.shaft_frame.is_some() {
+                self.bind_groups.up[0] = CachedBindGroup::default();
+            }
         }
         self.stats = PostStats {
             bloom_chain: self.bloom,
@@ -1773,7 +1789,7 @@ impl PostProcess {
             lens_flare: flare_sun.is_some(),
             moon_flare: flare_moon.is_some(),
             vignette_tint: layers.vignette_color[..3] != [0.0; 3],
-            sharpening: self.variant.sharpen && !self.variant.lens_effects,
+            sharpening: self.variant.sharpen && !self.variant.lens_effects && !drawn.glitch,
             effects: drawn,
             focus: self.focus,
             adaptation: self.adaptation.is_some(),
@@ -1963,7 +1979,7 @@ impl PostProcess {
         let metal_fx = self.metal_fx.as_deref();
         let mask = self.pipelines.get(Slot::Shafts(ShaftPass::Mask)).is_some();
         PostStats {
-            pipelines: self.pipelines.count(),
+            pipelines: self.pipelines.count() + u32::from(self.adaptation.is_some()),
             cloud_shaft_pipelines: u32::from(mask && self.builder.clouds),
             first_use_builds: self.first_use_builds,
             upscaler: self.upscaler,
@@ -2291,6 +2307,7 @@ impl PostProcess {
             // Bends (M5 L6): the variant's distorted form, which reads the offsets, and the character mask apart
             // from what its composite reads as the plain one does, so it composites exactly as that.
             Some(offsets) => {
+                *composite = CachedBindGroup::default();
                 let slot = composite_slot.distorted().expect("a composite has a distorted form");
                 add_fullscreen(
                     graph,
@@ -2356,7 +2373,10 @@ impl PostProcess {
                     );
                     soft
                 }
-                None => scene,
+                None => {
+                    *backdrop = CachedBindGroup::default();
+                    scene
+                }
             };
             let none = Input::View(no_bloom);
             add_fullscreen(

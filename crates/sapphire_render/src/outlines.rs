@@ -98,6 +98,13 @@ impl Insets<'_> {
 }
 
 impl OutlineCull {
+    pub(crate) fn no_view(&mut self) {
+        self.visible.clear();
+        self.reach.clear();
+        self.widest = 0.0;
+        self.counts = OutlineCounts::default();
+    }
+
     /// Decides, for `camera`, which of `list`'s hulls draw: those whose instance's bounding
     /// sphere (from `meshes`, the pool's records) comes within its material's cutoff, read from
     /// the anime character block in `params(material slot)`, times `scale`
@@ -454,6 +461,10 @@ mod tests {
             let mut read = looked_up.borrow().clone();
             read.sort_unstable();
             assert_eq!(read, [0, 0, 0, 1, 1, 2, 3]);
+            cull.no_view();
+            assert_eq!(cull.counts(), OutlineCounts::default());
+            assert!(cull.visible().is_empty() && cull.reach().is_empty());
+            assert_eq!(cull.widest(), 0.0);
         }
         // The renderer's scale reaches every cutoff: at 0 nothing draws.
         cull.prepare(&camera, Insets::default(), 0.0, &list, &slots, &meshes, params);

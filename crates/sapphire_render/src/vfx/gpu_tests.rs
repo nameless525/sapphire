@@ -41,9 +41,13 @@ fn dormant_effects_release_depth_bindings_and_active_effects_reuse_them() {
         }],
         ..VfxFrame::default()
     };
+    assert!(vfx.resources.map.get().is_none());
     for no_view in [false, true] {
         vfx.prepare(&active, (&[], true), Some(&camera), (1.0, false), false, &sources, BuildOn::ThisThread);
+        assert!(vfx.resources.meshes.get().is_none());
+        let shared = vfx.maker().map(gpu.queue());
         let state = vfx.gpu.as_mut().expect("active effects built");
+        assert_eq!(state.map, shared);
         let depth = gpu
             .device()
             .create_texture(&wgpu::TextureDescriptor {

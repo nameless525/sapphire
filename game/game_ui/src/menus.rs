@@ -411,7 +411,7 @@ pub struct CharacterModel {
 impl Default for CharacterModel {
     fn default() -> Self {
         Self {
-            name: "character-name-wanderer".to_owned(),
+            name: DEFAULT_PLAYER.to_owned(),
             level: 12,
             hp: 6480,
             max_hp: 6480,
@@ -419,6 +419,17 @@ impl Default for CharacterModel {
             defense: 268,
             crit: 8,
             detail: "character-detail-attack".to_owned(),
+        }
+    }
+}
+
+impl CharacterModel {
+    /// Follows who's on the field, as the HUD does ([`HudModel::follow_names`]): the key of their name, or with
+    /// none, a party of one kind or none, the document's own.
+    pub fn follow_name(&mut self, name: Option<&str>) {
+        let name = name.unwrap_or(DEFAULT_PLAYER);
+        if self.name != name {
+            name.clone_into(&mut self.name);
         }
     }
 }

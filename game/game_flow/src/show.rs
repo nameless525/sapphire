@@ -1327,12 +1327,14 @@ impl GameShow {
             // arena's, whose objective is the document's own: its foe.
             model.has_objective = self.game.is_none();
         }
-        if let Some((hp, max_hp)) = fight.show.player_health() {
-            menus.visit_models(|model: &mut CharacterModel| {
+        let (health, names) = (fight.show.player_health(), fight.show.party_names());
+        menus.visit_models(|model: &mut CharacterModel| {
+            model.follow_name(names.map(|(on_field, _)| on_field));
+            if let Some((hp, max_hp)) = health {
                 model.hp = i32::try_from(hp).unwrap_or(i32::MAX);
                 model.max_hp = i32::try_from(max_hp).unwrap_or(i32::MAX);
-            });
-        }
+            }
+        });
     }
 
     /// The frame's input as of `now`, in `window`: the menus' first, then the zones', since what they read

@@ -28,8 +28,9 @@ def oid(ref, kind="commit"):
     return git("rev-parse", "--verify", "--end-of-options", ref + "^{" + kind + "}").strip().decode()
 
 
-# The last letter before the at sign may be one ASCII lacks.
-EMAIL = re.compile(rb"(?:[A-Za-z0-9_.+%~-]{1,64}|[\x80-\xff])@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}")
+EMAIL = re.compile(rb"[A-Za-z0-9_.+%~-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}")
+# An address whose name ends in a letter ASCII lacks. Searched for apart: its domain may be the next address's name.
+ACCENTED_EMAIL = re.compile(rb"[\x80-\xff]@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}")
 # A slash or an at sign as a URL, a string escape or XML writes it.
 ENCODED_SIGN = re.compile(rb"(?:%|\\+u00|\\+x)(2F|40)|&#0{0,8}(47|64);|&#x0{0,8}(2F|40);", re.I)
 # A slash may be escaped, as JSON allows, or doubled.
@@ -233,9 +234,10 @@ def content_findings(data, path=b"", metadata=False):
         if notice or b"@" not in buf:
             return
         if text or metadata:
-            for match in EMAIL.finditer(buf):
-                if not ordinary_address(buf, match):
-                    add("non-public-email", buf, match)
+            for pattern in (EMAIL, ACCENTED_EMAIL):
+                for match in pattern.finditer(buf):
+                    if not ordinary_address(buf, match):
+                        add("non-public-email", buf, match)
         elif domain:
             # Binary payloads produce random email-shaped sequences; restrict these to
             # common personal-email providers. Text/commit messages check all domains.

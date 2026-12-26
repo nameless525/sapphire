@@ -69,6 +69,8 @@ class ContentTests(unittest.TestCase):
     def test_an_address_may_end_its_name_in_a_letter_ascii_lacks(self):
         self.assertIn("non-public-email", self.rules(("jos\u00e9" + AT + "personal.test").encode()))
         self.assertFalse(self.rules(("jos\u00e9" + AT + "example.com").encode()))
+        # Nor does its own domain hide the address it's the name of.
+        self.assertIn("non-public-email", self.rules(("jos\u00e9" + AT + "example.com" + AT + "personal.test").encode()))
 
     def test_binary_paths_and_personal_email(self):
         self.assertIn("personal-home-path", self.rules(b"\xff\0" + HOME.encode("utf-16-le")))

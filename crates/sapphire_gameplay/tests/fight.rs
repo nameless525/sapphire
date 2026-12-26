@@ -796,6 +796,30 @@ fn a_stronger_outcome_later_in_a_step_takes_over() {
 }
 
 #[test]
+fn only_the_strongest_hit_of_the_step_sets_the_push_in_either_order() {
+    for push in [false, true] {
+        for slam_first in [false, true] {
+            let set = if push { moves() } else { moves_with("knockback: (distance: 2.0, ticks: 16),", "") };
+            let (mut sim, spawn) = world_of(set);
+            let side = ActorSpawn { position: Vec3::new(1.0, 0.0, 1.0), yaw: -FRAC_PI_2, ..spawn };
+            let (slam, poke) = if slam_first {
+                (sim.spawn(spawn).unwrap(), sim.spawn(side).unwrap())
+            } else {
+                let poke = sim.spawn(side).unwrap();
+                (sim.spawn(spawn).unwrap(), poke)
+            };
+            let target = sim.spawn(ActorSpawn { position: Vec3::Z, ..spawn }).unwrap();
+            sim.step(&press_all(&[(slam, Buttons::SWAP), (poke, Buttons::LIGHT)]));
+            idle(&mut sim, 3);
+            assert_eq!(fighter(&sim, target).health(), 50);
+            assert_eq!(playing(&sim, target), Some(name("down")));
+            idle(&mut sim, 40);
+            assert_near(position(&sim, target), if push { Vec3::Z * 3.0 } else { Vec3::Z });
+        }
+    }
+}
+
+#[test]
 fn reactions_go_by_a_hits_weight() {
     for (buttons, reaction) in
         [(Buttons::LIGHT, "flinch"), (Buttons::HEAVY, "stagger"), (Buttons::SWAP, "down")]
@@ -1421,6 +1445,23 @@ fn slow_motion_slows_the_world_for_exactly_its_steps() {
 }
 
 #[test]
+fn zero_speed_cannot_stop_the_countdown_or_discard_another_request() {
+    let (mut sim, ..) = duel();
+    sim.request_slow_motion(0, 3);
+    assert_eq!(slow(&sim).refused(), 1);
+    idle(&mut sim, 12);
+    assert_eq!(world_rate(&sim), 1000);
+    sim.request_slow_motion(500, 4);
+    sim.request_slow_motion(0, 1);
+    idle(&mut sim, 2);
+    assert_eq!(world_rate(&sim), 500);
+    sim.request_slow_motion(0, 0);
+    idle(&mut sim, 2);
+    assert_eq!(world_rate(&sim), 1000);
+    assert_eq!(slow(&sim).refused(), 2);
+}
+
+#[test]
 fn a_new_request_replaces_slow_motion_and_one_for_no_steps_ends_it() {
     let (mut sim, ..) = duel();
     sim.request_slow_motion(200, 10);
@@ -1674,6 +1715,21 @@ fn a_live_edit_gives_a_fighter_its_numbers_and_keeps_what_it_lost() {
     assert!(!fighter(&sim, attacker).is_fighter());
     idle(&mut sim, 1);
     assert_eq!(sim.physics().body_count(), 0);
+    assert!(fighter(&sim, target).is_defeated());
+    sim.replace_move_set(set, moves()).unwrap();
+    assert_eq!(fighter(&sim, attacker).health(), 100);
+    assert_eq!(fighter(&sim, target).health(), 0);
+    assert!(fighter(&sim, target).is_defeated());
+}
+
+#[test]
+fn disabling_poise_refill_cancels_an_existing_deadline() {
+    let (mut sim, attacker, target) = duel();
+    let set = sim.actor(target).unwrap().moves.set.unwrap();
+    land(&mut sim, attacker, Buttons::LIGHT);
+    sim.tune_move_set(set, moves_with("poise_refill: 60,", "poise_refill: 0,")).unwrap();
+    idle(&mut sim, 70);
+    assert_eq!(fighter(&sim, target).poise(), 25);
 }
 
 // The world around a fight.

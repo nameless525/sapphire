@@ -49,8 +49,8 @@
 //!   (`sapphire_camera::CameraFrame::bystanders`). The player's lock-on button holds the line to it,
 //!   through the director's own rig
 //!   ([`ArenaActors::set_lock_on`]). Shakes are the director's own calls too, for E3, made on
-//!   [`ArenaCamera::director`], which [`ArenaActors::director`] hands to `crate::cues`. `OrbitCamera::set_view`
-//!   keeps the view upright, so a shake's roll goes through `OrbitCamera::set_shake` ([`roll_of`]).
+//!   [`ArenaCamera::director`], which [`ArenaActors::director`] hands to `crate::cues`. The full pose,
+//!   including roll, goes to [`OrbitCamera::set_pose`].
 //! - **Moves (G2, O3, in) and hits (G3):** `arena-fight` loads the player's real moves and the
 //!   `arena` scenario the test moves, and both aim warps, so a script's `Buttons` start them; the script
 //!   `arena-walk` (`content/inputs/`) presses only jump. Hits ask the simulation's `PhysicsWorld`, in
@@ -900,12 +900,6 @@ fn blow_from(hit: &HitCue, by: Option<Vec3>, actor: &ActorView) -> Vec2 {
     Vec2::new(own.x, own.z)
 }
 
-/// How far a view is turned about where it looks, from upright, as [`OrbitCamera::set_shake`] takes it:
-/// radians about its backward: [`sapphire_sequencer::shake_roll`], which the editor's pilot shares (M6 T16b).
-fn roll_of(rotation: Quat) -> f32 {
-    sapphire_sequencer::shake_roll(rotation)
-}
-
 /// Whether `view` is someone to fight, for someone of `side`: up, and not of that side.
 fn stands_against(view: &ActorView, side: Faction) -> bool {
     !view.fighter.is_defeated() && view.fighter.faction().is_hostile_to(side)
@@ -1045,9 +1039,14 @@ impl ArenaCamera {
     /// last one.
     fn start_over(&mut self) {
         let pitch = self.director.tuning().explore.pitch;
+        self.director.set_takeover(None);
         self.director.look_from(self.spawn_yaw, pitch);
         self.director.cut();
         self.director.reset_shakes(CAMERA_SEED);
+        self.discard_input();
+    }
+
+    fn discard_input(&mut self) {
         self.dt = 0.0;
         self.look = Vec2::ZERO;
         self.zoom = 0.0;
@@ -1149,6 +1148,8 @@ pub struct ArenaActors {
     ultimate_cost: u32,
     /// Whether the player's lock-on is on.
     locked_on: bool,
+    /// Live bindings resolve Hold or Toggle into a level. Older scripts and replays send pulses.
+    lock_on_level: bool,
     /// The world, retained-storage run and tick last followed. None before observing a fight.
     followed_run: Option<(WorldId, u64, u64)>,
     /// How far the graphs' clocks run ahead of the fighters' own under a timeline's hold, in ticks: what a
@@ -1201,6 +1202,7 @@ impl ArenaActors {
             has_encounters: false,
             ultimate_cost: 0,
             locked_on: false,
+            lock_on_level: false,
             followed_run: None,
             held: 0.0,
             follows: shot == ArenaShot::Follow,
@@ -1383,6 +1385,18 @@ impl ArenaActors {
         }
         if let Some(change) = self.bind_free_warriors(simulation, cast) {
             return Some(change);
+        }
+        // Keep the preview warrior for a wave still to come. A cleared walk has nobody left
+        // to bind it to, so put it with the hidden spares until a later run needs it.
+        if let Some(free) = self.seen.iter().skip(1).position(Option::is_none)
+            && let Some(zone) = simulation.zone()
+            && !zone.encounters().is_empty()
+            && zone
+                .encounters()
+                .iter()
+                .all(|encounter| encounter.phase() == sapphire_gameplay::EncounterPhase::Cleared)
+        {
+            return Some(self.take_off(free + 1));
         }
         self.unseated(simulation, cast).map(|actor| RosterChange::Arrived(actor.id))
     }
@@ -1787,6 +1801,14 @@ impl ArenaActors {
         (self.camera.as_mut().map(|camera| &mut camera.director), &self.seen, &self.kinds)
     }
 
+    /// Selects the meaning of the lock-on action before following a run.
+    pub(crate) fn set_lock_on_level(&mut self, level: bool) {
+        if self.lock_on_level != level {
+            self.lock_on_level = level;
+            self.set_lock_on(false);
+        }
+    }
+
     /// Holds the line from the player to whoever the soft lock has, or lets go: the director's own rig,
     /// which blends in and out over its own half-life.
     pub(crate) fn set_lock_on(&mut self, on: bool) {
@@ -1814,6 +1836,7 @@ impl ArenaActors {
         let stepped = self.followed_run != Some(run);
         self.followed_run = Some(run);
         if started_over {
+            self.set_lock_on(false);
             // A new run's events start a list of their own: nothing from the last run's water is drawn in this one.
             self.swim_events.clear();
         }
@@ -1896,10 +1919,13 @@ impl ArenaActors {
         self.shown = shown;
         self.boss = shown.and_then(|shown| boss_bar(simulation, shown));
         self.party = party_values(simulation);
-        // The press rather than the hold: a button that's held stays locked, and pressing again lets go.
-        let pressed = self.seen[0].is_some_and(|player| player.controls.pressed().contains(Buttons::LOCK_ON));
-        if pressed {
-            self.set_lock_on(!self.locked_on);
+        if stepped {
+            let controls = self.seen[0].map(|player| player.controls);
+            if self.lock_on_level {
+                self.set_lock_on(controls.is_some_and(|c| c.current.buttons.contains(Buttons::LOCK_ON)));
+            } else if controls.is_some_and(|c| c.pressed().contains(Buttons::LOCK_ON)) {
+                self.set_lock_on(!self.locked_on);
+            }
         }
         came_in
     }
@@ -2008,15 +2034,15 @@ impl ArenaActors {
             if Some(place) == framed || !self.seen[place].is_some_and(|view| stands_against(&view, side)) {
                 continue;
             }
-            let mut at = self.fighters[place].root.position(alpha);
+            let at = self.fighters[place].root.position(alpha);
+            let mut subject = warrior_subject(self.fighters[place].sizes, at);
             let mut distance = (at - feet).with_y(0.0).length_squared();
             for (kept, far) in nearest.iter_mut().zip(&mut distances) {
                 if distance < *far {
-                    let subject = warrior_subject(self.fighters[place].sizes, at);
                     let was = kept.replace(subject);
                     std::mem::swap(far, &mut distance);
                     match was {
-                        Some(was) => at = was.position,
+                        Some(was) => subject = was,
                         None => break,
                     }
                 }
@@ -2113,6 +2139,7 @@ impl ArenaActors {
         if let (Some(camera), Some(aspect)) = (&mut self.camera, aspect) {
             // A traversal mode's rig takes the view while it lasts, from the framing rigs.
             let traversing = traversal_rig(mode);
+            camera.director.set_diving(mode == TraversalMode::Diving);
             for rig in TRAVERSAL_RIGS {
                 camera.director.set_rig(rig, traversing == Some(rig));
             }
@@ -2134,8 +2161,12 @@ impl ArenaActors {
             };
             let pose = camera.director.update(&frame, &self.ground.world);
             let mut view = world.resource_mut::<OrbitCamera>();
-            view.set_view(pose.eye, pose.forward(), pose.fov_y);
-            view.set_shake(Vec3::new(0.0, 0.0, roll_of(pose.rotation)), Vec3::ZERO);
+            view.set_pose(pose.eye, pose.rotation, pose.fov_y);
+            view.set_shake(Vec3::ZERO, Vec3::ZERO);
+        } else if let Some(camera) = &mut self.camera {
+            // This frame had no drawable surface. A later frame gets its own elapsed
+            // time and input, even after a long stretch of skipped surface acquisitions.
+            camera.discard_input();
         }
     }
 
@@ -3073,18 +3104,6 @@ mod tests {
         assert_eq!(hurt.player.poise, player.poise() as f32 / player.max_poise() as f32);
     }
 
-    /// A view's roll, read back: nothing for an upright one, and either way for one that's turned.
-    #[test]
-    fn a_shakes_roll_is_read_about_the_views_backward() {
-        let upright = Quat::from_rotation_y(0.7) * Quat::from_rotation_x(-0.3);
-        assert!(roll_of(upright).abs() < 1e-5, "{}", roll_of(upright));
-        for roll in [0.04, -0.04] {
-            // The view's backward is -forward, and +Z is where a pose looks.
-            let turned = upright * Quat::from_rotation_z(-roll);
-            assert!((roll_of(turned) - roll).abs() < 1e-5, "{} against {roll}", roll_of(turned));
-        }
-    }
-
     /// The soft lock's choice is what the camera frames: the first warrior before a fight says, then who
     /// the step chose, and nobody while it's chosen nobody.
     #[test]
@@ -3186,6 +3205,30 @@ mod tests {
         actors.shown = Some(next);
         let values = actors.hud_values().expect("a fight");
         assert_eq!(values.others.bars().len(), 5, "and the fallen has no bar");
+    }
+
+    #[test]
+    fn sorting_nearby_foes_keeps_each_fighters_own_size() {
+        let (mut actors, mut world, mut sim, cast) = fight_of(SKIRMISH_SCENARIO);
+        sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+        follow_all(&mut actors, &mut world, &sim, &cast);
+        let feet = actors.fighters[0].root.position(1.0);
+        let count = actors.fighters.len();
+        for (place, fighter) in actors.fighters.iter_mut().enumerate().skip(1) {
+            let distance = (count - place) as f32;
+            fighter.root = Root::standing(feet + Vec3::Z * distance, 0.0);
+            fighter.sizes.crown = 1.0 + distance;
+            fighter.sizes.framed_radius = distance * 0.1;
+        }
+        for framed in [None, actors.framed()] {
+            let nearest = actors.bystanders(framed, 1.0);
+            assert!(nearest.iter().all(Option::is_some));
+            for subject in nearest.into_iter().flatten() {
+                let distance = subject.position.z - feet.z;
+                assert!((subject.height - (1.0 + distance)).abs() < 1e-5);
+                assert!((subject.radius - distance * 0.1).abs() < 1e-5);
+            }
+        }
     }
 
     /// The nearest foes stand in the shot, those who aren't who it frames: never more than it has room
@@ -3320,8 +3363,26 @@ mod tests {
         assert!(!actors.graph_input(0, 1.0).expect("a fight").cut);
     }
 
-    /// The player's lock-on button turns the director's rig on, on the press, and off on the next; a
-    /// held button stays where it is, and a new fight keeps it.
+    #[test]
+    fn a_frame_without_a_surface_consumes_only_that_frames_camera_input() {
+        let (mut actors, mut world, _, _) = fight();
+        for _ in 0..15 {
+            actors.drive_camera(1.0 / 60.0, Vec2::X * 0.04, 0.1);
+            actors.present(&mut world, 1.0, None);
+        }
+        for _ in 0..2 {
+            actors.drive_camera(1.0 / 120.0, Vec2::Y * 0.02, 0.05);
+        }
+        let camera = actors.camera.as_ref().unwrap();
+        assert_eq!(camera.dt, 1.0 / 60.0);
+        assert_eq!(camera.look, Vec2::Y * 0.04);
+        assert_eq!(camera.zoom, 0.1);
+        actors.present(&mut world, 1.0, Some(1.5));
+        assert_eq!(actors.camera.as_ref().unwrap().dt, 0.0);
+    }
+
+    /// Legacy recordings send pulses. Live bindings resolve both Hold and Toggle to the level
+    /// that should be displayed, so a falling edge turns the rig off.
     #[test]
     fn the_lock_on_button_turns_the_directors_rig() {
         use sapphire_gameplay::{ActorActions, TickActions};
@@ -3330,6 +3391,8 @@ mod tests {
             let mut actions = TickActions::NEUTRAL;
             actions.set(cast[0], ActorActions { buttons, ..ActorActions::NEUTRAL }).expect("room");
             sim.step(&actions);
+            actors.follow(&sim, &cast);
+            // Content can follow the same tick again before the next step.
             actors.follow(&sim, &cast);
         };
         let wanted = |actors: &mut ArenaActors, world: &mut World| {
@@ -3350,6 +3413,22 @@ mod tests {
         step(&mut actors, Buttons::LOCK_ON);
         assert!(!actors.locked_on);
         assert!(wanted(&mut actors, &mut world) < 0.01);
+
+        actors.set_lock_on_level(true);
+        for _ in 0..2 {
+            step(&mut actors, Buttons::LOCK_ON);
+            step(&mut actors, Buttons::LOCK_ON);
+            assert!(wanted(&mut actors, &mut world) > 0.99);
+            step(&mut actors, Buttons::NONE);
+            assert!(wanted(&mut actors, &mut world) < 0.01);
+        }
+        step(&mut actors, Buttons::LOCK_ON);
+        actors.set_lock_on_level(false);
+        assert!(!actors.locked_on, "a live latch must not carry into a pulse recording");
+        step(&mut actors, Buttons::NONE);
+        step(&mut actors, Buttons::LOCK_ON);
+        step(&mut actors, Buttons::NONE);
+        assert!(actors.locked_on);
     }
 
     /// What a canvas is asked to draw, whatever it is.

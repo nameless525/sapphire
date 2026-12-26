@@ -198,7 +198,7 @@ pub struct MoveLibrary {
 struct Mind {
     given: EnemyMind,
     hash: u64,
-    fitted: EnemyMind,
+    fitted: Option<EnemyMind>,
 }
 
 fn revision(number: u32, set: MoveSet) -> Revision {
@@ -241,14 +241,14 @@ impl MoveLibrary {
         let set = self.current(id).ok_or(EnemyError::Damaged(format!("no set {}", id.raw())))?;
         let fitted = given.fitted_to(set)?;
         let hash = xxh3_64(&given.to_cooked()?);
-        self.minds[id.0 as usize] = Some(Mind { given, hash, fitted });
+        self.minds[id.0 as usize] = Some(Mind { given, hash, fitted: Some(fitted) });
         Ok(())
     }
 
     /// The kind of enemy the set is, if it's one, fitted to the set's current revision.
     #[must_use]
     pub fn mind(&self, id: MoveSetId) -> Option<&EnemyMind> {
-        self.minds.get(id.0 as usize)?.as_ref().map(|mind| &mind.fitted)
+        self.minds.get(id.0 as usize)?.as_ref()?.fitted.as_ref()
     }
 
     /// The brain at `place` in the set's kind of enemy, or its first for a place a new mind no longer has.
@@ -302,15 +302,11 @@ impl MoveLibrary {
         let number = revisions.last().map_or(0, |current| current.number + 1);
         revisions.retain(|revision| in_use(revision.number));
         revisions.push(revision(number, set));
-        // The mind fits the new revision by its intents' names. One that no longer fits, as when an edit
-        // takes away an intent it presses, goes: its fighters stand there, as a set with no brain's did.
-        let set = &revisions.last().expect("just pushed").set;
-        let slot = &mut self.minds[id.0 as usize];
-        if let Some(mind) = slot {
-            match mind.given.fitted_to(set) {
-                Ok(fitted) => mind.fitted = fitted,
-                Err(_) => *slot = None,
-            }
+        // Keep the source even when an edit removes an intent. Fighters stand still until a
+        // compatible revision (including undo) lets us fit it again by name.
+        if let Some(mind) = &mut self.minds[id.0 as usize] {
+            let set = &revisions.last().expect("just pushed").set;
+            mind.fitted = mind.given.fitted_to(set).ok();
         }
         Some(number)
     }
@@ -348,12 +344,12 @@ impl MoveLibrary {
     /// A revision of a set that something still reads.
     #[must_use]
     pub fn revision(&self, id: MoveSetId, number: u32) -> Option<&MoveSet> {
+        Some(&self.retained(id, number)?.set)
+    }
+
+    fn retained(&self, id: MoveSetId, number: u32) -> Option<&Revision> {
         // From the newest: almost every move reads the current one.
-        self.revisions(id)
-            .iter()
-            .rev()
-            .find(|revision| revision.number == number)
-            .map(|revision| &revision.set)
+        self.revisions(id).iter().rev().find(|revision| revision.number == number)
     }
 
     /// The move behind a reference.
@@ -364,7 +360,7 @@ impl MoveLibrary {
 
     /// The root's path through the move behind a reference, if it has a long warp window.
     fn root_path(&self, at: MoveRef) -> Option<&RootPath> {
-        let revision = self.revisions(at.set).iter().rev().find(|revision| revision.number == at.revision)?;
+        let revision = self.retained(at.set, at.revision)?;
         revision.root_paths.get(at.index as usize)?.as_ref()
     }
 
@@ -640,6 +636,9 @@ pub struct LiveWindows {
 /// step, and in the checksum, since a later step's hits read it the same tick.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct MoveOutput {
+    /// Only read within this step by hook collection, so not persistent checksum state. A
+    /// forced start can precede at most one start per transition, in serial order.
+    pub(crate) starts: Published<Name, { MAX_TRANSITIONS as usize + 1 }>,
     /// What moves want of the root this step: table motion and warp, in world space.
     pub root_delta: RootDelta,
     /// Where the root was before this step's motion. With [`ActorTransform`], what a hit sweep runs
@@ -720,7 +719,8 @@ impl MoveRead {
         spawned: Option<&ResolvedProfile>,
     ) -> Self {
         let current = runner.running.and_then(|running| {
-            let mv = library.get(running.at)?;
+            let revision = library.retained(running.at.set, running.at.revision)?;
+            let mv = revision.set.move_at(running.at.index)?;
             let elapsed = runner.cursor.since(running.started_at);
             Some(CurrentMove {
                 at: running.at,
@@ -734,15 +734,14 @@ impl MoveRead {
                 frame_yaw: running.frame_yaw,
                 dodged: running.dodged,
                 aim: running.toward.and_then(|toward| {
-                    let profile = library.movement(running.at.set).or(spawned);
-                    let traversal = library.current(running.at.set)?.traversal()?;
+                    // The warp and its hand targets were chosen together at the start.
                     TraversalAim::of(
-                        traversal,
-                        library.current(running.at.set)?,
+                        revision.set.traversal()?,
+                        &revision.set,
                         mv.name(),
                         toward,
                         running.frame_yaw,
-                        profile,
+                        revision.movement.as_ref().or(spawned),
                     )
                 }),
             })
@@ -863,12 +862,64 @@ pub(crate) fn settle_cancels(
             dodge_widen: widths.widths_for(*assist, brains.get(entity).ok()).dodge,
         };
         let frozen = clock.0.last_delta() == SimDuration::ZERO;
-        settle(stage, set, &mut runner, &mut ring, &mut fighter, clock.0.now(), frozen);
+        // Holds are sampled even on steps with no buffered presses. Preserve that reading for
+        // replay, but expose neither holds nor presses to ordinary starts in the water.
+        let mut empty;
+        let intents = if swimming {
+            empty = IntentRing::default();
+            &mut empty
+        } else {
+            &mut *ring
+        };
+        settle(stage, set, &mut runner, intents, &mut fighter, clock.0.now(), frozen);
         if runner.counter.is_some_and(|counter| counter.closes <= clock.0.now()) {
             runner.counter = None;
         }
         stats.intents_expired += ring.expire(clock.0.now());
     }
+}
+
+/// A brain only commits to a press that will win the same neutral window as settlement,
+/// including the energy cost and any competing buffered presses, holds or counter.
+pub(crate) fn would_start(
+    runner: &MoveRunner,
+    library: &MoveLibrary,
+    ring: &IntentRing,
+    clock: &EntityClock,
+    energy: u32,
+    intent: &sapphire_moves::IntentDef,
+) -> bool {
+    let Some(set) = runner.set else { return false };
+    let (Some(current), Some(revision)) = (library.current(set), library.current_revision(set)) else {
+        return false;
+    };
+    let mut candidate = *ring;
+    candidate.press(intent, &clock.0);
+    neutral_fire(runner, library, current, revision, &candidate, energy, clock.0.now())
+        .is_some_and(|fire| fire.slot == Some(candidate.len() - 1))
+}
+
+fn neutral_fire(
+    runner: &MoveRunner,
+    library: &MoveLibrary,
+    current: &MoveSet,
+    current_revision: u32,
+    ring: &IntentRing,
+    energy: u32,
+    now: SimTime,
+) -> Option<Fire> {
+    let window = OpenWindow {
+        // Open since the last move ended, which is as far back as `reached` can go.
+        opens: runner.cursor.as_subticks(),
+        closes: u64::MAX,
+        reached: runner.cursor.as_subticks(),
+        unread: runner.cursor.as_subticks().saturating_add(1),
+        limit: now.as_subticks(),
+    };
+    let mut best = None;
+    scan_counter(runner, library, current, current_revision, &window, ring, energy, &mut best);
+    window.scan(current.neutral(), true, current, ring, energy, &mut best);
+    best
 }
 
 /// See [`settle_cancels`] and the [module docs](self). A press or hold for a move that costs more energy
@@ -908,19 +959,11 @@ fn settle(
     for _ in 0..MAX_TRANSITIONS {
         match runner.running {
             None => {
-                let window = OpenWindow {
-                    // Open since the last move ended, which is as far back as `reached` can go.
-                    opens: runner.cursor.as_subticks(),
-                    closes: u64::MAX,
-                    reached: runner.cursor.as_subticks(),
-                    unread: runner.cursor.as_subticks().saturating_add(1),
-                    limit: now.as_subticks(),
+                let Some(fire) =
+                    neutral_fire(runner, library, current, current_revision, ring, fighter.energy(), now)
+                else {
+                    return;
                 };
-                let mut best = None;
-                let energy = fighter.energy();
-                scan_counter(runner, library, current, current_revision, &window, ring, energy, &mut best);
-                window.scan(current.neutral(), true, current, ring, energy, &mut best);
-                let Some(fire) = best else { return };
                 spend(fighter, current, fire.target);
                 take(&mut stage, runner, ring, fire, reference(fire.target));
             }
@@ -1138,6 +1181,8 @@ fn end_running(stage: &mut Stage<'_>, runner: &mut MoveRunner, at: SimTime) {
 
 /// Begins a move at `at` on the actor's clock, in the frame the root has reached by then.
 fn start_move(stage: &mut Stage<'_>, runner: &mut MoveRunner, target: MoveRef, at: SimTime) {
+    let name = stage.library.get(target).expect("starting a resolved move").name();
+    assert!(stage.output.starts.push(name), "one forced start plus one per transition");
     runner.started = runner.started.wrapping_add(1);
     runner.cursor = at;
     runner.counter = None;

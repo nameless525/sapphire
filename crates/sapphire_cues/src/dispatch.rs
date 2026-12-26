@@ -375,7 +375,7 @@ impl CueDispatcher {
         self.flashes = FlashRate::default();
         self.last_tint = None;
         self.owners.clear();
-        self.sounds.clear();
+        self.clear_requests();
         self.mixer.release();
     }
 
@@ -748,12 +748,14 @@ impl CueDispatcher {
     /// and tells `rumble` what changed. `()` is no rumble.
     pub fn end_frame(&mut self, dt: f32, rumble: &mut dyn RumbleSink) {
         self.seconds += f64::from(dt.max(0.0));
-        self.sounds.clear();
-        self.lines.clear();
-        self.said.clear();
+        self.clear_requests();
+        self.mixer.update(dt, rumble);
+    }
+
+    fn clear_requests(&mut self) {
+        self.forget_sounds();
         self.cutins.clear();
         self.contacts.clear();
-        self.mixer.update(dt, rumble);
     }
 
     /// Stops any rumble at once: the app lost focus or the foreground.
@@ -1501,6 +1503,40 @@ mod tests {
         assert_eq!(dispatcher.said().len(), dispatcher.lines().len());
         dispatcher.end_frame(TICK, &mut ());
         assert_eq!(dispatcher.said().len(), 0);
+    }
+
+    #[test]
+    fn restarting_discards_every_unconsumed_request_and_accepts_the_new_runs_first_step() {
+        let mut dispatcher = dispatcher(vec![CueRow {
+            line: Some("swap-in".to_owned()),
+            cutin: Some("ultimate".to_owned()),
+            ..with_sound("swing")
+        }]);
+        let mut sinks = Sinks::new();
+        let contact = Contact {
+            event: Name::new("foot"),
+            actor: Some(ATTACKER),
+            foot: None,
+            at: Vec3::ZERO,
+            yaw: 0.0,
+            normal: Vec3::Y,
+            ground: None,
+        };
+        for _ in 0..2 {
+            sinks.read(&mut dispatcher, 1, &[event("swing", None)]);
+            dispatcher.fire_contact(contact, &mut sinks.vfx);
+            assert_eq!(dispatcher.sounds().len(), 1);
+            assert_eq!(dispatcher.lines().len(), 1);
+            assert_eq!(dispatcher.said().len(), 1);
+            assert_eq!(dispatcher.cutins().len(), 1);
+            assert_eq!(dispatcher.contacts().len(), 1);
+            dispatcher.start_over();
+            assert!(dispatcher.sounds().is_empty());
+            assert!(dispatcher.lines().is_empty());
+            assert_eq!(dispatcher.said().len(), 0);
+            assert!(dispatcher.cutins().is_empty());
+            assert!(dispatcher.contacts().is_empty());
+        }
     }
 
     /// A fight starting over takes back what it hadn't started, and goes on from there.

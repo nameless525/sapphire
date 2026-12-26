@@ -260,3 +260,15 @@ fn a_reload_keeps_the_bound() {
     assert!(error.to_string().contains("collision.radius"), "{error}");
     assert_eq!(camera.tuning().collision.radius, shipped.collision.radius, "the old tuning stays");
 }
+
+#[test]
+fn a_crowded_fight_into_traversal_keeps_the_bound() {
+    let world = open_ground();
+    for rate in RATES {
+        let mut motion = Motion::default();
+        common::crowded_traversal(&mut combat_director(), &world, rate, |_, pose| {
+            motion.add(&pose, 1.0 / rate as f32);
+        });
+        assert_within(SWING, &format!("traversal at {rate} Hz"), &motion);
+    }
+}

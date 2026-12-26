@@ -88,6 +88,34 @@ fn ik_on(pose: &sapphire_anim::CharacterPose, ground: &Arc<PhysicsWorld>) -> IkD
     )
 }
 
+#[test]
+fn replacing_the_ground_reaches_a_hidden_spare_and_the_next_warrior_before_either_poses() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut staged, _, _) = fighting(&table);
+    let Staged { scene, show } = &mut staged;
+    let old = flat_terrain_ground().share();
+    let mut destination = flat_terrain_ground();
+    destination.edit_terrain(&[raised([20, 20], 3, None)]).expect("raised");
+    let ground = destination.share();
+    let stock = &mut show.stocks[0];
+    let driver = stock.driver.take().expect("stock");
+    let ik = ik_on(driver.player.pose(), &old);
+    stock.driver = Some(driver.with_ik(ik));
+    let spare = stand_warrior(scene.world_mut(), stock, 0);
+    undraw(scene.world_mut(), spare);
+    show.spares.push(spare);
+
+    show.replace_ik_ground(scene, &old, &ground);
+    let arrival = stand_warrior(scene.world_mut(), &show.stocks[0], 0);
+    for body in [spare.body, arrival.body] {
+        let ik = scene.world().get::<GraphDriver>(body).and_then(GraphDriver::ik).expect("IK");
+        assert!((floor(ik.ground(), 328.5, 324.5).expect("ground") - metres(3)).abs() < 1e-3);
+    }
+    assert_eq!(Arc::strong_count(&old), 1);
+}
+
 /// A fight's arena on terrain, its warriors' falls stocked on its world, takes a push by a copy and hands the copy to
 /// every holder of the old world: the falls (a ragdoll gathers its ground from it), the scene's IK (the stage's
 /// record and the posed enemy's graph driver's), the stocked warrior's driver's IK, and the camera director and

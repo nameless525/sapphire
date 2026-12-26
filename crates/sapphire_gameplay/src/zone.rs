@@ -21,8 +21,8 @@
 //! **What pins it:** every row's digest goes in [`Simulation::tables_hash`](crate::Simulation::tables_hash),
 //! so a replay refuses to start on zones that aren't the ones it recorded, and from the first entry the
 //! current zone's goes in [`Simulation::checksum`](crate::Simulation::checksum), so the first tick a run
-//! differs at says so if it's in another. A simulation with an empty shelf hashes what it always did, so no
-//! recorded replay moved for any of this.
+//! differs at says so if it's in another. A parked row contributes its progress, if any. A shelf
+//! with no parked progress therefore keeps its original checksum layout.
 //!
 //! Nothing here runs in a step, so the shelf and a swap may allocate, but for [`TerrainHeights::height_at`],
 //! which a navmesh's ground polygons read in the step (M6 W12c) and which allocates nothing: a binary search
@@ -406,6 +406,17 @@ fn lift(world: &mut World, actor: ActorId, entity: Entity, ground: f32) {
     let Some(mut placed) = world.get_mut::<ActorTransform>(entity) else { return };
     placed.position.y = ground;
     let transform = *placed;
+    let resolved = resolved_profile(world, entity);
+    // A live edit can move a diver all the way out of a pool before the next move decision.
+    let still_swimming = world
+        .get::<CharacterController>(entity)
+        .is_some_and(|controller| crate::controller::in_water(controller.state.traversal))
+        && resolved.as_ref().is_some_and(|profile| {
+            let Some(zone) = world.get_resource::<SimZone>() else { return false };
+            let physics = world.resource::<CharacterWorld>().physics();
+            crate::controller::water_at(zone.water(), physics, &std::cell::Cell::new(0), transform.position)
+                .is_some_and(|water| crate::controller::stays_in_water(&water, ground, profile))
+        });
     if let Some(mut controller) = world.get_mut::<CharacterController>(entity) {
         controller.state.velocity.y = 0.0;
         controller.state.mode = GroundMode::Grounded;
@@ -413,9 +424,13 @@ fn lift(world: &mut World, actor: ActorId, entity: Entity, ground: f32) {
         // Stood on the ground, a glide ends, as a landing ends it; a climb keeps its hold.
         if controller.state.traversal == TraversalMode::Gliding {
             drop_glide(&mut controller.state);
+        } else if still_swimming {
+            controller.state.mode = GroundMode::Airborne;
+        } else if crate::controller::in_water(controller.state.traversal) {
+            controller.state.traversal = TraversalMode::None;
         }
     }
-    if let Some(resolved) = resolved_profile(world, entity) {
+    if let Some(resolved) = resolved {
         let body = resolved.body(actor_body(actor), transform.position, transform.yaw);
         let _ = world.resource_mut::<CharacterWorld>().physics_mut().set_body_pose(body.id, body.pose);
     }
@@ -784,10 +799,19 @@ impl ZoneShelf {
         }
     }
 
-    /// For the state checksum: which zone it's in, once it's in one.
+    /// The active zone's identity and any progress that will return on a later entry. The active
+    /// zone's state is written separately, while its row holds no [`SimZone`].
     pub(crate) fn write_state(&self, hasher: &mut StateHasher) {
         if let Some(zone) = self.current.and_then(|current| self.row(current)) {
             hasher.u64(zone.digest);
+        }
+        for (index, row) in self.rows.iter().enumerate() {
+            let Some(parked) = row.as_ref().and_then(ZoneGround::zone) else { continue };
+            if parked.has_parked_progress() {
+                hasher.bytes(b"parked");
+                hasher.u32(index as u32);
+                parked.write_state(hasher);
+            }
         }
     }
 }
@@ -822,6 +846,11 @@ pub(crate) fn swap_in(world: &mut World, entry: ZoneEntry) {
     world.resource_scope(|world, mut shelf: Mut<'_, ZoneShelf>| {
         let shelf = &mut *shelf;
         let (to, from) = (usize::from(entry.zone.0), shelf.current.map(|id| usize::from(id.0)));
+        // Entry despawned the non-travellers even if we're standing on the same row. Abandon their
+        // fights before the director mistakes their absence for a victory.
+        if let Some(mut zone) = world.get_resource_mut::<SimZone>() {
+            zone.left();
+        }
         if from == Some(to) {
             return;
         }
@@ -831,12 +860,7 @@ pub(crate) fn swap_in(world: &mut World, entry: ZoneEntry) {
         if let Some(navigation) = incoming.navigation.take() {
             world.insert_resource(navigation);
         }
-        // What the zone left had done goes back to its row with it, less the fights the entry's despawns
-        // ended (`SimZone::left`); a zone the simulation started in, which no row holds, is done with.
-        let left = world.remove_resource::<SimZone>().map(|mut zone| {
-            zone.left();
-            zone
-        });
+        let left = world.remove_resource::<SimZone>();
         if let Some(zone) = incoming.zone.take() {
             world.insert_resource(zone);
         }
@@ -881,6 +905,7 @@ pub(crate) fn place(world: &mut World, actor: ActorId, position: Vec3, yaw: f32,
     let position = on_edited_ground(world.resource::<CharacterWorld>(), position);
     let on_field = !world.resource::<Party>().is_off_field(actor);
     world.resource_mut::<HitQuery>().forget_actor(actor);
+    crate::body::cut(world, actor);
     let mut entry = world.entity_mut(entity);
     if let Some(mut controls) = entry.get_mut::<Controls>() {
         *controls = Controls::default();
@@ -1140,6 +1165,42 @@ mod terrain_tests {
         assert!((cooked - low - 3.0).abs() < 0.01, "{cooked} to {low}");
         let spawned = sim.spawn(spawn(Vec3::new(24.0, cooked, 8.0))).expect("spawns");
         assert_eq!(feet(&sim, spawned).y, low, "on the dug ground, not in the air over it");
+    }
+
+    #[test]
+    fn a_lift_only_keeps_a_diver_in_deep_water() {
+        use crate::ActorSpawn;
+        use sapphire_zone::{ZoneDocument, ZoneGeometry};
+        for (level, expected) in [(10.0, TraversalMode::None), (16.0, TraversalMode::Diving)] {
+            let (mut sim, profile, raised) = flat_terrain_run(3.0);
+            let zone = format!(
+                r#"(type:"sapphire::zone::ZoneDocument",version:2,data:(
+                grid:(cell_size:32.0),water:[(name:"pool",
+                shape:Lake(outline:[(0.0,0.0),(40.0,0.0),(40.0,16.0),(0.0,16.0)],height:{level:?}))]))"#
+            );
+            let geometry =
+                ZoneGeometry { reflections: Some(AssetId::from_bytes([7; 16])), ..Default::default() };
+            let bytes = ZoneDocument::from_ron(&zone).unwrap().cook(geometry).unwrap().to_cooked().unwrap();
+            sim.set_zone(Zone::read(&bytes).unwrap(), ZoneCast { moves: &[], controller: None }, |_| None)
+                .unwrap();
+            let diver = sim
+                .spawn(ActorSpawn {
+                    position: Vec3::new(24.0, 9.0, 8.0),
+                    controller: Some(profile),
+                    ..ActorSpawn::default()
+                })
+                .unwrap();
+            let entity = sim.world().resource::<ActorTable>().entity(diver).unwrap();
+            let world = sim.ecs_mut().world_mut();
+            let mut controller = world.get_mut::<CharacterController>(entity).unwrap();
+            controller.state.traversal = TraversalMode::Diving;
+            controller.state.mode = GroundMode::Airborne;
+            sim.edit_terrain(&[raised]).unwrap();
+            let state = sim.actor(diver).unwrap().controller.state;
+            assert!((feet(&sim, diver).y - 11.0).abs() < 0.01);
+            assert_eq!(state.traversal, expected);
+            assert_eq!(state.mode == GroundMode::Grounded, expected == TraversalMode::None);
+        }
     }
 
     /// M6 W14d (a fix after its third review): a glider the raise swallowed is lifted onto it with its glide ended, as

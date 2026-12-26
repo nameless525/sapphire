@@ -295,7 +295,10 @@ impl Player {
         Ok((scenario, sim, cast))
     }
 
-    fn started(sim: Simulation, cast: Vec<ActorId>, replay: Replay) -> Self {
+    fn started(mut sim: Simulation, cast: Vec<ActorId>, replay: Replay) -> Self {
+        if !replay.exact_timing() {
+            sim.insert_resource(crate::simulation::LegacyTiming);
+        }
         let mut player = Self {
             tracked: Tracked::new(sim, replay.ticks()),
             replay,
@@ -1038,11 +1041,20 @@ mod tests {
 
     #[test]
     fn legacy_replay_keeps_the_exact_unconfigured_path() {
-        let (replay, recorded) = record(30, sweep());
+        let (current, recorded) = record(30, sweep());
+        assert!(current.exact_timing());
+        let mut recorder =
+            Recorder::new(current.scenario(), current.config(), current.tables_hash()).unwrap();
+        for actions in current.actions() {
+            recorder.push(&actions).unwrap();
+        }
+        let replay = recorder.finish();
+        assert!(!replay.exact_timing());
         let mut player = Player::new_with_setup(replay, &SCENARIOS, |_, _, _| {
             panic!("legacy replay tried to load the optional profiles");
         })
         .unwrap();
+        assert!(player.simulation().world().contains_resource::<crate::simulation::LegacyTiming>());
         player.run_to_end();
         assert_eq!(player.finish().trail, recorded.trail);
     }
@@ -1317,7 +1329,10 @@ mod tests {
                     recording.step(&mut source).unwrap();
                 }
                 let (replay, recorded) = recording.finish();
+                let replay = Replay::decode(&replay.encode()).unwrap();
+                assert!(replay.exact_timing());
                 let mut player = Player::new(replay, &crate::replay::scenario::WITH_ZONES).unwrap();
+                assert!(!player.simulation().world().contains_resource::<crate::simulation::LegacyTiming>());
                 player.run_to_end();
                 assert_eq!(player.finish().trail, recorded.trail, "{} {}", scenario.name, script.name);
             }

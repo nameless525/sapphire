@@ -14,7 +14,7 @@
 //!
 //! ```text
 //! cargo xtask content
-//! SAPPHIRE_FRAMING_REPLAYS=<dir> cargo test -p sapphire_stage --lib framing_report -- --ignored --nocapture
+//! SAPPHIRE_FRAMING_REPLAYS=<dir> cargo test -p game_combat --lib framing_report -- --ignored --nocapture
 //! ```
 //!
 //! With that variable set, each scripted fight is also written there as a replay, so a moment it reports can
@@ -74,6 +74,22 @@ const WORTH_NAMING: f32 = 0.4;
 /// An eye moving further than this in a frame, or turning further, reads as a cut.
 const JUMP_METRES: f32 = 0.75;
 const JUMP_RADIANS: f32 = 0.3;
+
+fn turn_radians(change: Quat) -> f32 {
+    2.0 * Vec3::new(change.x, change.y, change.z).length().atan2(change.w.abs())
+}
+
+#[test]
+fn a_jump_counts_the_shortest_rotation_in_radians_for_either_sign() {
+    for angle in [0.299, 0.301, std::f32::consts::PI] {
+        let q = Quat::from_rotation_y(angle);
+        for rotation in [q, -q] {
+            let measured = turn_radians(rotation);
+            assert!((measured - angle).abs() < 1e-6);
+            assert_eq!(measured > JUMP_RADIANS, angle > JUMP_RADIANS);
+        }
+    }
+}
 
 /// Where the rays go on someone, how wide they draw. A fallen fighter is still measured as standing.
 #[derive(Clone, Copy, Debug)]
@@ -635,9 +651,7 @@ impl<'a> Reader<'a> {
         if let Some((eye, rotation)) = self.last {
             let moved = now.0 - eye;
             let speed = moved / dt;
-            let change = now.1 * rotation.inverse();
-            let change = if change.w < 0.0 { -change } else { change };
-            let angle = Vec3::new(change.x, change.y, change.z).length() * 2.0;
+            let angle = turn_radians(now.1 * rotation.inverse());
             self.tally.speeds.push(speed.length());
             self.tally.turns.push(angle / dt);
             self.tally.swing += angle;
@@ -1028,6 +1042,11 @@ fn run_fight(
             }
             played += 1;
             actors.follow(stepper.simulation(), &cast);
+            if let Some(walker) = &walker
+                && stepper.simulation().tick() == 2
+            {
+                assert_eq!(actors.locked_on, walker.tour.locks, "{} at segment start", fight.name);
+            }
         }
         let tick = stepper.simulation().tick();
         let look = if looks { thumb(played, dt) } else { Vec2::ZERO };
@@ -1400,6 +1419,48 @@ fn framing_stays_within_its_bounds() {
         past.extend(sum.past(&BOUNDS).into_iter().map(|row| format!("{label}, every fight: {row}")));
     }
     assert!(past.is_empty(), "{}", past.join("\n"));
+}
+
+/// The opening shot has a clear line to both fighters through the drawn town as well as the colliders.
+#[test]
+#[ignore = "needs the desktop cook"]
+fn the_opening_shot_sees_both_fighters_through_the_cooked_town() {
+    let town = VisibleTown::load().expect("cook desktop content first");
+    assert!(!town.names.is_empty());
+    let colliders = Colliders::load();
+    let fight = Fight { ticks: TICK_HZ, ..Fight::replay("arena-fight-still") };
+    let tuning = CameraTuning::default_tuning();
+    for condition in CONDITIONS {
+        let tally = run_fight(&fight, condition, &colliders, Some(&town), &tuning, None);
+        assert!(tally.targeted > 0);
+        assert_eq!(tally.player_hidden[1], 0, "{}: {:?}", condition.label, tally.blockers);
+        assert_eq!(tally.enemy_hidden[1], 0, "{}: {:?}", condition.label, tally.blockers);
+        assert_eq!(tally.eye_touching[1], 0, "{}: {:?}", condition.label, tally.blockers);
+    }
+}
+
+#[test]
+fn a_drawn_wall_without_a_collider_blocks_only_the_visible_town_rays() {
+    let colliders = Colliders::load();
+    let feet = Vec3::Y * 100.0;
+    let wall = StaticCollider {
+        id: ColliderId(0),
+        shape: StaticShape::Mesh {
+            vertices: vec![Vec3::new(-2.0, -1.0, 0.0), Vec3::new(2.0, -1.0, 0.0), Vec3::new(0.0, 4.0, 0.0)],
+            indices: vec![[0, 1, 2]],
+        },
+        pose: Pose::at(feet + Vec3::Z),
+        memberships: Group::World.mask(),
+    };
+    let town = VisibleTown {
+        world: PhysicsWorld::new(vec![wall], 0).unwrap(),
+        names: vec!["wall".to_owned()],
+        filter: QueryFilter::new(Group::World.mask()),
+    };
+    let mut reader = Reader::new(&colliders, Some(&town), CONDITIONS[0], "wall");
+    let (blocked, _) = reader.rays(feet + Vec3::Z * 2.0, feet, &PLAYER);
+    assert_eq!(blocked, [0, 2]);
+    assert_eq!(reader.tally.blockers["drawn only wall"], 2);
 }
 
 /// A tally of a fight of `frames` frames at 60 Hz, all of them framing someone, with nothing wrong yet.

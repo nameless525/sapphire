@@ -90,7 +90,7 @@ use sapphire_time::{SimDuration, SimTime};
 
 use crate::actions::{Controls, Stick};
 use crate::actors::{ActorId, ActorTable};
-use crate::controller::{CharacterController, ControllerDrive};
+use crate::controller::{CharacterController, ControllerDrive, in_water};
 use crate::crowd::Crowd;
 use crate::encounter::SimZone;
 use crate::faction::Faction;
@@ -249,8 +249,8 @@ pub struct SeenMove {
     pub name: Name,
     /// Which playing this is, of the actor's moves.
     pub serial: u32,
-    /// Whole ticks into it, as of the last step.
-    pub tick: u64,
+    /// Its start on the owner's clock, including fractional ticks.
+    pub started_at: SimTime,
 }
 
 /// Its target, as a brain reads it.
@@ -293,6 +293,8 @@ pub struct Seen {
 pub struct BrainOutput {
     /// An intent to press, as its place in the set's intents.
     pub press: Option<u32>,
+    /// A timed press within this step. Other presses use the current clock reading.
+    pub press_at: Option<SimTime>,
     pub stick: Stick,
     /// The yaw to turn toward this tick, already limited to the brain's turn rate.
     pub face: Option<f32>,
@@ -315,11 +317,15 @@ fn choose_attack(
     distance: f32,
     doing: TargetDoing,
     rng: &mut Pcg32,
+    eligible: &dyn Fn(u32) -> bool,
 ) -> Option<usize> {
     let mut scores = [0.0_f32; MAX_BRAIN_ATTACKS];
     let mut total = 0.0;
     let mut underflowed = false;
     for (index, (attack, score)) in def.attacks.iter().zip(&mut scores).enumerate() {
+        if !eligible(attack.intent()) {
+            continue;
+        }
         let since = brain.last_used[index].map(|used| now.since(used));
         *score = attack.score(distance, doing, since);
         total += *score;
@@ -332,6 +338,9 @@ fn choose_attack(
         let mut wide = [0.0_f64; MAX_BRAIN_ATTACKS];
         let mut total_wide = 0.0;
         for (index, attack) in def.attacks.iter().enumerate() {
+            if !eligible(attack.intent()) {
+                continue;
+            }
             let since = brain.last_used[index].map(|used| now.since(used));
             wide[index] = attack.score_wide(distance, doing, since);
             total_wide += wide[index];
@@ -395,6 +404,17 @@ fn pacing_stick(def: &BrainDef, circle: i8, to_target: Vec3, distance: f32) -> S
 /// Runs one brain for one tick of its owner's clock: see the [module docs](self). **Frozen is
 /// [`Seen::delta`] zero,** which reaches none of this: the caller doesn't call it.
 pub fn step_brain(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> BrainOutput {
+    decide(brain, def, seen, rng, &|_| true, None)
+}
+
+fn decide(
+    brain: &mut Brain,
+    def: &BrainDef,
+    seen: &Seen,
+    rng: &mut Pcg32,
+    eligible: &dyn Fn(u32) -> bool,
+    legacy_cursor: Option<SimTime>,
+) -> BrainOutput {
     if seen.defeated {
         brain.state = BrainState::Defeated;
     }
@@ -432,10 +452,18 @@ pub fn step_brain(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg3
             let Some(running) = seen.running else {
                 return stand_for(brain, def, seen, def.recover, rng);
             };
-            if let Some(at) = rise_at
-                && running.tick + 1 >= u64::from(at)
-            {
+            let crossing = rise_at.and_then(|at| {
+                // Earlier recordings predicted one whole tick and pressed at the reading.
+                if let Some(cursor) = legacy_cursor {
+                    return (cursor.since(running.started_at).whole_ticks() + 1 >= u64::from(at))
+                        .then_some(seen.now);
+                }
+                let at = running.started_at + SimDuration::from_ticks(u64::from(at));
+                (at <= seen.now).then_some(at)
+            });
+            if let Some(crossing) = crossing {
                 output.press = def.rise.map(|rise| rise.intent());
+                output.press_at = Some(crossing);
                 brain.state = BrainState::Reacting { serial, rise_at: None };
             }
         }
@@ -451,12 +479,12 @@ pub fn step_brain(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg3
         BrainState::Resting { until } => {
             if seen.now >= until {
                 start_pacing(brain, def, rng);
-                return pace(brain, def, seen, rng);
+                return pace(brain, def, seen, rng, eligible);
             }
             output.face = facing(def, seen);
         }
-        BrainState::Pacing => return pace(brain, def, seen, rng),
-        BrainState::Watching => return watch(brain, def, seen, rng),
+        BrainState::Pacing => return pace(brain, def, seen, rng, eligible),
+        BrainState::Watching => return watch(brain, def, seen, rng, eligible),
     }
     brain.stick = output.stick;
     output
@@ -506,11 +534,17 @@ fn facing_along(def: &BrainDef, seen: &Seen, direction: Vec3) -> f32 {
 
 /// One tick of [`BrainState::Watching`]: on to its foe if it has noticed one, and otherwise along its
 /// patrol.
-fn watch(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> BrainOutput {
+fn watch(
+    brain: &mut Brain,
+    def: &BrainDef,
+    seen: &Seen,
+    rng: &mut Pcg32,
+    eligible: &dyn Fn(u32) -> bool,
+) -> BrainOutput {
     if seen.target.is_some() {
         brain.patience_until = seen.now + draw_ticks(def.patience, rng);
         start_pacing(brain, def, rng);
-        return pace(brain, def, seen, rng);
+        return pace(brain, def, seen, rng, eligible);
     }
     brain.stick = Stick::CENTER;
     let (Some(BrainWatch { walk, .. }), Some(point)) = (def.watch, seen.point) else {
@@ -527,6 +561,7 @@ fn watch(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> Bra
     brain.stick = Stick::from_axes(direction.x * walk, direction.z * walk);
     BrainOutput {
         press: None,
+        press_at: None,
         stick: brain.stick,
         face: Some(facing_along(def, seen, direction)),
         waiting: false,
@@ -535,10 +570,16 @@ fn watch(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> Bra
 
 /// One tick of [`BrainState::Pacing`]: the attack, if patience has run out and one scores, and otherwise
 /// the distance, once it has somewhere it can walk to the target from.
-fn pace(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> BrainOutput {
+fn pace(
+    brain: &mut Brain,
+    def: &BrainDef,
+    seen: &Seen,
+    rng: &mut Pcg32,
+    eligible: &dyn Fn(u32) -> bool,
+) -> BrainOutput {
     if seen.target.is_none() && brain.patrol.is_some() {
         brain.state = BrainState::Watching;
-        return watch(brain, def, seen, rng);
+        return watch(brain, def, seen, rng, eligible);
     }
     match seen.way {
         Way::Straight => {}
@@ -547,6 +588,7 @@ fn pace(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> Brai
             brain.stick = Stick::from_axes(x, z);
             return BrainOutput {
                 press: None,
+                press_at: None,
                 stick: brain.stick,
                 face: Some(facing_along(def, seen, direction)),
                 waiting: false,
@@ -562,13 +604,14 @@ fn pace(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> Brai
     if ready
         && seen.may_attack
         && let (Some((_, distance)), Some(target)) = (way, seen.target)
-        && let Some(index) = choose_attack(brain, def, seen.now, distance, target.doing, rng)
+        && let Some(index) = choose_attack(brain, def, seen.now, distance, target.doing, rng, eligible)
     {
         brain.last_used[index] = Some(seen.now);
         brain.state = BrainState::Attacking { serial: seen.started.wrapping_add(1) };
         brain.stick = Stick::CENTER;
         return BrainOutput {
             press: Some(def.attacks[index].intent()),
+            press_at: None,
             stick: Stick::CENTER,
             face: None,
             waiting: false,
@@ -577,7 +620,7 @@ fn pace(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> Brai
     brain.stick = way
         .map_or(Stick::CENTER, |(to_target, distance)| pacing_stick(def, brain.circle, to_target, distance));
     let waiting = ready && !seen.may_attack && seen.target.is_some();
-    BrainOutput { press: None, stick: brain.stick, face: facing(def, seen), waiting }
+    BrainOutput { stick: brain.stick, face: facing(def, seen), waiting, ..BrainOutput::default() }
 }
 
 /// What a target is doing, by what a player would read off a screen.
@@ -628,7 +671,7 @@ fn choose_foe(
             continue;
         }
         let metres = ground_distance(position, transform.position);
-        if !in_sight(transform.position, metres) {
+        if !transform.position.is_finite() || !metres.is_finite() || !in_sight(transform.position, metres) {
             continue;
         }
         let score = if current == Some(id) { metres - STAY_ON_FOE } else { metres };
@@ -667,6 +710,7 @@ pub(crate) fn think(
     mut rng: ResMut<'_, SimRng>,
     mut stats: ResMut<'_, MoveStats>,
     patrols: Res<'_, Patrols>,
+    legacy: Option<Res<'_, crate::simulation::LegacyTiming>>,
     mut crowd: ResMut<'_, Crowd>,
     mut navigation: Option<ResMut<'_, SimNavigation>>,
     mut minds: Query<
@@ -686,6 +730,9 @@ pub(crate) fn think(
 ) {
     if let Some(navigation) = navigation.as_deref_mut() {
         navigation.navigation_mut().begin_tick();
+        if legacy.is_some() {
+            navigation.navigation_mut().use_legacy_lines();
+        }
     }
     crowd.clear();
     for (id, entity) in table.iter() {
@@ -703,6 +750,12 @@ pub(crate) fn think(
             continue;
         };
         if !brain.on {
+            continue;
+        }
+        if party.is_off_field(id) {
+            if let (Some(index), Some(zone)) = (brain.encounter, zone.as_deref_mut()) {
+                zone.settle(index, id, false, false, world_clock.0.ticks());
+            }
             continue;
         }
         let Ok((transform, runner, _, fighter)) = bodies.get(entity) else { continue };
@@ -763,7 +816,7 @@ pub(crate) fn think(
             Some(SeenMove {
                 name: library.get(running.at)?.name(),
                 serial: running.serial,
-                tick: runner.cursor.since(running.started_at).whole_ticks(),
+                started_at: running.started_at,
             })
         });
         let tick = world_clock.0.ticks();
@@ -799,7 +852,14 @@ pub(crate) fn think(
                 path.0.clear();
             }
         }
-        let mut output = step_brain(&mut brain, def, &seen, &mut rng.0);
+        let eligible = |at: u32| {
+            !in_water(controller.state.traversal)
+                && set.intents().get(at as usize).is_some_and(|intent| {
+                    crate::moves::would_start(runner, &library, &ring, clock, fighter.energy(), intent)
+                })
+        };
+        let legacy_cursor = legacy.is_some().then_some(runner.cursor);
+        let mut output = decide(&mut brain, def, &seen, &mut rng.0, &eligible, legacy_cursor);
         if let (Some(index), Some(zone)) = (directed, zone.as_deref_mut()) {
             let attacking = matches!(brain.state, BrainState::Attacking { .. });
             zone.settle(index, id, attacking, output.waiting, tick);
@@ -817,7 +877,8 @@ pub(crate) fn think(
             controller.drive = ControllerDrive { face: Some(face), ..ControllerDrive::NONE };
         }
         if let Some(intent) = output.press.and_then(|at| set.intents().get(at as usize)) {
-            stats.intents_overwritten += u64::from(ring.press(intent, &clock.0));
+            let at = output.press_at.unwrap_or(seen.now);
+            stats.intents_overwritten += u64::from(ring.press_at(intent, &clock.0, at));
             stats.intents_pressed += 1;
         }
     }
@@ -827,6 +888,52 @@ pub(crate) fn think(
 mod numeric_tests {
     use super::*;
     use sapphire_moves::{BrainDocument, EnemyDocument, EnemyMind, MoveSetDocument, Reach};
+
+    #[test]
+    fn a_foe_without_a_finite_position_cannot_claim_the_first_score() {
+        use crate::{ActorSpawn, Simulation, TickActions, replay};
+        let mut sim = Simulation::new(Default::default());
+        let set = replay::add_warrior(&mut sim).unwrap();
+        let spawn =
+            ActorSpawn { moves: Some(set), faction: Faction::new(1).unwrap(), ..ActorSpawn::default() };
+        sim.spawn(ActorSpawn { position: Vec3::new(f32::NAN, 0.0, 0.0), ..spawn }).unwrap();
+        let near = sim.spawn(ActorSpawn { position: Vec3::Z, ..spawn }).unwrap();
+        let watcher = sim.spawn(ActorSpawn { faction: Faction::new(2).unwrap(), ..spawn }).unwrap();
+        assert!(sim.give_brain(watcher));
+        sim.step(&TickActions::NEUTRAL);
+        assert_eq!(sim.actor(watcher).unwrap().brain.target(), Some(near));
+    }
+
+    #[test]
+    fn a_benched_brain_makes_no_decisions_or_random_draws() {
+        use crate::{ActorSpawn, PartyTuning, Simulation, TickActions, replay};
+        let mut sim = Simulation::new(Default::default());
+        let doc = replay::party_document(0).unwrap();
+        let mind = EnemyDocument::parse(include_str!("../../sapphire_moves/test_content/slice.enemy.ron"))
+            .unwrap()
+            .compile(&doc)
+            .unwrap()
+            .mind;
+        let set = sim.add_move_set(doc.compile().unwrap());
+        sim.add_enemy(set, mind).unwrap();
+        let spawn =
+            ActorSpawn { moves: Some(set), faction: Faction::new(1).unwrap(), ..ActorSpawn::default() };
+        let active = sim.spawn(spawn).unwrap();
+        let bench = sim.spawn(spawn).unwrap();
+        sim.spawn(ActorSpawn { position: Vec3::Z * 1.5, faction: Faction::new(2).unwrap(), ..spawn })
+            .unwrap();
+        assert!(sim.give_brain(bench));
+        sim.form_party(&[active, bench], PartyTuning { swap_cooldown: 10, rest: 10 }).unwrap();
+        let initial = sim.actor(bench).unwrap().brain;
+        let seed = sim.world().resource::<SimRng>().0.state();
+        for _ in 0..60 {
+            sim.step(&TickActions::NEUTRAL);
+        }
+        assert!(sim.party().is_off_field(bench));
+        assert_eq!(sim.actor(bench).unwrap().brain, initial);
+        assert_eq!(sim.world().resource::<SimRng>().0.state(), seed);
+        assert_eq!(sim.stats().intents_pressed, 0);
+    }
 
     /// The warrior as a kind of enemy (M3 B3), its first brain changed by `edit`.
     fn warrior_with(edit: impl FnOnce(&mut BrainDocument)) -> EnemyMind {
@@ -878,7 +985,8 @@ mod numeric_tests {
                 let mut one_draw = a;
                 one_draw.unit_f32();
                 let choose = |def, rng: &mut Pcg32| {
-                    choose_attack(&Brain::default(), def, SimTime::ZERO, 2.0, TargetDoing::Free, rng)
+                    let brain = Brain::default();
+                    choose_attack(&brain, def, SimTime::ZERO, 2.0, TargetDoing::Free, rng, &|_| true)
                 };
                 let expected = choose(ordinary.brain(0).expect("brain"), &mut a);
                 if seed == 1 {

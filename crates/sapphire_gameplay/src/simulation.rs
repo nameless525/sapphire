@@ -105,6 +105,12 @@ pub struct BetweenSteps;
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SimRng(pub Pcg32);
 
+/// Replays recorded before the format 5 exact-timing flag used a whole-tick recovery
+/// estimate, rounded sweep angles, truncated cinematic compensation and the original
+/// navigation, climbing and swimming rules. Live simulations never install this resource.
+#[derive(Resource)]
+pub(crate) struct LegacyTiming;
+
 /// Spec §5.22's fixed-step order for combat, chained inside
 /// [`FixedCombat`]. Each package's systems go in their step.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -320,6 +326,7 @@ impl Simulation {
         *world.resource_mut::<Interpolation>() = Interpolation::default();
         if let Some(mut body) = world.get_resource_mut::<BodyAuthority>() {
             body.restart();
+            hits::overhead::clear_result(world, None);
         }
         let (requests, table, clock, _, _, actors, characters) =
             self.resolve.get_mut(world).expect(ACTORS_EXIST);
@@ -472,7 +479,8 @@ impl Simulation {
     /// ID this simulation never gave. Moves already running finish on what they started with; the
     /// next move to start reads this (M2 T2). So do hurtboxes and reactions, from the next step. A
     /// fighter takes the new numbers at once, each meter keeping what it's lost
-    /// ([`Fighter`]). See the `moves` module.
+    /// ([`Fighter`]). A counter left open by a finished dodge closes on replacement,
+    /// even if another actor still uses that revision. See the `moves` module.
     ///
     /// **Its `movement` is what the next step moves by.** Nothing moves now: position, velocity and
     /// what it's doing carry over, so a character in a jump finishes that jump's arc under the new
@@ -505,6 +513,11 @@ impl Simulation {
         let moves_by = world.resource::<MoveLibrary>().movement(id).copied();
         for actor in playing {
             let Some(entity) = world.resource::<ActorTable>().entity(actor) else { continue };
+            if let Some(mut runner) = world.get_mut::<MoveRunner>(entity)
+                && !runner.is_running()
+            {
+                runner.counter = None;
+            }
             if let Some(mut fighter) = world.get_mut::<Fighter>(entity) {
                 fighter.refit(def.as_ref());
             }
@@ -616,10 +629,8 @@ impl Simulation {
     /// Marks an explicit discontinuity for a scripted reposition or other non-swept replacement.
     pub fn cut_body(&mut self, actor: ActorId) {
         let world = self.ecs.world_mut();
-        if let Some(mut body) = world.get_resource_mut::<BodyAuthority>() {
-            body.cut(actor);
-            world.resource_mut::<HitQuery>().cut_overhead_delivery(actor);
-        }
+        body::cut(world, actor);
+        world.resource_mut::<HitQuery>().cut_overhead_delivery(actor);
     }
 
     /// Creates a reusable read buffer for the configured body outside the fixed step.
@@ -1261,7 +1272,7 @@ impl Simulation {
 
     /// Gives a live actor a brain, from its next step, between steps: it picks its own foes, with the brain
     /// its kind of enemy's phases name for its health, or the kind's first. Returns whether its set is a kind
-    /// of enemy's ([`Self::add_enemy`]). See [`crate::brain`].
+    /// of enemy's ([`Self::add_enemy`]). A brain already thinking keeps its state. See [`crate::brain`].
     pub fn give_brain(&mut self, id: ActorId) -> bool {
         let world = self.ecs.world_mut();
         let Some(entity) = world.resource::<ActorTable>().entity(id) else { return false };
@@ -1272,6 +1283,9 @@ impl Simulation {
         else {
             return false;
         };
+        if world.get::<Brain>(entity).is_some_and(Brain::is_on) {
+            return true;
+        }
         let now = world.get::<EntityClock>(entity).expect("every pooled entity has a clock").0.now();
         let mut rng = world.resource::<SimRng>().0;
         let brain = Brain::fighting(def, now, &mut rng);
@@ -1303,7 +1317,7 @@ impl Simulation {
 
     /// Sets a live actor with a brain walking `patrol` from its nearest point, between steps, with no foe
     /// until it notices one. Returns whether it can: it needs a brain whose document has a `watch`, since
-    /// that says how, on the brain it fights with now. See [`crate::brain`].
+    /// that says how, and a patrol registered here. See [`crate::brain`].
     pub fn give_patrol(&mut self, id: ActorId, patrol: PatrolId) -> bool {
         let world = self.ecs.world_mut();
         let Some(entity) = world.resource::<ActorTable>().entity(id) else { return false };
@@ -1313,7 +1327,7 @@ impl Simulation {
             .and_then(|set| world.resource::<MoveLibrary>().mind(set))
             .and_then(|kind| kind.brain(mind))
             .is_some_and(|def| def.watch.is_some());
-        if !(on && watches) {
+        if !(on && watches && world.resource::<Patrols>().contains(patrol)) {
             return false;
         }
         let position = world.get::<ActorTransform>(entity).expect("every pooled entity has a place").position;

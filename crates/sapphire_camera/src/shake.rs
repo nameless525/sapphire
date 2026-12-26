@@ -170,12 +170,15 @@ impl ShakeStack {
     }
 
     /// Starts a shake, and says if another had to make way for it.
+    /// Silent and invalid requests leave the stack and seeded sequence unchanged.
     pub fn fire(&mut self, shake: Shake, strength: f32) -> bool {
+        if !strength.is_finite() || strength <= 0.0 || !shake.playable() {
+            return false;
+        }
         let mut phases = [0.0; PHASES];
         for phase in &mut phases {
             *phase = self.rng.unit_f32() * std::f32::consts::TAU;
         }
-        let strength = if strength.is_finite() { strength.max(0.0) } else { 0.0 };
         let layer = Layer { shake, strength, age: 0.0, fresh: true, phases };
         if self.count < MAX_SHAKES {
             self.layers[self.count] = layer;
@@ -199,6 +202,8 @@ impl ShakeStack {
     /// fixed step ([`CameraFrame::behind`](crate::CameraFrame::behind)). So it begins when what's drawn gets
     /// to the step that fired it, and a hit's shake never leads the blow (review WA-3).
     pub fn advance(&mut self, dt: f32, behind: f32) {
+        let seconds = |t: f32| if t.is_finite() { t.max(0.0) } else { 0.0 };
+        let (dt, behind) = (seconds(dt), seconds(behind));
         let mut kept = 0;
         for index in 0..self.count {
             let mut layer = self.layers[index];
@@ -223,9 +228,17 @@ impl ShakeStack {
         for layer in &self.layers[..self.count] {
             layer.add_to(&mut rotation, &mut translation);
         }
-        let limit =
-            |value: Vec3, limit: f32| (value * self.setting).clamp(Vec3::splat(-limit), Vec3::splat(limit));
-        (limit(rotation, tuning.rotation_limit), limit(translation, tuning.translation_limit))
+        let limit = |value: Vec3, limit: f32, max: f32| {
+            if (0.0..=max).contains(&limit) && value.is_finite() {
+                (value * self.setting).clamp(Vec3::splat(-limit), Vec3::splat(limit))
+            } else {
+                Vec3::ZERO
+            }
+        };
+        (
+            limit(rotation, tuning.rotation_limit, ShakeTuning::MAX_ROTATION),
+            limit(translation, tuning.translation_limit, ShakeTuning::MAX_TRANSLATION),
+        )
     }
 }
 
@@ -399,6 +412,45 @@ mod tests {
             stack.sample(&tuning())
         };
         assert_eq!(later(0.0), later(1.0));
+    }
+
+    #[test]
+    fn silent_or_invalid_requests_neither_evict_nor_change_the_next_shake() {
+        let mut control = ShakeStack::new(2);
+        for _ in 0..MAX_SHAKES {
+            control.fire(THUMP, 0.25);
+        }
+        let mut stack = control.clone();
+        for strength in [0.0, -1.0, f32::NAN] {
+            assert!(!stack.fire(THUMP, strength));
+        }
+        assert!(!stack.fire(Shake { rotation: [0.0; 3], translation: [0.0; 3], ..THUMP }, 1.0));
+        assert!(!stack.fire(Shake { rotation: [f32::NAN; 3], ..THUMP }, 1.0));
+        assert!(!stack.fire(Shake { attack: THUMP.duration, ..THUMP }, 1.0));
+        for each in [&mut stack, &mut control] {
+            each.advance(0.0, 0.0);
+            each.advance(0.05, 0.0);
+            assert!(each.fire(THUMP, 1.0));
+            each.advance(0.0, 0.0);
+            each.advance(0.05, 0.0);
+        }
+        assert_eq!(stack.sample(&tuning()), control.sample(&tuning()));
+    }
+
+    #[test]
+    fn invalid_times_are_zero_and_invalid_limits_mute_the_channel() {
+        let mut stack = ShakeStack::new(2);
+        stack.fire(THUMP, 1.0);
+        stack.advance(0.0, f32::NAN);
+        stack.advance(0.05, 0.0);
+        let sample = stack.sample(&tuning());
+        assert_ne!(sample.0, Vec3::ZERO);
+        for dt in [f32::NAN, -0.2, f32::INFINITY] {
+            stack.advance(dt, 0.0);
+            assert_eq!(stack.sample(&tuning()), sample);
+        }
+        let bad = ShakeTuning { rotation_limit: f32::NAN, translation_limit: -1.0, ..tuning() };
+        assert_eq!(stack.sample(&bad), (Vec3::ZERO, Vec3::ZERO));
     }
 
     #[test]

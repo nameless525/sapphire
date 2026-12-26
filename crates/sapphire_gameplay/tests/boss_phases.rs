@@ -121,6 +121,43 @@ fn the_hit_that_crosses_a_phase_changes_the_brain_it_names_and_says_its_name() {
 }
 
 #[test]
+fn scripts_hear_each_crossed_phase_once_even_when_the_first_is_unnamed() {
+    use sapphire_gameplay::{HookEvent, HookWants};
+    let mut floor = Floor::new();
+    let boss = floor.spawn(floor.boss, 0.0, SIDE_A);
+    floor.sim.enable_scripts();
+    floor.sim.scripts_mut().unwrap().bind(HookWants { phases: true, ..Default::default() }, &[]);
+    floor.hit(boss);
+    let crossed = |sim: &Simulation| {
+        sim.scripts()
+            .unwrap()
+            .events()
+            .filter_map(|event| match event {
+                HookEvent::Phase { actor, phase, health } if actor == boss => Some((phase, health)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(crossed(&floor.sim), [(1, 20), (2, 20)]);
+    floor.sim.step(&TickActions::NEUTRAL);
+    assert!(crossed(&floor.sim).is_empty());
+}
+
+#[test]
+fn a_phase_cue_uses_the_idle_targets_clock_at_resolution() {
+    let mut floor = Floor::new();
+    let boss = floor.spawn(floor.boss, 0.0, SIDE_A);
+    for _ in 0..120 {
+        floor.sim.step(&TickActions::NEUTRAL);
+    }
+    floor.hit(boss);
+    let cue = floor.sim.cues().find(|cue| cue.cue == Name::new("enraged")).unwrap();
+    assert_eq!(cue.actor, boss);
+    assert_eq!(cue.local_time, floor.sim.actor(boss).unwrap().clock_now);
+    assert_eq!(cue.move_time, sapphire_time::SimDuration::ZERO);
+}
+
+#[test]
 fn a_fighter_given_a_brain_past_a_phase_gets_the_brain_it_names() {
     let mut floor = Floor::new();
     let boss = floor.spawn(floor.boss, 0.0, SIDE_A);

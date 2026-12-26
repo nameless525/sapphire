@@ -487,6 +487,25 @@ fn everyone_in_a_fight_stands_on_the_stage() {
     assert_eq!(scene.packet().characters.len(), 1 + 2 * (cast.len() - 2), "they aren't lit either");
 }
 
+#[test]
+fn a_precleared_walk_parks_the_preview_warrior_and_its_blade_until_needed() {
+    use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+
+    let (mut scene, _) = arena_stage(ArenaShot::Director);
+    let (body, blade) = pair(&scene.show.warriors[0]);
+    for (name, drawn) in [("lantern-walk", false), ("arena-fight", true), ("lantern-walk", false)] {
+        let scenario = find_scenario(&SCENARIOS, name).expect("listed");
+        let (sim, cast) = scenario.start(scenario.config).expect("starts");
+        scene.follow_simulation(&sim, &cast);
+        for entity in [body, blade] {
+            assert_eq!(scene.world().get::<RenderMesh>(entity).is_some(), drawn, "{name}");
+        }
+        let packet = scene.frame_packet(1.0, Some((16, 9)));
+        assert_eq!(packet.characters.len(), if drawn { 3 } else { 1 });
+        scene.end_frame();
+    }
+}
+
 /// An encounter's waves come in fixed steps, with the fight well under way, so the warriors who'll draw them
 /// were there before its first step. Their arrival takes the heap for nothing, here or in the simulation, and
 /// the spares cost a frame nothing until then.
@@ -810,6 +829,27 @@ fn live_link_reaches_the_fighters_playing_a_graph_and_refuses_one_the_fixed_step
     assert_eq!(held, 0, "it keeps none");
 }
 
+#[test]
+fn a_party_can_start_unarmed_and_reuse_one_attachment_for_different_weapons() {
+    let mut stage = stage();
+    let Staged { scene, show } = &mut stage;
+    let first = MeshHandle::from_raw(9);
+    show.reserve_blade(scene, first);
+    let entity = show.blade.expect("shared attachment").entity;
+    for mesh in [first, MeshHandle::from_raw(10), first] {
+        assert!(!show.blade.expect("kept").shown);
+        assert!(scene.world().get::<RenderMesh>(entity).is_none());
+        let hand = Mat4::from_translation(Vec3::Y);
+        show.equip_blade(scene, Some((mesh, hand, socket())));
+        show.follow_hand(scene);
+        assert!(show.blade.expect("equipped").shown);
+        assert_eq!(scene.world().get::<RenderMesh>(entity).expect("visible").0, mesh);
+        let place = scene.world().get::<RenderTransform>(entity).expect("placed").0;
+        assert!(place.abs_diff_eq(hand * socket(), 1e-5));
+        show.equip_blade(scene, None);
+    }
+}
+
 /// The blade is where the hand is, held or playing, and goes with the character when root
 /// motion moves it. It draws as a character with no body, lit like the one holding it, and
 /// keeps its place through a device loss's new mesh.
@@ -993,6 +1033,52 @@ fn a_skip_lets_go_on_the_next_frame_and_blends_home() {
     assert!(eye.distance(eye_before) < 0.01, "and home: {eye} for {eye_before}");
 }
 
+#[test]
+fn restarting_mid_shot_returns_the_view_and_focus_immediately() {
+    use crate::combat::{Combat, CombatOption};
+
+    const FRAME: f32 = 1.0 / 60.0;
+    let (mut scene, _) = arena_stage(ArenaShot::Director);
+    let mut fight = Combat::new(&CombatOption::Fight { script: None, party: false }).expect("fight");
+    scene.follow_simulation(fight.simulation(), fight.cast());
+    let (home, post) = timeline_frame(&mut scene, FRAME);
+    scene.show.show_timeline(TimelineShow::of_move(focused_look(2.0), Origin::default()));
+    for _ in 0..60 {
+        timeline_frame(&mut scene, FRAME);
+    }
+    assert!(scene.show.arena.as_ref().expect("arena").takeover_weight() > 0.9);
+    fight.restart();
+    scene.follow_simulation(fight.simulation(), fight.cast());
+    let (eye, after) = timeline_frame(&mut scene, FRAME);
+    assert_eq!(scene.show.arena.as_ref().expect("arena").takeover_weight(), 0.0);
+    assert_eq!(after.focus, post.focus);
+    assert!(eye.distance(home) < 0.01);
+    scene.drive_arena_camera(FRAME, Vec2::new(0.2, 0.0), 0.0);
+    for _ in 0..30 {
+        timeline_frame(&mut scene, FRAME);
+    }
+    assert!(scene.camera().eye().distance(home) > 0.01);
+}
+
+#[test]
+fn replacing_a_shot_with_post_only_blends_home() {
+    const FRAME: f32 = 1.0 / 60.0;
+    let (mut scene, _) = arena_stage(ArenaShot::Director);
+    let (home, _) = timeline_frame(&mut scene, FRAME);
+    scene.show.play_timeline(square_look(), Origin::default());
+    for _ in 0..90 {
+        timeline_frame(&mut scene, FRAME);
+    }
+    let mut post = square_look();
+    Arc::make_mut(&mut post).presentation.camera = None;
+    scene.show.play_timeline(post, Origin::default());
+    assert!(timeline_frame(&mut scene, FRAME).0.distance(home) > 1.0);
+    for _ in 0..180 {
+        timeline_frame(&mut scene, FRAME);
+    }
+    assert!(scene.camera().eye().distance(home) < 0.01);
+}
+
 /// A shot of the square keyed to keep a plane `distance` metres out sharp all its length (M5 L8).
 fn focused_look(distance: f32) -> Arc<Timeline> {
     let focus = format!("focus: Some((on: Distance({distance}), near: 1.0, far: 3.0, blur: 0.01))");
@@ -1135,8 +1221,32 @@ fn a_new_fight_cuts_the_view_once_and_a_swap_doesnt() {
     assert!(swapping.simulation().party().swaps() > 0, "it swapped");
 }
 
-/// A shake's roll, which `OrbitCamera::set_view` can't take, reaches the frame's view: everything
-/// sums on the director's pose, so the roll is read back off it.
+#[test]
+fn the_packet_keeps_the_directors_pose_through_the_pole_and_large_rolls() {
+    let (mut scene, _) = arena_stage(ArenaShot::Director);
+    for (z, roll) in [(20.0, 0.0), (19.999, -30.0), (20.001, 30.0), (25.0, 90.0), (25.0, -90.0)] {
+        let mut timeline = square_look();
+        let track = Arc::make_mut(&mut timeline).presentation.camera.as_mut().expect("camera");
+        track.blend_in = 0.0;
+        for key in &mut track.keys {
+            key.eye = [30.0, 3.0, 20.0];
+            key.look_at = [30.0, 0.0, z];
+            key.roll_degrees = roll;
+        }
+        scene.show.play_timeline(timeline, Origin::default());
+        scene.drive_arena_camera(1.0 / 60.0, Vec2::ZERO, 0.0);
+        let data = scene.frame_packet(1.0, Some((640, 360))).main_view().expect("view").camera;
+        scene.end_frame();
+        let arena = scene.show.arena.as_mut().expect("arena");
+        assert_eq!(arena.takeover_weight(), 1.0);
+        let pose = arena.director().expect("director").pose();
+        assert!(data.view.inverse().is_finite());
+        assert_eq!(data.position, pose.eye);
+        assert!(data.view.abs_diff_eq(pose.view(), 1e-5));
+    }
+}
+
+/// The director's shake rolls the view the frame draws.
 #[test]
 fn a_directors_shake_rolls_the_view_the_frame_draws() {
     let (mut scene, _) = arena_stage(ArenaShot::Director);

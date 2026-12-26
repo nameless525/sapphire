@@ -3503,10 +3503,8 @@ impl Scene {
         }
     }
 
-    /// Hands `ground` to whatever here casts in `old` (M6 W14d: a shared world, the arena's, that a `dev` build's
-    /// terrain push copied while others held it): the character's IK and every clip's and graph's IK standing on
-    /// `old`, from the next frame. What casts in any other world keeps it.
-    #[cfg(feature = "dev")]
+    /// Hands `ground` to whatever here casts in `old` after a zone trip or a terrain push.
+    /// What casts in any other world keeps it.
     pub fn ground_replaced(&mut self, old: &Arc<PhysicsWorld>, ground: &Arc<PhysicsWorld>) {
         if self.ik_ground.as_ref().is_some_and(|held| Arc::ptr_eq(held, old)) {
             self.ik_ground = Some(Arc::clone(ground));

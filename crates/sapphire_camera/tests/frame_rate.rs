@@ -342,3 +342,23 @@ fn the_aspect_reaches_the_framing() {
     println!("square {square}, wide {wide}");
     assert!(square > wide + 0.5, "{square} vs {wide}");
 }
+
+#[test]
+fn a_crowded_fight_into_traversal_agrees_across_frame_rates() {
+    let world = open_ground();
+    let capture = |rate| {
+        let mut out = Vec::new();
+        common::crowded_traversal(&mut combat_director(), &world, rate, |tick, pose| {
+            if tick.is_multiple_of(rate / 30) {
+                out.push(pose);
+            }
+        });
+        out
+    };
+    let reference = capture(120);
+    for rate in [30, 60] {
+        let (along, end) = compare(&capture(rate), &reference);
+        assert!(along.0 <= 0.45 && along.1 <= 0.055, "{rate} Hz, along the run: {along:?}");
+        assert!(end.0 <= END_EYE && end.1 <= END_TURN, "{rate} Hz, at the end: {end:?}");
+    }
+}

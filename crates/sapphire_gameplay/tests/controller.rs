@@ -1877,3 +1877,76 @@ fn a_body_over_the_nature_zones_cut_falls_into_its_pit_and_stays_there() {
     assert!(beside.feet().y > pit.rim() - 1.0, "{}", beside.feet());
     assert_eq!(beside.mode(), GroundMode::Grounded);
 }
+
+#[test]
+fn a_steep_corner_beside_a_level_floor_cannot_lift_the_feet() {
+    let x = 0.3 * (1.0_f32 - 0.05 * 0.05).sqrt();
+    let y = 0.31 - 0.3 * 0.05 - 0.00005;
+    assert!(Vec2::new(x, 0.31 - y).length() > 0.3);
+    let block = solid(1, Vec3::new(x, 0.0, -2.0), Vec3::new(2.0, y, 2.0));
+    let mut rig = Rig::new(vec![floor(0), block], Vec3::ZERO);
+    rig.state.mode = GroundMode::Grounded;
+    rig.stick(Vec2::ZERO);
+    assert_eq!(rig.mode(), GroundMode::Grounded);
+    assert!(!rig.state.events.pushed_out);
+    assert!(rig.feet().y.abs() < 0.001);
+}
+
+#[test]
+fn a_held_ledge_restores_the_original_ground_normal() {
+    let top = solid(0, Vec3::new(-2.0, -1.0, -2.0), Vec3::new(0.5, 0.0, 2.0));
+    let mut rig = Rig::new(vec![top, slope(1, 0.5, 0.0, 30.0, 0.8)], Vec3::ZERO).settled();
+    let normal = rig.state.ground_normal;
+    rig.drive(ControllerDrive::strike(Vec3::X * 3.0));
+    assert!(rig.state.events.ledge_held);
+    assert_eq!(rig.state.ground_normal, normal);
+    rig.drive(ControllerDrive::strike(Vec3::X * 0.1));
+    assert!((rig.feet().x - 0.1).abs() < 0.0001);
+}
+
+#[test]
+fn a_swim_start_and_a_plunge_integrate_across_substeps_and_honour_facing() {
+    use sapphire_zone::{WaterKind, WaterSample, WaterSurface};
+
+    let run = |parts, face, vertical, stick| {
+        let mut rig = Rig::new(vec![], Vec3::ZERO);
+        let p = rig.profile.authored();
+        let water = WaterSample {
+            surface_y: p.swim_depth * p.height + 0.00001,
+            flow: [0.0; 2],
+            body: 0,
+            kind: WaterKind::Lake,
+            surface: WaterSurface::Liquid,
+            swim: true,
+            depth: Some(10.0),
+        };
+        let input = ControllerInput {
+            drive: ControllerDrive { face, ..ControllerDrive::NONE },
+            water: Some(water),
+            stick,
+            jump: false,
+        };
+        rig.state.velocity.y = vertical;
+        for _ in 0..parts {
+            step_controller(
+                &mut rig.world,
+                BODY,
+                &mut rig.transform,
+                &mut rig.state,
+                &rig.profile,
+                &input,
+                SimDuration::from_subticks(TICK.as_subticks() / parts),
+            )
+            .unwrap();
+        }
+        assert_eq!(rig.state.traversal, sapphire_gameplay::TraversalMode::Swimming);
+        rig
+    };
+    let whole = run(1, None, -10.0, RIGHT);
+    let split = run(2, None, -10.0, RIGHT);
+    assert!(whole.feet().abs_diff_eq(split.feet(), 1e-5));
+    assert!(whole.state.velocity.abs_diff_eq(split.state.velocity, 1e-5));
+    assert!(whole.transform.yaw > 0.0);
+    assert!(run(1, Some(-1.0), -10.0, RIGHT).transform.yaw < 0.0);
+    assert!(run(1, None, 0.0, Vec2::ZERO).feet().length() < 1e-4);
+}

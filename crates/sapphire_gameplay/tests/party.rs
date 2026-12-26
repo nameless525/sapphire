@@ -344,6 +344,27 @@ fn a_press_on_a_frozen_clock_waits_for_it_to_thaw() {
     assert_eq!(f.presses_in_ring(a), 0);
 }
 
+#[test]
+fn a_single_tick_swap_buffer_fires_on_thaw_even_when_the_first_step_crosses_expiry() {
+    for rate in [1000, 3000] {
+        let mut first = replay::party_document(0).unwrap();
+        first.intents.iter_mut().find(|intent| intent.name == "swap").unwrap().buffer = 1;
+        let sets = [first.compile(), replay::party_moves(1), replay::party_moves(2)];
+        let mut f = fight_of(sets, 4.0, TUNING);
+        let [a, b, _] = f.members;
+        let mut clock = f.sim.clock_mut(a).unwrap();
+        clock.0.push_scale(ScaleSource::Debug, rate).unwrap();
+        clock.0.apply_hitstop(2);
+        f.press(Buttons::SWAP);
+        f.steps(1);
+        assert_eq!(f.active(), a);
+        assert_eq!(f.presses_in_ring(a), 1);
+        f.steps(1);
+        assert_eq!(f.active(), b);
+        assert_eq!(f.sim.party().swaps(), 1);
+    }
+}
+
 /// The cooldown is whoever came in's, on its own clock: a freeze on it holds the cooldown back.
 #[test]
 fn the_cooldown_runs_on_the_owners_clock() {
@@ -1417,5 +1438,42 @@ fn the_three_kinds_wave_is_in_no_zone() {
         // runner and a development build's fight hand over, so no shipped build plays it.
         let built = other.document().is_some_and(|document| document.built.is_some());
         assert!(!lists || other.name == scenario.name || built, "{} fields {stem} too", other.name);
+    }
+}
+
+#[test]
+fn a_buffered_swap_cannot_cancel_a_paid_ultimate() {
+    let scenario = find_scenario(&SCENARIOS, "party").expect("listed");
+    for buttons in [Buttons::NONE, Buttons::SWAP] {
+        let (mut sim, cast) = scenario.start(scenario.config).expect("party");
+        let press = |sim: &mut Simulation, buttons| {
+            let mut actions = TickActions::NEUTRAL;
+            actions.set(cast[0], ActorActions { buttons, stick: Stick::CENTER }).expect("fits");
+            sim.step(&actions);
+        };
+        press(&mut sim, Buttons::SWAP);
+        let caster = sim.party().active().expect("swapped");
+        let slot = sim.party().slots().nth(1).expect("second member");
+        for _ in 0..80 {
+            if sim.party_ready_in(slot) == Some(SimDuration::from_ticks(4)) {
+                break;
+            }
+            sim.step(&TickActions::NEUTRAL);
+        }
+        assert_eq!(sim.party_ready_in(slot), Some(SimDuration::from_ticks(4)));
+        press(&mut sim, buttons);
+        press(&mut sim, Buttons::ULTIMATE);
+        assert_eq!(sim.timeline().expect("cinematic").owner, Some(caster));
+        assert_eq!(sim.actor(caster).expect("caster").fighter.energy(), 0);
+        let before = sim.actor(cast[1]).expect("opponent").fighter.health();
+        for _ in 0..sim.timeline_steps_held() {
+            sim.step(&TickActions::NEUTRAL);
+            assert_eq!(sim.party().active(), Some(caster));
+        }
+        assert_eq!(before - sim.actor(cast[1]).expect("opponent").fighter.health(), 60);
+        // Hitstop left the move running after the camera returned.
+        assert!(sim.actor(caster).expect("caster").moves.current.is_some());
+        press(&mut sim, Buttons::SWAP);
+        assert_eq!(sim.party().active(), Some(caster));
     }
 }

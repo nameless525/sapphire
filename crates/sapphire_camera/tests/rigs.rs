@@ -23,6 +23,38 @@ fn wrapped(angle: f32) -> f32 {
     sapphire_math::det::wrap_angle(angle)
 }
 
+#[test]
+fn a_cut_lands_on_the_rigs_goal_even_across_a_large_turn() {
+    let world = open_ground();
+    for rig in [Rig::Glide, Rig::Swim, Rig::Climb, Rig::LockOn, Rig::Combat] {
+        let moment = match rig {
+            Rig::LockOn | Rig::Combat => Moment::against(Vec3::ZERO, Vec3::Z * 10.0),
+            Rig::Climb => Moment::climbing(Vec3::ZERO, Vec3::NEG_Z),
+            _ => Moment::alone(Vec3::ZERO),
+        };
+        for rate in common::RATES {
+            let mut frame = moment.frame(1.0 / rate as f32);
+            frame.aspect = 4.0 / 3.0;
+            let mut camera = director();
+            camera.set_rig(rig, true);
+            for yaw in [-3.0, -0.9, 1.1, 3.0, 3.3] {
+                camera.look_from(yaw, 0.2);
+                camera.cut();
+                let pose = camera.update(&frame, &world);
+                if let Some(target) = frame.target {
+                    let point = pose.view().transform_point3(target.position + Vec3::Y);
+                    assert!(
+                        point.x.abs() < -point.z * (pose.fov_y * 0.5).tan() * frame.aspect,
+                        "{rig:?} at {yaw}: {point}"
+                    );
+                } else {
+                    assert!(yaw_of(&pose).abs() < 1e-4, "{rig:?} at {yaw}");
+                }
+            }
+        }
+    }
+}
+
 /// Look input adds to the yaw and pitch, as `CombatControls::look` gives them: a stick pushed right is a
 /// negative yaw, which turns the view right.
 #[test]
@@ -171,6 +203,48 @@ fn the_pitch_stays_within_its_limits() {
         let mut last = 0.0;
         run(&mut camera, &world, 60, (0.0, 3.0), script, |_, pose, _| last = pitch_of(pose));
         assert!((last - limit).abs() < 0.02, "{last} against {limit}");
+    }
+}
+
+#[test]
+fn a_high_target_cannot_store_a_pitch_turn_beyond_the_limit() {
+    let world = common::ground_with_at(&[], -100.0);
+    // Isolate lock-on. Combat would also pull the pitch toward its own, narrower limits.
+    let mut camera = director();
+    camera.set_rig(Rig::LockOn, true);
+    let mut frame = Moment::against(Vec3::ZERO, Vec3::new(0.0, 20.0, 1.0)).frame(1.0 / 60.0);
+    camera.update(&frame, &world);
+    frame.look.y = -0.12;
+    for _ in 0..240 {
+        camera.update(&frame, &world);
+    }
+    let held = pitch_of(&camera.pose());
+    assert!((held - camera.tuning().look.pitch_min).abs() < 0.01, "{held}");
+    frame.look.y = 0.0;
+    for _ in 0..60 {
+        let released = pitch_of(&camera.update(&frame, &world));
+        assert!(released >= held - 0.01, "released {released} from {held}");
+    }
+}
+
+#[test]
+fn a_spawn_heading_supersedes_a_pending_recenter_and_ignores_invalid_pairs() {
+    let world = open_ground();
+    let mut camera = lock_on_director();
+    let frame = Moment::against(Vec3::ZERO, Vec3::X * 5.0).frame(1.0 / 60.0);
+    camera.recenter();
+    for _ in 0..240 {
+        camera.update(&frame, &world);
+    }
+    camera.set_rig(Rig::LockOn, false);
+    camera.recenter();
+    camera.look_from(1.0, 0.1);
+    for (yaw, pitch) in [(f32::NAN, 0.0), (0.0, f32::NAN)] {
+        camera.look_from(yaw, pitch);
+        camera.cut();
+        let pose = camera.update(&Moment::alone(Vec3::ZERO).frame(1.0 / 60.0), &world);
+        assert!((yaw_of(&pose) - 1.0).abs() < 1e-4);
+        assert!((pitch_of(&pose) - 0.1).abs() < 1e-4);
     }
 }
 
@@ -686,17 +760,13 @@ fn course_swim() -> Vec<SwimFrame> {
 /// The swim's rig in play (M6 A19, A20's rig on a real swimmer): on the frames of `course-swim`, on while she's
 /// in the water as the arena sets it, from a second after each time she comes in, the rig keeps her in the safe
 /// frame at the surface and comes round behind her once she has swum one way a while, keeps its eye over the
-/// pool's floor, and lets go when she climbs out. Under the surface it keeps her only near the frame, a looser
-/// line this test measures and holds rather than the safe frame: the dive drops her 1.25 m in 0.6 s, and the rig's
-/// height follows at `swim`'s `pivot_height_half_life` (0.6 s), slow on purpose so a stroke's bob stays out of the
-/// view, so her feet pass the frame's foot on the way down (1.23 of the half height at tick 1512, the dive's end;
-/// still 1.0 at 1542, half a second after it) and the rig sits 0.134 rad off her back at the floor (tick 1544).
-/// Owed: a rig that follows a dive's drop faster than a stroke's bob.
+/// pool's floor, and lets go when she climbs out.
+/// The faster vertical response on a dive keeps the whole body in frame through the descent.
 #[test]
 fn the_swim_rig_frames_the_course_swimmer_at_the_surface_and_under() {
     // The looser line under the surface: the share of the screen's half width and height her body may use, and
     // how far off her back the rig may sit.
-    const UNDER: Vec2 = Vec2::new(0.9, 1.3);
+    const UNDER: Vec2 = Vec2::new(0.9, 1.0);
     const UNDER_OFF: f32 = 0.2;
     let frames = course_swim();
     assert!(frames.len() > 150, "{} frames", frames.len());
@@ -725,6 +795,7 @@ fn the_swim_rig_frames_the_course_swimmer_at_the_surface_and_under() {
         let tick = first + t * 60.0;
         // The arena's rule: the water's modes turn the swim's rig on.
         camera.set_rig(Rig::Swim, frame.in_water);
+        camera.set_diving(frame.diving);
         let moment = Moment { player_yaw: frame.yaw, ..Moment::alone(frame.feet) };
         let pose = camera.update(&moment.frame(dt), &world);
         common::assert_finite_pose(&pose);
@@ -906,6 +977,12 @@ fn the_combat_rig_stands_back_for_a_bystander_near_the_player() {
     let by = |subject| common::frame_use(&alone, &common::enemy_at(subject)).max_element();
     assert!(by(beside) > 1.0, "the shot has to move for this to prove anything: {}", by(beside));
 
+    let mut exact = combat_director();
+    let mut tuning = exact.tuning().clone();
+    tuning.combat.bystander_reach = [beside.length(); 2];
+    exact.set_tuning(tuning).expect("a hard boundary");
+    let on_edge = settled(&mut exact, Some(beside));
+    assert!(on_edge.eye.distance(moment.player.position) > alone.eye.distance(moment.player.position));
     let pose = settled(&mut combat_director(), Some(beside));
     assert!(common::frame_use(&pose, &common::enemy_at(beside)).max_element() < 1.0, "it's in the shot");
     assert!(

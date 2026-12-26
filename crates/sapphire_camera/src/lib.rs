@@ -75,7 +75,8 @@
 //!   pitched down to `glide.pitch`, its yaw coming round behind the way the glider faces at `turn_half_life`
 //!   (a glide's heading is its yaw, which the stick turns), and its pivot's height keeping up with the sink at
 //!   `pivot_height_half_life`. **Swim** does the same from `swim`'s numbers: closer, lower and near level, with
-//!   a pivot slow in height. Both are traversal modes' rigs, on from the controller's mode as the climb's is;
+//!   a pivot slow in height at the surface. [`CameraDirector::set_diving`] lets height keep up with a dive.
+//!   Both are traversal modes' rigs, on from the controller's mode as the climb's is;
 //!   look input still turns them, and the heading stays the view's.
 //! - **Takeover** is a sequencer's authored pose (M3): [`CameraDirector::set_takeover`].
 //!

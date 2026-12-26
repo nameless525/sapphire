@@ -48,7 +48,9 @@ use crate::zone::ZoneShelf;
 /// L2's scripts, which write nothing in a world with no [`ScriptWorld`], and Q2's flags, which write
 /// nothing until one is set. 9: M3 S3b, a brain's `on`, `encounter` and `mind` each written in full, with a
 /// presence byte for the encounter (Z3c). 10: M6 A14, a controller's traversal mode, written in every state,
-/// with every recorded replay re-recorded in the same change.
+/// with every recorded replay re-recorded in the same change. In this layout, a phase cue's times
+/// are those of the impact that triggered it. Its presentation times are derived from the target's
+/// clock and running move at resolution, both already written on that actor.
 const CHECKSUM_LAYOUT: u32 = 10;
 /// Layout 11 prefixes the two active setting tags for non-default assists. Layout 10
 /// implies Off and Normal, except in legacy playback where neither setting was written.
@@ -409,7 +411,7 @@ fn write_cues(hasher: &mut StateHasher, cues: &CueQueue) {
     // Nothing simulated reads these, but a cue that goes missing or arrives twice is a break in a
     // replay that only here shows: what a player sees and hears (pillar 3).
     hasher.u32(cues.len() as u32);
-    for event in cues.iter() {
+    for event in cues.replay_events() {
         hasher.u32(event.actor.raw());
         write_name(hasher, event.cue);
         hasher.u64(event.tick);
@@ -1107,6 +1109,47 @@ mod sensitivity_tests {
         let moved = sapphire_physics::Pose::new(pose.position + Vec3::X, pose.rotation);
         characters.physics_mut().set_body_pose(body, moved).unwrap();
         assert_ne!(sim.checksum(), before);
+    }
+
+    #[test]
+    fn phase_cues_keep_layout_ten_impact_times_and_hash_the_target_clock_separately() {
+        use crate::cues::CueEvent;
+        let (mut sim, target, attacker) = world();
+        let hit = CueEvent {
+            actor: attacker,
+            cue: Name::new("hit"),
+            tick: sim.tick(),
+            local_time: SimTime::from_subticks(4000),
+            move_time: SimDuration::from_subticks(1000),
+            hit: None,
+        };
+        let phase = CueEvent { actor: target, cue: Name::new("fierce"), ..hit };
+        let mut queue = CueQueue::default();
+        queue.push(hit);
+        queue.push(phase);
+        *sim.ecs_mut().world_mut().resource_mut::<CueQueue>() = queue;
+        let recorded = sim.checksum();
+
+        let actor = sim.actor(target).unwrap();
+        let corrected = CueEvent {
+            local_time: actor.clock_now,
+            move_time: actor.moves.current.unwrap().elapsed,
+            ..phase
+        };
+        assert_ne!(corrected.local_time, hit.local_time);
+        assert_ne!(corrected.move_time, hit.move_time);
+        let mut queue = CueQueue::default();
+        queue.push(hit);
+        queue.push_from(corrected, 0);
+        *sim.ecs_mut().world_mut().resource_mut::<CueQueue>() = queue;
+        assert_eq!(sim.cues().last(), Some(corrected));
+        assert_eq!(sim.checksum(), recorded);
+
+        let world = sim.ecs_mut().world_mut();
+        let entity = world.resource::<ActorTable>().entity(target).unwrap();
+        let scaled = world.resource::<WorldClock>().0.clone();
+        world.get_mut::<EntityClock>(entity).unwrap().0.tick(&scaled);
+        assert_ne!(sim.checksum(), recorded, "a target clock change must still move the checksum");
     }
 
     /// Nothing reads the cue queue, so its effect on a run never shows except here.

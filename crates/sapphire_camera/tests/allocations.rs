@@ -125,3 +125,17 @@ fn giving_way_allocates_nothing() {
     let stats = camera.take_stats();
     assert!(stats.contacts > 0 && stats.pulled_frames > 0, "{stats:?}");
 }
+
+#[test]
+fn a_crowded_fight_into_traversal_allocates_nothing() {
+    assert!(alloc::is_installed());
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    let world = common::open_ground();
+    let mut camera = combat_director();
+    let ((), counts) = alloc::count_in_scope(|| {
+        common::crowded_traversal(&mut camera, &world, 60, |_, _| {});
+    });
+    assert_eq!(counts.allocations, 0, "{} bytes allocated", counts.bytes);
+}

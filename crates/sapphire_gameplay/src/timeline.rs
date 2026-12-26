@@ -361,6 +361,17 @@ pub(crate) fn start_cinematics(
     }
 }
 
+// Timeline ramps include intermediate scales even when their authored endpoints divide
+// evenly. Recordings before exact timing truncated each intermediate reciprocal.
+fn owner_scale(per_mille: u32, legacy: bool) -> u32 {
+    use sapphire_time::NORMAL_SPEED;
+    if legacy {
+        (NORMAL_SPEED * NORMAL_SPEED).checked_div(per_mille).unwrap_or(NORMAL_SPEED)
+    } else {
+        counter_scale(per_mille)
+    }
+}
+
 /// Fires the beats of this step, first in the step's combat so that everything after can read its events.
 /// A time scale takes effect from the next step's clocks, as a [`SlowMotion`](crate::SlowMotion)'s does.
 pub(crate) fn advance_timeline(
@@ -369,6 +380,7 @@ pub(crate) fn advance_timeline(
     mut world_clock: ResMut<'_, WorldClock>,
     table: Res<'_, ActorTable>,
     mut clocks: Query<'_, '_, &mut EntityClock>,
+    legacy: Option<Res<'_, crate::simulation::LegacyTiming>>,
 ) {
     run.latest = None;
     let Some(mut playing) = run.playing else { return };
@@ -388,7 +400,10 @@ pub(crate) fn advance_timeline(
                     clock.0.remove_source(ScaleSource::Cinematic);
                     if !refused {
                         run.scales_refused += u64::from(
-                            clock.0.push_scale(ScaleSource::Cinematic, counter_scale(per_mille)).is_err(),
+                            clock
+                                .0
+                                .push_scale(ScaleSource::Cinematic, owner_scale(per_mille, legacy.is_some()))
+                                .is_err(),
                         );
                     }
                 }
@@ -426,6 +441,12 @@ mod tests {
     use crate::actions::{ActorActions, Buttons, TickActions};
     use crate::actors::{ActorId, ActorSpawn};
     use crate::simulation::{CombatSet, SimConfig, Simulation};
+
+    #[test]
+    fn ramp_compensation_rounds_only_for_new_recordings() {
+        assert_eq!(owner_scale(600, true), 1666);
+        assert_eq!(owner_scale(600, false), 1667);
+    }
 
     fn scale(tick: u32, per_mille: u32) -> Beat {
         Beat { tick, what: BeatKind::Scale { per_mille } }

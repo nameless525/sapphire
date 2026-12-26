@@ -123,7 +123,8 @@ impl Fighter {
     /// with no [`FighterDef`] any more leaves an actor nothing can land on.
     pub(crate) fn refit(&mut self, def: Option<&FighterDef>) {
         let Some(def) = def else {
-            *self = Self { slide: self.slide, faction: self.faction, ..Self::default() };
+            *self =
+                Self { defeated: self.defeated, slide: self.slide, faction: self.faction, ..Self::default() };
             return;
         };
         self.energy.refit(def.energy);
@@ -138,6 +139,9 @@ impl Fighter {
         self.poise = if def.poise == 0 { 0 } else { def.poise.saturating_sub(lost).max(1) };
         self.max_poise = def.poise;
         self.poise_refill = def.refill();
+        if self.poise_refill == SimDuration::ZERO || self.max_poise == 0 {
+            self.poise_refills_at = None;
+        }
     }
 
     /// Whether hits can land on it at all: its set has a [`FighterDef`].

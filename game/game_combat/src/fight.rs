@@ -1110,6 +1110,18 @@ impl FightShow {
         self.fighters_posed = true;
     }
 
+    /// Rebinds active and spare fighters in the scene and the drivers that future waves will clone.
+    fn replace_ik_ground(&mut self, scene: &mut Scene, old: &Arc<PhysicsWorld>, ground: &Arc<PhysicsWorld>) {
+        scene.ground_replaced(old, ground);
+        for stock in &mut self.stocks {
+            if let Some(ik) = stock.driver.as_mut().and_then(|driver| driver.ik_mut())
+                && Arc::ptr_eq(ik.ground(), old)
+            {
+                ik.set_ground(Arc::clone(ground));
+            }
+        }
+    }
+
     fn follow_combat(&mut self, scene: &mut Scene, combat: &Combat) -> Followed {
         if let Some(arena) = &mut self.arena {
             arena.set_lock_on_level(combat.lock_on_level());
@@ -1162,7 +1174,6 @@ impl FightShow {
             impact.follow(simulation, started_over || followed.came_in.into_iter().any(|came_in| came_in));
         }
         if started_over {
-            self.volumes.start_over();
             scene.cut_view();
             if let Some(cutins) = &mut self.cutins {
                 cutins.cut(scene);
@@ -1218,7 +1229,7 @@ impl FightShow {
             }
         }
         // Before a fight's first step, what's near stands at once; after it, a frame at a time.
-        if self.volumes.unseen() {
+        if self.volumes.unseen(simulation) {
             self.warm_volumes(scene, simulation, cast, volumes::Pace::AtOnce);
         }
         self.room_to_pose(stood_before);
@@ -1395,22 +1406,32 @@ impl FightShow {
     /// Puts the weapon the playable kind `kind` holds in the character's hand, where its socket has it, or
     /// takes the blade out of what's drawn while it holds none (M5 C8).
     fn hold_blade_of(&mut self, scene: &mut Scene, content: &Content, kind: AssetId) {
+        if self.blade.is_none() {
+            return;
+        }
+        let weapon = content.playable(kind).and_then(|look| look.held.as_ref()).and_then(|weapon| {
+            let mesh = content.mesh_on_renderer(weapon.mesh)?;
+            let hand = lookdev::held_hand(content, kind).ok()?;
+            Some((mesh, hand, weapon.socket))
+        });
+        self.equip_blade(scene, weapon);
+    }
+
+    fn reserve_blade(&mut self, scene: &mut Scene, mesh: MeshHandle) {
+        self.hold_blade(scene, mesh, Mat4::IDENTITY, Mat4::IDENTITY);
+        self.equip_blade(scene, None);
+    }
+
+    fn equip_blade(&mut self, scene: &mut Scene, weapon: Option<(MeshHandle, Mat4, Mat4)>) {
         let Some(held) = &mut self.blade else { return };
-        let weapon = content.playable(kind).and_then(|look| look.held.clone());
-        let mesh = weapon.as_ref().and_then(|weapon| content.mesh_on_renderer(weapon.mesh));
-        let hand = lookdev::held_hand(content, kind);
         let mut blade = scene.world_mut().entity_mut(held.entity);
-        match (weapon, mesh, hand) {
-            (Some(weapon), Some(mesh), Ok(hand)) => {
-                held.socket = weapon.socket;
-                held.held_hand = hand;
-                held.shown = true;
-                blade.insert(RenderMesh(mesh));
-            }
-            _ => {
-                held.shown = false;
-                blade.remove::<RenderMesh>();
-            }
+        held.shown = weapon.is_some();
+        if let Some((mesh, hand, socket)) = weapon {
+            held.socket = socket;
+            held.held_hand = hand;
+            blade.insert(RenderMesh(mesh));
+        } else {
+            blade.remove::<RenderMesh>();
         }
     }
 
@@ -1435,6 +1456,12 @@ impl FightShow {
     }
 
     fn show_timeline(&mut self, show: TimelineShow) {
+        if show.player().camera_terms().is_none()
+            && let Some(previous) = &self.timeline
+            && let Some(director) = self.arena.as_mut().and_then(|arena| arena.director_mut())
+        {
+            previous.set_shot(director, None);
+        }
         self.timeline_generation = self.timeline_generation.wrapping_add(1);
         self.draws_latest = show.holds_simulation();
         self.timeline = Some(show);
@@ -1471,6 +1498,8 @@ impl FightShow {
             self.timelines_followed = 0;
             self.held_ticks = 0.0;
             self.timeline = None;
+            self.focus = FocusFollow::default();
+            self.frame_focus = Focus::default();
         }
         let played = simulation.timelines_played();
         if played <= self.timelines_followed {
@@ -1751,7 +1780,7 @@ impl FightShow {
         let view_projection = camera.proj * camera.view;
         let place = scene.world().get::<RenderTransform>(scene.character());
         let stand = place.map_or(Vec3::ZERO, |place| place.0.w_axis.truncate());
-        let (posed, player_blade) = (self.fighters_posed, self.blade.is_some());
+        let (posed, player_blade) = (self.fighters_posed, self.blade.is_some_and(|blade| blade.shown));
         let stage = match &mut self.arena {
             Some(arena) => {
                 let (director, fighters, kinds) = arena.cue_stage();
@@ -1806,7 +1835,12 @@ impl FightShow {
         scene.rule_lightning(rule, |seconds| cues.admit_flash(seconds));
         if let Some(cutins) = &mut self.cutins {
             // Asked for by this frame's steps, before the frame's end clears them, then moved on by the view's time.
-            let player = self.fixed_fighters[0].as_ref().map(|fixed| fixed.actor);
+            // A party or a zone needn't have a fixed pair. Only the actor still on the field
+            // when this frame draws can request its player's panel.
+            let player = match &self.arena {
+                Some(arena) => arena.player_seen().map(|player| player.id),
+                None => self.fixed_fighters[0].as_ref().map(|fixed| fixed.actor),
+            };
             let mut shown: Option<f32> = None;
             for request in cues.cutin_requests() {
                 if let Some(seconds) = cutins.ask(request.name, request.actor, player) {
@@ -2076,9 +2110,7 @@ impl FightShow {
     /// (`Scene::replace_graph`). Those can land frames apart and its clips later still, so until all of it
     /// fits it keeps everything it has, and tries again as each part lands.
     fn replace_kind(&mut self, scene: &mut Scene, content: &mut Content, place: usize) {
-        if !self.warriors.iter().chain(&self.spares).any(|warrior| warrior.kind == place) {
-            return;
-        }
+        // Its stock may be the only copy until the first wave comes within warming distance.
         if let Err(error) = self.hold_graph_clips(scene, content) {
             tracing::warn!(target: LOG_TARGET, %error, "a fighter's graph lost a clip");
         }
@@ -2661,7 +2693,7 @@ impl SceneShow for FightShow {
         }
         // A new character is the scene's character's alone, and may have come in the same frame as a new
         // graph. An enemy waiting for the rest of it has the joints it had, which a new binding's aren't.
-        if !changes.graphs || self.warriors.is_empty() {
+        if !changes.graphs {
             return;
         }
         for slot in self.graph_slots().collect::<Vec<_>>() {
@@ -2942,6 +2974,7 @@ impl Fight {
 
     #[cfg(feature = "dev")]
     fn clear_recording_presentation(&mut self, scene: &mut Scene) {
+        self.show.volumes.detach(scene);
         if let Some(arena) = &self.show.arena {
             for fighter in 0..arena.fighter_count() {
                 if let Some(mut driver) = scene.world_mut().get_mut::<GraphDriver>(arena.entity(fighter)) {
@@ -3302,6 +3335,18 @@ impl Fight {
                 if look.held.is_some() {
                     let blade = show.load_sword(&look, content, renderer, gpu)?;
                     show.spawn_blade(scene, blade, content).map_err(AppInitError::msg)?;
+                } else if let Some(party) = &show.party_kinds
+                    && let Some(weapon) = party
+                        .slots()
+                        .iter()
+                        .flatten()
+                        .find_map(|member| content.playable(member.kind)?.held.as_ref())
+                {
+                    // The party shares one attachment, even when its first member carries nothing.
+                    let mesh = content
+                        .mesh_on_renderer(weapon.mesh)
+                        .ok_or_else(|| AppInitError::msg("the party's weapon wasn't uploaded"))?;
+                    show.reserve_blade(scene, mesh);
                 }
                 // A party of several kinds draws each member with its own mesh (M5 C8).
                 let character = scene.world().get::<RenderMesh>(scene.character()).map(|mesh| mesh.0);

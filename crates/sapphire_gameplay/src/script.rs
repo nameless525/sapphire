@@ -30,7 +30,7 @@ use crate::brain::Brain;
 use crate::checksum::StateHasher;
 use crate::flags::Flags;
 use crate::movement::ActorTransform;
-use crate::moves::{MoveLibrary, MoveRunner, MoveSetId};
+use crate::moves::{MoveLibrary, MoveOutput, MoveRunner, MoveSetId};
 use crate::party::Party;
 use crate::resolve::{AppliedHits, Fighter, SlowMotion};
 use crate::simulation::SimRng;
@@ -480,7 +480,8 @@ impl ScriptWorld {
     }
 }
 
-type WatchedActor<'a> = (&'a Fighter, &'a MoveRunner, &'a ActorTransform, &'a SoftLock, &'a Brain);
+type WatchedActor<'a> =
+    (&'a Fighter, &'a MoveRunner, &'a MoveOutput, &'a ActorTransform, &'a SoftLock, &'a Brain);
 
 /// Notes what this step did, against what each actor last showed. Runs whether or not a hook wants it,
 /// so a reload that binds a new hook answers from then on, and never the past.
@@ -503,7 +504,7 @@ pub(crate) fn gather_hook_events(
     let mut read = 0;
     let mut facts = 0;
     for (id, entity) in table.iter() {
-        let Ok((fighter, runner, transform, lock, brain)) = actors.get(entity) else { continue };
+        let Ok((fighter, runner, output, transform, lock, brain)) = actors.get(entity) else { continue };
         // Those gone since sit between; a new ID is past them all, as IDs only grow.
         while read < was && scripts.watch[read].is_some_and(|watch| watch.id < id) {
             read += 1;
@@ -516,16 +517,16 @@ pub(crate) fn gather_hook_events(
         if let Some(phase) = library.phases(runner.set()).phase_of(health, max)
             && phase > watch.phase
         {
-            watch.phase = phase;
             if wants.phases {
-                scripts.push_event(HookEvent::Phase { actor: id, phase, health });
+                for crossed in watch.phase + 1..=phase {
+                    scripts.push_event(HookEvent::Phase { actor: id, phase: crossed, health });
+                }
             }
+            watch.phase = phase;
         }
-        if runner.started != watch.started {
-            watch.started = runner.started;
-            if wants.moves
-                && let Some(name) = runner.running_name(&library)
-            {
+        watch.started = runner.started;
+        if wants.moves {
+            for name in output.starts.iter() {
                 scripts.push_event(HookEvent::MoveStarted { actor: id, name });
             }
         }

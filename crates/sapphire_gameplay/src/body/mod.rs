@@ -201,6 +201,14 @@ pub(crate) struct BodyAuthority {
     owners: Vec<BodyOwner>,
 }
 
+/// A replacement position has no swept interval from the previous endpoint.
+pub(crate) fn cut(world: &mut World, actor: ActorId) {
+    if let Some(mut body) = world.get_resource_mut::<BodyAuthority>() {
+        body.cut(actor);
+        crate::hits::overhead::clear_result(world, Some(actor));
+    }
+}
+
 impl BodyAuthority {
     pub(crate) fn insert(&mut self, actor: ActorId, target: Option<ActorId>, profile: BodyProfile) {
         let index = self.index(actor).expect_err("an actor can only bind once");

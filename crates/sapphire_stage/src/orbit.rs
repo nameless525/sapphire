@@ -6,7 +6,9 @@
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
+use sapphire_camera::CameraPose;
 use sapphire_ecs::prelude::Resource;
+use sapphire_math::projection::perspective_reverse_z_infinite;
 use sapphire_math::{Mat4, Quat, SpringDamper, Vec3};
 use sapphire_render::CameraData;
 
@@ -29,6 +31,9 @@ pub struct OrbitCamera {
     yaw: SpringDamper<f32>,
     pitch: SpringDamper<f32>,
     distance: SpringDamper<f32>,
+    /// The director's full pose until the next orbit command. Roll and a pole's up axis cannot be
+    /// recovered from the target and the springs.
+    pose: Option<CameraPose>,
     /// What cues' shakes do to the view this frame ([`Self::set_shake`]).
     shake: (Vec3, Vec3),
 }
@@ -51,6 +56,7 @@ impl OrbitCamera {
             yaw: SpringDamper::new(yaw, HALF_LIFE),
             pitch: SpringDamper::new(pitch, HALF_LIFE),
             distance: SpringDamper::new(distance, HALF_LIFE),
+            pose: None,
             shake: (Vec3::ZERO, Vec3::ZERO),
         }
     }
@@ -84,6 +90,7 @@ impl OrbitCamera {
             yaw: SpringDamper::new(yaw, HALF_LIFE),
             pitch: SpringDamper::new(pitch, HALF_LIFE),
             distance: SpringDamper::new(distance, HALF_LIFE),
+            pose: None,
             shake: (Vec3::ZERO, Vec3::ZERO),
         }
     }
@@ -92,6 +99,7 @@ impl OrbitCamera {
     /// too: a wider shot of the same subject.
     #[cfg(feature = "samples")]
     pub(crate) fn pulled_back(mut self, factor: f32) -> Self {
+        self.pose = None;
         self.goal_distance *= factor;
         self.max_distance *= factor;
         self.distance = SpringDamper::new(self.goal_distance, HALF_LIFE);
@@ -100,6 +108,7 @@ impl OrbitCamera {
 
     /// Moves what it looks at up by `height`, for a subject standing higher than the shot framed it.
     pub(crate) fn raise_target(&mut self, height: f32) {
+        self.pose = None;
         self.target.y += height;
     }
 
@@ -114,6 +123,7 @@ impl OrbitCamera {
     /// held short of straight up and down, as orbiting holds it.
     pub fn look_from(&mut self, yaw: f32, pitch: f32) {
         let pitch = pitch.clamp(-PITCH_LIMIT, PITCH_LIMIT);
+        self.pose = None;
         (self.goal_yaw, self.goal_pitch) = (yaw, pitch);
         self.yaw = SpringDamper::new(yaw, HALF_LIFE);
         self.pitch = SpringDamper::new(pitch, HALF_LIFE);
@@ -128,6 +138,7 @@ impl OrbitCamera {
     /// Sets the vertical field of view to `fov_y` radians and moves the camera so what it frames
     /// keeps its size in the image: a narrow lens from farther away, a wide one from closer.
     pub fn set_fov(&mut self, fov_y: f32) {
+        self.pose = None;
         let factor = (self.fov_y * 0.5).tan() / (fov_y * 0.5).tan();
         self.fov_y = fov_y;
         self.min_distance *= factor;
@@ -139,42 +150,50 @@ impl OrbitCamera {
     /// Moves straight to `factor` times the distance, without easing (within the zoom's limits):
     /// a starting view.
     pub fn set_zoom(&mut self, factor: f32) {
+        self.pose = None;
         self.goal_distance = (self.goal_distance * factor).clamp(self.min_distance, self.max_distance);
         self.distance = SpringDamper::new(self.goal_distance, HALF_LIFE);
     }
 
     /// Orbits by the given angles in radians. Positive yaw orbits to the right.
     pub fn rotate(&mut self, yaw: f32, pitch: f32) {
+        self.pose = None;
         self.goal_yaw += yaw;
         self.goal_pitch = (self.goal_pitch + pitch).clamp(-PITCH_LIMIT, PITCH_LIMIT);
     }
 
     /// Multiplies the distance by `factor`: below 1 moves closer.
     pub fn zoom(&mut self, factor: f32) {
+        self.pose = None;
         self.goal_distance = (self.goal_distance * factor).clamp(self.min_distance, self.max_distance);
     }
 
     /// Aims at `target` from the same angles and distance: a camera that follows something.
     pub fn set_target(&mut self, target: Vec3) {
+        self.pose = None;
         self.target = target;
     }
 
-    /// Takes a view something else worked out: `eye`, looking along `forward` through a lens `fov_y`
-    /// radians high, upright, at once. So everything that reads this camera (the frame, sound, what
-    /// the stick turns by) reads that view. `sapphire_camera`'s director comes through here in the
-    /// arena, and a shake's roll would need more than this.
+    /// Takes an upright view, looking along `forward`. At a pole the yaw supplies its up axis.
     pub fn set_view(&mut self, eye: Vec3, forward: Vec3, fov_y: f32) {
-        // Any distance gives the same view.
-        const DISTANCE: f32 = 4.0;
         let forward = forward.normalize_or(Vec3::NEG_Z);
         let yaw = (-forward.x).atan2(-forward.z);
-        let pitch = (-forward.y).asin();
+        let pitch = (-forward.y).atan2(forward.x.hypot(forward.z));
+        self.set_pose(eye, Quat::from_rotation_y(yaw + PI) * Quat::from_rotation_x(pitch), fov_y);
+    }
+
+    /// Takes an exact view, with `rotation` turning +Z to forward and +Y to up. Orbit controls resume
+    /// upright from the same heading, holding pitch short of the poles as usual.
+    pub fn set_pose(&mut self, eye: Vec3, rotation: Quat, fov_y: f32) {
+        const DISTANCE: f32 = 4.0;
+        let pose = CameraPose { eye, rotation, fov_y };
+        let forward = pose.forward();
+        self.look_from((-forward.x).atan2(-forward.z), (-forward.y).clamp(-1.0, 1.0).asin());
         self.target = eye + forward * DISTANCE;
         self.fov_y = fov_y;
-        (self.goal_yaw, self.goal_pitch, self.goal_distance) = (yaw, pitch, DISTANCE);
-        self.yaw = SpringDamper::new(yaw, HALF_LIFE);
-        self.pitch = SpringDamper::new(pitch, HALF_LIFE);
+        self.goal_distance = DISTANCE;
         self.distance = SpringDamper::new(DISTANCE, HALF_LIFE);
+        self.pose = Some(pose);
     }
 
     /// Eases toward the goals over `dt` real seconds.
@@ -198,7 +217,14 @@ impl OrbitCamera {
     }
 
     pub fn camera_data(&self, aspect: f32) -> CameraData {
-        let mut data = CameraData::look_at(self.eye(), self.target, Vec3::Y, self.fov_y, aspect, NEAR);
+        let mut data = match self.pose {
+            Some(pose) => CameraData {
+                position: pose.eye,
+                view: pose.view(),
+                proj: perspective_reverse_z_infinite(pose.fov_y, aspect, NEAR),
+            },
+            None => CameraData::look_at(self.eye(), self.target, Vec3::Y, self.fov_y, aspect, NEAR),
+        };
         let (turn, offset) = self.shake;
         if turn != Vec3::ZERO || offset != Vec3::ZERO {
             let moved = Vec3::new(offset.x, offset.y, -offset.z);
@@ -212,12 +238,22 @@ impl OrbitCamera {
 
     /// Where sound is heard from: the camera, facing what it looks at.
     pub(crate) fn listener(&self) -> sapphire_audio::Listener {
+        if let Some(pose) = self.pose {
+            return sapphire_audio::Listener {
+                position: pose.eye,
+                forward: pose.forward(),
+                up: pose.rotation * Vec3::Y,
+            };
+        }
         let eye = self.eye();
         sapphire_audio::Listener { position: eye, forward: self.target - eye, up: Vec3::Y }
     }
 
     /// Where the camera is, in world space.
     pub fn eye(&self) -> Vec3 {
+        if let Some(pose) = self.pose {
+            return pose.eye;
+        }
         let (yaw, pitch) = (self.yaw.value, self.pitch.value);
         let offset =
             Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()) * self.distance.value;
@@ -226,7 +262,7 @@ impl OrbitCamera {
 
     /// Which way the camera looks, in world space, of unit length (zero where the eye stands on its target).
     pub fn forward(&self) -> Vec3 {
-        (self.target - self.eye()).normalize_or_zero()
+        self.pose.map_or_else(|| (self.target - self.eye()).normalize_or_zero(), |pose| pose.forward())
     }
 }
 
@@ -249,6 +285,25 @@ mod tests {
         }
         let eye = camera.camera_data(16.0 / 9.0).position;
         assert!((eye.distance(camera.target) - camera.min_distance).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_vertical_view_keeps_its_basis_until_the_next_orbit_command() {
+        let eye = Vec3::new(30.0, 3.0, 20.0);
+        let mut camera = OrbitCamera::shot(Vec3::ZERO, 0.0, 0.0, 5.0, 0.8);
+        for pole in [Vec3::Y, Vec3::NEG_Y] {
+            camera.set_view(eye, pole, 0.8);
+            camera.update(1.0 / 60.0);
+            let data = camera.camera_data(1.0);
+            assert_eq!(data.position, eye);
+            assert!(data.view.inverse().is_finite());
+            assert!(camera.listener().forward.abs_diff_eq(pole, 1e-5));
+            assert!(camera.listener().up.dot(pole).abs() < 1e-5);
+            camera.rotate(0.2, 0.1);
+            camera.update(1.0 / 60.0);
+            assert_ne!(camera.eye(), eye);
+            assert!(camera.camera_data(1.0).view.is_finite());
+        }
     }
 
     /// A shake moves the view by what it says and touches nothing else.

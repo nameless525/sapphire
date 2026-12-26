@@ -134,7 +134,10 @@ fn place_body(
     let pose = volume_pose(root, local);
     let groups = CollisionGroups::new(Group::Hurtbox.mask() | faction.mark(), GroupMask::NONE);
     match world.body_shape(id) {
-        Some(current) if current == shape => world.set_body_pose(id, pose),
+        Some(current) if current == shape => {
+            world.set_body_pose(id, pose)?;
+            world.set_body_groups(id, groups)
+        }
         Some(_) => {
             // Bodies keep their shapes, so a new one is a new body. Moving the old one first is what
             // checks the pose while there's still something to leave as it was.
@@ -195,4 +198,39 @@ pub fn remove_hurtboxes(world: &mut PhysicsWorld, actor: ActorId) -> u32 {
         removed += u32::from(world.remove_body(id));
     }
     removed
+}
+
+#[test]
+fn a_reused_hit_volume_changes_teams_only_on_a_valid_placement() {
+    use sapphire_math::Vec3;
+    use sapphire_physics::{Pose, QueryFilter};
+
+    let sides = [Faction::new(1).unwrap(), Faction::new(2).unwrap()];
+    let actor = ActorId::from_raw(1).unwrap();
+    for dodge in [false, true] {
+        let mut world = PhysicsWorld::new(vec![], 2).unwrap();
+        let mut sample = |faction, position, valid| {
+            let root = ActorTransform { position, yaw: 0.0 };
+            let shape = Shape::Sphere { radius: 0.3 };
+            let result = if dodge {
+                set_dodge_volume(&mut world, actor, Some((shape, PathSample::IDENTITY)), root, faction)
+            } else {
+                HurtboxId::new(actor, 0).unwrap().set(
+                    &mut world,
+                    Some(shape),
+                    root,
+                    PathSample::IDENTITY,
+                    faction,
+                )
+            };
+            assert_eq!(result.is_ok(), valid);
+            sides.map(|side| {
+                let filter = QueryFilter::new(Group::Hurtbox.mask()).excluding_groups(side.mark());
+                world.cast_shape(&shape, Pose::at(-Vec3::Z), Vec3::Z, 2.0, &filter).is_some()
+            })
+        };
+        assert_eq!(sample(sides[0], Vec3::ZERO, true), [false, true]);
+        assert_eq!(sample(sides[1], Vec3::splat(f32::NAN), false), [false, true]);
+        assert_eq!(sample(sides[1], Vec3::ZERO, true), [true, false]);
+    }
 }

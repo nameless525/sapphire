@@ -987,7 +987,7 @@ impl Checker {
             let at = intent_at(name);
             if at.is_none() {
                 self.add(TRACK, format!("attack `{name}` is not an intent this set declares"));
-            } else if !document.neutral.iter().any(|allow| allow.intent == name) {
+            } else if !document.neutral.iter().any(|allow| allow.intent == name && allow.when.takes_press()) {
                 self.add(
                     TRACK,
                     format!("attack `{name}` starts nothing from neutral, so pressing it does nothing"),
@@ -1012,7 +1012,7 @@ impl Checker {
                 mv.cancels.iter().any(|window| {
                     window.from <= rise.from
                         && rise.to <= window.to
-                        && window.allow.iter().any(|allow| allow.intent == rise.intent)
+                        && window.allow.iter().any(|allow| allow.intent == rise.intent && allow.when.takes_press())
                 })
             });
             let (intent, during, from, to) = (&rise.intent, &rise.during, rise.from, rise.to);
@@ -2525,6 +2525,26 @@ mod tests {
                 "an attack that starts nothing",
                 |_, d| d.neutral.retain(|allow| allow.intent != "light"),
                 &["`brain`", "`light`", "starts nothing from neutral"],
+            ),
+            (
+                "an attack only a hold starts",
+                |_, d| {
+                    for allow in &mut d.neutral {
+                        allow.when = CancelMode::Held;
+                    }
+                },
+                &["`brain`", "`light`", "starts nothing from neutral"],
+            ),
+            (
+                "a rise only a hold starts",
+                |_, d| {
+                    for window in d.moves.iter_mut().flat_map(|mv| &mut mv.cancels) {
+                        for allow in &mut window.allow {
+                            allow.when = CancelMode::Held;
+                        }
+                    }
+                },
+                &["`brain`", "`light`", "cancel window"],
             ),
             (
                 "an attack's bad weight",

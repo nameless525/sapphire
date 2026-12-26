@@ -308,3 +308,31 @@ pub fn walk_through(points: &[Vec2], speed: f32, t: f32) -> Vec2 {
     }
     points[points.len() - 1]
 }
+
+/// From a settled shot to a crowded one, then a climb, glide and swim and back to the fight.
+/// Require each transition to take effect so its motion and allocation bounds are meaningful.
+pub fn crowded_traversal(
+    camera: &mut CameraDirector,
+    world: &PhysicsWorld,
+    rate: u32,
+    mut visit: impl FnMut(u32, CameraPose),
+) {
+    let mut frame = Moment::against(Vec3::ZERO, Vec3::Z * 3.0).frame(1.0 / rate as f32);
+    let alone = camera.update(&frame, world);
+    frame.bystanders[0] = Some(enemy_at(Vec3::new(6.2, 0.0, 3.0)));
+    frame.bystanders[1] = Some(enemy_at(Vec3::new(-5.0, 0.0, 3.0)));
+    frame.face = Some(Vec3::X);
+    let mut tick = 0;
+    for rig in [Rig::Combat, Rig::Climb, Rig::Glide, Rig::Swim, Rig::Combat] {
+        camera.set_rig(rig, true);
+        for _ in 0..rate * 4 {
+            tick += 1;
+            visit(tick, camera.update(&frame, world));
+        }
+        assert!(camera.weight(rig) > 0.0, "{rig:?} never entered the shot");
+        if tick == rate * 4 {
+            assert!(camera.pose().eye.distance(alone.eye) > 0.2, "crowd did not affect framing");
+        }
+        camera.set_rig(rig, false);
+    }
+}

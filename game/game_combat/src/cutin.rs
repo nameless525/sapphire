@@ -115,7 +115,7 @@ impl CutIns {
         if !self.on {
             return None;
         }
-        if actor.is_some() && player.is_some() && actor != player {
+        if actor.is_some() && actor != player {
             self.stats.unplayable += 1;
             return None;
         }
@@ -285,6 +285,8 @@ mod tests {
         let mut cutins = cutins();
         cutins.ask(0, enemy, player);
         assert_eq!((cutins.asked, cutins.stats().unplayable), (None, 1));
+        assert_eq!(cutins.ask(0, enemy, None), None, "no known player");
+        assert_eq!((cutins.asked, cutins.stats().unplayable), (None, 2));
         cutins.ask(0, player, player);
         assert_eq!(cutins.asked, Some((0, 0.0)));
         cutins.asked = None;

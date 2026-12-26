@@ -51,13 +51,6 @@ pub(crate) fn drop(state: &mut ControllerState) {
     state.traversal = TraversalMode::None;
 }
 
-/// Whether a gliding tick of `delta` spends the last of the profile's stamina, counting it.
-pub(super) fn tires(state: &mut ControllerState, profile: &ResolvedProfile, delta: SimDuration) -> bool {
-    let Some(stamina) = profile.stamina() else { return false };
-    state.stamina_spent += delta;
-    state.stamina_spent >= stamina
-}
-
 /// A gliding tick's velocity and facing: `yaw` turned toward `want`'s way if it has one, then the steady sink and
 /// the speed across along the facing.
 pub(super) fn steer(

@@ -187,7 +187,11 @@ impl VolumeSweep<'_> {
     ///   ([`MIN_TURN_STEP`] at least), so one cast's volume overlaps the next's and nothing thin can
     ///   lie between them. A sphere has no such point. A capsule's is its axis's end, and a box's
     ///   its corner.
-    pub fn walk(&self, mut visit: impl FnMut(&SubStep)) -> bool {
+    pub fn walk(&self, visit: impl FnMut(&SubStep)) -> bool {
+        self.walk_timed(false, visit)
+    }
+
+    pub(super) fn walk_timed(&self, legacy: bool, mut visit: impl FnMut(&SubStep)) -> bool {
         let (from, to) = (self.from.as_subticks(), self.to.as_subticks());
         if self.owner.is_frozen() || from > to {
             return false;
@@ -216,7 +220,7 @@ impl VolumeSweep<'_> {
                     end = end.max(u64::from(self.rearm[index]) * SUBTICKS).min(to);
                 }
             }
-            let (wanted, turn) = self.wanted_sub_steps(at, end, reach, thickness);
+            let (wanted, turn) = self.wanted_sub_steps(at, end, reach, thickness, legacy);
             let room = left.saturating_sub(stretches - 1).max(1);
             capped |= wanted > room;
             let count = wanted.min(room).min(end - at);
@@ -238,14 +242,14 @@ impl VolumeSweep<'_> {
 
     /// How many sub-steps [`Self::walk`]'s rule wants from one time to another, at least one, and how
     /// far the volume turns, in radians.
-    fn wanted_sub_steps(&self, from: u64, to: u64, reach: f32, thickness: f32) -> (u64, f32) {
+    fn wanted_sub_steps(&self, from: u64, to: u64, reach: f32, thickness: f32, legacy: bool) -> (u64, f32) {
         let (from, to) = (SimDuration::from_subticks(from), SimDuration::from_subticks(to));
         let (a, b) = (self.path.at(from), self.path.at(to));
         let yaw_turned = (self.owner.root_at(to).yaw - self.owner.root_at(from).yaw).abs();
         let radius = horizontal_length(a.offset()).max(horizontal_length(b.offset()));
         let along_arc = yaw_turned * (radius / (8.0 * MAX_SAG)).sqrt();
 
-        let turn = yaw_turned + path_turn(reach, a.orientation(), b.orientation());
+        let turn = yaw_turned + path_turn(reach, a.orientation(), b.orientation(), legacy);
         let turning = reach * turn / thickness.max(MIN_TURN_STEP);
 
         // A float cast saturates, so a huge turn asks for many and the caller's room decides.
@@ -254,8 +258,18 @@ impl VolumeSweep<'_> {
 }
 
 /// How far a path turned, where it matters: a volume with no far point has no use for the angle.
-fn path_turn(reach: f32, from: Quat, to: Quat) -> f32 {
-    if reach == 0.0 { 0.0 } else { det::quat_angle_between(from, to) }
+fn path_turn(reach: f32, from: Quat, to: Quat, legacy: bool) -> f32 {
+    if reach == 0.0 {
+        return 0.0;
+    }
+    if !legacy {
+        return det::quat_angle_between(from, to);
+    }
+    // Replay files from before exact timing used this scalar dot for both angular
+    // subdivision and accumulated hit distance, including its rounding near one.
+    let (a, b) = (from.to_array(), to.to_array());
+    let dot = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]).abs().min(1.0);
+    2.0 * det::atan2(((1.0 - dot) * (1.0 + dot)).sqrt(), dot)
 }
 
 fn horizontal_length(offset: Vec3) -> f32 {
@@ -283,6 +297,15 @@ fn portion(length: u64, index: u64, count: u64) -> u64 {
 #[cfg(test)]
 mod boundary_tests {
     use super::*;
+
+    #[test]
+    fn a_tiny_turn_only_disappears_in_legacy_playback() {
+        let from = Quat::IDENTITY;
+        let to = det::quat_from_axis_angle(Vec3::Y, 0.0004);
+        assert_eq!(path_turn(1.0, from, to, true), 0.0);
+        assert!((path_turn(1.0, from, to, false) - 0.0004).abs() < 1e-8);
+        assert_eq!(path_turn(1.0, to, -to, false), 0.0);
+    }
 
     #[test]
     fn a_sweep_reaches_the_saturating_duration_boundary() {

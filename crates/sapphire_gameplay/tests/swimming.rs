@@ -176,6 +176,17 @@ fn swimming_at(x: f32) -> (Simulation, ActorId) {
     (sim, actor)
 }
 
+#[test]
+fn a_frozen_swimmer_casts_no_depth_rays_until_thaw() {
+    let (mut sim, actor) = swimming_at(0.0);
+    sim.clock_mut(actor).unwrap().0.apply_hitstop(3);
+    let before = sim.stats().swim_casts;
+    idle(&mut sim, 3);
+    assert_eq!(sim.stats().swim_casts, before);
+    idle(&mut sim, 1);
+    assert!(sim.stats().swim_casts > before);
+}
+
 /// A fall into deep water swims: a plunge, in from the tick her feet meet the surface, braked well above the bed,
 /// then up to her line, held there. Two rays a tick while her feet are under the surface (down for the floor, up
 /// for ground over the surface), none
@@ -508,6 +519,24 @@ fn nobody_attacks_in_the_water() {
     idle(&mut sim, 10);
     assert_eq!(sim.stats().moves_started, started);
     assert_eq!(mode(&sim, actor), TraversalMode::Swimming);
+}
+
+#[test]
+fn a_held_attack_cannot_fire_between_presses_in_the_water() {
+    let moves = heroine_moves(&[(
+        r#"(intent: "light", move: "light_1")"#,
+        r#"(intent: "light", move: "light_1", when: Held)"#,
+    )]);
+    let (mut sim, actors) = swimmers(moves, Vec3::new(0.0, 0.5, 0.0), 0.0, 1);
+    idle(&mut sim, 120);
+    let actor = actors[0];
+    for _ in 0..30 {
+        step(&mut sim, actor, Buttons::LIGHT, Stick::CENTER);
+        assert_eq!(mode(&sim, actor), TraversalMode::Swimming);
+        let view = sim.actor(actor).unwrap();
+        assert_eq!(view.moves.started, 0);
+        assert!(view.moves.volumes.iter().next().is_none());
+    }
 }
 
 /// Nor does a swing she comes in on play on, or land (M6 A19): run off the deck and jumped, with light pressed

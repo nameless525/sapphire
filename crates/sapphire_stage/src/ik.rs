@@ -344,7 +344,10 @@ impl IkDriver {
 
     /// Casts in `ground` from now on: a character gone to another zone.
     pub fn set_ground(&mut self, ground: Arc<PhysicsWorld>) {
-        self.ground = ground;
+        if !Arc::ptr_eq(&self.ground, &ground) {
+            self.ground = ground;
+            self.reset();
+        }
     }
 
     /// The world it casts in.

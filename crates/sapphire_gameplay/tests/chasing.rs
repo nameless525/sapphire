@@ -5,7 +5,7 @@
 use std::alloc::System;
 
 use sapphire_core::Name;
-use sapphire_core::alloc::CountingAllocator;
+use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_gameplay::replay::{PLAYERS, WARRIORS};
 use sapphire_gameplay::{
     ActorActions, ActorId, ActorSpawn, BrainState, Buttons, ControllerProfile, MoveSetId, PatrolError,
@@ -455,6 +455,19 @@ fn a_patrol_asks_for_a_brain_that_can_walk_one() {
     assert_eq!(room.sim.add_patrol(name, &[], true), Err(PatrolError::Points { name }));
 }
 
+#[test]
+fn a_missing_patrol_row_does_not_change_the_watching_brain() {
+    let mut other = Room::new(false, false, guard_moves());
+    let foreign = patrol_here(&mut other, "foreign", &[[0.0; 3]]);
+    let mut room = Room::new(false, false, guard_moves());
+    let guard = room.brain_at(2.0, 2.0);
+    let before = room.sim.checksum();
+    assert!(!room.sim.give_patrol(guard, foreign));
+    assert_eq!(room.sim.checksum(), before);
+    let local = patrol_here(&mut room, "local", &[[0.0; 3]]);
+    assert!(room.sim.give_patrol(guard, local));
+}
+
 /// On no navmesh a patrol's walked in straight lines, as a brain does anything there.
 #[test]
 fn on_no_navmesh_a_patrol_goes_straight() {
@@ -495,7 +508,10 @@ fn walking_allocates_nothing() {
         assert!(room.sim.give_brain(*walker));
         assert!(room.sim.give_patrol(*walker, patrol));
     }
-    room.steps(10);
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    assert!(alloc::is_installed());
     let before = room.sim.stats().allocations;
     room.steps(1200);
     assert_eq!(room.sim.stats().allocations, before, "rule R6");

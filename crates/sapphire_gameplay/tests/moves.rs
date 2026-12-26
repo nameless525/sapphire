@@ -1974,3 +1974,52 @@ fn the_test_contents_frame_data_is_what_it_says() {
     assert_eq!(RootSample::ZERO, set.moves()[0].tables.root_samples()[0]);
     assert_eq!(sub(1000), ticks(1));
 }
+
+#[test]
+fn move_hooks_hear_every_start_in_order_even_when_the_move_ends_in_the_step() {
+    use sapphire_gameplay::script::{HookEvent, HookWants, MAX_HOOK_EVENTS};
+
+    let moves = compile(
+        r#"(type: "sapphire::moves::MoveSetDocument", version: 1, data: (
+        intents: [(name: "tap", button: Light, buffer: 8)],
+        neutral: [(intent: "tap", move: "second")],
+        moves: [
+            (name: "first", startup: 0, active: 1, recovery: 0, cues: [(name: "beep", at: 0)]),
+            (name: "second", startup: 0, active: 2, recovery: 0),
+        ],
+    ))"#,
+    );
+    let (mut sim, actor) = lone(moves);
+    sim.enable_scripts();
+    let bind = |sim: &mut Simulation, moves| {
+        sim.scripts_mut().unwrap().bind(HookWants { moves, ..HookWants::default() }, &[]);
+    };
+    bind(&mut sim, true);
+    sim.clock_mut(actor).unwrap().0.push_scale(ScaleSource::Debug, 3000).unwrap();
+    assert!(sim.force_move(actor, name("first")));
+    sim.step(&press(actor, Buttons::LIGHT));
+    let started = |text: &str| HookEvent::MoveStarted { actor, name: name(text) };
+    assert_eq!(sim.scripts().unwrap().events().collect::<Vec<_>>(), [started("first"), started("second")]);
+    assert_eq!(sim.cues().len(), 1);
+    sim.step(&TickActions::NEUTRAL);
+    assert_eq!(sim.scripts().unwrap().events().len(), 0);
+    bind(&mut sim, false);
+    assert!(sim.force_move(actor, name("first")));
+    sim.step(&TickActions::NEUTRAL);
+    assert_eq!(sim.scripts().unwrap().events().len(), 0);
+    bind(&mut sim, true);
+    sim.step(&TickActions::NEUTRAL);
+    assert_eq!(sim.scripts().unwrap().events().len(), 0);
+
+    // The default pool holds exactly as many actors as the hook queue has places.
+    let moves = sim.actor(actor).unwrap().moves.set;
+    for _ in 1..MAX_HOOK_EVENTS {
+        let other = sim.spawn(ActorSpawn { moves, ..ActorSpawn::default() }).unwrap();
+        assert!(sim.force_move(other, name("first")));
+    }
+    assert!(sim.force_move(actor, name("first")));
+    sim.step(&press(actor, Buttons::LIGHT));
+    let scripts = sim.scripts().unwrap();
+    assert_eq!(scripts.events().len(), MAX_HOOK_EVENTS);
+    assert_eq!(scripts.events_dropped(), 1);
+}

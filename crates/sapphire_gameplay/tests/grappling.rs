@@ -142,6 +142,24 @@ fn gap() -> String {
     anchor("gap", GAP, 8.0, "")
 }
 
+#[test]
+fn a_running_grapple_keeps_its_original_anchor_across_a_reload() {
+    let (mut sim, actor) = heroine(3.0, &gap());
+    press_after(&mut sim, actor, 3);
+    let before = sim.actor(actor).unwrap().moves.current.unwrap();
+    let aim = before.aim.unwrap();
+    assert!(aim.hold.unwrap().distance(GAP) < 0.001);
+    let edited = include_str!("../../../content/combat/player/player.moves.ron")
+        .replace("grapple_hang: 1.9", "grapple_hang: 1.5");
+    let updated = replay::compile_document(&edited, Some(&replay::player_moves().unwrap())).unwrap();
+    assert_eq!(updated.set.traversal().unwrap().grapple_hang, 1.5);
+    sim.tune_move_set(before.at.set, updated.set).unwrap();
+    run_to(&mut sim, actor, 4);
+    let after = sim.actor(actor).unwrap().moves.current.unwrap();
+    assert_eq!(after.at, before.at);
+    assert_eq!(after.aim.unwrap(), aim);
+}
+
 /// A press in a fall with the gap's anchor in reach grapples it, by one ray: the pull brings her feet to hang
 /// [`GRAPPLE_HANG`] under it by the end of its window, and no glide opened.
 #[test]

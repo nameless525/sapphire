@@ -159,16 +159,19 @@ impl AssetServer {
     pub(super) fn settle_mount(&mut self, mount: MountKey, parts: &Parts) -> u32 {
         self.pack_changes += 1;
         // An ID under another kind isn't this asset: `gone` reported it when it left.
-        let keys: Vec<SlotKey> = self
-            .slots
-            .iter()
-            .filter(|(_, slot)| {
-                slot.mount == mount
-                    || (slot.entry.is_none()
-                        && parts.find(slot.handle.id()).is_some_and(|entry| entry.kind == slot.handle.kind()))
-            })
-            .map(|(key, _)| key)
-            .collect();
+        let moves = |slot: &Slot| {
+            slot.mount == mount
+                || (slot.entry.is_none()
+                    && parts.find(slot.handle.id()).is_some_and(|entry| entry.kind == slot.handle.kind()))
+        };
+        // Dependencies last, so an asset lets go of one it no longer has before that one fails, which
+        // would fail it and what waits on it in other packs.
+        let (mut keys, mut seen) = (Vec::new(), HashSet::new());
+        for (key, _) in self.slots.iter().filter(|(_, slot)| moves(slot)) {
+            self.dependencies_first(key, &mut seen, &mut keys);
+        }
+        keys.retain(|&key| moves(&self.slots[key]));
+        keys.reverse();
         // Every asset of the pack moves to its new entry before any load starts, so a load that
         // reaches a dependency (a failed one, tried again) finds it where the new pack holds it.
         let mut moved = Vec::with_capacity(keys.len());

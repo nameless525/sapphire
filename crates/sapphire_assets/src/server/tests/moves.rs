@@ -353,3 +353,20 @@ fn a_parent_that_failed_for_itself_or_for_another_pack_is_left_alone() {
     assert_eq!(server.remount(B).unwrap().reloading, 0);
     assert!(matches!(server.state(&material), LoadState::Failed(LoadError::Dependency { .. })));
 }
+
+#[test]
+fn a_loading_asset_isnt_failed_by_what_its_dependency_no_longer_needs() {
+    let material = |n| packed(id(MATERIAL), AssetKind::Material, &material_bytes(Some(id(n))));
+    let mesh = packed(id(MESH), AssetKind::Mesh, &mesh_bytes(id(MATERIAL)));
+    let (mut server, source) = serve_two(vec![mesh], vec![texture(1, 7), material(1)]);
+    // The texture was asked for first, as something else draws with it too.
+    let old: Handle<TextureAsset> = server.load(id(1)).unwrap();
+    let mesh: Handle<Mesh> = server.load(id(MESH)).unwrap();
+
+    // The material goes on to another texture, and the one it had leaves the pack.
+    source.insert(B, pack(vec![material(5), texture(5, 5)]));
+    server.remount(B).unwrap();
+    settle(&mut server, |_| Ok(()));
+    assert_eq!(server.state(&old), LoadState::Failed(LoadError::Removed(id(1))));
+    assert_eq!(server.state(&mesh), LoadState::Ready);
+}

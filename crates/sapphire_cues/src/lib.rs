@@ -135,7 +135,7 @@ mod table;
 pub use contacts::{Contact, Footing, RAY_ABOVE, RAY_REACH, Underfoot, contacts_of};
 pub use dispatch::{
     CueDispatcher, CueStats, CueStep, CutInRequest, MAX_FRAME_CONTACTS, MAX_FRAME_CUTINS, MAX_FRAME_LINES,
-    MAX_FRAME_SOUNDS, SaidLine, ShakeSink, actor_emitter, emitter_of, owner_of,
+    MAX_FRAME_SOUNDS, SaidLine, ShakeSink, actor_emitter, emitter_of, music_phases, owner_of,
 };
 pub use marks::{
     CROWN_CLEARANCE, CueMarks, DODGE_WINDOW, NAMED_PHASE, Stand, ULTIMATE_LAND, named_phases,

@@ -59,7 +59,7 @@ fn render(
     profile: OutputProfile,
     range: DynamicRange,
 ) -> (Vec<f32>, AudioSystem<KiraBackend<OfflineOutput>>) {
-    let Ok(backend) = KiraBackend::<OfflineOutput>::new(RATE);
+    let backend = KiraBackend::<OfflineOutput>::new(RATE).expect("a supported sample rate");
     let mut system = AudioSystem::new(backend);
     system.set_mix(mix).unwrap();
     system.set_output_profile(profile);

@@ -670,6 +670,50 @@ mod through_the_system {
         assert_eq!(system.stats().cues_played, 2);
     }
 
+    #[test]
+    fn saved_mutes_cover_the_first_sample_even_after_an_idle_open() {
+        use sapphire_audio::{DynamicRange, Volumes};
+        let sound = tones(&[400.0], 1.0);
+        for idle in [0, 9600] {
+            for range in [DynamicRange::Wide, DynamicRange::Standard, DynamicRange::Night] {
+                for volumes in
+                    [Volumes { all: 0.0, ..Volumes::FULL }, Volumes { music: 0.0, ..Volumes::FULL }]
+                {
+                    let mut system = system(&sound, Cue { bus: Bus::Music, ..cue() });
+                    system.set_dynamic_range(range);
+                    system.backend_mut().output_mut().render(idle);
+                    system.set_volumes(volumes);
+                    let out = run(&mut system, Some(CueTarget::Flat), 1.0, 12);
+                    assert!(out.iter().all(|&sample| sample == 0.0), "{range:?}: {volumes:?}");
+                    system.set_volumes(Volumes::FULL);
+                    let resumed = run(&mut system, None, 1.0, 12);
+                    assert!(rms(&resumed) > 0.01);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_mute_set_while_paused_is_silent_from_the_first_resumed_block() {
+        let sound = tones(&[400.0], 2.0);
+        for bus in [Bus::Sfx, Bus::Ambience] {
+            let mut system = system(&sound, Cue { bus, ..cue() });
+            assert!(rms(&run(&mut system, Some(CueTarget::Flat), 1.0, 6)) > 0.01);
+            let mut rng = CueRng::new(1);
+            let pause = [sapphire_core::Name::new("pause")];
+            let frame = AudioFrame { snapshots: &pause, ..AudioFrame::new(1.0 / 60.0, Listener::default()) };
+            for n in 0..60 {
+                if n == 30 {
+                    system.set_bus_volume(bus, 0.0);
+                }
+                system.update(&frame, &mut rng);
+                system.backend_mut().output_mut().render(GAME_FRAME);
+            }
+            let resumed = run(&mut system, None, 1.0, 6);
+            assert!(resumed.iter().all(|sample| sample.abs() < 1e-6), "{bus:?}");
+        }
+    }
+
     /// A cue on the music bus (M4 A8) takes the player's volume once: the bus carries it for the score's stems
     /// (`follow_bus_gains`), so the voice itself mustn't take it too. At a music volume of a half, and every
     /// sound's a half, it's 12 dB down, not 24.

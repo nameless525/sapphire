@@ -173,6 +173,13 @@ impl SoundUses {
         self.uses.get(&sound).copied().unwrap_or(SoundUse::Effect)
     }
 
+    /// Shared files whose use changed across a live reload, even if the bytes did not.
+    pub fn changed_from<'a>(&'a self, before: &'a Self) -> impl Iterator<Item = AssetId> + 'a {
+        self.uses
+            .iter()
+            .filter_map(|(&id, now)| before.uses.get(&id).is_some_and(|was| was != now).then_some(id))
+    }
+
     /// Whether `sound` is held whole only because an effect shares it with a line or a score.
     #[must_use]
     pub fn shared(&self, sound: AssetId) -> bool {

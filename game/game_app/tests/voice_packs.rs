@@ -1,8 +1,7 @@
 //! A voice language as an optional download, end to end (M6 U13b): an install of the cooked release without
 //! `vo_ja` asks a host on this machine for it, fetches that group's packs alone, and the stage mounts them while it
-//! runs. Through the real mixer with no device, the Japanese `guide_greet` speaks with its mouth curve and is heard
-//! for its take's length (its caption's); then the group is deleted, the stage first unmounting it, its files
-//! go, and the next line is the base language's, counted so.
+//! runs. The conversation panel stays up through the Japanese greeting until Next. After deletion, the same
+//! panel accompanies the English fallback. Each play checks the sound, mouth and offline mix.
 //!
 //! Like `opens_the_guide`, it supplies its own `main` (`harness = false`) and runs only when asked; it opens no
 //! window and no audio device: `cargo xtask content`, then `cargo test -p game_app --test voice_packs -- --ignored`.
@@ -18,19 +17,27 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ed25519_dalek::{Signer, SigningKey};
+use game_combat::combat::{Combat, CombatOption};
+use game_combat::dialogue::DialogueRunner;
 use game_flow::update::{GroupState, PatchSetup, Patches};
+use game_ui::dialogue::DialoguePanel;
+use game_ui::menus::{
+    DialogueModel, GameMenus, MenuCommand, MenuDocument, MenuScreen, MenuSetup, PlayerSettings,
+};
 use sapphire_assets::manifest::{self, Manifest, ManifestSignature};
 use sapphire_assets::sound::Sound;
 use sapphire_assets::{AssetId, AssetKind};
-use sapphire_audio::{CueTarget, LineKey, LineRequest, SpeechRequest};
+use sapphire_audio::LineKey;
 use sapphire_core::frame_loads::{self, InPlay};
-use sapphire_platform::{AppInitError, Host};
+use sapphire_gameplay::DialogueId;
+use sapphire_platform::{AppInitError, Host, Timestamp};
 use sapphire_render::Renderer;
 use sapphire_render::quality::QualitySettings;
 use sapphire_rhi::{GpuContext, wgpu};
 use sapphire_stage::audio::{CueSounds, OfflineAudio, ShowSounds, VoiceLoad};
 use sapphire_stage::{Content, Stage, StageDesc, headless_gpu};
 use sapphire_time::Stopwatch;
+use sapphire_ui::Atlas;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// The test key's seed (`sapphire_patch::TEST_KEY`'s), which the shipped and the hosted release are signed by.
@@ -152,7 +159,11 @@ fn lane(root: &Path, cook: &Path, dir: &Path) -> Result<(), AppInitError> {
     // The app says the base's until the install holds the chosen one's.
     content.set_voice_language(sapphire_stage::content::BASE_VOICE_LANGUAGE);
     let mut stage = Stage::new_with_content(gpu, desc, content)?;
-    let sounds = ShowSounds { voices: vec![EN_LINES, JA_LINES], ..ShowSounds::default() };
+    let sounds = ShowSounds {
+        voices: vec![EN_LINES, JA_LINES],
+        mix: Some(AssetId::from_text("9786340a-c6ae-4ffb-b3cb-8ec5220b9fb3")),
+        ..ShowSounds::default()
+    };
     let Stage { content, renderer, gpu, .. } = &mut stage;
     // The stand's read and decode, on this thread as a window's frame reads them (`DeviceOpening::begin` decodes on
     // the pool): the base's lines alone, as ja isn't held.
@@ -219,18 +230,8 @@ fn lane(root: &Path, cook: &Path, dir: &Path) -> Result<(), AppInitError> {
     assert_eq!(content.mounted_voice_languages(), ["en", "ja"]);
     assert!(audio.set_voice_language("ja"));
 
-    // The Japanese line: heard for the take's length, which is its caption's, and its mouth moving.
-    let take = |language: &str| -> Result<f32, AppInitError> {
-        let path = root.join(format!("content/vo/{language}/{LINE}.ogg"));
-        let sound = Sound::from_vorbis(fs::read(path).map_err(failed)?).map_err(failed)?;
-        Ok(sound.frames as f32 / sound.sample_rate as f32)
-    };
-    let (ja_take, en_take) = (take("ja")?, take("en")?);
-    let heard = speak(&mut audio, &stage.scene)?;
-    assert!((heard - ja_take).abs() < 0.02, "heard {heard} s, the Japanese take is {ja_take} s");
-    let in_base = audio.stats().lines_in_base;
-    let said = say(&mut audio, &stage.scene);
-    assert!(said, "the Japanese line's mouth moves");
+    let ja_take = greet(root, cook, &mut stage, &mut audio, "ja", false)?;
+    greet(root, cook, &mut stage, &mut audio, "ja", true)?;
 
     // The delete: the stage lets go first, then the files go, and the next line is the base's.
     let Stage { content, .. } = &mut stage;
@@ -257,9 +258,7 @@ fn lane(root: &Path, cook: &Path, dir: &Path) -> Result<(), AppInitError> {
         patches.groups().iter().any(|listed| listed.name == GROUP && !listed.held),
         "not held once deleted"
     );
-    let heard = speak(&mut audio, &stage.scene)?;
-    assert!((heard - en_take).abs() < 0.02, "heard {heard} s, the English take is {en_take} s");
-    assert_eq!(audio.stats().lines_in_base, in_base + 1, "the line after the delete is the base's");
+    let en_take = greet(root, cook, &mut stage, &mut audio, "en", false)?;
     // The pack is gone, so its lines can't be read again: an error, never read as a language not held.
     let Stage { content, renderer, gpu, .. } = &mut stage;
     let mut load =
@@ -309,28 +308,123 @@ fn until_added(
     }
 }
 
-/// Asks for the line once, and says how long the mixer hears it for: its caption's length.
-fn speak(audio: &mut OfflineAudio, scene: &sapphire_stage::Scene) -> Result<f32, AppInitError> {
-    let lines = [LineRequest { line: LineKey::of(LINE), target: CueTarget::Flat }];
-    audio.update(DT, scene.sound(), CueSounds { lines: &lines, ..CueSounds::NONE });
-    let heard = audio.heard().lines.first().map(|line| line.seconds);
-    audio.mix(DT);
-    // Lets it end before the next.
-    audio.update(DT, scene.sound(), CueSounds { started_over: true, ..CueSounds::NONE });
-    heard.ok_or_else(|| failed(format!("{LINE} wasn't heard")))
-}
+/// Play the actual conversation with Japanese text. The panel advances by command, independently
+/// of the length of the selected voice and of the combat caption timer.
+fn greet(
+    root: &Path,
+    cook: &Path,
+    stage: &mut Stage,
+    audio: &mut OfflineAudio,
+    voice: &str,
+    early: bool,
+) -> Result<f32, AppInitError> {
+    const GUIDE: AssetId = AssetId::from_text("7b3a0339-b2a1-4ac8-9cfa-458d4b0134a7");
+    const SCREEN: MenuScreen = MenuScreen::DIALOGUE;
+    const THRESHOLD: f32 = 0.00001;
+    let sound = match voice {
+        "ja" => AssetId::from_text("ac3761db-59af-4faa-9a6f-f72e6c7dd684"),
+        "en" => AssetId::from_text("e7310479-f739-4644-a40b-df0045b33f19"),
+        _ => return Err(failed("unexpected voice")),
+    };
+    let path = root.join(format!("content/vo/{voice}/{LINE}.ogg"));
+    let take = Sound::from_vorbis(fs::read(path).map_err(failed)?).map_err(failed)?;
+    let dry = take.decode().map_err(failed)?;
+    assert_eq!(dry.channels, 1);
+    let length = take.frames as f32 / take.sample_rate as f32;
+    let signal = dry.samples.iter().rposition(|v| v.abs() > THRESHOLD).unwrap() + 1;
+    let expected = signal as f32 / dry.sample_rate as f32;
 
-/// Says the line as a conversation does for a second, and whether its mouth opened.
-fn say(audio: &mut OfflineAudio, scene: &sapphire_stage::Scene) -> bool {
-    let speech = SpeechRequest { line: LineKey::of(LINE), serial: 1, target: CueTarget::Flat, held: false };
-    let mut opened = false;
-    for _ in 0..60 {
-        audio.update(DT, scene.sound(), CueSounds { speech: Some(speech), ..CueSounds::NONE });
-        audio.mix(DT);
-        opened |= audio.said().is_some_and(|said| said.serial == 1 && said.mouth.open > 0.0);
+    let Stage { content, renderer, gpu, .. } = stage;
+    content.mount_pack("zone_lantern_ward")?;
+    content.mount_pack("shared")?;
+    let guide = content.load_dialogue(GUIDE, renderer, gpu)?;
+    let screens =
+        MenuDocument::read_with(&|path| fs::read(cook.join(path)).map_err(|error| error.to_string()))
+            .map_err(failed)?;
+    let assets = content.load_screens(&screens.ids(), renderer, gpu)?;
+    let setup = MenuSetup {
+        screens,
+        settings: PlayerSettings { language: "ja".to_owned(), ..PlayerSettings::default() },
+        bindings: sapphire_controls::default_bindings().map_err(failed)?,
+        can_leave: true,
+        can_mark: false,
+        pseudo: false,
+        version: String::new(),
+    };
+    let mut menus = GameMenus::new(assets, Atlas::paint(), setup).map_err(failed)?;
+    menus.open_under(MenuScreen::HUD);
+    let draw = |menus: &mut GameMenus, frame: u64| {
+        menus.update(Timestamp::from_nanos(1_000_000_000 + frame * 16_666_667));
+        assert_eq!(menus.take_commands().count(), 0);
+        menus.draw((1280, 720), &mut Default::default());
+    };
+    for frame in 0..30 {
+        draw(&mut menus, frame);
     }
-    audio.update(DT, scene.sound(), CueSounds { started_over: true, ..CueSounds::NONE });
-    opened
+    let mut combat = Combat::new(&CombatOption::Run {
+        scenario: "dialogue-flag".to_owned(),
+        start: Default::default(),
+        script: None,
+        keep: None,
+    })
+    .map_err(failed)?;
+    let mut runner = DialogueRunner::new(vec![guide]);
+    runner.bind(&combat);
+    runner.open(DialogueId::from_raw(0), &mut combat).map_err(failed)?;
+    let mut panel = DialoguePanel::default();
+    let before = audio.stats().lines_in_base;
+    let mut samples = Vec::new();
+    let mut last_open = 0.0_f32;
+    let frames = if early { 30 } else { 300 };
+    for frame in 0..frames {
+        panel.follow(&mut menus, &runner);
+        draw(&mut menus, 30 + frame);
+        assert!(panel.is_up() && menus.is_open(SCREEN));
+        assert_eq!(menus.settings().language, "ja");
+        assert_eq!(menus.model_mut::<DialogueModel>(SCREEN).unwrap().line, "dialogue-guide-greet");
+        let tree = menus.tree(SCREEN).unwrap();
+        let node = tree.find("line").unwrap();
+        let rect = tree.screen_rect(node);
+        assert!(
+            tree.is_visible(node) && tree.opacity(node) > 0.0 && rect.width() > 0.0 && rect.height() > 0.0
+        );
+        let speech = runner.speech(false).expect("the greeting has a voice");
+        assert_eq!(speech.line, LineKey::of(LINE));
+        audio.update(DT, stage.scene.sound(), CueSounds { speech: Some(speech), ..CueSounds::NONE });
+        assert!(audio.heard().lines.is_empty());
+        audio.mix_with(DT, |block| samples.extend_from_slice(block));
+        if let Some(heard) = audio.speaking() {
+            assert_eq!(heard.sound, sound);
+            let said = audio.said().expect("the take has a mouth curve");
+            assert_eq!(said.serial, speech.serial);
+            if said.mouth.open > 0.0 {
+                last_open = heard.seconds;
+            }
+        }
+    }
+    assert_eq!(audio.stats().lines_in_base - before, u64::from(voice == "en"));
+    assert_eq!(audio.stats().streams.underruns, 0);
+    if early {
+        assert!(audio.speaking().is_some());
+    } else {
+        assert!(last_open > length * 0.75, "{voice}: mouth last open at {last_open} s");
+        let signal =
+            samples.chunks_exact(2).rposition(|pair| pair.iter().any(|v| v.abs() > THRESHOLD)).unwrap() + 1;
+        let heard = signal as f32 / 48_000.0 - audio.mix_latency().as_secs_f32();
+        assert!((heard - expected).abs() < DT, "{voice}: last signal at {heard} s, source {expected} s");
+    }
+    assert!(panel.hear(MenuCommand::DialogueNext, &mut runner, &mut combat));
+    panel.follow(&mut menus, &runner);
+    draw(&mut menus, 30 + frames);
+    assert_eq!(menus.model_mut::<DialogueModel>(SCREEN).unwrap().line, "dialogue-guide-ask");
+    assert!(runner.speech(false).is_none());
+    for _ in 0..15 {
+        audio.update(DT, stage.scene.sound(), CueSounds::NONE);
+        audio.mix(DT);
+    }
+    assert!(audio.speaking().is_none() && audio.said().is_none());
+    audio.mix_with(DT, |block| assert!(block.iter().all(|v| v.abs() < THRESHOLD)));
+    Ok(length)
 }
 
 /// A static host on this machine, serving the release's manifest and its packs from the cook's files, with `Range`

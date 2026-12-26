@@ -9,7 +9,8 @@
 //! A cue's cook checks the document's values ([`Cue::from_document`]), and its references are
 //! checked on every cook, cached or not, by [`dependencies`](crate::cook): each must be a sound of
 //! this content tree that cooks. A score's stems must be sounds as long as its loop, to the frame, and
-//! a voice line's cue must play on the voice bus; both are read from their sources on every cook too.
+//! a voice line's cue must play on the voice bus. Both lines and stingers play without an emitter,
+//! so neither may loop. These references are read from their sources on every cook too.
 //!
 //! Sounds, cues, scores and voice lines go in a pack of their own ([`crate::pack::AUDIO`]), but for a
 //! language's voice lines and what they alone play, which go in its own (`vo_<locale>`, M6 U11). The voice
@@ -45,7 +46,8 @@ pub const SOUND_IMPORTER: Stage = Stage { name: "ogg (lewton 0.10.2)", version: 
 // frame counts from the decoder's chained-stream granule handling. The archive layout is unchanged.
 // Version 3 writes a voice's mouth curve (M5 C6): a change to its analysis bumps it again. A change to how
 // a phoneme sidecar says the visemes bumps `VISEME_MAPPER` instead.
-pub const SOUND_COOKER: Stage = Stage { name: "ssound", version: 3 };
+// Version 4 trims padding even when a stream ends on its first audio page.
+pub const SOUND_COOKER: Stage = Stage { name: "ssound", version: 4 };
 /// How a sound's phoneme sidecar becomes its curve's visemes (M6 U14), keyed into every sound with a sidecar
 /// and no other ([`phonemes_dependencies`]). Bump it whenever `sapphire_assets::phonemes`' maths changes
 /// output for the same sidecar and table: `frame_of`'s rounding, `shared`, the stress digit read past,
@@ -141,6 +143,8 @@ pub enum AudioCookError {
     /// A voice line whose cue plays somewhere music wouldn't duck for it.
     #[error("line `{key}`'s cue plays on the {bus:?} bus, not Voice")]
     LineBus { key: String, bus: Bus },
+    #[error("{placement} uses a looping cue, which requires a live emitter")]
+    LoopedCue { placement: String },
     #[error(transparent)]
     Cooked(#[from] CookedError),
     #[error("the document isn't UTF-8")]
@@ -290,10 +294,27 @@ pub fn cook_mix(bytes: &[u8]) -> Result<Vec<u8>, AudioCookError> {
     Ok(cooked.into_vec())
 }
 
-/// Holds the line `key` to its cue's document, `cue`: it plays on the voice bus, which music ducks for.
+/// Holds the line `key` to a non-looping cue on the voice bus, which music ducks for.
 pub fn check_line(key: &str, cue: &[u8]) -> Result<(), AudioCookError> {
-    let bus = read_cue(cue)?.bus;
-    if bus == Bus::Voice { Ok(()) } else { Err(AudioCookError::LineBus { key: key.to_owned(), bus }) }
+    check_line_cue(key, &read_cue(cue)?, None)
+}
+
+pub(crate) fn check_line_cue(
+    key: &str,
+    cue: &Cue,
+    id: Option<sapphire_assets::AssetId>,
+) -> Result<(), AudioCookError> {
+    if cue.bus != Bus::Voice {
+        return Err(AudioCookError::LineBus { key: key.to_owned(), bus: cue.bus });
+    }
+    if cue.looped {
+        let placement = match id {
+            Some(id) => format!("line `{key}` ({id})"),
+            None => format!("line `{key}`"),
+        };
+        return Err(AudioCookError::LoopedCue { placement });
+    }
+    Ok(())
 }
 
 /// Where the phoneme sidecar of the sound at `sound` is (M6 U14): beside it, by its stem.
@@ -1112,6 +1133,44 @@ mod tests {
             error.contains("ja.voice.ron") && error.contains("`perfect-dodge`") && error.contains("Ui"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn flat_playback_rechecks_loop_flags_even_on_a_cached_score_or_voice_table() {
+        let (tree, sound, line) = music_tree("audio_looped_reference");
+        let cue = |bus: &str, looped: bool| {
+            cue_document(&[sound])
+                .replace("version: 1", "version: 2")
+                .replace("bus: Ui", &format!("bus: {bus}, looped: {looped}"))
+        };
+        let sting_path = tree.content().join("sting.cue.ron");
+        let line_path = tree.content().join("line.cue.ron");
+        fs::write(&sting_path, cue("Music", false)).unwrap();
+        tree.cook().unwrap();
+        let sting = tree.id_of("sting.cue.ron");
+        fs::write(tree.content().join("fight.score.ron"), score_moving(sound, 1, Some(sting))).unwrap();
+        let cache = tree.dir.path().join("cache");
+        let cook = || {
+            let options =
+                CookOptions { cook: Cook::Desktop, cache: Some(&cache), locked: true, editor: false };
+            cook_dir(&tree.content(), &tree.dir.path().join("loose"), &options)
+        };
+        for (path, bus, id, owner) in
+            [(line_path, "Voice", line, "perfect-dodge"), (sting_path, "Music", sting, "fight")]
+        {
+            fs::write(&path, cue(bus, false)).unwrap();
+            cook().unwrap();
+            fs::write(&path, cue(bus, true)).unwrap();
+            for error in [cook().unwrap_err(), tree.cook().unwrap_err()] {
+                let error = anyhow_chain(&error);
+                assert!(
+                    error.contains(owner) && error.contains(&id.to_string()) && error.contains("looping"),
+                    "{error}"
+                );
+            }
+            fs::write(&path, cue(bus, false)).unwrap();
+        }
+        cook().unwrap();
     }
 
     #[test]

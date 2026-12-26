@@ -451,6 +451,7 @@ impl Master {
 /// The master as the main track's last effect.
 pub(crate) struct MasterEffect {
     master: Master,
+    started: bool,
     control: Arc<MasterControl>,
     /// A buffer's frames, interleaved, made for kira's whole internal buffer.
     scratch: Vec<f32>,
@@ -472,6 +473,12 @@ impl Effect for MasterEffect {
         let range = DynamicRange::of_index(self.control.range.load(Ordering::Relaxed));
         let target = f32::from_bits(self.control.target_lufs.load(Ordering::Relaxed));
         self.master.set_volume_db(f32::from_bits(self.control.volume_db.load(Ordering::Relaxed)));
+        // The device may have rendered silence for a while before saved preferences arrived.
+        // Start at the chosen level. Only live edits should ramp from the previous one.
+        if !self.started {
+            self.master.volume_now = self.master.volume;
+            self.started = input.iter().any(|frame| *frame != Frame::ZERO);
+        }
         // kira never gives a buffer longer than the one it made the effect for; any longer goes in pieces.
         for frames in input.chunks_mut((self.scratch.len() / 2).max(1)) {
             let scratch = &mut self.scratch[..frames.len() * 2];
@@ -494,7 +501,15 @@ impl EffectBuilder for MasterBuilder {
 
     fn build(self) -> (Box<dyn Effect>, ()) {
         // The rate is the device's, given in `init`; a scratch of a buffer's length is made there too.
-        (Box::new(MasterEffect { master: Master::new(48_000), control: self.0, scratch: Vec::new() }), ())
+        (
+            Box::new(MasterEffect {
+                master: Master::new(48_000),
+                started: false,
+                control: self.0,
+                scratch: Vec::new(),
+            }),
+            (),
+        )
     }
 }
 

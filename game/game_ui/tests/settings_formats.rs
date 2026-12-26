@@ -14,6 +14,20 @@ use sapphire_input::{Key, PadButton, Source};
 use sapphire_reflect::Versioned;
 use sapphire_serialize::{from_ron, to_ron};
 
+#[test]
+fn the_menu_displays_the_same_size_and_levels_as_the_runtime_after_migration() {
+    let old = VERSION_2
+        .replace("small", "retired")
+        .replace("sound: 70", "sound: 150")
+        .replace("music: 60", "music: 70");
+    let settings: PlayerSettings = from_ron(&old).unwrap();
+    let model = game_ui::menus::MenuModel::of(&settings, false, false, false);
+    assert_eq!(model.size, "display-size-normal");
+    assert_eq!(settings.scale(), 1.0);
+    assert_eq!((model.sound, model.music), (100, 70));
+    assert_eq!((settings.volume(), PlayerSettings::share(settings.music)), (1.0, 0.7));
+}
+
 /// M3's `settings.ron`, byte for byte: Japanese, the large interface, the volume at 40, rumble off.
 const VERSION_1: &str = r#"(
     type: "sapphire::game_ui::PlayerSettings",

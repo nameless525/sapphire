@@ -27,15 +27,15 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use sapphire_assets::AssetId;
-use sapphire_assets::cue::Cue;
 use sapphire_assets::score::Score;
-use sapphire_audio::{AudioBackend, AudioStats, AudioSystem, Holding, PlayingVoice};
+use sapphire_assets::sound::Sound;
+use sapphire_audio::{AudioBackend, AudioStats, AudioSystem, Holding, PlayingVoice, SoundUses};
 use sapphire_livelink::protocol::{AudioCounters, AudioReport, BusReport, MAX_REPORTED_VOICES, VoiceReport};
 use sapphire_platform::AppInitError;
 use sapphire_render::Renderer;
 use sapphire_rhi::GpuContext;
 
-use super::{CueRole, Desk, DeviceAudio, OfflineAudio, sound_uses_of};
+use super::{CueRole, Desk, DeviceAudio, Held, OfflineAudio, sound_uses_of};
 use crate::LOG_TARGET;
 use crate::content::Content;
 
@@ -234,6 +234,7 @@ fn reload<B: AudioBackend>(
     let score_read = match score_changed {
         Some(id) => {
             let (new, stems) = content.load_score(id, &mut read, renderer, gpu)?;
+            new.check().map_err(|error| AppInitError::msg(format!("the score {id}: {error}")))?;
             sounds_read.extend(stems);
             stingers = new.stingers().collect();
             stingers.sort_unstable();
@@ -262,7 +263,7 @@ fn reload<B: AudioBackend>(
     // Each sound held by the stage's one rule over every cue the mixer holds (as pushed, where it was) and the
     // score: a stinger an effect's, a cue given as a zone's a zone's, a line's if a voice table speaks by it, an
     // effect's otherwise.
-    let role = |id: AssetId| {
+    let role = |id: AssetId, stingers: &[AssetId]| {
         if stingers.contains(&id) {
             CueRole::Effect
         } else if ambience.held.binary_search(&id).is_ok() || ambience.leaving.contains(&id) {
@@ -275,39 +276,38 @@ fn reload<B: AudioBackend>(
     };
     let pushed = |id: AssetId| cues_read.iter().find(|(read, _)| *read == id).map(|(_, cue)| cue);
     let held = system.held_cues().filter(|&(id, _)| pushed(id).is_none());
-    let cues_used = held.chain(cues_read.iter().map(|(id, cue)| (*id, cue))).map(|(id, cue)| (role(id), cue));
+    let cues_used =
+        held.chain(cues_read.iter().map(|(id, cue)| (*id, cue))).map(|(id, cue)| (role(id, &stingers), cue));
     let scores: Vec<&Score> = match &score_read {
         Some((_, new)) => vec![new],
         None => system.held_scores().map(|(_, held)| held).collect(),
     };
     let uses = sound_uses_of(cues_used, scores);
 
-    // A stem the music holds keeps the sound it started with: the score ends, as a stop ends it, and the next
-    // request starts it again on the new sounds (U12a's rule).
+    // A cue-only change can move an unchanged sound into or out of a shared effect.
+    let old_stingers: Vec<_> = system.held_scores().flat_map(|(_, score)| score.stingers()).collect();
+    let before = sound_uses_of(
+        system.held_cues().map(|(id, cue)| (role(id, &old_stingers), cue)),
+        system.held_scores().map(|(_, score)| score),
+    );
+    let mut recheck: Vec<_> = uses
+        .changed_from(&before)
+        .filter(|id| fresh(id) && !sounds_read.iter().any(|(sound, _)| sound == id))
+        .collect();
+    if !recheck.is_empty() {
+        recheck.sort_unstable();
+        let candidates = content.load_sounds(&recheck, &mut HashSet::new(), renderer, gpu)?;
+        sounds_read.extend(candidates.into_iter().filter(|(id, sound)| {
+            system.streams_sound(*id) != Some(Holding::of(sound, uses.of_sound(*id)).streams())
+        }));
+    }
     let restart = sounds_read.iter().any(|(id, _)| system.music_holds(*id));
-    let mut reloaded = AudioReloaded {
+    let reloaded = AudioReloaded {
         cues: cues_read.len() as u32,
+        sounds: sounds_read.len() as u32,
         score: score_read.is_some() || restart,
-        ..AudioReloaded::default()
     };
-    if restart {
-        system.restart_music();
-    }
-    let mut streamed = Vec::new();
-    for (id, mut sound) in sounds_read {
-        if let Some(mouth) = sound.mouth.take() {
-            system.add_mouth(id, mouth);
-        }
-        if Holding::of(&sound, uses.of_sound(id)).streams() {
-            system.add_streamed_sound(id, Arc::new(sound));
-            streamed.push(id);
-        } else {
-            let decoded =
-                sound.decode().map_err(|error| AppInitError::msg(format!("the sound {id}: {error}")))?;
-            system.add_sound(id, &decoded);
-        }
-        reloaded.sounds += 1;
-    }
+    let streamed = replace_sounds(system, &uses, sounds_read, restart)?;
     let lets_go: Vec<AssetId> = cues_read.iter().map(|(id, _)| *id).chain(score_changed).collect();
     for (id, cue) in cues_read {
         system.add_cue(id, cue);
@@ -322,11 +322,7 @@ fn reload<B: AudioBackend>(
     content.let_go_audio(lets_go, &streamed);
     // The ambience's cues that stream, as the mixer holds them now: a bed pushed long enough to stream counts toward
     // the ambience's rings, and one pushed short enough to be held whole no longer does.
-    let streams_any = |cue: &Cue| cue.sounds().into_iter().any(|id| system.streams_sound(id) == Some(true));
-    *ambience.streams = (ambience.held.iter().chain(ambience.leaving).copied())
-        .filter(|&id| system.held_cues().any(|(held, cue)| held == id && streams_any(cue)))
-        .collect();
-    ambience.streams.sort_unstable();
+    *ambience.streams = super::streaming_ambience(system, ambience.held, ambience.leaving);
     note(system, score, content, desk, true);
     for (id, kind, hash) in stale {
         desk.noted.insert(id, (kind, hash));
@@ -339,6 +335,46 @@ fn reload<B: AudioBackend>(
         "a pushed pack's audio added again"
     );
     Ok(reloaded)
+}
+
+/// Validate the entire push before stopping a stem or changing any sound or mouth curve.
+fn replace_sounds<B: AudioBackend>(
+    system: &mut AudioSystem<B>,
+    uses: &SoundUses,
+    sounds: Vec<(AssetId, Sound)>,
+    restart: bool,
+) -> Result<Vec<AssetId>, AppInitError> {
+    let mut prepared = Vec::with_capacity(sounds.len());
+    for (id, mut sound) in sounds {
+        let failed = |error| AppInitError::msg(format!("the sound {id}: {error}"));
+        let mouth = sound.mouth.take();
+        let held = if Holding::of(&sound, uses.of_sound(id)).streams() {
+            sound.check_stream().map_err(failed)?;
+            Held::Streamed(Arc::new(sound))
+        } else {
+            Held::Whole(sound.decode().map_err(failed)?)
+        };
+        prepared.push((id, held, mouth));
+    }
+    if restart {
+        system.restart_music();
+    }
+    let mut streamed = Vec::new();
+    for (id, held, mouth) in prepared {
+        if let Some(mouth) = mouth {
+            system.add_mouth(id, mouth);
+        } else {
+            system.remove_mouth(id);
+        }
+        match held {
+            Held::Whole(decoded) => system.add_sound(id, &decoded),
+            Held::Streamed(sound) => {
+                system.add_streamed_sound(id, sound);
+                streamed.push(id);
+            }
+        }
+    }
+    Ok(streamed)
 }
 
 fn report<B: AudioBackend>(system: &AudioSystem<B>, stats: &AudioStats, desk: &Desk) -> AudioReport {
@@ -391,5 +427,44 @@ fn voice_report(voice: &PlayingVoice) -> VoiceReport {
         gain_db: voice.gain_db,
         occlusion: voice.occlusion,
         following: voice.following,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sapphire_audio::{MockBackend, UsedBy};
+
+    #[test]
+    fn a_cue_only_push_rechecks_a_shared_line_and_a_bad_last_take_preserves_it() {
+        let [voice, effect] = [1, 2].map(|n| AssetId::from_bytes([n; 16]));
+        let file = Sound::from_vorbis(
+            include_bytes!("../../../../content/audio/generated/music/lantern_pad.ogg").to_vec(),
+        )
+        .unwrap();
+        let line = SoundUses::of([(UsedBy::Line, [voice]), (UsedBy::Effect, [effect])]);
+        let shared = SoundUses::of([(UsedBy::Line, [voice]), (UsedBy::Effect, [voice])]);
+        assert_eq!(shared.changed_from(&line).collect::<Vec<_>>(), [voice]);
+        assert_eq!(line.changed_from(&shared).collect::<Vec<_>>(), [voice]);
+        let mut system = AudioSystem::new(MockBackend::new());
+        system.add_streamed_sound(voice, Arc::new(file.clone()));
+        let generation = system.held_generation();
+        let voiced = file.clone().with_mouth().unwrap();
+        let mut bad = file.clone();
+        bad.frames += 1;
+        assert!(
+            replace_sounds(&mut system, &shared, vec![(voice, voiced.clone()), (effect, bad.clone())], true)
+                .is_err()
+        );
+        assert!(replace_sounds(&mut system, &line, vec![(voice, bad)], true).is_err());
+        assert_eq!(system.held_generation(), generation);
+        assert_eq!(system.streams_sound(voice), Some(true));
+        assert!(system.mouth(voice).is_none());
+        replace_sounds(&mut system, &shared, vec![(voice, voiced)], false).unwrap();
+        assert!(system.mouth(voice).is_some());
+        assert_eq!(system.streams_sound(voice), Some(false));
+        replace_sounds(&mut system, &line, vec![(voice, file)], false).unwrap();
+        assert!(system.mouth(voice).is_none());
+        assert_eq!(system.streams_sound(voice), Some(true));
     }
 }

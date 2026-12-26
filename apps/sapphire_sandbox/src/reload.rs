@@ -200,16 +200,22 @@ impl Reload {
 
     /// Applies what changed since the last frame; `changes` are the asset server's since then.
     /// New shader sources go to the renderer through `shaders`, which answers them once they are
-    /// swapped in. Allocates nothing while nothing changed.
-    pub fn update(&mut self, changes: &[AssetChange], frame: DocumentFrame<'_>, shaders: &mut ShaderEdits) {
+    /// swapped in. Returns whether a successful disk remount changed a pack, for the mixer's own copies.
+    pub fn update(
+        &mut self,
+        changes: &[AssetChange],
+        frame: DocumentFrame<'_>,
+        shaders: &mut ShaderEdits,
+    ) -> bool {
         let DocumentFrame { content, renderer, gpu, scene, fight, tuning, host } = frame;
-        let Some(hot) = &mut self.hot else { return };
+        let Some(hot) = &mut self.hot else { return false };
         let Changes { packs, shaders: new_shaders, documents, mut errors } = hot.poll();
         if packs.is_empty() && new_shaders.is_none() && documents.is_empty() && errors.is_empty() {
             self.complete_round(changes, errors);
-            return;
+            return false;
         }
         profiling::scope!("hot reload");
+        let mut changed = false;
         for pack in &packs {
             // Live link's push is what the app reads: a remount would find nothing changed.
             if let Some(warning) = cook_not_in_use(&content.live_packs(), pack) {
@@ -223,6 +229,7 @@ impl Reload {
             let stopwatch = Stopwatch::start();
             match content.remount(pack) {
                 Ok(report) => {
+                    changed |= report.changed != 0 || report.removed != 0;
                     tracing::info!(target: LOG_TARGET, pack, ?report, elapsed = ?stopwatch.elapsed(), "pack changed");
                 }
                 Err(error) => errors.push(format!("pack {pack:?}: {}", error_chain(&error))),
@@ -255,6 +262,7 @@ impl Reload {
             }
         }
         self.complete_round(changes, errors);
+        changed
     }
 
     /// Asset completions and disk changes belong to the same diagnostic round. An unrelated

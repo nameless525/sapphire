@@ -68,7 +68,7 @@ fn sounds_in(folder: &Path, sounds: &mut HashMap<AssetId, PathBuf>) {
 
 /// An audio system holding every cue in `content/audio` and the real sounds they name.
 fn audio() -> AudioSystem<KiraBackend<OfflineOutput>> {
-    let Ok(backend) = KiraBackend::<OfflineOutput>::new(RATE);
+    let backend = KiraBackend::<OfflineOutput>::new(RATE).expect("a supported sample rate");
     let mut audio = AudioSystem::new(backend);
     let mut sounds = HashMap::new();
     sounds_in(&repo().join("content/third_party"), &mut sounds);

@@ -90,6 +90,11 @@ const _: () = assert!(MAX_SOUND_EMITTERS + MAX_BEDS <= IDS_PER_ZONE as usize);
 
 /// What the ambience asks of the mixer.
 pub(crate) trait MixerKnows {
+    /// The shared emitter budget left after the scene and fighters.
+    fn slots(&self) -> usize {
+        MAX_HEARD
+    }
+
     /// How far from the listener `cue` is heard: its attenuation's `far`, infinite for a flat cue; none for one
     /// the mixer wasn't given, which plays nothing (`AudioSystem::cue_reach`).
     fn reach(&self, cue: AssetId) -> Option<f32>;
@@ -294,6 +299,9 @@ impl Ambience {
         self.beds.clear();
         self.requests.clear();
         let parameters = self.parameters(hearing, base);
+        // Losing a slot to a fighter retires that loop immediately. A normal change of
+        // selection still fades out over AMBIENCE_FADE while it retains its slot.
+        self.held.truncate(mixer.slots());
         match hearing.sounds {
             Some(sounds) => {
                 if !self.sounds.as_ref().is_some_and(|taken| Arc::ptr_eq(taken, sounds)) {
@@ -336,7 +344,7 @@ impl Ambience {
     }
 
     /// Where `emitter` is in [`Self::held`], if it is.
-    fn held_at(&self, emitter: EmitterId) -> Option<usize> {
+    pub(super) fn held_at(&self, emitter: EmitterId) -> Option<usize> {
         self.held.binary_search_by_key(&emitter, |held| held.emitter).ok()
     }
 
@@ -447,7 +455,7 @@ impl Ambience {
             .sort_unstable_by(|a, b| b.closeness.total_cmp(&a.closeness).then(a.emitter.cmp(&b.emitter)));
         let (mut heard, mut streamed) = (0, 0);
         for candidate in &mut self.candidates {
-            if heard == MAX_HEARD || (candidate.streaming && streamed == AMBIENCE_STREAMS) {
+            if heard == mixer.slots() || (candidate.streaming && streamed == AMBIENCE_STREAMS) {
                 continue;
             }
             heard += 1;
@@ -476,7 +484,7 @@ impl Ambience {
             }
             // A new one waits for room: those fading out still hold theirs.
             let streams_held = self.held.iter().filter(|held| held.streaming).count();
-            if self.held.len() == MAX_HEARD || (candidate.streaming && streams_held == AMBIENCE_STREAMS) {
+            if self.held.len() == mixer.slots() || (candidate.streaming && streams_held == AMBIENCE_STREAMS) {
                 left_out += 1;
                 continue;
             }
@@ -574,24 +582,23 @@ impl Draw {
         (z >> 40) as f32 / (1u64 << 24) as f32
     }
 
-    /// A place inside `shape`, from its centre: drawn in the box around it until one falls inside, eight tries,
-    /// else its centre.
+    /// Sample the local box so a narrow or rotated shape has the same acceptance rate as a cube.
+    /// For a sphere or ellipsoid, reject points outside the unit ball before scaling.
     fn inside(self, shape: ZoneShape) -> Vec3 {
-        let bound = match shape {
-            ZoneShape::Sphere { radius } => Vec3::splat(radius),
-            // Turned about +Y, a shape's reach across is its widest diagonal on the ground.
-            ZoneShape::Box { half_extents: [x, y, z], .. }
-            | ZoneShape::Ellipsoid { radii: [x, y, z], .. } => {
-                let across = (x * x + z * z).sqrt();
-                Vec3::new(across, y, across)
-            }
+        let (bound, turn, round) = match shape {
+            ZoneShape::Sphere { radius } => (Vec3::splat(radius), 0.0, true),
+            ZoneShape::Box { half_extents, yaw } => (Vec3::from(half_extents), yaw.to_radians(), false),
+            ZoneShape::Ellipsoid { radii, yaw } => (Vec3::from(radii), yaw.to_radians(), true),
         };
-        for attempt in 0..8 {
+        for attempt in 0..32 {
             let n = 1 + 3 * attempt;
-            let offset = Vec3::new(self.unit(n), self.unit(n + 1), self.unit(n + 2)) * 2.0 - Vec3::ONE;
-            let offset = offset * bound;
-            if shape.holds(offset.to_array()) {
-                return offset;
+            let unit = Vec3::new(self.unit(n), self.unit(n + 1), self.unit(n + 2)) * 2.0 - Vec3::ONE;
+            if round && unit.length_squared() > 1.0 {
+                continue;
+            }
+            let offset = sapphire_zone::shape::turned_back((unit * bound).to_array(), -turn);
+            if shape.holds(offset) {
+                return Vec3::from(offset);
             }
         }
         Vec3::ZERO
@@ -601,6 +608,24 @@ impl Draw {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrow_rotated_volumes_scatter_along_their_length() {
+        let axes = [50.0, 1.0, 0.5];
+        for shape in [
+            ZoneShape::Box { half_extents: axes, yaw: 42.0 },
+            ZoneShape::Ellipsoid { radii: axes, yaw: 42.0 },
+        ] {
+            let mut far = 0;
+            for n in 0..2048 {
+                let point = Draw::new(0x5EED, n).inside(shape);
+                assert!(shape.holds(point.to_array()));
+                assert_ne!(point, Vec3::ZERO);
+                far += usize::from(point.length() > 25.0);
+            }
+            assert!(far > 500, "{shape:?}: {far} points outside the middle half");
+        }
+    }
 
     #[test]
     fn a_draw_repeats_and_falls_inside_its_shape() {

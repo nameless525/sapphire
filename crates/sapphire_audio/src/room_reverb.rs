@@ -8,7 +8,7 @@
 //! the audio thread alone, one after the other, so the tap's atomics are never contended: they only keep its sharing
 //! safe.
 //!
-//! With two reverbs ([`RoomHandle::set_slots`]), a new room's goes on the one not heard, retuned there, and the two
+//! With two reverbs ([`RoomHandle::set_slots`]), a new room takes the other slot (retuned gradually if still audible). They
 //! cross over the room's fade by equal power, a frame at a time, so nothing clicks; both take the same input all
 //! along, so the new one comes in already ringing. With one, it glides to the new room's settings over the fade
 //! (kira's tweens, once a buffer). Both reverbs run whether they're heard or not: that is the cost the two-reverb
@@ -18,9 +18,10 @@
 
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use kira::command::{CommandReader, CommandWriter, command_writer_and_reader};
 use kira::effect::reverb::{ReverbBuilder, ReverbHandle};
 use kira::effect::{Effect, EffectBuilder};
 use kira::info::Info;
@@ -65,27 +66,19 @@ fn unpack(bits: u64) -> Frame {
     Frame::new(f32::from_bits(bits as u32), f32::from_bits((bits >> 32) as u32))
 }
 
-/// What the calling thread asks of the effect, read once a buffer.
-struct Control {
-    /// The reverb to be heard, 0 or 1.
-    heard: AtomicU8,
-    /// How many run, 1 or 2.
-    slots: AtomicU8,
-    /// Each reverb's level to come, an amplitude.
-    levels: [AtomicU32; 2],
-    /// Seconds a crossover or a level takes.
-    fade: AtomicU32,
+/// Send tuning, slot count and timing together. The audio thread knows which slots are
+/// still audible when several room changes arrive within one crossover.
+#[derive(Clone, Copy)]
+struct Change {
+    slots: u8,
+    room: Option<Tuning>,
+    fade: Duration,
 }
 
 /// The calling thread's half of the room's reverb.
 pub(crate) struct RoomHandle {
-    reverbs: [ReverbHandle; 2],
-    control: Arc<Control>,
-    /// Which reverb is heard, and what each was last given.
-    heard: usize,
+    change: CommandWriter<Change>,
     slots: u8,
-    playing: [Option<Tuning>; 2],
-    /// The room's, as last asked.
     room: Option<Tuning>,
 }
 
@@ -109,53 +102,20 @@ impl RoomHandle {
     /// Plays `reverb` as the room's, crossfaded over `fade` (see the [module docs](self)); none fades it out. A
     /// room that sounds as the one heard changes nothing.
     pub(crate) fn set_room(&mut self, reverb: Option<&Reverb>, fade: Duration) {
-        self.play(reverb.map(Tuning::of), fade);
-    }
-
-    fn play(&mut self, reverb: Option<Tuning>, fade: Duration) {
-        self.room = reverb;
-        self.control.fade.store(fade.as_secs_f32().to_bits(), Ordering::Relaxed);
-        let Some(reverb) = reverb else {
-            self.control.levels[self.heard].store(0.0_f32.to_bits(), Ordering::Relaxed);
-            self.playing[self.heard] = None;
-            return;
-        };
-        if self.playing[self.heard] == Some(reverb) {
-            return;
+        let room = reverb.map(Tuning::of);
+        if room != self.room {
+            self.room = room;
+            self.change.write(Change { slots: self.slots, room, fade });
         }
-        // Two cross over to the one not heard, retuned at once while it's silent; one glides there.
-        let (slot, tween) = if self.slots == 2 {
-            (1 - self.heard, Tween { duration: Duration::ZERO, ..Tween::default() })
-        } else {
-            (0, Tween { duration: fade, ..Tween::default() })
-        };
-        let handle = &mut self.reverbs[slot];
-        handle.set_feedback(f64::from(reverb.feedback), tween);
-        handle.set_damping(f64::from(reverb.damping), tween);
-        handle.set_stereo_width(f64::from(reverb.stereo_width), tween);
-        self.control.levels[slot]
-            .store(Decibels(reverb.volume_db).as_amplitude().to_bits(), Ordering::Relaxed);
-        self.playing[slot] = Some(reverb);
-        self.heard = slot;
-        self.control.heard.store(slot as u8, Ordering::Relaxed);
     }
 
-    /// Runs one reverb or two from now on, the room playing as it was, crossing to the new arrangement over
-    /// [`SLOTS_FADE`].
+    /// Runs one reverb or two from now on, crossing over [`SLOTS_FADE`].
     pub(crate) fn set_slots(&mut self, slots: u8) {
         let slots = slots.clamp(1, 2);
-        if slots == self.slots {
-            return;
+        if slots != self.slots {
+            self.slots = slots;
+            self.change.write(Change { slots, room: self.room, fade: SLOTS_FADE });
         }
-        self.slots = slots;
-        self.control.slots.store(slots, Ordering::Relaxed);
-        // Played again on the arrangement it's now on.
-        let room = self.room.take();
-        self.playing = [None, None];
-        if slots == 1 && self.heard == 1 {
-            self.control.levels[1].store(0.0_f32.to_bits(), Ordering::Relaxed);
-        }
-        self.play(room, SLOTS_FADE);
     }
 }
 
@@ -180,32 +140,25 @@ impl RoomReverbBuilder {
     fn parts(self) -> (RoomReverb, RoomHandle) {
         let reverb = || ReverbBuilder::new().mix(Share::WET).build();
         let ((first, first_handle), (second, second_handle)) = (reverb(), reverb());
-        let control = Arc::new(Control {
-            heard: AtomicU8::new(0),
-            slots: AtomicU8::new(2),
-            levels: [AtomicU32::new(0.0_f32.to_bits()), AtomicU32::new(0.0_f32.to_bits())],
-            fade: AtomicU32::new(0.0_f32.to_bits()),
-        });
+        let (change, changes) = command_writer_and_reader();
         let effect = RoomReverb {
             tap: self.tap,
-            control: Arc::clone(&control),
+            changes,
+            handles: [first_handle, second_handle],
+            heard: 0,
+            two: true,
+            fade: 0.0,
             reverbs: [first, second],
             wet: [Vec::new(), Vec::new()],
             share: 0.0,
             levels: [0.0, 0.0],
             targets: [0.0, 0.0],
-            rates: [0.0, 0.0],
-            quiet: [QUIET_FRAMES; 2],
+            distances: [0.0, 0.0],
+            quiet: [0; 2],
+            drain_frames: QUIET_FRAMES,
             idle: true,
         };
-        let handle = RoomHandle {
-            reverbs: [first_handle, second_handle],
-            control,
-            heard: 0,
-            slots: 2,
-            playing: [None, None],
-            room: None,
-        };
+        let handle = RoomHandle { change, slots: 2, room: None };
         (effect, handle)
     }
 }
@@ -213,7 +166,11 @@ impl RoomReverbBuilder {
 /// The room's reverb, on the audio thread: the tap's input through one reverb or two, crossed by equal power.
 pub(crate) struct RoomReverb {
     tap: Arc<RoomTap>,
-    control: Arc<Control>,
+    changes: CommandReader<Change>,
+    handles: [ReverbHandle; 2],
+    heard: usize,
+    two: bool,
+    fade: f32,
     reverbs: [Box<dyn Effect>; 2],
     /// Each reverb's output, made with the mixer's buffer.
     wet: [Vec<Frame>; 2],
@@ -223,10 +180,11 @@ pub(crate) struct RoomReverb {
     levels: [f32; 2],
     /// ... the one it's going to, ...
     targets: [f32; 2],
-    /// ... and how far it moves a frame on the way.
-    rates: [f32; 2],
-    /// How many frames each reverb's output has stayed under [`RUNG_OUT`], up to [`QUIET_FRAMES`].
+    /// ... and the total distance to travel over this fade.
+    distances: [f32; 2],
+    /// How many frames each reverb's output has stayed under [`RUNG_OUT`], up to the drain time.
     quiet: [usize; 2],
+    drain_frames: usize,
     /// Whether the last buffer ran no reverb, no room playing.
     idle: bool,
 }
@@ -237,8 +195,50 @@ const RUNG_OUT: f32 = 1e-6;
 /// 48 kHz, so nothing is still on its way through.
 const QUIET_FRAMES: usize = 4096;
 
+impl RoomReverb {
+    /// Freeverb rebuilds its delay lines at each rate. Keep the quiet window as long in seconds.
+    fn reset_drain(&mut self, sample_rate: u32) {
+        self.drain_frames = (QUIET_FRAMES as u64 * u64::from(sample_rate)).div_ceil(48_000) as usize;
+        self.quiet = [self.drain_frames; 2];
+    }
+
+    fn apply(&mut self, Change { slots, room, fade }: Change) {
+        self.two = slots == 2;
+        self.fade = fade.as_secs_f32();
+        let Some(room) = room else {
+            // Both slots have taken the old room's input. Let its feedback die with the exit
+            // fade, including on the silent slot a new room might select on the way back.
+            for handle in &mut self.handles {
+                handle.set_feedback(0.0, Tween { duration: fade, ..Tween::default() });
+            }
+            self.targets = [0.0; 2];
+            if !self.two {
+                self.heard = 0;
+            }
+            return;
+        };
+        let slot = if self.two { 1 - self.heard } else { 0 };
+        // A silent slot can take the incoming level immediately. The equal-power crossover
+        // supplies its entire fade. If still audible during a rapid change, glide the tuning
+        // and level instead, just as on the single-slot path.
+        let silent = self.two && self.share == (1 - slot) as f32;
+        let tween = Tween { duration: if silent { Duration::ZERO } else { fade }, ..Tween::default() };
+        let handle = &mut self.handles[slot];
+        handle.set_feedback(f64::from(room.feedback), tween);
+        handle.set_damping(f64::from(room.damping), tween);
+        handle.set_stereo_width(f64::from(room.stereo_width), tween);
+        let level = Decibels(room.volume_db).as_amplitude();
+        if silent {
+            self.levels[slot] = level;
+        }
+        self.targets[slot] = level;
+        self.heard = slot;
+    }
+}
+
 impl Effect for RoomReverb {
     fn init(&mut self, sample_rate: u32, internal_buffer_size: usize) {
+        self.reset_drain(sample_rate);
         for (reverb, wet) in self.reverbs.iter_mut().zip(self.wet.iter_mut()) {
             reverb.init(sample_rate, internal_buffer_size);
             *wet = vec![Frame::ZERO; internal_buffer_size];
@@ -246,12 +246,17 @@ impl Effect for RoomReverb {
     }
 
     fn on_change_sample_rate(&mut self, sample_rate: u32) {
+        self.reset_drain(sample_rate);
         for reverb in &mut self.reverbs {
             reverb.on_change_sample_rate(sample_rate);
         }
     }
 
     fn on_start_processing(&mut self) {
+        if let Some(change) = self.changes.read() {
+            self.apply(change);
+            self.distances = std::array::from_fn(|i| (self.targets[i] - self.levels[i]).abs());
+        }
         for reverb in &mut self.reverbs {
             reverb.on_start_processing();
         }
@@ -265,28 +270,19 @@ impl Effect for RoomReverb {
             input.fill(Frame::ZERO);
             return;
         }
-        let control = &self.control;
-        let two = control.slots.load(Ordering::Relaxed) == 2;
-        let share_to = if two { f32::from(control.heard.load(Ordering::Relaxed).min(1)) } else { 0.0 };
-        let levels_to = control.levels.each_ref().map(|level| f32::from_bits(level.load(Ordering::Relaxed)));
-        let fade = f32::from_bits(control.fade.load(Ordering::Relaxed));
+        let (two, levels_to, fade) = (self.two, self.targets, self.fade);
+        let share_to = self.heard as f32;
         // A share of the way a frame: the whole way at once for no fade.
         let step = if fade > 0.0 { dt as f32 / fade } else { 1.0 };
 
         // A new level is reached in a straight line over the fade, from wherever it was.
-        let slots = self.targets.iter_mut().zip(&mut self.rates).zip(levels_to.iter().zip(&self.levels));
-        for ((target, rate), (&to, &now)) in slots {
-            if to != *target {
-                *target = to;
-                *rate = (to - now).abs() * step.min(1.0);
-            }
-        }
+        let rates = self.distances.map(|distance| distance * step.min(1.0));
         let at_rest = self.share == share_to && self.levels == levels_to;
         // At rest only the reverb heard has a gain: the other keeps the level it last played at, never ramped,
         // which would bend a crossover. So no room plays once the heard one's level is none.
         let heard = usize::from(share_to > 0.0);
         let silent = at_rest && self.levels[heard] == 0.0;
-        let rung_out = self.quiet.map(|quiet| quiet >= QUIET_FRAMES);
+        let rung_out = self.quiet.map(|quiet| quiet >= self.drain_frames);
         // Nothing runs once both have rung out, so the next room never fades in an earlier one's tail.
         self.idle = silent && rung_out == [true, true];
         if silent {
@@ -299,6 +295,9 @@ impl Effect for RoomReverb {
         // The second plays while it's heard at all, on its way out after a change to one; out of play, it rings
         // out on silence and stops.
         let both = two || self.share > 0.0;
+        // Input may still be in a delay line when the listener leaves, before any wet
+        // output has reached the quiet detector.
+        let fed = !silent && input.iter().any(|frame| *frame != Frame::ZERO);
         let reverbs =
             self.reverbs.iter_mut().zip(self.wet.iter_mut()).zip(self.quiet.iter_mut().zip(rung_out));
         for (slot, ((reverb, wet), (quiet, rung_out))) in reverbs.enumerate() {
@@ -315,7 +314,11 @@ impl Effect for RoomReverb {
             reverb.process(wet, dt, info);
             let loudest =
                 wet.iter().fold(0.0_f32, |most, frame| most.max(frame.left.abs()).max(frame.right.abs()));
-            *quiet = if loudest > RUNG_OUT { 0 } else { (*quiet + frames).min(QUIET_FRAMES) };
+            *quiet = if (plays && fed) || loudest > RUNG_OUT {
+                0
+            } else {
+                (*quiet + frames).min(self.drain_frames)
+            };
         }
         if silent {
             // What rings out is heard by no room.
@@ -325,7 +328,7 @@ impl Effect for RoomReverb {
         for (n, frame) in input.iter_mut().enumerate() {
             if !at_rest {
                 self.share = toward(self.share, share_to, step);
-                for ((level, &to), &rate) in self.levels.iter_mut().zip(&levels_to).zip(&self.rates) {
+                for ((level, &to), &rate) in self.levels.iter_mut().zip(&levels_to).zip(&rates) {
                     *level = toward(*level, to, rate);
                 }
                 (first, second) = crossover(self.share);
@@ -376,12 +379,16 @@ mod tests {
 
         /// One buffer with a tone sent in: whether it ran no reverb, and its loudest sample.
         fn buffer(&mut self) -> (bool, f32) {
+            self.buffer_at(RATE)
+        }
+
+        fn buffer_at(&mut self, rate: u32) -> (bool, f32) {
             let tone: Vec<Frame> =
                 (0..BUFFER).map(|n| Frame::from_mono((n as f32 * 0.3).sin() * 0.25)).collect();
             self.tap.add(&tone, 1.0, 1.0);
             let mut out = vec![Frame::ZERO; BUFFER];
             self.effect.on_start_processing();
-            self.effect.process(&mut out, 1.0 / f64::from(RATE), &MockInfoBuilder::new().build());
+            self.effect.process(&mut out, 1.0 / f64::from(rate), &MockInfoBuilder::new().build());
             (
                 self.effect.idle,
                 out.iter().map(|frame| frame.left.abs().max(frame.right.abs())).fold(0.0, f32::max),
@@ -413,6 +420,53 @@ mod tests {
             }
             panic!("the reverbs never rang out");
         }
+    }
+
+    #[test]
+    fn an_unheard_reflection_keeps_the_delay_lines_running_after_exit() {
+        for slots in [1, 2] {
+            let mut rig = Rig::new(slots);
+            rig.handle.set_room(Some(&reverb("a", 0.7)), Duration::ZERO);
+            rig.buffer();
+            rig.handle.set_room(None, Duration::ZERO);
+            assert!(!rig.buffer().0, "the delay lines still hold the first block");
+            assert!(rig.rings_out(Duration::ZERO) > 0.0);
+        }
+    }
+
+    #[test]
+    fn a_fast_output_drains_for_as_long_as_a_slow_one() {
+        let mut rig = Rig::new(2);
+        rig.effect.on_change_sample_rate(4 * RATE);
+        rig.handle.set_room(Some(&reverb("a", 0.7)), Duration::ZERO);
+        rig.buffer_at(4 * RATE);
+        rig.handle.set_room(None, Duration::ZERO);
+        for _ in 0..=QUIET_FRAMES / BUFFER {
+            assert!(!rig.buffer_at(4 * RATE).0);
+        }
+    }
+
+    #[test]
+    fn a_crossover_applies_the_incoming_level_once() {
+        let mut rig = Rig::new(2);
+        let fade = Duration::from_millis(160);
+        rig.handle.set_room(Some(&reverb("a", 0.8)), fade);
+        rig.settle(0.2);
+        rig.handle.set_room(Some(&reverb("b", 0.4)), fade);
+        for _ in 0..30 {
+            rig.buffer();
+        }
+        let (incoming, outgoing) = crossover(rig.effect.share);
+        assert!((incoming - outgoing).abs() < 0.001);
+        assert_eq!(rig.effect.levels[0], rig.effect.levels[1]);
+        let mut next = reverb("c", 0.2);
+        next.volume_db = -12.0;
+        let before = rig.effect.levels[1];
+        rig.handle.set_room(Some(&next), fade);
+        rig.buffer();
+        assert!(rig.effect.levels[1] < before && rig.effect.levels[1] > before * 0.9);
+        rig.settle(0.2);
+        assert_eq!(rig.effect.levels[1], Decibels(next.volume_db).as_amplitude());
     }
 
     /// M6 U5's review: whatever rooms came before, none playing runs no reverb once its fade is done and the

@@ -163,6 +163,8 @@ pub struct DeviceStatus {
     pub frames: u64,
     /// Underruns the device reported.
     pub xruns: u64,
+    /// Total duration rendered, each callback at its own sample rate.
+    pub audio_nanos: u64,
     /// Nanoseconds the callbacks took, all told: the mixer's own cost.
     pub mix_nanos: u64,
     /// The longest callback so far, in nanoseconds.
@@ -185,11 +187,10 @@ pub struct DeviceStatus {
 impl DeviceStatus {
     /// The share of real time the mixer takes: its callbacks' time over the audio they made.
     pub fn mix_load(&self) -> f32 {
-        if self.frames == 0 || self.sample_rate == 0 {
+        if self.audio_nanos == 0 {
             return 0.0;
         }
-        let audio_nanos = self.frames as f64 * 1e9 / f64::from(self.sample_rate);
-        (self.mix_nanos as f64 / audio_nanos) as f32
+        (self.mix_nanos as f64 / self.audio_nanos as f64) as f32
     }
 }
 

@@ -99,6 +99,8 @@ thiserror.workspace = true
 # The voice-over tool (M6 U11) encodes WAV masters with libvorbis, at `sapphire_soundgen`'s settings: in `vo`
 # only, never in a cook, since its floating point differs across machines.
 vorbis_rs.workspace = true
+# Keep the M6 U11 encoder's original packet padding even as runtime trimming evolves.
+lewton.workspace = true
 # FBX meshes, skins, blend shapes and materials (M1 A10).
 ufbx.workspace = true
 unicode-width.workspace = true

@@ -41,7 +41,9 @@ impl Room {
         let offset = point - self.position;
         match self.shape {
             RoomShape::Box { half_extents } => offset.abs().cmple(half_extents).all(),
-            RoomShape::Sphere { radius } => offset.length_squared() <= radius * radius,
+            RoomShape::Sphere { radius } => {
+                radius.is_finite() && radius > 0.0 && offset.length_squared() <= radius * radius
+            }
         }
     }
 }
@@ -93,6 +95,13 @@ mod tests {
 
     fn room(position: Vec3, shape: RoomShape, priority: u8, outdoor: bool) -> Room {
         Room { position, shape, priority, reverb: Name::new("r"), outdoor, fade: 0.5 }
+    }
+
+    #[test]
+    fn invalid_sphere_radii_hold_nothing() {
+        for radius in [-1.0, f32::INFINITY, f32::NAN] {
+            assert!(!room(Vec3::ZERO, RoomShape::Sphere { radius }, 1, false).holds(Vec3::ZERO));
+        }
     }
 
     #[test]

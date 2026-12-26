@@ -207,7 +207,9 @@ impl DevTools {
             tuning: &mut self.tuning,
             host: &mut *host,
         };
-        self.reload.update(&changes, frame, &mut self.shaders);
+        if self.reload.update(&changes, frame, &mut self.shaders) {
+            self.link.disk_pack_changed();
+        }
         if !pack_errors.is_empty() {
             self.reload.add_errors(pack_errors);
         }

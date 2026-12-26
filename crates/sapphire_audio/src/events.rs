@@ -286,6 +286,20 @@ struct Memory {
     next: u16,
 }
 
+impl Memory {
+    fn remember(&mut self, place: u16) {
+        self.recent.copy_within(..usize::from(MAX_AVOID_REPEAT) - 1, 1);
+        self.recent[0] = place;
+        self.kept = (self.kept + 1).min(MAX_AVOID_REPEAT);
+    }
+}
+
+/// Only decisions along the paths to a start's sounds can move its history.
+pub(crate) struct Choices {
+    nodes: [(u16, u16); MAX_TREE_DEPTH * MAX_START_SOUNDS],
+    len: usize,
+}
+
 /// A cue's curve, laid out for reading a frame (M6 U4b): its points, a low-pass's along the log of frequency.
 #[derive(Clone, Copy, Debug)]
 struct CurvePlan {
@@ -355,10 +369,11 @@ pub(crate) struct CuePlan {
     nodes: Vec<Node>,
     /// What each node remembers from the starts let in.
     memory: Vec<Memory>,
-    /// The same, moved on by the last pick until [`Self::settle`] keeps it or puts it back.
+    /// Provisional history lets later requests in the same update see earlier picks.
     pending: Vec<Memory>,
     /// The nodes the last pick moved on: each at most once, so never more than the nodes.
-    touched: Vec<usize>,
+    touched: Vec<(usize, Memory)>,
+    frame: u64,
     /// A loop's blends play every point, so a share can move across them all (M6 U4b).
     every_point: bool,
     curves: [Option<CurvePlan>; MAX_CUE_CURVES],
@@ -375,7 +390,7 @@ impl CuePlan {
         for (slot, curve) in curves.iter_mut().zip(&cue.curves) {
             *slot = Some(CurvePlan::new(curve));
         }
-        Self { nodes, pending: memory.clone(), memory, touched, every_point: cue.looped, curves }
+        Self { nodes, pending: memory.clone(), memory, touched, frame: 0, every_point: cue.looped, curves }
     }
 
     /// Whether it has curves: its voices follow them as they play.
@@ -383,8 +398,43 @@ impl CuePlan {
         self.curves[0].is_some()
     }
 
+    /// Reset only plans used this update, once per plan. Rejected starts leave no history.
+    pub(crate) fn begin_frame(&mut self, frame: u64) {
+        if self.frame != frame {
+            self.pending.copy_from_slice(&self.memory);
+            self.touched.clear();
+            self.frame = frame;
+        }
+    }
+
+    /// Save the choices made by this request until the mixer decides which starts survive.
+    pub(crate) fn propose(&mut self) -> Choices {
+        let mut choices = Choices { nodes: [(0, 0); MAX_TREE_DEPTH * MAX_START_SOUNDS], len: 0 };
+        for (slot, &(at, _)) in choices.nodes.iter_mut().zip(&self.touched) {
+            let selected = self.pending[at];
+            let next = match self.nodes[at].kind {
+                Kind::Sequence => selected.next,
+                _ => selected.recent[0],
+            };
+            *slot = (at as u16, next);
+            choices.len += 1;
+        }
+        self.touched.clear();
+        choices
+    }
+
+    pub(crate) fn confirm(&mut self, choices: &Choices) {
+        for &(at, selected) in &choices.nodes[..choices.len] {
+            let at = usize::from(at);
+            match self.nodes[at].kind {
+                Kind::Sequence => self.memory[at].next = selected,
+                _ => self.memory[at].remember(selected),
+            }
+        }
+    }
+
     /// What a start plays, with `number` its pick's draw and its parameters read from `inputs`. The random nodes
-    /// and sequences it reaches remember what they played only once [`Self::settle`] says the start was let in.
+    /// and sequences it reaches remember what they played only once [`Self::confirm`] accepts the start.
     /// Allocates nothing.
     pub(crate) fn pick(&mut self, number: u32, inputs: &Inputs<'_>) -> Picks {
         self.settle(false);
@@ -406,11 +456,11 @@ impl CuePlan {
     /// Keeps what the last pick's nodes remember if its start was `let_in`, and otherwise forgets it, so a start
     /// refused moves no sequence on and counts toward no avoid-repeat.
     pub(crate) fn settle(&mut self, let_in: bool) {
-        for &at in &self.touched {
+        for &(at, before) in &self.touched {
             if let_in {
                 self.memory[at] = self.pending[at];
             } else {
-                self.pending[at] = self.memory[at];
+                self.pending[at] = before;
             }
         }
         self.touched.clear();
@@ -550,7 +600,7 @@ fn sounding(nodes: &[Node], at: usize, value: f32) -> [Option<(usize, f32)>; 2] 
 struct Walk<'a> {
     nodes: &'a [Node],
     memory: &'a mut [Memory],
-    touched: &'a mut Vec<usize>,
+    touched: &'a mut Vec<(usize, Memory)>,
     inputs: &'a Inputs<'a>,
     /// Every point of a blend plays, the ones its value is away from silent.
     every_point: bool,
@@ -577,7 +627,7 @@ impl Walk<'_> {
             Kind::Sequence => {
                 let count = children(nodes, at).count();
                 // A walk reaches each node once, so each is touched at most once.
-                self.touched.push(at);
+                self.touched.push((at, self.memory[at]));
                 let memory = &mut self.memory[at];
                 let place = usize::from(memory.next) % count.max(1);
                 memory.next = ((place + 1) % count.max(1)) as u16;
@@ -602,7 +652,7 @@ impl Walk<'_> {
     fn pick_random(&mut self, at: usize, avoid: u8) -> Option<usize> {
         let nodes = self.nodes;
         let count = children(nodes, at).count();
-        self.touched.push(at);
+        self.touched.push((at, self.memory[at]));
         let memory = &mut self.memory[at];
         // Never so many that nothing is left to pick.
         let avoid = usize::from(avoid.min(MAX_AVOID_REPEAT))
@@ -625,9 +675,7 @@ impl Walk<'_> {
             target = target.wrapping_sub(weight);
             here
         })?;
-        memory.recent.copy_within(..usize::from(MAX_AVOID_REPEAT) - 1, 1);
-        memory.recent[0] = place as u16;
-        memory.kept = (memory.kept + 1).min(MAX_AVOID_REPEAT);
+        memory.remember(place as u16);
         Some(child)
     }
 

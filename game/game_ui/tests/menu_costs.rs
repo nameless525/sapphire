@@ -11,7 +11,7 @@ mod support;
 use std::alloc::System;
 use std::time::Instant;
 
-use game_ui::menus::{GameMenus, HudModel, MenuScreen, MenuSetup, PlayerSettings};
+use game_ui::menus::{CharacterModel, GameMenus, HudModel, MenuScreen, MenuSetup, PlayerSettings};
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_input::RawInput;
 use sapphire_look::UiDrawList;
@@ -103,6 +103,37 @@ fn a_menu_frame_allocates_nothing_once_warm() {
             }
         });
         assert_eq!(counts.allocations, 0, "{over:?}: {counts:?}");
+    }
+}
+
+#[test]
+fn moving_between_warmed_skills_reuses_the_detail_buffer() {
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    let (mut menus, mut list) = menus(Some(CHARACTER));
+    // Finish the warm-up's round trip, back to the first skill.
+    for frame in 200..288 {
+        frame_at(&mut menus, frame, &mut list);
+    }
+    for step in 0..20 {
+        let (scancode, expected) = if step % 2 == 0 {
+            (Scancode::DOWN, "character-detail-dodge")
+        } else {
+            (Scancode::UP, "character-detail-attack")
+        };
+        for offset in 0..STEP_EVERY {
+            let now = at(288 + step * STEP_EVERY + offset);
+            if offset < 2 {
+                menus.controls_mut().push(now, RawInput::Key { scancode, down: offset == 0 });
+            }
+            // Drawing changed text can allocate to shape it. The focus update itself mustn't.
+            let ((), counts) = alloc::count_in_scope(|| menus.update(now));
+            assert_eq!(counts.allocations, 0, "step {step}: {counts:?}");
+            assert_eq!(menus.model_mut::<CharacterModel>(CHARACTER).unwrap().detail, expected);
+            list.reset();
+            menus.draw(SIZE, &mut list);
+        }
     }
 }
 

@@ -7,9 +7,9 @@ use sapphire_audio::{
 use sapphire_camera::{CameraDirector, CameraTuning, ShakeId};
 use sapphire_core::Name;
 use sapphire_ecs::prelude::{EntityClock, WorldClock};
-use sapphire_gameplay::{ActorId, ActorTable, ActorView, CueEvent, HitCue, Simulation};
+use sapphire_gameplay::{ActorId, ActorTable, ActorView, CueEvent, EncounterPhase, HitCue, Simulation};
 use sapphire_math::{Mat4, Quat, Vec2, Vec3};
-use sapphire_moves::Weight;
+use sapphire_moves::{EnemyPhase, Weight};
 use sapphire_render::PostVariants;
 use sapphire_vfx::{
     Effect, EffectId, EffectLibrary as VfxLibrary, OwnerId, OwnerSteps, Placement, VfxWorld, on_ground,
@@ -49,6 +49,41 @@ pub const MAX_FRAME_CONTACTS: usize = 128;
 pub struct CutInRequest {
     pub name: u16,
     pub actor: Option<ActorId>,
+}
+
+/// The score phase and named boss override requested by both combat and offline replay audio.
+/// Duels always run. A zone waits between encounters and clears once all have finished.
+/// Only a running fight can substitute a named phase from the first live boss past one.
+#[must_use]
+pub fn music_phases(sim: &Simulation) -> (&'static str, Option<Name>) {
+    let phase = music_phase(sim);
+    let instead = if phase == "running" { boss_phase(sim) } else { None };
+    (phase, instead)
+}
+
+fn music_phase(sim: &Simulation) -> &'static str {
+    let Some(zone) = sim.zone() else { return "running" };
+    let encounters = zone.encounters();
+    if encounters.iter().any(|encounter| encounter.phase() == EncounterPhase::Running) {
+        "running"
+    } else if !encounters.is_empty()
+        && encounters.iter().all(|encounter| encounter.phase() == EncounterPhase::Cleared)
+    {
+        "cleared"
+    } else {
+        "waiting"
+    }
+}
+
+fn boss_phase(sim: &Simulation) -> Option<Name> {
+    let library = sim.move_library();
+    sim.actors().find_map(|actor| {
+        let set = actor.moves.set.filter(|_| !actor.fighter.is_defeated())?;
+        let mind = library.mind(set).filter(|mind| mind.boss().is_some())?;
+        let past = library.phases(Some(set)).phase_of(actor.fighter.health(), actor.fighter.max_health())?;
+        let crossed = mind.phases().get(..usize::from(past)).unwrap_or_default();
+        crossed.iter().rev().find_map(EnemyPhase::name)
+    })
 }
 
 /// Whose clock an actor's effects run on.

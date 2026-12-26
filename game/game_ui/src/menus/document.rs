@@ -129,6 +129,9 @@ pub const REMAP_SCREENS: [&str; 2] = ["remap_listen", "remap_taken"];
 pub struct ScreenRow {
     pub node: String,
     pub does: RowAction,
+    /// The character's localized detail key to show on focus, if this is a skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// One screen.
@@ -166,7 +169,11 @@ impl ScreenEntry {
     /// What choosing its node `node` does: `None` for a node it names no row for.
     #[must_use]
     pub fn action(&self, node: &str) -> Option<&RowAction> {
-        self.rows.iter().find(|row| row.node == node).map(|row| &row.does)
+        self.row(node).map(|row| &row.does)
+    }
+
+    pub(super) fn row(&self, node: &str) -> Option<&ScreenRow> {
+        self.rows.iter().find(|row| row.node == node)
     }
 }
 
@@ -192,6 +199,16 @@ impl MenuDocument {
         let mut document: Self = sapphire_serialize::from_ron(text).map_err(|error| error.to_string())?;
         document.names =
             document.screens.iter().map(|screen| MenuScreen(Name::intern(&screen.name))).collect();
+        // Older character documents derived every detail from its skill's node name. Resolve those
+        // once on read, so focus has the same path with either form.
+        for screen in &mut document.screens {
+            if screen.model == ScreenModel::Character && screen.rows.iter().all(|row| row.detail.is_none()) {
+                for row in &mut screen.rows {
+                    row.detail =
+                        row.node.strip_prefix("skill-").map(|skill| format!("character-detail-{skill}"));
+                }
+            }
+        }
         document.check()?;
         Ok(document)
     }
@@ -228,6 +245,14 @@ impl MenuDocument {
         }
         for screen in &self.screens {
             for (at, row) in screen.rows.iter().enumerate() {
+                if let Some(key) = &row.detail
+                    && (screen.model != ScreenModel::Character || key.is_empty())
+                {
+                    return Err(format!(
+                        "`{}` has an invalid character detail for `{}`",
+                        screen.name, row.node
+                    ));
+                }
                 if screen.rows[..at].iter().any(|other| other.node == row.node) {
                     return Err(format!("`{}` says twice what `{}` does", screen.name, row.node));
                 }

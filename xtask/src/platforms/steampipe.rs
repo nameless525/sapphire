@@ -23,6 +23,9 @@
 //! build's ID, content root and depots, each depot's ID and mapping, the mapped folder's files against
 //! `depots.txt`, and each launch option's executable in its depot. `--all` also fails unless all three
 //! desktops are there, as `packages.yml`'s `steampipe` job runs it on the three jobs' artifacts.
+//!
+//! **Executable bits:** an artifact's zip drops them, and Linux and macOS start no game without its own. On a Unix
+//! machine the games found without one get it back, so run this where the upload runs, on the packages it uploads.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -172,6 +175,14 @@ impl Package {
         }
     }
 
+    /// The game's executable, from the package.
+    fn executable_path(&self) -> String {
+        match self.platform.as_str() {
+            "macos" => format!("{}/Contents/MacOS/{}", self.app_path, self.executable),
+            _ => format!("{}/{}", self.app_path, self.launch()),
+        }
+    }
+
     /// Where the depot puts the package's app: macOS's bundle as itself, a folder's files at the root.
     fn depot_path(&self) -> &str {
         if self.platform == "macos" { &self.app_path } else { "." }
@@ -191,6 +202,11 @@ fn write_scripts(packages: &Path, all: bool, ids: Ids) -> anyhow::Result<(PathBu
         if dir.join("package.json").is_file() {
             let package = Package::read(&dir, platform)?;
             let files = files_of(&dir, &package)?;
+            let executable = package.executable_path();
+            // One that isn't there is [`check`]'s to refuse.
+            if platform != "windows" && files.iter().any(|(name, _)| *name == executable) {
+                make_executable(&dir.join(executable))?;
+            }
             found.push((package, files));
         } else {
             ensure!(
@@ -254,6 +270,32 @@ fn write_scripts(packages: &Path, all: bool, ids: Ids) -> anyhow::Result<(PathBu
     Ok((out, checked))
 }
 
+/// Lets the game at `path` be run where nobody can, as a zip leaves it.
+#[cfg(unix)]
+fn make_executable(path: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let metadata = fs::metadata(path).with_context(|| format!("failed to read {}", path.display()))?;
+    let mode = metadata.permissions().mode();
+    if mode & 0o111 != 0 {
+        return Ok(());
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o111))
+        .with_context(|| format!("failed to make {} executable", path.display()))?;
+    eprintln!("{} had lost its executable bit, and has it again", path.display());
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn make_executable(path: &Path) -> anyhow::Result<()> {
+    eprintln!(
+        "warning: this machine can't tell whether {} is executable: run this again on macOS or Linux, and upload \
+         from there",
+        path.display()
+    );
+    Ok(())
+}
+
 /// Reads the scripts in `out` back as SteamPipe reads them, against the packages they were written from: the
 /// app build names the app, a content root and one depot script per package; each depot script names its
 /// depot and maps its package's app folder, recursively, to the depot's path; that folder, found from the
@@ -313,10 +355,7 @@ fn check(out: &Path, ids: &Ids, found: &[(Package, Vec<(String, u64)>)]) -> anyh
             files.len()
         );
         ensure!(listed.contains(&line), "depots.txt doesn't list {line:?}");
-        let executable = match package.platform.as_str() {
-            "macos" => format!("{}/Contents/MacOS/{}", package.app_path, package.executable),
-            _ => format!("{}/{}", package.app_path, package.launch()),
-        };
+        let executable = package.executable_path();
         ensure!(
             files.iter().any(|(name, _)| *name == executable),
             "the {} depot's launch option needs {executable}, which the depot doesn't hold",
@@ -418,7 +457,9 @@ fn preamble(ids: &Ids, what: &str, build: &Package) -> String {
     let mut text = format!(
         "// SteamPipe's {what} for {} (commit {}), written by `cargo xtask steampipe` from the packages\n\
          // beside this folder. Nothing here uploads: the maintainer runs\n\
-         //   steamcmd +login <account> +run_app_build app_build_{}.vdf +quit\n",
+         //   steamcmd +login <account> +run_app_build app_build_{}.vdf +quit\n\
+         // Packages downloaded from CI have lost their executable bits: write these again over them first, on\n\
+         // macOS or Linux, which sets the bits.\n",
         build.build_id,
         &build.commit[..build.commit.len().min(12)],
         ids.app_id
@@ -780,6 +821,31 @@ mod tests {
         assert_eq!(a.text("b").unwrap(), "c \"d\"");
         assert_eq!(a.keys().collect::<Vec<_>>(), ["b", "E"]);
         assert!(Vdf::parse("\"A\" {").is_err() && Vdf::parse("A").is_err() && Vdf::parse("\"A\"").is_err());
+    }
+
+    /// An artifact's zip drops the bit that lets a file be run, and an upload keeps the depot's files as they are.
+    #[cfg(unix)]
+    #[test]
+    fn a_depots_game_can_be_run_after_a_zip_dropped_its_bit() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = packages("mode", &PLATFORMS, "1a2b3c4d5e6f7a8b");
+        let mode = |file: &str| fs::metadata(dir.join(file)).unwrap().permissions().mode() & 0o777;
+        let games = ["linux/SapphireGame/game_app", "macos/SapphireGame.app/Contents/MacOS/game_app"];
+        for game in games {
+            fs::set_permissions(dir.join(game), fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let content = mode("linux/SapphireGame/content/shared.spack");
+        fixture_steampipe(&dir, true).unwrap();
+        for game in games {
+            assert_eq!(mode(game), 0o755, "{game}");
+        }
+        assert_eq!(mode("linux/SapphireGame/content/shared.spack"), content, "only the game is run");
+        // One that can be run keeps the mode it has.
+        fs::set_permissions(dir.join(games[0]), fs::Permissions::from_mode(0o700)).unwrap();
+        fixture_steampipe(&dir, true).unwrap();
+        assert_eq!(mode(games[0]), 0o700);
+        workspace::remove_dir_if_exists(&dir).unwrap();
     }
 
     #[test]

@@ -78,7 +78,7 @@ use game_combat::documents::FightDocuments;
 use game_combat::fight::{Fight, fight_stage};
 use game_ui::screen::{ScreenStack, StackSetup};
 use sapphire_assets::manifest::{self, Manifest};
-use sapphire_assets::ui::UiDocument;
+use sapphire_assets::ui::{UiDocument, UiModel};
 use sapphire_assets::{AssetChange, AssetId};
 use sapphire_controls::CombatControls;
 use sapphire_gameplay::ActorId;
@@ -1466,7 +1466,9 @@ pub struct StageView {
 struct ScreenState {
     id: AssetId,
     language: String,
+    /// The document it last took or refused, and the model file it read that against.
     document: UiDocument,
+    model: UiModel,
     values: Vec<(String, StandIn)>,
 }
 
@@ -2201,15 +2203,18 @@ impl StageView {
                 id: shown.id,
                 language: shown.language.to_owned(),
                 document: shown.document.clone(),
+                model: shown.model.clone(),
                 values: shown.values.to_vec(),
             });
             self.settling = SETTLING_FRAMES;
             return;
         }
         let (Some(state), Some(stack)) = (&mut self.screen, &mut stage.show.screen) else { return };
-        if state.document != *shown.document {
+        // A path the model file didn't have may be there now, with the document as it was.
+        if state.document != *shown.document || state.model != *shown.model {
             pane.note = stack.replace_document(shown.document, shown.model).err();
             state.document = shown.document.clone();
+            state.model = shown.model.clone();
             self.settling = SETTLING_FRAMES;
         }
         if state.values != shown.values {

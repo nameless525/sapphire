@@ -3281,6 +3281,82 @@ fn an_edit_shows_in_the_preview() {
     assert_eq!(view.stage().expect("stood").renderer.stats().pipelines, opened, "and builds nothing");
 }
 
+/// A copy of the game's screen `stem` in a folder of the test's own with its model file `model` beside it, its text as
+/// `written` makes it, and an editor on it over the cook at `content`, the viewport's tab in front.
+fn screen_copy(
+    painter: &Painter,
+    (stem, model): (&str, &str),
+    content: PathBuf,
+    written: impl Fn(String) -> String,
+) -> (PathBuf, Harness<'static, Editor>) {
+    // Outside the repository, whose own screen has the copy's ID.
+    let dir = std::env::temp_dir().join(format!("sapphire_editor_{stem}_copy_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let screen = format!("{stem}.ui.ron");
+    for file in [screen.as_str(), &format!("{screen}.meta"), model] {
+        std::fs::copy(root().join("content/ui").join(file), dir.join(file)).expect("copied");
+    }
+    let file = dir.join(screen);
+    let text = std::fs::read_to_string(&file).expect("the copy");
+    std::fs::write(&file, written(text)).expect("written");
+    let mut editor = Editor::new(Options {
+        file: Some(file),
+        content: Some(content),
+        link: None,
+        pipeline: None,
+        game: None,
+    });
+    editor.shell_mut().open(Pane::Viewport);
+    (dir, harness_on(painter, editor, (1200.0, 700.0), 1.0))
+}
+
+/// Sets `field` of the current screen's node called `name`.
+fn set_in_node(harness: &mut Harness<'_, Editor>, name: &str, field: &str, value: &str) {
+    let id = harness.state().current().expect("open").id();
+    let document = harness.state_mut().documents_mut().get_mut::<UiDocument>(id).expect("a screen");
+    let nodes = &document.value().expect("reads").nodes;
+    let node = nodes.iter().position(|node| node.name == name).expect("the node");
+    let path: PropertyPath = format!("nodes[{node}].{field}").parse().expect("a path");
+    document.set_text("an edit", &path, value).expect("taken");
+}
+
+/// A screen that reads a path its model file doesn't have is refused, and shows once the file has it, with no other
+/// edit of the document.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn a_screen_its_model_refused_shows_once_the_model_has_the_path() {
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    let (dir, mut harness) = screen_copy(&painter, ("settings", "menu.model.ron"), cook(), |text| text);
+    let mut view = StageView::default();
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(harness.state_mut().viewport().note(), None);
+    let before = read_texture(&gpu, view.frame().expect("drawn"));
+
+    // The preview has no value for the path, so the row says its own key's words, which change with it.
+    set_in_node(&mut harness, "language-value", "text?.key", "\"settings-language-ja\"");
+    set_in_node(&mut harness, "language-value", "text?.key_from?.path", "\"tongue\"");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let note = harness.state_mut().viewport().note().map(str::to_owned);
+    assert!(note.as_deref().is_some_and(|note| note.contains("tongue")), "{note:?}");
+
+    let model = dir.join("menu.model.ron");
+    let had = std::fs::read_to_string(&model).expect("the model");
+    let field = "(path: \"language\", kind: Text),";
+    let has = had.replacen(field, &format!("{field} (path: \"tongue\", kind: Text),"), 1);
+    assert_ne!(has, had);
+    std::fs::write(&model, has).expect("an outside edit");
+    harness.state_mut().poll(10.0);
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(harness.state_mut().viewport().note(), None, "the model has the path now");
+    let after = read_texture(&gpu, view.frame().expect("drawn"));
+    let (_, moved) = against(&after, &before);
+    assert!(moved > 0, "the screen shows as it is now");
+    drop((harness, view));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// What the screen pane and its preview cost against the editor's frame: a pass of egui, the stage's frame and
 /// egui's paint, with the GPU's share waited for; at rest, and with the document edited every frame.
 #[test]

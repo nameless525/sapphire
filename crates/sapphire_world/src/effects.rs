@@ -299,7 +299,7 @@ impl WorldEffects {
         self.world.set_ground(handle, height);
     }
 
-    /// Ends `handle`'s effect now, its particles gone and its slot free from the next step ([`VfxWorld::end`]): a
+    /// Ends `handle`'s effect now, its particles gone and its slot free at once ([`VfxWorld::end`]): a
     /// falling leaf left behind (M6 G5).
     pub fn end(&mut self, handle: EffectHandle) {
         self.world.end(handle);

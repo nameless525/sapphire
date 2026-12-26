@@ -1105,7 +1105,7 @@ impl VfxWorld {
     }
 
     /// Ends `handle`'s effect now (M6 G5): it's stopped, its particles are gone from the next frame, and its slot is
-    /// free from the next step, whatever its level, where [`Self::stop`] lets what it put out play out, and an
+    /// free at once, whatever its level, where [`Self::stop`] lets what it put out play out, and an
     /// effect too far to step never would. What lets go of a play it has no more use for, as a falling leaf left far
     /// behind. Allocates nothing.
     pub fn end(&mut self, handle: EffectHandle) {

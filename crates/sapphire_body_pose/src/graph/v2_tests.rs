@@ -942,6 +942,58 @@ fn base_replacement_refreshes_the_upper_layers_reordered_registers() {
     assert_eq!(upper_state(&player), Name::new("high"));
 }
 
+/// A whole-body move hides the layers below it, so what they start or end leaves its own decay alone.
+#[test]
+fn a_change_in_a_layer_a_move_hides_leaves_the_moves_decay_alone() {
+    let humanoid = feature_humanoid();
+    let source = humanoid.source();
+    let layers = format!(
+        r#"{OVER} (name: "reactions", plays: Reactions([(name: "nod", clip: "fall", weight: 1.0, restart: 9)])),
+        (name: "combat", plays: Combat((decay: 5, exit: 12, moves: [(move: "kick", clip: "run")]))),"#
+    );
+    let text = features(&layers).replace(
+        r#"(clip: "aim_high", at: 1.0)]))),
+            ]),"#,
+        r#"(clip: "aim_high", at: 1.0)]))),
+                (name: "high", plays: Clip(clip: "aim_high", looping: true)),
+            ], transitions: [(from: "aim", to: "high", when: "aim > 0.5", decay: 9)]),"#,
+    );
+    let binding = humanoid.bind(&feature_program(&text, Target::Presentation));
+    let start = 10;
+    let poses = |aims: Option<i32>, nods: Option<i32>| {
+        let mut player = GraphPlayer::new(Arc::clone(&binding), humanoid.pose(), 1);
+        let mut poses = Vec::new();
+        for frame in 0..start + 12 {
+            if aims == Some(frame) {
+                assert!(player.set_game_slot(Name::new("aim"), 1.0));
+            }
+            let count = u32::from(frame >= start) + u32::from(nods.is_some_and(|nod| frame >= nod));
+            let input = GraphInput {
+                combat: (frame >= start).then(|| CombatInput {
+                    name: Name::new("kick"),
+                    serial: 1,
+                    position: f64::from(frame - start),
+                }),
+                reaction: ReactionInput { name: Name::new("nod"), count },
+                ..walking(f64::from(frame), 1.5)
+            };
+            player.evaluate(&input, source.as_slice(), 0);
+            if frame >= start {
+                poses.push(transform_bits(player.pose().locals()));
+            }
+        }
+        (poses, upper_state(&player))
+    };
+    let (alone, aim) = poses(None, None);
+    assert_eq!(aim, Name::new("aim"));
+    for frame in start + 1..start + 5 {
+        let (aimed, high) = poses(Some(frame), None);
+        assert_eq!(high, Name::new("high"), "the hidden layer keeps its place");
+        assert!(aimed == alone, "a hidden layer's transition, frame {frame}");
+        assert!(poses(None, Some(frame)).0 == alone, "a hidden reaction's restart, frame {frame}");
+    }
+}
+
 #[test]
 fn move_events_follow_the_moves_actual_interval() {
     let humanoid = feature_humanoid();

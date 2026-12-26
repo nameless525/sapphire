@@ -679,6 +679,8 @@ pub(super) struct Clearance {
     /// The tick of the last update at an interval: `None` begins an interval at the next, or solves every
     /// part there after an entry settled by solving ([`Self::due`]).
     last: Option<i64>,
+    /// The ticks it has held since [`Self::last`], past the far band, which its interval stands still for.
+    paused: i64,
     /// The tick of its interval the next tick drawn is: the parts from here on haven't solved in it.
     phase: u32,
     /// The tick of its interval each part solves on.
@@ -1077,6 +1079,7 @@ impl Clearance {
             pending: vec![0.0; parts],
             held: vec![0.0; parts],
             last: None,
+            paused: 0,
             phase: 0,
             spread: Spread::new(parts),
             fitted: None,
@@ -1389,15 +1392,7 @@ impl Clearance {
                 for pending in self.pending.iter_mut().filter(|pending| **pending >= CUT) {
                     *pending = 0.0;
                 }
-                // A lead back from past the far band, held a whole interval but never slept, begins one: the hold
-                // isn't lateness, which would solve every part on the frame of the return. One back sooner
-                // goes on with its interval, or straddling the band's edge would leave the parts on its later
-                // ticks to wait until they starve.
-                if let (Some(last), Some((interval, _))) = (self.last, self.fitted)
-                    && ticks.floor() as i64 - last >= i64::from(interval) - 1
-                {
-                    self.last = None;
-                }
+                self.paused = self.last.map_or(0, |last| ticks.floor() as i64 - last);
                 0
             }
             Some(0 | 1) => {
@@ -1429,6 +1424,12 @@ impl Clearance {
                 self.begin(interval, entry);
             }
         }
+        // A hold past the far band isn't lateness, which would solve every part on the frame of the return. Back
+        // after a whole interval of it, a lead begins one, as on any return. Back sooner, it goes on where it
+        // left off: begun again each time, one straddling the band's edge would leave the parts on its later
+        // ticks to wait until they starve.
+        let paused = std::mem::take(&mut self.paused);
+        self.last = self.last.filter(|_| paused < i64::from(interval)).map(|last| last + paused);
         let ticks = match self.last {
             None if entry == SpringEntry::Settle => {
                 self.last = Some(tick);
@@ -3365,6 +3366,7 @@ mod tests {
             pending: vec![0.0; Clearance::parts(1)],
             held: vec![0.0; Clearance::parts(1)],
             last: None,
+            paused: 0,
             phase: 0,
             spread: Spread::new(Clearance::parts(1)),
             fitted: None,
@@ -3927,6 +3929,36 @@ mod tests {
             for strand in 0..12 {
                 let waited = clearance.pending[Clearance::strand_part(strand)];
                 assert!(waited < 8.0, "strand {strand} waited {waited} ticks at the band's edge");
+            }
+        }
+    }
+
+    /// The return spreads its solve however many ticks a frame draws, after a hold of any length: back from one
+    /// frame past the far band at two ticks a frame, four have passed, a whole interval, and two of them were held.
+    #[test]
+    fn a_return_from_the_far_band_spreads_its_solve_at_any_frame_rate() {
+        for span in [0.5, 1.0, 2.0, 3.0] {
+            for held in 1..8 {
+                let (pose, mut clearance) = twelve_strands();
+                let mut ticks = 0.0;
+                let mut next = |clearance: &mut Clearance, interval| {
+                    ticks += span;
+                    clearance.update(&mut pose.clone(), ticks, span, interval, SpringEntry::Seed)
+                };
+                let what = format!("{span} ticks a frame, {held} frames held");
+                for _ in 0..8 {
+                    next(&mut clearance, Some(4));
+                }
+                // Held a whole interval, each return begins one, and what those never reach starves in the end.
+                for round in 0..if f64::from(held) * span < 4.0 { 12 } else { 1 } {
+                    for _ in 0..held {
+                        assert_eq!(next(&mut clearance, None), (0, false), "{what}: it holds");
+                    }
+                    for frame in 0..2 {
+                        let (parts, whole) = next(&mut clearance, Some(4));
+                        assert!(!whole, "{what}: every one of {parts} parts, return {round}, frame {frame}");
+                    }
+                }
             }
         }
     }

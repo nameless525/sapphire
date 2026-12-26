@@ -1925,8 +1925,9 @@ impl ArenaActors {
     /// Takes the fixed step's roots from `simulation`, after each of its steps and [`Self::next_change`]'s.
     /// `cast` is the scenario's, the player first. A tick that went back or a changed run generation is a
     /// new fight, which stands where it stands with the camera cut to it, rather than sliding back across
-    /// the square. A fighter a teleport put somewhere stands there too, its graph cut, and the camera cuts
-    /// if that's the player. Returns whether someone else came in for the player, and for the foe it has.
+    /// the square; the stage's first stands where it starts. A fighter a teleport put somewhere stands there
+    /// too, its graph cut, and the camera cuts if that's the player. Returns whether someone else came in for
+    /// the player, and for the foe it has.
     pub(crate) fn follow(&mut self, simulation: &Simulation, cast: &[ActorId]) -> [bool; 2] {
         self.fighting = true;
         self.bind_free_warriors(simulation, cast);
@@ -1936,8 +1937,9 @@ impl ArenaActors {
         let started_over = self
             .followed_run
             .is_some_and(|(world, generation, tick)| world != run.0 || generation != run.1 || run.2 < tick);
+        let first = self.followed_run.is_none();
         // The stage's first run or another's place taken, and nobody's turned yet.
-        let starts = (started_over || self.followed_run.is_none()) && run.2 == 0;
+        let starts = (started_over || first) && run.2 == 0;
         // The latest step's cues, heard once: following again with no step between hears nothing new.
         let stepped = self.followed_run != Some(run);
         self.followed_run = Some(run);
@@ -2020,7 +2022,8 @@ impl ArenaActors {
                 signals.hear_hits(simulation.cues(), &actor, attacker, held);
             }
             signals.powered = if place == 0 { None } else { powered_move(simulation, &actor) };
-            if started_over || teleported {
+            // A stage's first run too: its save may start it far from the spawner the stage stood on.
+            if first || started_over || teleported {
                 fighter.root = Root::standing(actor.position, actor.yaw);
             } else {
                 fighter.root.advance(actor.position, actor.yaw);
@@ -3754,6 +3757,33 @@ mod tests {
         // The next step draws between again.
         step_fight(&mut actors, &mut sim, &cast, Buttons::NONE);
         assert!(!actors.graph_input(0, 1.0).expect("a fight").cut);
+    }
+
+    /// A run goes on from a save's checkpoint, far from where its zone starts: the first frames, drawn before
+    /// any fixed step, have the player there with the camera behind them, not on the way from the zone's start.
+    #[test]
+    fn a_stages_first_run_stands_where_it_starts() {
+        let scenario = find_scenario(&SCENARIOS, "cart-yard").expect("listed");
+        let spawns = scenario.zone_fight().expect("a zone of its own").expect("it stands").spawns;
+        let start = spawns.player.position();
+        let (mut sim, cast) = scenario.start(scenario.config).expect("it starts");
+        let saved = sapphire_gameplay::Place { position: Vec3::new(9.0, 0.0, 10.0), yaw: 1.0 };
+        sim.teleport(cast[0], saved).expect("the player is alive");
+        let ground = ArenaGround::of_zone(built().share(), spawns);
+        let (mut actors, mut world) = actors_on(ground, ArenaShot::Director);
+        follow_all(&mut actors, &mut world, &sim, &cast);
+
+        let player = sim.actor(cast[0]).expect("alive");
+        assert!(player.position.distance(start) > 5.0, "far off: {} from {start}", player.position);
+        for alpha in [0.0, 0.25, 1.0] {
+            let root = actors.fighters[0].root;
+            assert_eq!((root.position(alpha), root.yaw(alpha)), (player.position, player.yaw), "at {alpha}");
+        }
+        world.insert_resource(ArenaShot::Director.camera(start));
+        actors.drive_camera(0.001, Vec2::ZERO, 0.0);
+        actors.present(&mut world, 0.0, Some(16.0 / 9.0));
+        let eye = world.resource::<OrbitCamera>().eye();
+        assert!(eye.distance(player.position) < 8.0, "{eye} from {}", player.position);
     }
 
     /// The warrior who stands in a zone before its first wave draws whoever comes first, wherever they come: it

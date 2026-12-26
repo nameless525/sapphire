@@ -1,5 +1,5 @@
-//! The wipe that hides a zone's load (M3 W4): a retained screen (`content/ui/zone_wipe.ui.ron`) over everything,
-//! its machine driven by where the fight's trip has got (`game_combat::fight::trip`).
+//! The wipe that hides a zone's load (M3 W4): a retained screen (`content/ui/zone_wipe.ui.ron`) over everything
+//! but a pause opened during a trip, its machine driven by where the fight's trip has got (`game_combat::fight::trip`).
 //!
 //! A game's flow asks the same of it for a restart (M3 G1): cover, stand the new run, clear ([`WipeAsk`]).
 //!

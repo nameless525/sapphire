@@ -95,9 +95,11 @@ impl App for OutsideCaller {
         let with_photo = draw(platform, 60, 36_060, true)?;
         assert_eq!(with_photo.last(), Some(&60));
 
-        let short = draw(platform, 20_000, 400, false)
-            .expect_err("the walk ends at 14,320 ticks, and 400 frames get nowhere near");
-        assert!(short.to_string().contains("short of tick 20000"), "{short}");
+        let short = draw(platform, 14_000, 400, false).expect_err("400 frames get nowhere near");
+        assert!(short.to_string().contains("short of tick 14000"), "{short}");
+        // A tick the file doesn't have is refused at once, not after every frame allowed.
+        let past = draw(platform, 20_000, 400, false).expect_err("the walk ends at 14,320 ticks");
+        assert!(past.to_string().contains("past the run's end, tick 14320"), "{past}");
         eprintln!("draws_a_marked_tick: tick {MARKED} drawn after {} frames", ticks.len() - 1);
         Ok(Self)
     }

@@ -909,8 +909,8 @@ impl<S: Shipped> Installation<S> {
         Ok(())
     }
 
-    /// The last patch that stood, as the trials in the root name it, if it's still usable. Every trial names the same
-    /// one: a release that comes in over one on trial takes it from there, and one that stood ends them all.
+    /// The last patch that stood, as the trials in the root name it, if it's still usable: a release that comes in over
+    /// one on trial takes the name from there, and one that stands ends them all, or is named by the one on the disk.
     fn last_stood(&self) -> Option<Patch> {
         let entries = fs::read_dir(self.root()).ok()?.flatten().map(|entry| entry.path());
         let trials = entries.filter(|path| path.extension().is_some_and(|extension| extension == TRIAL));
@@ -992,6 +992,24 @@ impl<S: Shipped> Installation<S> {
         }
     }
 
+    /// Names this patch, which just stood, as the one behind `disk`, if that's on trial: it came in while this one was
+    /// too, so what its trial names is older.
+    fn stand_behind(&self, disk: &Patch) {
+        let Some(stood) = &self.patch else { return };
+        let path = Trial::path(self.root(), &disk.signed);
+        let Ok(Some(trial)) = Trial::read(&path) else { return };
+        let as_new =
+            Manifest::read(&trial.previous).is_ok_and(|previous| previous.version >= stood.manifest.version);
+        // Another process may have cleared its files since.
+        if as_new || self.check_patch(&stood.signed).is_err() {
+            return;
+        }
+        let trial = Trial { previous: stood.signed.to_vec(), ..trial };
+        if let Err(error) = durable_replace_with(&path, &trial.encode(), &mut OsSteps) {
+            tracing::warn!(target: "sapphire::patch", path = %path.display(), %error, "a trial names an older release behind it");
+        }
+    }
+
     /// Says the app launched well on the release it opened: ends its trial ([`Self::begin_launch`]) and removes what belongs neither to that release nor
     /// to the current one (which is another if this process has installed one since), so the release before
     /// them and whatever a killed install left half made go, and an installed patch the app no longer starts
@@ -1022,6 +1040,9 @@ impl<S: Shipped> Installation<S> {
                 on_disk = disk.as_ref().map(|patch| patch.manifest.version),
                 "the launch stands on a release the disk has left; the next launch clears what it leaves"
             );
+            if let Some(disk) = &disk {
+                self.stand_behind(disk);
+            }
             return Ok(Cleaned::default());
         }
         let mut cleaned = Cleaned::default();

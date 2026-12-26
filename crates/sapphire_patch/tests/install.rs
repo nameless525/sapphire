@@ -168,6 +168,31 @@ fn a_launch_confirmed_on_a_release_the_disk_has_left_removes_nothing() {
     assert!(cleaned.removed > 0 && cleaned.left == 0, "{cleaned:?}");
 }
 
+/// A release that comes in over one on trial has what stood before both behind it, until the one under it stands after
+/// all, as a boot does whose update doesn't load: then that one is, and an older copy of the game standing later
+/// doesn't change it.
+#[test]
+fn a_release_that_stands_under_a_newer_one_is_what_that_one_falls_back_on() {
+    let dir = TestDir::new("stands_under");
+    let (first, second, third) = (first_release(), second_release(), third_release());
+    let app = App::new(&dir, &first);
+    let mut on_shipped = app.open();
+    stage(&app.staging, &first, &second, 2);
+    let mut on_two = app.open();
+    on_two.install(&app.staging, NOW, APP_BUILD).expect("installs");
+    stage(&app.staging, &second, &third, 3);
+    app.install().expect("installs");
+    on_two.confirm_launch().expect("confirms");
+    on_shipped.confirm_launch().expect("confirms");
+    for _ in 0..2 {
+        assert_starts_on(&launch(&app), &app.shipped, &third, 3);
+    }
+    let mut back = launch(&app);
+    assert_starts_on(&back, &app.shipped, &second, 2);
+    back.confirm_launch().expect("confirms");
+    assert_starts_on(&app.open(), &app.shipped, &second, 2);
+}
+
 /// A lost boot can retry on its original host even if a background installer
 /// switched releases before the game adopted its new host.
 #[test]

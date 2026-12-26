@@ -9,8 +9,8 @@
 //!
 //! A panic the app recovers from (an IO callback, a decode worker, an off-thread shader build)
 //! also asks for a dump, so the monitor outlives its dumps: it numbers them (`<run>.dmp`, then
-//! `<run>.1.dmp`, `<run>.2.dmp`…) and keeps serving, and the app reconnects after each panic dump
-//! (see `Connection`), so a native crash later in the run still gets its own dump.
+//! `<run>.1.dmp`, `<run>.2.dmp`…) and keeps serving, and the app connects again for each panic dump
+//! (see `Connection`), so a native crash during it or later in the run still gets its own dump.
 //!
 //! The monitor's stdin is a pipe whose write end only the app holds, and the app never writes
 //! to it. When the app goes away for any reason (clean exit, crash after its dump, `SIGKILL`),
@@ -104,13 +104,16 @@ struct Link {
 /// The monitor connection the crash event sends its dump request through.
 ///
 /// minidumper's server closes a connection once it has written a dump for it, and keeps serving.
-/// So after a panic dump the app connects again and swaps the new connection in, which keeps
-/// native capture working after a recovered panic. The crash event reads the current connection
-/// with one atomic load, which is safe in a signal handler. A replaced connection is retired
-/// rather than freed, because a crash on another thread may be using it; retired connections
-/// (at most one per panic dump) are freed with the handler.
+/// So a panic dump gets a connection of its own, made before it's asked for: whichever thread asks
+/// first takes that, and a crash on another thread meanwhile still has the current one. Where it
+/// couldn't be made, the dump uses the current connection up, and the app connects again after it.
+/// The crash event reaches both with atomic operations, which are safe in a signal handler. A used
+/// connection is retired rather than freed, because a crash on another thread may be using it;
+/// retired connections (at most one per panic dump) are freed with the handler.
 struct Connection {
     current: AtomicPtr<Client>,
+    /// A panic dump's connection until a request takes it. `retired` owns it from the start.
+    spare: AtomicPtr<Client>,
     /// Boxed so a retired client stays at the address a crash event may have loaded.
     #[allow(clippy::vec_box)]
     retired: Mutex<Vec<Box<Client>>>,
@@ -118,17 +121,36 @@ struct Connection {
 
 impl Connection {
     fn new(client: Client) -> Self {
-        Self { current: AtomicPtr::new(Box::into_raw(Box::new(client))), retired: Mutex::new(Vec::new()) }
+        Self {
+            current: AtomicPtr::new(Box::into_raw(Box::new(client))),
+            spare: AtomicPtr::new(ptr::null_mut()),
+            retired: Mutex::new(Vec::new()),
+        }
     }
 
     /// Sends a crash's dump request and waits until the monitor has written the dump.
     /// Async-signal-safe: no allocation and no locks.
     fn request_dump(&self, context: &crash_handler::CrashContext) -> bool {
+        self.take().is_some_and(|client| client.request_dump(context).is_ok())
+    }
+
+    /// The connection for one request: the spare, which no other request then gets, or the current one.
+    fn take(&self) -> Option<&Client> {
+        let spare = self.spare.swap(ptr::null_mut(), Ordering::AcqRel);
+        let client = if spare.is_null() { self.current.load(Ordering::Acquire) } else { spare };
         // SAFETY: a non-null pointer here came from `Box::into_raw` and is freed only in `drop`,
         // after the crash handler holding this connection has been detached: a replaced client
-        // moves to `retired` instead.
-        let client = unsafe { self.current.load(Ordering::Acquire).as_ref() };
-        client.is_some_and(|client| client.request_dump(context).is_ok())
+        // moves to `retired` instead, where a spare is all along.
+        unsafe { client.as_ref() }
+    }
+
+    /// Has the next request use `client`, leaving the current connection for one that comes after it.
+    fn lend(&self, client: Client) {
+        let spare = Box::into_raw(Box::new(client));
+        // SAFETY: `spare` came from `Box::into_raw` just now, and only `retired` owns it. It's freed
+        // with that, after the handler whose event may take it.
+        self.retire(unsafe { Box::from_raw(spare) });
+        self.spare.store(spare, Ordering::Release);
     }
 
     fn is_connected(&self) -> bool {
@@ -142,9 +164,12 @@ impl Connection {
         if !old.is_null() {
             // SAFETY: `old` came from `Box::into_raw` and was just unpublished; it is retired, not
             // freed, because a crash event on another thread may have loaded it already.
-            let old = unsafe { Box::from_raw(old) };
-            self.retired.lock().unwrap_or_else(|poison| poison.into_inner()).push(old);
+            self.retire(unsafe { Box::from_raw(old) });
         }
+    }
+
+    fn retire(&self, client: Box<Client>) {
+        self.retired.lock().unwrap_or_else(|poison| poison.into_inner()).push(client);
     }
 }
 
@@ -182,8 +207,8 @@ impl MonitorCapture {
             let connection = Arc::new(Connection::new(client));
             let event_connection = Arc::clone(&connection);
             // SAFETY: the event runs in a crashed process (inside a signal handler on Linux), so
-            // it must not allocate or take locks the crashing code might hold. It only loads the
-            // current connection atomically and calls `Client::request_dump`, which sends a
+            // it must not allocate or take locks the crashing code might hold. It only takes a
+            // connection atomically and calls `Client::request_dump`, which sends a
             // fixed-size message over the already-connected socket (a Mach message on macOS) and
             // blocks on the monitor's acknowledgement.
             // On Linux the context is first copied (on the signal stack, about 1.6 KB on x86-64) with the
@@ -283,14 +308,14 @@ fn lock_link() -> MutexGuard<'static, Option<Link>> {
     LINK.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-/// Asks the active monitor to write a minidump of the calling (panicking) thread, then
-/// reconnects, so later panics and native crashes still reach the monitor.
+/// Asks the active monitor to write a minidump of the calling (panicking) thread, over a
+/// connection of its own, so native crashes and later panics still reach the monitor.
 ///
 /// Returns whether the dump was written: `false` without a monitor, or when this thread is
 /// already asking (a panic inside the request). The crash handler's `simulate_*` path runs our
 /// crash event, which requests the dump and blocks until it is written. The monitor keeps
-/// running, but closes the connection the dump came through, so this connects again; if that
-/// fails, the monitor is gone and native capture is off (`is_active`).
+/// running, but closes the connection the dump came through. If it had none of its own, this
+/// connects again; if that fails, the monitor is gone and native capture is off (`is_active`).
 pub(crate) fn request_panic_dump() -> bool {
     if REQUESTING.try_with(|requesting| requesting.replace(true)).unwrap_or(true) {
         return false;
@@ -300,7 +325,17 @@ pub(crate) fn request_panic_dump() -> bool {
     let Some(link) = guard.as_ref() else {
         return false;
     };
+    // Under `panic = "abort"` nothing runs on after the dump, so the current connection will do.
+    let lent = !cfg!(panic = "abort")
+        && Client::with_name(link.socket.name()).is_ok_and(|client| {
+            bound(&link.socket);
+            link.connection.lend(client);
+            true
+        });
     let dumped = simulate_crash(&link.handler);
+    if lent {
+        return dumped;
+    }
     if dumped && cfg!(panic = "abort") {
         // Under `panic = "abort"` (the shipping profile) no panic is recovered: the abort that
         // follows would only write this dump again, so leave the crash event no connection.
@@ -821,6 +856,46 @@ mod tests {
         .unwrap();
         assert_eq!(fs::read(published).unwrap(), original);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// The monitor closes the connection a dump came through, so a crash on another thread as a panic's dump
+    /// ends must not be left with that one.
+    #[test]
+    fn a_panic_dump_leaves_the_current_connection_to_a_crash() {
+        let dir = crate::test_support::ScratchDir::new("spare");
+        let run = report::new_run_id(125, std::process::id());
+        let socket = SocketId::new(&run).unwrap();
+        let connected = || {
+            let mut backoff = Backoff::new(CONNECT_TIMEOUT);
+            loop {
+                match Client::with_name(socket.name()) {
+                    Ok(client) => return Some(client),
+                    Err(_) if backoff.sleep() => {}
+                    Err(_) => return None,
+                }
+            }
+        };
+        let shutdown = AtomicBool::new(false);
+        let clients = thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut server = Server::with_name(socket.name()).unwrap();
+                let writer = DumpWriter::new(dir.path().to_owned(), run.clone());
+                server.run(Box::new(writer), &shutdown, None).unwrap();
+            });
+            let clients = [connected(), connected()];
+            shutdown.store(true, Ordering::Relaxed);
+            clients
+        });
+        let [Some(first), Some(second)] = clients else { panic!("the monitor took no connection") };
+
+        let connection = Connection::new(first);
+        let current = connection.current.load(Ordering::Acquire).cast_const();
+        connection.lend(second);
+        let of_the_panic = ptr::from_ref(connection.take().unwrap());
+        let of_the_crash = ptr::from_ref(connection.take().unwrap());
+        assert_ne!(of_the_panic, current);
+        assert_eq!(of_the_crash, current);
+        assert!(connection.is_connected());
     }
 
     fn args(list: &[&str]) -> impl Iterator<Item = OsString> {

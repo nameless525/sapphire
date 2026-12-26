@@ -11,7 +11,7 @@
 
 use glam::{Mat4, Quat, Vec2, Vec3};
 use sapphire_look::{StampShape, stamp_at};
-use sapphire_render::{FrameCounts, PassCounts, PipelineInventory, VfxStamp};
+use sapphire_render::{DirectionalLight, FrameCounts, PassCounts, PipelineInventory, VfxStamp};
 
 use super::vfx::{Harness, SIDE, assert_near, flat_settings, temporal_settings};
 
@@ -102,6 +102,48 @@ fn a_print_darkens_its_floor_by_its_shade_and_nothing_past_its_rim() {
             }
             assert!(floor > 100 && clear > 100, "{path} {shape:?}: {floor} on the floor, {clear} clear");
         }
+    }
+}
+
+/// The key light low over the ground, a few degrees up, bends over the print's walls alone: the ground past the rim
+/// stays as it was and the level floor takes the plain shade, however low the light stands, while the walls toward it
+/// read brighter than the walls away from it.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_low_light_leaves_the_ground_past_a_prints_rim_as_it_was() {
+    let mut harness = Harness::new(flat_settings());
+    ground(&mut harness);
+    let stamp = print(StampShape::Disc, Vec2::new(2.4, 3.2));
+    let reach = 0.25;
+    for degrees in [0.5_f32, 2.0, 5.0, 8.0] {
+        // The ground faces +Z: the light comes from +X, `degrees` over it.
+        let (up, across) = degrees.to_radians().sin_cos();
+        let direction = -Vec3::new(across, 0.0, up);
+        let frame = harness.render(|packet| {
+            packet.sun = DirectionalLight { direction, color: Vec3::ONE, intensity: 0.0 };
+            packet.stamps.push(stamp);
+        });
+        let (mut floor, mut clear) = (0, 0);
+        let (mut away, mut toward) = (f32::MAX, 0.0_f32);
+        for at in pixels() {
+            let p = in_shape(at, &stamp);
+            let what = format!("{degrees} degrees at {at:?}, {p}");
+            if reads_within(StampShape::Disc, p, reach, (1.0, 0.0)) {
+                assert_near(frame.linear(at), Vec3::splat(GROUND) * SHADE, &what);
+                floor += 1;
+            } else if reads_within(StampShape::Disc, p, reach, (0.0, 0.0)) {
+                assert_near(frame.linear(at), Vec3::splat(GROUND), &what);
+                clear += 1;
+            } else {
+                away = away.min(frame.linear(at).x);
+                toward = toward.max(frame.linear(at).x);
+            }
+        }
+        assert!(floor > 100 && clear > 100, "{degrees} degrees: {floor} on the floor, {clear} clear");
+        assert!(
+            away < GROUND * SHADE.x * 0.9 && toward > GROUND * 1.05,
+            "{degrees} degrees: the walls read {away} away from the light and {toward} toward it"
+        );
     }
 }
 

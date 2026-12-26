@@ -326,7 +326,9 @@ fn fs_vfx_stamp(in: VfxStampVaryings) -> @location(0) vec4<f32> {
     let bent = normalize(in.normal + in.across * lean.x + in.along * lean.y);
     let light = frame.sun_direction.xyz;
     let flat_light = dot(in.normal, light);
-    let ratio = select(1.0, dot(bent, light) / max(flat_light, 0.1), flat_light > 0.0);
+    // Under the floor the flat ground's own light is made up to it, so level ground keeps a ratio of 1.
+    let floor_lift = max(0.1 - flat_light, 0.0);
+    let ratio = select(1.0, (dot(bent, light) + floor_lift) / max(flat_light, 0.1), flat_light > 0.0);
     let bend = clamp(ratio, 1.0 - STAMP_BEND, 1.0 + STAMP_BEND);
     var shade = mix(vec3<f32>(1.0), hollow, depth) * bend * (1.0 + STAMP_RIM_LIFT * rim);
     // In a trench (M6 V8b) the snow under the print is its floor already: the darker of the two shades, never both.

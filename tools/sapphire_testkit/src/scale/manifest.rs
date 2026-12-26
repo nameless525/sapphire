@@ -543,16 +543,15 @@ impl ScaleBench {
             if let Some(owned) = run.arguments().flatten().find(|arg| RUNNER_FLAGS.contains(&flag(arg))) {
                 return Err(format!("{what}: {owned} is the runner's: the tier, `size` or `frames` give it"));
             }
+            // Time and wait limits are per tier. All arms of a pair share that pace.
+            if run.variants.iter().any(|v| v.args.iter().any(|arg| flag(arg) == PACE_FLAG)) {
+                return Err(format!("{what}: set {PACE_FLAG} on the run or tier, not a variant"));
+            }
             if !self.replay_ticks.is_empty()
                 && let Some(file) = run.replay()
                 && self.replay_ticks.get(file).is_none_or(|ticks| *ticks == 0)
             {
                 return Err(format!("{what}: missing or empty replay length for {file}"));
-            }
-
-            // Time and wait limits are per tier. All arms of a pair share that pace.
-            if run.variants.iter().any(|v| v.args.iter().any(|arg| flag(arg) == PACE_FLAG)) {
-                return Err(format!("{what}: set {PACE_FLAG} on the run or tier, not a variant"));
             }
             if run.read.is_empty() {
                 return Err(format!("{what} is read for nothing"));

@@ -1363,6 +1363,42 @@ fn a_nonmodal_screen_yields_its_controls_as_soon_as_it_leaves() {
 }
 
 #[test]
+fn focus_follows_a_rows_behavior_when_its_node_changes() {
+    let mut screens = assets();
+    for (screen, a, b) in
+        [("character", "skill-dodge", "skill-art"), ("settings", "voice-language", "voice-pack")]
+    {
+        let entry = screens.menus.screens.iter_mut().find(|s| s.name == screen).unwrap();
+        for row in &mut entry.rows {
+            if row.node == a {
+                b.clone_into(&mut row.node);
+            } else if row.node == b {
+                a.clone_into(&mut row.node);
+            }
+        }
+    }
+    screens.menus.check().unwrap();
+    let mut walk = Walk::new(screens, "en", false, (1280, 720), Device::Keyboard);
+    walk.menus.open(CHARACTER);
+    walk.settle();
+    walk.focus(CHARACTER, "skill-art");
+    assert_eq!(walk.menus.model_mut::<CharacterModel>(CHARACTER).unwrap().detail, "character-detail-dodge");
+    walk.menus.open(SETTINGS);
+    walk.menus.set_voice_pack(VoicePack::Held { megabytes: 48 });
+    walk.settle();
+    walk.choose(SETTINGS, "voice-language");
+    assert_eq!(
+        walk.menus.model_mut::<MenuModel>(SETTINGS).unwrap().voice_pack,
+        "settings-voice-pack-confirm"
+    );
+    walk.focus(SETTINGS, "voice-pack");
+    assert_ne!(
+        walk.menus.model_mut::<MenuModel>(SETTINGS).unwrap().voice_pack,
+        "settings-voice-pack-confirm"
+    );
+}
+
+#[test]
 fn settings_open_both_packaged_notices_offline_and_return() {
     use std::fs;
 
@@ -1406,40 +1442,4 @@ fn settings_open_both_packaged_notices_offline_and_return() {
         assert!(walk.menus.is_open(SETTINGS));
     }
     fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn focus_follows_a_rows_behavior_when_its_node_changes() {
-    let mut screens = assets();
-    for (screen, a, b) in
-        [("character", "skill-dodge", "skill-art"), ("settings", "voice-language", "voice-pack")]
-    {
-        let entry = screens.menus.screens.iter_mut().find(|s| s.name == screen).unwrap();
-        for row in &mut entry.rows {
-            if row.node == a {
-                b.clone_into(&mut row.node);
-            } else if row.node == b {
-                a.clone_into(&mut row.node);
-            }
-        }
-    }
-    screens.menus.check().unwrap();
-    let mut walk = Walk::new(screens, "en", false, (1280, 720), Device::Keyboard);
-    walk.menus.open(CHARACTER);
-    walk.settle();
-    walk.focus(CHARACTER, "skill-art");
-    assert_eq!(walk.menus.model_mut::<CharacterModel>(CHARACTER).unwrap().detail, "character-detail-dodge");
-    walk.menus.open(SETTINGS);
-    walk.menus.set_voice_pack(VoicePack::Held { megabytes: 48 });
-    walk.settle();
-    walk.choose(SETTINGS, "voice-language");
-    assert_eq!(
-        walk.menus.model_mut::<MenuModel>(SETTINGS).unwrap().voice_pack,
-        "settings-voice-pack-confirm"
-    );
-    walk.focus(SETTINGS, "voice-pack");
-    assert_ne!(
-        walk.menus.model_mut::<MenuModel>(SETTINGS).unwrap().voice_pack,
-        "settings-voice-pack-confirm"
-    );
 }

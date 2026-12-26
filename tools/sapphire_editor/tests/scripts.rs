@@ -1839,6 +1839,25 @@ mod panes {
     }
 
     #[test]
+    fn timeline_playback_pauses_when_the_current_document_changes() {
+        let dir = TestDir::new("pause_timeline");
+        let first = dir.write("s/first.timeline.ron", SQUARE_LOOK);
+        dir.write("s/second.timeline.ron", SQUARE_LOOK);
+        dir.write("s/other.cue.ron", CUE);
+        let mut editor = editor(&dir, Some(&first));
+        run(&mut editor, &dir, r#"PlayTimeline, Open("s/second.timeline.ron")"#);
+        draw(&mut editor);
+        assert_eq!(editor.playhead(), Some(0));
+        run(
+            &mut editor,
+            &dir,
+            r#"Scrub(90), PlayTimeline, Open("s/other.cue.ron"), Open("s/second.timeline.ron")"#,
+        );
+        run(&mut editor, &dir, r#"Open("s/first.timeline.ron"), PlayTimeline, Close"#);
+        assert_eq!(editor.playhead(), Some(90));
+    }
+
+    #[test]
     fn a_failed_timeline_cook_stops_the_clock_until_play_is_requested_again() {
         let dir = TestDir::new("sequencer_pause");
         let path = dir.write("s/square_look.timeline.ron", SQUARE_LOOK);
@@ -1859,25 +1878,6 @@ mod panes {
         assert_eq!(frame(&mut editor, 1.0), 15);
         run(&mut editor, &dir, "PlayTimeline");
         assert_eq!(frame(&mut editor, 1.25), 30);
-    }
-
-    #[test]
-    fn timeline_playback_pauses_when_the_current_document_changes() {
-        let dir = TestDir::new("pause_timeline");
-        let first = dir.write("s/first.timeline.ron", SQUARE_LOOK);
-        dir.write("s/second.timeline.ron", SQUARE_LOOK);
-        dir.write("s/other.cue.ron", CUE);
-        let mut editor = editor(&dir, Some(&first));
-        run(&mut editor, &dir, r#"PlayTimeline, Open("s/second.timeline.ron")"#);
-        draw(&mut editor);
-        assert_eq!(editor.playhead(), Some(0));
-        run(
-            &mut editor,
-            &dir,
-            r#"Scrub(90), PlayTimeline, Open("s/other.cue.ron"), Open("s/second.timeline.ron")"#,
-        );
-        run(&mut editor, &dir, r#"Open("s/first.timeline.ron"), PlayTimeline, Close"#);
-        assert_eq!(editor.playhead(), Some(90));
     }
 
     #[test]

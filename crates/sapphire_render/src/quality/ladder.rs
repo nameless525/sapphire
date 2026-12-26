@@ -57,9 +57,13 @@
 //! (dynamic resolution off). The hold is measured from the later of the last change
 //! and the moment both became true: [`HOLD`] (10 s) for most rungs, [`FRAME_RATE_HOLD`] (60 s) for a
 //! frame-rate cap, which shows the most when it goes and comes. A load that only fits the rung below
-//! stays there rather than coming back to press again. A ladder that has to go down again within
-//! [`REDESCENT_WINDOW`] of coming up doubles its holds, up to [`MAX_BACKOFF`] times, until it has stood at
-//! its top for [`CALM_RESET`]: heat that comes and goes settles a rung lower instead of flapping.
+//! stays there rather than coming back to press again. A device that times no GPU passes can't say what
+//! room it has ([`Pressure::Paced`]), so there each rung comes back once it has held, but for those
+//! pressure took: they stay while the device is as hot as it was then, or hotter, so a rung the load
+//! needs is tried once and not again and again. A lower tier that pressure took is held whole. A ladder
+//! that has to go down again within [`REDESCENT_WINDOW`] of coming up doubles its holds, up to
+//! [`MAX_BACKOFF`] times, until it has stood at its top for [`CALM_RESET`]: heat that comes and goes
+//! settles a rung lower instead of flapping.
 //!
 //! # Frames that draw no world
 //!
@@ -303,6 +307,9 @@ pub fn heat(reading: &ThermalReading) -> ThermalState {
     reading.state.max(forecast).max(power)
 }
 
+/// The states heat has, each its own index.
+const HEATS: usize = ThermalState::Critical as usize + 1;
+
 /// One tier's ladder and where it stands (see the [module docs](self)).
 #[derive(Clone, Debug)]
 pub struct Ladder {
@@ -311,6 +318,8 @@ pub struct Ladder {
     frame_rate: u32,
     /// The player's cap ([`Self::cap_rate`]).
     cap: Option<NonZeroU32>,
+    /// The depth pressure last took it to, by the heat then: paced frames give nothing back past it.
+    pressed_to: [usize; HEATS],
     /// Rungs before a tier rung.
     soft: usize,
     /// The tier this one was lowered from, which it asks for again once calm.
@@ -371,6 +380,7 @@ impl Ladder {
             rungs: rungs.clone(),
             frame_rate: tier.frame_rate,
             cap: None,
+            pressed_to: [0; HEATS],
             soft,
             lowered_from: None,
             depth: 0,
@@ -434,6 +444,8 @@ impl Ladder {
         ladder.changed_at = Some(ladder.clock.run(now));
         ladder.rose_at = from.rose_at;
         ladder.backoff = from.backoff;
+        // A load that took the tier takes all of this one's rungs too, as far as paced frames can say.
+        ladder.pressed_to = from.pressed_to.map(|depth| if depth > from.soft { ladder.soft } else { 0 });
         ladder
     }
 
@@ -503,8 +515,9 @@ impl Ladder {
                 return None;
             }
             self.pressed_since = Some(now);
-            let next = self.next_saving(self.depth, factor)?;
-            return self.go(next, now, Cause::Pressure);
+            let next = self.next_saving(self.depth, factor);
+            self.pressed_to[self.heat as usize] = next.unwrap_or(self.depth);
+            return self.go(next?, now, Cause::Pressure);
         }
         self.pressed_since = None;
         // A GPU without room holds every rung: one back would press again.
@@ -570,11 +583,15 @@ impl Ladder {
     }
 
     /// Whether the GPU has room for the rung above: the frame under the low-water mark at the budget it
-    /// would have there, or nothing measured.
+    /// would have there, or nothing measured, or paced and no load took this rung at this heat or less.
     fn room(&self, pressure: Pressure) -> bool {
         match pressure {
             Pressure::Over(_) => false,
             Pressure::Unknown => true,
+            Pressure::Paced => {
+                let pressed = self.pressed_to[..=self.heat as usize].iter().max();
+                pressed.is_none_or(|&pressed| pressed == 0 || self.depth > pressed)
+            }
             Pressure::Within(share) => {
                 let cap = self.cap.map_or(u32::MAX, NonZeroU32::get);
                 let rate = |state: LadderState| state.frame_rate.unwrap_or(self.frame_rate).min(cap) as f32;

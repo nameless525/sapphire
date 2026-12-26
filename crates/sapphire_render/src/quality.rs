@@ -3000,6 +3000,104 @@ mod tests {
         }
     }
 
+    /// A phone that times no GPU passes, on a 60 Hz display: a frame lasts the pace the ladder asks for, or as many
+    /// refreshes as its GPU takes, `full_ms` at full scale and an eighth less without the optional passes.
+    struct Untimed {
+        quality: Quality,
+        full_ms: f32,
+        frame: u64,
+        now: f64,
+        length: f64,
+        /// When the ladder moved, and to what depth.
+        moves: Vec<(f64, usize)>,
+    }
+
+    impl Untimed {
+        fn new(full_ms: f32) -> Self {
+            let mut phone = device(FormFactor::Mobile, GpuKind::Integrated, GpuBackend::Vulkan, 8);
+            phone.timestamps = false;
+            let settings = QualitySettings::default();
+            let mut quality = Quality::new(TierTable::shipped(), &GpuTable::shipped(), &phone, settings);
+            assert_eq!(quality.active().id, TierId::MobileHigh);
+            quality.dynamic.set_enabled(true);
+            Self { quality, full_ms, frame: 1, now: 0.0, length: 1.0 / 60.0, moves: Vec::new() }
+        }
+
+        fn run(&mut self, seconds: f64, heat: sapphire_core::thermal::ThermalState) {
+            let reading = ThermalReading { state: heat, ..ThermalReading::default() };
+            let end = self.now + seconds;
+            while self.now < end {
+                if let Some(step) = self.quality.follow_heat(Duration::from_secs_f64(self.now), &reading) {
+                    self.moves.push((self.now, step.to.depth));
+                }
+                let state = self.quality.ladder.state();
+                self.quality.dynamic.set_ceiling(state.scale);
+                let frame_time = Duration::from_secs_f64(self.length);
+                let timing = FrameTiming { frame: self.frame, gpu: None, frame_time };
+                let factor = self.quality.dynamic.update(&timing, 1_000_000.0);
+                let shed = if state.shed.is_empty() { 1.0 } else { 0.87 };
+                let refreshes = (self.full_ms * factor * factor * shed * 0.06).ceil().max(1.0);
+                let rate = self.quality.frame_rate().expect("a rate").get();
+                self.length = (f64::from(refreshes) / 60.0).max(1.0 / f64::from(rate));
+                self.now += self.length;
+                self.frame += 1;
+            }
+        }
+
+        fn depth(&self) -> usize {
+            self.quality.ladder.state().depth
+        }
+    }
+
+    /// Without GPU timings a paced frame says nothing of the room left. Heat's rungs come back all the same, and
+    /// the scale with them, to where the same load stands on a phone that was never hot.
+    #[test]
+    fn untimed_frames_give_back_what_heat_took() {
+        use sapphire_core::thermal::ThermalState::{Nominal, Severe};
+        // With room at full scale, with room at a lower one, and only at 30 frames a second.
+        for (full_ms, depth) in [(10.0, 0), (20.0, 0), (40.0, 5)] {
+            let mut cool = Untimed::new(full_ms);
+            cool.run(600.0, Nominal);
+            assert_eq!(cool.depth(), depth, "{full_ms} ms, never hot: {:?}", cool.moves);
+            let mut hot = Untimed::new(full_ms);
+            hot.run(5.0, Nominal);
+            hot.run(30.0, Severe);
+            assert_eq!(hot.depth(), 5, "{full_ms} ms, hot");
+            hot.run(600.0, Nominal);
+            assert_eq!(hot.depth(), depth, "{full_ms} ms, cool again: {:?}", hot.moves);
+            assert_eq!(hot.quality.dynamic.factor(), cool.quality.dynamic.factor(), "{full_ms} ms");
+        }
+    }
+
+    /// The other side of it: a phone at its limit takes each rung the load needs once, and doesn't try it again
+    /// while it's as hot as it was then, whether the heat stays or comes and goes.
+    #[test]
+    fn untimed_frames_try_a_rung_the_load_needs_once() {
+        use sapphire_core::thermal::ThermalState::{Light, Nominal, Severe};
+        for full_ms in [40.0, 80.0] {
+            for warm in [Nominal, Light] {
+                let mut phone = Untimed::new(full_ms);
+                phone.run(30.0, Severe);
+                phone.run(600.0, warm);
+                let settled = phone.moves.len();
+                assert!(settled <= 4, "{full_ms} ms, {warm:?}: {:?}", phone.moves);
+                phone.run(3600.0, warm);
+                assert_eq!(phone.moves.len(), settled, "{full_ms} ms, {warm:?}: {:?}", phone.moves);
+            }
+            let mut phone = Untimed::new(full_ms);
+            for _ in 0..6 {
+                phone.run(300.0, Light);
+                phone.run(300.0, Nominal);
+            }
+            let settled = phone.moves.len();
+            for _ in 0..6 {
+                phone.run(300.0, Light);
+                phone.run(300.0, Nominal);
+            }
+            assert_eq!(phone.moves.len(), settled, "{full_ms} ms, waves: {:?}", phone.moves);
+        }
+    }
+
     /// At a low base scale the controller stops where the renderer's minimum does: its factor
     /// and pixels stay the scene's, under a load that keeps asking for less (OPT-017).
     #[test]

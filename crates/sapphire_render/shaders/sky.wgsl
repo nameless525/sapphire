@@ -46,7 +46,7 @@ struct SkyUniforms {
     cloud_rim: vec4<f32>,
     // x: card cloud repeats around the horizon; y: dissolve softness; z: drift, in repeats.
     clouds: vec4<f32>,
-    // x: cirrus scale; y: dissolve softness; zw: drift, in repeats.
+    // x: cirrus scale; y: dissolve softness; zw: what the drift adds to where the map is read, in repeats.
     cirrus: vec4<f32>,
     // x: the sky material's bound texture slots; y: the slots whose swizzle is the identity.
     modes: vec4<u32>,

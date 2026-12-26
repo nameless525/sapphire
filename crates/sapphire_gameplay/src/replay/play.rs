@@ -176,6 +176,15 @@ fn cast_digest(scenario: &Scenario, cast: &[ActorId], sim: &Simulation) -> u64 {
             }
         }
     }
+    // A zone's tables hold its spawners and checkpoints. No table holds an arena's spawn points, or where a
+    // setup in code puts its actors.
+    if sim.zone().is_none() {
+        for actor in sim.actors() {
+            hash.u32(actor.id.raw());
+            hash.vec3(actor.position);
+            hash.f32(actor.yaw);
+        }
+    }
     // A saved start overrides the document's cleared list. Hash the IDs actually
     // applied, in save order, so reordering that list does not change the setup.
     if let Some(start) = sim.zone_start()
@@ -857,6 +866,8 @@ impl LendsFrame for Recording {
 
 #[cfg(test)]
 mod tests {
+    use sapphire_math::Vec3;
+
     use super::super::{MAX_ACTORS, SCENARIOS, SCRIPTS, ScenarioSetup, find_script};
     use super::*;
     use crate::{ActorActions, Buttons};
@@ -1175,6 +1186,34 @@ mod tests {
         doc.cast[1].brain = false;
         let changed = Scenario { setup: ScenarioSetup::Document(Box::leak(Box::new(doc))), ..*scenario };
         assert!(matches!(Player::new(replay, &[changed]), Err(PlayError::CastChanged)));
+    }
+
+    /// The arena's spawn points are in no table: a replay from before one moved would fight from another place.
+    #[test]
+    fn a_moved_start_refuses_the_replay() {
+        fn set_back(sim: &mut Simulation) -> Result<Vec<ActorId>, ScenarioError> {
+            let cast = crate::replay::scenario::duel(sim)?;
+            let start = crate::Place { position: Vec3::NEG_Z, yaw: 0.0 };
+            sim.teleport(cast[0], start).expect("a live actor, before the first step");
+            Ok(cast)
+        }
+        fn turned(sim: &mut Simulation) -> Result<Vec<ActorId>, ScenarioError> {
+            let cast = crate::replay::scenario::duel(sim)?;
+            let start = crate::Place { position: Vec3::ZERO, yaw: 1.0 };
+            sim.teleport(cast[0], start).expect("a live actor, before the first step");
+            Ok(cast)
+        }
+
+        let duel = *find_scenario(&SCENARIOS, "duel").unwrap();
+        let recording = Recording::new(&duel, duel.config).unwrap();
+        let replay = Replay::decode(&recording.so_far().encode()).unwrap();
+        assert!(Player::new(replay.clone(), &[duel]).is_ok());
+        for setup in [set_back, turned] {
+            let moved = Scenario { setup: ScenarioSetup::Code(setup), ..duel };
+            let (sim, _) = moved.start(moved.config).unwrap();
+            assert_eq!(sim.tables_hash(), replay.tables_hash(), "no table holds where an actor starts");
+            assert!(matches!(Player::new(replay.clone(), &[moved]), Err(PlayError::CastChanged)));
+        }
     }
 
     #[test]

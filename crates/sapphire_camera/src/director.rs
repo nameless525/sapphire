@@ -18,6 +18,8 @@ use crate::tuning::{CameraTuning, CameraTuningError, FollowTuning, FramingTuning
 const MAX_STEP: f32 = 3600.0;
 /// A weight this near its end is at its end, so a rig that's off costs nothing.
 const WEIGHT_SNAP: f32 = 1e-3;
+/// An exact shot's eye this near its place, in metres, is there.
+const EYE_OFF_SNAP: f32 = 1e-3;
 /// How far a goal may jump in a frame and still count as moving: past this, it changed hands, and
 /// ramping across the jump would add a lag that means nothing.
 const GOAL_JUMP: f32 = 0.5;
@@ -223,7 +225,8 @@ const LEVEL_FACE: f32 = 0.1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShotEye {
     /// The eye is exactly where the blend has it, walls or no walls: for a cutscene, whose author placed
-    /// each shot in a zone they can see. It casts nothing.
+    /// each shot in a zone they can see. It casts nothing. Taking over from a [`Self::Clear`] eye a wall holds
+    /// somewhere else, it comes from there over the blend's half-life.
     Exact,
     /// It keeps the collision's rule, stopping and sliding: for a cinematic, which plays wherever a fight
     /// happens to be.
@@ -356,6 +359,10 @@ pub struct CameraDirector {
     takeover_eye: Option<TakeoverEye>,
     /// Last unshaken exact eye. Switching to collision checks starts here if it fits.
     exact_eye: Option<Vec3>,
+    /// How far a takeover's eye is from where the blend has it, as a wall left it, and how fast that's changing
+    /// for an exact shot, which closes it.
+    eye_off: Vec3,
+    eye_off_speed: Vec3,
     /// This takeover's own terms, if it has any.
     takeover_terms: Option<TakeoverTerms>,
     /// Lands the takeover's eye at the next update, leaving the rigs where they are.
@@ -529,6 +536,8 @@ impl CameraDirector {
             takeover_way: Way::default(),
             takeover_eye: None,
             exact_eye: None,
+            eye_off: Vec3::ZERO,
+            eye_off_speed: Vec3::ZERO,
             takeover_terms: None,
             takeover_cut_pending: false,
             last_frame: None,
@@ -929,6 +938,10 @@ impl CameraDirector {
             // A cut's new shot has no winding history with the last one.
             self.takeover_way = Way::default();
         }
+        let half_life = self.takeover_half_life();
+        if snap || half_life <= 0.0 {
+            self.eye_off = Vec3::ZERO;
+        }
         let takeover = self.weight(Rig::Takeover);
         let shot = self.takeover.or(self.last_takeover).filter(|_| takeover > 0.0);
         let shot = shot.map(|shot| self.faded_shot(shot, dt, snap));
@@ -940,6 +953,7 @@ impl CameraDirector {
             self.takeover_way = Way::default();
             self.takeover_fade = None;
             if self.takeover_eye.is_none() {
+                self.eye_off = Vec3::ZERO;
                 return;
             }
         }
@@ -957,8 +971,14 @@ impl CameraDirector {
             }
         }
         if self.is_eye_exact() {
-            pose.eye = goal;
-            self.exact_eye = Some(goal);
+            if self.eye_off != Vec3::ZERO {
+                self.eye_off = damp(self.eye_off, Vec3::ZERO, &mut self.eye_off_speed, half_life, dt);
+                if self.eye_off.length() < EYE_OFF_SNAP {
+                    self.eye_off = Vec3::ZERO;
+                }
+            }
+            pose.eye = goal + self.eye_off;
+            self.exact_eye = Some(pose.eye);
             self.takeover_eye = None;
             return;
         }
@@ -967,11 +987,14 @@ impl CameraDirector {
                 .filter(|_| !snap)
                 .and_then(|at| self.arm.clear_of_everything(world, at, &mut self.stats))
                 .unwrap_or_else(|| self.arm.eye());
-            TakeoverEye::at(start)
+            TakeoverEye::at(start, start - self.eye_off)
         });
         pose.eye = eye.step(&self.arm, world, goal, &self.tuning.collision, dt, snap, &mut self.stats);
+        self.eye_off = pose.eye - goal;
+        self.eye_off_speed = Vec3::ZERO;
         if !self.wanted[Rig::Takeover as usize] && shot.is_none() && eye.is_there() {
             self.takeover_eye = None;
+            self.eye_off = Vec3::ZERO;
             self.takeover_terms = None;
         }
     }

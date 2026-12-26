@@ -364,6 +364,20 @@ fn a_power_reaches_c_only_where_the_scan_says() {
     assert_eq!(scan(carried.as_ref()).unwrap().pow, 0);
 }
 
+#[test]
+fn arithmetic_literals_are_checked_before_the_cooker_folds_them() {
+    for expression in ["(1.1 + 2.2) ^ 0.5", "(1.1 + 2.2) % 2", "-(1 + 2) % (3 * 4)"] {
+        let source = format!("return {{ hook = function() return {expression} end }}");
+        assert!(refused(&source).contains("two literals"));
+    }
+    for expression in ["x ^ 0.5", "x.value ^ 2", "(x + 1) % 2", "(if x then x else 1) ^ 2"] {
+        let source = format!("return {{ hook = function(x) return {expression} end }}");
+        cook(&source).expect("not constant");
+    }
+    assert!(refused("return { hook = function(x) return string.byte(x) end }").contains("string.byte"));
+    cook("return { hook = function(x) return string.len(x) end }").expect("allowed");
+}
+
 /// These are baked numeric tokens and a carried power. Dynamic string coercion is tested separately.
 #[test]
 fn baked_numbers_cross_target_corpus() {

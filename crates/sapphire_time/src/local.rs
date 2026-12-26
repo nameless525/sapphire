@@ -61,7 +61,7 @@ impl LocalClock {
     }
 
     /// Removes the scale `handle` refers to. Returns `None` if it was already removed, or
-    /// (failing a debug assertion) if another clock issued `handle`.
+    /// (failing a debug assertion) if another clock in this world issued `handle`.
     pub fn pop_scale(&mut self, handle: ScaleHandle) -> Option<TimeScale> {
         self.scales.pop(handle)
     }

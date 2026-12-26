@@ -175,9 +175,13 @@ fn scale<T: SpringValue>(value: T, coefficient: f64) -> T {
         T::ZERO
     } else if coefficient.abs() > f64::from(f32::MAX) {
         (value * f32::MAX) * (coefficient / f64::from(f32::MAX)) as f32
-    } else if coefficient.abs() < f64::from(f32::MIN_POSITIVE) {
-        (value * f32::MIN_POSITIVE) * (coefficient / f64::from(f32::MIN_POSITIVE)) as f32
     } else {
+        let (mut value, mut coefficient) = (value, coefficient);
+        // Exact powers of two keep the residual coefficient normal until the final product.
+        while coefficient.abs() < f64::from(f32::MIN_POSITIVE) {
+            value = value * f32::MIN_POSITIVE;
+            coefficient /= f64::from(f32::MIN_POSITIVE);
+        }
         value * coefficient as f32
     }
 }
@@ -216,6 +220,13 @@ impl<T: SpringValue> SpringDamper<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generic_scaling_preserves_a_subnormal_final_displacement() {
+        let (_, u, decay) = coefficients(1.0, 117.377_396, f64::exp);
+        let displacement = scale(3.0e38_f32, (1.0 + u) * decay);
+        assert_eq!(displacement.to_bits(), 1);
+    }
 
     #[test]
     fn rate_constant_matches_its_definition() {

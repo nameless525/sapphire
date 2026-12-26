@@ -76,6 +76,12 @@ impl<T: CvarType> Cvar<T> {
 
     /// Sets the value, if it is valid and in range.
     pub fn set(&self, value: T) -> Result<(), CvarError> {
+        self.check(value)?;
+        self.value.store(SET | u64::from(value.to_bits()), Relaxed);
+        Ok(())
+    }
+
+    fn check(&self, value: T) -> Result<(), CvarError> {
         if !value.is_valid() {
             return Err(CvarError::Invalid { name: self.name, value: value.to_value() });
         }
@@ -89,7 +95,6 @@ impl<T: CvarType> Cvar<T> {
                 max: max.to_value(),
             });
         }
-        self.value.store(SET | u64::from(value.to_bits()), Relaxed);
         Ok(())
     }
 
@@ -326,6 +331,8 @@ pub trait AnyCvar: Sync {
     fn kind(&self) -> CvarKind;
     fn value(&self) -> CvarValue;
     fn default_value(&self) -> CvarValue;
+    /// Check the declared default and bounds without changing the current value.
+    fn validate(&self) -> Result<(), CvarError>;
     /// `(min, max)`, inclusive, if the cvar has a range.
     fn range(&self) -> Option<(CvarValue, CvarValue)>;
     /// Sets a value of the cvar's own kind.
@@ -358,6 +365,14 @@ impl<T: CvarType> AnyCvar for Cvar<T> {
 
     fn default_value(&self) -> CvarValue {
         self.default.to_value()
+    }
+
+    fn validate(&self) -> Result<(), CvarError> {
+        if let Some((min, max)) = self.range {
+            self.check(min)?;
+            self.check(max)?;
+        }
+        self.check(self.default)
     }
 
     fn range(&self) -> Option<(CvarValue, CvarValue)> {
@@ -442,7 +457,7 @@ impl CvarRegistry {
         Self::default()
     }
 
-    /// Adds a cvar. Fails for an invalid name or one already registered.
+    /// Adds a cvar after checking its name, default and bounds. Duplicate names fail.
     pub fn register(&mut self, cvar: &'static dyn AnyCvar) -> Result<(), CvarError> {
         let name = cvar.name();
         if !valid_name(name) {
@@ -451,6 +466,7 @@ impl CvarRegistry {
         match self.position(name) {
             Ok(_) => Err(CvarError::Duplicate(name)),
             Err(index) => {
+                cvar.validate()?;
                 self.cvars.insert(index, cvar);
                 Ok(())
             }
@@ -718,6 +734,28 @@ mod tests {
             Err(CvarError::WrongKind { .. })
         ));
         assert_eq!((FLAG.get(), SCALE.get()), (true, 1.0));
+    }
+
+    #[test]
+    fn registration_checks_defaults_and_bounds_without_setting_values() {
+        static BAD: [Cvar<f32>; 5] = [
+            Cvar::new("test.bad", f32::NAN, ""),
+            Cvar::with_range("test.bad", 2.0, 0.0, 1.0, ""),
+            Cvar::with_range("test.bad", 1.0, 1.0, 0.0, ""),
+            Cvar::with_range("test.bad", 0.0, f32::NEG_INFINITY, 1.0, ""),
+            Cvar::with_range("test.bad", 0.0, 0.0, f32::INFINITY, ""),
+        ];
+        static VALID: Cvar<f32> = Cvar::with_range("test.valid", 1.0, 0.0, 1.0, "");
+        let mut registry = CvarRegistry::new();
+        for bad in &BAD {
+            assert!(registry.register(bad).is_err());
+        }
+        assert!(registry.is_empty());
+        VALID.set(0.5).unwrap();
+        registry.register(&VALID).unwrap();
+        assert_eq!(VALID.get(), 0.5);
+        registry.reset_all();
+        assert_eq!(VALID.get(), 1.0);
     }
 
     #[test]

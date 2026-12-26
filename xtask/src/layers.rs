@@ -1,5 +1,5 @@
 //! `cargo xtask check-layers`: enforces `xtask/layers.toml` (spec §4.1, rules R1 and R8)
-//! against `cargo metadata`, so it never compiles the crates it checks.
+//! against Cargo metadata and the resolved app trees, so it never compiles the crates it checks.
 //!
 //! The checked crates are the *local* packages: workspace members plus every path dependency
 //! outside the workspace (vendored crates, code in this repository). Git dependencies are
@@ -466,6 +466,7 @@ pub fn run() -> anyhow::Result<()> {
     violations.extend(check_simulation_clippy_files(&config, &workspace::root())?);
     violations.extend(check_cooker_clippy_files(&config, &workspace::root())?);
     if violations.is_empty() {
+        check_app_trees(&config)?;
         eprintln!("check-layers: {} crates placed, no violations", config.crates.len());
         return Ok(());
     }
@@ -476,6 +477,75 @@ pub fn run() -> anyhow::Result<()> {
         "{} layering violation(s); see xtask/layers.toml and docs/adr/0001-crate-layering.md",
         violations.len()
     )
+}
+
+/// The all-features resolve tells which edges exist, but only Cargo's scoped resolve
+/// tells whether an app's normal dependencies enable them in a distribution build.
+fn check_app_trees(config: &Config) -> anyhow::Result<()> {
+    for (app, entry) in &config.crates {
+        if entry.placement != Placement::App {
+            continue;
+        }
+        for target in [
+            "aarch64-apple-darwin",
+            "aarch64-apple-ios",
+            "aarch64-apple-ios-sim",
+            "aarch64-linux-android",
+            "x86_64-pc-windows-msvc",
+            "x86_64-unknown-linux-gnu",
+        ] {
+            for playtest in [false, true] {
+                if playtest && !entry.features.contains("playtest") {
+                    continue;
+                }
+                let mut tree = workspace::cargo("tree");
+                tree.args([
+                    "-p",
+                    app,
+                    "--target",
+                    target,
+                    "-e",
+                    "normal,no-proc-macro",
+                    "--prefix",
+                    "depth",
+                    "--format",
+                    "|{p}|{f}",
+                ]);
+                if playtest {
+                    tree.args(["--features", "playtest"]);
+                }
+                let output = workspace::output(&mut tree)?;
+                check_app_tree(config, app, &output, playtest)
+                    .with_context(|| format!("{app} on {target}, playtest={playtest}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Each line is depth, package and enabled features. A repeated subtree may end in (*).
+fn check_app_tree(config: &Config, app: &str, tree: &str, playtest: bool) -> anyhow::Result<()> {
+    let mut path = Vec::new();
+    for line in tree.lines().filter(|line| !line.is_empty()) {
+        let (depth, package) = line.split_once('|').context("missing cargo tree depth")?;
+        let depth: usize = depth.trim().parse()?;
+        let (package, features) = package.rsplit_once('|').context("missing cargo tree features")?;
+        let name = package.split_whitespace().next().context("missing package name")?;
+        if depth > path.len() || (depth == 0 && name != app) {
+            bail!("unexpected cargo tree row {line}");
+        }
+        path.truncate(depth);
+        path.push(format!("{name}[{}]", features.trim_end_matches(" (*)")));
+        if (config.placement(name) == Some(Placement::DevOnly) && !(playtest && name == "sapphire_playtest"))
+            || config.dev_only_dependencies.crates.iter().any(|excluded| excluded == name)
+        {
+            bail!("development dependency in a distribution build (R8): {}", path.join(" -> "));
+        }
+    }
+    if path.is_empty() {
+        bail!("no cargo tree for {app}");
+    }
+    Ok(())
 }
 
 /// `disallowed-methods` paths from a clippy.toml.
@@ -1112,6 +1182,22 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn only_the_playtest_build_may_reach_the_session_recorder() {
+        let config = Config::parse(include_str!("../layers.toml")).unwrap();
+        let clean = "0|game_app v1|\n1|game_combat v1|\n2|sapphire_core v1|mimalloc\n";
+        check_app_tree(&config, "game_app", clean, false).unwrap();
+        let sessions = format!("{clean}1|sapphire_playtest v1|");
+        check_app_tree(&config, "game_app", &sessions, true).unwrap();
+        assert!(check_app_tree(&config, "game_app", &sessions, false).is_err());
+        for dependency in ["sapphire_livelink", "notify"] {
+            let leaked = format!("{clean}1|game_ui v1|dev\n2|game_combat v1|dev\n3|{dependency} v1|");
+            let error = check_app_tree(&config, "game_app", &leaked, false).unwrap_err();
+            assert!(error.to_string().contains("game_ui[dev] -> game_combat[dev]"));
+            assert!(check_app_tree(&config, "game_app", &leaked, true).is_err());
+        }
     }
 
     #[test]

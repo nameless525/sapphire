@@ -171,6 +171,28 @@ pub struct CastParty {
 }
 
 impl ScenarioDocument {
+    /// Repository-relative document paths and the fields naming them, for the replay build.
+    /// A cast member names a kind, whose path is already in the moves or enemies.
+    pub fn references(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        let single = [
+            ("colliders", (!self.colliders.is_empty()).then_some(self.colliders.as_str())),
+            ("zone", self.zone.as_deref()),
+            ("flags", self.flags.as_deref()),
+        ];
+        let lists = [
+            ("encounters", &self.encounters),
+            ("cleared", &self.cleared),
+            ("moves", &self.moves),
+            ("enemies", &self.enemies),
+            ("shelf", &self.shelf),
+            ("timelines", &self.timelines),
+            ("dialogues", &self.dialogues),
+        ];
+        single.into_iter().filter_map(|(field, path)| Some((field, path?))).chain(
+            lists.into_iter().flat_map(|(field, paths)| paths.iter().map(move |path| (field, path.as_str()))),
+        )
+    }
+
     /// Checks everything that needs nothing outside the document, naming the field. What needs a build's
     /// documents (that a zone `shelf` names has a copy of its cook there, that what it names is held) is
     /// gameplay's (`ScenarioReads::check_held`).
@@ -246,6 +268,21 @@ impl ScenarioDocument {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn references_follow_fields_through_compact_and_pretty_ron() {
+        let source = include_str!("../../../content/scenarios/ground-trip.scenario.ron");
+        let original: ScenarioDocument = sapphire_serialize::from_ron(source).expect("trip");
+        let compact = source
+            .replace("\n        shelf:", " /* on this line */ shelf:")
+            .replace(&original.about, "compare with ground-trip.scenario.ron");
+        let edited: ScenarioDocument = sapphire_serialize::from_ron(&compact).expect("compact trip");
+        let pretty = sapphire_serialize::to_ron(&edited).expect("written");
+        let round_trip: ScenarioDocument = sapphire_serialize::from_ron(&pretty).expect("pretty trip");
+        assert_eq!(original.references().filter(|(field, _)| *field == "shelf").count(), 2);
+        assert!(original.references().eq(edited.references()));
+        assert!(original.references().eq(round_trip.references()));
+    }
 
     /// A field's name, and what spoils it.
     type Spoiled = (&'static str, fn(&mut ScenarioDocument));

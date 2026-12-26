@@ -21,7 +21,7 @@ pub struct CountRowView {
 impl CountRowView {
     /// How much of its budget it uses: `None` without one.
     pub fn budget_use(&self) -> Option<f32> {
-        self.budget.map(|budget| if budget == 0 { f32::INFINITY } else { self.value as f32 / budget as f32 })
+        self.budget.map(|budget| if self.value == 0 { 0.0 } else { self.value as f32 / budget as f32 })
     }
 
     /// Whether it is past its budget.
@@ -112,6 +112,7 @@ mod tests {
         );
         assert_eq!(at.budget_use(), Some(1.0));
         assert_eq!(none.budget_use(), None);
+        assert_eq!(row("lights", "lights", 0, Some(0)).budget_use(), Some(0.0));
         assert_eq!(row("lights", "lights", 1, Some(0)).budget_use(), Some(f32::INFINITY));
     }
 

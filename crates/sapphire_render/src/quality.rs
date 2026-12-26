@@ -1473,6 +1473,7 @@ pub struct Quality {
     /// The device can time GPU passes, for each tier's dynamic resolution.
     timestamps: bool,
     dynamic: DynamicResolution,
+    resolution_cap: Option<NonZeroU32>,
     ladder: Ladder,
     /// The ladder of the tier a change replaced, for [`Self::restore`].
     previous_ladder: Option<Ladder>,
@@ -1560,6 +1561,7 @@ impl Quality {
             seen,
             timestamps: device.timestamps,
             dynamic,
+            resolution_cap: None,
             ladder,
             previous_ladder: None,
             base_scale: 1.0,
@@ -1760,9 +1762,17 @@ impl Quality {
         Some(previous)
     }
 
-    /// The tier's frame rate under the ladder's cap.
+    /// Allow for deliberate pacing (player or battery saver) in the dynamic resolution budget.
+    pub fn set_resolution_cap(&mut self, cap: Option<NonZeroU32>) {
+        if self.resolution_cap != cap {
+            self.resolution_cap = cap;
+            self.dynamic.set_budget(self.tier().resolution_budget_at(self.capped_rate()));
+        }
+    }
+
     fn capped_rate(&self) -> u32 {
-        self.frame_rate().map_or(self.tier().frame_rate, NonZeroU32::get)
+        let rate = self.frame_rate().map_or(self.tier().frame_rate, NonZeroU32::get);
+        self.resolution_cap.map_or(rate, |cap| cap.get().min(rate))
     }
 
     /// A new dynamic resolution for the active tier at the ladder's frame rate.
@@ -2883,6 +2893,27 @@ mod tests {
     fn quality(settings: QualitySettings) -> Quality {
         let profile = device(FormFactor::Desktop, GpuKind::Discrete, GpuBackend::Vulkan, 32);
         Quality::new(TierTable::shipped(), &GpuTable::shipped(), &profile, settings)
+    }
+
+    #[test]
+    fn cpu_timing_respects_a_deliberate_30_hz_cap() {
+        let mut profile = device(FormFactor::Desktop, GpuKind::Discrete, GpuBackend::Vulkan, 32);
+        profile.timestamps = false;
+        for (cap, ms, drops) in [(None, 17, false), (Some(30), 33, false), (None, 33, true)] {
+            let mut quality = Quality::new(
+                TierTable::shipped(),
+                &GpuTable::shipped(),
+                &profile,
+                QualitySettings::default(),
+            );
+            quality.set_resolution_cap(cap.and_then(NonZeroU32::new));
+            quality.dynamic.set_enabled(true);
+            for frame in 1..=24 {
+                let timing = FrameTiming { frame, gpu: None, frame_time: Duration::from_millis(ms) };
+                quality.dynamic.update(&timing, 1_000_000.0);
+            }
+            assert_eq!(quality.dynamic.factor() < 1.0, drops);
+        }
     }
 
     /// At a low base scale the controller stops where the renderer's minimum does: its factor

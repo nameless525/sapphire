@@ -173,16 +173,24 @@ pub fn quat_from_axis_angle(axis: Vec3, angle: f32) -> Quat {
     Quat::from_xyzw(v.x, v.y, v.z, c)
 }
 
-/// The shortest rotation from one unit vector to another. Near alignment and opposition use
-/// the same singularity thresholds as glam, with the half-turn axis selected from `from`.
+/// The shortest rotation from one unit vector to another. For exact opposition the
+/// half-turn axis is selected from `from`.
 #[must_use]
 pub fn quat_from_rotation_arc(from: Vec3, to: Vec3) -> Quat {
     const NEAR_UNIT: f32 = 1.0 - 2.0 * f32::EPSILON;
     let dot = from.dot(to);
     if dot > NEAR_UNIT {
         Quat::IDENTITY
-    } else if dot < -NEAR_UNIT {
-        quat_from_axis_angle(from.any_orthonormal_vector(), PI)
+    } else if dot < -0.9995 {
+        // Near a half turn 1 + dot can round to zero or retain only normalization error.
+        // Form the axis in wider arithmetic before normalizing a very short cross product.
+        let cross = from.as_dvec3().cross(to.as_dvec3());
+        let length = cross.length();
+        if length <= f64::from(f32::EPSILON) {
+            quat_from_axis_angle(from.any_orthonormal_vector(), PI)
+        } else {
+            quat_from_axis_angle((cross / length).as_vec3(), atan2(length as f32, dot))
+        }
     } else {
         let cross = from.cross(to);
         quat_normalize(Quat::from_xyzw(cross.x, cross.y, cross.z, 1.0 + dot))
@@ -466,8 +474,13 @@ pub fn quat_slerp(from: Quat, to: Quat, t: f32) -> Quat {
 /// with [`atan2`], so it keeps its precision near 0, where `acos` loses it.
 #[must_use]
 pub fn quat_angle_between(from: Quat, to: Quat) -> f32 {
-    let (_, _, dot) = same_hemisphere(from, to);
-    let dot = dot.min(1.0);
+    let (a, b, dot) = same_hemisphere(from, to);
+    if dot > 0.9995 {
+        // Chords preserve tiny turns even when the dot rounds to one.
+        let difference = std::array::from_fn(|i| a[i] - b[i]);
+        let sum = std::array::from_fn(|i| a[i] + b[i]);
+        return 4.0 * atan2(quat_dot(difference, difference).sqrt(), quat_dot(sum, sum).sqrt());
+    }
     2.0 * atan2(((1.0 - dot) * (1.0 + dot)).sqrt(), dot)
 }
 
@@ -476,8 +489,8 @@ pub fn quat_angle_between(from: Quat, to: Quat) -> f32 {
 #[must_use]
 pub fn quat_rotate_towards(from: Quat, to: Quat, max_angle: f32) -> Quat {
     let angle = quat_angle_between(from, to);
-    if angle <= 1e-4 {
-        return to;
+    if angle == 0.0 || max_angle == 0.0 {
+        return from;
     }
     quat_slerp(from, to, (max_angle / angle).clamp(-1.0, 1.0))
 }
@@ -505,6 +518,9 @@ pub fn direction_from_yaw(yaw: f32) -> Vec3 {
 #[inline]
 #[must_use]
 pub fn yaw_of_direction(direction: Vec3) -> f32 {
+    if direction.x == 0.0 && direction.z == 0.0 {
+        return 0.0;
+    }
     atan2(direction.x, direction.z)
 }
 
@@ -536,6 +552,9 @@ pub fn turn_towards(angle: f32, target: f32, max_step: f32) -> f32 {
 #[inline]
 #[must_use]
 pub fn angle_between(a: Vec3, b: Vec3) -> f32 {
+    if a == Vec3::ZERO || b == Vec3::ZERO {
+        return 0.0;
+    }
     atan2(a.cross(b).length(), a.dot(b))
 }
 
@@ -588,7 +607,8 @@ pub fn slerp_direction(from: Vec3, to: Vec3, t: f32) -> Vec3 {
         // `to`'s part perpendicular to `from`: the arc's tangent at `from`, with the sine of the
         // angle between them as its length. Rounding leaves exactly opposite directions at most
         // about 4e-7 of it, so anything well above that is a real arc (review FI-005).
-        let tangent = b - a * cos;
+        let axis = a.as_dvec3().cross(b.as_dvec3());
+        let tangent = axis.cross(a.as_dvec3()).as_vec3();
         let sin_angle = tangent.length();
         if sin_angle > NEAR_OPPOSITE_TANGENT {
             let (sin_turn, cos_turn) = sin_cos(atan2(sin_angle, cos) * t);
@@ -621,6 +641,58 @@ mod tests {
             assert!(quat_rotate(rotation, from).abs_diff_eq(to, 2e-6));
         }
         assert_eq!(quat_from_rotation_arc(from, from), Quat::IDENTITY);
+    }
+
+    #[test]
+    fn exact_and_resolvable_near_reversals_reach_the_target() {
+        for x in 1..=40 {
+            for y in 1..=40 {
+                for z in 1..=40 {
+                    let from = Vec3::new(x as f32, y as f32, z as f32).normalize();
+                    let rotation = quat_from_rotation_arc(from, -from);
+                    assert!(rotation.is_normalized());
+                    assert!(quat_rotate(rotation, from).abs_diff_eq(-from, 2e-6), "{from}");
+                }
+            }
+        }
+        let from = Vec3::new(1.0, 1.0, 6.0);
+        for perturbation in [-1e-4, -5e-6, 5e-6, 1e-4] {
+            let to = (-from.normalize() + Vec3::X * perturbation).normalize();
+            let rotation = quat_from_rotation_arc(from.normalize(), to);
+            assert!(quat_rotate(rotation, from.normalize()).abs_diff_eq(to, 2e-6));
+            let mid = slerp_direction(from, to, 0.5);
+            assert!((angle_between(from, mid) - angle_between(mid, to)).abs() < 2e-4);
+        }
+    }
+
+    #[test]
+    fn tiny_turns_respect_their_budget_and_stationary_poses_stay_put() {
+        for rotation in rotations() {
+            assert_eq!(quat_angle_between(rotation, -rotation), 0.0);
+            assert_eq!(quat_angle_between(rotation, rotation), 0.0);
+        }
+        for angle in [1e-6, 1e-5, 0.0004, 0.001] {
+            let to = quat_from_rotation_y(angle);
+            assert!((quat_angle_between(Quat::IDENTITY, to) - angle).abs() < 1e-8);
+            for step in [-0.5 * angle, 0.0, 0.5 * angle] {
+                let turned = quat_rotate_towards(Quat::IDENTITY, to, step);
+                assert!((yaw_of_quat(turned) - step).abs() < 1e-8);
+            }
+        }
+    }
+
+    #[test]
+    fn vertical_and_zero_directions_ignore_zero_signs() {
+        for x in [-0.0, 0.0] {
+            for z in [-0.0, 0.0] {
+                for y in [-1.0, -0.0, 0.0, 1.0] {
+                    let v = Vec3::new(x, y, z);
+                    assert_eq!(yaw_of_direction(v), 0.0);
+                    assert_eq!(angle_between(v, -Vec3::ZERO), 0.0);
+                }
+            }
+            assert_eq!(yaw_of_direction(Vec3::new(x, 0.0, -1.0)), PI.copysign(x));
+        }
     }
 
     /// What glam 0.33's two backends compute for `Quat::normalize`, written out in scalars.
@@ -901,12 +973,6 @@ mod tests {
             assert!(half.x * side > 0.99, "{to} turns toward {side} X: {half}");
             assert!(slerp_direction(from, to, 0.0).abs_diff_eq(from, 1e-6));
         }
-    }
-
-    /// The angle between two directions, for checking a path's speed: `acos` loses precision
-    /// near 0 and π, so it's measured with `atan2`.
-    fn angle_between(a: Vec3, b: Vec3) -> f32 {
-        atan2(a.cross(b).length(), a.dot(b))
     }
 
     /// Sweeps pairs across the near-opposite threshold (cos −0.9995, about 178.2°): every blend is

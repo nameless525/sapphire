@@ -21,6 +21,7 @@
 //! count is a thread-local add on a path that already reads or decodes: nothing per frame, nothing allocated.
 
 use std::cell::Cell;
+use std::marker::PhantomData;
 
 /// The asset pipeline's kinds of work, each counted apart, so a nonzero count says where.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,15 +57,21 @@ thread_local! {
 }
 
 /// The calling thread is the frame's, in play, until this is dropped: what it loads meanwhile counts.
+///
+/// ```compile_fail
+/// let guard = sapphire_core::frame_loads::InPlay::begin();
+/// std::thread::spawn(move || drop(guard));
+/// ```
 #[must_use = "the thread is in play only while this lives"]
 pub struct InPlay {
     was: bool,
+    _not_send: PhantomData<*const ()>,
 }
 
 impl InPlay {
     /// Marks the calling thread in play.
     pub fn begin() -> Self {
-        Self { was: IN_PLAY.replace(true) }
+        Self { was: IN_PLAY.replace(true), _not_send: PhantomData }
     }
 }
 
@@ -76,15 +83,21 @@ impl Drop for InPlay {
 
 /// The calling thread's work is aside from play until this is dropped, if it was in play: what it loads
 /// meanwhile doesn't count.
+///
+/// ```compile_fail
+/// let guard = sapphire_core::frame_loads::Aside::begin();
+/// std::thread::spawn(move || drop(guard));
+/// ```
 #[must_use = "the thread is aside only while this lives"]
 pub struct Aside {
     was: bool,
+    _not_send: PhantomData<*const ()>,
 }
 
 impl Aside {
     /// Sets what the calling thread does from now on aside.
     pub fn begin() -> Self {
-        Self { was: IN_PLAY.replace(false) }
+        Self { was: IN_PLAY.replace(false), _not_send: PhantomData }
     }
 }
 
@@ -119,6 +132,24 @@ pub fn loads() -> FrameLoads {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nested_exclusion_restores_accounting_even_on_unwind() {
+        let _play = InPlay::begin();
+        let start = loads();
+        let _ = std::panic::catch_unwind(|| {
+            let _outer = Aside::begin();
+            {
+                let _inner = Aside::begin();
+                count(LoadWork::Read);
+            }
+            count(LoadWork::Read);
+            panic!("unwind");
+        });
+        assert_eq!(loads(), start);
+        count(LoadWork::Read);
+        assert_eq!(loads().reads, start.reads + 1);
+    }
 
     #[test]
     fn only_a_thread_in_play_counts_its_own_loads() {

@@ -93,7 +93,8 @@ pub struct JobConfig {
 /// What each pool's workers run first as they start, before any task (the crate docs' "Starting the
 /// workers"): `None` runs nothing. Plain function pointers, so a hook holds no state of its own, and kept out
 /// of [`JobConfig`], which a second [`init`] compares. [`init`] waits for every hook, so a hook never calls
-/// this crate, whose system isn't up until they've all run.
+/// this crate, whose system isn't up until they've all run. Scheduling hooks are best effort.
+/// In unwind builds a panic is reported and the worker still enters the executor.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ThreadStarts {
     /// The compute pool's workers: the frame's work.
@@ -229,11 +230,17 @@ fn build_pool(
         .stack_size(WORKER_STACK)
         .thread_name(thread_prefix.to_owned())
         .on_thread_spawn(move || {
-            // Counted on the way out, a hook's panic included, so a start never waits for a thread that died.
             let _started = Started(&starting);
             WARM_UP_THREAD.set(warm_up);
-            if let Some(start) = start {
-                start();
+            // The executor catches task panics only after this callback returns.
+            if let Some(start) = start
+                && catch_unwind(start).is_err()
+            {
+                tracing::warn!(
+                    target: "sapphire::jobs",
+                    worker = std::thread::current().name(),
+                    "worker scheduling hook panicked, continuing with current scheduling"
+                );
             }
         })
         .build()

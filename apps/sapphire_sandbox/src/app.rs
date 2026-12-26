@@ -12,7 +12,7 @@ use sapphire_platform::{
     SurfaceHandle, Window, WindowDesc, WindowEvent,
 };
 use sapphire_render::graph::{FrameGraph, GraphError, GraphExecutor};
-use sapphire_render::quality::{DeviceProfile, FrameTiming, GpuTable, Quality, TierTable};
+use sapphire_render::quality::{DeviceProfile, FrameTiming, GpuTable, Quality, TierId, TierTable};
 use sapphire_render::{AmbientOcclusion, MaterialHandle, MeshHandle, RenderSettings, Renderer};
 use sapphire_rhi::{
     GpuContext, GpuContextDesc, GpuDebug, GpuInstance, GpuInstanceDesc, PipelineCacheDesc, PresentPolicy,
@@ -222,6 +222,7 @@ impl App for SandboxApp {
                 device.format,
                 settings,
                 &options,
+                None,
             ) {
                 Ok(renderer) => {
                     losses.built();
@@ -272,7 +273,7 @@ impl App for SandboxApp {
         scene.set_froxels(options.froxels);
         scene.set_froxel_sun_share(options.froxel_sun_share);
         scene.set_froxel_lookups(options.froxel_lookups.unwrap_or(true));
-        scene.set_world_tier(quality.active().id);
+        set_motion_tier(&mut scene, quality.active().id, &options);
         scene.set_sky_material(renderer.sky);
         if let Some(rig) = &options.character_rig {
             scene.set_character_rig(rig).map_err(AppInitError::msg)?;
@@ -476,17 +477,8 @@ impl App for SandboxApp {
             show.fight.show.set_effect_scale(scale);
         }
         if let Some(show) = options.vfx {
-            scene.play_vfx(show, sapphire_stage::vfx::budget(quality.active().id));
+            scene.play_vfx(show, show.budget(quality.active().id));
             scene.set_vfx_distortion(options.distortion != Some(false));
-            // The `sheets` show's placeholders, from the shared pack (M6 N4b), as offscreen.rs loads them.
-            if let Some(library) = scene.vfx_library_with_sheets() {
-                let top = sapphire_stage::vfx::atlas_top(quality.active().id);
-                if let Some(loaded) =
-                    content.load_effect_atlas(library, top, &mut renderer.renderer, &device.gpu)?
-                {
-                    scene.set_vfx_sheets(&loaded.sheets);
-                }
-            }
         }
         if options.cues {
             show.fight.show.set_cutins(!options.cutins_off);
@@ -503,15 +495,10 @@ impl App for SandboxApp {
                 if options.strip_bands {
                     sapphire_stage::vfx::lay_banded_strips(&mut effects);
                 }
-                let top = sapphire_stage::vfx::atlas_top(quality.active().id);
-                let loaded = content.load_effect_atlas(&effects, top, &mut renderer.renderer, &device.gpu)?;
                 show.fight
                     .show
                     .play_cues_with(&mut scene, budget, Some(effects))
                     .map_err(AppInitError::msg)?;
-                if let Some(loaded) = loaded {
-                    show.fight.show.set_effect_sheets(&loaded.sheets);
-                }
             } else if options.strip_bands {
                 // The shipped library with its strips in banded light (M6 N6b), as offscreen.rs lays it.
                 let mut effects = sapphire_vfx::EffectLibrary::default_effects();
@@ -540,6 +527,14 @@ impl App for SandboxApp {
                 show.fight.show.set_bending_effects(bends);
             }
         }
+        load_effect_sheets(
+            &mut scene,
+            &mut show.fight.show,
+            &mut content,
+            &mut renderer.renderer,
+            &device.gpu,
+            quality.active().id,
+        )?;
         if let Some(combat) = combat {
             show.fight.attach_prepared_combat(combat, &mut scene, &content)?;
         }
@@ -1317,6 +1312,7 @@ impl SandboxApp {
                 device.format,
                 settings,
                 options,
+                Some((&mut self.scene, self.quality.active().id)),
             )
             .inspect_err(|_| lost = device.gpu.is_lost())?;
             Ok((device, renderer))
@@ -1372,6 +1368,7 @@ impl SandboxApp {
             self.format,
             settings,
             &self.options,
+            Some((&mut self.scene, self.quality.active().id)),
         ) {
             Ok(mut renderer) => {
                 self.losses.built();
@@ -1390,9 +1387,16 @@ impl SandboxApp {
                     self.losses.lost(&settings, self.quality.active().id, &error).map_err(GaveUp::log)?;
                 }
                 self.quality.restore(previous);
+                return Ok(());
             }
         }
-        set_motion_tier(&mut self.scene, self.quality.active().id, &self.options);
+        crate::offscreen::tier_changed(
+            &mut self.scene,
+            &mut self.show,
+            self.quality.active().id,
+            self.renderer.settings(),
+            &self.options,
+        );
         self.content.set_tier(self.quality.tier());
         self.graph.set_max_encoders(self.max_encoders());
         platform.set_frame_rate(self.quality.frame_rate());
@@ -1765,6 +1769,7 @@ pub(crate) fn create_renderer(
     format: wgpu::TextureFormat,
     settings: RenderSettings,
     options: &Options,
+    replacing: Option<(&mut Scene, TierId)>,
 ) -> Result<SceneRenderer, AppInitError> {
     let mut renderer = Box::new(Renderer::new(gpu, format, settings)?);
     // Before any upload, so nothing the packs list builds on a first use (M3 K1).
@@ -1843,7 +1848,9 @@ pub(crate) fn create_renderer(
     });
     // Uploads to a lost device do nothing; the renderer would hold dead objects (QA-001).
     let scene = scene.and_then(|scene| {
-        if gpu.is_lost() {
+        if let Some((active, tier)) = replacing {
+            load_effect_sheets(active, fight, content, &mut renderer, gpu, tier)?;
+        } else if gpu.is_lost() {
             return Err(AppInitError::msg("the GPU device was lost while the assets were uploaded"));
         }
         Ok(scene)
@@ -1899,6 +1906,37 @@ pub(crate) fn create_renderer(
             Err(error)
         }
     }
+}
+
+/// Rebuild both atlas tables from the running libraries. Keep the old bindings until all
+/// candidate uploads succeed, as a failed tier change keeps playing on the old renderer.
+pub(crate) fn load_effect_sheets(
+    scene: &mut Scene,
+    fight: &mut FightShow,
+    content: &mut Content,
+    renderer: &mut Renderer,
+    gpu: &GpuContext,
+    tier: TierId,
+) -> Result<(), AppInitError> {
+    let top = sapphire_stage::vfx::atlas_top(tier);
+    let standalone = match scene.vfx_library_with_sheets() {
+        Some(library) => content.load_effect_atlas(library, top, renderer, gpu)?,
+        None => None,
+    };
+    let cues = match fight.cue_show() {
+        Some(show) => content.load_effect_atlas(show.effect_library(), top, renderer, gpu)?,
+        None => None,
+    };
+    if gpu.is_lost() {
+        return Err(AppInitError::msg("the GPU device was lost while the assets were uploaded"));
+    }
+    if let Some(atlas) = standalone {
+        scene.set_vfx_sheets(&atlas.sheets);
+    }
+    if let Some(atlas) = cues {
+        fight.set_effect_sheets(&atlas.sheets);
+    }
+    Ok(())
 }
 
 /// The renderer's surface target for a window's surface handle: its `CAMetalLayer` on

@@ -597,10 +597,6 @@ fn stats(ui: &mut Ui, view: &View<'_>) {
         row(ui, "Light lists", lists);
         debug_view(ui, &render.debug_view);
         row(ui, "Debug draw", debug_draw_text(&render.debug_draw));
-        if render.ui.pipelines > 0 {
-            let atlas = render.ui.atlas_bytes / 1024;
-            row(ui, "Interface", format!("{} quads, {atlas} KiB atlas", render.ui.quads));
-        }
         row(
             ui,
             "Character rigs",
@@ -713,8 +709,8 @@ fn hot_reload(ui: &mut Ui, frame: &OverlayFrame<'_>, status: &HotReloadStatus<'_
         // Shaders build off the frame thread (M1 A8 follow-up 2): one may be in flight.
         let building = if frame.render.shader_builds.building { " (one building)" } else { "" };
         ui.monospace(format!(
-            "{reloads} assets ({failures} failed), {} shader rebuilds{building}, {} documents",
-            frame.render.shader_rebuilds, status.documents
+            "{reloads} assets ({failures} failed), {} documents, {} shader reloads, {} builds on this renderer{building}",
+            status.documents, status.shader_rebuilds, frame.render.shader_rebuilds
         ));
         ui.end_row();
     });
@@ -1232,6 +1228,9 @@ fn interface_text(stats: &sapphire_render::UiStats) -> String {
         format_bytes(stats.page_upload_bytes),
         glyphs.dropped,
     );
+    if stats.pipelines > 0 {
+        text.push_str(&format!(", {} atlas", format_bytes(stats.atlas_bytes)));
+    }
     if stats.stale_page_quads > 0 {
         text.push_str(&format!(", {} for another renderer's pages", stats.stale_page_quads));
     }
@@ -1742,7 +1741,7 @@ fn time_controls(ui: &mut Ui, time: &mut TimeControls, clock: &ScaledClock) {
         format!("Scales: {}", scales.join(", "))
     });
     if time.stack_full() {
-        ui.colored_label(OVER, "The world clock's scale stack is full: a scale was pushed and never popped.");
+        ui.colored_label(OVER, "The clock had no free slot for the requested time scale.");
     }
 }
 
@@ -1925,5 +1924,15 @@ mod tests {
         assert_eq!(particles_time(&timed(&[(Composite.pass(), 7), (shared, 90)])), us(90));
         let without = after_resolve::shared_pass(&[Composite, Precipitation]);
         assert_eq!(particles_time(&timed(&[(without, 30), (Beams.pass(), 5)])), None);
+    }
+
+    #[test]
+    fn interface_summary_includes_the_active_atlas() {
+        let mut stats = sapphire_render::UiStats { quads: 47, atlas_bytes: 4096, ..Default::default() };
+        assert!(!interface_text(&stats).contains("atlas"));
+        stats.pipelines = 1;
+        let text = interface_text(&stats);
+        assert!(text.contains("4.0 KiB atlas"));
+        assert_eq!(text.matches("47 quads").count(), 1);
     }
 }

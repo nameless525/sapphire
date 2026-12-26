@@ -3,22 +3,26 @@
 //! | Platform | Location |
 //! |---|---|
 //! | macOS | `~/Pictures/<name>/` |
-//! | Windows | `%USERPROFILE%\Pictures\<name>\` |
+//! | Windows | Pictures known folder, else `%USERPROFILE%\Pictures\`, under the app name |
 //! | Linux | `$XDG_PICTURES_DIR/<name>/`, else the one `user-dirs.dirs` names, else `~/Pictures/<name>/` |
 //! | iOS | `Documents/Pictures/` in the app container |
 //! | Android | `pictures/` in the app's internal files directory ([`user_dir`]) |
 //!
-//! The phones' places are the app's own container, which a player can't yet browse (the app doesn't share its
-//! documents with the Files app): the photo library and Android's shared pictures need the Photos framework and
-//! the media store, and a person to grant them on a device, and are owed (M6 W18's "Can't yet"). Windows takes the profile's own Pictures folder, not one the
-//! known-folder API would redirect (OneDrive's, say): also owed, as is a sandboxed Mac build's, which would need
-//! the pictures entitlement. With none of these found, pictures go under [`user_dir`].
+//! Phones keep that file private. For a player capture [`publish_picture`] also asks the OS
+//! to put a copy in the gallery. A refused or failed publication leaves the private PNG intact.
+//! A sandboxed Mac build would need the pictures entitlement. With no OS location, pictures go
+//! under [`user_dir`].
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "ios")]
+mod ios;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::dirs::user_dir;
-use crate::durable::durable_replace;
+use crate::durable::{OsSteps, ReplaceSteps, publish_with};
 use crate::system::Os;
 use crate::{AppMetadata, PlatformError};
 
@@ -26,11 +30,25 @@ use crate::{AppMetadata, PlatformError};
 /// phones. Nothing is made until a picture is saved there ([`save_picture`]), so asking costs nothing on disk.
 pub fn pictures_dir(metadata: &AppMetadata) -> Result<PathBuf, PlatformError> {
     let read = |path: &Path| std::fs::read_to_string(path).ok();
-    Ok(match os_pictures_root(Os::CURRENT, |name| std::env::var_os(name), read) {
+    let root = os_pictures_root(Os::CURRENT, |name| std::env::var_os(name), read);
+    #[cfg(windows)]
+    let root = {
+        use sdl3_sys::filesystem::{SDL_FOLDER_PICTURES, SDL_GetUserFolder};
+        // SAFETY: SDL accepts this folder from any thread. Copy its borrowed path on success.
+        let known = unsafe { crate::sdl::borrowed_string(SDL_GetUserFolder(SDL_FOLDER_PICTURES)) };
+        windows_pictures_root(known, root)
+    };
+    Ok(match root {
         Some(root) if matches!(Os::CURRENT, Os::Ios) => root,
         Some(root) => root.join(metadata.name),
         None => user_dir(metadata)?.join("pictures"),
     })
+}
+
+/// SDL resolves FOLDERID_Pictures, including redirection. A failed lookup leaves the profile fallback.
+#[cfg(any(windows, test))]
+fn windows_pictures_root(known: Option<String>, fallback: Option<PathBuf>) -> Option<PathBuf> {
+    known.map(PathBuf::from).filter(|path| path.is_absolute()).or(fallback)
 }
 
 /// The OS's per-user pictures root, already the app's own on iOS; `None` where pictures go under
@@ -65,7 +83,7 @@ fn os_pictures_root(
 fn user_dirs_pictures(text: &str, home: &Path) -> Option<PathBuf> {
     let value = text.lines().find_map(|line| line.trim().strip_prefix("XDG_PICTURES_DIR="))?;
     let value = value.trim().trim_matches('"');
-    let path = match value.strip_prefix("$HOME") {
+    let path = match value.strip_prefix("$HOME/") {
         Some(rest) => home.join(rest.trim_start_matches('/')),
         None => PathBuf::from(value),
     };
@@ -75,12 +93,21 @@ fn user_dirs_pictures(text: &str, home: &Path) -> Option<PathBuf> {
 /// Writes `png`, an encoded PNG, into `dir`, made if it isn't there, as a new picture named for `seconds`, the
 /// calendar's time it was taken (`sapphire_time::calendar_seconds`, rule R2), in UTC
 /// (`picture-20261209-123456.png`, then `-2`, `-3` for more in the same second), whole or not at all
-/// ([`durable_replace`]) while the process lives. Returns where it went. Each name is claimed before it's written
+/// ([`crate::durable_replace`]) while the process lives. Returns where it went. Each name is claimed before it's written
 /// (an empty file made only if none is there), so two pictures saved at once, from two jobs in the same second,
 /// never take one name or one temporary file. A process killed between the claim and the rename leaves that
 /// empty `picture-*.png` (and perhaps its `.png.tmp`) behind for good, since no later save takes the name again;
-/// and where only the folder's flush fails, the whole picture is removed with its claim.
+/// where only the folder's flush fails, the complete picture is retained with a durability warning.
 pub fn save_picture(dir: &Path, png: &[u8], seconds: u64) -> Result<PathBuf, PlatformError> {
+    save_with(dir, png, seconds, &mut OsSteps)
+}
+
+fn save_with(
+    dir: &Path,
+    png: &[u8],
+    seconds: u64,
+    steps: &mut impl ReplaceSteps,
+) -> Result<PathBuf, PlatformError> {
     std::fs::create_dir_all(dir).map_err(|source| PlatformError::Io { path: dir.to_owned(), source })?;
     let stem = picture_stem(seconds);
     let io = |path: &Path, source| PlatformError::Io { path: path.to_owned(), source };
@@ -96,11 +123,30 @@ pub fn save_picture(dir: &Path, png: &[u8], seconds: u64) -> Result<PathBuf, Pla
             Err(error) => return Err(io(&path, error)),
         }
     };
-    if let Err(error) = durable_replace(&path, png) {
+    if let Err(error) = publish_with(&path, png, steps) {
         let _ = std::fs::remove_file(&path);
         return Err(io(&path, error));
     }
+    if let Err(error) = steps.sync_dir(crate::durable::containing_dir(&path)) {
+        tracing::warn!(target: crate::LOG_TARGET, %error, path = %path.display(), "picture saved but directory flush failed");
+    }
     Ok(path)
+}
+
+/// Publish a player's completed [`save_picture`] on the phone's gallery. Call on the writing
+/// job, as Android copies the image into MediaStore. Desktop files are already in place.
+/// Completion may arrive on an OS callback thread after the job ends. Never wait for it on
+/// the frame thread, as iOS may need consent.
+pub fn publish_picture(path: &Path, complete: impl Fn(Result<(), String>) + Send + Sync + 'static) {
+    #[cfg(target_os = "ios")]
+    objc2::rc::autoreleasepool(|_| ios::publish(path, std::sync::Arc::new(complete)));
+    #[cfg(target_os = "android")]
+    complete(android::publish(path));
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = path;
+        complete(Ok(()));
+    }
 }
 
 /// `picture-YYYYMMDD-HHMMSS` for `seconds` since the Unix epoch, in UTC.
@@ -134,8 +180,21 @@ mod tests {
     }
 
     #[test]
+    fn redirected_windows_pictures_precede_the_profile_fallback() {
+        let profile = std::env::temp_dir().join("profile/Pictures");
+        let redirected = std::env::temp_dir().join("redirected/Pictures");
+        assert_eq!(
+            windows_pictures_root(Some(redirected.to_string_lossy().into_owned()), Some(profile.clone())),
+            Some(redirected)
+        );
+        assert_eq!(windows_pictures_root(None, Some(profile.clone())), Some(profile));
+    }
+
+    #[test]
     fn linux_reads_the_pictures_folder_xdg_user_dirs_names() {
         let home = Path::new("/home/user");
+        assert_eq!(user_dirs_pictures("XDG_PICTURES_DIR=$HOME2/Photos", home), None);
+        assert_eq!(user_dirs_pictures("XDG_PICTURES_DIR=$HOME", home), None);
         let text = "# written by xdg-user-dirs-update\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_PICTURES_DIR=\"$HOME/画像\"\n";
         assert_eq!(user_dirs_pictures(text, home), Some(home.join("画像")));
         assert_eq!(user_dirs_pictures("XDG_PICTURES_DIR=\"$HOME/\"", home), None, "turned off");
@@ -202,6 +261,28 @@ mod tests {
         assert_eq!(std::fs::read(&first).unwrap(), b"one");
         assert_eq!(std::fs::read(&second).unwrap(), b"two");
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn only_an_unpublished_claim_is_removed() {
+        struct Fail(bool);
+        impl ReplaceSteps for Fail {
+            fn rename(&mut self, temp: &Path, target: &Path) -> std::io::Result<()> {
+                if self.0 {
+                    return Err(std::io::Error::other("rename failed"));
+                }
+                OsSteps.rename(temp, target)
+            }
+            fn sync_dir(&mut self, _: &Path) -> std::io::Result<()> {
+                Err(std::io::Error::other("flush failed"))
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("sapphire-picture-flush-{}", std::process::id()));
+        assert!(save_with(&dir, b"picture", 0, &mut Fail(true)).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let file = save_with(&dir, b"picture", 0, &mut Fail(false)).unwrap();
+        assert_eq!(std::fs::read(file).unwrap(), b"picture");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -530,7 +530,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         scene.set_anim_levels_on(options.anim_levels != Some(false));
         scene.set_anim_jobs(options.anim_jobs != Some(false));
         scene.set_ambient_on(options.ambient != Some(false));
-        scene.set_world_tier(quality.active().id);
+        set_motion_tier(scene, quality.active().id, options);
         scene.set_world_effects(options.world_effects != Some(false));
         scene.set_shedding(options.shedding != Some(false));
         scene.set_caustics(options.caustics != Some(false));
@@ -723,13 +723,6 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         if let Some(vfx) = options.vfx {
             scene.play_vfx(vfx, vfx.budget(quality.active().id));
             scene.set_vfx_distortion(options.distortion != Some(false));
-            // The `sheets` show's placeholders, from the shared pack (M6 N4b).
-            if let Some(library) = scene.vfx_library_with_sheets() {
-                let top = sapphire_stage::vfx::atlas_top(quality.active().id);
-                if let Some(loaded) = content.load_effect_atlas(library, top, renderer, gpu)? {
-                    scene.set_vfx_sheets(&loaded.sheets);
-                }
-            }
         }
         if options.cues {
             fight.set_cutins(!options.cutins_off);
@@ -748,12 +741,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
                 if options.strip_bands {
                     sapphire_stage::vfx::lay_banded_strips(&mut effects);
                 }
-                let top = sapphire_stage::vfx::atlas_top(quality.active().id);
-                let loaded = content.load_effect_atlas(&effects, top, renderer, gpu)?;
                 fight.play_cues_with(scene, budget, Some(effects)).map_err(AppInitError::msg)?;
-                if let Some(loaded) = loaded {
-                    fight.set_effect_sheets(&loaded.sheets);
-                }
             } else if options.strip_bands {
                 // The shipped library with its strips in banded light (M6 N6b), for `--vfx-ribbons on` to lay.
                 let mut effects = sapphire_vfx::EffectLibrary::default_effects();
@@ -779,6 +767,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
                 fight.set_bending_effects(bends);
             }
         }
+        crate::app::load_effect_sheets(scene, fight, content, renderer, gpu, quality.active().id)?;
         // The stage after the hour, which places its pillars.
         if let Some(layout) = options.stage {
             scene.spawn_studio(layout, content.studio_meshes(renderer)?);
@@ -896,6 +885,24 @@ impl FrameHooks<ShownFight> for StageTools {
 
     fn record<'f>(&'f mut self, graph: &mut FrameGraph<'f>, target: TextureId) {
         self.dev.record(graph, target);
+    }
+}
+
+/// Commit a successful replacement to the active show. Its callback sets the scene's motion tier,
+/// so the sandbox's explicit spring overrides go on last. With streaming off no zone opens.
+pub(crate) fn tier_changed(
+    scene: &mut Scene,
+    show: &mut ShownFight,
+    tier: TierId,
+    render: &RenderSettings,
+    options: &Options,
+) {
+    use sapphire_stage::SceneShow;
+    let stream =
+        options.stream.settings(tier, render).unwrap_or_else(|| scene::stream_settings(tier, render));
+    show.tier_changed(scene, tier, stream);
+    if let Some(quality) = motion_quality(tier, options) {
+        scene.set_spring_quality(quality);
     }
 }
 

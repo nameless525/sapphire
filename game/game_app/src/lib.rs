@@ -20,6 +20,7 @@
 //!
 //! # Arguments
 //!
+//! - `--help` or `-h`: prints these in short and exits, as `--version` does.
 //! - `--version`: prints `Sapphire 0.1.0`, with the build number after it in a packaged build
 //!   (`Sapphire 0.1.0 (1234)`), and exits before any platform, window or GPU work (0.1.0). The title shows the
 //!   same build as `v0.1.0 (1234)` in its corner ([`build_version`]).
@@ -186,6 +187,16 @@ pub fn version_requested() -> Option<String> {
     version_asked(&process_args())
 }
 
+/// `--help`'s text, if the process's arguments ask for it, which `main` prints as it does `--version`'s line.
+pub fn help_requested() -> Option<&'static str> {
+    help_asked(&process_args())
+}
+
+/// [`help_requested`] for `args`, the program's name first.
+fn help_asked(args: &[String]) -> Option<&'static str> {
+    options::arguments(args).any(|(flag, _)| matches!(flag, "--help" | "-h")).then_some(options::USAGE)
+}
+
 fn process_args() -> Vec<String> {
     std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()).collect()
 }
@@ -242,7 +253,7 @@ sapphire_platform::export_android_main!(
 
 #[cfg(test)]
 mod tests {
-    use super::{asks_offscreen, build_info, build_version, version_asked};
+    use super::{asks_offscreen, build_info, build_version, help_asked, version_asked};
 
     /// Android's entry picks the app by this: a capture runs offscreen and ends, and anything else is
     /// the window's.
@@ -256,6 +267,7 @@ mod tests {
         let paths = args(&["--capture", "--save-dir", "--version", "--record", "--capture"]);
         assert!(!asks_offscreen(&paths));
         assert_eq!(version_asked(&paths), None);
+        assert_eq!(help_asked(&args(&["game", "--record", "--help"])), None);
         let parsed = super::options::Options::parse(&paths).unwrap();
         assert_eq!(parsed.record, Some("--capture".into()));
         assert_eq!(parsed.save_dir, Some("--version".into()));
@@ -287,5 +299,23 @@ mod tests {
         }
         assert_eq!(version_asked(&args(&["game_app", "--capture", "a.png"])), None);
         assert_eq!(version_asked(&args(&["--version"])), None, "the program's name isn't an argument");
+    }
+
+    /// `--help` answers rather than failing as an argument nobody knows, and names every option the parser takes.
+    #[test]
+    fn help_names_every_option() {
+        let args = |list: &[&str]| list.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+        let help = help_asked(&args(&["game_app", "--new-game", "-h"])).expect("asked");
+        assert_eq!(help_asked(&args(&["game_app", "--help"])), Some(help));
+        assert_eq!(help_asked(&args(&["game_app"])), None);
+        let source = include_str!("options.rs");
+        let parser = &source[source.find("fn parse(").unwrap()..source.find("Ok(options)").unwrap()];
+        let arms = parser.lines().filter(|line| line.contains("=>") && line.trim_start().starts_with("\"--"));
+        let mut named = 0;
+        for flag in arms.flat_map(|line| line.split('"').filter(|part| part.starts_with("--"))) {
+            assert!(help.contains(flag), "{flag} isn't in --help");
+            named += 1;
+        }
+        assert!(named >= 13, "{named} options found in the parser");
     }
 }

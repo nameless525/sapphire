@@ -19,6 +19,29 @@ use crate::build_info;
 
 const CAPTURE_FLAG: &str = "--capture";
 
+/// `--help`'s text. The crate's docs say more of each.
+pub(crate) const USAGE: &str = "\
+Usage: game_app [options]
+
+  --help, -h                Print this and exit
+  --version                 Print the version and exit
+  --new-game, --continue    Go past the title at once (--open-fight is --new-game)
+  --script <name>           Each run plays this script
+  --save-dir <dir>          Keep the save here
+  --record <dir>            Keep each run's replay here
+  --replay <file>           Play this run's file in place of anyone's input
+  --patch-dir <dir>         Install and stage patches here
+  --capture <png>           Draw with no window, write the last frame and exit
+    --size <w>x<h>          The frame's size (1280x720)
+    --ticks <n>             How many steps to draw (180)
+    --at-tick <n>           Draw this tick of --replay's run
+    --photo                 Take photo mode's picture over the run
+  --crash panic|fault       Crash once crash capture is installed
+
+Only dev builds take these:
+  --update-host <url>       Look for an update here
+  --lose-device <frames>    Destroy the window's GPU device after this many frames";
+
 /// How many more frames than ticks `--at-tick` may take: ten minutes of a cutscene's held steps.
 const HELD_FRAMES: u32 = 10 * 60 * 60;
 

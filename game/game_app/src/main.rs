@@ -16,9 +16,9 @@ fn main() -> ExitCode {
     // Must come first: when this process was relaunched as the crash monitor, it serves
     // minidump requests here and never returns.
     sapphire_crash::run_monitor_if_requested();
-    // `--version`: one line, before logging, crash capture or SDL.
-    if let Some(line) = game_app::version_requested() {
-        return print_line(&line);
+    // `--help` and `--version`: before logging, crash capture or SDL.
+    if let Some(answer) = game_app::help_requested().map(str::to_owned).or_else(game_app::version_requested) {
+        return print_line(&answer);
     }
     game_app::startup();
     let exit = if game_app::offscreen_requested() {
@@ -46,7 +46,7 @@ fn print_line(line: &str) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
-            let _ = writeln!(std::io::stderr().lock(), "could not write the version: {error}");
+            let _ = writeln!(std::io::stderr().lock(), "could not write the answer: {error}");
             ExitCode::FAILURE
         }
     }

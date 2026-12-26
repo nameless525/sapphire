@@ -390,6 +390,11 @@ impl PressFrames {
         PressFrame { uniforms, brought_in: trail.brought_in }
     }
 
+    /// The last frame made ran: the next carries on from it, though a later frame that makes none is lost.
+    pub fn frame_ran(&mut self) {
+        self.frames.frame_ran();
+    }
+
     /// The last frame made never ran: the next carries on from the one before it.
     pub fn frame_lost(&mut self) {
         self.frames.frame_lost();
@@ -699,8 +704,10 @@ impl SnowPress {
         self.marks.frame_lost();
     }
 
-    /// The last frame prepared ran: its trenches' marks are kept, whatever a later frame that prepared nothing does.
+    /// The last frame prepared ran: the next carries on from its press, and its trenches' marks are kept, whatever a
+    /// later frame that prepared nothing does.
     pub(crate) fn frame_ran(&mut self) {
+        self.frames.frame_ran();
         self.marks.frame_ran();
     }
 

@@ -665,10 +665,11 @@ impl Left {
 /// The trail's frames on the CPU: what each writes, from the packet's bodies, wind and clock alone.
 ///
 /// Each frame reads what the last frame that ran left (`ran`), and leaves its own aside (`made`), taken as the
-/// one that ran when the next frame is made, unless [`Self::frame_lost`] said it never ran: a frame prepared and
-/// dropped (a lost surface, `--draw-every`, a capture streaming textures) leaves no trace, and the next one
-/// carries on from the buffer as the last frame that ran left it. Allocation-free once the bodies' lists have
-/// grown to the frame's bodies, and the bent ground's rectangles to the most kept over `BEND_SECONDS`.
+/// one that ran once [`Self::frame_ran`] says so or the next frame is made, unless [`Self::frame_lost`] said it
+/// never ran: a frame prepared and dropped (a lost surface, `--draw-every`, a capture streaming textures) leaves
+/// no trace, and the next one carries on from the buffer as the last frame that ran left it. Allocation-free once
+/// the bodies' lists have grown to the frame's bodies, and the bent ground's rectangles to the most kept over
+/// `BEND_SECONDS`.
 ///
 /// **Where the buffer is bent (M6 W28e, `TrailFrames::area`).** Each frame also leaves the ground its buffer holds a bend
 /// on, which the field's listing boxes grow by the trail's push over (`TrailArea`): what the last frame that ran
@@ -735,9 +736,7 @@ impl TrailFrames {
         wind: &WindField,
         terrain: Option<&TerrainFrame>,
     ) -> TrailFrame {
-        if std::mem::take(&mut self.pending) {
-            std::mem::swap(&mut self.ran, &mut self.made);
-        }
+        self.frame_ran();
         let mut uniforms = TrailUniforms::default();
         let now = origin(eye, settings);
         let (last_time, last_origin) = (self.ran.time, self.ran.origin);
@@ -900,7 +899,15 @@ impl TrailFrames {
         TrailFrame { uniforms, brought_in, then: last_time.filter(|_| !first) }
     }
 
-    /// The last frame made never ran: the next carries on from the one before it.
+    /// The last frame made ran: the next carries on from it, though a later frame that makes none (a held one) is
+    /// lost.
+    pub fn frame_ran(&mut self) {
+        if std::mem::take(&mut self.pending) {
+            std::mem::swap(&mut self.ran, &mut self.made);
+        }
+    }
+
+    /// The last frame made never ran: the next carries on from the one before it. Nothing if it's known to have run.
     pub fn frame_lost(&mut self) {
         self.pending = false;
     }
@@ -1271,10 +1278,11 @@ impl GrassTrail {
         }
     }
 
-    /// The last frame prepared ran: deep snow's trenches keep what it pressed (M6 V8b), its refill's texture is the
-    /// trail, whatever a later frame that prepares none does, and where it moves a plant is the last frame that ran's
-    /// (M6 S1g, [`Self::stirred`]).
+    /// The last frame prepared ran: the next carries on from it, deep snow's trenches keep what it pressed (M6 V8b),
+    /// its refill's texture is the trail, whatever a later frame that prepares none does, and where it moves a plant is
+    /// the last frame that ran's (M6 S1g, [`Self::stirred`]).
     pub(crate) fn frame_ran(&mut self) {
+        self.frames.frame_ran();
         self.press.frame_ran();
         self.turned = false;
         if std::mem::take(&mut self.stirred_pending) {
@@ -1684,6 +1692,30 @@ mod tests {
         // A hitch past a quarter second reads everyone as standing.
         let hitched = frame(&mut frames, 1.4, body(5.0, 2.4, 0.0));
         assert_eq!(hitched.bodies[0].motion, [0.0, 0.0, STANDING_PUSH, 0.0]);
+    }
+
+    /// A held frame makes none, so its loss leaves the frame before it, known to have run, as what the next carries
+    /// on from.
+    #[test]
+    fn a_held_frame_lost_keeps_the_frame_before_it() {
+        let run = |held: u32| {
+            let mut frames = TrailFrames::default();
+            let frame = |frames: &mut TrailFrames, step: u32| {
+                let x = 0.5 * step as f32;
+                let (time, eye) = (f64::from(step) / 30.0, Vec3::new(x, 1.6, -3.0));
+                frames.frame(&DESKTOP, time, eye, &[body(x, 0.0, 0.0)], &WindField::CALM)
+            };
+            for step in 0..2 {
+                frame(&mut frames, step);
+                frames.frame_ran();
+            }
+            for _ in 0..held {
+                frames.frame_lost();
+            }
+            frame(&mut frames, 2)
+        };
+        assert_eq!(run(0).then, Some(1.0 / 30.0));
+        assert_eq!(run(2), run(0));
     }
 
     #[test]

@@ -4623,6 +4623,42 @@ fn typing_a_heading_does_not_feed_back_rounded_components() {
 }
 
 #[test]
+fn a_heading_being_typed_is_an_edit_and_goes_into_a_save() {
+    let dir = TestDir::new("water_heading_saved");
+    let shore = water_cook::Shore::new(&dir.0);
+    let turned = water_cook::MATERIAL.replace("(1.0, 0.0)", "(0.0, 1.0)");
+    let mut editor = water_cook::editor(&shore);
+    editor.run(Command::Open(shore.material.clone())).expect("material");
+    let mut harness = water_pane(editor);
+    let field = By::new().role(Role::SpinButton);
+    harness
+        .get_all(field.clone())
+        .find(|node| node.accesskit_node().numeric_value() == Some(0.0) && node.rect().center().x < 650.0)
+        .expect("heading")
+        .click();
+    harness.run_steps(3);
+    let type_keys = |harness: &mut Harness<'static, Editor>, keys: [&str; 2]| {
+        for key in keys {
+            harness.get_all(field.clone()).find(|node| node.is_focused()).expect("heading").type_text(key);
+            harness.run_steps(2);
+        }
+    };
+    type_keys(&mut harness, ["9", "0"]);
+    assert!(harness.state().is_dirty(), "what's typed counts as an edit");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run_steps(2);
+    assert_eq!(fs::read_to_string(&shore.material).expect("the file"), turned, "and goes into a save");
+    assert!(!harness.state().is_dirty());
+
+    type_keys(&mut harness, [".", "5"]);
+    assert_ne!(text_of(&harness), turned);
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), turned, "Escape takes back what was typed since");
+    assert!(!harness.state().is_dirty());
+}
+
+#[test]
 fn the_water_pane_can_start_from_a_dry_zone() {
     use sapphire_editor::commands::Picked;
     use sapphire_zone::{WaterShape, ZoneDocument};

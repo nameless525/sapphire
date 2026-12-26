@@ -4653,6 +4653,28 @@ mod panes {
         assert_same(&text_of(&editor), water_cook::MATERIAL, "one turn");
     }
 
+    /// The kittest's Escape is `Cancel`, after a turn set and saved.
+    #[test]
+    fn a_heading_being_typed_is_an_edit_and_goes_into_a_save() {
+        let dir = TestDir::new("water_heading_saved");
+        let shore = water_cook::Shore::new(&dir.0);
+        let turned = water_cook::MATERIAL.replace("(1.0, 0.0)", "(0.0, 1.0)");
+        let mut editor = water_cook::editor(&shore);
+        let turn = |x: f32, z: f32| {
+            format!(
+                r#"Begin("turn a wave"),
+                SetProperty(path:"waves.gerstner[0].direction[0]",value:"{x:?}"),
+                SetProperty(path:"waves.gerstner[0].direction[1]",value:"{z:?}")"#
+            )
+        };
+        run(&mut editor, &dir, &format!(r#"Open("content/w/pond.material.ron"), {}, Save"#, turn(0.0, 1.0)));
+        assert_same(&file(&shore.material), &turned, "saved");
+        assert!(!editor.is_dirty());
+        run(&mut editor, &dir, &format!("{}, Cancel", turn(0.6, 0.8)));
+        assert_same(&text_of(&editor), &turned, "taken back to the save");
+        assert!(!editor.is_dirty());
+    }
+
     #[test]
     fn the_water_pane_can_start_from_a_dry_zone() {
         let dir = TestDir::new("start_water");

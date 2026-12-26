@@ -45,6 +45,14 @@ const TURN_WAVE: &str = "turn a wave";
 const SHAPE_WAVE: &str = "shape a wave";
 const PLACE_PROBE: &str = "place a water probe";
 
+/// A wave's heading as entered: the degrees, the direction they wrote and the one from before.
+#[derive(Clone, Copy)]
+struct Turned {
+    degrees: f32,
+    wrote: [f32; 2],
+    like: [f32; 2],
+}
+
 /// egui parses the displayed text again on focus loss. Always show a round-tripping
 /// value, even when a drag snaps to coarser increments.
 fn water_number(value: &mut f32) -> egui::DragValue<'_> {
@@ -534,28 +542,21 @@ impl Editor {
                 for (index, (way, wavelength, amplitude, steepness)) in entries.iter().copied().enumerate() {
                     let entry = format!("{list}[{index}]");
                     ui.label(index.to_string());
-                    let mut degrees = heading(way);
-                    // Keep typed text in the widget until committed. Feeding each keystroke
-                    // through sin/cos and atan2 can change the angle and reset the edit buffer.
-                    let response = ui.add(
-                        water_number(&mut degrees)
-                            .speed(1.0)
-                            .range(0.0..=360.0)
-                            .max_decimals(1)
-                            .update_while_editing(false),
-                    );
-                    let original = response.id.with("wave before drag");
-                    if response.drag_started() {
-                        ui.data_mut(|data| data.insert_temp(original, way));
-                    }
+                    // The angle read back from the direction can differ from the one entered, and egui drops a
+                    // field's text when its number changes. So the one entered shows for as long as the direction
+                    // is what it wrote, and each turn keeps the length from before the first.
+                    let entered = egui::Id::unique(("wave heading", id, &entry));
+                    let (mut degrees, like) = ui
+                        .data(|data| data.get_temp::<Turned>(entered))
+                        .filter(|turned| turned.wrote == way)
+                        .map_or_else(|| (heading(way), way), |turned| (turned.degrees, turned.like));
+                    let response =
+                        ui.add(water_number(&mut degrees).speed(1.0).range(0.0..=360.0).max_decimals(1));
                     self.number_gesture(&response, TURN_WAVE, id);
                     if response.changed() {
-                        let like = if response.dragged() {
-                            ui.data(|data| data.get_temp(original)).unwrap_or(way)
-                        } else {
-                            way
-                        };
-                        let [x, z] = direction(degrees, like);
+                        let wrote = direction(degrees, like);
+                        ui.data_mut(|data| data.insert_temp(entered, Turned { degrees, wrote, like }));
+                        let [x, z] = wrote;
                         let gesture = !self.documents.any(id).is_some_and(|file| file.in_gesture());
                         if gesture {
                             asked.push(Command::Begin(TURN_WAVE.to_owned()));

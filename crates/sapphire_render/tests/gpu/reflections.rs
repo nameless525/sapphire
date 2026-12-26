@@ -972,7 +972,7 @@ fn a_tier_change_keeps_a_characters_reflection_of_the_sky() {
 fn a_character_between_two_probes_reads_the_one_the_picker_names() {
     // A red probe's box from x = -4 to 0 and a green one's from 0 to 4, both at z ≤ 0; each reaches 0.5 m
     // past its faces. A body centred at x = 0.25 stands in the green box and the red one's reach: the
-    // picker names the probe baked nearer, the green one (1.82 m against 2.30), whole.
+    // picker names the green one, whole, over the red one's fade.
     let (red, green) = (Vec3::new(0.5, 0.02, 0.02), Vec3::new(0.02, 0.5, 0.02));
     let probes = rooms(&[
         (Vec3::new(-2.0, 1.0, -2.0), Vec3::new(-4.0, 0.0, -4.0), Vec3::new(0.0, 4.0, 0.0), red),
@@ -982,8 +982,7 @@ fn a_character_between_two_probes_reads_the_one_the_picker_names() {
     let material = harness.material(&chrome(1.0));
     let character = harness.character(material, Vec3::new(0.25, 1.0, -1.5));
     harness.show(&probes);
-    for (x, expected, what) in [(0.25, green, "the green probe, nearer"), (-0.75, red, "the red probe's box")]
-    {
+    for (x, expected, what) in [(0.25, green, "the green probe's box"), (-0.75, red, "the red probe's box")] {
         let centre = Vec3::new(x, 1.0, -1.5);
         harness.move_character(character, centre);
         harness.update_material(material, &chrome(1.0));

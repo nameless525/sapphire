@@ -850,20 +850,9 @@ impl ScenarioSetUp for ScenarioDocument {
             }
         }
         drop(sources);
-        // A zone's spawner names a kind. Moves that only another kind plays aren't it: a zone on the shelf, whose
-        // kinds the roster doesn't bring, is refused by name rather than fought by that other kind.
-        let is_kind = |name: &str| roster.enemies.iter().any(|path| kind_of(path) == name);
-        let spawned: Vec<_> = sets
-            .iter()
-            .copied()
-            .filter(|&(name, set)| is_kind(name) || sim.move_library().mind(set).is_none())
-            .collect();
-        let zone_cast = ZoneCast { moves: &spawned, controller };
-        sim.set_zone_cast(zone_cast);
-
         let mut start = None;
         if let Some((document, cooked)) = &zone {
-            give_zone(sim, document, cooked, &colliders, encounters, zone_cast)?;
+            give_zone(sim, document, cooked, &colliders, encounters, ZoneCast { moves: &sets, controller })?;
             if let Some(navmesh) = &navmesh {
                 sim.set_navigation(navmesh)?;
             }
@@ -873,6 +862,16 @@ impl ScenarioSetUp for ScenarioDocument {
             };
         }
 
+        // A zone's spawner names a kind. Moves that only another kind plays aren't it: a zone on the shelf, whose
+        // kinds the roster doesn't bring, is refused by name rather than fought by that other kind. The scenario's
+        // own zone, whose kinds it does bring, is given every name above: they're in the tables its recordings hold.
+        let is_kind = |name: &str| roster.enemies.iter().any(|path| kind_of(path) == name);
+        let spawned: Vec<_> = sets
+            .iter()
+            .copied()
+            .filter(|&(name, set)| is_kind(name) || sim.move_library().mind(set).is_none())
+            .collect();
+        sim.set_zone_cast(ZoneCast { moves: &spawned, controller });
         for path in &self.shelf {
             let baked = baked_zone(path).map_err(|problem| invalid("shelf", problem))?;
             sim.add_zone(baked.load()?)?;
@@ -1627,6 +1626,18 @@ mod tests {
 
         document.enemies.push("content/combat/enemy/warrior.enemy.ron".to_owned());
         set_up(&document).expect("its yard has its warriors");
+    }
+
+    /// The names a scenario's own zone is given are in its tables, so what a shelf is refused by leaves them be:
+    /// the district lists the Lancer's moves for its Ember Lancers alone, and its recording still plays.
+    #[test]
+    fn a_zone_whose_moves_only_another_kind_plays_keeps_its_recordings_tables() {
+        let recorded = include_bytes!("../../../../tests/replays/district-encounter.sreplay");
+        let recorded = crate::replay::Replay::decode(recorded).expect("reads").tables_hash();
+        let document = district();
+        let mut sim = Simulation::new(document.config());
+        document.set_up(&mut sim, ZONES).expect("sets up");
+        assert_eq!(sim.tables_hash(), recorded);
     }
 
     /// The benchmark district's fight, as the replay runner holds it (M5 B5).

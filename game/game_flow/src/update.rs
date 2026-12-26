@@ -27,7 +27,8 @@
 //! **A release the game never stands on** is given up: a launch says it's starting before anything reads the content
 //! (`Installation::begin_launch`), and the first frame of a stood game that it stood ([`Patches::confirm_launch`]).
 //! After three starts of an update with no such frame, the boot that installed it among them, the game is back on the
-//! release before and waits for a later one.
+//! release before and waits for a later one. A start the player ends in order doesn't count
+//! ([`Patches::take_back_start`]).
 //!
 //! # Optional groups
 //!
@@ -104,6 +105,8 @@ pub struct Patches {
     shipped: ContentFs,
     /// None if the shipped content can't be read as a release: then nothing's patched or checked.
     installation: Option<Installation<ContentFs>>,
+    /// Whether this launch is counted against the release of [`Self::installation`], should it never have stood.
+    counted: bool,
     host: Host,
 }
 
@@ -123,7 +126,7 @@ impl Patches {
     #[must_use]
     pub fn open(host: &Host, setup: PatchSetup) -> Self {
         let shipped = host.content().clone();
-        let mut patches = Self { installation: None, shipped, setup, host: host.clone() };
+        let mut patches = Self { installation: None, counted: false, shipped, setup, host: host.clone() };
         let root = patches.setup.dir.join(INSTALLED);
         let mut installation = match Installation::open_for_build(
             patches.shipped.clone(),
@@ -155,8 +158,14 @@ impl Patches {
             }
         }
         // The install counted this start.
-        if !installed && let Err(error) = installation.begin_launch() {
-            tracing::warn!(target: LOG_TARGET, %error, "this launch isn't counted against the installed release");
+        patches.counted = installed;
+        if !installed {
+            match installation.begin_launch() {
+                Ok(()) => patches.counted = true,
+                Err(error) => {
+                    tracing::warn!(target: LOG_TARGET, %error, "this launch isn't counted against the installed release");
+                }
+            }
         }
         clear_group_staging(&patches.setup.dir);
         patches.installation = Some(installation);
@@ -254,6 +263,8 @@ impl Patches {
     pub fn reopen(&mut self, running: &Updated) -> Result<(), String> {
         self.host = self.host.with_content(running.content.clone());
         self.installation = None;
+        // The boot's install counted this launch against the release it brought.
+        self.counted = true;
         let root = self.setup.dir.join(INSTALLED);
         let installation = Installation::open_for_build(
             self.shipped.clone(),
@@ -279,6 +290,17 @@ impl Patches {
         if let Some(installation) = &self.installation {
             tracing::warn!(target: LOG_TARGET, version = installation.version(), "the next launch checks the installed packs");
             installation.suspect();
+        }
+    }
+
+    /// Says the launch ended in order, by the player or the OS, before its release could stand: its start isn't held
+    /// against the release (`Installation::take_back_start`). Said again, or of a release that stood, it does nothing.
+    pub fn take_back_start(&mut self) {
+        if std::mem::take(&mut self.counted)
+            && let Some(installation) = &self.installation
+            && let Err(error) = installation.take_back_start()
+        {
+            tracing::warn!(target: LOG_TARGET, %error, "this launch stays counted against the installed release");
         }
     }
 
@@ -1346,6 +1368,62 @@ mod tests {
             let mut update = patches.check().expect("the check starts");
             update.deadline = Duration::from_secs(60);
             until_done(&mut update, Stopwatch::start(), Duration::from_secs(60));
+        }
+    }
+
+    /// Launches the player ends before the title give no update up, the one that installed it among them, whether the
+    /// check brought it or an earlier launch staged it; those that crash still do.
+    #[test]
+    fn launches_ended_in_order_dont_give_an_update_up() {
+        let release = Manifest {
+            version: 1,
+            expires: u64::MAX,
+            min_app_build: 0,
+            cook: "desktop".to_owned(),
+            successor_keys: Vec::new(),
+            packs: Vec::new(),
+            files: Vec::new(),
+        };
+        let signed = signed_by_the_test_key(&release);
+        let url = serve(signed.clone());
+        for staged in [false, true] {
+            let dir = TestDir::new(&format!("ended-in-order-{staged}"));
+            let mut patches = shipped_patches(&dir, url.clone(), vec![sapphire_patch::TEST_KEY]);
+            let setup = patches.setup.clone();
+            let launch = || Patches::open(&Host::with_content_at(&dir.0.join("content")), setup.clone());
+            if staged {
+                make_patch_dir(&setup.dir).expect("makes the patch directory");
+                std::fs::create_dir_all(patches.staging()).expect("makes the staging");
+                std::fs::write(patches.staging().join(manifest::FILE_NAME), &signed)
+                    .expect("stages the release");
+                std::fs::write(setup.dir.join(STAGED), []).expect("marks it staged");
+                patches = launch();
+            } else {
+                let mut update = patches.check().expect("the check starts");
+                update.deadline = Duration::from_secs(60);
+                let stopwatch = Stopwatch::start();
+                let running = loop {
+                    match update.poll() {
+                        UpdateState::Done(installed) => break installed.expect("an installed release"),
+                        state => assert!(stopwatch.elapsed() < Duration::from_secs(60), "still {state:?}"),
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                };
+                patches.reopen(&running).expect("reopens");
+            }
+            assert_eq!(patches.version(), Some(1));
+            for start in 0..5 {
+                // Said twice, as a phone that ends the app and then quits it does.
+                patches.take_back_start();
+                patches.take_back_start();
+                patches = launch();
+                assert_eq!(patches.version(), Some(1), "start {start}, staged {staged}");
+            }
+            for _ in 0..2 {
+                patches = launch();
+                assert_eq!(patches.version(), Some(1), "staged {staged}");
+            }
+            assert_eq!(launch().version(), Some(0), "three that crashed, staged {staged}");
         }
     }
 

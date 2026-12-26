@@ -93,6 +93,10 @@ const RENDERER_SHARE: f32 = 0.15;
 const PACKS_SHARE: f32 = 0.65;
 const STAND_SHARE: f32 = 0.05;
 
+/// How long a boot may get nowhere before it's taken for stuck ([`Boot::is_stuck`]). The Simulator's whole cold boot
+/// takes 8 s, and none of its steps nearly that.
+const STUCK: Duration = Duration::from_secs(10);
+
 /// Frames a second where a tier has no cap: a window's usual vsync.
 const DEFAULT_RATE: u32 = 60;
 
@@ -339,6 +343,7 @@ pub struct Boot {
     started: Stopwatch,
     /// Since the last frame started, from the first.
     since_frame: Option<Stopwatch>,
+    headway: Headway,
     report: BootReport,
     /// The last frame's, while frames are traced ([`Self::trace_frames`]).
     trace: Option<Box<BootFrameTrace>>,
@@ -432,6 +437,7 @@ impl Boot {
             shown: 0.0,
             started,
             since_frame: None,
+            headway: Headway::default(),
             report,
             trace: None,
         })
@@ -498,6 +504,20 @@ impl Boot {
         lower.or(quality.settings().ceiling)
     }
 
+    /// Whether it has got nowhere for longer than any step should take, though its screen still draws: a player who
+    /// closes the game then gives up on a boot that hangs, rather than changing their mind.
+    #[must_use]
+    pub fn is_stuck(&self) -> bool {
+        self.headway.still >= STUCK
+    }
+
+    /// The release its update installed, from when it starts taking it on: what this launch started on, stood or not.
+    /// [`BootReport::updated`] has it once the boot stands on it.
+    #[must_use]
+    pub fn taken_on(&self) -> Option<&Updated> {
+        self.remaking.as_ref().map(|remaking| &remaking.release).or(self.report.updated.as_ref())
+    }
+
     /// Keeps where each frame's time went from the next frame on, or stops ([`BootFrameTrace`], M5 X3).
     pub fn trace_frames(&mut self, on: bool) {
         self.trace = on.then(Box::default);
@@ -528,6 +548,10 @@ impl Boot {
         if let Some(interval) = self.since_frame.replace(stopwatch).map(|since| since.elapsed()) {
             self.report.longest_interval = self.report.longest_interval.max(interval);
             self.report.intervals_over += u32::from(interval > self.report.interval_limit);
+            // An update's check, download and install take as long as the network and the disk do.
+            let fetching = matches!(self.step, Step::Update(_)) && self.remaking.is_none();
+            let made = self.remaking.as_ref().map_or("", |remaking| remaking.made.name());
+            self.headway.frame(interval, fetching, (self.step.name(), made, self.progress()));
         }
         // Nothing more goes to a lost device (M4 H4): what's made or written on it fails, and a staging write
         // panics. The app boots again on a new one.
@@ -1055,6 +1079,23 @@ impl Boot {
     }
 }
 
+/// How long a boot's frames have found it where it was ([`Boot::is_stuck`]).
+#[derive(Debug, Default)]
+struct Headway {
+    /// The step, the remake's part and how far they've got.
+    at: (&'static str, &'static str, f32),
+    /// Time in frames, so the time away in the background is none of it.
+    still: Duration,
+}
+
+impl Headway {
+    /// A frame `interval` after the last finds the boot `at`, `waiting` for something that isn't its own.
+    fn frame(&mut self, interval: Duration, waiting: bool, at: (&'static str, &'static str, f32)) {
+        self.still = if waiting || at != self.at { Duration::ZERO } else { self.still + interval };
+        self.at = at;
+    }
+}
+
 /// A release an update installed, made again under the boot screen a part a frame ([`Boot::remake_part`]).
 struct Remaking {
     /// The device, with the release's content.
@@ -1178,6 +1219,28 @@ mod tests {
         if let Some(off) = lap.off_core() {
             assert!(off >= ms(15), "a sleep is off the core: {lap:?}");
         }
+    }
+
+    /// A boot is stuck once its frames have found it in one place for 10 s: not while it moves on, however slowly, nor
+    /// while it waits for an update.
+    #[test]
+    fn a_boot_that_gets_nowhere_is_stuck() {
+        let second = Duration::from_secs(1);
+        let mut headway = Headway::default();
+        for frame in 0..60 {
+            headway.frame(second, false, ("packs", "", (frame / 9) as f32 / 7.0));
+            assert!(headway.still < STUCK, "it moves on every 9 s: {headway:?}");
+        }
+        for _ in 0..60 {
+            headway.frame(second, true, ("update", "", 0.3));
+            assert_eq!(headway.still, Duration::ZERO, "a slow host's");
+        }
+        for frame in 0..=10 {
+            headway.frame(second, false, ("update", "run", 0.3));
+            assert_eq!(headway.still >= STUCK, frame == 10, "{headway:?}");
+        }
+        headway.frame(second, false, ("renderer", "", 0.3));
+        assert!(headway.still < STUCK);
     }
 
     /// A remake whose parts are ready ends on one frame; one that waits on the warm-up pool, or whose part took the

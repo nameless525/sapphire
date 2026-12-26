@@ -1794,6 +1794,34 @@ fn a_fault_at_every_step_of_going_back_keeps_the_release_that_stood() {
     println!("went back in {} steps, each failed and died at", steps.count);
 }
 
+/// A start that ends in order takes itself back, however many there are, the one that installed the release too. One
+/// that doesn't still counts, and so does one whose taking back a kill or a full disk stops.
+#[test]
+fn a_start_that_ends_in_order_isnt_held_against_the_release() {
+    let dir = TestDir::new("ended_in_order");
+    let (app, _, second, third) = on_trial(&dir);
+    app.open().take_back_start().expect("the start that installed it");
+    for _ in 0..7 {
+        let ended = launch(&app);
+        assert_starts_on(&ended, &app.shipped, &third, 3);
+        ended.take_back_start().expect("takes it back");
+    }
+    // Three that don't: a write that fails, a kill in the write, and a crash.
+    for fault in [Some(Fault::Fail), Some(Fault::Die), None] {
+        let ended = launch(&app);
+        assert_starts_on(&ended, &app.shipped, &third, 3);
+        let Some(fault) = fault else { continue };
+        let mut steps = Faulty::new(1, fault, &app.root);
+        let result = panic::catch_unwind(AssertUnwindSafe(|| ended.take_back_start_with(&mut steps)));
+        assert!(!matches!(result, Ok(Ok(()))));
+    }
+    let back = launch(&app);
+    assert_starts_on(&back, &app.shipped, &second, 2);
+    let before = listing(&app.root);
+    back.take_back_start().expect("nothing to take back");
+    assert_eq!(listing(&app.root), before);
+}
+
 /// A later release that comes in while one is on trial has the last that stood behind it, not that one.
 #[test]
 fn a_release_installed_over_one_on_trial_falls_back_past_it() {

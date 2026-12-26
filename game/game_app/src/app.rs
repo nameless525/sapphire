@@ -18,7 +18,8 @@
 //! **Patches (M4 P4)** are the first boot's to fetch and install (`game_flow::update`): it checks the build's
 //! host before anything else, and stands the game on what it installs. Every later boot, after a lost device,
 //! stands on the release that's current then. The launch is confirmed, and earlier releases' files cleared,
-//! once the stood game has presented a frame.
+//! once the stood game has presented a frame. One the player or the OS ends in order before that isn't held against its
+//! release ([`GameApp::take_back_start`]).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -28,7 +29,7 @@ use game_combat::cues::PadRumble;
 use game_flow::boot::{Boot, BootUpdate};
 use game_flow::kept::{Kept, PLAYER_SETTINGS};
 use game_flow::show::{GameShow, Reload};
-use game_flow::update::Patches;
+use game_flow::update::{Patches, Updated};
 use game_ui::menus::PlayerSettings;
 use sapphire_platform::raw_window_handle::HandleError;
 use sapphire_platform::{
@@ -215,9 +216,15 @@ impl App for GameApp {
             show.handle_event(event);
         }
         match event {
-            Event::Quit { .. } => return AppControl::Exit,
+            Event::Quit { .. } => {
+                self.take_back_start();
+                return AppControl::Exit;
+            }
             Event::Window { event, .. } => match *event {
-                WindowEvent::CloseRequested => return AppControl::Exit,
+                WindowEvent::CloseRequested => {
+                    self.take_back_start();
+                    return AppControl::Exit;
+                }
                 WindowEvent::PixelSizeChanged { width, height } => self.resize(width, height),
                 // SDL reports no 0×0 size on minimize; park the surface so nothing is acquired.
                 WindowEvent::Minimized => self.resize(0, 0),
@@ -255,6 +262,7 @@ impl App for GameApp {
         if let Some(OnDevice { game: Game::Stood(stage), .. }) = &mut self.on_device
             && stage.show.read_input(&self.window, self.desktop, platform.now())
         {
+            self.take_back_start();
             return AppControl::Exit;
         }
         if let Some(chosen) = self.show_mut().and_then(GameShow::take_changed_settings) {
@@ -301,7 +309,7 @@ impl App for GameApp {
                         for event in platform.connected_gamepads() {
                             stage.show.handle_event(&event);
                         }
-                        follow_release(self.patches.as_mut(), boot);
+                        follow_release(self.patches.as_mut(), boot.report().updated.as_ref());
                         *game = Game::Stood(stage);
                     }
                     Ok(None) => {}
@@ -625,6 +633,7 @@ impl GameApp {
                     }
                 }
                 Duty::SavePipelineCache => self.save_pipeline_cache(),
+                Duty::TakeBackStart => self.take_back_start(),
                 // `iterate` doesn't run while suspended on Android (or after a real iOS background), so the
                 // next frame would otherwise see the whole pause as one frame.
                 Duty::RestartClock => {
@@ -645,6 +654,25 @@ impl GameApp {
                     }
                 }
             }
+        }
+    }
+
+    /// The launch ends in order: a start whose game hasn't shown a frame yet isn't held against its release
+    /// (`Patches::take_back_start`), or a player who quits three boots would lose a good update. One that already
+    /// failed still counts, and so does one that hangs with its window alive: a lost device, a boot that's stuck.
+    fn take_back_start(&mut self) {
+        let Some(on_device) = &self.on_device else { return };
+        if self.losses.in_a_row > 0 || on_device.gpu().is_lost() {
+            return;
+        }
+        if let Game::Booting(boot) = &on_device.game {
+            if boot.is_stuck() {
+                return;
+            }
+            follow_release(self.patches.as_mut(), boot.taken_on());
+        }
+        if let Some(patches) = &mut self.patches {
+            patches.take_back_start();
         }
     }
 
@@ -680,7 +708,7 @@ impl GameApp {
                     // Lost building its renderer, the next boot builds the tier below (M4 H9).
                     self.ceiling = boot.ceiling_after_loss();
                     // The release it installed is on disk, and no later boot looks for an update.
-                    follow_release(self.patches.as_mut(), boot);
+                    follow_release(self.patches.as_mut(), boot.report().updated.as_ref());
                     tracing::warn!(
                         target: LOG_TARGET,
                         step = boot.step().name(),
@@ -823,6 +851,8 @@ enum Duty {
     DropSurface,
     /// What the driver built this run, for the next boot.
     SavePipelineCache,
+    /// The app ends in order ([`GameApp::take_back_start`]).
+    TakeBackStart,
     /// The time away counts as no frame's.
     RestartClock,
     Draw,
@@ -861,7 +891,7 @@ fn duties(event: LifecycleEvent) -> &'static [Duty] {
         ],
         LifecycleEvent::DidEnterForeground => &[RestartClock, Draw, ResumeAudio, RebuildSurface],
         // The app may never quit: what a quit writes, written now.
-        LifecycleEvent::Terminating => &[PauseAndKeep, FlushSettings, SavePipelineCache],
+        LifecycleEvent::Terminating => &[PauseAndKeep, FlushSettings, TakeBackStart, SavePipelineCache],
         LifecycleEvent::LowMemory => &[TrimMemory],
         LifecycleEvent::DidEnterBackground | LifecycleEvent::WillEnterForeground => &[],
     }
@@ -913,8 +943,8 @@ struct Failed {
 /// lost before it stood the game. It confirms nothing: a stood game's first frame does. One lost while it still
 /// made its show again on the release isn't followed, and the session stays on the release before: nothing says
 /// yet that the new one's content loads, and a boot whose content doesn't ends the game.
-fn follow_release(patches: Option<&mut Patches>, boot: &Boot) {
-    if let Some(running) = &boot.report().updated
+fn follow_release(patches: Option<&mut Patches>, updated: Option<&Updated>) {
+    if let Some(running) = updated
         && let Some(patches) = patches
         && let Err(error) = patches.reopen(running)
     {
@@ -1154,7 +1184,9 @@ mod tests {
         // Where the OS may end the app without a quit, what a quit writes is written.
         let end = duties(LifecycleEvent::Terminating);
         assert!(at(end, Duty::PauseAndKeep) < at(end, Duty::FlushSettings));
-        assert!(end.contains(&Duty::SavePipelineCache));
+        assert!(end.contains(&Duty::SavePipelineCache) && end.contains(&Duty::TakeBackStart));
+        // Away in the background, the game may be killed for a boot that hangs: that start still counts.
+        assert!(!down.contains(&Duty::TakeBackStart));
     }
 
     /// Coming back: the time away is no frame's, the audio and the surface return, and the run stays at the

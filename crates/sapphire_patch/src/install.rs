@@ -862,6 +862,25 @@ impl<S: Shipped> Installation<S> {
         Ok(())
     }
 
+    /// Takes back the start this launch counted ([`Self::begin_launch`], or its install of the release): it ended in
+    /// order before the release could stand, which says nothing against it. Only for a launch that counted one, once.
+    /// A kill before it's written leaves the start counted. Nothing to do for a release that stood.
+    pub fn take_back_start(&self) -> Result<(), InstallError> {
+        self.take_back_start_with(&mut OsSteps)
+    }
+
+    /// [`Self::take_back_start`], through `steps`.
+    pub fn take_back_start_with(&self, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
+        let Some(path) = self.trial_path().filter(|path| path.exists()) else { return Ok(()) };
+        let _lock = self.lock()?;
+        let trial = Trial::read(&path).map_err(io_error(&path))?;
+        let Some(trial) = trial.filter(|trial| trial.app_build == self.app_build && trial.starts > 0) else {
+            return Ok(());
+        };
+        let trial = Trial { starts: trial.starts - 1, ..trial };
+        durable_replace_with(&path, &trial.encode(), steps).map_err(io_error(&path))
+    }
+
     /// Stands on the last patch that stood, if the installed one is damaged and hadn't stood yet. The shipped release,
     /// which a damaged patch leaves otherwise, would clear that patch at its first good frame.
     fn go_back(&mut self, steps: &mut impl InstallSteps) -> Result<(), InstallError> {

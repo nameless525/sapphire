@@ -2822,7 +2822,7 @@ fn relative(listener: &Listener, position: Vec3) -> (f32, f32) {
 }
 
 /// The silence floor represents zero amplitude. No boost can bring it back.
-fn add_db(a: f32, b: f32) -> f32 {
+pub(crate) fn add_db(a: f32, b: f32) -> f32 {
     if a > SILENCE_DB && b > SILENCE_DB { (a + b).max(SILENCE_DB) } else { SILENCE_DB }
 }
 

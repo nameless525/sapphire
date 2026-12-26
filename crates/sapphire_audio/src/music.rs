@@ -48,6 +48,7 @@ use crate::LOG_TARGET;
 use crate::backend::{AudioBackend, STOP_FADE, StartError, StemStart};
 use crate::events::FrameParameters;
 use crate::stream::STREAM_WAKE;
+use crate::system::add_db;
 use crate::voice::fnv1a;
 
 /// How far ahead of a bar line a change must be asked to land on it. The clock a frame reads is up to
@@ -177,9 +178,13 @@ impl LoadedScore {
         levels
     }
 
-    /// The gain of stem `stem` under `mask` at `level`.
+    /// The gain of stem `stem` under `mask` at `level`: silence at the floor, however loud the score.
     fn gain_of(&self, mask: u8, stem: usize, level: f32) -> f32 {
-        if mask & (1 << stem) != 0 { (self.score.volume_db + level).min(MAX_VOLUME_DB) } else { SILENCE_DB }
+        if mask & (1 << stem) != 0 {
+            add_db(self.score.volume_db, level).min(MAX_VOLUME_DB)
+        } else {
+            SILENCE_DB
+        }
     }
 
     /// `segment`'s stems as they start under `mask` at `levels`: on the stack, past the segment's own count never
@@ -1926,6 +1931,24 @@ mod tests {
         assert_eq!(calls[..2], [MockCall::ReadySegment, MockCall::EnterSegment { beat: 2, fade: A_SECOND }]);
         let gains: Vec<f32> = system.backend().stems().iter().map(|stem| stem.gain_db).collect();
         assert_eq!(gains, [VOLUME_DB - 3.0, DRIVE_QUIET_DB]);
+    }
+
+    /// A stem its intensity takes to the silence floor is silent, in a score turned up too.
+    #[test]
+    fn a_stem_at_the_floor_is_silent_however_loud_its_score() {
+        let mut system = playing();
+        let mut loud = Score { volume_db: 6.0, ..score() };
+        loud.segments[1].stems[1].intensity =
+            vec![CurvePoint { at: 0.0, value: SILENCE_DB }, CurvePoint { at: 1.0, value: 0.0 }];
+        assert_eq!(system.add_score(SCORE, loud), ScoreAdded::InPlace);
+        system.backend_mut().take_calls();
+        system.backend_mut().set_music_beats(Some(1.0));
+        ask_at(&mut system, "furious", None);
+        let gains: Vec<f32> = system.backend().stems().iter().map(|stem| stem.gain_db).collect();
+        assert_eq!(gains, [6.0, SILENCE_DB]);
+        let drive = |gain_db: f32| MockCall::FadeStem { stem: 1, gain_db, beat: 0, fade: INTENSITY_TWEEN };
+        assert_eq!(ask_at(&mut system, "furious", Some(1.0)), [drive(6.0)]);
+        assert_eq!(ask_at(&mut system, "furious", Some(0.0)), [drive(SILENCE_DB)]);
     }
 
     /// M6 U9: the boss's drive follows the frame's intensity as it moves, over a voice's tween while no fade is under

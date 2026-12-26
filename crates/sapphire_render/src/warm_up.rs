@@ -579,7 +579,51 @@ mod gpu_tests;
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
     use super::*;
+
+    /// No warm-up outlives its renderer: a drop tells the task to stop, and returns once it has.
+    #[test]
+    fn a_drop_cancels_the_warm_up_and_waits_for_its_task() {
+        let mut warm_ups = WarmUps::default();
+        let ui = PipelineInventory { ui: true, ..PipelineInventory::default() };
+        let (request, _) = warm_ups.request(&ui);
+        let (cancel, stopped) = (Cancel::default(), Arc::new(AtomicBool::new(false)));
+        let (sender, finished) = mpsc::channel();
+        let task = std::thread::spawn({
+            let (cancel, stopped) = (cancel.clone(), stopped.clone());
+            move || {
+                // Up to 5 s or so, so a drop that cancels nothing fails instead of hanging.
+                for _ in 0..500 {
+                    if cancel.is_set() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                // The build it was in the middle of.
+                std::thread::sleep(Duration::from_millis(50));
+                stopped.store(true, Ordering::SeqCst);
+                let _ = sender.send(None);
+            }
+        });
+        warm_ups.running = Some(Running {
+            request,
+            inventory: ui,
+            sources: 0,
+            mesh: MeshFingerprint::default(),
+            steps: 1,
+            done: Arc::new(AtomicU32::new(0)),
+            cancel: cancel.clone(),
+            finished,
+        });
+        drop(warm_ups);
+        let stopped_first = stopped.load(Ordering::SeqCst);
+        assert!(cancel.is_set(), "the drop cancels it");
+        assert!(stopped_first, "the drop waits for its task");
+        task.join().expect("the task");
+    }
 
     #[test]
     fn requests_made_while_one_builds_wait_together_and_are_answered_in_order() {

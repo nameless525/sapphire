@@ -273,6 +273,22 @@ class OutlineTest(AddonTest):
             )
             np.testing.assert_allclose(normals[0], normals[4], atol=1e-6)
 
+    def test_the_weld_reaches_the_cooks_distance_at_any_scale(self):
+        # Two walls that meet at a corner whose copies lie 50 µm apart in the scene, then 5 mm.
+        for scale, gap, welds in ((0.01, 5e-3, True), (100.0, 5e-5, False)):
+            mesh = bpy.data.meshes.new("Walls")
+            walls = [(1, 0, 0), (1, 0, 1), (0, 0, 1), (0, 0, 0)]
+            walls += [(1 + gap, 0, 0), (1 + gap, 1, 0), (1 + gap, 1, 1), (1 + gap, 0, 1)]
+            mesh.from_pydata(walls, [], [range(4), range(4, 8)])
+            obj = bpy.data.objects.new("Walls", mesh)
+            bpy.context.collection.objects.link(obj)
+            obj.scale = (scale,) * 3
+            bpy.context.view_layer.update()
+            mesh_data.set_outline_normals(obj)
+            normals = mesh.attributes[mesh_data.OUTLINE_NORMAL].data
+            apart = (normals[0].vector - normals[4].vector).length
+            self.assertEqual(apart < 1e-6, welds, (scale, apart))
+
     def test_a_double_sided_sheet_keeps_each_sides_normal(self):
         front = [(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)]
         normals = self.quads(front, front[::-1])

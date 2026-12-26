@@ -38,8 +38,8 @@ DATA_COLOR = "sapphire_data"
 MATERIAL_IDS = 8
 # The channels of the data color.
 CHANNELS = {"AO": 0, "WIDTH": 1, "Z_OFFSET": 2}
-# Positions this close weld when the mesh's own outline normals are made: the cook's weld tolerance
-# (a mesh sidecar's `outline: (weld_tolerance: 0.0001)`).
+# Positions this close, in meters, weld when the mesh's own outline normals are made: the cook's weld tolerance
+# (a mesh sidecar's `outline: (weld_tolerance: 0.0001)`), which it holds to the mesh as its object scales it.
 WELD = 1e-4
 # As the cook's bake has them (`bake.rs`): a triangle whose cross product is under this share of its longest
 # edge squared is a sliver, and faces whose normals sum to under this share of their angles cancel out.
@@ -137,7 +137,7 @@ def set_data_channel(mesh, channel, value, vertices=None):
 
 
 def _weld_groups(positions):
-    """Each position's weld group: that of the first position within `WELD` of it, as the cook welds. Found by
+    """Each position's weld group: that of the first position within `WELD` meters of it, as the cook welds. Found by
     the cells around it, since rounded positions would part neighbors on two sides of a cell's edge."""
     cells = {}
     firsts = []
@@ -169,12 +169,13 @@ def _shading_normals(mesh):
     return np.round(normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-30), 6)
 
 
-def welded_normals(mesh):
+def welded_normals(mesh, to_world=None):
     """Each vertex's normal averaged over every face around its position, weighted by the face's angle
     there: the vertices at one position (a hard edge's or a UV seam's split, or separate parts that touch)
     all get the same unit normal. Slivers don't count. Where the faces around a position cancel out (a
     double-sided sheet) or are all slivers (a thin strip), each vertex keeps its shading normal, custom normals
-    included, as in the cook's bake; the mean of its corners' where an edge splits it."""
+    included, as in the cook's bake; the mean of its corners' where an edge splits it. `to_world` is the
+    object's matrix, whose scale the weld's distance is measured at; without it the mesh is in meters."""
     mesh.calc_loop_triangles()
     count = len(mesh.vertices)
     positions = np.empty(count * 3, dtype=np.float64)
@@ -205,7 +206,8 @@ def welded_normals(mesh):
         angle = np.where(usable, angle, 0.0)
         np.add.at(sums, triangles[:, corner], face_normals * angle[:, None])
         np.add.at(weights, triangles[:, corner], angle)
-    group = _weld_groups(positions)
+    linear = np.identity(3) if to_world is None else np.array(to_world.to_3x3())
+    group = _weld_groups(positions @ linear.T)
     welded = np.zeros((group.max() + 1 if count else 0, 3))
     np.add.at(welded, group, sums)
     welded_weights = np.zeros(len(welded))
@@ -245,7 +247,8 @@ def transferred_normals(obj, source, depsgraph):
         source_positions = [to_world @ vertex.co for vertex in source_mesh.vertices]
         # Smooth normals made here rather than Blender's, which it sums on several threads, so their last
         # bits vary between runs.
-        source_normals = [(normal_to_world @ Vector(normal)).normalized() for normal in welded_normals(source_mesh)]
+        welded = welded_normals(source_mesh, to_world)
+        source_normals = [(normal_to_world @ Vector(normal)).normalized() for normal in welded]
         local = obj.matrix_world
         # A world normal back into `obj`'s space: by the transpose of its linear part.
         normal_to_local = local.to_3x3().transposed()
@@ -283,7 +286,7 @@ def set_outline_normals(obj, source=None, depsgraph=None):
     the mesh's own welded normals (what the cook would bake, made visible and editable)."""
     mesh = obj.data
     if source is None:
-        normals = welded_normals(mesh)
+        normals = welded_normals(mesh, obj.matrix_world)
     else:
         normals = transferred_normals(obj, source, depsgraph or bpy.context.evaluated_depsgraph_get())
     layer = _attribute(mesh, OUTLINE_NORMAL, "FLOAT_VECTOR", "POINT")

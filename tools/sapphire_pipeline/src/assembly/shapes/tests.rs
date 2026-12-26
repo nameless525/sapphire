@@ -258,6 +258,24 @@ fn walls_let_their_gates_and_windows_through() {
 }
 
 #[test]
+fn walls_take_windows_at_different_heights() {
+    let text = "Wall((
+        size: (6.0, 3.2, 0.34),
+        openings: [
+            (kind: Window, at: (-2.0, 2.1), size: (1.2, 0.8)),
+            (kind: Window, at: (0.1, 2.2), size: (0.6, 0.6)),
+            (kind: Window, at: (1.7, 0.6), size: (0.6, 0.8)),
+        ],
+    ))";
+    let (triangles, _) = build(&read(text));
+    for (x, y) in [(0.1, 2.5), (-2.0, 2.5), (1.7, 1.0)] {
+        assert_eq!(first(&triangles, Vec3::new(x, y, 5.0), -Vec3::Z), None, "through ({x}, {y})");
+    }
+    let (_, part) = first(&triangles, Vec3::new(0.9, 1.6, 5.0), -Vec3::Z).expect("the wall between them");
+    assert_eq!(part, "plaster");
+}
+
+#[test]
 fn columns_and_lanterns_build_in_their_parts() {
     let (triangles, parts) =
         build(&read("Column((height: 5.15, radius: 0.2, base: (0.36, 0.5), cap: (0.5, 0.25)))"));

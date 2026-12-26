@@ -1138,6 +1138,10 @@ jobs:
           tests --package sapphire_sandbox --features dev --test live_tuning --test terrain_link --test capture_sequence
           tests --package sapphire_editor --test preview --test sandbox_push --test play_in_game --test viewport_stage
           cargo build --package sapphire_sandbox --package sapphire_livelink_cli --features sapphire_sandbox/dev --locked
+      # The plain test of what those tests edit: the lanes run only ignored tests, and the Test job builds the
+      # file without `dev`, which leaves it empty. Built above, so seconds.
+      - name: The live tuning tests' fixtures
+        run: cargo test --locked --package sapphire_sandbox --features dev --test live_tuning
       # The desktop cook (`target/content/desktop`) and the `ci` district beside it, as the golden producers
       # cook them.
       - name: Cook the desktop content and the district

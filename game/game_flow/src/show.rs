@@ -652,6 +652,8 @@ impl GameShow {
         match game.command(command) {
             Some(FlowAction::SkipTimeline) => {
                 self.shown.fight.skip_timeline();
+                // What's pressed since the cutscene's last step would be the fight's first.
+                self.controls.forget_presses();
             }
             Some(FlowAction::Exit) => self.left = true,
             _ => {}
@@ -2969,6 +2971,21 @@ mod tests {
         frame(&mut show, &mut clock);
         assert_ne!(show.controls.look(), Vec2::ZERO);
         assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::LIGHT);
+    }
+
+    /// A press made in a cutscene is at nothing, also in one that's skipped before another step comes to forget it.
+    #[test]
+    fn a_press_just_before_a_skip_never_reaches_the_fight() {
+        let (mut show, mut clock) = at_the_gates_cutscene(Vec::new());
+        // Two frames with no step.
+        press(&mut show, &mut clock, Scancode::J);
+        show.commands.push(MenuCommand::Skip);
+        frame(&mut show, &mut clock);
+        assert!(!show.holds_step());
+        assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::NONE);
+
+        press(&mut show, &mut clock, Scancode::J);
+        assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::LIGHT, "one after it does");
     }
 
     /// A conversation lets the pointer go for its rows, which a click chooses as a finger's tap does. None of it

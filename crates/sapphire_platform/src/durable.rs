@@ -23,7 +23,7 @@ use std::path::Path;
 ///
 /// | OS | Flushes | Stops at |
 /// |---|---|---|
-/// | macOS, iOS | `F_FULLFSYNC` on the temp and on the directory (`File::sync_all`), then APFS's atomic rename | A drive that lies about its cache, and a volume without `F_FULLFSYNC` (NFS, some SMB and FUSE mounts), which gets a plain `fsync`: what its server or its drive still caches may be lost |
+/// | macOS, iOS | `F_FULLFSYNC` on the temp and on the directory (`File::sync_all`), then APFS's atomic rename | A drive that lies about its cache, and a volume without `F_FULLFSYNC` (WebDAV, and maybe other network mounts), which gets a plain `fsync`: what its server or its drive still caches may be lost |
 /// | Linux, Android | `fsync` on the temp and the directory | The same, and a filesystem that refuses a directory's `fsync`, which is taken as done: the rename may then be lost, though never torn |
 /// | Windows | `FlushFileBuffers` on the temp, then `MoveFileExW` with `MOVEFILE_WRITE_THROUGH`, since a directory has no handle to flush | The same, and Microsoft documents write-through's flush but not the replace's atomicity across a power cut; NTFS's journal is what provides it |
 ///

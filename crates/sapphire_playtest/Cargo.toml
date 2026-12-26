@@ -26,6 +26,10 @@ tracing.workspace = true
 # A run journal's records' digests, as a replay file's.
 xxhash-rust.workspace = true
 
+# `fsync`, which std lacks there: a network volume can refuse its full flush.
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 # The game's scenarios, those whose kinds of enemy bind a script among them, for the reports' tests.
 sapphire_script.workspace = true

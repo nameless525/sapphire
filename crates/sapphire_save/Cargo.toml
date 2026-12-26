@@ -15,6 +15,10 @@ thiserror.workspace = true
 tracing.workspace = true
 xxhash-rust.workspace = true
 
+# `fsync`, which std lacks there: a network volume can refuse its full flush.
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 # The tests derive `TypePath`, whose derive finds the crate by this name.
 bevy_reflect.workspace = true

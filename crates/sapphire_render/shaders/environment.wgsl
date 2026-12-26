@@ -682,8 +682,7 @@ fn surface_exposure(position: vec3<f32>, facing: vec3<f32>) -> f32 {
 // A pixel `footprint` meters wide keeps a track's share of itself, so far walls neither shimmer nor stripe.
 fn wall_streak(position: vec3<f32>, facing: vec3<f32>, footprint: f32, time: f32) -> f32 {
     let wall = 1.0 - smoothstep(STREAK_FACING.x, STREAK_FACING.y, abs(facing.y));
-    let along = safe_normalize2(vec2<f32>(-facing.z, facing.x));
-    let u = dot(position.xz, along) / STREAK_SPACING;
+    let u = dot(position.xz, wall_way(facing.xz)) / STREAK_SPACING;
     let column = floor(u);
     let salt = vec2<i32>(i32(column), 0x5f3);
     let kept = puddle_hash(salt);
@@ -699,6 +698,19 @@ fn wall_streak(position: vec3<f32>, facing: vec3<f32>, footprint: f32, time: f32
     let drip = fract(position.y / STREAK_DRIPS + time * rate + 13.0 * puddle_hash(salt + vec2<i32>(0, 4)));
     let running = STREAK_TRACK + (1.0 - STREAK_TRACK) * (1.0 - drip) * (1.0 - drip) * (1.0 - drip);
     return select(0.0, wall * track * running, kept < 0.5);
+}
+
+// The way along a wall whose normal lies along `across` over the ground, to the nearest eighth of a turn: a wall that
+// curves keeps one way over each eighth, and one standing between two has its columns up to 9% wider. A curved wall's
+// own way turns with it, which would sweep the columns past by its distance from the world's origin: hundreds a metre
+// round a pillar far out, and none at all at the origin.
+fn wall_way(across: vec2<f32>) -> vec2<f32> {
+    let way = vec2<f32>(-across.y, across.x);
+    let size = abs(way);
+    // Past this tangent the way is a diagonal: just short of a sixteenth of a turn's (0.414), which walls are often
+    // built at, where a normal's rounding would mix two ways' columns over one flat wall.
+    let kept = step(vec2<f32>(0.4 * max(size.x, size.y)), size);
+    return safe_normalize2(sign(way) * kept);
 }
 
 // A surface's porosity where its material leaves it out: rough dielectrics are porous (paving,

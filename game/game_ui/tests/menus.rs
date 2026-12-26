@@ -1169,6 +1169,26 @@ fn the_documents_and_the_code_agree() {
     }
 }
 
+/// Focus landing on a menu's node plays its kick, the document's `focus-<node>`: a node without one is lit with
+/// no motion where every other has it. The HUD's buttons are pressed, never walked to, so they have none.
+#[test]
+fn every_node_a_menu_walks_to_has_its_kick() {
+    let ui = content().join("ui");
+    for screen in menus().screens.iter().filter(|screen| !matches!(screen.model, ScreenModel::Hud)) {
+        let document = document_in(&screen.name, std::slice::from_ref(&ui));
+        for node in document.nodes.iter().filter(|node| node.focus.is_some()) {
+            let kick = format!("focus-{}", node.name);
+            let timeline = document.timelines.iter().find(|timeline| timeline.name == kick);
+            let timeline = timeline.unwrap_or_else(|| panic!("{} has no `{kick}`", screen.name));
+            assert!(
+                timeline.tracks.iter().all(|track| track.node == node.name),
+                "{}'s `{kick}` moves its own node",
+                screen.name
+            );
+        }
+    }
+}
+
 /// M3's pillar 1 for screens, as exit test 2 has it for a boss: a screen added with documents alone (its
 /// `.ui.ron` and a row in the menus document, here a fixture's) opens from the pause, shows the menus' own
 /// values, takes its rows' actions and goes back, all by the game's own menus; and no Rust names a screen

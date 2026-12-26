@@ -629,6 +629,10 @@
                 tracks: [(node: "voice-language", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
             ),
             (
+                name: "focus-voice-pack",
+                tracks: [(node: "voice-pack", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
+            ),
+            (
                 name: "focus-display",
                 tracks: [(node: "display", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
             ),

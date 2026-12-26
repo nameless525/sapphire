@@ -6976,9 +6976,10 @@ pub(crate) mod tests {
         write_pack(pack_assets(x, extra, graph, clip, recovery)).expect("a pack")
     }
 
-    /// The test character's assets, its mesh and its graph, for a zone's crowd of it.
-    pub(crate) fn crowd() -> (Vec<PackAsset>, AssetId, AssetId) {
-        (pack_assets(0.0, 0, swing_graph(5), SWING, 0), MESH, GRAPH)
+    /// The test character's assets, with `extra` joints besides its own, its mesh and its graph, for a zone's
+    /// crowd of it.
+    pub(crate) fn crowd(extra: usize) -> (Vec<PackAsset>, AssetId, AssetId) {
+        (pack_assets(0.0, extra, swing_graph(5), SWING, 0), MESH, GRAPH)
     }
 
     /// What [`pack_of_graph`] packs.

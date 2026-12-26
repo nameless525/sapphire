@@ -599,6 +599,9 @@ struct RoomLook {
     /// Its crowd's one mesh is in no pack.
     #[cfg(feature = "dev")]
     lost_cast: bool,
+    /// How many joints its crowd's one mesh and skeleton have besides their first ones.
+    #[cfg(feature = "dev")]
+    cast_joints: usize,
     /// How many reflection probes it has, if any (M6 E4): one key each, at [`REFLECTION_SIZE`].
     reflections: Option<u32>,
     /// Its fog volumes (M6 V2).
@@ -827,7 +830,7 @@ impl RoomLook {
         #[cfg(feature = "dev")]
         if let Some(posts) = self.crowd {
             use sapphire_zone::ambient::{ANYONE, CookedCastMember, CookedPost};
-            let (mut cast, mesh, graph) = crate::content::tests::crowd();
+            let (mut cast, mesh, graph) = crate::content::tests::crowd(self.cast_joints);
             cast.retain(|asset| !self.lost_cast || asset.id != mesh);
             assets.extend(cast);
             let joint = |index: u32| format!("joint {index}");
@@ -5659,5 +5662,42 @@ fn a_recooked_crowd_stands_its_new_people() {
             assert!(frames < 5_000, "{posts} posts: {:?}", walk.scene.ambient_stats());
             std::thread::sleep(Duration::from_micros(200));
         }
+    }
+}
+
+/// A zone's crowd standing takes a recook of what it's made of alone, its section as it was: its cast's mesh and
+/// skeleton with more joints pose with as many.
+#[cfg(feature = "dev")]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_crowd_poses_its_recooked_cast() {
+    let look = |cast_joints| RoomLook { crowd: Some(Some(2)), cast_joints, ..RoomLook::default() };
+    let joints = |walk: &mut Walk| {
+        let world = walk.scene.ecs.world_mut();
+        let mut people = world.query::<(&AmbientPerson, &RenderPose)>();
+        people.iter(world).map(|(_, pose)| pose.palette.len()).collect::<Vec<_>>()
+    };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &[look(0)], no_limits());
+    walk.trip(0, small_settings());
+    walk.look_from(Vec3::new(8.0, 0.0, 8.0));
+    let mut frames = 0;
+    while walk.scene.ambient_stats().spawned != 2 {
+        walk.frame();
+        frames += 1;
+        assert!(frames < 5_000, "{:?}", walk.scene.ambient_stats());
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    let before = joints(&mut walk);
+    assert_eq!(before.len(), 2);
+    let wanted: Vec<_> = before.iter().map(|joints| joints + 2).collect();
+    source.insert(&room_pack(0), dressed_room(SMALL, 0, 1, &look(2)));
+    walk.content.remount(&room_pack(0)).expect("a new cook");
+    let mut frames = 0;
+    while joints(&mut walk) != wanted {
+        walk.frame();
+        frames += 1;
+        assert!(frames < 5_000, "the crowd kept its old cast: {:?} joints", joints(&mut walk));
+        std::thread::sleep(Duration::from_micros(200));
     }
 }

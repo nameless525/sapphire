@@ -2,8 +2,9 @@
 //! open one the live sky through the bake's sky share, a frame's keys blend as it names them, the faces
 //! read (the iOS Simulator's, without cube arrays) agrees with the cube array, nothing is built, made or
 //! dispatched for a zone without probes, composing counts its dispatches in the ambient pass and adds no
-//! draw to any pass's counts, a tier change composes them again at the new tier's size, and
-//! hiding them leaves the sky's reflection; a character's reflective part reads the probe the picker names
+//! draw to any pass's counts, a tier change composes them again at the new tier's size and keeps a
+//! character's reflection of the sky, and hiding them leaves the sky's reflection; a character's
+//! reflective part reads the probe the picker names
 //! for where it stands and the sky's reflection, to the byte, beyond every probe's reach; a floor inside one
 //! room by a wall it shares with another reflects its own room's probe whole; and Mobile-Low
 //! holds its keys at the size it composes at, averaged as the composition would, which a set handed to a
@@ -933,6 +934,37 @@ fn a_character_reads_the_probe_it_stands_in_and_the_sky_beyond_every_reach() {
     assert_near(reflected(&reflecting, &matte, &points), red, "the red room on the character");
     let ambient = reflecting.stats.ambient;
     assert_eq!((ambient.probe_key_size, ambient.composed_size), (SIZE, SIZE), "held at the cook's size");
+}
+
+/// A metal character that stands still through a tier change goes on reflecting the sky: nothing changes the draw
+/// list, so the new tier must be told the character is in it.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_tier_change_keeps_a_characters_reflection_of_the_sky() {
+    let centre = Vec3::new(0.0, 1.0, 0.0);
+    let high = settings(EnvironmentSpecular::Approximate, 64);
+    let low = settings(EnvironmentSpecular::Off, 32);
+    for (from, to, case) in [(desktop(), high, "desktop to high"), (high, low, "high to low")] {
+        let ball = |settings| {
+            let mut harness = Harness::new(settings, 0.0, false);
+            let material = harness.material(&chrome(1.0));
+            harness.character(material, centre);
+            (harness, material)
+        };
+        let (mut fresh, material) = ball(to);
+        let points = fresh.facing(centre);
+        let expected = fresh.settle(2);
+        fresh.update_material(material, &chrome(0.0));
+        let sky = reflected(&expected, &fresh.settle(2), &points);
+        assert!(sky.max_element() > 0.1, "{case}: the ball reflects the sky: {sky}");
+
+        let (mut changed, _) = ball(from);
+        changed.settle(2);
+        changed.change_tier(to);
+        let after = changed.settle(2);
+        assert_eq!(after.codes_at(&points), expected.codes_at(&points), "{case}");
+        assert_eq!(after.stats.ambient.reflection_size, expected.stats.ambient.reflection_size, "{case}");
+    }
 }
 
 #[test]

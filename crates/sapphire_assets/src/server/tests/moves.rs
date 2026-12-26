@@ -394,3 +394,28 @@ fn a_failed_parent_loads_when_its_dependency_was_already_loading_again() {
         assert_eq!(server.state(mesh), LoadState::Ready);
     }
 }
+
+#[test]
+fn a_mesh_retries_when_the_texture_its_new_material_lacked_arrives() {
+    let material = |n, texture| packed(id(n), AssetKind::Material, &material_bytes(Some(id(texture))));
+    let mesh = |n| packed(id(MESH), AssetKind::Mesh, &mesh_bytes(id(n)));
+    let (mut server, source) =
+        serve_two(vec![texture(1, 1), material(MATERIAL, 1), mesh(MATERIAL)], vec![texture(6, 6)]);
+    let handle: Handle<Mesh> = server.load(id(MESH)).unwrap();
+    server.finish(&handle, |_| Ok(())).unwrap();
+
+    // Pack `a` changes some frames before `b`, which has the new texture: the new material fails, and
+    // goes, as nothing uses it.
+    source.insert(A, pack(vec![texture(1, 1), material(12, 5), mesh(12)]));
+    server.remount(A).unwrap();
+    settle(&mut server, |_| Ok(()));
+    server.update();
+    assert_eq!(server.generation(&handle), 0);
+    assert!(!server.is_resident(id(12)));
+
+    source.insert(B, pack(vec![texture(5, 5), texture(6, 6)]));
+    server.remount(B).unwrap();
+    let mut uploads = Vec::new();
+    settle(&mut server, recording(&mut uploads));
+    assert_eq!(uploads, [(id(5), 0), (id(12), 0), (id(MESH), 1)]);
+}

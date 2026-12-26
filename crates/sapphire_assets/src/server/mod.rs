@@ -595,9 +595,9 @@ struct Slot {
     /// Only a ready asset has one. Keep this and the optional CPU mesh out of the slots
     /// walked every frame. Most assets never need either.
     next: Option<Box<Next>>,
-    /// A replacement could not resolve this dependency. Applies only to
-    /// `entry`, cleared whenever that entry changes or disappears.
-    retry_dependency: Option<AssetId>,
+    /// The dependency a replacement failed on, then what that one failed on, and so on down. Applies
+    /// only to `entry`, cleared whenever that entry changes or disappears.
+    retry_dependencies: Vec<AssetId>,
 }
 
 impl Slot {
@@ -1144,7 +1144,7 @@ impl AssetServer {
             replaces: false,
             needs_rebind: false,
             next: None,
-            retry_dependency: None,
+            retry_dependencies: Vec::new(),
         });
         self.recount(key, 0);
         self.by_id.insert(id, key);

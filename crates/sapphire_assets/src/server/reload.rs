@@ -71,14 +71,22 @@ pub(super) enum NextStage {
     Queued,
 }
 
-/// The dependency the asset in `slot` failed on, if that is why it failed.
-fn failed_dependency(slot: &Slot) -> Option<AssetId> {
-    match slot.state {
-        SlotState::Failed(
-            LoadError::Dependency { dependency, .. } | LoadError::DependencyKind { dependency, .. },
-        ) => Some(dependency),
-        SlotState::Ready => slot.retry_dependency,
+/// The dependency `error` is about, if it is about one.
+fn failed_dependency(error: &LoadError) -> Option<AssetId> {
+    match error {
+        LoadError::Dependency { dependency, .. } | LoadError::DependencyKind { dependency, .. } => {
+            Some(*dependency)
+        }
         _ => None,
+    }
+}
+
+/// Whether the asset in `slot`, or its new version, failed on a dependency that `wanted` accepts.
+fn failed_on(slot: &Slot, wanted: impl Fn(AssetId) -> bool) -> bool {
+    match &slot.state {
+        SlotState::Failed(error) => failed_dependency(error).is_some_and(wanted),
+        SlotState::Ready => slot.retry_dependencies.iter().any(|&id| wanted(id)),
+        _ => false,
     }
 }
 
@@ -180,7 +188,7 @@ impl AssetServer {
             let (id, kind) = (slot.handle.id(), slot.handle.kind());
             let was_present = slot.entry.is_some();
             slot.mount = mount;
-            slot.retry_dependency = None;
+            slot.retry_dependencies.clear();
             let found = parts.position(id);
             let found_kind = found.map(|index| parts.entry(index).kind);
             slot.entry = found.filter(|_| found_kind == Some(kind));
@@ -212,7 +220,7 @@ impl AssetServer {
         let mut failed_on_this_pack: Vec<SlotKey> = self
             .slots
             .iter()
-            .filter(|(_, slot)| failed_dependency(slot).is_some_and(|id| parts.position(id).is_some()))
+            .filter(|(_, slot)| failed_on(slot, |id| parts.position(id).is_some()))
             .map(|(key, _)| key)
             .collect();
         // What a failed asset of the pack held up may be loading again already, under parents still failed.
@@ -261,14 +269,10 @@ impl AssetServer {
             let Some(slot) = self.slots.get(key) else { continue };
             // On through assets no longer failed too: a load may have retried one, not those above.
             pending.extend_from_slice(&slot.parents);
-            if slot.mount != mount
-                && slot.entry.is_some()
-                && slot.wanted()
-                && failed_dependency(slot).is_some()
-            {
+            if slot.mount != mount && slot.entry.is_some() && slot.wanted() && failed_on(slot, |_| true) {
                 if slot.state == SlotState::Ready {
                     let parts = self.mounts[slot.mount].parts.clone();
-                    self.slots[key].retry_dependency = None;
+                    self.slots[key].retry_dependencies.clear();
                     retried += u32::from(self.relocate(key, &parts));
                 } else {
                     self.resolve(key);
@@ -531,10 +535,19 @@ impl AssetServer {
 
     /// Reports that a new version of the asset in `key` failed.
     fn reload_failed(&mut self, key: SlotKey, error: LoadError) {
-        if let LoadError::Dependency { dependency, .. } | LoadError::DependencyKind { dependency, .. } =
-            &error
-        {
-            self.slots[key].retry_dependency = Some(*dependency);
+        // With what that dependency failed on in turn: if only this version used it, it goes, and what it
+        // lacked is forgotten with it.
+        let mut lacked = Vec::new();
+        let mut failed = failed_dependency(&error);
+        while let Some(dependency) = failed.filter(|id| !lacked.contains(id)) {
+            lacked.push(dependency);
+            failed = match self.by_id.get(&dependency).map(|&child| &self.slots[child].state) {
+                Some(SlotState::Failed(error)) => failed_dependency(error),
+                _ => None,
+            };
+        }
+        if !lacked.is_empty() {
+            self.slots[key].retry_dependencies = lacked;
         }
         let handle = &self.slots[key].handle;
         let (id, kind) = (handle.id(), handle.kind());

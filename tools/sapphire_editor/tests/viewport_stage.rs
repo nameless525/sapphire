@@ -1241,6 +1241,26 @@ fn a_run_starts_from_nothing_of_the_last() {
     stop(&mut harness, &mut view, &gpu, &painter);
 }
 
+/// A run that can't start says why for as long as nothing else has something to say: the stage that stands in its
+/// place, in the same frame, leaves it.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn a_run_refused_says_why_over_the_stage_that_stands_next() {
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    let mut harness = editor_harness(&painter, (900.0, 600.0), 1.0);
+    let mut view = StageView::default();
+    settle(&mut harness, &mut view, &gpu, &painter);
+    harness.state_mut().play_in_viewport(Some("no such script".to_owned()));
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert!(!harness.state_mut().viewport().is_playing());
+    let note = harness.state_mut().viewport().note().map(str::to_owned);
+    assert!(note.as_deref().is_some_and(|note| note.starts_with("Can't play: ")), "{note:?}");
+    assert!(view.stage().is_some(), "the document's stage stood again");
+    let _ = play(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(harness.state_mut().viewport().note(), None, "a run that starts clears it");
+}
+
 /// What a fight plays builds nothing a load didn't: its hits and effects, over a long run.
 #[test]
 #[ignore = "needs a GPU and a cook"]

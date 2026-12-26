@@ -1583,9 +1583,7 @@ impl StageView {
         if std::mem::take(&mut pane.stop) || leaving {
             self.end_run(pane);
         }
-        if let Some(request) = pane.play.take() {
-            self.start_run(gpu, content, request, pane);
-        }
+        let refused = pane.play.take().and_then(|request| self.start_run(gpu, content, request, pane).err());
         let Some(wanted) = pane.wanted.take() else {
             // A run behind another tab holds the keys, with its Stop out of reach.
             self.end_run(pane);
@@ -1683,6 +1681,10 @@ impl StageView {
                 pane.note = Some(format!("The foliage pane's cell isn't drawn: {why}"));
             }
         }
+        // The stage that stood in the run's place, and what it shows, cleared the note of their own.
+        if let Some(why) = refused {
+            pane.note = Some(why);
+        }
         self.look(pane, size);
         self.advance_run(now);
         self.draw_at(gpu, painter, pane, size);
@@ -1697,13 +1699,14 @@ impl StageView {
     }
 
     /// Stands a stage of its own for `request`, with what was up gone first: nothing of it goes on into the run.
+    /// What keeps it from starting is noted on the pane, and returned to say again over the stage that stands next.
     fn start_run(
         &mut self,
         gpu: &Arc<GpuContext>,
         content: Option<&Path>,
         request: PlayRequest,
         pane: &mut ViewportPane,
-    ) {
+    ) -> Result<(), String> {
         self.end_run(pane);
         self.stage = None;
         self.moves = None;
@@ -1716,8 +1719,9 @@ impl StageView {
         self.sequenced = None;
         self.fought = None;
         let Some(content) = content else {
-            pane.note = Some("No cook to play: `cargo xtask content` makes one".to_owned());
-            return;
+            let why = "No cook to play: `cargo xtask content` makes one".to_owned();
+            pane.note = Some(why.clone());
+            return Err(why);
         };
         let PlayRequest { snapshot, script } = request;
         let option = CombatOption::Fight { script, party: false };
@@ -1745,8 +1749,13 @@ impl StageView {
                 });
                 let driver = FixedStepDriver::new(FixedStepConfig::default());
                 self.run = Some(Run { driver, snapshot, last: None, alpha: 1.0 });
+                Ok(())
             }
-            Err(why) => pane.note = Some(format!("Can't play: {why}")),
+            Err(why) => {
+                let why = format!("Can't play: {why}");
+                pane.note = Some(why.clone());
+                Err(why)
+            }
         }
     }
 

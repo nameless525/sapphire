@@ -1644,6 +1644,7 @@ impl Quality {
         let forced = usize::try_from(RUNG.get()).ok();
         let asked = self.ladder.tier_request();
         let step = if self.draws_world || !self.dynamic.is_enabled() {
+            self.ladder.cap_rate(self.resolution_cap);
             let pressure = self.dynamic.recovery_pressure(self.ladder.above().scale);
             self.ladder.update(now, reading, pressure, forced)
         } else {
@@ -2967,6 +2968,35 @@ mod tests {
                 quality.dynamic.update(&timing, 1_000_000.0);
             }
             assert_eq!(quality.dynamic.factor() < 1.0, drops);
+        }
+    }
+
+    /// Under the player's 30 fps a frame-rate rung holds nothing more, so letting it go leaves the frame its budget:
+    /// a GPU three fifths loaded there has room for it, and at the tier's 60 it hasn't.
+    #[test]
+    fn a_frame_rate_rung_under_a_30_hz_cap_comes_back() {
+        use sapphire_core::thermal::ThermalState;
+        for (cap, climbs) in [(Some(30), true), (None, false)] {
+            let mut quality = quality(QualitySettings::default());
+            quality.set_resolution_cap(cap.and_then(NonZeroU32::new));
+            quality.dynamic.set_enabled(true);
+            let reading = |state| ThermalReading { state, ..ThermalReading::default() };
+            quality.follow_heat(Duration::ZERO, &reading(ThermalState::Severe));
+            let capped = quality.ladder.state();
+            assert_eq!(capped.frame_rate, Some(30), "every rung short of a tier");
+            let gpu = quality.tier().resolution_budget_at(30).gpu_frame.mul_f32(0.6);
+            for frame in 1..=30 * 180u64 {
+                let timing = FrameTiming {
+                    frame,
+                    gpu: Some((frame.saturating_sub(1), gpu)),
+                    frame_time: Duration::from_millis(33),
+                };
+                quality.dynamic.update(&timing, 1_000_000.0);
+                let now = Duration::from_secs_f64(frame as f64 / 30.0);
+                quality.follow_heat(now, &reading(ThermalState::Nominal));
+            }
+            let depth = if climbs { 0 } else { capped.depth };
+            assert_eq!(quality.ladder.state().depth, depth, "capped at {cap:?}");
         }
     }
 

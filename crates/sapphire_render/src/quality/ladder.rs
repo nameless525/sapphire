@@ -52,8 +52,9 @@
 //! One effective rung at a time. A fixed-size scaler skips scale rungs on the way back as it does on
 //! descent. Recovery runs only while heat asks for less than the ladder holds and the GPU has room for the
 //! rung back: the frame under dynamic resolution's low-water mark (85% of its budget) at the budget the
-//! rung above would give it, twice as long a frame under a 30 fps cap as at 60 ([`Pressure::Within`]),
-//! or nothing measured (dynamic resolution off). The hold is measured from the later of the last change
+//! rung above would give it, twice as long a frame under a 30 fps cap as at 60 ([`Pressure::Within`];
+//! the same under a cap of the player's that holds anyway, [`Ladder::cap_rate`]), or nothing measured
+//! (dynamic resolution off). The hold is measured from the later of the last change
 //! and the moment both became true: [`HOLD`] (10 s) for most rungs, [`FRAME_RATE_HOLD`] (60 s) for a
 //! frame-rate cap, which shows the most when it goes and comes. A load that only fits the rung below
 //! stays there rather than coming back to press again. A ladder that has to go down again within
@@ -83,6 +84,7 @@
 //! The controller is pure: time comes in as a [`Duration`] from the app's clock, and nothing here reads
 //! the OS. It allocates nothing after it is made.
 
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use bevy_reflect::Reflect;
@@ -307,6 +309,8 @@ pub struct Ladder {
     rungs: Vec<Rung>,
     /// The tier's own frame rate, which a cap's room is measured against.
     frame_rate: u32,
+    /// The player's cap ([`Self::cap_rate`]).
+    cap: Option<NonZeroU32>,
     /// Rungs before a tier rung.
     soft: usize,
     /// The tier this one was lowered from, which it asks for again once calm.
@@ -366,6 +370,7 @@ impl Ladder {
         Self {
             rungs: rungs.clone(),
             frame_rate: tier.frame_rate,
+            cap: None,
             soft,
             lowered_from: None,
             depth: 0,
@@ -382,6 +387,12 @@ impl Ladder {
             clock: HoldClock::default(),
             scale_held: false,
         }
+    }
+
+    /// Paces frames to at most `cap` whatever the rungs hold (the player's, or battery saver's): a frame-rate rung at
+    /// or above it changes no budget, so letting it go needs no more room.
+    pub fn cap_rate(&mut self, cap: Option<NonZeroU32>) {
+        self.cap = cap;
     }
 
     /// Holds the render scale still, or lets it go (M6 W17a, [`Quality::follow_renderer`](super::Quality::follow_renderer)):
@@ -565,7 +576,8 @@ impl Ladder {
             Pressure::Over(_) => false,
             Pressure::Unknown => true,
             Pressure::Within(share) => {
-                let rate = |state: LadderState| state.frame_rate.unwrap_or(self.frame_rate) as f32;
+                let cap = self.cap.map_or(u32::MAX, NonZeroU32::get);
+                let rate = |state: LadderState| state.frame_rate.unwrap_or(self.frame_rate).min(cap) as f32;
                 share * rate(self.above()) / rate(self.state) <= LOW_WATER
             }
         }

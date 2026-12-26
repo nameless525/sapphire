@@ -1500,6 +1500,10 @@ pub(crate) struct MeshPipelines {
     /// family, once something reads the scene prepass ([`Pipelines::keep_scene_prepass`], as every
     /// pipeline of that pass here).
     scene_prepass: Option<wgpu::RenderPipeline>,
+    /// The same for the one-sided opaque anime characters', which ask for traced reflections by their
+    /// material: only where that pass draws the listed ones ([`PipelineTarget::asks_apart`]), and built with
+    /// the plain one. The plain one can't ask so, for a listed character's environment parts draw through it.
+    character_scene: Option<wgpu::RenderPipeline>,
     /// The outline hulls into the scene prepass's targets (`outline.wgsl`), built with the
     /// format's first outline: the opaque variants' (the alpha-tested ones' are masked).
     outline_prepass: Option<wgpu::RenderPipeline>,
@@ -1668,6 +1672,8 @@ impl Drawn {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Piece {
     ScenePrepass,
+    /// The one-sided opaque anime characters' where the prepasses are apart and ask for reflections.
+    CharacterScenePrepass,
     CharacterPrepass {
         hair: bool,
     },
@@ -1745,6 +1751,7 @@ impl Piece {
         let one = Sides::One;
         BuiltPiece::One(match self {
             Self::ScenePrepass => build_scene_prepass(device, target, modules, format, false, one),
+            Self::CharacterScenePrepass => build_character_scene_prepass(device, target, modules, format),
             Self::CharacterPrepass { hair } => {
                 build_character_prepass(device, target, modules, format, false, hair, one)
             }
@@ -1868,6 +1875,7 @@ impl MeshPipelines {
             equal_surfaces: Default::default(),
             equal_outline: Default::default(),
             scene_prepass: None,
+            character_scene: None,
             outline_prepass: None,
             character_prepass,
             character_prepass_hair,
@@ -1892,6 +1900,7 @@ impl MeshPipelines {
         match piece {
             Piece::CharacterPrepass { .. } => true,
             Piece::ScenePrepass => self.scene_prepass.is_some(),
+            Piece::CharacterScenePrepass => self.character_scene.is_some(),
             Piece::Surface(variant) => at(&self.surfaces, variant.index()),
             Piece::Outline(coverage) => at(&self.outline, coverage.index()),
             Piece::EqualSurface(variant) => at(&self.equal_surfaces, variant.index()),
@@ -1950,6 +1959,7 @@ impl MeshPipelines {
         }
         let built = [
             (self.scene_prepass.is_some(), Piece::ScenePrepass),
+            (self.character_scene.is_some(), Piece::CharacterScenePrepass),
             (self.outline_prepass.is_some(), Piece::OutlinePrepass),
             (self.masked.is_some(), Piece::Masked),
             (self.masked_scene.is_some(), Piece::MaskedScenePrepass),
@@ -1986,6 +1996,7 @@ impl MeshPipelines {
                 unreachable!("built with the format's pipelines, or as a set")
             }
             Piece::ScenePrepass => self.scene_prepass = built,
+            Piece::CharacterScenePrepass => self.character_scene = built,
             Piece::Surface(variant) => self.surfaces[variant.index()] = built,
             Piece::Outline(coverage) => self.outline[coverage.index()] = built,
             Piece::EqualSurface(variant) => self.equal_surfaces[variant.index()] = built,
@@ -2060,11 +2071,16 @@ impl MeshPipelines {
 
     /// The scene prepass's surface pipelines but foliage's, likewise: every depth-writing
     /// variant but foliage's through the plain one, the one-sided alpha-tested anime character
-    /// variants through the masked one, and the two-sided ones through theirs (M1 C8).
-    pub(crate) fn scene_prepasses(&self) -> [PrepassDraws<'_>; 4] {
+    /// variants through the masked one, and the two-sided ones through theirs (M1 C8). The one-sided
+    /// opaque character variants come first, through their own where it is built.
+    pub(crate) fn scene_prepasses(&self) -> [PrepassDraws<'_>; 5] {
         let [opaque, alpha_test] = &self.two_sided;
+        let unmasked: &'static [SurfaceVariant] = &SurfaceVariant::UNMASKED_SHARED_DEPTH;
+        let characters = if self.character_scene.is_some() { SurfaceVariant::CHARACTER_PARTS } else { 0 };
+        let (characters, others) = unmasked.split_at(characters);
         [
-            (self.scene_prepass.as_ref(), MeshPass::ScenePrepass, &SurfaceVariant::UNMASKED_SHARED_DEPTH),
+            (self.character_scene.as_ref(), MeshPass::ScenePrepass, characters),
+            (self.scene_prepass.as_ref(), MeshPass::ScenePrepass, others),
             (self.masked_scene.as_ref(), MeshPass::MaskedScenePrepass, &SurfaceVariant::ONE_SIDED_ALPHA_TEST),
             (opaque.scene.as_ref(), MeshPass::ScenePrepass, &SurfaceVariant::TWO_SIDED_OPAQUE),
             (alpha_test.scene.as_ref(), MeshPass::MaskedScenePrepass, &SurfaceVariant::TWO_SIDED_ALPHA_TEST),
@@ -3743,7 +3759,7 @@ impl Pipelines {
                 rebuilt[slot] = mesh.built_pieces().into_iter().filter(rebuilds).collect();
                 // What draws so far draw into the scene prepass, once it is read ([`Self::keep_scene_prepass`]).
                 if newly_read {
-                    pieces.push(Piece::ScenePrepass);
+                    pieces.extend(self.target.plain_scene_prepasses());
                     for variant in
                         SurfaceVariant::ALL.into_iter().filter(|&variant| mesh.has(Piece::Surface(variant)))
                     {
@@ -3932,6 +3948,7 @@ impl Pipelines {
                 Piece::EqualSurface(_) | Piece::EqualOutline(_) => self.target.equal_depth,
                 Piece::FoliageCaster(_) | Piece::MaskedCaster => self.target.foliage_caster_layout.is_some(),
                 Piece::Shared(_) => self.scene_prepass && self.target.shares_characters,
+                Piece::CharacterScenePrepass => self.scene_prepass && self.target.asks_apart(),
                 Piece::ScenePrepass
                 | Piece::OutlinePrepass
                 | Piece::MaskedScenePrepass
@@ -4002,6 +4019,11 @@ impl Pipelines {
                     build_scene_prepass(device, target, &modules, format, false, Sides::One)
                 })
             });
+            let character_scene = old.character_scene.as_ref().map(|old| {
+                rebuild(Program::Prepass, old, &|| {
+                    build_character_scene_prepass(device, target, &modules, format)
+                })
+            });
             let outline_prepass = old.outline_prepass.as_ref().map(|old| {
                 rebuild(Program::Outline, old, &|| {
                     build_outline_prepass(device, target, &modules, format, false)
@@ -4050,6 +4072,7 @@ impl Pipelines {
                 equal_surfaces: Default::default(),
                 equal_outline: Default::default(),
                 scene_prepass,
+                character_scene,
                 outline_prepass,
                 character_prepass,
                 character_prepass_hair,
@@ -4171,7 +4194,8 @@ impl Pipelines {
             Piece::Outline(opaque.coverage),
         ];
         if self.scene_prepass {
-            pieces.extend([Piece::ScenePrepass, Piece::OutlinePrepass]);
+            pieces.extend(self.target.plain_scene_prepasses());
+            pieces.push(Piece::OutlinePrepass);
             // The opaque surface's place in the scene prepass's character section (M6 F4), which
             // `MeshPipelines::missing` never asks for, the surface being built here.
             if self.target.shares_characters {
@@ -4209,7 +4233,7 @@ impl Pipelines {
         for format in PositionFormat::ALL {
             let slot = format_index(format);
             let Some(mesh) = self.mesh[slot].as_ref() else { continue };
-            let mut pieces = vec![Piece::ScenePrepass];
+            let mut pieces: Vec<Piece> = self.target.plain_scene_prepasses().collect();
             for variant in SurfaceVariant::ALL.into_iter().filter(|&variant| mesh.surface(variant).is_some())
             {
                 mesh.missing_scene_prepass(variant, self.target.shares_characters, &mut pieces);
@@ -4576,7 +4600,8 @@ impl Pipelines {
     /// whether one was built since its snapshot (`shader_builds`).
     pub(crate) fn count(&self) -> u32 {
         let shared = |mesh: &MeshPipelines| {
-            2 + u32::from(mesh.scene_prepass.is_some()) + u32::from(mesh.outline_prepass.is_some())
+            let scene = [&mesh.scene_prepass, &mesh.character_scene, &mesh.outline_prepass];
+            2 + scene.into_iter().flatten().count() as u32
         };
         let families =
             |mesh: &MeshPipelines| MESH_FAMILIES.iter().map(|&family| mesh.built(family)).sum::<u32>();
@@ -5225,6 +5250,28 @@ fn build_scene_prepass(
     masked: bool,
     sides: Sides,
 ) -> wgpu::RenderPipeline {
+    build_scene_prepass_of(device, target, modules, format, (masked, sides), false)
+}
+
+/// The plain scene prepass pipeline of the one-sided opaque anime characters, where that pass draws the
+/// listed ones and asks for traced reflections ([`PipelineTarget::asks_apart`]).
+fn build_character_scene_prepass(
+    device: &wgpu::Device,
+    target: &PipelineTarget,
+    modules: &MeshModules,
+    format: PositionFormat,
+) -> wgpu::RenderPipeline {
+    build_scene_prepass_of(device, target, modules, format, (false, Sides::One), true)
+}
+
+fn build_scene_prepass_of(
+    device: &wgpu::Device,
+    target: &PipelineTarget,
+    modules: &MeshModules,
+    format: PositionFormat,
+    (masked, sides): (bool, Sides),
+    characters_apart: bool,
+) -> wgpu::RenderPipeline {
     let (name, pass, layout) = if masked {
         ("scene prepass masked", MeshPass::MaskedScenePrepass, target.masked_scene_prepass_layout())
     } else {
@@ -5238,9 +5285,9 @@ fn build_scene_prepass(
     // Every pipeline asks for traced reflections where the renderer traces them (M6 W10).
     if target.screen_reflections {
         constants.push((crate::screen_reflections::override_constant::ASK, 1.0));
-        if !target.shares_characters {
-            constants.push((crate::screen_reflections::override_constant::CHARACTERS_APART, 1.0));
-        }
+    }
+    if characters_apart {
+        constants.push((crate::screen_reflections::override_constant::CHARACTERS_APART, 1.0));
     }
     target.build_prepass(
         device,
@@ -5615,6 +5662,18 @@ impl PipelineTarget {
     /// prepasses (M1 C7), which bind its group 3.
     fn character_family_layout(&self) -> &wgpu::PipelineLayout {
         &self.family_layouts[Shading::Character(Part::Body).scene_group()]
+    }
+
+    /// The scene prepass draws the listed characters among the world's and asks for traced reflections: the
+    /// one-sided opaque ones then need a pipeline of their own (`CHARACTERS_APART` in `prepass.wgsl`).
+    fn asks_apart(&self) -> bool {
+        self.screen_reflections && !self.shares_characters
+    }
+
+    /// The plain scene prepass, with the characters' own where they need one.
+    fn plain_scene_prepasses(&self) -> impl Iterator<Item = Piece> + use<> {
+        let apart = self.asks_apart().then_some(Piece::CharacterScenePrepass);
+        std::iter::once(Piece::ScenePrepass).chain(apart)
     }
 
     /// The plain scene prepass's and plain outline prepass's layout: group 0 the characters', or

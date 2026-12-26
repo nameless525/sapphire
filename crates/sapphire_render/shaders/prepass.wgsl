@@ -99,9 +99,9 @@ fn vs_scene_prepass(
     }
     out.world_normal = instance.normal_from_object * oct_decode(normal);
     // An anime character surface asks by its material, the world's by the per-pixel wetness test. The
-    // two-sided pipelines draw nothing but the first. The one-sided one draws both: a listed character's
-    // own only with the passes apart, and its parts of another family always, whose material isn't in this
-    // table.
+    // two-sided pipelines draw nothing but the first, nor does the one-sided one with the passes apart, where
+    // it draws the listed characters' own. The other draws the world's, and always the parts of a listed
+    // character that are of another family, whose material isn't in this table.
     let own = PERMUTATION_TWO_SIDED || (CHARACTERS_APART && instance.character != 0u);
     out.id = u32(own);
     if REFLECTION_ASK && own {
@@ -123,8 +123,9 @@ fn facing_normal(normal: vec3<f32>, front: bool) -> vec3<f32> {
 // `screen_reflections::override_constant::ASK`): set on a renderer that traces them, which keeps the
 // ask in the outline mask's G (`reflection_ask` in frame.wgsl; the environment's cut prepass has its own).
 override REFLECTION_ASK: bool = false;
-// Whether the scene prepass draws the listed characters' surfaces among the world's, as it does where the
-// character prepass is a pass of its own (`RenderSettings::measure_separate_prepasses`).
+// Whether the pipeline draws the anime characters' one-sided surfaces and nothing else, the listed ones' among
+// them, as the scene prepass has one where the character prepass is a pass of its own
+// (`RenderSettings::measure_separate_prepasses`).
 override CHARACTERS_APART: bool = false;
 // The metallic from which a character's region reflects (anime_character.wgsl's `REFLECTS`), and
 // the roughness past which a surface takes none of the trace (reflections.wgsl's

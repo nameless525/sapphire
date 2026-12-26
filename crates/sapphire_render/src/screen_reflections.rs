@@ -114,7 +114,7 @@ const EDGE_FADE: f32 = 0.08;
 pub(crate) mod override_constant {
     /// The plain scene prepass writes the reflection ask (`prepass.wgsl`).
     pub const ASK: &str = "REFLECTION_ASK";
-    /// It draws the listed characters' surfaces among the world's (`prepass.wgsl`).
+    /// It draws the anime characters' surfaces alone, the listed ones' among them (`prepass.wgsl`).
     pub const CHARACTERS_APART: &str = "CHARACTERS_APART";
     /// The environment's wet pipelines read the trace (`environment.wgsl`).
     pub const READ: &str = "SCREEN_REFLECTIONS";

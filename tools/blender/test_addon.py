@@ -195,6 +195,16 @@ class ExportTest(AddonTest):
                     check.run(bpy.context, "//")
         self.assertEqual(list(self.folder.iterdir()), [])
 
+    def test_a_send_goes_by_the_file_systems_folders(self):
+        content = self.folder / "Content"
+        (content / "props").mkdir(parents=True)
+        self.assertTrue(export.inside(str(content / "props/new/cube.glb"), str(content)))
+        self.assertFalse(export.inside(str(self.folder / "Contents/cube.glb"), str(content)))
+        self.assertFalse(export.inside(str(self.folder / "cube.glb"), str(self.folder / "missing")))
+        # A drive's letter or a folder typed in another case is the same folder where names ignore case.
+        typed = self.folder / "content"
+        self.assertEqual(export.inside(str(typed / "props/cube.glb"), str(content)), typed.is_dir())
+
     def test_frame_restoration(self):
         scene = bpy.data.scenes.new("Other")
         self.addCleanup(bpy.data.scenes.remove, scene)

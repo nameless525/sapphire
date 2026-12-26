@@ -416,7 +416,13 @@ def export_glb(filepath, *, selected_only=False, animations=False, images=False,
 def inside(path, folder):
     """Whether `path` is in the tree at `folder`, both as Blender's paths (`//` relative to the .blend)."""
     path, folder = (os.path.realpath(absolute(p)) for p in (path, folder))
-    return os.path.commonpath([path, folder]) == folder
+    # The file system says which folders are one: it may ignore a name's case.
+    while path != folder and not (os.path.isdir(path) and os.path.isdir(folder) and os.path.samefile(path, folder)):
+        parent = os.path.dirname(path)
+        if parent == path:
+            return False
+        path = parent
+    return True
 
 
 def send_glb(filepath, content_root, **options):

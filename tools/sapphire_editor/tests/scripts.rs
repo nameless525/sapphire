@@ -3977,6 +3977,32 @@ mod panes {
         assert_same(&text_of(&editor), EFFECTS, "a step each");
     }
 
+    /// In commands the emitter typed is a step before the event's: the list written has it.
+    #[test]
+    fn an_event_added_keeps_the_emitter_being_typed() {
+        let dir = TestDir::new("typed_then_event");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        let read =
+            |editor: &Editor| sapphire_vfx::EffectLibrary::from_ron(&text_of(editor)).expect("it reads");
+        let at = read(&editor).names().position(|name| name == "debris_splash").expect("the splash");
+        let events = format!("effects[{at}].emitters[0].events");
+        let set =
+            |path: String, value: &str| Command::SetProperty { path, value: value.to_owned() }.to_text();
+        run(&mut editor, &dir, &set(format!("{events}[0].emitter"), "\"dust\""));
+        let typed = text_of(&editor);
+        let list = r#"[(on: Birth, emitter: "dust", inherit: 0.0), (on: Collide, emitter: "dust", inherit: 0.15), (on: Death, emitter: "flash", inherit: 0.0)]"#;
+        run(&mut editor, &dir, &set(events, list));
+        let library = read(&editor);
+        let fired: Vec<&str> =
+            library.effects()[at].emitters[0].events.iter().map(|event| event.emitter.as_str()).collect();
+        assert_eq!(fired, ["dust", "dust", "flash"]);
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), &typed, "a step of its own");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), EFFECTS, "and the typed one before it");
+    }
+
     /// What the effects pane's "Meets the ground" and "Ends where it lands" send, a step each (M6 N12).
     #[test]
     fn the_ground_turned_on_in_the_effects_pane_is_one_step() {

@@ -540,6 +540,17 @@ impl Editor {
         }
     }
 
+    /// The emitter at `path` in the document `id` once what's being typed has gone in, which a click's own command
+    /// comes before; `None`, saying why, if it can't.
+    fn emitter_to_edit(&mut self, id: AssetId, path: &str) -> Option<EmitterDesc> {
+        if !self.take_typed() {
+            self.refuse("fix or drop the typed value before adding to the emitter");
+            return None;
+        }
+        let root = self.documents.any(id)?.value_reflect()?;
+        walk::get(root, &path.parse().ok()?).ok()?.try_downcast_ref::<EmitterDesc>().cloned()
+    }
+
     /// A number dragged in a grid's row, named `name`, at `path`: held to what the library allows, so the drag
     /// never leaves it unreadable; each drag one step of undo.
     fn number_row(
@@ -792,8 +803,11 @@ impl Editor {
         ui.horizontal_wrapped(|ui| {
             ui.label("Add an event, on death, firing");
             for name in &others {
-                if ui.button(format!("+ {name}")).clicked() {
-                    let added = events_added(&emitter.events, EventTrigger::Death, name);
+                // An event's emitter can be typed in Properties, and the list written here is whole.
+                if ui.button(format!("+ {name}")).clicked()
+                    && let Some(now) = self.emitter_to_edit(id, path)
+                {
+                    let added = events_added(&now.events, EventTrigger::Death, name);
                     whole.push((format!("{path}.events"), Box::new(added)));
                 }
             }

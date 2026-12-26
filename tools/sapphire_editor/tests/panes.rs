@@ -4116,6 +4116,47 @@ fn a_force_added_in_the_effects_pane_is_one_step() {
     assert_eq!(text_of(&harness), EFFECTS, "a step each");
 }
 
+/// An event added in the effects pane keeps another event's emitter still being typed in Properties: the click lands
+/// before the field lets go, and writes the whole list.
+#[test]
+fn an_event_added_keeps_the_emitter_being_typed() {
+    let dir = TestDir::new("typed_then_event");
+    let path = dir.write("fx/default_effects.ron", EFFECTS);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    let chips = |harness: &Harness<'static, Editor>| {
+        let library = sapphire_vfx::EffectLibrary::from_ron(&text_of(harness)).expect("it reads");
+        let at = library.names().position(|name| name == "debris_splash").expect("the splash");
+        let fired = library.effects()[at].emitters[0].events.iter().map(|event| event.emitter.clone());
+        (at, fired.collect::<Vec<_>>())
+    };
+    let (at, fired) = chips(&harness);
+    assert_eq!(fired, ["flash", "dust"]);
+    harness.state_mut().run(Command::PickEffect("debris_splash".to_owned())).expect("the effect");
+    harness.run_steps(2);
+    press(&mut harness, "Emitter chips");
+    bring(&mut harness, "+ flash");
+    let field = sapphire_editor::commands::Picked {
+        document: path,
+        path: format!("effects[{at}].emitters[0].events[0].emitter"),
+    };
+    harness.state_mut().run(Command::SelectField(field)).expect("its field");
+    harness.run_steps(4);
+    harness.get(By::new().role(Role::TextInput).value("\"flash\"")).click();
+    harness.run_steps(2);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run_steps(1);
+    harness.get(By::new().role(Role::TextInput).value("\"flash\"")).type_text("\"dust\"");
+    harness.run_steps(2);
+    harness.get_by_label("+ flash").click();
+    harness.run_steps(2);
+    assert_eq!(chips(&harness).1, ["dust", "dust", "flash"], "{:?}", harness.state().notice());
+    undo(&mut harness);
+    assert_eq!(chips(&harness).1, ["dust", "dust"], "a step of its own");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), EFFECTS, "and the typed one before it");
+}
+
 /// A ground turned on in the effects pane and set to end what lands are a step each (M6 N12).
 #[test]
 fn the_ground_turned_on_in_the_effects_pane_is_one_step() {

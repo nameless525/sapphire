@@ -189,6 +189,10 @@ def charge():
         at(0, GUARD),
         at(22, run, ease='Smooth', hips=(0.0, -0.32, 0.1), **feet(0.0)),
         at(28, run, ease='Out', hips=(0.0, -0.34, 0.06), **foot('left_foot', 0.0, forward=0.3)),
+        # The right foot picked up from behind for the first stride, the rest on its way to tick 31.
+        at(29, run, ease='Linear', root=(0.0, 0.05 * end), hips=(0.0, -0.2733, 0.1133),
+           **foot('left_foot', 0.0, forward=0.4833, lift=0.1167, pitch=-6.7),
+           **foot('right_foot', 0.0, forward=0.4333, lift=0.24, pitch=-14.0)),
     ]
     # Four long strides through the active ticks, a foot planted and the other in the air by turns.
     for i, tick in enumerate((31, 35, 39, 43)):

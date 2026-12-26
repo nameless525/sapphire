@@ -99,3 +99,26 @@ fn a_stomp_hits_as_the_foot_lands() {
     assert!(height(thud) <= planted, "the thud comes with the foot in the air");
     assert!(height(thud - 1) > planted, "the foot was down before the thud");
 }
+
+/// The boss charges in strides: a shoe that travels is off the floor for some of the way, and never slides
+/// along it.
+#[test]
+fn a_charging_stride_lifts_the_foot() {
+    let figure = Figure::load(boss());
+    let clip = figure.clip("charge");
+    let root = clip.root.as_ref().expect("it travels");
+    let mut slides = Vec::new();
+    for joint in ["foot.l", "foot.r"] {
+        let at = |tick: usize| root.translation[tick] + figure.drawn(&clip, tick, joint, Vec3::ZERO);
+        let floor = at(0).y + 0.05;
+        // From the push-off to the last stride's landing. The stop after it skids.
+        for tick in 28..43 {
+            let (from, to) = (at(tick), at(tick + 1));
+            let moved = from.distance(to);
+            if from.y.max(to.y) < floor && moved > 0.1 {
+                slides.push(format!("{joint} tick {tick}: {moved:.2} m"));
+            }
+        }
+    }
+    assert!(slides.is_empty(), "a shoe slides along the floor: {slides:#?}");
+}

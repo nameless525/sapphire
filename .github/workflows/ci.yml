@@ -144,6 +144,11 @@ jobs:
 
   test:
     name: Test (${{ matrix.os }})
+    # Each platform's digests, set by its own leg alone: an empty output leaves another leg's as it is.
+    outputs:
+      linux_digests: ${{ matrix.os == 'ubuntu-24.04' && steps.digests.outputs.artifact-id || '' }}
+      macos_digests: ${{ matrix.os == 'macos-26' && steps.digests.outputs.artifact-id || '' }}
+      windows_digests: ${{ matrix.os == 'windows-2025' && steps.digests.outputs.artifact-id || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -192,7 +197,11 @@ jobs:
         env:
           SAPPHIRE_TEST_DIGEST_DIR: ${{ runner.temp }}/test-digests
         run: cargo test --workspace --locked --no-fail-fast
+      # After a failed test too: a digest is written before it's held to its pinned value, and the comparison
+      # below then says whether the platforms still agree.
       - name: Retain determinism checksums
+        id: digests
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-digests-${{ matrix.os }}
@@ -261,6 +270,8 @@ jobs:
   test-digests:
     name: Compare text and movement across platforms
     needs: test
+    # Whatever else failed in a leg, once all three have uploaded their digests.
+    if: ${{ !cancelled() && needs.test.outputs.linux_digests != '' && needs.test.outputs.macos_digests != '' && needs.test.outputs.windows_digests != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -277,6 +288,7 @@ jobs:
           done
 
       - name: Match the x86-64 clearance sweeps
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           for fixture in physics controller; do

@@ -353,6 +353,22 @@ class CiStepsTests(unittest.TestCase):
             for step in reading:
                 self.assertRegex(step, rf"(?m)^        if: \$\{{\{{ !cancelled\(\) && env\.{variable} == 'true' \}}\}}$")
 
+    def test_a_late_test_failure_leaves_the_digests_compared(self):
+        text = WORKFLOW.read_text()
+        outputs = {"linux_digests": "ubuntu-24.04", "macos_digests": "macos-26", "windows_digests": "windows-2025"}
+        self.assertEqual(self.leg_uploads(text, "test"), set(outputs))
+        header = job_body(text, "test").split("      - ", 1)[0]
+        systems = re.search(r"^        os: \[(.+)\]$", header, re.M)[1].split(", ")
+        self.assertCountEqual(outputs.values(), systems)
+        # Every leg uploads digests, so each output is its own leg's alone.
+        for output, system in outputs.items():
+            self.assertRegex(header, rf"(?m)^      {output}: \$\{{\{{ matrix\.os == '{system}' && .+ \|\| '' \}}\}}$")
+        guard = re.search(r"^    if: (.+)$", job_body(text, "test-digests"), re.M)
+        self.assertIsNotNone(guard, "any failed test skips it")
+        self.assertIn("!cancelled()", guard[1])
+        for output in outputs:
+            self.assertIn(f"needs.test.outputs.{output} != ''", guard[1])
+
     def test_one_nightly_failure_hides_no_other_step(self):
         steps = re.split(r"^      - ", job_body(WORKFLOW.read_text(), "nightly-metal"), flags=re.M)
         cook = next(at for at, step in enumerate(steps) if re.search(r"^        id: cook$", step, re.M))

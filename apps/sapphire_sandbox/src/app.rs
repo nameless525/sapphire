@@ -1658,6 +1658,8 @@ pub(crate) fn set_meshes(
     if let Some(meshes) = renderer.party {
         show.fight.show.set_party_meshes(scene, meshes);
     }
+    // After the party, whose member a cut-in may show.
+    scene.follow_cutin_mesh(content);
     scene.set_sky_material(renderer.sky);
     if let Some(stalk) = renderer.stalk {
         scene.set_stalk_mesh(stalk);

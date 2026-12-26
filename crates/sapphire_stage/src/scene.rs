@@ -2254,10 +2254,15 @@ impl Scene {
         self.follow_zone_look(content);
         self.stream_zone(content);
         // A worn look's new version (hot reload) frees the mesh the character drew: it draws the new one, whose
-        // parts it then holds (M6 W19b). A party's members drawn by the show are the show's.
+        // parts it then holds (M6 W19b). A party's members drawn by the show are the show's. A cut-in's stand
+        // drew the character's mesh too.
         for (old, new) in content.take_replaced_looks() {
-            if self.ecs.world().get::<RenderMesh>(self.character).is_some_and(|mesh| mesh.0 == old) {
-                self.set_character_mesh(new);
+            for entity in [Some(self.character), self.cutin].into_iter().flatten() {
+                if let Some(mut mesh) = self.ecs.world_mut().get_mut::<RenderMesh>(entity)
+                    && mesh.0 == old
+                {
+                    mesh.0 = new;
+                }
             }
         }
         self.follow_worn_parts(content);
@@ -3226,6 +3231,23 @@ impl Scene {
     pub fn end_cutin(&mut self) {
         if let Some(stand) = self.cutin.take() {
             self.ecs.world_mut().despawn(stand);
+        }
+    }
+
+    /// Draws the cut-in's stand with its mesh on a new renderer, after GPU device loss or for a new tier, once the
+    /// character has its own: the character's while it draws as the stand's kind, which may be a party's recolor,
+    /// else the mesh of the stand's kind. Nothing without a stand.
+    pub fn follow_cutin_mesh(&mut self, content: &Content) {
+        let Some(entity) = self.cutin else { return };
+        let world = self.ecs.world_mut();
+        let Some(kind) = world.get::<CutInStand>(entity).map(|stand| stand.kind) else { return };
+        let mesh = if content.character_kind() == Some(kind) {
+            world.get::<RenderMesh>(self.character).copied()
+        } else {
+            content.playable_mesh_on_renderer(kind).map(RenderMesh)
+        };
+        if let Some(mesh) = mesh {
+            world.entity_mut(entity).insert(mesh);
         }
     }
 

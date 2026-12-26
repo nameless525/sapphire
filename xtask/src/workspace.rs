@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context as _, bail, ensure};
 use serde::Deserialize;
 
+use crate::os_litter::is_os_litter;
+
 /// The workspace root (the parent of `xtask/`).
 pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask lives inside the workspace").to_owned()
@@ -206,12 +208,15 @@ pub struct ArtifactTarget {
     pub kind: Vec<String>,
 }
 
-/// Recursively copies a directory tree.
+/// Recursively copies a directory tree, but for the files an OS leaves in one, so no package holds them.
 pub fn copy_dir(from: &Path, to: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(to).with_context(|| format!("failed to create {}", to.display()))?;
     for entry in std::fs::read_dir(from).with_context(|| format!("failed to read {}", from.display()))? {
         let entry = entry?;
         let (source, dest) = (entry.path(), to.join(entry.file_name()));
+        if is_os_litter(&source) {
+            continue;
+        }
         if entry.file_type()?.is_dir() {
             copy_dir(&source, &dest)?;
         } else {
@@ -316,6 +321,23 @@ mod tests {
 
         remove_dir_if_exists(&scratch).unwrap();
         assert!(!scratch.exists());
+        remove_dir_if_exists(&scratch).unwrap();
+    }
+
+    #[test]
+    fn a_copy_leaves_out_what_an_os_wrote() {
+        let scratch = std::env::temp_dir().join(format!("xtask-copy-litter-{}", std::process::id()));
+        remove_dir_if_exists(&scratch).unwrap();
+        let (from, to) = (scratch.join("from"), scratch.join("to"));
+        std::fs::create_dir_all(from.join("documents")).unwrap();
+        for name in ["shared.spack", ".DS_Store", "documents/Thumbs.db", "documents/desktop.ini"] {
+            std::fs::write(from.join(name), name).unwrap();
+        }
+
+        copy_dir(&from, &to).unwrap();
+        assert!(to.join("shared.spack").is_file());
+        assert!(!to.join(".DS_Store").exists());
+        assert_eq!(std::fs::read_dir(to.join("documents")).unwrap().count(), 0);
         remove_dir_if_exists(&scratch).unwrap();
     }
 

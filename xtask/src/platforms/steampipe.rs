@@ -32,6 +32,7 @@ use std::process::Command;
 use anyhow::{Context as _, bail, ensure};
 use serde::Deserialize;
 
+use crate::os_litter::is_os_litter;
 use crate::workspace;
 
 /// The game's Steam IDs.
@@ -550,6 +551,10 @@ fn walk(dir: &Path, prefix: &str, files: &mut Vec<(String, u64)>) -> anyhow::Res
         let entry = entry?;
         let name = format!("{prefix}/{}", entry.file_name().to_string_lossy());
         let kind = entry.file_type()?;
+        ensure!(
+            !is_os_litter(&entry.path()),
+            "{name} is a file the OS left when someone opened its folder: delete it, or the depot ships it"
+        );
         if kind.is_dir() {
             walk(&entry.path(), &name, files)?;
         } else if kind.is_file() {
@@ -686,6 +691,21 @@ mod tests {
         json["release"] = serde_json::json!({ "signed": true, "version": 7 });
         fs::write(path, json.to_string()).unwrap();
         assert!(fixture_steampipe(&dir, true).unwrap_err().to_string().contains("release metadata"));
+        workspace::remove_dir_if_exists(&dir).unwrap();
+    }
+
+    /// A depot takes its app's whole folder, so what Finder left there since the packaging would ship.
+    #[test]
+    fn a_file_an_os_left_in_a_package_is_refused() {
+        let dir = packages("litter", &["windows"], "1a2b3c4d5e6f7a8b");
+        for folder in ["windows/SapphireGame", "windows/SapphireGame/content"] {
+            let litter = dir.join(folder).join(".DS_Store");
+            fs::write(&litter, "a view").unwrap();
+            let error = format!("{:#}", fixture_steampipe(&dir, false).unwrap_err());
+            assert!(error.contains(".DS_Store") && error.contains("delete it"), "{error}");
+            fs::remove_file(litter).unwrap();
+        }
+        fixture_steampipe(&dir, false).unwrap();
         workspace::remove_dir_if_exists(&dir).unwrap();
     }
 

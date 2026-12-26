@@ -5,7 +5,8 @@
 //! [`write_manifest`] names everything a cook's directory ships: each pack by its size and header hash, and
 //! `NOTICES.txt`, the fixed-body record and every file under `documents/` by size, blake3 and patchability
 //! (`sapphire_assets::documents`' module docs say which). Anything else in the directory is an error, so the
-//! manifest can't leave a shipped file out.
+//! manifest can't leave a shipped file out. Only the files an OS itself leaves in a folder are passed over, by their
+//! exact names (`tools/os_litter.rs`), and the packaging doesn't copy those.
 //!
 //! [`publish`] signs that body with keys from the environment ([`keys_from_env`], [`KEY_VAR`]) and lays the
 //! release out where any static host can serve it:
@@ -55,6 +56,8 @@ use crate::meta;
 use crate::pack::NOTICES;
 
 mod fixed;
+#[path = "../../os_litter.rs"]
+mod os_litter;
 mod patch_size;
 
 pub use patch_size::{ARCH_EXTENSION, KindBytes, PatchSize, WARN_SHARE};
@@ -201,6 +204,9 @@ fn inventory(packs: &Path, cook: Cook, writing: bool) -> Result<Manifest, Releas
     let mut files = BTreeMap::new();
     for entry in fs::read_dir(packs).map_err(io_error(packs))? {
         let path = entry.map_err(io_error(packs))?.path();
+        if os_litter::is_os_litter(&path) {
+            continue;
+        }
         let name = path.file_name().and_then(|name| name.to_str()).map(str::to_owned);
         let Some(name) = name else {
             return Err(ReleaseError::Unknown { path });
@@ -563,6 +569,9 @@ fn collect_files(
         let path = entry.map_err(io_error)?.path();
         if path.is_dir() {
             collect_files(packs, &path, simulation, files)?;
+            continue;
+        }
+        if os_litter::is_os_litter(&path) {
             continue;
         }
         let relative =

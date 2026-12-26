@@ -115,6 +115,32 @@ fn a_cook_names_everything_it_ships_and_what_a_patch_may_change() {
     assert!(matches!(write_manifest(&cooked.packs(), Cook::Desktop), Err(ReleaseError::Pack { .. })));
 }
 
+/// Finder and Explorer leave files of their own in a folder someone opens. A cook and a release pass over those, by
+/// their exact names, and over nothing else.
+#[test]
+fn what_an_os_leaves_in_the_packs_folder_is_passed_over() {
+    let cooked = Cooked::new("os_litter");
+    let clean = manifest_of(&cooked.packs(), Cook::Desktop).unwrap();
+    for name in [".DS_Store", "Thumbs.db", "desktop.ini"] {
+        for folder in [cooked.packs(), cooked.packs().join(SHIPPED_DIR)] {
+            fs::write(folder.join(name), "an OS's").unwrap();
+            assert_eq!(manifest_of(&cooked.packs(), Cook::Desktop).unwrap(), clean, "{name}");
+        }
+    }
+    assert_eq!(write_manifest(&cooked.packs(), Cook::Desktop).unwrap(), None);
+    publish(&cooked.packs(), &cooked.out(), &options(1), &[key(1)]).unwrap();
+    let released = fs::read_dir(cooked.out().join("files")).unwrap().count();
+    assert_eq!(released, clean.files.len(), "a release holds only what it names");
+
+    for name in [".DS_Store.txt", "._NOTICES.txt", "thumbs"] {
+        let path = cooked.packs().join(name);
+        fs::write(&path, "someone's").unwrap();
+        let refused = manifest_of(&cooked.packs(), Cook::Desktop);
+        assert!(matches!(refused, Err(ReleaseError::Unknown { .. })), "{name}: {refused:?}");
+        fs::remove_file(path).unwrap();
+    }
+}
+
 #[test]
 fn rebuilding_checks_every_listed_document_before_replacing_the_manifest() {
     let cooked = Cooked::new("missing_documents");

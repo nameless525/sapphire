@@ -3849,6 +3849,33 @@ fn a_stroke_dragged_on_the_foliage_plan_is_one_step_of_undo() {
     assert_eq!(bytes(&harness), painted, "the tile too");
 }
 
+/// Escape in the middle of a stroke across the foliage plan drops it: nothing is painted and no tile is made, then or
+/// as the button comes up.
+#[test]
+fn escape_mid_drag_drops_a_foliage_stroke() {
+    let dir = TestDir::new("foliage_escape");
+    let (mut harness, _grove) = on_the_grove(&dir, true);
+    harness.state_mut().run(Command::FoliageCell(Some([0, 0]))).expect("a cell");
+    harness.run_steps(3);
+    let (_, _, drawn) = harness.state().foliage_plan().expect("a plan");
+    let plan = drawn.expect("drawn");
+    let from = egui::pos2(plan.left() + plan.width() * 0.25, plan.center().y);
+    let to = egui::pos2(plan.left() + plan.width() * 0.75, plan.center().y);
+    harness.hover_at(from);
+    harness.run_steps(1);
+    harness.drag_at(from);
+    harness.run_steps(1);
+    harness.hover_at(to);
+    harness.run_steps(1);
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), foliage_cook::GROVE, "Escape paints nothing");
+    harness.drop_at(to);
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), foliage_cook::GROVE, "nor does the button coming up");
+    assert!(!harness.state().is_dirty());
+}
+
 /// A drag across the plan with a grass kind picked paints the terrain's cover (M6 G8): the pane says so under the
 /// row, and how much grass the cell holds; the stroke is one step of undo, which the foliage document has no part in.
 #[test]

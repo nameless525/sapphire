@@ -838,7 +838,10 @@ impl Editor {
             self.foliage.stroking = ui.input(|input| input.pointer.press_origin()).map(ground);
         }
         let ended = if response.drag_stopped() {
-            self.foliage.stroking.take().zip(response.interact_pointer_pos().map(ground))
+            // egui stops a drag at Escape as at a release: Escape drops the stroke.
+            let dropped = ui.input(|input| input.key_pressed(egui::Key::Escape));
+            let from = self.foliage.stroking.take().filter(|_| !dropped);
+            from.zip(response.interact_pointer_pos().map(ground))
         } else if response.clicked() {
             response.interact_pointer_pos().map(ground).map(|at| (at, at))
         } else {

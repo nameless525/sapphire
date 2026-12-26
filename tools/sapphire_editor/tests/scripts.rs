@@ -4747,6 +4747,21 @@ mod panes {
         assert!(why.contains("`birch` isn't one of the document's kinds"), "{why}");
     }
 
+    /// The kittest's Escape is `Cancel`, after the stroke.
+    #[test]
+    fn escape_mid_drag_drops_a_foliage_stroke() {
+        let dir = TestDir::new("foliage_escape");
+        let (mut editor, _grove) = on_the_grove(&dir, true);
+        run(
+            &mut editor,
+            &dir,
+            r#"Begin("paint foliage"),
+            FoliageStroke(kind: "oak", from: (8.0, 16.0), to: (24.0, 16.0), radius: 4.0, density: 0), Cancel"#,
+        );
+        assert_same(&text_of(&editor), foliage_cook::GROVE, "taken back");
+        assert!(!editor.is_dirty());
+    }
+
     /// The twin of a stroke of grass dragged on the foliage plan (M6 G8): the cover's, one step.
     #[test]
     fn a_grass_stroke_dragged_on_the_foliage_plan_paints_the_terrains_cover() {

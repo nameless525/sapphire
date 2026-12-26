@@ -897,8 +897,9 @@ pub struct Scene {
     /// `a_scene_is_small_enough_to_move_on_the_main_thread` (M6 line 49's growth took a scene past it).
     ambient_life: Box<AmbientLife>,
     life_falling: [f32; 4],
-    /// Whether a frame has resolved the weather yet: before one, a step reads what falls from the state the weather
-    /// heads for (a capture steps before it draws).
+    /// Whether a frame has resolved the weather since it was last laid: before one, a step reads what falls from the
+    /// state the weather heads for (a capture steps before it draws, and a trip's first step comes before a frame of
+    /// the zone's own weather).
     life_falling_framed: bool,
     /// Whether the cold shows on the characters (`--cold-characters`, M6 Y7): their breath in `Cold` and
     /// `Freezing` air and frost on their dusting. Off, neither, the path before them, which older scenes whose
@@ -1551,6 +1552,7 @@ impl Scene {
         };
         self.weather_system.set_plan(document, plan);
         self.flags_unasked = true;
+        self.life_falling_framed = false;
     }
 
     /// The tool's weather plan, if one is laid ([`Self::set_tool_weather_plan`], M6 Y9).
@@ -1567,6 +1569,7 @@ impl Scene {
                 self.weather_system.set_plan(document, plan);
                 // A new plan's beats name their states in its own document: the next frame's flags ask again.
                 self.flags_unasked = true;
+                self.life_falling_framed = false;
             }
         }
     }
@@ -4095,6 +4098,7 @@ impl Scene {
         }
         self.lightning.forget();
         self.weather_system.start_over();
+        self.life_falling_framed = false;
     }
 
     /// What the footprints' pool came to (M6 V7): prints held, laid and filled back in.
@@ -8160,6 +8164,39 @@ mod tests {
             assert!(stats.motes + stats.fading <= 250, "{stats:?}");
         }
         assert_eq!(scene.ambient_life_stats().motes, 200, "{:?}", scene.ambient_life_stats());
+    }
+
+    /// A zone's ambience plays by its own weather from the first step after a trip, before any frame resolves it: motes
+    /// that shun rain lie at once where a wet zone was left for a dry one, and none are laid for a step, to live out
+    /// in the rain, the other way.
+    #[test]
+    fn a_zones_ambience_doesnt_play_by_the_last_zones_weather() {
+        let shipped = sapphire_world::weather::default_weather();
+        let always =
+            |name: &str| Some(WeatherPlan::always(shipped.state(name).unwrap_or_else(|| panic!("{name}"))));
+        let pollen = sapphire_zone::Ambience {
+            effect: "ambient_pollen".to_owned(),
+            motes: 200,
+            hours: None,
+            shuns: vec![sapphire_zone::Falling::Rain],
+            reach: 0.0,
+        };
+        let zone =
+            sapphire_world::ambience::ZoneAmbience { kinds: vec![pollen], own: Some(0), volumes: Vec::new() };
+        for (left, entered, motes) in [("rain", "clear", 200), ("clear", "rain", 0)] {
+            let mut scene = scene();
+            scene.set_world_tier(TierId::MobileLow);
+            scene.set_weather_plan(Arc::clone(&shipped), always(left));
+            scene.step();
+            scene.frame_packet(1.0, Some((1920, 1080)), &mut ());
+            scene.end_frame();
+            // What an arrival takes of the next zone's look.
+            scene.ambient_life.set_zone(zone.clone());
+            scene.set_weather_plan(Arc::clone(&shipped), always(entered));
+            scene.step();
+            let stats = scene.ambient_life_stats();
+            assert_eq!(stats.motes, motes, "{left} to {entered}: {stats:?}");
+        }
     }
 
     #[test]

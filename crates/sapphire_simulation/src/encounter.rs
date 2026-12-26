@@ -919,15 +919,38 @@ mod tests {
         sim
     }
 
+    /// The slice's moves with the intent its enemy's brains press under another name.
+    fn without_light() -> sapphire_moves::MoveSet {
+        let edited =
+            include_str!("../../sapphire_moves/test_content/slice.moves.ron").replace("\"light\"", "\"jab\"");
+        sapphire_moves::MoveSetDocument::parse(&edited).unwrap().compile().unwrap()
+    }
+
+    /// One attacking as such an edit comes keeps its token until its attack ends, and no longer.
+    #[test]
+    fn an_edit_that_leaves_no_brain_leaves_no_token_out() {
+        let (mut sim, id) = waiting();
+        until_attacked(&mut sim);
+        sim.replace_move_set(id, without_light()).unwrap();
+        sim.step(&crate::TickActions::NEUTRAL);
+        sim.step(&crate::TickActions::NEUTRAL);
+        let held = |sim: &Simulation| sim.zone().unwrap().encounters()[0].tokens_held();
+        assert_eq!(held(&sim), 1, "its attack plays on");
+        for _ in 0..60 {
+            sim.step(&crate::TickActions::NEUTRAL);
+        }
+        assert_eq!(held(&sim), 0, "and is over");
+
+        sim.replace_move_set(id, crate::fixtures::slice().compile().unwrap()).unwrap();
+        until_attacked(&mut sim);
+    }
+
     /// One who comes while an edit has taken away an intent its brain presses stands still, as those
     /// already there do, and fights once the edit's undone.
     #[test]
     fn a_fighter_who_comes_during_an_edit_that_leaves_no_brain_fights_once_its_undone() {
         let (mut sim, id) = waiting();
-        let edited =
-            include_str!("../../sapphire_moves/test_content/slice.moves.ron").replace("\"light\"", "\"jab\"");
-        let edited = sapphire_moves::MoveSetDocument::parse(&edited).unwrap().compile().unwrap();
-        sim.replace_move_set(id, edited).unwrap();
+        sim.replace_move_set(id, without_light()).unwrap();
         for _ in 0..60 {
             sim.step(&crate::TickActions::NEUTRAL);
         }

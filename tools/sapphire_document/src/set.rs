@@ -977,7 +977,7 @@ impl DocumentSet {
     /// Makes a new document at `path` holding `text`, which has to read as its kind, and its sidecar beside
     /// it, with a fresh ID. It refuses a path anything's at, and a place where a sidecar is waiting for a file
     /// that moved. The document's written first, since a crash between the two leaves a file that gets an ID when
-    /// it opens.
+    /// it opens. If its sidecar can't be written, it's removed again.
     pub fn create<T>(
         &mut self,
         path: &Path,
@@ -1061,8 +1061,17 @@ impl DocumentSet {
         if !written {
             return Err(SetError::AlreadyThere { path: path.to_owned() });
         }
-        if !identity::write_sidecar(&sidecar, id, importer)? {
-            return Err(IdentityError::SidecarWaiting { path: sidecar }.into());
+        let sidecar_error = match identity::write_sidecar(&sidecar, id, importer) {
+            Ok(true) => None,
+            Ok(false) => Some(IdentityError::SidecarWaiting { path: sidecar.clone() }),
+            Err(error) => Some(error),
+        };
+        if let Some(error) = sidecar_error {
+            // Left, it'd be in the way of the next try. Anyone's edit since stays.
+            if fs::read(path).is_ok_and(|now| now == bytes) {
+                let _ = fs::remove_file(path);
+            }
+            return Err(error.into());
         }
         self.note(sidecar, id);
         Ok(id)

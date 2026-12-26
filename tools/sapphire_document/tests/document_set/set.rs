@@ -238,6 +238,20 @@ fn a_new_document_comes_whole_with_its_id() {
     assert!(!waiting.exists());
 }
 
+/// A sidecar's name is longer than its document's, so a long enough name fits only the document, as the last of a
+/// disk's room might.
+#[test]
+fn a_document_whose_sidecar_cant_be_made_isnt_left() {
+    let dir = TestDir::new("no_sidecar");
+    let mut set = dir.set();
+    let name = format!("{}.colliders.ron", "a".repeat(237));
+    assert_eq!(name.len(), 251, "with `.meta`, one over what a file system takes");
+    let refused = Kind::Colliders.create(&mut set, &dir.0.join(name), None).expect_err("no sidecar");
+    assert!(matches!(refused, SetError::Identity(IdentityError::Io { .. })), "{refused}");
+    let left: Vec<_> = fs::read_dir(&dir.0).expect("reads").map(|entry| entry.expect("one").path()).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 /// M6 T21: a kind's blank is made with the ID given, which another sidecar can't have; it opens clean; and deleting
 /// it takes its file and its sidecar, after which its ID and its place are free again.
 #[test]

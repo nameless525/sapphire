@@ -614,12 +614,9 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
     ///
     /// As [`Content::wear`]'s: the character wears what it wore.
     pub fn wear(&mut self, kind: AssetId, look: Option<AssetId>) -> Result<(), AppInitError> {
+        let before = self.content.playable_mesh_on_renderer(kind);
         self.content.wear(kind, look, &mut self.renderer, &self.gpu)?;
-        if self.content.character_kind() == Some(kind)
-            && let Some(mesh) = self.content.playable_mesh_on_renderer(kind)
-        {
-            self.scene.set_character_mesh(mesh);
-        }
+        self.scene.follow_wear(&self.content, kind, before);
         Ok(())
     }
 

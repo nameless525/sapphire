@@ -8750,6 +8750,50 @@ pub(crate) mod tests {
         assert_eq!(drawn(&stage), Some(new), "its own kind's, with another kind on the field");
     }
 
+    /// The pause's wardrobe can change the look while a cut-in waits under it: the look taken off is freed, so the
+    /// stand draws what the character now does. One in a party's recolor keeps that.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_cutins_stand_follows_a_change_of_look() {
+        use crate::extract::RenderMesh;
+        let looked = PlayableLook { looks: vec![LOOK], ..look() };
+        let mut stage =
+            Stage::over_pack_with(pack_with_a_cutins_clip(&[0]), |content, renderer, gpu, mesh, bounds| {
+                Stage::in_town_as(&looked, content, renderer, gpu, mesh, bounds)
+            });
+        let own = stage.content.playable_mesh_on_renderer(KIND).expect("its own mesh");
+        // As `crate::Stage::wear` does.
+        let wear = |stage: &mut Stage, look| {
+            let before = stage.content.playable_mesh_on_renderer(KIND);
+            stage.content.wear(KIND, look, &mut stage.renderer, &stage.gpu).expect("the look");
+            stage.scene.follow_wear(&stage.content, KIND, before);
+            stage.content.playable_mesh_on_renderer(KIND).expect("its mesh")
+        };
+        let worn = wear(&mut stage, Some(LOOK));
+        assert_ne!(worn, own);
+        stage.content.load_graph(KIND, &mut stage.renderer, &stage.gpu).expect("its graph");
+        let mut cutin = sapphire_world::cutin::CutInLibrary::default_cutins()
+            .find("ultimate", None)
+            .expect("shipped")
+            .clone();
+        cutin.clip.name = "swing".into();
+        let character = stage.scene.character();
+        let drawn = |stage: &Stage| {
+            let mesh = |entity| stage.scene.world().get::<RenderMesh>(entity).expect("a mesh").0;
+            (mesh(character), mesh(stage.scene.cutin_stand().expect("the stand")))
+        };
+        stage.scene.stand_cutin(&stage.content, character, KIND, &cutin).expect("the stand");
+        assert_eq!(drawn(&stage), (worn, worn));
+        assert_eq!(wear(&mut stage, None), own);
+        assert_eq!(drawn(&stage), (own, own));
+
+        let recolor = MeshHandle::from_raw(7);
+        stage.scene.set_character_mesh(recolor);
+        stage.scene.stand_cutin(&stage.content, character, KIND, &cutin).expect("the stand");
+        let worn = wear(&mut stage, Some(LOOK));
+        assert_eq!(drawn(&stage), (worn, recolor));
+    }
+
     #[test]
     #[ignore = "needs a GPU"]
     fn a_new_skeleton_holds_the_character_anew() {

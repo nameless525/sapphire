@@ -3251,6 +3251,29 @@ impl Scene {
         }
     }
 
+    /// Draws the character in the look the playable kind `kind` now wears, if it draws as `kind`
+    /// ([`crate::Stage::wear`]), and a cut-in's stand of the kind too if it drew `before`, the mesh the kind drew
+    /// until then: a look taken off is freed. A stand in a party's recolor keeps it.
+    pub(crate) fn follow_wear(
+        &mut self,
+        content: &Content,
+        kind: sapphire_assets::AssetId,
+        before: Option<MeshHandle>,
+    ) {
+        let Some(mesh) = content.playable_mesh_on_renderer(kind) else { return };
+        if content.character_kind() == Some(kind) {
+            self.set_character_mesh(mesh);
+        }
+        let Some(entity) = self.cutin else { return };
+        let world = self.ecs.world_mut();
+        if world.get::<CutInStand>(entity).is_some_and(|stand| stand.kind == kind)
+            && let Some(mut drawn) = world.get_mut::<RenderMesh>(entity)
+            && before == Some(drawn.0)
+        {
+            drawn.0 = mesh;
+        }
+    }
+
     /// The cut-in's stand, while one stands.
     pub fn cutin_stand(&self) -> Option<Entity> {
         self.cutin

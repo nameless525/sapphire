@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use game_combat::combat::{Combat, CombatOption};
 use game_flow::document::FlowDocument;
-use game_flow::flow::{FlowCommand, FlowState, Run};
+use game_flow::flow::{Banner, FlowCommand, FlowState, Run};
 use game_flow::game::{FlowContent, Game, GameSetup};
 use game_flow::progress::{self, Progress, progress_store};
 use sapphire_core::Name;
@@ -155,6 +155,49 @@ fn a_new_game_goes_out_and_back_saves_at_a_checkpoint_and_continues_there() {
     assert_eq!(next.flow().state(), FlowState::Title { stood: Run::Saved });
     let combat = Combat::new(&next.first_run()).expect("the saved run stands behind the title");
     assert!(near(player(&combat), PLATFORM), "the next launch's continue starts there too");
+}
+
+/// Going back to a zone a trip left shows no banner for the checkpoint reached there before: only one reached
+/// since does.
+#[test]
+fn a_zone_gone_back_to_shows_no_banner_for_its_old_checkpoint() {
+    /// Steps for longer than a banner holds, and says whether a checkpoint's showed.
+    fn banner(game: &mut Game, combat: &mut Combat) -> bool {
+        let mut shown = false;
+        for _ in 0..5 {
+            steps(game, combat, 1);
+            shown |= game.flow().banner() == Some(Banner::Checkpoint);
+            game.update(1.0);
+        }
+        assert_eq!(game.flow().banner(), None, "its hold is over");
+        shown
+    }
+
+    let dir = Scratch::new("banner-after-a-trip");
+    let mut game = game(&dir);
+    let mut combat = Combat::new(&game.first_run()).expect("the run behind the title stands");
+    game.command(FlowCommand::NewGame);
+    banner(&mut game, &mut combat);
+    let travel = |combat: &mut Combat, zone: AssetId| {
+        combat.enter_zone(zone, "", Name::new("player_start").as_u64(), |_| None).expect("on the shelf");
+    };
+    // The first way back starts the ground over, on the shelf's copy, which the next trip leaves as it is.
+    for zone in [HUB, GROUND] {
+        travel(&mut combat, zone);
+        banner(&mut game, &mut combat);
+    }
+    combat.return_to_checkpoint("platform").expect("the ground has one");
+    assert!(banner(&mut game, &mut combat), "a checkpoint's reached");
+    travel(&mut combat, HUB);
+    banner(&mut game, &mut combat);
+
+    travel(&mut combat, GROUND);
+    assert!(!banner(&mut game, &mut combat), "reached before, and only gone back to");
+    let zone = combat.simulation().zone().expect("the ground");
+    let latest = zone.latest_checkpoint().and_then(|id| zone.checkpoint_name(id));
+    assert_eq!(latest, Some("platform"), "still where the player would come back to");
+    combat.return_to_checkpoint("lane_end").expect("the ground has one");
+    assert!(banner(&mut game, &mut combat), "another one reached there shows");
 }
 
 #[test]

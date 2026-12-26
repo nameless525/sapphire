@@ -31,7 +31,7 @@ pub trait FlowView {
     fn plays_another(&self, timeline: AssetId) -> bool;
     /// Whether the checkpoint, by its name, has been reached.
     fn checkpoint_reached(&self, name: &str) -> bool;
-    /// The checkpoint the player would come back to, by name.
+    /// The checkpoint reached last on this visit to the run's zone, by name.
     fn latest_checkpoint(&self) -> Option<&str>;
     /// A flag's value: 0 when nothing set it.
     fn flag(&self, name: &str) -> i32;

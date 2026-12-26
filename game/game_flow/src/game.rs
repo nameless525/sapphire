@@ -186,10 +186,11 @@ impl FlowView for RunView<'_> {
         zone.latest_checkpoint() == Some(id) || (id.raw() < 64 && self.seen.reached & (1 << id.raw()) != 0)
     }
 
-    /// Wherever the run is: a banner shows for another zone's checkpoint too.
+    /// Wherever the run is: a banner shows for another zone's checkpoint too, but not for one a trip only came
+    /// back to.
     fn latest_checkpoint(&self) -> Option<&str> {
         let zone = self.sim.zone()?;
-        zone.latest_checkpoint().and_then(|id| zone.checkpoint_name(id))
+        zone.checkpoint_this_visit().and_then(|id| zone.checkpoint_name(id))
     }
 
     fn flag(&self, name: &str) -> i32 {

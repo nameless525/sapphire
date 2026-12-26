@@ -602,6 +602,13 @@ impl SimZone {
         self.checkpoints.latest()
     }
 
+    /// [`Self::latest_checkpoint`], if it was reached since the zone was last entered: `None` back in a zone a
+    /// trip had left, until another is.
+    #[must_use]
+    pub fn checkpoint_this_visit(&self) -> Option<CheckpointId> {
+        self.checkpoints.this_visit()
+    }
+
     /// What a save written now would hold. See [`crate::checkpoint`].
     #[must_use]
     pub fn zone_start(&self) -> ZoneStart {
@@ -669,6 +676,7 @@ impl SimZone {
                 encounter.restart();
             }
         }
+        self.checkpoints.visit();
     }
 
     /// After [`Self::left`], these are the only ways this row can differ from its initial state.

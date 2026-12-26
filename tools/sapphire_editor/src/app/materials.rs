@@ -207,6 +207,15 @@ impl Editor {
         }
     }
 
+    /// The stops of the ramp at `path` in the document `id`, as it reads now. `None` for an image's row.
+    fn ramp_of(&self, id: AssetId, path: &PropertyPath) -> Option<StopRamp> {
+        let root = self.documents.any(id)?.value_reflect()?;
+        match walk::get(root, path).ok()?.try_downcast_ref::<Ramp>()? {
+            Ramp::Stops(ramp) => Some(ramp.clone()),
+            Ramp::Image(_) => None,
+        }
+    }
+
     /// The ramp at `path` in the document `id`: its row as the cook stores it, its stops' handles and the picked
     /// stop's colour. Nothing for an image's row.
     pub(super) fn ramp_widget(&mut self, ui: &mut Ui, id: AssetId, path: &PropertyPath) {
@@ -307,14 +316,21 @@ impl Editor {
         let mut asked = Vec::new();
         ui.horizontal(|ui| {
             if ui.button("Add a stop").clicked() {
-                // Written as every value is, through reflection, so a field a later version adds is written too.
-                let stops = with_stop_added(&ramp, picked, default);
-                match self.documents.any(id).map(|document| write::canonical(&stops, document.registry())) {
-                    Some(Ok(value)) => {
-                        asked.push(Command::SetProperty { path: stops_path.to_string(), value })
+                // The click lands before a value being typed does, a stop's colour say, and the list written here is
+                // whole: it would take that back.
+                if !self.take_typed() {
+                    self.refuse("fix or drop the typed value before adding a stop");
+                } else if let Some(ramp) = self.ramp_of(id, path) {
+                    // Written as every value is, through reflection, so a field a later version adds is written too.
+                    let stops = with_stop_added(&ramp, picked, default);
+                    match self.documents.any(id).map(|document| write::canonical(&stops, document.registry()))
+                    {
+                        Some(Ok(value)) => {
+                            asked.push(Command::SetProperty { path: stops_path.to_string(), value })
+                        }
+                        Some(Err(why)) => self.refuse(why.to_string()),
+                        None => {}
                     }
-                    Some(Err(why)) => self.refuse(why.to_string()),
-                    None => {}
                 }
             }
             if let Some(index) = picked.filter(|index| *index < ramp.stops.len() && ramp.stops.len() > 1)

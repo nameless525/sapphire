@@ -2327,6 +2327,33 @@ fn a_colour_typed_as_hex_goes_at_escape_and_into_a_save() {
     assert!(!harness.state().is_dirty());
 }
 
+/// "Add a stop" clicked with a stop's colour still being typed adds to the ramp with that colour: the click lands
+/// before the field lets go, and writes the whole list.
+#[test]
+fn a_stop_added_keeps_the_colour_being_typed() {
+    let dir = TestDir::new("hex_then_stop");
+    let path = dir.write("l/character.ramp.ron", CHARACTER_RAMP);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    let handle = format!("Stop 1 of {SKIN_DAY}");
+    harness.get_by_label(&handle).scroll_to_me();
+    harness.run_steps(4);
+    harness.get_by_label(&handle).click();
+    harness.run_steps(2);
+    type_over_hex(&mut harness, &format!("{SKIN_DAY}[1].color as hex"), "#a0b0c0");
+    harness.get_all_by_label("Add a stop").next().expect("a row").click();
+    harness.run_steps(2);
+    let stops = skin_day(&harness);
+    let places: Vec<f32> = stops.iter().map(|stop| stop.at).collect();
+    assert_eq!(places, [0.0, 0.7, 0.85, 1.0], "after the stop picked");
+    assert_eq!(stops[1].color, "#a0b0c0".parse().expect("a color"), "the colour typed stays");
+    undo(&mut harness);
+    let stops = skin_day(&harness);
+    assert_eq!((stops.len(), stops[1].color), (3, "#a0b0c0".parse().expect("a color")), "a step of its own");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), CHARACTER_RAMP, "and the colour one before it");
+}
+
 /// Types `hex` into the colour field called `name` and lets it go with Enter.
 fn type_hex(harness: &mut Harness<'static, Editor>, name: &str, hex: &str) {
     type_over_hex(harness, name, hex);

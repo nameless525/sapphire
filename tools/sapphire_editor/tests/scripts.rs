@@ -2790,6 +2790,30 @@ mod panes {
         assert!(!editor.is_dirty());
     }
 
+    /// In commands the colour is a step before the stop's: the list written has it.
+    #[test]
+    fn a_stop_added_keeps_the_colour_being_typed() {
+        let dir = TestDir::new("hex_then_stop");
+        let path = dir.write("l/character.ramp.ron", CHARACTER_RAMP);
+        let mut editor = editor(&dir, Some(&path));
+        let set =
+            |path: String, value: &str| Command::SetProperty { path, value: value.to_owned() }.to_text();
+        run(&mut editor, &dir, &set(format!("{SKIN_DAY}[1].color"), "\"#a0b0c0\""));
+        let recoloured = text_of(&editor);
+        let mut stops = skin_day(&editor);
+        stops.insert(2, sapphire_assets::ramp::ColorStop { at: 0.85, ..stops[1] });
+        let spelled: Vec<String> = stops
+            .iter()
+            .map(|stop| format!("(at: {:?}, color: \"{}\", interpolation: None)", stop.at, stop.color))
+            .collect();
+        run(&mut editor, &dir, &set(SKIN_DAY.to_owned(), &format!("[{}]", spelled.join(", "))));
+        assert_eq!(skin_day(&editor), stops);
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), &recoloured, "the stop is a step of its own");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), CHARACTER_RAMP, "and the colour one before it");
+    }
+
     /// The document's side of the kittest of this name: two stops a thousandth apart are each recoloured alone, a
     /// step each (M6 T15b).
     #[test]

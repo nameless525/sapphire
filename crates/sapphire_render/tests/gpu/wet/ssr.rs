@@ -224,6 +224,27 @@ fn the_masks_asks_are_the_flooded_floors_pixels_alone() {
     assert!(!dry.ran && dry.pixels == 0, "{dry:?}");
 }
 
+/// A listed character's part with an environment material asks as the world's surfaces do: its material isn't in the
+/// characters' table, which the prepass binds.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_characters_environment_part_asks_as_the_worlds_does() {
+    let marched = |listed: bool| {
+        let counted = RenderSettings { measure_pixels: true, ..tracing(ScreenReflections::Half) };
+        let mut harness = Harness::new(counted, &surface(0.0, 0.9, 0.0, None), 3.0, SLANT);
+        if listed {
+            // The floor's instance is the harness's first body.
+            harness.added[0].id = InstanceId(1_000_000);
+            harness.bodies.push(CharacterBody::default());
+        }
+        harness.settle(FLOODED, 8);
+        harness.settle(FLOODED, 2).stats.screen_reflections.counted.marched
+    };
+    let world = marched(false);
+    assert!(world > 0, "the flooded floor asks");
+    assert_eq!(marched(true), world, "a listed character's floor");
+}
+
 #[test]
 #[ignore = "needs a GPU"]
 fn a_dry_frame_traces_nothing_and_draws_as_without_the_trace() {

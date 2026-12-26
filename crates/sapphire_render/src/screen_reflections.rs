@@ -10,7 +10,9 @@
 //!   up, at a puddle's or a wet film's roughness (`reflection_ask` in prepass.wgsl); the characters' section where
 //!   the character's material has a metal (a region whose reflection add reflects at its metallic) under the
 //!   roughness the read takes, wet or dry (`character_reflection_ask`: by the material, since the section reads
-//!   neither the vertex's region nor the layer mask). Masked surfaces, outline hulls, foliage and terrain write 0.
+//!   neither the vertex's region nor the layer mask), and so a prop's cut or two-sided anime character surface,
+//!   whose pipelines draw nothing else. A prop's opaque one-sided one draws with the world's, so asks as they do.
+//!   Outline hulls, foliage and terrain write 0.
 //!   The environment's own metals never ask: the plain prepass reads no material, and stylized metals read their
 //!   probe well (m6-plan W10's stated deviation).
 //! - **Water** draws after the opaques, so isn't in the prepass. Its pixels ask by their rest surface: the cooked
@@ -112,6 +114,8 @@ const EDGE_FADE: f32 = 0.08;
 pub(crate) mod override_constant {
     /// The plain scene prepass writes the reflection ask (`prepass.wgsl`).
     pub const ASK: &str = "REFLECTION_ASK";
+    /// It draws the listed characters' surfaces among the world's (`prepass.wgsl`).
+    pub const CHARACTERS_APART: &str = "CHARACTERS_APART";
     /// The environment's wet pipelines read the trace (`environment.wgsl`).
     pub const READ: &str = "SCREEN_REFLECTIONS";
     /// The march's steps (`screen_reflections.wgsl`).

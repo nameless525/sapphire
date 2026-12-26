@@ -5235,9 +5235,12 @@ fn build_scene_prepass(
     if sides == Sides::Two {
         constants.push((override_constant::TWO_SIDED, 1.0));
     }
-    // A separate scene pass reads the character's ask on opaque and cut surfaces (M6 W10).
+    // Every pipeline asks for traced reflections where the renderer traces them (M6 W10).
     if target.screen_reflections {
         constants.push((crate::screen_reflections::override_constant::ASK, 1.0));
+        if !target.shares_characters {
+            constants.push((crate::screen_reflections::override_constant::CHARACTERS_APART, 1.0));
+        }
     }
     target.build_prepass(
         device,

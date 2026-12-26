@@ -98,10 +98,13 @@ fn vs_scene_prepass(
         out.previous = view.previous_clip_from_world * previous_world;
     }
     out.world_normal = instance.normal_from_object * oct_decode(normal);
-    // With separate passes the scene list includes the listed characters too. Carry their
-    // material's ask, leaving the world's surfaces to the per-pixel wetness test.
-    out.id = instance.character;
-    if REFLECTION_ASK && instance.character != 0u {
+    // An anime character surface asks by its material, the world's by the per-pixel wetness test. The
+    // two-sided pipelines draw nothing but the first. The one-sided one draws both: a listed character's
+    // own only with the passes apart, and its parts of another family always, whose material isn't in this
+    // table.
+    let own = PERMUTATION_TWO_SIDED || (CHARACTERS_APART && instance.character != 0u);
+    out.id = u32(own);
+    if REFLECTION_ASK && own {
         out.ask = character_reflection_ask(draw.material);
     }
     return out;
@@ -120,6 +123,9 @@ fn facing_normal(normal: vec3<f32>, front: bool) -> vec3<f32> {
 // `screen_reflections::override_constant::ASK`): set on a renderer that traces them, which keeps the
 // ask in the outline mask's G (`reflection_ask` in frame.wgsl; the environment's cut prepass has its own).
 override REFLECTION_ASK: bool = false;
+// Whether the scene prepass draws the listed characters' surfaces among the world's, as it does where the
+// character prepass is a pass of its own (`RenderSettings::measure_separate_prepasses`).
+override CHARACTERS_APART: bool = false;
 // The metallic from which a character's region reflects (anime_character.wgsl's `REFLECTS`), and
 // the roughness past which a surface takes none of the trace (reflections.wgsl's
 // `SCREEN_REFLECTION_ROUGHNESS.y`).
@@ -352,8 +358,9 @@ fn fs_scene_prepass_masked(
     if !masked_keeps(cut, in.clip_position.xy, fade) {
         discard;
     }
+    // Every surface here is an anime character one, on a listed character or a prop.
     var ask = 0.0;
-    if REFLECTION_ASK && in.character != 0u {
+    if REFLECTION_ASK {
         ask = character_reflection_ask(in.material);
     }
     return MaskedScenePrepassTargets(targets.normal, targets.velocity, vec2<f32>(outline, ask));

@@ -181,6 +181,8 @@ mod sdl;
 mod system;
 mod thermal;
 mod usage;
+#[cfg(any(windows, test))]
+mod wide;
 mod window;
 mod workers;
 

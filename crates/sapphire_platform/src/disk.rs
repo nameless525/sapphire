@@ -49,11 +49,9 @@ fn file_system(path: &Path) -> io::Result<query_file_system> {
 
 #[cfg(windows)]
 fn os_free_space(path: &Path) -> io::Result<u64> {
-    use std::os::windows::ffi::OsStrExt;
-
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let wide = crate::wide::wide_path(path)?;
     let mut available = 0u64;
     // SAFETY: `wide` is NUL-terminated, and the one out-pointer given is valid; the others may be null.
     let ok = unsafe {
@@ -253,6 +251,23 @@ mod tests {
         assert!(free_space(&dir.join("sapphire_platform_no_such_dir")).is_err());
         assert!(exclude_from_backup(&dir).is_ok());
         assert!(exclude_from_backup(&dir.join("sapphire_platform_no_such_dir")).is_err());
+    }
+
+    /// Windows' own calls read a plain path to its 260th unit, where `std`'s go on: a file is replaced, and its disk
+    /// asked, in a folder past that.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_past_260_characters_is_written_and_asked() {
+        let root = std::env::temp_dir().join(format!("sapphire_platform-deep-{}", std::process::id()));
+        let deep = (0..5).fold(root.clone(), |path, _| path.join("d".repeat(60)));
+        std::fs::create_dir_all(&deep).expect("makes the folders");
+        let file = deep.join("picture.png");
+        for bytes in [b"one", b"two"] {
+            crate::durable_replace(&file, bytes).expect("replaces the file");
+            assert_eq!(std::fs::read(&file).expect("reads it"), bytes);
+        }
+        assert!(free_space(&deep).expect("the volume's free space") > 0);
+        std::fs::remove_dir_all(&root).expect("removes the folders");
     }
 
     /// A clone reads as its source and is written apart from it, even from a read-only source; where the disk can't

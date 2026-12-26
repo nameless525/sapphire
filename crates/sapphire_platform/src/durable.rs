@@ -228,14 +228,11 @@ const RENAME_WAITS: [std::time::Duration; 5] = [
 /// gets [`RENAME_WAITS`] to be let go.
 #[cfg(target_os = "windows")]
 fn rename_over(temp: &Path, target: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt as _;
-
     use windows_sys::Win32::Storage::FileSystem::{
         MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
     };
 
-    let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
-    let (temp, target) = (wide(temp), wide(target));
+    let (temp, target) = (crate::wide::wide_path(temp)?, crate::wide::wide_path(target)?);
     let mut waits = RENAME_WAITS.iter();
     loop {
         // SAFETY: both are NUL-terminated wide strings that outlive the call.

@@ -631,7 +631,7 @@ impl ArchivedMesh {
         bytemuck::cast_slice(self.indices.as_slice())
     }
 
-    /// A copy out of the archive, for tools and tests.
+    /// A copy out of the archive, for tools, tests and the meshes a stage keeps on the CPU.
     pub fn to_mesh(&self) -> Result<Mesh, MeshError> {
         // A mesh's CPU side built from its decoded bytes (exit test 2's count).
         sapphire_core::frame_loads::count(sapphire_core::frame_loads::LoadWork::Build);

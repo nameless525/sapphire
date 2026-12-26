@@ -1026,7 +1026,8 @@ const TRAVERSAL_RIGS: [Rig; 3] = [Rig::Climb, Rig::Glide, Rig::Swim];
 /// `sapphire_camera`'s director as the arena runs it (M2 G5), and what the frame's clock and input
 /// have given it since its last frame.
 struct ArenaCamera {
-    /// The authored scene spawn, prepared with the arena and retained across fight worlds.
+    /// How the player faces where the run on the stage starts: at the authored spawn, until a run starts
+    /// elsewhere, as one from a save's checkpoint does.
     spawn_yaw: f32,
     director: CameraDirector,
     dt: f32,
@@ -1056,6 +1057,15 @@ impl ArenaCamera {
         self.director.cut();
         self.director.reset_shakes(CAMERA_SEED);
         self.discard_input();
+    }
+
+    /// Takes how the player faces as a run starts, `yaw`. Returns whether that's another way than the last did.
+    fn start_facing(&mut self, yaw: f32) -> bool {
+        let turned = sapphire_math::det::wrap_angle(yaw - self.spawn_yaw).abs() > 1e-3;
+        if turned {
+            self.spawn_yaw = yaw;
+        }
+        turned
     }
 
     fn discard_input(&mut self) {
@@ -1911,6 +1921,8 @@ impl ArenaActors {
         let started_over = self
             .followed_run
             .is_some_and(|(world, generation, tick)| world != run.0 || generation != run.1 || run.2 < tick);
+        // The stage's first run or another's place taken, and nobody's turned yet.
+        let starts = (started_over || self.followed_run.is_none()) && run.2 == 0;
         // The latest step's cues, heard once: following again with no step between hears nothing new.
         let stepped = self.followed_run != Some(run);
         self.followed_run = Some(run);
@@ -2005,7 +2017,9 @@ impl ArenaActors {
             .and_then(|set| set.find(ULTIMATE))
             .map_or(0, |(_, ultimate)| ultimate.cost());
         if let Some(camera) = &mut self.camera {
-            if started_over {
+            let faces = self.seen[0].filter(|_| starts).map(|player| player.yaw);
+            let turned = faces.is_some_and(|yaw| camera.start_facing(yaw));
+            if started_over || turned {
                 camera.start_over();
             } else if player_teleported {
                 camera.director.cut();
@@ -2419,6 +2433,26 @@ mod tests {
             assert!(actors.swim_events().events().is_empty());
             actors.present(&mut world, 1.0, Some(16.0 / 9.0));
             assert!((actors.heading().unwrap() - yaw).cos() > 0.99);
+        }
+    }
+
+    /// A run from a save's checkpoint starts where the checkpoint is and as it faces, which needn't be as the
+    /// zone's own start does: the first run on the stage, and one that takes another's place.
+    #[test]
+    fn a_run_from_a_checkpoint_opens_behind_the_player_as_they_face() {
+        let run = |yaw: f32| {
+            let mut sim = Simulation::new(Default::default());
+            let player = sim.spawn(sapphire_gameplay::ActorSpawn { yaw, ..Default::default() }).unwrap();
+            (sim, player)
+        };
+        let (mut actors, mut world, ..) = fight();
+        for yaw in [0.5 * std::f32::consts::PI, -0.5 * std::f32::consts::PI, std::f32::consts::PI] {
+            let (sim, player) = run(yaw);
+            actors.follow(&sim, &[player]);
+            actors.drive_camera(1.0 / 60.0, Vec2::ZERO, 0.0);
+            actors.present(&mut world, 1.0, Some(16.0 / 9.0));
+            let heading = actors.heading().unwrap();
+            assert!((heading - yaw).cos() > 0.99, "it looks along {heading}, and they face {yaw}");
         }
     }
 

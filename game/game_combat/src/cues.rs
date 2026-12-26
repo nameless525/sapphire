@@ -691,8 +691,10 @@ impl CueShow {
     }
 
     /// Moves the effects by `dt` seconds with the simulation held under a cutscene, which has no step to
-    /// move them, and which holds no one's clock: what's running plays out.
+    /// move them, and which holds no one's clock: what's running plays out, and the world's sounds are at
+    /// their own speed, whatever slowed the step before.
     pub(crate) fn advance_held(&mut self, dt: f32) {
+        self.world_time_scale = 1.0;
         self.world.advance(&OwnerSteps { world: dt, owners: &[] });
     }
 

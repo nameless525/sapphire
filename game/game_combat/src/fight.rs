@@ -1283,6 +1283,13 @@ impl FightShow {
         self.slow_motion = handles;
     }
 
+    /// Takes the fight's scales off the scene's world clock, until a step is next followed.
+    fn let_go_of_slow_motion(&mut self, scene: &mut Scene) {
+        for (_, handle) in std::mem::take(&mut self.slow_motion).into_iter().flatten() {
+            scene.world_clock_mut().0.pop_scale(handle);
+        }
+    }
+
     /// Gives the character each party member's mesh (`--party`): at startup, and after GPU device loss or
     /// a tier change, when whoever's on the field stays there.
     pub fn set_party_meshes(
@@ -1624,6 +1631,11 @@ impl FightShow {
     /// goes on by itself.
     fn present_timeline(&mut self, scene: &mut Scene, alpha: f32) {
         self.sample_timeline(alpha);
+        // No step comes to end a slow motion the cutscene began in, which would slow the wind and the sounds
+        // all through it.
+        if self.plays_cutscene() {
+            self.let_go_of_slow_motion(scene);
+        }
         let weight = self.arena.as_deref().map_or(0.0, ArenaActors::takeover_weight);
         let Some(show) = &mut self.timeline else {
             // A shot's focus fades with the blend back to the gameplay camera.
@@ -3048,9 +3060,7 @@ impl Fight {
 
     fn retire_run(&mut self, scene: &mut Scene) {
         self.show.impact = None;
-        for (_, handle) in std::mem::take(&mut self.show.slow_motion).into_iter().flatten() {
-            scene.world_clock_mut().0.pop_scale(handle);
-        }
+        self.show.let_go_of_slow_motion(scene);
     }
 
     fn prepare_impact_presentation(

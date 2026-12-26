@@ -1347,6 +1347,41 @@ fn the_scenes_clock_follows_a_timelines_time_scale() {
     assert_eq!(scene.world_clock_mut().0.effective_scale(), 1.0);
 }
 
+/// A cutscene started within a perfect dodge's slow motion plays at its own speed, the scene's clock and the
+/// world's sounds with it, and what was left of the slow motion comes back with the fight's next step.
+#[test]
+fn a_cutscene_isnt_slowed_by_the_dodge_before_it() {
+    let mut scene = scene();
+    scene.play_cues(VfxBudget::DESKTOP_LOW).expect("the shipped table resolves");
+    let mut sim = Simulation::new(sapphire_gameplay::SimConfig::default());
+    let step = |sim: &mut Simulation, scene: &mut Staged| {
+        sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+        scene.follow_simulation(sim, &[]);
+        scene.show_cues(sim);
+    };
+    let scales = |scene: &mut Staged| {
+        (scene.world_clock_mut().0.effective_scale(), scene.cue_sounds().world_time_scale)
+    };
+    sim.request_slow_motion(200, 30);
+    step(&mut sim, &mut scene);
+    let slowed = sim.world().resource::<WorldClock>().0.effective_scale();
+    assert!(slowed < 1.0);
+    assert_eq!(scales(&mut scene), (slowed, slowed));
+
+    scene.show.play_timeline(square_look(), Origin::default());
+    for _ in 0..3 {
+        timeline_frame(&mut scene, 1.0 / 60.0);
+        assert!(scene.show.holds_simulation());
+        assert_eq!(scales(&mut scene), (1.0, 1.0), "held, at the cutscene's own speed");
+    }
+
+    scene.show.skip_timeline().expect("playing");
+    timeline_frame(&mut scene, 1.0 / 60.0);
+    assert!(!scene.show.holds_simulation());
+    step(&mut sim, &mut scene);
+    assert_eq!(scales(&mut scene), (slowed, slowed), "the fight goes on as it was");
+}
+
 /// A cutscene holds a fight that steps itself, and the fight takes its next step once it's let go, with
 /// the fighters' clock never drawn behind what the hold drew.
 #[test]

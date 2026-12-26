@@ -31,8 +31,8 @@ pub trait FlowView {
     fn plays_another(&self, timeline: AssetId) -> bool;
     /// Whether the checkpoint, by its name, has been reached: the one a run starts at counts.
     fn checkpoint_reached(&self, name: &str) -> bool;
-    /// Whether it has been reached in this run: the one a run starts at hasn't, until the player comes back to
-    /// it.
+    /// Whether it has been reached in this run: the one a run starts at hasn't, until the player has reached
+    /// another and come back.
     fn checkpoint_reached_this_run(&self, name: &str) -> bool;
     /// The checkpoint reached last on this visit to the run's zone, by name.
     fn latest_checkpoint(&self) -> Option<&str>;

@@ -13,7 +13,7 @@
 //!   +X +Z diagonal, as the renderer's levels cut it. The level of half that grid morphs into it, each vertex odd
 //!   on its grid sliding to its −X or −Z neighbour, and a morphing surface needn't stand between the two levels',
 //!   so the error at `g` is the field's height at a root over the lowest of the morph's surfaces there, at every
-//!   eighth of the way (the coarser level's the last), or nothing where they all stand higher.
+//!   sixteenth of the way (the coarser level's the last), or nothing where they all stand higher.
 //! - **The bound:** the worst error over every grid, `most`, and the largest `knee` (a power of two from 2 to
 //!   256 m) for which the error at each grid `g` is at most `most · min(1, g / knee)`. A ridge's error grows with
 //!   the grid, so its knee is late and a card near the eye, over a fine level, sinks a little; a cliff's edge is

@@ -5,7 +5,7 @@
 //! simulation's, so a replay is the same bytes with it on or off.
 //!
 //! - **Who breathes:** the characters whose heads stand within [`REACH`] of the camera, the nearest first, at most
-//!   the tier's [`breathers`] (6, 6, 4 and 2 up the tiers from Mobile-Low): spec §3.3's "Particles, world" row
+//!   the tier's [`breathers`] (6, 6, 4 and 2, Desktop-High to Mobile-Low): spec §3.3's "Particles, world" row
 //!   pays for them, and a crowd past the camera's few nearest goes unseen at a puff's size anyway. A character
 //!   standing as [`Breathless`](super::Breathless) (a kind whose look says it doesn't breathe, M6 Y9) never does,
 //!   and takes no slot.

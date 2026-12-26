@@ -969,7 +969,7 @@ impl ShadowSettings {
     /// - the refit map where held cascades split their refits (M6 S1b, [`Self::refit_bytes`]).
     ///
     /// Desktop-High's: 80 MiB of array (four cascades and the spot layer), the atlas's 32 and the refit map's 16,
-    /// 128 MiB; Desktop-Low's 20, 8 and 4, 32 MiB; each phone's two cascades' 8 MiB and the stand-in's 4 bytes.
+    /// 128 MiB; Desktop-Low's 20 and 8, 28 MiB; each phone's two cascades' 8 MiB and the stand-in's 4 bytes.
     pub fn map_bytes(&self) -> u64 {
         let (width, height) = self.atlas_size().unwrap_or((1, 1));
         let atlas = u64::from(width) * u64::from(height) * DEPTH_TEXEL;

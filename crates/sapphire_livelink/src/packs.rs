@@ -108,8 +108,8 @@ impl Default for PushLimits {
     }
 }
 
-/// The most received bytes a read copies on the thread that asks: headers, tables of contents
-/// and small assets. Larger ones (a pushed texture) are copied on a worker.
+/// The most received bytes a read of assets copies on the thread that asks. Larger ones (a pushed
+/// texture) are copied on a worker. The header and table of contents never are ([`Version::read`]).
 const COPY_IN_PLACE: usize = 256 << 10;
 
 /// Packs pushed over live link, served in place of the app's own (see the [module docs](self)).
@@ -559,7 +559,9 @@ impl Version {
 
     /// Reads `len` bytes from `offset`, from each piece's backing: the app's file through its
     /// source, by `priority`, and received bytes copied, on a worker if there are many of them,
-    /// since the asset server reads on the app's thread.
+    /// since the asset server reads on the app's thread. A pack's head is copied here whatever its
+    /// length: a mount reads it on one of those workers and waits, so with no other worker free
+    /// the copy would never run.
     fn read(self: &Arc<Self>, offset: u64, len: usize, priority: LoadPriority, done: ReadDone) {
         let Some(end) = offset.checked_add(len as u64).filter(|&end| end <= self.len) else {
             return done(Err(io::Error::new(io::ErrorKind::UnexpectedEof, "read past the end of the pack")));
@@ -569,7 +571,7 @@ impl Version {
         if let [(_, Backing::Base { file, offset })] = pieces.as_slice() {
             return file.source.read(file.file, *offset, len, priority, done);
         }
-        if len > COPY_IN_PLACE {
+        if len > COPY_IN_PLACE && end > self.toc.header().data_offset {
             let version = self.clone();
             return sapphire_jobs::spawn_async(move || version.gather(offset, len, priority, done));
         }
@@ -1100,6 +1102,32 @@ mod tests {
         packs.install("zone", pushed.version);
         assert_eq!(read_all(&packs, "zone"), bytes);
         assert_eq!(packs.pushed(), [("zone".to_owned(), bytes.len() as u64)]);
+    }
+
+    /// A mount waits on a worker for the table of contents, so its copy can't be left to the workers.
+    #[test]
+    fn a_long_table_of_contents_is_copied_on_the_thread_that_reads_it() {
+        let packs = LivePacks::new(MemoryPackSource::new());
+        let bytes = pack(
+            (0..3_000_u128)
+                .map(|n| {
+                    let id = AssetId::from_bytes((n + 1).to_be_bytes());
+                    PackAsset::encode(id, AssetKind::Rig, Codec::Lz4, &[1; 16], Vec::new(), 3).unwrap()
+                })
+                .collect(),
+        );
+        let toc = head(&bytes).split_off(HEADER_LEN);
+        assert!(toc.len() > COPY_IN_PLACE);
+        let (_, pushed) = push(&packs, "zone", &bytes, 1 << 20);
+        packs.install("zone", pushed.version);
+
+        let (file, _) = packs.open("zone").unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let done = Box::new(move |result| sender.send((std::thread::current().id(), result)).unwrap());
+        packs.read(file, HEADER_LEN as u64, toc.len(), LoadPriority::Critical, done);
+        let (thread, read) = receiver.recv().unwrap();
+        assert_eq!(read.unwrap(), toc);
+        assert_eq!(thread, std::thread::current().id());
     }
 
     #[test]

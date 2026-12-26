@@ -4535,6 +4535,67 @@ fn a_lost_last_frame_leaves_the_trenches_the_refill_before_it() {
     assert!(moved > 10, "the lost frame would have pressed {moved} texels more");
 }
 
+/// A frame without a view, as a window whose surface gives no image prepares, leaves deep snow's trenches and grass's
+/// trail as they were: the frame after it starts neither over, and every texel a walk pressed is still pressed.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_frame_without_a_view_keeps_the_press_and_the_trail() {
+    use sapphire_assets::material::{MaterialFamily, MaterialFlags};
+    let mut harness =
+        Harness::new(RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() });
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
+    // The trail's refill is built with the foliage that reads it, the press's with the cover.
+    let foliage = sapphire_assets::PipelineKey {
+        family: MaterialFamily::Foliage,
+        flags: MaterialFlags::empty(),
+        format: PositionFormat::Float32,
+        reflection: false,
+    };
+    harness.renderer.prewarm(&sapphire_render::PipelineInventory {
+        meshes: [foliage].into_iter().collect(),
+        foliage_field: true,
+        grass_trail: true,
+        cover_surfaces: true,
+        ..sapphire_render::PipelineInventory::default()
+    });
+    let ground = EnvironmentMaterial { base_color: [0.6, 0.6, 0.6, 1.0], ..EnvironmentMaterial::default() };
+    let ground = harness.material(&ground, &[]);
+    let floor = harness.mesh(&mesh(vec![square(Vec3::ZERO, Vec3::Y, Vec3::X, 3.0)], None), &[ground]);
+    harness.add(floor, Mat4::IDENTITY);
+    let mut time = 10.0;
+    let mut tick = |harness: &mut Harness| {
+        time += 1.0 / 30.0;
+        harness.time_seconds = time;
+    };
+    for step in 0..8 {
+        tick(&mut harness);
+        let place = Vec3::new(-1.2 + 0.2 * step as f32, 0.0, 0.3);
+        harness.bodies = vec![CharacterBody::capsule(place, place + Vec3::Y * 1.4, 0.3)];
+        harness.render();
+    }
+    let (_, walked) = harness.renderer.snow_press_texels().expect("a press");
+    assert!(walked.iter().any(|&texel| texel.units > 0), "the walk pressed the snow");
+    harness.bodies.clear();
+    for skipped in 1..=2 {
+        for _ in 0..skipped {
+            tick(&mut harness);
+            harness.packets.begin().time_seconds = harness.time_seconds;
+            harness.renderer.prepare(&harness.gpu, harness.packets.current());
+            harness.renderer.finish_skipped_frame(&harness.gpu);
+        }
+        tick(&mut harness);
+        harness.render();
+        let trail = harness.renderer.stats().grass_trail;
+        assert_eq!(trail.refills, 1, "{trail:?}");
+        assert_eq!((trail.started, trail.texels_brought_in), (0, 0), "the trail goes on: {trail:?}");
+        let press = trail.press;
+        assert_eq!((press.started, press.texels_brought_in), (0, 0), "the press goes on: {press:?}");
+        let (_, press) = harness.renderer.snow_press_texels().expect("a press");
+        assert!(press == walked, "after {skipped} frames without a view, the trenches as the walk left them");
+    }
+}
+
 /// M6 V8a: a zone's change starts the press over: the walk's frames after the reset press only what they press,
 /// every texel before it back at rest on the first, the GPU's press still within a unit of the twin's.
 #[test]

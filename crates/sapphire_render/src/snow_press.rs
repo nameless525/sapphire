@@ -658,8 +658,8 @@ impl SnowPress {
     }
 
     /// The frame's press: with a declaring load, the tier's texels and its pipeline, the buffer fitted and the
-    /// writes laid out for [`Self::record`]; otherwise none, its buffer let go. With no main view (`eye` none)
-    /// nothing is refilled, and the next frame that refills starts over.
+    /// writes laid out for [`Self::record`]; otherwise none, its buffer let go. With no main view (`eye` none, a
+    /// skipped frame) nothing is refilled, and the next frame that refills carries on from the last one that ran.
     pub(crate) fn prepare<'b>(
         &mut self,
         device: &wgpu::Device,
@@ -686,10 +686,10 @@ impl SnowPress {
         let pipelines = u32::from(self.pipeline.is_some());
         let bytes = self.bytes();
         let Some(eye) = eye.filter(|_| self.grid.texels > 0) else {
-            self.frames.reset();
-            self.marks.clear();
-            // Whatever reads the press reads rest: a square of no texels.
             if self.grid.texels == 0 {
+                self.frames.reset();
+                self.marks.clear();
+                // Whatever reads the press reads rest: a square of no texels.
                 self.write(queue, PressUniforms::default());
             }
             self.place(queue);
@@ -1177,7 +1177,7 @@ mod tests {
     /// M6 V8d: the refill over its rectangle leaves the press as the refill over the whole square does, texel for
     /// texel, on every frame of a walk of two bodies with snow starting, stopping and starting again, the eye
     /// following one of them across the square's wrap and jumping half a square and a whole one, frames lost one and
-    /// two in a row, a zone's change, a frame with no view and the clock running back; and it takes a small part of
+    /// two in a row, two zone changes, a frame with no view and the clock running back; and it takes a small part of
     /// the square's texels.
     #[test]
     fn the_rectangle_refills_the_press_as_the_whole_square_does() {
@@ -1217,13 +1217,11 @@ mod tests {
                 600..700 => 0.0,
                 _ => 0.3,
             };
-            if step == 650 {
+            if step == 650 || step == 800 {
                 frames.reset();
             }
-            if step == 800 {
-                // No main view: nothing refilled, and the next frame starts the press over.
-                frames.reset();
-                marks.clear();
+            if step == 760 {
+                // No main view: nothing refilled, and the next frame carries on from the last.
                 continue;
             }
             let held = marks.bounds(size);

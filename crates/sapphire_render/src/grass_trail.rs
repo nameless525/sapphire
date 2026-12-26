@@ -1210,7 +1210,8 @@ impl GrassTrail {
     /// The frame's trail, for a tier's `settings` read as `read` (what the field's pipelines were built with):
     /// with a buffer and its pipeline, the textures fitted and the writes laid out for [`Self::record`]; with
     /// the nearest bodies alone, their writes for the vertex stage; otherwise nothing, and the next frame that
-    /// draws starts over.
+    /// draws starts over. With no main view (`eye` none, a skipped frame) nothing is written either, but the next
+    /// frame that draws carries on from the last one that ran.
     #[expect(clippy::too_many_arguments, reason = "the packet's parts the trail reads")]
     pub(crate) fn prepare<'b>(
         &mut self,
@@ -1239,7 +1240,9 @@ impl GrassTrail {
             self.fit(device, queue);
         }
         let Some(eye) = eye.filter(|_| buffer || bodies_only) else {
-            self.frames.reset();
+            if !(buffer || bodies_only) {
+                self.frames.reset();
+            }
             self.area.clear();
             self.stirred_made.clear();
             self.stirred.join(&self.stirred_ran, &self.stirred_made);
@@ -1301,8 +1304,8 @@ impl GrassTrail {
 
     /// Where the trail moves a plant rooted there at all (M6 S1g, [`TrailFrames::stirred`]), this frame or as the last
     /// frame that ran left it, after [`Self::prepare`]: outside it, the plants stand this frame as that frame drew
-    /// them, at rest. Whatever starts the buffer over (a zone's change, new textures, a frame that couldn't draw it)
-    /// keeps what the last frame that ran left, which its texels held until this frame.
+    /// them, at rest. Whatever starts the buffer over (a zone's change, new textures) or draws none of it (a skipped
+    /// frame) keeps what the last frame that ran left, which its texels held until this frame.
     pub(crate) fn stirred(&self) -> &TrailArea {
         &self.stirred
     }

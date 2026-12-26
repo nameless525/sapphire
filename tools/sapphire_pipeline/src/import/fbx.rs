@@ -24,13 +24,14 @@
 //!   slots are (`import::slot_names`: its name, `<name>#<index>` when two share one, `#default` for
 //!   faces without). Each slot holds a generated [`AnimeCharacterMaterial`], as glTF's do: the
 //!   material's base (diffuse) color times its factor is its base color and the material's opacity
-//!   its alpha, blended below 1; a material that says it is double-sided (ufbx's feature, from
-//!   3ds Max's glTF material) is drawn on both sides (M1 C8), but Blender's FBX says nothing of
-//!   it, though its glTF does; everything else keeps its default. Textures are left out of
-//!   generated materials, as glTF's are: they are separate sources, which `extract-materials` binds
-//!   in documents ([`crate::extract`]), from files the FBX names relative to itself or images it
-//!   embeds. Blender writes its Principled BSDF as FBX Phong in a fixed way, which is read back as
-//!   such. A material's user properties (Maya's extra attributes, Blender's custom properties)
+//!   its alpha, blended below 1. A texture connected to the color takes the color's place, as in the
+//!   programs that write FBX, so the factor alone is the base color then. A material that says it is
+//!   double-sided (ufbx's feature, from 3ds Max's glTF material) is drawn on both sides (M1 C8), but
+//!   Blender's FBX says nothing of it, though its glTF does; everything else keeps its default.
+//!   Textures are left out of generated materials, as glTF's are: they are separate sources, which
+//!   `extract-materials` binds in documents ([`crate::extract`]), from files the FBX names relative to
+//!   itself or images it embeds. Blender writes its Principled BSDF as FBX Phong in a fixed way, which
+//!   is read back as such. A material's user properties (Maya's extra attributes, Blender's custom properties)
 //!   named as glTF's material extras (`shade_color`, `outline_color`, `character_shading`,
 //!   `rim_regions`, and since FBX properties don't nest, `rim_<setting>` for the `rim` extra's
 //!   setting) are those extras (M6 C13, [`apply_user_properties`]), read by the glTF importer's own
@@ -145,6 +146,7 @@ pub(crate) mod tests;
 /// step with `Cargo.lock`: a ufbx upgrade can change what a file imports to. Bump the version
 /// whenever import output changes for the same file.
 ///
+/// 13: a texture on a material's color takes the color's place.
 /// 12: a cook with clips makes a joint of a node that moves only by its pivots, offsets, or pre- and
 /// post-rotations.
 /// 11: a cook with clips makes a joint of a node that moves only with a scale it doesn't inherit.
@@ -160,7 +162,7 @@ pub(crate) mod tests;
 /// palette, evaluated in Rust, as clips are, the same bits on every architecture (M6 A2).
 /// 3: reject nonfinite morph deltas before noise filtering.
 /// 2: generated materials take a material's double-sided feature (M1 C8).
-pub const IMPORTER: Stage = Stage { name: "fbx (ufbx 0.11.5)", version: 12 };
+pub const IMPORTER: Stage = Stage { name: "fbx (ufbx 0.11.5)", version: 13 };
 
 /// The color set the data color is read from (the Blender add-on's name for its attribute).
 pub const DATA_COLOR_SET: &str = "sapphire_data";
@@ -1099,8 +1101,10 @@ impl Builder {
         }
         let slot = u32::try_from(self.mesh.materials.len()).map_err(|_| FbxImportError::TooLarge)?;
         let name = id.map_or_else(|| DEFAULT_SLOT.to_owned(), |id| self.slot_names[id as usize].clone());
-        self.mesh.materials.push(ImportedMaterial { name, generated: generated_material(material)? });
-        self.slots.push(material.map(slot_textures).unwrap_or_default());
+        let textures = material.map(slot_textures).unwrap_or_default();
+        let generated = generated_material(material, textures.base_color.is_some())?;
+        self.mesh.materials.push(ImportedMaterial { name, generated });
+        self.slots.push(textures);
         self.materials.insert(id, slot);
         Ok(slot)
     }
@@ -1136,8 +1140,12 @@ fn vertex_weights(skin: &ufbx::SkinDeformer, binds: &[u16], vertex: u32) -> Skin
 }
 
 /// The anime character material an FBX material describes (see the [module docs](self)); white
-/// and opaque for faces without one, as glTF's default material is.
-fn generated_material(material: Option<&ufbx::Material>) -> Result<AnimeCharacterMaterial, FbxImportError> {
+/// and opaque for faces without one, as glTF's default material is. `textured` says whether a texture is
+/// connected to its color.
+fn generated_material(
+    material: Option<&ufbx::Material>,
+    textured: bool,
+) -> Result<AnimeCharacterMaterial, FbxImportError> {
     let Some(material) = material else {
         return Ok(AnimeCharacterMaterial {
             base_color: [1.0; 4],
@@ -1147,9 +1155,13 @@ fn generated_material(material: Option<&ufbx::Material>) -> Result<AnimeCharacte
     };
     let pbr = &material.pbr;
     let factor = if pbr.base_factor.has_value { pbr.base_factor.value_vec4.x } else { 1.0 };
+    // What the color held before a texture was connected stays in the file (Blender writes its socket's
+    // default gray) and isn't shown. Only 3ds Max's glTF material multiplies the two, as glTF does.
+    let replaced = textured && material.shader_type != ufbx::ShaderType::GltfMaterial;
     let color = pbr.base_color.value_vec4;
+    let [r, g, b] = if replaced { [1.0; 3] } else { [color.x, color.y, color.z] };
     let opacity = if pbr.opacity.has_value { pbr.opacity.value_vec4.x.clamp(0.0, 1.0) } else { 1.0 };
-    let base_color = [color.x * factor, color.y * factor, color.z * factor, opacity].map(|c| c as f32);
+    let base_color = [r * factor, g * factor, b * factor, opacity].map(|c| c as f32);
     let mut generated = AnimeCharacterMaterial {
         base_color,
         alpha: if opacity < 1.0 { AlphaMode::Blend } else { AlphaMode::Opaque },

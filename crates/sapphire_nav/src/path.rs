@@ -744,6 +744,35 @@ mod tests {
         assert_eq!(nav.take_stats().searches, 2);
     }
 
+    /// An older recording's walkers stood where a target had stepped onto their island, or round the corner from its
+    /// old place just over an edge, and stand there still.
+    #[test]
+    fn old_playback_stands_where_a_route_is_searched_again_now() {
+        let mut ring = crate::graph::tests::square_mesh(3, 3, &[(1, 1)], 1.0);
+        ring.neighbours[2..=8].fill(NO_NEIGHBOUR);
+        let ring = ring.to_cooked().expect("it writes");
+        let bend = crate::graph::tests::squares(4, 2, &[(1, 1), (3, 0)]);
+        let cases = [
+            (ring, floor(0.5, 0.5), floor(1.2, 0.5), floor(0.5, 0.5), floor(2.1, 0.5)),
+            (bend, floor(0.5, 1.75), floor(2.05, 0.5), floor(1.95, 0.5), floor(2.02, 1.4)),
+        ];
+        for (index, (bytes, from, old, here, new)) in cases.into_iter().enumerate() {
+            for legacy in [false, true] {
+                let mut nav = navigation(&bytes);
+                let mut path = Path::new();
+                let mut way = |position, target| {
+                    nav.begin_tick();
+                    if legacy {
+                        nav.use_legacy_lines();
+                    }
+                    nav.way(&mut path, position, target)
+                };
+                way(from, old);
+                assert_eq!(way(here, new) == Way::Arrived, legacy, "case {index}, legacy: {legacy}");
+            }
+        }
+    }
+
     /// Pushed past the corner it was going for, with no polygon crossed, it doesn't go back for it.
     #[test]
     fn a_way_round_goes_on_from_where_it_stands() {

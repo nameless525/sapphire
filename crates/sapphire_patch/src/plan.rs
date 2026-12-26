@@ -54,7 +54,8 @@ impl Installed {
     /// Reads the tables of every required pack `manifest` names, and of each pack of the optional groups `held`
     /// (M6 U13b), through `read_at(pack, offset, len)`, which reads `len` bytes of that pack's file from `offset`
     /// wherever the install keeps it (a directory, an APK's assets). Each must be the pack the manifest names, by
-    /// size and header hash.
+    /// size and header hash. One of an optional group that can't be read gives no blocks, so an update fetches what
+    /// it needs of it: a voice pack the storage lost mustn't stop every update.
     pub fn read(
         manifest: Manifest,
         held: Vec<String>,
@@ -72,14 +73,24 @@ impl Installed {
                 }
                 Ok(bytes)
             };
-            let header = PackHeader::read(&read(0, HEADER_LEN)?).map_err(pack_error)?;
-            if header.hash() != pack.header_hash || header.file_len() != pack.size {
-                return Err(InstalledError::NotAsReleased { pack: pack.name.clone() });
-            }
-            let toc_range = header.toc_range();
-            let toc_len = usize::try_from(toc_range.end - toc_range.start)
-                .map_err(|_| pack_error(PackError::Header("the table of contents is too long to read")))?;
-            let toc = Toc::read(header, &read(toc_range.start, toc_len)?, pack.size).map_err(pack_error)?;
+            let mut read_toc = || {
+                let header = PackHeader::read(&read(0, HEADER_LEN)?).map_err(pack_error)?;
+                if header.hash() != pack.header_hash || header.file_len() != pack.size {
+                    return Err(InstalledError::NotAsReleased { pack: pack.name.clone() });
+                }
+                let toc_range = header.toc_range();
+                let toc_len = usize::try_from(toc_range.end - toc_range.start).map_err(|_| {
+                    pack_error(PackError::Header("the table of contents is too long to read"))
+                })?;
+                Toc::read(header, &read(toc_range.start, toc_len)?, pack.size).map_err(pack_error)
+            };
+            let toc = match read_toc() {
+                Err(error @ InstalledError::Read { .. }) if pack.is_optional() => {
+                    tracing::warn!(target: "sapphire::patch", %error, "an optional group's pack can't be read");
+                    continue;
+                }
+                toc => toc?,
+            };
             for block in blocks_of(&toc) {
                 blocks
                     .entry(block.hash)

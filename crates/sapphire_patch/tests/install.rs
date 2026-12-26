@@ -1505,6 +1505,58 @@ fn a_block_that_rotted_is_found_by_the_launch_after_it_is_suspected() {
     }
 }
 
+/// An optional group's pack that can't be read, for good, stops no update: one the update changes is fetched whole, and
+/// one no current release holds goes, with its group no longer held. Nor does a trial that can't be read.
+#[cfg(unix)]
+#[test]
+fn an_update_comes_in_past_a_group_s_pack_that_cant_be_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (first, second, third) = (voiced(0), voiced(1), voiced(2));
+    let app_holding = |dir: &TestDir| {
+        let app = App::without(dir, &first, &[GROUP]);
+        stage_group(&app.staging, &first, 1, GROUP);
+        app.open().install_group(&app.staging, GROUP).expect("installs the group");
+        app
+    };
+    let unreadable = |path: &Path| {
+        fs::set_permissions(path, fs::Permissions::from_mode(0)).expect("sets its mode");
+        fs::read(path).is_err()
+    };
+
+    let dir = TestDir::new("group_unreadable");
+    let app = app_holding(&dir);
+    let Some(Location::Patched(part)) = app.open().pack("vo_ja.1") else { panic!("a patched part") };
+    if !unreadable(&part) {
+        return; // Root reads it whatever its mode.
+    }
+    let host = Host::start(second.host(&second.signed(2, EXPIRES, TRUSTED)));
+    assert!(matches!(app.download(&host, None, None), Ok(Outcome::Staged(_))));
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 1, to: 2 });
+    assert!(app.open().holds(GROUP));
+    assert_starts_on(&app.open(), &app.shipped, &second, 2);
+
+    // The whole patch unreadable: the app stands on the shipped release, whose group went with the good launch.
+    app.open().confirm_launch().expect("confirms");
+    for name in listing(&app.root).iter().filter(|name| name.starts_with("packs/")) {
+        assert!(unreadable(&app.root.join(name)));
+    }
+    assert_eq!(app.open().version(), 1);
+    stage(&app.staging, &first, &third, 3);
+    assert_eq!(app.install().expect("installs over it"), InstallOutcome::Installed { from: 1, to: 3 });
+    assert!(!app.open().holds(GROUP), "a pack nothing could read isn't held");
+    assert_starts_on(&app.open(), &app.shipped, &third, 3);
+
+    // Nor does the trial of a release that hasn't stood.
+    let trials = || listing(&app.root).into_iter().filter(|name| name.ends_with(".trial"));
+    for trial in trials() {
+        assert!(unreadable(&app.root.join(trial)));
+    }
+    stage(&app.staging, &third, &second, 4);
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 3, to: 4 });
+    assert_starts_on(&app.open(), &app.shipped, &second, 4);
+}
+
 /// Launches `app` as a boot does up to where it would read the content.
 fn launch(app: &App) -> Installation<ShippedDir> {
     let mut installation = app.open();

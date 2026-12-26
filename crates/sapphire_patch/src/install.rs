@@ -891,10 +891,15 @@ impl<S: Shipped> Installation<S> {
         steps: &mut impl InstallSteps,
     ) -> Result<(), InstallError> {
         let previous = match (&self.patch, self.trial_path()) {
-            (Some(patch), Some(path)) => match Trial::read(&path).map_err(io_error(&path))? {
+            (Some(patch), Some(path)) => match Trial::read(&path) {
                 // The current one hasn't stood either.
-                Some(trial) => trial.previous,
-                None => patch.signed.to_vec(),
+                Ok(Some(trial)) => trial.previous,
+                Ok(None) => patch.signed.to_vec(),
+                // The shipped release is behind the new one, rather than no update coming in.
+                Err(error) => {
+                    tracing::warn!(target: "sapphire::patch", path = %path.display(), %error, "a trial can't be read");
+                    Vec::new()
+                }
             },
             _ => Vec::new(),
         };
@@ -1453,9 +1458,12 @@ impl<S: Shipped> Assembler<'_, S> {
         if !target.exists() || self.in_place(&target) {
             return Ok(());
         }
-        // A file that can't be read fails the install, as [`Self::pack`]'s does, rather than being removed.
-        let whole = verify_pack(&target, pack, None)
-            .map_err(|source| InstallError::Io { path: target.clone(), source })?;
+        // One that can't be read goes as well: left there it would count as held, and refusing the install for it
+        // would refuse every later one where the storage goes on failing.
+        let whole = verify_pack(&target, pack, None).unwrap_or_else(|error| {
+            tracing::warn!(target: "sapphire::patch", pack = pack.name, %error, "a pack of a group not held can't be read");
+            false
+        });
         if whole {
             return Ok(());
         }

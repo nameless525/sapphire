@@ -46,8 +46,9 @@ use crate::sources::Sources;
 
 /// The UI document importer as cache keys know it.
 pub const IMPORTER: Stage = Stage { name: "UI document", version: 3 };
-/// The UI document cooker. Bump it whenever it changes output for the same document.
-pub const COOKER: Stage = Stage { name: "sui", version: 3 };
+/// The UI document cooker. Bump it whenever it changes output for the same document. 4: a negative size and a
+/// grid cell past the layout's last are refused.
+pub const COOKER: Stage = Stage { name: "sui", version: 4 };
 
 /// What a UI document's file name ends with.
 const SOURCE_SUFFIX: &str = ".ui.ron";

@@ -17,7 +17,8 @@
 //! source is a hit), its asset ID (so a copied source is a hit), and the pipeline binary (so
 //! rebuilding the pipeline recooks nothing). That makes one rule binding: **a change to an
 //! importer or cooker that changes its output for the same input must bump that
-//! [`Stage`]'s version.** Only `cook --verify-hits`, on a sample, checks keys against the code
+//! [`Stage`]'s version.** So must a new refusal in what the runtime reads, since a hit is never read again: the cook
+//! would pass what the game then refuses. Only `cook --verify-hits`, on a sample, checks keys against the code
 //! (below), and deleting the cache directory is the remedy for a forgotten bump. A cooked format's version is in the key, so
 //! bumping one (`Mesh::VERSION`) recooks everything in that format without a stage bump.
 //!

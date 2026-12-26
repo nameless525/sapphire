@@ -25,8 +25,9 @@ use crate::sources::Sources;
 pub const IMPORTER: Stage = Stage { name: "dialogue document", version: 1 };
 
 /// The `.sdialogue` writer. Bump the version whenever it changes output for the same document. 2: M5 C5's
-/// faces on a line (`Dialogue` version 3).
-pub const COOKER: Stage = Stage { name: "sdialogue", version: 2 };
+/// faces on a line (`Dialogue` version 3). 3: a node no path ends from, and a line that sets one role's face twice,
+/// are refused.
+pub const COOKER: Stage = Stage { name: "sdialogue", version: 3 };
 
 /// What a dialogue source's file name ends with.
 pub const SOURCE_SUFFIX: &str = ".dialogue.ron";

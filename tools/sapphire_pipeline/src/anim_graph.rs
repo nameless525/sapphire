@@ -37,7 +37,8 @@ pub const IMPORTER: Stage = Stage { name: "animation graph document", version: 1
 /// 4: also compiles every graph as version 2 (M6 A5a), so a warm cache checks each graph once; the
 /// same bytes, and since a pack keys its assets by their bytes, the same packs.
 /// 5: writes the compiled program, for the fixed step (M6 A5c).
-pub const COOKER: Stage = Stage { name: "sgraph", version: 5 };
+/// 6: a sync group on a clip that doesn't loop is refused.
+pub const COOKER: Stage = Stage { name: "sgraph", version: 6 };
 
 /// What a graph source's file name ends with.
 pub const SOURCE_SUFFIX: &str = ".animgraph.ron";

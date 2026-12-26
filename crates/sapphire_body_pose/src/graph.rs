@@ -313,8 +313,6 @@ pub enum GraphBindError {
     NoImpactBone(HumanBone),
     #[error("the fit turns and reaches {0:?}, which this character's rig doesn't have")]
     NoFitBone(HumanBone),
-    #[error("{0} refers to a name its document doesn't hold: it didn't pass its check")]
-    Unchecked(&'static str),
     #[error("two blends name different footwork: a graph's starts and stops are one set")]
     Footworks,
     #[error(

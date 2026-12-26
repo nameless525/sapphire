@@ -1593,10 +1593,13 @@ impl SceneShow for GameShow {
                 model.follow_earlier_subtitle(earlier.map(|(key, _)| key), earlier_speaker);
                 model.fight_words = if show.plays_cutscene() { 0.0 } else { 1.0 };
             }
-            if let Some(wipe) = &mut self.shown.wipe {
-                menus.draw_with_wipe(size, list, wipe);
-            } else {
-                menus.draw(size, list);
+            // A trip's wipe runs on the fight's time, which a pause stops, so the pause goes over it. A restart's
+            // runs on real time and covers the pause that asked for it.
+            let trip = self.fight_open && show.trip_phase().is_some();
+            match &mut self.shown.wipe {
+                Some(wipe) if trip => menus.draw_with_wipe_under_pause(size, list, wipe),
+                Some(wipe) => menus.draw_with_wipe(size, list, wipe),
+                None => menus.draw(size, list),
             }
         } else {
             self.shown.draw_fight_interface(size, list);
@@ -2580,6 +2583,64 @@ mod tests {
             };
             assert_eq!(state(&show), wanted);
         }
+    }
+
+    /// A pause during a zone trip stops the trip's wipe where it is, covering or not, so the pause's screens draw
+    /// over it: what to press shows. Once they're gone the wipe is over everything again.
+    #[test]
+    fn a_pause_during_a_trip_shows_over_its_wipe() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (mut show, mut clock) = fight();
+        let document = std::fs::read_to_string(root.join("content/ui/zone_wipe.ui.ron")).unwrap();
+        let assets = ScreenAssets {
+            documents: vec![UiDocument::from_document(&document).unwrap()],
+            tables: vec![StringTable { locale: "en".to_owned(), ..StringTable::default() }],
+            fonts: Vec::new(),
+        };
+        show.shown.wipe_trips(ZoneWipe::new(assets, show.atlas.clone()).unwrap());
+        // A replay's zone entry starts a trip with no stage to take it.
+        let path = root.join("tests/replays/zone-trip.sreplay");
+        let combat = Combat::new(&CombatOption::Replay { path, to_end: true }).unwrap();
+        show.shown.fight.attach_combat(Some(combat));
+        while !show.shown.fight.holds_step() {
+            let combat = show.shown.fight.combat.as_mut().unwrap();
+            assert!(combat.ticks_left() != Some(0), "the replay took no trip");
+            combat.step(&mut |_: u64, _: &[ActorId]| TickActions::NEUTRAL);
+        }
+        assert!(show.shown.fight.show.trip_phase().is_some());
+
+        // The slats drawn, and the quads over them.
+        let slats = |show: &mut GameShow| {
+            let mut list = UiDrawList::default();
+            show.draw_interface(SIZE, &mut list);
+            let (width, height) = (SIZE.0 as f32, SIZE.1 as f32 / 6.0);
+            let slat = |quad: &sapphire_ui::UiQuad| {
+                (quad.axis_x, quad.axis_y, quad.color[3]) == ([width, 0.0], [0.0, height], 255)
+            };
+            let last = list.quads.iter().rposition(slat).expect("the wipe draws");
+            (list.quads.iter().filter(|quad| slat(quad)).count(), list.quads.len() - 1 - last)
+        };
+        for _ in 0..60 {
+            show.shown.wipe.as_mut().unwrap().follow(Some(WipeAsk::Cover), 1.0 / 60.0);
+            show.draw_interface(SIZE, &mut UiDrawList::default());
+        }
+        assert!(show.shown.wipe.as_ref().unwrap().covered());
+        assert_eq!(slats(&mut show), (6, 0), "the wipe covers the fight and its HUD");
+
+        show.controls.set_paused(true);
+        frame(&mut show, &mut clock);
+        frame(&mut show, &mut clock);
+        assert!(is_open(&show, MenuScreen::PAUSE));
+        let (count, over) = slats(&mut show);
+        assert_eq!(count, 6);
+        assert!(over > 0, "the wipe hides the pause");
+
+        show.controls.set_paused(false);
+        for _ in 0..3 {
+            frame(&mut show, &mut clock);
+        }
+        assert!(!is_open(&show, MenuScreen::PAUSE));
+        assert_eq!(slats(&mut show), (6, 0));
     }
 
     /// A restart ends the old run a frame before the next stands. The app leaving in between pauses the next.

@@ -225,7 +225,7 @@ impl ZoneWipe {
         self.layer.set_scale(size.1 as f32 / POINTS_HIGH);
         let viewport = list.viewport;
         let first = list.quads.len();
-        self.layer.draw_layer(0, size, list, owner);
+        self.layer.draw_layer(0..usize::MAX, size, list, owner);
         // The slats travel in a 720-point design. The list has just one viewport, so only the
         // wipe's vertices and scissors move into the coordinates already used by the fight.
         if viewport != list.viewport && viewport.into_iter().chain(list.viewport).all(|n| n > 0.0) {

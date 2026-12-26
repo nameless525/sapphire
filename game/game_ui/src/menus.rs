@@ -1622,8 +1622,28 @@ impl GameMenus {
         wipe.draw_over(size, list, Some(&mut self.stack));
     }
 
+    /// As [`Self::draw_with_wipe`], but with the pause's screen, and those opened from it, over the wipe: for a
+    /// wipe that stands still while the game's paused, which would otherwise hide what to press.
+    pub fn draw_with_wipe_under_pause(
+        &mut self,
+        size: (u32, u32),
+        list: &mut UiDrawList,
+        wipe: &mut crate::wipe::ZoneWipe,
+    ) {
+        let pause = self.screens.place(MenuScreen::PAUSE);
+        let from = self.shown.iter().position(|&place| Some(place) == pause).unwrap_or(self.shown.len());
+        self.draw_until(from, size, list);
+        wipe.draw_over(size, list, Some(&mut self.stack));
+        self.stack.draw_rest(from, size, list);
+    }
+
     /// Writes what's showing into `list`, for a target of `size` pixels.
     pub fn draw(&mut self, size: (u32, u32), list: &mut UiDrawList) {
+        self.draw_until(usize::MAX, size, list);
+    }
+
+    /// [`Self::draw`], leaving the screens from the one at `until` for [`ScreenStack::draw_rest`].
+    fn draw_until(&mut self, until: usize, size: (u32, u32), list: &mut UiDrawList) {
         // A screen shown alone hides those under it, the HUD's words too (M6 W18).
         let alone = self.alone();
         if let Some(index) = alone
@@ -1632,6 +1652,6 @@ impl GameMenus {
         {
             PhotoModel::show(&mut model.saved, "saved", if self.touch_hint { "touch" } else { "none" });
         }
-        self.stack.draw_from(alone.unwrap_or(0), size, list);
+        self.stack.draw_layer(alone.unwrap_or(0)..until, size, list, None);
     }
 }

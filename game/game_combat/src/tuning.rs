@@ -259,11 +259,7 @@ impl Document {
             Self::Cues => tuning.cue_document(text, &mut fight.show, scene, renderer),
             Self::Effects => tuning.effects_document(text, &mut fight.show, scene, renderer),
             Self::Moves => {
-                let cooked = if tuning.moves.latest(document_file_name(origin)).is_none() {
-                    tuning.cooked_set(origin, content)
-                } else {
-                    None
-                };
+                let cooked = tuning.cooked_set(origin, content);
                 let combat = fight.combat.as_mut();
                 tuning.moves_document(origin, text, cooked.as_ref(), LiveFight { combat, scene })
             }
@@ -566,8 +562,10 @@ impl LiveTuning {
         content.move_set(&cooked.handle)?.to_owned_set().ok()
     }
 
-    /// Takes an edited document of moves, with what its moves that name clips read their tables from: the
-    /// newest edit, or else `cooked`. Says what became of it, or why what's playing stays.
+    /// Takes an edited document of moves, with what its moves that name clips read their tables from:
+    /// `cooked`, or else the newest edit. An edit's tables came from a cook's, less those of a move it took
+    /// out and under any keys it laid, so taking one back needs the cook. Says what became of it, or why
+    /// what's playing stays.
     pub(crate) fn moves_document(
         &mut self,
         origin: &str,
@@ -577,7 +575,7 @@ impl LiveTuning {
     ) -> Result<String, String> {
         let document = document_file_name(origin);
         self.check_takes(document)?;
-        let running = self.moves.latest(document).or(cooked);
+        let running = cooked.or(self.moves.latest(document));
         let live = compile_document(text, running).map_err(|error| error_chain(&error))?;
         let taken = self.take_moves(document, live.set, fight)?;
         Ok(if live.motion_as_cooked {
@@ -1331,33 +1329,35 @@ mod tests {
         assert!(error.contains("replay"), "{error}");
     }
 
+    /// `text`'s document, with `light_1`'s root coming from a clip instead of its keys.
+    fn with_a_clip(text: &str) -> MoveSetDocument {
+        let mut document = MoveSetDocument::parse(text).expect("parses");
+        let light = document.moves.iter_mut().find(|mv| mv.name == "light_1").expect("there");
+        light.motion.root.clear();
+        light.motion.clip = Some(sapphire_moves::ClipMotionDocument {
+            source: "6d321a52-1aed-4279-bc32-a177b8fd81d4".to_owned(),
+            name: None,
+            rig: None,
+            root: sapphire_moves::RootSource::Clip,
+            paths: Vec::new(),
+        });
+        document
+    }
+
+    /// What a cook makes of `document`, every clip standing still.
+    fn cook(document: &MoveSetDocument) -> MoveSet {
+        let tables = |mv: &sapphire_moves::MoveDocument| {
+            let root = vec![sapphire_moves::RootSample::ZERO; mv.ticks() as usize + 1];
+            let baked = sapphire_moves::BakedTables::new(root, Vec::new());
+            mv.motion.clip.as_ref().map(|_| baked).transpose().map_err(|error| error.to_string())
+        };
+        document.compile_with(tables).expect("a cook")
+    }
+
     /// Moves that name clips, as a real character's do: a saved window plays with no cook, on the tables
     /// the cook baked, and the reply says what it left alone. With no cook behind it, it's refused.
     #[test]
     fn an_edit_of_moves_with_clips_reads_the_tables_a_cook_baked() {
-        use sapphire_moves::{BakedTables, ClipMotionDocument, MoveDocument, RootSample, RootSource};
-
-        let with_a_clip = |text: &str| {
-            let mut document = MoveSetDocument::parse(text).expect("parses");
-            let light = document.moves.iter_mut().find(|mv| mv.name == "light_1").expect("there");
-            light.motion.root.clear();
-            light.motion.clip = Some(ClipMotionDocument {
-                source: "6d321a52-1aed-4279-bc32-a177b8fd81d4".to_owned(),
-                name: None,
-                rig: None,
-                root: RootSource::Clip,
-                paths: Vec::new(),
-            });
-            document
-        };
-        let cook = |document: &MoveSetDocument| {
-            let tables = |mv: &MoveDocument| {
-                let root = vec![RootSample::ZERO; mv.ticks() as usize + 1];
-                let baked = BakedTables::new(root, Vec::new()).map_err(|error| error.to_string())?;
-                Ok(mv.motion.clip.as_ref().map(|_| baked))
-            };
-            document.compile_with(tables).expect("a cook")
-        };
         let cooked =
             cook(&with_a_clip(include_str!("../../../crates/sapphire_moves/test_content/slice.moves.ron")));
         let edited = with_a_clip(&slower_text());
@@ -1399,6 +1399,49 @@ mod tests {
             )
             .expect("it has the tables now");
         assert!(reply.contains("still revision 1"), "{reply}");
+    }
+
+    /// Taking an edit back gives back the clip's motion, which the edit itself may no longer have: a move
+    /// taken out and put back, and keys laid over a clip's root and taken off it.
+    #[test]
+    fn an_edit_taken_back_plays_what_the_cook_baked() {
+        let scratch = Scratch::new("taken-back");
+        let mut combat = recording(&scratch.0);
+        let mut scene = scene();
+        let mut tuning = tuning();
+        let document = with_a_clip(SLICE);
+        let cooked = cook(&document);
+        let mut take = |combat: &mut Combat, document: &MoveSetDocument| {
+            let text = document.to_text().expect("writes");
+            let fight = LiveFight { combat: Some(combat), scene: &mut scene };
+            tuning.moves_document(SLICE_FILE, &text, Some(&cooked), fight)
+        };
+        let plays = |combat: &Combat, set: &MoveSet| {
+            let id = combat.plays(SLICE_FILE).expect("it plays this");
+            combat.simulation().move_library().is_current(id, set)
+        };
+
+        let mut without = document.clone();
+        without.moves.retain(|mv| mv.name != "light_1");
+        without.neutral.retain(|neutral| neutral.target != "light_1");
+        for mv in &mut without.moves {
+            for cancel in &mut mv.cancels {
+                cancel.allow.retain(|allow| allow.target != "light_1");
+            }
+            mv.cancels.retain(|cancel| !cancel.allow.is_empty());
+        }
+        take(&mut combat, &without).expect("nothing needs it");
+        assert!(!plays(&combat, &cooked));
+        take(&mut combat, &document).expect("the cook still has the move");
+        assert!(plays(&combat, &cooked));
+
+        let mut keyed = document.clone();
+        let light = keyed.moves.iter_mut().find(|mv| mv.name == "light_1").expect("there");
+        light.motion.root = vec![sapphire_moves::RootKey { at: 5, offset: [0.0, 0.0, 0.5], yaw: 0.0 }];
+        take(&mut combat, &keyed).expect("keys need no cook");
+        assert!(!plays(&combat, &cooked));
+        take(&mut combat, &document).expect("a good document");
+        assert!(plays(&combat, &cooked), "the clip's root again, not the keys");
     }
 
     /// A recording that crossed an edit says so when it's saved, and the file holds what came before.

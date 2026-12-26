@@ -622,7 +622,8 @@ impl CameraDirector {
         self.takeover_cut_pending = true;
     }
 
-    /// Asks the view to turn behind the player and level out: a stick click, say. Any look input ends it.
+    /// Asks the view to turn behind the player and level out: a stick click, say. Any look input ends it, and so
+    /// does a rig that turns the view itself coming on. One on its way out doesn't.
     pub fn recenter(&mut self) {
         self.recentering = true;
     }
@@ -876,10 +877,19 @@ impl CameraDirector {
         Some(into.x.atan2(into.y))
     }
 
-    /// Moves each rig's weight toward on or off. Rigs that frame someone need someone to frame, and the climb's
-    /// rig a face.
+    /// Whether `rig` is on this frame: asked for, with what it frames there. Rigs that frame someone need someone
+    /// to frame, and the climb's rig a face. One that isn't may still be fading out.
+    fn is_on(&self, rig: Rig, frame: &Steady) -> bool {
+        let usable = match rig {
+            Rig::Takeover | Rig::Glide | Rig::Swim => true,
+            Rig::Climb => frame.face.is_some(),
+            Rig::Explore | Rig::Combat | Rig::LockOn => frame.target.is_some(),
+        };
+        self.wanted[rig as usize] && usable
+    }
+
+    /// Moves each rig's weight toward on or off ([`Self::is_on`]).
     fn step_weights(&mut self, frame: &Steady, dt: f32, snap: bool) {
-        let has_target = frame.target.is_some();
         if frame.face.is_some() {
             self.last_face = frame.face;
         }
@@ -894,12 +904,7 @@ impl CameraDirector {
         ];
         for rig in [Rig::Combat, Rig::LockOn, Rig::Climb, Rig::Glide, Rig::Swim, Rig::Takeover] {
             let index = rig as usize;
-            let usable = match rig {
-                Rig::Takeover | Rig::Glide | Rig::Swim => true,
-                Rig::Climb => frame.face.is_some(),
-                Rig::Explore | Rig::Combat | Rig::LockOn => has_target,
-            };
-            let goal = if self.wanted[index] && usable { 1.0 } else { 0.0 };
+            let goal = if self.is_on(rig, frame) { 1.0 } else { 0.0 };
             if snap || half_lives[index] <= 0.0 {
                 self.weights[index] = goal;
                 self.weight_speeds[index] = 0.0;
@@ -1114,8 +1119,10 @@ impl CameraDirector {
         let limits = (look_tuning.pitch_min, look_tuning.pitch_max);
         self.pitch.heading = (self.pitch.heading + frame.look.y * (1.0 - lock_on)).clamp(limits.0, limits.1);
         self.step_lean(frame, lock_on, dt);
-        // A rig that owns the heading supersedes a manual recenter.
-        if frame.look != Vec2::ZERO || lock_on.max(climb).max(glide).max(swim) > 0.0 {
+        // A rig that owns the heading supersedes a manual recenter, and one fading out no longer does.
+        let owned =
+            [Rig::LockOn, Rig::Climb, Rig::Glide, Rig::Swim].iter().any(|&rig| self.is_on(rig, frame));
+        if frame.look != Vec2::ZERO || owned {
             self.recentering = false;
         }
         self.idle = if frame.look != Vec2::ZERO || explore < 1.0 { 0.0 } else { self.idle + dt };

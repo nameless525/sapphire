@@ -216,6 +216,10 @@ pub enum InstallError {
     GroupOfAnotherRelease { group: String, staged: u64, current: u64 },
     #[error("the group {group} came with the app, so it can't be deleted")]
     GroupShipped { group: String },
+    #[error(
+        "every pack of the group {group} is a file another pack the install keeps is too, so it stays held"
+    )]
+    GroupShared { group: String },
     #[error("the staged release is refused: {0}")]
     Refused(ManifestError),
     #[error("release {version} was given up: it never stood here, so only a later one is installed")]
@@ -665,7 +669,8 @@ impl<S: Shipped> Installation<S> {
     /// is removed, in name order, and the directory flushed after the first, from when the group isn't held, and
     /// again at the end; so a kill mid-delete leaves it held or gone, and what's left is removed by the next delete
     /// or confirmed launch. The caller unmounts its packs first: a mounted pack is an open file, which Windows
-    /// won't remove. A group the app shipped can't be deleted, and a required pack is no group's.
+    /// won't remove. A group the app shipped can't be deleted, nor one whose every file a pack the install keeps shares,
+    /// which would stay held ([`InstallError::GroupShared`]); and a required pack is no group's.
     /// A release change since this handle selected the group defers the delete until the next launch.
     pub fn delete_group(&mut self, name: &str) -> Result<GroupOutcome, InstallError> {
         self.delete_group_with(name, &mut OsSteps)
@@ -698,6 +703,9 @@ impl<S: Shipped> Installation<S> {
         }
         // A file another pack the install keeps names too stays: two packs of one header hash are one file.
         let kept = self.kept_paths_but(Some(name));
+        if !paths.is_empty() && paths.iter().all(|path| kept.contains(path)) {
+            return Err(InstallError::GroupShared { group: name.to_owned() });
+        }
         let packs = self.root().join(PACKS);
         let mut removed = 0;
         for path in paths.iter().filter(|path| !kept.contains(*path)) {

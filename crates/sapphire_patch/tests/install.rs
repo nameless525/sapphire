@@ -2175,7 +2175,8 @@ fn a_fault_at_every_step_of_a_delete_leaves_the_group_held_or_gone() {
 }
 
 /// Two packs of one header hash are one file (M6 U13b): a delete of one group leaves the file another held
-/// group's pack is, so that group stays whole.
+/// group's pack is, so that group stays whole. With every file shared the group would stay held too, so its delete is
+/// refused rather than said to be done.
 #[test]
 fn a_delete_leaves_a_file_a_kept_pack_shares() {
     let dir = TestDir::new("group_delete_shared");
@@ -2193,11 +2194,10 @@ fn a_delete_leaves_a_file_a_kept_pack_shares() {
     let installation = app.open();
     assert!(installation.holds(GROUP) && installation.holds("vo_ko"), "one file each, so both are held");
     let before = listing(&app.root);
-    assert_eq!(
-        app.open().delete_group(GROUP).expect("deletes"),
-        GroupOutcome::Deleted { group: GROUP.to_owned(), removed: 0 },
-        "every file of the group is one a kept pack is too"
-    );
+    let refused =
+        app.open().delete_group(GROUP).expect_err("every file of the group is one a kept pack is too");
+    assert!(matches!(&refused, InstallError::GroupShared { group } if group == GROUP), "{refused}");
     assert_eq!(listing(&app.root), before);
+    assert!(app.open().holds(GROUP), "as the refusal says");
     assert!(app.open().holds("vo_ko"), "the kept group is whole");
 }

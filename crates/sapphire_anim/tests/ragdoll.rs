@@ -655,6 +655,44 @@ fn a_refused_override_leaves_the_entire_profile_unchanged() {
     assert_ne!(profile, before);
 }
 
+/// A skeleton authored in centimetres under a root scaled to metres is the same size in the model, so its
+/// bodies are too: it falls and comes to rest as the one authored in metres does.
+#[test]
+fn a_skeleton_scaled_at_its_root_falls_as_one_in_metres() {
+    let scaled = |scale: f32| {
+        let (mut skeleton, bones) = humanoid::humanoid(0);
+        for (joint, rest) in skeleton.rest.iter_mut().enumerate() {
+            if joint == 0 {
+                rest.scale = [scale; 3];
+            } else {
+                rest.translation = rest.translation.map(|along| along / scale);
+            }
+        }
+        let bytes = skeleton.to_cooked().expect("cooked");
+        let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
+        let pose = CharacterPose::new(cooked, &[], &[], Vec::new());
+        let profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
+        let ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
+        Dropped { pose, ragdoll }
+    };
+    let mut metres = scaled(1.0);
+    start(&mut metres, Bed::Floor, 60.0);
+    let above = metres.ragdoll.clearance(&FLOOR);
+    assert!(settle(&mut metres, Bed::Floor, 60.0, RagdollQuality::DESKTOP_HIGH, 3.0).is_some());
+    let lying = middle_height(&metres.ragdoll);
+    for scale in [0.01, 100.0] {
+        let mut dropped = scaled(scale);
+        start(&mut dropped, Bed::Floor, 60.0);
+        let scaled_above = dropped.ragdoll.clearance(&FLOOR);
+        assert!((scaled_above - above).abs() < 1e-3, "scaled by {scale}: {scaled_above} m up, not {above}");
+        assert_eq!(dropped.ragdoll.groups(), metres.ragdoll.groups(), "scaled by {scale}");
+        let slept = settle(&mut dropped, Bed::Floor, 60.0, RagdollQuality::DESKTOP_HIGH, 3.0);
+        assert!(slept.is_some(), "scaled by {scale}, it never settled");
+        let scaled_lying = middle_height(&dropped.ragdoll);
+        assert!(scaled_lying > 0.5 * lying, "scaled by {scale}, it lies {scaled_lying} m up, not {lying}");
+    }
+}
+
 #[test]
 fn a_vertical_toe_uses_the_same_box_as_a_missing_toe() {
     use sapphire_anim::ragdoll::BodyShape;

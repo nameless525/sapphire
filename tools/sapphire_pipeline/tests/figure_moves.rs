@@ -18,6 +18,8 @@ use sapphire_pipeline::clip::retarget::HumanMap;
 use sapphire_pipeline::import::gltf;
 use sapphire_pipeline::keypose;
 use sapphire_pipeline::meta::{self, sidecar_path};
+use sapphire_time::TICK_HZ;
+use sapphire_timeline::TimelineDocument;
 
 fn content() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content")
@@ -121,4 +123,24 @@ fn a_charging_stride_lifts_the_foot() {
         }
     }
     assert!(slides.is_empty(), "a shoe slides along the floor: {slides:#?}");
+}
+
+/// The gate's warden brings its blade down on the paving, and the stomp's dust and thud come with it: the cue
+/// is on the tick of the clip whose tip is lowest, as the timeline plays it.
+#[test]
+fn the_gates_stomp_comes_as_the_blade_lands() {
+    let text = std::fs::read_to_string(content().join("zones/lantern_ward/court_gate.timeline.ron"))
+        .expect("the gate's timeline");
+    let gate = TimelineDocument::from_ron(&text).expect("it reads");
+    let chop = gate.characters.iter().flat_map(|track| &track.plays).find(|play| play.row == "overhead");
+    let from = chop.expect("the warden's chop").from;
+    let stomp = gate.cues.iter().find(|cue| cue.cue == "court_stomp").expect("the stomp").at;
+
+    // Its blade's tip is about 1.6 m from the slot, before the fighter's scale.
+    let warden = Figure::load(("enemy", "warrior"));
+    let clip = warden.clip("overhead");
+    let height = |tick: &u16| warden.drawn(&clip, usize::from(*tick), "handslot.r", Vec3::Y * 1.6).y;
+    let lands = (0..=clip.ticks).min_by(|a, b| height(a).total_cmp(&height(b))).expect("ticks");
+    let lands = from + f32::from(lands) / TICK_HZ as f32;
+    assert!((stomp - lands).abs() < 0.04, "the stomp is at {stomp} s, the blade lands at {lands} s");
 }

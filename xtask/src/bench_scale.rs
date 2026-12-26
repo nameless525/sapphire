@@ -68,7 +68,7 @@ const TESTKIT: &str = "sapphire_testkit";
 
 /// The crowd scenarios the manifest's runs replay: code scenarios with no committed replay
 /// (`sapphire_gameplay::replay::chase::CROWD_SCENARIOS`), each recorded with the chase's laps.
-const CROWDS: [&str; 2] = ["crowd-15", "crowd-60"];
+pub(crate) const CROWDS: [&str; 2] = ["crowd-15", "crowd-60"];
 const CROWD_SCRIPT: &str = "chase-laps";
 
 /// Committed replays the runs play, copied beside the crowds' so every run names `{replays}/…` whatever

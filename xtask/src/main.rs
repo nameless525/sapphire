@@ -187,7 +187,9 @@ Commands:
       target/package/ unless --package names them), found by each module's debug file and ID in
       package.json: a desktop minidump (<run>.dmp), a panic report (<run>.panic-<n>.txt, iOS's
       too), an Android signal record (<run>.native.txt) or tombstone (<run>.tombstone.pb).
-      Prints each thread's frames with function, file and line, inlined calls included, with
+      Shows the reporting thread only. A minidump with no requesting thread gives a summary
+      without a stack. Windows panic text needs its companion minidump for native frames.
+      Prints function, file and line for resolved frames, inlined calls included, with
       the paths a shipping build remaps (/sapphire, /cargo) mapped back to this machine's.
       The .sym files it makes are kept in <dir> (default target/symbols/), a Breakpad store.
   symbols [--package <dir>]... [--store <dir>]
@@ -336,7 +338,8 @@ Options:
                  Build the app with these Cargo features (comma-separated), such as `dev`
                  for the debug overlay.
   --exe <path>   Use a prebuilt executable of the app instead of building one
-                 (desktop, macos, ios-sim and ios).
+                 (desktop, macos, ios-sim and ios). Match the build's --app and --features
+                 for NOTICES.txt. See docs/m6-handoff.md for the optional build record.
   --dry-run      Build and bundle, then print the launch commands instead of running them.
   --show         ios-sim: also show the simulator in Simulator.app.
   --identity <name or SHA-1>, --profile <file.mobileprovision>
@@ -353,7 +356,9 @@ Android environment:
   ANDROID_SERIAL    The device to use when several are connected.";
 
 fn main() -> ExitCode {
-    match run(cli::Args::new(std::env::args().skip(1))) {
+    let mut args = cli::Args::new(std::env::args().skip(1));
+    workspace::set_locked(args.flag("--locked"));
+    match run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("error: {err:#}");
@@ -363,7 +368,6 @@ fn main() -> ExitCode {
 }
 
 fn run(mut args: cli::Args) -> anyhow::Result<()> {
-    workspace::set_locked(args.flag("--locked"));
     let Some(command) = args.command() else {
         bail!("no command given\n\n{USAGE}");
     };
@@ -388,11 +392,7 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
         }
         "content-check" => {
             let cook = args.value::<Cook>("--cook")?.unwrap_or(Cook::Desktop);
-            let files = args.rest();
-            if let Some(option) = files.iter().find(|file| file.starts_with("--")) {
-                bail!("content-check takes --cook and files, not `{option}`");
-            }
-            let files: Vec<PathBuf> = files.into_iter().map(Into::into).collect();
+            let files = args.files()?;
             content::check(cook, &files)
         }
         "bench-content" => {
@@ -442,7 +442,7 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
                 bail!("the editor's cook ships nowhere, so it has no release");
             }
             let cooked = content::cook(cook)?;
-            let manifest = release::publish(&cooked, &out, &release)?;
+            let manifest = release::publish(&cooked.dir, &out, &release)?;
             eprintln!("released {cook} content as {}", manifest.display());
             Ok(())
         }
@@ -496,10 +496,7 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
                 packages = made_packages()?;
             }
             let store = args.value::<PathBuf>("--store")?.unwrap_or_else(platforms::default_symbol_store);
-            let reports: Vec<PathBuf> = args.rest().into_iter().map(PathBuf::from).collect();
-            if let Some(flag) = reports.iter().find(|report| report.to_string_lossy().starts_with("--")) {
-                bail!("unexpected argument `{}`", flag.display());
-            }
+            let reports = args.files()?;
             if reports.is_empty() {
                 bail!("symbolicate needs a report to read\n\n{USAGE}");
             }
@@ -638,6 +635,15 @@ mod tests {
         assert_eq!(app_package(&mut args).unwrap(), SANDBOX);
         args.required::<String>("--platform").unwrap();
         assert_eq!(args.finish(true).unwrap(), ["--app", "other"]);
+    }
+
+    #[test]
+    fn file_arguments_end_option_parsing_at_the_first_separator() {
+        assert!(args("path --oops").files().is_err());
+        assert_eq!(
+            args("first -- --locked -- --last").files().unwrap(),
+            ["first", "--locked", "--", "--last"].map(PathBuf::from)
+        );
     }
 
     /// Goldens are the sandbox's scenes on the sandbox's flags.

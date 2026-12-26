@@ -555,17 +555,18 @@ mod tests {
 
     #[test]
     fn reads_versioninfo() {
+        let name = r#"Lantern’s "Café" サファイア"#;
         let data = build::version_info(
             [0, 1, 0, 1188],
             [0, 1, 0, 1188],
             "040904B0",
-            &[("FileVersion", "0.1.0.1188"), ("ProductName", "Sapphire"), ("ProductVersion", "0.1.0+1188")],
+            &[("FileVersion", "0.1.0.1188"), ("ProductName", name), ("ProductVersion", "0.1.0+1188")],
         );
         let info = VersionInfo::read(&data).unwrap();
         assert_eq!(info.file_version, [0, 1, 0, 1188]);
         assert_eq!(info.product_version, [0, 1, 0, 1188]);
         assert_eq!(info.table, "040904B0");
-        assert_eq!(info.strings["ProductName"], "Sapphire");
+        assert_eq!(info.strings["ProductName"], name);
         assert_eq!(info.strings["ProductVersion"], "0.1.0+1188");
         assert_eq!(info.strings.len(), 3);
 

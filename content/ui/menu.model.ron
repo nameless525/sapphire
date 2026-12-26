@@ -25,6 +25,8 @@
             (path: "hold_lock_on", kind: Text),
             (path: "hold_skill", kind: Text),
             (path: "language", kind: Text),
+            (path: "license_position", kind: Text),
+            (path: "license_text", kind: Text),
             (path: "mono", kind: Text),
             (path: "music", kind: Number),
             (path: "new_game", kind: Text),

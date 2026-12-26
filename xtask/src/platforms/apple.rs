@@ -111,7 +111,8 @@ pub fn info_plist_strings(language: &str, display_name: &str) -> String {
     )
 }
 
-/// The `<string>` value of `key` in a plist's top-level dictionary.
+/// Extract a literal string from an unmodified template for cross-platform rendering tests.
+#[cfg(test)]
 pub fn plist_string<'a>(plist: &'a str, key: &str) -> Option<&'a str> {
     let after_key = &plist[plist.find(&format!("<key>{key}</key>"))?..];
     let start = after_key.find("<string>")? + "<string>".len();
@@ -121,9 +122,8 @@ pub fn plist_string<'a>(plist: &'a str, key: &str) -> Option<&'a str> {
 /// Fails unless `executable`'s minimum OS (`LC_BUILD_VERSION`) is `expected`, the
 /// Info.plist's `minimum_key` value. The deployment targets in `.cargo/config.toml` set
 /// it; a mismatch means the two drifted, or the build ignored them.
-pub fn verify_minimum_os(executable: &Path, plist: &str, minimum_key: &str) -> anyhow::Result<()> {
-    let expected =
-        plist_string(plist, minimum_key).with_context(|| format!("Info.plist has no {minimum_key}"))?;
+pub fn verify_minimum_os(executable: &Path, plist: &Path, minimum_key: &str) -> anyhow::Result<String> {
+    let expected = minimum_os(plist, minimum_key)?;
     let build = workspace::output(Command::new("xcrun").args(["vtool", "-show-build"]).arg(executable))?;
     let minos = build.lines().find_map(|line| line.trim().strip_prefix("minos ")).with_context(|| {
         format!("`vtool -show-build` reported no minimum OS for {}", executable.display())
@@ -135,7 +135,15 @@ pub fn verify_minimum_os(executable: &Path, plist: &str, minimum_key: &str) -> a
         executable.display(),
         minos.trim()
     );
-    Ok(())
+    Ok(expected)
+}
+
+/// Ask plutil for the assembled dictionary. Comments and nested keys do not set a deployment target.
+fn minimum_os(plist: &Path, key: &str) -> anyhow::Result<String> {
+    plist_json(plist)?[key]
+        .as_str()
+        .map(str::to_owned)
+        .with_context(|| format!("Info.plist needs a top-level {key} string"))
 }
 
 /// Assembles a fresh `.app`: Info.plist, each language's `InfoPlist.strings`, the executable, the cooked
@@ -270,6 +278,24 @@ mod tests {
 
     fn value_of<'a>(plist: &'a str, key: &str) -> &'a str {
         plist_string(plist, key).unwrap_or_else(|| panic!("no string value for {key}"))
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn deployment_target_is_a_top_level_string() {
+        let path = std::env::temp_dir().join(format!("sapphire-deployment-{}.plist", std::process::id()));
+        for (value, expected) in [("<integer>17</integer>", None), ("<string>17.0</string>", Some("17.0"))] {
+            let plist = format!(
+                r#"<?xml version="1.0"?><plist version="1.0"><dict>
+                <!-- <key>MinimumOSVersion</key><string>16.0</string> -->
+                <key>Nested</key><dict><key>MinimumOSVersion</key><string>15.0</string></dict>
+                <key>MinimumOSVersion</key>{value}
+                <key>Other</key><string>14.0</string></dict></plist>"#
+            );
+            fs::write(&path, plist).unwrap();
+            assert_eq!(minimum_os(&path, "MinimumOSVersion").ok().as_deref(), expected);
+        }
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -14,7 +14,8 @@
 [game_app]
 placeholder = true
 # Apple's bundle identifier and Android's application id, and the launcher activity's Java package: two or
-# more dot-separated segments of ASCII letters and digits, each starting with a letter, all both take.
+# more dot-separated segments of ASCII letters and digits, each starting with a letter.
+# Java keywords and the literals true, false and null are reserved in every segment.
 bundle-id = "com.example.sapphire.game"
 # The bundle's, APK's and directory's name, and CFBundleName: 1 to 15 ASCII letters and digits.
 bundle-name = "SapphireGame"

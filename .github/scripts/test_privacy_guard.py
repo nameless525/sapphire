@@ -314,6 +314,27 @@ class RepositoryTests(unittest.TestCase):
         shutil.copy(ROOT / ".github/scripts/privacy_guard.py", scripts)
         install_privacy_hooks.install()
 
+    @unittest.skipUnless(os.name == "posix", "executable bits and POSIX filenames")
+    def test_content_hook_preserves_paths_and_deletion_only_checks(self):
+        self.install_files()
+        helper = self.root / ".githooks/content-check"
+        helper.chmod(0o644)
+        install_privacy_hooks.install()
+        self.assertTrue(os.access(helper, os.X_OK))
+        files = ["content/a b", "content/c*?", "content/d\ne", "content/日本語"]
+        for path in files:
+            self.write(path, "note")
+        env = dict(os.environ, SAPPHIRE_CONTENT_CHECK="python3 capture.py")
+        (self.root / "capture.py").write_text("import sys\nprint(repr(sys.argv[1:]))\n")
+
+        def captured():
+            return subprocess.check_output([str(helper)], env=env, text=True, encoding="utf-8").strip()
+
+        self.assertEqual(captured(), repr(files))
+        self.commit()
+        self.git("rm", "-qr", "content")
+        self.assertEqual(captured(), "[]")
+
     def test_safe_history_and_index_pass(self):
         self.assertEqual(self.check("--head", "HEAD")[0], 0)
         self.assertEqual(self.check("--staged")[0], 0)

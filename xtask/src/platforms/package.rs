@@ -72,6 +72,14 @@ impl Target {
         }
     }
 
+    fn check_arch(self, arch: &str) -> anyhow::Result<()> {
+        ensure!(
+            self != Self::Linux || arch == "x86_64",
+            "the Linux Steam package needs an x86_64 host, found {arch}"
+        );
+        Ok(())
+    }
+
     fn cook(self) -> Cook {
         match self {
             Self::Ios | Self::IosSim | Self::Android => Cook::Mobile,
@@ -116,6 +124,20 @@ pub fn default_out() -> PathBuf {
 /// Where a signed package lays its content's release out for a host, inside the package.
 const RELEASE_DIR: &str = "release";
 
+/// Only temporary siblings of the staged package. Preserve its own checks on a
+/// failed build and never clean anything after the output claim is released.
+struct Scratch<'a>(&'a Path);
+
+impl Drop for Scratch<'_> {
+    fn drop(&mut self) {
+        for suffix in ["icons", "content", "gradle", "unpacked"] {
+            if let Err(error) = workspace::remove_dir_if_exists(&self.0.with_extension(suffix)) {
+                eprintln!("warning: {error:#}");
+            }
+        }
+    }
+}
+
 /// Packages the game for `target` under `out`, and returns where. `dev` allows a build that isn't a
 /// release's, marked dev ([`crate::version`]). With `release`, the content's release is signed and laid out
 /// for its host in `release/` ([`release::publish`]), and the app carries the signed manifest; without it,
@@ -127,11 +149,13 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
         "a {target} package builds on {} only, not {host}",
         target.hosts().join(" or ")
     );
+    target.check_arch(std::env::consts::ARCH)?;
     let app = App::load(GAME)?;
     let build = Build::for_package(dev)?;
+    let out = prepare(out, build.number, release)?;
     eprintln!("packaging {} {} for {target}: {build}", app.package, app.version);
-    if let Kind::Dev(why) = &build.kind {
-        eprintln!("warning: a DEV package, for no store: {why}");
+    if matches!(build.kind, Kind::Dev(_)) {
+        eprintln!("warning: a DEV package, for no store");
     }
     if app.placeholder {
         eprintln!(
@@ -150,34 +174,25 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
         );
     }
 
-    let claim = BundleClaim::take_in(out.to_owned())?;
+    let claim = BundleClaim::take_in(out.clone())?;
     let stage = claim.staging(target.name())?;
     workspace::remove_dir_if_exists(&stage)?;
     fs::create_dir_all(&stage).with_context(|| format!("failed to create {}", stage.display()))?;
+    let scratch = Scratch(&stage);
     let icons = stage.with_extension("icons");
     super::make_icons(&icons)?;
-    let cooked = content::cook(target.cook())?;
-    let signed = stage.with_extension("content");
-    let content = match release {
-        Some(release) => {
-            let manifest = release::publish(&cooked, &stage.join(RELEASE_DIR), release)?;
-            let signed_manifest =
-                fs::read(&manifest).with_context(|| format!("failed to read {}", manifest.display()))?;
-            crate::patch::refuse_test_key("the release's manifest", &signed_manifest)?;
-            with_manifest(&cooked.dir, &manifest, &signed)?;
-            signed.clone()
-        }
-        None => {
-            if !dev {
-                eprintln!(
-                    "warning: the content's release isn't signed, so no patch can follow this package: give \
-                     --release-version, --expires and --min-build, with {} set",
-                    release::KEY_VAR
-                );
-            }
-            cooked.dir.clone()
-        }
-    };
+    let content = stage.with_extension("content");
+    content::cook(target.cook())?.snapshot(&content)?;
+    if let Some(release) = release {
+        let manifest = release::publish(&content, &stage.join(RELEASE_DIR), release)?;
+        replace_manifest(&content, &manifest)?;
+    } else if !dev {
+        eprintln!(
+            "warning: the content's release isn't signed, so no patch can follow this package: give \
+             --release-version, --expires and --min-build, with {} set",
+            release::KEY_VAR
+        );
+    }
     let mut env: Vec<(&str, OsString)> =
         build.env(&app.version).into_iter().map(|(name, value)| (name, value.into())).collect();
     env.extend(steam::build_env(target, &icons));
@@ -234,9 +249,8 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
     if steam::ships_on_steam(target) {
         made.checks = steam::finish(target, &app, &build, &stage)?;
     }
-    drop(cooked);
     workspace::remove_dir_if_exists(&icons)?;
-    workspace::remove_dir_if_exists(&signed)?;
+    workspace::remove_dir_if_exists(&content)?;
 
     // What ships and its symbols; not `checks/`, which is for testing here and names local files. An iOS
     // package's dSYM is in its archive, and `symbols/` is gone.
@@ -251,15 +265,39 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
         }
     }
     symbols::remap_dsym_relocations(&shipped, &remaps)?;
-    let manifest = manifest(target, &app, &policy, &build, &made, release);
+    let mut manifest = manifest(target, &app, &policy, &build, &made, release);
+    if steam::ships_on_steam(target) {
+        manifest["depot_content"] = super::steampipe::inventory(&app_path, target.name())?;
+    }
     let path = stage.join("package.json");
     fs::write(&path, serde_json::to_string_pretty(&manifest).expect("JSON values serialize") + "\n")
         .with_context(|| format!("failed to write {}", path.display()))?;
     symbols::scan(&shipped, &remaps)?;
     workspace::remove_dir_if_exists(&unpacked)?;
     eprintln!("neither the app nor its symbols hold this machine's paths");
+    // Never publish a release assembled while the checkout changed. Dev builds can
+    // include local edits but still belong to the revision counted above.
+    let current = crate::version::Checkout::while_staging(&workspace::root(), Some(&out))?;
+    ensure!(current.commit == build.commit, "HEAD changed during packaging, please rebuild");
+    if build.kind == Kind::Release {
+        Build::of(&current, false).context("the release checkout changed during packaging")?;
+    }
+    drop(scratch);
     let packaged = claim.publish(&stage)?;
     Ok(packaged.path.clone())
+}
+
+/// Check the enclosing app before cooking. Resolve the caller's output once, before Gradle
+/// and Cargo consume staging paths from their own project directories.
+fn prepare(out: &Path, build: u32, release: Option<&Release>) -> anyhow::Result<PathBuf> {
+    if let Some(release) = release {
+        ensure!(
+            release.min_build <= build,
+            "content requires --min-build {}, newer than the packaged app build {build}",
+            release.min_build
+        );
+    }
+    std::path::absolute(out).with_context(|| format!("resolving package output {}", out.display()))
 }
 
 /// What a package made, by path inside it: the app, the symbols from its link, the modules
@@ -272,12 +310,11 @@ struct Made {
     checks: serde_json::Value,
 }
 
-/// The content an app carries when its release is signed: a copy of the cook in `cooked` at `out`, with the
-/// signed `manifest` in place of the cook's unsigned one. A copy, because other runs read the cook.
-fn with_manifest(cooked: &Path, manifest: &Path, out: &Path) -> anyhow::Result<()> {
-    workspace::remove_dir_if_exists(out)?;
-    workspace::copy_dir(cooked, out)?;
-    copy(manifest, &out.join(release::MANIFEST))
+/// Replace only the private snapshot's unsigned manifest.
+fn replace_manifest(snapshot: &Path, manifest: &Path) -> anyhow::Result<()> {
+    let signed = fs::read(manifest).with_context(|| format!("failed to read {}", manifest.display()))?;
+    crate::patch::refuse_test_key("the release's manifest", &signed)?;
+    copy(manifest, &snapshot.join(release::MANIFEST))
 }
 
 /// `package.json`: what a package is, for what reads it next (S2–S4, C1, and the patch manifest, which
@@ -399,7 +436,6 @@ fn apple_app(
     }
     let (executable, split) = shipping_executable(app, rust_target, &env)?;
     let (template_path, template) = super::info_plist_template(template_dir)?;
-    apple::verify_minimum_os(&executable, &template, minimum_key)?;
     let info_plist = apple::render_info_plist(&template, app, build.number)
         .map_err(|e| e.context(format!("in {}", template_path.display())))?;
     let notices = notices::for_build(app, rust_target, &[])?;
@@ -408,9 +444,9 @@ fn apple_app(
     let root = stage.join(&name);
     let layout = if target == Target::MacOs { BundleLayout::macos(root) } else { BundleLayout::ios(root) };
     apple::assemble(&layout, app, &info_plist, &executable, content, &notices)?;
-    let minimum = apple::plist_string(&template, minimum_key).context("the template names its minimum")?;
+    let minimum = apple::verify_minimum_os(&executable, &layout.info_plist, minimum_key)?;
     let catalog = icons.join(if target == Target::MacOs { "macos" } else { "ios" }).join("Assets.xcassets");
-    compile_icon(&catalog, &layout, actool_platform, minimum, &icons.join("actool"))?;
+    compile_icon(&catalog, &layout, actool_platform, &minimum, &icons.join("actool"))?;
     match target {
         Target::MacOs => steam::sign_macos(&layout, &stage.join("checks"))?,
         _ => ios_store::finish_app(&layout, app, target == Target::Ios, &stage.join("checks"))?,
@@ -527,6 +563,56 @@ mod tests {
     use crate::platforms::test_game;
 
     #[test]
+    fn only_failed_package_scratch_is_removed() {
+        let out = std::env::temp_dir().join(format!("xtask-scratch-{}", std::process::id()));
+        let stage = out.join("partial/android");
+        fs::create_dir_all(out.join("android")).unwrap();
+        fs::write(out.join("android/old"), "published").unwrap();
+        let fail = || -> anyhow::Result<()> {
+            let _scratch = Scratch(&stage);
+            fs::create_dir_all(stage.join("checks"))?;
+            for suffix in ["icons", "content", "gradle", "unpacked"] {
+                fs::create_dir_all(stage.with_extension(suffix).join("assets"))?;
+            }
+            anyhow::bail!("failed");
+        };
+        assert!(fail().is_err());
+        assert!(stage.join("checks").is_dir());
+        assert_eq!(fs::read_dir(out.join("partial")).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(out.join("android/old")).unwrap(), "published");
+        fs::remove_dir_all(out).unwrap();
+    }
+
+    #[test]
+    fn package_preparation_resolves_output_and_checks_the_enclosing_build() {
+        Target::Linux.check_arch("x86_64").unwrap();
+        assert!(Target::Linux.check_arch("aarch64").is_err());
+        Target::Android.check_arch("aarch64").unwrap();
+        let relative = Path::new("target/exports with spaces");
+        let absolute = std::env::current_dir().unwrap().join(relative);
+        for out in [relative, absolute.as_path()] {
+            assert_eq!(prepare(out, 42, None).unwrap(), absolute);
+            for min_build in [41, 42, 43] {
+                let release = Release {
+                    version: 1,
+                    expires: "2030-01-01".into(),
+                    min_build,
+                    next_keys: None,
+                    patch_from: None,
+                };
+                let result = prepare(out, 42, Some(&release));
+                if min_build > 42 {
+                    let error = result.unwrap_err().to_string();
+                    assert!(error.contains("43") && error.contains("42"), "{error}");
+                } else {
+                    assert_eq!(result.unwrap(), absolute);
+                }
+            }
+        }
+        assert_eq!(prepare(&default_out(), 42, None).unwrap(), default_out());
+    }
+
+    #[test]
     fn parses_targets_and_their_hosts() {
         for target in Target::ALL {
             assert_eq!(target.name().parse::<Target>().unwrap(), target);
@@ -615,13 +701,12 @@ mod tests {
         fs::write(cooked.join("documents/flags.ron"), "flags").unwrap();
         fs::write(cooked.join(release::MANIFEST), "unsigned").unwrap();
         fs::write(dir.join("signed.smanifest"), "signed").unwrap();
-        fs::create_dir_all(out.join("stale")).unwrap();
 
-        with_manifest(&cooked, &dir.join("signed.smanifest"), &out).unwrap();
+        workspace::copy_dir(&cooked, &out).unwrap();
+        replace_manifest(&out, &dir.join("signed.smanifest")).unwrap();
         assert_eq!(fs::read_to_string(out.join(release::MANIFEST)).unwrap(), "signed");
         assert_eq!(fs::read_to_string(out.join("shared.spack")).unwrap(), "a pack");
         assert_eq!(fs::read_to_string(out.join("documents/flags.ron")).unwrap(), "flags");
-        assert!(!out.join("stale").exists(), "made afresh");
         assert_eq!(fs::read_to_string(cooked.join(release::MANIFEST)).unwrap(), "unsigned");
         fs::remove_dir_all(&dir).unwrap();
     }

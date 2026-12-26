@@ -36,7 +36,7 @@ const SIZES: [(u32, u32); 6] = [(1024, 768), (1280, 720), (1280, 800), (1680, 72
 /// walk steps them. The interface's size and the text's come round to where they started, so the rest walks
 /// at them, and the graphics page's rows come round too (M4 T3). The privacy policy's page (M4 Z3b) has no row
 /// but its way back.
-const SETTINGS_PAGES: [(&str, MenuScreen, &[&str]); 6] = [
+const SETTINGS_PAGES: [(&str, MenuScreen, &[&str]); 7] = [
     (
         "display",
         DISPLAY,
@@ -58,6 +58,7 @@ const SETTINGS_PAGES: [(&str, MenuScreen, &[&str]); 6] = [
         &["auto-target", "hold-light", "hold-heavy", "hold-dodge", "hold-skill", "hold-lock-on"],
     ),
     ("privacy", PRIVACY, &[]),
+    ("licenses", MenuScreen::named("licenses"), &["next", "previous"]),
 ];
 
 /// The settings' hub, each of its pages and each of their rows, and back out of each.
@@ -1291,4 +1292,50 @@ fn a_nonmodal_screen_yields_its_controls_as_soon_as_it_leaves() {
     walk.menus.close(MenuScreen::PAUSE);
     walk.frame();
     assert!(!walk.menus.hud_takes(share));
+}
+
+#[test]
+fn settings_open_both_packaged_notices_offline_and_return() {
+    use std::fs;
+
+    let root = std::env::temp_dir().join(format!("sapphire-notices-{}", std::process::id()));
+    let content = root.join("content");
+    fs::create_dir_all(&content).unwrap();
+    fs::write(root.join("NOTICES.txt"), "dependency text\n".repeat(140)).unwrap();
+    fs::write(content.join("NOTICES.txt"), "font text\nlast entry").unwrap();
+    let host = sapphire_platform::Host::with_content_at(&content);
+    assert!(host.content().read("NOTICES.txt").is_err(), "ordinary asset names remain lowercase");
+    let screen = MenuScreen::named("licenses");
+    for locale in ["en", "ja"] {
+        let mut walk = Walk::new(assets(), locale, false, (667, 375), Device::Keyboard);
+        walk.menus.set_notice_source(host.content().clone());
+        walk.menus.open(SETTINGS);
+        walk.settle();
+        walk.choose(SETTINGS, "display");
+        walk.choose(DISPLAY, "text");
+        walk.choose(DISPLAY, "text");
+        assert_eq!(walk.menus.settings().text_size, game_ui::menus::TextSize::Larger);
+        walk.back(DISPLAY);
+        walk.choose(SETTINGS, "licenses");
+        let shows = |walk: &Walk, expected: &str| {
+            walk.tree(screen).strings().any(|(node, text)| node == "body" && text.contains(expected))
+        };
+        walk.check(screen, false);
+        assert!(shows(&walk, "dependency text"));
+        let list = walk.tree(screen).find("list").unwrap();
+        walk.key(Scancode::PAGE_DOWN);
+        walk.settle();
+        assert!(walk.tree(screen).scroll_offset(list).unwrap() > 0.0);
+        walk.choose(screen, "next");
+        walk.check(screen, false);
+        assert!(shows(&walk, "font text\nlast entry"));
+        assert_eq!(walk.tree(screen).scroll_offset(list), Some(0.0));
+        walk.choose(screen, "previous");
+        assert!(shows(&walk, "dependency text"));
+        assert!(walk.wrong.is_empty(), "{:?}", walk.wrong);
+        walk.choose(screen, "back");
+        assert!(!walk.menus.is_open(screen));
+        assert!(walk.menus.is_open(SETTINGS));
+    }
+    fs::remove_dir_all(root).unwrap();
 }

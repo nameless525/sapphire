@@ -10,11 +10,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ed25519_dalek::SigningKey;
+use sapphire_assets::manifest::{self, Manifest};
 use sapphire_assets::pack::{Codec, PackAsset, PackReader, write_pack};
 use sapphire_assets::texture_level::TextureLevel;
 use sapphire_assets::{AssetId, AssetKind};
+use sapphire_pipeline::cook::Cook;
 use sapphire_pipeline::pack::ZSTD_LEVEL;
-use sapphire_pipeline::release::{ReleaseOptions, publish};
+use sapphire_pipeline::release::{ReleaseOptions, publish, write_manifest};
 
 const PACK: &str = "zone_small";
 
@@ -73,11 +75,22 @@ fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 
 #[test]
 fn a_successor_changes_one_part_and_one_document_and_publishes_as_a_patch() {
-    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("patch_successor");
+    for cook in Cook::ALL {
+        check_successor(cook);
+    }
+}
+
+fn check_successor(cook: Cook) {
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("patch_successor").join(cook.name());
     let _ = fs::remove_dir_all(&scratch);
     let (first, second, host) = (scratch.join("first"), scratch.join("second"), scratch.join("host"));
     let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
-    let documents = ["documents/game.documents.ron", patch_successor::DOCUMENT];
+    let documents = [
+        "documents/game.documents.ron",
+        "documents/game.flow.ron",
+        "documents/flags.ron",
+        patch_successor::DOCUMENT,
+    ];
     for dir in [&first, &second] {
         fs::create_dir_all(dir.join("documents/ui")).expect("makes the cook");
         for document in documents {
@@ -90,9 +103,21 @@ fn a_successor_changes_one_part_and_one_document_and_publishes_as_a_patch() {
         patch_successor::run(&[mode, dir.to_str().expect("UTF-8"), PACK, &cap.to_string()])
     };
 
+    let before = files(&first);
+    assert!(run("edit", &first, whole_pack().len() as u64).is_err());
+    assert_eq!(files(&first), before, "no edit without a target manifest");
+    for dir in [&first, &second] {
+        write_manifest(dir, cook).expect("the cook's original manifest");
+    }
+    let target = |dir: &Path| {
+        let bytes = fs::read(dir.join(manifest::FILE_NAME)).unwrap();
+        Manifest::read(&bytes).unwrap().cook
+    };
+
     // Just under the whole pack: the cut's fewest buckets, two, each with room.
     let cap = whole_pack().len() as u64 - 1;
     run("cut", &first, cap).expect("cuts the release");
+    assert_eq!(target(&first), cook.name());
     let parts = [format!("{PACK}.spack"), format!("{PACK}.1.spack")].map(PathBuf::from);
     let released = files(&first);
     let packs: Vec<&PathBuf> = released
@@ -104,6 +129,7 @@ fn a_successor_changes_one_part_and_one_document_and_publishes_as_a_patch() {
     run("cut", &second, cap).expect("cuts the successor's base");
     assert_eq!(files(&second), released, "the same cook cuts to the same bytes");
     run("edit", &second, cap).expect("edits");
+    assert_eq!(target(&second), cook.name());
     let successor = files(&second);
     assert!(successor.keys().eq(released.keys()), "no file comes or goes");
     let changed: Vec<&PathBuf> =

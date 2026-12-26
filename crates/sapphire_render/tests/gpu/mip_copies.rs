@@ -773,7 +773,7 @@ fn a_raise_staged_off_the_frames_thread_lands_the_frames_blocks() {
 #[ignore = "needs a GPU"]
 fn a_raise_staged_again_while_it_writes_is_charged_once_and_lands_once() {
     use sapphire_assets::CpuResident;
-    use sapphire_render::{RaiseLanding, RenderError, RenderSettings, Renderer, staging_gate};
+    use sapphire_render::{RaiseLanding, RenderError, RenderSettings, Renderer};
 
     let gpu = gpu();
     let mut renderer = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb, RenderSettings::default())
@@ -809,9 +809,27 @@ fn a_raise_staged_again_while_it_writes_is_charged_once_and_lands_once() {
     // The frame's budget is the two levels' bytes, once each.
     renderer.set_mip_budget(bytes(k - 1..=k));
     let mut staged = upload();
-    let gate = staging_gate::close();
+    let mut other = (sapphire_jobs::system().async_compute_pool().thread_num() > 1).then(|| {
+        Renderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb, RenderSettings::default())
+            .expect("second renderer")
+    });
+    let gate = renderer.pause_next_staging();
     renderer.stage_raise(id, &staged, &levels[k..=k], 0).expect("stage the first level");
     gate.wait_reached();
+    // A second worker can finish another renderer's raise while the first is held. A one-worker
+    // pool cannot run the second job until the first is released.
+    if let Some(other) = &mut other {
+        let mut independent = upload();
+        other.stage_raise(id, &independent, &levels[k..=k], 0).expect("stage independently");
+        let started = sapphire_time::Stopwatch::start();
+        while other.land_raise(id, &mut independent, false).expect("land independently")
+            == RaiseLanding::Writing
+        {
+            assert!(started.elapsed() < std::time::Duration::from_secs(30), "another renderer stalled");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        done(other);
+    }
     renderer.stage_raise(id, &staged, &levels[k - 1..=k], bytes(k..=k)).expect("stage again with the next");
     assert!(renderer.may_raise(0), "{case}: charged no more than the two levels' bytes");
     assert!(!renderer.may_raise(1), "{case}: charged the new level's bytes");

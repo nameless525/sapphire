@@ -80,12 +80,14 @@ mod desktop {
         assert_names(first, "forced_fault", "*address = ");
 
         let panicked = crash_a_copy(&dir.join("panic"), ForcedCrash::Panic);
-        // Windows' panic report lists no modules: its minidump is what's read there.
-        if !cfg!(windows) {
-            let report =
-                panicked.iter().find(|(kind, _)| *kind == ReportKind::Panic).expect("the panic report");
-            let read = crash::read(&report.1, &packaged, &store).expect("the panic report reads");
-            println!("{}", crash::render(&read, &maps));
+        let report = panicked.iter().find(|(kind, _)| *kind == ReportKind::Panic).expect("the panic report");
+        let read = crash::read(&report.1, &packaged, &store).expect("the panic report reads");
+        println!("{}", crash::render(&read, &maps));
+        assert_no_home(&fs::read(&report.1).expect("the panic report"), "the panic report");
+        if cfg!(windows) {
+            assert!(read.threads[0].frames.is_empty());
+            assert!(read.summary.iter().any(|line| line.contains("minidump")));
+        } else {
             let frame = read.threads[0]
                 .frames
                 .iter()
@@ -94,17 +96,12 @@ mod desktop {
                 })
                 .unwrap_or_else(|| panic!("no frame is the forced panic's: {read:#?}"));
             assert_names(frame, "forced_panic", "panic!(");
-            // A dev build's symbolized backtrace quotes this checkout's paths, under the home directory
-            // on macOS and on CI's Linux runners: the report writes it `~`.
-            assert_no_home(&fs::read(&report.1).expect("the panic report"), "the panic report");
             assert_inlined_alike(&dumped, &read);
         }
         fs::remove_dir_all(&dir).expect("the test's directory goes");
         println!("crash: ok");
     }
 
-    /// Fails unless the callers both crashes' stacks share list their inlined calls in one order, innermost
-    /// first, as `Frame` says: the minidump's walk and the panic report's frames are read by different code.
     /// Fails if `bytes` holds the home directory's path, as UTF-8 or as UTF-16.
     fn assert_no_home(bytes: &[u8], what: &str) {
         let Some(home) = std::env::home_dir().and_then(|home| home.into_os_string().into_string().ok())
@@ -121,11 +118,12 @@ mod desktop {
         }
     }
 
+    /// Compare any common callers. A scan may recover none. The deterministic nested call
+    /// in crash::minidump::tests checks both readers even when this link has no shared caller.
     fn assert_inlined_alike(dumped: &crash::Crash, reported: &crash::Crash) {
         let names = |frame: &Frame| -> Vec<String> {
             frame.inlined.iter().map(|inline| inline.function.clone().unwrap_or_default()).collect()
         };
-        let mut compared = 0;
         for frame in dumped.threads[0].frames.iter().filter(|frame| !frame.inlined.is_empty()) {
             let same = reported.threads[0]
                 .frames
@@ -133,10 +131,8 @@ mod desktop {
                 .find(|other| other.location == frame.location && !other.inlined.is_empty());
             if let Some(same) = same {
                 assert_eq!(names(frame), names(same), "{:?}", frame.location);
-                compared += 1;
             }
         }
-        assert!(compared > 0, "no caller with inlined calls is in both stacks");
     }
 
     /// Fails unless `frame` is `function` in `sapphire_crash`'s `forced.rs`, at the line that holds `code`.

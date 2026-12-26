@@ -240,6 +240,11 @@ mod tests;
 
 #[cfg(all(test, not(feature = "notify")))]
 #[test]
-fn builds_without_the_backend_watch_nothing() {
-    assert!(matches!(HotReload::new(DEBOUNCE), Err(WatchError::Unsupported)));
+fn follows_the_shared_watchers_backend() {
+    // Another workspace member can enable sapphire_watch/notify in this build even
+    // without our forwarding feature. The watcher's own tests cover the stub alone.
+    assert_eq!(
+        matches!(HotReload::new(DEBOUNCE), Err(WatchError::Unsupported)),
+        matches!(FileWatcher::new(DEBOUNCE), Err(WatchError::Unsupported))
+    );
 }

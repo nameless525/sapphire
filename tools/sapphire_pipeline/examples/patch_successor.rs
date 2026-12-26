@@ -15,8 +15,8 @@
 //!   patch. Only the parts whose bytes change are written, each as a new file, so a successor cloned from its
 //!   release never writes through to it.
 //!
-//! Each writes the cook's unsigned manifest again, which `sapphire_pipeline release` signs, and prints a line a
-//! part: its name, assets and bytes, and whether this run wrote it.
+//! Both modes preserve the target when rewriting the unsigned manifest for `sapphire_pipeline release`
+//! to sign. Each prints one line per part with its name, assets, bytes and whether this run wrote it.
 
 #![allow(clippy::print_stdout)]
 
@@ -25,6 +25,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context as _, bail, ensure};
+use sapphire_assets::manifest::{self, Manifest};
 use sapphire_assets::pack::{self, BLOCK_SIZE, PackAsset, PackReader, StoredBlock, write_part};
 use sapphire_assets::texture_level::{MAX_LEVELS, TextureLevel};
 use sapphire_assets::{AssetId, AssetKind};
@@ -51,6 +52,9 @@ pub fn run(args: &[&str]) -> anyhow::Result<()> {
         [mode, dir, name, cap] => (mode, Path::new(dir), name, cap.parse().context("the cap, in bytes")?),
         _ => bail!("patch_successor takes `cut|edit <cook directory> <pack> [<cap in bytes>]`"),
     };
+    let path = dir.join(manifest::FILE_NAME);
+    let bytes = fs::read(&path).with_context(|| path.display().to_string())?;
+    let cook = Manifest::read(&bytes)?.cook.parse::<Cook>()?;
     let mut assets = read_pack(dir, name)?;
     match mode {
         "cut" => {}
@@ -61,7 +65,7 @@ pub fn run(args: &[&str]) -> anyhow::Result<()> {
         other => bail!("patch_successor has no mode `{other}`: `cut` or `edit`"),
     }
     write_cut(dir, name, assets, cap)?;
-    write_manifest(dir, Cook::Desktop)?;
+    write_manifest(dir, cook)?;
     Ok(())
 }
 

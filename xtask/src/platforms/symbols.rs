@@ -121,6 +121,10 @@ pub fn link_env(target: Target, remaps: &[Remap]) -> anyhow::Result<Vec<(String,
     }
     for remap in remaps {
         let local = remap.local.to_str().with_context(|| format!("{} isn't UTF-8", remap.local.display()))?;
+        ensure!(
+            !remaps.iter().any(|other| Path::new(other.shipped) == remap.local),
+            "{local} is also a shipped source prefix. Use a different build directory so local paths can be checked"
+        );
         // Cargo and cc-rs split these variables at whitespace.
         ensure!(
             !local.chars().any(char::is_whitespace),
@@ -142,8 +146,12 @@ pub fn link_env(target: Target, remaps: &[Remap]) -> anyhow::Result<Vec<(String,
     let upper = triple.to_uppercase().replace('-', "_");
     env.push((format!("CARGO_TARGET_{upper}_RUSTFLAGS"), rustflags.join(" ").into()));
     let lower = triple.replace('-', "_");
-    env.push((format!("CFLAGS_{lower}"), cflags.join(" ").into()));
-    env.push((format!("CXXFLAGS_{lower}"), cflags.join(" ").into()));
+    let config: toml::Table = toml::from_str(include_str!("../../../.cargo/config.toml"))?;
+    for compiler in ["CFLAGS", "CXXFLAGS"] {
+        let key = format!("{compiler}_{lower}");
+        let flags = compiler_flags(std::env::var_os(&key), config["env"].get(&key), &cflags)?;
+        env.push((key, flags));
+    }
     if msvc {
         // cmake-rs reads the target's own toolchain variable before the plain one.
         env.push((
@@ -152,6 +160,29 @@ pub fn link_env(target: Target, remaps: &[Remap]) -> anyhow::Result<Vec<(String,
         ));
     }
     Ok(env)
+}
+
+/// Cargo normally supplies its configured target flags to xtask. A directly invoked
+/// binary needs the same fallback. An explicit caller value takes precedence.
+fn compiler_flags(
+    prior: Option<OsString>,
+    configured: Option<&toml::Value>,
+    remaps: &[String],
+) -> anyhow::Result<OsString> {
+    let mut flags = match (prior, configured) {
+        (Some(flags), _) => flags,
+        (None, Some(value)) => OsString::from(
+            value.as_str().context("the target compiler flags in .cargo/config.toml must be a string")?,
+        ),
+        _ => OsString::new(),
+    };
+    for remap in remaps {
+        if !flags.is_empty() {
+            flags.push(" ");
+        }
+        flags.push(remap);
+    }
+    Ok(flags)
 }
 
 /// The CMake toolchain file that has CMake's builds link the C runtime statically in a shipping Windows build.
@@ -230,7 +261,7 @@ pub fn symbolicate(packages: &[PathBuf], store: &Path, reports: &[PathBuf]) -> a
         map.push(&remap.local);
         command.arg("--map").arg(map);
     }
-    command.args(reports);
+    command.arg("--").args(reports);
     workspace::run(&mut command)
 }
 
@@ -283,6 +314,11 @@ pub fn check_in_archive(
     workspace::run(Command::new("unzip").arg("-q").arg(archive).arg(entry).arg("-d").arg(scratch))?;
     let archive_name = relative(package, archive)?;
     let mut module = run_checker(&scratch.join(entry), symbols, &format!("{archive_name}'s {entry}"))?;
+    let filename = entry.rsplit('/').next().context("no library name")?;
+    ensure!(
+        module.get("debug_file").and_then(serde_json::Value::as_str) == Some(filename),
+        "the Android debug file must be the shipped library name {filename}"
+    );
     module.insert("shipped".into(), archive_name.into());
     module.insert("entry".into(), entry.into());
     module.insert("symbols".into(), relative(package, symbols)?.into());
@@ -337,6 +373,15 @@ mod tests {
     /// Windows' link already leaves its debug information in the PDB alone.
     #[test]
     fn each_target_links_for_its_symbols() {
+        let config: toml::Table = toml::from_str(include_str!("../../../.cargo/config.toml")).unwrap();
+        let mac = config["env"].get("CXXFLAGS_aarch64_apple_darwin");
+        let map = ["-ffile-prefix-map=/work=/sapphire".to_owned()];
+        for (prior, expected) in [(None, "-ffp-contract=off"), (Some(OsString::from("-DTEST")), "-DTEST")] {
+            assert_eq!(
+                compiler_flags(prior, mac, &map).unwrap(),
+                OsString::from(format!("{expected} {}", map[0]))
+            );
+        }
         let first = |target| {
             let (name, value) = link_env(target, &[]).unwrap().swap_remove(0);
             format!("{name}={}", value.display())
@@ -398,6 +443,13 @@ mod tests {
         assert!(env.iter().all(|(name, _)| !name.starts_with("CMAKE_")), "only Windows'");
         assert!(!get("CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS").unwrap().contains("crt-static"));
 
+        let ambiguous = [Remap { local: PathBuf::from("/cargo"), shipped: CARGO_HOME_PREFIX }];
+        assert!(
+            link_env(Target::Linux, &ambiguous)
+                .unwrap_err()
+                .to_string()
+                .contains("different build directory")
+        );
         let spaced = [Remap { local: PathBuf::from("/my work"), shipped: WORKSPACE_PREFIX }];
         assert!(link_env(Target::MacOs, &spaced).is_err());
         let here = super::remaps().unwrap();

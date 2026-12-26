@@ -27,8 +27,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context as _, bail, ensure};
 
 use super::apple::{self, BundleLayout};
-use super::{App, Bundle, BundleClaim, Options, Platform, notices};
-use crate::content::{self, Cook};
+use super::{App, Bundle, BundleClaim, Options, PhoneContent, Platform, notices};
 use crate::{version, workspace};
 
 const TARGET: &str = "aarch64-apple-ios";
@@ -39,17 +38,18 @@ pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     super::require_macos_host(Platform::Ios)?;
     let sign_with = signing(options)?;
     let claim = BundleClaim::take(Platform::Ios)?;
-    let content = content::cook(Cook::Mobile)?;
     // As for the simulator: cargo and CMake pick the device SDK for the target.
     let executable = super::executable(app, Some(TARGET), &[], options)?;
     let (template_path, template) = super::info_plist_template("ios")?;
-    apple::verify_minimum_os(&executable, &template, "MinimumOSVersion")?;
     let info_plist = apple::render_info_plist(&template, app, version::development_number())
         .map_err(|e| e.context(format!("in {}", template_path.display())))?;
     let notices = notices::for_build(app, Some(TARGET), &options.features)?;
 
     let layout = BundleLayout::ios(claim.staging(&format!("{}.app", app.bundle_name))?);
-    apple::assemble(&layout, app, &info_plist, &executable, &content.dir, &notices)?;
+    let content = PhoneContent::of(options)?;
+    apple::assemble(&layout, app, &info_plist, &executable, content.dir(), &notices)?;
+    drop(content);
+    apple::verify_minimum_os(&executable, &layout.info_plist, "MinimumOSVersion")?;
     match sign_with {
         Some((identity, profile)) => sign(&layout.root, app, identity, profile)?,
         None => {
@@ -90,13 +90,61 @@ pub fn run(app: &App, options: &Options, args: &[String]) -> anyhow::Result<()> 
     workspace::run(&mut launch)
 }
 
+/// Only devicectl's JSON file is a supported interface. The session holds the bundle
+/// claim throughout device selection and installation. Keep no device inventory afterwards.
+fn device_info(device: &str, query: &[&str]) -> anyhow::Result<serde_json::Value> {
+    let file = super::bundle_dir(Platform::Ios).join(format!("device-{}.json", std::process::id()));
+    let result = workspace::run(
+        Command::new("xcrun")
+            .args(["devicectl", "device", "info"])
+            .args(query)
+            .args(["--device", device, "--quiet", "--json-output"])
+            .arg(&file),
+    )
+    .and_then(|()| Ok(serde_json::from_slice(&fs::read(&file)?)?));
+    if file.exists() {
+        fs::remove_file(file)?;
+    }
+    result
+}
+
+/// Resolve even a user-visible device name to the hardware's stable identifier.
+pub(super) fn device_identifier(device: &str) -> anyhow::Result<String> {
+    let info = device_info(device, &["details"])?;
+    let id = info
+        .pointer("/result/hardwareProperties/udid")
+        .or_else(|| info.pointer("/result/identifier"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty())
+        .context("devicectl gave no identifier for this phone")?;
+    Ok(id.to_owned())
+}
+
 /// Installs `bundle` on the device `device`, uninstalling `app` first so its pipeline cache starts cold (M6 X3).
 /// Owed a device: written to Apple's documentation of `devicectl`, and never run here.
 pub fn install_fresh(device: &str, app: &App, bundle: &Path) -> anyhow::Result<()> {
-    // Uninstalling fails when it isn't installed.
-    let _ = Command::new("xcrun")
-        .args(["devicectl", "device", "uninstall", "app", "--device", device, &app.bundle_id])
-        .output();
+    super::ensure_removed(
+        || {
+            let info =
+                device_info(device, &["apps", "--include-default-apps", "--bundle-id", &app.bundle_id])?;
+            let apps = info
+                .pointer("/result/apps")
+                .and_then(serde_json::Value::as_array)
+                .context("devicectl returned no application list")?;
+            Ok(!apps.is_empty())
+        },
+        || {
+            workspace::run(Command::new("xcrun").args([
+                "devicectl",
+                "device",
+                "uninstall",
+                "app",
+                "--device",
+                device,
+                &app.bundle_id,
+            ]))
+        },
+    )?;
     workspace::run(
         Command::new("xcrun").args(["devicectl", "device", "install", "app", "--device", device]).arg(bundle),
     )
@@ -135,9 +183,10 @@ pub fn put_files(
 }
 
 /// The identity and profile to sign with, or `None` for ad hoc.
-fn signing(options: &Options) -> anyhow::Result<Option<(&str, &Path)>> {
+pub(super) fn signing(options: &Options) -> anyhow::Result<Option<(&str, &Path)>> {
     match (&options.identity, &options.profile) {
         (Some(identity), Some(profile)) => {
+            ensure!(!identity.trim().is_empty(), "--identity needs a certificate name or SHA-1");
             ensure!(profile.is_file(), "--profile {} is not a file", profile.display());
             Ok(Some((identity, profile)))
         }

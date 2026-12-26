@@ -50,6 +50,7 @@
                     (node: "subtitles", does: Open("subtitles")),
                     (node: "controls", does: Open("controls")),
                     (node: "privacy", does: Open("privacy")),
+                    (node: "licenses", does: Open("licenses")),
                     (node: "back", does: Nothing),
                 ],
             ),
@@ -58,6 +59,15 @@
                 name: "privacy",
                 document: "322f7643-af51-4371-9a3b-bbca91acbe8e",
                 rows: [(node: "back", does: Nothing)],
+            ),
+            (
+                name: "licenses",
+                document: "094091c4-122c-49ec-a7b6-141be19d3a33",
+                rows: [
+                    (node: "previous", does: PreviousLicense),
+                    (node: "next", does: NextLicense),
+                    (node: "back", does: Nothing),
+                ],
             ),
             // The settings' pages (M4 A1): each row steps one of `PlayerSettings`, which the app keeps.
             (

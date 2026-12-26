@@ -91,7 +91,8 @@ impl ContentFs {
     /// The same content with `files` placed over it: each content path (`shared.spack`, `release.smanifest`,
     /// `documents/ui/menus.ron`) read from its absolute path or snapshot. Only these: what
     /// was placed over this content before isn't kept. A path content can't name ([`Self::open`]'s rules), such
-    /// as `NOTICES.txt`, is left out, since nothing reads it here; a file that isn't absolute is refused.
+    /// as `NOTICES.txt`, is left out. The notices reader uses the packaged originals. A file that
+    /// isn't absolute is refused.
     pub fn with_files_over<S: Into<ContentSource>>(
         &self,
         files: impl IntoIterator<Item = (String, S)>,
@@ -141,6 +142,10 @@ impl ContentFs {
     /// Opens a content file for streaming reads.
     pub fn open(&self, path: &str) -> Result<ContentFile, ContentError> {
         validate_path(path)?;
+        self.open_file(path)
+    }
+
+    fn open_file(&self, path: &str) -> Result<ContentFile, ContentError> {
         let full = match self.over.get(path) {
             Some(ContentSource::Snapshot(bytes)) => {
                 return Ok(ContentFile(Stream::Snapshot(io::Cursor::new(bytes.clone()))));
@@ -157,9 +162,27 @@ impl ContentFs {
         Ok(ContentFile(Stream::Sdl(SdlStream(stream))))
     }
 
+    /// The two fixed notice files in a package. Their uppercase filenames are outside the
+    /// content namespace. Android resolves the empty resource prefix from the APK's assets.
+    pub fn packaged_notices(&self) -> [Result<Vec<u8>, ContentError>; 2] {
+        let root = self.root.trim_end_matches(['/', '\\']);
+        let parent = root.rfind(['/', '\\']).map_or("", |end| &root[..=end]);
+        let dependencies = if &root[parent.len()..] == "content" {
+            Self { root: parent.to_owned(), over: Arc::default() }.read_file("NOTICES.txt")
+        } else {
+            Err(ContentError::InvalidPath { path: self.root.clone(), reason: "no package content root" })
+        };
+        [dependencies, self.read_file("NOTICES.txt")]
+    }
+
     /// Reads a whole content file.
     pub fn read(&self, path: &str) -> Result<Vec<u8>, ContentError> {
-        let mut file = self.open(path)?;
+        validate_path(path)?;
+        self.read_file(path)
+    }
+
+    fn read_file(&self, path: &str) -> Result<Vec<u8>, ContentError> {
+        let mut file = self.open_file(path)?;
         let read_error = |source| ContentError::Read { path: path.to_owned(), source };
         let len = file.len().map_err(read_error)?;
         let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));

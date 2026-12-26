@@ -10,7 +10,8 @@
 //!
 //! - **A commit `main` has had, in a clean checkout:** a release build, numbered `git rev-list --count HEAD`,
 //!   which is what `main` counted when it was at that commit. `main` is the remote's (`origin/main`, what CI
-//!   fetches) or the local branch, whichever holds it.
+//!   fetches), falling back to the local branch only where that remote ref is absent. Only first parents
+//!   are on this lineage: side parents can have the same reachable count as a different commit on main.
 //! - **Off `main`, or with changes not committed:** an error, unless the package is asked for as a dev
 //!   build. Then it's numbered the same way, the count this commit would have if `main` fast-forwarded to
 //!   it, and marked dev in its build ID (`0.1.0+4123.dev.1a2b3c4`), in `package.json` and on the console.
@@ -71,6 +72,12 @@ pub struct Checkout {
 impl Checkout {
     /// Reads `repo`'s checkout through git.
     pub fn read(repo: &Path) -> anyhow::Result<Self> {
+        Self::while_staging(repo, None)
+    }
+
+    /// Recheck the release before publication. A custom output inside the checkout may
+    /// introduce the package's own lock and staging tree between the two status checks.
+    pub fn while_staging(repo: &Path, output: Option<&Path>) -> anyhow::Result<Self> {
         let git = |args: &[&str]| -> anyhow::Result<String> {
             let output = Command::new("git")
                 .arg("-C")
@@ -85,16 +92,28 @@ impl Checkout {
         let commit = git(&["rev-parse", "HEAD"]).context("not a git checkout with a commit")?;
         let shallow = git(&["rev-parse", "--is-shallow-repository"])? == "true";
         let count = git(&["rev-list", "--count", "HEAD"])?.parse().context("git counted no number")?;
-        let on_main = MAIN_REFS.into_iter().find(|main| {
-            Command::new("git")
-                .arg("-C")
-                .arg(repo)
-                .args(["merge-base", "--is-ancestor", "HEAD", main])
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        });
-        let changes = git(&["status", "--porcelain"])?;
+        let refs = git(&["for-each-ref", "--format=%(refname)", MAIN_REFS[0], MAIN_REFS[1]])?;
+        let main = MAIN_REFS.into_iter().find(|name| refs.lines().any(|line| line == *name));
+        let on_main = match main {
+            Some(name) if git(&["rev-list", "--first-parent", name])?.lines().any(|id| id == commit) => {
+                Some(name)
+            }
+            _ => None,
+        };
+        let mut status = vec!["status", "--porcelain", "--untracked-files=normal"];
+        let exclusions;
+        if let Some(relative) = output.and_then(|out| out.strip_prefix(repo).ok()) {
+            exclusions = ["partial", "bundle.lock"].map(|file| {
+                let path = relative.join(file);
+                format!(
+                    ":(exclude,literal){}",
+                    path.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")
+                )
+            });
+            status.push("--");
+            status.extend(exclusions.iter().map(String::as_str));
+        }
+        let changes = git(&status)?;
         Ok(Self { commit, count, shallow, on_main: on_main.map(str::to_owned), changes })
     }
 }
@@ -157,9 +176,7 @@ impl fmt::Display for Build {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.kind {
             Kind::Release => write!(f, "build {} (main at {})", self.number, short(&self.commit)),
-            Kind::Dev(_) => {
-                write!(f, "DEV build {} ({}, not a commit of main's)", self.number, short(&self.commit))
-            }
+            Kind::Dev(ref why) => write!(f, "DEV build {} ({}) — {why}", self.number, short(&self.commit)),
         }
     }
 }
@@ -222,6 +239,7 @@ mod tests {
             assert!(matches!(&build.kind, Kind::Dev(reason) if reason.contains(why)));
             assert_eq!(build.id("0.4.0"), "0.4.0+4123.dev.1a2b3c4");
             assert!(build.to_string().starts_with("DEV build 4123"));
+            assert!(build.to_string().contains(why));
         }
     }
 
@@ -242,7 +260,11 @@ mod tests {
 
     impl Repo {
         fn new() -> Self {
-            let dir = std::env::temp_dir().join(format!("xtask-version-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!(
+                "xtask-version-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             let repo = Self(dir);
@@ -303,10 +325,20 @@ mod tests {
         repo.git(&["checkout", "-q", "main"]);
 
         // Untracked files count as changes: a cook reads them.
-        fs::write(repo.0.join("new.txt"), "").unwrap();
-        assert!(repo.build(false).is_err());
-        assert!(matches!(repo.build(true).unwrap().kind, Kind::Dev(_)));
-        fs::remove_file(repo.0.join("new.txt")).unwrap();
+        fs::create_dir(repo.0.join("content")).unwrap();
+        fs::write(repo.0.join("content/new.png"), "").unwrap();
+        fs::write(repo.0.join("content/new.png.meta"), "").unwrap();
+        for mode in ["no", "normal", "all"] {
+            repo.git(&["config", "status.showUntrackedFiles", mode]);
+            assert!(repo.build(false).is_err());
+            assert!(
+                matches!(repo.build(true).unwrap().kind, Kind::Dev(reason) if reason.contains("content"))
+            );
+        }
+        fs::remove_dir_all(repo.0.join("content")).unwrap();
+        fs::write(repo.0.join(".git/info/exclude"), "ignored\n").unwrap();
+        fs::write(repo.0.join("ignored"), "").unwrap();
+        assert_eq!(repo.build(false).unwrap().kind, Kind::Release);
 
         // A branch past main is a dev build, numbered as it would be once main fast-forwards to it.
         repo.git(&["checkout", "-q", "-b", "feature"]);
@@ -322,6 +354,43 @@ mod tests {
         // A shallow clone can't count.
         fs::write(repo.0.join(".git/shallow"), format!("{head}\n")).unwrap();
         assert!(repo.build(true).unwrap_err().to_string().contains("shallow clone"));
+    }
+
+    #[test]
+    fn only_the_canonical_first_parent_lineage_gets_release_numbers() {
+        let repo = Repo::new();
+        repo.commit("base");
+        repo.commit("first");
+        repo.git(&["update-ref", "refs/tags/older", "HEAD"]);
+        let first = repo.git(&["rev-parse", "HEAD"]);
+        let side = repo.git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD~1", "-m", "side"]);
+        let tip = repo.git(&["commit-tree", "HEAD^{tree}", "-p", &first, "-p", &side, "-m", "tip"]);
+        repo.git(&["update-ref", MAIN_REFS[0], &tip]);
+        repo.git(&["checkout", "-q", "--detach", "older"]);
+        repo.git(&["update-ref", MAIN_REFS[1], &side]);
+        assert_eq!(repo.build(false).unwrap().number, 2);
+        repo.git(&["checkout", "-q", "--detach", &side]);
+        assert!(repo.build(false).is_err());
+        let dev = repo.build(true).unwrap();
+        assert_eq!(dev.number, 2);
+        assert!(matches!(dev.kind, Kind::Dev(_)));
+        repo.git(&["checkout", "-q", "--detach", &tip]);
+        assert_eq!(repo.build(false).unwrap().number, 4);
+    }
+
+    #[test]
+    fn a_release_recheck_ignores_only_its_own_staging_paths() {
+        let repo = Repo::new();
+        repo.commit("source");
+        let out = repo.0.join("packages");
+        let changes = || Checkout::while_staging(&repo.0, Some(&out)).unwrap().changes;
+        fs::create_dir_all(out.join("partial")).unwrap();
+        fs::write(out.join("bundle.lock"), "").unwrap();
+        fs::write(out.join("partial/manifest"), "data").unwrap();
+        assert!(changes().is_empty(), "{}", changes());
+        fs::write(repo.0.join("source"), "changed").unwrap();
+        fs::write(out.join("other"), "").unwrap();
+        assert!(changes().contains("source") && changes().contains("packages"));
     }
 
     #[test]

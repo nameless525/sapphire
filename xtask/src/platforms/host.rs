@@ -4,14 +4,13 @@
 //! (`target/debug/sapphire_sandbox`), each replacing the last, and cargo's own lock only keeps the builds
 //! from overlapping. So a run going on from its build to launch that path can launch something else:
 //! `golden` launches it again for every scene, long after its build. A `cargo build` or `cargo test` by
-//! hand with other features replaces it at any moment. The content's lock keeps xtask's own runs apart,
-//! but for the moment a run lets go of it to take it shared. On Windows a running executable can't be
+//! hand with other features replaces it at any moment. On Windows a running executable can't be
 //! replaced at all, which would fail any build beside one (inferred: no Windows here).
 //!
 //! So a run takes [`HostExecutable`]: it claims the host's builds, builds, copies the executable to a path
 //! of its own, lets go, and launches the copy. The claim ends there rather than when the app exits, or a
 //! long `run --features dev` would hold up `golden` for as long as it plays. It's taken last and let go
-//! first, after a platform's bundle and the content, and nothing else is taken while it's held, so nothing
+//! first, inside a platform's bundle claim, and nothing else is taken while it's held, so nothing
 //! can wait on it in a circle. A build by hand takes no claim, so one landing between a run's build and
 //! its copy, a few milliseconds, still gets copied.
 //!

@@ -53,7 +53,6 @@ zstd.workspace = true
 [dev-dependencies]
 # Tests sign manifests with keys from fixed seeds.
 ed25519-dalek = { workspace = true, features = ["zeroize"] }
-postcard.workspace = true
 ron.workspace = true
 # Deadlines in the tests that wait on a worker.
 sapphire_time.workspace = true

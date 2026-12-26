@@ -1,9 +1,7 @@
 //! A PDB, read with `pdb`: each module's procedures and their lines, and the public symbols.
 
-use std::fs::File;
 use std::path::Path;
 
-use anyhow::Context as _;
 use pdb::{FallibleIterator as _, SymbolData};
 
 use super::{Dump, Line, same_id};
@@ -11,9 +9,8 @@ use crate::Module;
 
 /// Reads the PDB at `path`, which must carry `module`'s ID, into `dump`.
 pub(super) fn read(path: &Path, module: &Module, dump: &mut Dump) -> anyhow::Result<()> {
-    same_id(crate::pdb_id(path)?, module)?;
-    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-    let mut pdb = pdb::PDB::open(file)?;
+    let (mut pdb, id) = crate::open_pdb(path)?;
+    same_id(id, module)?;
     let address_map = pdb.address_map()?;
     let strings = pdb.string_table()?;
     let debug = pdb.debug_information()?;

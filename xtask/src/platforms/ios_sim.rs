@@ -24,18 +24,19 @@ const MINIMUM_IOS: (u32, u32) = (17, 0);
 pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     super::require_macos_host(Platform::IosSim)?;
     let claim = BundleClaim::take(Platform::IosSim)?;
-    let content = PhoneContent::of(options)?;
     // No extra environment: the deployment target comes from .cargo/config.toml, and
     // cargo and CMake pick the simulator SDK for the target, so SDKROOT stays unset.
     let executable = super::executable(app, Some(TARGET), &[], options)?;
     let (template_path, template) = super::info_plist_template("ios")?;
-    apple::verify_minimum_os(&executable, &template, "MinimumOSVersion")?;
     let info_plist = apple::render_info_plist(&template, app, version::development_number())
         .map_err(|e| e.context(format!("in {}", template_path.display())))?;
     let notices = notices::for_build(app, Some(TARGET), &options.features)?;
 
     let layout = BundleLayout::ios(claim.staging(&format!("{}.app", app.bundle_name))?);
+    let content = PhoneContent::of(options)?;
     apple::assemble(&layout, app, &info_plist, &executable, content.dir(), &notices)?;
+    drop(content);
+    apple::verify_minimum_os(&executable, &layout.info_plist, "MinimumOSVersion")?;
     apple::codesign_ad_hoc(&layout.root)?;
     claim.publish(&layout.root)
 }
@@ -171,10 +172,24 @@ struct Simulator {
     booted: bool,
 }
 
-fn choose_simulator_or_fail() -> anyhow::Result<Simulator> {
+fn available_devices() -> anyhow::Result<DeviceList> {
     let json =
         workspace::output(Command::new("xcrun").args(["simctl", "list", "devices", "available", "--json"]))?;
-    let list: DeviceList = serde_json::from_str(&json).context("unexpected `simctl list` output")?;
+    serde_json::from_str(&json).context("unexpected `simctl list` output")
+}
+
+/// A private simulator gets a new UDID on each boot. Its model and installed runtime survive.
+pub(super) fn session_profile(udid: &str) -> anyhow::Result<String> {
+    let (runtime, _) = available_devices()?
+        .devices
+        .into_iter()
+        .find(|(_, devices)| devices.iter().any(|device| device.udid == udid))
+        .context("the private simulator has no runtime in `simctl list`")?;
+    Ok(format!("{PRIVATE_MODEL} {runtime}"))
+}
+
+fn choose_simulator_or_fail() -> anyhow::Result<Simulator> {
+    let list = available_devices()?;
     choose_simulator(&list).with_context(|| {
         format!(
             "no iOS {}.{}+ simulator is available; install a runtime with `xcodebuild -downloadPlatform iOS`",

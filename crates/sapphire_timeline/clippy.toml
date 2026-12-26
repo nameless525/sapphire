@@ -206,6 +206,12 @@ disallowed-methods = [
     { path = "glam::Vec3A::length", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
     { path = "glam::Vec3A::length_squared", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
     { path = "glam::Vec3A::length_recip", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec4::distance", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec4::distance_squared", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec4::mul_add", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec3A::distance", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec3A::distance_squared", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec3A::mul_add", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
 ]
 disallowed-types = [
     # Randomly seeded per process, so their iteration order differs between runs of a replay.

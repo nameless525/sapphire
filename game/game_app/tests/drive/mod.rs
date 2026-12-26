@@ -219,6 +219,8 @@ impl<D: Draw> Driver<D> {
                 | RowAction::Remap(_)
                 | RowAction::Swap
                 | RowAction::Keep
+                | RowAction::NextLicense
+                | RowAction::PreviousLicense
                 | RowAction::Reset(_)
                 | RowAction::Command(_)
                 | RowAction::Nothing => {}
@@ -390,6 +392,8 @@ pub fn walked_every_row(
                 | RowAction::Remap(_)
                 | RowAction::Swap
                 | RowAction::Keep
+                | RowAction::NextLicense
+                | RowAction::PreviousLicense
                 | RowAction::Reset(_)
                 | RowAction::Command(_)
                 | RowAction::Nothing => {}

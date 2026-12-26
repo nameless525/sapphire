@@ -4272,7 +4272,6 @@ dependencies = [
  "ktx2",
  "lewton",
  "lz4_flex",
- "postcard",
  "profiling",
  "rend",
  "rkyv",
@@ -4423,7 +4422,6 @@ dependencies = [
 name = "sapphire_cues"
 version = "0.2.0"
 dependencies = [
- "bevy_reflect",
  "profiling",
  "rkyv",
  "sapphire_anim",
@@ -4438,18 +4436,14 @@ dependencies = [
  "sapphire_moves",
  "sapphire_physics",
  "sapphire_pipeline",
- "sapphire_reflect",
  "sapphire_render",
  "sapphire_script",
- "sapphire_serialize",
  "sapphire_synthetic_zone",
  "sapphire_testkit",
  "sapphire_time",
  "sapphire_vfx",
  "sapphire_world",
  "sapphire_zone",
- "serde",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4538,7 +4532,6 @@ dependencies = [
  "game_combat",
  "game_ui",
  "png",
- "pollster",
  "ron",
  "sapphire_anim",
  "sapphire_assets",

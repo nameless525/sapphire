@@ -1,7 +1,7 @@
 //! A panic report (`sapphire_crash`'s `<run>.panic-<n>.txt`): the panicking thread's raw return addresses,
 //! and the modules they're in by load address and build ID. iOS has no other report.
 
-use anyhow::{Context as _, ensure};
+use anyhow::Context as _;
 
 use super::{Crash, Reader, Thread};
 
@@ -45,13 +45,21 @@ pub(super) fn read(text: &str, reader: &Reader<'_>) -> anyhow::Result<Crash> {
     let (header, rest) = rest.split_once(MODULES).context("a panic report with no modules")?;
     let (modules, rest) = rest.split_once(FRAMES).context("a panic report with no frames")?;
     let (frames, rest) = rest.split_once(MESSAGE).context("a panic report with no message")?;
-    let message = rest.split_once(BACKTRACE).map_or(rest, |(message, _)| message);
-    let field =
-        |key: &str| header.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(": ")).unwrap_or("?");
+    let (message, _) = rest.rsplit_once(BACKTRACE).context("a panic report with no backtrace section")?;
+    let field = |key: &str| {
+        header
+            .lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix(": "))
+            .with_context(|| format!("a panic report with no {key}"))
+    };
+    field("pid")?.parse::<u32>().context("invalid pid")?;
+    for key in ["unix_time_ms", "uptime_ms"] {
+        field(key)?.parse::<u64>().with_context(|| format!("invalid {key}"))?;
+    }
 
     let modules: Vec<Loaded> =
         modules.lines().filter(|line| !line.is_empty()).map(Loaded::parse).collect::<anyhow::Result<_>>()?;
-    let mut thread = Thread { name: field("thread").to_owned(), crashed: true, frames: Vec::new() };
+    let mut thread = Thread { name: field("thread")?.to_owned(), crashed: true, frames: Vec::new() };
     for line in frames.lines().filter(|line| !line.is_empty()) {
         let address = hex(line).with_context(|| format!("a frame {line:?} isn't an address"))?;
         // Every frame is a return address: the call is the byte before.
@@ -65,14 +73,15 @@ pub(super) fn read(text: &str, reader: &Reader<'_>) -> anyhow::Result<Crash> {
         };
         thread.frames.push(frame);
     }
-    ensure!(
-        !thread.frames.is_empty() || !modules.is_empty(),
-        "a panic report with neither frames nor modules"
-    );
-    let summary = vec![
-        format!("panicked at {}: {}", field("location"), message.lines().next().unwrap_or_default()),
-        format!("{} {} (run {})", field("app"), field("release"), field("run")),
+    let mut summary = vec![
+        format!("panicked at {}: {}", field("location")?, message.lines().next().unwrap_or_default()),
+        format!("{} {} (run {})", field("app")?, field("release")?, field("run")?),
     ];
+    // Windows writes both raw sections empty and records native frames in the companion dump.
+    if thread.frames.is_empty() {
+        summary
+            .push("No raw frames in this report. Read the accompanying minidump for native frames.".into());
+    }
     Ok(Crash { kind: "panic report", summary, threads: vec![thread] })
 }
 

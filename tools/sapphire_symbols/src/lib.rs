@@ -8,7 +8,7 @@
 //! | Format | Debug file | Debug ID | Code ID |
 //! |---|---|---|---|
 //! | Mach-O | the executable's name | `LC_UUID`, age 0 | `LC_UUID` |
-//! | ELF | the file's name (Android: the library's soname) | the GNU build ID's first 16 bytes read as a little-endian GUID, age 0 | the whole build ID |
+//! | ELF | the shipped filename (Android's APK library entry, independent of SONAME) | the GNU build ID's first 16 bytes read as a little-endian GUID, age 0 | the whole build ID |
 //! | PE | the PDB's name in the CodeView record | the CodeView GUID and age | `TimeDateStamp` and `SizeOfImage` |
 //!
 //! Each ID is read from both files, never assumed. `cargo xtask package` runs this crate's binary on every
@@ -71,8 +71,7 @@ impl DebugId {
     }
 }
 
-/// 32 uppercase hex digits of GUID, then the age in hex: what a `.sym`'s `MODULE` line and the store's
-/// path say.
+/// 32 uppercase hex digits of GUID, then the age in hex, as recorded in package manifests.
 impl fmt::Display for DebugId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for byte in self.guid {
@@ -96,8 +95,16 @@ pub struct Module {
 impl Module {
     /// Where a Breakpad store keeps this module's symbols, relative to the store.
     pub fn store_path(&self) -> PathBuf {
-        let stem = self.debug_file.strip_suffix(".pdb").unwrap_or(&self.debug_file);
-        Path::new(&self.debug_file).join(self.debug_id.to_string()).join(format!("{stem}.sym"))
+        breakpad_symbols::breakpad_sym_lookup(&self.breakpad())
+            .expect("the module has a debug file and ID")
+            .cache_rel
+            .into()
+    }
+
+    fn breakpad(&self) -> breakpad_symbols::SimpleModule {
+        let id = debugid::DebugId::from_breakpad(&self.debug_id.to_string())
+            .expect("a debug ID's text reads back");
+        breakpad_symbols::SimpleModule::new(&self.debug_file, id)
     }
 
     pub fn to_json(&self) -> serde_json::Value {
@@ -190,7 +197,7 @@ pub fn check(shipped: &Path, symbols: &Path) -> anyhow::Result<Module> {
                 shipped.display(),
                 symbols.display()
             );
-            let pdb_id = pdb_id(symbols)?;
+            let (_, pdb_id) = open_pdb(symbols)?;
             same_link(&shipped_id.to_string(), &pdb_id.to_string()).with_context(context)?;
             let size_of_image = pe
                 .header
@@ -268,7 +275,10 @@ fn dsym_dwarf(dsym: &Path) -> anyhow::Result<PathBuf> {
     let entries = fs::read_dir(&dir).with_context(|| format!("{} isn't a dSYM", dsym.display()))?;
     let mut files = Vec::new();
     for entry in entries {
-        files.push(entry.with_context(|| format!("failed to list {}", dir.display()))?.path());
+        let entry = entry.with_context(|| format!("failed to list {}", dir.display()))?;
+        if entry.file_name() != ".DS_Store" && entry.file_type()?.is_file() {
+            files.push(entry.path());
+        }
     }
     match files.as_slice() {
         [file] => Ok(file.clone()),
@@ -367,7 +377,7 @@ fn elf_arch(machine: u16) -> anyhow::Result<&'static str> {
 
 /// A PDB's GUID, and the age its debug information stream records, which is the one the image's
 /// CodeView record carries.
-fn pdb_id(path: &Path) -> anyhow::Result<DebugId> {
+fn open_pdb(path: &Path) -> anyhow::Result<(pdb::PDB<'static, fs::File>, DebugId)> {
     let file = fs::File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let mut pdb = pdb::PDB::open(file).with_context(|| format!("{} isn't a PDB", path.display()))?;
     let info =
@@ -386,7 +396,7 @@ fn pdb_id(path: &Path) -> anyhow::Result<DebugId> {
     guid[4..6].copy_from_slice(&data2.to_be_bytes());
     guid[6..8].copy_from_slice(&data3.to_be_bytes());
     guid[8..].copy_from_slice(data4);
-    Ok(DebugId { guid, age })
+    Ok((pdb, DebugId { guid, age }))
 }
 
 fn pe_arch(machine: u16) -> anyhow::Result<&'static str> {

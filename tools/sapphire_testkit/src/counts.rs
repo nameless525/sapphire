@@ -625,7 +625,7 @@ fn is_reported(row: &str) -> bool {
 }
 
 /// The walks `names` names, in [`WALKS`]' order: every walk if none.
-fn select(names: &[String]) -> Result<Vec<Walk>, String> {
+pub fn select(names: &[String]) -> Result<Vec<Walk>, String> {
     if let Some(unknown) = names.iter().find(|name| !WALKS.iter().any(|walk| walk.name == name.as_str())) {
         let known: Vec<&str> = WALKS.iter().map(|walk| walk.name).collect();
         return Err(format!("no walk is called {unknown:?}; the walks are {}", known.join(", ")));

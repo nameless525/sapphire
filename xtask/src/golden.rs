@@ -42,14 +42,14 @@ pub struct Golden<'a> {
 
 /// What the testkit says a run's scenes need past the shipping sandbox and the desktop cook.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Needs {
-    dev_sandbox: bool,
-    mobile_content: bool,
+pub(crate) struct Needs {
+    pub dev_sandbox: bool,
+    pub mobile_content: bool,
 }
 
 impl Needs {
-    /// From `golden-needs`'s output, a need a line, or `None` if it says something else.
-    fn parse(answer: &str) -> Option<Self> {
+    /// From `golden-needs` or `counts-needs` output, a need a line, or `None` if it says something else.
+    pub fn parse(answer: &str) -> Option<Self> {
         let mut needs = Self::default();
         for line in answer.lines() {
             match line.trim() {

@@ -74,6 +74,20 @@ const HELLO: &str = "fn main() { println!(\"{}\", std::env::args().count()); }\n
 const OTHER: &str = "fn main() { println!(\"{:?}\", std::env::args().collect::<Vec<_>>()); }\n";
 
 #[test]
+fn dsym_selection_ignores_finder_metadata_but_refuses_two_images() {
+    let root = scratch("finder");
+    let dwarf = root.join("Contents/Resources/DWARF");
+    fs::create_dir_all(&dwarf).unwrap();
+    fs::write(dwarf.join(".DS_Store"), "").unwrap();
+    assert!(dsym_dwarf(&root).is_err());
+    fs::write(dwarf.join("game"), "image").unwrap();
+    assert_eq!(dsym_dwarf(&root).unwrap(), dwarf.join("game"));
+    fs::write(dwarf.join("other"), "image").unwrap();
+    assert!(dsym_dwarf(&root).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn ids_print_and_file_as_breakpad_does() {
     let raw: [u8; 16] = std::array::from_fn(|index| index as u8);
     assert_eq!(DebugId::from_le_guid(raw, 0).to_string(), "030201000504070608090A0B0C0D0E0F0");
@@ -88,6 +102,13 @@ fn ids_print_and_file_as_breakpad_does() {
         code_id: String::new(),
     };
     assert_eq!(module.store_path(), Path::new("game_app.pdb/000102030405060708090A0B0C0D0E0F2/game_app.sym"));
+    for ext in ["PDB", "PdB", "pdb"] {
+        module.debug_file = format!("game_app.{ext}");
+        module.debug_id.age = 0x1a;
+        let expected = format!("game_app.{ext}/000102030405060708090A0B0C0D0E0F1a/game_app.sym");
+        assert_eq!(module.store_path(), Path::new(&expected));
+    }
+    module.debug_id.age = 2;
     module.debug_file = "libgame_app.so".into();
     assert_eq!(
         module.store_path(),

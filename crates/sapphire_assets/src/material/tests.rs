@@ -1401,6 +1401,11 @@ fn the_water_block_packs_its_bands_ripples_and_sparkles() {
     assert_eq!(foam_cover(&params, -1.0), 0.0);
     let no_foam = WaterMaterial { foam: Foam { width: 0.0, ..Foam::default() }, ..WaterMaterial::default() };
     assert_eq!(foam_cover(&no_foam.gpu_params(&[Swizzle::IDENTITY; 2]), 0.0), 0.0);
+    // A line narrower than the least softness, which the checks take, is the shader's: half at the shore, none past it.
+    let sliver = WaterMaterial { foam: Foam { width: 5e-5, ..Foam::default() }, ..WaterMaterial::default() };
+    assert!(sliver.validate().is_ok());
+    let sliver = sliver.gpu_params(&[Swizzle::IDENTITY; 2]);
+    assert_eq!([foam_cover(&sliver, 0.0), foam_cover(&sliver, 5e-5)], [0.5, 0.0]);
 }
 
 #[test]

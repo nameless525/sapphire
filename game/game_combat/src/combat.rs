@@ -389,12 +389,13 @@ impl LiveFight {
 
     /// Takes out of a played tick what's been held since before this fight. A simulation reads a press as
     /// a button down that wasn't on the tick before, and a new one has no tick before, so to it a button
-    /// held across the restart is a press nobody made. The stick is a level, so a thumb walks straight on.
+    /// held across the restart is a press nobody made. The stick and the lock-on are levels, and go straight on.
     fn hide_held_over(&mut self, actions: &mut TickActions) {
         let Some(&player) = self.sim.cast().first() else { return };
         let mut read = actions.get(player);
-        // Which device played isn't a button held, and a thumb goes on being one.
-        self.held = read.buttons.minus(Buttons::TOUCH);
+        // Which device played isn't a button held, and a thumb goes on being one. The lock-on is a level, as the
+        // stick is, so it goes on too.
+        self.held = read.buttons.minus(Buttons::TOUCH).minus(Buttons::LOCK_ON);
         // What's in `held_over` and still down: `Buttons` has no intersection.
         self.held_over = self.held_over.minus(self.held_over.minus(read.buttons));
         read.buttons = read.buttons.minus(self.held_over);
@@ -2027,6 +2028,30 @@ mod tests {
         let mut fight = Combat::new(&CombatOption::Fight { script: None, party: false }).expect("sets up");
         let refused = fight.play_timeline(sapphire_gameplay::replay::COURT_GATE_ID).expect_err("no file");
         assert!(refused.contains("no timelines"), "{refused}");
+    }
+
+    /// A new fight hides the buttons held since the last one, which it would read as presses, but not the
+    /// lock-on: that's a level, on for as long as it's down, so it stays on.
+    #[test]
+    fn a_held_lock_on_stays_on_when_the_fight_starts_over() {
+        let mut fight = Combat::new(&CombatOption::Fight { script: None, party: false }).expect("sets up");
+        let mut held = |_: u64, cast: &[ActorId]| {
+            let mut actions = TickActions::NEUTRAL;
+            let buttons = Buttons::LOCK_ON | Buttons::LIGHT;
+            actions.set(cast[0], ActorActions { buttons, ..ActorActions::NEUTRAL }).expect("room");
+            actions
+        };
+        let read = |fight: &Combat| {
+            let player = fight.simulation().actor(fight.cast()[0]).expect("alive");
+            player.controls.current.buttons
+        };
+        fight.step(&mut held);
+        assert_eq!(read(&fight), Buttons::LOCK_ON | Buttons::LIGHT);
+        fight.restart();
+        for _ in 0..3 {
+            fight.step(&mut held);
+            assert_eq!(read(&fight), Buttons::LOCK_ON, "locked on still, and no press of the attack");
+        }
     }
 
     /// A beat's `align` puts a run's player at a checkpoint by name, recorded as B4's return, and a run

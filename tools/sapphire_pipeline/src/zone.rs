@@ -299,11 +299,13 @@ pub mod water;
 
 /// Reads and checks the document, its prefabs' too. Bump the version whenever that changes output for
 /// the same document.
-pub const IMPORTER: Stage = Stage { name: "zone document", version: 1 };
+pub const IMPORTER: Stage = Stage { name: "zone document", version: 2 };
 
 /// The `.szone` writer. Bump the version whenever it changes output for the same document and cells.
 /// 2: M6 H2, the sea names its coast's `.swater`.
-pub const COOKER: Stage = Stage { name: "szone", version: 2 };
+/// 3: floater bounds include tilt about the instance anchor.
+/// 4: check grapple anchors against the simulation colliders.
+pub const COOKER: Stage = Stage { name: "szone", version: 4 };
 
 /// What merges a cell's placed prefabs into one mesh and simplifies its levels: carries the assembly
 /// importer's version, as that makes the triangles. Bump the top whenever merging or a cell's levels
@@ -792,6 +794,7 @@ pub struct ZonePlan {
     ambience: Vec<AmbienceFile>,
     /// The ground its water's beds lie on, made by the first body that cooks (M6 W3a).
     water_ground: scatter::SharedGround,
+    water_sizes: Mutex<HashMap<Cook, water::Sizing>>,
     /// Its terrain's field, which its water's beds lie on too (M6 W13a) and its plants stand on (M6 G2b), made by
     /// the first that asks.
     terrain_field: Mutex<Option<Arc<CookedTerrainField>>>,
@@ -1082,6 +1085,7 @@ impl ZonePlan {
             foliage: None,
             ambience: Vec::new(),
             water_ground: scatter::SharedGround::default(),
+            water_sizes: Mutex::default(),
             terrain_field: Mutex::new(None),
             terrain: None,
             shelter: Vec::new(),
@@ -1594,18 +1598,30 @@ impl ZonePlan {
         found.expect("only the plan's bodies are drawn")
     }
 
+    /// Cache successful allocations only. Release the lock before cooking any geometry.
+    fn water_size(&self, index: usize, cook: Cook) -> Result<(Option<water::Sizes>, u64), ZoneCookError> {
+        let mut targets = self.water_sizes.lock().unwrap_or_else(PoisonError::into_inner);
+        let sizing = match targets.entry(cook) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(water::Sizing::new(&self.document.water, cook)?)
+            }
+        };
+        Ok((sizing.sizes[index], sizing.room))
+    }
+
     /// What the key of a body's drawn surface holds in place of the document's hash on `cook`: its shape, its
     /// margin, the sizes the zone's water gives it and the triangles' version ([`nav::TRIANGULATION`]: its bed is
     /// the colliders' triangles), the colliders being its dependency, and the terrain's heights and holes if the
     /// zone has terrain (M6 W13a) ([`water`]).
-    pub fn water_recipe(&self, body: u64, cook: Cook) -> blake3::Hash {
+    pub fn water_recipe(&self, body: u64, cook: Cook) -> Result<blake3::Hash, ZoneCookError> {
         let (index, water) = self.water_body(body);
         let terrain = self.terrain.as_ref().map(terrain::TerrainPlan::bed_recipe);
-        if water.shape.kind() == sapphire_zone::WaterKind::Ocean {
-            let room = water::sea_room(&self.document.water, cook);
-            return water::sea_recipe(water, cook, room, terrain);
+        let (size, room) = self.water_size(index, cook)?;
+        if size.is_none() {
+            return Ok(water::sea_recipe(water, cook, room, terrain));
         }
-        water::recipe(water, water::sizes(&self.document.water, cook)[index], terrain)
+        Ok(water::recipe(water, size, terrain))
     }
 
     /// The terrain's field the water's beds lie on (M6 W13a) and the scatter sets' plants stand on (M6 G2b), if
@@ -1631,11 +1647,12 @@ impl ZonePlan {
         let colliders = colliders.map(|colliders| self.water_ground.of(colliders)).transpose()?;
         let terrain = self.terrain_field()?;
         let ground = water::WaterGround { colliders: colliders.as_deref(), terrain: terrain.as_deref() };
-        let mesh = match water::sizes(&self.document.water, cook)[index] {
+        let (size, room) = self.water_size(index, cook)?;
+        let mesh = match size {
             Some(sizes) => water::cook(water, ground, sizes).map_err(|(field, problem)| {
                 ZoneCookError::invalid(format!("water[{index}].{field}"), problem)
             })?,
-            None => water::cook_sea(water, ground, cook, water::sea_room(&self.document.water, cook)),
+            None => water::cook_sea(water, ground, cook, room),
         };
         let cooked = mesh.to_cooked()?;
         sapphire_zone::WaterMesh::read(&cooked)?;
@@ -2424,7 +2441,7 @@ const LAYER_LISTS: [&str; 3] = ["placements", "instances", "lights"];
 
 /// How a zone's layers parse (M6 T8b), as [`IMPORTER`] is how its document does: a layer's parse is kept by its
 /// bytes under it. Bump the version whenever that changes.
-pub const LAYER_IMPORTER: Stage = Stage { name: "zone layer", version: 1 };
+pub const LAYER_IMPORTER: Stage = Stage { name: "zone layer", version: 2 };
 
 /// A zone document whole (M6 T8b): its own lists with each layer's appended ([`read_whole`]), and where each
 /// entry came from, so a refusal after the merge names the document that holds the entry, by its own index.
@@ -3169,6 +3186,50 @@ mod tests {
         assert_eq!(place("lights[2]"), at("b.zonelayer.ron", "lights[1]"));
         assert_eq!(place("lights[9]"), None, "past every layer's");
         assert_eq!(place("spawners[0]"), None, "a list no layer adds to");
+    }
+
+    #[test]
+    fn keys_and_meshes_share_one_water_sizing_per_target() {
+        let document = ZoneDocument::from_ron(r#"(type:"sapphire::zone::ZoneDocument",version:1,data:(
+            grid: (cell_size: 16.0), water:[
+            (name:"pond",shape:Lake(outline:[(0.0,0.0),(4.0,0.0),(4.0,4.0),(0.0,4.0)],height:1.0)),
+            (name:"brook",shape:River(points:[(at:(6.0,1.0,0.0),width:2.0,speed:1.0),(at:(6.0,0.0,4.0),width:2.0,speed:1.0)])),
+            (name:"river",shape:River(points:[(at:(12.0,2.0,0.0),width:2.0,speed:1.0),(at:(12.0,0.0,4.0),width:2.0,speed:1.0)])),
+            (name:"sea",shape:Ocean(height:-1.0))
+        ]))"#).expect("water");
+        let whole = WholeZone { document, origins: Origins::default() };
+        let plan = ZonePlan::new(
+            AssetId::from_bytes([3; 16]),
+            whole,
+            &HashMap::new(),
+            &HashMap::new(),
+            &Sources::default(),
+        )
+        .expect("plan");
+        for cook in Cook::ALL {
+            let sizes = water::sizes(&plan.document.water, cook).expect("sizes");
+            let room = water::sea_room(&plan.document.water, cook).expect("sea");
+            water::SIZINGS.with(|count| count.set(0));
+            for (id, size) in plan.water_bodies().zip(sizes) {
+                let (_, body) = plan.water_body(id);
+                let ground = water::WaterGround::NONE;
+                let (recipe, mesh) = match size {
+                    Some(size) => (
+                        water::recipe(body, Some(size), None),
+                        water::cook(body, ground, size).expect("inland"),
+                    ),
+                    None => {
+                        (water::sea_recipe(body, cook, room, None), water::cook_sea(body, ground, cook, room))
+                    }
+                };
+                assert_eq!(recipe, plan.water_recipe(id, cook).expect("same recipe"));
+                assert_eq!(
+                    mesh.to_cooked().expect("bytes").into_vec(),
+                    plan.cook_water(id, cook, None).expect("same mesh")
+                );
+            }
+            assert_eq!(water::SIZINGS.with(std::cell::Cell::get), 1);
+        }
     }
 
     /// Z3 1c: a plan whose only state lays frost and lets nothing fall (the presets' `mist`) plans shelter for

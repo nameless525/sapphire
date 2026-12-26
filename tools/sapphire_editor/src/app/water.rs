@@ -28,22 +28,89 @@ use sapphire_assets::AssetId;
 use sapphire_assets::material::WaterMaterial;
 use sapphire_document::Document;
 use sapphire_document::zone::edit_with_colliders;
-use sapphire_document::{PropertyPath, Refused};
+use sapphire_document::{Kind, Outcome, PropertyPath, Refused, Step, walk};
 use sapphire_render::debug_view::DEBUG_VIEW;
-use sapphire_zone::{WaterBody, WaterShape, ZoneDocument};
+use sapphire_zone::water::{MAX_RIVER_SPEED, MAX_RIVER_WIDTH, MIN_RIVER_WIDTH};
+use sapphire_zone::{RiverPoint, WaterBody, WaterShape, ZoneDocument};
 
 use super::Editor;
+use super::properties::Asked;
 use crate::commands::{Command, Picked};
 use crate::markers::{ObjectKind, keyed};
-use crate::water::{
-    RiverMarks, RiversRead, VIEWS, direction, heading, probe_literal, probe_name, view_named,
-};
+use crate::water::{RiverMarks, RiversRead, VIEWS, direction, heading, probe_at, probe_name, view_named};
 
 /// What the pane's edits are, in the history.
 const MOVE_BODY: &str = "move a water body";
 const TURN_WAVE: &str = "turn a wave";
 const SHAPE_WAVE: &str = "shape a wave";
 const PLACE_PROBE: &str = "place a water probe";
+
+/// egui parses the displayed text again on focus loss. Always show a round-tripping
+/// value, even when a drag snaps to coarser increments.
+fn water_number(value: &mut f32) -> egui::DragValue<'_> {
+    egui::DragValue::new(value)
+        .clamp_existing_to_range(false)
+        .custom_formatter(|number, _| (number as f32).to_string())
+}
+
+/// A zone has to read after every edit. An empty outline or a point of width zero
+/// would never reach the inspector for the author to fill in.
+pub(super) fn start_water(
+    zone: &mut Document<ZoneDocument>,
+    asked: &Asked,
+    label: &str,
+) -> Option<Result<Outcome, Refused>> {
+    let lake = || WaterShape::Lake {
+        outline: vec![[-4.0, -4.0], [4.0, -4.0], [4.0, 4.0], [-4.0, 4.0]],
+        height: 0.0,
+    };
+    let value = zone.value()?;
+    match asked {
+        Asked::Add(path) if matches!(path.steps(), [Step::Field(list)] if list == "water") => {
+            let name = (1..).map(|n| format!("water{n}")).find(|name| {
+                !value.water.iter().any(|body| &body.name == name)
+                    && !value.reflections.iter().any(|probe| &probe.name == name)
+            })?;
+            let body = WaterBody {
+                name,
+                shape: lake(),
+                surface: sapphire_zone::WaterSurface::Liquid,
+                material: None,
+                swim: true,
+                probe: None,
+                shore_margin: sapphire_zone::water::DEFAULT_SHORE_MARGIN,
+            };
+            Some(zone.insert(label, path, value.water.len(), &body))
+        }
+        Asked::Pick(path, variant) if matches!(path.steps(), [Step::Field(list), _, Step::Field(field)] if list == "water" && field == "shape") =>
+        {
+            if walk::variant(walk::get(value, path).ok()?) == Some(variant.as_str()) {
+                return Some(Ok(Outcome::Unchanged));
+            }
+            let shape = match variant.as_str() {
+                "Lake" => lake(),
+                "River" => WaterShape::River {
+                    points: [-8.0, 8.0]
+                        .into_iter()
+                        .map(|x| RiverPoint { at: [x, 0.0, 0.0], width: 4.0, speed: 1.0 })
+                        .collect(),
+                },
+                _ => return None,
+            };
+            Some(zone.set(label, path, &shape))
+        }
+        Asked::Add(path) => {
+            let points = walk::get(value, path).ok()?.try_downcast_ref::<Vec<RiverPoint>>()?;
+            let [.., before, last] = points.as_slice() else { return None };
+            let mut next = *last;
+            for (at, from) in next.at.iter_mut().zip(before.at) {
+                *at += *at - from;
+            }
+            Some(zone.insert(label, path, points.len(), &next))
+        }
+        _ => None,
+    }
+}
 
 /// The pane's state: the zone it follows and the rivers' read.
 #[derive(Debug, Default)]
@@ -132,22 +199,23 @@ impl Editor {
         if !self.take_typed() {
             return;
         }
-        let reflections: PropertyPath = "reflections".parse().expect("a path");
-        let named = keyed(ObjectKind::WaterProbe, name);
         let result = edit_with_colliders(&mut self.documents, id, PLACE_PROBE, |document| {
             let zone = document.as_any_mut().downcast_mut::<Document<ZoneDocument>>();
             let zone = zone.ok_or_else(|| Refused::ReadOnly("it isn't a zone".to_owned()))?;
             let value = zone.value().ok_or_else(|| Refused::Document("the zone doesn't read".to_owned()))?;
-            let body = value.water.iter().find(|body| body.name == name);
+            let mut next = value.clone();
+            let body = next.water.iter_mut().find(|body| body.name == name);
             let body =
                 body.ok_or_else(|| Refused::Document(format!("the zone has no water body `{name}`")))?;
-            let literal = probe_literal(body, at).map_err(Refused::Document)?;
-            if value.reflections.iter().any(|probe| probe.name == probe_name(name)) {
+            let probe = probe_at(body, at).map_err(Refused::Document)?;
+            if value.reflections.iter().any(|existing| existing.name == probe.name) {
                 return Err(Refused::Document(format!("the zone has a probe called `{}`", probe_name(name))));
             }
-            let place = value.reflections.len();
-            zone.insert_literal(PLACE_PROBE, &reflections, place, &literal)?;
-            zone.set(PLACE_PROBE, &named, &Some(probe_name(name)))
+            // The automatic probe still occupies its slot until the body names the new one.
+            // Set their common ancestor so the count is checked once, including on rebase.
+            body.probe = Some(probe.name.clone());
+            next.reflections.push(probe);
+            zone.set(PLACE_PROBE, &PropertyPath::root(), &next)
         });
         let placed = result.is_ok();
         self.after_property_edit(Some(id), result.map(|_| ()).map_err(|error| error.to_string()));
@@ -183,6 +251,7 @@ impl Editor {
             self.waves_ui(ui, material, &mut asked);
             ui.separator();
         }
+        let body_commands = asked.len();
         match self.water.zone.filter(|zone| self.documents.get::<ZoneDocument>(*zone).is_some()) {
             Some(zone) => self.bodies_ui(ui, zone, &mut asked),
             None => {
@@ -193,7 +262,15 @@ impl Editor {
             self.follow_rivers();
             rivers_ui(ui, self.river_marks());
         }
-        for command in asked {
+        for (index, command) in asked.into_iter().enumerate() {
+            // Finish any pending material commands before switching to the displayed body.
+            if index >= body_commands && !matches!(command, Command::Open(_) | Command::SelectObjects(_)) {
+                let Some(zone) = self.water.zone else { continue };
+                self.make_current(zone);
+                if self.current_zone() != Some(zone) {
+                    return;
+                }
+            }
             self.act(command);
         }
     }
@@ -208,6 +285,10 @@ impl Editor {
             ui.label("The zone doesn't read.");
             return;
         };
+        if ui.button("Add lake").clicked() {
+            asked.push(Command::AddEntry("water".to_owned()));
+        }
+        self.floater_ui(ui, zone, &path, asked);
         if bodies.is_empty() {
             ui.label("The zone has no water.");
             return;
@@ -215,8 +296,8 @@ impl Editor {
         ui.label(RichText::new("Bodies").strong());
         for body in &bodies {
             let held = keyed(ObjectKind::WaterBody, &body.name);
-            let key = held.to_string();
             let selected = self.selection.iter().any(|object| object.document == zone && object.path == held);
+            let key = held.to_string();
             let kind = match body.shape {
                 WaterShape::Lake { .. } => "lake",
                 WaterShape::River { .. } => "river",
@@ -232,6 +313,71 @@ impl Editor {
         }
     }
 
+    /// An instance's anchor and floating dimensions live on its row in Properties.
+    fn floater_ui(&self, ui: &mut Ui, zone: AssetId, path: &Path, asked: &mut Vec<Command>) {
+        let Some(object) = self.selection.last().filter(|object| object.document == zone) else { return };
+        let Some(value) = self.documents.get::<ZoneDocument>(zone).and_then(Document::value) else { return };
+        let Some(instance) = walk::get(value, &object.path)
+            .ok()
+            .and_then(|entry| entry.try_downcast_ref::<sapphire_zone::Instance>())
+        else {
+            return;
+        };
+        let mut on = instance.floats.is_some();
+        let field = format!("{}.floats", object.path);
+        ui.horizontal_wrapped(|ui| {
+            if ui.checkbox(&mut on, "Float selected instance").changed() {
+                asked.push(Command::SetOption { path: field.clone(), on });
+            }
+            if ui.button("Anchor").clicked() {
+                asked.push(Command::SelectField(Picked {
+                    document: path.to_owned(),
+                    path: format!("{}.at", object.path),
+                }));
+            }
+            if on && ui.button("Footprint and tether").clicked() {
+                asked.push(Command::SelectField(Picked {
+                    document: path.to_owned(),
+                    path: format!("{field}?.size"),
+                }));
+            }
+        });
+    }
+
+    /// The author chooses the asset before we enable the option. A blank ID is never valid.
+    pub(super) fn water_material_picker(&self, ui: &mut Ui, path: &str) -> Option<Command> {
+        let mut chosen = None;
+        let sidecars = self.documents.sidecars();
+        egui::ComboBox::from_id_salt(("water material", path))
+            .selected_text("Choose water material")
+            .show_ui(ui, |ui| {
+                for (file, id) in sidecars.assets() {
+                    if sidecars.kind(&file) != Some(Kind::WaterMaterial)
+                        || sidecars.source_of(id).as_ref() != Some(&file)
+                    {
+                        continue;
+                    }
+                    let label = self
+                        .documents
+                        .roots()
+                        .iter()
+                        .find_map(|root| file.strip_prefix(root).ok())
+                        .unwrap_or(&file);
+                    if ui
+                        .selectable_label(false, label.display().to_string())
+                        .on_hover_text(file.display().to_string())
+                        .clicked()
+                    {
+                        chosen = Some(Command::SetProperty {
+                            path: path.to_owned(),
+                            value: format!("Some(\"{id}\")"),
+                        });
+                    }
+                }
+            });
+        chosen
+    }
+
     /// A body's shape as numbers, its material and its probe.
     fn body_ui(
         &mut self,
@@ -242,12 +388,18 @@ impl Editor {
         key: &str,
         asked: &mut Vec<Command>,
     ) {
+        if let Some(command) = self.water_material_picker(ui, &format!("{key}.material")) {
+            asked.push(command);
+        }
+        if matches!(body.shape, WaterShape::Lake { .. }) && ui.button("Make river").clicked() {
+            asked.push(Command::PickVariant { path: format!("{key}.shape"), variant: "River".to_owned() });
+        }
         match &body.shape {
             WaterShape::Lake { height, .. } => {
                 ui.horizontal(|ui| {
                     ui.label("Height");
                     let mut value = *height;
-                    let response = ui.add(egui::DragValue::new(&mut value).speed(0.05).max_decimals(2));
+                    let response = ui.add(water_number(&mut value).speed(0.05).max_decimals(2));
                     self.number_gesture(&response, MOVE_BODY, zone);
                     if response.changed() {
                         let path = format!("{key}.shape.height");
@@ -256,6 +408,9 @@ impl Editor {
                 });
             }
             WaterShape::River { points } => {
+                if ui.button("Extend river").clicked() {
+                    asked.push(Command::AddEntry(format!("{key}.shape.points")));
+                }
                 egui::Grid::new((key, "points")).show(ui, |ui| {
                     ui.label("Point");
                     ui.label("x, y, z");
@@ -268,8 +423,7 @@ impl Editor {
                         ui.horizontal(|ui| {
                             for (axis, value) in point.at.iter().enumerate() {
                                 let mut value = *value;
-                                let response =
-                                    ui.add(egui::DragValue::new(&mut value).speed(0.05).max_decimals(2));
+                                let response = ui.add(water_number(&mut value).speed(0.05).max_decimals(2));
                                 self.number_gesture(&response, MOVE_BODY, zone);
                                 if response.changed() {
                                     let path = format!("{at}.at[{axis}]");
@@ -277,14 +431,13 @@ impl Editor {
                                 }
                             }
                         });
-                        for (field, value) in [("width", point.width), ("speed", point.speed)] {
+                        for (field, value, range) in [
+                            ("width", point.width, MIN_RIVER_WIDTH..=MAX_RIVER_WIDTH),
+                            ("speed", point.speed, 0.0..=MAX_RIVER_SPEED),
+                        ] {
                             let mut value = value;
-                            let response = ui.add(
-                                egui::DragValue::new(&mut value)
-                                    .speed(0.05)
-                                    .range(0.0..=100.0)
-                                    .max_decimals(2),
-                            );
+                            let response =
+                                ui.add(water_number(&mut value).speed(0.05).range(range).max_decimals(2));
                             self.number_gesture(&response, MOVE_BODY, zone);
                             if response.changed() {
                                 let path = format!("{at}.{field}");
@@ -382,12 +535,27 @@ impl Editor {
                     let entry = format!("{list}[{index}]");
                     ui.label(index.to_string());
                     let mut degrees = heading(way);
+                    // Keep typed text in the widget until committed. Feeding each keystroke
+                    // through sin/cos and atan2 can change the angle and reset the edit buffer.
                     let response = ui.add(
-                        egui::DragValue::new(&mut degrees).speed(1.0).range(0.0..=359.9).max_decimals(1),
+                        water_number(&mut degrees)
+                            .speed(1.0)
+                            .range(0.0..=360.0)
+                            .max_decimals(1)
+                            .update_while_editing(false),
                     );
+                    let original = response.id.with("wave before drag");
+                    if response.drag_started() {
+                        ui.data_mut(|data| data.insert_temp(original, way));
+                    }
                     self.number_gesture(&response, TURN_WAVE, id);
                     if response.changed() {
-                        let [x, z] = direction(degrees, way);
+                        let like = if response.dragged() {
+                            ui.data(|data| data.get_temp(original)).unwrap_or(way)
+                        } else {
+                            way
+                        };
+                        let [x, z] = direction(degrees, like);
                         let gesture = !self.documents.any(id).is_some_and(|file| file.in_gesture());
                         if gesture {
                             asked.push(Command::Begin(TURN_WAVE.to_owned()));
@@ -414,7 +582,7 @@ impl Editor {
                             ui.label("");
                             continue;
                         };
-                        let response = ui.add(egui::DragValue::new(&mut value).speed(speed).max_decimals(3));
+                        let response = ui.add(water_number(&mut value).speed(speed).max_decimals(3));
                         self.number_gesture(&response, SHAPE_WAVE, id);
                         if response.changed() {
                             asked.push(Command::SetProperty {

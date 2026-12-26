@@ -7569,6 +7569,7 @@ impl Renderer {
             time: packet.time_seconds,
             eye: view.map(|view| view.camera.position),
             characters: &packet.characters,
+            terrain: self.terrain.as_ref().map(|terrain| &terrain.frame),
             wind: &packet.wind,
             // Deep snow's press (M6 V8a), drawn in the trail's pass where a load declared it.
             press: PressInputs {

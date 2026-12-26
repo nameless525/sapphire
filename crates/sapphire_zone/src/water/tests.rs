@@ -789,3 +789,72 @@ fn each_lake_and_river_without_a_probe_has_one_placed() {
     let message = ZoneDocument::from_ron(&text).expect_err("refused").to_string();
     assert!(message.contains("water[2].probe") && message.contains("rink"), "{message}");
 }
+
+#[test]
+fn a_small_lake_and_its_probe_fit_near_the_zone_limits() {
+    let mut zone = document(WATER);
+    for x in [0.0, 16000.0, -16000.0, MAX_COORDINATE - 3.0, 1.0 - MAX_COORDINATE] {
+        let mut outline = vec![[x, x], [x + 2.0, x], [x + 2.0, x + 2.0], [x, x + 2.0]];
+        for _ in 0..2 {
+            outline.reverse();
+            zone.water[0].shape = WaterShape::Lake { outline: outline.clone(), height: 1.0 };
+            zone.check().unwrap();
+            let probe = zone.water[0].placed_probe().unwrap();
+            assert_eq!(probe.position, [x + 1.0, 1.0 + PROBE_LIFT, x + 1.0]);
+        }
+        assert!(check_outline_points(&[[x, x], [x + 1.0, x], [x + 2.0, x]]).is_err());
+    }
+}
+
+#[test]
+fn river_entry_never_uses_a_bank_beyond_its_end() {
+    for (near, far, entry) in [(5.0, 10.0005, 5.0), (5.0, 11.0, 5.0), (10.0, 11.0, 10.0), (10.1, 11.0, 10.0)]
+    {
+        let bytes = cooked(&format!(
+            r#"water: [
+          (name:"lake",shape:Lake(outline:[({near:?},-2.0),({far:?},-2.0),({far:?},2.0),({near:?},2.0)],height:1.0)),
+          (name:"run",shape:River(points:[
+            (at:(0.0,1.0,0.0),width:1.0,speed:1.0),
+            (at:(10.0,1.0,0.0),width:1.0,speed:1.0)]))
+        ]"#
+        ));
+        let zone = Zone::read(&bytes).unwrap();
+        let volumes = &zone.simulation.water;
+        let run = volumes.iter().find(|volume| volume.name.as_str() == "run").unwrap();
+        assert_eq!(river_mouth(volumes, run.id.to_native()), Some([entry, 10.0]));
+    }
+}
+
+#[test]
+fn only_rivers_can_receive_river_data() {
+    let zone = document(WATER);
+    for name in ["pond", "absent"] {
+        let mut geometry = ZoneGeometry { reflections: Some(REFLECTIONS), ..ZoneGeometry::default() };
+        geometry.rivers.insert(name.into(), CookedRiver { stretches: vec![], falls: vec![], sites: vec![] });
+        assert!(zone.cook(geometry).unwrap_err().to_string().contains(name));
+    }
+}
+
+#[test]
+fn a_flat_ocean_band_requires_ordered_bounds_even_without_vertices() {
+    let mut mesh = WaterMesh {
+        body: 1,
+        kind: WaterKind::Ocean,
+        vertices: vec![],
+        indices: vec![],
+        bounds_min: [0.0; 3],
+        bounds_max: [1.0, 0.0, 1.0],
+        info: InfoTexture {
+            origin: [0.0; 2],
+            texel: 1.0,
+            width: 1,
+            height: 1,
+            flow_scale: 0.0,
+            texels: vec![drawn::texel(0.0, 0.0, [0.0; 2])],
+        },
+    };
+    WaterMesh::read(&mesh.to_cooked().expect("writes")).expect("a level sea");
+    mesh.bounds_min[0] = 2.0;
+    let message = WaterMesh::read(&mesh.to_cooked().expect("writes")).expect_err("inverted").to_string();
+    assert!(message.contains("bounds"), "{message}");
+}

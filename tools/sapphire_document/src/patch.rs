@@ -81,6 +81,21 @@ impl<'a> RonPatch<'a> {
                 }
                 Ok(())
             }
+            // A compound edit can append a named entry and point at it together. Keep
+            // existing entries and their comments where they are, including on replay.
+            (Shape::Items(before), Shape::Items(after))
+                if after.len() == before.len() + 1
+                    && node.items().len() == before.len()
+                    && walk::name_of(after[before.len()]).is_some() =>
+            {
+                for (was, now) in before.iter().zip(&after) {
+                    if write::canonical(*was, self.registry)? != write::canonical(*now, self.registry)? {
+                        return self.replace(node, new);
+                    }
+                }
+                let entry = write::canonical(after[before.len()], self.registry)?;
+                self.insert_text(node, before.len(), &entry)
+            }
             _ => self.replace(node, new),
         }
     }

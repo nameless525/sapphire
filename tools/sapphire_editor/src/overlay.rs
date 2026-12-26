@@ -109,7 +109,7 @@ impl NavOutline {
     /// field if it has one: `None` if the cook has the zone and it has no navigation, `Err` if the cook hasn't
     /// the zone or what it holds doesn't read.
     pub fn read(cook: &Cook, zone: AssetId) -> Result<Option<Self>, String> {
-        let bytes = cook.read(zone)?.ok_or("the cook has no such zone: a save of it cooks one")?;
+        let bytes = cook.read_zone(zone)?.ok_or("the cook has no such zone: a save of it cooks one")?;
         let cooked = Zone::read(&bytes).map_err(|error| format!("the cooked zone doesn't read: {error}"))?;
         let Some(navigation) = cooked.simulation.navigation.as_ref() else { return Ok(None) };
         let id = *navigation;

@@ -72,17 +72,7 @@ pub fn recipe(grid: Grid, cell: CellCoord, cook: Cook, instances: [u8; 32]) -> b
 
 /// Whether a zone on `grid` can hold tiles on every cook: each a whole number of texels a side.
 pub fn check_grid(grid: Grid) -> Result<(), ZoneCookError> {
-    for cook in Cook::ALL {
-        if shelter::side(grid.cell_size, texel(cook)).is_none() {
-            let problem = format!(
-                "a {} m cell isn't a whole number of {} m shelter texels",
-                grid.cell_size,
-                texel(cook)
-            );
-            return Err(ZoneCookError::invalid("grid.cell_size", problem));
-        }
-    }
-    Ok(())
+    shelter::check_grid(grid).map_err(|problem| ZoneCookError::invalid("grid.cell_size", problem))
 }
 
 /// The faces of what a zone draws that look up, in `f64`, found by the cells they reach once (see the [module

@@ -773,7 +773,7 @@ impl ArchivedZone {
         references
     }
 
-    /// What the zone names without holding: the meshes of its cells and instances, its probe grid, its
+    /// What the zone names without holding: the meshes of its cells, proxies and instances, its probe grid, its
     /// reflection probes, its sky material, its water's materials and meshes, its foliage's kinds and scatter
     /// sets and its far trees (M6 W16c), its terrain's layer table and tiles, and its shelter tiles (M6 W6), for
     /// the world to ask for and let go
@@ -786,6 +786,7 @@ impl ArchivedZone {
             .into_iter()
             .chain(presentation.cells.iter().map(|cell| &cell.contents));
         let meshes = contents.filter_map(|contents| contents.mesh.as_ref().copied());
+        let proxies = presentation.proxies.iter().filter_map(|proxy| proxy.as_ref().copied());
         let instances = presentation.instances.iter().map(|instance| instance.mesh);
         let probes = presentation.probes.as_ref().copied();
         let reflections = presentation.reflections.as_ref().copied();
@@ -802,6 +803,7 @@ impl ArchivedZone {
         let shelter = presentation.shelter.as_ref().into_iter().flat_map(|shelter| shelter.cells.iter());
         let shelter = shelter.map(|cell| cell.tile);
         let mut references: Vec<AssetId> = meshes
+            .chain(proxies)
             .chain(instances)
             .chain(probes)
             .chain(reflections)
@@ -1191,7 +1193,7 @@ impl ArchivedZone {
                     return Err(invalid("it has a river's reading, and isn't a river".to_owned()));
                 };
                 river
-                    .validate(points.len())
+                    .validate_points(points)
                     .map_err(|problem| crate::water::river::invalid(&volume.name, problem))?;
             }
         }
@@ -2989,9 +2991,21 @@ mod tests {
                 width: [2.0, 3.0],
             });
         };
+        refused(&falling, "fall flag disagrees");
         let mut fall = read.clone();
         falling(&mut fall);
+        let WaterShape::River { points } = &mut fall.simulation.water[brook].shape else { unreachable!() };
+        points[0].at[1] = 30.0;
+        reading(&mut fall, brook).falls[0].lip[1] = 30.0;
         Zone::read(&fall.to_cooked().expect("write")).expect("a whole fall reads");
+        let mut uphill = read.clone();
+        let WaterShape::River { points } = &mut uphill.simulation.water[brook].shape else { unreachable!() };
+        points[1].at[1] = 30.0;
+        Zone::read(&uphill.to_cooked().expect("write")).expect("uphill without a fall");
+        falling(&mut uphill);
+        reading(&mut uphill, brook).falls[0].foot[1] = 30.0;
+        let message = Zone::read(&uphill.to_cooked().expect("write")).expect_err("uphill fall").to_string();
+        assert!(message.contains("fall flag disagrees"), "{message}");
         let elsewhere = |zone: &mut Zone| {
             falling(zone);
             reading(zone, brook).falls[0].along[1] = 30.0;
@@ -3580,6 +3594,8 @@ mod tests {
         assert_eq!(presentation.proxies.iter().flatten().count(), 1, "the others have none");
         let bytes = zone.to_cooked().expect("writes");
         let read = Zone::read(&bytes).expect("reads");
+        assert!(read.presentation_references().contains(&proxy));
+        assert!(!read.references().contains(&proxy));
         let read: Vec<Option<AssetId>> =
             read.presentation.proxies.iter().map(|proxy| proxy.as_ref().copied()).collect();
         assert_eq!(read, presentation.proxies);
@@ -4211,7 +4227,8 @@ mod tests {
     #[test]
     fn the_read_refuses_an_ambience_no_cook_writes() {
         type Spoil = fn(&mut CookedZoneAmbience);
-        let cases: [(Spoil, &str); 5] = [
+        let cases: [(Spoil, &str); 6] = [
+            (|ambience| ambience.kinds[1].id = ambience.kinds[0].id, "earlier kind"),
             (
                 |ambience| (ambience.zone, ambience.volumes) = (None, Vec::new()),
                 "neither the zone nor a volume",

@@ -234,7 +234,8 @@ struct Slot {
     effect: Option<Found>,
     /// A copy's slots, 0 with no effect.
     slots: u32,
-    copies: Vec<EffectHandle>,
+    /// Sorted by key. An expired effect leaves its key free for the next copy.
+    copies: Vec<(u32, EffectHandle)>,
 }
 
 /// A kind's effect as the world's library has it.
@@ -279,7 +280,9 @@ struct Fading {
 
 /// A copy's key: its kind and its place among the kind's copies.
 fn copy_key(kind: usize, copy: usize) -> u32 {
-    (kind as u32) << 8 | copy as u32
+    // Keep the old low byte. Effects have at most u16::MAX slots, and cooked kinds at most
+    // sixteen entries, so the copy's next byte fits above a 16-bit kind without overlap.
+    (copy as u32 & 0xff) | (kind as u32) << 8 | (copy as u32 >> 8) << 24
 }
 
 /// A zone's ambient life: see the [module docs](self).
@@ -413,17 +416,12 @@ impl AmbientLife {
         let (chosen, missing) = self.choose_counting(air);
         // Kinds no longer chosen stop, what they put out playing out; all of them when the zone changed.
         for slot in &mut self.slots {
-            if let Some(kind) = slot.kind.filter(|&kind| changed || !chosen.contains(&Some(kind))) {
+            if slot.kind.is_some_and(|kind| changed || !chosen.contains(&Some(kind))) {
                 let effect = slot.effect.map(|found| found.effect);
-                for (index, copy) in slot.copies.drain(..).enumerate() {
+                for (key, copy) in slot.copies.drain(..) {
                     effects.stop(copy);
                     if let Some(effect) = effect {
-                        self.fading.push(Fading {
-                            copy,
-                            slots: slot.slots,
-                            effect,
-                            key: copy_key(kind, index),
-                        });
+                        self.fading.push(Fading { copy, slots: slot.slots, effect, key });
                     }
                 }
                 *slot = Slot { copies: std::mem::take(&mut slot.copies), ..Slot::default() };
@@ -470,13 +468,12 @@ impl AmbientLife {
             targets[place] = copies;
             left -= copies * slot.slots;
             copies_left -= copies;
-            slot.copies.retain(|&copy| effects.is_playing(copy));
+            slot.copies.retain(|&(_, copy)| effects.is_playing(copy));
             let effect = slot.effect.map(|found| found.effect);
             while slot.copies.len() > copies as usize {
-                let copy = slot.copies.pop().expect("more than none");
+                let (key, copy) = slot.copies.pop().expect("more than none");
                 effects.stop(copy);
                 if let Some(effect) = effect {
-                    let key = copy_key(kind, slot.copies.len());
                     self.fading.push(Fading { copy, slots: slot.slots, effect, key });
                 }
             }
@@ -495,16 +492,20 @@ impl AmbientLife {
             let slot =
                 self.slots.iter_mut().find(|slot| slot.kind == Some(kind)).expect("chosen kinds hold a slot");
             let Some(effect) = slot.effect else { continue };
+            let mut next = 0;
             while slot.copies.len() < targets[place] as usize {
+                while slot.copies.get(next).is_some_and(|&(key, _)| key == copy_key(kind, next)) {
+                    next += 1;
+                }
                 // A copy of this key still fading is taken back, its slots and its room already counted.
-                let key = copy_key(kind, slot.copies.len());
+                let key = copy_key(kind, next);
                 if let Some(at) =
                     self.fading.iter().position(|fading| fading.effect == effect.effect && fading.key == key)
                 {
                     let back = self.fading.swap_remove(at);
                     if effects.resume(back.copy) {
                         stats.fading -= back.slots;
-                        slot.copies.push(back.copy);
+                        slot.copies.insert(next, (key, back.copy));
                         continue;
                     }
                 }
@@ -520,7 +521,7 @@ impl AmbientLife {
                 effects.set_world_aged(copy);
                 spare -= slot.slots;
                 room -= 1;
-                slot.copies.push(copy);
+                slot.copies.insert(next, (key, copy));
             }
             let laid = slot.copies.len() as u32;
             let motes = laid * slot.slots;

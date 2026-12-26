@@ -69,7 +69,7 @@ pub use self::tile::{
     ArchivedTerrainTile, Control, HEADER_LEN, MOBILE_STEP, TERRAIN_TILE_EXTENSION, TerrainTile, TileError,
     TileFile, halve,
 };
-use crate::document::{ZoneError, check_name, check_names};
+use crate::document::{ZoneError, check_names};
 use crate::grid::{CellCoord, Grid, MAX_COORDINATE};
 
 /// The sample spacing of every source tile and of the desktop cook, in metres (spec §3.4).
@@ -126,6 +126,21 @@ impl Versioned for TerrainDocument {
 pub struct HeightRange {
     pub min: f32,
     pub max: f32,
+}
+
+impl HeightRange {
+    fn check(self) -> Result<(), ZoneError> {
+        let HeightRange { min, max } = self;
+        let real = |value: f32| value.is_finite() && value.abs() <= MAX_COORDINATE;
+        if !real(min) || !real(max) {
+            let problem = format!("{min} to {max} m isn't finite and within {MAX_COORDINATE} m");
+            return Err(ZoneError::invalid("heights", problem));
+        }
+        if max <= min {
+            return Err(ZoneError::invalid("heights", format!("{min} to {max} m is empty")));
+        }
+        Ok(())
+    }
 }
 
 /// Cells from `min` to `max`, each `(x, z)`, both included.
@@ -206,15 +221,7 @@ impl TerrainDocument {
             let problem = format!("{} m isn't the {SPACING} m every terrain is sampled at", self.spacing);
             return Err(ZoneError::invalid("spacing", problem));
         }
-        let HeightRange { min, max } = self.heights;
-        let real = |value: f32| value.is_finite() && value.abs() <= MAX_COORDINATE;
-        if !real(min) || !real(max) {
-            let problem = format!("{min} to {max} m isn't finite and within {MAX_COORDINATE} m");
-            return Err(ZoneError::invalid("heights", problem));
-        }
-        if max <= min {
-            return Err(ZoneError::invalid("heights", format!("{min} to {max} m is empty")));
-        }
+        self.heights.check()?;
         let cells = self.cells;
         let count = cells.count().ok_or_else(|| {
             ZoneError::invalid(
@@ -292,6 +299,7 @@ impl TerrainDocument {
 /// A source tile's side in samples on `grid`: `cell_size / SPACING + 1`, refused unless the cell is a whole
 /// number of 2 m steps (the mobile cook keeps every second sample).
 pub fn tile_side(grid: Grid) -> Result<u32, String> {
+    grid.check()?;
     let steps = grid.cell_size / (SPACING * MOBILE_STEP as f32);
     if steps.fract() != 0.0 || steps < 1.0 {
         return Err(format!(
@@ -544,8 +552,9 @@ impl ArchivedTerrainLayers {
         for (slot, textures) in [("albedo", &self.albedo), ("normal", &self.normal)] {
             let (width, height) = (textures.width.to_native(), textures.height.to_native());
             let levels = textures.levels.to_native();
-            let real =
-                (1..=16384).contains(&width) && (1..=16384).contains(&height) && (1..=15).contains(&levels);
+            let real = (1..=16384).contains(&width)
+                && (1..=16384).contains(&height)
+                && (1..=width.max(height).ilog2() + 1).contains(&levels);
             if !real || textures.layers.len() != count {
                 return Err(invalid(format!(
                     "its {slot} textures are {} of {width}×{height} with {levels} levels, for {count} layers",
@@ -557,9 +566,8 @@ impl ArchivedTerrainLayers {
                 return Err(invalid(format!("its {slot} textures aren't of one size")));
             }
         }
+        check_names("layers", self.layers.iter().map(|layer| layer.name.as_str()))?;
         for (index, (layer, &low)) in self.layers.iter().zip(self.low.iter()).enumerate() {
-            check_name(layer.name.as_str())
-                .map_err(|problem| invalid(format!("layer {index}: {problem}")))?;
             let tiling = layer.tiling.to_native();
             if !(tiling.is_finite() && tiling > 0.0 && tiling <= MAX_TILING) {
                 return Err(invalid(format!("layer {index} tiles every {tiling} m")));
@@ -823,8 +831,7 @@ impl ArchivedCookedTerrainField {
             return Err(invalid(format!("{side} samples a side isn't a {} m cell's", grid.cell_size)));
         }
         let (min, max) = (self.height_min.to_native(), self.height_max.to_native());
-        let real = |value: f32| value.is_finite() && value.abs() <= MAX_COORDINATE;
-        if !(real(min) && real(max) && min < max) {
+        if (HeightRange { min, max }).check().is_err() {
             return Err(invalid(format!("its heights span {min} to {max} m")));
         }
         if self.cells.is_empty() || self.cells.len() > MAX_TILES {

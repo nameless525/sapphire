@@ -130,7 +130,11 @@ impl EncounterDocument {
             return Err(ZoneError::invalid("faction", problem));
         }
         if self.tokens == 0 || self.tokens > MAX_TOKENS {
-            let problem = format!("{} isn't from 1 to {MAX_TOKENS}: nobody could ever swing", self.tokens);
+            let problem = if self.tokens == 0 {
+                format!("0 tokens would leave nobody able to swing. Use 1 to {MAX_TOKENS}")
+            } else {
+                format!("{} tokens exceed the limit of {MAX_TOKENS}. Use 1 to {MAX_TOKENS}", self.tokens)
+            };
             return Err(ZoneError::invalid("tokens", problem));
         }
         if self.waves.is_empty() || self.waves.len() > MAX_WAVES {
@@ -401,11 +405,26 @@ mod tests {
             waves: vec![Wave { when: WaveStart::Start, gap: 0, spawners: vec!["north".to_owned()] }],
             ..good()
         };
-        document.check_in(&zone("gate_entered", "north")).expect("it has them");
-        let message = document.check_in(&zone("elsewhere", "north")).expect_err("no event").to_string();
-        assert!(message.contains("`starts_on`"), "{message}");
-        let message = document.check_in(&zone("gate_entered", "west")).expect_err("no spawner").to_string();
-        assert!(message.contains("`waves[0].spawners[0]`"), "{message}");
+        let cooked = document.cook().expect("cooks").to_cooked().expect("archives");
+        let encounter = Encounter::read(&cooked).expect("reads");
+        for (event, spawner, missing) in [
+            ("gate_entered", "north", None),
+            ("elsewhere", "north", Some("starts_on")),
+            ("gate_entered", "west", Some("waves[0].spawners[0]")),
+        ] {
+            let simulation = zone(event, spawner);
+            let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&simulation).expect("archives");
+            let archived =
+                rkyv::access::<ArchivedZoneSimulation, rkyv::rancor::Error>(&bytes).expect("reads");
+            for result in [document.check_in(&simulation), encounter.check_in(archived)] {
+                if let Some(field) = missing {
+                    let message = result.expect_err(field).to_string();
+                    assert!(message.contains(&format!("`{field}`")), "{message}");
+                } else {
+                    result.expect("it has them");
+                }
+            }
+        }
     }
 
     /// One byte wrong anywhere is refused, by the envelope or by what the values say.

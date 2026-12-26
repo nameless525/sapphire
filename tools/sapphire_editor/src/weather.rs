@@ -155,7 +155,7 @@ pub fn normal(path: &Path) -> PathBuf {
 /// with no plan.
 pub fn setup(zone: &ZoneDocument, states: &str) -> Result<Option<WeatherSetup>, String> {
     let Some(plan) = &zone.weather_plan else { return Ok(None) };
-    let cooked = sapphire_zone::weather::cook(plan, states.to_owned());
+    let cooked = sapphire_zone::weather::cook(plan, states.to_owned()).map_err(|error| error.to_string())?;
     WeatherSetup::read(&cooked).map(Some).map_err(|error| error.to_string())
 }
 

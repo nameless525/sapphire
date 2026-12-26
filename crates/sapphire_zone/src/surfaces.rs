@@ -235,6 +235,16 @@ pub struct CookedColliderSurface {
     pub surface: u8,
 }
 
+fn check_collider_count(count: usize) -> Result<(), ZoneError> {
+    if count > MAX_ENTRIES {
+        return Err(ZoneError::invalid(
+            "surfaces.colliders",
+            format!("{count} is more than the {MAX_ENTRIES} it may hold"),
+        ));
+    }
+    Ok(())
+}
+
 /// Whether a document's surfaces are some a cook can take, given whether the zone names colliders and has terrain,
 /// naming the field of what isn't.
 pub(crate) fn check(surfaces: &ZoneSurfaces, colliders: bool, terrain: bool) -> Result<(), ZoneError> {
@@ -260,10 +270,7 @@ pub(crate) fn check(surfaces: &ZoneSurfaces, colliders: bool, terrain: bool) -> 
     }
     let defined = |name: &str| surfaces.kinds.iter().any(|kind| kind.name == name);
     let undefined = |name: &str| format!("`{name}` isn't one of `surfaces.kinds`");
-    if surfaces.colliders.len() > MAX_ENTRIES {
-        let problem = format!("{} is more than the {MAX_ENTRIES} it may hold", surfaces.colliders.len());
-        return Err(ZoneError::invalid("surfaces.colliders", problem));
-    }
+    check_collider_count(surfaces.colliders.len())?;
     if !surfaces.colliders.is_empty() && !colliders {
         return Err(ZoneError::invalid(
             "surfaces.colliders",
@@ -384,6 +391,7 @@ pub(crate) fn validate(presentation: &ArchivedZonePresentation) -> Result<(), Zo
             })?;
         }
     }
+    check_collider_count(surfaces.colliders.len())?;
     let kinds = surfaces.kinds.len();
     let mut previous: Option<&str> = None;
     for row in surfaces.colliders.iter() {
@@ -547,6 +555,14 @@ impl SurfaceMap {
 mod tests {
     use super::*;
     use crate::ZoneDocument;
+
+    #[test]
+    fn collider_count_is_bounded_without_walking_the_rows() {
+        check_collider_count(MAX_ENTRIES).unwrap();
+        assert!(
+            check_collider_count(MAX_ENTRIES + 1).unwrap_err().to_string().contains("surfaces.colliders")
+        );
+    }
 
     fn document(surfaces: &str, more: &str) -> Result<ZoneDocument, ZoneError> {
         ZoneDocument::from_ron(&format!(

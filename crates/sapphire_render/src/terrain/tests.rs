@@ -591,3 +591,20 @@ fn every_tier_but_mobile_low_ships_four_lights_a_quarter() {
         assert_eq!(terrain.object_lights, tier.id != crate::quality::TierId::MobileLow, "{:?}", tier.id);
     }
 }
+
+#[test]
+fn shapes_require_a_finite_height_span_and_representable_tile_and_sample_counts() {
+    let small = TerrainShape { cells: [8, 1], cell_size: 1024.0, ..SHAPE };
+    small.validate().expect("whole grid");
+    assert_eq!(small.samples(), [8193, 1025]);
+    for bad in [
+        TerrainShape { height_max: f32::INFINITY, ..small },
+        TerrainShape { height_min: f32::NEG_INFINITY, ..small },
+        TerrainShape { height_min: f32::MIN, height_max: f32::MAX, ..small },
+        TerrainShape { cells: [1 << 22, 1], ..small },
+        TerrainShape { cells: [1, 1 << 22], ..small },
+        TerrainShape { cells: [1 << 16, 1 << 16], ..small },
+    ] {
+        assert!(bad.validate().is_err(), "{bad:?}");
+    }
+}

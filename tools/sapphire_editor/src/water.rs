@@ -136,7 +136,7 @@ impl RiverMarks {
     /// The readings of the zone `zone` in `cook`: `Err` if the cook hasn't the zone or it doesn't read. A river
     /// cooked with no reading (before H3a's version) has none.
     pub fn read(cook: &Cook, zone: AssetId) -> Result<Self, String> {
-        let bytes = cook.read(zone)?.ok_or("the cook has no such zone: a save of it cooks one")?;
+        let bytes = cook.read_zone(zone)?.ok_or("the cook has no such zone: a save of it cooks one")?;
         let cooked = Zone::read(&bytes).map_err(|error| format!("the cooked zone doesn't read: {error}"))?;
         let mut rivers = Vec::new();
         for (volume, surface) in cooked.simulation.water.iter().zip(cooked.presentation.water.iter()) {
@@ -186,19 +186,24 @@ pub fn heading(direction: [f32; 2]) -> f32 {
     direction[1].atan2(direction[0]).to_degrees().rem_euclid(360.0)
 }
 
-/// The way `degrees` from +x toward +z heads, as long as `like` (or 1 where it has no length), to three decimals,
-/// so the document's text stays short.
+/// The way `degrees` from +x toward +z heads, as long as `like` (or 1 where it has no length).
 #[must_use]
 pub fn direction(degrees: f32, like: [f32; 2]) -> [f32; 2] {
-    let length = Vec3::new(like[0], 0.0, like[1]).length();
+    let length = like[0].hypot(like[1]);
     let length = if length > 0.0 && length.is_finite() { length } else { 1.0 };
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    let round = |value: f32| (value * 1000.0).round() / 1000.0 + 0.0;
-    [round(cos * length), round(sin * length)]
+    match degrees.rem_euclid(360.0) {
+        0.0 => [length, 0.0],
+        90.0 => [0.0, length],
+        180.0 => [-length, 0.0],
+        270.0 => [0.0, -length],
+        degrees => {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            [cos * length, sin * length]
+        }
+    }
 }
 
-/// The name of a body's own probe: `<body> probe`. Not the body's own name, which the probe the cook places for a
-/// body naming none takes, so the zone reads at each step of placing it (the probe added, then named).
+/// The name of a body's own probe: `<body> probe`. The automatic one takes the body's own name.
 #[must_use]
 pub fn probe_name(body: &str) -> String {
     format!("{body} probe")
@@ -208,6 +213,18 @@ pub fn probe_name(body: &str) -> String {
 /// zone's `reflections`, its parallax box moved with it, named for the body ([`probe_name`]): refused for a body that names a probe
 /// already, and for the sea, which reflects the sky.
 pub fn probe_literal(body: &WaterBody, at: [f32; 3]) -> Result<String, String> {
+    let probe = probe_at(body, at)?;
+    let triple = |[x, y, z]: [f32; 3]| format!("({x:?}, {y:?}, {z:?})");
+    Ok(format!(
+        "(name: {}, position: {}, parallax: (min: {}, max: {}))",
+        ron::to_string(&probe.name).map_err(|error| error.to_string())?,
+        triple(probe.position),
+        triple(probe.parallax.min),
+        triple(probe.parallax.max)
+    ))
+}
+
+pub(crate) fn probe_at(body: &WaterBody, at: [f32; 3]) -> Result<sapphire_zone::ReflectionProbe, String> {
     if let Some(named) = &body.probe {
         return Err(format!("`{}` reflects the probe `{named}` already: move that one", body.name));
     }
@@ -217,15 +234,14 @@ pub fn probe_literal(body: &WaterBody, at: [f32; 3]) -> Result<String, String> {
         return Err("a probe's place is three numbers".to_owned());
     }
     let shift = Vec3::from(at) - Vec3::from(placed.position);
-    let (min, max) = (Vec3::from(placed.parallax.min) + shift, Vec3::from(placed.parallax.max) + shift);
-    let triple = |v: Vec3| format!("({:?}, {:?}, {:?})", v.x, v.y, v.z);
-    Ok(format!(
-        "(name: {}, position: {}, parallax: (min: {}, max: {}))",
-        ron::to_string(&probe_name(&body.name)).map_err(|error| error.to_string())?,
-        triple(Vec3::from(at)),
-        triple(min),
-        triple(max)
-    ))
+    Ok(sapphire_zone::ReflectionProbe {
+        name: probe_name(&body.name),
+        position: at,
+        parallax: sapphire_zone::ParallaxBox {
+            min: (Vec3::from(placed.parallax.min) + shift).to_array(),
+            max: (Vec3::from(placed.parallax.max) + shift).to_array(),
+        },
+    })
 }
 
 #[cfg(test)]
@@ -314,6 +330,10 @@ mod tests {
         assert_eq!(heading([0.0, -1.0]), 270.0);
         assert_eq!(direction(90.0, [2.0, 0.0]), [0.0, 2.0]);
         assert_eq!(direction(180.0, [0.0, 0.0]), [-1.0, 0.0]);
+        assert_eq!(direction(360.0, [2.0, 0.0]), [2.0, 0.0]);
+        let short = direction(45.0, [0.0003, 0.0]);
+        assert!((short[0].hypot(short[1]) - 0.0003).abs() < 1e-9);
+        assert!((heading(short) - 45.0).abs() < 0.001);
         for degrees in [0.0, 33.0, 145.5, 300.0] {
             assert!((heading(direction(degrees, [0.6, 0.8])) - degrees).abs() < 0.1, "{degrees}");
         }

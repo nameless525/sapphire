@@ -18,6 +18,11 @@ use sapphire_zone::water::river::FALL_SLOPE;
 use sapphire_zone::water::{CookedFall, CookedRiver, CookedStretch};
 use sapphire_zone::{RiverPoint, WaterShape, WaterSite, WaterSiteKind, ZoneDocument, ZoneGeometry};
 
+pub const DRY: &str = r#"(type:"sapphire::zone::ZoneDocument",version:2,data:(
+        grid:(cell_size:32.0),
+        instances:[(id:"boat",mesh:"467e16dd-dcf3-4c8a-aefc-8c61d80386b0",at:(0.0,1.0,0.0))],
+    ))"#;
+
 pub const ZONE_ID: &str = "5a7e0000-0000-4000-8000-0000000000a1";
 pub const MATERIAL_ID: &str = "5a7e0000-0000-4000-8000-0000000000b2";
 

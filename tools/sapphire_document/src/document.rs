@@ -470,6 +470,31 @@ where
         self.set(label, path, value.as_ref())
     }
 
+    /// Stage related fields of one property before checking the document. Record the property
+    /// itself so a rebase can never accept only some of the fields.
+    pub(crate) fn set_fields<'a>(
+        &mut self,
+        label: &str,
+        path: &PropertyPath,
+        fields: impl Iterator<Item = (&'a PropertyPath, &'a str)>,
+    ) -> Result<Outcome, Refused> {
+        let parsed = self.ready()?;
+        let place = walk::positional(parsed.value.as_partial_reflect(), path)?;
+        let mut expected = parsed.value.clone();
+        let property = walk::get_mut(expected.as_partial_reflect_mut(), &place)?;
+        for (field, literal) in fields {
+            let steps = field
+                .steps()
+                .strip_prefix(path.steps())
+                .ok_or_else(|| wrong_type(field, "outside the property being changed"))?;
+            let under = steps.iter().fold(PropertyPath::root(), |at, step| at.join(step.clone()));
+            let target = walk::get_mut(property, &under)?;
+            let value = self.read_as(target, field, literal)?;
+            walk::assign(target, value.as_ref(), &self.registry).map_err(|why| wrong_type(field, &why))?;
+        }
+        self.commit_set(label, path, &place, expected)
+    }
+
     /// [`Self::set`], from RON that goes in the file as it's spelled: what a person typed stays as they
     /// typed it, where [`Self::set_text`] writes the value in the file's style. A spelling that changes
     /// only its spelling is an edit too. Where the file leaves the property out there's no spelling to keep

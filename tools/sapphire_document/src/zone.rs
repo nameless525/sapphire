@@ -511,6 +511,22 @@ pub fn spell_with_colliders(
         })
         .collect::<Option<Vec<_>>>();
     edit_reaching(set, zone, label, held, reach.as_deref(), |document| {
+        // A rigid translation may put one corner exactly on another corner's old position.
+        // Validate the completed shape and guard it as one property on replay, even on a
+        // frame moving only one coordinate. The ordinary set diffs down to its changed numbers.
+        if let Some(first) = spelled.first()
+            && let [Step::Field(list), _, Step::Field(field), _, ..] = first.path.steps()
+            && list == "water"
+            && field == "shape"
+            && spelled.iter().all(|edit| edit.path.steps().starts_with(&first.path.steps()[..3]))
+            && let Some(zone) = document.as_any_mut().downcast_mut::<Document<ZoneDocument>>()
+        {
+            return zone.set_fields(
+                label,
+                &first.path.prefix(3),
+                spelled.iter().map(|edit| (&edit.path, edit.literal.as_str())),
+            );
+        }
         let mut outcome = Outcome::Unchanged;
         for spelled in spelled {
             let place = spelled.place.as_ref();

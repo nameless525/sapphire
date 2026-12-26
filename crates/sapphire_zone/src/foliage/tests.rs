@@ -646,3 +646,57 @@ fn a_kinds_palette_cooks_to_its_place_in_each_material_and_a_bad_one_is_refused(
         FoliageDocument::from_ron(&GROVE.replace("version: 5,", "version: 4,")).expect("version 4 reads");
     assert!(older.kinds.iter().all(|kind| kind.palette.is_none()));
 }
+
+#[test]
+fn cooked_kinds_need_dedicated_vines_and_a_bounded_number_of_tree_impostors() {
+    let id = AssetId::from_bytes([0x30; 16]);
+    let mut cooked = grove().cook(id, no_palettes).expect("cooks");
+    let valid = |foliage: &Foliage| Foliage::read(&foliage.to_cooked().expect("writes")).is_ok();
+    cooked.kinds[0].vine = true;
+    assert!(!valid(&cooked));
+    cooked.kinds[0].vine = false;
+    cooked.kinds[1].vine = true;
+    assert!(valid(&cooked));
+    cooked.kinds[1].grass = true;
+    assert!(!valid(&cooked));
+    cooked.kinds[1].grass = false;
+    cooked.kinds[1].impostor = Some(ImpostorAtlas::of(id, "fern"));
+    assert!(!valid(&cooked));
+    cooked.kinds.truncate(1);
+    for index in 1..=MAX_IMPOSTOR_KINDS {
+        let mut tree = cooked.kinds[0].clone();
+        tree.name = format!("oak_{index}");
+        tree.id = Name::new(&tree.name).as_u64();
+        tree.impostor = Some(ImpostorAtlas::of(id, &tree.name));
+        cooked.kinds.push(tree);
+        assert_eq!(valid(&cooked), index < MAX_IMPOSTOR_KINDS);
+    }
+}
+
+#[test]
+fn point_bounds_are_finite_and_chunk_order_restarts_only_between_kinds() {
+    let plant =
+        |kind, id, x| Placed { kind, id, instance: ScatterInstance::new([x, 0.0, 0.0], 0, 128, 0, 0) };
+    let set =
+        ScatterSet::from_placed([0, 0], vec![plant(0, 1, 0.0), plant(0, 2, CHUNK_SIZE), plant(1, 3, 0.0)]);
+    let valid = |set: &ScatterSet| ScatterSet::read(&set.to_cooked().expect("writes")).is_ok();
+    assert!(valid(&set));
+    let mut bad = set.clone();
+    bad.chunks[0].roots_min[0] = f32::NEG_INFINITY;
+    assert!(!valid(&bad));
+    let mut bad = set.clone();
+    bad.chunks[0].roots_max[0] = f32::INFINITY;
+    assert!(!valid(&bad));
+    for x in [0.0, -CHUNK_SIZE] {
+        let mut bad = set.clone();
+        let pos = [x, 0.0, 0.0];
+        bad.instances[1].position = pos;
+        bad.chunks[1].roots_min = pos;
+        bad.chunks[1].roots_max = pos;
+        bad.chunks[1].coord = chunk_of(pos);
+        assert!(!valid(&bad));
+    }
+    let mut bad = set;
+    bad.chunks[0].coord[0] = i32::MIN;
+    assert!(!valid(&bad));
+}

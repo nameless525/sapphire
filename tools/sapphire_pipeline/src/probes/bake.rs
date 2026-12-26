@@ -275,7 +275,7 @@ struct Lighting {
     bounces: u32,
 }
 
-fn validate(settings: &BakeSettings) -> Result<(), BakeError> {
+pub(crate) fn validate(settings: &BakeSettings) -> Result<(), BakeError> {
     let (min, max) = (settings.min, settings.max);
     if !(min.is_finite() && max.is_finite() && min.cmplt(max).all()) {
         return Err(BakeError::Bounds { min, max });

@@ -1697,3 +1697,25 @@ fn a_cutscene_may_set_only_the_weather() {
     assert!(shot.clone().with_weather(long).is_err());
     assert_eq!(shot.with_weather("mist").expect("a name").weather(), Some("mist"));
 }
+
+#[test]
+fn the_finishing_step_samples_the_shot_up_to_its_end() {
+    let (mut world, mut tod) = time_of_day(DAY);
+    let shot = TodCutscene::new(1.0, 0.0, 0.0, None, vec![TodKey { exposure: Some(-2.0), ..key(0.0) }], None)
+        .expect("shot")
+        .with_weather("dark")
+        .expect("state");
+    tod.play_cutscene(Arc::new(shot));
+    tod.seek_cutscene(1.0 - 1.0 / 120.0);
+    world.tick();
+    tod.tick(&world);
+    assert!(tod.cutscene().is_none());
+    assert_eq!(tod.resolve(Vec3::ZERO, 0.25).look.exposure, -2.0);
+    assert_eq!(tod.cutscene_weather(0.25), Some(("dark", 1.0)));
+    assert_eq!(tod.resolve(Vec3::ZERO, 0.75).look.exposure, 0.0);
+    assert_eq!(tod.cutscene_weather(0.75), None);
+    world.tick();
+    tod.tick(&world);
+    assert_eq!(tod.resolve(Vec3::ZERO, 0.0).look.exposure, 0.0);
+    assert_eq!(tod.cutscene_weather(0.0), None);
+}

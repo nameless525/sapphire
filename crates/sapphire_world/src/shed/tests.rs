@@ -508,3 +508,17 @@ fn a_degrees_turn_moves_no_leaf() {
         .collect();
     assert!(from.iter().all(|tree| [0, 1, 11].contains(tree)), "only the three in view: {from:?}");
 }
+
+#[test]
+fn relaying_reuses_kind_and_near_storage() {
+    let kinds = kinds(4.0, 0);
+    let trees = [(0, 10.0, 0.0), (0, 0.0, 33.0)];
+    let (mut shedding, effects) = laid(TierId::DesktopHigh, &kinds, &trees);
+    let storage = (shedding.kinds.as_ptr(), shedding.near.as_ptr());
+    let (chunks, plants) = grove(&trees[..1]);
+    shedding.lay(&kinds[..1], chunks.iter().map(|chunk| (chunk, &plants[..])), &effects);
+    assert_eq!(storage, (shedding.kinds.as_ptr(), shedding.near.as_ptr()));
+    assert_eq!(shedding.kinds.len(), 1);
+    assert_eq!(shedding.chunks.len(), 1);
+    assert!(shedding.near.is_empty());
+}

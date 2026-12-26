@@ -1199,6 +1199,7 @@ mod tests {
         }
         let table = format!("{made:#?}");
         assert_eq!(made[&Kind::Zone], Ok(Vec::new()), "{table}");
+        assert_eq!(made[&Kind::WaterMaterial], Ok(Vec::new()), "{table}");
         let refused: Vec<Kind> =
             made.iter().filter(|(_, made)| made.is_err()).map(|(kind, _)| *kind).collect();
         let refusing = [

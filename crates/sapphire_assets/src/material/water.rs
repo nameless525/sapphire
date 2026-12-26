@@ -23,6 +23,7 @@
 //! renderer's own, [`WaterMaterial::default`].
 
 use bevy_reflect::Reflect;
+use bevy_reflect::std_traits::ReflectDefault;
 use bytemuck::{Pod, Zeroable};
 use sapphire_look::water::{self as model, ResolvedWaves, WaveSet};
 use sapphire_reflect::{Decoder, VersionError, Versioned};
@@ -40,7 +41,7 @@ pub const MAX_BAND_ROW: u32 = 15;
 /// A water material, as a document (`sapphire::render::WaterMaterial`, version 3). Colours are linear.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::render"]
-#[reflect(Document)]
+#[reflect(Document, Default)]
 #[serde(default)]
 pub struct WaterMaterial {
     /// The depth bands, from the shore down: the bed's colour through the shallows (the band the phones leave
@@ -103,6 +104,7 @@ pub struct Waves {
 /// One Gerstner wave ([`Waves::gerstner`]).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::render"]
+#[reflect(Default)]
 #[serde(default)]
 pub struct GerstnerWave {
     /// The way it travels, (x, z) in the zone: any length but zero.
@@ -126,6 +128,7 @@ impl Default for GerstnerWave {
 /// One detail normal ([`Waves::details`]): a short wave that bends the surface's normal and moves nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::render"]
+#[reflect(Default)]
 #[serde(default)]
 pub struct DetailNormal {
     /// The way it travels, (x, z) in the zone: any length but zero.

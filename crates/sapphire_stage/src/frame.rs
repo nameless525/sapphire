@@ -657,6 +657,7 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         let change = &mut self.tier_change;
         if change.build.as_ref().map(|(id, _)| *id) != wanted {
             change.build = None;
+            self.content.prepare_tier_pool(None);
         }
         if change.failed != wanted {
             change.failed = None;
@@ -743,8 +744,10 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         if !self.tier_change_ready() || self.renderer.is_warming() {
             return None;
         }
-        let (id, build) = self.tier_change.build.take().expect("ready");
+        let id = self.tier_change.build.as_ref().expect("ready").0;
         if self.quality.wanted_tier() != Some(id) {
+            self.tier_change.build = None;
+            self.content.prepare_tier_pool(None);
             return None;
         }
         let errors = self.gpu.errors().saturating_sub(self.tier_change.errors_at_build);
@@ -752,8 +755,14 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
             // What it built may be what the device refused: the live renderer is the one it has.
             tracing::warn!(target: LOG_TARGET, tier = id.name(), errors, "the device reported errors as a tier's renderer built; the tier stays");
             self.tier_change.failed = Some(id);
+            self.tier_change.build = None;
+            self.content.prepare_tier_pool(None);
             return None;
         }
+        if !self.content.prepare_tier_pool(Some(self.quality.table().get(id))) {
+            return None;
+        }
+        let (_, build) = self.tier_change.build.take().expect("ready");
         let previous = self.quality.change_tier(self.ladder_clock.now)?;
         let grid = self.content.zone_probe_grid();
         match self.renderer.take_tier(build, grid) {
@@ -771,6 +780,7 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
             }
             Err(refused) => {
                 self.quality.restore(previous);
+                self.content.prepare_tier_pool(None);
                 if matches!(refused, TierRefused::Stale | TierRefused::Warming) {
                     // Built before the live renderer's latest pipelines: the next frame builds it again.
                     tracing::debug!(target: LOG_TARGET, tier = id.name(), "a tier's renderer was stale");

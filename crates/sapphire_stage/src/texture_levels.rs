@@ -262,6 +262,8 @@ pub struct TextureStreamingStats {
     pub streaming: bool,
     /// The pool, in bytes (0 with streaming off).
     pub pool: u64,
+    /// A smaller pool the streamer plans against while it lowers textures to fit.
+    pub pending_pool: Option<u64>,
     /// Bytes the textures on the renderer hold, tails and levels, with the levels on their way: never more
     /// than the pool, while streaming, unless the tails alone are ([`Self::tails`]).
     pub resident: u64,
@@ -826,6 +828,15 @@ impl TextureLevels {
         if let Some(wanted) = self.textures.get_mut(&texture) {
             wanted.whole_now = true;
         }
+    }
+
+    /// Can the server and the live levels both take a smaller budget now? Only
+    /// tails may go over it, never the last load waiting to go back to the server.
+    pub(crate) fn fits(&self, server: &AssetServer, pool: u64) -> bool {
+        if self.stats.resident <= pool && server.in_use(AssetKind::Texture) <= pool {
+            return true;
+        }
+        self.stats.resident == self.stats.tails && !server.holds_texture_levels()
     }
 
     pub(crate) fn stats(&self) -> TextureStreamingStats {
@@ -1622,8 +1633,12 @@ fn count(
         (waits.open, waits.longest_open) = (0, 0);
     }
     (stats.arrival.open, stats.arrival.longest_open) = (0, 0);
+    if streaming.is_none() {
+        stats.wanted = 0;
+        stats.lowers_waiting = 0;
+    }
     // The views want more than the pool: this frame's plan, made before the count.
-    let views_over = streaming.is_some() && stats.wanted > stats.pool;
+    let views_over = stats.wanted > stats.pool;
     for (&id, wanted) in wants.iter_mut() {
         // What the walk just left on the renderer (M5 Z2: the count looked each texture up again).
         let Some(texture) = wanted.shape else { continue };

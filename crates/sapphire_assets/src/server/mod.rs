@@ -984,6 +984,15 @@ impl AssetServer {
         self.in_use[AssetBudgets::pool(kind).index()]
     }
 
+    /// Whether any texture level above a tail still occupies the pool, including a load
+    /// that could not yet be cancelled. Walks the slots only to confirm a tails-only shortage.
+    #[must_use]
+    pub fn holds_texture_levels(&self) -> bool {
+        self.slots
+            .values()
+            .any(|slot| slot.handle.kind() == AssetKind::TextureLevel && slot.resident_size() > 0)
+    }
+
     /// [`Self::in_use`] by a walk of every slot: what the running sum must equal.
     fn in_use_walked(&self, kind: AssetKind) -> u64 {
         let pool = AssetBudgets::pool(kind);

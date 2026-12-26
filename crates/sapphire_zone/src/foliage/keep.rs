@@ -382,34 +382,52 @@ impl<'a> Keep<'a> {
             y < height
                 || reaches.iter().any(|&reach| {
                     AROUND.iter().any(|[ux, uz]| {
-                        ground.at(x + ux * reach, z + uz * reach).is_some_and(|point| point.height < height)
+                        ground.height(x + ux * reach, z + uz * reach).is_some_and(|y| y < height)
                     })
                 })
         })
     }
 }
 
-/// Whether `(x, z)` is inside `outline`, by crossings in `f64`, as a layer's are counted.
+/// Lake interiors use the simulation's crossing rule, including its rounding at a shore.
 fn inside(outline: &[[f32; 2]], x: f32, z: f32) -> bool {
-    let (px, pz) = (f64::from(x), f64::from(z));
-    let mut odd = false;
-    let mut previous = outline[outline.len() - 1].map(f64::from);
-    for point in outline {
-        let point = point.map(f64::from);
-        if (point[1] > pz) != (previous[1] > pz) {
-            let crossing = point[0] + (pz - point[1]) * (previous[0] - point[0]) / (previous[1] - point[1]);
-            if px < crossing {
-                odd = !odd;
-            }
-        }
-        previous = point;
-    }
-    odd
+    crate::water::inside(outline.len(), |index| outline[index], x, z)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ocean_avoidance_needs_no_normals() {
+        struct Heights;
+        impl Ground for Heights {
+            fn at(&self, _: f32, _: f32) -> Option<crate::foliage::GroundPoint> {
+                panic!("no normal needed")
+            }
+            fn height(&self, x: f32, _: f32) -> Option<f32> {
+                Some(x)
+            }
+        }
+        let mut around = Surroundings::default();
+        around.water.push(WaterShape::Ocean { height: 0.0 });
+        let keep = Keep::new(&Avoid::Water { distance: 1.0 }, &around).unwrap();
+        assert!(keep.near([0.25, 0.25, 0.0], &Heights));
+        assert!(!keep.near([2.0, 2.0, 0.0], &Heights));
+    }
+
+    #[test]
+    fn lake_interiors_agree_at_a_slanted_shore() {
+        let mut outline = vec![[8000.0, 0.0], [8001.0, 3.0], [7990.0, 0.0]];
+        let crossing = 8000.0_f32 + 2.0 / 3.0;
+        for _ in 0..2 {
+            outline.reverse();
+            let lake = WaterShape::Lake { outline: outline.clone(), height: 1.0 };
+            for x in [crossing.next_down(), crossing, crossing.next_up()] {
+                assert_eq!(inside(&outline, x, 2.0), lake.column(x, 2.0).is_some());
+            }
+        }
+    }
 
     #[test]
     fn a_footprint_turns_as_a_placement_does_and_rounds_its_box() {

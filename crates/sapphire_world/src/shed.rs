@@ -298,7 +298,8 @@ impl Shedding {
         chunks: impl IntoIterator<Item = (&'a CellChunk, &'a [ScatterInstance])>,
         effects: &WorldEffects,
     ) {
-        self.kinds = kinds
+        self.kinds.clear();
+        self.kinds.extend(kinds
             .iter()
             .map(|kind| {
                 let shed = kind.shed.as_ref()?;
@@ -318,8 +319,7 @@ impl Shedding {
                     canopy: kind.canopy,
                     whole: kind.whole,
                 })
-            })
-            .collect();
+            }));
         self.chunks.clear();
         self.plants.clear();
         self.wholes.clear();
@@ -349,7 +349,8 @@ impl Shedding {
             });
         }
         self.chunks.sort_by_key(|chunk| chunk.key);
-        self.near = Vec::with_capacity(self.chunks.len());
+        self.near.clear();
+        self.near.reserve(self.chunks.len());
     }
 
     /// Lets go of every chunk: a zone leaving. Leaves falling fall on.

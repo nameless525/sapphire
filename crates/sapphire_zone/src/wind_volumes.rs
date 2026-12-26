@@ -38,6 +38,10 @@ use crate::shape::ZoneShape;
 /// pipeline test holds equal to it. The desktops' CPU readers take all eight and the phones' four, the field keeping
 /// a tier's nearest and strongest each frame.
 pub const MAX_WIND_VOLUMES: usize = 8;
+/// Maximum magnitude of each directional component, swirl or radial speed, in metres per second.
+/// Even eight overlapping volumes stay within f32 range when the renderer squares their combined
+/// reach. One second at this speed covers the distance from the origin to the zone's coordinate limit.
+pub const MAX_WIND_SPEED: f32 = crate::grid::MAX_COORDINATE;
 /// The least radius a wind volume may have, in metres: the field's least (`sapphire_look::wind::MIN_VOLUME_RADIUS`),
 /// which a pipeline test holds equal to it. A smaller one would resolve as this, so it isn't what was placed.
 pub const MIN_WIND_RADIUS: f32 = 0.01;
@@ -113,18 +117,27 @@ fn is_zero(value: &f32) -> bool {
     *value == 0.0
 }
 
+fn check_speed(value: f32) -> Result<(), String> {
+    check_finite(value)?;
+    if value.abs() > MAX_WIND_SPEED {
+        return Err(format!("{value} exceeds the wind speed limit of ±{MAX_WIND_SPEED} m/s"));
+    }
+    Ok(())
+}
+
 impl WindKind {
     /// Whether its strengths are ones the field takes, or the name of the one that isn't and what's wrong with it:
-    /// each finite, a vortex's axis a direction or zero, and a vortex with a zero axis drawing air in or out.
+    /// each within the speed limit, a vortex's axis a direction or zero, and a vortex with a zero axis
+    /// drawing air in or out.
     pub fn check(&self) -> Result<(), (&'static str, String)> {
         match *self {
             Self::Directional { velocity } => {
-                check_vector(velocity).map_err(|problem| ("velocity", problem))?;
+                velocity.into_iter().try_for_each(check_speed).map_err(|problem| ("velocity", problem))?;
             }
             Self::Vortex { axis, speed, inflow } => {
                 check_vector(axis).map_err(|problem| ("axis", problem))?;
-                check_finite(speed).map_err(|problem| ("speed", problem))?;
-                check_finite(inflow).map_err(|problem| ("inflow", problem))?;
+                check_speed(speed).map_err(|problem| ("speed", problem))?;
+                check_speed(inflow).map_err(|problem| ("inflow", problem))?;
                 // As the field normalizes it (`normalize_or_zero`): a squared length that is finite and not zero
                 // is a direction.
                 let length = axis.iter().map(|v| v * v).sum::<f32>();
@@ -140,7 +153,7 @@ impl WindKind {
                     ));
                 }
             }
-            Self::Burst { speed } => check_finite(speed).map_err(|problem| ("speed", problem))?,
+            Self::Burst { speed } => check_speed(speed).map_err(|problem| ("speed", problem))?,
         }
         Ok(())
     }
@@ -397,6 +410,26 @@ mod tests {
         assert!(document(&crowded[..MAX_WIND_VOLUMES].join(", ")).is_ok(), "eight fit");
         let message = document(&crowded.join(", ")).expect_err("nine").to_string();
         assert!(message.contains("`wind_volumes`") && message.contains("more than the 8"), "{message}");
+    }
+
+    #[test]
+    fn wind_limits_apply_to_signed_speeds_in_documents_and_archives() {
+        let mut source = document(&draught("")).expect("valid");
+        let mut zone = source.cook(crate::ZoneGeometry::default()).expect("cooks");
+        for kind in [
+            WindKind::Directional { velocity: [1e20, 0.0, 0.0] },
+            WindKind::Burst { speed: -1e20 },
+            WindKind::Vortex { axis: [0.0, 1.0, 0.0], speed: 1e20, inflow: 0.0 },
+            WindKind::Vortex { axis: [0.0, 1.0, 0.0], speed: 0.0, inflow: -1e20 },
+        ] {
+            source.wind_volumes[0].kind = kind;
+            assert!(source.check().is_err());
+            zone.presentation.wind_volumes[0].kind = kind;
+            assert!(crate::Zone::read(&zone.to_cooked().expect("writes")).is_err());
+        }
+        source.wind_volumes[0].kind = WindKind::Burst { speed: -MAX_WIND_SPEED };
+        let zone = source.cook(crate::ZoneGeometry::default()).expect("negative burst");
+        crate::Zone::read(&zone.to_cooked().expect("writes")).expect("reads");
     }
 
     /// The cook writes each volume's radius and kind as placed, by ascending ID, and refuses what the check refuses.

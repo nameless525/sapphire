@@ -979,3 +979,23 @@ fn a_cells_shelter_tile_comes_and_goes_with_its_meshes() {
     assert!(streamer.shelter_tile([0, 0], &server).is_none(), "let go with its cell");
     assert!(streamer.shelter_tile([7, 7], &server).is_some());
 }
+
+#[test]
+fn prefetch_spends_the_first_request_at_the_arrival_cell() {
+    let (mut server, _) = server_over(SyntheticZone { instances: 0, ..SMALL });
+    let mut config = settings();
+    config.budget.entities = 1;
+    config.backdrop = false;
+    let mut streamer = streamer(&mut server, config);
+    let focus = [240.0, 0.0, 240.0];
+    streamer.prefetch(focus, &mut server, false);
+    let mut requested = streamer.places.iter().filter(|place| !matches!(place.meshes, Meshes::None));
+    assert_eq!(&*requested.next().expect("one request").mesh_ids, &[SyntheticZone::cell_mesh(7, 7)]);
+    assert!(requested.next().is_none());
+    streamer.prefetch(focus, &mut server, true);
+    let active = streamer.places.iter().filter(|place| place.want == Want::Active);
+    assert!(active.clone().count() > 1);
+    for place in active {
+        assert!(!matches!(place.meshes, Meshes::None));
+    }
+}

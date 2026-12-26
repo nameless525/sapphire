@@ -349,6 +349,7 @@ pub fn paint_for(
     stroke: &Stroke,
     kinds: &[u64],
 ) -> Result<Vec<Write>, String> {
+    stroke.check()?;
     let key = kind_key(kind);
     let mut writes = Vec::new();
     let mut cleared = false;
@@ -382,14 +383,14 @@ pub fn paint_for(
     let [fx, fz] = first_square(grid, tile.cell);
     let side = tile.side as i32;
     let [low, high] = stroke.squares();
-    let as_placed = vec![AS_PLACED; tile.plane()];
-    let plane = if cleared { &as_placed[..] } else { tile.plane_of(slot) };
+    let plane = tile.plane_of(slot);
     for z in low[1].max(fz)..=high[1].min(fz + side - 1) {
         let row = (z - fz) * side;
         let mut run: Option<(i32, Vec<u8>)> = None;
         for x in low[0].max(fx)..=high[0].min(fx + side - 1) {
             let index = (row + x - fx) as usize;
-            if stroke.holds(x, z) && plane[index] != stroke.density {
+            let previous = if cleared { AS_PLACED } else { plane[index] };
+            if stroke.holds(x, z) && previous != stroke.density {
                 let (_, bytes) = run.get_or_insert_with(|| (x, Vec::new()));
                 // A run's squares follow each other: a gap closes it.
                 bytes.push(stroke.density);

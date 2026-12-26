@@ -37,21 +37,31 @@ impl Editor {
     /// Document `id`, a `kind` under the editor's roots, opened beside what's open if it isn't (M6 T13b): what a zone
     /// names that its brush paints, as a zone's colliders open for a drag.
     pub(super) fn open_named(&mut self, id: AssetId, kind: Kind) -> Result<AssetId, String> {
-        if self.documents.any(id).is_some() {
-            return Ok(id);
+        let check = |path: &std::path::Path| {
+            (Kind::of(path) == Some(kind))
+                .then_some(id)
+                .ok_or_else(|| format!("{id} isn't a {kind:?} document"))
+        };
+        if let Some(path) = self.documents.path(id) {
+            return check(path);
         }
         let path = self.documents.find(id).ok_or_else(|| format!("{id} isn't under the editor's roots"))?;
-        kind.open(&mut self.documents, &path).map_err(|error| error.to_string())
+        check(&path)?;
+        let opened = kind.open(&mut self.documents, &path).map_err(|error| error.to_string())?;
+        if opened != id {
+            return Err(format!("the file for {id} now has ID {opened}"));
+        }
+        Ok(id)
     }
 
     pub(super) fn terrain_edit(&mut self, edit: Edit, brush: &Brush) {
+        if !self.take_typed() {
+            return;
+        }
         let id = match self.stroked_terrain() {
             Ok(id) => id,
             Err(why) => return self.refuse(why),
         };
-        if !self.take_typed() {
-            return;
-        }
         // A command is a stroke of its own: each tile it writes goes to a game whole.
         self.live_whole.clear();
         let result = terrain::stroke(&mut self.documents, id, edit, brush)

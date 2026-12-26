@@ -180,6 +180,13 @@ fn paint_raises_a_layers_share_in_the_base_or_overlay_it_holds_or_takes_the_weak
     assert_eq!(paint(control(2, 1, 200), 2, 0.5), control(2, 1, 100));
     // Neither, with the overlay the stronger: it takes the base.
     assert_eq!(paint(control(0, 1, 200), 3, 0.5), control(3, 1, 128));
+    // Replacing either weaker layer requires a representable share.
+    for blend in [127, 128] {
+        let old = control(0, 1, blend);
+        assert_eq!(paint(old, 3, 0.001), old);
+    }
+    assert_eq!(paint(control(0, 1, 127), 3, 0.01), control(0, 3, 3));
+    assert_eq!(paint(control(0, 1, 128), 3, 0.01), control(3, 1, 252));
     // Whole: the layer alone.
     assert_eq!(paint(control(0, 1, 200), 3, 1.0), control(3, 3, 0));
     let hole = Control { hole: true, ..control(0, 0, 0) };
@@ -386,6 +393,14 @@ fn a_new_tile_is_flat_on_one_layer_and_refuses_what_cant_be() {
     assert!(refused(Grid { cell_size: 3.0 }, 0.0, 0).contains("`grid.cell_size`"));
     assert!(refused(GRID, 66.0, 0).contains("`height`"));
     assert!(refused(GRID, 0.0, 8).contains("`layer`"));
+    for cell_size in [2.0, 1026.0, f32::MAX] {
+        assert!(refused(Grid { cell_size }, 0.0, 0).contains("grid.cell_size"));
+    }
+    for max in [0.0, -1.0, 20000.0, f32::INFINITY] {
+        let invalid = HeightRange { min: 0.0, max };
+        assert!(new_tile(GRID, invalid, 0.0, 0).is_err());
+        assert!(Edit::Raise(0.0).check(invalid).is_err());
+    }
 }
 
 #[test]
@@ -444,6 +459,23 @@ fn writes_laid_on_a_tile_give_what_they_give_its_file() {
     let spare = Write { at: control, bytes: (1_u32 << 20).to_le_bytes().to_vec() };
     assert!(matches!(apply_writes(&mut tile, &[good, spare]), Err(TileError::Sample { i: 0, j: 0, .. })));
     assert_eq!(tile, flat(1000), "none of a refused list lands");
+
+    let [_, tint, heights, cover] = channel_offsets(SIDE);
+    let writes = [
+        Write { at: tint - 1, bytes: vec![0, 20, 30] },
+        Write { at: tint + 1, bytes: vec![40, 50] },
+        Write { at: heights - 1, bytes: vec![255, 11, 12] },
+        Write { at: heights + 1, bytes: vec![13] },
+        Write { at: cover - 1, bytes: vec![14, 15, 16] },
+    ];
+    let mut expected = tile.to_bytes();
+    for write in &writes {
+        expected[write.at..write.at + write.bytes.len()].copy_from_slice(&write.bytes);
+    }
+    let original_storage = tile.heights.as_ptr();
+    apply_writes(&mut tile, &writes).unwrap();
+    assert_eq!(tile.heights.as_ptr(), original_storage);
+    assert_eq!(tile.to_bytes(), expected);
 }
 
 /// A foliage stroke's cover (M6 G8): a capsule, hard-edged, each sample asked by its cover and its place, a seam's

@@ -119,6 +119,12 @@ fn a_layer_table_cooks_with_mobile_lows_stand_ins_and_refuses_by_field() {
     let read = TerrainLayers::read(&bytes).unwrap();
     assert!(read.references().is_empty(), "it holds its textures and names no material");
     assert_eq!(read.albedo.layers.len(), 6);
+    let mut invalid = cooked.clone();
+    invalid.albedo.levels = 4;
+    assert!(TerrainLayers::read(&invalid.to_cooked().unwrap()).is_err());
+    let mut invalid = cooked;
+    invalid.layers[1].name = invalid.layers[0].name.clone();
+    assert!(TerrainLayers::read(&invalid.to_cooked().unwrap()).is_err());
     // A material is its one dependency.
     let material = AssetId::from_bytes([9; 16]);
     let named = TerrainLayersDocument { material: Some(material), ..document.clone() };
@@ -494,6 +500,14 @@ fn a_cooked_tile_reads_back_and_refuses_a_spare_bit() {
     assert_eq!(read.stand_in.as_ref().copied(), stand_in, "its stand-in kept");
     assert_eq!(read.side, 9);
     assert_eq!(read.metres(0, 0), -5.0);
+    for bit in [Control::HOLE, Control::NO_NAVIGATION] {
+        let mut edge = tile.clone();
+        *edge.control.last_mut().unwrap() |= bit;
+        assert!(TerrainTile::read(&edge.to_cooked().unwrap()).is_err());
+    }
+    let mut high = tile.clone();
+    high.height_max = MAX_COORDINATE + 1.0;
+    assert!(TerrainTile::read(&high.to_cooked().unwrap()).is_err());
     let mut spare = tile;
     spare.control[0] |= 1 << 31;
     assert!(TerrainTile::read(&spare.to_cooked().unwrap()).unwrap_err().to_string().contains("spare"));

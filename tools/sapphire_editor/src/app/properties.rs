@@ -268,9 +268,17 @@ impl Editor {
             shown.scroll_to_me(Some(egui::Align::Center));
         }
         if let Some((path, on)) = &node.option {
-            let mut now = *on;
-            if ui.checkbox(&mut now, "").on_hover_text("Whether it's there").changed() {
-                asked.push(Asked::Toggle(path.clone(), now));
+            if !*on
+                && matches!(path.steps(), [Step::Field(list), _, Step::Field(field)] if list == "water" && field == "material")
+            {
+                if let Some(command) = self.water_material_picker(ui, &path.to_string()) {
+                    self.act(command);
+                }
+            } else {
+                let mut now = *on;
+                if ui.checkbox(&mut now, "").on_hover_text("Whether it's there").changed() {
+                    asked.push(Asked::Toggle(path.clone(), now));
+                }
             }
         }
         if let Some((variant, others)) = &node.variant {
@@ -460,6 +468,17 @@ fn zone_asked(
     // Its ID none of the zone's or its layers' (M6 T8b).
     let taken = zone::taken_ids(documents, id);
     edit_with_colliders(documents, id, asked.label(), |document| {
+        if let Asked::Toggle(path, true) = asked
+            && matches!(path.steps(), [Step::Field(list), _, Step::Field(field)] if list == "instances" && field == "floats")
+            && document.value_reflect().and_then(|value| walk::get(value, path).ok()).is_some_and(walk::is_none)
+        {
+            return document.set_ron(asked.label(), path, "Some((size: 1.0, tether: 0.0))");
+        }
+        if let Some(zone) = document.as_any_mut().downcast_mut::<sapphire_document::Document<ZoneDocument>>()
+            && let Some(result) = super::water::start_water(zone, asked, asked.label())
+        {
+            return result;
+        }
         let Some(list) = added else { return asked.on(document) };
         let (outcome, id) = zone::add_entry_among(document, asked.label(), list, wanted, &taken).map_err(
             |error| match error {

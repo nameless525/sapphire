@@ -151,6 +151,12 @@ fn a_chunk_marked_again_is_placed_again_within_the_cap() {
     let (start, _) = follow(&mut ring, far, 40.0, 1);
     let placing = start[0];
     assert_eq!(ring.again(|chunk| chunk == placing), 1);
+    follow(&mut ring, far, 40.0, 0);
+    assert_eq!(ring.stats().placed, 0, "no plants arrived before the invalidation");
     let (start, _) = follow(&mut ring, far, 40.0, 1);
     assert_eq!(start, vec![placing], "started again, nearest first");
+    assert!(ring.placed(placing));
+    ring.again(|chunk| chunk == placing);
+    follow(&mut ring, far, 40.0, 1);
+    assert_eq!((ring.stats().placed, ring.stats().placing), (1, 1), "old plants stay during refresh");
 }

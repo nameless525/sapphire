@@ -45,7 +45,7 @@ use sapphire_reflect::Versioned;
 use serde::{Deserialize, Serialize};
 
 use crate::cooked::{ArchivedZonePresentation, check_ids};
-use crate::document::{ZoneError, check_name, check_names, check_path, check_position};
+use crate::document::{ZoneError, check_distinct, check_name, check_names, check_path, check_position};
 use crate::shape::ZoneShape;
 
 /// The most slots a zone's day may hold.
@@ -356,7 +356,8 @@ fn check_schedule(schedule: &[WeatherSlot]) -> Result<(), (String, String)> {
             return Err((field("from"), format!("{} isn't 0 ≤ hours < 24", slot.from)));
         }
         // Slots start on hundredths of an hour (`WeatherSchedule`), so two closer than that are one.
-        if previous.is_some_and(|previous| (slot.from * 100.0).round() <= (previous * 100.0).round()) {
+        let tick = |from: f32| (from * 100.0).round().min(2399.0);
+        if previous.is_some_and(|previous| tick(slot.from) <= tick(previous)) {
             return Err((
                 field("from"),
                 "hours must rise by a hundredth or more from slot to slot".to_owned(),
@@ -383,7 +384,10 @@ fn check_schedule(schedule: &[WeatherSlot]) -> Result<(), (String, String)> {
 /// A checked document's plan, cooked with its states' document's `text`: each region's ID its name's, in ID order,
 /// which breaks a tie of priorities. The editor's weather pane (M6 Y8) reads a plan by this too, so it picks the
 /// game's region where two overlap.
-pub fn cook(plan: &ZoneWeatherPlan, text: String) -> CookedWeatherPlan {
+pub fn cook(plan: &ZoneWeatherPlan, text: String) -> Result<CookedWeatherPlan, ZoneError> {
+    if text.is_empty() {
+        return Err(ZoneError::invalid("weather_plan.states", "the states document is empty"));
+    }
     let mut regions: Vec<CookedWeatherRegion> = plan
         .regions
         .iter()
@@ -397,13 +401,14 @@ pub fn cook(plan: &ZoneWeatherPlan, text: String) -> CookedWeatherPlan {
         })
         .collect();
     regions.sort_unstable_by_key(|region| region.id);
-    CookedWeatherPlan {
+    check_distinct("weather_plan.regions", &regions, |region| (region.id, &region.name))?;
+    Ok(CookedWeatherPlan {
         states: text,
         seed: plan.seed,
         schedule: plan.schedule.clone(),
         regions,
         overrides: plan.overrides.clone(),
-    }
+    })
 }
 
 /// Whether a cooked zone's plan is one a cook would write, whatever wrote it.
@@ -502,6 +507,16 @@ mod tests {
         assert!(warnings[0].starts_with("weather:") && warnings[0].contains("shadowed"), "{warnings:?}");
         let fixed = ZoneDocument { weather_plan: None, ..both };
         assert!(fixed.warnings().is_empty(), "fixed weather alone");
+    }
+
+    #[test]
+    fn the_last_hundredth_accepts_one_slot_and_the_states_text_must_exist() {
+        let late = plan("").replace("from: 20.0", "from: 23.999");
+        let zone = document(&late).unwrap();
+        let plan = zone.weather_plan.unwrap();
+        assert!(super::cook(&plan, String::new()).is_err());
+        let error = document(&late.replace("from: 6.0", "from: 23.99")).unwrap_err().to_string();
+        assert!(error.contains("schedule[1].from"), "{error}");
     }
 
     #[test]

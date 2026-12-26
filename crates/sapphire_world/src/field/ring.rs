@@ -27,18 +27,28 @@ pub const MARGIN: f32 = CHUNK_SIZE / 2.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Held {
     /// Started, its plants still to come.
-    Placing,
+    Placing { delivered: bool },
     /// Handed to the field.
     Placed,
     /// Handed to the field, or started, then marked to be placed again ([`GrassRing::again`]): what's in the field
     /// stays until its new plants come.
-    Stale,
+    Stale { delivered: bool },
+}
+
+impl Held {
+    fn delivered(&self) -> bool {
+        match *self {
+            Self::Placed => true,
+            Self::Placing { delivered } | Self::Stale { delivered } => delivered,
+        }
+    }
 }
 
 /// What the ring held and did at its last [`GrassRing::follow`] (rule R9).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RingStats {
-    /// Chunks in the field, and started whose plants are still to come.
+    /// Chunks in the field, and started whose plants are still to come. A chunk
+    /// being refreshed contributes to both while the previous plants stand.
     pub placed: u32,
     pub placing: u32,
     /// Chunks started and let go of at the last follow.
@@ -91,7 +101,7 @@ impl GrassRing {
                 for x in span(eye[0]) {
                     let chunk = [x, z];
                     let distance = distance_squared(eye, chunk);
-                    let lacks = self.held.get(&chunk).is_none_or(|held| *held == Held::Stale);
+                    let lacks = self.held.get(&chunk).is_none_or(|held| matches!(held, Held::Stale { .. }));
                     if distance < radius * radius && lacks {
                         // The bits of a non-negative `f32` order as it does.
                         self.lacking.push((distance.to_bits(), chunk));
@@ -102,7 +112,7 @@ impl GrassRing {
         // A chunk to place again past the radius, still held inside its margin, is placed again too.
         for (&chunk, held) in &self.held {
             let distance = distance_squared(eye, chunk);
-            if *held == Held::Stale && distance >= radius * radius {
+            if matches!(held, Held::Stale { .. }) && distance >= radius * radius {
                 self.lacking.push((distance.to_bits(), chunk));
             }
         }
@@ -113,14 +123,15 @@ impl GrassRing {
                 break;
             }
             if ready(chunk) {
-                self.held.insert(chunk, Held::Placing);
+                let delivered = self.held.get(&chunk).is_some_and(Held::delivered);
+                self.held.insert(chunk, Held::Placing { delivered });
                 start.push(chunk);
                 started += 1;
             }
         }
-        let placing = self.held.values().filter(|held| **held == Held::Placing).count() as u32;
+        let placing = self.held.values().filter(|held| matches!(held, Held::Placing { .. })).count() as u32;
         self.stats = RingStats {
-            placed: self.held.len() as u32 - placing,
+            placed: self.held.values().filter(|held| held.delivered()).count() as u32,
             placing,
             started,
             dropped: dropped_count,
@@ -132,7 +143,7 @@ impl GrassRing {
     /// while it was placed is forgotten, and its plants with it.
     pub fn placed(&mut self, chunk: [i32; 2]) -> bool {
         match self.held.get_mut(&chunk) {
-            Some(held @ Held::Placing) => {
+            Some(held @ Held::Placing { .. }) => {
                 *held = Held::Placed;
                 true
             }
@@ -148,7 +159,7 @@ impl GrassRing {
         let mut marked = 0;
         for (&chunk, held) in &mut self.held {
             if which(chunk) {
-                *held = Held::Stale;
+                *held = Held::Stale { delivered: held.delivered() };
                 marked += 1;
             }
         }
@@ -166,7 +177,7 @@ impl GrassRing {
     /// come, none waiting to start, and none to place again.
     #[must_use]
     pub fn settled(&self) -> bool {
-        self.stats.waiting == 0 && !self.held.values().any(|held| matches!(held, Held::Placing | Held::Stale))
+        self.stats.waiting == 0 && self.held.values().all(|held| matches!(held, Held::Placed))
     }
 
     /// What it held and did at the last follow.

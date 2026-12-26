@@ -66,7 +66,7 @@ use sapphire_reflect::Versioned;
 use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
 
-use super::{SPACING, metres};
+use super::{HeightRange, SPACING, metres};
 use crate::document::ZoneError;
 use crate::grid::CellCoord;
 
@@ -344,7 +344,7 @@ impl TileFile {
                         )));
                     }
                 }
-                if (i == side - 1 || j == side - 1) && (control.hole || control.no_navigation) {
+                if marks_missing_square(side, i, j, bits) {
                     let problem =
                         "marks a hole or no navigation on its last column or row, which start no square";
                     return Err(TileError::Sample { i, j, problem: problem.to_owned() });
@@ -353,6 +353,10 @@ impl TileFile {
         }
         Ok(())
     }
+}
+
+fn marks_missing_square(side: u32, i: u32, j: u32, bits: u32) -> bool {
+    (i == side - 1 || j == side - 1) && bits & (Control::HOLE | Control::NO_NAVIGATION) != 0
 }
 
 /// Whether `new` may go at `at` of `bytes`, a whole file [`TileFile::read`] passes, past its header (M6 W14, the
@@ -365,14 +369,30 @@ pub fn check_write(bytes: &[u8], at: usize, new: &[u8]) -> Result<(), TileError>
     else {
         return Err(TileError::Header("is too short to read".to_owned()));
     };
-    let end = at + new.len();
+    if !(MIN_SIDE..=MAX_SIDE).contains(&side) || file_len(side) != bytes.len() {
+        return Err(TileError::Header("the file length doesn't match its side".to_owned()));
+    }
+    check_body_write(side, at, new, |place| bytes[place])
+}
+
+pub(super) fn check_body_write(
+    side: u32,
+    at: usize,
+    new: &[u8],
+    read: impl Fn(usize) -> u8,
+) -> Result<(), TileError> {
+    let file = file_len(side);
+    let len = new.len();
+    let Some(end) = at.checked_add(len).filter(|&end| at >= HEADER_LEN && end <= file) else {
+        return Err(TileError::Outside { at, len, file });
+    };
     let samples = side as usize * side as usize;
     let [control, tint, ..] = channel_offsets(side);
     // The bytes at `from..from + 4` once the write lands.
     let landed = |from: usize| -> [u8; 4] {
         std::array::from_fn(|k| {
             let place = from + k;
-            if (at..end).contains(&place) { new[place - at] } else { bytes[place] }
+            if (at..end).contains(&place) { new[place - at] } else { read(place) }
         })
     };
     // The samples of a channel at `offset` the write meets.
@@ -391,7 +411,7 @@ pub fn check_write(bytes: &[u8], at: usize, new: &[u8]) -> Result<(), TileError>
                 bits & !Control::USED
             ));
         }
-        if (i == side - 1 || j == side - 1) && bits & (Control::HOLE | Control::NO_NAVIGATION) != 0 {
+        if marks_missing_square(side, i, j, bits) {
             return problem(
                 "would mark a hole or no navigation on its last column or row, which start no square"
                     .to_owned(),
@@ -537,11 +557,17 @@ impl ArchivedTerrainTile {
             return Err(invalid(format!("its channels hold {lengths:?} samples for {side} a side")));
         }
         let (min, max) = (self.height_min.to_native(), self.height_max.to_native());
-        if !(min.is_finite() && max.is_finite() && min < max) {
+        if (HeightRange { min, max }).check().is_err() {
             return Err(invalid(format!("its heights span {min} to {max} m")));
         }
-        if self.control.iter().any(|bits| bits.to_native() & !Control::USED != 0) {
-            return Err(invalid("a control map sets a spare bit".to_owned()));
+        for (index, bits) in self.control.iter().enumerate() {
+            let bits = bits.to_native();
+            if bits & !Control::USED != 0 {
+                return Err(invalid("a control map sets a spare bit".to_owned()));
+            }
+            if marks_missing_square(side, index as u32 % side, index as u32 / side, bits) {
+                return Err(invalid("the last column or row marks a hole or no navigation".to_owned()));
+            }
         }
         Ok(())
     }

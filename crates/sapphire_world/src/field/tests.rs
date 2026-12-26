@@ -125,6 +125,7 @@ fn a_grass_chunk_groups_its_clumps_by_kind_and_quarter() {
             if let FieldChange::Place { chunks, plants, .. } = change {
                 sent = chunks.to_vec();
                 assert_eq!(plants.len(), 8);
+                assert_eq!(&plants[..2], &[at(15.0, 15.0), at(13.0, 14.0)]);
             }
         });
         let found: Vec<_> = sent.iter().map(|chunk| (chunk.kind, chunk.plants.clone())).collect();
@@ -218,6 +219,9 @@ fn a_cells_far_trees_stand_in_for_its_set_until_it_comes_and_after_it_goes() {
         .collect();
     assert_eq!(trees, plants);
     assert_eq!(cells.stats().far_cells, 1);
+    // A new far list keeps its fallback current without resending the near set.
+    cells.place_far(ScatterSet::read(&list).unwrap(), 64.0, offset);
+    assert!(!sent(&mut cells).contains_key(&[0, 0]));
     // Let go of, it gives them back.
     cells.remove([0, 0]);
     let back = sent(&mut cells);
@@ -243,4 +247,24 @@ fn far_trees_placed_again_replace_the_last() {
     let again = sent(&mut cells);
     assert_eq!(again[&[1, 0]], None, "its far trees gone, the cell goes");
     assert!(again[&[0, 0]].as_ref().is_some_and(|(chunks, _)| chunks.iter().all(|chunk| chunk.far)));
+}
+
+#[test]
+fn a_clear_cancels_unsent_chunks_and_removes_only_delivered_cells() {
+    let mut cells = FieldCells::default();
+    let add = |cells: &mut FieldCells, x| cells.place_grass([x, 0], [x, 0], &clumps([x, 0], 2));
+    add(&mut cells, 0);
+    add(&mut cells, 0);
+    flush(&mut cells);
+    assert_eq!(cells.stats().grass_sent, 1);
+    add(&mut cells, 1);
+    cells.clear();
+    add(&mut cells, 0);
+    cells.clear();
+    assert_eq!(flush(&mut cells), [('-', [0, 0], vec![], 0)]);
+    assert_eq!(cells.stats().grass_sent, 0);
+    add(&mut cells, 1);
+    cells.remove_grass([1, 0], [1, 0]);
+    assert!(flush(&mut cells).is_empty());
+    assert_eq!(cells.stats().grass_sent, 0);
 }

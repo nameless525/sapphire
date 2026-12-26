@@ -634,6 +634,26 @@ mod tests {
         assert_eq!(run(Buttons::TOUCH | Buttons::LOCK_ON | Buttons::LIGHT), run(Buttons::NONE));
     }
 
+    /// A recording from before the levels stayed read no input at all beneath a cinematic, and plays back so.
+    #[test]
+    fn a_recording_on_the_legacy_timing_still_lets_go_of_the_lock_and_the_thumb() {
+        let mut sim = Simulation::new(SimConfig::default());
+        sim.use_legacy_timing();
+        let player = sim.spawn(ActorSpawn::default()).unwrap();
+        let id = sim.add_timeline(timeline(3, Vec::new())).unwrap();
+        let levels = ActorActions { buttons: Buttons::TOUCH | Buttons::LOCK_ON, stick: Stick::CENTER };
+        let mut actions = TickActions::NEUTRAL;
+        actions.set(player, levels).unwrap();
+        sim.step(&actions);
+        sim.play_timeline(id).unwrap();
+        for _ in 0..3 {
+            sim.step(&actions);
+            assert_eq!(sim.actor(player).unwrap().controls.current, ActorActions::NEUTRAL);
+        }
+        sim.step(&actions);
+        assert_eq!(sim.actor(player).unwrap().controls.current, levels, "the input's the player's again");
+    }
+
     #[test]
     fn a_play_is_refused_when_busy_or_unknown_and_changes_nothing() {
         let mut sim = Simulation::new(SimConfig::default());

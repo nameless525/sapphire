@@ -360,19 +360,22 @@ impl Controls {
 /// [`sapphire_ecs::SimSet::Input`]: hands each live actor its input. An ID the tick mentions that
 /// isn't alive any more is ignored. A party's input reaches whoever's on the field, whichever member's
 /// on it: [`crate::Party::input_actor`]. While a timeline holds input, all it reads is what it held already of
-/// [`Buttons::LEVELS`]: never the tick's, so a skip can step on any input.
+/// [`Buttons::LEVELS`]: never the tick's, so a skip can step on any input. Recordings on the legacy timing kept
+/// nothing.
 pub(crate) fn read_actions(
     input: Res<'_, CurrentActions>,
     table: Res<'_, crate::ActorTable>,
     party: Res<'_, crate::Party>,
+    legacy: Option<Res<'_, crate::simulation::LegacyTiming>>,
     mut controls: Query<'_, '_, &mut Controls>,
 ) {
+    let kept = if legacy.is_some() { Buttons::NONE } else { Buttons::LEVELS };
     for (id, entity) in table.iter() {
         let Ok(mut controls) = controls.get_mut(entity) else { continue };
         controls.previous = controls.current;
         controls.current = match party.input_of(id) {
             Some(_) if input.held => {
-                let buttons = controls.previous.buttons.common(Buttons::LEVELS);
+                let buttons = controls.previous.buttons.common(kept);
                 ActorActions { buttons, stick: Stick::CENTER }
             }
             Some(from) => input.actions.get(from),

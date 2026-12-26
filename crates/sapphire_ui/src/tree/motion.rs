@@ -135,13 +135,20 @@ impl Timeline {
     fn seconds(&self, elapsed: Duration) -> f32 {
         if self.looping && self.length > 0.0 {
             (elapsed.as_secs_f64() % f64::from(self.length)) as f32
+        } else if elapsed >= self.duration() {
+            // The length in whole nanoseconds can read a hair short of itself, before the last key.
+            self.length
         } else {
             elapsed.as_secs_f32().min(self.length)
         }
     }
 
+    fn duration(&self) -> Duration {
+        Duration::from_secs_f32(self.length)
+    }
+
     fn end(&self, start: Timestamp) -> Timestamp {
-        let duration = Duration::from_secs_f32(self.length).as_nanos() as u64;
+        let duration = self.duration().as_nanos() as u64;
         Timestamp::from_nanos(start.as_nanos().saturating_add(duration))
     }
 }

@@ -188,6 +188,21 @@ fn what_ended_stays_and_what_is_cut_short_does_not_jump() {
 }
 
 #[test]
+fn what_ended_is_at_its_last_key_whatever_its_length() {
+    // Lengths that come back from whole nanoseconds a hair short.
+    for length in ["1.66", "1.91"] {
+        let mut show =
+            Show::new(&SCREEN.replace("(at: 0.25, value: 1)", &format!("(at: {length}, value: 1)")));
+        show.frame(0.0);
+        let panel = show.panel();
+        show.tree.fire("open", at(0.0));
+        show.frame(3.0);
+        assert_eq!(show.tree.state(), Some("open"));
+        assert_eq!(show.tree.opacity(panel), 0.5, "its own, over {length} s");
+    }
+}
+
+#[test]
 fn a_loop_goes_round_by_the_clock() {
     let mut show = Show::new(SCREEN);
     show.frame(0.0);

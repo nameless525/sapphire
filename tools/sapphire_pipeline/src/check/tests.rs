@@ -68,6 +68,32 @@ impl Tree {
     }
 }
 
+#[test]
+fn only_a_missing_source_makes_its_sidecar_an_orphan_warning() {
+    use crate::content_check::{Options, content_check};
+
+    let tree = Tree::new("orphan");
+    tree.texture("maps/a.png", 4, MaxSize::NONE, None);
+    // Another importer owns this source and its sidecar.
+    fs::write(tree.root().join("other.unknown"), b"source").unwrap();
+    fs::write(tree.root().join("other.unknown.meta"), b"metadata").unwrap();
+    assert!(tree.check().findings.is_empty());
+
+    fs::remove_file(tree.root().join("maps/a.png")).unwrap();
+    let report = tree.check();
+    assert!(report.passes());
+    assert_eq!(found(&report), [("maps/a.png.meta", Rule::OrphanedSidecar, None, false)]);
+    assert!(report.to_string().contains("warning[orphaned-sidecar] maps/a.png.meta"));
+
+    let out = TempDir::new("orphan_cook");
+    let options =
+        Options { source: tree.root(), out: out.path(), cook: Cook::Desktop, cache: None, locked: true };
+    let checked = content_check(&options, &[]).unwrap();
+    assert!(checked.passes(), "{checked:?}");
+    assert_eq!(checked.notes.len(), 1);
+    assert_eq!(checked.notes[0].document, tree.root().join("maps/a.png.meta"));
+}
+
 fn role(role: Role) -> Option<Budget> {
     Some(Budget { role: Some(role), waive: Vec::new() })
 }

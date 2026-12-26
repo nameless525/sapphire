@@ -163,21 +163,21 @@ fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
 #[test]
 fn a_preset_scales_the_district_and_the_cast() {
     let dir = TempDir::new("bench_presets");
-    let count = |preset: Preset, pattern: &str| {
+    // The district's sets plus five grounds and a path in the nature zone, and the cast plus the common meshes
+    // (four trees at three ages, seventeen cover variants, 32 × 20 terrain cells,
+    // four floaters and the far ring's pieces).
+    let common = 12 + 17 + 32 * 20 + 4 + nature::ring::pieces().len();
+    let inventory = |preset: Preset, sets: usize, vrms: usize, models: usize| {
         let out = dir.path().join(preset.name());
         generate(&bench_dir(), preset, Cook::Desktop, &out).unwrap();
-        tree(&out).keys().filter(|path| path.ends_with(pattern)).count()
+        let files = tree(&out);
+        let count = |pattern: &str| files.keys().filter(|path| path.ends_with(pattern)).count();
+        assert_eq!(count(".ptex.ron"), (sets + 6) * 3, "{preset}");
+        assert_eq!((count(".vrm"), count(".glb")), (vrms, models + common), "{preset}");
+        files
     };
-    // The district's sets, and the nature zone's five grounds (M6 W1) and its walks' worn path (M6 W22b) at every
-    // preset.
-    assert_eq!(count(Preset::Ci, ".ptex.ron"), 4 * 3 + 6 * 3);
-    assert_eq!(count(Preset::Budget, ".ptex.ron"), 160 * 3 + 6 * 3);
-    // The cast's models, the trees' four species at three ages, the ground cover's seventeen variants (M6 G6b,
-    // G10's two vines and W22's four outcrops), and the nature zone's 32 × 20 terrain cells, its floaters' four
-    // meshes (M6 H5) and its far ring's pieces (M6 W22) at every preset.
-    let nature = 32 * 20 + 4 + nature::ring::pieces().len();
-    assert_eq!((count(Preset::Ci, ".vrm"), count(Preset::Ci, ".glb")), (1, 3 + 12 + 17 + nature));
-    assert_eq!((count(Preset::Budget, ".vrm"), count(Preset::Budget, ".glb")), (3, 3 + 6 + 12 + 17 + nature));
+    inventory(Preset::Ci, 4, 1, 3);
+    let files = inventory(Preset::Budget, 160, 3, 3 + 6);
 
     // Every source but the control maps, the face's threshold masks, the district's day and the nature zone's
     // day and weather states has a sidecar, every sidecar's ID is its own, and the zone reaches every material.
@@ -187,7 +187,6 @@ fn a_preset_scales_the_district_and_the_cast() {
         format!("nature/{}", nature::WEATHER),
         format!("nature/{}", nature::VOLUME_LOOK),
     ];
-    let files = tree(&dir.path().join("budget"));
     let mut ids = BTreeSet::new();
     for (path, bytes) in &files {
         if let Some(source) = path.strip_suffix(".meta") {

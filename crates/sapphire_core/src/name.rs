@@ -186,12 +186,18 @@ mod tests {
         // The reverse table is global. Run the writer alone so its nonblocking lock check
         // cannot mistake a parallel interning test for a formatter retaining the lock.
         if std::env::var_os("SAPPHIRE_NAME_FORMAT_CHILD").is_none() {
-            let status = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
                 .args(["--exact", "name::tests::formatting_can_reenter_the_name_table"])
                 .env("SAPPHIRE_NAME_FORMAT_CHILD", "1")
-                .status()
+                .output()
                 .expect("run isolated formatter test");
-            assert!(status.success(), "formatter child failed: {status}");
+            assert!(
+                output.status.success(),
+                "formatter child failed ({}):\n{}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
             return;
         }
 

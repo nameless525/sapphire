@@ -326,7 +326,8 @@ pub struct Ripples {
     /// How wide one repeat of the normal map is, metres, above 0.
     pub size: f32,
     /// How far it drifts, metres a second, along the surface's UV (a river's runs with its flow). The renderer
-    /// rounds it to whole repeats an hour, so it never jumps when the shaders' clock wraps.
+    /// rounds it to whole repeats an hour, so a normal map never jumps when the shaders' clock wraps; the renderer's
+    /// own ripples, which don't repeat, start over there, once an hour.
     pub scroll: [f32; 2],
 }
 

@@ -593,8 +593,8 @@ impl Cache {
 
     /// Removes the entries least recently used, by their modification times, until the store holds at most
     /// `max` bytes, its stat file included, but never one this cook read or wrote: a store whose cook used more
-    /// than `max` keeps what it used. Files that aren't entries (another cook's temporary files) are left
-    /// alone and not counted.
+    /// than `max` keeps what it used. Files that aren't entries (another cook's temporary files) are
+    /// not counted, and left alone but for those a killed cook left over a day ago.
     pub fn prune(&self, max: u64) -> Result<Pruned, CacheError> {
         let error = |path: &Path| {
             let path = path.to_owned();
@@ -631,6 +631,7 @@ impl Cache {
                 let entry = entry.map_err(error(&dir.path()))?;
                 let name = entry.file_name();
                 let Some(key) = name.to_str().and_then(|rest| CacheKey::from_hex(prefix, rest)) else {
+                    crate::meta::remove_abandoned(&entry);
                     continue;
                 };
                 let metadata = match entry.metadata() {
@@ -1016,6 +1017,12 @@ mod tests {
             }
             // Another cook's temporary file isn't an entry.
             fs::write(dir.path().join("00/stray.tmp"), b"half written").unwrap();
+            // Nor is a killed cook's, which goes once it's old.
+            for (name, days) in [(".entry.7-0.tmp", 0), (".entry.7-1.tmp", 2)] {
+                let file = fs::File::create(dir.path().join("00").join(name)).unwrap();
+                let written = sapphire_time::calendar_seconds() - days * 86_400;
+                file.set_modified(UNIX_EPOCH + Duration::from_secs(written)).unwrap();
+            }
         }
         // A later cook, which reads the two oldest and writes one more.
         let cache = Cache::new(dir.path());
@@ -1029,6 +1036,8 @@ mod tests {
         assert!((2..8).all(|n| !held(n)), "the least recently used go first");
         assert!((8..10).all(held), "and only until the store is small enough");
         assert!(dir.path().join("00/stray.tmp").exists());
+        assert!(dir.path().join("00/.entry.7-0.tmp").exists(), "a cook may be writing it");
+        assert!(!dir.path().join("00/.entry.7-1.tmp").exists(), "whoever wrote it is long gone");
 
         // A size smaller than what the cook used keeps what it used, and nothing else.
         let pruned = cache.prune(0).unwrap();

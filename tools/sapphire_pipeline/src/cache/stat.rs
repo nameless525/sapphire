@@ -310,8 +310,13 @@ impl StatCache {
         let payload = sapphire_serialize::postcard::to_allocvec(&Written { entries })
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         bytes.extend_from_slice(&payload);
-        fs::create_dir_all(file.parent().expect("in the cache's directory"))?;
+        let dir = file.parent().expect("in the cache's directory");
+        fs::create_dir_all(dir)?;
         crate::meta::replace_file(file, &bytes)?;
+        // What cooks killed at this left: a store no one prunes would keep them for good.
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            crate::meta::remove_abandoned(&entry);
+        }
         state.changed = false;
         Ok(())
     }
@@ -441,6 +446,27 @@ mod tests {
         let next = StatCache::open(&cache, LONG_AFTER);
         assert_eq!(next.hash(&path, Role::Source).unwrap(), Some(hash));
         assert_eq!(next.hashing().sources.files, 0);
+    }
+
+    #[test]
+    fn a_save_removes_what_a_killed_one_left() {
+        let dir = TempDir::new("stat_abandoned");
+        let (cache, source) = (dir.path().join("cache"), dir.path().join("source"));
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(&source, b"source").unwrap();
+        let [dead, writing, other] =
+            [".stat-cache.7-0.tmp", ".stat-cache.7-1.tmp", "notes.tmp"].map(|name| {
+                fs::write(cache.join(name), b"half").unwrap();
+                cache.join(name)
+            });
+        for old in [&dead, &other] {
+            set_time(old, 1_000_000, 0);
+        }
+        let stats = StatCache::open(&cache, LONG_AFTER);
+        stats.hash(&source, Role::Source).unwrap();
+        stats.save().unwrap();
+        assert!(!dead.exists(), "its cook is long gone");
+        assert!(writing.exists() && other.exists(), "another cook may be at one, and the other is no cook's");
     }
 
     #[test]

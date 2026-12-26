@@ -22,13 +22,13 @@
 //! SDK, and JDK 17+ for Gradle.
 
 use std::collections::VecDeque;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::hash::{BuildHasher as _, RandomState};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 use std::{env, thread};
 
@@ -270,6 +270,7 @@ impl Gradle<'_> {
             .args(task.args())
             .args(gradle_properties(app, build, self.ndk, &gen_dir, &gradle_dir))
             .env("ANDROID_HOME", self.sdk);
+        give_passwords(&mut gradle, UPLOAD_PASSWORDS.get().map_or(&[], Vec::as_slice));
         workspace::run(&mut gradle)?;
         Ok(gradle_dir.join(task.output()))
     }
@@ -289,13 +290,44 @@ impl Assets<'_> {
     }
 }
 
+/// The variables that hold the upload key's passwords, which only `app/build.gradle.kts` reads.
+const PASSWORD_VARS: [&str; 2] = ["SAPPHIRE_UPLOAD_KEYSTORE_PASSWORD", "SAPPHIRE_UPLOAD_KEY_PASSWORD"];
+
+/// The upload key's passwords xtask was started with, by variable, once [`take_upload_passwords`] has them.
+static UPLOAD_PASSWORDS: OnceLock<Vec<(&'static str, OsString)>> = OnceLock::new();
+
+/// Takes the upload key's passwords out of this process's environment, as `release::take_key` does the release
+/// key, so cargo and the build scripts it runs start without them. Only Gradle gets them back.
+///
+/// # Safety
+///
+/// No other thread may be running, as [`std::env::remove_var`] asks.
+pub unsafe fn take_upload_passwords() {
+    let mut taken = Vec::new();
+    for name in PASSWORD_VARS {
+        if let Some(password) = env::var_os(name) {
+            // SAFETY: no other thread is running, as this function asks of its caller.
+            unsafe { env::remove_var(name) };
+            taken.push((name, password));
+        }
+    }
+    let _ = UPLOAD_PASSWORDS.set(taken);
+}
+
+/// Sets `passwords` on Gradle's run. Every task needs them, since the project reads them as it's configured.
+fn give_passwords(gradle: &mut Command, passwords: &[(&'static str, OsString)]) {
+    for (name, password) in passwords {
+        gradle.env(name, password);
+    }
+}
+
 /// The variable that lets Gradle fetch what its cache lacks: CI's Android job sets it, since each job starts
 /// with an empty cache. Anywhere else Gradle runs offline.
 const GRADLE_ONLINE: &str = "SAPPHIRE_GRADLE_ONLINE";
 
 /// Whether Gradle runs `--offline`, given `SAPPHIRE_GRADLE_ONLINE`: unless it's set to something other than
 /// empty or `0`.
-fn gradle_offline(online: Option<&std::ffi::OsStr>) -> bool {
+fn gradle_offline(online: Option<&OsStr>) -> bool {
     online.is_none_or(|value| value.is_empty() || value == "0")
 }
 
@@ -1623,8 +1655,19 @@ mod tests {
     }
 
     #[test]
+    fn gradle_is_given_the_upload_keys_passwords() {
+        let passwords = PASSWORD_VARS.map(|name| (name, OsString::from("a password")));
+        let mut gradle = Command::new("gradlew");
+        give_passwords(&mut gradle, &passwords);
+        let given: Vec<_> = gradle.get_envs().collect();
+        assert_eq!(given.len(), 2);
+        for name in PASSWORD_VARS {
+            assert!(given.contains(&(OsStr::new(name), Some(OsStr::new("a password")))), "{name}");
+        }
+    }
+
+    #[test]
     fn gradle_runs_offline_unless_the_environment_says_online() {
-        use std::ffi::OsStr;
         assert!(gradle_offline(None));
         assert!(gradle_offline(Some(OsStr::new(""))));
         assert!(gradle_offline(Some(OsStr::new("0"))));

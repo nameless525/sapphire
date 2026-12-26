@@ -52,7 +52,7 @@ use serde::Deserialize;
 use crate::content;
 use crate::workspace::{self, BuildProfile, CargoBuild};
 
-pub use android::adb;
+pub use android::{adb, take_upload_passwords};
 pub use host::HostExecutable;
 pub use ios_store::executable_uuids;
 pub use package::{Target as PackageTarget, default_out as default_package_dir, package};

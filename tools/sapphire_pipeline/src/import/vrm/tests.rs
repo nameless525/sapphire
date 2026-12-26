@@ -1516,6 +1516,25 @@ fn a_large_gravity_direction_normalizes_or_names_the_parameter() {
     }
 }
 
+/// UniVRM names a texture's transform along one axis alone with a suffix: `_S` sets U's scale and offset and
+/// leaves V's, and `_T` the other way round, whatever the value holds for the axis left.
+#[test]
+fn a_legacy_texture_transform_can_set_one_axis() {
+    for (property, scale, offset) in
+        [("_MainTex_ST_S", [0.25, 1.0], [0.75, 0.0]), ("_MainTex_ST_T", [1.0, 0.5], [0.0, 0.375])]
+    {
+        let mut sample = samples::vrm0();
+        let values = &mut sample.document["extensions"]["VRM"]["blendShapeMaster"]["blendShapeGroups"][2]["materialValues"];
+        *values = json!([{
+            "materialName": "Hair", "propertyName": property, "targetValue": [0.25, 0.5, 0.75, 0.125]
+        }]);
+        let import = import(&sample.to_glb(), None).unwrap();
+        let sparkle = import.rig.expression("Sparkle").unwrap();
+        let [bind] = sparkle.texture_transforms[..] else { panic!("{property}: {sparkle:?}") };
+        assert_eq!((bind.scale, bind.offset), (scale, offset), "{property}");
+    }
+}
+
 #[test]
 fn legacy_expression_properties_need_four_values() {
     for property in ["_Color", "_MainTex_ST"] {

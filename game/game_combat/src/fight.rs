@@ -2780,6 +2780,11 @@ impl SceneShow for FightShow {
                 arena.present(scene.world_mut(), alpha, aspect);
             }
             self.camera_time = started.elapsed();
+            // The last shot's focus fades with the view, whose share for this frame the director has only now: one
+            // it cut home from would leave its blur a frame behind.
+            if self.timeline.as_ref().is_none_or(|show| show.player().shot().is_none()) {
+                self.frame_focus = self.focus.follow(None, arena.takeover_weight(), 0.0, |_| None);
+            }
             // What the swimmers did on the water since the last presented frame: rings, a wake, splashes (M6 W5).
             arena.mark_water(scene, alpha);
         }

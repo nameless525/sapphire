@@ -1298,6 +1298,33 @@ fn a_new_timeline_with_no_camera_lets_the_last_focus_fade_with_the_view() {
     assert_eq!(last, 0.0);
 }
 
+/// A shot that cuts home takes its blur with it on that frame, whether it's skipped or another timeline with no
+/// camera takes its place.
+#[test]
+fn a_shot_that_cuts_home_leaves_no_blur_behind() {
+    const FRAME: f32 = 1.0 / 60.0;
+    let mut cuts = focused_look(2.0);
+    Arc::make_mut(&mut cuts).presentation.camera.as_mut().expect("a shot").blend_out = 0.0;
+    let mut unfocused = focused_look(2.0);
+    Arc::make_mut(&mut unfocused).presentation.camera = None;
+    for next in [None, Some(unfocused)] {
+        let (mut scene, _) = arena_stage(ArenaShot::Director);
+        let (home, _) = timeline_frame(&mut scene, FRAME);
+        scene.show.play_timeline(Arc::clone(&cuts), Origin::default());
+        for _ in 0..90 {
+            timeline_frame(&mut scene, FRAME);
+        }
+        assert!(timeline_frame(&mut scene, FRAME).1.focus.blur > 0.009);
+        match next {
+            Some(next) => scene.show.play_timeline(next, Origin::default()),
+            None => assert!(scene.show.skip_timeline().is_some()),
+        }
+        let (eye, post) = timeline_frame(&mut scene, FRAME);
+        assert!(eye.distance(home) < 0.01, "home at once: {eye}");
+        assert_eq!(post.focus.blur, 0.0);
+    }
+}
+
 /// A timeline's time scale is on the simulation's world, and what the scene's clock times has to stay
 /// with it, as it does with a perfect dodge.
 #[test]

@@ -25,9 +25,9 @@
 //!   [`MAX_QUAD_CELLS`] a side; open land is a `#ground`), `#ground` in rings
 //!   [`GROUND_CELL`] apart out to [`GROUND_FINE`] meters from its center, then each
 //!   [`GROUND_GROWTH`] times the last out to its rim, every ring of [`GROUND_SEGMENTS`]
-//!   segments, so neighbors share whole edges (no T-junctions to crack). A camera standing over
-//!   them then only has its near plane clip cells too close to it to be seen. `#box` stays
-//!   whole: it fills small gaps.
+//!   segments, so neighbors share whole edges (no T-junctions to crack), cut off at an oval's
+//!   rim. A camera standing over them then only has its near plane clip cells too close to it to
+//!   be seen. `#box` stays whole: it fills small gaps.
 //! - **Surfaces.** Each triangle draws in one of the document's slots, picked by
 //!   [`SurfaceRule`]s from the piece's name, the palette cell its texture coordinates fall in,
 //!   the glTF material it uses, and the variant its placement asks for (a ground floor of stone
@@ -127,7 +127,8 @@ pub use shapes::{
 /// bits on every architecture, which moved five of x86-64's lantern ward cells to AArch64's welds (M4 C6).
 /// Version 7 validates composed ground dimensions, occlusion and prop clearances and scales small crate floors.
 /// Version 8 fits roof ridges to their slopes and follows only the arc of a gate with trim.
-pub const IMPORTER: Stage = Stage { name: "assembly", version: (8 << 16) | gltf::IMPORTER.version };
+/// Version 9 cuts an oval `#ground` into cells as small as a round one's.
+pub const IMPORTER: Stage = Stage { name: "assembly", version: (9 << 16) | gltf::IMPORTER.version };
 
 /// The end of an assembly document's file name, lowercase.
 pub const SOURCE_SUFFIX: &str = ".assembly.ron";
@@ -638,16 +639,17 @@ fn builtin(name: &str, transform: Mat4) -> Result<Piece, AssemblyError> {
                     "{GROUND} needs finite positive placed diameters"
                 )));
             }
-            Ok(ground(x.min(z)))
+            Ok(ground(x, z))
         }
         _ => Ok(unit_box()),
     }
 }
 
-/// `#ground` for a disc `diameter` meters across: rings about its center (see the module docs),
-/// in its unit space.
-fn ground(diameter: f32) -> Piece {
-    let radius = 0.5 * diameter;
+/// `#ground` placed `width` by `depth` meters: rings about its center (see the module docs), in its unit
+/// space. An oval's are a disc's as placed, each corner stopping at the rim, so its cells are no larger;
+/// the triangles that leaves with no area are dropped as they're placed.
+fn ground(width: f32, depth: f32) -> Piece {
+    let radius = 0.5 * width.max(depth);
     let mut radii = Vec::new();
     let mut r = GROUND_CELL;
     while r < radius {
@@ -662,8 +664,16 @@ fn ground(diameter: f32) -> Piece {
             Vec3::new(det::cos(angle), 0.0, det::sin(angle))
         })
         .collect();
-    let point =
-        |ring: usize, segment: usize| directions[segment % directions.len()] * (radii[ring] / diameter);
+    // How far the rim is each way.
+    let rims: Vec<f32> = directions
+        .iter()
+        .map(|d| if width == depth { radius } else { 0.5 / det::hypot(d.x / width, d.z / depth) })
+        .collect();
+    let point = |ring: usize, segment: usize| {
+        let segment = segment % directions.len();
+        let (direction, r) = (directions[segment], det::min(radii[ring], rims[segment]));
+        Vec3::new(direction.x * (r / width), 0.0, direction.z * (r / depth))
+    };
     let mut triangles = Vec::new();
     for segment in 0..directions.len() {
         // Angles grow from +X toward +Z, which faces -Y: the corners go the other way round.

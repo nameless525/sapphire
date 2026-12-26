@@ -597,7 +597,7 @@ struct Slot {
     /// walked every frame. Most assets never need either.
     next: Option<Box<Next>>,
     /// The dependency a replacement failed on, then what that one failed on, and so on down. Applies
-    /// only to `entry`, cleared whenever that entry changes or disappears.
+    /// only to `entry`, cleared whenever that entry changes or disappears, or loads into `state`.
     retry_dependencies: Vec<AssetId>,
 }
 
@@ -1168,6 +1168,7 @@ impl AssetServer {
         };
         let parts = self.mounts[slot.mount].parts.clone();
         let (dependencies, entry) = (parts.dependencies(entry), *parts.entry(entry));
+        self.slots[key].retry_dependencies.clear();
         match self.load_dependencies(key, dependencies) {
             Ok(children) => {
                 self.set_children(key, children);

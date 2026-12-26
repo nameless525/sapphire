@@ -81,13 +81,14 @@ fn failed_dependency(error: &LoadError) -> Option<AssetId> {
     }
 }
 
-/// Whether the asset in `slot`, or its new version, failed on a dependency that `wanted` accepts.
+/// Whether the asset in `slot`, or its new version, failed on a dependency that `wanted` accepts. The version it
+/// keeps instead may be on its way to a new renderer, or have failed on that way.
 fn failed_on(slot: &Slot, wanted: impl Fn(AssetId) -> bool) -> bool {
-    match &slot.state {
-        SlotState::Failed(error) => failed_dependency(error).is_some_and(wanted),
-        SlotState::Ready => slot.retry_dependencies.iter().any(|&id| wanted(id)),
-        _ => false,
-    }
+    let failed = match &slot.state {
+        SlotState::Failed(error) => failed_dependency(error),
+        _ => None,
+    };
+    failed.iter().chain(&slot.retry_dependencies).any(|&id| wanted(id))
 }
 
 impl AssetServer {

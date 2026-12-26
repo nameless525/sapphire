@@ -37,9 +37,10 @@
 //!    reached the lip ([`Lip::Reached`]), and from there the stick takes it no higher. A top-out is a move, which
 //!    [`crate::traversal`] starts from there; a refused one ([`Lip::Refused`]) is tried again once the climber
 //!    has moved along the top.
-//! 7. **On up from a refused lip:** where the stick asks for higher and takes the climber nowhere along the top,
-//!    its upward part is tried again, as from below, so beside a taller part of the wall it climbs on. The way
-//!    along comes first, since it may lead to where a top-out finds room.
+//! 7. **On up from a refused lip:** a stick nearer straight up than a diagonal ([`MOSTLY_UP`]) tries its upward
+//!    part again, as from below, so beside a taller part of the wall it climbs on. One that slants further goes
+//!    along the top first, since that may lead to where a top-out finds room, and tries its upward part only where
+//!    it takes the climber nowhere.
 //!
 //! # A corner takes ticks (M6 A16c)
 //!
@@ -126,6 +127,10 @@ const MOST_CORNER_TICKS: f32 = 600.0;
 /// would meet it: the arc's radius at a square corner, at most, so a square one is a quarter circle of at most
 /// about 0.39 m. An open corner's fillet may be wider (0.35 m at a 60° turn).
 const CORNER_ROUND: f32 = 0.25;
+/// At a refused lip a stick means on up, not along, when its part up the face is over this many times its part
+/// along it: within 22.5° of straight up, halfway to a diagonal. No stick held by hand, and none held up with the
+/// camera a little to one side, is exactly straight.
+const MOSTLY_UP: f32 = 2.414;
 /// The chords a turn's arc is measured by: within 0.1% of a square corner's.
 const CORNER_CHORDS: u32 = 16;
 
@@ -429,6 +434,18 @@ impl Climb<'_> {
         Ok(Went::Missed)
     }
 
+    /// On up `normal`'s face by `rise` from `start`, at a lip that refused a top-out, wherever the capsule was left, if
+    /// the face goes on there. If it doesn't, the capsule is back at `start`.
+    fn on_up(&mut self, start: Pose, normal: Vec3, rise: Vec3) -> Result<Option<Went>, WorldError> {
+        self.world.set_body_pose(self.body, start)?;
+        let higher = self.go(start.position, normal, rise, None)?;
+        if matches!(higher, Went::Held { at, .. } if at.y > start.position.y + MIN_MOTION) {
+            return Ok(Some(higher));
+        }
+        self.world.set_body_pose(self.body, start)?;
+        Ok(None)
+    }
+
     /// A tick of `turn`'s carry from `start`, `delta` on: a sweep to the turn's next point, and at its end the
     /// hold on the new face.
     fn carry(
@@ -671,25 +688,38 @@ fn on_face(
     let along = motion.dot(side);
     let sideways = (moving && along.abs() > MIN_MOTION).then(|| side * along.signum());
     let rising = motion.dot(up);
-    let mut went = climb.go(start, hold.normal, motion, sideways)?;
+    // Asked for higher at a top that refused a top-out, where the face may go on up beside it.
+    let higher = (hold.lip == Lip::Refused && reading.way.y > 0.0 && !climb.legacy)
+        .then(|| up * capped(reading.way).dot(up));
+    let mostly_up = reading.way.dot(up) > MOSTLY_UP * reading.way.dot(side).abs();
+    let climbed = match higher {
+        Some(rise) if mostly_up => climb.on_up(pose, hold.normal, rise)?,
+        _ => None,
+    };
+    let mut went = match climbed {
+        Some(higher) => {
+            hold.lip = Lip::Below;
+            higher
+        }
+        None => climb.go(start, hold.normal, motion, sideways)?,
+    };
     if matches!(went, Went::Missed) && sideways.is_some() && rising > MIN_MOTION {
         // Up and sideways past a side end: the upward part alone may still hold, and only if that misses too
         // is it the top.
         climb.world.set_body_pose(climb.body, Pose::new(start, pose.rotation))?;
         went = climb.go(start, hold.normal, up * rising, None)?;
     }
-    if hold.lip == Lip::Refused && reading.way.y > 0.0 && !climb.legacy {
-        // Asked for higher at a top that refused a top-out. Along it may lead to where one finds room; where that
-        // leads nowhere, the face may go on up.
+    if let Some(rise) = higher
+        && !mostly_up
+    {
+        // Along the top may lead to where a top-out finds room. Where it leads nowhere, up is tried after all.
         let stayed = match &went {
             Went::Held { at, .. } => (at.distance(start) <= SETTLE).then_some(*at),
             Went::Missed => moving.then_some(start),
             _ => None,
         };
         if let Some(stayed) = stayed {
-            climb.world.set_body_pose(climb.body, Pose::new(start, pose.rotation))?;
-            let higher = climb.go(start, hold.normal, up * capped(reading.way).dot(up), None)?;
-            if matches!(higher, Went::Held { at, .. } if at.y > start.y + MIN_MOTION) {
+            if let Some(higher) = climb.on_up(pose, hold.normal, rise)? {
                 hold.lip = Lip::Below;
                 went = higher;
             } else {

@@ -56,7 +56,8 @@
 //!   for its height (the heroine's lip is about 1.6 m over her feet: `mantle_high`). The move takes the stick,
 //!   which lets go of the face. A refused top-out marks the lip [`crate::Lip::Refused`], and it hangs there
 //!   until it climbs down, moves along the top, or climbs on up a face that goes on there. One waits while a
-//!   corner's turn carries the climber ([`crate::ClimbTurn`], M6 A16c): a top-out starts square to a face. A16a reuses the set's mantles rather than adding a
+//!   corner's turn carries the climber ([`crate::ClimbTurn`], M6 A16c): a top-out starts square to a face. A16a
+//!   reuses the set's mantles rather than adding a
 //!   `climb_top` move: a hang's top is a mantle from the feet's height, which their warp already bends to,
 //!   and a new move would change every set's format for no new motion. A16b may key one for the look, with
 //!   the format's bump and every replay's re-stamp that brings. A set whose numbers can't top out from a hang

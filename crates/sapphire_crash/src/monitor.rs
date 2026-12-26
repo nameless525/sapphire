@@ -746,6 +746,8 @@ struct DumpWriter {
     /// The player's home directory, whose name dumps mask (`minidump_edit`). The monitor runs with the
     /// app's environment.
     home: Option<String>,
+    /// That environment, each variable `NAME=value`, which macOS's dumps hold in a stack alone (`minidump_edit`).
+    variables: Vec<Vec<u8>>,
 }
 
 impl DumpWriter {
@@ -755,7 +757,19 @@ impl DumpWriter {
             .and_then(Result::ok)
             .and_then(|path| path.file_name()?.to_str().map(str::to_owned));
         let home = std::env::home_dir().and_then(|home| home.into_os_string().into_string().ok());
-        Self { dump_dir, run_id, started: AtomicU32::new(0), writing: Mutex::new(None), executable, home }
+        let variables = std::env::vars_os()
+            .filter(|_| cfg!(target_os = "macos"))
+            .map(|(name, value)| [name.as_encoded_bytes(), b"=", value.as_encoded_bytes()].concat())
+            .collect();
+        Self {
+            dump_dir,
+            run_id,
+            started: AtomicU32::new(0),
+            writing: Mutex::new(None),
+            executable,
+            home,
+            variables,
+        }
     }
 
     fn lock_writing(&self) -> MutexGuard<'_, Option<String>> {
@@ -765,6 +779,7 @@ impl DumpWriter {
     fn finish(&self, dump: MinidumpBinary, final_name: &str) -> io::Result<()> {
         let edits = minidump_edit::Edits {
             environment: cfg!(target_os = "linux"),
+            variables: &self.variables,
             home: self.home.as_deref(),
             executable: self.executable.as_deref(),
         };

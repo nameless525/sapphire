@@ -387,6 +387,40 @@ fn a_windows_body_a_cue_and_a_phase_edge_drag_in_ticks() {
     assert!(!harness.state().current().expect("a file").is_dirty());
 }
 
+/// A move's end dragged and then held still stays where the pointer has it: the length it sets doesn't move the
+/// ticks under the pointer. Let go, it's one step, and the timeline fits the new length.
+#[test]
+fn a_moves_end_held_still_stays_under_the_pointer() {
+    let dir = TestDir::new("move_end");
+    let path = dir.write("player.moves.ron", PLAYER);
+    let mut harness = harness(&path);
+    harness.run_steps(3);
+    let (_, _, per_tick) = handles(&harness, "hit volumes light_1_hit 7..11", 4);
+    let end = harness.get_by_label("phases move end 34").rect().center();
+
+    // Left of its middle, clear of the edge of the pane, which is dragged too.
+    let grab = end - egui::vec2(3.0, 0.0);
+    harness.hover_at(grab);
+    harness.run_steps(2);
+    harness.drag_at(grab);
+    harness.step();
+    let held = grab - egui::vec2(6.0 * per_tick, 0.0);
+    harness.hover_at(held);
+    harness.run_steps(20);
+    let shorter = hand_edit(PLAYER, "light_1", "recovery: 23,", "recovery: 17,");
+    assert_same(&text_of(&harness), &shorter, "held still for twenty passes");
+    let shown = harness.get_by_label("phases move end 28").rect().center();
+    assert!((shown.x - held.x - 3.0).abs() < 1.0, "the edge is under the pointer: {shown:?}, {held:?}");
+
+    harness.drop_at(held);
+    harness.run_steps(3);
+    assert_same(&text_of(&harness), &shorter, "let go");
+    let fitted = harness.get_by_label("phases move end 28").rect().center();
+    assert!((fitted.x - end.x).abs() < 1.0, "the new length fits the pane: {fitted:?}, {end:?}");
+    harness.state_mut().undo();
+    assert_same(&text_of(&harness), PLAYER, "one undo");
+}
+
 /// Past what the document allows, a drag still goes where it's dragged: the document's own words say what's
 /// wrong and where, on the screen, and nothing else moves until a person says so.
 #[test]

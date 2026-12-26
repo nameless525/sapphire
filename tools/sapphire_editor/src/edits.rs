@@ -182,6 +182,12 @@ impl Phases {
     pub fn of(mv: &MoveDocument) -> Self {
         Self { startup: mv.startup, active: mv.active, recovery: mv.recovery }
     }
+
+    /// The length of a move with these phases, as [`MoveDocument::ticks`] has it.
+    #[must_use]
+    pub fn ticks(self) -> u32 {
+        self.startup.saturating_add(self.active).saturating_add(self.recovery)
+    }
 }
 
 /// Why an edit wasn't made. The text is as it was.

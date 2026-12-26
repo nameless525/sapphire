@@ -326,7 +326,13 @@ pub fn show(ui: &mut Ui, view: &TimelineView<'_>, drag: &mut Option<Drag>) -> Ve
     let mv = view.mv;
     let ticks = mv.ticks();
     let width = ui.available_width();
-    let scale = TickScale::fit(ui.max_rect().left() + TITLES, (width - TITLES - 10.0).max(40.0), ticks);
+    // A held phase edge keeps the scale it was grabbed at. Fitting the length its drag sets would move the ticks
+    // under a pointer at rest, and the move's end would run away from it a little more every frame.
+    let fitted = match *drag {
+        Some(Drag::Phase { mv, phases, .. }) if mv == view.mv_index => phases.ticks(),
+        _ => ticks,
+    };
+    let scale = TickScale::fit(ui.max_rect().left() + TITLES, (width - TITLES - 10.0).max(40.0), fitted);
     let rows = rows_of(mv, view.show_all, scale.per_tick);
 
     let problems_of = |track: &str| -> Vec<&Problem> {

@@ -488,6 +488,24 @@ mod ui {
         assert!(!editor.current().expect("a file").is_dirty());
     }
 
+    /// Commands name lengths, not places, so what the kittest holds still is only the drag's last length here.
+    #[test]
+    fn a_moves_end_held_still_stays_under_the_pointer() {
+        let dir = TestDir::new("move_end");
+        let path = dir.write("player.moves.ron", PLAYER);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            r#"Begin("drag"), SetPhases(mv: 0, startup: 7, active: 4, recovery: 20),
+                SetPhases(mv: 0, startup: 7, active: 4, recovery: 17), End"#,
+        );
+        let shorter = hand_edit(PLAYER, "light_1", "recovery: 23,", "recovery: 17,");
+        assert_same(&text_of(&editor), &shorter, "let go");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), PLAYER, "one undo");
+    }
+
     #[test]
     fn a_refusal_shows_its_move_and_track_and_keeps_the_state() {
         let dir = TestDir::new("refusal");

@@ -563,7 +563,9 @@ impl VfxPlayer {
         let budget = self.show.budget(tier);
         if budget != self.world.budget() {
             self.world.set_budget(budget);
-            // A budget change ends all effects. The next spawn needs fresh handles.
+            // A budget's change ends all effects but those of ground decals alone, which the show starts again too.
+            self.world.clear();
+            // The next spawn needs fresh handles.
             self.blades.fill(None);
             self.arcs.fill(None);
             self.streaks.fill(None);
@@ -1564,6 +1566,11 @@ mod tests {
                 player.tick();
             }
             player.set_tier(TierId::MobileLow);
+            assert_eq!(
+                player.world.stats().effects,
+                0,
+                "{show:?}: none plays beside the one that starts again"
+            );
             for _ in 0..150 {
                 player.tick();
             }

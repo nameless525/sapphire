@@ -489,6 +489,90 @@ mod tests {
         assert_eq!(frame.stats.dropped_decals, 1);
     }
 
+    /// A tier's change in a telegraph's middle ends the effects round it and not the telegraph, wherever its slot is:
+    /// under its own handle it draws to its strike what one left alone does, and moves with its handle. The new
+    /// budget's cap on effects holds with it counted, and once it's over its handle, as
+    /// that of the effect its slot held before it, names nothing started since (M6 N9).
+    #[test]
+    fn a_telegraph_outlives_a_new_budget_under_its_own_handle() {
+        let spark = "(name: \"spark\", emitters: [(name: \"dots\", spawn: Burst(count: 4), lifetime: (9.0, 9.0), \
+                     motion: (speed: (1.0, 1.0)), size: [(0.0, 0.1)], color: [(0.0, (1.0, 1.0, 1.0))])])";
+        let telegraph = format!(
+            "(name: \"telegraph\", decals: [(shape: Disc(radius: 1.0), lifetime: 9.0, until_strike: true, \
+             linger: 0.1, fill: [(0.0, 0.0), (1.0, 1.0)], {WHITE})])"
+        );
+        let library = EffectLibrary::from_ron(&format!(
+            "(type: \"sapphire::vfx::EffectLibrary\", version: 3, data: (effects: [{spark}, {telegraph}]))"
+        ))
+        .expect("a valid library");
+        let (spark, telegraph) = (EffectId(0), EffectId(1));
+        let budget = VfxBudget { max_effects: 4, ..VfxBudget::DESKTOP_LOW };
+        for next in [1, 2, 6].map(|max_effects| VfxBudget { max_effects, ..VfxBudget::MOBILE_LOW }) {
+            let mut world = VfxWorld::new(library.clone(), budget, 3);
+            let spawn = |world: &mut VfxWorld, effect| world.spawn(effect, OwnerId(7), Placement::default());
+            let sparks: Vec<_> = (0..3).map(|_| spawn(&mut world, spark).expect("room")).collect();
+            // The last slot, which an effect that ended had before.
+            let before = spawn(&mut world, spark).expect("room");
+            world.end(before);
+            let marker = spawn(&mut world, telegraph).expect("room");
+            world.set_strike(marker, 1.0);
+            let mut alone = world.clone();
+            step(&mut world, &[], 0.25);
+            step(&mut alone, &[], 0.25);
+            world.set_budget(next);
+            assert!(world.is_playing(marker) && !world.is_playing(before));
+            assert!(sparks.iter().all(|&spark| !world.is_playing(spark)), "every other ends");
+            assert_eq!((world.stats().effects, world.stats().particles), (1, 0));
+            let moved = Placement::at(Vec3::X);
+            world.set_placement(marker, moved);
+            alone.set_placement(marker, moved);
+            let started: Vec<_> = std::iter::from_fn(|| spawn(&mut world, spark)).take(8).collect();
+            assert_eq!(started.len() as u32, next.max_effects - 1, "it counts among the budget's");
+            for at in [0.5, 0.75, 1.0] {
+                let (kept, left) = (step(&mut world, &[], 0.25), step(&mut alone, &[], 0.25));
+                assert_eq!(kept.decals, left.decals, "{at} s, {next:?}");
+                assert_eq!(kept.decals.first().map(|decal| decal.fill), Some(at));
+            }
+            assert!(step(&mut world, &[], 0.25).decals.is_empty());
+            assert!(!world.is_playing(marker), "over its linger past the strike, it ends by itself");
+            let after = spawn(&mut world, spark).expect("the room it left");
+            assert!(spawn(&mut world, spark).is_none(), "and no more");
+            assert!(world.is_playing(after) && !world.is_playing(marker) && !world.is_playing(before));
+            // Started over, or on a third budget, there's room for as many as the budget says.
+            world.start_over();
+            let count =
+                |world: &mut VfxWorld| std::iter::from_fn(|| spawn(world, spark)).take(8).count() as u32;
+            assert_eq!(count(&mut world), next.max_effects);
+            world.set_budget(budget);
+            assert_eq!(count(&mut world), budget.max_effects);
+            assert!(!world.is_playing(marker) && !world.is_playing(before) && !world.is_playing(after));
+        }
+    }
+
+    /// Where a new budget has room for fewer telegraphs than play, those that started first go on, in that order.
+    #[test]
+    fn a_new_budget_keeps_the_oldest_telegraphs_it_has_room_for() {
+        let library = library(&format!("(shape: Disc(radius: 1.0), lifetime: 1.0, {WHITE})"));
+        let budget = VfxBudget { max_effects: 4, ..VfxBudget::DESKTOP_LOW };
+        let mut world = VfxWorld::new(library, budget, 3);
+        let start = |world: &mut VfxWorld, x: f32| {
+            world.spawn(EffectId(0), OwnerId::WORLD, Placement::at(Vec3::X * x)).expect("room")
+        };
+        let first = start(&mut world, 0.0);
+        let mut playing: Vec<_> = (1..4).map(|x| start(&mut world, x as f32)).collect();
+        world.end(first);
+        // The newest, in the lowest slot.
+        playing.push(start(&mut world, 4.0));
+        world.set_budget(VfxBudget { max_effects: 2, ..budget });
+        assert_eq!(
+            playing.iter().map(|&play| world.is_playing(play)).collect::<Vec<_>>(),
+            [true, true, false, false]
+        );
+        assert!(!world.has_room());
+        let frame = step(&mut world, &[], 0.1);
+        assert_eq!(frame.decals.iter().map(|decal| decal.position.x).collect::<Vec<_>>(), [1.0, 2.0]);
+    }
+
     /// A strike set on the spawn sets its telegraph's life, on its owner's clock: a hitstop on the way holds
     /// the fill and slow motion slows it, and it fills on the step its owner's clock reaches the strike.
     #[test]

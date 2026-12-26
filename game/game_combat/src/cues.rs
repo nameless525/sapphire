@@ -480,7 +480,8 @@ impl CueShow {
     }
 
     /// Plays effects within `budget` from now on: a quality tier's change, at a pause or a wipe (M4 T3). Effects
-    /// playing end.
+    /// playing end, but a telegraph's mark on the ground, which still warns of the blow to come
+    /// ([`VfxWorld::set_budget`]).
     pub(crate) fn set_budget(&mut self, budget: VfxBudget) {
         if self.world.budget() != budget {
             self.world.set_budget(budget);
@@ -2177,6 +2178,77 @@ mod tests {
         assert!(fell[1] && theirs.contains(&EffectKind::Duotone), "{fell:?} {theirs:?}");
         assert!(!theirs.contains(&EffectKind::Vignette), "{theirs:?}");
         assert!(ours.iter().all(|kind| edge.contains(kind)), "{ours:?}");
+    }
+
+    /// A quality tier's change in the middle of a foe's wind-up, by the player or by heat, leaves its mark on the
+    /// ground: through a recorded fight, a show whose tier changes in the middle of every telegraph draws them on each
+    /// step as one left alone does, to the strike and out, and out the same where the attack is cut short.
+    #[test]
+    fn a_tier_change_in_mid_telegraph_keeps_its_mark_on_the_ground() {
+        use sapphire_gameplay::replay::{Player, Replay, SCENARIOS};
+        use sapphire_render::{VfxDecal, VfxDecalBlend, VfxDecalShape};
+
+        let presets = ScreenLibrary::default_effects();
+        let mut screens =
+            [(); 2].map(|()| EffectStack::new(sapphire_time::ScaledClock::new().new_local_clock()));
+        let tiers = [VfxBudget::MOBILE_LOW, VfxBudget::DESKTOP_HIGH, VfxBudget::MOBILE_HIGH];
+        let mut tiers = tiers.into_iter().cycle();
+        let mut shows = [(); 2].map(|()| CueShow::new(VfxBudget::DESKTOP_HIGH, &presets).expect("resolves"));
+        let replay =
+            Replay::decode(include_bytes!("../../../tests/replays/arena-skirmish.sreplay")).expect("reads");
+        let mut player = Player::new(replay, &SCENARIOS).expect("recorded on these");
+        // Who winds up, by its move's serial, and whether the tier has changed since; and what became of those.
+        let mut winding: Vec<(ActorId, u32, bool)> = Vec::new();
+        let (mut struck, mut cut) = (0, 0);
+        let mut marks: Vec<VfxDecal> = Vec::new();
+        while player.step() {
+            let sim = player.simulation();
+            let [kept, alone] = std::array::from_fn(|index| {
+                let stage = CueStage::Actors {
+                    director: None,
+                    fighters: &[],
+                    player_blade: false,
+                    elements: Elements::default(),
+                };
+                shows[index].step(sim, &mut screens[index], &presets, Mat4::IDENTITY, stage);
+                let _ = shows[index].end_frame(1.0 / 60.0, 1.0 / 60.0, 1.0, &mut ());
+                let mut frame = VfxFrame::default();
+                shows[index].write(&mut frame, 1.0);
+                frame.decals.retain(|decal| {
+                    decal.blend == VfxDecalBlend::Light && matches!(decal.shape, VfxDecalShape::Sector { .. })
+                });
+                frame.decals
+            });
+            assert_eq!(kept, alone, "at {}", sim.tick());
+            marks = kept;
+            winding.retain(|&(actor, serial, changed)| {
+                let current = sim.actor(actor).and_then(|view| view.moves.current);
+                let current = current.filter(|current| current.serial == serial);
+                let strike = current.and_then(|current| {
+                    let starts =
+                        sim.move_library().get(current.at)?.hitboxes.iter().map(|hitbox| hitbox.span.start());
+                    Some(starts.min()? <= current.elapsed)
+                });
+                match strike {
+                    Some(false) => return true,
+                    Some(true) => struck += usize::from(changed),
+                    None => cut += usize::from(changed),
+                }
+                false
+            });
+            for cue in sim.cues().filter(|cue| cue.cue == Name::new("telegraph")) {
+                if let Some(current) = sim.actor(cue.actor).and_then(|view| view.moves.current) {
+                    winding.push((cue.actor, current.serial, false));
+                }
+            }
+            if marks.iter().any(|mark| (0.3..0.5).contains(&mark.fill)) && winding.iter().any(|wind| !wind.2)
+            {
+                shows[0].set_budget(tiers.next().expect("they go round"));
+                winding.iter_mut().for_each(|wind| wind.2 = true);
+            }
+        }
+        assert!(struck > 0 && cut > 0, "{struck} struck and {cut} cut short");
+        assert!(marks.is_empty(), "none is left of a fight that's over");
     }
 
     /// A new fight, in the frame's second step, say: the sounds the last one's first step asked for go

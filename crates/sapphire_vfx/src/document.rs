@@ -729,6 +729,12 @@ impl Effect {
             })
     }
 
+    /// Whether it's ground decals and nothing else (M5 L7), as a telegraph is: what it draws follows from its place,
+    /// its strike and its age, so it holds no particle or trail that a budget's change would take.
+    pub(crate) fn is_ground_decals_alone(&self) -> bool {
+        !self.decals.is_empty() && self.emitters.is_empty() && self.meshes.is_empty() && self.trail.is_none()
+    }
+
     /// The most of its particles that bend the picture at once (M6 N13): its bending emitters'
     /// [most alive](EmitterDesc::most_alive), summed, saturating. What it holds of the cap on particles' bends
     /// while it plays, so it never asks for more; a bend can't spawn along a move, nor be a sub-emitter, so a valid

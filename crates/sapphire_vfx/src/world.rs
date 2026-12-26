@@ -404,9 +404,11 @@ pub struct VfxWorld {
     marks: u64,
     slots: Vec<Slot>,
     /// The generation its slots started at: 0, or past every one a handle was given before the last
-    /// [`Self::set_budget`], so none of those names an effect started since (M6 N9).
+    /// [`Self::set_budget`], so none of those names an effect started since (M6 N9). A slot a budget's change kept
+    /// goes on from its own, the last its place was given.
     first_generation: u32,
-    /// Slots not in use, the next last.
+    /// Slots not in use, the next last. With those in use, as many as the budget's effects, which `slots` may be
+    /// longer than where a smaller budget kept an effect past its end.
     free_slots: Vec<u16>,
     /// Slots in use, in the order their effects started: what a cap keeps of equal priority, whichever slot an
     /// effect took ([`write_capped`]).
@@ -622,10 +624,13 @@ impl VfxWorld {
         self.budget
     }
 
-    /// Plays within `budget` from now on (a quality tier's change, M4 T3), resizing what it's sized by: every
-    /// effect playing ends, as with [`Self::clear`], and the seeded sequence and the world's clock go on. Old handles stay invalid, as
-    /// after [`Self::clear`]: the resized slots start past every generation a handle was given, whatever slots
-    /// there were (M6 N9, where a placed effect's stale handle named another's effect). Allocates, so a game
+    /// Plays within `budget` from now on (a quality tier's change, M4 T3), resizing what it's sized by: the
+    /// effects playing end, as with [`Self::clear`], but those of ground decals alone, and the seeded sequence and
+    /// the world's clock go on. An effect of ground decals alone, a telegraph's, holds nothing the budget sizes and
+    /// draws no random number, so it plays on under its own handle, the oldest first where the new budget has room
+    /// for fewer: a foe's warning outlives a tier's change in mid-attack. The handles of those that ended stay
+    /// invalid, as after [`Self::clear`]: the resized slots start past every generation a handle was given, whatever
+    /// slots there were (M6 N9, where a placed effect's stale handle named another's effect). Allocates, so a game
     /// calls it at a pause or a wipe, never in a step. Nothing changes for the budget it has.
     pub fn set_budget(&mut self, budget: VfxBudget) {
         let budget = budget.for_world();
@@ -633,11 +638,12 @@ impl VfxWorld {
             return;
         }
         let given = self.slots.iter().map(|slot| slot.generation).fold(self.first_generation, u32::max);
-        let first_generation = given.wrapping_add(1);
         let mut fresh = Self::new(self.library.clone(), budget, self.seed);
+        fresh.first_generation = given.wrapping_add(1);
         for slot in &mut fresh.slots {
-            slot.generation = first_generation;
+            slot.generation = fresh.first_generation;
         }
+        fresh.keep_ground_decals(self);
         let (spawned, marks, wind, wrap_center) = (self.spawned, self.marks, self.wind, self.wrap_center);
         let world_clock = self.world_clock;
         let (eye, party, party_len) = (self.eye, self.party, self.party_len);
@@ -652,11 +658,38 @@ impl VfxWorld {
             eye,
             party,
             party_len,
-            first_generation,
             sheets,
             emitter_sheets,
             ..fresh
         };
+    }
+
+    /// Takes over what `old`, a world of its library, plays of ground decals alone, for [`Self::set_budget`] on a
+    /// world that plays nothing yet. Each keeps its slot's place and generation, so its handle: past the budget's
+    /// slots there are more, and as many fewer to take, so no more play than its effects.
+    fn keep_ground_decals(&mut self, old: &Self) {
+        let cap = self.free_slots.len();
+        for &index in &old.by_age {
+            let slot = &old.slots[usize::from(index)];
+            let alone =
+                self.library.effect(EffectId(slot.effect)).is_some_and(Effect::is_ground_decals_alone);
+            if alone && self.by_age.len() < cap {
+                self.by_age.push(index);
+            }
+        }
+        let places = self.by_age.iter().map(|&index| usize::from(index) + 1).fold(cap, usize::max);
+        let unused = Slot { generation: self.first_generation, ..Slot::new() };
+        self.slots.resize(places, unused);
+        self.resolved.resize(places * MAX_EMITTERS, Resolved::NONE);
+        self.light_sums.resize(places * MAX_EMITTERS, LightSum::default());
+        for &index in &self.by_age {
+            self.slots[usize::from(index)] = old.slots[usize::from(index)].clone();
+        }
+        let Self { slots, free_slots, by_age, .. } = self;
+        free_slots.retain(|&index| !slots[usize::from(index)].live);
+        // Those next to be taken are last.
+        free_slots.drain(..free_slots.len() + by_age.len() - cap);
+        self.effects = self.by_age.len() as u32;
     }
 
     /// Shows `sheets`, each a painted sheet's ID and where its library's effects atlas holds it (M6 N4b, what the
@@ -736,8 +769,10 @@ impl VfxWorld {
     /// stay invalid, including when their slots are reused. Allocates nothing.
     pub fn start_over(&mut self) {
         self.clear();
+        // As many as the budget's effects, all free now.
+        let effects = self.free_slots.len() as u16;
         self.free_slots.clear();
-        self.free_slots.extend((0..self.slots.len() as u16).rev());
+        self.free_slots.extend((0..effects).rev());
         for slot in &mut self.slots {
             slot.begun = slot.generation;
         }

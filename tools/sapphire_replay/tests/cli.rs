@@ -540,3 +540,12 @@ fn pull_checks_only_the_document_even_with_partial_or_missing_journals() {
     assert!(matches!(damaged.runs[0].check, sapphire_playtest::Check::Unread { .. }));
     assert_eq!(damaged.runs[1].check, sapphire_playtest::Check::Same);
 }
+
+#[test]
+fn help_is_an_answer_not_an_error() {
+    for asked in [&["--help"][..], &["-h"], &["check", "--help"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sapphire_replay")).args(asked).output().unwrap();
+        assert!(output.status.success() && output.stderr.is_empty(), "{asked:?}: {output:?}");
+        assert!(output.stdout.starts_with(b"U"), "{asked:?}: {output:?}");
+    }
+}

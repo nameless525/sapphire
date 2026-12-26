@@ -56,3 +56,12 @@ fn a_bad_report_does_not_hide_a_later_frame_or_a_windows_panic() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn help_is_an_answer_not_an_error() {
+    for asked in [&["--help"][..], &["-h"], &["check", "--help"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sapphire_symbols")).args(asked).output().unwrap();
+        assert!(output.status.success() && output.stderr.is_empty(), "{asked:?}: {output:?}");
+        assert!(output.stdout.starts_with(b"Usage:"), "{asked:?}: {output:?}");
+    }
+}

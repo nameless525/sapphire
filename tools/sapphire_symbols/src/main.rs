@@ -75,6 +75,10 @@ impl Args {
 fn run(args: Vec<String>) -> anyhow::Result<()> {
     let Some((command, args)) = args.split_first() else { bail!("{USAGE}") };
     let stdout = std::io::stdout();
+    if [Some(command), args.first()].into_iter().flatten().any(|arg| arg == "--help" || arg == "-h") {
+        writeln!(stdout.lock(), "{USAGE}")?;
+        return Ok(());
+    }
     match command.as_str() {
         "check" | "dump" => {
             let args = Args::parse(args, &["--shipped", "--symbols"])?;

@@ -1,5 +1,6 @@
 //! The replay runner's command line: see the library's docs. `cargo xtask replay` runs it.
 
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -73,6 +74,10 @@ fn main() -> ExitCode {
 fn run() -> anyhow::Result<ExitCode> {
     let mut args = Args(std::env::args().skip(1).collect());
     anyhow::ensure!(!args.0.is_empty(), "no command given\n\n{USAGE}");
+    if args.0.iter().take(2).any(|arg| arg == "--help" || arg == "-h") {
+        writeln!(std::io::stdout().lock(), "{USAGE}")?;
+        return Ok(ExitCode::SUCCESS);
+    }
     // Gameplay's list can't name a script, which stands above it, or a zone code builds.
     let scenarios: &[Scenario] = &SCENARIOS;
     let command = args.0.remove(0);

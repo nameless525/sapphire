@@ -35,6 +35,10 @@ fn main() -> ExitCode {
 
 /// Runs the command: whether it merged cleanly.
 fn run(args: Vec<OsString>) -> Result<bool, String> {
+    if args.iter().take(2).any(|arg| arg == "--help" || arg == "-h") {
+        writeln!(std::io::stdout().lock(), "{USAGE}").map_err(|error| error.to_string())?;
+        return Ok(true);
+    }
     let mut args = args.into_iter();
     if args.next().as_deref() != Some(std::ffi::OsStr::new("merge")) {
         return Err(USAGE.to_owned());

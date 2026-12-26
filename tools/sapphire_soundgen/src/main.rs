@@ -3,6 +3,7 @@
 //! that's missing is written; one that differs is kept unless `--force` replaces it, since another
 //! machine's floating point can make the committed sounds a few bits apart. See the library's docs.
 
+use std::io::Write as _;
 use std::path::PathBuf;
 
 use anyhow::{Context, bail};
@@ -17,6 +18,7 @@ fn main() -> anyhow::Result<()> {
             "--specs" => specs = args.next().context(USAGE)?.into(),
             "--out" => out = args.next().context(USAGE)?.into(),
             "--force" => force = true,
+            "--help" | "-h" => return Ok(writeln!(std::io::stdout().lock(), "{USAGE}")?),
             _ => bail!("unknown argument {arg:?}\n{USAGE}"),
         }
     }

@@ -1349,6 +1349,8 @@ fn every_look_of_every_kind_declares_what_it_draws_through() {
 #[ignore = "needs a GPU"]
 fn every_look_of_the_heroine_stands_the_same_fight() {
     let Some(mut content) = stock_content() else { return };
+    // Her skeleton is named by the copy of her mesh every stage that stands her keeps.
+    content.keep_character_mesh();
     let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
     let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
     let mut renderer = Renderer::new(&gpu, FORMAT, RenderSettings::default()).expect("renderer");

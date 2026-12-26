@@ -7,6 +7,7 @@
 //! no sea (M6 W2b). Each case says what the water's sample cast: two rays a tick while the feet are under a surface
 //! (down for the floor, up for ground over the surface), none anywhere else.
 
+use sapphire_core::Name;
 use sapphire_gameplay::{
     ActorActions, ActorId, ActorSpawn, Buttons, DIVE_FLOOR_CLEARANCE, DIVE_SPEED, GroundMode, PartyTuning,
     SURFACING_SPEED, SceneryFloor, SimConfig, Simulation, Stick, TickActions, TraversalMode, ZoneCast,
@@ -749,6 +750,48 @@ fn jump_and_swing(water: bool, target: Option<Vec3>) -> SwungIn {
         return SwungIn { sim, tick, feet: at, target, target_health, struck };
     }
     panic!("she never got there");
+}
+
+/// Nor does an ultimate: run off the deck and jumped, with the ultimate pressed as she falls, she enters the water
+/// before its chop. Its cinematic ends with it, so she swims by the stick at once, and what it cost is hers again.
+#[test]
+fn an_ultimate_she_falls_into_the_pool_with_lets_go_of_its_cinematic() {
+    let (mut sim, actors) = swimmers(heroine_moves(&[]), Vec3::new(SIDE - 3.0, 0.0, 0.0), FRAC_PI_2, 1);
+    let actor = actors[0];
+    let shot = include_str!("../../../content/combat/player/ultimate.timeline.ron");
+    let shot = sapphire_timeline::TimelineDocument::from_ron(shot).unwrap().cook().unwrap().simulation;
+    sim.add_cinematic("ultimate", shot).unwrap();
+    assert!(sim.fill_energy(actor));
+    let full = sim.actor(actor).unwrap().fighter.max_energy();
+    let ultimate = |sim: &Simulation| {
+        sim.actor(actor).unwrap().moves.current.is_some_and(|mv| mv.name == Name::intern("ultimate"))
+    };
+    let east = Stick::new(127, 0);
+    let mut jumped = None;
+    for tick in 0..240_u32 {
+        let buttons = match jumped {
+            None if feet(&sim, actor).x > SIDE - 0.6 => {
+                jumped = Some(tick);
+                Buttons::JUMP
+            }
+            Some(at) if tick == at + 34 => Buttons::ULTIMATE,
+            _ => Buttons::NONE,
+        };
+        let playing = ultimate(&sim);
+        step(&mut sim, actor, buttons, east);
+        if mode(&sim, actor) == TraversalMode::Swimming {
+            assert!(playing && !ultimate(&sim), "the ultimate ended as she entered");
+            break;
+        }
+    }
+    assert_eq!(mode(&sim, actor), TraversalMode::Swimming);
+    let entered = feet(&sim, actor);
+    for _ in 0..30 {
+        step(&mut sim, actor, Buttons::NONE, east);
+    }
+    assert_eq!((sim.timeline(), sim.timeline_steps_held()), (None, 0));
+    assert!(feet(&sim, actor).x > entered.x + 0.5, "she swims on: {} from {entered}", feet(&sim, actor));
+    assert_eq!(sim.actor(actor).unwrap().fighter.energy(), full);
 }
 
 /// A party won't swap its swimmer out: the press waits, refused, while she swims.

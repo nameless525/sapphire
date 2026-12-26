@@ -10,7 +10,7 @@ use std::sync::Arc;
 use sapphire_anim::CombatInput;
 use sapphire_camera::{CameraDirector, CameraPose, ShotEye, TakeoverTerms};
 use sapphire_core::Name;
-use sapphire_gameplay::Simulation;
+use sapphire_gameplay::{Simulation, TimelineProgress};
 use sapphire_sequencer::{CharacterCue, Origin, Shot, StepClock, TimelinePlayer};
 use sapphire_timeline::{EyeRule, Timeline};
 
@@ -67,8 +67,8 @@ pub(crate) struct TimelineShow {
     dt: f32,
     /// Animation may sample before the packet is built. Only presentation consumes that sample.
     sampled: Option<f32>,
-    /// The steps the simulation's run has taken, while it has one.
-    steps_taken: Option<u32>,
+    /// The simulation's run, while it has one.
+    run: Option<TimelineProgress>,
     /// Whether a skip may let it go: not a move's cinematic (M3 Q3b), which is the move's own steps.
     skippable: bool,
 }
@@ -79,7 +79,7 @@ impl TimelineShow {
             player: TimelinePlayer::new(timeline, origin),
             dt: 0.0,
             sampled: None,
-            steps_taken: None,
+            run: None,
             skippable: true,
         }
     }
@@ -118,14 +118,19 @@ impl TimelineShow {
         self.sampled = None;
     }
 
-    /// Where the simulation's run has got to, after a step.
+    /// Where the simulation's run has got to, after a step. One that's gone with steps left was cut short with
+    /// its move, and this ends where it was, as by a skip: the cues it hadn't reached never fire.
     pub(crate) fn follow(&mut self, simulation: &Simulation) {
-        self.steps_taken = simulation.timeline().map(|run| run.tick);
+        let run = simulation.timeline();
+        if run.is_none() && self.run.is_some_and(|run| run.tick + 1 < run.ticks) {
+            self.player.skip();
+        }
+        self.run = run;
     }
 
     pub(crate) fn sample(&mut self, alpha: f32) {
         if self.sampled.is_none() {
-            let steps = self.steps_taken.map(|taken| StepClock { taken, alpha });
+            let steps = self.run.map(|run| StepClock { taken: run.tick, alpha });
             let dt = std::mem::take(&mut self.dt);
             self.player.advance(dt, steps);
             self.sampled = Some(dt);

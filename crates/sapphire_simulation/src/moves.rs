@@ -462,6 +462,9 @@ pub(crate) struct Running {
     pub(crate) toward: Option<Vec3>,
     /// A perfect dodge has fired in this playing, so it won't again.
     pub(crate) dodged: bool,
+    /// The energy it spent as it started, none if it was forced. Not in the checksum, which has the meter it
+    /// came out of.
+    pub(crate) paid: u32,
 }
 
 /// What an actor's moves are doing. Reset for each new actor, and in the checksum, every field.
@@ -953,7 +956,7 @@ fn settle(
     {
         let at = runner.cursor;
         end_running(&mut stage, runner, at, Stretch::cut);
-        start_move(&mut stage, runner, reference(index), at);
+        start_move(&mut stage, runner, reference(index), at, 0);
         if let Some(running) = runner.running.as_mut() {
             running.toward = toward;
         }
@@ -970,8 +973,8 @@ fn settle(
                 else {
                     return;
                 };
-                spend(fighter, current, fire.target);
-                take(&mut stage, runner, ring, fire, reference(fire.target));
+                let paid = spend(fighter, current, fire.target);
+                take(&mut stage, runner, ring, fire, reference(fire.target), paid);
             }
             Some(running) => {
                 let Some(mv) = library.get(running.at) else {
@@ -999,8 +1002,8 @@ fn settle(
                     window.scan(&cancel.allow, same_revision, current, ring, energy, &mut best);
                 }
                 if let Some(fire) = best {
-                    spend(fighter, current, fire.target);
-                    take(&mut stage, runner, ring, fire, reference(fire.target));
+                    let paid = spend(fighter, current, fire.target);
+                    take(&mut stage, runner, ring, fire, reference(fire.target), paid);
                     stage.stats.cancels_fired += 1;
                 } else if ends_at <= now {
                     end_running(&mut stage, runner, ends_at, Stretch::complete);
@@ -1156,23 +1159,30 @@ fn scan_counter(
     }
 }
 
-/// Spends what the move at `target` of `current` costs, as it starts (M3 Q3c).
-fn spend(fighter: &mut Fighter, current: &MoveSet, target: u32) {
-    if let Some(mv) = current.move_at(target) {
-        fighter.spend(mv.cost());
-    }
+/// Spends what the move at `target` of `current` costs, as it starts (M3 Q3c), and says how much that was.
+fn spend(fighter: &mut Fighter, current: &MoveSet, target: u32) -> u32 {
+    let cost = current.move_at(target).map_or(0, Move::cost);
+    fighter.spend(cost);
+    cost
 }
 
 /// Fires a cancel or a neutral start: its press is used up, whatever's running ends at that instant,
-/// and the new move begins there.
-fn take(stage: &mut Stage<'_>, runner: &mut MoveRunner, ring: &mut IntentRing, fire: Fire, target: MoveRef) {
+/// and the new move, `paid` for already, begins there.
+fn take(
+    stage: &mut Stage<'_>,
+    runner: &mut MoveRunner,
+    ring: &mut IntentRing,
+    fire: Fire,
+    target: MoveRef,
+    paid: u32,
+) {
     if let Some(slot) = fire.slot {
         ring.remove(slot);
     }
     stage.stats.counters_fired += u64::from(fire.counter);
     let at = SimTime::from_subticks(fire.at);
     end_running(stage, runner, at, Stretch::cut);
-    start_move(stage, runner, target, at);
+    start_move(stage, runner, target, at, paid);
 }
 
 /// Reads what's left of the running move up to its interruption or completion.
@@ -1196,7 +1206,7 @@ fn end_running(
 }
 
 /// Begins a move at `at` on the actor's clock, in the frame the root has reached by then.
-fn start_move(stage: &mut Stage<'_>, runner: &mut MoveRunner, target: MoveRef, at: SimTime) {
+fn start_move(stage: &mut Stage<'_>, runner: &mut MoveRunner, target: MoveRef, at: SimTime, paid: u32) {
     let name = stage.library.get(target).expect("starting a resolved move").name();
     assert!(stage.output.starts.push(name), "one forced start plus one per transition");
     runner.started = runner.started.wrapping_add(1);
@@ -1215,6 +1225,7 @@ fn start_move(stage: &mut Stage<'_>, runner: &mut MoveRunner, target: MoveRef, a
         warp_rise: 0.0,
         toward: None,
         dodged: false,
+        paid,
     });
     stage.stats.moves_started += 1;
 }

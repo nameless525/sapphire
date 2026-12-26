@@ -211,6 +211,11 @@ impl Fighter {
         self.energy.now = self.energy.now.saturating_sub(cost);
     }
 
+    /// Gives back what a move spent that was cut short before it came to anything.
+    pub(crate) fn give_back(&mut self, paid: u32) {
+        self.energy.gain(paid);
+    }
+
     /// Fills its meter to the top: how a fight that wants it ready from the start begins.
     pub(crate) fn fill_energy(&mut self) {
         self.energy.now = self.energy.max;

@@ -45,18 +45,25 @@
 //! Its beats fire from the next step's [`CombatSet::Timeline`](crate::CombatSet::Timeline), as a run
 //! started between steps does. A time scale beat slows the world clock and counter-scales its owner's,
 //! as a perfect dodge does, so the others are held while the move plays through at its own speed.
+//!
+//! A move cut short takes its run with it, whatever cut it: a reaction, a script, a cancel, deep water, a
+//! teleport, its owner leaving. [`end_with_its_move`] looks for that before each step, so the step after the cut
+//! has its input, its clocks and its camera back, and what the run hadn't fired by then never fires. A move cut
+//! before it could strike gives its owner back the energy it spent. A move that ends by itself leaves a longer
+//! cinematic to play out.
 
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
+use sapphire_moves::Move;
 use sapphire_serialize::AssetId;
-use sapphire_time::ScaleSource;
+use sapphire_time::{ScaleSource, SimTime};
 use sapphire_timeline::{Beat, BeatKind, TimelineError, TimelineSimulation};
 use xxhash_rust::xxh3::xxh3_64_with_seed;
 
 use crate::actors::{ActorId, ActorTable};
 use crate::checksum::StateHasher;
-use crate::moves::{MoveLibrary, MoveRunner};
-use crate::resolve::counter_scale;
+use crate::moves::{MoveLibrary, MoveRunner, Running};
+use crate::resolve::{Fighter, counter_scale};
 
 /// A loaded timeline's simulation half, by the order it was added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -203,8 +210,37 @@ struct Playing {
     ticks: u32,
     /// The next beat.
     next: u32,
-    /// Whose move started it, if a move did: its time scale counter-scales their clock.
-    owner: Option<ActorId>,
+    /// The move that started it, if one did.
+    cast: Option<Cast>,
+}
+
+/// The move a run plays above. Only its owner is in the checksum: the rest is what the owner's runner and clock,
+/// which are in it, said on the move's first tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Cast {
+    /// Whose it is: the run's time scale counter-scales their clock.
+    owner: ActorId,
+    /// Which playing of theirs it is.
+    serial: u32,
+    /// On the owner's clock, when it's over by itself, and when it first could strike.
+    ends_at: SimTime,
+    strikes_at: SimTime,
+    /// The energy they spent on it.
+    paid: u32,
+}
+
+impl Cast {
+    fn new(owner: ActorId, running: &Running, mv: &Move) -> Self {
+        let strikes = mv.hitboxes.iter().filter(|hitbox| hitbox.attack.is_some());
+        let first = strikes.map(|hitbox| hitbox.span.start()).min();
+        Self {
+            owner,
+            serial: running.serial,
+            ends_at: running.started_at + mv.duration(),
+            strikes_at: running.started_at + first.unwrap_or_else(|| mv.duration()),
+            paid: running.paid,
+        }
+    }
 }
 
 /// The timeline a simulation is playing, and what its timelines have done.
@@ -243,7 +279,7 @@ impl TimelineRun {
             id: playing.id,
             tick: playing.tick,
             ticks: playing.ticks,
-            owner: playing.owner,
+            owner: playing.cast.map(|cast| cast.owner),
         })
     }
 
@@ -274,7 +310,7 @@ impl TimelineRun {
     /// Who the playing timeline's move belongs to, if a move started it.
     #[must_use]
     pub fn owner(&self) -> Option<ActorId> {
-        self.playing.and_then(|playing| playing.owner)
+        self.playing?.cast.map(|cast| cast.owner)
     }
 
     /// What the current step told gameplay, for a system of a later [`CombatSet`](crate::CombatSet) to read,
@@ -289,18 +325,26 @@ impl TimelineRun {
         })
     }
 
-    /// Starts `id`, for `owner`'s move if a move started it.
+    /// Starts `id`, for nobody's move.
     pub(crate) fn start(
         &mut self,
         library: &TimelineLibrary,
         id: TimelineId,
-        owner: Option<ActorId>,
+    ) -> Result<(), TimelinePlayError> {
+        self.start_for(library, id, None)
+    }
+
+    fn start_for(
+        &mut self,
+        library: &TimelineLibrary,
+        id: TimelineId,
+        cast: Option<Cast>,
     ) -> Result<(), TimelinePlayError> {
         if let Some(playing) = self.playing {
             return Err(TimelinePlayError::Busy(playing.id));
         }
         let timeline = library.get(id).ok_or(TimelinePlayError::Unknown(id))?;
-        self.playing = Some(Playing { id, tick: 0, ticks: timeline.ticks, next: 0, owner });
+        self.playing = Some(Playing { id, tick: 0, ticks: timeline.ticks, next: 0, cast });
         self.played += 1;
         Ok(())
     }
@@ -323,9 +367,9 @@ impl TimelineRun {
                 hasher.u32(playing.ticks);
                 hasher.u32(playing.next);
                 // Only a move's run has one, so a run between steps hashes as it did.
-                if let Some(owner) = playing.owner {
+                if let Some(cast) = playing.cast {
                     hasher.u8(2);
-                    hasher.u32(owner.raw());
+                    hasher.u32(cast.owner.raw());
                 }
             }
             None => hasher.u8(0),
@@ -351,15 +395,44 @@ pub(crate) fn start_cinematics(
     for (id, entity) in table.iter() {
         let Ok(runner) = runners.get(entity) else { continue };
         let Some(running) = runner.running.filter(|running| running.fresh) else { continue };
-        let Some(name) = moves.get(running.at).and_then(sapphire_moves::Move::cinematic) else { continue };
+        let Some(mv) = moves.get(running.at) else { continue };
+        let Some(name) = mv.cinematic() else { continue };
+        let cast = Some(Cast::new(id, &running, mv));
         let started = library
             .find(name)
             .ok_or(())
-            .and_then(|timeline| run.start(&library, timeline, Some(id)).map_err(|_| ()));
+            .and_then(|timeline| run.start_for(&library, timeline, cast).map_err(|_| ()));
         if started.is_err() {
             run.cinematics_refused += 1;
         }
     }
+}
+
+/// Ends a move's cinematic whose move was cut short, between steps: see the [module docs](self#a-moves-cinematic).
+/// Allocates nothing. Recordings on the legacy timing played on regardless.
+pub(crate) fn end_with_its_move(world: &mut World) {
+    let Some(cast) = world.resource::<TimelineRun>().playing.and_then(|playing| playing.cast) else { return };
+    if world.contains_resource::<crate::simulation::LegacyTiming>() {
+        return;
+    }
+    // An owner that's gone has no clock to put back.
+    if let Some(entity) = world.resource::<ActorTable>().entity(cast.owner) {
+        let now = world.get::<EntityClock>(entity).expect("every pooled entity has a clock").0.now();
+        let runner = world.get::<MoveRunner>(entity).expect("every pooled entity has a runner");
+        if now >= cast.ends_at || runner.running.is_some_and(|running| running.serial == cast.serial) {
+            return;
+        }
+        if let Some(mut clock) = world.get_mut::<EntityClock>(entity) {
+            clock.0.remove_source(ScaleSource::Cinematic);
+        }
+        if now < cast.strikes_at
+            && let Some(mut fighter) = world.get_mut::<Fighter>(entity)
+        {
+            fighter.give_back(cast.paid);
+        }
+    }
+    world.resource_mut::<WorldClock>().0.remove_source(ScaleSource::Cinematic);
+    world.resource_mut::<TimelineRun>().playing = None;
 }
 
 // Timeline ramps include intermediate scales even when their authored endpoints divide
@@ -387,7 +460,7 @@ pub(crate) fn advance_timeline(
     let Some(mut playing) = run.playing else { return };
     // A move's owner plays through its own cinematic's time scale, as a perfect dodge's dodger does.
     let mut owner_clock =
-        playing.owner.and_then(|owner| table.entity(owner)).and_then(|entity| clocks.get_mut(entity).ok());
+        playing.cast.and_then(|cast| table.entity(cast.owner)).and_then(|entity| clocks.get_mut(entity).ok());
     let beats = library.beats(playing.id);
     let from = playing.next;
     while let Some(beat) = beats.get(playing.next as usize).filter(|beat| beat.tick == playing.tick) {

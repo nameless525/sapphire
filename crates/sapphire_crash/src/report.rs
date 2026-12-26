@@ -8,7 +8,7 @@
 //! | `<run>.dmp`, then `<run>.<n>.dmp` | the desktop crash monitor, `n` counting its dumps within the run |
 //! | `<run>.panic-<n>.txt` | the panic hook, `n` counting panics within the run |
 //! | `<run>.native.txt` | Android's in-process signal handler |
-//! | `<run>.tombstone.pb` | Android 12 and later, at the next launch: the activity copies the tombstone `debuggerd` wrote for a native crash from `ApplicationExitInfo`; its `<run>` is the crash's time and the process's ID |
+//! | `<run>.tombstone.pb` | Android 12 and later, at the next launch: the activity copies the tombstone `debuggerd` wrote for a native crash from `ApplicationExitInfo`; it uses the matching signal or panic run ID when known, otherwise the exit time and process ID |
 //!
 //! A run can leave several minidumps: the panic hook asks the monitor for one per panic (up to a
 //! cap), and the app may recover from a panic and crash natively later.
@@ -885,6 +885,30 @@ mod tests {
         kept.push(abandoned);
 
         prune_old_runs(dir.path(), &current_run);
+        assert_eq!(names_in(dir.path()), sorted(kept));
+    }
+
+    #[test]
+    fn paired_android_reports_count_once_per_launch_even_when_the_pid_is_reused() {
+        let dir = ScratchDir::new("prune-android");
+        let earlier = format!("{}.tombstone.pb", new_run_id(WRITER_START_MS - 1, 10));
+        fs::write(dir.path().join(earlier), b"x").unwrap();
+        let runs = old_runs(KEPT_RUNS + 1);
+        let mut kept = Vec::new();
+        for (index, run) in runs.iter().enumerate() {
+            // The activity names the imported tombstone after the matching native or panic report.
+            let mut names = vec![format!("{run}.tombstone.pb"), panic_file_name(run, 0)];
+            if index != 2 {
+                names.push(native_file_name(run));
+            }
+            for name in &names {
+                fs::write(dir.path().join(name), b"x").unwrap();
+            }
+            if index > 0 {
+                kept.extend(names);
+            }
+        }
+        prune_old_runs(dir.path(), &new_run_id(CURRENT_START_MS, 10));
         assert_eq!(names_in(dir.path()), sorted(kept));
     }
 

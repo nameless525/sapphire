@@ -50,6 +50,8 @@ mod desktop {
                 Some("panics-then-crash") => panics_then_crash(&dir),
                 Some("panic-cap") => panic_cap(&dir),
                 Some("prune") => prune(&dir),
+                #[cfg(target_os = "macos")]
+                Some("long-temp") => drop(install(&dir)),
                 #[cfg(unix)]
                 Some("monitor-gone") => monitor_gone(&dir),
                 #[cfg(target_os = "linux")]
@@ -68,6 +70,14 @@ mod desktop {
                 "monitor: skipping the native-crash scenario (it leaves an OS crash report behind); \
                  set {NATIVE_CRASH_ENV}=1 to run it, as CI does"
             );
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let dir = ScratchDir::new("long-temp");
+            let run = run_child("long-temp", dir.path());
+            assert!(run.status.success(), "{}", run.describe());
+            assert_eq!(run.steps["capture"], "Minidump", "{}", run.describe());
+            assert!(!Path::new(&format!("/tmp/sapphire-crash-{}", run.steps["run"])).exists());
         }
         panic_dumps_stop_at_the_cap();
         install_prunes_old_runs();
@@ -246,7 +256,14 @@ mod desktop {
     }
 
     fn spawn_child(scenario: &str, dir: &Path) -> Child {
-        Command::new(std::env::current_exe().expect("current exe"))
+        let mut command = Command::new(std::env::current_exe().expect("current exe"));
+        #[cfg(target_os = "macos")]
+        if scenario == "long-temp" {
+            let temp = dir.join("é".repeat(60));
+            fs::create_dir(&temp).unwrap();
+            command.env("TMPDIR", temp);
+        }
+        command
             .env(SCENARIO_ENV, scenario)
             .env(DIR_ENV, dir)
             .stdout(Stdio::piped())

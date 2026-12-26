@@ -50,6 +50,10 @@ public final class $(CLASS) extends SDLActivity {
      */
     private static final String TOMBSTONES_LAST = "tombstones.last";
 
+    // This class loads before SDL starts crash capture. Activity recreation in the same process
+    // must leave the lower bound alone. Android records the summary with this process's exit.
+    private static final String LAUNCH = "Sapphire " + System.currentTimeMillis();
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         // Before SDL starts the app, so crash capture finds the last run's tombstone in place.
@@ -62,8 +66,8 @@ public final class $(CLASS) extends SDLActivity {
     /**
      * Copies the tombstones {@code debuggerd} wrote for this app's native crashes since the last
      * launch, which Android 12 and later keep in the app's exit history, to
-     * {@code <run>.tombstone.pb} in the crash directory, named by the crash's time and process ID
-     * like the crate's other reports. {@code cargo xtask symbolicate} reads them. Failure only
+     * {@code <run>.tombstone.pb} beside the matching crash reports when possible. The import
+     * watermark always uses exit time. {@code cargo xtask symbolicate} reads them. Failure only
      * logs: the app runs without them.
      */
     @TargetApi(Build.VERSION_CODES.S)
@@ -80,13 +84,19 @@ public final class $(CLASS) extends SDLActivity {
             Log.w(TAG, "unreadable " + TOMBSTONES_LAST + "; keeping every tombstone the system has", e);
         }
         ActivityManager manager = getSystemService(ActivityManager.class);
+        try {
+            manager.setProcessStateSummary(LAUNCH.getBytes(StandardCharsets.UTF_8));
+        } catch (RuntimeException e) {
+            Log.w(TAG, "couldn't attach launch time to this process", e);
+        }
         List<ApplicationExitInfo> exits = manager.getHistoricalProcessExitReasons(getPackageName(), 0, 0);
         long newest = last;
         for (ApplicationExitInfo exit : exits) {
             if (exit.getReason() != ApplicationExitInfo.REASON_CRASH_NATIVE || exit.getTimestamp() <= last) {
                 continue;
             }
-            String run = String.format(Locale.ROOT, "%013d-%d", exit.getTimestamp(), exit.getPid());
+            String run = tombstoneRun(
+                    dir.list(), exit.getProcessStateSummary(), exit.getTimestamp(), exit.getPid());
             File out = new File(dir, run + ".tombstone.pb");
             File partial = new File(dir, out.getName() + ".partial");
             try (InputStream in = exit.getTraceInputStream()) {
@@ -119,6 +129,37 @@ public final class $(CLASS) extends SDLActivity {
                 Log.w(TAG, "can't write " + TOMBSTONES_LAST, e);
             }
         }
+    }
+
+    /**
+     * A PID can belong to several launches. Use a native or panic report only if this exit's
+     * summary bounds a single matching run. Older exits without a summary keep their own ID.
+     */
+    private static String tombstoneRun(String[] names, byte[] summary, long end, int pid) {
+        String fallback = String.format(Locale.ROOT, "%013d-%d", end, pid);
+        if (summary == null || names == null) {
+            return fallback;
+        }
+        String launch = new String(summary, StandardCharsets.UTF_8);
+        if (!launch.matches("Sapphire [0-9]{13,18}")) {
+            return fallback;
+        }
+        long start = Long.parseLong(launch.substring("Sapphire ".length()));
+        String match = null;
+        for (String name : names) {
+            if (!name.matches("[0-9]{13,18}-" + pid + "[.](native|panic-[0-9]+)[.]txt")) {
+                continue;
+            }
+            long time = Long.parseLong(name.substring(0, name.indexOf('-')));
+            if (time >= start && time <= end) {
+                String run = name.substring(0, name.indexOf('.'));
+                if (match != null && !run.equals(match)) {
+                    return fallback;
+                }
+                match = run;
+            }
+        }
+        return match == null ? fallback : match;
     }
 
     /**

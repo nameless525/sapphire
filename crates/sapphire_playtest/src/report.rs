@@ -66,6 +66,9 @@ pub struct Report {
     pub session: String,
     pub build: Build,
     pub device: Device,
+    /// Crash capture available at launch, if recorded.
+    #[serde(default)]
+    pub crash_capture: Option<String>,
     /// The architecture the runs were played on here. Where it isn't the device's, no run is held to the
     /// device's checksums, since those are that architecture's.
     pub counted_on: String,
@@ -83,12 +86,13 @@ pub struct Report {
 
 impl Versioned for Report {
     /// 1: M4 F2. 2: M4 F3, the hits the player's side landed and the damage it dealt (`Counts`).
-    const VERSION: u32 = 2;
+    /// 3: crash capture, peak thermal usage and an explanation for marks without a capture command.
+    const VERSION: u32 = 3;
 
-    /// Version 1 is version 2 counting no hits landed: it didn't count them.
+    /// Older reports have no peak forecast or mark diagnosis. Version 1 also counted no hits landed.
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
         match version {
-            1 => data.decode().map_err(VersionError::Decode),
+            1 | 2 => data.decode().map_err(VersionError::Decode),
             found => Err(VersionError::TooOld { found, oldest: 1 }),
         }
     }
@@ -221,8 +225,11 @@ pub struct Frames {
     pub budget_ms: f32,
     /// The hottest of the OS's thermal states, as `ThermalState` names them.
     pub hottest: String,
-    /// The least thermal headroom read, where the OS gives one.
+    /// Minimum raw Android reading, retained for older report readers.
     pub least_headroom: Option<f32>,
+    /// Highest fraction of thermal capacity forecast in use. Android defines 1.0 as severe.
+    #[serde(default)]
+    pub peak_forecast_usage: Option<f32>,
     /// Whether Low Power Mode was ever on.
     pub low_power: bool,
 }
@@ -234,6 +241,7 @@ impl Frames {
         let (mut seconds, mut frames, mut total_ms, mut worst_ms, mut late) = (0, 0_u64, 0.0_f64, 0.0_f32, 0);
         let (mut budget_ms, mut hottest, mut least_headroom, mut low_power) =
             (0.0, ThermalState::Unknown, None::<f32>, false);
+        let mut peak_forecast_usage = None::<f32>;
         for row in rows {
             seconds += 1;
             frames += u64::from(row.frames);
@@ -243,6 +251,7 @@ impl Frames {
             budget_ms = row.budget_ms;
             hottest = hottest.max(row.heat.state);
             if let Some(headroom) = row.heat.headroom {
+                peak_forecast_usage = Some(peak_forecast_usage.map_or(headroom, |peak| peak.max(headroom)));
                 least_headroom = Some(least_headroom.map_or(headroom, |least| least.min(headroom)));
             }
             low_power |= row.heat.low_power == Some(true);
@@ -257,6 +266,7 @@ impl Frames {
             budget_ms,
             hottest: format!("{hottest:?}"),
             least_headroom,
+            peak_forecast_usage,
             low_power,
         })
     }
@@ -279,6 +289,9 @@ pub struct MarkReport {
     pub file: Option<String>,
     /// What draws the run's frame at that tick, on the playtest build, here: the game plays the file to it.
     pub command: Option<String>,
+    /// Why the current report cannot offer a capture command.
+    #[serde(default)]
+    pub unavailable: Option<String>,
 }
 
 impl Report {
@@ -309,7 +322,10 @@ impl Report {
                     .and_then(|run| run.parts.iter().find(|part| (part.from..=part.to).contains(&mark.tick)));
                 let encounter = part.and_then(|part| part.encounter.as_ref()).map(Met::name);
                 let file = run.map(|run| run.file.clone());
-                let command = file.as_ref().map(|file| view_command(dir, file, mark.tick, number));
+                let (command, unavailable) = match view_command(dir, run, mark.tick, number) {
+                    Ok(command) => (Some(command), None),
+                    Err(why) => (None, Some(why)),
+                };
                 MarkReport {
                     number,
                     run: mark.run,
@@ -319,6 +335,7 @@ impl Report {
                     encounter,
                     file,
                     command,
+                    unavailable,
                 }
             })
             .collect();
@@ -326,6 +343,7 @@ impl Report {
             session: dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
             build: document.build,
             device: document.device,
+            crash_capture: document.crash_capture,
             counted_on: ARCHITECTURE.to_owned(),
             seconds: document.seconds,
             ended: document.ended,
@@ -366,6 +384,8 @@ impl Report {
             device.cores,
             device.ram_mib,
         );
+        let capture = self.crash_capture.as_deref().unwrap_or("unknown");
+        let _ = writeln!(out, "Crash capture at launch: {capture}");
         let ended = match self.ended {
             Some(Ending::Quit { .. }) => "quit",
             Some(Ending::Full { .. }) => "full at four hours",
@@ -407,7 +427,10 @@ impl Report {
                 Some(command) => {
                     let _ = writeln!(out, "     {command}");
                 }
-                None => out.push_str("     the session kept no such run\n"),
+                None => {
+                    let why = mark.unavailable.as_deref().unwrap_or("the session kept no such run");
+                    let _ = writeln!(out, "     {why}");
+                }
             }
         }
         out
@@ -489,8 +512,10 @@ impl Frames {
             "{} s, mean {:.2} ms, worst {:.2} ms, {} of {} late at {:.2} ms; heat {}",
             self.seconds, self.mean_ms, self.worst_ms, self.late, self.frames, self.budget_ms, self.hottest,
         );
-        if let Some(headroom) = self.least_headroom {
-            let _ = write!(line, ", least headroom {headroom:.2}");
+        if let Some(usage) = self.peak_forecast_usage {
+            let _ = write!(line, ", peak forecast usage {usage:.2} (1.0 is severe)");
+        } else if let Some(minimum) = self.least_headroom {
+            let _ = write!(line, ", minimum forecast usage {minimum:.2} (peak unknown)");
         }
         if self.low_power {
             line.push_str(", Low Power Mode on");
@@ -509,12 +534,20 @@ impl Met {
     }
 }
 
-/// What draws run `file`'s frame at `tick`: the playtest build's capture, playing the file to that tick.
-fn view_command(dir: &Path, file: &str, tick: u64, number: u32) -> String {
-    format!(
-        "cargo xtask playtest --platform desktop -- --replay {} --at-tick {tick} --capture mark-{number}.png",
-        dir.join(file).display()
-    )
+/// The POSIX shell command for a settled run's capture, or why it cannot be drawn.
+fn view_command(dir: &Path, run: Option<&RunReport>, tick: u64, number: u32) -> Result<String, String> {
+    let run = run.ok_or("the session kept no such run")?;
+    if let Check::Unread { reason } = &run.check {
+        return Err(format!("cannot view this run: {reason}"));
+    }
+    if tick == 0 || tick > u64::from(run.ticks) || run.parts.last().is_none_or(|part| tick > part.to) {
+        return Err("the mark is outside the replay's ticks".to_owned());
+    }
+    let path = dir.join(&run.file);
+    let path = path.to_str().ok_or("the replay path isn't UTF-8")?.replace('\'', "'\\''");
+    Ok(format!(
+        "cargo xtask playtest --platform desktop -- --replay '{path}' --at-tick {tick} --capture mark-{number}.png"
+    ))
 }
 
 fn seconds(ticks: u64) -> f64 {

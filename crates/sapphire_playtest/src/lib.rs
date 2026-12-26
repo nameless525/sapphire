@@ -11,16 +11,18 @@
 //! came since the last: a run's new ticks and `frames.csv`'s new rows are added to files that only grow, and
 //! `session.ron` is replaced whole, last, once everything it names is on the disk. So a process killed at any
 //! moment, mid-keep too, leaves a session whose files agree as of the last keep or the one before it, and
-//! loses at most the seconds since (M4 F3).
+//! loses the seconds since the last completed write (M4 F3). A slow or failing disk can extend that
+//! interval. Each frame checks for completion and sends the next waiting keep as soon as possible.
 //!
 //! # The format
 //!
 //! Under the game's directory for the player's files (`user://`, or `--save-dir`), `sessions/` holds one
-//! directory per session, named by the device's calendar as it began, in UTC (`2026-11-10-210433`), or
-//! `session-<n>` where the device has no calendar. A session runs from the app's start to its quit, its kill
+//! directory per session, named by the device's calendar in UTC (`2026-11-10-210433`), with an increasing
+//! `-s<n>` suffix after the first launch, or `session-<n>` where the device has no calendar. The number
+//! determines retention even across clock changes. A session runs from the app's start to its quit, its kill
 //! or [`MAX_SECONDS`] of play. The oldest go once more than [`MAX_SESSIONS`] are there.
 //!
-//! - `session.ron`: a [`SessionDocument`] (version 2), rewritten whole at each keep. The build and the device,
+//! - `session.ron`: a [`SessionDocument`] (version 3), rewritten whole at each keep. The build, device, crash capture,
 //!   when it began, the seconds played as of this keep, how it ended (nothing for one still going or killed),
 //!   each run with its ticks, each mark, each settings file, each trip to the background, and how many rows
 //!   `frames.csv` holds. Every `at` is seconds on the session's own clock: the frames' times summed, which
@@ -98,7 +100,7 @@ pub const FRAMES_FILE: &str = "frames.csv";
 /// The directory, in a session's, that holds a directory per run.
 pub const RUNS_DIR: &str = "runs";
 
-/// How often a session is written while nothing happens: a killed process loses at most this much.
+/// How often a session requests a write while nothing happens. Storage can take longer to commit it.
 pub const KEEP_EVERY: Duration = Duration::from_secs(10);
 
 /// The longest session kept: four hours of play, as long as a replay may be.

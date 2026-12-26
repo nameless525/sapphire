@@ -60,9 +60,7 @@ impl Session {
     /// the oldest past [`MAX_SESSIONS`]. Nothing's written until the first [`Self::keep`].
     pub fn begin(sessions: &Path, about: About, disk: Arc<dyn Disk>) -> io::Result<Self> {
         fs::create_dir_all(sessions)?;
-        prune(sessions, MAX_SESSIONS - 1)?;
-        let dir = free_dir(sessions, about.began);
-        fs::create_dir(&dir)?;
+        let dir = allocate(sessions, about.began)?;
         tracing::info!(target: LOG_TARGET, dir = %dir.display(), "a playtest session begins");
         let About { build, device, began } = about;
         Ok(Self {
@@ -70,6 +68,7 @@ impl Session {
             document: SessionDocument {
                 build,
                 device,
+                crash_capture: None,
                 began,
                 seconds: 0.0,
                 ended: None,
@@ -106,6 +105,13 @@ impl Session {
         &self.document
     }
 
+    /// Records the crash capture available at launch, once, before the first keep.
+    pub fn crash_capture_at_launch(&mut self, capture: &str) {
+        if self.pieces.is_empty() && self.document.crash_capture.is_none() {
+            self.document.crash_capture = Some(capture.to_owned());
+        }
+    }
+
     /// The standing run's number.
     #[must_use]
     pub fn run(&self) -> u32 {
@@ -134,6 +140,11 @@ impl Session {
         heat: ThermalReading,
         tick: u64,
     ) {
+        // An event can queue settings before the matching document. Its keep will poll instead.
+        // Keep draining a full session too, without changing the snapshot it took at the limit.
+        if !self.asked {
+            self.writer.advance();
+        }
         if self.document.ended.is_some() {
             return;
         }
@@ -159,13 +170,16 @@ impl Session {
     /// The standing run ended with `replay` and `trail`: it's kept as it ended, at once, and the next run has the
     /// next number. A run with no ticks, the title's, is kept nowhere and leaves the number to the next.
     pub fn run_ended(&mut self, replay: Replay, trail: Trail) {
-        if replay.ticks() == 0 {
+        if self.document.ended.is_some() || replay.ticks() == 0 {
             return;
         }
         // A keep, with the document that names the run's last ticks: a run's record waiting to be written may be
         // overtaken only by one whose document overtakes the one waiting with it, or the document on the disk
         // could name ticks no record ends at. So nothing is sent between the record and the document (M4 F4).
-        self.keep_run(replay, &trail, true);
+        if !self.check_ticks(&replay, &trail) {
+            return;
+        }
+        self.keep_run(replay, trail, true);
         self.run += 1;
         self.tick = 0;
         self.run_began = None;
@@ -237,8 +251,15 @@ impl Session {
     /// batch sent between [`Self::run_ended`]'s record and its document carried the record with the document
     /// before, naming ticks that record had overtaken.
     pub fn keep(&mut self, standing: Option<(Replay, Trail)>) {
+        // Reaching the limit requests exactly one last snapshot. Later flushes may only drain it.
+        if self.document.ended.is_some() && !self.asked {
+            return;
+        }
         if let Some((replay, trail)) = standing {
-            self.keep_run(replay, &trail, false);
+            if !self.check_ticks(&replay, &trail) {
+                return;
+            }
+            self.keep_run(replay, trail, false);
         }
         self.document.seconds = self.at();
         if !self.open_rows.is_empty() {
@@ -263,6 +284,7 @@ impl Session {
     pub fn end(mut self, standing: Option<(Replay, Trail)>) -> WriterStats {
         if self.document.ended.is_none() {
             self.document.ended = Some(Ending::Quit { at: self.at() });
+            self.asked = true;
         }
         self.flush(standing);
         let stats = self.writer.stats();
@@ -283,9 +305,19 @@ impl Session {
         self.clock.as_millis() as f64 / 1e3
     }
 
+    /// A run record must have exactly one checksum per tick. Refuse a bad pair before the
+    /// session names it, and leave the previous keep intact for a later corrected submission.
+    fn check_ticks(&mut self, replay: &Replay, trail: &Trail) -> bool {
+        if replay.ticks() != trail.ticks() {
+            self.writer.rejected_run(replay.ticks(), trail.ticks());
+            return false;
+        }
+        true
+    }
+
     /// Keeps the standing run's file and checksums in its journal as far as `replay` and `trail` go, if they've
     /// moved since the last keep, and says so in the document.
-    fn keep_run(&mut self, replay: Replay, trail: &Trail, ended: bool) {
+    fn keep_run(&mut self, replay: Replay, trail: Trail, ended: bool) {
         let ticks = replay.ticks();
         if ticks == 0 {
             return;
@@ -324,7 +356,7 @@ impl Session {
         kept.ended = ended;
         kept.checksum = format!("{:016x}", trail.end());
         let journal = self.dir.join(kept.journal.as_deref().expect("this session's runs each have one"));
-        self.writer.write(journal, Content::Run(Box::new(RunKept { replay, trail: trail.clone(), ended })));
+        self.writer.write(journal, Content::Run(Box::new(RunKept { replay, trail, ended })));
     }
 }
 
@@ -358,36 +390,85 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
-/// A directory for a new session under `sessions` that nothing has yet: named by the calendar where there is
-/// one, numbered after that if a session began the same second, else `session-<n>`.
-fn free_dir(sessions: &Path, began: Option<u64>) -> PathBuf {
-    let base = match began {
-        Some(seconds) => session_name(seconds),
-        None => "session".to_owned(),
-    };
-    let first = began.map(|_| sessions.join(&base)).filter(|dir| !dir.exists());
-    first.unwrap_or_else(|| {
-        (1_u32..)
-            .map(|number| sessions.join(format!("{base}-{number}")))
-            .find(|dir| !dir.exists())
-            .expect("fewer than 2³² sessions")
-    })
+/// The increasing number in a session's name. Old calendar names have none, so order those
+/// by calendar first, then by their optional numeric suffix. Ignore non-session directories.
+fn order(name: &str) -> Option<(u64, &str, u64)> {
+    if let Some(number) = name.strip_prefix("session-") {
+        return Some((number.parse().ok()?, "", 0));
+    }
+    let mut parts = name.split('-');
+    for width in [4, 2, 2, 6] {
+        let field = parts.next()?;
+        let fits = field.len() == width || (width == 4 && field.len() > 4);
+        if !fits || !field.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+    }
+    let Some(suffix) = parts.next() else { return Some((0, name, 0)) };
+    if parts.next().is_some() {
+        return None;
+    }
+    if let Some(number) = suffix.strip_prefix('s') {
+        return Some((number.parse().ok()?, "", 0));
+    }
+    Some((0, name.rsplit_once('-')?.0, suffix.parse().ok()?))
 }
 
-/// Removes the oldest sessions under `sessions` until at most `keep` are left. Names sort in time.
-fn prune(sessions: &Path, keep: usize) -> io::Result<()> {
+/// The files copied off a device keep the directory's name. Never reuse a gap after rollover,
+/// even when the clock stops or goes backwards. The newest directory carries the high water mark.
+fn allocate(sessions: &Path, began: Option<u64>) -> io::Result<PathBuf> {
+    let mut last = 0;
+    for entry in fs::read_dir(sessions)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir()
+            && let Some((seq, _, _)) = entry.file_name().to_str().and_then(order)
+        {
+            last = last.max(seq.max(1));
+        }
+    }
+    let base = began.map(session_name);
+    let dir = loop {
+        last = last.checked_add(1).ok_or_else(|| io::Error::other("no playtest session numbers left"))?;
+        let name = match &base {
+            Some(stamp) if last == 1 => stamp.clone(),
+            Some(stamp) => format!("{stamp}-s{last}"),
+            None => format!("session-{last}"),
+        };
+        let dir = sessions.join(name);
+        match fs::create_dir(&dir) {
+            Ok(()) => break dir,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    // Count again after claiming the directory: another launch may have claimed one too.
+    if let Err(error) = prune(sessions) {
+        let _ = fs::remove_dir(&dir);
+        return Err(error);
+    }
+    Ok(dir)
+}
+
+fn prune(sessions: &Path) -> io::Result<()> {
     let mut kept = Vec::new();
     for entry in fs::read_dir(sessions)? {
         let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            kept.push(entry.path());
+        let name = entry.file_name();
+        if entry.file_type()?.is_dir()
+            && let Some((seq, stamp, suffix)) = name.to_str().and_then(order)
+        {
+            kept.push((seq, stamp.to_owned(), suffix, entry.path()));
         }
     }
     kept.sort_unstable();
-    let surplus = kept.len().saturating_sub(keep);
-    for old in &kept[..surplus] {
+    let surplus = kept.len().saturating_sub(MAX_SESSIONS);
+    for (_, _, _, old) in &kept[..surplus] {
         tracing::info!(target: LOG_TARGET, dir = %old.display(), "the oldest session goes, to keep {MAX_SESSIONS}");
-        fs::remove_dir_all(old)?;
+        if let Err(error) = fs::remove_dir_all(old)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(error);
+        }
     }
     Ok(())
 }
@@ -408,6 +489,45 @@ mod tests {
         assert_eq!(session_name(0), "1970-01-01-000000");
         assert_eq!(session_name(1_794_344_673), "2026-11-10-210433");
         assert_eq!(session_name(951_868_799), "2000-02-29-235959");
+    }
+
+    #[test]
+    fn rollover_keeps_the_latest_launches_even_with_an_unreliable_clock() {
+        let sessions = scratch("rollover");
+        for clock in [None, Some(0), Some(100)] {
+            let mut made = Vec::new();
+            for i in 0..40 {
+                let began = clock.map(|start: u64| start.saturating_sub(i));
+                let session = Session::begin(&sessions, About { began, ..about() }, Held::new(None)).unwrap();
+                assert!(!made.contains(&session.dir().to_owned()), "an archive name was reused");
+                made.push(session.dir().to_owned());
+            }
+            assert!(made[..40 - MAX_SESSIONS].iter().all(|path| !path.exists()));
+            assert!(made[40 - MAX_SESSIONS..].iter().all(|path| path.exists()));
+            fs::remove_dir_all(&sessions).unwrap();
+        }
+    }
+
+    #[test]
+    fn simultaneous_launches_claim_different_directories() {
+        let sessions = scratch("simultaneous");
+        fs::create_dir_all(&sessions).unwrap();
+        // A file winning the first candidate after selection must also be left intact.
+        fs::write(sessions.join("session-1"), b"reserved").unwrap();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let begin = || {
+                start.wait();
+                Session::begin(&sessions, about(), Held::new(None)).unwrap().dir().to_owned()
+            };
+            let other = scope.spawn(begin);
+            let first = begin();
+            let second = other.join().unwrap();
+            assert_ne!(first, second);
+            assert!(first.is_dir() && second.is_dir());
+        });
+        assert_eq!(fs::read(sessions.join("session-1")).unwrap(), b"reserved");
+        fs::remove_dir_all(sessions).unwrap();
     }
 
     #[test]
@@ -528,6 +648,138 @@ mod tests {
         Recording::new(scenario, scenario.config).unwrap()
     }
 
+    #[derive(Serialize, TypePath)]
+    #[type_path = "sapphire::test"]
+    struct Settings {
+        volume: u32,
+    }
+    impl Versioned for Settings {
+        const VERSION: u32 = 1;
+    }
+
+    #[test]
+    fn an_incomplete_checksum_trail_leaves_the_last_keep_until_corrected() {
+        let sessions = scratch("short-trail");
+        let mut session = Session::begin(&sessions, about(), Held::new(None)).unwrap();
+        let mut recording = new_run();
+        play(&mut recording, &mut session, 3);
+        session.flush(Some(so_far(&recording)));
+        let short = recording.trail().clone();
+        play(&mut recording, &mut session, 1);
+        session.flush(Some((recording.so_far(), short.clone())));
+        session.run_ended(recording.so_far(), short);
+        assert_eq!(session.stats().failed, 2);
+        assert_eq!(session.run(), 1);
+        assert_eq!(session.document().runs[0].ticks, 3);
+        let ticks = |s: &Session| Kept::read(s.dir()).unwrap().runs[0].as_ref().unwrap().replay.ticks();
+        assert_eq!(ticks(&session), 3);
+        session.flush(Some(so_far(&recording)));
+        assert_eq!(ticks(&session), 4);
+        fs::remove_dir_all(sessions).unwrap();
+    }
+
+    #[test]
+    fn a_lost_job_retries_the_settings_before_publishing_the_document() {
+        struct Once {
+            disk: Arc<Held>,
+            fail: std::sync::atomic::AtomicBool,
+        }
+        impl Disk for Once {
+            fn replace(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+                if path.ends_with("settings-0.ron")
+                    && self.fail.swap(false, std::sync::atomic::Ordering::Relaxed)
+                {
+                    panic!("lost settings job");
+                }
+                self.disk.replace(path, bytes)
+            }
+
+            fn append(&self, path: &Path, at: u64, bytes: &[u8]) -> io::Result<()> {
+                self.disk.append(path, at, bytes)
+            }
+        }
+        let disk = Arc::new(Once { disk: Held::new(None), fail: true.into() });
+        let sessions = scratch("lost-settings");
+        let mut session = Session::begin(&sessions, about(), disk).unwrap();
+        session.settings(&Settings { volume: 40 });
+        session.flush(None);
+        assert_eq!(session.stats().failed, 1);
+        let kept = Kept::read(session.dir()).unwrap();
+        let path = session.dir().join(&kept.document.settings[0].file);
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            sapphire_serialize::to_ron(&Settings { volume: 40 }).unwrap()
+        );
+        fs::remove_dir_all(sessions).unwrap();
+    }
+
+    #[test]
+    fn an_ordinary_frame_sends_the_keep_queued_behind_a_slow_write() {
+        let sessions = scratch("queued");
+        let disk = Held::new(None);
+        let mut session = Session::begin(&sessions, about(), disk.clone()).unwrap();
+        let mut recording = new_run();
+        play(&mut recording, &mut session, 1);
+        disk.hold(true);
+        session.keep(Some(so_far(&recording)));
+        play(&mut recording, &mut session, 3);
+        session.mark(Some("late"));
+        session.settings(&Settings { volume: 40 });
+        session.keep(Some(so_far(&recording)));
+        assert_eq!(session.stats().committed_ms, None);
+        disk.hold(false);
+
+        // Zero time passes on the session clock. Only ordinary frames can hear and send the keeps.
+        for _ in 0..5000 {
+            session.frame(Duration::ZERO, FRAME, ThermalReading::default(), 4);
+            assert!(!session.wants_keep());
+            if session.stats().batches >= 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(session.stats().batches, 2);
+        assert_eq!(session.stats().committed_ms, Some(400));
+        let kept = Kept::read(session.dir()).unwrap();
+        assert_eq!(kept.document.marks[0].tick, 4);
+        assert!(session.dir().join(&kept.document.settings[0].file).exists());
+        assert_eq!(kept.runs[0].as_ref().unwrap().replay.ticks(), 4);
+        fs::remove_dir_all(sessions).unwrap();
+    }
+
+    #[test]
+    fn a_full_session_drains_its_last_keep_without_taking_later_runs() {
+        let sessions = scratch("full");
+        let disk = Held::new(None);
+        let mut session = Session::begin(&sessions, about(), disk.clone()).unwrap();
+        let dir = session.dir().to_owned();
+        let mut recording = new_run();
+        play(&mut recording, &mut session, 2);
+        disk.hold(true);
+        session.keep(Some(so_far(&recording)));
+        play(&mut recording, &mut session, 2);
+        session.mark(None);
+        session.frame(Duration::from_secs(MAX_SECONDS.into()), FRAME, ThermalReading::default(), 4);
+        assert!(session.wants_keep());
+        session.keep(Some(so_far(&recording)));
+        let frozen = session.document().clone();
+        play(&mut recording, &mut session, 6);
+        let (replay, trail) = so_far(&recording);
+        session.run_ended(replay, trail);
+        session.mark(None);
+        session.left_foreground();
+        disk.hold(false);
+        session.flush(Some(so_far(&recording)));
+        let mut second = new_run();
+        play(&mut second, &mut session, 2);
+        session.end(Some(so_far(&second)));
+        let kept = Kept::read(&dir).unwrap();
+        assert_eq!(kept.document, frozen);
+        assert_eq!(kept.runs[0].as_ref().unwrap().replay.ticks(), 4);
+        assert_eq!(disk.documents(), 2);
+        fs::remove_dir_all(sessions).unwrap();
+    }
+
     /// Plays a run of 90 ticks into a session under `sessions` on `disk`: a keep at tick 30 held in flight
     /// while one at tick 60 waits behind it; then, once the first is written and heard and before anything
     /// else is sent, the run's end at tick 90; then a flush. Gives the session's directory.
@@ -542,10 +794,10 @@ mod tests {
         play(&mut recording, &mut session, 30);
         // Waits behind it: the run's record at tick 60, and the document naming it.
         session.keep(Some(so_far(&recording)));
+        play(&mut recording, &mut session, 30);
         disk.hold(false);
         // The first keep is written and heard, and nothing more is sent: the next send is the run's end's.
         session.writer.wait_in_flight();
-        play(&mut recording, &mut session, 30);
         let (replay, trail) = so_far(&recording);
         session.run_ended(replay, trail);
         session.flush(None);

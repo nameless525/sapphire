@@ -1487,7 +1487,17 @@ impl ArenaActors {
             if self.fighters[place].kind != FighterKind::Enemy(self.kind_of_set(set)) {
                 return Some(self.take_off(place));
             }
-            self.seen[place] = simulation.actor(id);
+            let actor = simulation.actor(id);
+            // A wave's first can come anywhere in its zone: it stands there, as `Self::stand` puts the rest,
+            // rather than sweeping across from where the warrior stood.
+            let fighter = &mut self.fighters[place];
+            if let Some(actor) = &actor
+                && fighter.root.position.distance(actor.position) > 1.0
+            {
+                fighter.root = Root::standing(actor.position, actor.yaw);
+                fighter.signals = FighterSignals { cut: true, ..Default::default() };
+            }
+            self.seen[place] = actor;
         }
         None
     }
@@ -3739,6 +3749,34 @@ mod tests {
         // The next step draws between again.
         step_fight(&mut actors, &mut sim, &cast, Buttons::NONE);
         assert!(!actors.graph_input(0, 1.0).expect("a fight").cut);
+    }
+
+    /// The warrior who stands in a zone before its first wave draws whoever comes first, wherever they come: it
+    /// stands there at every `alpha`, its graph cut, rather than sweeping across from where it stood. The cart
+    /// yard's preview is at the spawner nearest the player, and its first wave starts at another.
+    #[test]
+    fn a_waves_first_stands_where_it_came() {
+        let scenario = find_scenario(&SCENARIOS, "cart-yard").expect("listed");
+        let spawns = scenario.zone_fight().expect("a zone of its own").expect("it stands").spawns;
+        let stood = spawns.enemy.position();
+        let (mut sim, cast) = scenario.start(scenario.config).expect("it starts");
+        let ground = ArenaGround::of_zone(built().share(), spawns);
+        let (mut actors, mut world) = actors_on(ground, ArenaShot::Director);
+        follow_all(&mut actors, &mut world, &sim, &cast);
+        assert!(actors.seen[1].is_none(), "nobody's come yet");
+
+        let yard = sapphire_gameplay::Place { position: Vec3::new(9.0, 0.0, 10.0), yaw: 0.0 };
+        sim.teleport(cast[0], yard).expect("the player is alive");
+        while actors.seen[1].is_none() {
+            assert!(sim.tick() < 60, "the first wave comes");
+            sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+            follow_all(&mut actors, &mut world, &sim, &cast);
+        }
+        let came = actors.seen[1].as_ref().expect("just came").position;
+        assert!(came.distance(stood) > 2.0, "somewhere else: {came} and {stood}");
+        assert_eq!(actors.fighters[1].root.position(0.0), came, "nothing sweeps across the yard");
+        assert_eq!(actors.fighters[1].root.position(1.0), came);
+        assert!(actors.graph_input(1, 1.0).expect("a fight").cut, "its springs start over");
     }
 
     #[test]

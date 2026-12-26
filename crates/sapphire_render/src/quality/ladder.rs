@@ -61,7 +61,9 @@
 //! stays there rather than coming back to press again. A device that times no GPU passes can't say what
 //! room it has ([`Pressure::Paced`]), so there each rung comes back once it has held, but for those
 //! pressure took: they stay while the device is as hot as it was then, or hotter, so a rung the load
-//! needs is tried once and not again and again. A lower tier that pressure took is held whole. A ladder
+//! needs is tried once and not again and again. For [`REDESCENT_WINDOW`] after a rung comes back so, misses
+//! no more than [`MISS_GAP`] apart press as one: a phone just past its limit misses now and then, never for
+//! long, and stood without a miss before. A lower tier that pressure took is held whole. A ladder
 //! that has to go down again within [`REDESCENT_WINDOW`] of coming up doubles its holds, up to
 //! [`MAX_BACKOFF`] times, until it has stood at its top for [`CALM_RESET`]: heat that comes and goes
 //! settles a rung lower instead of flapping.
@@ -111,6 +113,8 @@ pub const TIER_HOLD: Duration = Duration::from_secs(60);
 pub const PRESSURE_DWELL: Duration = Duration::from_secs(2);
 /// Going down again this soon after coming up doubles the holds.
 pub const REDESCENT_WINDOW: Duration = Duration::from_secs(30);
+/// Paced frames over budget at most this far apart press as one, soon after a rung came back.
+pub const MISS_GAP: Duration = Duration::from_millis(500);
 /// The holds grow at most this many times.
 pub const MAX_BACKOFF: u32 = 8;
 /// The holds go back to their own length after this long at the top.
@@ -329,6 +333,8 @@ pub struct Ladder {
     state: LadderState,
     heat: ThermalState,
     pressed_since: Option<Duration>,
+    /// When a frame was last over budget.
+    over_at: Option<Duration>,
     /// When demand fell below the depth.
     calm_since: Option<Duration>,
     /// When a lowered ladder last stood calm at its top.
@@ -388,6 +394,7 @@ impl Ladder {
             state: LadderState::TOP,
             heat: ThermalState::Unknown,
             pressed_since: None,
+            over_at: None,
             calm_since: None,
             top_since: None,
             changed_at: None,
@@ -510,6 +517,7 @@ impl Ladder {
         if let Pressure::Over(factor) = pressure {
             self.calm_since = None;
             self.top_since = None;
+            self.over_at = Some(now);
             let since = *self.pressed_since.get_or_insert(now);
             let settled = self.changed_at.is_none_or(|at| now.saturating_sub(at) >= PRESSURE_DWELL);
             if now.saturating_sub(since) < PRESSURE_DWELL || !settled {
@@ -519,6 +527,11 @@ impl Ladder {
             let next = self.next_saving(self.depth, factor);
             self.pressed_to[self.heat as usize] = next.unwrap_or(self.depth);
             return self.go(next?, now, Cause::Pressure);
+        }
+        if pressure == Pressure::Paced && self.misses_on_return(now) {
+            self.calm_since = None;
+            self.top_since = None;
+            return None;
         }
         self.pressed_since = None;
         // A GPU without room holds every rung: one back would press again.
@@ -599,6 +612,14 @@ impl Ladder {
                 share * rate(self.above()) / rate(self.state) <= LOW_WATER
             }
         }
+    }
+
+    /// A rung came back a short while ago, and a frame missed so lately that a paced one doesn't end the press.
+    fn misses_on_return(&self, now: Duration) -> bool {
+        let within = |at: Option<Duration>, window| at.is_some_and(|at| now.saturating_sub(at) < window);
+        self.pressed_since.is_some()
+            && within(self.rose_at, REDESCENT_WINDOW)
+            && within(self.over_at, MISS_GAP)
     }
 
     /// The depth heat asks for.

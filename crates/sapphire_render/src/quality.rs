@@ -3008,6 +3008,8 @@ mod tests {
         full_ms: f32,
         /// The display's refresh rate, 60 unless a test sets it.
         hz: f64,
+        /// Every eighth frame takes this many times as long, 1 unless a test sets it.
+        eighth: f32,
         /// What the frames so far overpaid, in refreshes.
         carry: f64,
         /// Frames that took longer than their pace.
@@ -3031,6 +3033,7 @@ mod tests {
                 quality,
                 full_ms,
                 hz: 60.0,
+                eighth: 1.0,
                 carry: 0.0,
                 missed: 0,
                 frame: 1,
@@ -3053,7 +3056,8 @@ mod tests {
                 let timing = FrameTiming { frame: self.frame, gpu: None, frame_time };
                 let factor = self.quality.dynamic.update(&timing, 1_000_000.0);
                 let shed = if state.shed.is_empty() { 1.0 } else { 0.87 };
-                let work = f64::from(self.full_ms * factor * factor * shed) * self.hz / 1000.0;
+                let slow = if self.frame.is_multiple_of(8) { self.eighth } else { 1.0 };
+                let work = f64::from(self.full_ms * factor * factor * shed * slow) * self.hz / 1000.0;
                 let rate = self.quality.frame_rate().expect("a rate").get();
                 let owed = self.hz / f64::from(rate) - self.carry;
                 let due = (owed - 1e-4).ceil();
@@ -3140,6 +3144,22 @@ mod tests {
                 );
             }
             assert_eq!(phone.missed, 0, "{hz} Hz");
+        }
+    }
+
+    /// A rung given back that misses a frame now and then, never for long, goes again, as far down as the load needs:
+    /// the phone stood without a miss before it came back.
+    #[test]
+    fn untimed_frames_take_back_a_rung_that_misses_now_and_then() {
+        use sapphire_core::thermal::ThermalState::{Nominal, Severe};
+        for (eighth, depth) in [(1.1, 1), (1.4, 5)] {
+            let mut phone = Untimed::new(29.0);
+            phone.eighth = eighth;
+            phone.run(60.0, Severe);
+            phone.run(300.0, Nominal);
+            phone.missed = 0;
+            phone.run(1800.0, Nominal);
+            assert_eq!((phone.missed, phone.depth()), (0, depth), "{eighth}: {:?}", phone.moves);
         }
     }
 

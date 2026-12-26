@@ -3809,6 +3809,31 @@ mod tests {
         assert!(actors.locked_on);
     }
 
+    /// An ultimate's cinematic holds what the player presses, not the lock they have on: the rig is still up
+    /// when the shot comes back to the fight.
+    #[test]
+    fn the_lock_stays_on_through_a_cinematic() {
+        use sapphire_gameplay::{ActorActions, TickActions};
+        use sapphire_timeline::TimelineSimulation;
+        let (mut actors, _, mut sim, cast) = fight();
+        actors.set_lock_on_level(true);
+        let mut locked = TickActions::NEUTRAL;
+        let held = ActorActions { buttons: Buttons::LOCK_ON, ..ActorActions::NEUTRAL };
+        locked.set(cast[0], held).expect("room");
+        let id = sim.add_timeline(TimelineSimulation { ticks: 3, beats: Vec::new() }).expect("loads");
+        sim.step(&locked);
+        actors.follow(&sim, &cast);
+        sim.play_timeline(id).expect("plays");
+        while sim.timeline_steps_held() > 0 {
+            sim.step(&locked);
+            actors.follow(&sim, &cast);
+            assert!(actors.locked_on);
+        }
+        sim.step(&TickActions::NEUTRAL);
+        actors.follow(&sim, &cast);
+        assert!(!actors.locked_on, "let go of once the input is the player's again");
+    }
+
     /// What a canvas is asked to draw, whatever it is.
     #[derive(Default)]
     struct Drawn(usize);

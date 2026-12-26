@@ -15,7 +15,8 @@
 //!   However long anyone watched, and wherever they skipped, the simulation saw the same single
 //!   [`Simulation::play_timeline`](crate::Simulation::play_timeline) between the same two steps.
 //! - A cinematic ([`TimelineClock::Steps`](sapphire_timeline::TimelineClock)) runs the simulation beneath
-//!   it, with input held ([`TimelineRun::holds_input`]), so what anyone pressed can't reach it. To skip one
+//!   it, with input held ([`TimelineRun::holds_input`]), so what anyone pressed can't reach it: the lock
+//!   and which device played stay as the step before had them. To skip one
 //!   is to run the steps it has left, in one frame: those are exactly the steps watching takes, each of
 //!   the jumped time scale beats and gameplay events firing on its own step, in order.
 //!   [`steps_held`](crate::Simulation::timeline_steps_held) says how many.
@@ -438,7 +439,7 @@ mod tests {
     use sapphire_timeline::{Beat, BeatKind, TimelineSimulation};
 
     use super::*;
-    use crate::actions::{ActorActions, Buttons, TickActions};
+    use crate::actions::{ActorActions, Buttons, Stick, TickActions};
     use crate::actors::{ActorId, ActorSpawn};
     use crate::simulation::{CombatSet, SimConfig, Simulation};
 
@@ -601,6 +602,36 @@ mod tests {
         }
         sim.step(&pressed);
         assert_eq!(actor(&sim, player), held);
+    }
+
+    /// What was pressed is held, but not what the player holds as a level: the lock, and that a thumb plays,
+    /// which says who the soft lock takes. Neither is read from the steps held, so a skip on no input at all
+    /// lands where watching does.
+    #[test]
+    fn the_lock_and_the_thumb_stay_as_they_were_while_input_is_held() {
+        let run = |beneath: Buttons| {
+            let mut sim = Simulation::new(SimConfig::default());
+            let player = sim.spawn(ActorSpawn::default()).unwrap();
+            let id = sim.add_timeline(timeline(3, Vec::new())).unwrap();
+            let step = |sim: &mut Simulation, buttons: Buttons| {
+                let mut actions = TickActions::NEUTRAL;
+                actions.set(player, ActorActions { buttons, stick: Stick::new(0, 127) }).unwrap();
+                sim.step(&actions);
+                sim.actor(player).unwrap().controls
+            };
+            let levels = Buttons::TOUCH | Buttons::LOCK_ON;
+            step(&mut sim, levels | Buttons::ULTIMATE);
+            sim.play_timeline(id).unwrap();
+            for _ in 0..3 {
+                let controls = step(&mut sim, beneath);
+                assert_eq!(controls.current, ActorActions { buttons: levels, stick: Stick::CENTER });
+                assert!(controls.pressed().is_empty());
+            }
+            let checksum = sim.checksum();
+            assert!(step(&mut sim, levels).pressed().is_empty(), "the lock was never let go of");
+            checksum
+        };
+        assert_eq!(run(Buttons::TOUCH | Buttons::LOCK_ON | Buttons::LIGHT), run(Buttons::NONE));
     }
 
     #[test]

@@ -1107,7 +1107,7 @@ impl Simulation {
 
         let world = self.ecs.world_mut();
         let held = world.resource::<TimelineRun>().holds_input();
-        world.resource_mut::<CurrentActions>().0 = if held { TickActions::NEUTRAL } else { *actions };
+        *world.resource_mut::<CurrentActions>() = CurrentActions { actions: *actions, held };
         world.resource_mut::<CueQueue>().clear();
         self.ecs.fixed_step();
 

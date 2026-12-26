@@ -2660,6 +2660,11 @@ impl Scene {
                             }
                         }
                     }
+                    // Its ragdoll is made for the old version's joints: the graph poses the new one, as a clip does.
+                    if let Some(mut fall) = self.graph_fall.take() {
+                        fall.release(&mut self.ragdoll_slots);
+                        tracing::info!(target: LOG_TARGET, "the character's new version falls no more until a restart");
+                    }
                     let pose = driver.render_pose();
                     let figure = driver.render_figure();
                     self.publish_character_driver(driver, pose, figure);

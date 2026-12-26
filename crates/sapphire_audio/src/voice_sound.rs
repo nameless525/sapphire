@@ -788,6 +788,8 @@ impl Sound for VoiceSound {
         if let Some(fade) = self.stop.read()
             && self.state != State::Stopped
         {
+            // A change still waiting is no part of its end: the clock may start over under the next score.
+            self.waiting = None;
             self.fade_rate = fade_rate(fade);
             let silent = self.playhead.fade == 0.0 || matches!(self.start, Start::OnClock(_));
             self.set_state(if silent { State::Stopped } else { State::Stopping });
@@ -1221,6 +1223,32 @@ mod tests {
         let _ = render(&mut *sound, 4_992, &before);
         let kept = render(&mut *sound, 4_992, &after);
         assert!(decibels(&kept[4_991]).abs() < 0.01, "{}", decibels(&kept[4_991]));
+    }
+
+    /// A voice stopped with a change still waiting for its clock's time only fades: a score's stem doesn't rise as the
+    /// next score's beats come to the line it was waiting for.
+    #[test]
+    fn a_stopped_voice_forgets_the_change_it_waited_for() {
+        let mut before = MockInfoBuilder::new();
+        let clock = before.add_clock(true, 0, 0.0);
+        let before = before.build();
+        let mut after = MockInfoBuilder::new();
+        after.add_clock(true, 1, 0.0);
+        let after = after.build();
+        let quiet = VoiceParams { gain_db: -20.0, ..VoiceParams::NEUTRAL };
+        let tone = storage(vec![0.25; RATE as usize], 1);
+        let (mut sound, mut handle) = play(&tone, VoiceSettings::once(quiet, false));
+        let on_tick = StartTime::ClockTime(ClockTime { clock, ticks: 1, fraction: 0.0 });
+        let up = Tween { start_time: on_tick, duration: Duration::from_millis(100), ..Tween::default() };
+        handle.set(VoiceParams::NEUTRAL, up);
+        let _ = render(&mut *sound, 480, &before);
+        handle.stop(Duration::from_millis(500));
+        let fading = render(&mut *sound, 2_400, &before);
+        let last = fading[2_399].left;
+        assert!(last > 0.0 && last < 0.025, "it fades from -20 dB: {last}");
+        let beat = render(&mut *sound, 4_800, &after);
+        let loudest = beat.iter().map(|frame| frame.left).fold(0.0, f32::max);
+        assert!(loudest <= last, "and rises no more: {loudest} after {last}");
     }
 
     /// One pole's gain at `hz` for a `cutoff`: `a / |1 - (1 - a)e^-jw|`.

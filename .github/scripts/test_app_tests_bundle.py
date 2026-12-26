@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -140,6 +141,20 @@ class AppTestsBundleTests(unittest.TestCase):
         self.assertEqual((district / "release.smanifest").read_bytes(), b"the cook and the district's manifest")
         self.assertFalse((self.consumer / "target/debug/deps/libsapphire_core-89ab.rlib").exists())
         self.assertTrue((self.consumer / app_tests_bundle.TMPDIR).is_dir())
+
+    def test_cargos_messages_are_utf8_whatever_the_locale(self):
+        quoted = {"reason": "compiler-message", "message": {"rendered": "warning: \u2028caf\u00e9 \U0001f600"}}
+        lines = [json.dumps(quoted, ensure_ascii=False), self.message("game/game_app", "wins", "target/debug/wins")]
+        self.messages.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        script = ("import json, pathlib, sys, app_tests_bundle as b; "
+                  "print(json.dumps(b.tests_from_messages(pathlib.Path(sys.argv[1]), [pathlib.Path(sys.argv[2])])))")
+        read = subprocess.run(
+            [sys.executable, "-X", "utf8=0", "-c", script, str(self.workspace), str(self.messages)],
+            cwd=Path(__file__).parent, capture_output=True, text=True,
+            env={**os.environ, "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0"},
+        )
+        self.assertEqual(read.returncode, 0, read.stderr)
+        self.assertEqual(json.loads(read.stdout), {"wins": {"path": "target/debug/wins", "package": "game/game_app"}})
 
     @unittest.skipIf(os.name == "nt", "the lanes run on Linux")
     def test_run_starts_the_test_in_its_package_with_its_arguments(self):

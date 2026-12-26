@@ -738,7 +738,8 @@ impl GameShow {
 
     /// Whether this step of the run waits: for the flow, a cutscene, a trip or a conversation. One that does
     /// forgets what's been pressed: that was at what holds it, not meant for the run it gives way to. What's
-    /// held goes on through a cutscene or a trip, and not into another run, which would read it as a press.
+    /// held goes on through a cutscene or a trip, and not into another run, which would read it as a press, nor
+    /// through a move's cinematic, whose steps run and read nothing.
     fn holds_step(&mut self) -> bool {
         let runs = self.game.as_ref().map_or(!self.on_title(), |game| game.flow().runs_steps());
         if !runs {
@@ -748,6 +749,8 @@ impl GameShow {
         let holds = self.shown.fight.holds_step();
         if holds {
             self.controls.forget_presses();
+        } else if self.shown.fight.starts_holding_input() {
+            self.controls.let_go();
         }
         holds
     }
@@ -2541,6 +2544,47 @@ mod tests {
         game.command(FlowCommand::ToTitle);
         assert!(show.holds_step());
         assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::NONE);
+    }
+
+    /// An attack held since before the ultimate isn't pressed again when its cinematic gives the input back: the
+    /// steps beneath read nothing, so the one after would find it newly down.
+    #[test]
+    fn a_button_held_through_an_ultimate_is_no_press_after_it() {
+        let (mut show, mut clock) = fight();
+        let option = CombatOption::Fight { script: None, party: false };
+        show.shown.fight.attach_combat(Some(Combat::new(&option).unwrap()));
+        let step = |show: &mut GameShow| {
+            assert!(!show.holds_step());
+            read_bindings(show.shown.fight.combat.as_mut(), &mut show.controls.source(0.0), PLAYER);
+        };
+        for scancode in [Scancode::J, Scancode::Q] {
+            show.handle_event(&key(clock + 1, scancode, true));
+            frame(&mut show, &mut clock);
+            // Past the attack's own steps, so the ultimate starts as it's pressed.
+            for _ in 0..if scancode == Scancode::J { 60 } else { 1 } {
+                step(&mut show);
+            }
+        }
+        let playing =
+            |show: &GameShow| show.shown.fight.combat.as_ref().unwrap().simulation().timeline_steps_held();
+        assert!(playing(&show) > 0, "the ultimate's cinematic plays");
+        while playing(&show) > 0 {
+            frame(&mut show, &mut clock);
+            step(&mut show);
+        }
+        let controls = |show: &GameShow| {
+            let combat = show.shown.fight.combat.as_ref().unwrap();
+            combat.simulation().actor(combat.cast()[0]).unwrap().controls
+        };
+        step(&mut show);
+        assert_eq!(controls(&show).pressed(), Buttons::NONE, "nobody pressed anything");
+        show.handle_event(&key(clock + 1, Scancode::J, false));
+        frame(&mut show, &mut clock);
+        step(&mut show);
+        show.handle_event(&key(clock + 1, Scancode::J, true));
+        frame(&mut show, &mut clock);
+        step(&mut show);
+        assert_eq!(controls(&show).pressed(), Buttons::LIGHT, "pressed again, it counts");
     }
 
     /// Paused, let go on and paused again under a restart's wipe, the way to the title still goes there, and what's

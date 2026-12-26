@@ -436,9 +436,9 @@ impl CombatControls {
         self.drop_what_was_forgotten();
     }
 
-    /// [`Self::forget_presses`], for a step held while a new run stands: every button but the lock reads
-    /// released until it's pressed again, as through a pause, since to a run that has read nothing a button
-    /// held over from the last one is a press.
+    /// [`Self::forget_presses`], for a step held while a new run stands, or the first a move's cinematic holds
+    /// input for: every button but the lock reads released until it's pressed again, as through a pause, since
+    /// to steps that have read nothing a button held over from before them is a press.
     pub fn let_go(&mut self) {
         self.latch.let_go();
         self.drop_what_was_forgotten();

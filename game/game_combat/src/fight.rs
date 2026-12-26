@@ -3217,6 +3217,15 @@ impl Fight {
         self.held_steps
     }
 
+    /// Whether the next step is the first a move's cinematic holds the player's input for. The steps beneath one
+    /// read nothing, so to the step after them a button held all through is a press: a loop with someone playing
+    /// lets go of what's down here (`sapphire_controls`' `CombatControls::let_go`).
+    #[must_use]
+    pub fn starts_holding_input(&self) -> bool {
+        let Some(sim) = self.combat.as_ref().map(Combat::simulation) else { return false };
+        sim.timeline_steps_held() > 0 && sim.timeline().is_some_and(|playing| playing.tick == 0)
+    }
+
     /// One step of the fight with no one playing it, after the scene's: the simulation, then what follows
     /// it. What's frame-rate here is the director's: a step of time is what a frame shows.
     pub fn step_alone(&mut self, scene: &mut Scene, laps: &mut FrameLaps) -> Followed {

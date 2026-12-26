@@ -1062,6 +1062,40 @@ fn expressions_take_the_eyes_weight_where_the_rig_has_no_eye_bones() {
     assert_eq!(weights[3], 0.0, "not right: {weights:?}");
 }
 
+/// A look goes over eyes the graph already moved, and the two together are held within full weight: with a
+/// target past the head's limit the eyes take a full look, here at 30° of gaze, and a glance already on the
+/// same morph would push the pupils out of the eyes. A morph a clip keys past full keeps its key.
+#[test]
+fn a_look_over_moving_eyes_holds_their_expressions_within_full_weight() {
+    let mut pose = pose();
+    let map = RangeMap { input_max: PI / 6.0, output: 1.0 };
+    let drive = EyeDrive::Expressions {
+        up: vec![(0, 1.0)],
+        down: vec![(1, 1.0)],
+        left: vec![(2, 1.0)],
+        right: vec![(3, 1.0)],
+    };
+    let eyes = EyeRig { inner: map, outer: map, down: map, up: map, drive };
+    let rig = IkRig::new(&pose, &bones(), Vec3::ZERO, Some(eyes), 0.0);
+    let mut ik = CharacterIk::new(rig, FootSettings::default(), LookSettings::default());
+    let mut look = |authored: [f32; 4]| {
+        for _ in 0..240 {
+            pose.reset();
+            pose.weights_mut().copy_from_slice(&authored);
+            ik.prepare(&mut pose);
+            let mut request = input();
+            // About 100° round to the left.
+            request.look = LookInput { target: Some(Vec3::new(5.0, 1.6, -0.9)), weight: 1.0 };
+            ik.solve(&mut pose, &request);
+            pose.finish();
+        }
+        pose.weights()[2]
+    };
+    assert!(look([0.0; 4]) > 0.9, "the eyes look nearly as far as they go");
+    assert_eq!(look([0.0, 0.0, 0.4, 0.0]), 1.0, "over a glance the same way");
+    assert_eq!(look([0.0, 0.0, 1.25, 0.0]), 1.25, "a key past full is the clip's own");
+}
+
 #[test]
 fn looking_fades_in_and_out_from_the_pose() {
     let (mut pose, mut ik) = character();

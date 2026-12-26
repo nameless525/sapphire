@@ -850,11 +850,20 @@ impl ScenarioSetUp for ScenarioDocument {
             }
         }
         drop(sources);
-        sim.set_zone_cast(ZoneCast { moves: &sets, controller });
+        // A zone's spawner names a kind. Moves that only another kind plays aren't it: a zone on the shelf, whose
+        // kinds the roster doesn't bring, is refused by name rather than fought by that other kind.
+        let is_kind = |name: &str| roster.enemies.iter().any(|path| kind_of(path) == name);
+        let spawned: Vec<_> = sets
+            .iter()
+            .copied()
+            .filter(|&(name, set)| is_kind(name) || sim.move_library().mind(set).is_none())
+            .collect();
+        let zone_cast = ZoneCast { moves: &spawned, controller };
+        sim.set_zone_cast(zone_cast);
 
         let mut start = None;
         if let Some((document, cooked)) = &zone {
-            give_zone(sim, document, cooked, &colliders, encounters, ZoneCast { moves: &sets, controller })?;
+            give_zone(sim, document, cooked, &colliders, encounters, zone_cast)?;
             if let Some(navmesh) = &navmesh {
                 sim.set_navigation(navmesh)?;
             }
@@ -1598,6 +1607,26 @@ mod tests {
             let set = sim.actor(cast[1]).expect("there").moves.set;
             assert_eq!(set, kind.map(|kind| kind.set), "{enemies:?}");
         }
+    }
+
+    /// A trip's zone brings no kinds, so one whose spawners name a kind nobody listed is refused, even when the
+    /// moves of that name are there: they're the captain's here, and the yard's warriors would be captains.
+    #[test]
+    fn a_shelved_zones_kind_is_never_another_on_its_moves() {
+        let mut document = district();
+        document.moves = ["player/player", "hero/hero", "wren/wren", "enemy/warrior"]
+            .map(|set| format!("content/combat/{set}.moves.ron"))
+            .to_vec();
+        document.enemies = vec!["content/combat/enemy/captain.enemy.ron".to_owned()];
+        document.shelf = vec!["content/zones/proving_ground/proving_ground.zone.ron".to_owned()];
+        let set_up = |document: &ScenarioDocument| {
+            document.set_up(&mut Simulation::new(document.config()), ZONES).map(drop)
+        };
+        let error = set_up(&document).expect_err("nobody listed the warrior").to_string();
+        assert!(error.contains("`warrior`"), "{error}");
+
+        document.enemies.push("content/combat/enemy/warrior.enemy.ron".to_owned());
+        set_up(&document).expect("its yard has its warriors");
     }
 
     /// The benchmark district's fight, as the replay runner holds it (M5 B5).

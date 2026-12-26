@@ -39,7 +39,7 @@ From [combat_bindings.ron](../crates/sapphire_controls/combat_bindings.ron), by 
 | Jump | The controller's jump | Left shoulder | Space |
 | Swap | With `--party` only. The HUD's health trail starts over for whoever comes in | Right shoulder | Tab |
 | Heavy | Bound, with no move on it yet | East (B, Circle) | K, right button |
-| Ultimate | Bound, with no move on it yet | Right trigger | Q |
+| Ultimate | The cinematic chop. It costs a full energy meter, which this fight starts with | Right trigger | Q |
 | Start over | A new fight now | D-pad down | R |
 | Pause | Stops the steps, shows a veil and a two-bar mark, and frees the cursor | Start | Esc, P |
 | Resume | From the pause. It takes the pointer again | Start, East | Esc, P |
@@ -79,9 +79,9 @@ A fight someone's playing in a desktop's window holds the pointer, so the mouse 
 
 M2's phases are all built, so **the three reviews can run in one sitting**, in this order, in about 90 minutes. The plan spaced them out so a bad answer could stop the work behind it. That's gone, because the work is done, so each still comes before the next only because its answer changes how to read the next. If there's time for only one, run review 3.
 
-Each uses the command above. Save edits as you go: `git diff` is the session's record, and `git checkout <file>` undoes one. A saved document carries over a relaunch: the next `cargo xtask run` cooks it, and rebuilds what compiles it in (the camera, the cues, the screen effects, the day and the warrior's moves).
+Each uses the command above. Save edits as you go: `git diff` is the session's record, and `git checkout <file>` undoes one. A saved document carries over a relaunch: the next `cargo xtask run` cooks it, and rebuilds what compiles it in (the camera, the cues, the screen effects, the day, and the warrior's moves and brain).
 
-To fight something that hardly fights back, for reviews 1 and 2: in [warrior.moves.ron](../content/combat/enemy/warrior.moves.ron), set `patience: (min: 3600, max: 3600)` and `health: 5000`, and save. It stands off, takes hits and swings about once a minute (3,600 ticks is the most a document allows). Undo it with `git checkout` before review 3.
+To fight something that hardly fights back, for reviews 1 and 2: set `patience: (min: 3600, max: 3600)` in [warrior.enemy.ron](../content/combat/enemy/warrior.enemy.ron)'s brain and `health: 5000` in [warrior.moves.ron](../content/combat/enemy/warrior.moves.ron), and run the command again, since the brain is compiled in. It stands off, takes hits and swings about once a minute (3,600 ticks is the most a document allows). Undo both with `git checkout` before review 3.
 
 ### Review 1: moving and the camera (30 minutes)
 
@@ -121,7 +121,7 @@ Pillars: all of 1 to 6.
 
 - Is it fun? Would you keep playing? What's missing first?
 - Does the dodge-and-counter rhythm land the way the reference does? ([m2-plan.md](m2-plan.md) §2 names Zenless Zone Zero.)
-- Is the enemy fair and readable? Does it read as a threat? (`warrior.moves.ron`'s `brain:` is a first guess. Mashing light still wins in 13–15 s with 220–280 of 300 health left, on a script G6 ran and didn't keep. Armour on the swipe is the next lever.)
+- Is the enemy fair and readable? Does it read as a threat? (The brain in `warrior.enemy.ron`'s `brains` is a first guess. Mashing light still wins in 13–15 s with 220–280 of 300 health left, on a script G6 ran and didn't keep. Armour on the swipe is the next lever.)
 - **Did tuning feel slow?** This is the question the off-ramp hangs on. Say which change took longest, and whether it was the engine or the finding out what to change. The spec's words: "if tuning still feels slow".
 
 Then go on to [m2-go-no-go.md](m2-go-no-go.md).
@@ -144,7 +144,7 @@ A move in progress finishes on what it started with. A bad document changes noth
 
 ### Moves
 
-[player.moves.ron](../content/combat/player/player.moves.ron), and [warrior.moves.ron](../content/combat/enemy/warrior.moves.ron) for the enemy. The file's comments and the timeline editor name every field. All **Save**.
+[player.moves.ron](../content/combat/player/player.moves.ron), and [warrior.moves.ron](../content/combat/enemy/warrior.moves.ron) for the enemy. The file's comments and the timeline editor name every field. All **Save**, but for the enemy's brain, in [warrior.enemy.ron](../content/combat/enemy/warrior.enemy.ron)'s `brains`: the simulation compiles that in, so it's a **Rebuild**.
 
 | If this is wrong | Change |
 |---|---|
@@ -161,9 +161,9 @@ A move in progress finishes on what it started with. A bad document changes noth
 | It's too slow or too quick to get going, to stop or to turn | `fighter`'s `movement`: `run_speed`, `walk_speed`, `acceleration`, `deceleration`, `turn_rate_degrees`. The next step moves by them. Far from the run clip's 5.9 m/s, the feet slide until `locomotion`'s `samples` and `rate` in the character's graph follow |
 | A jump is wrong | `movement`'s `jump_speed`, `gravity`, `air_acceleration`, `max_fall_speed`, `coyote_ticks`. A character in the air finishes that arc under the new gravity, unless that's so light the arc would clear the walls, and its new jump speed waits for its next jump. A jump may reach 2.5 m, and a run and a jump together may be thrown 4 m up by a curb: past that it's refused, saying to raise `gravity` |
 | What the feet take, or what it bumps into | `movement`'s `slope_limit_degrees`, `step_height`, `ground_snap`, `stance_radius`, `max_slide_speed`, and its capsule's `height`, `radius`, `skin`, around feet that stay where they stand |
-| The enemy moves wrong | The same `movement`, in `warrior.moves.ron`. Its `brain`'s `pace` says how far it tilts the stick |
-| The enemy is too quick, or too slow to come | `brain`'s `patience`, `rest`, `recover`, `spacing`, `pace` |
-| It picks the wrong attack | `brain`'s `attacks`: `weight`, `reach`, `against`, `recent` |
+| The enemy moves wrong | The same `movement`, in `warrior.moves.ron`. Its brain's `pace`, in `warrior.enemy.ron`, says how far it tilts the stick (Rebuild) |
+| The enemy is too quick, or too slow to come | `warrior.enemy.ron`'s `patience`, `rest`, `recover`, `spacing`, `pace` (Rebuild) |
+| It picks the wrong attack | `warrior.enemy.ron`'s `attacks`: `weight`, `reach`, `against`, `recent` (Rebuild) |
 | It's easy to interrupt | `armour: [(from: 0, to: 24, threshold: 20)]` on the move. The swipe has none, and that's why mashing wins |
 
 ### Everything else
@@ -192,7 +192,8 @@ A move in progress finishes on what it started with. A bad document changes noth
 | Stick dead zones, look speed, bindings | [combat_bindings.ron](../crates/sapphire_controls/combat_bindings.ron): `DeadZone`, `Scale` | Save |
 | Hair's swing and limits | [default_character_motion.ron](../crates/sapphire_anim/default_character_motion.ron): `root_inertia`, `anchor_inertia`, `swing_limit`, `bend_limit` | Save |
 | HUD layout | [default_hud.ron](../crates/sapphire_ui/default_hud.ron). `--hud live --hud-scale <n>` and `--hud live --hud-insets l,t,r,b` on the command | Save |
-| HUD colours, damage numbers | Constants in [hud.rs](../crates/sapphire_ui/src/hud.rs) | Rebuild |
+| HUD colours, a damage number's size and outline | [default_hud.ron](../crates/sapphire_ui/default_hud.ron)'s `look` | Save |
+| How a damage number pops, rises and fades | The `DAMAGE_*` constants in [hud.rs](../crates/sapphire_ui/src/hud.rs) | Rebuild |
 | Touch layout, stick radius | [default_hud.ron](../crates/sapphire_ui/default_hud.ron): `stick`, and each button's `hit` | Save |
 
 ### Keeping what you tuned

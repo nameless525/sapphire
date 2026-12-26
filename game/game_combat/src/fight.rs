@@ -2055,12 +2055,12 @@ impl FightShow {
         self.arena.as_deref_mut()
     }
 
-    /// Where the player's head is, `alpha` of the way between the last two steps: what photo mode's camera turns
-    /// round (M6 W18). `None` with no arena.
+    /// Where a frame at `alpha` draws the player's head ([`Self::alpha_of_fighters`]): what photo mode's camera
+    /// turns round (M6 W18). `None` with no arena.
     #[must_use]
     pub fn player_head(&self, alpha: f32) -> Option<Vec3> {
         let arena = self.arena.as_deref()?;
-        (arena.fighter_count() > 0).then(|| arena.head(0, alpha))
+        (arena.fighter_count() > 0).then(|| arena.head(0, self.alpha_of_fighters(alpha)))
     }
 
     /// Where the player's feet are, this frame, at `alpha`: her drawn root, under [`Self::player_head`]. What
@@ -2068,6 +2068,7 @@ impl FightShow {
     #[must_use]
     pub fn player_feet(&self, alpha: f32) -> Option<Vec3> {
         let arena = self.arena.as_deref()?;
+        let alpha = self.alpha_of_fighters(alpha);
         (arena.fighter_count() > 0).then(|| arena.drawn(0, alpha).w_axis.truncate())
     }
 

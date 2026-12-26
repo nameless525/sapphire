@@ -333,6 +333,36 @@ fn a_fight_held_by_a_conversation_draws_on_its_latest_step() {
     }
 }
 
+/// Photo mode opens over a pause in a conversation or a cutscene too, so the feet and the head its camera keeps to
+/// are where a frame draws the player, held on the latest step or not.
+#[test]
+fn the_players_feet_and_head_are_where_a_frame_draws_her() {
+    let option = CombatOption::Fight { script: Some("fight-back".to_owned()), party: false };
+    let mut fight = Fight::of(&option, "hit_landed");
+    let feet = |fight: &Fight, alpha| fight.scene.show.player_feet(alpha).expect("feet");
+    for _ in 0..600 {
+        fight.step();
+        if feet(&fight, 0.0).distance(feet(&fight, 1.0)) > 0.01 {
+            break;
+        }
+    }
+    let (before, latest) = (feet(&fight, 0.25), feet(&fight, 1.0));
+    assert!(before.distance(latest) > 0.005, "she moved on the last step: {before} to {latest}");
+    for held in [false, true] {
+        if held {
+            fight.scene.show.draw_latest();
+        }
+        let _ = fight.scene.frame_packet(0.25, Some((64, 36)));
+        fight.scene.end_frame();
+        let player = fight.scene.show.arena.as_ref().expect("an arena").entity(0);
+        let drawn = fight.scene.world().get::<RenderTransform>(player).expect("drawn").0.w_axis.truncate();
+        assert_eq!(drawn, if held { latest } else { before }, "held {held}");
+        assert_eq!(feet(&fight, 0.25), drawn, "her feet, held {held}");
+        let head = fight.scene.show.player_head(0.25).expect("a head");
+        assert_eq!(head, drawn + Vec3::Y * PLAYER_EYES, "her head, held {held}");
+    }
+}
+
 /// Shown time never steps back through a whole fight, in frames that come as a window's do, late in each
 /// step and then early in the next: slow motion's first step used to take it back by most of a tick.
 #[test]

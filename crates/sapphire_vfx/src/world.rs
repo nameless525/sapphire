@@ -149,7 +149,8 @@ pub struct EffectHandle {
 struct EmitterState {
     /// A burst has fired.
     fired: bool,
-    /// A burst with none left can release its bending places while another emitter keeps playing.
+    /// Its live particles: a bending emitter with none left and none to fire releases its places while another
+    /// emitter keeps playing.
     live: u32,
     /// Fractions of a particle a rate, or a rate a meter, has owed since its last one.
     owed: f32,
@@ -1550,13 +1551,13 @@ impl VfxWorld {
     /// Which live effects' bending particles draw this frame (M6 N13), under [`VfxBudget::max_sprite_bends`] on both
     /// worlds together. Each effect holds its places whole, its bending emitters' most particles alive at once
     /// ([`Effect::most_bending`]), not its live count, so an older effect's particles growing never push a younger
-    /// one out. First the effects admitted last frame keep their places, in the order they started; then those
-    /// waiting take what's left, in the same order, each that fits whole. So an admitted effect stays admitted until
-    /// it ends, and a refused one bends nothing until there's room for it whole, then joins. A stopped effect (M6
-    /// N10) draws nothing and gives its places up, asking again when it comes back. Combat writes first, and the
-    /// world takes what combat's places leave (`frame.stats`, [`VfxStats::reserved_sprite_bends`]): so only an
-    /// effect combat starts can push one of the world's out, whole, until there's room again. Returns the places
-    /// held. No allocation.
+    /// one out. An emitter with nothing left to fire and no particle alive gives its own up. First the effects
+    /// admitted last frame keep their places, in the order they started; then those waiting take what's left, in the
+    /// same order, each that fits whole. So an admitted effect stays admitted until it ends, and a refused one bends
+    /// nothing until there's room for it whole, then joins. A stopped effect (M6 N10) draws nothing and gives its
+    /// places up, asking again when it comes back. Combat writes first, and the world takes what combat's places
+    /// leave (`frame.stats`, [`VfxStats::reserved_sprite_bends`]): so only an effect combat starts can push one of
+    /// the world's out, whole, until there's room again. Returns the places held. No allocation.
     fn admit_bends(&mut self, frame: &VfxFrame) -> u32 {
         let max_bends = self.budget.max_sprite_bends;
         if !self.has_bends || max_bends == 0 {
@@ -1571,12 +1572,8 @@ impl VfxWorld {
             if places != 0 {
                 let emitters = &library.effects()[usize::from(slot.effect)].emitters;
                 for (emitter, state) in emitters.iter().zip(&slot.emitters) {
-                    if state.fired
-                        && state.live == 0
-                        && emitter.render.is_bend()
-                        && let Spawn::Burst { count } = emitter.spawn
-                    {
-                        places = places.saturating_sub(u64::from(count));
+                    if state.live == 0 && emitter.render.is_bend() && spent(emitter, state) {
+                        places = places.saturating_sub(emitter.most_alive().unwrap_or(0));
                     }
                 }
             }
@@ -2502,17 +2499,20 @@ fn stateless_done(effect: &Effect, slot: &Slot, clock: f64) -> bool {
 /// Whether every CPU emitter of `effect` has nothing left to emit.
 fn emitters_done(effect: &Effect, slot: &Slot, links: &Links) -> bool {
     effect.emitters.iter().zip(&slot.emitters).enumerate().all(|(place, (emitter, state))| {
-        match emitter.spawn {
-            // The GPU's (M6 N8a): nothing here waits on it.
-            _ if emitter.is_stateless() => true,
-            // A sub-emitter fires only at its events (M6 N3), which particles still alive keep the effect for.
-            _ if links.is_sub(place) => true,
-            Spawn::Burst { .. } => state.fired,
-            Spawn::Rate { duration, .. } => duration > 0.0 && state.elapsed >= f64::from(duration),
-            Spawn::Repeat { times, .. } => times > 0 && state.bursts >= times,
-            Spawn::PerMeter { .. } => false,
-        }
+        // A stateless one is the GPU's (M6 N8a): nothing here waits on it. A sub-emitter fires only at its events
+        // (M6 N3), which particles still alive keep the effect for.
+        emitter.is_stateless() || links.is_sub(place) || spent(emitter, state)
     })
+}
+
+/// Whether an emitter that fires on its own has fired all it ever will.
+fn spent(emitter: &EmitterDesc, state: &EmitterState) -> bool {
+    match emitter.spawn {
+        Spawn::Burst { .. } => state.fired,
+        Spawn::Rate { duration, .. } => duration > 0.0 && state.elapsed >= f64::from(duration),
+        Spawn::Repeat { times, .. } => times > 0 && state.bursts >= times,
+        Spawn::PerMeter { .. } => false,
+    }
 }
 
 /// `library`'s stateless emitters resolved (M6 N8b), in order, and each effect's emitters' places among them.

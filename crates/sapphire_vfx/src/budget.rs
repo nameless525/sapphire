@@ -58,12 +58,13 @@ pub struct VfxBudget {
     /// Particles bending the picture a frame draws (M6 N13, [`Render::Bend`](crate::Render::Bend)), on both worlds
     /// together, combat's first: each a quad in the bends' pass, counted against "Particles, distortion". An effect
     /// holds its places whole, its most bending particles alive at once ([`Effect::most_bending`](crate::Effect)),
-    /// from when it's admitted until it ends, in the order effects started, so its bends never pop out mid-life,
-    /// but for one of the world's that an effect combat starts pushes out, whole, until there's room again (combat
-    /// takes its places first). One with no room bends nothing, counted, until there's room for it whole: one
-    /// holding more places than its tier's cap never bends there, and a smaller one that started later can take
-    /// the room ahead of a bigger one waiting (first fit). The shipped library's bending effects each fit
-    /// Mobile-High's 32. 0 writes none, so the renderer makes nothing of them: Mobile-Low's, as its mesh bends'.
+    /// from when it's admitted until it ends or has no bend left to fire or draw, in the order effects started, so
+    /// its bends never pop out mid-life, but for one of the world's that an effect combat starts pushes out, whole,
+    /// until there's room again (combat takes its places first). One with no room bends nothing, counted, until
+    /// there's room for it whole: one holding more places than its tier's cap never bends there, and a smaller one
+    /// that started later can take the room ahead of a bigger one waiting (first fit). The shipped library's bending
+    /// effects each fit Mobile-High's 32. 0 writes none, so the renderer makes nothing of them: Mobile-Low's, as its
+    /// mesh bends'.
     pub max_sprite_bends: u32,
     /// How far from the eye an effect's particles thin, then stop drawing (M6 N10), once its world is told where
     /// the eye is ([`VfxWorld::set_eye`](crate::VfxWorld::set_eye)).

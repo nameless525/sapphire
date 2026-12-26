@@ -143,6 +143,12 @@ fn bring_back(pull: &Pull, dest: &Path) -> anyhow::Result<Vec<PathBuf>> {
                 None => desktop_user_dir()?,
             };
             let sessions = from.join(SESSIONS);
+            // The platform's own directory has none until someone plays; one named by hand was meant to.
+            ensure!(
+                pull.from.is_none() || sessions.is_dir(),
+                "--from {} holds no {SESSIONS}/: name the player's directory, as --save-dir did",
+                from.display()
+            );
             if sessions.is_dir() {
                 workspace::copy_dir(&sessions, &incoming)?;
             }
@@ -381,6 +387,26 @@ mod tests {
         let held: Vec<_> = fs::read_dir(&dest).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         fs::remove_dir_all(&root).unwrap();
         assert_eq!((pulled, held), (vec![dest.join("a")], vec!["a".into()]));
+    }
+
+    /// A player's directory named by hand that holds no `sessions/` is a mistake to say, not an empty device:
+    /// one that isn't there, or the `sessions/` directory itself.
+    #[test]
+    fn it_refuses_to_pull_from_a_directory_without_sessions() {
+        let dir = std::env::temp_dir().join(format!("xtask_playtest_from_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let session = dir.join("save").join(SESSIONS).join("one");
+        fs::create_dir_all(&session).unwrap();
+        let pulled = |from: PathBuf| {
+            let pull = Pull { platform: Platform::Desktop, from: Some(from), device: None, replay: false };
+            bring_back(&pull, &dir.join("pulled").join(SESSIONS))
+        };
+        for from in ["gone", "save/sessions"] {
+            let refused = pulled(dir.join(from)).unwrap_err().to_string();
+            assert!(refused.contains("--from"), "{from}: {refused}");
+        }
+        assert_eq!(pulled(dir.join("save")).unwrap(), [dir.join("pulled").join(SESSIONS).join("one")]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

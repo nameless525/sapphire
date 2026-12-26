@@ -30,7 +30,7 @@ pub enum RawInput {
         button: MouseButton,
         down: bool,
     },
-    /// Pointer movement in window coordinates, +y down.
+    /// Movement in points, or unscaled device motion in relative mode, +y down.
     MouseMotion {
         delta: Vec2,
     },
@@ -99,6 +99,7 @@ pub(crate) struct PlatformAdapter {
     pub window_size: Vec2,
     /// What a window coordinate is in points ([`sapphire_platform::points_per_coordinate`]).
     pub points_per_coordinate: f32,
+    pub relative_mouse: bool,
     pads: [Option<GamepadId>; MAX_GAMEPADS],
     fingers: [Option<FingerId>; MAX_FINGERS],
 }
@@ -108,6 +109,7 @@ impl Default for PlatformAdapter {
         Self {
             window_size: Vec2::ZERO,
             points_per_coordinate: 1.0,
+            relative_mouse: false,
             pads: [None; MAX_GAMEPADS],
             fingers: [None; MAX_FINGERS],
         }
@@ -133,18 +135,22 @@ impl PlatformAdapter {
                 },
             ),
             Event::MouseMotion(motion) => {
-                (motion.timestamp, RawInput::MouseMotion { delta: Vec2::new(motion.dx, motion.dy) })
+                let scale = if self.relative_mouse { 1. } else { self.points_per_coordinate };
+                (motion.timestamp, RawInput::MouseMotion { delta: Vec2::new(motion.dx, motion.dy) * scale })
             }
             Event::MouseWheel(wheel) => {
                 (wheel.timestamp, RawInput::MouseWheel { delta: Vec2::new(wheel.x, wheel.y) })
             }
             Event::Touch(touch) => {
+                let window = self.window_size * self.points_per_coordinate;
+                let position = touch_position(touch.x, touch.y, window);
+                if touch.phase == TouchPhase::Down && !position.is_finite() {
+                    return None;
+                }
                 let finger = slot(&mut self.fingers, touch.finger, touch.phase == TouchPhase::Down)?;
                 if matches!(touch.phase, TouchPhase::Up | TouchPhase::Canceled) {
                     self.fingers[finger] = None;
                 }
-                let window = self.window_size * self.points_per_coordinate;
-                let position = touch_position(touch.x, touch.y, window);
                 (touch.timestamp, RawInput::Touch { finger, phase: touch.phase, position })
             }
             Event::Gamepad { timestamp, gamepad, event } => {
@@ -166,7 +172,9 @@ impl PlatformAdapter {
                 (timestamp, input)
             }
             Event::Window { event: WindowEvent::Resized { width, height }, .. } => {
-                self.window_size = Vec2::new(width as f32, height as f32);
+                if width > 0 && height > 0 {
+                    self.window_size = Vec2::new(width as f32, height as f32);
+                }
                 return None;
             }
             Event::Window { timestamp, event: WindowEvent::FocusLost, .. }

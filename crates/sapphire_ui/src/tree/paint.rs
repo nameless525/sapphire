@@ -22,7 +22,8 @@ pub(super) fn snapped(rect: Rect, scale: f32) -> Rect {
 /// Whether anything of a node at `rect` can show. What can't costs no quads and no glyphs.
 pub(super) fn on_screen(rect: Rect, mask: Option<[f32; 4]>, size: Vec2) -> bool {
     let [x0, y0, x1, y1] = mask.unwrap_or([0.0, 0.0, size.x, size.y]);
-    rect.min.x < x1 && rect.max.x > x0 && rect.min.y < y1 && rect.max.y > y0
+    rect.min.x.max(x0).max(0.) < rect.max.x.min(x1).min(size.x)
+        && rect.min.y.max(y0).max(0.) < rect.max.y.min(y1).min(size.y)
 }
 
 fn sprite_of(sprites: &Sprites, sprite: UiSprite) -> Sprite {

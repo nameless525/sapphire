@@ -285,6 +285,16 @@ fn other_foes_get_a_small_bar_each() {
         assert_eq!(full.len(), none.len() + 2 * MAX_OTHER_FOES, "{size}: a case and its fill");
     }
 
+    let mut layout = HudLayout::new(UiMetrics::new(Vec2::new(1280., 720.), Insets::default()));
+    layout.others.max.x = layout.others.min.x + 40.;
+    let none = draw(&layout, &values()).quads.len();
+    for count in [1, MAX_OTHER_FOES] {
+        let mut others = OtherFoes::default();
+        for _ in 0..count {
+            others.push(0.5);
+        }
+        assert_eq!(draw(&layout, &HudValues { others, ..values() }).quads.len(), none + 2 * count);
+    }
     let mut foes = OtherFoes::default();
     for _ in 0..MAX_OTHER_FOES + 3 {
         foes.push(1.0);
@@ -596,6 +606,13 @@ fn the_cooldown_sweep_and_its_seconds_show_until_the_skill_is_ready_then_it_flas
     // The flash is the element's soft ring, apart from the ready skill's own rim in the same color.
     let flash = |quad: &UiQuad| quad.outline_color[..3] == ELEMENT[..3] && quad.softness > 0.0;
     assert!(ready.iter().any(flash), "the flash");
+    for swap in [true, false] {
+        let mut fresh = CombatHud::new();
+        quads(&mut fresh, 0, 0.25);
+        quads(&mut fresh, 16, 0.);
+        fresh.fighters_came_in([swap, false]);
+        assert!(!quads(&mut fresh, 100, if swap { 0. } else { 0.5 }).iter().any(flash));
+    }
     let settled = quads(&mut hud, 16 + (READY_FLASH * 1000.0) as u64 + 1, 0.0);
     assert!(!settled.iter().any(flash), "over");
     assert!(settled.iter().any(|quad| quad.outline_color == ELEMENT), "ringed in the element's color, ready");
@@ -655,6 +672,11 @@ fn a_design_with_a_field_it_doesnt_know_or_a_number_it_cant_lay_out_is_refused_b
         ("rest: (92.0, -84.0)", "rest: (NaN, -84.0)", "stick.rest.0"),
         ("poise_to: 0.86", "poise_to: 1.86", "enemy.poise_to"),
         ("mark_width: 2.0", "mark_width: 0.0", "boss.mark_width"),
+        ("poise_top: 8.0", "poise_top: 11.0", "player.poise_top/poise_bottom"),
+        ("poise_from: 0.14", "poise_from: 0.95", "enemy.poise_from/poise_to"),
+        ("others_top: 13.0", "others_top: 16.0", "enemy.others_top/others_bottom"),
+        ("energy: (top: 13.0", "energy: (top: 16.0", "energy.top/bottom"),
+        ("from: 0.0, to: 0.62", "from: 0.7, to: 0.62", "energy.from/to"),
     ] {
         let refused = HudDesign::from_ron(&shipped.replacen(from, to, 1)).expect_err(from);
         assert!(refused.to_string().contains(named), "{from}: {refused}");

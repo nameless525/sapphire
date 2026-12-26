@@ -188,7 +188,7 @@ use crate::zone_field::{ZoneField, shed_effects};
 const LOC_PACK: &str = "loc";
 
 /// `content/fonts/ui.fontchains.ron`: every font a screen may need.
-pub const FONT_CHAINS: AssetId = AssetId::from_text("6258611d-eb23-4958-9680-4e262a60a6ea");
+pub const FONT_CHAINS: AssetId = sapphire_assets::font::UI_FONT_CHAINS;
 /// `content/loc/en.locale.ron` and `content/loc/ja.locale.ron`.
 pub const LOCALES: [AssetId; 2] = [
     AssetId::from_text("536862fe-0efd-4937-a7c4-25c9b0652f62"),

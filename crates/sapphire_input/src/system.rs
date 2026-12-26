@@ -213,6 +213,8 @@ struct BindingState {
     /// A captured analog source remains physical state, but cannot dispatch until it's at rest: its
     /// value zero once its modifiers have had it, so at or under its dead zone, whatever its threshold.
     captured: bool,
+    /// Whether this binding was actually actuated when focus went away.
+    held_through_loss: bool,
     /// Scratch for rebuilding the active set.
     include: bool,
     /// The chords that block it, a range of `InputSystem::blockers`.
@@ -257,8 +259,8 @@ impl Accepted {
     /// Whether the gate opened after motion had arrived this update and has let none through
     /// since, given what `settle` returned. The binding's first motion is then not its
     /// channel's first of the update, which is judged anyway, so it needs judging of its own.
-    fn waiting(&self, accepted: Vec2) -> bool {
-        self.open && self.opened_at != Vec2::ZERO && accepted == Vec2::ZERO
+    fn waiting(&self, accepted: Vec2, received: bool) -> bool {
+        self.open && received && accepted == Vec2::ZERO
     }
 }
 
@@ -439,7 +441,10 @@ impl InputSystem {
     /// The window's size in window coordinates. Resizes arriving through
     /// [`handle_event`](Self::handle_event) update it; set it once at startup.
     pub fn set_window_size(&mut self, width: f32, height: f32) {
-        self.adapter.window_size = Vec2::new(width, height);
+        let size = Vec2::new(width, height);
+        if size.is_finite() && size.min_element() > 0. {
+            self.adapter.window_size = size;
+        }
     }
 
     /// What a window coordinate is in points ([`Window::points_per_coordinate`]), which touches are
@@ -450,14 +455,24 @@ impl InputSystem {
     ///
     /// [`Window::points_per_coordinate`]: sapphire_platform::Window::points_per_coordinate
     pub fn set_points_per_coordinate(&mut self, points: f32) {
-        self.adapter.points_per_coordinate = points;
+        if points.is_finite() && points > 0. {
+            self.adapter.points_per_coordinate = points;
+        }
+    }
+
+    /// Mirrors the window's mouse mode. Relative deltas are device motion, independent of
+    /// window coordinates. In cursor mode deltas, like positions, are converted to points.
+    pub fn set_relative_mouse(&mut self, relative: bool) {
+        self.adapter.relative_mouse = relative;
     }
 
     /// Queues a platform event for the next update. Events that aren't input are ignored,
     /// except that losing focus or the foreground releases everything held, firing nothing a
     /// release would. Key and mouse button releases queued right before the loss count as part
     /// of it, since the platform reports held keys that way, so a real release in that same
-    /// frame, with no other input after it, fires nothing either.
+    /// frame, with no other input after it, fires nothing either. SDL also raises a pad's held
+    /// buttons and recenters its axes on disconnect. A real release immediately before removal
+    /// is indistinguishable and is canceled with them.
     ///
     /// Touches over on-screen controls belong to the UI: give them to the control (which
     /// [`inject`](Self::inject)s), not here, or they would also drag the camera.
@@ -488,6 +503,17 @@ impl InputSystem {
                 self.queue.pop();
             }
         }
+        if let RawInput::GamepadRemoved { pad } = input {
+            // Removal itself releases the same pad with Abort::Release. Leave earlier presses
+            // and other devices' input in order.
+            while matches!(
+                self.queue.last(),
+                Some((_, RawInput::PadButton { pad: other, down: false, .. }
+                    | RawInput::PadAxis { pad: other, value: 0.0, .. })) if *other == pad
+            ) {
+                self.queue.pop();
+            }
+        }
         self.push(timestamp, input);
     }
 
@@ -496,10 +522,20 @@ impl InputSystem {
     /// boundary that combines them, so action values stay finite even for synthetic input or extreme
     /// authored scales.
     pub fn push(&mut self, timestamp: Timestamp, input: RawInput) {
+        // Even a malformed release must retire its contact without generating a gesture.
+        let input = match input {
+            RawInput::Touch { finger, phase: TouchPhase::Canceled | TouchPhase::Up, position }
+                if !position.is_finite() =>
+            {
+                RawInput::Touch { finger, phase: TouchPhase::Canceled, position: Vec2::ZERO }
+            }
+            _ => input,
+        };
         let valid = match input {
+            RawInput::Key { scancode, .. } => usize::from(scancode.0) < crate::devices::KEY_COUNT,
+            RawInput::MouseAt { position } => position.is_finite(),
             RawInput::MouseMotion { delta } | RawInput::MouseWheel { delta } => delta.is_finite(),
             RawInput::Touch { finger, .. } if finger >= MAX_FINGERS => false,
-            RawInput::Touch { phase: TouchPhase::Canceled, .. } => true,
             RawInput::Touch { position, .. } => position.is_finite(),
             RawInput::Virtual { value, .. } => value.is_finite(),
             RawInput::PadAxis { value, .. } => value.is_finite(),
@@ -640,7 +676,20 @@ impl InputSystem {
     pub fn rebind(&mut self, name: &str, source: Source) -> Result<Source, RebindError> {
         let (document, previous) =
             self.map.rebound(name, source).ok_or_else(|| RebindError::UnknownBinding(name.to_owned()))?;
-        self.replace_map(self.map.recompiled(document)?);
+        let map = self.map.recompiled(document)?;
+        // Rebinding changes one source in place. The action keeps its latch only if an active
+        // toggle still reads the same physical source. Its phase completes on the next update.
+        for (index, state) in self.actions.iter_mut().enumerate() {
+            if state.toggled {
+                state.toggled = self.active.iter().any(|&at| {
+                    let old = &self.map.bindings()[at];
+                    old.action.index() == index
+                        && old.trigger == TriggerSpec::Toggle
+                        && old.source == map.bindings()[at].source
+                });
+            }
+        }
+        self.replace_map(map);
         Ok(previous)
     }
 
@@ -696,22 +745,22 @@ impl InputSystem {
     fn apply(&mut self, now: Timestamp, input: RawInput) {
         match input {
             RawInput::Key { scancode, down } => {
-                if down && self.capture(CaptureFrom::Keyboard, || Source::Key(Key::from_scancode(scancode))) {
-                    return;
-                }
                 if down {
                     self.devices.used(DeviceKind::KeyboardMouse);
+                    if self.capture(CaptureFrom::Keyboard, || Source::Key(Key::from_scancode(scancode))) {
+                        return;
+                    }
                 }
                 if self.devices.set_key(scancode, down) {
                     self.evaluate(now, MotionPass::Keep, Abort::No);
                 }
             }
             RawInput::MouseButton { button, down } => {
-                if down && self.capture(CaptureFrom::Mouse, || Source::Mouse(button)) {
-                    return;
-                }
                 if down {
                     self.devices.used(DeviceKind::KeyboardMouse);
+                    if self.capture(CaptureFrom::Mouse, || Source::Mouse(button)) {
+                        return;
+                    }
                 }
                 if button == MouseButton::Left && self.mouse_down != down {
                     self.mouse_down = down;
@@ -745,7 +794,11 @@ impl InputSystem {
                 }
             }
             RawInput::PadButton { pad, button, down } => {
-                if down && self.capture(CaptureFrom::Gamepad, || Source::Pad(button)) {
+                if down
+                    && self.is_capturing()
+                    && self.devices.used_pad(pad)
+                    && self.capture(CaptureFrom::Gamepad, || Source::Pad(button))
+                {
                     return;
                 }
                 if self.devices.set_pad_button(pad, button, down) {
@@ -754,25 +807,32 @@ impl InputSystem {
             }
             RawInput::PadAxis { pad, axis, value } => {
                 let held = self.devices.take_held_through_loss(pad, axis);
-                let captured = !held
-                    && value.abs() >= CAPTURE_AXIS
-                    && self.capture(CaptureFrom::Gamepad, || Source::PadAxis(axis));
+                let edge =
+                    self.devices.capture_edge(pad, axis, value, CAPTURE_AXIS, CAPTURE_AXIS * LET_GO_SHARE);
+                let captured = edge && self.capture(CaptureFrom::Gamepad, || Source::PadAxis(axis));
                 let changed = self.devices.set_pad_axis(pad, axis, value);
+                if held {
+                    // A zero report clears the pre-loss hold even when the level is already zero.
+                    self.enter_held_axis(axis);
+                }
                 if changed || captured {
                     if captured {
+                        self.devices.mark_captured(pad, axis);
                         for &index in &self.active {
                             let reads = self.map.bindings()[index].source.reads_axis(axis);
                             self.bindings[index].captured |= reads;
                         }
-                    }
-                    if held {
-                        self.enter_held_axis(axis);
                     }
                     self.evaluate(now, MotionPass::Keep, Abort::No);
                 }
             }
             RawInput::Touch { finger, phase, position } => {
                 if phase == TouchPhase::Down {
+                    // A lost up leaves a pointer and possibly a hold timer. Cancel that contact
+                    // before assigning the slot again, exactly as an OS cancellation would.
+                    if self.fingers_down & (1 << finger) != 0 {
+                        self.apply(now, RawInput::Touch { finger, phase: TouchPhase::Canceled, position });
+                    }
                     self.devices.used(DeviceKind::Touch);
                 }
                 let (phase_now, bit) = (pointer_phase(phase), 1 << finger);
@@ -843,6 +903,10 @@ impl InputSystem {
                     }
                 }
                 self.fingers_down = 0;
+                for &index in &self.active {
+                    let state = &mut self.bindings[index];
+                    state.held_through_loss |= state.memory.actuated();
+                }
                 self.devices.release_all();
                 self.gestures.reset();
                 // Motion bindings are judged too, on what they took so far, so the loss ends
@@ -863,7 +927,10 @@ impl InputSystem {
         for &index in &self.active {
             let binding = &self.map.bindings()[index];
             let reads = binding.source.reads_axis(axis);
-            if reads && !self.bindings[index].memory.actuated() {
+            if reads
+                && std::mem::take(&mut self.bindings[index].held_through_loss)
+                && !self.bindings[index].memory.actuated()
+            {
                 self.bindings[index].memory = entering(&self.map, &self.devices, index, self.frame, self.dt);
             }
         }
@@ -922,7 +989,8 @@ impl InputSystem {
                     Some(channel) => {
                         let reading = self.devices.value(binding.source, self.frame);
                         let accepted = state.accepted.settle(reading, self.frame, !gated);
-                        if state.accepted.waiting(accepted) {
+                        if state.accepted.waiting(accepted, self.devices.received_motion(channel, self.frame))
+                        {
                             self.waiting[channel.index()] = true;
                         }
                         if pass == MotionPass::Deadlines
@@ -947,9 +1015,10 @@ impl InputSystem {
                 };
                 let value = modifier::apply_all(map.modifiers(binding), raw, self.dt);
                 let actuated = is_actuated(value, binding.threshold, state.memory.actuated());
-                if state.captured {
-                    // Not let go under its own threshold: a pull still on its way up would carry on past it.
-                    state.captured = value != Vec2::ZERO;
+                // A blocked press cannot arm a hold or count toward a later double tap.
+                // Motion already met its gate as it arrived, so keep its accepted share.
+                if state.captured || (gated && channel.is_none()) {
+                    state.captured &= value != Vec2::ZERO;
                     state.memory = Memory::entering(actuated);
                     state.output = Output::default();
                     combined.add(state.output);
@@ -960,13 +1029,8 @@ impl InputSystem {
                 let abort =
                     if pass == MotionPass::TouchCanceled && channel.is_some() { Abort::All } else { abort };
                 let fire = trigger::evaluate(binding.trigger, &mut state.memory, actuated, now, abort);
-                // Motion met its gate as it arrived: what got through counts after the gate closes.
-                state.output = if gated && channel.is_none() {
-                    Output::default()
-                } else {
-                    combined.flips += u32::from(fire.flip);
-                    Output { state: fire.state, pulse: fire.pulse, value }
-                };
+                combined.flips += u32::from(fire.flip);
+                state.output = Output { state: fire.state, pulse: fire.pulse, value };
                 combined.add(state.output);
             }
             let kind = map.actions()[action.index()].kind;
@@ -1048,6 +1112,7 @@ impl InputSystem {
             match (state.active, state.include) {
                 (false, true) => {
                     state.memory = entering(map, &self.devices, index, self.frame, self.dt);
+                    state.captured = self.devices.was_captured(map.bindings()[index].source);
                     state.output = Output::default();
                     // Closed until the evaluation after this rebuild opens it.
                     state.accepted = Accepted::default();
@@ -1207,13 +1272,16 @@ mod tests {
         let v = |x: f32| Vec2::new(x, 0.0);
         let mut accepted = Accepted::default();
         let taken = accepted.settle(v(0.0), 1, true);
-        assert!(!accepted.waiting(taken), "open before any motion: the update's first is judged anyway");
+        assert!(
+            !accepted.waiting(taken, false),
+            "open before any motion: the update's first is judged anyway"
+        );
 
         let mut accepted = Accepted::default();
         accepted.settle(v(0.0), 1, false);
         let taken = accepted.settle(v(2.0), 1, true);
-        assert!(accepted.waiting(taken), "opened after motion: the next is the binding's first");
+        assert!(accepted.waiting(taken, true), "opened after motion: the next is the binding's first");
         let taken = accepted.settle(v(5.0), 1, true);
-        assert!(!accepted.waiting(taken));
+        assert!(!accepted.waiting(taken, true));
     }
 }

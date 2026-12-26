@@ -11,10 +11,6 @@
 //! world through, which can be anything from black to white, so its worst case counts; with nothing drawn
 //! under it at all, a text over the world is 1:1 at worst. A press's own look, held only while a press lasts,
 //! isn't measured.
-//!
-//! **What fails is named, not changed:** a color is a look call. [`KNOWN_SHORT`] lists every text that falls
-//! short today with its ratio; the test holds every other text to its bar and every listed one to still being
-//! short, so a fix has to take it off the list.
 
 mod support;
 
@@ -34,23 +30,6 @@ const SIZE: (u32, u32) = (1280, 720);
 /// WCAG 1.4.3's bars.
 const NORMAL: f32 = 4.5;
 const LARGE: f32 = 3.0;
-
-/// Every text short of its bar today: its screen, its node, and its worst ratio as measured (held within 0.1).
-/// Each is a look call: the title's tagline (M4 A8's hand-back), and the HUD's texts, drawn over the world with no
-/// plate (1:1 at worst, their shadows not counting), its banner over a strip fading to both ends (M6 W26's) and the
-/// subtitle band at its default. The rows' amber values on their focused gradient were on it until M6 W26's
-/// fainter focus put every one over 4.5:1.
-const KNOWN_SHORT: &[(&str, &str, f32)] = &[
-    ("title", "tagline", 3.20),
-    ("hud", "player-name", 1.00),
-    ("hud", "player-level", 1.00),
-    ("hud", "enemy-name", 1.00),
-    ("hud", "objective-label", 1.00),
-    ("hud", "objective-text", 1.00),
-    ("hud", "banner-text", 2.53),
-    ("hud", "subtitle-speaker", 1.38),
-    ("hud", "subtitle-line", 2.08),
-];
 
 /// A color in linear light, premultiplied by its alpha.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -408,33 +387,24 @@ fn every_screens_text_has_sufficient_contrast_against_its_plate() {
         ));
     }
 
-    let mut wrong = Vec::new();
-    for one in &measured {
-        let known = KNOWN_SHORT.iter().find(|(screen, node, _)| *screen == one.screen && *node == one.node);
-        match known {
-            None if one.ratio < one.bar() => wrong.push(format!(
-                "{}/{} is {:.2}:1, short of {}:1",
-                one.screen,
-                one.node,
-                one.ratio,
-                one.bar()
-            )),
-            Some(_) if one.ratio >= one.bar() => wrong.push(format!(
-                "{}/{} passes now at {:.2}:1: take it off the list",
-                one.screen, one.node, one.ratio
-            )),
-            Some((_, _, was)) if (one.ratio - was).abs() > 0.1 => {
-                wrong.push(format!("{}/{} moved from {was:.1} to {:.2}:1", one.screen, one.node, one.ratio))
-            }
-            _ => {}
-        }
+    // Every previously failing overlay must still be sampled.
+    for (screen, node) in [
+        ("title", "tagline"),
+        ("hud", "player-name"),
+        ("hud", "player-level"),
+        ("hud", "enemy-name"),
+        ("hud", "objective-label"),
+        ("hud", "objective-text"),
+        ("hud", "banner-text"),
+        ("hud", "subtitle-speaker"),
+        ("hud", "subtitle-line"),
+    ] {
+        assert!(
+            measured.iter().any(|one| one.screen == screen && one.node == node),
+            "{screen}/{node} wasn't measured"
+        );
     }
-    for (screen, node, _) in KNOWN_SHORT {
-        if !measured.iter().any(|one| one.screen == *screen && one.node == *node) {
-            wrong.push(format!("{screen}/{node} is listed and wasn't measured"));
-        }
-    }
-    assert!(wrong.is_empty(), "{}\n\nall:\n{report}", wrong.join("\n"));
+    assert!(measured.iter().all(|one| one.ratio >= one.bar()), "{report}");
 }
 
 /// The measure itself: an opaque plate gives the ratio its colors give, a plate the world shows through takes
@@ -476,6 +446,64 @@ fn every_hud_glyph_stands_apart_from_its_disc_over_any_world() {
             let outline = Linear::of(look.glyph_outline).over(disc);
             let seen = ratio(luminance(glyph), luminance(outline));
             assert!(seen >= 3.0, "{what}'s glyph is {seen:.2}:1 against its outline over {world:?}");
+        }
+    }
+}
+
+#[test]
+fn boss_party_and_simultaneous_subtitles_are_sampled_in_both_languages() {
+    let document = document_in("hud", &[content().join("ui")]);
+    for locale in ["en", "ja"] {
+        let mut walk = Walk::new(assets(), locale, false, SIZE, Device::Keyboard);
+        walk.menus.open(MenuScreen::HUD);
+        let hud = walk.menus.model_mut::<HudModel>(MenuScreen::HUD).unwrap();
+        hud.has_enemy = true;
+        hud.names_enemy = false;
+        hud.has_boss = true;
+        hud.boss = "boss-captain".into();
+        hud.has_party = true;
+        hud.follow_names(Some((
+            "character-name-wanderer",
+            [Some("character-name-wanderer"), Some("character-name-aster"), Some("character-name-wren")],
+        )));
+        hud.has_party_second = true;
+        hud.party_second = PARTY_NEXT.into();
+        hud.has_party_third = true;
+        hud.party_third = PARTY_DOWN.into();
+        hud.follow_subtitle(Some("subtitle-swap-in"), Some("speaker-wanderer"));
+        hud.follow_earlier_subtitle(Some("subtitle-perfect-dodge"), Some("speaker-wanderer"));
+        walk.settle();
+        let mut measured = Vec::new();
+        measure(
+            "hud",
+            &document,
+            walk.tree(MenuScreen::HUD),
+            &walk.list,
+            walk.menus.settings().scale(),
+            &mut measured,
+        );
+        for label in [
+            "boss-name",
+            "party-first-name",
+            "party-second-name",
+            "party-third-name",
+            "party-second-text",
+            "party-third-text",
+            "subtitle-earlier-speaker",
+            "subtitle-earlier",
+            "subtitle-speaker",
+            "subtitle-line",
+        ] {
+            let sample = measured
+                .iter()
+                .find(|sample| sample.node == label)
+                .unwrap_or_else(|| panic!("{locale}/{label} was not measured"));
+            assert!(
+                sample.ratio >= sample.bar(),
+                "{locale}/{label} measured {:.2} against {:.2}",
+                sample.ratio,
+                sample.bar()
+            );
         }
     }
 }

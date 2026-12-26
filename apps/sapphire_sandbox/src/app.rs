@@ -600,10 +600,9 @@ impl App for SandboxApp {
             )?;
             show.over = Some(Box::new(text));
         }
-        let atlas = show.hud.as_ref().map_or_else(Atlas::paint, |hud| hud.atlas().clone());
         game_ui::wipe::cover_trips(
             &mut show,
-            atlas,
+            None,
             &mut content,
             &mut renderer.renderer,
             &device.gpu,

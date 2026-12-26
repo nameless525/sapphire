@@ -115,3 +115,48 @@ fn warming_a_title_from_the_field_rasterizes_nothing() {
     assert!(atlas.warm(text.shape(TITLE, &style(96.0), 1.0, None), &mut budget, &mut list), "nothing to do");
     assert!(list.page_uploads.is_empty() && atlas.stats().rasterized == 0);
 }
+
+#[test]
+fn only_coverage_snaps_its_origin_to_a_pixel() {
+    let mut text = text_with(&field(title_ids()[1]));
+    let shaped = text.shape(TITLE, &style(64.), 1., None);
+    let mut atlas = GlyphAtlas::new(AtlasConfig::default());
+    atlas.begin_frame(UiPageState::NO_RENDERER);
+    let mut draw = |origin| {
+        let mut list = UiDrawList::default();
+        atlas.draw(shaped, origin, 1., [255; 4], &mut list);
+        list.quads
+    };
+    let whole = draw([10., 20.]);
+    let shifted = draw([10.25, 20.25]);
+    for axis in 0..2 {
+        assert_eq!(whole[1].origin[axis], shifted[1].origin[axis]);
+        assert!((shifted[0].origin[axis] - whole[0].origin[axis] - 0.25).abs() < 1e-4);
+    }
+}
+
+#[test]
+fn a_collection_field_belongs_to_its_first_face_only() {
+    // Build a two-face TTC. Each sfnt table offset is relative to the collection's start.
+    let mut data = b"ttcf\0\x01\0\0\0\0\0\x02\0\0\0\0\0\0\0\0".to_vec();
+    for (index, face) in
+        [epaint_default_fonts::UBUNTU_LIGHT, epaint_default_fonts::HACK_REGULAR].into_iter().enumerate()
+    {
+        data.resize(data.len().next_multiple_of(4), 0);
+        let start = data.len();
+        data[12 + 4 * index..16 + 4 * index].copy_from_slice(&(start as u32).to_be_bytes());
+        data.extend_from_slice(face);
+        for table in 0..usize::from(u16::from_be_bytes([face[4], face[5]])) {
+            let pos = start + 12 + 16 * table + 8;
+            let offset = u32::from_be_bytes(data[pos..pos + 4].try_into().unwrap());
+            data[pos..pos + 4].copy_from_slice(&(offset + start as u32).to_be_bytes());
+        }
+    }
+    let mut text = TextSystem::new();
+    text.register_face(Arc::new(data), FaceOptions { field: Some(field(u32::MAX)), ..Default::default() });
+    for (index, families) in ["Ubuntu", "Hack"].into_iter().enumerate() {
+        let run = &text.shape("A", &TextStyle { families, ..style(64.) }, 1., None).runs[0];
+        assert_eq!(run.font.index, index as u32);
+        assert_eq!(run.field.is_some(), index == 0);
+    }
+}

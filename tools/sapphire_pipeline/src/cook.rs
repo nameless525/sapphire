@@ -164,7 +164,7 @@ use sapphire_assets::clip::{CLIP_EXTENSION, Clip};
 use sapphire_assets::cue::{CUE_EXTENSION, Cue};
 use sapphire_assets::effect_sheet::{EffectSheet, SHEET_EXTENSION};
 use sapphire_assets::effects::{EFFECTS_EXTENSION, Effects};
-use sapphire_assets::font::{FONT_CHAINS_EXTENSION, FONT_EXTENSION, Font, FontChains};
+use sapphire_assets::font::{FONT_CHAINS_EXTENSION, FONT_EXTENSION, Font, FontChains, UI_FONT_CHAINS};
 use sapphire_assets::graph::GRAPH_EXTENSION;
 use sapphire_assets::graph::v2::GraphProgram;
 use sapphire_assets::material::{AnyMaterialDocument, EnvironmentMaterial, MATERIAL_EXTENSION, Material};
@@ -1872,7 +1872,9 @@ fn cook_held(
     let rivers = river_lines(&plan, &zones, &assets)?;
     check_dialogues(&assets)?;
     check_timelines(&assets)?;
-    check_screens(&screens, &assets)?;
+    // Standalone unlocked previews may have their own manifests. A game loads just one.
+    let game_fonts = options.locked || assets.iter().any(|asset| asset.id == UI_FONT_CHAINS);
+    check_screens(&screens, &assets, game_fonts.then_some(UI_FONT_CHAINS))?;
     if let Some(cache) = cache {
         cache.save_stats()?;
         cache
@@ -2117,7 +2119,11 @@ fn read_screens(cooked: &[Option<CookedAsset>]) -> Result<Screens, CookError> {
 
 /// Checks the screens against the fonts that cooked for them. From the files as they now are, as
 /// [`check_localization`] is.
-fn check_screens(screens: &Screens, assets: &[CookedAsset]) -> Result<(), CookError> {
+fn check_screens(
+    screens: &Screens,
+    assets: &[CookedAsset],
+    manifest: Option<AssetId>,
+) -> Result<(), CookError> {
     if !screens.shows_text() {
         return Ok(());
     }
@@ -2132,7 +2138,7 @@ fn check_screens(screens: &Screens, assets: &[CookedAsset]) -> Result<(), CookEr
                 let font = Font::read(&bytes).map_err(|error| refused(asset, Box::new(error)))?;
                 fonts.push((asset.id, font.to_owned_font()));
             }
-            Some(FONT_CHAINS_EXTENSION) => {
+            Some(FONT_CHAINS_EXTENSION) if manifest.is_none_or(|id| id == asset.id) => {
                 let bytes = read_cooked(asset).map_err(|error| refused(asset, Box::new(error)))?;
                 chains.push(
                     FontChains::read(&bytes)

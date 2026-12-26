@@ -1146,6 +1146,9 @@ fn an_axis_held_through_a_loss_is_not_captured() {
     rig.update(30);
     rig.input.capture_next(CaptureFrom::Anything);
     rig.push(40, axis(0.89));
+    rig.push(41, axis(0.87));
+    rig.push(42, axis(0.48));
+    rig.push(43, axis(0.52));
     rig.update(50);
     assert_eq!(rig.input.take_captured(), None);
     rig.push(60, axis(0.0));
@@ -2098,4 +2101,253 @@ fn os_touch_cancellation_does_not_require_a_finite_unused_position() {
     rig.touch(3, 0, TouchPhase::Canceled, f32::NAN, f32::INFINITY);
     assert_eq!(rig.update(4), [ev("flick", Canceled, 3)]);
     assert_eq!(rig.update(5), []);
+}
+
+#[test]
+fn disconnect_cancels_the_platforms_synthetic_releases() {
+    use sapphire_platform::{GamepadAxis, GamepadButton, GamepadEvent, GamepadId};
+    for disconnect in [false, true] {
+        let mut rig = Rig::new(
+            map(
+                r#"(name: "tap", kind: Button), (name: "release", kind: Button)"#,
+                r#"(name: "main", bindings: [
+                (action: "tap", source: Pad(South), trigger: Tap(seconds: 0.2)),
+                (action: "release", source: PadAxis(RightTrigger), trigger: Released),
+            ])"#,
+            ),
+            &["main"],
+        );
+        let gamepad = GamepadId::from_raw(7);
+        let mut send =
+            |at, event| rig.input.handle_event(&Event::Gamepad { gamepad, timestamp: ms(at), event });
+        send(1, GamepadEvent::Added { kind: GamepadType::XboxOne });
+        send(2, GamepadEvent::Button { button: GamepadButton::South, down: true });
+        send(3, GamepadEvent::Axis { axis: GamepadAxis::RightTrigger, value: 1.0 });
+        send(4, GamepadEvent::Button { button: GamepadButton::South, down: false });
+        send(5, GamepadEvent::Axis { axis: GamepadAxis::RightTrigger, value: 0.0 });
+        if disconnect {
+            send(6, GamepadEvent::Removed);
+        }
+        let events = rig.update(10);
+        assert_eq!(events.contains(&ev("tap", Triggered, 4)), !disconnect);
+        assert_eq!(events.contains(&ev("release", Triggered, 5)), !disconnect);
+    }
+}
+
+#[test]
+fn a_captured_pad_changes_prompts_without_pressing_its_button() {
+    use sapphire_platform::{GamepadButton, GamepadEvent, GamepadId};
+    let mut rig = Rig::new(
+        map(
+            r#"(name: "confirm", kind: Button)"#,
+            r#"(name: "main", bindings: [(action: "confirm", source: Pad(South))])"#,
+        ),
+        &["main"],
+    );
+    let gamepad = GamepadId::from_raw(17);
+    rig.input.capture_next(CaptureFrom::Gamepad);
+    for event in [
+        GamepadEvent::Added { kind: GamepadType::PlayStation5 },
+        GamepadEvent::Button { button: GamepadButton::South, down: true },
+    ] {
+        rig.input.handle_event(&Event::Gamepad { gamepad, timestamp: ms(1), event });
+    }
+    assert_eq!(rig.update(10), []);
+    assert_eq!(rig.input.take_captured(), Some(Source::Pad(PadButton::South)));
+    assert_eq!(rig.input.active_gamepad(), Some(gamepad));
+    assert_eq!(rig.input.last_device(), Some(DeviceKind::Gamepad(GamepadFamily::PlayStation)));
+}
+
+#[test]
+fn rebinding_the_last_toggle_releases_only_its_action() {
+    let mut rig = Rig::new(
+        map(
+            r#"(name: "one", kind: Button), (name: "two", kind: Button)"#,
+            r#"(name: "main", bindings: [
+            (action: "one", source: Key(J), trigger: Toggle, name: "only"),
+            (action: "two", source: Key(K), trigger: Toggle, name: "first"),
+            (action: "two", source: Key(L), trigger: Toggle),
+        ])"#,
+        ),
+        &["main"],
+    );
+    for scan in [Scancode::J, Scancode::K] {
+        rig.key(1, scan, true);
+        rig.key(2, scan, false);
+    }
+    rig.update(5);
+    rig.input.rebind("only", Source::Key(Key::F)).unwrap();
+    assert_eq!(rig.update(6), [ev("one", Completed, 5)]);
+    rig.input.rebind("first", Source::Key(Key::G)).unwrap();
+    assert_eq!(rig.update(7), []);
+    assert!(rig.input.state(rig.action("two")).is_triggered());
+    rig.key(8, Scancode::F, true);
+    assert!(rig.update(9).contains(&ev("one", Triggered, 8)));
+}
+
+#[test]
+fn a_reused_contact_cancels_the_old_hold_before_starting_its_tap() {
+    use sapphire_input::PointerPhase::{Canceled as Cancel, Down, Up};
+    let mut rig = Rig::new(
+        map(
+            r#"(name: "hold", kind: Button), (name: "tap", kind: Button)"#,
+            r#"(name: "main", bindings: [
+            (action: "hold", source: Touch(Press), trigger: Hold(seconds: 0.4)),
+            (action: "tap", source: Touch(Press), trigger: Tap(seconds: 0.2)),
+        ])"#,
+        ),
+        &["main"],
+    );
+    rig.touch(1, 0, TouchPhase::Down, 10.0, 10.0);
+    rig.touch(390, 0, TouchPhase::Down, 200.0, 200.0);
+    rig.touch(440, 0, TouchPhase::Up, 200.0, 200.0);
+    let events = rig.update(450);
+    assert_eq!(
+        events.iter().filter(|(_, kind, _)| *kind == Triggered).collect::<Vec<_>>(),
+        [&ev("tap", Triggered, 440)]
+    );
+    assert_eq!(rig.input.pointers().iter().map(|p| p.phase).collect::<Vec<_>>(), [Down, Cancel, Down, Up]);
+}
+
+#[test]
+fn a_plain_tap_cannot_prime_a_chorded_double_tap() {
+    let mut rig = Rig::new(
+        map(
+            r#"(name:"save",kind:Button), (name:"ctrl",kind:Button)"#,
+            r#"(name:"main",bindings:[
+            (action:"ctrl",source:Key(LeftCtrl)),
+            (action:"save",source:Key(S),trigger:DoubleTap(seconds:0.3),chord:"ctrl"),
+        ])"#,
+        ),
+        &["main"],
+    );
+    rig.key(10, Scancode::S, true);
+    rig.key(20, Scancode::S, false);
+    rig.update(30);
+    rig.key(50, Scancode::LEFT_CTRL, true);
+    rig.key(100, Scancode::S, true);
+    rig.key(110, Scancode::S, false);
+    assert!(!rig.update(120).iter().any(|(name, kind, _)| name == "save" && *kind == Triggered));
+    rig.key(150, Scancode::S, true);
+    rig.key(160, Scancode::S, false);
+    assert!(rig.update(170).iter().any(|(name, kind, _)| name == "save" && *kind == Triggered));
+}
+
+#[test]
+fn a_new_trigger_reader_waits_for_the_captured_pull_but_ignores_resting_drift() {
+    for rebind in [false, true] {
+        let mut rig = Rig::new(
+            map(
+                r#"(name:"fire",kind:Button)"#,
+                r#"(name:"main",bindings:[(name:"trigger",action:"fire",source:PadAxis(RightTrigger),trigger:Pressed,
+                actuation:Some(0.8),modifiers:[DeadZone(lower:0.15,upper:0.95)])])"#,
+            ),
+            if rebind { &["main"] } else { &[] },
+        );
+        let axis = |value| RawInput::PadAxis { pad: 0, axis: PadAxis::RightTrigger, value };
+        rig.push(1, RawInput::GamepadAdded { pad: 0, kind: GamepadType::XboxOne });
+        rig.update(1);
+        if rebind {
+            rig.input.rebind("trigger", Source::PadAxis(PadAxis::LeftTrigger)).unwrap();
+        }
+        rig.input.capture_next(CaptureFrom::Gamepad);
+        rig.push(2, axis(0.55));
+        rig.update(3);
+        let source = rig.input.take_captured().unwrap();
+        if rebind {
+            rig.input.rebind("trigger", source).unwrap();
+        } else {
+            rig.input.enable_context(rig.input.map().context("main").unwrap(), 0);
+        }
+        rig.push(4, axis(0.95));
+        assert_eq!(rig.update_for(5, "fire"), []);
+        rig.push(6, axis(0.02));
+        rig.push(7, axis(0.95));
+        assert!(rig.update(8).contains(&ev("fire", Triggered, 7)));
+        rig.push(9, axis(0.02));
+        rig.focus_lost(10);
+        rig.update(11);
+        rig.push(12, axis(0.95));
+        assert!(rig.update(13).contains(&ev("fire", Triggered, 12)));
+        rig.push(14, axis(0.02));
+        rig.focus_lost(15);
+        rig.update(16);
+        rig.input.capture_next(CaptureFrom::Gamepad);
+        rig.push(17, axis(0.95));
+        rig.update(18);
+        assert_eq!(rig.input.take_captured(), Some(Source::PadAxis(PadAxis::RightTrigger)));
+    }
+}
+
+#[test]
+fn a_rejected_stick_still_tilted_leaves_the_next_capture_for_a_button() {
+    let mut rig = Rig::new(map(r#"(name:"fire",kind:Button)"#, r#"(name:"main",bindings:[])"#), &["main"]);
+    let tilt = |value| RawInput::PadAxis { pad: 0, axis: PadAxis::LeftX, value };
+    rig.push(1, RawInput::GamepadAdded { pad: 0, kind: GamepadType::XboxOne });
+    rig.input.capture_next(CaptureFrom::Gamepad);
+    rig.push(2, tilt(0.6));
+    rig.update(3);
+    assert_eq!(rig.input.take_captured(), Some(Source::PadAxis(PadAxis::LeftX)));
+    rig.input.capture_next(CaptureFrom::Gamepad);
+    rig.push(4, tilt(0.62));
+    rig.push(5, RawInput::PadButton { pad: 0, button: PadButton::North, down: true });
+    rig.update(6);
+    assert_eq!(rig.input.take_captured(), Some(Source::Pad(PadButton::North)));
+}
+
+#[test]
+fn malformed_pointers_cancel_without_poisoning_later_motion() {
+    let mut rig = Rig::new(drag_map(), &["main"]);
+    rig.input.set_points_per_coordinate(0.5);
+    rig.input.set_points_per_coordinate(f32::INFINITY);
+    rig.push(1, RawInput::MouseAt { position: Vec2::NAN });
+    rig.touch(2, 0, TouchPhase::Down, 5., 5.);
+    rig.touch(3, 0, TouchPhase::Canceled, f32::NAN, 5.);
+    let event = |t| {
+        Event::MouseMotion(sapphire_platform::MouseMotionEvent {
+            timestamp: ms(t),
+            window: WindowId::from_raw(1),
+            x: 20.,
+            y: 0.,
+            dx: 20.,
+            dy: 0.,
+        })
+    };
+    rig.input.handle_event(&event(4));
+    rig.update(5);
+    let pointers = rig.input.pointers();
+    assert_eq!(pointers.len(), 3);
+    assert!(pointers.iter().all(|p| p.position.is_finite()));
+    assert_eq!(pointers[1].phase, sapphire_input::PointerPhase::Canceled);
+    assert_eq!(pointers[2].position.x, 10.);
+    assert_eq!(rig.value("pan").x, 10.);
+    rig.input.set_relative_mouse(true);
+    rig.input.handle_event(&event(6));
+    rig.update(7);
+    assert_eq!(rig.value("pan").x, 20.);
+}
+
+#[test]
+fn synthetic_capture_requires_a_supported_key_or_connected_pad() {
+    let mut rig = Rig::new(drag_map(), &["main"]);
+    rig.input.capture_next(CaptureFrom::Keyboard);
+    rig.push(1, RawInput::Key { scancode: Scancode(512), down: true });
+    rig.update(2);
+    assert!(rig.input.is_capturing());
+    rig.input.capture_next(CaptureFrom::Gamepad);
+    rig.push(3, RawInput::PadButton { pad: 0, button: PadButton::South, down: true });
+    rig.push(4, RawInput::PadAxis { pad: 0, axis: PadAxis::LeftX, value: 1. });
+    rig.update(5);
+    assert!(rig.input.is_capturing());
+    assert_eq!(rig.input.take_captured(), None);
+}
+
+#[test]
+fn a_chord_opened_after_opposite_deltas_starts_at_its_first_motion() {
+    let mut rig = Rig::new(drag_map(), &["main"]);
+    rig.mouse(1, 10.);
+    rig.mouse(2, -10.);
+    rig.left(3, true);
+    rig.mouse(4, 1.);
+    assert_eq!(rig.update_for(16, "look"), [ev("look", Started, 4), ev("look", Triggered, 4)]);
 }

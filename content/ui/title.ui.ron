@@ -20,7 +20,7 @@
             (
                 name: "head",
                 parent: "root",
-                layout: (direction: Column, gap: 4, margin: (bottom: 16)),
+                layout: (direction: Column, gap: 4, margin: (bottom: 16), shrink: 0),
             ),
             (
                 name: "name",
@@ -39,7 +39,7 @@
                     key: "title-tagline",
                     key_from: (path: "save_notice", prefix: "title-tagline"),
                     style: "tagline",
-                    color: (200, 212, 240, 255),
+                    color: (255, 255, 255, 255),
                 ),
             ),
             // The menu, and the build's version in the corner across from it (0.1.0). Where there's no room
@@ -47,7 +47,10 @@
             (
                 name: "foot",
                 parent: "root",
-                layout: (direction: Row, wrap: true, justify: SpaceBetween, align: End, gap: 12),
+                // Keep the heading and full-size rows on a short display. Only this end scrolls.
+                layout: (direction: Row, wrap: true, justify: SpaceBetween, align: End, gap: 12, min_height: Points(64)),
+                mask: true,
+                scroll: Vertical,
             ),
             (
                 name: "menu",

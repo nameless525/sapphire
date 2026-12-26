@@ -116,6 +116,25 @@ fn a_new_renderer_gets_everything_again() {
 }
 
 #[test]
+fn a_replacement_cannot_mistake_the_previous_atlas_batch_for_its_own() {
+    let mut text = text_system();
+    let mut list = UiDrawList::default();
+    for batch in [1, 45] {
+        let previous = UiPageState { store: 1, batch };
+        let mut atlas = GlyphAtlas::new(AtlasConfig::default());
+        frame_on(previous, &mut text, &mut atlas, "B", &mut list);
+        assert!(list.page_state.batch > batch);
+        let bytes = list.upload_texels.clone();
+        assert!(!bytes.is_empty());
+        let retry = frame_on(previous, &mut text, &mut atlas, "B", &mut list);
+        assert!(retry.forgot);
+        assert_eq!(list.upload_texels, bytes);
+        frame_on(list.page_state, &mut text, &mut atlas, "B", &mut list);
+        assert!(list.page_uploads.is_empty());
+    }
+}
+
+#[test]
 fn a_batch_that_never_arrived_is_sent_again() {
     let mut text = text_system();
     let mut atlas = GlyphAtlas::new(AtlasConfig { page_size: 512, ..AtlasConfig::default() });
@@ -283,6 +302,10 @@ fn blank_glyphs_draw_nothing_and_cost_one_try() {
     let stats = frame(&mut text, &mut atlas, "   ", &mut list);
     assert_eq!((stats.rasterized, list.quads.len(), stats.pages), (0, 0, 0));
     assert_eq!(stats.glyphs, 1, "remembered, so it isn't scaled again");
+    for _ in 0..64 {
+        atlas.begin_frame(UiPageState::NO_RENDERER);
+    }
+    assert_eq!(atlas.stats().glyphs, 0);
 }
 
 #[test]
@@ -301,4 +324,60 @@ fn page_dimensions_are_checked_before_any_glyph_or_gpu_work() {
         assert_eq!(atlas.config().page_size, page_size);
         assert_eq!(atlas.stats().pages, 0, "construction allocates no page texels");
     }
+}
+
+#[test]
+fn an_oversized_glyph_does_not_block_a_smaller_one() {
+    for big_first in [true, false] {
+        let mut text = text_system();
+        let mut atlas = GlyphAtlas::new(AtlasConfig { page_size: 64, max_pages: 1, ..Default::default() });
+        let mut list = UiDrawList::default();
+        for _ in 0..4 {
+            text.begin_frame();
+            atlas.begin_frame(UiPageState::NO_RENDERER);
+            list.reset();
+            for big in [big_first, !big_first] {
+                let (letter, size) = if big { ("W", 180.) } else { ("A", 20.) };
+                let shaped = text.shape(letter, &TextStyle { size, ..STYLE }, 1., None);
+                atlas.draw(shaped, [0.; 2], 1., [255; 4], &mut list);
+            }
+            assert_eq!(atlas.stats().dropped, 1);
+            assert_eq!(list.quads.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn a_zero_warm_budget_does_not_pin_cached_glyphs() {
+    let mut text = text_system();
+    let mut atlas =
+        GlyphAtlas::new(AtlasConfig { page_size: 48, max_pages: 1, keep_frames: 2, subpixel_bins: 1 });
+    let mut list = UiDrawList::default();
+    frame(&mut text, &mut atlas, "W", &mut list);
+    assert_eq!(list.quads.len(), 1);
+    for _ in 0..4 {
+        text.begin_frame();
+        atlas.begin_frame(UiPageState::NO_RENDERER);
+        list.reset();
+        assert!(atlas.warm(text.shape("W", &STYLE, 1., None), &mut 0, &mut list));
+    }
+    let stats = frame(&mut text, &mut atlas, "M", &mut list);
+    assert_eq!(stats.evicted, 1);
+    assert_eq!(list.quads.len(), 1);
+}
+
+#[test]
+fn thirds_use_distinct_bins_on_both_sides_of_the_origin() {
+    let mut text = text_system();
+    let mut shaped = text.shape("A", &STYLE, 1., None).clone();
+    let mut atlas = GlyphAtlas::new(AtlasConfig { page_size: 128, subpixel_bins: 3, ..Default::default() });
+    let mut list = UiDrawList::default();
+    atlas.begin_frame(UiPageState::NO_RENDERER);
+    for x in [10., 10. + 1. / 3., 10. + 2. / 3., -9. - 1. / 3., -9. - 2. / 3.] {
+        shaped.glyphs[0].x = x;
+        atlas.draw(&shaped, [0., 0.], 1., [255; 4], &mut list);
+    }
+    assert_eq!(atlas.stats().glyphs, 3);
+    assert_eq!(list.quads[1].uv, list.quads[4].uv);
+    assert_eq!(list.quads[2].uv, list.quads[3].uv);
 }

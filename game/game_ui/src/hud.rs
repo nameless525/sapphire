@@ -274,6 +274,11 @@ impl FightHud {
         self.options.mode == HudMode::Live && self.controls.handle_event(event)
     }
 
+    /// Drain the live fingers through a focus loss before the app switches input contexts.
+    pub fn touch_at_loss(&mut self, at: Timestamp) -> Option<&TouchActions> {
+        (self.options.mode == HudMode::Live).then(|| self.controls.update(at))
+    }
+
     /// Whether this finger holds the stick or a button.
     #[cfg(feature = "dev")]
     pub fn holds_control(&self, finger: FingerId) -> bool {
@@ -322,7 +327,7 @@ impl FightHud {
     /// connected changes nothing: the iOS simulator reports one nobody holds, and with no controls and
     /// no pad there'd be no way to play. Nothing that doesn't ask has them hidden.
     pub fn follow_devices(&mut self, desktop: bool, pad_in_hands: bool) {
-        let touching = self.controls.fingers() > 0;
+        let touching = self.options.mode == HudMode::Live && self.controls.fingers() > 0;
         self.touched |= touching;
         self.shows_controls = touching || (!pad_in_hands && (!desktop || self.touched));
         self.hud.show_controls(self.shows_controls);
@@ -460,6 +465,7 @@ impl FightHud {
         let text_scale = self.hud.text_scale();
         self.hud = CombatHud::with_atlas(self.atlas.clone());
         self.hud.set_text_scale(text_scale);
+        self.hud.show_controls(self.shows_controls);
         let before = HudValues {
             player: FighterValues { hp: 0.78, poise: 0.82, hp_points: Some(5054) },
             enemy: Some(FighterValues { hp: 0.83, poise: 0.35, hp_points: None }),
@@ -604,6 +610,14 @@ impl ShownFight {
     /// a wipe. A show that draws more over a fight draws this, then its own, then the fight's cut-in under them
     /// all ([`game_combat::fight::FightShow::draw_cutin`]).
     pub fn draw_fight_interface(&mut self, size: (u32, u32), list: &mut UiDrawList) {
+        self.draw_under_wipe(size, list);
+        if let Some(wipe) = &mut self.wipe {
+            wipe.draw_over(size, list, self.screen.as_mut());
+        }
+    }
+
+    /// The game's menus go above the fight but below its wipe.
+    pub fn draw_under_wipe(&mut self, size: (u32, u32), list: &mut UiDrawList) {
         if let Some(screen) = &mut self.screen {
             // The HUD's document over a fight says what the fight says, its foe's name and its party's slots, as
             // a game's show has it say them.
@@ -630,9 +644,6 @@ impl ShownFight {
         }
         if let Some(over) = &mut self.over {
             over.draw_interface(size, list);
-        }
-        if let Some(wipe) = &mut self.wipe {
-            wipe.draw(size, list);
         }
     }
 
@@ -843,6 +854,12 @@ mod tests {
         let mut list = UiDrawList::default();
         hud.draw((1280, 720), &mut list);
         assert_eq!(hud.last_frame().0.quads, 39, "43 before M6 W26's");
+        hud.follow_devices(true, false);
+        hud.draw((1280, 720), &mut UiDrawList::default());
+        let hidden = hud.last_frame().0.quads;
+        assert!(hidden < 39);
+        hud.draw((1366, 768), &mut UiDrawList::default());
+        assert_eq!(hud.last_frame().0.quads, hidden);
     }
 
     /// A fight's HUD has no stand-in to read, from before its first values on: a press throws no number,

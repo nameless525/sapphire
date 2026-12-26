@@ -340,3 +340,90 @@ fn every_subtitle_stays_on_the_screen_at_the_largest_sizes_at_every_aspect() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn long_headings_wrap_inside_the_notice_and_remapping_panel() {
+    for language in ["en", "ja"] {
+        let mut menus = menus_with(largest(language));
+        let mut list = UiDrawList::default();
+        for (screen, size) in [(MenuScreen::NOTICE, (360, 700)), (MenuScreen::REMAP_LISTEN, (1280, 800))] {
+            menus.open(screen);
+            for frame in 1..=30 {
+                menus.update(Timestamp::from_nanos(1_000_000_000 + frame * 16_666_667));
+                list.reset();
+                menus.draw(size, &mut list);
+            }
+            let tree = menus.tree(screen).unwrap();
+            let overflow = tree.overflowing();
+            assert!(
+                !overflow.iter().any(|(node, _)| *node == "title"),
+                "{language} {screen:?}: {overflow:?}"
+            );
+            if language == "en" && screen == MenuScreen::NOTICE {
+                assert!(tree.rect(tree.find("title").unwrap()).height() > 80.);
+            }
+        }
+    }
+}
+
+#[test]
+fn short_phones_keep_the_heading_and_reachable_actions_at_both_largest_sizes() {
+    for language in ["en", "ja"] {
+        let mut menus = menus_with(PlayerSettings { size: "large".to_owned(), ..largest(language) });
+        menus.set_can_continue(true);
+        menus.set_display_scale(3.);
+        let mut list = UiDrawList::default();
+        let mut frame = 0;
+        for name in ["title", "character", "remap_keys", "remap_pad"] {
+            let screen = MenuScreen::named(name);
+            menus.close_all();
+            menus.open(screen);
+            for (width, height) in [(667, 375), (720, 360), (844, 390)] {
+                for _ in 0..30 {
+                    frame += 1;
+                    menus.update(Timestamp::from_nanos(1_000_000_000 + frame * 16_666_667));
+                    list.reset();
+                    menus.draw((width * 3, height * 3), &mut list);
+                }
+                let tree = menus.tree(screen).unwrap();
+                let overflow = tree.overflowing();
+                assert!(overflow.is_empty(), "{language} {name} at {width}: {overflow:?}");
+                if screen == MenuScreen::TITLE {
+                    let heading = tree.screen_rect(tree.find("name").unwrap());
+                    let actions = tree.screen_rect(tree.find("foot").unwrap());
+                    assert!(heading.min.y >= 0. && heading.max.y <= actions.min.y);
+                    assert_eq!(tree.focus_name(), Some("continue"));
+                    assert!(tree.focus_in_view());
+                    assert!(actions.height() >= 48.);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn slow_loading_text_follows_the_menu_scale_without_resizing_the_wipe() {
+    use game_ui::wipe::{WipeAsk, ZoneWipe};
+    let mut layer = assets().assets;
+    layer.documents = vec![support::document_in("zone_wipe", &[support::content().join("ui")])];
+    let mut wipe = ZoneWipe::new(layer, Atlas::paint()).unwrap();
+    let mut menus = menus_with(largest("en"));
+    menus.open(MenuScreen::HUD);
+    let mut list = UiDrawList::default();
+    let mut now = 0;
+    for (size, scale) in
+        [((1280, 720), TextSize::Larger.scale()), ((844, 390), game_ui::screen::PHONE_TEXT_SCALE)]
+    {
+        for _ in 0..110 {
+            now += 16_666_667;
+            menus.update(Timestamp::from_nanos(now));
+            wipe.follow(Some(WipeAsk::Cover), 1. / 60.);
+            wipe.follow_warm_up(Default::default());
+            list.reset();
+            menus.draw_with_wipe(size, &mut list, &mut wipe);
+        }
+        let pixels = wipe.tree().text_pixels().find(|(node, _)| *node == "loading-text").unwrap().1;
+        assert!((pixels - 16. * scale * size.1 as f32 / 720.).abs() < 0.01, "{pixels}");
+        assert_eq!(list.viewport, [size.0 as f32, size.1 as f32]);
+    }
+}

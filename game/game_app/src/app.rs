@@ -286,7 +286,10 @@ impl App for GameApp {
                     stage
                 });
                 match booted {
-                    Ok(Some(stage)) => {
+                    Ok(Some(mut stage)) => {
+                        for event in platform.connected_gamepads() {
+                            stage.show.handle_event(&event);
+                        }
                         // A boot that installed a release stood on it: so does every boot after.
                         if let Some(running) = &boot.report().updated
                             && let Some(patches) = &mut self.patches
@@ -515,6 +518,9 @@ impl GameApp {
     fn follow_pointer(&mut self) {
         let playing = self.show().is_some_and(|show| show.is_played() && !show.controls.is_paused());
         let held = self.desktop && playing && self.window.has_keyboard_focus();
+        if let Some(show) = self.show_mut() {
+            show.controls.input_mut().set_relative_mouse(held);
+        }
         if held != self.pointer_held {
             self.pointer_held = held;
             self.window.set_relative_mouse(held);

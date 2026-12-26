@@ -49,6 +49,8 @@ pub enum LocCheckError {
         "`{key}` in locale `{holder}` (reading `{locale}`) references `{reference}`, which its chain doesn't hold"
     )]
     MissingReference { locale: String, holder: String, key: String, reference: String },
+    #[error("`{key}` in locale `{locale}` selects by `{reference}`, which must be plain text in `{holder}`")]
+    ComputedSelector { locale: String, holder: String, key: String, reference: String },
     #[error("in locale `{locale}`, references go round: {path}")]
     ReferenceCycle { locale: String, path: String },
     #[error("in locale `{locale}`, `{key}` goes {depth} references or selects deep, past {MAX_DEPTH}")]
@@ -249,11 +251,10 @@ impl<'a> Chain<'a> {
             reach.steps = reach.steps.saturating_add(1);
             let child = match *part {
                 Part::Text(_) => None,
-                Part::Place(expression) => self.expression(link, key, expression, path, depth)?,
+                Part::Place(expression) => self.expression(link, key, expression, false, path, depth)?,
                 Part::Select(index) => {
                     let select = table.selects[index as usize];
-                    // A term's attribute it chooses by has to be there, though a format reads only its text.
-                    self.expression(link, key, select.selector, path, depth)?;
+                    self.expression(link, key, select.selector, true, path, depth)?;
                     let mut most = Reach::default();
                     for variant in table.variants_of(select.variants) {
                         let child = self.pattern(link, key, variant.pattern, path, depth + 1)?;
@@ -276,6 +277,7 @@ impl<'a> Chain<'a> {
         link: usize,
         key: &'a str,
         expression: Expression,
+        selector: bool,
         path: &mut Vec<&'a str>,
         depth: u32,
     ) -> Result<Option<Reach>, LocCheckError> {
@@ -292,6 +294,18 @@ impl<'a> Chain<'a> {
                 reference: reference.to_owned(),
             });
         };
+        // A selector reads the attribute's literal text from the semantic table.
+        if selector
+            && let Some(attribute) = self.links[found].entry(stored)
+            && !matches!(attribute.pattern, Pattern::Plain(_))
+        {
+            return Err(LocCheckError::ComputedSelector {
+                locale: table.locale.clone(),
+                holder: self.links[found].locale.clone(),
+                key: key.to_owned(),
+                reference: reference.to_owned(),
+            });
+        }
         self.entry(found, stored, path, depth + 1).map(Some)
     }
 

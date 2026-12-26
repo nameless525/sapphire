@@ -67,6 +67,11 @@ macro_rules! keys {
                 }
             }
 
+            /// Whether the input system tracks this physical key.
+            pub fn is_supported(self) -> bool {
+                usize::from(self.scancode().0) < crate::devices::KEY_COUNT
+            }
+
             /// The key at `scancode`, by name where it has one.
             pub fn from_scancode(scancode: Scancode) -> Self {
                 match scancode {

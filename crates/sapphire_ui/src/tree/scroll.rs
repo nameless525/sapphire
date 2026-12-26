@@ -85,6 +85,19 @@ impl Scroll {
         target.clamp(0.0, self.extent)
     }
 
+    /// A smaller layout retires a resting offset permanently. Retarget ongoing motion
+    /// from the visible position if its origin or destination has left the new range.
+    pub(super) fn constrain(&mut self, now: Timestamp) {
+        let (from, to) = match self.motion {
+            Motion::Still(offset) => return self.hold_at(offset),
+            Motion::Tween { from, to, .. } => (from, to),
+            Motion::Fling { from, velocity, .. } => (from, from + velocity / FLING_DECAY),
+        };
+        if from > self.extent || to > self.extent {
+            self.go_to(to, now);
+        }
+    }
+
     /// Whether it's on its way somewhere at `now`.
     pub(super) fn moving(&self, now: Timestamp) -> bool {
         match self.motion {
@@ -183,6 +196,13 @@ mod tests {
         let mut scroll = scroll();
         scroll.hold_at(400.0);
         scroll.extent = 100.0;
+        scroll.constrain(at(0.0));
+        scroll.extent = 500.0;
         assert_eq!(scroll.offset(at(0.0)), 100.0);
+        scroll.go_to(400., at(0.));
+        scroll.extent = 120.;
+        scroll.constrain(at(0.01));
+        scroll.extent = 500.;
+        assert_eq!(scroll.offset(at(1.)), 120.);
     }
 }

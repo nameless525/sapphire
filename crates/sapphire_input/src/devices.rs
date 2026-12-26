@@ -72,6 +72,10 @@ struct Pad {
     /// Axes away from rest when everything let go that haven't reported since. An axis reports only as
     /// it moves, so nothing else says one is still held.
     held_through_loss: [bool; 6],
+    /// Capture tracks physical travel across focus loss, independently of the restored game level.
+    capture_down: [bool; 6],
+    /// A captured pull, remembered across map and context changes.
+    captured: [bool; 6],
 }
 
 /// Motion summed between updates. `frame` is the update it belongs to: the sum restarts with
@@ -126,10 +130,11 @@ impl Devices {
         matches!(self.last, Some(DeviceKind::Gamepad(_))).then_some(self.last_pad).flatten()
     }
 
-    fn used_pad(&mut self, pad: usize) {
-        let family = self.pads[pad].family.unwrap_or(GamepadFamily::Generic);
+    pub fn used_pad(&mut self, pad: usize) -> bool {
+        let Some(family) = self.pads.get(pad).and_then(|slot| slot.family) else { return false };
         self.last = Some(DeviceKind::Gamepad(family));
         self.last_pad = Some(pad);
+        true
     }
 
     pub fn gamepads(&self) -> usize {
@@ -151,7 +156,8 @@ impl Devices {
 
     pub fn connect_pad(&mut self, pad: usize, kind: GamepadType) {
         if let Some(slot) = self.pads.get_mut(pad) {
-            *slot = Pad { connected: true, family: Some(GamepadFamily::of(kind)), ..Pad::default() };
+            slot.connected = true;
+            slot.family = Some(GamepadFamily::of(kind));
         }
     }
 
@@ -173,6 +179,36 @@ impl Devices {
             self.used_pad(pad);
         }
         changed
+    }
+
+    /// Track both thresholds even before a capture is armed, so an already held axis isn't a choice.
+    pub fn capture_edge(&mut self, pad: usize, axis: PadAxis, value: f32, on: f32, off: f32) -> bool {
+        let Some(slot) = self.pads.get_mut(pad).filter(|slot| slot.connected) else { return false };
+        let down = &mut slot.capture_down[axis.index()];
+        let was = *down;
+        *down = value.abs() >= if was { off } else { on };
+        let edge = *down && !was;
+        if edge || value == 0. {
+            slot.captured[axis.index()] = false;
+        }
+        edge
+    }
+
+    pub fn mark_captured(&mut self, pad: usize, axis: PadAxis) {
+        self.pads[pad].captured[axis.index()] = true;
+    }
+
+    /// A new reader starts suppressed if a captured axis has not returned to rest.
+    pub fn was_captured(&self, source: SourceId) -> bool {
+        let captured = |axis: PadAxis| self.pads.iter().any(|slot| slot.captured[axis.index()]);
+        match source {
+            SourceId::PadAxis(axis) => captured(axis),
+            SourceId::PadStick(stick) => {
+                let (x, y) = stick.axes();
+                captured(x) || captured(y)
+            }
+            _ => false,
+        }
     }
 
     pub fn set_pad_axis(&mut self, pad: usize, axis: PadAxis, value: f32) -> bool {
@@ -214,6 +250,12 @@ impl Devices {
     /// Sets an on-screen control; returns whether it changed.
     pub fn set_virtual(&mut self, index: usize, value: Vec2) -> bool {
         self.virtuals.get_mut(index).is_some_and(|slot| std::mem::replace(slot, value) != value)
+    }
+
+    /// Opposite deltas can sum to zero after consuming the first sample.
+    pub fn received_motion(&self, channel: Channel, frame: u64) -> bool {
+        let motion = &self.motion[channel.index()];
+        motion.live && motion.frame == frame
     }
 
     /// Adds motion for `frame`; returns whether it is the first this frame.

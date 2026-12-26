@@ -20,6 +20,7 @@
             (name: "ui_confirm", kind: Button),
             (name: "ui_back", kind: Button),
             (name: "ui_scroll", kind: Axis2D),
+            (name: "ui_page", kind: Axis1D),
         ],
         contexts: [
             (
@@ -54,6 +55,10 @@
                     (action: "ui_back", source: Key(Backspace), trigger: Pressed),
                     // Android's Back reaches input as SDL's AC_BACK.
                     (action: "ui_back", source: Key(Hid(282)), trigger: Pressed),
+
+                    // Short enough that even a compact notice has overlapping stops.
+                    (action: "ui_page", source: Key(PageDown), trigger: Pressed, modifiers: [Scale((48.0, 0.0))]),
+                    (action: "ui_page", source: Key(PageUp), trigger: Pressed, modifiers: [Scale((-48.0, 0.0))]),
 
                     // A wheel's notch is 48 points, a little over one line of a list, and away from you
                     // goes back up it. A wheel reads along x, so it turns to y. A stick's full tilt is 900

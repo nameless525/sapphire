@@ -67,7 +67,6 @@ use serde::{Deserialize, Serialize};
 /// The languages a player chose, kept apart because people mix them: Japanese voices under English
 /// menus. `sapphire_save` keeps this in settings; it's plain data, so that needs no edge here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct LocaleSettings {
     /// The BCP 47 tag menus and subtitles read in.
     pub text: String,
@@ -86,6 +85,7 @@ impl Default for LocaleSettings {
 pub enum Value<'a> {
     Text(&'a str),
     Integer(i64),
+    Unsigned(u64),
     Float(f64),
 }
 
@@ -110,6 +110,12 @@ impl From<i32> for Value<'_> {
 impl From<u32> for Value<'_> {
     fn from(value: u32) -> Self {
         Self::Integer(value.into())
+    }
+}
+
+impl From<u64> for Value<'_> {
+    fn from(value: u64) -> Self {
+        Self::Unsigned(value)
     }
 }
 

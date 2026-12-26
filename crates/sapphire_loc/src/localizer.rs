@@ -110,15 +110,22 @@ impl Localizer {
 
     /// Holds `table`, replacing any of its locale, as hot reload does. Whatever shows text resolves
     /// again ([`Self::generation`]). Refused if its tag isn't a locale's, and then nothing changes.
-    pub fn install(&mut self, table: StringTable) -> Result<(), UnknownLocale> {
+    pub fn install(&mut self, mut table: StringTable) -> Result<(), UnknownLocale> {
+        let replace = self.index_of(&table.locale);
+        if let Some(index) = replace {
+            // Keep the original spelling stable for menus and saved settings.
+            self.tables[index].table.locale.clone_into(&mut table.locale);
+        }
         let loaded = Loaded::new(table, self.pseudo)?;
-        let locale = loaded.table.locale.as_str();
-        match self.tables.iter().position(|held| held.table.locale == locale) {
+        match replace {
             Some(index) => self.tables[index] = loaded,
             None => self.tables.push(loaded),
         }
         // A chain that can't be built yet is fine here: its other tables may be on their way.
         self.chain = self.chain_of(&self.settings.text).unwrap_or_default();
+        if let Some(&head) = self.chain.first() {
+            self.tables[head].table.locale.clone_into(&mut self.settings.text);
+        }
         self.generation += 1;
         Ok(())
     }
@@ -128,12 +135,15 @@ impl Localizer {
         self.tables.iter().map(|loaded| loaded.table.locale.as_str())
     }
 
+    fn index_of(&self, tag: &str) -> Option<usize> {
+        self.tables.iter().position(|held| held.table.locale.eq_ignore_ascii_case(tag))
+    }
+
     fn chain_of(&self, locale: &str) -> Result<Vec<usize>, UnknownLocale> {
-        let index_of = |wanted: &str| self.tables.iter().position(|held| held.table.locale == wanted);
-        let head = index_of(locale).ok_or_else(|| UnknownLocale::NoTable(locale.to_owned()))?;
+        let head = self.index_of(locale).ok_or_else(|| UnknownLocale::NoTable(locale.to_owned()))?;
         let mut chain = vec![head];
         for fallback in &self.tables[head].table.fallback {
-            let next = index_of(fallback).ok_or_else(|| UnknownLocale::NoFallback {
+            let next = self.index_of(fallback).ok_or_else(|| UnknownLocale::NoFallback {
                 locale: locale.to_owned(),
                 fallback: fallback.clone(),
             })?;
@@ -146,22 +156,25 @@ impl Localizer {
     /// stays. If the locale's tables aren't all here, it's refused and nothing changes.
     pub fn set_text_locale(&mut self, locale: &str) -> Result<(), UnknownLocale> {
         self.chain = self.chain_of(locale)?;
-        locale.clone_into(&mut self.settings.text);
+        self.tables[self.chain[0]].table.locale.clone_into(&mut self.settings.text);
         self.generation += 1;
         self.switches += 1;
         Ok(())
     }
 
     /// Sets the voice language. Text doesn't move, so nothing needs to resolve again.
-    pub fn set_voice_locale(&mut self, locale: &str) {
+    pub fn set_voice_locale(&mut self, locale: &str) -> Result<(), UnknownLocale> {
+        Locale::try_from_str(locale).map_err(|_| UnknownLocale::BadTag(locale.to_owned()))?;
         locale.clone_into(&mut self.settings.voice);
+        Ok(())
     }
 
-    /// Takes on both of a player's languages at once, as loading settings does. If the text language
+    /// Takes on both of a player's languages at once, as loading settings does. If either language
     /// is refused, neither changes.
     pub fn apply(&mut self, settings: &LocaleSettings) -> Result<(), UnknownLocale> {
+        Locale::try_from_str(&settings.voice).map_err(|_| UnknownLocale::BadTag(settings.voice.clone()))?;
         self.set_text_locale(&settings.text)?;
-        self.set_voice_locale(&settings.voice);
+        self.settings.voice.clone_from(&settings.voice);
         Ok(())
     }
 

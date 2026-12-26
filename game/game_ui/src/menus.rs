@@ -37,7 +37,7 @@ use sapphire_core::target::FormFactor;
 use sapphire_input::{DeviceKind, GamepadFamily, InputBindings, Source};
 use sapphire_look::{UiDrawList, UiPageState};
 use sapphire_math::Vec2;
-use sapphire_platform::{Event, Timestamp, Window};
+use sapphire_platform::{Event, LifecycleEvent, Timestamp, Window, WindowEvent};
 use sapphire_stage::content::ScreenAssets;
 use sapphire_ui::{Atlas, HudValues, PartyValues, UiEvent, UiHit, UiInput, UiMetrics, UiTree};
 use serde::{Deserialize, Serialize};
@@ -49,7 +49,7 @@ pub use self::settings::{
     DynamicRange, Flashes, FrameCap, HeldAction, HoldMode, Holds, LANGUAGES, PlayerSettings, QualityChoice,
     SIZES, Setting, SubtitleBackground, SubtitleSize, Subtitles, TextSize,
 };
-use crate::photo::{PhotoAsk, PhotoModel};
+use crate::photo::{Orbit, PhotoAsk, PhotoModel};
 use crate::screen::{ScreenStack, StackSetup};
 use crate::version::PINNED_LABEL;
 
@@ -853,6 +853,8 @@ pub struct GameMenus {
     events: Vec<UiEvent>,
     /// What the last update's scroll asked of a screen shown alone (M6 W18): see [`Self::turned`].
     turned: Vec2,
+    orbit: Orbit,
+    touch_hint: bool,
     /// The name of a focus timeline, kept to be written into.
     timeline: String,
     now: Timestamp,
@@ -905,6 +907,8 @@ impl GameMenus {
             commands: Vec::with_capacity(8),
             events: Vec::with_capacity(8),
             turned: Vec2::ZERO,
+            orbit: Orbit::default(),
+            touch_hint: FormFactor::CURRENT == FormFactor::Mobile,
             timeline: String::with_capacity(32),
             now: Timestamp::default(),
         })
@@ -955,6 +959,7 @@ impl GameMenus {
     }
 
     fn place(&mut self, place: usize, index: usize) {
+        self.disarm_delete();
         let model = self.model_of(self.screens.screens[place].model);
         let document = &self.documents[place];
         // A document that's been cooked has passed everything a tree refuses.
@@ -975,7 +980,7 @@ impl GameMenus {
     /// Where on the stack `screen` is, if it's showing.
     fn index_of(&self, screen: MenuScreen) -> Option<usize> {
         let place = self.screens.place(screen)?;
-        self.shown.iter().position(|shown| *shown == place)
+        (0..self.shown.len()).rev().find(|&index| self.shown[index] == place && self.stays(index))
     }
 
     fn entry_at(&self, index: usize) -> &ScreenEntry {
@@ -1006,11 +1011,12 @@ impl GameMenus {
 
     /// Takes the screen at `index` out through its machine.
     fn close_at(&mut self, index: usize) {
+        self.disarm_delete();
         // One that's never been drawn has nothing to leave through, and would open at its first draw; one
         // with no machine, the HUD's, has none at all.
-        if self.stack.has_opened(index) && self.stack.tree(index).state().is_some() {
-            self.stack.tree_mut(index).fire("close", self.now);
-        } else {
+        // A screen still entering may have no transition out yet. Remove it immediately
+        // instead of letting it finish opening after dismissal.
+        if !self.stack.has_opened(index) || !self.stack.tree_mut(index).fire("close", self.now) {
             self.stack.remove(index);
             self.shown.remove(index);
         }
@@ -1029,9 +1035,12 @@ impl GameMenus {
 
     /// Takes every modal screen out: all but the HUD's words.
     pub fn close_all(&mut self) {
-        for index in 0..self.shown.len() {
-            if self.entry_at(index).modal {
-                self.stack.tree_mut(index).fire("close", self.now);
+        self.disarm_delete();
+        self.remap = None;
+        self.controls.input_mut().cancel_capture();
+        for index in (0..self.shown.len()).rev() {
+            if self.entry_at(index).modal && self.stays(index) {
+                self.close_at(index);
             }
         }
     }
@@ -1056,7 +1065,7 @@ impl GameMenus {
     /// Whether `screen` is showing and isn't on its way out.
     #[must_use]
     pub fn is_open(&self, screen: MenuScreen) -> bool {
-        self.index_of(screen).is_some_and(|index| self.stays(index))
+        self.index_of(screen).is_some()
     }
 
     /// Whether a screen reading `kind` of model is showing and isn't on its way out: the character screen,
@@ -1118,10 +1127,12 @@ impl GameMenus {
         self.voice_pack
     }
 
-    /// The tree of `screen`, if it's showing.
+    /// The active tree of `screen`, or its exit animation while still drawn.
     #[must_use]
     pub fn tree(&self, screen: MenuScreen) -> Option<&UiTree> {
-        self.index_of(screen).map(|index| self.stack.tree(index))
+        let place = self.screens.place(screen)?;
+        let index = self.index_of(screen).or_else(|| self.shown.iter().rposition(|&shown| shown == place))?;
+        Some(self.stack.tree(index))
     }
 
     /// The model of `screen`, if it's showing and it's a `T`.
@@ -1142,6 +1153,13 @@ impl GameMenus {
 
     /// A platform event, for the next [`Self::update`].
     pub fn handle_event(&mut self, event: &Event) {
+        if matches!(
+            event,
+            Event::Window { event: WindowEvent::FocusLost, .. }
+                | Event::Lifecycle { event: LifecycleEvent::WillEnterBackground, .. }
+        ) {
+            self.disarm_delete();
+        }
         self.controls.handle_event(event);
     }
 
@@ -1149,7 +1167,7 @@ impl GameMenus {
     /// words) that takes it: a touch the fight's zones must then leave alone.
     #[must_use]
     pub fn hud_takes(&self, share: Vec2) -> bool {
-        (0..self.shown.len()).filter(|&index| !self.entry_at(index).modal).any(|index| {
+        (0..self.shown.len()).filter(|&index| !self.entry_at(index).modal && self.stays(index)).any(|index| {
             let tree = self.stack.tree(index);
             matches!(tree.hit(share * tree.size()), UiHit::Focusable(_))
         })
@@ -1181,17 +1199,31 @@ impl GameMenus {
                 self.shown.remove(index);
             }
         }
+        if self.voice_delete_armed && self.stack.top().is_none_or(|tree| !tree.focus_in_view()) {
+            self.disarm_delete();
+        }
         let modal = self.is_modal();
-        let alone = self.alone().is_some();
+        let alone = self.alone().filter(|&index| self.stack.taking_input() == Some(index));
         let input = self.controls.update(now);
-        self.turned = if alone { input.scroll } else { Vec2::ZERO };
-        if modal && alone {
+        self.turned = if let Some(index) = alone {
+            input.scroll + self.orbit.update(self.stack.tree(index), input.pointers)
+        } else {
+            self.orbit = Orbit::default();
+            Vec2::ZERO
+        };
+        if modal && alone.is_some() {
             // The scroll is the camera's alone: the screen's list moves with focus and a drag.
             self.stack.input(&UiInput { scroll: Vec2::ZERO, ..input });
         } else if modal {
             self.stack.input(&input);
         } else {
             self.stack.input(&UiInput { pointers: input.pointers, ..UiInput::default() });
+        }
+        // A different hint can reflow the panel. Keep the button under a finger until it lifts.
+        if self.stack.top().is_none_or(|tree| !tree.holds_pointer())
+            && let Some(device) = self.controls.input().last_device()
+        {
+            self.touch_hint = device == DeviceKind::Touch;
         }
         self.follow_family();
         self.follow_capture();
@@ -1204,7 +1236,7 @@ impl GameMenus {
         (0..self.shown.len()).rev().find(|&index| self.entry_at(index).alone && self.stays(index))
     }
 
-    /// What the last update's scroll (the right stick, a wheel) asked while a screen shown alone was up, in
+    /// What the last update's stick, wheel or drag asked while a screen shown alone was up, in
     /// points, +y further down: what turns photo mode's camera (M6 W18), and nothing else then; the screen's
     /// list moves with focus and a drag. Nothing under any other screen, whose lists it scrolls.
     #[must_use]
@@ -1384,10 +1416,11 @@ impl GameMenus {
                 }
                 UiEvent::Back => {
                     let chosen = self.chosen(entry.back.as_ref());
+                    self.disarm_delete();
                     self.act(chosen, top);
                 }
                 UiEvent::FocusMoved { to: Some(node), .. } => self.focus_moved(top, node),
-                UiEvent::FocusMoved { to: None, .. } => {}
+                UiEvent::FocusMoved { to: None, .. } => self.disarm_delete(),
             }
         }
         self.events = events;
@@ -1396,6 +1429,8 @@ impl GameMenus {
     /// Does what `chosen` asks of the screen at `from`, which it was chosen on.
     fn act(&mut self, chosen: Chosen, from: usize) {
         match chosen {
+            // The document can ask for Leave through Back as well as a visible row.
+            Chosen::Command(MenuCommand::Leave) if !self.can_leave => {}
             Chosen::Command(MenuCommand::FlashNoticeRead) => {
                 if !self.settings.flash_notice_read {
                     self.settings.flash_notice_read = true;
@@ -1443,8 +1478,7 @@ impl GameMenus {
         let tree = self.stack.tree(top);
         self.timeline.clear();
         let name = tree.name(node);
-        // Focus off the Voice pack row takes a delete's first press back (M6 U13b): leaving the screen too, as a
-        // screen opened again focuses its first row.
+        // Focus off the Voice pack row takes a delete's first press back (M6 U13b).
         let off_voice_pack = name != "voice-pack";
         let _ = write!(self.timeline, "focus-{name}");
         if character && let Some(skill) = name.strip_prefix("skill-") {
@@ -1454,7 +1488,14 @@ impl GameMenus {
             }
         }
         self.stack.tree_mut(top).play(&self.timeline, self.now);
-        if self.voice_delete_armed && off_voice_pack {
+        if off_voice_pack {
+            self.disarm_delete();
+        }
+    }
+
+    /// Only an uninterrupted second press on the same screen can delete an installed pack.
+    fn disarm_delete(&mut self) {
+        if self.voice_delete_armed {
             self.voice_delete_armed = false;
             let pack = self.voice_pack;
             self.visit_models(|model: &mut MenuModel| model.show_voice_pack(pack, false));
@@ -1494,10 +1535,27 @@ impl GameMenus {
         self.stack.follow_pages(pages);
     }
 
+    /// Draws the wipe over the screens, in their language, sharing this frame's glyph pages.
+    pub fn draw_with_wipe(
+        &mut self,
+        size: (u32, u32),
+        list: &mut UiDrawList,
+        wipe: &mut crate::wipe::ZoneWipe,
+    ) {
+        self.draw(size, list);
+        wipe.draw_over(size, list, Some(&mut self.stack));
+    }
+
     /// Writes what's showing into `list`, for a target of `size` pixels.
     pub fn draw(&mut self, size: (u32, u32), list: &mut UiDrawList) {
         // A screen shown alone hides those under it, the HUD's words too (M6 W18).
-        let from = self.alone().unwrap_or(0);
-        self.stack.draw_from(from, size, list);
+        let alone = self.alone();
+        if let Some(index) = alone
+            && let Some(model) = self.stack.model_mut::<PhotoModel>(index)
+            && matches!(model.saved.as_str(), "photo-saved-none" | "photo-saved-touch")
+        {
+            PhotoModel::show(&mut model.saved, "saved", if self.touch_hint { "touch" } else { "none" });
+        }
+        self.stack.draw_from(alone.unwrap_or(0), size, list);
     }
 }

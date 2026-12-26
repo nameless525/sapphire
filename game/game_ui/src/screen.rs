@@ -51,6 +51,7 @@ struct Screen {
     /// When it opens. It waits for its first layout, so this is the first draw's business.
     opened_at: Timestamp,
     opened: bool,
+    drawn: bool,
     /// Steps of focus taken as it opens, as [`UiTree::walk`] names them.
     walk: Vec<String>,
 }
@@ -169,8 +170,21 @@ impl ScreenStack {
         opened_at: Timestamp,
         walk: Vec<String>,
     ) -> Result<(), String> {
-        let tree = new_tree(document)?;
-        self.screens.insert(index, Screen { tree, model, opened_at, opened: false, walk });
+        let mut tree = new_tree(document)?;
+        if tree.holds_insets() {
+            // A new view starts where the previous one left off. Back restores the old view.
+            for shot in self.screens[..index]
+                .iter()
+                .filter(|screen| screen.drawn)
+                .flat_map(|screen| screen.tree.insets())
+            {
+                tree.set_inset_yaw(shot.setup.inset, shot.yaw);
+            }
+        }
+        if let Some(previous) = self.took_input.as_mut().filter(|old| **old >= index) {
+            *previous += 1;
+        }
+        self.screens.insert(index, Screen { tree, model, opened_at, opened: false, drawn: false, walk });
         Ok(())
     }
 
@@ -199,6 +213,15 @@ impl ScreenStack {
     /// The time on the stack's clock, as of the next [`Self::draw`].
     pub fn set_now(&mut self, now: Timestamp) {
         self.now = now;
+    }
+
+    pub(crate) fn atlas(&self) -> &Atlas {
+        &self.atlas
+    }
+
+    fn metrics_for(&self, size: (u32, u32)) -> UiMetrics {
+        self.metrics
+            .unwrap_or_else(|| UiMetrics::of_pixels(size, self.display_scale * self.scale, Insets::default()))
     }
 
     /// A window's metrics, for the next [`Self::draw`].
@@ -237,7 +260,11 @@ impl ScreenStack {
 
     /// A frame's input: the screen [`Self::taking_input`] names, if any.
     pub fn input(&mut self, input: &UiInput<'_>) {
-        self.took_input = self.taking_input();
+        let next = self.taking_input();
+        if let Some(previous) = self.took_input.filter(|_| self.took_input != next) {
+            self.screens[previous].tree.cancel_pointer();
+        }
+        self.took_input = next;
         if let Some(index) = self.took_input {
             self.screens[index].tree.input(input, self.now);
         }
@@ -350,14 +377,34 @@ impl ScreenStack {
     /// [`Self::draw`], drawing none of the screens under the one at `from` (M6 W18: a screen shown alone),
     /// though every one is laid out, so their state goes on as if they were drawn.
     pub fn draw_from(&mut self, from: usize, size: (u32, u32), list: &mut UiDrawList) {
-        let metrics = self.metrics.unwrap_or_else(|| {
-            UiMetrics::of_pixels(size, self.display_scale * self.scale, Insets::default())
-        });
-        self.fonts.begin_frame(self.pages, &self.loc);
-        let text_scale = if metrics.size.y < PHONE_HEIGHT {
-            self.text_scale.min(PHONE_TEXT_SCALE)
+        self.draw_layer(from, size, list, None);
+    }
+
+    /// Append a layer on its own clock and metrics. Where another stack already started this frame,
+    /// borrow its language and glyph allocator so the renderer gets one coherent page batch.
+    pub(crate) fn draw_layer(
+        &mut self,
+        from: usize,
+        size: (u32, u32),
+        list: &mut UiDrawList,
+        owner: Option<&mut Self>,
+    ) {
+        if size.0 == 0 || size.1 == 0 {
+            return;
+        }
+        let metrics = self.metrics_for(size);
+        let text_owner = owner.as_deref().unwrap_or(self);
+        let text_scale = if text_owner.metrics_for(size).size.y < PHONE_HEIGHT {
+            text_owner.text_scale.min(PHONE_TEXT_SCALE)
         } else {
-            self.text_scale
+            text_owner.text_scale
+        };
+        let (fonts, loc) = match owner {
+            Some(stack) => (&mut stack.fonts, &stack.loc),
+            None => {
+                self.fonts.begin_frame(self.pages, &self.loc);
+                (&mut self.fonts, &self.loc)
+            }
         };
         for screen in &mut self.screens {
             screen.tree.set_text_scale(text_scale);
@@ -365,21 +412,25 @@ impl ScreenStack {
             if !screen.opened {
                 screen.opened = true;
                 let start = screen.opened_at;
-                let frame = UiFrame { metrics, now: start, loc: &self.loc, model: Some(model) };
-                screen.tree.update(&frame, &mut self.fonts);
+                let frame = UiFrame { metrics, now: start, loc, model: Some(model) };
+                screen.tree.update(&frame, fonts);
                 screen.tree.fire("open", start);
                 // Checked when it was asked for, and what a test's document has isn't this one's business.
                 let walked = screen.tree.walk(screen.walk.iter().map(String::as_str), start);
                 debug_assert!(walked.is_ok(), "{walked:?}");
             }
-            let frame = UiFrame { metrics, now: self.now, loc: &self.loc, model: Some(model) };
-            screen.tree.update(&frame, &mut self.fonts);
+            let frame = UiFrame { metrics, now: self.now, loc, model: Some(model) };
+            screen.tree.update(&frame, fonts);
         }
         // What a screen's opaque backdrop covers shows nowhere (M6 F7): the screens under the topmost one whose
         // root covers the frame aren't drawn. Laid out all the same, so their state goes on as if they were.
-        let first = self.covered().max(from).min(self.screens.len());
+        let first = covered(&self.screens).max(from).min(self.screens.len());
+        for screen in &mut self.screens[..first] {
+            screen.drawn = false;
+        }
         for screen in &mut self.screens[first..] {
-            screen.tree.draw(&mut self.fonts, &self.atlas, list);
+            screen.drawn = true;
+            screen.tree.draw(fonts, &self.atlas, list);
         }
     }
 
@@ -387,14 +438,14 @@ impl ScreenStack {
     /// whose backdrop covers the frame ([`UiTree::covers_frame`]).
     #[must_use]
     pub fn covered(&self) -> usize {
-        self.screens.iter().rposition(|screen| screen.tree.covers_frame()).unwrap_or(0)
+        covered(&self.screens)
     }
 
-    /// Turns the insets of every screen on it as a drag `across` that share of their width would (M3 U6,
+    /// Turns the input screen's insets as a drag `across` that share of their width would (M3 U6,
     /// `UiTree::turn_insets`).
     pub fn turn_insets(&mut self, across: f32) {
-        for screen in &mut self.screens {
-            screen.tree.turn_insets(across);
+        if let Some(index) = self.taking_input() {
+            self.screens[index].tree.turn_insets(across);
         }
     }
 
@@ -404,19 +455,33 @@ impl ScreenStack {
         self.screens.iter().any(|screen| screen.tree.holds_insets())
     }
 
-    /// Hands `visit` each inset the last [`Self::draw`] showed, on every screen, as a [`SceneShow`] does.
+    /// Hands `visit` each inset the last [`Self::draw`] showed, as a [`SceneShow`] does.
+    /// A shared picture uses the topmost drawn owner's camera, including during its fade.
     ///
     /// [`SceneShow`]: sapphire_stage::SceneShow
     pub fn inset_shots(&self, visit: &mut dyn FnMut(sapphire_stage::InsetShot<'_>)) {
-        for shot in self.screens.iter().flat_map(|screen| screen.tree.insets()) {
-            visit(sapphire_stage::InsetShot {
-                inset: shot.setup.inset,
-                size: shot.size,
-                yaw: shot.yaw,
-                setup: shot.setup,
-            });
+        for (index, screen) in self.screens.iter().enumerate().filter(|(_, screen)| screen.drawn) {
+            for shot in screen.tree.insets() {
+                if self.screens[index + 1..]
+                    .iter()
+                    .filter(|above| above.drawn)
+                    .any(|above| above.tree.insets().any(|other| other.setup.inset == shot.setup.inset))
+                {
+                    continue;
+                }
+                visit(sapphire_stage::InsetShot {
+                    inset: shot.setup.inset,
+                    size: shot.size,
+                    yaw: shot.yaw,
+                    setup: shot.setup,
+                });
+            }
         }
     }
+}
+
+fn covered(screens: &[Screen]) -> usize {
+    screens.iter().rposition(|screen| screen.tree.covers_frame()).unwrap_or(0)
 }
 
 fn new_tree(document: &UiDocument) -> Result<UiTree, String> {
@@ -465,8 +530,13 @@ mod tests {
         assert_eq!((stack.covered(), quads(&mut stack)), (0, 2 * one), "a translucent screen hides nothing");
         stack.push(&screen(255), Box::new(NoModel), at, Vec::new()).expect("pushed");
         stack.push(&screen(190), Box::new(NoModel), at, Vec::new()).expect("pushed");
-        assert_eq!((stack.covered(), quads(&mut stack)), (2, 2 * one), "the two under the opaque one");
+        assert_eq!(stack.covered(), 0, "the opaque screen has not laid out yet");
+        assert_eq!((quads(&mut stack), stack.covered()), (2 * one, 2), "the two under the opaque one");
+        stack.input(&UiInput { back: true, ..Default::default() });
         stack.push_plain_under(at).expect("pushed");
+        let mut events = Vec::new();
+        assert_eq!(stack.drain_events(&mut events), Some(4));
+        assert_eq!(events, [UiEvent::Back]);
         assert_eq!(stack.covered(), 3, "the plain backdrop is under them too");
     }
 }

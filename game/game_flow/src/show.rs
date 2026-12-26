@@ -42,7 +42,10 @@ use sapphire_controls::{CombatControls, ControlsError, default_bindings};
 use sapphire_ecs::prelude::Entity;
 use sapphire_gameplay::{ActorId, DialogueId};
 use sapphire_input::{InputBindings, InputMap};
-use sapphire_platform::{AppInitError, ContentFs, Event, GamepadEvent, Os, Timestamp, TouchPhase, Window};
+use sapphire_platform::{
+    AppInitError, ContentFs, Event, GamepadEvent, LifecycleEvent, Os, Timestamp, TouchPhase, Window,
+    WindowEvent,
+};
 use sapphire_render::quality::TierId;
 use sapphire_render::{PipelineInventory, Renderer, UiPageState, VfxFrame};
 use sapphire_rhi::GpuContext;
@@ -856,8 +859,14 @@ impl GameShow {
         self.follow_flow();
         self.follow_presentation();
         // A fight that goes between zones covers each trip's load (M3 W4), from the one atlas.
-        let trips =
-            game_ui::wipe::cover_trips(&mut self.shown, self.atlas.clone(), content, renderer, gpu, tier)?;
+        let trips = game_ui::wipe::cover_trips(
+            &mut self.shown,
+            Some(self.atlas.clone()),
+            content,
+            renderer,
+            gpu,
+            tier,
+        )?;
         // A game's restarts cover theirs with the same wipe (M3 G1).
         if self.game.is_some() && !trips {
             self.shown.wipe_trips(ZoneWipe::load(self.atlas.clone(), content, renderer, gpu)?);
@@ -879,7 +888,7 @@ impl GameShow {
     /// The language the player reads, as their settings say: what the boot's screen shows (M4 H2).
     #[must_use]
     pub fn language(&self) -> &str {
-        &self.setup.settings.language
+        self.setup.settings.known_language()
     }
 
     /// Says so when a frame has built a pipeline the load didn't, naming it: exit test 7's count, which should
@@ -1026,16 +1035,43 @@ impl GameShow {
     /// pause, goes no further, so it doesn't also swing. Then the HUD's zones take what lands on them, which
     /// with a menu up is only what's left of the fingers they hold, and the bindings the rest.
     pub fn handle_event(&mut self, event: &Event) {
+        let modal = !self.fight_open || self.menus.as_deref().is_some_and(GameMenus::is_modal);
+        // Ownership is decided on arrival. A confirm in this very batch may open the fight before
+        // the combat bindings see a trigger or a stick that was moved on the menu.
+        self.controls.set_modal(modal);
         if let Some(menus) = &mut self.menus {
             menus.handle_event(event);
             let on_hud = matches!(event, Event::Touch(touch) if touch.phase == TouchPhase::Down
                 && menus.hud_takes(Vec2::new(touch.x, touch.y)));
-            if on_hud || (menus.is_modal() && is_press(event)) {
+            if on_hud {
                 return;
             }
         }
+        if modal && is_press(event) {
+            return;
+        }
         if !self.shown.hud.as_mut().is_some_and(|hud| hud.handle_event(event)) {
             self.controls.handle_event(event);
+        }
+        // The app can switch to the pause right after this callback. Judge everything through the loss
+        // (including SDL's synthetic releases) while the fight still owns the bindings. A background
+        // pause also opens its screen immediately, so the HUD must have consumed its input by then.
+        if self.fight_open
+            && !self.controls.is_paused()
+            && matches!(
+                event,
+                Event::Window { event: WindowEvent::FocusLost, .. }
+                    | Event::Lifecycle { event: LifecycleEvent::WillEnterBackground, .. }
+            )
+        {
+            let at = event.timestamp();
+            if let Some(menus) = self.menus.as_mut().filter(|menus| !menus.is_modal()) {
+                menus.update(at);
+            }
+            if let Some(touch) = self.shown.hud.as_mut().and_then(|hud| hud.touch_at_loss(at)) {
+                self.controls.read_touch(touch, at);
+            }
+            self.controls.update(at);
         }
     }
 
@@ -1199,9 +1235,10 @@ impl GameShow {
             // arena's, whose objective is the document's own: its foe.
             model.has_objective = self.game.is_none();
         }
-        if let Some(values) = values {
+        if let Some((hp, max_hp)) = fight.show.player_health() {
             menus.visit_models(|model: &mut CharacterModel| {
-                model.hp = (values.player.hp * model.max_hp as f32).round() as i32;
+                model.hp = i32::try_from(hp).unwrap_or(i32::MAX);
+                model.max_hp = i32::try_from(max_hp).unwrap_or(i32::MAX);
             });
         }
     }
@@ -1233,6 +1270,7 @@ impl GameShow {
         self.pause_flow();
         self.follow_flow();
         self.follow_pause();
+        self.controls.set_modal(!self.fight_open || self.menus.as_deref().is_some_and(GameMenus::is_modal));
         self.show_fight_on_menus();
     }
 
@@ -1446,8 +1484,8 @@ impl SceneShow for GameShow {
         }
         // A cut-in (M5 L10) goes under the fight's interface and the game's screens, the HUD's among them.
         let under = list.quads.len() as u32;
-        self.shown.draw_fight_interface(size, list);
         if let Some(menus) = &mut self.menus {
+            self.shown.draw_under_wipe(size, list);
             self.panel.follow(menus, &self.shown.fight.dialogue);
             // What a cutscene says at the playhead this frame shows, so a line comes up with its frame and
             // its cue; with none, the captions of a fight's voice lines (M4 A2), the player's side's named as
@@ -1477,7 +1515,13 @@ impl SceneShow for GameShow {
                 model.follow_earlier_subtitle(earlier.map(|(key, _)| key), earlier_speaker);
                 model.fight_words = if show.plays_cutscene() { 0.0 } else { 1.0 };
             }
-            menus.draw(size, list);
+            if let Some(wipe) = &mut self.shown.wipe {
+                menus.draw_with_wipe(size, list, wipe);
+            } else {
+                menus.draw(size, list);
+            }
+        } else {
+            self.shown.draw_fight_interface(size, list);
         }
         self.shown.fight.show.draw_cutin(size, list, under);
     }
@@ -1654,6 +1698,100 @@ mod tests {
     }
 
     #[test]
+    fn boot_and_menus_agree_on_unknown_saved_languages() {
+        let show = undrawn_as(|show| {
+            show.setup.settings.language = "ja-JP".into();
+            show.setup.settings.voice_language = "ja".into();
+        });
+        assert_eq!(show.language(), "en");
+        let settings = show.menus().unwrap().settings();
+        assert_eq!(settings.known_language(), show.language());
+        assert_eq!(settings.known_voice_language(), "ja");
+    }
+
+    #[test]
+    fn a_pad_already_connected_at_handoff_plays_the_title_and_fight() {
+        use sapphire_input::{DeviceKind, GamepadFamily};
+        use sapphire_platform::{GamepadButton, GamepadId, GamepadType};
+
+        let gamepad = GamepadId::from_raw(41);
+        let mut show = undrawn();
+        let mut clock = 0;
+        let added = Event::Gamepad {
+            timestamp: Timestamp::default(),
+            gamepad,
+            event: GamepadEvent::Added { kind: GamepadType::PlayStation5 },
+        };
+        show.handle_event(&added);
+        show.handle_event(&added);
+        frame(&mut show, &mut clock);
+        assert!(show.on_title());
+        assert_eq!(show.controls.input().gamepads(), 1);
+        let south = |at, down| Event::Gamepad {
+            timestamp: Timestamp::from_nanos(at),
+            gamepad,
+            event: GamepadEvent::Button { button: GamepadButton::South, down },
+        };
+        for down in [true, false] {
+            show.handle_event(&south(clock + 1, down));
+            frame(&mut show, &mut clock);
+        }
+        assert!(!show.on_title());
+        assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::NONE);
+        show.handle_event(&south(clock + 1, true));
+        frame(&mut show, &mut clock);
+        assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::DODGE);
+        assert_eq!(show.controls.input().active_gamepad(), Some(gamepad));
+        assert_eq!(
+            show.controls.input().last_device(),
+            Some(DeviceKind::Gamepad(GamepadFamily::PlayStation))
+        );
+        show.handle_event(&Event::Gamepad {
+            timestamp: Timestamp::from_nanos(clock + 1),
+            gamepad,
+            event: GamepadEvent::Removed,
+        });
+        frame(&mut show, &mut clock);
+        assert_eq!(show.controls.input().gamepads(), 0);
+        assert_eq!(show.controls.input().active_gamepad(), None);
+    }
+
+    #[test]
+    fn title_axes_cannot_leave_a_tap_or_pull_for_the_first_step() {
+        use sapphire_platform::{GamepadAxis, GamepadId, GamepadType};
+
+        for held in [true, false] {
+            let (mut show, mut clock) = show();
+            let pad = |at, event| Event::Gamepad {
+                timestamp: Timestamp::from_nanos(at),
+                gamepad: GamepadId::from_raw(1),
+                event,
+            };
+            let axis = |at, axis, value| pad(at, GamepadEvent::Axis { axis, value });
+            let trigger = GamepadAxis::RightTrigger;
+            show.handle_event(&pad(clock + 1, GamepadEvent::Added { kind: GamepadType::XboxOne }));
+            show.handle_event(&axis(clock + 2, GamepadAxis::LeftX, 1.0));
+            frame(&mut show, &mut clock);
+            show.handle_event(&axis(clock + 1, GamepadAxis::LeftX, 0.0));
+            show.handle_event(&axis(clock + 2, trigger, 1.0));
+            if !held {
+                show.handle_event(&axis(clock + 3, trigger, 0.0));
+            }
+            show.handle_event(&key(clock + 4, Scancode::RETURN, true));
+            frame(&mut show, &mut clock);
+            assert!(!show.on_title());
+            for _ in 0..2 {
+                assert_eq!(show.controls.next_actions(0.0), sapphire_gameplay::ActorActions::NEUTRAL);
+                frame(&mut show, &mut clock);
+            }
+            show.handle_event(&axis(clock + 1, trigger, 0.0));
+            show.handle_event(&axis(clock + 2, trigger, 1.0));
+            frame(&mut show, &mut clock);
+            assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::ULTIMATE);
+        }
+    }
+
+    #[test]
     fn starting_from_the_title_opens_the_fight_and_the_press_doesnt_also_swing() {
         let (mut show, mut clock) = show();
         assert!(show.on_title() && is_open(&show, MenuScreen::TITLE));
@@ -1780,6 +1918,53 @@ mod tests {
         assert!(show.holds_scene(), "settled");
         show.settle_after_photo();
         assert!(show.holds_scene(), "and stays");
+    }
+
+    #[test]
+    fn a_press_before_focus_loss_stays_with_the_fight() {
+        use sapphire_platform::{GamepadButton, GamepadId, GamepadType};
+
+        for background in [false, true] {
+            for scan in [Some(Scancode::BACKSPACE), Some(Scancode::ESCAPE), Some(Scancode::J), None] {
+                let (mut show, mut clock) = fight();
+                let gamepad = GamepadId::from_raw(2);
+                let pad =
+                    |event| Event::Gamepad { timestamp: Timestamp::from_nanos(clock + 1), gamepad, event };
+                if let Some(scan) = scan {
+                    show.handle_event(&key(clock + 1, scan, true));
+                    show.handle_event(&key(clock + 2, scan, false));
+                } else {
+                    show.handle_event(&pad(GamepadEvent::Added { kind: GamepadType::XboxOne }));
+                    show.handle_event(&pad(GamepadEvent::Button { button: GamepadButton::Back, down: true }));
+                }
+                let timestamp = Timestamp::from_nanos(clock + 3);
+                if background {
+                    show.handle_event(&Event::Lifecycle {
+                        timestamp,
+                        event: LifecycleEvent::WillEnterBackground,
+                    });
+                } else {
+                    show.handle_event(&Event::Window {
+                        timestamp,
+                        window: WindowId::from_raw(1),
+                        event: WindowEvent::FocusLost,
+                    });
+                }
+                show.controls.set_paused(true);
+                if background {
+                    show.follow_pause();
+                }
+                assert!(!frame(&mut show, &mut clock));
+                assert!(show.controls.is_paused() && !show.controls.is_resuming());
+                assert!(!show.controls.wants_to_leave());
+                frame(&mut show, &mut clock);
+                assert!(!press(&mut show, &mut clock, Scancode::ESCAPE));
+                assert!(!show.controls.is_paused());
+                let expected = if scan == Some(Scancode::J) { Buttons::LIGHT } else { Buttons::NONE };
+                assert_eq!(show.controls.next_actions(0.0).buttons, expected);
+                assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::NONE);
+            }
+        }
     }
 
     #[test]

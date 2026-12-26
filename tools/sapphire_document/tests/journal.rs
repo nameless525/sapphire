@@ -373,7 +373,7 @@ fn a_kill_mid_append_recovers_the_changes_before_it() {
     bump(&mut set, id, "startup");
     let mut journal = dir.journal();
     assert!(journal.write(&set).is_empty());
-    set.any_mut(id).expect("open").begin_gesture("drag");
+    set.any_mut(id).expect("open").begin_gesture("庭のサイズ");
     let mut texts = Vec::new();
     for _ in 0..4 {
         bump(&mut set, id, "active");
@@ -387,17 +387,27 @@ fn a_kill_mid_append_recovers_the_changes_before_it() {
     drop(journal);
     drop(set);
 
-    for cut in [1, 9, 20, (whole.len() - last) / 2, whole.len() - last - 1] {
-        fs::write(&file, &whole[..whole.len() - cut]).expect("cut short");
+    let character = whole[last..].find('庭').expect("multibyte label") + last;
+    for end in [
+        last + 1,
+        whole.len() - 1,
+        whole.len() - 9,
+        whole.len() - 20,
+        whole.len() - (whole.len() - last) / 2,
+        character,
+        character + 1,
+        character + 2,
+    ] {
+        fs::write(&file, &whole.as_bytes()[..end]).expect("cut short");
         let journal = dir.journal();
         assert!(journal.unreadable().is_empty(), "{:?}", journal.unreadable());
         let entry = journal.offer(&path).expect("offered").entry.clone();
-        assert_eq!(entry.text, texts[2], "cut {cut} B short: the change before the torn one");
+        assert_eq!(entry.text, texts[2], "cut at byte {end}: the change before the torn one");
         let mut again = dir.set();
         assert!(Kind::Moves.recover(&mut again, &entry).expect("taken").is_empty());
         assert_eq!(text(&again, id), texts[2]);
         let document = again.any_mut(id).expect("open");
-        assert_eq!(document.undo_label(), Some("drag"), "the gesture is a step");
+        assert_eq!(document.undo_label(), Some("庭のサイズ"), "the gesture is a step");
         while document.undo() {}
         assert_eq!(document.text(), read(PLAYER), "undo walks back to the file");
         drop(journal);
@@ -953,4 +963,174 @@ fn a_binary_entry_is_held_to_its_hashes_and_a_save_leaves_nothing() {
     set.save(id).expect("saved");
     assert!(journal.write(&set).is_empty());
     assert_eq!((entries(&journal), bytes_files(&journal)), (0, 0));
+}
+
+#[test]
+fn a_failed_binary_transfer_retries_just_the_chosen_offer() {
+    let dir = TestDir::new("choose_tile");
+    let (path, mut set, id) = open_tile(&dir, "cell.testtile", 1);
+    for y in [4, 7, 10] {
+        stamp(&mut set, id, y);
+        assert!(dir.journal().write(&set).is_empty());
+    }
+    let mut next = dir.journal();
+    let offers = next.offers().to_vec();
+    assert_eq!(offers.len(), 3);
+    assert!(next.offer(&path).is_none());
+    next.forget(&path).expect_err("ambiguous");
+    assert!(next.forget_offer(&offers[2].key).expect("drop the last"));
+    let mut again = dir.set();
+    let chosen = &offers[1];
+    let bytes = chosen.bytes().expect("the middle");
+    let first = offers[0].bytes().expect("the first");
+    again.recover_binary(&chosen.entry, bytes.clone(), &tile::TILE).expect("take the middle");
+    next.took(chosen);
+    let file = next.session().join(format!("{id}.journal.ron"));
+    fs::create_dir(&file).expect("block descriptor after writing the bytes");
+    assert_eq!(next.write(&again).len(), 1);
+    assert_eq!(next.offers(), &offers[..2]);
+    assert_eq!(chosen.bytes().expect("still there"), bytes);
+    fs::remove_dir(file).expect("unblock");
+    assert!(next.write(&again).is_empty());
+    assert_eq!(next.offers(), &offers[..1]);
+    next.close_script(&again).expect("release recoveries");
+    let reopened = dir.journal();
+    assert_eq!(reopened.offers().len(), 2);
+    for expected in [first, bytes] {
+        assert!(reopened.offers().iter().any(|offer| offer.bytes().expect("payload") == expected));
+    }
+}
+
+#[test]
+fn a_fresh_history_never_appends_to_an_old_copy_at_the_same_path() {
+    for (comment, flush) in [("new", false), ("longer", false), ("new", true)] {
+        let dir = TestDir::new("fresh_history");
+        let base = read(PLAYER);
+        let path = dir.write("a.moves.ron", &format!("{base}\n// old"));
+        let mut set = dir.set();
+        let id = open_moves(&mut set, &path);
+        let mut journal = dir.journal();
+        set.any_mut(id).expect("open").begin_gesture("first");
+        bump(&mut set, id, "startup");
+        assert!(journal.write(&set).is_empty());
+        set.any_mut(id).expect("open").cancel_gesture();
+        assert!(set.close(id));
+        if flush {
+            assert!(journal.write(&set).is_empty());
+        }
+        let changed = format!("{base}\n// {comment}");
+        fs::write(&path, &changed).expect("external edit");
+        assert_eq!(open_moves(&mut set, &path), id);
+        set.any_mut(id).expect("open").begin_gesture("second");
+        for _ in 0..2 {
+            bump(&mut set, id, "startup");
+            assert!(journal.write(&set).is_empty());
+        }
+        assert_eq!((journal.stats().writes, journal.stats().changes), (2, 1));
+        drop(journal);
+        let journal = dir.journal();
+        let entry = &journal.offer(&path).expect("offered").entry;
+        assert_eq!(entry.text, text(&set, id));
+        assert_eq!(entry.base().expect("undo"), changed);
+    }
+}
+
+/// Stand a directory in for a file, so unlink fails even with permission to write the session.
+fn fail_cleanup(journal: &mut Journal, set: &DocumentSet, file: &Path) {
+    let aside = file.with_extension("aside");
+    fs::rename(file, &aside).expect("set aside");
+    fs::create_dir(file).expect("block removal");
+    let failed = journal.stats().failed;
+    for attempt in 1..=2 {
+        assert_eq!(journal.write(set).len(), 1);
+        assert_eq!(journal.stats().failed, failed + attempt);
+    }
+    fs::remove_dir(file).expect("unblock");
+    fs::rename(aside, file).expect("restore");
+}
+
+#[test]
+fn a_failed_removal_retries_until_removed_or_superseded() {
+    for action in ["undo", "save", "close", "edit"] {
+        let dir = TestDir::new("retry");
+        let path = dir.write("a.moves.ron", &read(PLAYER));
+        let mut set = dir.set();
+        let id = open_moves(&mut set, &path);
+        let mut journal = dir.journal();
+        bump(&mut set, id, "startup");
+        assert!(journal.write(&set).is_empty());
+        let file = the_entry_file(&journal);
+        match action {
+            "close" => assert!(set.close(id)),
+            "save" => set.save(id).expect("saved"),
+            _ => assert!(set.undo(id).expect("undo").moved()),
+        }
+        fail_cleanup(&mut journal, &set, &file);
+        if action == "edit" {
+            bump(&mut set, id, "active");
+        }
+        assert!(journal.write(&set).is_empty());
+        assert!(journal.write(&set).is_empty());
+        drop(journal);
+        let next = dir.journal();
+        if action == "edit" {
+            assert_eq!(next.offer(&path).expect("new offer").entry.text, text(&set, id));
+        } else {
+            assert!(next.offers().is_empty(), "{action}");
+        }
+    }
+}
+
+#[test]
+fn a_binary_payload_waits_for_its_descriptor_and_survives_reuse() {
+    for reuse in [false, true] {
+        let dir = TestDir::new("retry_tile");
+        let (path, mut set, id) = open_tile(&dir, "tile.testtile", 1);
+        stamp(&mut set, id, 5);
+        let mut journal = dir.journal();
+        assert!(journal.write(&set).is_empty());
+        let file = the_entry_file(&journal);
+        let bytes = journal.session().join(the_entry(&journal).bytes_file_name().expect("payload"));
+        assert!(set.undo(id).expect("undo").moved());
+        fail_cleanup(&mut journal, &set, &file);
+        assert!(bytes.is_file(), "the descriptor still needs its payload");
+        fail_cleanup(&mut journal, &set, &bytes);
+        assert!(!file.exists());
+        if reuse {
+            assert!(set.redo(id).expect("redo").moved());
+        }
+        assert!(journal.write(&set).is_empty());
+        assert!(journal.write(&set).is_empty());
+        assert_eq!(bytes.exists(), reuse);
+        drop(journal);
+        let next = dir.journal();
+        if reuse {
+            assert_eq!(next.offer(&path).expect("offer").bytes().expect("payload"), tile_bytes(&set, id));
+        } else {
+            assert!(next.offers().is_empty());
+        }
+    }
+}
+
+#[test]
+fn an_offer_cannot_remove_a_replacement_at_the_same_name() {
+    let dir = TestDir::new("stale_offer");
+    let (path, mut set, id) = open_tile(&dir, "tile.testtile", 1);
+    stamp(&mut set, id, 5);
+    let mut first = dir.journal();
+    assert!(first.write(&set).is_empty());
+    let file = the_entry_file(&first);
+    let payload = first.session().join(the_entry(&first).bytes_file_name().expect("payload"));
+    drop(first);
+    let mut next = dir.journal();
+    let key = next.offer(&path).expect("offer").key.clone();
+    for changed in [&file, &payload] {
+        let original = fs::read(changed).expect("original");
+        fs::write(changed, "different").expect("replace");
+        next.forget_offer(&key).expect_err("the selection is stale");
+        assert_eq!(fs::read(changed).expect("preserved"), b"different");
+        fs::write(changed, original).expect("restore");
+    }
+    assert!(next.forget_offer(&key).expect("same offer"));
+    assert!(!file.exists() && !payload.exists());
 }

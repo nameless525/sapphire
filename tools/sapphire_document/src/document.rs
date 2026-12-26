@@ -71,6 +71,8 @@ pub(crate) fn next_revision() -> u64 {
 /// does the cap letting the oldest go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnsavedMark {
+    /// A fresh history can have the same depths and no steps, even over different bytes.
+    opened: u64,
     saved: usize,
     steps: usize,
     newest: Option<StepId>,
@@ -245,6 +247,8 @@ pub struct Document<T> {
     history_limit: usize,
     /// How many steps have gone past that, oldest first, since it opened.
     forgotten: usize,
+    /// Its initial revision, for [`UnsavedMark`] across a close and reopen or a recovery.
+    opened: u64,
     /// Which text it holds, unique in this process (from [`next_revision`]).
     revision: u64,
 }
@@ -257,6 +261,7 @@ where
     #[must_use]
     pub fn open(text: String, schema: Schema<T>, registry: Arc<TypeRegistry>) -> Self {
         let parsed = read(&text, schema);
+        let opened = next_revision();
         Self {
             schema,
             registry,
@@ -270,7 +275,8 @@ where
             last_good: None,
             history_limit: HISTORY_LIMIT,
             forgotten: 0,
-            revision: next_revision(),
+            opened,
+            revision: opened,
         }
     }
 
@@ -1204,7 +1210,12 @@ where
     #[must_use]
     pub fn unsaved_mark(&self) -> Option<UnsavedMark> {
         let saved = self.saved_at.filter(|saved| *saved <= self.undo.len())?;
-        Some(UnsavedMark { saved, steps: self.undo.len(), newest: self.undo.last().map(|held| held.id) })
+        Some(UnsavedMark {
+            opened: self.opened,
+            saved,
+            steps: self.undo.len(),
+            newest: self.undo.last().map(|held| held.id),
+        })
     }
 
     /// The gesture under way as the step it would end as: `None` with none, or with one that hasn't changed the

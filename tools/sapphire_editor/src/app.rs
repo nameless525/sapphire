@@ -779,6 +779,10 @@ impl Editor {
     /// Ends the journal's session, as a quit does with nothing unsaved or with what's unsaved let go: what it
     /// kept goes. An editor that stops any other way leaves it for the next to offer.
     pub fn close_journal(&mut self) {
+        self.finish_journal(|journal, _| journal.close());
+    }
+
+    pub(crate) fn finish_journal(&mut self, close: fn(Journal, &DocumentSet) -> std::io::Result<()>) {
         let Some(journal) = self.journal.take() else { return };
         let [(_, writes), (_, changes), (_, bytes)] = journal.stats().counters();
         tracing::info!(
@@ -787,16 +791,16 @@ impl Editor {
             editor.journal_bytes = bytes,
             "the journal's session closed"
         );
-        if let Err(error) = journal.close() {
+        if let Err(error) = close(journal, &self.documents) {
             tracing::warn!(%error, "the journal's session wasn't taken away");
         }
     }
 
     /// Writes what's changed of each unsaved document to the journal, and warns and says once when that starts
     /// failing, and once when it's written again. While it fails, a frame's end passes it over and the poll tries
-    /// again, once a second at most. The documents whose entries failed are returned.
-    fn journal_step(&mut self) -> Vec<AssetId> {
-        let Some(journal) = &mut self.journal else { return Vec::new() };
+    /// again, once a second at most.
+    fn journal_step(&mut self) {
+        let Some(journal) = &mut self.journal else { return };
         let failed = journal.write(&self.documents);
         match failed.first() {
             Some((id, error)) => {
@@ -819,7 +823,6 @@ impl Editor {
                 }
             }
         }
-        failed.into_iter().map(|(id, _)| id).collect()
     }
 
     /// Whether the journal's last write failed: the poll tries it again, not each frame.
@@ -828,19 +831,21 @@ impl Editor {
         self.journal_failing
     }
 
-    /// Takes back what an editor that stopped hadn't saved of the document that was at `path`. Its entry goes
-    /// once this session's journal holds the text.
-    fn recover(&mut self, path: &Path) {
+    /// Takes back just this copy. Its entry goes once this session's journal holds the text.
+    fn recover(&mut self, key: &str) {
+        let Some(offer) = self.journal.as_ref().and_then(|journal| journal.by_key(key)).cloned() else {
+            self.refuse(format!("the journal no longer offers {key}"));
+            return;
+        };
+        if let Err(error) = offer.check_file() {
+            self.refuse(error.to_string());
+            return;
+        }
         if !self.take_typed() {
             self.refuse("nothing's taken back until what's being typed is fixed or dropped");
             return;
         }
-        let offered = self.journal.as_ref().and_then(|journal| journal.offer(path));
-        let Some(offer) = offered.cloned() else {
-            self.refuse(format!("the journal offers nothing of {}", path.display()));
-            return;
-        };
-        let entry = offer.entry.clone();
+        let entry = &offer.entry;
         // A binary document's entry (M6 G7: a foliage tile) is its bytes, beside it, taken back by its kind.
         let binary = sapphire_document::BinaryKind::of(&entry.path);
         // A graph's layout has no kind: it opens beside its graph, and is taken back as a layout, then as any
@@ -859,14 +864,14 @@ impl Editor {
         };
         self.add_roots_around(&entry.path, true);
         let recovered = match (kind, binary) {
-            (Some(kind), _) => kind.recover(&mut self.documents, &entry).map_err(|error| error.to_string()),
+            (Some(kind), _) => kind.recover(&mut self.documents, entry).map_err(|error| error.to_string()),
             (None, Some(binary)) => offer.bytes().and_then(|bytes| {
-                self.documents.recover_binary(&entry, bytes, binary).map_err(|error| error.to_string())
+                self.documents.recover_binary(entry, bytes, binary).map_err(|error| error.to_string())
             }),
             (None, None) => {
                 use sapphire_document::graph_layout::{GraphLayout, schema};
                 let registry = std::sync::Arc::new(sapphire_document::registry_of::<GraphLayout>());
-                self.documents.recover(&entry, schema(), registry).map_err(|error| error.to_string())
+                self.documents.recover(entry, schema(), registry).map_err(|error| error.to_string())
             }
         };
         let noticed = match recovered {
@@ -876,12 +881,8 @@ impl Editor {
                 return;
             }
         };
-        if !self.journal_step().contains(&entry.id)
-            && let Some(journal) = &mut self.journal
-            && let Err(error) = journal.forget(path)
-        {
-            tracing::warn!(%error, "the journal's entry that was taken back is still there");
-        }
+        self.journal.as_mut().expect("the journal that offered it").took(&offer);
+        self.journal_step();
         let now = self.documents.path(entry.id).map_or_else(|| entry.path.clone(), Path::to_owned);
         self.notice = Some(Notice {
             text: format!("took back what wasn't saved of {}", now.display()),
@@ -896,19 +897,25 @@ impl Editor {
         self.say_noticed(noticed);
     }
 
-    /// Lets go of what the journal kept of the document that was at `path`.
-    fn drop_recovered(&mut self, path: &Path) {
-        match self.journal.as_mut().map(|journal| journal.forget(path)) {
-            Some(Ok(true)) => {
+    /// Lets go of just the selected copy.
+    fn drop_recovered(&mut self, key: &str) {
+        let Some(journal) = &mut self.journal else {
+            self.refuse("no journal is kept");
+            return;
+        };
+        let Some(offer) = journal.by_key(key) else {
+            self.refuse(format!("the journal no longer offers {key}"));
+            return;
+        };
+        let path = offer.entry.path.clone();
+        match journal.forget_offer(key) {
+            Ok(_) => {
                 self.notice = Some(Notice {
                     text: format!("let go of what wasn't saved of {}", path.display()),
                     trouble: false,
                 });
             }
-            Some(Ok(false)) | None => {
-                self.refuse(format!("the journal offers nothing of {}", path.display()));
-            }
-            Some(Err(error)) => self.refuse(format!("{}: {error}", path.display())),
+            Err(error) => self.refuse(format!("{}: {error}", path.display())),
         }
     }
 
@@ -1847,6 +1854,7 @@ impl Editor {
     /// Quits, with nothing unsaved or what's unsaved let go, so the journal has nothing to keep.
     fn quit_now(&mut self) {
         self.quit = Quit::Yes;
+        self.persist_layout();
         self.close_journal();
     }
 
@@ -1882,6 +1890,9 @@ impl Editor {
                 Quit::Asking
             }
         };
+        if self.may_quit() {
+            self.persist_layout();
+        }
     }
 
     /// Whether the window may close now.

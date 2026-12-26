@@ -99,6 +99,33 @@ impl Editor {
     /// says why here and in the top bar's notice.
     pub fn run(&mut self, command: Command) -> Result<(), String> {
         debug_assert!(CommandRegistry.get(command.name()).is_some(), "{} is registered", command.name());
+        // Pin even a path-only command to one copy before it runs, so a recording can't later
+        // take or drop another session's edits in its place.
+        let command = match &command {
+            Command::Recover(path) | Command::DropRecovered(path) => {
+                let offer = self
+                    .journal
+                    .as_ref()
+                    .map_or(Ok(None), |journal| journal.unique_offer(path))
+                    .map_err(|error| error.to_string())
+                    .and_then(|offer| {
+                        offer.ok_or_else(|| format!("the journal offers nothing of {}", path.display()))
+                    });
+                let key = match offer {
+                    Ok(offer) => offer.key.clone(),
+                    Err(why) => {
+                        self.refuse(why.clone());
+                        return Err(why);
+                    }
+                };
+                if matches!(command, Command::Recover(_)) {
+                    Command::RecoverOffer(key)
+                } else {
+                    Command::DropRecoveredOffer(key)
+                }
+            }
+            _ => command,
+        };
         let troubles = self.troubles;
         // A drag frame is timed from its command, all of its work in it, to the pass that draws it, if it changed
         // anything (M6 T12): a move under the snap's step isn't a frame.
@@ -316,8 +343,9 @@ impl Editor {
                 self.answer_quit(command)
             }
             Command::TakeFile | Command::MineOnTop | Command::KeepMine => self.settle_conflict(command),
-            Command::Recover(path) => self.recover(path),
-            Command::DropRecovered(path) => self.drop_recovered(path),
+            Command::Recover(_) | Command::DropRecovered(_) => unreachable!("resolved in run"),
+            Command::RecoverOffer(key) => self.recover(key),
+            Command::DropRecoveredOffer(key) => self.drop_recovered(key),
             Command::DropTyped => self.typed = None,
             Command::ShowTyped => self.show_typed(),
             Command::Begin(label) => match self.current {
@@ -733,6 +761,7 @@ fn lists_anew(command: &Command) -> bool {
             | Command::MineOnTop
             | Command::KeepMine
             | Command::Recover(_)
+            | Command::RecoverOffer(_)
             | Command::SelectField(_)
             | Command::SelectAudio(AudioPick::Cue(_))
     )

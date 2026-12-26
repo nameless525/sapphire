@@ -639,6 +639,8 @@ struct OpenFile {
     /// or gone: the document's `disk` is no bytes the file held, so whatever the file holds is a conflict until it
     /// holds the document's own bytes or a person settles it ([`settle`]). An empty file is one too.
     base_unknown: bool,
+    /// Undo or cancellation can restore a recovery after passing through clean bytes.
+    recovered: bool,
     /// Whether [`Noticed::Gone`] has been said, so it's said once.
     gone: bool,
     /// The same of [`Noticed::Duplicated`].
@@ -1005,6 +1007,7 @@ impl DocumentSet {
             document,
             conflict: None,
             base_unknown: false,
+            recovered: false,
             gone: false,
             duplicated: false,
             stamp: None,
@@ -1252,6 +1255,7 @@ impl DocumentSet {
             file.base_unknown = false;
             file.gone = false;
         }
+        file.recovered = false;
         Ok(())
     }
 
@@ -1293,6 +1297,7 @@ impl DocumentSet {
         match file.document.take_disk(label, on_disk) {
             Ok(()) => {
                 file.base_unknown = false;
+                file.recovered = false;
                 true
             }
             Err(on_disk) => {
@@ -1445,7 +1450,12 @@ impl DocumentSet {
             // Unreadable just now: the next look, or a save, says what it holds.
             Err(_) => {}
         }
+        file.recovered = file.document.is_dirty();
         noticed
+    }
+
+    pub(crate) fn pending_recovery(&self, id: AssetId) -> bool {
+        self.files.get(&id).is_some_and(|file| file.recovered)
     }
 
     /// Where the file with this ID is now: where it was, if its sidecar there still says so, or where a look
@@ -1580,6 +1590,7 @@ fn settle(id: AssetId, file: &mut OpenFile, on_disk: Vec<u8>, noticed: Option<&m
         file.conflict = None;
     } else if on_disk == file.document.bytes() {
         file.document.mark_saved();
+        file.recovered = false;
         file.conflict = None;
         file.base_unknown = false;
     } else if file.document.is_dirty() {

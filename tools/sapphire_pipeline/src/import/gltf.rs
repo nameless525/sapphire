@@ -127,6 +127,7 @@ use ::gltf::accessor::DataType;
 use ::gltf::buffer::Source;
 use ::gltf::json::validation::{self, Checked, Validate as _};
 use ::gltf::mesh::{Mode, Semantic};
+use ::gltf::texture::WrappingMode;
 use ::gltf::{Accessor, Document, Gltf, Material, Mesh, Node, Primitive, Scene};
 use glam::{Mat3, Mat4, Vec3};
 use sapphire_assets::character_maps::{MATERIAL_IDS, MaterialId};
@@ -139,7 +140,7 @@ use serde::{Deserialize, Deserializer};
 
 use crate::cache::Stage;
 use crate::color::unorm8;
-use crate::import::{self, DEFAULT_SLOT, Levels, level_near_miss, level_suffix};
+use crate::import::{self, DEFAULT_SLOT, Levels, WrappedTexture, level_near_miss, level_suffix};
 use crate::mesh::{
     ImportedDelta, ImportedMaterial, ImportedMesh, ImportedMorphTarget, ImportedSkin, SkinWeights,
 };
@@ -453,6 +454,46 @@ pub fn dropped_instances(json: &[u8]) -> Result<Option<String>, GltfImportError>
         "`{INSTANCING}` isn't read, so its {total} instances are dropped: node `{name}` has {count}{more}, and its \
          mesh is drawn once, where the node stands. Export the instances as nodes or as one mesh"
     )))
+}
+
+/// How a texture's sampler wraps it, with the texture's name, its image's, or its index.
+pub(super) fn wrapped(texture: &::gltf::Texture<'_>) -> WrappedTexture {
+    let name = texture.name().or(texture.source().name());
+    let sampler = texture.sampler();
+    (
+        name.map_or_else(|| format!("#{}", texture.index()), str::to_owned),
+        [sampler.wrap_s(), sampler.wrap_t()],
+    )
+}
+
+/// Whether any of the document's textures is clamped or mirrored, so there may be a wrap to lose.
+pub(super) fn has_edges(document: &Document) -> bool {
+    document.textures().any(|texture| wrapped(&texture).1 != [WrappingMode::Repeat; 2])
+}
+
+/// What `check`'s `texture-wrap` says of a glTF, a message a material: its textures over `TEXCOORD_0`, the set the
+/// import reads, that are clamped or mirrored where the UVs leave 0 to 1. The mesh is read only if a texture is.
+pub fn lost_wraps(bytes: &[u8], beside: Option<Beside<'_>>) -> Result<Vec<String>, GltfImportError> {
+    let Gltf { document, blob } = parse(bytes).map_err(GltfImportError::Parse)?;
+    if !has_edges(&document) {
+        return Ok(Vec::new());
+    }
+    let buffers = load_buffers(&document, beside, blob)?;
+    let SceneImport { mesh, slot_of_material, .. } = import_scene(&document, &buffers, &[])?;
+    let mut lost = Vec::new();
+    for material in document.materials() {
+        let Some(&slot) = slot_of_material.get(&material.index()) else { continue };
+        let pbr = material.pbr_metallic_roughness();
+        let infos = [pbr.base_color_texture(), pbr.metallic_roughness_texture(), material.emissive_texture()];
+        let mut textures: Vec<(::gltf::Texture<'_>, u32)> =
+            infos.into_iter().flatten().map(|info| (info.texture(), info.tex_coord())).collect();
+        textures.extend(material.normal_texture().map(|normal| (normal.texture(), normal.tex_coord())));
+        textures.extend(material.occlusion_texture().map(|ao| (ao.texture(), ao.tex_coord())));
+        let read: Vec<WrappedTexture> =
+            textures.iter().filter(|(_, set)| *set == 0).map(|(texture, _)| wrapped(texture)).collect();
+        lost.extend(import::lost_wrap(&mesh, slot, &read));
+    }
+    Ok(lost)
 }
 
 /// The JSON document of the glTF or GLB at `path`, read alone: a GLB's JSON chunk, without its binary one.

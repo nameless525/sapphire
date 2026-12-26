@@ -1909,3 +1909,97 @@ fn a_texture_on_an_fbx_transparency_is_a_warning() {
         assert!(!fails && message.contains("material Cloth") && message.contains("`cutout`"), "{message}");
     }
 }
+
+/// `texture-wrap`: every material map repeats, so a texture its file clamps or mirrors draws differently where the
+/// UVs leave 0 to 1, and only there: a warning naming the material, the texture and the axis.
+#[test]
+fn a_clamped_or_mirrored_texture_past_its_edge_is_a_warning() {
+    const CLAMP: u32 = 33071;
+    const MIRROR: u32 = 33648;
+    const REPEAT: u32 = 10497;
+    // A triangle whose U runs from 0 to `u` and V from 0 to 1.
+    let glb = |wrap_s: u32, wrap_t: u32, u: f32| {
+        let triangle = Geometry {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            uvs: vec![[0.0, 0.0], [u, 0.0], [0.0, 1.0]],
+            indices: vec![0, 1, 2],
+            ..Geometry::default()
+        };
+        let mut writer = GltfWriter::default();
+        let source = writer.add_image("trim", "image/png", &samples::png(4, |_, _| [255; 4]));
+        let sampler = writer.add_sampler(json!({ "wrapS": wrap_s, "wrapT": wrap_t }));
+        let texture = writer.add_texture(json!({ "source": source, "sampler": sampler }));
+        let material = writer.add_material(json!({
+            "name": "Cloth",
+            "pbrMetallicRoughness": { "baseColorTexture": { "index": texture } },
+        }));
+        let mesh = writer.add_mesh("Plate", &[(&triangle, Some(material))]);
+        let node = writer.add_node(json!({ "name": "Plate", "mesh": mesh }));
+        writer.add_root(node);
+        writer.to_glb()
+    };
+    // The same in FBX, whose wrap modes are 0 to repeat and 1 to clamp.
+    let fbx = |wrap_u: u32, u: f64| {
+        let uvs = fbx::tests::layer("LayerElementUV", 0, "map1", "UV", &[0.0, 0.0, u, 0.0, 0.0, 1.0]);
+        let objects = format!(
+            "\tGeometry: 101, \"Geometry::Plate\", \"Mesh\" {{\n\
+             \t\tVertices: *9 {{ a: 0,0,0,1,0,0,0,1,0 }}\n\
+             \t\tPolygonVertexIndex: *3 {{ a: 0,1,-3 }}\n{uvs}\t}}\n\
+             \tModel: 100, \"Model::Plate\", \"Mesh\" {{\n\t\tVersion: 232\n\t}}\n\
+             \tMaterial: 200, \"Material::Cloth\", \"\" {{\n\t\tVersion: 102\n\t\tShadingModel: \"phong\"\n\t}}\n\
+             \tTexture: 300, \"Texture::Trim\", \"\" {{\n\t\tType: \"TextureVideoClip\"\n\t\tVersion: 202\n\
+             \t\tFileName: \"trim.png\"\n\t\tRelativeFilename: \"trim.png\"\n\
+             \t\tProperties70:  {{\n\t\t\tP: \"WrapModeU\", \"enum\", \"\", \"\",{wrap_u}\n\t\t}}\n\t}}\n"
+        );
+        let connections = "\tC: \"OO\",100,0\n\tC: \"OO\",101,100\n\tC: \"OO\",200,100\n\
+                           \tC: \"OP\",300,200, \"DiffuseColor\"\n";
+        fbx::tests::ascii_fbx(fbx::tests::Y_UP, 100.0, &objects, connections)
+    };
+    // The sample's skin, whose UVs run from 0 to 1, clamped, and moved past the edge.
+    let vrm = |past: bool| {
+        let mut vrm = samples::vrm1();
+        let texture = &mut vrm.document["textures"][samples::image::ALBEDO];
+        texture["sampler"] = json!(0);
+        if past {
+            let body = &vrm.document["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"];
+            let accessor = vrm.document["accessors"][body.as_u64().unwrap() as usize].clone();
+            let view = vrm.document["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize].clone();
+            let start =
+                view["byteOffset"].as_u64().unwrap_or(0) + accessor["byteOffset"].as_u64().unwrap_or(0);
+            vrm.bin[start as usize..][..4].copy_from_slice(&1.5_f32.to_le_bytes());
+        }
+        vrm.to_glb()
+    };
+    let tree = Tree::new("texture_wrap");
+    let gltf = ImportSettings::Gltf(MeshSettings::default());
+    tree.source("clamped.glb", &glb(CLAMP, CLAMP, 2.0), gltf.clone(), None);
+    tree.source("mirrored.glb", &glb(MIRROR, REPEAT, 2.0), gltf.clone(), None);
+    tree.source("inside.glb", &glb(CLAMP, MIRROR, 1.0), gltf.clone(), None);
+    tree.source("other_axis.glb", &glb(REPEAT, CLAMP, 2.0), gltf, None);
+    let meshes = ImportSettings::Fbx(MeshSettings::default());
+    tree.source("clamped.fbx", &fbx(1, 2.0), meshes.clone(), None);
+    tree.source("inside.fbx", &fbx(1, 1.0), meshes.clone(), None);
+    tree.source("repeated.fbx", &fbx(0, 2.0), meshes, None);
+    let vrms = ImportSettings::Vrm(VrmSettings { version: Some(VrmVersion::V1), ..VrmSettings::default() });
+    tree.source("clamped.vrm", &vrm(true), vrms.clone(), None);
+    tree.source("inside.vrm", &vrm(false), vrms, None);
+    let report = tree.check();
+    let found: Vec<(&str, &str, bool)> = (report.findings.iter())
+        .filter(|finding| finding.rule.name() == "texture-wrap")
+        .map(|finding| (finding.source.as_str(), finding.message.as_str(), finding.fails()))
+        .collect();
+    let sources: Vec<&str> = found.iter().map(|&(source, ..)| source).collect();
+    assert_eq!(sources, ["clamped.fbx", "clamped.glb", "clamped.vrm", "mirrored.glb"], "{report}");
+    for (source, message, fails) in found {
+        let (material, texture, wrap) = match source {
+            "mirrored.glb" => ("material Cloth", "`trim`", "mirrored in U"),
+            "clamped.vrm" => ("material Skin", "`body_albedo`", "clamped in U"),
+            _ => ("material Cloth", "`trim`", "clamped in U"),
+        };
+        assert!(
+            !fails && [material, texture, wrap].iter().all(|part| message.contains(part)),
+            "{source}: {message}"
+        );
+        assert!(!message.contains("in V"), "{source}: {message}");
+    }
+}

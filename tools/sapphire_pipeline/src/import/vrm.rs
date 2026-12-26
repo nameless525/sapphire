@@ -88,6 +88,7 @@ use self::mtoon::{Mtoon, OutlineWidth, TextureCheck};
 use crate::cache::Stage;
 use crate::color::{srgb_to_linear, unorm8};
 use crate::cook::{Recipe, SubAsset};
+use crate::import::WrappedTexture;
 use crate::import::gltf::{self as gltf_import, GltfImportError, SceneImport};
 use crate::import::image::{self as image_import, ImageImportError};
 use crate::mesh::ImportedMesh;
@@ -405,6 +406,36 @@ pub fn import(bytes: &[u8], version: Option<VrmVersion>) -> Result<VrmImport, Vr
         turn_to_face_forward(&mut import.mesh);
     }
     Ok(import)
+}
+
+/// What `check`'s `texture-wrap` says of a VRM's MToon materials, as [`gltf_import::lost_wraps`] does of a glTF's:
+/// the textures their documents draw over the mesh's UVs. The outline width's is baked with its own wrap modes,
+/// and a matcap has no UVs.
+pub fn lost_wraps(bytes: &[u8], version: Option<VrmVersion>) -> Result<Vec<String>, VrmImportError> {
+    let Gltf { document, .. } = gltf_import::parse(bytes).map_err(VrmImportError::Parse)?;
+    if !gltf_import::has_edges(&document) {
+        return Ok(Vec::new());
+    }
+    let import = import(bytes, version)?;
+    let mut lost = Vec::new();
+    for (slot, mtoon) in (0..).zip(&import.slots) {
+        let Some(mtoon) = mtoon else { continue };
+        let textures: Vec<WrappedTexture> = [
+            mtoon.base_color_texture,
+            mtoon.shade_multiply_texture,
+            mtoon.normal_texture,
+            mtoon.shading_shift_texture.map(|shift| shift.texture),
+            mtoon.rim_multiply_texture.map(|layer| layer.texture),
+            mtoon.emissive_texture.map(|layer| layer.texture),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|texture| document.textures().nth(texture.texture))
+        .map(|texture| gltf_import::wrapped(&texture))
+        .collect();
+        lost.extend(super::lost_wrap(&import.mesh, slot, &textures));
+    }
+    Ok(lost)
 }
 
 /// The eye layer VRoid Studio's name for a material says it draws (M1 C6), from the name's parts:

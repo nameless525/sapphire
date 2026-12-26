@@ -125,6 +125,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use glam::{DMat3, DMat4, DQuat, DVec3, DVec4};
+use gltf::texture::WrappingMode;
 use sapphire_assets::character_maps::{MATERIAL_IDS, MaterialId};
 use sapphire_assets::material::{AlphaMode, AnimeCharacterMaterial};
 use sapphire_assets::mesh::{Lod, SkinBind, Submesh, VERTEX_COLOR_NEUTRAL, Vertex, VertexFlags};
@@ -133,7 +134,7 @@ use sapphire_assets::skeleton::{Joint, JointTransform, MAX_JOINTS};
 use crate::cache::Stage;
 use crate::color::unorm8;
 use crate::import::gltf::{MORPH_NORMAL_EPSILON, MORPH_POSITION_EPSILON};
-use crate::import::{DEFAULT_SLOT, Levels, slot_names};
+use crate::import::{DEFAULT_SLOT, Levels, WrappedTexture, lost_wrap, slot_names};
 use crate::mesh::{
     ImportedDelta, ImportedMaterial, ImportedMesh, ImportedMorphTarget, ImportedSkin, SkinWeights,
 };
@@ -309,6 +310,9 @@ pub struct FbxWarnings {
     /// `fbx-transparency-texture`: each material with a texture on its transparency, which isn't read, so the
     /// material is as see-through all over as its opacity says.
     pub transparency_textures: Vec<String>,
+    /// `texture-wrap`: each material with a color or normal texture that is clamped where the UVs leave 0 to 1,
+    /// since every material map repeats. FBX has no mirroring.
+    pub wraps: Vec<String>,
 }
 
 /// What `check` warns of in FBX bytes (see [`FbxWarnings`]).
@@ -411,7 +415,29 @@ pub fn warnings(bytes: &[u8]) -> Result<FbxWarnings, FbxImportError> {
             ));
         }
     }
+    warnings.wraps = lost_wraps(&scene);
     Ok(warnings)
+}
+
+/// [`FbxWarnings::wraps`]. The mesh is read only if a texture is clamped, and a scene whose mesh doesn't import has
+/// none: the cook refuses it with the reason.
+fn lost_wraps(scene: &ufbx::Scene) -> Vec<String> {
+    let textures: Vec<Vec<WrappedTexture>> =
+        scene.materials.iter().map(|material| wrapped(material)).collect();
+    if textures.iter().flatten().all(|(_, wrap)| *wrap == [WrappingMode::Repeat; 2]) {
+        return Vec::new();
+    }
+    let Ok(FbxImport { mesh, .. }) = import_scene_selecting(scene, &[], Levels::All) else {
+        return Vec::new();
+    };
+    let names = material_slot_names(scene);
+    (0..)
+        .zip(&mesh.materials)
+        .filter_map(|(slot, material)| {
+            let source = names.iter().position(|name| *name == material.name)?;
+            lost_wrap(&mesh, slot, &textures[source])
+        })
+        .collect()
 }
 
 /// Imports FBX bytes with the textures their materials reference, embedded images included.
@@ -463,15 +489,10 @@ fn import_scene_selecting(
     let nodes = flatten(scene);
     let meshes = levels::selected_meshes(&nodes, select)?;
     let skeleton = Skeleton::build_for(&nodes, &meshes, extra_joints)?;
-    let names: Vec<Option<&str>> = scene
-        .materials
-        .iter()
-        .map(|material| Some(&*material.element.name).filter(|n| !n.is_empty()))
-        .collect();
     let mut builder = Builder {
         mesh: ImportedMesh { lods: vec![Lod::default()], ..ImportedMesh::default() },
         materials: HashMap::new(),
-        slot_names: slot_names(&names),
+        slot_names: material_slot_names(scene),
         slots: Vec::new(),
         skeleton,
         targets: HashMap::new(),
@@ -482,6 +503,16 @@ fn import_scene_selecting(
         builder.add_instance(&nodes, visit)?;
     }
     builder.finish()
+}
+
+/// The slot name of each of the scene's materials.
+fn material_slot_names(scene: &ufbx::Scene) -> Vec<String> {
+    let names: Vec<Option<&str>> = scene
+        .materials
+        .iter()
+        .map(|material| Some(&*material.element.name).filter(|n| !n.is_empty()))
+        .collect();
+    slot_names(&names)
 }
 
 /// One node of the scene's depth-first walk.
@@ -1302,12 +1333,38 @@ fn slot_textures(material: &ufbx::Material) -> SlotTextures {
     }
 }
 
-/// A texture's image: its own for a file texture, its first file's for a layered or procedural one.
-fn fbx_texture(texture: &ufbx::Texture) -> Option<FbxTexture> {
-    let file = match texture.type_ {
-        ufbx::TextureType::File => texture,
-        _ => texture.file_textures.first().map(|file| &**file)?,
+/// How the textures of [`slot_textures`] go on past their edges.
+fn wrapped(material: &ufbx::Material) -> Vec<WrappedTexture> {
+    let (pbr, own) = (&material.pbr, &material.fbx);
+    let mode = |mode: ufbx::WrapMode| match mode {
+        ufbx::WrapMode::Repeat => WrappingMode::Repeat,
+        ufbx::WrapMode::Clamp => WrappingMode::ClampToEdge,
     };
+    let texture = |map: &ufbx::MaterialMap| {
+        let texture = map.texture.as_deref()?;
+        let file = file_of(texture)?;
+        Some((fbx_texture(texture)?.name, [mode(file.wrap_u), mode(file.wrap_v)]))
+    };
+    [
+        texture(&pbr.base_color).or_else(|| texture(&own.diffuse_color)),
+        texture(&pbr.normal_map).or_else(|| texture(&own.normal_map)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The texture that holds an image: a file texture itself, the first file of a layered or procedural one.
+fn file_of(texture: &ufbx::Texture) -> Option<&ufbx::Texture> {
+    match texture.type_ {
+        ufbx::TextureType::File => Some(texture),
+        _ => texture.file_textures.first().map(|file| &**file),
+    }
+}
+
+/// A texture's image ([`file_of`]).
+fn fbx_texture(texture: &ufbx::Texture) -> Option<FbxTexture> {
+    let file = file_of(texture)?;
     let relative = match &*file.relative_filename {
         "" => &*file.filename,
         relative => relative,

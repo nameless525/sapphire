@@ -14,6 +14,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
+use std::io;
 use std::path::Path;
 
 use bevy_reflect::TypePath;
@@ -100,15 +101,23 @@ impl Limit {
 impl LoadLimits {
     /// `<folder>/load-limits.ron`, or `None` where there's none or it can't be read (said on stderr).
     pub fn read(folder: &Path) -> Option<Self> {
+        Self::load(folder).unwrap_or_else(|error| {
+            eprintln!("warning: {error}; no load limit holds");
+            None
+        })
+    }
+
+    /// `<folder>/load-limits.ron`, `None` where there's none, or why it can't be read.
+    fn load(folder: &Path) -> Result<Option<Self>, String> {
         let path = folder.join(FILE);
-        let text = fs::read_to_string(&path).ok()?;
-        match sapphire_serialize::from_ron(&text) {
-            Ok(limits) => Some(limits),
-            Err(error) => {
-                eprintln!("warning: {} can't be read ({error}); no load limit holds", path.display());
-                None
-            }
-        }
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("{} can't be read ({error})", path.display())),
+        };
+        let limits = sapphire_serialize::from_ron(&text)
+            .map_err(|error| format!("{} can't be read ({error})", path.display()))?;
+        Ok(Some(limits))
     }
 
     /// The limit of `kind` on the tier called `tier`, where its calibrating sitting ran.
@@ -513,6 +522,22 @@ mod tests {
             let opened = sittings.iter().filter(|sitting| sitting.units[0].run == run).count();
             assert_eq!(opened, batch.tiers.len() * 2, "{name} opens a sitting on every tier, each round");
         }
+    }
+
+    /// A folder without the file is uncalibrated; a file that's there and can't be read is an error, to say.
+    #[test]
+    fn a_limits_file_that_cannot_be_read_is_not_an_absent_one() {
+        let folder = std::env::temp_dir().join(format!("testkit_unread_limits_{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        assert_eq!(LoadLimits::load(&folder), Ok(None));
+        let path = folder.join(FILE);
+        for unread in [&b"(limits: "[..], &[0xff, 0xfe]] {
+            fs::write(&path, unread).unwrap();
+            let error = LoadLimits::load(&folder).expect_err("the file is there");
+            assert!(error.contains(&path.display().to_string()), "{error}");
+            assert_eq!(LoadLimits::read(&folder), None);
+        }
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     /// `calibrate --with` takes only a unit the report's stop rule names, and trusts its end past the ceiling; a

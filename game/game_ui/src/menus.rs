@@ -1324,7 +1324,7 @@ impl GameMenus {
         let Some(Remapping::Listening { binding, device }) = &self.remap else { return };
         let (binding, device) = (binding.clone(), *device);
         let Some(source) = self.controls.input_mut().take_captured() else { return };
-        if source == device.cancel() {
+        if device.cancels(&source) {
             self.keep();
             return;
         }

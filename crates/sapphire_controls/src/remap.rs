@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::COMBAT_CONTEXT;
 
+/// Android's Back, as SDL gives it: the scancode the bindings documents read it by.
+const ANDROID_BACK: Key = Key::Hid(282);
+
 /// A device whose bindings a player remaps. A binding is the device's when its name ends in the device's
 /// [`suffix`](Self::suffix), as `light.gamepad` and `light.keyboard` do in `combat_bindings.ron`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -80,6 +83,14 @@ impl RemapDevice {
             Self::Gamepad => Source::Pad(PadButton::Start),
             Self::Keyboard => Source::Key(Key::Escape),
         }
+    }
+
+    /// Whether `source` ends a capture on it: its [`Self::cancel`], or Android's Back, which comes as a key
+    /// and so is captured by a keyboard's wait before any menu hears it.
+    #[must_use]
+    pub fn cancels(self, source: &Source) -> bool {
+        same_source(source, &self.cancel())
+            || (self == Self::Keyboard && same_source(source, &Source::Key(ANDROID_BACK)))
     }
 }
 

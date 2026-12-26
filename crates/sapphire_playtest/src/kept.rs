@@ -146,13 +146,21 @@ fn stem(file: &str) -> &str {
     name.strip_suffix(".sreplay").unwrap_or(name)
 }
 
+/// Whether `path` leads to somewhere in `dir`: it climbs nowhere, and nothing on its way there is a link.
+fn is_inside(dir: &Path, path: &str) -> bool {
+    let mut at = dir.to_owned();
+    Path::new(path).components().all(|part| {
+        at.push(part);
+        matches!(part, Component::Normal(_)) && !at.is_symlink()
+    })
+}
+
 /// One run's file and checksums, from its journal or, before version 2, the files themselves.
 fn read_run(dir: &Path, run: &KeptRun, architecture: &str) -> Result<RunFiles, String> {
     // The document came off a device: what it names is read, and written by `settle`, in the session alone.
     let beside = checksums_file_name(architecture);
     for path in [&run.file, &beside].into_iter().chain(&run.journal) {
-        let inside = Path::new(path).components().all(|part| matches!(part, Component::Normal(_)));
-        if path.is_empty() || !inside {
+        if path.is_empty() || !is_inside(dir, path) {
             return Err(format!("{path:?} isn't a path inside the session"));
         }
     }

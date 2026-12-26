@@ -265,6 +265,29 @@ fn a_run_that_names_a_file_outside_its_session_is_refused() {
     }
 }
 
+/// A pull from a phone may bring links with the session: a run's folder that is one isn't in the session.
+#[cfg(unix)]
+#[test]
+fn a_run_whose_folder_is_a_link_is_refused() {
+    let scratch = Scratch::new("linked");
+    let dir = session_of(&scratch, "dodge-counter", &[]);
+    let (runs, outside) = (dir.join("runs"), scratch.0.join("outside"));
+    fs::rename(&runs, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &runs).unwrap();
+    let held = || {
+        let mut files: Vec<_> =
+            fs::read_dir(outside.join("1")).unwrap().map(|file| file.unwrap().file_name()).collect();
+        files.sort();
+        files
+    };
+    let before = held();
+    let read = sapphire_playtest::Kept::read(&dir).unwrap();
+    read.settle(&dir).unwrap();
+    assert_eq!(held(), before, "settling wrote through the link");
+    let error = read.runs[0].as_ref().unwrap_err();
+    assert!(error.contains("isn't a path inside the session"), "{error}");
+}
+
 #[test]
 fn old_reports_retain_the_minimum_without_inventing_a_peak() {
     let scratch = Scratch::new("old-forecast");

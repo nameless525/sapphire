@@ -3,6 +3,16 @@
 //! (`sapphire_tod::weather::WeatherState::lets_fall`), or its document asks for shelter (`shelter: true`, a zone a
 //! tool's or a trip's weather may rain on). The format is `sapphire_zone::shelter`'s.
 //!
+//! # Which cells
+//!
+//! Each the `.szone` lists for what stands in it, and each a mesh of theirs reaches ([`reached`]): a roof stands in
+//! one cell and stops the rain in the next, whether or not that one holds anything. A mesh reaches no further than a
+//! cell past its own (`sapphire_zone::Grid::overreach`), but how far isn't known until it has cooked. So the plan
+//! holds a tile for each of the nine cells about one with a mesh ([`about`]), and once the meshes have cooked, those
+//! whose texels no mesh's box is over are left out: they cook nothing, and the `.szone` doesn't name them
+//! ([`super::ZonePlan::settle_shelter`]). The backdrop's meshes, a ground or a range of hills, ask for no tile of
+//! their own, as they'd ask for one of every cell in sight. A tile measures them all the same.
+//!
 //! # What occludes
 //!
 //! What the zone draws, as its reflection probes see it ([`crate::reflections::placed_meshes`]): its places'
@@ -19,15 +29,15 @@
 //! place, turn, rotation and scale, as the reflection probes' key holds them) and this writer's version, with each
 //! mesh and its materials as dependencies by their keys, including the maps that determine foliage coverage.
 //! A save to a light, a spawner or the weather leaves every tile alone. A moved placement or instance
-//! recooks them all. Whether a zone has tiles at all, and for which
-//! cells, is its document's and its weather's states' to say: the `.szone`'s key holds the cells and this writer's
-//! version, and the cook holds the states it planned by to the ones it writes ([`crate::sources`]).
+//! recooks them all. Whether a zone has tiles at all is its document's and its weather's states' to say, and for which
+//! cells its cooked meshes' too: the `.szone`'s key holds the cells and this writer's version, and the cook holds the
+//! states it planned by to the ones it writes ([`crate::sources`]).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use sapphire_serialize::postcard;
-use sapphire_zone::grid::{CellCoord, Grid};
+use sapphire_zone::grid::{Bounds, CellCoord, Grid};
 use sapphire_zone::shelter::{self, DESKTOP_TEXEL, MOBILE_TEXEL, ShelterTile};
 use serde::Serialize;
 
@@ -73,6 +83,25 @@ pub fn recipe(grid: Grid, cell: CellCoord, cook: Cook, instances: [u8; 32]) -> b
 /// Whether a zone on `grid` can hold tiles on every cook: each a whole number of texels a side.
 pub fn check_grid(grid: Grid) -> Result<(), ZoneCookError> {
     shelter::check_grid(grid).map_err(|problem| ZoneCookError::invalid("grid.cell_size", problem))
+}
+
+/// `cell` and the eight about it: every cell a mesh standing in `cell` may reach.
+pub fn about(cell: CellCoord) -> impl Iterator<Item = CellCoord> {
+    (-1..=1).flat_map(move |x| {
+        (-1..=1).map(move |z| CellCoord { x: cell.x.saturating_add(x), z: cell.z.saturating_add(z) })
+    })
+}
+
+/// Which of the cells [`about`] `cell` a mesh standing there reaches, `bounds` its box in the zone's space: those with
+/// a texel, `texel` metres a side, whose centre the box is over. A floor that ends on an edge, or a trim a hand past
+/// it, reaches none there.
+pub fn reached(grid: Grid, cell: CellCoord, bounds: Bounds, texel: f32) -> impl Iterator<Item = CellCoord> {
+    let (size, half) = (f64::from(grid.cell_size), f64::from(texel) / 2.0);
+    let over = move |cell: i32, axis: usize| {
+        let start = f64::from(cell) * size;
+        f64::from(bounds.max[axis]) >= start + half && f64::from(bounds.min[axis]) <= start + size - half
+    };
+    about(cell).filter(move |cell| over(cell.x, 0) && over(cell.z, 2))
 }
 
 /// The faces of what a zone draws that look up, in `f64`, found by the cells they reach once (see the [module
@@ -324,6 +353,27 @@ mod tests {
             handles.into_iter().flat_map(|handle| handle.join().expect("a thread")).collect()
         });
         assert_eq!(alone, together);
+    }
+
+    #[test]
+    fn a_box_reaches_the_cells_it_is_over_a_texels_centre_of() {
+        let grid = Grid { cell_size: 16.0 };
+        let cell = CellCoord { x: 0, z: -1 };
+        let reached = |min: [f32; 2], max: [f32; 2], texel: f32| -> Vec<[i32; 2]> {
+            let bounds = Bounds { min: [min[0], -1.0, min[1]], max: [max[0], 4.0, max[1]] };
+            reached(grid, cell, bounds, texel).map(|cell| [cell.x, cell.z]).collect()
+        };
+        assert_eq!(reached([2.0, -9.0], [5.0, -3.0], 0.5), [[0, -1]], "inside its own");
+        assert_eq!(reached([0.0, -16.0], [16.0, 0.0], 0.5), [[0, -1]], "a floor to its cell's edges");
+        // 0.3 m over two edges: past the first centre at 0.5 m texels, short of it at 1 m.
+        assert_eq!(reached([8.0, -4.0], [16.3, 0.3], 0.5), [[0, -1], [0, 0], [1, -1], [1, 0]]);
+        assert_eq!(reached([8.0, -4.0], [16.3, 0.3], 1.0), [[0, -1]]);
+        assert_eq!(
+            reached([-0.25, -16.25], [16.25, 0.25], 0.5).len(),
+            9,
+            "a centre on its box's edge is under it"
+        );
+        assert_eq!(reached([16.5, -4.0], [18.0, -2.0], 0.5), [[1, -1]], "standing off its own cell");
     }
 
     #[test]

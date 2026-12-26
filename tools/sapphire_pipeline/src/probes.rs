@@ -192,30 +192,32 @@ pub struct ProbeInput<'a> {
     pub slots: &'a MeshSlots<'a>,
 }
 
-/// The material assets each cooked mesh's slots name (M6 C11c): by its cooked file and key, read for the first key
-/// that asks and kept for the cook, and in the content cache by the cooked bytes' own hash (`MESH_SLOTS`), so a
-/// cook of nothing new reads no mesh. Every probe grid and zone's reflection probes, and a forest's impostors and
-/// sets, read their meshes for their materials: a `budget` no-op cook read cooked meshes 1,035 times so, 834
-/// meshes, the district's cells among them. A mesh has cooked, under that key, before any key that reads it is
-/// worked out, and nothing writes its file again in the cook, so one reading stands for every one; a reading kept
-/// is kept under the hash of the bytes it read.
+/// The material assets each cooked mesh's slots name (M6 C11c), and its bounds, by which a zone's shelter tiles have
+/// their cells (`mesh_bounds`): by its cooked file and key, read for the first key that asks and kept for the cook,
+/// and in the content cache by the cooked bytes' own hash (`MESH_SLOTS`), so a cook of nothing new reads no mesh.
+/// Every probe grid and zone's reflection probes, and a forest's impostors and sets, read their meshes for their
+/// materials: a `budget` no-op cook read cooked meshes 1,035 times so, 834 meshes, the district's cells among them.
+/// A mesh has cooked, under that key, before any key that reads it is worked out, and nothing writes its file again
+/// in the cook, so one reading stands for every one; a reading kept is kept under the hash of the bytes it read.
 #[derive(Debug, Default)]
 pub struct MeshSlots<'a> {
     cache: Option<&'a Cache>,
     kept: Mutex<HashMap<(PathBuf, CacheKey), Arc<MaterialIds>>>,
 }
 
-/// A cooked mesh's slots' material assets, in slot order, as [`MeshSlots`] keeps them.
+/// A cooked mesh's slots' material assets, in slot order, and its bounds, as [`MeshSlots`] keeps them.
 #[derive(Debug, Serialize, Deserialize)]
 struct MaterialIds {
     all: Vec<AssetId>,
     /// Nonempty LOD0 submeshes of a static foliage mesh, in draw order.
     field: Vec<AssetId>,
+    /// Its box's least and greatest corners, in the mesh's space.
+    bounds: [[f32; 3]; 2],
 }
 
 /// The stage that reads a cooked mesh's slots' materials, what [`MeshSlots`] keeps in the cache: bump it when
 /// [`material_ids`] reads otherwise.
-pub(crate) const MESH_SLOTS: Stage = Stage { name: "mesh slots' materials", version: 2 };
+pub(crate) const MESH_SLOTS: Stage = Stage { name: "mesh slots' materials", version: 3 };
 
 impl<'a> MeshSlots<'a> {
     /// What reads cooked meshes' slots, kept in `cache` too.
@@ -554,6 +556,16 @@ fn cooked_mesh_slots<'a>(
     Ok((path, key, input.output_hash, input.slots))
 }
 
+/// The box of the cooked mesh `id`, in its own space, read with what its slots name ([`MeshSlots`]).
+pub(crate) fn mesh_bounds<'a>(
+    id: AssetId,
+    input: impl Fn(AssetId) -> Option<ProbeInput<'a>>,
+) -> Result<sapphire_zone::Bounds, ProbeCookError> {
+    let (path, key, hash, slots) = cooked_mesh_slots(id, &input)?;
+    let [min, max] = slots.material_ids(path, key, hash)?.bounds;
+    Ok(sapphire_zone::Bounds { min, max })
+}
+
 fn read_mesh(path: &Path) -> Result<Mesh, ProbeCookError> {
     mesh_of(path, &read_cooked(path)?)
 }
@@ -570,7 +582,7 @@ fn mesh_of(path: &Path, bytes: &[u8]) -> Result<Mesh, ProbeCookError> {
     Mesh::from_cooked(&aligned).map_err(|source| ProbeCookError::Mesh { path: path.to_owned(), source })
 }
 
-/// The material assets a mesh's slots name.
+/// The material assets a mesh's slots name, and its bounds.
 fn material_ids(mesh: &Mesh) -> MaterialIds {
     let all = mesh
         .materials
@@ -591,7 +603,8 @@ fn material_ids(mesh: &Mesh) -> MaterialIds {
             }
         }
     }
-    MaterialIds { all, field }
+    let sapphire_assets::mesh::Bounds { min, max } = mesh.streams.bounds;
+    MaterialIds { all, field, bounds: [min, max] }
 }
 
 /// The world-space triangles of every mesh, LOD0, with their slots' materials and their

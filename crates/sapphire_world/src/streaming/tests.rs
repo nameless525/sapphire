@@ -1099,6 +1099,35 @@ fn a_cells_shelter_tile_comes_and_goes_with_its_meshes() {
     assert!(streamer.shelter_tile([7, 7], &server).is_some());
 }
 
+/// A zone names a tile of a cell it holds nothing else in where a mesh of the next one reaches it: it comes and goes
+/// by that cell's square, holds nothing back, and a zone without such tiles has the places it had.
+#[test]
+fn a_shelter_tile_of_a_cell_with_nothing_else_streams_by_its_square() {
+    let focus = [16.0, 0.0, 16.0];
+    let mut host = Ledger::default();
+    let (mut server, mut streamer) = sheltered_streamer(&[[0, 0], [1, 0]]);
+    settle(&mut streamer, focus, &mut server, &mut host);
+    let plain = streamer.stats();
+
+    let mut host = Ledger::default();
+    let (mut server, mut streamer) = sheltered_streamer(&[[-1, 0], [0, 0], [1, 0], [8, 7]]);
+    settle(&mut streamer, focus, &mut server, &mut host);
+    while server.wait(Duration::from_secs(10)) {}
+    let tile = streamer.shelter_tile([-1, 0], &server).expect("16 m from the focus: in");
+    assert_eq!(tile.coord.map(|value| value.to_native()), [-1, 0]);
+    assert!(streamer.shelter_tile([0, 0], &server).is_some());
+    assert!(streamer.shelter_tile([8, 7], &server).is_none(), "far from the focus: not asked for");
+    assert!(streamer.first_cells_in());
+    let stats = streamer.stats();
+    assert_eq!((stats.places, plain.places), (67, 65), "two more than the cells and the backdrop");
+    assert_eq!((stats.entities, stats.failed, stats.unready), (plain.entities, 0, 0));
+
+    settle(&mut streamer, [7.5 * 32.0, 0.0, 7.5 * 32.0], &mut server, &mut host);
+    while server.wait(Duration::from_secs(10)) {}
+    assert!(streamer.shelter_tile([-1, 0], &server).is_none(), "let go past the release radius");
+    assert!(streamer.shelter_tile([8, 7], &server).is_some());
+}
+
 /// A tile no pack held as its cell came in is asked for again where it stands once a pack changes, the cell as it was.
 #[test]
 fn a_shelter_tile_in_no_pack_comes_with_a_later_one() {

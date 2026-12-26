@@ -1,6 +1,8 @@
 //! Shelter (M6 W6): where rain and snow stop, a cell at a time. A zone whose weather plan may show a state that
 //! lets rain or snow fall cooks a [`ShelterTile`] for each of its cells (`town.shelter.2.-1.sshelter`), a sub-asset
-//! its presentation names outside the digest ([`CookedZoneShelter`]), which streams with the cell's mesh.
+//! its presentation names outside the digest ([`CookedZoneShelter`]), which streams with the cell's mesh. A cell the
+//! zone doesn't list, as it holds nothing, has one too if a mesh of the next one reaches it, a roof over the edge, and
+//! that streams by itself. A zone cooked before those were names only its own cells' and reads as it did.
 //!
 //! # A tile
 //!
@@ -194,13 +196,14 @@ impl ArchivedShelterTile {
     }
 }
 
-/// A zone's shelter (M6 W6): its texel on the cook that wrote it and a tile for each of its cells.
+/// A zone's shelter (M6 W6): its texel on the cook that wrote it and a tile for each of its cells, and for each its
+/// meshes reach that it doesn't list.
 #[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(derive(Debug))]
 pub struct CookedZoneShelter {
     /// A texel's side, in metres: [`DESKTOP_TEXEL`] or [`MOBILE_TEXEL`].
     pub texel: f32,
-    /// A tile for each of its cells, by ascending `[x, z]`.
+    /// The tiles, by ascending `[x, z]`.
     pub cells: Vec<CookedShelterCell>,
 }
 

@@ -99,8 +99,8 @@
 //!
 //! # The shelter
 //!
-//! A zone that may rain or snow cooks a shelter tile for each cell (`sapphire_zone::shelter`): the height of
-//! the highest static occluder over each texel, 0.5 m texels on the desktop cook and 1 m on the mobile one.
+//! A zone that may rain or snow cooks a shelter tile for each cell a mesh reaches (`sapphire_zone::shelter`): the
+//! height of the highest static occluder over each texel, 0.5 m texels on the desktop cook and 1 m on the mobile one.
 //! The stage lays the resident cells' tiles into one map about the camera, a [`ShelterMap`], and the renderer
 //! keeps it in one `R16Uint` texture, re-uploaded only when the stage hands it a new map. A drop below the
 //! occluder's height, one step back up its slant, collapses; rain lands as a splash on the occluder's top for

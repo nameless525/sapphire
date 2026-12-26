@@ -109,6 +109,15 @@ impl CookedFoliage {
         Ok(None)
     }
 
+    /// The cell to show of it: `picked` while the cook has it, else the first. A pick outlives the document it was
+    /// made on and the cook that placed it, and neither the next document's cells nor the next cook's need hold it.
+    pub fn cell_shown(&self, picked: Option<CellCoord>) -> Result<CellCoord, String> {
+        picked
+            .filter(|picked| self.cells.iter().any(|(cell, _)| cell == picked))
+            .or_else(|| self.cells.first().map(|(cell, _)| *cell))
+            .ok_or_else(|| "the cook places no cell of it".to_owned())
+    }
+
     /// What the cook's zone draws in `cell` besides its plants (M6 G2c, the viewport's preview): the cell's
     /// merged mesh, in the zone's space, and its instances, each placed as the stage places it, ground
     /// stand-ins included, laid out at the world's origin as an editor lays a zone out. Nothing for a cell

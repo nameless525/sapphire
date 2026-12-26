@@ -57,7 +57,7 @@ use crate::ground::Ground;
 /// The pane's state: the cell it shows, and what it last read of the cook.
 #[derive(Default)]
 pub(super) struct FoliagePanel {
-    /// The cell picked, if one has been: else the first the cook has.
+    /// The cell picked, if one has been, shown while the cook has it: else the first the cook has.
     cell: Option<CellCoord>,
     /// The cook, opened once a landing.
     cook: Option<(u64, Result<Cook, String>)>,
@@ -170,12 +170,7 @@ impl Editor {
         let key = PreviewKey { foliage: id, landed: self.preview_generation(), cell: self.foliage.cell };
         if self.foliage.preview.as_ref().is_none_or(|(made, _)| *made != key) {
             let made = self.foliage_cooked(id).and_then(|cooked| {
-                let cell = match key.cell {
-                    Some(cell) => cell,
-                    None => {
-                        cooked.cells.first().map(|(cell, _)| *cell).ok_or("the cook places no cell of it")?
-                    }
-                };
+                let cell = cooked.cell_shown(key.cell)?;
                 let grown = self.grown(key, &cooked, cell);
                 let Some(Ok(cook)) = self.foliage.cook.as_ref().map(|(_, cook)| cook) else {
                     return Err("the cook went".to_owned());
@@ -620,10 +615,7 @@ impl Editor {
             return;
         }
         let made = self.foliage_cooked(id).and_then(|cooked| {
-            let cell = match key.cell {
-                Some(cell) => cell,
-                None => cooked.cells.first().map(|(cell, _)| *cell).ok_or("the cook places no cell of it")?,
-            };
+            let cell = cooked.cell_shown(key.cell)?;
             let grass =
                 self.grown(PreviewKey { foliage: id, landed: key.landed, cell: key.cell }, &cooked, cell);
             let Some(Ok(cook)) = self.foliage.cook.as_ref().map(|(_, cook)| cook) else {

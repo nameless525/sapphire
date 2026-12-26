@@ -344,7 +344,7 @@ pub enum Command {
     /// probes have.
     PlaceWaterProbe { body: String, at: [f32; 3] },
     /// Shows a cell's plan in the foliage pane (M6 G7), drawn from the set the last cook made of it, by its `[x, z]`
-    /// on the zone's grid; or the first cell the cook has.
+    /// on the zone's grid; or the first cell the cook has, as while it has none there.
     FoliageCell(Option<[i32; 2]>),
     /// What the viewport shows of the foliage pane's cell (M6 G2c): every plant at a level (`LOD0` to `LOD3`, each kind
     /// at its last at most), or by distance with `None`, and the trees' canopy proxies in their cards' place, as the

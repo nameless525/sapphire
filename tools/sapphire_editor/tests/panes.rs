@@ -3768,6 +3768,40 @@ fn a_cell_picked_on_the_foliage_pane_shows_its_cooked_plan() {
     assert!(expected.rgba.chunks(4).any(|pixel| pixel[..3] != [34, 40, 36]), "it shows plants");
 }
 
+/// A picked cell the next cook places nothing in gives way to the cook's first, in the pane and the viewport both, and
+/// the picker stays to choose another.
+#[test]
+fn a_picked_foliage_cell_the_cook_no_longer_has_gives_way_to_its_first() {
+    let dir = TestDir::new("foliage_cell_gone");
+    let (mut harness, grove) = on_the_grove(&dir, true);
+    harness.state_mut().cook_with(Box::new(foliage_cook::StandIn(grove)));
+    harness.state_mut().run(Command::FoliageCell(Some([1, 1]))).expect("a cell");
+    harness.run_steps(3);
+    let shown = |harness: &Harness<'static, Editor>| {
+        let trouble = harness.state().foliage_trouble();
+        let (_, cell, _) = harness.state().foliage_plan().unwrap_or_else(|| panic!("a plan: {trouble:?}"));
+        [cell.x, cell.z]
+    };
+    assert_eq!(shown(&harness), [1, 1]);
+
+    // The wood drawn in to the meadow's quarter, saved and cooked: nothing's placed in the cell picked.
+    let outlines = Command::SetProperty {
+        path: "layers[0].outlines".to_owned(),
+        value: "[[(-40.0, -40.0), (-1.0, -40.0), (-1.0, -1.0), (-40.0, -1.0)]]".to_owned(),
+    };
+    harness.state_mut().run(outlines).expect("the outline");
+    harness.state_mut().run(Command::SaveAll).expect("saved");
+    harness.state_mut().finish_cooks();
+    harness.run_steps(3);
+    assert_eq!(shown(&harness), [-2, -2], "the cook's first cell");
+    let preview = harness.state_mut().foliage_preview().expect("a foliage document").expect("a preview");
+    assert_eq!([preview.cell.x, preview.cell.z], [-2, -2], "the viewport's too");
+    harness.get(By::new().role(Role::ComboBox).value("cell (-2, -2)")).click();
+    harness.run_steps(2);
+    press(&mut harness, "cell (-1, -1)");
+    assert_eq!(shown(&harness), [-1, -1]);
+}
+
 /// A drag across the foliage plan is a stroke: one step of undo across the document and the tile it made, which
 /// takes both back (M6 G7).
 #[test]

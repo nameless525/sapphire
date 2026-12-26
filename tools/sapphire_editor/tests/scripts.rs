@@ -4688,6 +4688,32 @@ mod panes {
         );
     }
 
+    /// The twin of a picked cell the next cook places nothing in.
+    #[test]
+    fn a_picked_foliage_cell_the_cook_no_longer_has_gives_way_to_its_first() {
+        let dir = TestDir::new("foliage_cell_gone");
+        let (mut editor, grove) = on_the_grove(&dir, true);
+        editor.cook_with(Box::new(foliage_cook::StandIn(grove)));
+        let shown = |editor: &mut Editor| {
+            draw(editor);
+            let trouble = editor.foliage_trouble();
+            let (_, cell, _) = editor.foliage_plan().unwrap_or_else(|| panic!("a plan: {trouble:?}"));
+            [cell.x, cell.z]
+        };
+        run(&mut editor, &dir, "FoliageCell(Some((1, 1)))");
+        assert_eq!(shown(&mut editor), [1, 1]);
+        run(
+            &mut editor,
+            &dir,
+            r#"SetProperty(path: "layers[0].outlines",
+                value: "[[(-40.0, -40.0), (-1.0, -40.0), (-1.0, -1.0), (-40.0, -1.0)]]"), SaveAll"#,
+        );
+        editor.finish_cooks();
+        assert_eq!(shown(&mut editor), [-2, -2], "the cook's first cell");
+        run(&mut editor, &dir, "FoliageCell(Some((-1, -1)))");
+        assert_eq!(shown(&mut editor), [-1, -1]);
+    }
+
     /// The twin of a stroke dragged on the foliage plan: one step across the document and its new tile.
     #[test]
     fn a_stroke_dragged_on_the_foliage_plan_is_one_step_of_undo() {

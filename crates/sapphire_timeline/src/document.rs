@@ -437,7 +437,7 @@ pub struct CharacterTrack {
 pub struct FaceCurve {
     /// A VRM 1.0 expression preset, by its name, as a [`FaceKey`]'s `expression`. The cook refuses any other.
     pub expression: String,
-    /// At least one, by strictly later times, each `value` a weight of 0 to 1.
+    /// At least two, by strictly later times, each `value` a weight of 0 to 1.
     pub keys: Vec<ScalarKey>,
 }
 

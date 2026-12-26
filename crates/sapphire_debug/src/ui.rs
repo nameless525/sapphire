@@ -1315,13 +1315,13 @@ fn fog_text(fog: &sapphire_render::FogStats) -> String {
     )
 }
 
-/// The compositing layers post drew this frame (M1 P2), and its pipelines: those built so far,
-/// and those frames built on first use, each a stall a prewarm would have saved.
 /// What the renderer's built, by why: a first use after a load is what exit test 7 forbids.
 fn pipelines_text(stats: &sapphire_render::PipelineStats) -> String {
     format!("{} prewarmed, {} first use, {} rebuilt", stats.prewarmed, stats.first_use_builds, stats.rebuilt)
 }
 
+/// The compositing layers post drew this frame (M1 P2), and its pipelines: those built so far,
+/// and those frames built on first use, each a stall a prewarm would have saved.
 fn post_text(post: &sapphire_render::PostStats) -> String {
     let gradients = match post.gradient_layers {
         0 => None,
@@ -1524,8 +1524,6 @@ fn debug_view(ui: &mut Ui, stats: &DebugViewStats) {
     ui.end_row();
 }
 
-/// A row whose budget spec §3 leaves without a figure on this tier ("—"): measured, never
-/// colored.
 /// The GPU time of the pass the effects draw in after the resolve, `None` where they draw in none
 /// of them (on phones, in the main pass). Their own pass where they draw alone; where they share
 /// it with froxel fog's composite, the rain or the beams (M6 Y5c), the whole shared pass, an upper
@@ -1539,6 +1537,8 @@ fn particles_time(timings: &GpuTimings) -> Option<Duration> {
     Some(passes.map(|pass| pass.exclusive).sum())
 }
 
+/// A row whose budget spec §3 leaves without a figure on this tier ("—"): measured, never
+/// colored.
 fn unbudgeted_row(ui: &mut Ui, name: &str, used: Duration) {
     ui.label(name);
     ui.monospace(format_ms(used));

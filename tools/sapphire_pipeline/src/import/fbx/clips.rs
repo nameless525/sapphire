@@ -54,7 +54,7 @@ use crate::mesh::ImportedMesh;
 /// output for the same file.
 ///
 /// 10: a joint moves with curves on its pivots, offsets and pre- and post-rotations alone.
-/// 9: a joint with no curves moves with an animated scale it doesn't inherit.
+/// 9: a joint with no curves moves with another joint's animated scale that its transform reads.
 /// 8: handle flat cubic time derivatives and collapsed tangents, reject unsupported takes.
 /// 7: sample each target from the blend channel that set its default weight.
 /// 6: honour a single shape's authored full weight.

@@ -17,8 +17,8 @@
 //! which `xcrun devicectl list devices` lists. The M1 exit run's runbook
 //! (`docs/m1-exit-run.md`) has the steps.
 //!
-//! As for the simulator, this bundles the cargo-built executable directly; the spec's Xcode
-//! project (§7.3) comes with store builds.
+//! As for the simulator and the store's archive ([`super::ios_store`]), this bundles the cargo-built executable
+//! directly, with no Xcode project.
 
 use std::fs;
 use std::path::Path;

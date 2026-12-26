@@ -1161,8 +1161,8 @@ impl ArchivedZone {
     }
 
     /// Whether each body has one surface, in the simulation's order, with a margin a cook would write and a
-    /// probe only where the zone has reflections, at a place a zone's probes can have, no mesh for the sea, and a
-    /// reading only for a river, one its points can have ([`crate::water::river`]).
+    /// probe only where the zone has reflections, at a place a zone's probes can have, and a reading only for a
+    /// river, one its points can have ([`crate::water::river`]).
     fn validate_water_surfaces(&self) -> Result<(), ZoneError> {
         let (volumes, surfaces) = (&self.simulation.water, &self.presentation.water);
         if volumes.len() != surfaces.len() {

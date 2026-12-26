@@ -1,8 +1,7 @@
 //! iOS Simulator: bundle a flat `.app`, boot a simulator headless, then install and
 //! launch it with the app's console attached. `--show` also opens Simulator.app.
 //!
-//! M0 bundles the cargo-built executable directly. The spec's Xcode project (§7.3), which
-//! device builds need for SDL3.xcframework, entitlements and provisioning, comes later.
+//! It bundles the cargo-built executable directly, with no Xcode project, as device builds ([`super::ios`]) do.
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;

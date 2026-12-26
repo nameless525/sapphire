@@ -106,7 +106,7 @@ use serde::{Deserialize, Serialize};
 use crate::bake::foliage::impostor::{Frame, ImpostorMap, ImpostorMaterial, ImpostorScene, ImpostorTriangle};
 use crate::cache::{Cache, CacheKey, Dependency, Stage};
 use crate::cook::Cook;
-use crate::meta::ImportSettings;
+use crate::meta::{ImportSettings, MeshSettings};
 use crate::sources::Sources;
 use crate::texture::{self, TextureError};
 use bake::margin::Growth;
@@ -632,7 +632,7 @@ pub fn scene<'a>(
                         slots.push(index);
                         continue;
                     }
-                    None => bake_material(*id, input, &mut means)?,
+                    None => bake_material(*id, &slot.name, input, &mut means)?,
                 },
                 // The importer's own materials: a mid grey, but for a fog card.
                 SlotMaterial::Embedded(material) => {
@@ -679,15 +679,19 @@ pub fn scene<'a>(
 /// A material document's light response, as the bake sees it, with where it is cut out, or
 /// `None` for a material the bake leaves out: fog cards (M1 W3), transparent fog that neither
 /// occludes the sky nor bounces light, and foliage nothing of which is drawn. A material asset
-/// the input doesn't have is a mid grey.
+/// the input doesn't have is a mid grey, and a merged one, bound to `slot`, is its members' ([`merged_material`]).
 fn bake_material<'a>(
     id: AssetId,
+    slot: &str,
     input: &impl Fn(AssetId) -> Option<ProbeInput<'a>>,
     means: &mut BTreeMap<AssetId, Vec3>,
 ) -> Result<Option<(BakeMaterial, Option<Cutout>)>, ProbeCookError> {
     let Some(source) = input(id) else {
         return Ok(Some((BakeMaterial::default(), None)));
     };
+    if let Some(mesh) = source.settings.mesh() {
+        return Ok(Some((merged_material(slot, mesh, input, means)?, None)));
+    }
     let (files, source) = (source.files, source.source);
     let bytes = files
         .bytes(source)
@@ -720,6 +724,27 @@ fn bake_material<'a>(
         // Terrain draws through its own patches, never on a mesh, so a mesh naming it draws nothing.
         AnyMaterialDocument::Terrain(_) => None,
     })
+}
+
+/// The merged material (M5 L15) of the group `group` of the mesh whose sidecar is `mesh`, as the bake sees it. It's a
+/// sub-asset of the mesh, with no document to read, so it's its members', which differ in their maps alone, in the
+/// mean of their colors: the atlas gives each a tile of one size.
+fn merged_material<'a>(
+    group: &str,
+    mesh: &MeshSettings,
+    input: &impl Fn(AssetId) -> Option<ProbeInput<'a>>,
+    means: &mut BTreeMap<AssetId, Vec3>,
+) -> Result<BakeMaterial, ProbeCookError> {
+    let merge = mesh.merge.iter().find(|merge| merge.name == group);
+    let slots: &[String] = merge.map_or(&[], |merge| &merge.slots);
+    let mut members = Vec::with_capacity(slots.len());
+    for slot in slots {
+        let Some(&id) = mesh.materials.get(slot) else { continue };
+        members.extend(bake_material(id, slot, input, means)?.map(|(material, _)| material));
+    }
+    let Some(&first) = members.first() else { return Ok(BakeMaterial::default()) };
+    let albedo = members.iter().map(|member| member.albedo).sum::<Vec3>() / members.len() as f32;
+    Ok(BakeMaterial { albedo, ..first })
 }
 
 /// A foliage material (M1 W6) as the bake sees it: its leaves' mean color through the middle of
@@ -850,12 +875,14 @@ fn impostor_material<'a>(
 }
 
 /// The foliage material document of material `id`, read from its source; `None` for another family's, or one the
-/// input doesn't have.
+/// input doesn't have or a merged one (M5 L15), whose source is its mesh's.
 fn foliage_document<'a>(
     id: AssetId,
     input: &impl Fn(AssetId) -> Option<ProbeInput<'a>>,
 ) -> Result<Option<FoliageMaterial>, ProbeCookError> {
-    let Some(source) = input(id) else { return Ok(None) };
+    let Some(source) = input(id).filter(|source| source.settings.mesh().is_none()) else {
+        return Ok(None);
+    };
     let (files, source) = (source.files, source.source);
     let bytes = files
         .bytes(source)

@@ -1,7 +1,9 @@
 use std::fs;
 
 use glam::{Vec2, Vec3};
-use sapphire_assets::material::{EnvironmentMaterial, FogCardMaterial, FoliageMaterial};
+use sapphire_assets::material::{
+    AnimeCharacterMaterial, EnvironmentMaterial, FogCardMaterial, FoliageMaterial,
+};
 use sapphire_assets::probes::{
     BRICK_CELLS, BRICK_PROBES, BRICK_SIDE, EMPTY_BRICK, MAX_BRICKS_PER_AXIS, ProbeData,
 };
@@ -483,7 +485,7 @@ fn write_tree(dir: &Path, floor_color: [f32; 4], wall: Wall) {
         ("leaves.png", "00000000-0000-4000-8000-000000000005"),
     ];
     let id = |text: &str| AssetId::from_text(text);
-    let mut mesh_settings = crate::meta::MeshSettings::default();
+    let mut mesh_settings = MeshSettings::default();
     mesh_settings.materials.insert("Floor".into(), id(ids[1].1));
     if wall != Wall::Open {
         mesh_settings.materials.insert("Wall".into(), id(ids[2].1));
@@ -604,6 +606,46 @@ fn fog_cards_are_left_out_of_the_bake() {
     let card = bake(Wall::FogCard, "card");
     assert!(card == bake(Wall::Open, "open"), "a fog card's wall bakes as none");
     assert!(card != bake(Wall::Stone, "stone"), "a stone wall shades the grid");
+}
+
+/// A merge group's material (M5 L15) is a sub-asset of its mesh, with no document of its own: a grid that sees a merged
+/// mesh reads the group's members, so two slots of one colour bake as they do unmerged.
+#[test]
+fn a_merged_mesh_bakes_by_its_members_materials() {
+    let scratch = TempDir::new("probe_merged");
+    let paint = AssetId::from_text("00000000-0000-4000-8000-000000000006");
+    let bake = |name: &str, merged: bool, color: [u8; 3]| {
+        let source = scratch.path().join(name).join("content");
+        write_tree(&source, [1.0; 4], Wall::Stone);
+        let image = ::image::RgbImage::from_pixel(64, 64, ::image::Rgb(color));
+        image.save_with_format(source.join("paint.png"), ::image::ImageFormat::Png).unwrap();
+        let settings = TextureSettings::from(TextureClass::Color(ColorSettings::default()));
+        let meta = AssetMeta::new(paint, ImportSettings::Texture(settings));
+        fs::write(sidecar_path(&source.join("paint.png")), sapphire_serialize::to_ron(&meta).unwrap())
+            .unwrap();
+        let painted = AnimeCharacterMaterial { base_color_map: Some(paint), ..Default::default() };
+        for file in ["floor.material.ron", "wall.material.ron"] {
+            fs::write(source.join(file), sapphire_serialize::to_ron(&painted).unwrap()).unwrap();
+        }
+        if merged {
+            let sidecar = sidecar_path(&source.join("court.glb"));
+            let mut meta = crate::meta::read(&sidecar).unwrap();
+            let ImportSettings::Gltf(mesh) = &mut meta.importer else { unreachable!("a glTF") };
+            mesh.merge = vec![crate::merge::MergeGroup {
+                name: "court".to_owned(),
+                slots: vec!["Floor".to_owned(), "Wall".to_owned()],
+                cooks: crate::merge::Cooks::Every,
+            }];
+            fs::write(&sidecar, sapphire_serialize::to_ron(&meta).unwrap()).unwrap();
+        }
+        let out = scratch.path().join(name).join("out");
+        let options = CookOptions { cook: Cook::Desktop, cache: None, locked: true, editor: false };
+        cook_dir(&source, &out, &options).unwrap();
+        fs::read(out.join("court.sprobe")).unwrap()
+    };
+    let red = bake("merged", true, [200, 20, 20]);
+    assert!(red == bake("apart", false, [200, 20, 20]), "merged or not, the light is the same");
+    assert!(red != bake("blue", true, [20, 20, 200]), "and it follows the members' maps");
 }
 
 #[test]
@@ -971,7 +1013,7 @@ fn a_meshs_dependency_is_one_however_often_its_placed_in_the_order_its_text_sort
     let id =
         |n: u32| AssetId::from_bytes(blake3::hash(&n.to_le_bytes()).as_bytes()[..16].try_into().unwrap());
     let key = |id: AssetId| CacheKey::reach(&blake3::hash(id.to_string().as_bytes()), COOKER);
-    let settings = ImportSettings::Gltf(crate::meta::MeshSettings::default());
+    let settings = ImportSettings::Gltf(MeshSettings::default());
     let path = Path::new("placed.glb");
     let files = Sources::default();
     let slots = MeshSlots::default();
@@ -1012,7 +1054,7 @@ fn a_bake_reads_each_mesh_once_however_often_its_placed() {
     let report = cook_dir(&source, &scratch.path().join("out"), &options).unwrap();
     let by_name = |name: &str| report.assets.iter().find(|asset| asset.output.ends_with(name)).unwrap();
     let court = by_name("court.smesh");
-    let settings = ImportSettings::Gltf(crate::meta::MeshSettings::default());
+    let settings = ImportSettings::Gltf(MeshSettings::default());
     // A mesh is asked for once each time it's read.
     let asked = std::cell::Cell::new(0);
     let files = Sources::default();
@@ -1088,7 +1130,7 @@ fn a_meshs_slots_are_kept_under_its_bytes_hash() {
     let cooked_bytes = fs::read(&court.output).unwrap();
     assert_eq!(blake3::hash(&cooked_bytes), court.output_hash);
     let cache = Cache::new(scratch.path().join("cache"));
-    let settings = ImportSettings::Gltf(crate::meta::MeshSettings::default());
+    let settings = ImportSettings::Gltf(MeshSettings::default());
     let files = Sources::default();
     let dependencies = |hash: Option<blake3::Hash>| {
         let slots = MeshSlots::new(Some(&cache));

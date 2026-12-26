@@ -171,6 +171,42 @@ fn a_swap_doesnt_read_as_a_hit_on_the_huds_bar() {
     assert!(losses > 0, "and the bar does show a hit");
 }
 
+#[test]
+fn the_shared_step_keeps_hits_even_before_the_first_draw() {
+    use game_combat::combat::{Combat, CombatOption};
+
+    let target = (800, 600);
+    for extra_step in [false, true] {
+        let (mut stage, _) = arena_stage(ArenaShot::Director);
+        let mut hud = FightHud::for_fight(HudOptions { mode: HudMode::Live, ..HudOptions::default() });
+        hud.prepare_layout(target);
+        assert_eq!(hud.layout().metrics.size, Vec2::new(800.0, 600.0));
+        stage.set_hud(hud);
+        let option = CombatOption::Fight { script: Some("idle".to_owned()), party: false };
+        stage.show.fight.attach_combat(Some(Combat::new(&option).expect("sets up")));
+        let step = |stage: &mut Staged| {
+            stage.scene.step();
+            stage.show.step(&mut stage.scene, &mut FrameLaps::default());
+            stage.show.end_steps(&mut stage.scene, 1.0 / TICK_HZ as f32);
+        };
+        let hit = (0..2000).any(|_| {
+            step(&mut stage);
+            let sim = stage.show.fight.combat.as_ref().unwrap().simulation();
+            sim.cues().any(|cue| landed(&cue).is_some())
+        });
+        assert!(hit, "someone lands a hit by now");
+        // Hit in either half of a two-step frame. Re-drawing that frame adds nothing.
+        if extra_step {
+            step(&mut stage);
+        }
+        for _ in 0..2 {
+            let _ = stage.frame_packet(1.0, Some(target));
+            assert_eq!(stage.hud().unwrap().last_frame().0.damage_numbers, 1);
+            stage.end_frame();
+        }
+    }
+}
+
 /// What a fight set going ends with it. A spark in the air, a screen effect, a shake and a hit's number
 /// all belong to where the last fight's actors stood, so the new fight's first frame, the one the
 /// view cuts on, shows none of them.

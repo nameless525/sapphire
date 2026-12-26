@@ -35,6 +35,10 @@ on:
     - cron: '17 9 * * *'
   workflow_dispatch:
     inputs:
+      golden_exact:
+        description: Also require M6 exact golden and live pair checks
+        type: boolean
+        default: false
       capture_history_only:
         description: Warm only persistent capture history (off renders full warmup frames)
         type: choice
@@ -540,6 +544,7 @@ jobs:
       - name: Golden images
         uses: ./.github/actions/golden-capture
         with:
+          exact: ${{ inputs.golden_exact || false }}
           family: vulkan-lavapipe
           shard: ${{ matrix.shard }}
           shards: '14'
@@ -699,6 +704,7 @@ jobs:
       - name: Golden images
         uses: ./.github/actions/golden-capture
         with:
+          exact: ${{ inputs.golden_exact || false }}
           family: dx12-warp
           shard: ${{ matrix.shard }}
           shards: '22'
@@ -773,6 +779,7 @@ jobs:
       - name: Golden images
         uses: ./.github/actions/golden-capture
         with:
+          exact: ${{ inputs.golden_exact || false }}
           family: metal
           shard: ${{ matrix.shard }}
           shards: '2'

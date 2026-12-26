@@ -9,7 +9,7 @@ use sapphire_core::Name;
 use sapphire_math::Vec3;
 use sapphire_render::AfterResolvePasses;
 use sapphire_render::quality::{
-    OcclusionSetting, OptionalPass, OptionalPasses, QualitySettings, Switch, TierId,
+    LadderState, OcclusionSetting, OptionalPass, OptionalPasses, QualitySettings, QualityTier, Switch, TierId,
 };
 use sapphire_render::{
     BeamFogVolumes, CascadeCache, CascadeRefit, CasterCulling, CharacterCleanups, CharacterSwitches,
@@ -2221,6 +2221,13 @@ impl Options {
         self.offscreen.as_ref().is_some_and(|offscreen| {
             matches!(offscreen.mode, OffscreenMode::Capture { .. } | OffscreenMode::ContactSheet { .. })
         })
+    }
+
+    /// Sequences and fight benches choose their step before the first render applies the forced rung.
+    pub fn initial_frame_rate(&self, tier: &QualityTier) -> u32 {
+        let depth = self.rung.unwrap_or(0).min(tier.ladder.len());
+        let state = LadderState::of(&tier.ladder[..depth]);
+        state.frame_rate.map_or(tier.frame_rate, |cap| cap.min(tier.frame_rate))
     }
 
     /// The player's quality settings: the command line's, until a settings screen (M3).
@@ -4748,6 +4755,9 @@ impl Options {
             return Err(format!("--sheet-cells, --sheet-ticks and --sheet-views need {CONTACT_SHEET_FLAG}"));
         }
         if sheet.is_some() {
+            if record.is_some() {
+                return Err(format!("{CONTACT_SHEET_FLAG} plays a clip and cannot --record a fight"));
+            }
             if capture.is_some() || bench.is_some() || serve {
                 return Err(format!(
                     "{CONTACT_SHEET_FLAG} is a mode of its own: drop {CAPTURE_FLAG}, {BENCH_FLAG} and {OFFSCREEN_FLAG}"
@@ -5019,6 +5029,8 @@ impl Options {
                 (capture_step.is_some(), "--capture-step"),
                 (capture_every.is_some(), "--capture-every"),
                 (options.draw_every.is_some(), "--draw-every"),
+                (options.aa.is_some(), "--aa"),
+                (options.msaa.is_some(), "--msaa"),
                 (options.in_town(), "--look-dev or --arena"),
                 (options.zone.is_some(), "--zone"),
                 (options.ui_screen.is_some(), "--ui-game"),
@@ -5029,6 +5041,16 @@ impl Options {
                         "--game draws the game's own scene a frame a tick, which {flag} doesn't reach"
                     ));
                 }
+            }
+        }
+        if options.game_photo
+            && let Some(OffscreenMode::Capture { ticks, .. }) = &mode
+        {
+            let lead = game_flow::capture::PHOTO_LEAD;
+            if options.game == Some(GameStart::Title) || *ticks <= lead {
+                return Err(format!(
+                    "--game-photo needs an open fight {lead} frames before capture. Choose --game continue or new-game and more than {lead} --capture-ticks"
+                ));
             }
         }
         if options.game == Some(GameStart::Continue) && options.progress.is_none() {
@@ -6181,6 +6203,11 @@ mod tests {
             let error = parse(args).unwrap_err();
             assert!(error.contains(says), "{args:?}: {error}");
         };
+        let sheet = ["--contact-sheet", "Hit_A", "a.png"];
+        let record = ["--record=out.sreplay", "--scenario=duel", "--script=attempts"];
+        refused(&[sheet, record].concat(), "--record");
+        refused(&[record, sheet].concat(), "--record");
+        assert!(parse(&[&record[..], &["--capture", "shot.png"]].concat()).is_ok());
         refused(&["--contact-sheet", "Hit_A"], "--contact-sheet");
         refused(&["--contact-sheet", "Hit_A", "a.png", "--capture", "b.png"], "--capture");
         refused(&["--contact-sheet", "Hit_A", "a.png", "--look-dev", "hero"], "--look-dev");
@@ -7724,6 +7751,8 @@ mod tests {
             ("--capture-step", "2"),
             ("--capture-every", "6"),
             ("--draw-every", "50"),
+            ("--aa", "off"),
+            ("--msaa", "4"),
             ("--look-dev", "hero"),
             ("--zone", "lantern_ward"),
             ("--ui-game", "title"),
@@ -7762,6 +7791,12 @@ mod tests {
         assert_eq!(game.game_draw_from, 161);
         refused(&["--game-draw-from", "161", "--capture", "x"], "--game-draw-from");
         refused(&["--game-photo", "--capture", "x"], "--game-photo");
+        refused(&["--game", "title", "--game-photo", "--capture", "x"], "--game-photo");
+        let court = ["--game", "continue", "--progress", "saved.ron", "--capture", "x"];
+        let short = [&court[..], &["--capture-ticks", "20"]].concat();
+        assert!(parse(&short).is_ok());
+        refused(&[short.as_slice(), &["--game-photo"]].concat(), "--game-photo");
+        assert!(parse(&[&court[..], &["--capture-ticks", "45", "--game-photo"]].concat()).is_ok());
         refused(&["--game", "title", "--game-draw-from", "late", "--capture", "x"], "expects a number");
         // A store's screen (M4 S5): a phone's three pixels a point, or a desktop's, with no touch controls.
         assert_eq!(game.display, game_ui::hud::OffscreenDisplay::default(), "as captures always drew");
@@ -8248,6 +8283,20 @@ mod tests {
         );
         assert!(parse(&["--bench", "10", "--capture-frames", "4"]).is_err(), "needs --capture");
         assert!(parse(&["--capture-step", "1"]).is_err(), "needs --capture");
+    }
+
+    #[test]
+    fn a_forced_frame_cap_applies_before_the_first_offscreen_frame() {
+        let tiers = sapphire_render::quality::TierTable::shipped();
+        let rate = |tier, rung: &str| parse(&["--rung", rung]).unwrap().0.initial_frame_rate(tiers.get(tier));
+        assert_eq!(rate(TierId::DesktopLow, "4"), 60);
+        assert_eq!(rate(TierId::DesktopLow, "5"), 30);
+        assert_eq!(rate(TierId::MobileLow, "0"), 30);
+        let every = KeepEvery { ticks: NonZeroU32::new(1).unwrap(), step: None };
+        let cap = NonZeroU32::new(rate(TierId::DesktopLow, "5"));
+        assert!(every.frames(5, cap).is_err());
+        let explicit = KeepEvery { step: NonZeroU32::new(1), ..every };
+        assert_eq!(explicit.frames(5, cap).unwrap().step, 1);
     }
 
     /// `--capture-every` (M6 W25) plays at the tier's frame rate unless `--capture-step` says, and refuses in words

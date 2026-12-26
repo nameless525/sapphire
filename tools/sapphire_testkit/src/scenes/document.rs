@@ -157,9 +157,9 @@ impl Row {
         let parsed = size
             .split_once('x')
             .and_then(|(width, height)| Some((width.parse::<u32>().ok()?, height.parse::<u32>().ok()?)));
-        if !parsed.is_some_and(|(width, height)| width > 0 && height > 0) {
+        let Some(dimensions) = parsed.filter(|&(width, height)| width > 0 && height > 0) else {
             return Err(format!("size {size:?} isn't <width>x<height> in pixels"));
-        }
+        };
         runner_flag(&self.args)?;
         let base = match &self.base {
             Some(name) => {
@@ -187,6 +187,7 @@ impl Row {
         args.extend(self.args);
         let scene = Scene {
             name: self.name,
+            dimensions,
             args,
             thresholds,
             ci_seconds: self.ci_seconds,

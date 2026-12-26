@@ -9,7 +9,8 @@
 //! draws. That's for a fight beside the renderer on a software GPU: its picture's history isn't the full run's.
 //!
 //! With `SAPPHIRE_CAPTURE_SEQUENCE=<dir>` set, every one of those frames is read back and written to `<dir>`
-//! as `frame-NNNNN.png`, the captured one last: a sequence for `sapphire_testkit flashes` to judge (M4 A3).
+//! (a folder with no PNGs, separate from the capture) as `frame-NNNNN.png`, the captured one last:
+//! a sequence for `sapphire_testkit flashes` to judge (M4 A3).
 //! `--capture-step 1` makes it the fight at 60 fps; frames `--draw-every` loses aren't written.
 //!
 //! `--capture-every <ticks>` (M6 W25) writes a sequence beside the PNG, to judge shimmer, ghosting and pops by: the
@@ -67,6 +68,73 @@ const HISTORY_ONLY_ENV: &str = "SAPPHIRE_CAPTURE_HISTORY_ONLY";
 /// The directory a capture writes each of its frames to, for a flash analysis (M4 A3).
 const SEQUENCE_ENV: &str = "SAPPHIRE_CAPTURE_SEQUENCE";
 
+/// The analyser reads every PNG in the directory, including old frames and an extra copy of the last
+/// frame if the ordinary capture is written there too.
+fn prepare_flash_sequence(dir: &Path, capture: &Path) -> Result<(), AppInitError> {
+    std::fs::create_dir_all(dir)?;
+    let output = sapphire_core::path::resolve_existing_prefix(capture)?;
+    if output.parent() == Some(dir.canonicalize()?.as_path()) {
+        return Err(AppInitError::msg(format!("write --capture outside {SEQUENCE_ENV}")));
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
+            return Err(AppInitError::msg(format!(
+                "{SEQUENCE_ENV} found {}. Choose a folder without PNGs to avoid mixing sequences",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A replay can first disagree on its last tick. Stream sequence PNGs to sibling files until the
+/// fight and GPU checks pass, leaving any previous sequence untouched on a rejected run.
+#[derive(Default)]
+struct PendingFrames {
+    files: Vec<(PathBuf, PathBuf)>,
+}
+
+impl PendingFrames {
+    fn stage(
+        &mut self,
+        paths: [Option<PathBuf>; 2],
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Result<(), AppInitError> {
+        use std::io::Write as _;
+
+        for path in paths.into_iter().flatten() {
+            let pending = path.with_extension(format!("{}.pending", std::process::id()));
+            let file = File::create_new(&pending)
+                .map_err(|e| AppInitError::msg(format!("{}: {e}", pending.display())))?;
+            self.files.push((pending, path));
+            let mut writer = BufWriter::new(file);
+            encode_png(&mut writer, width, height, pixels).map_err(AppInitError::msg)?;
+            writer.flush()?;
+        }
+        Ok(())
+    }
+
+    fn publish(mut self) -> Result<(), AppInitError> {
+        for (pending, path) in &self.files {
+            std::fs::rename(pending, path)
+                .map_err(|e| AppInitError::msg(format!("{}: {e}", path.display())))?;
+        }
+        self.files.clear();
+        Ok(())
+    }
+}
+
+impl Drop for PendingFrames {
+    fn drop(&mut self) {
+        for (pending, _) in &self.files {
+            let _ = std::fs::remove_file(pending);
+        }
+    }
+}
+
 /// The paired lightning controls for exit 15. The stage normally gets no flash rule in a
 /// capture without fight cues. Ask the same admission callback explicitly before extraction.
 const LIGHTNING_ENV: &str = "SAPPHIRE_CAPTURE_LIGHTNING";
@@ -111,8 +179,13 @@ impl LightningTrace {
 }
 
 /// Where frame `index` of [`SEQUENCE_ENV`]'s sequence goes in `dir`: names that sort in the frames' order.
-fn sequence_frame(dir: &Path, index: u32) -> PathBuf {
-    dir.join(format!("frame-{index:05}.png"))
+fn sequence_frame(dir: &Path, index: u32, last: u32) -> PathBuf {
+    dir.join(format!("frame-{index:0width$}.png", width = digits(last)))
+}
+
+/// Keep five places for short sequences and pad every number to the width of the last.
+fn digits(last: u32) -> usize {
+    last.max(10_000).ilog10() as usize + 1
 }
 
 /// The frames `--capture-every` keeps of a capture that plays (M6 W25).
@@ -135,8 +208,11 @@ impl Sequence<'_> {
     /// so the last always is, and the frames are evenly apart. A frame before the first that plays (the overlay's
     /// warm-up) isn't.
     fn kept(&self, before: u32) -> Option<PathBuf> {
+        if before >= self.count {
+            return None;
+        }
         let back = before * self.step;
-        (before < self.count && back.is_multiple_of(self.every.get())).then(|| self.frame(self.ticks - back))
+        back.is_multiple_of(self.every.get()).then(|| self.frame(self.ticks - back))
     }
 
     /// A frame beside the capture, numbered as this sequence's are, that it won't write over: another run's, which a
@@ -170,7 +246,7 @@ impl Sequence<'_> {
     /// `<name>-NNNNN.png`, the frame at `tick`: names that sort in the frames' order.
     fn frame(&self, tick: u32) -> PathBuf {
         let mut name = self.path.file_stem().unwrap_or_default().to_owned();
-        name.push(format!("-{tick:05}.png"));
+        name.push(format!("-{tick:0width$}.png", width = digits(self.ticks)));
         self.path.with_file_name(name)
     }
 }
@@ -313,7 +389,7 @@ pub(crate) fn game(
     let captured = game_flow::capture::capture(platform.host(), show, &first, &capture, None)?;
     write_png(path, size.0, size.1, &captured.pixels)?;
     write_adapter_info(path, &captured.adapter)?;
-    tracing::info!(target: LOG_TARGET, path = %path.display(), ?start, "the game captured");
+    tracing::info!(target: LOG_TARGET, path = %path.display(), ?start, first_use = captured.first_use, "the game captured");
     Ok(())
 }
 
@@ -385,9 +461,10 @@ pub(crate) fn run(
     let history_only = history_only_requested(std::env::var_os(HISTORY_ONLY_ENV).as_deref())?;
     let every_frame = std::env::var_os(SEQUENCE_ENV).map(PathBuf::from);
     if let Some(dir) = &every_frame {
-        std::fs::create_dir_all(dir)?;
+        prepare_flash_sequence(dir, path)?;
     }
     let sequence = every.map(|every| Sequence { path, every, step: frames.step, ticks, count: frames.count });
+    let mut pending = PendingFrames::default();
     let (mut kept, mut settled_between) = (0_u32, 0_u32);
     let mut history_only_frames = 0_u32;
     // Frames whose graph ran, the captured one among them.
@@ -446,7 +523,7 @@ pub(crate) fn run(
             let written = match stage.lose_frames {
                 true => [None, None],
                 false => [
-                    every_frame.as_deref().map(|dir| sequence_frame(dir, frame)),
+                    every_frame.as_deref().map(|dir| sequence_frame(dir, frame, earlier)),
                     sequence.and_then(|sequence| sequence.kept(earlier - frame)),
                 ],
             };
@@ -454,7 +531,7 @@ pub(crate) fn run(
             let attempts = trace.map(|trace| trace.rule(&mut stage.scene));
             let drawn = match written.iter().any(Option::is_some) {
                 true => render(stage, width, height).and_then(|pixels| {
-                    written.iter().flatten().try_for_each(|path| write_png(path, width, height, &pixels))?;
+                    pending.stage(written, width, height, &pixels)?;
                     Ok(false)
                 }),
                 false => stage.render_capture_warmup(&view, history_only),
@@ -495,12 +572,14 @@ pub(crate) fn run(
             return Err(AppInitError::msg("the lightning capture held no strike"));
         }
     }
-    write_capture(&stage.gpu, path, (width, height), &pixels)?;
     let last = [
-        every_frame.as_deref().map(|dir| sequence_frame(dir, earlier)),
+        every_frame.as_deref().map(|dir| sequence_frame(dir, earlier, earlier)),
         sequence.and_then(|sequence| sequence.kept(0)),
     ];
-    last.iter().flatten().try_for_each(|path| write_png(path, width, height, &pixels))?;
+    pending.stage(last, width, height, &pixels)?;
+    stage.show.fight.finish().map_err(AppInitError::msg)?;
+    write_capture(&stage.gpu, path, (width, height), &pixels)?;
+    pending.publish()?;
     if let Some(sequence) = &sequence {
         tracing::info!(
             target: LOG_TARGET,
@@ -511,7 +590,6 @@ pub(crate) fn run(
             "the capture's sequence written beside it"
         );
     }
-    stage.show.fight.finish().map_err(AppInitError::msg)?;
     // What the load built counts as prewarmed (`StageDesc::warm_load`): a first use here is what a frame built.
     let builds = stage.renderer.stats().pipelines;
     tracing::info!(
@@ -890,6 +968,58 @@ mod tests {
         assert_eq!(kept(7, 90, (2, 6), 6), named(&[78, 84, 90]), "by tick, not by frame");
         assert_eq!(kept(4, 90, (1, 1), 3), named(&[87, 88, 89, 90]), "every frame");
         assert_eq!(kept(4, 90, (1, 2), 8), named(&[88, 90]), "none of the overlay's warm-up");
+    }
+
+    #[test]
+    fn a_sequence_sorts_by_name_across_six_digits() {
+        let dir = Path::new("shots");
+        let path = dir.join("walk.day.png");
+        let sequence =
+            Sequence { path: &path, ticks: 100_001, every: NonZeroU32::new(2).unwrap(), step: 1, count: 3 };
+        assert_eq!(sequence.kept(2), Some(dir.join("walk.day-099999.png")));
+        assert!(sequence.kept(2) < sequence.kept(0));
+        assert_eq!(sequence_frame(dir, 99_999, 100_000), dir.join("frame-099999.png"));
+        assert!(sequence_frame(dir, 99_999, 100_000) < sequence_frame(dir, 100_000, 100_000));
+        assert_eq!(sequence_frame(dir, 1, 59), dir.join("frame-00001.png"));
+    }
+
+    #[test]
+    fn only_an_accepted_sequence_replaces_its_frames() {
+        let root = std::env::temp_dir().join(format!("sapphire-pending-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let old = root.join("walk-00001.png");
+        let new = root.join("frame-00000.png");
+        std::fs::write(&old, "original").unwrap();
+        let stage = || {
+            let mut frames = PendingFrames::default();
+            frames.stage([Some(old.clone()), Some(new.clone())], 1, 1, &[0; 4]).unwrap();
+            frames
+        };
+        drop(stage());
+        assert_eq!(std::fs::read(&old).unwrap(), b"original");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        stage().publish().unwrap();
+        assert_eq!(std::fs::read(&old).unwrap(), std::fs::read(&new).unwrap());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn flash_frames_never_mix_with_the_capture_or_a_previous_run() {
+        let root = std::env::temp_dir().join(format!("sapphire-flash-sequence-{}", std::process::id()));
+        let dir = root.join("frames");
+        let capture = root.join("last.png");
+        prepare_flash_sequence(&dir, &capture).unwrap();
+        assert!(prepare_flash_sequence(&dir, &dir.join("../frames/last.png")).is_err());
+        std::fs::write(dir.join("readme.txt"), "notes").unwrap();
+        prepare_flash_sequence(&dir, &capture).unwrap();
+        for index in 0..60 {
+            std::fs::write(sequence_frame(&dir, index, 59), [index as u8]).unwrap();
+            assert!(prepare_flash_sequence(&dir, &capture).is_err());
+        }
+        for index in 0..60 {
+            assert_eq!(std::fs::read(sequence_frame(&dir, index, 59)).unwrap(), [index as u8]);
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// A folder that holds frames of this name that a sequence wouldn't write over stops it, naming the first (M6

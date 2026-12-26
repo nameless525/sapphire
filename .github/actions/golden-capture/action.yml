@@ -1,6 +1,9 @@
 name: Capture and compare golden scenes
 description: Run the existing golden gate, retaining its diagnostics and captures.
 inputs:
+  exact:
+    description: Run the M6 exit checks as well as FLIP.
+    default: 'false'
   family:
     description: Backend family represented by the inputs.
     required: true
@@ -36,9 +39,12 @@ runs:
     - name: Compare golden scenes
       shell: bash
       env:
+        GOLDEN_EXACT: ${{ inputs.exact }}
         GOLDEN_PREBUILT: ${{ inputs.artifact != '' }}
         GOLDEN_SHARD: ${{ inputs.shard }}/${{ inputs.shards }}
       run: |
+        flags=(--shard "$GOLDEN_SHARD")
+        if [ "$GOLDEN_EXACT" = true ]; then flags+=(--exact); fi
         if [ "$GOLDEN_PREBUILT" = true ]; then
           suffix=
           if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
@@ -46,7 +52,7 @@ runs:
             --sandbox "target/golden-input/bin/sapphire_sandbox$suffix" \
             --dev-sandbox "target/golden-input/bin/sapphire_sandbox_dev$suffix" \
             --content target/golden-input/content --goldens tests/golden --out target/golden \
-            --shard "$GOLDEN_SHARD"
+            "${flags[@]}"
         else
-          cargo --locked xtask --locked golden --shard "$GOLDEN_SHARD"
+          cargo --locked xtask --locked golden "${flags[@]}"
         fi

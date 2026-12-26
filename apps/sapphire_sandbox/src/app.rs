@@ -654,9 +654,9 @@ impl App for SandboxApp {
             self.dev.claim_touch(touch.finger, touch.timestamp);
         }
         match event {
-            Event::Quit { .. } => return AppControl::Exit,
+            Event::Quit { .. } => return finish_window(&mut self.show.fight.combat),
             Event::Window { event, .. } => match *event {
-                WindowEvent::CloseRequested => return AppControl::Exit,
+                WindowEvent::CloseRequested => return finish_window(&mut self.show.fight.combat),
                 WindowEvent::PixelSizeChanged { width, height } => self.resize(width, height),
                 // SDL reports no 0×0 size on minimize; park the surface so nothing is acquired.
                 WindowEvent::Minimized => self.resize(0, 0),
@@ -708,7 +708,7 @@ impl App for SandboxApp {
         self.input.follow_window(&self.window);
         update_hud(self.show.hud.as_mut(), now, &self.window, &mut self.input);
         if self.input.update(now) {
-            return AppControl::Exit;
+            return finish_window(&mut self.show.fight.combat);
         }
         self.follow_pointer();
         self.stages.input = stopwatch.lap();
@@ -826,10 +826,19 @@ impl App for SandboxApp {
 
     fn quit(&mut self, _platform: &mut Platform) {
         self.save_pipeline_cache();
-        if let Some(Err(error)) = self.show.fight.combat.take().map(Combat::finish) {
-            tracing::error!(target: LOG_TARGET, %error, "the recording didn't reach its file");
-        }
+        // Forced shutdown can reach quit without a close event. It can't change the exit code.
+        finish_window(&mut self.show.fight.combat);
         tracing::info!(target: LOG_TARGET, presented = self.presented_frames, "quit");
+    }
+}
+
+/// Finish once, while the callback can still tell SDL a recording failed, even if it was rescued.
+fn finish_window(combat: &mut Option<Combat>) -> AppControl {
+    if let Some(Err(error)) = combat.take().map(Combat::finish) {
+        tracing::error!(target: LOG_TARGET, %error, "could not finish the fight");
+        AppControl::Fail
+    } else {
+        AppControl::Exit
     }
 }
 
@@ -1379,13 +1388,13 @@ impl SandboxApp {
 
     /// `--frames N`: exit successfully once N frames were presented, or fail once the run's
     /// deadline passes without getting there; `--seconds`: exit successfully once that long has passed.
-    fn frame_limit_control(&self) -> Option<AppControl> {
+    fn frame_limit_control(&mut self) -> Option<AppControl> {
         if self.time_limit.is_some_and(|limit| self.real.elapsed() >= limit) {
-            return Some(AppControl::Exit);
+            return Some(finish_window(&mut self.show.fight.combat));
         }
         let limit = self.frame_limit?;
         if self.presented_frames >= limit {
-            return Some(AppControl::Exit);
+            return Some(finish_window(&mut self.show.fight.combat));
         }
         let deadline = FRAME_LIMIT_MIN_DEADLINE.max(Duration::from_millis(limit.saturating_mul(50)));
         if self.real.elapsed() > deadline {
@@ -1987,6 +1996,41 @@ mod size_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_reports_a_failed_final_write_even_when_the_recording_was_rescued() {
+        use game_combat::combat::{SCENARIOS, no_bindings};
+        use sapphire_gameplay::replay::Replay;
+        use std::fs;
+
+        let stem = format!("sapphire-window-exit-{}", std::process::id());
+        let dir = std::env::temp_dir().join(&stem);
+        let path = dir.join(format!("{stem}.sreplay"));
+        let rescue = std::env::temp_dir().join(format!("{stem}-unsaved-1.sreplay"));
+        assert!(!rescue.exists());
+        for fail in [false, true] {
+            fs::create_dir(&dir).unwrap();
+            let mut fight = Combat::new(&CombatOption::Record {
+                path: path.clone(),
+                scenario: SCENARIOS[0].name.to_owned(),
+                script: None,
+            })
+            .unwrap();
+            fight.step(&mut no_bindings);
+            if fail {
+                fs::remove_dir(&dir).unwrap();
+            }
+            let mut combat = Some(fight);
+            assert_eq!(finish_window(&mut combat), if fail { AppControl::Fail } else { AppControl::Exit });
+            assert!(combat.is_none(), "quit must not write again");
+            let saved = if fail { &rescue } else { &path };
+            assert_eq!(Replay::decode(&fs::read(saved).unwrap()).unwrap().ticks(), 1);
+            fs::remove_file(saved).unwrap();
+            if !fail {
+                fs::remove_dir(&dir).unwrap();
+            }
+        }
+    }
 
     #[test]
     fn metadata_matches_the_identity_file() {

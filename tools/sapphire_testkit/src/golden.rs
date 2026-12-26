@@ -111,7 +111,7 @@ pub const TILE: usize = 16;
 pub struct Thresholds {
     /// The highest allowed mean FLIP error over all pixels.
     pub mean: f32,
-    /// A percentile of the per-pixel errors, in (0, 100], and the highest value it may take.
+    /// A nearest-rank percentile of the per-pixel errors, in (0, 100], and the highest value it may take.
     /// Edge flips stay above it; broken shading doesn't.
     pub percentile: f32,
     pub percentile_max: f32,
@@ -174,13 +174,15 @@ pub fn compare(golden: &Image, actual: &Image, thresholds: &Thresholds) -> Resul
         let test = nv_flip::FlipImageRgb8::with_data(width, height, &actual.rgb());
         nv_flip::flip(reference, test, nv_flip::DEFAULT_PIXELS_PER_DEGREE)
     };
-    let mut pool = nv_flip::FlipPool::from_image(&errors);
+    let pool = nv_flip::FlipPool::from_image(&errors);
     let colored = errors.apply_color_lut(&nv_flip::magma_lut()).to_vec();
+    let mut values = errors.to_vec();
+    let worst_tile = worst_tile(&values, width as usize, height as usize);
     Ok(Comparison {
         mean: pool.mean(),
         percentile: thresholds.percentile,
-        percentile_value: pool.get_percentile(thresholds.percentile / 100.0, false),
-        worst_tile: worst_tile(&errors.to_vec(), width as usize, height as usize),
+        percentile_value: nearest_rank(&mut values, thresholds.percentile),
+        worst_tile,
         max: pool.max_value(),
         error_map: Image {
             width,
@@ -188,6 +190,17 @@ pub fn compare(golden: &Image, actual: &Image, thresholds: &Thresholds) -> Resul
             rgba: colored.as_chunks::<3>().0.iter().flat_map(|&[r, g, b]| [r, g, b, 255]).collect(),
         },
     })
+}
+
+/// The smallest error at or below which at least `percentile` percent of pixels fall. The
+/// ceiling is a one-based rank, even for p100. Select in place after the spatial gate is done.
+fn nearest_rank(errors: &mut [f32], percentile: f32) -> f32 {
+    if errors.is_empty() {
+        return 0.0;
+    }
+    let rank = (errors.len() as f64 * f64::from(percentile) / 100.0).ceil() as usize;
+    let index = rank.clamp(1, errors.len()) - 1;
+    *errors.select_nth_unstable_by(index, f32::total_cmp).1
 }
 
 /// The highest mean of `errors` (`width` × `height`, rows in order) over every [`TILE`] × [`TILE`]
@@ -242,6 +255,34 @@ fn same_rgb(golden: &Image, actual: &Image) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn percentiles_count_one_based_ranks_even_at_whole_percentages() {
+        let mut values: Vec<_> = (1..=100).rev().map(|n| n as f32).collect();
+        for p in [50.0, 99.0, 100.0] {
+            assert_eq!(nearest_rank(&mut values, p), p);
+        }
+        assert_eq!(nearest_rank(&mut [3.0, 1.0, 2.0], 50.0), 2.0);
+        assert_eq!(nearest_rank(&mut [1.0, 1.0, 2.0, 3.0], 50.0), 1.0);
+        assert_eq!(nearest_rank(&mut [4.0], 99.0), 4.0);
+    }
+
+    #[test]
+    fn exactly_ninety_nine_percent_within_the_limit_passes() {
+        let golden = Image { width: 100, height: 100, rgba: [50, 50, 50, 255].repeat(10000) };
+        let gates = Thresholds::default();
+        for end in [55, 56] {
+            let mut image = golden.clone();
+            for y in 45..end {
+                for x in 45..end {
+                    image.rgba[(100 * y + x) * 4] = 72;
+                }
+            }
+            let flip = compare(&golden, &image, &gates).unwrap();
+            assert_eq!(flip.percentile_value <= gates.percentile_max, end == 55);
+            assert_eq!(flip.passes(&gates), end == 55);
+        }
+    }
+
     fn checker(width: u32, height: u32, cell: u32, offset: u32) -> Image {
         let rgba = (0..height)
             .flat_map(|y| (0..width).map(move |x| ((x + offset) / cell + y / cell) % 2))
@@ -279,7 +320,7 @@ mod tests {
                     nv_flip::FlipImageRgb8::with_data(width, height, &actual.rgb()),
                     nv_flip::DEFAULT_PIXELS_PER_DEGREE,
                 );
-                let mut pool = nv_flip::FlipPool::from_image(&errors);
+                let pool = nv_flip::FlipPool::from_image(&errors);
                 let expected: Vec<u8> = errors
                     .apply_color_lut(&nv_flip::magma_lut())
                     .to_vec()
@@ -293,10 +334,7 @@ mod tests {
                     let comparison = compare(&golden, &actual, &thresholds).unwrap();
                     assert_eq!(comparison.mean.to_bits(), pool.mean().to_bits());
                     assert_eq!(comparison.max.to_bits(), pool.max_value().to_bits());
-                    assert_eq!(
-                        comparison.percentile_value.to_bits(),
-                        pool.get_percentile(percentile / 100.0, false).to_bits(),
-                    );
+                    assert_eq!(comparison.percentile_value, 0.0);
                     assert_eq!(comparison.worst_tile, 0.0);
                     assert!(errors.to_vec().iter().all(|&error| error == 0.0));
                     assert_eq!(comparison.error_map.rgba, expected);
@@ -318,11 +356,15 @@ mod tests {
                 nv_flip::FlipImageRgb8::with_data(changed.width, changed.height, &changed.rgb()),
                 nv_flip::DEFAULT_PIXELS_PER_DEGREE,
             );
-            let mut pool = nv_flip::FlipPool::from_image(&errors);
+            let pool = nv_flip::FlipPool::from_image(&errors);
             let comparison = compare(&golden, &changed, &Thresholds::default()).unwrap();
             assert_eq!(comparison.mean.to_bits(), pool.mean().to_bits());
             assert_eq!(comparison.max.to_bits(), pool.max_value().to_bits());
-            assert_eq!(comparison.percentile_value.to_bits(), pool.get_percentile(0.99, false).to_bits());
+            // At 35 pixels p99 is the last of the ordered errors.
+            assert_eq!(
+                comparison.percentile_value,
+                errors.to_vec().into_iter().max_by(f32::total_cmp).unwrap()
+            );
         }
         let mut truncated = golden.clone();
         truncated.rgba.pop();

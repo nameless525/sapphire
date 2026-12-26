@@ -1274,12 +1274,37 @@ fn a_run_that_leaves_its_checksums_fails_naming_the_tick_and_draws_nothing() {
     suite_of(&temp, "duel", &replay, &other);
 
     let capture = temp.path("never.png");
-    let output =
-        run_app(&["--capture", capture.to_str().expect("UTF-8"), "--replay", &temp.text("duel.sreplay")]);
+    let frames = temp.path("frames");
+    let previous = temp.path("never-00049.png");
+    fs::write(&previous, "accepted").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_sapphire_sandbox"))
+        .args(PINS)
+        .arg("--capture")
+        .arg(&capture)
+        .arg("--replay")
+        .arg(temp.path("duel.sreplay"))
+        .args([
+            "--capture-ticks",
+            "51",
+            "--capture-frames",
+            "3",
+            "--capture-every",
+            "1",
+            "--capture-step",
+            "1",
+        ])
+        .env("SAPPHIRE_CAPTURE_SEQUENCE", &frames)
+        .env("SAPPHIRE_LOG", "info")
+        .env("SAPPHIRE_CONTENT_DIR", content())
+        .output()
+        .unwrap();
     let log = log_of(&output);
     assert!(!output.status.success(), "{log}");
     assert!(log.contains("first differs at tick 50"), "{log}");
     assert!(!capture.exists(), "{log}");
+    assert_eq!(fs::read(previous).unwrap(), b"accepted");
+    assert!(!temp.path("never-00050.png").exists());
+    assert_eq!(fs::read_dir(frames).unwrap().count(), 0);
 }
 
 /// A capture part-way through is held to as far as it got, and nothing is recorded to compare with

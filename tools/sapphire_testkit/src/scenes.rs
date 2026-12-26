@@ -29,6 +29,7 @@
 
 mod costs;
 pub mod document;
+pub mod exact;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -69,6 +70,8 @@ const MAX_POLL: Duration = Duration::from_millis(50);
 pub struct Scene {
     /// The goldens' file stem.
     pub name: String,
+    /// Width and height required even when creating or replacing a reference.
+    pub dimensions: (u32, u32),
     /// The sandbox's arguments after `--capture <png>`: `--size` and `--capture-ticks` from the row, then its
     /// base's arguments and its own.
     pub args: Vec<String>,
@@ -212,6 +215,21 @@ pub fn run(
     let scenes = scenes(&paths.goldens)?;
     let adapter = Adapter::of_this_run();
     let selected = select(&scenes, selection, adapter)?;
+    let failures = capture_selected(paths, mode, &selected, timeout)?;
+    if mode == Mode::Update && adapter.mobile_cook && failures.is_empty() {
+        for name in left_to_retake(&scenes, &selected) {
+            eprintln!("{name} draws this frame on the mobile cook: judge it and re-take it too");
+        }
+    }
+    Ok(failures)
+}
+
+fn capture_selected(
+    paths: &Paths,
+    mode: Mode,
+    selected: &Selected<'_>,
+    timeout: Duration,
+) -> Result<Vec<String>, String> {
     if paths.dev_sandbox.is_none()
         && let Some(scene) = selected.drawn.iter().find(|scene| scene.dev)
     {
@@ -230,13 +248,7 @@ pub fn run(
         command.env(CONTENT_DIR_ENV, content_for(paths, scene));
         command
     };
-    let failures = run_scenes(&selected, paths, mode, timeout, &sandbox)?;
-    if mode == Mode::Update && adapter.mobile_cook && failures.is_empty() {
-        for name in left_to_retake(&scenes, &selected) {
-            eprintln!("{name} draws this frame on the mobile cook: judge it and re-take it too");
-        }
-    }
-    Ok(failures)
+    run_scenes(selected, paths, mode, timeout, &sandbox)
 }
 
 /// The scenes that draw the mobile cook, aren't in `updated` and draw the frame of one that is (the same command
@@ -306,11 +318,15 @@ pub fn needs(goldens: &Path, selection: Selection<'_>) -> Result<Needs, String> 
 
 fn needs_on(goldens: &Path, selection: Selection<'_>, adapter: Adapter) -> Result<Needs, String> {
     let scenes = scenes(goldens)?;
-    let drawn = select(&scenes, selection, adapter)?.drawn;
-    Ok(Needs {
+    Ok(requirements(&select(&scenes, selection, adapter)?))
+}
+
+fn requirements(selected: &Selected<'_>) -> Needs {
+    let drawn = &selected.drawn;
+    Needs {
         dev_sandbox: drawn.iter().any(|scene| scene.dev),
         mobile_content: drawn.iter().any(|scene| scene.cook == Cook::Mobile),
-    })
+    }
 }
 
 /// What picking a run's scenes depends on about where it draws them.
@@ -587,6 +603,8 @@ fn run_scene(
     let capture = paths.out.join(format!("{}.png", scene.name));
     let log = paths.out.join(format!("{}.log", scene.name));
     let mut command = sandbox(scene);
+    // The capture's final pipeline count is part of the gate, even under a quiet parent filter.
+    command.env("SAPPHIRE_LOG", "info").env_remove("SAPPHIRE_CAPTURE_SEQUENCE");
     command.arg("--capture").arg(&capture);
     command.args(scene.args.iter().map(|arg| scene_arg(arg, paths)));
     let exit = run_with_deadline(&mut command, &log, timeout)
@@ -619,7 +637,11 @@ fn run_scene(
         Ok(family) => family,
         Err(message) => return Ok(error(Status::Error, None, message)),
     };
-    if let Some(builds) = fs::read_to_string(&log).ok().and_then(|text| frame_builds(&text, scene)) {
+    let text = match fs::read_to_string(&log) {
+        Ok(text) => text,
+        Err(e) => return Ok(error(Status::Error, Some(family), io_error("failed to read", &log, e))),
+    };
+    if let Some(builds) = frame_builds(&text, scene) {
         return Ok(error(Status::Error, Some(family), builds));
     }
     let outcome =
@@ -638,11 +660,25 @@ fn run_scene(
         Ok(error(Status::Error, Some(family.clone()), what))
     };
 
+    let actual = match Image::read_png(&capture) {
+        Ok(image) => image,
+        Err(why) => return unreadable(why),
+    };
+    if (actual.width, actual.height) != scene.dimensions {
+        keep()?;
+        return Ok(error(
+            Status::Error,
+            Some(family),
+            format!(
+                "scene requires {:?}, got {}x{}. The capture is at {}",
+                scene.dimensions,
+                actual.width,
+                actual.height,
+                kept.display()
+            ),
+        ));
+    }
     if mode == Mode::Update {
-        // Read first: a capture cut short would pass for a golden until a run compared against it.
-        if let Err(why) = Image::read_png(&capture) {
-            return unreadable(why);
-        }
         fs::create_dir_all(&paths.goldens).map_err(|e| io_error("failed to create", &paths.goldens, e))?;
         fs::copy(&capture, &golden_path).map_err(|e| io_error("failed to write", &golden_path, e))?;
         eprintln!("updated  {} {:.1} s", golden_path.display(), seconds());
@@ -660,10 +696,8 @@ fn run_scene(
         return Ok(outcome(Status::NoGolden, in_ci.then_some(message)));
     }
 
-    let compared = Image::read_png(&golden_path).and_then(|golden| {
-        let actual = Image::read_png(&capture)?;
-        golden::compare(&golden, &actual, &scene.thresholds)
-    });
+    let compared =
+        Image::read_png(&golden_path).and_then(|golden| golden::compare(&golden, &actual, &scene.thresholds));
     let comparison = match compared {
         Ok(comparison) => comparison,
         Err(why) => return unreadable(why),
@@ -736,19 +770,26 @@ fn wait_with_deadline(child: &mut Child, timeout: Duration) -> io::Result<Option
     }
 }
 
-/// The last [`LOG_TAIL_LINES`] lines of a scene's log, indented, for its failure.
-/// What a scene's frames built that its load didn't declare (M3 K1), from its log's "captured frame" line:
+/// What a scene's frames built that its load didn't declare (M3 K1), from its final capture line:
 /// `None` if nothing, or if the scene shows a debug view. A capture counts what its load builds as prewarmed, so
 /// a first use there is a frame's, which a game's frame would stall on: the load's inventory, or what the scene
 /// declares, should list it. A debug view alone builds in its frame: it copies what that frame draws into its own
 /// target, and no load declares a view a tool turns on. The colour-vision view is declared when it's on (M4 H3),
 /// so a scene with it builds nothing in its frames either.
 fn frame_builds(log: &str, scene: &Scene) -> Option<String> {
-    if scene.has("--debug-view") {
+    if scene.value("--debug-view").is_some_and(|view| view != "off") {
         return None;
     }
-    let line = log.lines().rfind(|line| line.contains("captured frame"))?;
-    let count: u32 = line.split_once(" first_use=")?.1.split(' ').next()?.parse().ok()?;
+    let message = if scene.has("--game") { "the game captured" } else { "captured frame" };
+    let count = log
+        .lines()
+        .rfind(|line| line.contains(message))
+        .and_then(|line| line.rsplit_once(" first_use="))
+        .and_then(|(_, rest)| rest.split_ascii_whitespace().next())
+        .and_then(|value| value.parse::<u32>().ok());
+    let Some(count) = count else {
+        return Some(format!("missing or invalid first_use in the final `{message}` log line"));
+    };
     (count > 0).then(|| {
         format!(
             "its frames built {count} pipelines its load didn't declare; its log's \"built on first use\" lines \
@@ -757,6 +798,7 @@ fn frame_builds(log: &str, scene: &Scene) -> Option<String> {
     })
 }
 
+/// The last [`LOG_TAIL_LINES`] lines of a scene's log, indented, for its failure.
 pub(crate) fn log_tail(path: &Path) -> String {
     const MAX_BYTES: u64 = 16 * 1024;
     let read = || -> io::Result<String> {
@@ -859,9 +901,10 @@ mod tests {
     }
 
     /// A scene of `args` alone, with no CI times, for the runner's own tests.
-    fn scene(name: &str, args: &[&str]) -> Scene {
+    pub(super) fn scene(name: &str, args: &[&str]) -> Scene {
         Scene {
             name: name.to_owned(),
+            dimensions: (FAKE_SIDE, FAKE_SIDE),
             args: args.iter().map(|&arg| arg.to_owned()).collect(),
             thresholds: Thresholds::default(),
             ci_seconds: None,
@@ -880,7 +923,7 @@ mod tests {
 
     /// The stateless motes' pair (M6 N8b, exit test 14): drawn a frame each tick and a frame each second tick to
     /// the same tick, their Metal goldens are the same bytes, since nothing of a stateless particle is kept between
-    /// frames. Each passes against its own golden within its gates, so only this holds them to each other.
+    /// frames. The exact exit run also checks both live captures against each other.
     #[test]
     fn the_stateless_pair_is_the_same_bytes() {
         let read = |name: &str| {
@@ -983,7 +1026,17 @@ mod tests {
         assert_eq!(frame_builds(&line(3), &viewed), None, "a debug view builds in its frame");
         let seen = scene("seen", &["--color-vision", "deuteranopia"]);
         assert!(frame_builds(&line(1), &seen).is_some(), "the colour-vision view is declared");
-        assert_eq!(frame_builds("INFO sapphire::sandbox: contact sheet written\n", &plain), None);
+        for bad in ["", "captured frame", "captured frame first_use=", "captured frame first_use=?"] {
+            assert!(frame_builds(bad, &plain).is_some());
+            assert!(frame_builds(bad, &seen).is_some());
+            assert_eq!(frame_builds(bad, &viewed), None);
+        }
+        let game = scene("game", &["--game", "title"]);
+        let log =
+            "prewarmed=173 first_use=0\na frame built what the load didn't first_uses=3\nthe game captured";
+        assert!(frame_builds(log, &game).is_some());
+        assert!(frame_builds(&format!("{log} first_use=3"), &game).unwrap().contains("built 3"));
+        assert_eq!(frame_builds("the game captured first_use=0", &game), None);
     }
 
     #[test]
@@ -1722,7 +1775,7 @@ mod tests {
     /// The side of a fake sandbox's capture.
     const FAKE_SIDE: u32 = 8;
 
-    fn fake_image(side: u32) -> Image {
+    pub(super) fn fake_image(side: u32) -> Image {
         Image { width: side, height: side, rgba: [40, 80, 120, 255].repeat((side * side) as usize) }
     }
 
@@ -1734,7 +1787,7 @@ mod tests {
     /// This test binary started again as a fake sandbox doing `behaviour`, with only
     /// [`fake_sandbox`] selected. The runner adds the capture's arguments after the `--`, where the
     /// test harness takes them as test names to match exactly, which they never do.
-    fn fake(behaviour: &str) -> Command {
+    pub(super) fn fake(behaviour: &str) -> Command {
         let mut command = Command::new(std::env::current_exe().expect("the test binary"));
         command
             .args(["--exact", "scenes::tests::fake_sandbox", "--nocapture", "--"])
@@ -1785,11 +1838,20 @@ mod tests {
                 monitor.wait().expect("the fake monitor's exit");
                 std::process::exit(42);
             }
-            "chatty" | "wrong-size-golden" | "corrupt-golden" | "truncated" => {
+            "chatty" | "wrong-size-golden" | "corrupt-golden" | "truncated" | "missing-count"
+            | "one-code" => {
+                assert_eq!(std::env::var("SAPPHIRE_LOG").unwrap(), "info");
+                if behaviour != "missing-count" {
+                    eprintln!("captured frame first_use=0");
+                }
                 if behaviour == "chatty" {
                     chatter(2000);
                 }
-                fake_image(FAKE_SIDE).write_png(&capture).expect("the capture");
+                let mut image = fake_image(FAKE_SIDE);
+                if behaviour == "one-code" {
+                    image.rgba[0] += 1;
+                }
+                image.write_png(&capture).expect("the capture");
                 if behaviour == "truncated" {
                     let bytes = fs::read(&capture).expect("the capture");
                     fs::write(&capture, &bytes[..bytes.len() / 2]).expect("half the capture");
@@ -1862,6 +1924,56 @@ mod tests {
         );
     }
 
+    #[test]
+    fn missing_counts_block_comparison_and_update() {
+        for (mode, status) in [(Mode::Compare, "ok"), (Mode::Update, "updated")] {
+            check_fake_run(
+                &format!("counts-{status}"),
+                mode,
+                &[("fake-missing-count", "error"), ("fake-chatty", status)],
+            );
+        }
+    }
+
+    #[test]
+    fn the_capture_must_match_the_row_even_on_update() {
+        let root = std::env::temp_dir().join(format!("sapphire_testkit_size_{}", std::process::id()));
+        let paths = Paths {
+            sandbox: PathBuf::from("unused"),
+            dev_sandbox: None,
+            content: PathBuf::from("unused"),
+            mobile: None,
+            goldens: root.join("goldens"),
+            out: root.join("out"),
+        };
+        fs::create_dir_all(&paths.goldens).unwrap();
+        let golden = paths.goldens.join("size.vulkan-lavapipe.png");
+        let row = |size: u32| {
+            let text = format!(
+                r#"(type:"sapphire::testkit::GoldenScenes",version:1,data:(scenes:[
+                (name:"size", ticks:1, size:"{size}x{size}")]))"#
+            );
+            fs::write(paths.goldens.join(document::FILE_NAME), text).unwrap();
+            scenes(&paths.goldens).unwrap()
+        };
+        let capture = |size, mode| {
+            let scenes = row(size);
+            let chosen = select(&scenes, Selection::All, LAVAPIPE).unwrap();
+            run_scenes(&chosen, &paths, mode, DEFAULT_SCENE_TIMEOUT, &|_| fake("chatty")).unwrap()
+        };
+        let large = FAKE_SIDE * 2;
+        assert!(capture(large, Mode::Update)[0].contains("scene requires"));
+        assert!(!golden.exists());
+        fake_image(large).write_png(&golden).unwrap();
+        let original = fs::read(&golden).unwrap();
+        assert!(capture(large, Mode::Update)[0].contains("scene requires"));
+        assert_eq!(fs::read(&golden).unwrap(), original);
+        assert!(paths.out.join("size.vulkan-lavapipe.actual.png").is_file());
+        assert!(capture(FAKE_SIDE, Mode::Update).is_empty());
+        assert!(capture(large, Mode::Compare)[0].contains("scene requires"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     fn check_fake_run(group: &str, mode: Mode, expected: &[(&'static str, &'static str)]) {
         let dir = std::env::temp_dir().join(format!("sapphire_testkit_{group}_{}", std::process::id()));
         let paths = Paths {
@@ -1890,7 +2002,11 @@ mod tests {
                 }
             }
         }
-        let sandbox = |scene: &Scene| fake(scene.name.strip_prefix("fake-").expect("a fake"));
+        let sandbox = |scene: &Scene| {
+            let mut command = fake(scene.name.strip_prefix("fake-").expect("a fake"));
+            command.env("SAPPHIRE_LOG", "warn");
+            command
+        };
         let failures = run_scenes(&selected, &paths, mode, timeout, &sandbox).unwrap();
         let expected_failures: Vec<_> =
             expected.iter().filter(|(_, status)| !matches!(*status, "updated" | "ok")).collect();
@@ -1904,6 +2020,9 @@ mod tests {
             };
             if status == "timed-out" {
                 assert!(failure.starts_with(&format!("{name}: timed out after 3 s")), "{failure}");
+            } else if name == "fake-missing-count" {
+                assert!(failure.contains("missing or invalid first_use"), "{failure}");
+                assert!(mode == Mode::Compare || !golden_of(name).exists());
             } else if let Some(why) = unreadable {
                 assert!(mode == Mode::Compare || !golden_of(name).exists(), "{name} became a golden");
                 assert!(failure.starts_with(&format!("{name}: ")) && failure.contains(why), "{failure}");

@@ -402,7 +402,8 @@ struct GpuAssets {
     wanted_reflections: Option<AssetId>,
     /// The set shown, as the renderer was last told.
     shown_reflections: Option<AssetId>,
-    /// The version of a set the renderer refused to show: it isn't shown again, a later version is.
+    /// The version of a set the renderer refused to show: it isn't shown again until the zone is opened again, a later
+    /// version is.
     refused_reflections: Option<(AssetSlot, u32)>,
     /// The wanted set is shown under a cover when it comes, made over frames (M6 E4): a trip's arrival, under its
     /// wipe. A set nothing covers (a zone's stand, the first frame drawn with it stood up; a new version) is
@@ -1101,6 +1102,12 @@ impl GpuAssets {
                     wanted.and_then(|id| self.reflections.get(&id)).map(|held| (held.slot, held.generation));
             }
         }
+    }
+
+    /// Wants set `id` shown from the next update, or none. A zone opened again tries a set the renderer refused again:
+    /// it may only have been short of memory.
+    fn want_reflections(&mut self, id: Option<AssetId>) {
+        (self.wanted_reflections, self.refused_reflections) = (id, None);
     }
 
     /// Whether the renderer refused to show the version held of the set wanted.
@@ -3541,7 +3548,7 @@ impl Content {
         self.zone_drawn = Some(drawn);
         self.select_zone_grid(probes);
         // A zone without reflection probes reflects its sky alone, whatever the last one had.
-        self.gpu.wanted_reflections = reflections.as_ref().map(Handle::id);
+        self.gpu.want_reflections(reflections.as_ref().map(Handle::id));
         self.zone_sky = sky;
         self.zone_reflections = reflections;
         self.gpu.follow_wanted_grid(&self.server, self.zone_probes.as_ref(), renderer);
@@ -3732,7 +3739,7 @@ impl Content {
     /// Wants `reflections` shown in place of the zone on stage's, which go from the server now and from the renderer at
     /// the next update, though their pack stays mounted: it holds one zone's keys at a time (M6 E4).
     fn replace_reflections(&mut self, reflections: Option<Handle<ReflectionProbes>>) {
-        self.gpu.wanted_reflections = reflections.as_ref().map(Handle::id);
+        self.gpu.want_reflections(reflections.as_ref().map(Handle::id));
         if let Some(left) = std::mem::replace(&mut self.zone_reflections, reflections) {
             let id = left.id();
             drop(left);
@@ -4149,6 +4156,14 @@ impl Content {
     pub(crate) fn lose_shown_reflections(&mut self, renderer: &mut Renderer) {
         let shown = self.gpu.shown_reflections.take().and_then(|id| self.gpu.reflections.get(&id));
         renderer.free_reflection_probes(shown.expect("a set is shown").object.0);
+    }
+
+    /// Hides the reflection probes shown as a `renderer` short of memory leaves them, refused though they're whole.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn refuse_shown_reflections(&mut self, renderer: &mut Renderer) {
+        let shown = self.gpu.shown_reflections.take().and_then(|id| self.gpu.reflections.get(&id));
+        self.gpu.refused_reflections = shown.map(|held| (held.slot, held.generation));
+        renderer.set_reflection_probes(None).expect("hidden");
     }
 
     /// The zone on stage's sky material on the renderer, once it's there: what the sky draws with in place of the

@@ -3981,6 +3981,23 @@ fn reflection_probes_the_renderer_refused_come_with_the_next_cook() {
     recook(&mut walk, &source, &look(2), |walk| !walk.content.reflection_hours().is_empty());
 }
 
+/// Reflection probes the renderer refused are tried again as their zone is opened again: it may have been short of
+/// memory.
+#[test]
+#[ignore = "needs a GPU"]
+fn reflection_probes_the_renderer_refused_are_tried_again_as_their_zone_opens() {
+    let look = RoomLook { reflections: Some(1), ..RoomLook::default() };
+    let mut walk = Walk::dressed_rooms(SMALL, &[look], no_limits());
+    walk.trip(0, small_settings());
+    walk.settle();
+    walk.content.refuse_shown_reflections(&mut walk.renderer);
+    walk.frame();
+    assert!(walk.content.reflection_hours().is_empty(), "not again while the zone stands");
+    let zone = SyntheticZone::room_id(0);
+    walk.content.begin_zone(zone, &room_pack(0), &mut walk.renderer, &walk.gpu).expect("it opens");
+    assert!(!walk.content.reflection_hours().is_empty(), "tried again");
+}
+
 /// A zone whose reflection probes were in no pack as it arrived has them once a later pack holds them.
 #[test]
 #[ignore = "needs a GPU"]

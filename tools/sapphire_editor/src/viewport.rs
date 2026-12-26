@@ -2184,13 +2184,7 @@ impl StageView {
             self.screen.as_ref().is_none_or(|state| state.id != shown.id || state.language != shown.language);
         if new {
             match screen_stack(stage, shown) {
-                Ok(stack) => {
-                    if stack.holds_insets() && !std::mem::replace(&mut self.showcase, true) {
-                        let character = stage.scene.character();
-                        stage.scene.spawn_showcase(character, 0);
-                    }
-                    stage.show.screen = Some(stack);
-                }
+                Ok(stack) => stage.show.screen = Some(stack),
                 Err(why) => {
                     pane.note = Some(why);
                     stage.show.screen = None;
@@ -2207,6 +2201,7 @@ impl StageView {
                 values: shown.values.to_vec(),
             });
             self.settling = SETTLING_FRAMES;
+            self.stand_showcase();
             return;
         }
         let (Some(state), Some(stack)) = (&mut self.screen, &mut stage.show.screen) else { return };
@@ -2221,6 +2216,17 @@ impl StageView {
             stack.set_model(model_of(shown.values));
             state.values = shown.values.to_vec();
             self.settling = SETTLING_FRAMES;
+        }
+        self.stand_showcase();
+    }
+
+    /// Stands the character for the screen's insets, once a stage: a screen opened with one, or edited to have one.
+    fn stand_showcase(&mut self) {
+        let Some(stage) = &mut self.stage else { return };
+        if !self.showcase && stage.show.screen.as_ref().is_some_and(ScreenStack::holds_insets) {
+            let character = stage.scene.character();
+            stage.scene.spawn_showcase(character, 0);
+            self.showcase = true;
         }
     }
 

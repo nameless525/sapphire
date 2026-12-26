@@ -3357,6 +3357,44 @@ fn a_screen_its_model_refused_shows_once_the_model_has_the_path() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// An inset given to a screen that opened with none shows the character, as the same screen opened with it does.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn an_inset_added_to_a_screen_shows_the_character() {
+    const INSET: &str = "(inset: 0, look_at: 1.0, distance: 4.4, backdrop: (0.06, 0.08, 0.2))";
+
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    let without = |text: String| {
+        let cut = text.replacen(&format!("inset: {INSET},"), "", 1);
+        assert_ne!(cut, text, "the character screen has an inset");
+        cut
+    };
+    let (dir, mut harness) = screen_copy(&painter, ("character", "character.model.ron"), cook(), without);
+    let mut view = StageView::default();
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(harness.state_mut().viewport().note(), None);
+
+    set_in_node(&mut harness, "showcase", "inset", &format!("Some({INSET})"));
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(harness.state_mut().viewport().note(), None);
+    let edited = read_texture(&gpu, view.frame().expect("drawn"));
+    let insets = inset_pixels(&mut view, edited.width);
+    assert_eq!(insets.len(), 1);
+    let pipelines = view.stage().expect("stood").renderer.stats().pipelines;
+    assert_eq!(pipelines.first_use_builds, 0, "{}", view.stage().expect("stood").renderer.first_use_report());
+
+    let mut fresh = StageView::default();
+    settle(&mut harness, &mut fresh, &gpu, &painter);
+    let opened = read_texture(&gpu, fresh.frame().expect("drawn"));
+    let (outside, inside) = against_beside(&edited, &opened, &insets);
+    println!("an inset added: {outside:?} differ outside it, {inside:?} within");
+    assert_eq!(outside, (0, 0));
+    assert!(inside.0 <= INSET_SPREAD.0 && inside.1 <= INSET_SPREAD.1, "{inside:?}");
+    drop((harness, view, fresh));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// What the screen pane and its preview cost against the editor's frame: a pass of egui, the stage's frame and
 /// egui's paint, with the GPU's share waited for; at rest, and with the document edited every frame.
 #[test]

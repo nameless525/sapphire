@@ -570,3 +570,23 @@ fn a_mantles_hands_never_take_a_side_met_past_its_corner() {
         assert!(held >= 10, "at {degrees}°: held for {held} steps");
     }
 }
+
+/// A hit's reaction out of a mantle falls from its first tick: the mantle cut where it was last read did nothing
+/// of that step, so it doesn't hold the height of what replaced it.
+#[test]
+fn a_reaction_out_of_a_mantle_falls_from_its_first_tick() {
+    let (mut sim, actor) = before(2.0, 0.0);
+    sim.step(&act(actor, Buttons::JUMP, Stick::CENTER));
+    for _ in 0..12 {
+        sim.step(&TickActions::NEUTRAL);
+    }
+    let mantling = sim.actor(actor).unwrap();
+    assert!(mantling.moves.flight && mantling.position.y > 0.3, "on its way up: {}", mantling.position);
+
+    assert!(sim.force_move(actor, Name::new("flinch")));
+    sim.step(&TickActions::NEUTRAL);
+    let hit = sim.actor(actor).unwrap();
+    assert_eq!(hit.moves.current.map(|current| current.name), Some(Name::new("flinch")));
+    assert!(!hit.moves.flight);
+    assert!(hit.position.y < mantling.position.y, "{} from {}", hit.position, mantling.position);
+}

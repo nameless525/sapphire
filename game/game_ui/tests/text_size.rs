@@ -377,6 +377,41 @@ fn every_notice_about_the_save_fits_the_title_at_every_aspect() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// What a remap says of a press another action has stays on its panel at the largest text, whatever key or
+/// button it names, in both languages.
+#[test]
+fn a_taken_press_s_line_stays_on_its_panel_whatever_it_names() {
+    use sapphire_input::{GamepadFamily, Key, Source};
+
+    let mut wrong = Vec::new();
+    for language in ["en", "ja"] {
+        let mut menus = menus_with(largest(language));
+        let mut list = UiDrawList::default();
+        for screen in [MenuScreen::REMAP_TAKEN, MenuScreen::REMAP_LISTEN] {
+            menus.close_all();
+            menus.open(screen);
+            for size in SIZES {
+                for key in [Key::K, Key::Space, Key::LeftShift, Key::Backspace] {
+                    let named = sapphire_controls::glyph(&Source::Key(key), GamepadFamily::Xbox).into_owned();
+                    let remap = &mut menus.model_mut::<MenuModel>(screen).expect("the screen is up").remap;
+                    remap.pressed.clone_from(&named);
+                    remap.kept = true;
+                    for frame in 1..=30u64 {
+                        menus.update(Timestamp::from_nanos(1_000_000_000 + frame * 16_666_667));
+                        list.reset();
+                        menus.draw(size, &mut list);
+                    }
+                    let overflowing = menus.tree(screen).unwrap().overflowing();
+                    if !overflowing.is_empty() {
+                        wrong.push(format!("{language}, {screen:?} at {size:?}, {named}: {overflowing:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[test]
 fn long_headings_wrap_inside_the_notice_and_remapping_panel() {
     for language in ["en", "ja"] {

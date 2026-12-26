@@ -10,8 +10,11 @@
 //!
 //! Nothing here allocates once made: every bus, snapshot and rule has its slot from [`MixState::new`].
 
+use sapphire_assets::cue::SILENCE_DB;
 use sapphire_assets::mix::{DuckFollow, Mix, SnapshotDriver};
 use sapphire_core::Name;
+
+use crate::system::add_db;
 
 /// The cutoff a low-pass closes from, above anything heard, in hertz.
 const OPEN_HZ: f32 = 20_000.0;
@@ -27,10 +30,16 @@ fn approach(depth: f32, target: f32, attack: f32, release: f32, dt: f32) -> f32 
     if target == 0.0 && depth < GONE { 0.0 } else { depth }
 }
 
+/// What a change of `gain_db` that's in by `depth` adds to a bus. One that mutes it is silence once it's all but in,
+/// since a depth only nears 1, and what's a hair over the floor another change could raise.
+fn gain_at(gain_db: f32, depth: f32) -> f32 {
+    if gain_db <= SILENCE_DB && depth > 1.0 - GONE { SILENCE_DB } else { gain_db * depth }
+}
+
 /// What the snapshots and ducks do to one bus this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct BusNow {
-    /// Added to the bus's own volume, in decibels.
+    /// Added to the bus's own volume, in decibels: [`SILENCE_DB`] while any snapshot or duck mutes it.
     pub gain_db: f32,
     /// The snapshot filter's cutoff: [`f32::INFINITY`] is open.
     pub low_pass_hz: f32,
@@ -227,7 +236,8 @@ impl MixState {
             let target = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
             rule.amount = approach(rule.amount, target, rule.attack, rule.release, dt);
             for &(bus, gain_db) in &rule.duck {
-                self.now[bus].gain_db += gain_db * rule.amount;
+                let now = &mut self.now[bus];
+                now.gain_db = add_db(now.gain_db, gain_at(gain_db, rule.amount));
             }
         }
     }
@@ -267,7 +277,7 @@ impl MixState {
                     continue;
                 }
                 let depth = snapshot.depth;
-                now.gain_db += change.gain_db * depth;
+                now.gain_db = add_db(now.gain_db, gain_at(change.gain_db, depth));
                 // Log-spaced, as pitch and cutoff are heard: from what lower snapshots made toward its own.
                 if let Some(cutoff) = change.low_pass_hz {
                     let from = if now.low_pass_hz.is_finite() { now.low_pass_hz } else { OPEN_HZ };
@@ -449,6 +459,40 @@ mod tests {
         // A level that isn't a number is none.
         state.step(&[], 1.0, &[f32::NAN], FRAME);
         assert_eq!(state.now(music).gain_db, 0.0);
+    }
+
+    /// A bus one snapshot or duck takes to the silence floor is silent, though another raises it, and so is one whose
+    /// own volume is up.
+    #[test]
+    fn a_mute_wins_over_a_boost() {
+        let (music, voice) = (Bus::Music.index(), Bus::Voice.index());
+        let (mute, boost) = (Name::new("mute"), Name::new("boost"));
+        for (mutes_at, attack) in [(1, 0.05), (99, 0.05), (1, 2.0), (99, 2.0)] {
+            let mut mix = shipped();
+            for (name, priority, gain_db) in [("mute", mutes_at, SILENCE_DB), ("boost", 50, 6.0)] {
+                let mut snapshot = mix.snapshots[1].clone();
+                (snapshot.name, snapshot.priority, snapshot.attack) = (name.to_owned(), priority, attack);
+                snapshot.buses.retain(|change| change.bus == "music");
+                (snapshot.buses[0].gain_db, snapshot.buses[0].low_pass_hz) = (gain_db, None);
+                mix.snapshots.push(snapshot);
+            }
+            mix.ducking[0].duck[0].gain_db = SILENCE_DB;
+            mix.check().unwrap();
+            let settle = |state: &mut MixState, asked: &[Name], ducked: f32| {
+                for _ in 0..3_000 {
+                    state.step(asked, 1.0, &[ducked], FRAME);
+                }
+                state.now(music).gain_db
+            };
+            let mut state = MixState::new(&mix);
+            let at = format!("the mute at priority {mutes_at}, in over {attack} s");
+            assert_eq!(settle(&mut state, &[mute, boost], 0.0), SILENCE_DB, "{at}");
+            assert_eq!(add_db(settle(&mut state, &[mute], 0.0), 6.0), SILENCE_DB, "{at}, on a loud bus");
+            assert_eq!(settle(&mut state, &[boost], 1.0), SILENCE_DB, "{at}: ducked away");
+            // The mute gone, the boost is what's left.
+            assert!((settle(&mut state, &[boost], 0.0) - 6.0).abs() < 1e-3, "{at}");
+            assert_eq!(state.now(voice).gain_db, 0.0, "{at}: the other buses keep theirs");
+        }
     }
 
     #[test]

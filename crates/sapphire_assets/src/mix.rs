@@ -529,7 +529,7 @@ pub enum SnapshotDriver {
 #[serde(deny_unknown_fields)]
 pub struct SnapshotBus {
     pub bus: String,
-    /// Added to its gain, in decibels.
+    /// Added to its gain, in decibels. At [`SILENCE_DB`] it mutes the bus, whatever raises it.
     #[serde(default)]
     pub gain_db: f32,
     /// A low-pass closed to this cutoff, in hertz.
@@ -611,7 +611,7 @@ pub enum DuckFollow {
 #[serde(deny_unknown_fields)]
 pub struct DuckTarget {
     pub bus: String,
-    /// How far down at the fullest, in decibels: 0 or below.
+    /// How far down at the fullest, in decibels: 0 or below. At [`SILENCE_DB`] it mutes the bus, as a snapshot does.
     pub gain_db: f32,
 }
 

@@ -706,6 +706,8 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
         let _ = writeln!(out);
     }
 
+    // Whether any run found a round to stand beside, once one looked for it.
+    let mut stood = None;
     for (tier_index, tier) in manifest.tiers.iter().enumerate() {
         let _ = writeln!(out, "## {}\n", title(&tier.name));
         for (run_index, run) in manifest.runs.iter().enumerate() {
@@ -714,9 +716,27 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
             }
             let mut rounds = gather(inputs, &units, &statuses, run_index, tier_index, None);
             read_traces(&mut rounds, inputs.logs, run, tier, None);
-            let beside = run.beside.as_deref().and_then(|name| baseline(inputs, name, tier));
+            let before = failures.len();
+            let beside = run.beside.as_deref().and_then(|name| baseline(inputs, name, tier, &mut failures));
+            for why in &failures[before..] {
+                let _ = writeln!(out, "**Fail:** {why}\n");
+            }
+            if run.beside.is_some() {
+                *stood.get_or_insert(false) |= beside.is_some();
+            }
             section(&mut out, &mut failures, manifest, run, tier, &rounds, beside.as_ref());
         }
+    }
+
+    if let Some(folder) = inputs.baseline
+        && stood == Some(false)
+    {
+        let why = match std::fs::read_dir(folder) {
+            Ok(_) => format!("the baseline {} holds no round these runs stand beside", folder.display()),
+            Err(error) => format!("cannot read the baseline {}: {error}", folder.display()),
+        };
+        let _ = writeln!(out, "**Fail:** {why}\n");
+        failures.push(why);
     }
 
     let pairs: Vec<(usize, &Run)> =
@@ -2642,8 +2662,10 @@ fn read_traces(rounds: &mut Rounds, logs: &Path, run: &Run, tier: &Tier, variant
     }
 }
 
-/// The baseline's rounds of the run `name` on `tier`: its folder's `<name>.<tier>.r<n>.log`, every round there.
-fn baseline(inputs: &Inputs<'_>, name: &str, tier: &Tier) -> Option<Rounds> {
+/// The baseline's rounds of the run `name` on `tier`: its folder's `<name>.<tier>.r<n>.log`, every round there
+/// but one recorded as failed. A round that can't be read, or whose log changed after it completed, is a failure,
+/// named once however many runs stand beside it.
+fn baseline(inputs: &Inputs<'_>, name: &str, tier: &Tier, failures: &mut Vec<String>) -> Option<Rounds> {
     let folder = inputs.baseline?;
     let prefix = format!("{name}.{}.r", tier.name);
     let mut rounds = Vec::new();
@@ -2659,13 +2681,23 @@ fn baseline(inputs: &Inputs<'_>, name: &str, tier: &Tier) -> Option<Rounds> {
         }
         let text = match path.with_extension("status").try_exists() {
             Ok(false) => std::fs::read_to_string(&path), // legacy baselines
-            Ok(true) if Status::read(folder, stem).is_some_and(|status| status.complete()) => {
-                Status::checked_log(folder, stem)
-            }
-            _ => continue,
+            Ok(true) => match Status::read(folder, stem) {
+                Some(status) if status.complete() => Status::checked_log(folder, stem),
+                Some(_) => continue,
+                None => Err(std::io::Error::other("its status doesn't read")),
+            },
+            Err(error) => Err(error),
         };
-        if let Ok(text) = text {
-            rounds.push(Round { round, log: Log::parse(&text), busy: None, end_load: None, trace: None });
+        match text {
+            Ok(text) => {
+                rounds.push(Round { round, log: Log::parse(&text), busy: None, end_load: None, trace: None })
+            }
+            Err(error) => {
+                let why = format!("cannot read the baseline's {stem}: {error}");
+                if !failures.contains(&why) {
+                    failures.push(why);
+                }
+            }
         }
     }
     rounds.sort_by_key(|r| r.round);
@@ -2803,7 +2835,9 @@ mod tests {
             commit: "test",
             smoke: false,
         };
-        let read = baseline(&inputs, "tour", &batch.tiers[0]).unwrap();
+        let mut failures = Vec::new();
+        let read = baseline(&inputs, "tour", &batch.tiers[0], &mut failures).unwrap();
+        assert!(failures.is_empty(), "{failures:?}");
         assert_eq!(read.rounds.iter().map(|round| round.round).collect::<Vec<_>>(), [5, 9]);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2819,6 +2853,56 @@ mod tests {
             commit: "fixture",
             smoke: false,
         })
+    }
+
+    /// A baseline folder that isn't there, holds none of the runs' rounds, or holds one whose log changed after
+    /// it completed fails the report: its column would read "none" as if no baseline had been asked for.
+    #[test]
+    fn a_baseline_that_does_not_read_fails_the_report() {
+        let (manifest, logs) = (manifest(), fixtures());
+        let failures = |baseline: &Path| {
+            let inputs = Inputs {
+                manifest: &manifest,
+                logs: &logs,
+                baseline: Some(baseline),
+                reference: None,
+                commit: "fixture",
+                smoke: false,
+            };
+            report(&inputs).1.into_iter().filter(|why| why.contains("baseline")).collect::<Vec<_>>()
+        };
+        assert!(failures(&logs.join("baseline")).is_empty(), "the fixture's reads");
+
+        let dir = std::env::temp_dir().join(format!("sapphire_scale_unread_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let gone = failures(&dir);
+        assert!(matches!(&gone[..], [why] if why.starts_with("cannot read the baseline")), "{gone:?}");
+
+        std::fs::create_dir(&dir).unwrap();
+        let empty = failures(&dir);
+        assert!(matches!(&empty[..], [why] if why.contains("holds no round")), "{empty:?}");
+
+        // One round that reads, and one whose log isn't the one its status sealed.
+        let name = |round: u32| format!("tour.desktop-low.r{round}");
+        let log = std::fs::read(logs.join("baseline").join(format!("{}.log", name(1)))).unwrap();
+        for round in [1, 2] {
+            std::fs::write(dir.join(format!("{}.log", name(round))), &log).unwrap();
+        }
+        Status {
+            exit: Some(0),
+            timed_out: false,
+            seconds: 1.0,
+            load: None,
+            load_end: None,
+            opened: true,
+            command: String::new(),
+        }
+        .write_result(&dir, &name(2))
+        .unwrap();
+        std::fs::write(dir.join(format!("{}.log", name(2))), &log[..log.len() / 2]).unwrap();
+        let changed = failures(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(matches!(&changed[..], [why] if why.contains(&name(2))), "{changed:?}");
     }
 
     /// A run's rounds from each round's log text, the first round 1.

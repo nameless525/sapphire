@@ -713,7 +713,14 @@ impl GameShow {
     /// conversation chose by itself, between the same two steps it was chosen between (M3 G1c).
     fn follow_game_step(&mut self) {
         let (Some(game), Some(combat)) = (&mut self.game, &mut self.shown.fight.combat) else { return };
-        let Some(asset) = game.after_step(combat) else { return };
+        let placed = times_placed(combat);
+        let opened = game.after_step(combat);
+        if times_placed(combat) != placed {
+            // A beat stood the player at its checkpoint, where the run has read nothing yet: what's held would
+            // be a press once the beat's cutscene is over.
+            self.controls.let_go();
+        }
+        let Some(asset) = opened else { return };
         if combat.is_replay() {
             game.command(FlowCommand::DialogueEnded);
             return;
@@ -739,7 +746,8 @@ impl GameShow {
     /// Whether this step of the run waits: for the flow, a cutscene, a trip or a conversation. One that does
     /// forgets what's been pressed: that was at what holds it, not meant for the run it gives way to. What's
     /// held goes on through a cutscene or a trip, and not into another run, which would read it as a press, nor
-    /// through a move's cinematic, whose steps run and read nothing.
+    /// through a move's cinematic, whose steps run and read nothing, nor to a checkpoint a beat stands the player
+    /// at ([`Self::follow_game_step`]).
     fn holds_step(&mut self) -> bool {
         let runs = self.game.as_ref().map_or(!self.on_title(), |game| game.flow().runs_steps());
         if !runs {
@@ -1422,6 +1430,13 @@ impl GameShow {
             "the fight goes on"
         );
     }
+}
+
+/// How often the player on the field has been stood somewhere anew, as at a beat's checkpoint.
+fn times_placed(combat: &Combat) -> Option<u32> {
+    let sim = combat.simulation();
+    let player = *combat.cast().first()?;
+    sim.actor(sim.party().on_field(player)).map(|actor| actor.teleports)
 }
 
 /// The run `combat` plays as it ends, kept in `ended` if anything asked for runs as they end.
@@ -2587,6 +2602,41 @@ mod tests {
         assert_eq!(controls(&show).pressed(), Buttons::LIGHT, "pressed again, it counts");
     }
 
+    /// An attack held across the court's threshold isn't pressed again after the gate's cutscene. Its beat stands
+    /// the player at the checkpoint, where the run has read nothing yet, so the step after would find it newly down.
+    #[test]
+    fn a_button_held_into_a_beats_checkpoint_is_no_press_after_its_cutscene() {
+        let (mut show, mut clock) = short_of_the_gate(Vec::new());
+        for scancode in [Scancode::W, Scancode::J] {
+            show.handle_event(&key(clock + 1, scancode, true));
+        }
+        let pressed = |show: &GameShow| {
+            let combat = show.shown.fight.combat.as_ref().unwrap();
+            combat.simulation().actor(combat.cast()[0]).unwrap().controls.pressed()
+        };
+        let step = |show: &mut GameShow| {
+            assert!(!show.holds_step());
+            read_bindings(show.shown.fight.combat.as_mut(), &mut show.controls.source(0.0), PLAYER);
+            show.follow_game_step();
+        };
+        frame(&mut show, &mut clock);
+        step(&mut show);
+        assert_eq!(pressed(&show), Buttons::LIGHT, "the press itself");
+        for _ in 0..600 {
+            if flow_state(&show) != FlowState::Playing {
+                break;
+            }
+            frame(&mut show, &mut clock);
+            step(&mut show);
+        }
+        assert_eq!(flow_state(&show), FlowState::Cutscene { beat: 0 }, "the court's cutscene plays");
+        // With no stage holding the run, its next step ends the cutscene.
+        frame(&mut show, &mut clock);
+        step(&mut show);
+        assert_ne!(flow_state(&show), FlowState::Cutscene { beat: 0 });
+        assert_eq!(pressed(&show), Buttons::NONE, "nobody pressed anything");
+    }
+
     /// Paused, let go on and paused again under a restart's wipe, the way to the title still goes there, and what's
     /// chosen on it is acted on, whichever run the wipe stood.
     #[test]
@@ -2710,9 +2760,9 @@ mod tests {
         Arc::new(cooked.unwrap())
     }
 
-    /// A game's show, drawn once, as the court's gate starts its cutscene, and its clock. The run has
-    /// `conversations`.
-    fn at_the_gates_cutscene(conversations: Vec<Arc<Dialogue>>) -> (GameShow, u64) {
+    /// A game's show, drawn once, with the player at the court's checkpoint, a walk short of its threshold, and
+    /// its clock. The run has `conversations`.
+    fn short_of_the_gate(conversations: Vec<Arc<Dialogue>>) -> (GameShow, u64) {
         let document = FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).unwrap();
         let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
         let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
@@ -2725,6 +2775,12 @@ mod tests {
         show.shown.fight.attach_combat(Some(combat));
         show.shown.fight.dialogue = DialogueRunner::new(conversations);
         show.choose(FlowCommand::NewGame);
+        (show, clock)
+    }
+
+    /// [`short_of_the_gate`], walked on until the court's gate starts its cutscene.
+    fn at_the_gates_cutscene(conversations: Vec<Arc<Dialogue>>) -> (GameShow, u64) {
+        let (mut show, clock) = short_of_the_gate(conversations);
         for _ in 0..240 {
             if flow_state(&show) != FlowState::Playing {
                 break;

@@ -30,8 +30,8 @@ impl Family {
     /// for anything else, whose scenes all cost the same, which deals them out in turn.
     pub(crate) fn from_backend(backend: &str) -> Option<Self> {
         match backend.trim().to_ascii_lowercase().as_str() {
-            "vulkan" => Some(Self::Lavapipe),
-            "dx12" => Some(Self::Warp),
+            "vulkan" | "vk" => Some(Self::Lavapipe),
+            "dx12" | "d3d12" => Some(Self::Warp),
             _ => None,
         }
     }

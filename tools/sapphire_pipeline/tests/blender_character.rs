@@ -7,8 +7,11 @@
 //! glTF is Y-up: the script's Blender (x, y, z) is (x, z, -y) here, so the figure faces +Z.
 
 use std::collections::BTreeSet;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::{env, fs, process};
+
+#[path = "../src/test_util/temp_dir.rs"]
+mod temp_dir;
 
 use sapphire_pipeline::check::{self, Role, Rule, Severity};
 use sapphire_pipeline::import::gltf::{self, GltfImportError};
@@ -307,9 +310,8 @@ fn an_unmarked_export_is_warned_of_and_a_bad_versions_refused() {
     assert_eq!(gltf::addon_export(json_of(&unmarked)).unwrap().version, None);
     assert_eq!(gltf::import_slice(&unmarked, None).unwrap().vertices, character().vertices);
 
-    let tree = env::temp_dir().join(format!("sapphire_blender_character_unmarked_{}", process::id()));
-    let _ = fs::remove_dir_all(&tree);
-    fs::create_dir_all(&tree).unwrap();
+    let scratch = temp_dir::TempDir::new("blender_character_unmarked");
+    let tree = scratch.path();
     fs::write(tree.join("test_character.glb"), &unmarked).unwrap();
     let meta = fs::read_to_string(folder().join("test_character.glb.meta")).unwrap();
     fs::write(tree.join("test_character.glb.meta"), &meta).unwrap();
@@ -320,9 +322,7 @@ fn an_unmarked_export_is_warned_of_and_a_bad_versions_refused() {
     assert!(!unread.contains("budget"));
     fs::write(tree.join("unread.glb"), b"glTF\x02\0\0\0\x18\0\0\0\x04\0\0\0JSON{no}").unwrap();
     fs::write(tree.join("unread.glb.meta"), unread).unwrap();
-    let report = check::check(&tree);
-    let _ = fs::remove_dir_all(&tree);
-    let report = report.unwrap();
+    let report = check::check(tree).unwrap();
     assert!(report.passes(), "{report}");
     for source in ["test_character.glb", "unread.glb"] {
         let found: Vec<_> = report.of(source, Rule::UnmarkedExport).collect();

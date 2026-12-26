@@ -446,7 +446,7 @@ pub fn leaves_png() -> io::Result<Vec<u8>> {
         })
         .collect();
     let texel = 1.0 / SIZE as f32;
-    let image = image::RgbaImage::from_fn(SIZE, SIZE, |x, y| {
+    let mut image = image::RgbaImage::from_fn(SIZE, SIZE, |x, y| {
         let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) * texel - Vec2::splat(0.5);
         let (mut coverage, mut value) = (0.0f32, 0.0f32);
         for &(stem, direction, length, width) in &leaves {
@@ -465,16 +465,38 @@ pub fn leaves_png() -> io::Result<Vec<u8>> {
                 let midrib = 1.0 - 0.18 * smoothstep(2.5 * texel, 0.0, across.abs());
                 let shade = 0.8 + 0.2 * smoothstep(0.0, 0.3, p.length());
                 let leaf = (0.82 + 0.18 * t) * midrib * shade;
-                value = value + (leaf - value) * inside;
-                coverage = coverage.max(inside);
+                // Composite in premultiplied linear light, including the coverage.
+                value += (leaf - value) * inside;
+                coverage += (1.0 - coverage) * inside;
             }
         }
         // Clear at the border, so repeating samples never bleed in.
         let border = smoothstep(0.5, 0.47, p.abs().max_element());
         let variation = 0.92 + 0.08 * fbm((p + 0.5) * 6.0, (6, 6), 2, 0x1ea8);
-        let channel = unorm8(crate::color::linear_to_srgb(value * variation));
+        let shade = if coverage > 0.0 { value / coverage } else { 0.0 };
+        let channel = unorm8(crate::color::linear_to_srgb(shade * variation));
         image::Rgba([channel, channel, channel, unorm8(coverage * border)])
     });
+    // Keep bilinear taps just outside a leaf from bringing in black. Only read
+    // covered pixels, so this one-texel extension is independent of traversal order.
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            if image.get_pixel(x, y)[3] != 0 {
+                continue;
+            }
+            let mut best = [0; 4];
+            for j in y.saturating_sub(1)..=(y + 1).min(SIZE - 1) {
+                for i in x.saturating_sub(1)..=(x + 1).min(SIZE - 1) {
+                    let neighbor = image.get_pixel(i, j).0;
+                    if neighbor[3] > best[3] {
+                        best = neighbor;
+                    }
+                }
+            }
+            best[3] = 0;
+            image.put_pixel(x, y, image::Rgba(best));
+        }
+    }
     png(image)
 }
 
@@ -695,6 +717,23 @@ mod tests {
             .map(|&i| tree.foliage[i as usize].phase.to_bits())
             .collect();
         assert!(phases.len() <= 6, "one phase a clump: {} phases", phases.len());
+    }
+
+    #[test]
+    fn translucent_leaf_edges_keep_their_shade_and_extend_it_one_texel() {
+        let map = image::load_from_memory(&leaves_png().unwrap()).unwrap().to_rgba8();
+        let mut edges = 0;
+        for (x, y, pixel) in map.enumerate_pixels() {
+            if (120..=136).contains(&pixel[3]) {
+                edges += 1;
+                // Even the shaded midrib reflects at least 0.82 × 0.82 × 0.8 × 0.92.
+                assert!(pixel[0] >= 186);
+                for (i, j) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
+                    assert!(map.get_pixel(i, j)[0] >= 186);
+                }
+            }
+        }
+        assert!(edges > 0);
     }
 
     #[test]

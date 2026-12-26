@@ -20,16 +20,14 @@ fn public(seed: u8) -> PublicKey {
 }
 
 fn pack(seed: u8) -> Vec<u8> {
+    pack_with_id(seed, seed)
+}
+
+fn pack_with_id(seed: u8, id: u8) -> Vec<u8> {
     let bytes: Vec<u8> = (0..70_000u32).map(|index| (index / 3) as u8 ^ seed).collect();
-    let asset = PackAsset::encode(
-        AssetId::from_bytes([seed; 16]),
-        AssetKind::Texture,
-        Codec::Zstd,
-        &bytes,
-        vec![],
-        3,
-    )
-    .unwrap();
+    let asset =
+        PackAsset::encode(AssetId::from_bytes([id; 16]), AssetKind::Texture, Codec::Zstd, &bytes, vec![], 3)
+            .unwrap();
     write_pack(vec![asset]).unwrap()
 }
 
@@ -118,6 +116,26 @@ fn a_cook_names_everything_it_ships_and_what_a_patch_may_change() {
 }
 
 #[test]
+fn rebuilding_checks_every_listed_document_before_replacing_the_manifest() {
+    let cooked = Cooked::new("missing_documents");
+    let packs = cooked.packs();
+    let original = fs::read(packs.join(manifest::FILE_NAME)).unwrap();
+    for (field, name) in [("targeting", "documents/tuning/targeting.ron"), ("hud", "documents/hud.ron")] {
+        let path = packs.join(name);
+        let bytes = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        let error = write_manifest(&packs, Cook::Desktop).unwrap_err().to_string();
+        assert!(error.contains(name) && error.contains(field), "{error}");
+        assert_eq!(fs::read(packs.join(manifest::FILE_NAME)).unwrap(), original);
+        fs::write(&path, [bytes.as_slice(), b"\n// \xff"].concat()).unwrap();
+        let error = write_manifest(&packs, Cook::Desktop).unwrap_err().to_string();
+        assert!(error.contains(name), "{error}");
+        assert_eq!(fs::read(packs.join(manifest::FILE_NAME)).unwrap(), original);
+        fs::write(path, bytes).unwrap();
+    }
+}
+
+#[test]
 fn a_release_is_signed_and_laid_out_by_hash() {
     let cooked = Cooked::new("release_layout");
     let out = cooked.out();
@@ -202,6 +220,26 @@ fn a_release_can_hand_its_successor_to_a_new_key() {
     assert!(matches!(publish(&cooked.packs(), &cooked.out(), &options(3), &[]), Err(ReleaseError::NoKey)));
 }
 
+#[test]
+fn the_live_manifest_and_its_archive_find_the_same_blocks_and_architecture() {
+    let cooked = Cooked::new("release_live_patch");
+    let out = cooked.out();
+    let first = publish(&cooked.packs(), &out, &options(1), &[key(7)]).unwrap();
+    // New ID and table, but every block is already on the client.
+    fs::write(cooked.packs().join("zone_town.spack"), pack_with_id(2, 3)).unwrap();
+    write_manifest(&cooked.packs(), Cook::Desktop).unwrap();
+    let measure = |path, to: &str| {
+        let patch = ReleaseOptions { patch_from: Some(path), ..options(2) };
+        publish(&cooked.packs(), &out.join(to), &patch, &[key(7)]).unwrap().patch.unwrap()
+    };
+    let live = measure(first.current, "live");
+    assert_eq!(live, measure(out.join("manifests/1.smanifest"), "history"));
+    assert_eq!(live.from_architecture.as_deref(), Some(std::env::consts::ARCH));
+    assert!(live.missing.is_empty());
+    assert_eq!(live.changed_packs, 1);
+    assert_eq!(live.kinds["texture"].new, 0);
+}
+
 /// `--patch-from` over a release of another pack format (M6 K2): refused, saying to ship an app build, with
 /// nothing published.
 #[test]
@@ -217,10 +255,12 @@ fn a_patch_across_pack_formats_is_refused() {
         fs::remove_file(&path).unwrap();
         fs::write(&path, bytes).unwrap();
     }
-    let patch = ReleaseOptions { patch_from: Some(out.join("manifests/1.smanifest")), ..options(2) };
-    let refused = publish(&cooked.packs(), &out, &patch, &[key(7)]).unwrap_err();
-    assert!(matches!(&refused, ReleaseError::PatchOtherFormat { from: 1, found: 4, .. }), "{refused}");
-    assert!(refused.to_string().contains("ship this as an app build"), "{refused}");
+    for path in [out.join("manifests/1.smanifest"), out.join(manifest::FILE_NAME)] {
+        let patch = ReleaseOptions { patch_from: Some(path), ..options(2) };
+        let refused = publish(&cooked.packs(), &out, &patch, &[key(7)]).unwrap_err();
+        assert!(matches!(&refused, ReleaseError::PatchOtherFormat { from: 1, found: 4, .. }), "{refused}");
+        assert!(refused.to_string().contains("ship this as an app build"), "{refused}");
+    }
     assert!(!out.join("manifests/2.smanifest").exists(), "a refused patch publishes nothing");
 }
 
@@ -286,6 +326,34 @@ fn a_patch_carries_only_what_a_patch_may_and_names_what_it_may_not() {
 
 /// `--patch-from` counts what an install of the earlier release fetches, as `sapphire_patch` plans it, by
 /// the kind of each new block, and says where each release was cooked (M4 S7).
+#[test]
+fn a_base_patch_neither_fetches_nor_reuses_optional_packs() {
+    let cooked = Cooked::new("release_optional");
+    let packs = cooked.packs();
+    let out = cooked.out();
+    publish(&packs, &out, &options(1), &[key(7)]).unwrap();
+    let patch = |version| {
+        write_manifest(&packs, Cook::Desktop).unwrap();
+        let options = ReleaseOptions {
+            patch_from: Some(out.join(format!("manifests/{}.smanifest", version - 1))),
+            ..options(version)
+        };
+        publish(&packs, &out, &options, &[key(7)]).unwrap().patch.unwrap()
+    };
+    let optional = packs.join("vo_ja.spack");
+    for version in [2, 3] {
+        fs::write(&optional, pack(version + 1)).unwrap();
+        let size = patch(u64::from(version));
+        assert_eq!(size.total(), size.manifest);
+        assert_eq!(size.changed_packs, 0);
+    }
+    // The base install has none of these blocks, even though the publisher has them.
+    fs::rename(optional, packs.join("audio.spack")).unwrap();
+    let size = patch(4);
+    assert_eq!(size.changed_packs, 1);
+    assert!(size.kinds["texture"].new > 0);
+}
+
 #[test]
 fn a_patch_counts_what_it_moves_by_kind() {
     let cooked = Cooked::new("release_patch_size");

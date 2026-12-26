@@ -130,12 +130,12 @@ fn triangles_disagree_where_they_cover_another_regions_texels_or_split_and_strad
     let triangles: Vec<[u32; 3]> = mesh.indices.as_chunks::<3>().0.to_vec();
     // Only the third covers both regions' texels: the second disagrees with its vertices' ID alone.
     assert_eq!(
-        agreement(&mesh, &triangles, Some(&regions)),
-        Agreement { split: 1, disagreeing: 3, straddling: 1, held: true, tiling: None }
+        agreement(&mesh, &triangles, Some(&regions), None),
+        Agreement { unfolding: None, split: 1, disagreeing: 3, straddling: 1, held: true, tiling: None }
     );
     assert_eq!(
-        agreement(&mesh, &triangles, None),
-        Agreement { split: 1, disagreeing: 1, straddling: 0, held: false, tiling: None },
+        agreement(&mesh, &triangles, None, None),
+        Agreement { unfolding: None, split: 1, disagreeing: 1, straddling: 0, held: false, tiling: None },
         "split alone"
     );
 }
@@ -150,20 +150,27 @@ fn a_slot_tiling_past_its_wraps_isnt_held_to_its_control_map() {
     let tiling = mesh(&[[([0.0, 0.0], 0), ([8.0, 0.0], 0), ([0.0, 8.0], 3)]]);
     let triangles: Vec<[u32; 3]> = tiling.indices.as_chunks::<3>().0.to_vec();
     assert_eq!(
-        agreement(&tiling, &triangles, Some(&regions)),
-        Agreement { split: 1, disagreeing: 1, straddling: 0, held: false, tiling: Some([8.0, 8.0]) },
+        agreement(&tiling, &triangles, Some(&regions), Some(1)),
+        Agreement {
+            unfolding: None,
+            split: 1,
+            disagreeing: 1,
+            straddling: 0,
+            held: false,
+            tiling: Some([8.0, 8.0])
+        },
         "split still counts; the map's regions aren't read, and its span is said"
     );
-    assert_eq!(agreement(&tiling, &triangles, None).tiling, None, "without a map, nothing to tile");
+    assert_eq!(agreement(&tiling, &triangles, None, None).tiling, None, "without a map, nothing to tile");
     // Two repeats exactly is held: a slot spans at most `MAX_WRAPS` on each axis.
     let small = RegionIds::of(&control());
     let within = mesh(&[[([0.0, 0.0], 0), ([MAX_WRAPS, 0.0], 0), ([0.0, 0.5], 0)]]);
     let triangles: Vec<[u32; 3]> = within.indices.as_chunks::<3>().0.to_vec();
-    let held = agreement(&within, &triangles, Some(&small));
+    let held = agreement(&within, &triangles, Some(&small), None);
     assert!(held.held && held.tiling.is_none());
     let past = mesh(&[[([0.0, 0.0], 0), ([0.0, 0.25 + MAX_WRAPS], 0), ([0.5, 0.0], 0)]]);
     let triangles: Vec<[u32; 3]> = past.indices.as_chunks::<3>().0.to_vec();
-    let past = agreement(&past, &triangles, Some(&small));
+    let past = agreement(&past, &triangles, Some(&small), None);
     assert!(!past.held, "past it on v alone");
     assert_eq!(past.tiling, Some([0.5, 0.25 + MAX_WRAPS]));
     let slot = TilingSlot { source: "a/body.glb".to_owned(), slot: "skin".to_owned(), span: [0.5, 2.25] };
@@ -188,18 +195,19 @@ fn a_fold_is_held_to_the_regions_the_shader_picks_with_an_id_past_the_last_taken
         [([0.6, 0.1], 5), ([0.95, 0.1], 5), ([0.6, 0.9], 5)],
     ]);
     let triangles: Vec<[u32; 3]> = painted.indices.as_chunks::<3>().0.to_vec();
-    assert_eq!(agreement(&painted, &triangles, Some(&regions)).disagreeing, 3, "K1's, as painted");
-    assert_eq!(unfolding(&painted, &triangles, &regions, 7), 3, "eight regions: every ID is its own");
+    let both = agreement(&painted, &triangles, Some(&regions), Some(7));
+    assert_eq!(both.disagreeing, 3, "K1's, as painted");
+    assert_eq!(both.unfolding, Some(3), "eight regions: every ID is its own");
     // Four regions: 5 is 3, the right half's; two: 3 and 5 are both 1, so 0 still differs from them.
-    assert_eq!(unfolding(&painted, &triangles, &regions, 3), 2);
-    assert_eq!(unfolding(&painted, &triangles, &regions, 1), 2);
+    assert_eq!(agreement(&painted, &triangles, Some(&regions), Some(3)).unfolding, Some(2));
+    assert_eq!(agreement(&painted, &triangles, Some(&regions), Some(1)).unfolding, Some(2));
     // One region: every ID, the vertices' and the map's, is region 0, so a fold draws what the map does.
-    assert_eq!(unfolding(&painted, &triangles, &regions, 0), 0);
+    assert_eq!(agreement(&painted, &triangles, Some(&regions), Some(0)).unfolding, Some(0));
     // ID 2 over the left half's 0, with two regions: 1 against 0.
     let past = mesh(&[[([0.05, 0.1], 2), ([0.4, 0.1], 2), ([0.05, 0.9], 2)]]);
     let triangles: Vec<[u32; 3]> = past.indices.as_chunks::<3>().0.to_vec();
-    assert_eq!(unfolding(&past, &triangles, &regions, 1), 1);
-    assert_eq!(unfolding(&past, &triangles, &regions, 0), 0);
+    assert_eq!(agreement(&past, &triangles, Some(&regions), Some(1)).unfolding, Some(1));
+    assert_eq!(agreement(&past, &triangles, Some(&regions), Some(0)).unfolding, Some(0));
 }
 
 /// A member of a merge group that folds draws with the group's material, the standing member's document, whose

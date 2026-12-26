@@ -552,6 +552,25 @@ fn lod_chain(
     chain
 }
 
+/// Exact component keys for proxy welding. A negative zero is the same point or direction.
+pub(crate) fn weld_key(vector: [f32; 3]) -> [u32; 3] {
+    vector.map(|value| if value == 0.0 { 0 } else { value.to_bits() })
+}
+
+/// Every copy of a position shares its first vertex's lock, whichever copy was pinned.
+fn far_locks(mesh: &ImportedMesh, pinned: &[bool]) -> (Vec<u32>, Vec<bool>) {
+    let mut first: HashMap<[u32; 3], u32> = HashMap::new();
+    let welded: Vec<u32> = (0..)
+        .zip(&mesh.vertices)
+        .map(|(index, vertex)| *first.entry(weld_key(vertex.position)).or_insert(index))
+        .collect();
+    let mut locks = vec![false; mesh.vertices.len()];
+    for (index, _) in pinned.iter().enumerate().filter(|(_, pinned)| **pinned) {
+        locks[welded[index] as usize] = true;
+    }
+    (welded, locks)
+}
+
 /// [`lod_chain`] for a far proxy ([`optimize_far`]): each submesh simplifies alone by its shape alone, with
 /// meshoptimizer's sloppy simplifier, which clusters the submesh's vertices on a grid by position, welded
 /// first (a box's faces, split by their hard normals, joined), with only `pinned` locked; then each corner of a
@@ -568,16 +587,7 @@ fn far_chain(
     adapter: &VertexDataAdapter<'_>,
 ) -> Vec<Level> {
     let scale = meshopt::simplify_scale(adapter);
-    // Each position's first vertex stands for every vertex there.
-    let mut first: HashMap<[u32; 3], u32> = HashMap::new();
-    let welded: Vec<u32> = (0..)
-        .zip(&mesh.vertices)
-        .map(|(index, vertex)| *first.entry(vertex.position.map(f32::to_bits)).or_insert(index))
-        .collect();
-    let mut locks = vec![false; mesh.vertices.len()];
-    for (index, _) in pinned.iter().enumerate().filter(|(_, pinned)| **pinned) {
-        locks[welded[index] as usize] = true;
-    }
+    let (welded, locks) = far_locks(mesh, pinned);
     let lod0 = Level {
         parts: (mesh.lods[0].submeshes.iter().enumerate())
             .map(|(source, submesh)| {

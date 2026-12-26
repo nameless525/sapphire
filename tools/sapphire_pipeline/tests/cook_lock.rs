@@ -100,6 +100,17 @@ fn waits(scratch: &Scratch, lock: &str, arguments: &[&str]) {
 }
 
 #[test]
+fn dotted_sibling_folders_have_separate_locks() {
+    let scratch = Scratch::new("dotted");
+    let first = ["--out", "out", "--packs", "packs.v1"];
+    waits(&scratch, "packs.v1.lock", &first);
+    let held = scratch.hold("packs.v1.lock");
+    let said = cooked(scratch.cook(&["--out", "out", "--packs", "packs.v2"]));
+    assert!(!said.contains("waiting"), "{said}");
+    drop(held);
+}
+
+#[test]
 fn a_cook_waits_for_another_into_either_of_its_folders() {
     let scratch = Scratch::new("waits");
     let (output, both) = (format!("out/{OUTPUT_LOCK}"), ["--out", "out", "--packs", "packs"]);

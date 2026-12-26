@@ -9,7 +9,7 @@
 //! - the [`Recipe`]: the importer's and cooker's names and versions, and the cooked format's
 //!   own version;
 //! - the import settings from the sidecar;
-//! - the target cook;
+//! - the target cook and, for block encoders, the host architecture;
 //! - every [`Dependency`]: other files the importer reads (a glTF's external buffers), and
 //!   other assets whose cooked output the cooker reads, each by its own key.
 //!
@@ -28,8 +28,7 @@
 //! New kinds of asset plug in without changing the key: textures, materials and skinned
 //! meshes each brought an [`ImportSettings`] variant and a [`Recipe`], and a material, which
 //! reads its textures' cooked output, lists each as a [`Dependency::Asset`] (M1 A3). The key's inputs are
-//! encoded with postcard, so it is the same on every machine and build, as a shared cache
-//! will need.
+//! encoded with postcard, with named fields for sidecar data (see `sidecar_key`).
 //!
 //! # The store
 //!
@@ -83,7 +82,7 @@ pub use stat::{FORMAT as STAT_FORMAT, Hashed, Hashing, RACY_SECONDS, Role, STAT_
 
 /// Separates cache keys from every other use of blake3. Changing the key's encoding changes
 /// keys anyway, so this only changes if keys ever need to be told apart from an older scheme.
-const KEY_CONTEXT: &str = "sapphire_pipeline 2026-10-24 content cache key";
+const KEY_CONTEXT: &str = "sapphire_pipeline 2026-10-24 content cache key v2";
 /// Separates the packer's keys from cook keys and from each other.
 const PACKED_CONTEXT: &str = "sapphire_pipeline 2026-10-25 packed asset key";
 const PACK_CONTEXT: &str = "sapphire_pipeline 2026-10-25 pack key";
@@ -92,9 +91,16 @@ const PIPELINE_KEYS_CONTEXT: &str = "sapphire_pipeline 2026-11-03 pack pipeline 
 const PARSED_CONTEXT: &str = "sapphire_pipeline 2026-11-03 parsed document key";
 const TILE_CONTEXT: &str = "sapphire_pipeline 2026-11-03 navigation tile key";
 const AUDIT_CONTEXT: &str = "sapphire_pipeline 2026-11-17 cook audit key";
-const INDEX_CONTEXT: &str = "sapphire_pipeline 2026-11-17 asset index key";
+const INDEX_CONTEXT: &str = "sapphire_pipeline 2026-11-17 asset index key v2";
 const CHECK_CONTEXT: &str = "sapphire_pipeline 2026-11-28 content check key";
 const TABLE_CONTEXT: &str = "sapphire_pipeline 2026-12-20 table key";
+
+/// Sidecars and their importers omit default fields. Postcard has no field names, so omitting
+/// one of two adjacent fields of the same type would give both settings the same key. Use compact
+/// RON for these values: it names the fields and the sidecar maps have stable order.
+pub(crate) fn sidecar_key(value: &impl Serialize) -> String {
+    sapphire_serialize::ron::ser::to_string(value).expect("sidecar settings always encode")
+}
 
 /// A pipeline stage as cache keys know it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -133,6 +139,10 @@ pub struct CacheKey([u8; blake3::OUT_LEN]);
 
 impl CacheKey {
     pub fn new(inputs: &KeyInputs<'_>) -> Self {
+        Self::for_host(inputs, std::env::consts::ARCH)
+    }
+
+    fn for_host(inputs: &KeyInputs<'_>, architecture: &str) -> Self {
         /// The key's inputs as postcard encodes them: every field is length-prefixed or
         /// fixed-size, so no two sets of inputs encode the same.
         #[derive(Serialize)]
@@ -141,7 +151,7 @@ impl CacheKey {
             importer: (&'a str, u32),
             cooker: (&'a str, u32),
             format: u32,
-            settings: &'a ImportSettings,
+            settings: String,
             cook: &'a str,
             dependencies: Vec<EncodedDependency<'a>>,
         }
@@ -168,11 +178,18 @@ impl CacheKey {
             importer: (recipe.importer.name, recipe.importer.version),
             cooker: (recipe.cooker.name, recipe.cooker.version),
             format: recipe.format,
-            settings,
+            settings: sidecar_key(settings),
             cook: cook.name(),
             dependencies,
         };
-        Self::derive(KEY_CONTEXT, &encoded)
+        // The pinned texture kernels differ by host architecture. All tails, levels and
+        // generated maps use this cooker, and sheets call its encoder directly. Readers of
+        // those bytes (including terrain layers) include these keys as dependencies.
+        if matches!(recipe.cooker, crate::texture::COOKER | crate::effect_sheet::COOKER) {
+            Self::derive(KEY_CONTEXT, &(encoded, architecture))
+        } else {
+            Self::derive(KEY_CONTEXT, &encoded)
+        }
     }
 
     /// The key a cooked asset's encoding for packs is cached under (M1 A4, see [`crate::pack`]):
@@ -558,6 +575,15 @@ impl Cache {
             let path = path.to_owned();
             move |source| CacheError { path, source }
         };
+        // Count a removal just once across cooks. On some filesystems two concurrent
+        // unlinks of the same path can both report success. Lock before collecting sizes.
+        let path = self.root.join("prune.lock");
+        let lock = match fs::File::options().create(true).truncate(false).write(true).open(&path) {
+            Ok(lock) => lock,
+            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Pruned::default()),
+            Err(source) => return Err(CacheError { path, source }),
+        };
+        lock.lock().map_err(error(&path))?;
         let used = self.store.used.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let mut pruned = Pruned::default();
         pruned.kept += fs::metadata(self.root.join(STAT_FILE)).map_or(0, |metadata| metadata.len());
@@ -584,7 +610,7 @@ impl Cache {
                 };
                 let metadata = match entry.metadata() {
                     Ok(metadata) => metadata,
-                    // Removed meanwhile, by another cook's pruning.
+                    // Removed meanwhile, for example by a clean.
                     Err(source) if source.kind() == io::ErrorKind::NotFound => continue,
                     Err(source) => return Err(error(&entry.path())(source)),
                 };
@@ -603,13 +629,14 @@ impl Cache {
                 break;
             }
             match fs::remove_file(&path) {
-                Ok(()) => {}
+                Ok(()) => {
+                    pruned.entries += 1;
+                    pruned.bytes += len;
+                }
                 Err(source) if source.kind() == io::ErrorKind::NotFound => {}
                 Err(source) => return Err(error(&path)(source)),
             }
             pruned.kept -= len;
-            pruned.entries += 1;
-            pruned.bytes += len;
         }
         Ok(pruned)
     }
@@ -757,6 +784,8 @@ mod tests {
         let level = |triangle_ratio, max_error| LodLevel { triangle_ratio, max_error };
         let mesh_variants = [
             mesh_settings(|m| m.lods = LodSettings::none()),
+            mesh_settings(|m| m.lods = LodSettings::none().lock_border(true)),
+            mesh_settings(|m| m.lods = LodSettings::authored(0)),
             mesh_settings(|m| m.lods = LodSettings::new(vec![level(0.5, 0.002)], 1).unwrap()),
             mesh_settings(|m| m.lods = LodSettings::new(vec![level(0.4, 0.002)], 0).unwrap()),
             mesh_settings(|m| m.lods = LodSettings::new(vec![level(0.5, 0.003)], 0).unwrap()),
@@ -820,6 +849,36 @@ mod tests {
     }
 
     #[test]
+    fn only_the_encoder_and_its_consumers_need_host_specific_keys() {
+        let settings = settings(1e-4);
+        let host_key = |architecture, cooker, dependencies: &[Dependency]| {
+            CacheKey::for_host(
+                &KeyInputs {
+                    source: blake3::hash(b"same source"),
+                    recipe: &Recipe { cooker, ..RECIPE },
+                    settings: &settings,
+                    cook: Cook::Desktop,
+                    dependencies,
+                },
+                architecture,
+            )
+        };
+        assert_eq!(host_key("x86_64", RECIPE.cooker, &[]), host_key("aarch64", RECIPE.cooker, &[]));
+        for cooker in [crate::texture::COOKER, crate::effect_sheet::COOKER] {
+            let [x86, arm] = ["x86_64", "aarch64"].map(|arch| host_key(arch, cooker, &[]));
+            assert_ne!(x86, arm);
+            let consumer = |key| {
+                host_key(
+                    "aarch64",
+                    RECIPE.cooker,
+                    &[Dependency::Asset { id: AssetId::from_bytes([1; 16]), key }],
+                )
+            };
+            assert_ne!(consumer(x86), consumer(arm));
+        }
+    }
+
+    #[test]
     fn keys_are_the_same_on_every_machine() {
         let default_settings = settings(1e-4);
         let key = CacheKey::new(&KeyInputs {
@@ -830,7 +889,7 @@ mod tests {
             dependencies: &[file("mesh.bin", b"buffer")],
         });
         // Recorded once. A change here means every cache, local or shared, misses.
-        assert_eq!(key.to_string(), "7d8afd3e19f7c21d075598cdf6f14f268df6352f9ac4ae6a861fb33d9b80c3fe");
+        assert_eq!(key.to_string(), "3866952893580df897ddb940feaf7755e79ab80fa8903340cf666d3b9ad46dbd");
     }
 
     #[test]
@@ -894,6 +953,30 @@ mod tests {
     fn last_used(cache: &Cache, key: &CacheKey, seconds: u64) {
         let file = fs::File::options().write(true).open(cache.entry_path(key)).unwrap();
         file.set_modified(UNIX_EPOCH + Duration::from_secs(1_767_225_600 + seconds)).unwrap();
+    }
+
+    #[test]
+    fn simultaneous_prunes_only_count_entries_they_remove() {
+        let dir = TempDir::new("concurrent_prune");
+        {
+            let earlier = Cache::new(dir.path());
+            for n in 0..32 {
+                earlier.put(&key_of(n), &[n]).unwrap();
+            }
+        }
+        let cache = Cache::new(dir.path());
+        let start = std::sync::Barrier::new(2);
+        let prune = || {
+            start.wait();
+            cache.prune(0).unwrap()
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let other = scope.spawn(prune);
+            (prune(), other.join().unwrap())
+        });
+        assert_eq!(a.entries + b.entries, 32);
+        assert_eq!(a.bytes + b.bytes, 32 * (ENTRY_HEADER_LEN as u64 + 1));
+        assert_eq!(a.kept + b.kept, 0);
     }
 
     #[test]

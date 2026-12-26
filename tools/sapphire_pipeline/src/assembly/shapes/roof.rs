@@ -64,6 +64,8 @@ struct Slope {
     half: f32,
     /// Whether the eave's corners are hips (they draw in as the slope climbs) or verges.
     hips: bool,
+    /// Fraction up the slope where the gable foot or skirt takes a ridge.
+    top_ridge: Option<f32>,
     /// The tiled surface: convex regions of (along, up) = (c, s).
     parts: Vec<Region>,
     /// Past this far along the eave either way, above the walls' line, its underside shows.
@@ -177,6 +179,9 @@ impl RoofGeometry for Roof {
         check(self.ridge.height >= 0.0 && self.ridge.width >= 0.0 && self.ridge.ends >= 0.0, || {
             "a ridge's sizes can't be negative".to_owned()
         })?;
+        check(self.ridge.height == 0.0 || self.ridge.width > 0.0, || {
+            "a raised ridge needs a positive width".to_owned()
+        })?;
         let plan = Plan::new(self, Vec3::ZERO, Detail::Full);
         match self.kind {
             RoofKind::Hip | RoofKind::HipGable(_) => {
@@ -197,6 +202,9 @@ impl RoofGeometry for Roof {
                         )
                     },
                 )?;
+                check(self.ridge.height == 0.0 || self.ridge.width <= run, || {
+                    "a skirt's top ridge must fit within its run".to_owned()
+                })?;
             }
         }
         check(plan.wall < 0.9, || {
@@ -208,6 +216,9 @@ impl RoofGeometry for Roof {
                     "a hip-and-gable's gable must start above the walls' line ({:.2}) and under 0.9: {at}",
                     plan.wall
                 )
+            })?;
+            check(self.ridge.height == 0.0 || plan.half.y - at * plan.run > 0.5 * self.ridge.width, || {
+                "a gable-foot ridge must fit between the hips".to_owned()
             })?;
             check(plan.half.x - at * plan.run > self.ridge.width, || {
                 "a hip-and-gable's gable must stand clear of the middle".to_owned()
@@ -333,6 +344,10 @@ impl<'a> Plan<'a> {
                             eave,
                             half,
                             hips: true,
+                            top_ridge: match self.roof.kind {
+                                RoofKind::Skirt(_) => Some(1.0 - 0.5 * self.roof.ridge.width / self.run),
+                                _ => None,
+                            },
                             parts: vec![hipped(half, 1.0)],
                             open_beyond: wall,
                             edges: vec![Edge::Along { s: 0.0, c: [-half, half] }],
@@ -347,6 +362,7 @@ impl<'a> Plan<'a> {
                         eave: hz,
                         half: hx,
                         hips: false,
+                        top_ridge: None,
                         parts: vec![Region::new([-hx, hx], [0.0, 1.0], Vec::new())],
                         open_beyond: 0.5 * width,
                         edges: vec![
@@ -366,6 +382,7 @@ impl<'a> Plan<'a> {
                         eave: hz,
                         half: hx,
                         hips: true,
+                        top_ridge: None,
                         parts: vec![hipped(hx, at), Region::new([-verge, verge], [at, 1.0], Vec::new())],
                         open_beyond: gable.min(0.5 * width),
                         edges: vec![
@@ -381,6 +398,7 @@ impl<'a> Plan<'a> {
                         eave: hx,
                         half: hz,
                         hips: true,
+                        top_ridge: Some(at),
                         parts: vec![hipped(hz, at)],
                         open_beyond: 0.5 * depth,
                         edges: vec![Edge::Along { s: 0.0, c: [-hz, hz] }],
@@ -759,12 +777,7 @@ impl<'a> Plan<'a> {
                 }
             }
             // A ridge along a hip-and-gable's gable foot, or a skirt's top edge against its storey.
-            let along = match self.roof.kind {
-                RoofKind::HipGable(at) if slope.half < self.half.x => Some(at),
-                RoofKind::Skirt(_) => Some(1.0 - 0.5 * ridge.width / self.run),
-                _ => None,
-            };
-            if let Some(s) = along {
+            if let Some(s) = slope.top_ridge {
                 // Stopping short of the corners, where the hips' ridges meet it, so its ends never
                 // share a plane with a hip-and-gable's fascia across the gable's foot.
                 let reach = self.corner(slope, s) - 0.5 * ridge.width;
@@ -861,4 +874,35 @@ fn finial(mesh: &mut Mesh, apex: Vec3, ridge: Ridge) {
     .map(|&(x, y)| (x * r, y * h))
     .collect();
     mesh.lathe(Part::Ridge, apex, &profile, 10, [false, false], false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gable_foot_ridges_belong_to_the_two_end_slopes_even_on_a_square() {
+        for width in [6.0, 6.1] {
+            for (kind, count) in [(RoofKind::HipGable(0.5), 2), (RoofKind::Hip, 0)] {
+                let roof = Roof { size: [width, 6.0], kind, ..Roof::default() };
+                roof.validate().unwrap();
+                let slopes = Plan::new(&roof, Vec3::ZERO, Detail::Full).slopes();
+                assert_eq!(
+                    slopes.iter().filter_map(|slope| slope.top_ridge).collect::<Vec<_>>(),
+                    vec![0.5; count]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_skirt_ridge_must_fit_on_its_slope() {
+        let mut roof = Roof { kind: RoofKind::Skirt(1.0), overhang: 0.6, ..Roof::default() };
+        roof.ridge.width = 3.0;
+        assert!(roof.validate().unwrap_err().contains("top ridge"));
+        roof.ridge.width = 0.2;
+        roof.validate().unwrap();
+        let slopes = Plan::new(&roof, Vec3::ZERO, Detail::Full).slopes();
+        assert!(slopes.iter().all(|slope| slope.top_ridge == Some(0.9)));
+    }
 }

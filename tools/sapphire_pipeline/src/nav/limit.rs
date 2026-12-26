@@ -23,6 +23,8 @@ const STACK: usize = 8 << 20;
 /// Why work didn't finish.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Stopped {
+    /// The first worker failed to start, so no one could service the queue.
+    Start { message: String },
     /// Nothing finished for the limit. `index` is the lowest job unfinished: jobs start in order, so
     /// it had started.
     Stalled { index: usize },
@@ -39,6 +41,20 @@ fn panic_text(payload: &(dyn Any + Send)) -> String {
     } else {
         "a panic with no message".to_owned()
     }
+}
+
+/// All workers share one queue. Even one can finish it, so a later launch failure
+/// just leaves the workers already running to do the rest.
+fn start_workers(count: usize, mut launch: impl FnMut() -> std::io::Result<()>) -> Result<(), Stopped> {
+    for index in 0..count {
+        if let Err(error) = launch() {
+            if index == 0 {
+                return Err(Stopped::Start { message: error.to_string() });
+            }
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// `work` over each of `jobs` on up to `workers` threads, the results in `jobs`' order, whichever
@@ -58,7 +74,7 @@ where
     let work = Arc::new(work);
     let next = Arc::new(AtomicUsize::new(0));
     let (sender, receiver) = mpsc::channel();
-    for _ in 0..workers.min(count) {
+    start_workers(workers.max(1).min(count), || {
         let (jobs, work, next, sender) =
             (Arc::clone(&jobs), Arc::clone(&work), Arc::clone(&next), sender.clone());
         let body = move || {
@@ -75,8 +91,8 @@ where
             }
         };
         let worker = thread::Builder::new().name("nav bake".to_owned()).stack_size(STACK);
-        worker.spawn(body).expect("the system starts a bake worker");
-    }
+        worker.spawn(body).map(drop)
+    })?;
     drop(sender);
 
     let mut results: Vec<Option<Result<T, String>>> = std::iter::repeat_with(|| None).take(count).collect();
@@ -107,6 +123,19 @@ mod tests {
     use super::*;
 
     const LONG: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn the_first_worker_is_required_but_the_rest_are_optional() {
+        let fail = || Err(std::io::Error::other("out of threads"));
+        assert_eq!(start_workers(4, fail), Err(Stopped::Start { message: "out of threads".into() }));
+        let mut attempts = 0;
+        start_workers(4, || {
+            attempts += 1;
+            if attempts == 1 { Ok(()) } else { fail() }
+        })
+        .unwrap();
+        assert_eq!(attempts, 2);
+    }
 
     #[test]
     fn results_come_back_in_their_jobs_order() {

@@ -208,6 +208,7 @@ pub mod sources;
 pub mod terrain;
 #[cfg(test)]
 mod test_util;
+mod text_tokens;
 pub mod texture;
 pub mod timeline;
 pub mod timing;

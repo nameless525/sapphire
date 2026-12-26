@@ -357,6 +357,11 @@ fn a_level_that_isnt_lod0s_is_refused_naming_what_differs() {
     );
     assert!(text.contains("level 1's morph targets") && text.contains("same shape keys"), "{text}");
 
+    let mut signed = levels[0].clone();
+    signed.morph_targets[0].default_weight = -0.0;
+    signed.skin.as_mut().unwrap().binds[1].inverse_bind_matrix[3][0] = -0.0;
+    assert_eq!(check(&lod0, &signed, 1), Ok(()));
+
     let mut resting = levels[0].clone();
     resting.morph_targets[0].default_weight = 0.5;
     assert!(matches!(message(resting).0, LevelError::MorphRest { level: 1, .. }));
@@ -547,6 +552,16 @@ fn authored_levels_need_a_lod0() {
     assert_eq!(error, LevelError::NoLod0 { found: vec![1, 2] });
     assert!(error.to_string().contains("name it `_LOD0`"), "{error}");
     assert_eq!(level_count(&[0, 1, 2]), Ok(2));
+}
+
+#[test]
+fn collapsed_faces_still_cover_their_segment_or_point() {
+    let segment = [Vec3::ZERO, Vec3::X];
+    let split = [Vec3::ZERO, Vec3::X * 0.5, Vec3::X];
+    for face in [[0, 0, 1], [1, 0, 0], [0, 1, 0]] {
+        assert_eq!(deviation(&segment, &[face], &split, &[[0, 1, 2]]), 0.0);
+    }
+    assert_eq!(closest_point(Vec3::Y, Vec3::X, Vec3::X, Vec3::X), Vec3::X);
 }
 
 #[test]

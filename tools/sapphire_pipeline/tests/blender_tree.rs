@@ -26,8 +26,11 @@
 //! triangles and vertices are counted with the volume normals alone, before the levels' copies.
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::{env, fs, process};
+
+#[path = "../src/test_util/temp_dir.rs"]
+mod temp_dir;
 
 use sapphire_assets::mesh::{Mesh, Positions, Submesh, VertexFoliage};
 use sapphire_pipeline::bake::foliage::{FoliageSettings, MAX_CLUMPS, MAX_LEVELS};
@@ -145,13 +148,10 @@ fn the_exports_cooked_triangles_are_the_generators() {
     assert_eq!(full.foliage, mesh_settings(&meta).foliage);
     // LOD0 with the volume normals alone, before the levels' copies of the cards.
     let settings = MeshSettings { foliage: full.foliage.clone().map(volume_only), ..full.clone() };
-    let dir = env::temp_dir().join(format!("sapphire_blender_tree_{}", process::id()));
-    fs::create_dir_all(&dir).unwrap();
-    let source = dir.join(format!("{SPECIES}_{AGE}.glb"));
+    let dir = temp_dir::TempDir::new("blender_tree");
+    let source = dir.path().join(format!("{SPECIES}_{AGE}.glb"));
     fs::write(&source, bytes).unwrap();
-    let generator = cook::cook_mesh(&source, &settings, Cook::Desktop);
-    let _ = fs::remove_dir_all(&dir);
-    let generator = generator.unwrap();
+    let generator = cook::cook_mesh(&source, &settings, Cook::Desktop).unwrap();
     let addon = cook::cook_mesh(&export(), &settings, Cook::Desktop).unwrap();
 
     assert_eq!(addon.streams.bounds, generator.streams.bounds, "the positions arrive bit for bit");
@@ -165,12 +165,7 @@ fn the_exports_cooked_triangles_are_the_generators() {
     // levels triangle for triangle, and its proxy but one hull.
     let full_foliage = full.foliage.as_ref().unwrap();
     assert!(full_foliage.proxy && !full_foliage.levels.is_empty(), "the species asks for levels and a proxy");
-    fs::create_dir_all(&dir).unwrap();
-    let (bytes, _) = generated();
-    fs::write(&source, bytes).unwrap();
-    let generator = cook::cook_mesh(&source, &full, Cook::Desktop);
-    let _ = fs::remove_dir_all(&dir);
-    let generator = generator.unwrap();
+    let generator = cook::cook_mesh(&source, &full, Cook::Desktop).unwrap();
     let addon = cook::cook_mesh(&export(), &full, Cook::Desktop).unwrap();
     assert_eq!(addon.lods.len(), generator.lods.len(), "the same levels");
     assert_eq!(generator.lods.len(), full_foliage.levels.len() + 1, "LOD0 and the species' levels");

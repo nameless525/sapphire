@@ -400,6 +400,17 @@ fn emission_bounces_as_each_key_shows_it() {
 }
 
 #[test]
+fn probe_coefficients_must_fit_the_stored_half_floats() {
+    let mut scene = floor_and_wall();
+    let keys = [sunny_key(10.0)];
+    scene.materials[0].emission = Vec3::ONE;
+    let grid = bake(&scene, &keys, &settings()).unwrap();
+    ProbeGrid::read(&grid.to_cooked().unwrap()).unwrap();
+    scene.materials[0].emission = Vec3::splat(1_000_000.0);
+    assert!(matches!(bake(&scene, &keys, &settings()), Err(BakeError::Coefficient(_))));
+}
+
+#[test]
 fn bad_settings_are_refused() {
     let scene = floor_and_wall();
     let keys = [sunny_key(10.0)];

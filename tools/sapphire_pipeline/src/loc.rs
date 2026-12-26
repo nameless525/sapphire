@@ -112,6 +112,12 @@ impl Versioned for LocaleDocument {
 /// A locale that can't cook. Each names what it's about: the file, and in it the line or the key.
 #[derive(Debug, thiserror::Error)]
 pub enum LocCookError {
+    #[error("reading {}: {source}", path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("{} isn't UTF-8", path.display())]
     Encoding { path: PathBuf },
     #[error("the locale document can't be read")]
@@ -163,8 +169,7 @@ pub fn is_locale_source(path: &Path) -> bool {
 
 /// The tag of the locale document at `path`: its file name, up to the suffix.
 pub fn locale_of_document(path: &Path) -> &str {
-    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    &name[..name.len().saturating_sub(LOCALE_SUFFIX.len())]
+    crate::meta::source_stem(path, LOCALE_SUFFIX)
 }
 
 /// The cooked file a locale document at `relative` writes: `ja.locale.ron` → `ja.sloc`.
@@ -184,7 +189,9 @@ pub fn cook(
     let tag = locale_of_document(path);
     let mut sources = Vec::with_capacity(fluent.len());
     for file in fluent {
-        let bytes = files.bytes(&file.path).map_err(|_| encoding(&file.path))?;
+        let bytes = files
+            .bytes(&file.path)
+            .map_err(|source| LocCookError::Read { path: file.path.clone(), source })?;
         let text = String::from_utf8(bytes).map_err(|_| encoding(&file.path))?;
         sources.push((file.path.clone(), text));
     }

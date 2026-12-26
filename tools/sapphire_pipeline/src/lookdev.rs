@@ -385,7 +385,7 @@ pub fn whitewash_png() -> io::Result<Vec<u8>> {
         let wobble = 0.6 * (fbm(Vec2::new(p.x * 8.0, p.y * 4.0), (8, 4), 2, 0x3a05) - 0.5);
         let along = p.x * STREAKS as f32 + wobble;
         let column = along.floor().rem_euclid(STREAKS as f32) as u32;
-        let within = (along.fract() - 0.5).abs();
+        let within = (along.rem_euclid(1.0) - 0.5).abs();
         let present = random(column, 0x3a06) < 0.6;
         let length = 0.12 + 0.5 * random(column, 0x3a07);
         let strength = 0.2 + 0.35 * random(column, 0x3a08);
@@ -729,32 +729,7 @@ pub fn neck_shadow_png(vrm: &[u8]) -> io::Result<Vec<u8>> {
         Ok(triangles)
     };
 
-    // The jaw: the face's lowest point in each column, by distance from the head's middle.
-    let mut jaw = [f32::INFINITY; JAW_COLUMNS];
-    for &(p, _) in triangles(FACE_MATERIAL)?.iter().flatten() {
-        let column = ((p.x.abs() / JAW_COLUMN) as usize).min(JAW_COLUMNS - 1);
-        jaw[column] = jaw[column].min(p.y);
-    }
-    for column in 1..JAW_COLUMNS {
-        if jaw[column].is_infinite() {
-            jaw[column] = jaw[column - 1];
-        }
-    }
-    let jaw_at = |x: f32| {
-        let at = (x.abs() / JAW_COLUMN - 0.5).clamp(0.0, (JAW_COLUMNS - 1) as f32);
-        let below = at as usize;
-        let above = (below + 1).min(JAW_COLUMNS - 1);
-        jaw[below] + (jaw[above] - jaw[below]) * at.fract()
-    };
-    let bias = |p: Vec3| {
-        if p.x.abs() > NECK_HALF_WIDTH {
-            return 0.5;
-        }
-        let jaw = jaw_at(p.x);
-        let (bottom, top) = (jaw - NECK_SHADOW_DROP, jaw + NECK_SHADOW_RISE);
-        let below_top = 1.0 - smoothstep(top - NECK_SHADOW_EDGE, top + NECK_SHADOW_EDGE, p.y);
-        0.5 * (1.0 - smoothstep(bottom - NECK_SHADOW_EDGE, bottom + NECK_SHADOW_EDGE, p.y) * below_top)
-    };
+    let jaw = jaw_profile(triangles(FACE_MATERIAL)?.iter().flatten().map(|&(point, _)| point))?;
 
     // The body's triangles rasterized in UV space, each texel center taking the bias of its
     // point on the body; where islands overlap (mirrored halves), the deeper shadow.
@@ -777,7 +752,7 @@ pub fn neck_shadow_png(vrm: &[u8]) -> io::Result<Vec<u8>> {
                 if wa < -1e-4 || wb < -1e-4 || wc < -1e-4 {
                     continue;
                 }
-                let value = bias(pa * wa + pb * wb + pc * wc);
+                let value = neck_bias(&jaw, pa * wa + pb * wb + pc * wc);
                 let texel = &mut texels[y * size + x];
                 *texel = Some(texel.map_or(value, |old: f32| old.min(value)));
             }
@@ -804,6 +779,44 @@ pub fn neck_shadow_png(vrm: &[u8]) -> io::Result<Vec<u8>> {
         image::Luma([unorm8(texels[y as usize * size + x as usize].unwrap_or(0.5))])
     });
     png(image)
+}
+
+/// The face's lowest point in each column, by distance from the head's middle.
+fn jaw_profile(points: impl Iterator<Item = Vec3>) -> io::Result<[f32; JAW_COLUMNS]> {
+    let mut jaw = [f32::INFINITY; JAW_COLUMNS];
+    for p in points.filter(|p| p.is_finite()) {
+        let column = ((p.x.abs() / JAW_COLUMN) as usize).min(JAW_COLUMNS - 1);
+        jaw[column] = jaw[column].min(p.y);
+    }
+    let first = jaw
+        .iter()
+        .copied()
+        .find(|height| height.is_finite())
+        .ok_or_else(|| io::Error::other("the face has no finite jaw profile"))?;
+    jaw[0] = first;
+    for column in 1..JAW_COLUMNS {
+        if jaw[column].is_infinite() {
+            jaw[column] = jaw[column - 1];
+        }
+    }
+    Ok(jaw)
+}
+
+fn neck_bias(jaw: &[f32; JAW_COLUMNS], p: Vec3) -> f32 {
+    let jaw_at = |x: f32| {
+        let at = (x.abs() / JAW_COLUMN - 0.5).clamp(0.0, (JAW_COLUMNS - 1) as f32);
+        let below = at as usize;
+        let above = (below + 1).min(JAW_COLUMNS - 1);
+        jaw[below] + (jaw[above] - jaw[below]) * at.fract()
+    };
+
+    if p.x.abs() > NECK_HALF_WIDTH {
+        return 0.5;
+    }
+    let jaw = jaw_at(p.x);
+    let (bottom, top) = (jaw - NECK_SHADOW_DROP, jaw + NECK_SHADOW_RISE);
+    let below_top = 1.0 - smoothstep(top - NECK_SHADOW_EDGE, top + NECK_SHADOW_EDGE, p.y);
+    0.5 * (1.0 - smoothstep(bottom - NECK_SHADOW_EDGE, bottom + NECK_SHADOW_EDGE, p.y) * below_top)
 }
 
 /// The model's face and body materials, by name.
@@ -1139,6 +1152,15 @@ mod tests {
     }
 
     #[test]
+    fn a_gap_at_the_middle_of_the_jaw_still_shades_the_neck() {
+        let points = [-0.008, 0.008].map(|x| Vec3::new(x, 1.0, 0.0));
+        let jaw = jaw_profile(points.into_iter()).unwrap();
+        assert_eq!(neck_bias(&jaw, Vec3::Y), 0.0);
+        assert_eq!(neck_bias(&jaw, Vec3::Y * 0.9), 0.5);
+        assert!(jaw_profile([Vec3::NAN].into_iter()).is_err());
+    }
+
+    #[test]
     fn maps_regenerate_byte_for_byte() {
         assert_eq!(made(files()).unwrap(), made(files()).unwrap());
         assert_eq!(made(content_files()).unwrap(), made(content_files()).unwrap());
@@ -1153,7 +1175,9 @@ mod tests {
     /// -p sapphire_pipeline --profile tools -- gen-lookdev --out content/lookdev --force`.
     #[test]
     fn the_committed_content_is_generated() {
-        for (name, generated) in made(content_files()).unwrap() {
+        let mut outputs = files();
+        outputs.extend(content_files());
+        for (name, generated) in made(outputs).unwrap() {
             let committed = std::fs::read(lookdev_dir().join(&name)).unwrap();
             if committed == generated {
                 continue;

@@ -104,8 +104,7 @@ pub fn is_source(path: &Path) -> bool {
 
 /// The cooked file a dialogue source at `relative` writes: `guide.dialogue.ron` → `guide.sdialogue`.
 pub fn output_path(relative: &Path, extension: &str) -> PathBuf {
-    let name = relative.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    let stem = &name[..name.len().saturating_sub(SOURCE_SUFFIX.len())];
+    let stem = crate::meta::source_stem(relative, SOURCE_SUFFIX);
     relative.with_file_name(format!("{stem}.{extension}"))
 }
 

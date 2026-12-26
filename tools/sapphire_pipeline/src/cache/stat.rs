@@ -43,7 +43,7 @@ use std::fs;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 use sapphire_time::Stopwatch;
@@ -139,6 +139,13 @@ impl Counters {
     }
 }
 
+/// The entries and their dirty flag move together, including while a save publishes them.
+#[derive(Default)]
+struct Seen {
+    entries: HashMap<PathBuf, Entry>,
+    changed: bool,
+}
+
 /// Files' hashes by their stat, as the content cache's [module docs](crate::cache) say. Shared by a cook's threads.
 #[derive(Default)]
 pub struct StatCache {
@@ -147,11 +154,9 @@ pub struct StatCache {
     /// What the file held, less its racy entries.
     known: HashMap<PathBuf, Entry>,
     /// What this cook learned or confirmed.
-    seen: Mutex<HashMap<PathBuf, Entry>>,
+    seen: Mutex<Seen>,
     /// When the cook began, in seconds since 1970: no file modified within [`RACY_SECONDS`] of it is recorded.
     began: u64,
-    /// Whether the file should be written: something learned, or an entry dropped.
-    changed: AtomicBool,
     sources: Counters,
     outputs: Counters,
 }
@@ -168,7 +173,13 @@ impl StatCache {
     pub fn open(dir: &Path, began: u64) -> Self {
         let file = dir.join(STAT_FILE);
         let (known, dropped) = read_file(&file).unwrap_or_default();
-        Self { file: Some(file), known, changed: AtomicBool::new(dropped), began, ..Self::default() }
+        Self {
+            file: Some(file),
+            known,
+            seen: Mutex::new(Seen { changed: dropped, ..Seen::default() }),
+            began,
+            ..Self::default()
+        }
     }
 
     /// One kept nowhere: every file is hashed, and counted.
@@ -273,12 +284,13 @@ impl StatCache {
     /// two cooks at once each leave a whole file, whichever is last.
     pub fn save(&self) -> io::Result<()> {
         let Some(file) = &self.file else { return Ok(()) };
-        if !self.changed.swap(false, Ordering::Relaxed) {
+        let mut state = self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !state.changed {
             return Ok(());
         }
-        let seen = self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seen = &state.entries;
         let mut entries: Vec<(String, Entry)> = Vec::with_capacity(seen.len().max(self.known.len()));
-        for (path, entry) in seen.iter() {
+        for (path, entry) in seen {
             if let Some(path) = path.to_str() {
                 entries.push((path.to_owned(), *entry));
             }
@@ -291,7 +303,6 @@ impl StatCache {
                 entries.push((path.to_owned(), *entry));
             }
         }
-        drop(seen);
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         let mut bytes = Vec::with_capacity(8 + entries.len() * 80);
         bytes.extend_from_slice(&MAGIC);
@@ -300,19 +311,19 @@ impl StatCache {
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         bytes.extend_from_slice(&payload);
         fs::create_dir_all(file.parent().expect("in the cache's directory"))?;
-        crate::meta::replace_file(file, &bytes)
+        crate::meta::replace_file(file, &bytes)?;
+        state.changed = false;
+        Ok(())
     }
 
     /// The recorded hash of the file at `path` with `stat`, if one stands.
     fn lookup(&self, path: &Path, stat: Option<Stat>) -> Option<blake3::Hash> {
         let stat = stat?;
-        let seen = self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(path).copied();
-        let entry = seen.or_else(|| self.known.get(path).copied()).filter(|entry| entry.stat == stat)?;
-        if seen.is_none() {
-            self.seen
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(path.to_owned(), entry);
+        let mut seen = self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = seen.entries.get(path).copied();
+        let entry = previous.or_else(|| self.known.get(path).copied()).filter(|entry| entry.stat == stat)?;
+        if previous.is_none() {
+            seen.entries.insert(path.to_owned(), entry);
         }
         Some(blake3::Hash::from_bytes(entry.hash))
     }
@@ -336,10 +347,11 @@ impl StatCache {
             return;
         }
         let entry = Entry { stat: after, hash: *hash.as_bytes() };
-        if self.known.get(&path) != Some(&entry) {
-            self.changed.store(true, Ordering::Relaxed);
+        let mut seen = self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if seen.entries.get(&path).or_else(|| self.known.get(&path)) != Some(&entry) {
+            seen.changed = true;
         }
-        self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path, entry);
+        seen.entries.insert(path, entry);
     }
 
     fn hashed(&self, role: Role, bytes: u64, watch: &Stopwatch) {
@@ -411,6 +423,24 @@ mod tests {
 
     fn modified(path: &Path) -> SystemTime {
         fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    #[test]
+    fn a_failed_stat_save_can_be_retried_without_relearning_anything() {
+        let dir = TempDir::new("stat_retry");
+        let cache = dir.path().join("cache");
+        let path = dir.path().join("source");
+        fs::write(&path, b"source").unwrap();
+        set_time(&path, 1_000_000, 10);
+        let first = StatCache::open(&cache, LONG_AFTER);
+        let hash = first.hash(&path, Role::Source).unwrap().unwrap();
+        fs::write(&cache, b"busy").unwrap();
+        assert!(first.save().is_err());
+        fs::remove_file(&cache).unwrap();
+        first.save().unwrap();
+        let next = StatCache::open(&cache, LONG_AFTER);
+        assert_eq!(next.hash(&path, Role::Source).unwrap(), Some(hash));
+        assert_eq!(next.hashing().sources.files, 0);
     }
 
     #[test]

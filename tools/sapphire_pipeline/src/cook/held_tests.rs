@@ -522,6 +522,42 @@ fn bumped(stage: Stage) -> Stage {
     Stage { version: stage.version + 1, ..stage }
 }
 
+#[test]
+fn a_sheet_key_includes_its_shared_decoder_and_encoder() {
+    let stages = [image::IMPORTER, texture::COOKER];
+    let settings = ImportSettings::EffectSheet(effect_sheet::EffectSheetSettings::default());
+    let held = part_dependencies(Path::new("puff.sheet.ron"), &Part::Own, None, &settings);
+    assert!(held.contains(&sheet_stages(stages)));
+    for index in 0..stages.len() {
+        let mut moved = stages;
+        moved[index] = bumped(moved[index]);
+        assert!(!held.contains(&sheet_stages(moved)), "{}", stages[index].name);
+    }
+}
+
+#[test]
+fn a_palette_tracks_its_maps_importer_but_ignores_its_waivers() {
+    use crate::check::{Budget, Rule, Waiver};
+
+    let tree = far_lamp("palette-waiver");
+    let map = tree.write("materials/wood.png", &image(23));
+    let wood = EnvironmentMaterial { base_color_map: Some(IMAGE), ..Default::default() };
+    tree.write("materials/wood.material.ron", sapphire_serialize::to_ron(&wood).unwrap().as_bytes());
+    let save = |mips, budget| {
+        let color = TextureClass::Color(ColorSettings { mips, ..Default::default() });
+        let mut meta = AssetMeta::new(IMAGE, ImportSettings::Texture(color.into()));
+        meta.budget = budget;
+        tree.write_at(&sidecar_path(&map), sapphire_serialize::to_ron(&meta).unwrap().as_bytes());
+        let report = tree.cook();
+        [IMAGE, ZONE.sub_asset("proxy/color")].map(|id| by_id(&report, id).status)
+    };
+    let waiver = Waiver { rule: Rule::DuplicateTexture, cook: None, why: "Shared wood colour".into() };
+    let budget = Some(Budget { role: None, waive: vec![waiver] });
+    assert_eq!(save(true, None), [CookStatus::Cooked; 2]);
+    assert_eq!(save(true, budget.clone()), [CookStatus::UpToDate; 2]);
+    assert_eq!(save(false, budget), [CookStatus::Cooked; 2]);
+}
+
 /// A palette's key holds each stage that reads its maps, and a bump to any of them moves it.
 #[test]
 fn a_bump_to_a_stage_that_reads_a_palettes_maps_moves_its_key() {

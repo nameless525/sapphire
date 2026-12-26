@@ -1465,9 +1465,20 @@ fn a_zones_sounds_name_cues_that_loop_as_they_must() {
         assert!(text.contains("town.zone.ron") && text.contains(field), "`{text}` must name {field}");
     }
 
-    // The chirp's cue starts looping: the zone cooks again for it, and refuses.
-    tree.write_at(&zone, zone_text(&sounds(HUM, HUM, CHIRP)).as_bytes());
+    // A water mesh and its reflection probes read neither encounters nor sounds.
+    // The zone itself must still check all of them once on a warm cook.
+    write_encounter(&tree, &encounter_data("in_the_yard", "gate"));
+    let water = r#"water: [(name: "pond", shape: Lake(outline: [(0.0, 0.0), (6.0, 0.0), (6.0, 4.0), (0.0, 4.0)], height: 0.0))],"#;
+    let data = format!("{} {} {water}", sounds(HUM, HUM, CHIRP), zone_with_a_yard());
+    tree.write_at(&zone, zone_text(&data).as_bytes());
     tree.cook();
+    ENCOUNTER_READINGS.set(0);
+    CUE_READINGS.set(0);
+    let report = tree.cook();
+    assert_eq!(report.count(CookStatus::UpToDate), report.assets.len());
+    assert_eq!((ENCOUNTER_READINGS.get(), CUE_READINGS.get()), (1, 2));
+
+    // The chirp's cue starts looping: the zone cooks again for it, and refuses.
     tree.write_at(&chirp, cue(true).as_bytes());
     let text = chain(&tree.try_cook(false).expect_err("a looped scatterer's cue"));
     assert!(text.contains("`sounds.scatterers[0].cue`"), "`{text}`");
@@ -1652,6 +1663,52 @@ fn asking_for_levels_recooks_the_cells_and_moves_nothing_the_simulation_reads() 
     let none = tree.cook();
     for place in [cell(-1, -1), cell(0, 0), cell(1, 0), Place::Backdrop] {
         assert_eq!(read(&none, cell_id(place)), read(&before, cell_id(place)), "{place:?}");
+    }
+}
+
+#[test]
+fn zone_mesh_keys_follow_grid_lines_and_the_proxy_material_owner() {
+    let tree = tree("zone-proxy-keys");
+    let text = sapphire_serialize::to_ron(&EnvironmentMaterial::default()).unwrap();
+    tree.write("materials/stone.material.ron", text.as_bytes());
+    let ground = r##"(piece: "#quad", scale: (16.0, 1.0, 16.0), slot: Some("stone"))"##;
+    prefab(&tree, "ground", GROUND, &["stone"], ground, &[("stone", STONE)]);
+    let write = |name, id, size| {
+        let text = zone_text(&format!(r#"placements: [(prefab: "{GROUND}", at: (10.0, 0.0, 10.0))]"#));
+        let path = tree.write(name, text.replace("16.0", &format!("{size}.0")).as_bytes());
+        let level = |triangle_ratio, max_error| optimize::LodLevel { triangle_ratio, max_error };
+        let lods = optimize::LodSettings::new(vec![level(0.5, 0.2), level(0.25, 0.4)], 0).unwrap();
+        let settings = zone::ZoneSettings { proxies: Some(lods.clone()), lods, ..Default::default() };
+        tree.sidecar(&path, id, ImportSettings::Zone(settings));
+        path
+    };
+    let proxy = |zone: AssetId| zone.sub_asset(&zone::proxy_name(CellCoord { x: 0, z: 0 }));
+    let other = AssetId::from_bytes([0x31; 16]);
+    write("town.zone.ron", ZONE, 16);
+    let copy = write("copy.zone.ron", other, 16);
+    let report = tree.cook();
+    pack_cooked(&report, &tree.dir.path().join("packs"), None).unwrap();
+    for zone in [ZONE, other] {
+        let mesh = Mesh::from_cooked(&read_aligned(&by_id(&report, proxy(zone)).output)).unwrap();
+        let material = zone.sub_asset(zone::proxy::MATERIAL_NAME);
+        assert!(
+            matches!(&mesh.materials[0].material, sapphire_assets::mesh::SlotMaterial::Asset(id) if *id == material)
+        );
+    }
+    fs::remove_file(sidecar_path(&copy)).unwrap();
+    fs::remove_file(copy).unwrap();
+    let meshes = [cell_id(cell(0, 0)), proxy(ZONE)];
+    let original = meshes.map(|id| by_id(&report, id).key);
+    for size in [32, 16] {
+        write("town.zone.ron", ZONE, size);
+        let warm = tree.cook();
+        assert_eq!(meshes.map(|id| by_id(&warm, id).key) == original, size == 16);
+        let options = CookOptions { cook: Cook::Desktop, cache: None, locked: false, editor: false };
+        let fresh = cook_dir(&tree.content(), &tree.dir.path().join("fresh"), &options).unwrap();
+        for id in meshes {
+            assert_eq!(by_id(&warm, id).output_hash, by_id(&fresh, id).output_hash);
+        }
+        pack_cooked(&warm, &tree.dir.path().join("packs"), None).unwrap();
     }
 }
 
@@ -2588,6 +2645,9 @@ fn only_the_foliage_or_the_colliders_recook_a_zones_sets() {
     assert_eq!(by_id(&report, cell_id(cell(0, 0))).status, CookStatus::Cooked, "a moved placement");
     assert_eq!(by_id(&report, set).status, CookStatus::UpToDate, "plants stand on colliders, not on cells");
     assert_eq!(by_id(&report, FOLIAGE).status, CookStatus::UpToDate);
+
+    tree.write_at(&foliage, format!("// same grove\n{}", grove_text()).as_bytes());
+    assert_eq!(by_id(&tree.cook(), set).status, CookStatus::UpToDate, "identical foliage fields");
 
     tree.write_at(&foliage, grove_text().replace("seed: 3", "seed: 4").as_bytes());
     let report = tree.cook();
@@ -3936,8 +3996,47 @@ fn a_change_to_what_a_zone_places_recooks_every_shelter_tile_and_a_moved_light_n
     assert_eq!(saved(&placement), [CookStatus::UpToDate; 4], "nothing changed");
 }
 
+#[test]
+fn shelter_follows_a_foliage_slots_cutoff_and_source_alpha() {
+    use crate::texture::TextureClass;
+    use sapphire_assets::material::FoliageMaterial;
+    let tree = tree("zone-shelter-alpha");
+    add_lamp(&tree);
+    write_zone(&tree, &sheltered(40.0, 1.0));
+    let map = AssetId::from_bytes([0x30; 16]);
+    let path = tree.content().join("leaves.png");
+    let color = TextureClass::Color(Default::default());
+    tree.sidecar(&path, map, ImportSettings::Texture(color.into()));
+    let cache = tree.dir.path().join("cache");
+    for cook in Cook::ALL {
+        let options = CookOptions { cook, cache: Some(&cache), locked: true, editor: false };
+        let clean = CookOptions { cache: None, ..options };
+        let verify = Some(VerifyHits { count: usize::MAX, seed: 1 });
+        let tile = |report: &CookReport| read_aligned(&by_id(report, shelter_id(1, 0)).output);
+        for (alpha, alpha_cutoff, covered) in
+            [(128, 0.25, true), (128, 0.75, false), (128, 0.25, true), (0, 0.25, false), (128, 0.25, true)]
+        {
+            let image = ::image::RgbaImage::from_pixel(16, 16, ::image::Rgba([40, 200, 40, alpha]));
+            image.save(&path).unwrap();
+            let leaves = FoliageMaterial { base_color_map: Some(map), alpha_cutoff, ..Default::default() };
+            tree.write(
+                "materials/stone.material.ron",
+                sapphire_serialize::to_ron(&leaves).unwrap().as_bytes(),
+            );
+            let report =
+                cook_dir_checked(&tree.content(), &tree.out(), &options, 1, &|_| {}, verify).unwrap();
+            let bytes = tile(&report);
+            let fresh = cook_dir(&tree.content(), &tree.dir.path().join("clean"), &clean).unwrap();
+            assert_eq!(bytes.as_slice(), tile(&fresh).as_slice());
+            let read = ShelterTile::read(&bytes).unwrap();
+            let side = read.side.to_native();
+            assert_eq!((0..side).any(|j| (0..side).any(|i| read.at(i, j) != 0)), covered);
+        }
+    }
+}
+
 /// What a zone's tiles share is worked out once a zone, not once a tile (M6 C11b), and each key is the one made
-/// from every instance for itself, so no cache went cold: each placed mesh a dependency, sorted as their text
+/// from every instance for itself: each placed mesh and material a dependency, sorted as their text
 /// sorts and the repeats dropped, and the instances encoded and hashed. Recooking the hits agrees.
 #[test]
 fn a_zones_shelter_tiles_work_its_placed_meshes_out_once_and_key_as_if_each_had() {
@@ -3964,11 +4063,13 @@ fn a_zones_shelter_tiles_work_its_placed_meshes_out_once_and_key_as_if_each_had(
         let coord = CellCoord { x, z };
         let grid = sapphire_zone::grid::Grid { cell_size: 16.0 };
         let placed = cells.map(cell_id).into_iter().chain(instances.iter().map(|(mesh, ..)| *mesh));
-        let mut dependencies: Vec<Dependency> =
-            placed.map(|id| Dependency::Asset { id, key: by_id(&report, id).key }).collect();
+        let mut dependencies: Vec<Dependency> = placed
+            .chain([WOOD, STONE])
+            .map(|id| Dependency::Asset { id, key: by_id(&report, id).key })
+            .collect();
         dependencies.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
         dependencies.dedup();
-        assert_eq!(dependencies.len(), 5, "four merged meshes and the lamp's");
+        assert_eq!(dependencies.len(), 7, "four merged meshes, the lamp and two materials");
         let expected = CacheKey::new(&KeyInputs {
             source: zone::shelter::recipe(grid, coord, Cook::Desktop, *hash.as_bytes()),
             recipe: &Recipe::zone_shelter(),

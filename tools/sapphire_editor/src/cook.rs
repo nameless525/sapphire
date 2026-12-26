@@ -185,19 +185,19 @@ impl CookPlan {
     /// The cook's lock, which `cargo xtask content` holds while it cooks or reads these packs: `<packs>.lock`.
     #[must_use]
     pub fn lock(&self) -> PathBuf {
-        self.packs.with_extension("lock")
+        self.packs.with_added_extension("lock")
     }
 
     /// Where the last cook's refusal is, while it stands: `<packs>.refusal.ron`.
     #[must_use]
     pub fn refusal(&self) -> PathBuf {
-        self.packs.with_extension("refusal.ron")
+        self.packs.with_added_extension("refusal.ron")
     }
 
     /// Where the last cook's output is: `<packs>.cook.log`.
     #[must_use]
     pub fn log(&self) -> PathBuf {
-        self.packs.with_extension("cook.log")
+        self.packs.with_added_extension("cook.log")
     }
 
     /// The pipeline's command line for it: `cargo xtask content`'s, with the refusal's file. The editor holds the

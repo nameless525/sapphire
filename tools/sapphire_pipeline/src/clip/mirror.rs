@@ -17,7 +17,9 @@
 //!
 //! where `reflect` takes a turn to its mirror image, `(x, y, z, w) → (x, −y, −z, w)`. A bone that
 //! moves (the hips) takes its partner's offset from rest, reflected, from its own rest. Root motion
-//! reflects the same way: its travel's `x` and its turn change sign. Morph weights stay as they are.
+//! reflects the same way: its travel's `x` and its turn change sign. A scale's change from rest
+//! stretches the reflected model axes. If the partner's local axes cannot represent that stretch
+//! without shear, mirroring fails. Morph weights stay as they are.
 //!
 //! - **The rest must be symmetric,** as a T-pose is: a bone's mirror is its partner's motion from
 //!   rest laid on its own rest, so an asymmetric rest stays as it was rather than swapping.
@@ -46,6 +48,12 @@ pub enum MirrorError {
     NoPartner { bone: &'static str, partner: &'static str },
     #[error("the humanoid map's joint {joint} stands for bones whose mirrors are different joints")]
     TwoPartners { joint: u16 },
+    #[error(
+        "joint {partner}'s scale at tick {tick} can't mirror onto joint {joint}: singular rest frame or shear"
+    )]
+    Scale { joint: u16, partner: u16, tick: usize },
+    #[error("joint {joint}'s parent {parent} is singular at tick {tick}, so its position can't be mirrored")]
+    SingularParent { joint: usize, parent: usize, tick: usize },
 }
 
 /// What a joint's mirror reads.
@@ -104,6 +112,29 @@ fn sides(rig: Rig<'_>) -> Result<Vec<Side>, MirrorError> {
 fn reflect(turn: Quat) -> Quat {
     let [x, y, z, w] = turn.to_array();
     Quat::from_xyzw(x, -y, -z, w)
+}
+
+/// Each target axis, reflected into the partner's rest frame, must stretch along itself.
+/// Mixing axes of equal stretch is fine. A sideways component would require shear.
+fn mirrored_stretch(from: Affine3, to: Affine3, stretch: Vec3) -> Option<Vec3> {
+    if !stretch.is_finite() {
+        return None;
+    }
+    // Within the shear tolerance every axis already stretches by the same amount.
+    // Projecting exporter noise onto another frame would introduce new roundoff each mirror.
+    let tolerance = 1e-5 * stretch.abs().max_element();
+    if stretch.max_element() - stretch.min_element() <= tolerance {
+        return Some(stretch);
+    }
+    let inverse = super::checked_inverse(from)?;
+    let along = |axis| {
+        let v = to.transform_vector3(axis);
+        let axis = inverse.transform_vector3(Vec3::new(-v.x, v.y, v.z)).try_normalize()?;
+        let stretched = axis * stretch;
+        let factor = axis.dot(stretched);
+        (stretched.distance(axis * factor) <= tolerance).then_some(factor)
+    };
+    Some(Vec3::new(along(Vec3::X)?, along(Vec3::Y)?, along(Vec3::Z)?))
 }
 
 /// `sampled` mirrored left for right on `rig`, whose joints its tracks index: see the
@@ -188,12 +219,29 @@ pub fn mirror(sampled: &SampledClip, rig: Rig<'_>) -> Result<SampledClip, Mirror
                     let translation = if moved[joint] {
                         let offset = model[partner].translation - rest[partner].translation;
                         let at = rest[joint].translation + Vec3::new(-offset.x, offset.y, offset.z);
-                        parent.map_or(at, |parent| mirrored[parent].inverse().transform_point3(at))
+                        match parent {
+                            Some(parent) => super::checked_inverse(mirrored[parent])
+                                .ok_or(MirrorError::SingularParent { joint, parent, tick })?
+                                .transform_point3(at),
+                            None => at,
+                        }
                     } else {
                         Vec3::from(skeleton.rest[joint].translation)
                     };
-                    let scale = scale_of[partner]
-                        .map_or(Vec3::from(skeleton.rest[joint].scale), |_| local_scale(partner));
+                    let mut scale = Vec3::from(skeleton.rest[joint].scale);
+                    if scale_of[partner].is_some() {
+                        let original = Vec3::from(skeleton.rest[partner].scale);
+                        let sample = local_scale(partner);
+                        let stretch = sample / original;
+                        let error = MirrorError::Scale { joint: joint as u16, partner: partner as u16, tick };
+                        let reflected = mirrored_stretch(rest[partner], rest[joint], stretch).ok_or(error)?;
+                        // Preserve the sample exactly when both the rest and the stretch agree.
+                        scale = if original == scale && reflected == stretch {
+                            sample
+                        } else {
+                            scale * reflected
+                        };
+                    }
                     (local, translation, scale)
                 }
                 Side::Keep => {

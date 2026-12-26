@@ -56,6 +56,7 @@ use crate::audit::{self, CookAudit, CookedLevel, MaterialAudit, SlotAudit};
 use crate::cache::{Cache, CacheError, CacheKey, Stage};
 use crate::check::{self, CheckError, Severity};
 use crate::cook::{self, Cook, CookError, CookReport, CookedAsset};
+use crate::meta::ImportSettings;
 use crate::optimize::ChainAudit;
 use crate::pack::{self, PackError};
 
@@ -380,20 +381,33 @@ fn index_text(
         .collect();
     assets.sort();
     // The check reads every sidecar, and its `budget` is in no cook key.
-    let sidecars: Vec<(String, Vec<u8>)> = report
-        .resolved
-        .iter()
-        .map(|asset| {
-            let meta =
-                sapphire_serialize::postcard::to_allocvec(&asset.meta).expect("a sidecar always encodes");
-            (audit::relative(&asset.path, source_root), meta)
-        })
-        .collect();
+    // Even without a zone to cook them into, the check reads terrain documents and their tiles.
+    let mut sidecars = Vec::with_capacity(report.resolved.len());
+    for asset in report.resolved.iter() {
+        let meta = crate::cache::sidecar_key(&asset.meta);
+        let content = if cache.is_some()
+            && asset.meta.cook
+            && matches!(asset.meta.importer, ImportSettings::Terrain(_) | ImportSettings::TerrainTile(_))
+        {
+            let hash = report.sources.hash(&asset.path);
+            if let Some(path) = report.sources.changed() {
+                return Err(IndexError::SourceChanged { path: path.to_owned() });
+            }
+            hash.map_err(|source| IndexError::Read { path: asset.path.clone(), source })?
+                .map(|hash| *hash.as_bytes())
+        } else {
+            None
+        };
+        sidecars.push((audit::relative(&asset.path, source_root), meta, content));
+    }
     let key = key(&STAGES, &check::ROWS, cook, &assets, &sidecars);
     if let Some(cache) = &cache
         && let Some(bytes) = cache.get(&key)?
         && let Ok(text) = String::from_utf8(bytes)
     {
+        if let Some(path) = report.sources.changed() {
+            return Err(IndexError::SourceChanged { path: path.to_owned() });
+        }
         return Ok((text, None));
     }
     let (index, work) = index(source_root, out_root, cook, cache_dir, report, audit)?;

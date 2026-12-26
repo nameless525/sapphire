@@ -437,6 +437,28 @@ fn key_pose_tree(name: &str) -> (Tree, PathBuf, AssetId, PathBuf, AssetId) {
 }
 
 #[test]
+fn a_key_pose_requires_finite_nonnegative_reduction_tolerances() {
+    let (tree, _, rig, document, id) = key_pose_tree("keypose_tolerance");
+    let set = |distance, weight| {
+        let error = ReductionError { distance, weight };
+        let settings = KeyPoseSettings { rig: Some(rig), error, ..KeyPoseSettings::default() };
+        tree.sidecar(&document, id, ImportSettings::KeyPose(settings));
+    };
+    for _ in 0..2 {
+        for (distance, weight) in [(-0.25, 0.0), (f32::INFINITY, 0.0), (0.0, -0.1), (0.0, f32::INFINITY)] {
+            set(distance, weight);
+            assert!(
+                matches!(tree.try_cook(true), Err(CookError::Clip { source, .. }) if matches!(*source, ClipCookError::Settings))
+            );
+        }
+        set(0.0, 0.0);
+        let report = tree.try_cook(true).unwrap();
+        let bytes = read_aligned(&by_id(&report, id).output);
+        assert!(!Clip::read(&bytes).unwrap().rotations.is_empty());
+    }
+}
+
+#[test]
 fn a_key_pose_document_cooks_for_the_character_its_sidecar_names() {
     let (tree, character, character_id, _, document_id) = key_pose_tree("cook_keypose");
     let report = tree.try_cook(true).expect("--locked, with both sidecars");

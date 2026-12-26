@@ -308,9 +308,9 @@ pub const COOKER: Stage = Stage { name: "szone", version: 2 };
 /// What merges a cell's placed prefabs into one mesh and simplifies its levels: carries the assembly
 /// importer's version, as that makes the triangles. Bump the top whenever merging or a cell's levels
 /// change output for the same pieces (2: a cell's levels lock its border and the grid's lines, M5 D6).
-pub const CELL_IMPORTER: Stage = Stage { name: "zone cell", version: (2 << 28) | assembly::IMPORTER.version };
+pub const CELL_IMPORTER: Stage = Stage { name: "zone cell", version: (3 << 28) | assembly::IMPORTER.version };
 // As `proxy::PROXY_IMPORTER`'s: past 15 the top bits would fall off.
-const _: () = assert!(CELL_IMPORTER.version >> 28 == 2 && assembly::IMPORTER.version < 1 << 28);
+const _: () = assert!(CELL_IMPORTER.version >> 28 == 3 && assembly::IMPORTER.version < 1 << 28);
 
 /// How near a line of the grid a vertex of a cell's mesh is locked at every level, in metres: well
 /// above a coordinate's rounding at the district's scale, and well below a piece's own detail.
@@ -570,8 +570,7 @@ pub fn is_source(path: &Path) -> bool {
 
 /// A zone source's file name without its suffix.
 pub fn stem(relative: &Path) -> &str {
-    let name = relative.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    &name[..name.len().saturating_sub(SOURCE_SUFFIX.len())]
+    crate::meta::source_stem(relative, SOURCE_SUFFIX)
 }
 
 /// The cooked file a zone source at `relative` writes: `town.zone.ron` → `town.szone`.
@@ -1052,7 +1051,10 @@ impl ZonePlan {
                         }
                     })
                     .collect();
-                let encoded = postcard::to_allocvec(&recipes).expect("a piece's recipe always encodes");
+                // The simplifier pins vertices on grid lines for cells, never for the backdrop.
+                let grid = matches!(place, Place::Cell(_)).then_some(document.grid.cell_size);
+                let encoded =
+                    postcard::to_allocvec(&(recipes, grid)).expect("a piece's recipe always encodes");
                 (place, PlacePlan { pieces, recipe: blake3::hash(&encoded) })
             })
             .collect();
@@ -1900,8 +1902,11 @@ impl ZonePlan {
                 .collect();
         // Where each of its materials' tiles lies is the palette's whole order.
         let palette = self.proxy_palette();
-        let encoded = postcard::to_allocvec(&(place, instances, bindings, palette))
-            .expect("a proxy's recipe always encodes");
+        // Even a cell made entirely of instances pins its proxy to grid lines.
+        let grid = self.document.grid.cell_size;
+        let encoded =
+            postcard::to_allocvec(&(place, instances, bindings, palette, grid, self.proxy_material_id()))
+                .expect("a proxy's recipe always encodes");
         blake3::hash(&encoded)
     }
 
@@ -2132,8 +2137,8 @@ impl Merged {
         let remap: Vec<u32> = (self.vertices.iter())
             .map(|vertex| {
                 let key = (
-                    vertex.position.map(f32::to_bits),
-                    vertex.normal.map(f32::to_bits),
+                    optimize::weld_key(vertex.position),
+                    optimize::weld_key(vertex.normal),
                     vertex.color,
                     vertex.flags,
                 );
@@ -2266,9 +2271,12 @@ impl FoliagePlan {
         let around =
             blake3::hash(&postcard::to_allocvec(&around).expect("a zone's surroundings always encode"));
         let strokes = Self::read_strokes(&document, &path, zone.grid, sources, files)?;
-        // Its value's every field, exactly (`f32`s round-trip through `Debug`), the strokes apart.
+        // Hash the versioned document in its canonical spelling. Each cell
+        // keys its own stroke tile separately.
         let unstroked = FoliageDocument { strokes: Vec::new(), ..document.clone() };
-        let unstroked = blake3::hash(format!("{unstroked:?}").as_bytes());
+        let encoded = sapphire_serialize::to_ron(&unstroked)
+            .map_err(|source| error(ZoneError::Document(Box::new(source))))?;
+        let unstroked = blake3::hash(encoded.as_bytes());
         let far = document.impostor_kinds().next().is_some();
         Ok(Self {
             id,
@@ -3040,6 +3048,24 @@ pub fn cook(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_welding_ignores_zero_signs_but_keeps_distinct_normals() {
+        let a = Vertex {
+            position: [0.0, 2.0, 0.0],
+            normal: [0.0, 1.0, 0.0],
+            outline_normal: [0.0, 1.0, 0.0],
+            uv: [1.0, 1.0],
+            color: [255; 3],
+            flags: VertexFlags::NONE,
+        };
+        let b = Vertex { position: [-0.0, 2.0, 0.0], normal: [0.0, 1.0, -0.0], uv: [0.0; 2], ..a };
+        let c = Vertex { normal: [0.0, -1.0, 0.0], ..b };
+        let mut merged = Merged { vertices: vec![a, b, c], indices: vec![0, 1, 2] };
+        merged.weld_at([0.5; 2]);
+        assert_eq!(merged.indices, [0, 0, 1]);
+        assert!(merged.vertices.iter().all(|vertex| vertex.uv == [0.5; 2]));
+    }
 
     /// A layer named in another case than its file's is refused, wherever the file system would read it (M6 T8b):
     /// on one that ignores case it reads and is refused by its name, and on one that doesn't it isn't there.

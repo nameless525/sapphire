@@ -190,7 +190,7 @@ pub fn cook_with(preset: Preset, cook: Cook, cells: CellLevels) -> anyhow::Resul
     }
 
     let out = cells.of(cooked_dir(preset, cook));
-    let lock = workspace::lock_file(&out.with_extension("lock"))?;
+    let lock = workspace::lock_file(&out.with_added_extension("lock"))?;
     let waiting = format!("to finish with the {} {cook} cook", preset.name());
     workspace::wait_for_lock(&lock, File::try_lock, File::lock, &waiting)?;
     // Every source is generated with its sidecar, so one missing is a fault: always locked.
@@ -299,7 +299,7 @@ pub fn cook_kinds(preset: Preset, cook: Cook) -> anyhow::Result<KindsCooked> {
     workspace::wait_for_lock(&source_lock, File::try_lock_shared, File::lock_shared, &making)?;
 
     let out = dir.join(cook.name());
-    let lock = workspace::lock_file(&out.with_extension("lock"))?;
+    let lock = workspace::lock_file(&out.with_added_extension("lock"))?;
     let waiting = format!("to finish with the {} kinds' {cook} cook", preset.name());
     workspace::wait_for_lock(&lock, File::try_lock, File::lock, &waiting)?;
     content::cook_copy(&source, &dir.join("loose").join(cook.name()), &out, cook, true)?;
@@ -333,7 +333,7 @@ pub fn with_content(shipped: content::Cooked) -> anyhow::Result<WithContent> {
     let bench = cook(Preset::Ci, target)?;
     let out = with_content_dir_for(Preset::Ci, target);
     fs::create_dir_all(out.parent().expect("under target/bench"))?;
-    let lock = workspace::lock_file(&out.with_extension("lock"))?;
+    let lock = workspace::lock_file(&out.with_added_extension("lock"))?;
     let waiting = "to finish putting the content and the district together";
     workspace::wait_for_lock(&lock, File::try_lock, File::lock, waiting)?;
     put_beside(&shipped.dir, &bench, &out, target)?;
@@ -355,7 +355,7 @@ pub fn with_content_for(preset: Preset, cook: Cook) -> anyhow::Result<WithKinds>
     let bench = self::cook(preset, cook)?;
     let out = with_content_dir_for(preset, cook);
     fs::create_dir_all(out.parent().expect("under target/bench"))?;
-    let lock = workspace::lock_file(&out.with_extension("lock"))?;
+    let lock = workspace::lock_file(&out.with_added_extension("lock"))?;
     let waiting = format!("to finish putting the {} content and district together", preset.name());
     workspace::wait_for_lock(&lock, File::try_lock, File::lock, &waiting)?;
     put_beside(&kinds.dir, &bench, &out, cook)?;

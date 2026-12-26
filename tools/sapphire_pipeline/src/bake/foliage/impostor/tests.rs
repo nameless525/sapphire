@@ -62,6 +62,62 @@ fn encode(direction: Vec3) -> Vec2 {
 }
 
 #[test]
+fn the_atlas_must_hold_a_texel_per_view_before_casting_rows() {
+    let scene = ImpostorScene::default();
+    let frame = Frame::around(Vec3::ZERO, Vec3::ONE);
+    for size in [0, 8, VIEWS - 1, u32::MAX] {
+        assert!(matches!(bake(&scene, frame, size), Err(BakeError::Settings(_))));
+    }
+    let atlas = bake(&scene, frame, VIEWS).unwrap();
+    assert_eq!(atlas.albedo.len(), (VIEWS * VIEWS) as usize);
+}
+
+#[test]
+fn the_bake_rejects_invalid_materials_before_workers_index_them() {
+    let mut scene = tree();
+    let frame = frame(&scene);
+    scene.materials[1].map.as_mut().unwrap().height = u32::MAX;
+    assert!(matches!(bake(&scene, frame, VIEWS), Err(BakeError::Settings(_))));
+    scene.materials.pop();
+    assert!(matches!(bake(&scene, frame, VIEWS), Err(BakeError::Settings(_))));
+}
+
+#[test]
+fn dilation_averages_normals_across_the_fold() {
+    let hit = |normal: Vec3, ao, depth| {
+        Some(Texel { albedo: [0.5, 0.25, 0.75, 1.0], surface: pack_surface(normal, ao, depth) })
+    };
+    let mut hits = vec![None; 9];
+    let near_back = Vec3::new(0.1, 0.1, -1.0);
+    for other in [Vec3::new(-0.1, -0.1, -1.0), near_back] {
+        hits[3] = hit(near_back, 0.5, 0.25);
+        hits[5] = hit(other, 1.0, 0.75);
+        let pad = dilate(&hits, 3, 3)[4];
+        assert!(surface_normal(pad.surface).z < -0.98);
+        assert_eq!(&pad.surface[2..], &[0.75, 0.5]);
+        assert_eq!(pad.albedo, [0.5, 0.25, 0.75, 0.0]);
+    }
+    hits[3] = hit(Vec3::X, 1.0, 0.5);
+    hits[5] = hit(-Vec3::X, 1.0, 0.5);
+    assert_eq!(surface_normal(dilate(&hits, 3, 3)[4].surface), Vec3::Z);
+}
+
+#[test]
+fn mip_filtering_preserves_a_back_facing_surface_across_the_fold() {
+    let side = 2 * VIEWS;
+    let a = pack_surface(Vec3::new(-0.1, -0.1, -1.0), 0.25, 0.5);
+    let b = pack_surface(Vec3::new(0.1, 0.1, -1.0), 0.75, 1.0);
+    let pixels = [a, b].repeat((side * side / 2) as usize);
+    let base = Level { width: side, height: side, pixels };
+    let chain = levels(base.clone(), MipFilter::Data, 2, false);
+    assert_eq!(chain[0], base);
+    for &pixel in &chain[1].pixels {
+        assert!(surface_normal(pixel).z < -0.99);
+        assert_eq!(&pixel[2..], &[0.5, 0.75]);
+    }
+}
+
+#[test]
 fn each_view_decodes_from_its_cell_and_encodes_back_to_it() {
     for j in 0..VIEWS {
         for i in 0..VIEWS {
@@ -98,7 +154,7 @@ fn a_view_of_the_atlas_matches_a_ray_cast_of_the_mesh_from_that_view() {
     let scene = tree();
     let frame = frame(&scene);
     let size = 12 * 24;
-    let atlas = bake(&scene, frame, size);
+    let atlas = bake(&scene, frame, size).unwrap();
     let cell = cell_size(size);
     // Views on the horizon, high and oblique (straight down, the crossed cards are edge-on).
     for (i, j) in [(6, 0), (2, 6), (11, 6), (2, 9)] {
@@ -154,8 +210,8 @@ fn a_view_of_the_atlas_matches_a_ray_cast_of_the_mesh_from_that_view() {
 fn the_atlas_is_the_same_bytes_twice_and_pinned() {
     let scene = tree();
     let frame = frame(&scene);
-    let atlas = bake(&scene, frame, 12 * 16 + 5);
-    assert_eq!(atlas, bake(&scene, frame, 12 * 16 + 5));
+    let atlas = bake(&scene, frame, 12 * 16 + 5).unwrap();
+    assert_eq!(atlas, bake(&scene, frame, 12 * 16 + 5).unwrap());
     let mut hasher = blake3::Hasher::new();
     for texel in atlas.albedo.iter().chain(&atlas.surface) {
         for channel in texel {
@@ -163,14 +219,15 @@ fn the_atlas_is_the_same_bytes_twice_and_pinned() {
         }
     }
     // Pinned on Apple silicon; CI's x86 runners hold it on a second architecture.
-    let pinned = "6cefa1de21e1237908d23c4982dcde4b5014c58bc692e2324210d717a19f2312";
+    // Atlas v6 changed only the normal pairs of 2,841 uncovered texels in this tree.
+    let pinned = "ba873f3f42293b24e3cc9960a96fe4e2e2c5f1e2291afdfe312a8af11480e5f8";
     assert_eq!(hasher.finalize().to_hex().as_str(), pinned);
 }
 
 #[test]
 fn texels_past_the_views_cells_and_far_from_a_hit_are_clear() {
     let scene = tree();
-    let atlas = bake(&scene, frame(&scene), 12 * 8 + 3);
+    let atlas = bake(&scene, frame(&scene), 12 * 8 + 3).unwrap();
     let size = atlas.size as usize;
     // The last three columns and rows lie past every cell.
     for y in 0..size {
@@ -196,10 +253,10 @@ fn one_cast_cooks_both_maps_to_the_bytes_of_a_cast_a_map() {
     let frame = frame(&scene);
     for cook in [Cook::Desktop, Cook::Mobile] {
         let cooked = |map: AtlasMap, atlas: &mut Atlas| map.cook(atlas, cook).expect("an atlas cooks");
-        let mut once = bake(&scene, frame, 256);
+        let mut once = bake(&scene, frame, 256).unwrap();
         let both = AtlasMap::ALL.map(|map| cooked(map, &mut once));
         for map in AtlasMap::ALL {
-            let alone = cooked(map, &mut bake(&scene, frame, 256));
+            let alone = cooked(map, &mut bake(&scene, frame, 256).unwrap());
             assert_eq!(both[map.index()], alone, "{cook:?} {}", map.name());
         }
         if cook != Cook::Desktop {
@@ -251,7 +308,7 @@ fn an_atlas_level_keeps_each_views_coverage_and_mixes_no_views() {
     let scene = tree();
     // 12 × 32 texels and 5 more past the cells: a cell of 32, 8 texels at the third level.
     let size = 12 * 32 + 5;
-    let atlas = bake(&scene, frame(&scene), size);
+    let atlas = bake(&scene, frame(&scene), size).unwrap();
     let level0 = Level { width: size, height: size, pixels: atlas.albedo.clone() };
     let kept = levels(level0.clone(), MipFilter::Color, u32::MAX, true);
     let plain = mips::chain(level0, MipFilter::Color, u32::MAX);
@@ -278,7 +335,7 @@ fn an_atlas_level_keeps_each_views_coverage_and_mixes_no_views() {
     }
     assert!(plain_past > 0, "the plain chain keeps every view's coverage too: the test would show nothing");
     // A view with no coverage at its base has none at any level, and colour never crosses a view's border: the
-    // surface map's levels, filtered as data, hold at each texel only its own cell's texels' range.
+    // depth of each filtered surface texel stays within its own cell's range.
     let surface = Level { width: size, height: size, pixels: atlas.surface };
     let edges = cell_edges(size);
     let filtered = levels(surface.clone(), MipFilter::Data, u32::MAX, false);

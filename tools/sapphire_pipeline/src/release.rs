@@ -94,6 +94,8 @@ pub enum ReleaseError {
     },
     #[error("{} ships beside the packs, but no cook writes it: remove it, or teach the manifest it", path.display())]
     Unknown { path: PathBuf },
+    #[error("missing files named by {MANIFEST_FILE}: {}", .0.join(", "))]
+    MissingDocuments(Vec<String>),
     #[error("{} is larger than the 64 MiB a release's file outside its packs may be", path.display())]
     TooLarge { path: PathBuf },
     #[error("{}: the content changed since its cook wrote the manifest: cook again", path.display())]
@@ -206,6 +208,14 @@ pub fn manifest_of(packs: &Path, cook: Cook) -> Result<Manifest, ReleaseError> {
         } else {
             return Err(ReleaseError::Unknown { path });
         }
+    }
+    let missing: Vec<_> = simulation
+        .iter()
+        .filter(|(path, _)| !files.contains_key(*path))
+        .map(|(path, (_, field))| format!("{field} ({path})"))
+        .collect();
+    if !missing.is_empty() {
+        return Err(ReleaseError::MissingDocuments(missing));
     }
     released.sort_by(|a, b| a.name.cmp(&b.name));
     let manifest = Manifest {
@@ -497,9 +507,10 @@ pub fn date(text: &str) -> Result<u64, ReleaseError> {
     Ok(days * 86_400)
 }
 
-/// Which files under `documents/` a replay's run reads, by their path from the content's root: what the
-/// shipped list of documents names as the simulation's, and the list itself.
-fn simulation_documents(packs: &Path) -> Result<BTreeMap<String, bool>, ReleaseError> {
+/// Each path the shipped list names, whether a replay reads it and the field that names it.
+type ExpectedDocuments = BTreeMap<String, (bool, &'static str)>;
+
+fn simulation_documents(packs: &Path) -> Result<ExpectedDocuments, ReleaseError> {
     let list = packs.join(SHIPPED_DIR).join(MANIFEST_FILE);
     let mut documents = BTreeMap::new();
     let text = match fs::read_to_string(&list) {
@@ -510,11 +521,11 @@ fn simulation_documents(packs: &Path) -> Result<BTreeMap<String, bool>, ReleaseE
     let named = GameDocuments::from_ron(&text)
         .map_err(|source| ReleaseError::Documents { path: list.clone(), source: Box::new(source) })?;
     // The list says which file is the flow, so changing it changes what the simulation reads.
-    documents.insert(format!("{SHIPPED_DIR}/{MANIFEST_FILE}"), true);
+    documents.insert(format!("{SHIPPED_DIR}/{MANIFEST_FILE}"), (true, MANIFEST_FILE));
     for document in named.named() {
         let path = shipped_path(document.path);
-        let simulation = documents.get(&path).copied().unwrap_or(false) || document.simulation;
-        documents.insert(path, simulation);
+        let entry = documents.entry(path).or_insert((false, document.field));
+        entry.0 |= document.simulation;
     }
     Ok(documents)
 }
@@ -523,7 +534,7 @@ fn simulation_documents(packs: &Path) -> Result<BTreeMap<String, bool>, ReleaseE
 fn collect_files(
     packs: &Path,
     dir: &Path,
-    simulation: &BTreeMap<String, bool>,
+    simulation: &ExpectedDocuments,
     files: &mut BTreeMap<String, ReleasedFile>,
 ) -> Result<(), ReleaseError> {
     let io_error = |source| ReleaseError::Io { path: dir.to_owned(), source };
@@ -535,7 +546,7 @@ fn collect_files(
         }
         let relative =
             path.strip_prefix(packs).expect("under the packs").to_str().map(|path| path.replace('\\', "/"));
-        let Some((relative, &reads)) =
+        let Some((relative, &(reads, _))) =
             relative.as_ref().and_then(|relative| simulation.get_key_value(relative))
         else {
             return Err(ReleaseError::Unknown { path });
@@ -549,6 +560,12 @@ fn file_entry(path: &Path, relative: &str, patchable: bool) -> Result<ReleasedFi
     let bytes = fs::read(path).map_err(|source| ReleaseError::Io { path: path.to_owned(), source })?;
     if bytes.len() as u64 > manifest::MAX_FILE_SIZE {
         return Err(ReleaseError::TooLarge { path: path.to_owned() });
+    }
+    if relative != NOTICES {
+        std::str::from_utf8(&bytes).map_err(|error| ReleaseError::Io {
+            path: path.to_owned(),
+            source: io::Error::new(io::ErrorKind::InvalidData, error),
+        })?;
     }
     Ok(ReleasedFile {
         path: relative.to_owned(),

@@ -1792,7 +1792,7 @@ impl StageView {
             .create(true)
             .truncate(false)
             .write(true)
-            .open(content.with_extension("lock"));
+            .open(content.with_added_extension("lock"));
         if let Ok(lock) = &lock
             && matches!(lock.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock))
         {

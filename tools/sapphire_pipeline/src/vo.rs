@@ -634,8 +634,7 @@ fn name(path: &Path) -> Option<&str> {
 
 /// A file's name without `suffix`.
 fn stem(path: &Path, suffix: &str) -> String {
-    let name = name(path).unwrap_or_default();
-    name[..name.len() - suffix.len()].to_owned()
+    meta::source_stem(path, suffix).to_owned()
 }
 
 /// A row of a CSV file (RFC 4180): a cell holding a comma, a quote or a line break is quoted, its quotes

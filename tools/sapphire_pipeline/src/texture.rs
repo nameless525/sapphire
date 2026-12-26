@@ -178,9 +178,7 @@ impl From<TextureClass> for TextureSettings {
 /// The longest side, in texels, a texture's cook stores, per cook: `None` stores the source's size.
 /// A cook drops its chain's top levels to meet its cap ("Size per cook" in the [module docs](self)).
 ///
-/// Both cooks are always written once one is set: cache keys encode import settings with postcard,
-/// which doesn't name fields, so leaving out the unset one would key a desktop cap and a mobile cap
-/// of one size alike.
+/// Both cooks are always written once one is set.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MaxSize {

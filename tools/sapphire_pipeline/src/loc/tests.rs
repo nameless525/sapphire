@@ -99,6 +99,34 @@ fn locales_cook_to_a_table_each_found_by_their_sidecars() {
 }
 
 #[test]
+fn the_tag_but_not_the_directory_keys_a_table() {
+    let tree = Tree { dir: TempDir::new("loc-rename") };
+    tree.write("en.locale.ron", EN);
+    tree.write("en/a.ftl", "title = Menu\n");
+    tree.cook().unwrap();
+    let rename = |from: &str, to: &str| {
+        for suffix in [".locale.ron", ".locale.ron.meta"] {
+            let path = |stem: &str| tree.source().join(format!("{stem}{suffix}"));
+            fs::rename(path(from), path(to)).unwrap();
+        }
+    };
+    rename("en", "fr");
+    let path = sidecar_path(&tree.source().join("en/a.ftl"));
+    let mut meta = crate::meta::read(&path).unwrap();
+    meta.importer = crate::meta::ImportSettings::Fluent(FluentSettings { locale: "fr".to_owned() });
+    fs::write(path, sapphire_serialize::to_ron(&meta).unwrap()).unwrap();
+    tree.write("it.locale.ron", EN);
+    tree.write("de.locale.ron", EN);
+    tree.cook().unwrap();
+    for tag in ["fr", "it", "de"] {
+        assert_eq!(tree.table(tag).locale, tag);
+    }
+    assert!(tree.table("fr").entry("title").is_some());
+    rename("fr", "en/fr");
+    assert_eq!(status_of(&tree.cook().unwrap(), "fr"), CookStatus::Cached);
+}
+
+#[test]
 fn a_ftl_whose_locale_has_no_document_is_named() {
     let tree = Tree::new("orphan", "title = Menu\n", "title = メニュー\n");
     tree.write("fr/a.ftl", "title = Menu\n");
@@ -206,6 +234,20 @@ fn a_locale_with_a_bad_file_name_fails_by_name() {
 }
 
 #[test]
+fn unreadable_fluent_is_distinct_from_invalid_utf8() {
+    let dir = TempDir::new("fluent_read");
+    let path = dir.path().join("a.ftl");
+    let fluent = [FluentFile { path: path.clone(), name: "a.ftl".into() }];
+    let load = || cook(Path::new("en.locale.ron"), EN.as_bytes(), &fluent, &Sources::default());
+    assert!(matches!(load(), Err(LocCookError::Read { path: file, source })
+        if file == path && source.kind() == std::io::ErrorKind::NotFound));
+    fs::write(&path, [0xff]).unwrap();
+    assert!(matches!(load(), Err(LocCookError::Encoding { path: file }) if file == path));
+    fs::write(&path, "key = OK\n").unwrap();
+    load().unwrap();
+}
+
+#[test]
 fn the_document_is_read_strictly() {
     let tree = Tree::new("document", "title = Menu\n", "title = メニュー\n");
     tree.write(
@@ -244,6 +286,29 @@ fn the_limits_a_format_runs_under_are_refused_at_cook() {
     }
     let tree = Tree::new("wide", &wide, "unrelated = x\n");
     assert!(tree.failure().contains("steps"));
+}
+
+#[test]
+fn a_plain_translation_cannot_hide_incompatible_selectors_in_an_explicit_chain() {
+    let number = "hud-level = { NUMBER($level) }\n";
+    let named = "hud-level = { rank }\nrank = { $level ->\n    [low] Low\n   *[other] High\n}\n";
+    let regional = JA.replace("[\"en\"]", "[\"ja\", \"en\"]");
+    for middle in ["hud-level = Lv. { $level }\n", "hud-level = { $level ->\n   *[other] 0\n}\n"] {
+        for (en, region, numeric, text) in [(number, named, "en", "ja-JP"), (named, number, "ja-JP", "en")] {
+            let tree = Tree::new("selector_chain", en, middle);
+            tree.write("ja-JP.locale.ron", &regional);
+            tree.write("ja-JP/a.ftl", region);
+            for _ in 0..2 {
+                let error = tree.failure();
+                let expected = format!(
+                    "`$level` is a number in `hud-level` of locale `{numeric}` and chosen by name in locale `{text}`"
+                );
+                assert!(error.contains(&expected), "{error}");
+            }
+            tree.write("ja-JP/a.ftl", en);
+            tree.cook().unwrap();
+        }
+    }
 }
 
 /// Japanese may drop a selector, and keep the variable, or may keep the select with only a default;

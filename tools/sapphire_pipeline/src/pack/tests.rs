@@ -103,6 +103,37 @@ fn status(report: &PackReport) -> (PackStatus, usize) {
 }
 
 #[test]
+fn layout_includes_a_playable_kinds_presentation_references() {
+    let dir = TempDir::new("pack_playable");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/sapphire_moves/test_content/slice.playable.ron");
+    let bytes = crate::playable::cook(&fs::read(&source).unwrap()).unwrap();
+    let output = dir.path().join("slice.splayable");
+    fs::write(&output, &bytes).unwrap();
+    let output_hash = blake3::hash(&bytes);
+    let mut report = CookReport::default();
+    let id = id(MANNEQUIN);
+    let aligned = read_aligned(&output);
+    let expected = AssetKind::Playable.reach(&aligned).unwrap();
+    assert!(!expected.is_empty());
+    assert!(AssetKind::Playable.references(&aligned).unwrap().is_empty());
+    report.assets.push(CookedAsset {
+        source,
+        output,
+        output_hash,
+        id,
+        key: CacheKey::parsed(&output_hash, crate::playable::IMPORTER),
+        status: cook::CookStatus::Cooked,
+        name: "slice".to_owned(),
+        texture: None,
+        ships_with: Vec::new(),
+        warning: None,
+        note: None,
+    });
+    assert_eq!(layout(&report, None).unwrap().reach[&id], expected);
+}
+
+#[test]
 fn packs_hold_every_cooked_asset_as_cooked() {
     let scratch = Scratch::new("pack_contents");
     let (report, packed) = scratch.pack(Cook::Desktop, true);
@@ -209,7 +240,9 @@ fn pack_one(
         .map(|(asset, of)| Ok((asset.id, reach_of(asset, of, cache)?)))
         .collect::<Result<_, PackError>>()?;
     let keys = pipeline_keys(assets.iter().copied(), &read, ids, cache)?;
-    let mut parts = pack_group(name, assets, ids, &keys, out, cache, workers, PART_CAP)?;
+    let mut batch = Batch::new(PART_CAP, false);
+    let mut parts = pack_group(name, assets, ids, &keys, out, cache, workers, &mut batch)?;
+    batch.publish(cache)?;
     assert_eq!(parts.len(), 1, "a small pack is one part");
     Ok(parts.remove(0))
 }
@@ -707,6 +740,18 @@ fn zones_leave_string_tables_in_their_own_pack() {
     assert_eq!(ids_in(&pack_named(&scratch, LOC)), HashSet::from([id(EN_TABLE)]));
     assert!(!ids_in(&pack_named(&scratch, SHARED)).contains(&id(EN_TABLE)));
     assert_eq!(pack_named(&scratch, "zone_town"), town, "byte for byte");
+}
+
+#[test]
+fn font_notices_underline_the_display_columns_of_each_family() {
+    let dir = TempDir::new("pack-font-width");
+    let names = ["Cafe", "Café", "Cafe\u{301}", "字体"];
+    let licenses = names.into_iter().map(|name| (name.to_owned(), "license".to_owned())).collect();
+    let path = write_notices(dir.path(), &licenses, &mut Vec::new()).unwrap().unwrap();
+    let text = fs::read_to_string(path).unwrap();
+    for name in names {
+        assert!(text.contains(&format!("\n{name}\n====\n")), "{text}");
+    }
 }
 
 /// A font goes in the packs its sidecar names with zones in the tree, a zone's as well, and moves nothing

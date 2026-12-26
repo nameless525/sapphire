@@ -196,8 +196,12 @@ fn variant_sources(
         foliage: species.foliage(variant),
         ..MeshSettings::default()
     };
-    let model =
-        Source::asset(model_path(species, variant), species.model_glb(variant), ImportSettings::Gltf(mesh));
+    let model = super::trees::plant_model(
+        model_path(species, variant),
+        species.model_glb(variant)?,
+        mesh,
+        "increase form.strands or form.cards, or reduce form.clumps or form.card",
+    )?;
     sources.push(model.with_budget(Budget { role: Some(Role::Cover), waive: Vec::new() }));
     variant_files(painted, named, sources)
 }

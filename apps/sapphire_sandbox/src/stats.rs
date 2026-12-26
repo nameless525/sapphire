@@ -80,6 +80,7 @@ struct Fraction {
     last: Option<f32>,
     /// Each frame's step from the last, the shorter way round the wrap, summed.
     steps: f64,
+    movements: u32,
 }
 
 impl Fraction {
@@ -91,6 +92,7 @@ impl Fraction {
         if let Some(last) = self.last {
             let step = (alpha - last).abs();
             self.steps += f64::from(step.min(1.0 - step));
+            self.movements += 1;
         }
         self.last = Some(alpha);
         self.frames += 1;
@@ -102,7 +104,7 @@ impl Fraction {
 
     /// The mean step a frame, 0 for a fraction that holds, up to 0.5.
     fn drift(&self) -> f64 {
-        self.steps / f64::from(self.frames.saturating_sub(1).max(1))
+        self.steps / f64::from(self.movements.max(1))
     }
 
     /// The next window's: the last frame carries over, so the first step of the next window is counted.
@@ -241,6 +243,9 @@ mod tests {
         assert_eq!((next.frames, next.steps), (0, 0.0));
         next.record(0.3);
         assert!((next.steps - 0.1).abs() < 1e-6 && next.frames == 1);
+        next.record(0.4);
+        assert!((next.drift() - 0.1).abs() < 1e-6);
+        assert_eq!(next.next().drift(), 0.0);
         assert_eq!(Fraction::default().drift(), 0.0);
     }
 }

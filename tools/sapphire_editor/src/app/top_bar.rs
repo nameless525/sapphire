@@ -65,8 +65,12 @@ impl Editor {
             ui.painter().circle_filled(dot_rect.center(), 4.5, dot);
             let address = ui.add(TextEdit::singleline(&mut self.address_text).desired_width(130.0));
             // An address unchanged is no change, however often the field lets go.
-            if address.lost_focus() && self.address_text.parse().ok() != self.link.address() {
-                self.act(Command::Link(self.address_text.clone()));
+            let text = self.address_text.trim();
+            if address.lost_focus()
+                && !text.is_empty()
+                && !text.parse().is_ok_and(|target| Some(target) == self.link.address())
+            {
+                self.act(Command::Link(text.to_owned()));
             }
             ui.label(words);
             ui.separator();

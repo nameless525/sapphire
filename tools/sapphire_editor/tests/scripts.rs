@@ -1862,6 +1862,25 @@ mod panes {
     }
 
     #[test]
+    fn timeline_playback_pauses_when_the_current_document_changes() {
+        let dir = TestDir::new("pause_timeline");
+        let first = dir.write("s/first.timeline.ron", SQUARE_LOOK);
+        dir.write("s/second.timeline.ron", SQUARE_LOOK);
+        dir.write("s/other.cue.ron", CUE);
+        let mut editor = editor(&dir, Some(&first));
+        run(&mut editor, &dir, r#"PlayTimeline, Open("s/second.timeline.ron")"#);
+        draw(&mut editor);
+        assert_eq!(editor.playhead(), Some(0));
+        run(
+            &mut editor,
+            &dir,
+            r#"Scrub(90), PlayTimeline, Open("s/other.cue.ron"), Open("s/second.timeline.ron")"#,
+        );
+        run(&mut editor, &dir, r#"Open("s/first.timeline.ron"), PlayTimeline, Close"#);
+        assert_eq!(editor.playhead(), Some(90));
+    }
+
+    #[test]
     fn a_key_dragged_in_the_sequencer_writes_its_time_alone() {
         let dir = TestDir::new("sequencer_drag");
         let path = dir.write("s/square_look.timeline.ron", SQUARE_LOOK);
@@ -1900,6 +1919,20 @@ mod panes {
             &format!("(at: 1.0, value: 0.8, ease: Smooth), (at: {at}, value: 0.8, ease: {ease}), "),
             1,
         )
+    }
+
+    #[test]
+    fn adding_to_an_existing_curve_by_name_selects_the_inserted_key() {
+        use sapphire_editor::sequence::{KeyRef, Lane};
+
+        let dir = TestDir::new("face_selection");
+        let path = dir.write("s/face_lane.timeline.ron", FACE_LANE);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, r#"AddKey(lane: Curves("hero"), name: Some("happy"), at: 120)"#);
+        let key = editor.selected_key().expect("the new key").clone();
+        assert_eq!(key, KeyRef { lane: Lane::Curve("hero".into(), "happy".into()), index: 2 });
+        editor.run(Command::RemoveKey(key)).expect("immediate removal");
+        assert_same(&text_of(&editor), FACE_LANE, "the original keys remain");
     }
 
     #[test]
@@ -3275,13 +3308,28 @@ mod panes {
     }
 
     #[test]
-    fn an_empty_move_is_refused_and_makes_no_layout() {
-        let dir = TestDir::new("graph_empty_move");
+    fn a_refused_move_makes_no_layout_or_history() {
+        let dir = TestDir::new("graph_refused_move");
         let mut editor = on_pair(&dir);
-        let why = refused(&mut editor, "GraphMove([])");
-        assert!(why.contains("at least one node"), "{why}");
-        assert!(editor.graph_layout_shown().is_none());
-        assert!(!dir.0.join("pair.animgraph.layout.ron").exists());
+        let path = dir.0.join("pair.animgraph.layout.ron");
+        let sidecar = sapphire_document::identity::sidecar_path(&path);
+        let node = r#"("machines[\"locomotion\"].states[\"air\"]", (300.0, 40.5))"#;
+        for (command, reason) in [
+            ("GraphMove([])".to_owned(), "at least one node"),
+            (r#"GraphMove([("air", (NaN, 40.5))])"#.to_owned(), "must be numbers"),
+            (format!(r#"GraphMove([{node}, ("ground", (42.0, inf))])"#), "must be numbers"),
+        ] {
+            let why = refused(&mut editor, &command);
+            assert!(why.contains(reason), "{why}");
+            assert!(editor.graph_layout_shown().is_none());
+            assert!(!path.exists() && !sidecar.exists());
+            assert_same(&text_of(&editor), PAIR, "unchanged graph");
+            assert_eq!(editor.current().expect("graph").document().history(), (0, 0));
+        }
+        run(&mut editor, &dir, &format!("GraphMove([{node}])"));
+        assert!(path.exists() && sidecar.exists());
+        assert!(editor.graph_layout_shown().is_some());
+        assert_eq!(editor.current().expect("layout").document().history().1, 1);
     }
 
     #[test]
@@ -3933,6 +3981,38 @@ mod panes {
         fs::write(&path, changed).unwrap();
         editor.poll(40.0);
         assert_eq!(cold(&mut editor), old, "the open dirty library wins");
+    }
+
+    #[test]
+    fn weather_replay_follows_the_last_zone_even_without_pane_draws() {
+        for reverse in [false, true] {
+            let dir = TestDir::new("weather_pair");
+            let a = weather_day(&dir);
+            let b = dir.write(
+                "w/b.zone.ron",
+                &WEATHER_DAY.replace("\"rain\"", "\"storm\"").replace("peak", "ridge"),
+            );
+            let (first, second, stand, state) =
+                if reverse { (b, a, "peak", "rain") } else { (a, b, "ridge", "storm") };
+            let mut live = editor(&dir, Some(&first));
+            live.record_to(dir.0.join(format!("session{SCRIPT_SUFFIX}")));
+            live.weather_scrub().unwrap().unwrap();
+            live.run(Command::Open(second.clone())).unwrap();
+            live.weather_scrub().unwrap().unwrap();
+            run(&mut live, &dir, r#"Open("w/presets.weather.ron"), WeatherScrub(13.0)"#);
+            let drawn = live.weather_scrub().unwrap().unwrap();
+            assert_eq!(drawn.weather_state(), state);
+            let mut again = editor(&dir, None);
+            again.run_script(live.recorded().unwrap()).unwrap();
+            let replay = again.weather_scrub().unwrap().unwrap();
+            assert_eq!((replay.blend, replay.shares), (drawn.blend, drawn.shares));
+            assert_eq!(again.weather_capture(), live.weather_capture());
+            again.run(Command::WeatherStand(Some(stand.into()))).unwrap();
+            again.run(Command::WeatherStand(None)).unwrap();
+            again.run(Command::Open(second)).unwrap();
+            run(&mut again, &dir, r#"Close, Open("w/presets.weather.ron")"#);
+            assert_ne!(again.weather_scrub().unwrap().unwrap().weather_state(), state);
+        }
     }
 
     /// The twin of a state picked on the weather pane: `WeatherState` scrubs it all day, and a name the library hasn't
@@ -5948,6 +6028,31 @@ mod audition {
     }
 
     #[test]
+    fn an_unknown_phase_never_replaces_the_audition_request() {
+        let dir = TestDir::new("audition_bad_phase");
+        let content = Content::new(&dir.0);
+        let mut drone = score(-12.0, 120.0);
+        content.cook(&mix(false), &drone, false);
+        let mut editor = auditioning(&content);
+        let music = |phase: &str| {
+            Command::AuditionMusic { score: content.score.clone(), phase: phase.into() }.to_text()
+        };
+        let why = refused(&mut editor, &music("runing"));
+        assert!(why.contains("runing") && why.contains("running"), "{why}");
+        assert!(audition(&mut editor).sound(STEM).is_none());
+        run(&mut editor, &dir, &music("running"));
+        let _ = audition(&mut editor).render(9_600);
+        drone.phases[0].name = "walking".into();
+        content.cook(&mix(false), &drone, false);
+        let why = refused(&mut editor, &music("running"));
+        assert!(why.contains("running") && why.contains("walking"), "{why}");
+        let mixer = audition(&mut editor).mixer().expect("offline");
+        assert!(mixer.music_holds(STEM));
+        assert_eq!(mixer.stats().music_unknown_phases, 0);
+        run(&mut editor, &dir, &music("walking"));
+    }
+
+    #[test]
     fn a_score_saved_as_it_plays_swaps_in_place_or_restarts() {
         let dir = TestDir::new("audition_score");
         let content = Content::new(&dir.0);
@@ -6104,6 +6209,35 @@ mod audition {
         assert!((back_heard - before_heard).abs() < 0.1, "rendered {before_heard} dB, then {back_heard} dB");
         let refused = editor.run(Command::AuditionSnapshot { name: "nope".to_owned(), on: true });
         assert!(refused.is_err_and(|why| why.contains("no snapshot `nope`")));
+    }
+
+    #[test]
+    fn the_desk_follows_the_recooked_snapshot_driver() {
+        use sapphire_assets::mix::SnapshotDriver;
+        let dir = TestDir::new("recooked_driver");
+        let content = Content::new(&dir.0);
+        let mut desk = mix(false);
+        let drone = score(-12.0, 120.0);
+        content.cook(&desk, &drone, false);
+        let mut editor = auditioning(&content);
+        run(
+            &mut editor,
+            &dir,
+            r#"OpenPane(Audio), SelectAudio(Cue("content/a/swell.cue.ron")), AuditionSnapshot(name: "slow_motion", on: true)"#,
+        );
+        let mut clock = 0.0;
+        for driver in [SnapshotDriver::WorldTimeScale { floor: 0.8 }, SnapshotDriver::Asked] {
+            desk.snapshots.iter_mut().find(|s| s.name == "slow_motion").unwrap().driver = driver;
+            content.cook(&desk, &drone, false);
+            run(&mut editor, &dir, "AuditionPlay");
+            settle(&mut editor, &mut clock);
+            let [depth, low_pass, pitch] = slow_motion_of(audition(&mut editor));
+            assert!(depth > 0.999 && (low_pass - 900.0).abs() < 1.0 && (pitch - 0.75).abs() < 1e-3);
+        }
+        desk.snapshots.retain(|s| s.name != "slow_motion");
+        content.cook(&desk, &drone, false);
+        run(&mut editor, &dir, "AuditionPlay");
+        assert_eq!(audition(&mut editor).snapshots().count(), 0);
     }
 
     #[test]

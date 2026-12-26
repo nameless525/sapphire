@@ -307,9 +307,49 @@ fn capture_stage(gpu: &Arc<GpuContext>, harness: &mut Harness<'_, Editor>) -> St
     stage
 }
 
+/// Ordinary renderer regressions and the two release checks have different gates. Always
+/// report all three on the original RGB samples, so a passing portable run can't certify an exit.
+fn verdicts(most: u8, count: usize, portable: (u8, usize)) -> [bool; 3] {
+    [most <= portable.0 && count <= portable.1, most <= 1 && count <= 3, count == 0]
+}
+
+fn agrees(most: u8, count: usize, name: &str, bound: (u8, usize)) -> bool {
+    let [portable, exit9, exact] = verdicts(most, count, bound);
+    println!("{name}: pixels={count} max_rgb={most} portable={portable} exit9={exit9} exact={exact}");
+    match std::env::var("SAPPHIRE_VIEWPORT_EXIT") {
+        Err(std::env::VarError::NotPresent) => portable,
+        Ok(exit) if exit == "9" => exit9,
+        Ok(exit) if exit == "14" => exact,
+        _ => panic!("SAPPHIRE_VIEWPORT_EXIT must be 9 or 14"),
+    }
+}
+
+#[test]
+fn the_portable_and_milestone_rgb_limits_are_distinct() {
+    let plain = Image { width: 10, pixels: vec![0; 400] };
+    for (changed, delta, expected) in [
+        (0, 0, [true, true, true]),
+        (1, 1, [true, true, false]),
+        (3, 1, [true, true, false]),
+        (4, 1, [true, false, false]),
+        (1, 2, [true, false, false]),
+        (24, 4, [true, false, false]),
+        (25, 4, [false, false, false]),
+        (24, 5, [false, false, false]),
+    ] {
+        let mut edited = Image { width: 10, pixels: vec![0; 400] };
+        for pixel in edited.pixels.chunks_exact_mut(4).take(changed) {
+            pixel[2] = delta;
+        }
+        let (most, count, all) = differences(&plain, &edited, egui::Rect::ZERO, 1.0, 0);
+        assert_eq!((most, count, all), (delta, changed, 100));
+        assert_eq!(verdicts(most, count, (4, 24)), expected);
+    }
+}
+
 /// Two runs of the renderer on one scene agree to within what [`how_far_two_captures_agree`] sees of them.
 fn assert_runs_agree(most: u8, count: usize, name: &str) {
-    assert!(most <= 1 && count <= 4, "{name}: {count} pixels differ, by up to {most}");
+    assert!(agrees(most, count, name, (1, 4)), "{name}: {count} pixels differ, by up to {most}");
 }
 
 /// Keeps a frame to look at, and holds it to being a picture rather than two blank frames that agree.
@@ -366,6 +406,7 @@ fn differences(
 #[ignore = "needs a GPU and a cook"]
 fn a_pane_shows_what_a_capture_does() {
     let gpu = device();
+    let mut failures = Vec::new();
     for (name, format) in [("sRGB framebuffer", SRGB), ("plain framebuffer", PLAIN)] {
         for (size, scale) in [((1200.0, 700.0), 1.0), ((1000.0, 640.0), 2.0), ((1101.0, 677.0), 1.5)] {
             let painter = Painter::new(&gpu, format);
@@ -380,16 +421,19 @@ fn a_pane_shows_what_a_capture_does() {
             let mut stage = capture_stage(&gpu, &mut harness);
             let frame = capture(&mut stage, &[pixels], |_, _| ());
             is_a_picture(&frame, &format!("{}x{}", pixels.0, pixels.1));
-            let (most, count, all) = differences(&frame, &shell, rect, scale, 0);
-            println!("{name}, scale {scale}, {pixels:?}: {count} of {all} pixels differ, by at most {most}");
-            assert_runs_agree(most, count, name);
+            drop(stage);
             // The pane against what the stage drew, which no other run of the renderer comes into.
             let drawn = read_texture(&gpu, view.frame().expect("drawn"));
             let (most, count, all) = differences(&drawn, &shell, rect, scale, 0);
             println!("  against its own frame: {count} of {all} differ, by at most {most}");
             assert_eq!((most, count), (0, 0), "{name}, scale {scale}, {pixels:?}");
+            let mut second = capture_stage(&gpu, &mut harness);
+            let again = capture(&mut second, &[pixels], |_, _| ());
+            let label = format!("{name}_{scale}_{}x{}", pixels.0, pixels.1);
+            failures.extend(compare_repeats(&frame, &again, &shell, rect, scale, &label));
         }
     }
+    assert!(failures.is_empty(), "{failures:?}");
 }
 
 /// A still view's textures are whole from its first frame, as a capture's are (M5 M4), the pane's and the stage a
@@ -958,6 +1002,22 @@ fn a_snapshot_is_copies() {
     assert!(request.snapshot.moves().latest("slice.moves.ron").is_some());
 }
 
+#[test]
+fn stop_cancels_only_earlier_viewport_requests_between_draws() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("queued_play");
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let path = dir.join("slice.moves.ron");
+    std::fs::write(&path, SLICE).expect("written");
+    let mut editor =
+        Editor::new(Options { file: Some(path), content: None, link: None, pipeline: None, game: None });
+    editor.run(Command::PlayInViewport(None)).expect("first");
+    editor.run(Command::StopViewport).expect("stop");
+    assert!(editor.viewport().asked_for().is_none());
+    editor.run(Command::PlayInViewport(Some("attempts".to_owned()))).expect("second");
+    let request = editor.viewport().asked_for().expect("a new request");
+    assert_eq!(request.script.as_deref(), Some("attempts"));
+}
+
 /// A cook's folder of `documents/` alone, as a cook ships a game's: its manifest naming `targeting`, if it's given.
 fn a_games_documents(name: &str, targeting: Option<&str>) -> PathBuf {
     let cook = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name).join("cook");
@@ -1020,9 +1080,13 @@ fn a_cook_with_no_manifest_refuses_a_run() {
         pipeline: None,
         game: None,
     });
-    editor.play_in_viewport(None);
+    let script = Script::new(vec![Command::PlayInViewport(None), Command::Close]);
+    let error = editor.run_script(&script).expect_err("no manifest");
+    assert_eq!(error.index, 1);
+    assert!(editor.current().is_some(), "never ran Close");
     assert!(editor.viewport().asked_for().is_none());
     let note = editor.viewport().note().expect("why").to_owned();
+    assert_eq!(error.why, note);
     assert!(note.contains("cook again"), "{note}");
 }
 
@@ -1035,9 +1099,10 @@ fn moves_that_do_not_compile_refuse_a_run() {
     std::fs::write(&path, "(version: 1, moves: not this)").expect("written");
     let mut editor =
         Editor::new(Options { file: Some(path), content: None, link: None, pipeline: None, game: None });
-    editor.play_in_viewport(None);
+    let error = editor.run(Command::PlayInViewport(None)).expect_err("bad moves");
     assert!(editor.viewport().asked_for().is_none());
     let note = editor.viewport().note().expect("why").to_owned();
+    assert_eq!(error, note);
     assert!(note.contains("broken.moves.ron"), "{note}");
 }
 
@@ -2369,7 +2434,7 @@ fn assert_zone_frames_agree(frame: &Image, shell: &Image, rect: egui::Rect, name
         let slug: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
         keep(&shell.cropped(rect), &format!("zone_pane_{slug}"));
     }
-    assert!(count == 0 || (most <= 4 && count <= 24), "{name}: {count} pixels differ, by up to {most}");
+    assert_look_runs_agree(most, count, name);
 }
 
 /// The court gate plays in the Lantern Ward, in `ward-court`'s fight, the hero and the warden standing there: the
@@ -3309,12 +3374,12 @@ fn look_capture(
 /// during a capture's frames. The look pane's comparisons are held to it: twice the most codes and twice the most
 /// pixels seen on either path (a run under load has since shown 3 codes in 9 pixels).
 fn assert_look_runs_agree(most: u8, count: usize, name: &str) {
-    assert!(look_runs_agree(most, count), "{name}: {count} pixels differ, by up to {most}");
+    assert!(look_runs_agree(most, count, name), "{name}: {count} pixels differ, by up to {most}");
 }
 
 /// Whether two look-dev captures that differ by `most` codes in `count` pixels agree ([`assert_look_runs_agree`]).
-fn look_runs_agree(most: u8, count: usize) -> bool {
-    most <= 4 && count <= 24
+fn look_runs_agree(most: u8, count: usize, name: &str) -> bool {
+    agrees(most, count, name, (4, 24))
 }
 
 /// The look pane, settled, against a plain look-dev capture of `look` at its tier and hour and its size: the
@@ -3473,7 +3538,7 @@ fn how_far_two_look_dev_captures_agree() {
                 let one = plain_capture(&gpu, look, tier, frames);
                 let two = plain_capture(&gpu, look, tier, frames);
                 let (by, pixels, _) = differences(&one, &two, egui::Rect::ZERO, 1.0, 0);
-                if !look_runs_agree(by, pixels) {
+                if !look_runs_agree(by, pixels, tier.key()) {
                     over.push((way, tier.key(), by, pixels, differing_box(&one, &two)));
                 }
                 differing += usize::from(pixels > 0);
@@ -4055,9 +4120,15 @@ fn effect_against(
         "{name} ({status:?}): {count} of {all} pixels differ from an effect's capture, by at most {most}; the \
          effect moves {shows}"
     );
-    assert_look_runs_agree(most, count, name);
     assert!(shows > 24, "{name}: the effect moves {shows} pixels of a capture with none");
     (most, count)
+}
+
+/// Report every edit and tier, including those after the first mismatch.
+fn check_effects(apart: &[(String, (u8, usize))]) {
+    let failed: Vec<_> =
+        apart.iter().filter(|(name, (most, count))| !agrees(*most, *count, name, (4, 24))).collect();
+    assert!(failed.is_empty(), "effects comparisons failed: {failed:?}");
 }
 
 /// The effects pane on a library (M6 T14): stood on an effect at a time, then a curve key moved by a script and
@@ -4139,6 +4210,7 @@ fn the_effects_pane_draws_a_capture_of_the_saved_library_at_every_tier() {
         println!("the scorch's decal alone on {}: it moves {shows} pixels", tier.name());
         assert!(shows > 24, "{}: the decal moves {shows}", tier.name());
     }
+    check_effects(&apart);
 }
 
 /// The effects pane after a scripted edit of each of schema 5's kinds (M6 N12, exit test 14's pane clause): the
@@ -4316,7 +4388,7 @@ fn the_effects_pane_draws_a_capture_after_each_v5_edit_at_every_tier() {
             assert!(shows > 24, "{}: {shows}", tier.name());
         }
     }
-    println!("{apart:?}");
+    check_effects(&apart);
 }
 
 /// A library that draws no mesh, decal or bend, then someone else's save that does, taken (M6 T14): the pane
@@ -4351,7 +4423,8 @@ fn a_library_that_comes_to_draw_meshes_builds_them_off_the_frame() {
     let mut harness = look_harness(&painter, &path);
     let mut view = StageView::default();
     harness.state_mut().run(Command::EffectTime(4)).expect("a time");
-    effect_against((&mut harness, &mut view, &gpu, &painter), &plain, "plain");
+    let (most, count) = effect_against((&mut harness, &mut view, &gpu, &painter), &plain, "plain");
+    assert_look_runs_agree(most, count, "plain");
     std::fs::write(&path, EFFECTS).expect("someone else's save");
     let waited = Stopwatch::start();
     while harness.state().current().expect("the library").text() != EFFECTS {
@@ -4361,7 +4434,8 @@ fn a_library_that_comes_to_draw_meshes_builds_them_off_the_frame() {
     }
     harness.state_mut().run(Command::PickEffect("scorch_mark".to_owned())).expect("an effect");
     harness.state_mut().run(Command::EffectTime(15)).expect("a time");
-    effect_against((&mut harness, &mut view, &gpu, &painter), EFFECTS, "meshes");
+    let (most, count) = effect_against((&mut harness, &mut view, &gpu, &painter), EFFECTS, "meshes");
+    assert_look_runs_agree(most, count, "meshes");
     let drawn = harness.state_mut().viewport().effect_counts().expect("counted");
     // The scorch's two meshes only bend what's behind them, with no colour, so they count as distortions.
     assert!(drawn.decals > 0 && drawn.distortions == 2, "{drawn:?}");
@@ -4369,7 +4443,8 @@ fn a_library_that_comes_to_draw_meshes_builds_them_off_the_frame() {
     // scorch's.
     harness.state_mut().run(Command::PickEffect("ice_shards".to_owned())).expect("an effect");
     harness.state_mut().run(Command::EffectTime(15)).expect("a time");
-    effect_against((&mut harness, &mut view, &gpu, &painter), EFFECTS, "mesh_particles");
+    let (most, count) = effect_against((&mut harness, &mut view, &gpu, &painter), EFFECTS, "mesh_particles");
+    assert_look_runs_agree(most, count, "mesh_particles");
     let drawn = harness.state_mut().viewport().effect_counts().expect("counted");
     assert!(drawn.mesh_particles > 0 && drawn.mesh_runs > 0, "{drawn:?}");
     assert_eq!(view.stands(), 1);
@@ -4847,30 +4922,52 @@ fn capture_run(host: &Host, gpu: &Arc<GpuContext>, ran: &Ran) -> Image {
     image.expect("a frame")
 }
 
-/// Holds the viewport in `shell`, where a run ended, to `frame`, [`capture_run`]'s of `ran` on `host`'s cook, by
-/// [`assert_runs_agree`]. On a miss it captures the run on that cook again and says how far the two captures stand
-/// apart before it fails: as far as the pane from the first, and the renderer wobbles here; not at all, and the
-/// pane draws something else. The three are kept, as `viewport_<name>_{capture,again,shell}.png`.
-fn assert_draws_the_run(
-    (host, gpu, ran): (&Host, &Arc<GpuContext>, &Ran),
+/// An independent capture must be repeatable before it can judge the pane. Never
+/// substitute a closer second reference for the first.
+fn compare_repeats(
     frame: &Image,
-    (shell, rect): (&Image, egui::Rect),
+    again: &Image,
+    shell: &Image,
+    rect: egui::Rect,
+    scale: f32,
     name: &str,
-) {
-    let (most, count, all) = differences(frame, shell, rect, 1.0, 0);
-    println!("{name}: {count} of {all} pixels differ from a capture of its cook, by at most {most}");
-    if most > 1 || count > 4 {
-        let again = capture_run(host, gpu, ran);
-        let whole = egui::Rect::from_min_size(egui::Pos2::ZERO, rect.size());
-        let (apart, pixels, _) = differences(frame, &again, whole, 1.0, 0);
-        println!(
-            "{name}: two captures of that run on one cook differ in {pixels} pixels, by at most {apart}"
-        );
-        for (image, which) in [(frame, "capture"), (&again, "again"), (shell, "shell")] {
-            keep(image, &format!("{name}_{which}"));
-        }
+) -> Option<String> {
+    let (most, count, _) = differences(frame, again, egui::Rect::ZERO, 1.0, 0);
+    let stable = agrees(most, count, &format!("{name}_references"), (1, 4));
+    let (most, count, _) = differences(frame, shell, rect, scale, 0);
+    let first = agrees(most, count, &format!("{name}_pane"), (1, 4));
+    let (most, count, _) = differences(again, shell, rect, scale, 0);
+    let second = agrees(most, count, &format!("{name}_pane_again"), (1, 4));
+    let reason = failure_of(stable, first, second)?;
+    for (image, which) in [(frame, "capture"), (again, "again"), (shell, "shell")] {
+        keep(image, &format!("{name}_{which}"));
     }
-    assert_runs_agree(most, count, name);
+    Some(format!("{name}: {reason}"))
+}
+
+fn failure_of(stable: bool, first: bool, second: bool) -> Option<&'static str> {
+    if !stable {
+        Some("renderer repeatability failed, pane parity unresolved")
+    } else if !first || !second {
+        Some("pane differs from repeatable captures")
+    } else {
+        None
+    }
+}
+
+#[test]
+fn independent_capture_failure_is_distinct_from_a_stale_pane() {
+    let plain = Image { width: 10, pixels: vec![0; 400] };
+    let wrong = Image { width: 10, pixels: vec![5; 400] };
+    let matches = |a, b| {
+        let (most, count, _) = differences(a, b, egui::Rect::ZERO, 1.0, 0);
+        verdicts(most, count, (1, 4))[0]
+    };
+    let compare =
+        |again, pane| failure_of(matches(&plain, again), matches(&plain, pane), matches(again, pane));
+    assert_eq!(compare(&plain, &plain), None);
+    assert!(compare(&wrong, &plain).unwrap().contains("parity unresolved"));
+    assert!(compare(&plain, &wrong).unwrap().contains("pane differs"));
 }
 
 /// Exit test 9's graph clause (M6 T17b, Z1). The graph pane draws no stage, so its half is its live state, by value,
@@ -4993,7 +5090,8 @@ fn a_graphs_edit_shows_on_its_pane_and_the_stage_after_its_cook() {
     is_a_picture(&frame, "graph_edit");
     let (most, count, _) = differences(&capture_run(&unedited_host, &gpu, &ran), &shell, rect, 1.0, 0);
     println!("graph_edit: {count} pixels differ from a capture of the unedited cook, by at most {most}");
-    assert_draws_the_run((&edited_host, &gpu, &ran), &frame, (&shell, rect), "graph_edit");
+    let again = capture_run(&edited_host, &gpu, &ran);
+    let edited = compare_repeats(&frame, &again, &shell, rect, 1.0, "graph_edit");
     assert!(most > 4 && count > 100, "the edit shows: {count} pixels, by at most {most}");
 
     let undone = r##"(version: 1, commands: [Undo, Save])"##;
@@ -5004,9 +5102,12 @@ fn a_graphs_edit_shows_on_its_pane_and_the_stage_after_its_cook() {
     let (shell, rect, live, ran) = run(&mut harness, &mut view);
     assert_eq!(live, alone(&unedited_host, &ran), "the live state undone");
     let frame = capture_run(&unedited_host, &gpu, &ran);
-    assert_draws_the_run((&unedited_host, &gpu, &ran), &frame, (&shell, rect), "graph_undone");
+    let again = capture_run(&unedited_host, &gpu, &ran);
+    let undone = compare_repeats(&frame, &again, &shell, rect, 1.0, "graph_undone");
     drop((harness, view));
     let _ = std::fs::remove_dir_all(dir);
+    let failures: Vec<_> = edited.into_iter().chain(undone).collect();
+    assert!(failures.is_empty(), "{failures:?}");
 }
 
 const WEATHER_DAY: &str = include_str!("zones/weather_day.zone.ron");

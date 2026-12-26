@@ -235,12 +235,18 @@ pub trait Runner: fmt::Debug {
     /// Starts a cook. `Ok(None)` when another holds the cook's lock (`cargo xtask content`, say) and `wait` is
     /// false: ask again later. With `wait`, it waits for the lock.
     fn start(&mut self, wait: bool) -> Result<Option<Box<dyn Running>>, CookRefusal>;
+
+    /// Records that the next editor may find packs older than the saved sources.
+    fn interrupted(&self) {}
 }
 
 /// A cook under way.
 pub trait Running: fmt::Debug {
     /// What it came to, once it has ended; `None` while it runs, unless `wait`, which waits for its end.
     fn finish(&mut self, wait: bool) -> Option<CookResult>;
+
+    /// The shared shutdown wait expired. Stop the process before letting its lock go.
+    fn cancel(&mut self) {}
 }
 
 /// What cooks have done (R9): [`COOK_MS`] and [`COOKS_FAILED`], and the rest a panel or a test reads.
@@ -330,6 +336,35 @@ impl Cooker {
             }
         }
         ended
+    }
+
+    /// On a normal window close, skip the quiet period. The lock, a running cook and a queued
+    /// one share the same wait, so neither starting nor finishing can use the blocking path.
+    pub(crate) fn close(&mut self, budget: std::time::Duration) {
+        if !self.is_busy() {
+            return;
+        }
+        let waited = Stopwatch::start();
+        while self.is_busy() {
+            let remaining = budget.saturating_sub(waited.elapsed());
+            if remaining.is_zero() {
+                self.runner.interrupted();
+                if let Some((mut running, _)) = self.running.take() {
+                    running.cancel();
+                }
+                self.due = None;
+                tracing::warn!("closing before the cook could finish: the saved sources need cooking again");
+                return;
+            }
+            self.poll(f64::INFINITY);
+            if self.is_busy() {
+                let remaining = budget.saturating_sub(waited.elapsed());
+                std::thread::sleep(remaining.min(std::time::Duration::from_millis(20)));
+            }
+        }
+        if matches!(self.last(), Some(Err(_))) {
+            self.runner.interrupted();
+        }
     }
 
     /// Whether a cook runs, or one is waiting.
@@ -437,7 +472,21 @@ impl Pipeline {
     }
 }
 
+/// A marker beside the lock, cleared after a successful editor cook.
+pub(crate) fn interrupted_marker(packs: &Path) -> PathBuf {
+    packs.with_added_extension("editor-interrupted")
+}
+
 impl Runner for Pipeline {
+    fn interrupted(&self) {
+        let path = interrupted_marker(&self.plan.packs);
+        if let Err(error) = File::create_new(&path)
+            && error.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            tracing::warn!(%error, path = %path.display(), "couldn't mark the interrupted cook");
+        }
+    }
+
     fn reads(&self, path: &Path) -> bool {
         let source = self.plan.source.canonicalize().unwrap_or_else(|_| self.plan.source.clone());
         path.canonicalize().is_ok_and(|path| path.starts_with(source))
@@ -499,6 +548,11 @@ struct PipelineCook {
 }
 
 impl Running for PipelineCook {
+    fn cancel(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
     fn finish(&mut self, wait: bool) -> Option<CookResult> {
         let status = if wait { self.child.wait().map(Some) } else { self.child.try_wait() };
         let status = match status {
@@ -507,6 +561,11 @@ impl Running for PipelineCook {
             Err(error) => return Some(Err(CookRefusal::general(format!("the cooker's process: {error}")))),
         };
         if status.success() {
+            if let Err(error) = fs::remove_file(interrupted_marker(&self.plan.packs))
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(%error, "couldn't clear the interrupted cook's marker");
+            }
             let after = cooked::pack_stamp(&self.plan.packs).unwrap_or_default();
             let (packs, files) = (rewritten(&self.before, &after), written(&self.before, &after));
             return Some(Ok(Cooked { packs, files }));
@@ -556,8 +615,7 @@ impl Drop for PipelineCook {
         let waited = Stopwatch::start();
         while matches!(self.child.try_wait(), Ok(None)) {
             if waited.elapsed() >= CLOSE_WAIT {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
+                self.cancel();
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -685,6 +743,42 @@ mod tests {
         assert!(!cooker.is_busy());
         let stats = cooker.stats();
         assert_eq!((stats.asked, stats.started, stats.cooks, stats.cooks_failed), (5, 2, 2, 0));
+    }
+
+    #[test]
+    fn closing_drains_both_cooks_and_skips_the_quiet_period() {
+        let (mut cooker, script) = cooker();
+        cooker.ask(0.0);
+        cooker.poll(1.0);
+        cooker.ask(2.0);
+        script.borrow_mut().end = Some(Ok(Cooked::default()));
+        script.borrow_mut().then = Some(Ok(Cooked::default()));
+        cooker.close(CLOSE_WAIT);
+        assert_eq!(started(&script), 2);
+        assert_eq!(cooker.stats().landed, 2);
+        assert!(!cooker.is_busy());
+    }
+
+    #[test]
+    fn closing_never_blocks_on_the_cook_lock_and_marks_unfinished_work() {
+        let dir = std::env::temp_dir().join(format!("sapphire_editor_close_{}", std::process::id()));
+        let packs = dir.join("target/content/editor");
+        fs::create_dir_all(&packs).unwrap();
+        fs::create_dir_all(dir.join("content")).unwrap();
+        let plan = CookPlan::for_cook(&packs, None).unwrap();
+        let (mut blocked, script) = cooker();
+        script.borrow_mut().locked = true;
+        blocked.ask(0.0);
+        blocked.close(std::time::Duration::from_millis(5));
+        assert_eq!(started(&script), 0);
+        assert!(!blocked.is_busy());
+        let mut cooker = Cooker::new(Box::new(Pipeline::new(plan)));
+        cooker.ask(0.0);
+        cooker.close(std::time::Duration::ZERO);
+        assert_eq!(cooker.stats().started, 0);
+        assert!(interrupted_marker(&packs).exists());
+        assert_ne!(interrupted_marker(&packs), interrupted_marker(&packs.with_added_extension("v2")));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

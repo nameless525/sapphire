@@ -259,7 +259,12 @@ impl Link {
                             .into_iter()
                             .map(|(name, len)| PushedPackStatus { name, len })
                             .collect(),
-                        documents: tuning.documents(),
+                        documents: tuning.documents_for(fight.combat.as_ref(), content.stock_inputs_locked()),
+                        stock_inputs_locked: content.stock_inputs_locked(),
+                        shader_files: ShaderFile::ALL
+                            .into_iter()
+                            .map(|file| file.file_name().to_owned())
+                            .collect(),
                         attempts: fight_attempts(fight.combat.as_ref(), scene),
                     }));
                 }
@@ -331,7 +336,10 @@ impl Link {
                             self.audio_pack_landed = true;
                         }
                         Err(error) => {
-                            refuse(&mut self.errors, reply, format!("pack {name:?}: {}", error_chain(&error)))
+                            let message = format!("pack {name:?}: {}", error_chain(&error));
+                            tracing::warn!(target: LOG_TARGET, error = message, "live link refused a push");
+                            self.errors.push(message.clone());
+                            reply.refuse_pack(error, message);
                         }
                     }
                 }
@@ -657,6 +665,11 @@ impl FrameCapture {
         self.readback.record(graph, target);
     }
 
+    /// Propagate a failed submission to every waiting client and release the encoder slot.
+    pub fn refuse(self, error: &impl std::fmt::Display) {
+        self.request.refuse(format!("capture failed: {error}"));
+    }
+
     /// Once frame number `frame` (as the status counts them) has been submitted: reads it back,
     /// waiting for the GPU, and answers the captures from a thread of its own, which compresses
     /// the PNG.
@@ -730,10 +743,28 @@ impl FrameCapture {
 /// waits for it reads the whole address or nothing: the editor's Play in game (M6 T19), which starts the app on
 /// a port the OS picks.
 fn write_address(file: &Path, address: SocketAddr) -> Result<(), String> {
-    let temporary = file.with_extension("partial");
-    std::fs::write(&temporary, address.to_string())
-        .and_then(|()| std::fs::rename(&temporary, file))
-        .map_err(|error| format!("--live-link-address {}: {error}", file.display()))
+    use std::io::Write as _;
+    use std::sync::atomic::AtomicU64;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if file.file_name().is_none() {
+        return Err(format!("--live-link-address {} needs a file name", file.display()));
+    }
+    let failed = |error| format!("--live-link-address {}: {error}", file.display());
+    loop {
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temporary = file.with_added_extension(format!("{}.{serial}.partial", std::process::id()));
+        let mut output = match std::fs::File::create_new(&temporary) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            result => result.map_err(failed)?,
+        };
+        let written = write!(output, "{address}");
+        drop(output);
+        if let Err(error) = written.and_then(|()| std::fs::rename(&temporary, file)) {
+            let _ = std::fs::remove_file(temporary);
+            return Err(failed(error));
+        }
+        return Ok(());
+    }
 }
 
 /// They need a GPU: run them with
@@ -804,7 +835,14 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("sapphire_sandbox_address_{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder");
         let file = folder.join("link.address");
+        let neighbor = file.with_extension("partial");
+        std::fs::write(&neighbor, "another launch").unwrap();
         write_address(&file, address).expect("written");
+        assert_eq!(std::fs::read_to_string(&neighbor).unwrap(), "another launch");
+        let directory = folder.join("directory");
+        std::fs::create_dir(&directory).unwrap();
+        assert!(write_address(&directory, address).is_err());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 3);
         assert_eq!(std::fs::read_to_string(&file).expect("there"), "127.0.0.1:7811");
         std::fs::remove_dir_all(folder).expect("cleaned up");
     }

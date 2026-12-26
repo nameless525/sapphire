@@ -287,6 +287,8 @@ pub struct Editor {
     cooker: Option<Cooker>,
     /// Why a save couldn't ask for a cook, if one couldn't.
     no_cooker: Option<String>,
+    /// The previous window exhausted its wait with saves left to cook.
+    cook_interrupted: bool,
     /// The open document the last cook refused, found once when it ended.
     refused: Option<AssetId>,
     /// The dev sandbox a game plays in, if one was named.
@@ -295,6 +297,10 @@ pub struct Editor {
     launcher: Option<Box<dyn Launcher>>,
     /// The game playing, a child process on the link (M6 T19).
     game: Option<Game>,
+    /// Play waiting for the saved sources to cook before the child mounts its first packs.
+    waiting_game: Option<crate::game::GameTarget>,
+    /// A stopped scenario still writing its recording. Joined on completion or editor shutdown.
+    saving_game: Option<std::thread::JoinHandle<Result<String, String>>>,
     /// The last game that stopped by itself, and the end of its log, until another plays.
     game_died: Option<GameDied>,
     /// Where the link pointed before a game took it, to go back to when it's gone.
@@ -302,7 +308,11 @@ pub struct Editor {
     /// What a save or a cook had for a game still starting, sent once it says where it listens.
     game_held: Vec<in_game::Held>,
     /// The files pushed to a game since a script last waited for it, whose answers that wait reads.
-    game_pushes: Vec<String>,
+    game_pushes: Vec<(String, crate::link::PushKind)>,
+    /// Zone owning the live tile state. Reopening a different zone under the same stem mustn't redirect it.
+    live_zone: Option<AssetId>,
+    /// A local edit that could not be addressed to one open zone.
+    live_zone_problem: Option<String>,
     /// The frame's brush runs for a game playing the zone their terrain is of (M6 W14b), by the terrain document,
     /// merged a tile at a time and pushed once the frame ends ([`Self::push_live_terrain`]).
     live_terrain: Option<(AssetId, sapphire_livelink::protocol::TerrainEdit)>,
@@ -500,14 +510,19 @@ impl Editor {
             pipeline: options.pipeline,
             cooker: None,
             no_cooker: None,
+            cook_interrupted: false,
             refused: None,
             game_binary: options.game,
             launcher: None,
             game: None,
+            waiting_game: None,
+            saving_game: None,
             game_died: None,
             link_before_game: None,
             game_held: Vec::new(),
             game_pushes: Vec::new(),
+            live_zone: None,
+            live_zone_problem: None,
             live_terrain: None,
             live_whole: BTreeSet::new(),
             live_sent: std::collections::BTreeMap::new(),
@@ -584,7 +599,13 @@ impl Editor {
         if let Err(error) = editor.documents.rescan() {
             tracing::warn!(%error, "couldn't look at what's under the roots");
         }
+        editor.check_interrupted_cook();
         editor
+    }
+
+    fn check_interrupted_cook(&mut self) {
+        self.cook_interrupted =
+            self.content.as_deref().is_some_and(|dir| crate::cook::interrupted_marker(dir).exists());
     }
 
     /// Keeps the layout in a file from now on, starting from what's there. One that doesn't read is left there
@@ -720,6 +741,7 @@ impl Editor {
         ) && self.content.is_none()
         {
             self.content = find_cook(path);
+            self.check_interrupted_cook();
         }
         // Establish the initial pack stamp before previews cache their first frame.
         if self.content.is_some() && self.cook.tried.is_none() {
@@ -931,7 +953,12 @@ impl Editor {
     /// Makes `id` the current document.
     fn go_to(&mut self, id: AssetId) {
         if self.current != Some(id) {
+            // Playback belongs to the timeline we leave, even if no pass draws between commands.
+            self.pause_timeline();
+            // Include a plan added while the previous zone was current.
+            self.follow_weather_zone();
             self.current = Some(id);
+            self.follow_weather_zone();
             // A press on the moves' panes is forgotten once another document is gone to, by the palette as by a click.
             if self.moves != Some(id) && self.pressed_pane.is_some_and(Pane::shows_the_moves) {
                 self.pressed_pane = None;
@@ -950,6 +977,7 @@ impl Editor {
         self.moves = Some(id);
         if self.content.is_none() {
             self.content = find_cook(path);
+            self.check_interrupted_cook();
         }
         self.reset_timeline();
         self.load_cook();
@@ -1251,12 +1279,14 @@ impl Editor {
         }
         self.by_hand.retain(|document| *document != id);
         if self.current == Some(id) {
+            self.pause_timeline();
             // The document opened last of those still open that the author opened, rather than a layer or the
             // colliders opened for them (M6 T8b).
             let by_hand = self.by_hand.last().copied();
             self.current = self.moves.or(by_hand).or_else(|| self.documents.ids().next());
             self.link.clear_push();
         }
+        self.follow_weather_zone();
     }
 
     /// Says what a look at the files found, of anything that isn't shown already.
@@ -1417,19 +1447,26 @@ impl Editor {
         }
     }
 
-    /// Asks the viewport for a run from the documents as they stand now, whatever's being typed included, played by
-    /// `script` if there's one and otherwise by the keys. What can't be played says why in the pane.
+    /// Queues a run from the documents as they stand now, including what's being typed. A successful command
+    /// has prepared a snapshot. Starting it requires a viewport draw, which a headless script may never do.
     pub fn play_in_viewport(&mut self, script: Option<String>) {
+        match self.play_request(script) {
+            Ok(request) => self.viewport.ask(request),
+            Err(why) => {
+                self.viewport.refuse(why.clone());
+                self.refuse(why);
+            }
+        }
+    }
+
+    fn play_request(&mut self, script: Option<String>) -> Result<PlayRequest, String> {
         if !self.take_typed() {
-            self.viewport.refuse("What's being typed doesn't fit, so it can't be played".to_owned());
-            return;
+            return Err("What's being typed doesn't fit, so it can't be played".to_owned());
         }
-        let taken = crate::play::fight_documents(self.content.as_deref())
-            .and_then(|fight| Snapshot::take(&self.documents, self.cook.cook.as_ref(), fight));
-        match taken {
-            Ok(snapshot) => self.viewport.ask(PlayRequest { snapshot, script }),
-            Err(why) => self.viewport.refuse(format!("Can't play {why}")),
-        }
+        let snapshot = crate::play::fight_documents(self.content.as_deref())
+            .and_then(|fight| Snapshot::take(&self.documents, self.cook.cook.as_ref(), fight))
+            .map_err(|why| format!("Can't play {why}"))?;
+        Ok(PlayRequest { snapshot, script })
     }
 
     /// What the browser's thumbnails take from a pass that's just run (M6 T10): drawn only while the viewport
@@ -1769,7 +1806,7 @@ impl Editor {
                 self.say(Notice { text: format!("saved {name}"), trouble: false });
                 // A game playing has had it from the save if it takes it as text; any other kind reaches it as its
                 // cook's packs, and its text would only be refused.
-                if self.game.is_none() {
+                if self.game_target().is_none() {
                     self.link.push(name, text);
                 }
             }
@@ -2327,10 +2364,13 @@ impl Editor {
     /// link has reported.
     pub fn poll(&mut self, now: f64) {
         self.link.poll();
-        self.heal_live_terrain();
         self.poll_game();
+        self.heal_live_terrain();
         self.poll_cook(now);
         self.land_finished_roots(now);
+        if let Err(why) = self.start_waiting_game() {
+            self.refuse(why);
+        }
         if now - self.last_poll < POLL_SECONDS {
             return;
         }
@@ -2390,6 +2430,7 @@ impl Editor {
         }
         if self.content.is_none() {
             self.content = self.moves.and_then(|id| self.documents.path(id)).and_then(find_cook);
+            self.check_interrupted_cook();
         }
         let current = self.content.as_deref().map(cooked::pack_stamp);
         current.is_some() && current != self.cook.tried

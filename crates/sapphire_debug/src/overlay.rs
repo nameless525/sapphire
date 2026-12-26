@@ -198,6 +198,7 @@ pub struct DebugOverlay {
     frame_times: FrameTimes,
     /// Smoothed stage times, once the app has reported any.
     stages: Option<CpuStages>,
+    step_time: Option<Duration>,
     memory: UiMemory,
     time: TimeControls,
     day: TodControls,
@@ -231,6 +232,7 @@ impl DebugOverlay {
             wants_keyboard: false,
             frame_times: FrameTimes::default(),
             stages: None,
+            step_time: None,
             memory: UiMemory::new(config.panels),
             time: TimeControls::default(),
             day: TodControls::default(),
@@ -323,6 +325,7 @@ impl DebugOverlay {
     pub fn record_frame(&mut self, frame_time: Duration, stages: Option<&CpuStages>) {
         self.frame_times.push(frame_time);
         if let Some(stages) = stages {
+            self.step_time = stages.step_average(self.step_time, STAGE_SMOOTHING);
             self.stages = Some(match &self.stages {
                 Some(smoothed) => smoothed.smoothed(stages, STAGE_SMOOTHING),
                 None => *stages,
@@ -424,6 +427,7 @@ impl DebugOverlay {
             frame,
             history: &self.frame_times,
             stages: self.stages.as_ref(),
+            step_time: self.step_time,
             cost: self.cost,
             safe,
             gpu_timing: self.gpu_timing,

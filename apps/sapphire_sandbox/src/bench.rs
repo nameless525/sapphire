@@ -521,7 +521,14 @@ pub(crate) fn run(
     let mut anim_ik = 0_u64;
     let mut anim_limb_rays = 0_u64;
     // GPU pass spans of the measured frames that came back: (newest frame, total, count).
-    let (mut timed_frame, mut gpu_span, mut timed) = (0, Duration::ZERO, 0_u32);
+    let (mut gpu_span, mut timed) = (Duration::ZERO, 0_u32);
+    let mut warmup_end = stage.graph.frames();
+    let mut read_spans = |stage: &Stage, after| {
+        for timings in stage.graph.gpu_timings_read().iter().filter(|t| t.frame > after) {
+            gpu_span += timings.span();
+            timed += 1;
+        }
+    };
     // In play from the first frame, the stage built: what this thread loads from now on counts (exit test 2).
     let in_play = InPlay::begin();
     let mut zone_walk = ZoneWalk { loads: frame_loads::loads(), ..ZoneWalk::default() };
@@ -600,6 +607,7 @@ pub(crate) fn run(
             stage.scene.restart_zone_walk();
         }
         if frame < u64::from(WARMUP_FRAMES) {
+            warmup_end = stage.graph.frames();
             warm_up.push((frame_cpu, after.total_allocations - before.total_allocations));
         } else {
             cpu.push(frame_cpu);
@@ -644,15 +652,14 @@ pub(crate) fn run(
             anim_teleports = stats.teleports;
             anim_ik += u64::from(stats.ik);
             anim_limb_rays += u64::from(stats.limb_rays);
-            if let Some(timings) = stage.graph.gpu_timings()
-                && timings.frame > timed_frame.max(u64::from(WARMUP_FRAMES))
-            {
-                timed_frame = timings.frame;
-                gpu_span += timings.span();
-                timed += 1;
+            if !stage.lose_frames {
+                read_spans(&stage, warmup_end);
             }
         }
     }
+    waits.drain(stage.gpu.device()).map_err(AppInitError::msg)?;
+    stage.graph.collect_gpu_timings();
+    read_spans(&stage, warmup_end);
 
     cpu.sort_unstable();
     anim.sort_unstable();
@@ -902,6 +909,12 @@ fn ui_medians(frames: &[(Duration, Duration)]) -> (Duration, f64) {
     (own.get(middle).copied().unwrap_or_default(), share.get(middle).copied().unwrap_or_default())
 }
 
+/// A reading consumes its own submission's bloom setting once, even across a transition.
+fn take_bloom(submitted: &mut [Option<bool>], first: u64, frame: u64) -> Option<(usize, bool)> {
+    let index = usize::try_from(frame.checked_sub(first)?).ok()?;
+    Some((index, submitted.get_mut(index)?.take()?))
+}
+
 /// Runs [`TIMED_FRAMES`] frames with GPU timing on and logs the mean GPU times: each pass's
 /// `exclusive` time (what it added to the frame; see `sapphire_render::graph::PassTime`) and its
 /// start-to-end `duration`, and the frame's span, with the UI pass's medians
@@ -955,37 +968,37 @@ fn gpu_times(
     // main pass before them: on Apple GPUs some frames come back with some passes' timestamps
     // invalid, and a missing pass leaves its time in the next one's exclusive time.
     let (mut bloom, mut composite, mut post_total) = (zero, zero, zero);
-    let (mut span, mut timed, mut last) = (Duration::ZERO, 0u32, 0);
+    let (mut span, mut timed) = (Duration::ZERO, 0u32);
+    let mut bloom_by_frame = [None; TIMED_FRAMES as usize];
     // Overlapping, each frame's submit, CPU span and wait, and its GPU's start and end once they come back.
     let overlapping = waits.overlaps();
     let mut samples: Vec<Sample> = Vec::with_capacity(if overlapping { TIMED_FRAMES as usize } else { 0 });
     let first_frame = stage.graph.frames() + 1;
     waits.drain(stage.gpu.device()).map_err(AppInitError::msg)?;
-    for _ in 0..TIMED_FRAMES {
-        let mut stopwatch = overlapping.then(Stopwatch::start);
-        spin_insets(stage, spin);
-        stage.step();
-        stage.render(view, 1.0, |_, _| {})?;
-        stage.scene.end_frame();
-        let cpu = stopwatch.as_mut().map(Stopwatch::lap);
-        let submitted = waits.wait(stage.gpu.device(), stage.graph.submitted()).map_err(AppInitError::msg)?;
-        if let (Some(submitted), Some(cpu), Some(stopwatch)) = (submitted, cpu, &mut stopwatch) {
-            samples.push(Sample { submitted, cpu, wait: stopwatch.lap(), gpu: None });
-        }
-        // Overlapping, one frame's begin can read two frames' timings, and each counts (M6 B7).
-        let read = match stage.graph.gpu_timings() {
-            _ if overlapping => stage.graph.gpu_timings_read(),
-            Some(timings) => std::slice::from_ref(timings),
-            None => &[],
-        };
-        for timings in read {
-            // Overlapping, the phase's first begin can read the frames drained before it: they aren't its.
-            if timings.frame <= last || (overlapping && timings.frame < first_frame) {
-                continue;
+    // A final poll after draining collects the tail without submitting a dummy frame.
+    for frame in 0..=TIMED_FRAMES {
+        if frame == TIMED_FRAMES {
+            waits.drain(stage.gpu.device()).map_err(AppInitError::msg)?;
+            stage.graph.collect_gpu_timings();
+        } else {
+            let mut stopwatch = overlapping.then(Stopwatch::start);
+            spin_insets(stage, spin);
+            stage.step();
+            stage.render(view, 1.0, |_, _| {})?;
+            stage.scene.end_frame();
+            let cpu = stopwatch.as_mut().map(Stopwatch::lap);
+            let submitted =
+                waits.wait(stage.gpu.device(), stage.graph.submitted()).map_err(AppInitError::msg)?;
+            if let (Some(submitted), Some(cpu), Some(stopwatch)) = (submitted, cpu, &mut stopwatch) {
+                samples.push(Sample { submitted, cpu, wait: stopwatch.lap(), gpu: None });
             }
-            last = timings.frame;
-            if let Some(sample) =
-                timings.frame.checked_sub(first_frame).and_then(|at| samples.get_mut(at as usize))
+            bloom_by_frame[frame as usize] = Some(stage.renderer.stats().post.bloom_chain);
+        }
+        for timings in stage.graph.gpu_timings_read() {
+            let Some((index, chain)) = take_bloom(&mut bloom_by_frame, first_frame, timings.frame) else {
+                continue;
+            };
+            if let Some(sample) = samples.get_mut(index)
                 && timings.every_timed_pass
             {
                 sample.gpu = timings.start.zip(timings.end());
@@ -1058,7 +1071,6 @@ fn gpu_times(
                 }
                 sums.2 += u32::from(ran);
             }
-            let chain = stage.renderer.stats().post.bloom_chain;
             beats.push(timings, bloom_levels, chain);
             let post_passes = || post::frame_passes(bloom_levels, chain);
             if timings.get(MAIN_PASS).is_some() && post_passes().all(|name| timings.get(name).is_some()) {
@@ -1179,6 +1191,17 @@ mod tests {
     use std::time::Duration;
 
     use super::{WARMUP_FRAMES, check_no_waits, drawn_frame, holds_at_start, pace_left};
+
+    #[test]
+    fn delayed_post_readings_use_each_submissions_bloom_once() {
+        let mut pending = [Some(true), Some(false)];
+        let mut read = |frame| super::take_bloom(&mut pending, 5, frame);
+        assert_eq!(read(4), None);
+        assert_eq!(read(6), Some((1, false)));
+        assert_eq!(read(5), Some((0, true)));
+        assert_eq!(read(6), None);
+        assert_eq!(read(7), None);
+    }
 
     /// A paced frame waits out the rest of its period, and one that ran its period or longer waits for nothing.
     #[test]

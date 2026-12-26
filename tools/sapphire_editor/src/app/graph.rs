@@ -539,8 +539,8 @@ impl Editor {
                 result.map(drop)
             }
             Command::GraphMove(moved) => {
-                if moved.is_empty() {
-                    self.refuse("a move names at least one node");
+                if let Err(why) = graph_pane::check_move(moved) {
+                    self.refuse(why);
                     return;
                 }
                 match self.graph_layout_or_new(id) {

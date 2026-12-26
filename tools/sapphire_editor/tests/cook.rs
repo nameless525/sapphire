@@ -70,6 +70,44 @@ impl Drop for Tree {
     }
 }
 
+#[test]
+#[ignore = "needs this tree's pipeline: cargo xtask content"]
+fn the_zone_pack_on_disk_includes_the_windows_last_save() {
+    use sapphire_editor::commands::Command;
+
+    let tree = Tree::new("save_quit");
+    let path = tree.write(
+        "content/hills.zone.ron",
+        r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 4.0)))"#,
+    );
+    tree.write("content/hills.zone.ron.meta",
+        &format!(r#"(type: "sapphire::assets::AssetMeta", version: 1, data: (id: "{GAP_ZONE_ID}", importer: Zone(())))"#));
+    for size in [8, 16] {
+        let mut editor = Editor::new(Options {
+            file: Some(path.clone()),
+            content: Some(tree.packs()),
+            pipeline: Some(pipeline()),
+            ..Options::default()
+        });
+        editor
+            .run(Command::SetProperty { path: "grid.cell_size".into(), value: format!("{size}.0") })
+            .expect("edit");
+        if size == 8 {
+            editor.run(Command::Save).expect("save");
+            editor.run(Command::Quit).expect("quit");
+        } else {
+            editor.run(Command::Quit).expect("quit");
+            editor.run(Command::SaveAndQuit).expect("save and quit");
+        }
+        assert!(editor.may_quit());
+        drop(editor);
+        let cook = sapphire_editor::cooked::Cook::open(&tree.packs()).expect("a cook");
+        let bytes = cook.read(GAP_ZONE_ID.parse().expect("ID")).expect("read").expect("zone");
+        let zone = sapphire_zone::Zone::read(&bytes).expect("valid zone");
+        assert_eq!(zone.presentation.grid().cell_size, size as f32);
+    }
+}
+
 /// A material bound to a texture no source has saves, its cook is refused, and the editor names the document and
 /// the field: on the top bar, at the top of Properties and on the field's own row. Taking the binding back cooks
 /// clean, and the refusal goes.

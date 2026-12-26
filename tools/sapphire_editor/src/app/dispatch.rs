@@ -266,10 +266,13 @@ impl Editor {
                 Some(id)
             }
         });
+        // Reopen the followed zone just before its weather library.
+        let zone = self.followed_weather_zone().filter(|id| Some(*id) != current);
         let mut opened: Vec<PathBuf> = self
             .documents
             .ids()
-            .filter(|id| Some(*id) != current)
+            .filter(|id| Some(*id) != current && Some(*id) != zone)
+            .chain(zone)
             .chain(current)
             .filter(|id| self.documents.any(*id).is_some())
             .filter_map(|id| self.documents.path(id).map(Path::to_owned))
@@ -341,7 +344,7 @@ impl Editor {
             Command::Push => match self.current() {
                 Some(file) => {
                     let (name, text) = (file.file_name(), file.text().to_owned());
-                    self.link.push(name, text);
+                    self.push_document(name, text);
                 }
                 None => self.refuse("nothing to push: no document is open"),
             },
@@ -598,7 +601,7 @@ impl Editor {
                 Some(target) => self.shell.split(target, *pane, *direction),
                 None => self.refuse(format!("no {} pane to split", of.title())),
             },
-            Command::Link(_) if self.game.is_some() => {
+            Command::Link(_) if self.game_target().is_some() => {
                 self.refuse("the link is the game's while it plays: StopGame first");
             }
             Command::Link(address) => match address.parse() {

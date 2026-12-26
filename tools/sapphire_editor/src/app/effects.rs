@@ -259,17 +259,14 @@ impl Editor {
         // A scenario's fight takes it as the arena's does: effects are presentation, so the push changes what its
         // cues and trails play and never reaches `Combat` or its recording, which plays on. A zone has no fight to
         // play it in, and the game a person started isn't replaced unasked.
-        if let Some(game) = &self.game
-            && let GameTarget::Zone(_) = game.target()
-        {
-            let target = game.target().to_string();
+        if let Some(target @ GameTarget::Zone(_)) = self.game_target() {
             return self.refuse(format!(
                 "a game plays {target}, with no fight to fire it in: stop it, or play the arena's fight"
             ));
         }
-        if self.game.is_none() {
+        if self.game_target().is_none() {
             self.play_in_game(&GameTarget::Arena { script: script.to_owned() });
-            if self.game.is_none() {
+            if self.game_target().is_none() {
                 return;
             }
         }

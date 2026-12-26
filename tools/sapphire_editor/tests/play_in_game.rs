@@ -71,6 +71,19 @@ impl Drop for TestDir {
 fn stand_in_game() {
     let Ok(how) = env::var(STAND_IN) else { return };
     match how.split_once(' ') {
+        Some(("record", folder)) => {
+            let folder = Path::new(folder);
+            let mut buffer = [0u8; 1];
+            assert_eq!(std::io::stdin().read(&mut buffer).unwrap(), 0);
+            fs::write(folder.join("beat"), "saving").unwrap();
+            let started = Stopwatch::start();
+            while !folder.join("release").exists() {
+                assert!(started.elapsed() < Duration::from_secs(5), "UI stalled waiting for Stop");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            fs::write(env::var_os("SAPPHIRE_TEST_RECORDING").unwrap(), b"finished").unwrap();
+    }
+
         None if how == "early" => {}
         None if how == "hang" => std::thread::sleep(PATIENCE),
         None if how == "failed-eof" => {
@@ -106,8 +119,9 @@ fn stand_in_game() {
 struct StandIn(String);
 
 impl Launcher for StandIn {
-    fn command(&self, _: &GameTarget, _: &Path, _: &Path) -> Result<Process, String> {
+    fn command(&self, _: &GameTarget, _: &Path, folder: &Path) -> Result<Process, String> {
         let mut command = Process::new(env::current_exe().map_err(|error| error.to_string())?);
+        command.env("SAPPHIRE_TEST_RECORDING", folder.join("play.sreplay"));
         command.args(["stand_in_game", "--exact", "--nocapture", "--test-threads=1"]).env(STAND_IN, &self.0);
         Ok(command)
     }
@@ -220,6 +234,111 @@ impl Running for Wrote {
     }
 }
 
+/// A stand-in cook which publishes a generation on completion. A window has to poll twice.
+#[derive(Clone, Debug)]
+struct Publish {
+    landed: Arc<AtomicU32>,
+    ready: bool,
+    refuse: bool,
+}
+
+impl Runner for Publish {
+    fn reads(&self, _: &Path) -> bool {
+        true
+    }
+
+    fn start(&mut self, _: bool) -> Result<Option<Box<dyn Running>>, CookRefusal> {
+        Ok(Some(Box::new(self.clone())))
+    }
+}
+
+impl Running for Publish {
+    fn finish(&mut self, wait: bool) -> Option<Result<Cooked, CookRefusal>> {
+        if !wait && !std::mem::replace(&mut self.ready, true) {
+            return None;
+        }
+        if self.refuse {
+            return Some(Err(CookRefusal::general("missing mesh")));
+        }
+        self.landed.fetch_add(1, Ordering::Relaxed);
+        Some(Ok(Cooked::default()))
+    }
+}
+
+impl Launcher for Publish {
+    fn command(&self, _: &GameTarget, _: &Path, _: &Path) -> Result<Process, String> {
+        assert!(!self.refuse, "started despite a cook failure");
+        Err(format!("saw generation {}", self.landed.load(Ordering::Relaxed)))
+    }
+}
+
+#[test]
+fn quitting_with_a_save_drains_the_cook_before_the_editor_goes() {
+    for save_first in [false, true] {
+        let dir = TestDir::new("quit");
+        let mut editor = editor_with_an_edit(&dir.0);
+        let publish = Publish { landed: Arc::default(), ready: false, refuse: false };
+        editor.cook_with(Box::new(publish.clone()));
+        if save_first {
+            editor.run(Command::Save).expect("save");
+        }
+        editor.run(Command::Quit).expect("quit");
+        if !save_first {
+            editor.run(Command::SaveAndQuit).expect("save and quit");
+        }
+        assert!(editor.may_quit());
+        drop(editor);
+        assert_eq!(publish.landed.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[test]
+fn scripted_play_waits_for_the_saves_cook_and_propagates_its_failure() {
+    for refuse in [false, true] {
+        let dir = TestDir::new("publish");
+        let mut editor = editor_with_an_edit(&dir.0);
+        let publish = Publish { landed: Arc::default(), ready: false, refuse };
+        editor.cook_with(Box::new(publish.clone()));
+        editor.play_with(Box::new(publish));
+        let script = Script::new(vec![Command::Save, Command::PlayInGame(zone()), Command::Close]);
+        let error = editor.run_script(&script).expect_err("the launcher or the cook refuses");
+        assert_eq!(error.index, 2);
+        let expected = if refuse { "missing mesh" } else { "saw generation 1" };
+        assert!(error.why.contains(expected), "{}", error.why);
+        assert!(editor.current().is_some());
+    }
+}
+
+#[test]
+fn play_in_a_window_waits_for_the_last_cook_and_can_be_cancelled() {
+    for cancel in [false, true] {
+        let dir = TestDir::new("queued");
+        let mut editor = editor_with_an_edit(&dir.0);
+        let publish = Publish { landed: Arc::default(), ready: false, refuse: false };
+        editor.cook_with(Box::new(publish));
+        editor.play_with(Box::new(StandIn(format!("runs {}", dir.0.display()))));
+        let address = editor.link().address();
+        editor.run(Command::Save).expect("first save");
+        editor.poll(1.0);
+        editor.run(Command::Undo).expect("undo");
+        editor.run(Command::Save).expect("second save");
+        editor.run(Command::PlayInGame(zone())).expect("queued");
+        assert!(editor.game().is_none());
+        if cancel {
+            editor.run(Command::StopGame).expect("cancelled");
+            assert_eq!(editor.link().address(), address);
+        }
+        for time in 2..=5 {
+            editor.poll(f64::from(time));
+            if editor.cooks_landed() < 2 {
+                assert!(editor.game().is_none());
+            }
+        }
+        assert_eq!(editor.cooks_landed(), 2);
+        assert_eq!(editor.game().is_some(), !cancel);
+    }
+}
+
 /// A game's live link with nothing behind it: it takes every document, pack and terrain edit, and keeps their names,
 /// each document's text and each terrain edit.
 struct FakeGame {
@@ -227,6 +346,8 @@ struct FakeGame {
     seen: Arc<Mutex<Vec<String>>>,
     texts: Arc<Mutex<Vec<String>>>,
     terrain: Arc<Mutex<Vec<TerrainEdit>>>,
+    refuse_documents: Arc<AtomicBool>,
+    pack_answer: Arc<Mutex<PackOutcome>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -245,7 +366,11 @@ impl FakeGame {
         let address = link.address();
         let (seen, stop) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
         let (texts, terrain) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+        let refuse_documents = Arc::new(AtomicBool::new(false));
+        let pack_answer = Arc::new(Mutex::new(PackOutcome::default()));
         let thread = std::thread::spawn({
+            let refuse_documents = Arc::clone(&refuse_documents);
+            let pack_answer = Arc::clone(&pack_answer);
             let (seen, texts, stop) = (Arc::clone(&seen), Arc::clone(&texts), Arc::clone(&stop));
             let terrain = Arc::clone(&terrain);
             move || {
@@ -258,11 +383,16 @@ impl FakeGame {
                         Some(Push::Document { origin, text, reply, .. }) => {
                             seen.lock().expect("seen").push(origin);
                             texts.lock().expect("texts").push(text);
-                            reply.reply(ReplyBody::DocumentApplied { owner: "moves".to_owned() });
+                            if refuse_documents.load(Ordering::Relaxed) {
+                                reply.refuse("bad moves");
+                            } else {
+                                reply.reply(ReplyBody::DocumentApplied { owner: "moves".to_owned() });
+                            }
                         }
                         Some(Push::Pack { pack, reply }) => {
                             seen.lock().expect("seen").push(pack.name().to_owned());
-                            reply.reply(ReplyBody::PackApplied(PackOutcome::default()));
+                            let answer = pack_answer.lock().expect("pack answer").clone();
+                            reply.reply(ReplyBody::PackApplied(answer));
                         }
                         Some(Push::Terrain { reply, .. }) if Some(requests + 1) == refused => {
                             requests += 1;
@@ -280,7 +410,7 @@ impl FakeGame {
                 }
             }
         });
-        Self { address, seen, texts, terrain, stop, thread: Some(thread) }
+        Self { address, seen, texts, terrain, refuse_documents, pack_answer, stop, thread: Some(thread) }
     }
 
     /// Each terrain edit it took, in order.
@@ -394,8 +524,12 @@ fn hills(dir: &Path, cell_size: f32) -> Editor {
 
 /// Plays `hills` in a stand-in game beating in `dir`, which says `device` is where it listens.
 fn play_hills(editor: &mut Editor, dir: &Path, device: &FakeGame) {
+    play_zone(editor, dir, device, "hills");
+}
+
+fn play_zone(editor: &mut Editor, dir: &Path, device: &FakeGame, name: &str) {
     editor.play_with(Box::new(StandIn(format!("runs {}", dir.display()))));
-    editor.run(Command::PlayInGame(GameTarget::Zone("hills".to_owned()))).expect("it plays");
+    editor.run(Command::PlayInGame(GameTarget::Zone(name.to_owned()))).expect("it plays");
     first_beat(dir);
     let folder = editor.game().expect("playing").log_path().parent().expect("its folder").to_owned();
     fs::write(folder.join("link.address"), device.address.to_string()).expect("the address");
@@ -411,6 +545,41 @@ fn lay(laid: &mut std::collections::BTreeMap<[i32; 2], Vec<u8>>, edits: &[Terrai
                 bytes[at..at + write.bytes.len()].copy_from_slice(&write.bytes);
             }
         }
+    }
+}
+
+#[test]
+fn shared_terrain_edits_and_undo_follow_the_playing_zone() {
+    let dir = TestDir::new("two_zones");
+    let mut editor = hills(&dir.0, 4.0);
+    let other = AssetId::from_bytes([6; 16]);
+    let path = dir.0.join("content/h/other.zone.ron");
+    fs::copy(dir.0.join("content/h/hills.zone.ron"), &path).expect("another zone");
+    let sidecar = sapphire_document::identity::sidecar_text(other, None);
+    fs::write(sapphire_document::identity::sidecar_path(&path), sidecar).expect("another sidecar");
+    editor.documents_mut().rescan().expect("both zones");
+    editor.run(Command::Open(path)).expect("open other");
+    editor.run(Command::Open(dir.0.join("content/h/hills.terrain.ron"))).expect("terrain");
+    let before = tiles_held(&editor);
+    for (name, zone) in [("hills", AssetId::from_text(HILLS_ZONE)), ("other", other)] {
+        let device = FakeGame::start();
+        play_zone(&mut editor, &dir.0, &device, name);
+        // Wait for the address before the first stroke.
+        poll_until(&mut editor, "the game", |editor| editor.link().device().is_some());
+        script(
+            &mut editor,
+            &dir.0,
+            "TerrainEdit(edit: Raise(1.0), centre: (4.0, 4.0), radius: 2.0, strength: 1.0, falloff: 0.5), Undo",
+        );
+        let pushes = device.terrain();
+        assert_eq!(pushes.len(), 2, "{name}");
+        assert!(pushes.iter().all(|push| push.zone == zone));
+        let mut laid = before.clone();
+        lay(&mut laid, &pushes[..1]);
+        assert!(laid != before);
+        lay(&mut laid, &pushes[1..]);
+        assert!(laid == before);
+        editor.run(Command::StopGame).expect("stop");
     }
 }
 
@@ -711,6 +880,9 @@ fn what_a_starting_game_missed_reaches_it_once_it_listens() {
 
     // Saved while it starts: the moves as text, and the cook's pack.
     editor.run(Command::Save).expect("saved");
+    let saved = fs::read_to_string(dir.0.join("slice.moves.ron")).expect("saved text");
+    editor.run(Command::Undo).expect("an unsaved undo");
+    assert_ne!(editor.current().expect("the slice").text(), saved);
     for _ in 0..20 {
         editor.poll(0.0);
         std::thread::sleep(Duration::from_millis(5));
@@ -727,6 +899,8 @@ fn what_a_starting_game_missed_reaches_it_once_it_listens() {
     let mut seen = device.seen();
     seen.sort();
     assert_eq!(seen, ["shared.1", "slice.moves.ron"]);
+    assert_eq!(device.texts(), [saved]);
+    editor.run(Command::Redo).expect("back to the saved window");
 
     // Listening now, a cook that lands sends its pack at once.
     editor
@@ -744,6 +918,89 @@ fn what_a_starting_game_missed_reaches_it_once_it_listens() {
     poll_until(&mut editor, "the second pack", |_| {
         device.seen().iter().filter(|name| *name == "shared.1").count() == 2
     });
+}
+
+#[test]
+fn the_last_save_before_close_reaches_a_starting_game() {
+    let dir = TestDir::new("closed");
+    let device = FakeGame::start();
+    let mut editor = editor_with_an_edit(&dir.0);
+    editor.play_with(Box::new(StandIn(format!("runs {}", dir.0.display()))));
+    editor.run(Command::PlayInGame(zone())).expect("it plays");
+    editor.run(Command::Save).expect("first save");
+    editor.run(Command::Undo).expect("undo");
+    editor.run(Command::Save).expect("second save");
+    editor.run(Command::Close).expect("closed");
+    assert!(editor.current().is_none());
+
+    let log = editor.game().expect("playing").log_path();
+    let folder = log.parent().expect("its folder");
+    fs::write(folder.join("link.address"), device.address.to_string()).expect("the address");
+    poll_until(&mut editor, "the last save", |editor| {
+        editor.link().answer("slice.moves.ron").is_some() && !editor.link().is_waiting()
+    });
+    assert_eq!(device.texts(), [SLICE]);
+}
+
+#[test]
+fn a_script_stops_on_failed_asset_reloads_and_can_retry_on_the_same_link() {
+    use sapphire_livelink::protocol::{AssetFailure, AssetGeneration};
+
+    let dir = TestDir::new("failed_assets");
+    let device = FakeGame::start();
+    let id = AssetId::from_bytes([7; 16]);
+    let other = AssetId::from_bytes([8; 16]);
+    let asset = PackAsset::encode(id, AssetKind::Rig, Codec::Lz4, b"a rig", Vec::new(), 3).expect("an asset");
+    let pack = dir.0.join("shared.spack");
+    fs::write(&pack, write_pack(vec![asset]).expect("a pack")).expect("written");
+    let mut editor = editor_with_an_edit(&dir.0);
+    editor.cook_with(Box::new(Wrote(vec![pack])));
+    play_hills(&mut editor, &dir.0, &device);
+    *device.pack_answer.lock().expect("pack answer") = PackOutcome {
+        mounted: true,
+        changed: 2,
+        reloaded: vec![AssetGeneration { id: other, kind: AssetKind::Rig, generation: 2 }],
+        failed: vec![AssetFailure { id, kind: AssetKind::Rig, error: "invalid rig".into() }],
+        ..PackOutcome::default()
+    };
+    let error =
+        editor.run_script(&Script::new(vec![Command::Save, Command::Close])).expect_err("failed reload");
+    assert_eq!(error.index, 1);
+    for expected in ["shared", &id.to_string(), "Rig", "invalid rig"] {
+        assert!(error.why.contains(expected), "{}", error.why);
+    }
+    assert!(editor.current().is_some());
+    assert!(matches!(editor.link().answer("shared"), Some(Pushed::ReloadFailed(_))));
+    device.pack_answer.lock().expect("pack answer").failed.clear();
+    editor.run_script(&Script::new(vec![Command::Undo, Command::Save])).expect("retry");
+    assert!(matches!(editor.link().answer("shared"), Some(Pushed::Took { .. })));
+}
+
+#[test]
+fn explicit_push_checks_each_reply_in_both_script_languages() {
+    let dir = TestDir::new("explicit");
+    let device = FakeGame::start();
+    let mut editor = editor_with_an_edit(&dir.0);
+    play_hills(&mut editor, &dir.0, &device);
+    let edited = editor.current().expect("the slice").text().to_owned();
+    editor.run_script(&Script::new(vec![Command::Push])).expect("accepted");
+    assert_eq!(device.texts(), std::slice::from_ref(&edited));
+    device.refuse_documents.store(true, Ordering::Relaxed);
+    let commands = Script::new(vec![Command::Push, Command::Undo]);
+    let refused = editor.run_script(&commands).expect_err("refused");
+    assert_eq!(refused.index, 1);
+    assert!(refused.why.contains("slice.moves.ron") && refused.why.contains("bad moves"), "{}", refused.why);
+    let script = dir.0.join("push.edit.luau");
+    fs::write(&script, "editor.run(\"Push\")\neditor.run(\"Undo\")").expect("script");
+    let why = editor.run_luau(&script).expect_err("refused");
+    assert!(why.contains("slice.moves.ron") && why.contains("bad moves"), "{why}");
+    device.refuse_documents.store(false, Ordering::Relaxed);
+    editor.run_script(&Script::new(vec![Command::Push])).expect("accepted again");
+    drop(device);
+    let error = editor.run_script(&commands).expect_err("the game disconnected");
+    assert_eq!(error.index, 1);
+    assert!(error.why.contains("slice.moves.ron"), "{}", error.why);
+    assert_eq!(editor.current().expect("the slice").text(), edited);
 }
 
 /// Another Play ends the game playing; one that can't start leaves the link where it was before either; the
@@ -819,6 +1076,43 @@ fn clean_eof_requires_a_live_child_and_a_prompt_successful_exit() {
             .expect_err("timeout")
             .contains("ran on")
     );
+}
+
+#[test]
+fn window_stop_keeps_drawing_while_the_recording_finishes() {
+    let dir = TestDir::new("save_recording");
+    let mut editor = editor_with_an_edit(&dir.0);
+    editor.play_with(Box::new(StandIn(format!("record {}", dir.0.display()))));
+    let keep = dir.0.join("kept.sreplay");
+    let play = Command::PlayInGame(GameTarget::Scenario {
+        name: "duel".to_owned(),
+        script: "attempts".to_owned(),
+        keep: Some(keep.clone()),
+    });
+    editor.run(play.clone()).unwrap();
+    let ctx = egui::Context::default();
+    let draw = |editor: &mut Editor| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| editor.ui(ui));
+        output.textures_delta.clear();
+    };
+    editor.ask(Command::StopGame);
+    draw(&mut editor);
+    assert_eq!(first_beat(&dir.0), "saving");
+    draw(&mut editor);
+    assert!(editor.game().is_none() && !keep.exists());
+    assert_eq!(editor.notice().unwrap().text, "saving the game recording");
+    fs::write(dir.0.join("release"), b"").unwrap();
+    let started = Stopwatch::start();
+    while !editor.notice().unwrap().text.contains("recording kept at") {
+        assert!(started.elapsed() < PATIENCE, "{:?}", editor.notice());
+        editor.poll(started.elapsed().as_secs_f64());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(fs::read(&keep).unwrap(), b"finished");
+    fs::remove_file(&keep).unwrap();
+    editor.run(play).unwrap();
+    editor.run(Command::StopGame).unwrap();
+    assert_eq!(fs::read(&keep).unwrap(), b"finished", "headless Stop remains synchronous");
 }
 
 #[test]
@@ -1023,6 +1317,7 @@ fn fire_in_a_fight_plays_the_arena_and_sends_the_library_as_edited() {
     assert_ne!(edited, EFFECTS);
     editor.play_with(Box::new(StandIn(format!("runs {}", dir.0.display()))));
     editor.run(Command::FireInFight("attempts".to_owned())).expect("it fires");
+    editor.run(Command::Undo).expect("another edit before the game listens");
     assert_eq!(
         editor.game().expect("playing").target(),
         &GameTarget::Arena { script: "attempts".to_owned() }

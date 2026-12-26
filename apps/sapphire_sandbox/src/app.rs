@@ -58,6 +58,14 @@ const MAX_PRESENTATION_DT: Duration = Duration::from_millis(100);
 /// whichever is longer), so an unattended run that never drew anything can't pass.
 const FRAME_LIMIT_MIN_DEADLINE: Duration = Duration::from_secs(10);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rendered {
+    Presented,
+    #[cfg(feature = "dev")]
+    Captured,
+    Idle,
+}
+
 pub struct SandboxApp {
     // Fields drop in declaration order: GPU objects go before the window they present to.
     // Crash capture is process-wide (see `crate::startup`) and outlives the app.
@@ -108,6 +116,8 @@ pub struct SandboxApp {
     /// This iteration has presented and rebuilt nothing so far, so its length measures
     /// rendering alone.
     steady: bool,
+    /// A restart waits for the first simulation step free of a cutscene or other hold.
+    restart_pending: bool,
     presented_frames: u64,
     frame_limit: Option<u64>,
     /// `--seconds`: the real clock's time at which the window exits.
@@ -246,44 +256,8 @@ impl App for SandboxApp {
         }
         let mut scene =
             Box::new(Scene::with_character(renderer.character, renderer.character_bounds, options.skinned));
-        scene.set_spring_floor(options.spring_floor != Some(false));
-        scene.set_spring_wind(options.spring_wind != Some(false));
-        scene.set_spring_turns(options.spring_turns.unwrap_or(0));
-        scene.set_anim_levels_on(options.anim_levels != Some(false));
-        scene.set_anim_jobs(options.anim_jobs != Some(false));
-        scene.set_ambient_on(options.ambient != Some(false));
-        scene.set_world_effects(options.world_effects != Some(false));
-        scene.set_shedding(options.shedding != Some(false));
-        scene.set_caustics(options.caustics != Some(false));
-        scene.set_precipitation(options.precipitation != Some(false));
-        scene.set_stateless_motes(options.stateless_motes);
-        scene.set_walk_camps(options.walk_camps);
-        scene.set_storm_sky(options.storm_sky != Some(false));
-        scene.set_wet_characters(options.wet_characters != Some(false));
-        scene.set_river_flow(!options.river_still);
-        scene.set_sky_optics(options.sky_optics != Some(false));
-        scene.set_beams(options.beams != Some(false));
-        scene.set_ambient_life(options.ambience);
-        scene.set_cold_characters(options.cold_characters != Some(false));
-        scene.set_footprints(options.footprints != Some(false));
-        scene.set_floaters(!options.floaters_still);
-        scene.set_floater_collisions(!options.floater_collisions_off);
-        scene.set_wakes(!options.wakes_off);
-        scene.set_wading(!options.wading_off);
-        scene.set_froxels(options.froxels);
-        scene.set_froxel_sun_share(options.froxel_sun_share);
-        scene.set_froxel_lookups(options.froxel_lookups.unwrap_or(true));
-        set_motion_tier(&mut scene, quality.active().id, &options);
+        options.configure_scene(&mut scene, quality.active().id).map_err(AppInitError::msg)?;
         scene.set_sky_material(renderer.sky);
-        if let Some(rig) = &options.character_rig {
-            scene.set_character_rig(rig).map_err(AppInitError::msg)?;
-        }
-        if options.lights {
-            scene.spawn_demo_lights();
-        }
-        if options.street_lamp {
-            scene.spawn_street_lamp();
-        }
         if let Some(stalk) = renderer.stalk {
             scene.set_stalk_mesh(stalk);
         }
@@ -554,9 +528,10 @@ impl App for SandboxApp {
                 None => FightHud::new(hud),
             });
         }
+        let mut atlas = show.hud.as_ref().map(|hud| hud.atlas().clone());
         if let Some(shown) = &options.ui_screen {
             let screens = MenuDocument::read(platform.content()).map_err(AppInitError::msg)?;
-            let atlas = show.hud.as_ref().map_or_else(Atlas::paint, |hud| hud.atlas().clone());
+            let atlas = atlas.get_or_insert_with(Atlas::paint).clone();
             let (stack, inset) =
                 shown.load(&screens, &mut content, &mut renderer.renderer, &device.gpu, atlas)?;
             show.screen = Some(stack);
@@ -632,6 +607,7 @@ impl App for SandboxApp {
             stages: Stages::default(),
             frame_time: Duration::ZERO,
             steady: false,
+            restart_pending: false,
             presented_frames: 0,
         })
     }
@@ -679,6 +655,9 @@ impl App for SandboxApp {
     }
 
     fn iterate(&mut self, platform: &mut Platform) -> AppControl {
+        if self.frame_limit == Some(0) {
+            return AppControl::Exit;
+        }
         let measured = self.real.update();
         // Where vsyncs start frames (iOS's display link, Android's frame limiter), the frame's time
         // is its interval in whole vsyncs, so steady frames run whole fixed steps whatever the
@@ -797,21 +776,22 @@ impl App for SandboxApp {
         // The ladder steps, and `render` picks the render scale, for the renderer that draws (MetalFX's hold,
         // M6 W17a): nothing makes another before then.
         self.quality.follow_renderer(&self.renderer);
-        let presented = match self.render(steps.alpha, &mut stopwatch, presentation, (platform, &thermal)) {
-            Ok(presented) => presented,
+        let rendered = match self.render(steps.alpha, &mut stopwatch, presentation, (platform, &thermal)) {
+            Ok(rendered) => rendered,
             Err(error) => {
                 // The graph is built in code, so it would fail the same way every frame.
                 tracing::error!(target: LOG_TARGET, %error, "invalid frame graph");
                 return AppControl::Fail;
             }
         };
+        let presented = rendered == Rendered::Presented;
         if presented {
             self.presented_frames += 1;
             self.recovery.reset();
             self.losses.presented();
             // Rendering works with this pipeline cache, so the next boot may trust it.
             self.gpu.confirm_pipeline_cache();
-        } else {
+        } else if rendered == Rendered::Idle {
             // Nothing blocked on vsync this frame (occluded, minimized, no surface), so pace
             // the loop here instead of spinning a core.
             self.steady = false;
@@ -972,12 +952,7 @@ impl SandboxApp {
             return steps;
         }
         let actions = self.input.take_actions();
-        // Between steps, as the overlay's recorder is: a new fight's simulation allocates.
-        if actions.restart_fight
-            && let Some(combat) = &mut self.show.fight.combat
-        {
-            combat.restart();
-        }
+        self.restart_pending |= actions.restart_fight;
         self.scene.apply(actions.of_scene());
         // The camera the player was looking at when they pushed. A tick carries the direction they
         // meant, so nothing past here reads a camera.
@@ -1003,6 +978,12 @@ impl SandboxApp {
             // A cutscene holds the fight, and the scene's own step goes on under it.
             if self.show.fight.holds_step() {
                 continue;
+            }
+            // Outside the allocation count and only when the show can follow the new generation.
+            if std::mem::take(&mut self.restart_pending)
+                && let Some(combat) = &mut self.show.fight.combat
+            {
+                combat.restart();
             }
             // After the scene's own step, as `Stage::step` does: what a cue pushes on the scene's effect
             // stack begins here, so the step just taken doesn't age it before its first frame.
@@ -1038,7 +1019,7 @@ impl SandboxApp {
     }
 
     /// Extracts the frame, then draws and presents it if the surface gave an image. Returns
-    /// whether a frame was presented. `stopwatch` times the extract and render stages, which
+    /// which target was drawn. `stopwatch` times the extract and render stages, which
     /// `presentation` (already measured) joins; acquiring and presenting wait for vsync and
     /// count for neither.
     fn render(
@@ -1047,7 +1028,7 @@ impl SandboxApp {
         stopwatch: &mut Stopwatch,
         presentation: Duration,
         (platform, thermal): (&mut Platform, &ThermalReading),
-    ) -> Result<bool, GraphError> {
+    ) -> Result<Rendered, GraphError> {
         profiling::scope!("render");
         // A capture live link asked for draws this frame into a texture it reads back, in place
         // of the surface's image: the display shows the frame before for one more refresh.
@@ -1154,21 +1135,27 @@ impl SandboxApp {
                 if let Some(capture) = &capture {
                     capture.record(&mut graph, target);
                 }
-                self.graph.execute(&self.gpu, graph)?;
+                if let Err(error) = self.graph.execute(&self.gpu, graph) {
+                    #[cfg(feature = "dev")]
+                    if let Some(capture) = capture {
+                        capture.refuse(&error);
+                    }
+                    return Err(error);
+                }
                 self.stages.render = stopwatch.lap().saturating_sub(overlay);
                 #[cfg(feature = "dev")]
                 if let Some(capture) = capture {
                     capture.finish(&self.gpu, self.dev.frames());
+                    return Ok(Rendered::Captured);
                 }
-                // A captured frame isn't presented.
-                let Some(frame) = frame else { return Ok(false) };
+                let Some(frame) = frame else { return Ok(Rendered::Idle) };
                 frame.present();
-                return Ok(true);
+                return Ok(Rendered::Presented);
             }
             self.stages.render = stopwatch.lap();
             skipped
         };
-        let Some(reason) = skipped else { return Ok(false) };
+        let Some(reason) = skipped else { return Ok(Rendered::Idle) };
         self.stats.skipped(reason);
         if reason == SkipReason::Lost {
             // `Lost` is sticky until the surface is rebuilt from a fresh native handle;
@@ -1176,7 +1163,7 @@ impl SandboxApp {
             self.surface = None;
         }
         // `DeviceLost` is handled in `iterate`, which rebuilds the whole GPU stack.
-        Ok(false)
+        Ok(Rendered::Idle)
     }
 
     fn resize(&mut self, width: u32, height: u32) {

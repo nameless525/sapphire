@@ -575,43 +575,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         if let Some(scale) = options.effect_scale {
             show.fight.show.set_effect_scale(scale);
         }
-        scene.set_spring_floor(options.spring_floor != Some(false));
-        scene.set_spring_wind(options.spring_wind != Some(false));
-        scene.set_spring_turns(options.spring_turns.unwrap_or(0));
-        scene.set_anim_levels_on(options.anim_levels != Some(false));
-        scene.set_anim_jobs(options.anim_jobs != Some(false));
-        scene.set_ambient_on(options.ambient != Some(false));
-        set_motion_tier(scene, quality.active().id, options);
-        scene.set_world_effects(options.world_effects != Some(false));
-        scene.set_shedding(options.shedding != Some(false));
-        scene.set_caustics(options.caustics != Some(false));
-        scene.set_precipitation(options.precipitation != Some(false));
-        scene.set_stateless_motes(options.stateless_motes);
-        scene.set_walk_camps(options.walk_camps);
-        scene.set_storm_sky(options.storm_sky != Some(false));
-        scene.set_wet_characters(options.wet_characters != Some(false));
-        scene.set_river_flow(!options.river_still);
-        scene.set_sky_optics(options.sky_optics != Some(false));
-        scene.set_beams(options.beams != Some(false));
-        scene.set_ambient_life(options.ambience);
-        scene.set_cold_characters(options.cold_characters != Some(false));
-        scene.set_footprints(options.footprints != Some(false));
-        scene.set_floaters(!options.floaters_still);
-        scene.set_floater_collisions(!options.floater_collisions_off);
-        scene.set_wakes(!options.wakes_off);
-        scene.set_wading(!options.wading_off);
-        scene.set_froxels(options.froxels);
-        scene.set_froxel_sun_share(options.froxel_sun_share);
-        scene.set_froxel_lookups(options.froxel_lookups.unwrap_or(true));
-        if let Some(rig) = &options.character_rig {
-            scene.set_character_rig(rig).map_err(AppInitError::msg)?;
-        }
-        if options.lights {
-            scene.spawn_demo_lights();
-        }
-        if options.street_lamp {
-            scene.spawn_street_lamp();
-        }
+        options.configure_scene(scene, quality.active().id).map_err(AppInitError::msg)?;
         if options.skinned {
             scene.set_stalk_mesh(sapphire_stage::skinned::upload_stalk(renderer)?);
         }
@@ -798,9 +762,10 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             }
             *shown_hud = Some(hud);
         }
+        let mut atlas = shown_hud.as_ref().map(|hud| hud.atlas().clone());
         if let Some(shown) = &options.ui_screen {
             let screens = MenuDocument::read(self.host.content()).map_err(AppInitError::msg)?;
-            let atlas = shown_hud.as_ref().map_or_else(Atlas::paint, |hud| hud.atlas().clone());
+            let atlas = atlas.get_or_insert_with(Atlas::paint).clone();
             let (stack, inset) = shown.load(&screens, content, renderer, gpu, atlas)?;
             *shown_screen = Some(stack);
             *screen_holds = shown.holds(&screens);
@@ -824,7 +789,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         // Each of the fight's kinds of enemy, drawn as itself (M3 B3b), before the prewarm sees them.
         show.fight.load_kinds(content, renderer, gpu)?;
         // Its zone trips under the wipe, if it goes between zones (M3 W4): once the fight's set.
-        game_ui::wipe::cover_trips(show, None, content, renderer, gpu, quality.active().id)?;
+        game_ui::wipe::cover_trips(show, atlas, content, renderer, gpu, quality.active().id)?;
         Ok(())
     }
 

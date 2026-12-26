@@ -6219,9 +6219,6 @@ pub struct MemoryTrim {
     pub resident_after: u64,
 }
 
-/// Review RC-1, through the asset server, the uploader and the scene: what a re-cook does to a
-/// posed character while the app runs. Hot reload and a live-link push land the same way, as a
-/// remount of the pack, and differ only in what tells the app to remount.
 /// The text of the last modified of `files`, if one reads.
 #[cfg(feature = "dev")]
 pub fn newest_text<'a>(files: impl Iterator<Item = &'a PathBuf>) -> Option<String> {

@@ -302,8 +302,16 @@ mod tests {
             ReflectionProbes::read(&probes.to_cooked().expect("cook")).map(|_| ())
         };
         assert!(check(&|_| {}).is_ok());
-        assert!(check(&|p| p.size = 12).is_err(), "not a power of two");
-        assert!(check(&|p| p.size = 4).is_err(), "smaller than the chain's end");
+        // With as many texels as the size asks for, so only the size is wrong.
+        let sized = |size: u32| {
+            check(&|p| {
+                p.size = size;
+                p.texels = vec![0; p.probes.len() * p.key_hours.len() * ReflectionProbes::cube_len(size)];
+            })
+        };
+        assert!(sized(16).is_ok());
+        assert!(sized(12).is_err(), "not a power of two");
+        assert!(sized(4).is_err(), "smaller than the chain's end");
         assert!(check(&|p| p.key_hours = vec![0.0, 0.0]).is_err(), "duplicate key");
         assert!(check(&|p| p.key_hours = vec![6.0, 3.0]).is_err(), "keys out of order");
         assert!(check(&|p| p.key_hours = vec![24.0, 25.0]).is_err(), "past the day");

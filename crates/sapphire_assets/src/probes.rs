@@ -332,7 +332,15 @@ mod tests {
         assert!(check(&|grid| grid.probe_data[2] |= 1 << 31).is_err(), "an unused bit");
         assert!(check(&|grid| grid.key_hours = vec![6.0, 6.0]).is_err(), "keys out of order");
         assert!(check(&|grid| grid.key_hours = vec![0.0, 24.0]).is_err(), "next day");
-        assert!(check(&|grid| grid.key_hours = vec![]).is_err(), "no keys");
+        assert!(
+            check(&|grid| {
+                grid.key_hours.clear();
+                // As many coefficients as no keys ask for.
+                grid.bounce.clear();
+            })
+            .is_err(),
+            "no keys"
+        );
         assert!(check(&|grid| grid.visibility_coefficients = 4).is_err(), "coefficient count");
         assert!(check(&|grid| grid.bounce.pop().map(drop).unwrap_or(())).is_err(), "bounce count");
         assert!(

@@ -370,3 +370,27 @@ fn a_loading_asset_isnt_failed_by_what_its_dependency_no_longer_needs() {
     assert_eq!(server.state(&old), LoadState::Failed(LoadError::Removed(id(1))));
     assert_eq!(server.state(&mesh), LoadState::Ready);
 }
+
+#[test]
+fn a_failed_parent_loads_when_its_dependency_was_already_loading_again() {
+    let mesh = |n| packed(id(n), AssetKind::Mesh, &mesh_bytes(id(MATERIAL)));
+    let material = packed(id(MATERIAL), AssetKind::Material, &material_bytes(Some(id(1))));
+    let (mut server, source) = serve_two(vec![material, mesh(3)], vec![mesh(4)]);
+    source.insert("c", pack(vec![texture(1, 7), texture(5, 5)]));
+    server.mount_now("c").unwrap();
+    let meshes: [Handle<Mesh>; 2] = [id(3), id(4)].map(|n| server.load(n).unwrap());
+    // The texture leaves its pack while it loads.
+    source.insert("c", pack(vec![texture(5, 5)]));
+    server.remount("c").unwrap();
+    assert_eq!(server.stats().failed, 4);
+
+    // Mesh 4's pack tries the material again, and the texture's comes before that is read.
+    source.insert(B, pack(vec![mesh(4), texture(6, 6)]));
+    server.remount(B).unwrap();
+    source.insert("c", pack(vec![texture(1, 7), texture(5, 5)]));
+    server.remount("c").unwrap();
+    settle(&mut server, |_| Ok(()));
+    for mesh in &meshes {
+        assert_eq!(server.state(mesh), LoadState::Ready);
+    }
+}

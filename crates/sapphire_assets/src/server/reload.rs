@@ -209,12 +209,21 @@ impl AssetServer {
             }
         }
         // Found before any load starts: the loads below retry some of them, but not all they hold up.
-        let failed_on_this_pack: Vec<SlotKey> = self
+        let mut failed_on_this_pack: Vec<SlotKey> = self
             .slots
             .iter()
             .filter(|(_, slot)| failed_dependency(slot).is_some_and(|id| parts.position(id).is_some()))
             .map(|(key, _)| key)
             .collect();
+        // What a failed asset of the pack held up may be loading again already, under parents still failed.
+        for &(key, _, _) in &moved {
+            if let Some(slot) = self.slots.get(key)
+                && slot.entry.is_some()
+                && matches!(slot.state, SlotState::Failed(_))
+            {
+                failed_on_this_pack.extend_from_slice(&slot.parents);
+            }
+        }
         let mut reloading = 0;
         for &(key, found_kind, was_present) in &moved {
             // Loading one asset never unloads another, but stay safe against it.

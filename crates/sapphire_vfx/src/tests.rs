@@ -1069,8 +1069,8 @@ fn bad_sockets_are_ignored() {
     assert!(frame_of(&mut world).ribbon_points.is_empty(), "one sample draws no strip");
 }
 
-/// A new budget (a tier's change) ends every effect, and no handle given before it names an effect started after,
-/// in a slot of the same place or one a smaller budget dropped and a larger made again (M6 N9).
+/// A new budget (a tier's change) ends every effect of particles, and no handle given before it names an effect
+/// started after, in a slot of the same place or one a smaller budget dropped and a larger made again (M6 N9).
 #[test]
 fn a_new_budget_invalidates_every_handle_given_before_it() {
     let budget = VfxBudget { max_effects: 3, ..VfxBudget::DESKTOP_LOW };

@@ -491,12 +491,15 @@ mod tests {
 
     /// A tier's change in a telegraph's middle ends the effects round it and not the telegraph, wherever its slot is:
     /// under its own handle it draws to its strike what one left alone does, and moves with its handle. The new
-    /// budget's cap on effects holds with it counted, and once it's over its handle, as
-    /// that of the effect its slot held before it, names nothing started since (M6 N9).
+    /// budget's cap on effects holds with it counted, and once it's over its handle, as that of the effect its slot
+    /// held before it, names nothing started since (M6 N9). What starts in that slot next, past the new budget's count
+    /// or not, has its forces and casts its light as any does.
     #[test]
     fn a_telegraph_outlives_a_new_budget_under_its_own_handle() {
         let spark = "(name: \"spark\", emitters: [(name: \"dots\", spawn: Burst(count: 4), lifetime: (9.0, 9.0), \
-                     motion: (speed: (1.0, 1.0)), size: [(0.0, 0.1)], color: [(0.0, (1.0, 1.0, 1.0))])])";
+                     motion: (speed: (1.0, 1.0)), size: [(0.0, 0.1)], color: [(0.0, (1.0, 1.0, 1.0))], \
+                     forces: [Noise(strength: 0.5, frequency: 0.5, octaves: 1, drift: 0.1)], \
+                     point_light: Some((color: (1.0, 1.0, 1.0), intensity: 1.0, radius: 2.0)))])";
         let telegraph = format!(
             "(name: \"telegraph\", decals: [(shape: Disc(radius: 1.0), lifetime: 9.0, until_strike: true, \
              linger: 0.1, fill: [(0.0, 0.0), (1.0, 1.0)], {WHITE})])"
@@ -507,7 +510,9 @@ mod tests {
         .expect("a valid library");
         let (spark, telegraph) = (EffectId(0), EffectId(1));
         let budget = VfxBudget { max_effects: 4, ..VfxBudget::DESKTOP_LOW };
-        for next in [1, 2, 6].map(|max_effects| VfxBudget { max_effects, ..VfxBudget::MOBILE_LOW }) {
+        for next in
+            [1, 2, 6].map(|max_effects| VfxBudget { max_effects, max_lights: 8, ..VfxBudget::MOBILE_LOW })
+        {
             let mut world = VfxWorld::new(library.clone(), budget, 3);
             let spawn = |world: &mut VfxWorld, effect| world.spawn(effect, OwnerId(7), Placement::default());
             let sparks: Vec<_> = (0..3).map(|_| spawn(&mut world, spark).expect("room")).collect();
@@ -538,6 +543,8 @@ mod tests {
             let after = spawn(&mut world, spark).expect("the room it left");
             assert!(spawn(&mut world, spark).is_none(), "and no more");
             assert!(world.is_playing(after) && !world.is_playing(marker) && !world.is_playing(before));
+            let lights = step(&mut world, &[], 0.25).lights.len() as u32;
+            assert_eq!(lights, next.max_effects, "one a spark, the one in the telegraph's slot too");
             // Started over, or on a third budget, there's room for as many as the budget says.
             world.start_over();
             let count =

@@ -498,7 +498,7 @@ fn a_placed_effect_waiting_for_room_is_dropped_once() {
     effects.release(second);
 }
 
-/// A tier's change ends every effect playing, and each placed one that loops starts again at the next step as
+/// A tier's change ends every effect of particles, and each placed one that loops starts again at the next step as
 /// itself: no handle from before the change names an effect started after it (N9-1). Two placed in one order
 /// and started in the other, the evening's in the world's second slot and the other's in its first, both play
 /// again, and the evening's hours closing stops the evening's alone.

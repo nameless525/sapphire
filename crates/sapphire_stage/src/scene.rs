@@ -2974,12 +2974,13 @@ impl Scene {
 
     /// Plays the zone's crowd and the world's effects as `tier` does, from the next step on: how many ambient
     /// characters it draws and their animation levels (M5 C10), the world's effects' row of caps and levels by
-    /// distance (M6 N10, [`world_budget`]), whose change ends what plays and starts the placed loops again, and the
-    /// ambient motes its zone's ambience lays within (M6 V9, [`ambient_motes`]) and the prints its footprints' pool
-    /// holds (M6 V7, [`footprint_cap`]), together, so a tier change can't take one without the other: the trimmed
-    /// copies of a drop end with the rest. And how the picture wobbles under water (M6 H4): the desktops bend it, the
-    /// phones sway the drawn camera. A stage's build, a zone stage's setup and the editor's tier picker call
-    /// it; [`Self::set_motion_tier`] calls it with the springs, ragdolls and the stage's own animation levels.
+    /// distance (M6 N10, [`world_budget`]), whose change ends what plays but ground decals alone and starts the placed
+    /// loops that ended again, and the ambient motes its zone's ambience lays within (M6 V9, [`ambient_motes`]) and the
+    /// prints its footprints' pool holds (M6 V7, [`footprint_cap`]), together, so a tier change can't take one without
+    /// the other: the trimmed copies of a drop end with the rest. And how the picture wobbles under water (M6 H4): the
+    /// desktops bend it, the phones sway the drawn camera. A stage's build, a zone stage's setup and the editor's tier
+    /// picker call it; [`Self::set_motion_tier`] calls it with the springs, ragdolls and the stage's own animation
+    /// levels.
     pub fn set_world_tier(&mut self, tier: TierId) {
         self.set_ambient_tier(tier);
         if self.world_effects.budget() != world_budget(tier) {

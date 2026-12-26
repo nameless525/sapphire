@@ -2181,8 +2181,8 @@ mod tests {
     }
 
     /// A quality tier's change in the middle of a foe's wind-up, by the player or by heat, leaves its mark on the
-    /// ground: through a recorded fight, a show whose tier changes in the middle of every telegraph draws them on each
-    /// step as one left alone does, to the strike and out, and out the same where the attack is cut short.
+    /// ground: through a recorded fight, a show whose tier changes during every telegraph draws them on each step as
+    /// one left alone does, to the strike and out, and out the same where the attack is cut short.
     #[test]
     fn a_tier_change_in_mid_telegraph_keeps_its_mark_on_the_ground() {
         use sapphire_gameplay::replay::{Player, Replay, SCENARIOS};

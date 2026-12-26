@@ -28,7 +28,7 @@
 //!     passes the signal on to the previous handler so `debuggerd` still writes its tombstone.
 //!     There is no minidump on Android; see [Open question Q12](#open-question-q12-android).
 //!   - *iOS:* none yet: only the panic hook is installed. Native crash capture on iOS needs an
-//!     Apple-side reporter (for example sentry-cocoa) linked by the Xcode project (spec §5.2).
+//!     Apple-side reporter (for example sentry-cocoa) linked into the app (spec §5.2).
 //! - **Reading back** what previous runs left ([`pending_reports`]), and **pruning** it: nothing
 //!   consumes reports yet, so [`install`] keeps the newest 8 runs' and deletes the rest. On Android 12
 //!   and later the app's activity also keeps the tombstone of each native crash, which the next launch
@@ -230,7 +230,7 @@ pub enum NativeCapture {
     Minidump,
     /// Android: an in-process signal handler writes a signal record (`<run>.native.txt`).
     SignalRecord,
-    /// Panics only: on iOS (native capture comes with the Xcode project), because native capture
+    /// Panics only: on iOS (native capture there isn't built), because native capture
     /// failed to start, in which case [`install`] logged why, or because the desktop monitor has
     /// since gone away.
     None,
@@ -440,7 +440,7 @@ fn start_native(config: &CrashConfig, run_id: &str) -> Native {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "android")))]
 fn start_native(_config: &CrashConfig, _run_id: &str) -> Native {
-    // iOS: native crashes need an Apple-side reporter linked by the Xcode project (spec §5.2).
+    // iOS: native crashes need an Apple-side reporter linked into the app (spec §5.2).
     Native::None
 }
 

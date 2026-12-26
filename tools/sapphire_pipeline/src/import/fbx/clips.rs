@@ -38,7 +38,7 @@ use std::collections::HashSet;
 use sapphire_assets::clip::MAX_TICKS;
 use sapphire_assets::skeleton::Joint;
 
-use super::curves::{Connected, Evaluation, LCL_SCALING, scales_read};
+use super::curves::{Connected, Evaluation, LCL_SCALING, TRANSFORM_PROPS, scales_read};
 use super::{
     FbxImportError, Skeleton, channel_keys, channel_split, flatten, import_scene_with, joint_transform, load,
     name_of,
@@ -53,6 +53,7 @@ use crate::mesh::ImportedMesh;
 /// name does (a test keeps it in step with `Cargo.lock`). Bump the version whenever sampling changes
 /// output for the same file.
 ///
+/// 10: a joint moves with curves on its pivots, offsets and pre- and post-rotations alone.
 /// 9: a joint with no curves moves with an animated scale it doesn't inherit.
 /// 8: handle flat cubic time derivatives and collapsed tangents, reject unsupported takes.
 /// 7: sample each target from the blend channel that set its default weight.
@@ -62,10 +63,7 @@ use crate::mesh::ImportedMesh;
 /// 4: curves and transforms evaluated in Rust from the raw keys, and rests with them (M6 A2).
 /// 3: clamp the last sample to LocalStop and retain unnamed morph channels.
 /// 2: root motion lifts in scalars, which can move a lifted track's last bit (M2 N1).
-pub const IMPORTER: Stage = Stage { name: "fbx clips (ufbx 0.11.5)", version: 9 };
-
-/// The transform properties whose curves move a node.
-const TRANSFORM_PROPS: [&str; 3] = ["Lcl Translation", "Lcl Rotation", "Lcl Scaling"];
+pub const IMPORTER: Stage = Stage { name: "fbx clips (ufbx 0.11.5)", version: 10 };
 
 fn boxed(error: FbxImportError) -> ClipImportError {
     ClipImportError::Fbx(Box::new(error))

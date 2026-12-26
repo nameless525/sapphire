@@ -453,6 +453,44 @@ fn a_joint_without_curves_moves_with_the_scale_it_does_not_inherit() {
     }
 }
 
+/// A node animated through its pivots, offsets or pre- and post-rotations alone, which a rig's joint
+/// orient or a moved pivot exports to, moves as one with a curve on its own translation does.
+#[test]
+fn a_joint_moves_with_curves_on_its_pivots_and_offsets_alone() {
+    let mut scene = Scene::default();
+    let stack = scene.stack("Pivots", Some((0.0, 1.0)));
+    let layer = scene.layer(stack, &[]);
+    let names =
+        ["PreRotation", "PostRotation", "RotationOffset", "ScalingOffset", "RotationPivot", "ScalingPivot"];
+    for name in names {
+        let node = scene.model(
+            name,
+            0,
+            &[
+                "\"RotationActive\", \"bool\", \"\", \"\",1",
+                "\"Lcl Rotation\", \"Lcl Rotation\", \"\", \"A\",0,0,40",
+                "\"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\",2,2,2",
+            ],
+        );
+        let slide = curve(&[key(0.0, 0.0, LINEAR), key(1.0, 60.0, LINEAR)]);
+        scene.curves(layer, node, name, &[("d|X", 0.0, slide), ("d|Y", 0.0, None), ("d|Z", 0.0, None)]);
+    }
+    let bytes = scene.bytes(Y_UP, 100.0);
+
+    let clips = crate::import::fbx::clips::FbxClips::import(&bytes, false).unwrap();
+    let clip = clips.sample(0, &crate::clip::ClipSettings::default()).unwrap();
+    for name in names {
+        let joint = clips.joints().iter().position(|joint| joint.name == name);
+        let joint = joint.unwrap_or_else(|| panic!("{name} joins the skeleton")) as u16;
+        let turns =
+            clip.rotations.iter().any(|(at, track)| *at == joint && track[0] != track[track.len() - 1]);
+        let slides =
+            clip.translations.iter().any(|(at, track)| *at == joint && track[0] != track[track.len() - 1]);
+        let rotation = name.ends_with("Rotation");
+        assert_eq!((turns, slides), (rotation, !rotation), "{name} turns, slides");
+    }
+}
+
 /// Layers of every blend mode and accumulation, one with an animated weight, over two stacks.
 fn layers_scene() -> Vec<u8> {
     let mut scene = Scene::default();

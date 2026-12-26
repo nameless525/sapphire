@@ -167,6 +167,21 @@ const ROTATION_PIVOT: &str = "RotationPivot";
 const SCALING_OFFSET: &str = "ScalingOffset";
 const ROTATION_OFFSET: &str = "RotationOffset";
 const DEFORM_PERCENT: &str = "DeformPercent";
+
+/// Every property a node's transform reads: a curve on any of them moves it.
+pub(super) const TRANSFORM_PROPS: [&str; 10] = [
+    LCL_TRANSLATION,
+    LCL_ROTATION,
+    LCL_SCALING,
+    PRE_ROTATION,
+    POST_ROTATION,
+    ROTATION_ORDER,
+    SCALING_PIVOT,
+    ROTATION_PIVOT,
+    SCALING_OFFSET,
+    ROTATION_OFFSET,
+];
+
 const GEOMETRIC_TRANSLATION: &str = "GeometricTranslation";
 const GEOMETRIC_ROTATION: &str = "GeometricRotation";
 const GEOMETRIC_SCALING: &str = "GeometricScaling";
@@ -391,22 +406,11 @@ impl<'s> Evaluation<'s> {
     /// Whether a property's value comes from the layers: animated, or refused as connected.
     fn animated(&self, prop: &ufbx::Prop) -> Result<bool, Connected> {
         if prop.flags.has_any(ufbx::PropFlags::CONNECTED) && self.refuse_connections {
-            let property = [
-                LCL_TRANSLATION,
-                LCL_ROTATION,
-                LCL_SCALING,
-                PRE_ROTATION,
-                POST_ROTATION,
-                ROTATION_ORDER,
-                SCALING_PIVOT,
-                ROTATION_PIVOT,
-                SCALING_OFFSET,
-                ROTATION_OFFSET,
-                DEFORM_PERCENT,
-            ]
-            .into_iter()
-            .find(|name| *name == &*prop.name)
-            .unwrap_or("a property");
+            let property = TRANSFORM_PROPS
+                .into_iter()
+                .chain([DEFORM_PERCENT])
+                .find(|name| *name == &*prop.name)
+                .unwrap_or("a property");
             return Err(Connected { property });
         }
         Ok(prop.flags.has_any(ufbx::PropFlags::ANIMATED))

@@ -260,3 +260,21 @@ fn the_outputs_lock_is_no_product() {
     cooked(scratch.cook(&["--out", "content"]));
     assert!(!scratch.path("content").join(format!("{OUTPUT_LOCK}.meta")).exists());
 }
+
+/// Packs in the source tree are refused before anything is written: the cook clears the `documents/` beside its
+/// packs, which could be the tree's own.
+#[test]
+fn packs_in_the_source_tree_are_refused() {
+    let scratch = Scratch::new("packs-in-source");
+    fs::create_dir_all(scratch.path("content/documents")).unwrap();
+    fs::write(scratch.path("content/documents/notes.txt"), "mine").unwrap();
+    for packs in ["content", "content/packs", "content/new/packs", "content/../content"] {
+        let refused = scratch.cook(&["--out", "out", "--packs", packs]).wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success() && said.contains("is in the source tree"), "{packs}: {said}");
+    }
+    assert_eq!(fs::read_to_string(scratch.path("content/documents/notes.txt")).unwrap(), "mine");
+    assert!(!scratch.path("out").exists() && !scratch.path("content.lock").exists());
+    // A folder beside the tree whose name starts as the tree's does.
+    cooked(scratch.cook(&["--out", "out", "--packs", "content-packs"]));
+}

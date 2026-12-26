@@ -259,7 +259,7 @@ Options:
   --force                    gen-samples, gen-lookdev, gen-combat, gen-effects, gen-figures: also replace generated files that
                              differ from what the generator makes, after changing it.
   --cook <COOK>              Target cook: desktop or mobile.
-  --packs <DIR>              Where packs go: the content apps ship.
+  --packs <DIR>              Where packs go: the content apps ship. Not in --source, for a cook.
   --code <DIR>               With --packs: fail if an asset the Rust code under DIR names would
                              leave the shared packs for one zone's.
   --cache <DIR>              Content cache: reuse the cooked output and pack encoding of
@@ -677,8 +677,11 @@ fn run(command: Command) -> anyhow::Result<()> {
         } => {
             let options = CookOptions { cook, cache: cache.as_deref(), locked, editor };
             let hygiene = Hygiene { cache_max, verify };
-            let _locks = CookLocks::take(&out, packs.as_deref(), lock_held);
-            let cooked = cook_all(&source, &out, packs.as_deref(), code.as_deref(), &options, hygiene, show);
+            let apart = packs_apart(&source, packs.as_deref());
+            let _locks = apart.is_ok().then(|| CookLocks::take(&out, packs.as_deref(), lock_held));
+            let cooked = apart.and_then(|()| {
+                cook_all(&source, &out, packs.as_deref(), code.as_deref(), &options, hygiene, show)
+            });
             if let Some(file) = refusal {
                 let written = match &cooked {
                     Ok(()) => Refusal::clear(&file),
@@ -988,6 +991,21 @@ fn refusal_of(error: &anyhow::Error) -> Refusal {
         _ => None,
     };
     refusal
+}
+
+/// Refuses packs in the source tree: `documents/` beside them is the cook's own, which it clears of every file
+/// it didn't ship.
+fn packs_apart(source: &Path, packs: Option<&Path>) -> anyhow::Result<()> {
+    let Some(packs) = packs else { return Ok(()) };
+    // The folder may not be there yet: as far down as it is, by what it is.
+    let packs = std::path::absolute(packs)?;
+    let found = packs.ancestors().find_map(|folder| folder.canonicalize().ok());
+    if let (Some(found), Ok(source)) = (found, source.canonicalize())
+        && found.starts_with(&source)
+    {
+        bail!("--packs {} is in the source tree {}: pack elsewhere", packs.display(), source.display());
+    }
+    Ok(())
 }
 
 /// Cooks `source` into `out` as `options` says, then writes its audit and index beside it and, with `packs`, packs

@@ -1694,6 +1694,34 @@ fn a_still_characters_hair_stirs_in_a_gust_and_rests_leaning_into_steady_air() {
     assert_eq!(work.wind_chains, 0);
 }
 
+/// A joint in two chains swings for the first, so it leans by the first's response, and one that only ends a
+/// chain leans by the chain it swings for, whichever the rig lists first.
+#[test]
+fn a_joint_in_two_chains_leans_by_the_one_it_swings_for() {
+    let chain = |name: &str, joints: &[u16]| Spring {
+        name: name.into(),
+        joints: joints.iter().map(|&joint| spring_joint(joint, 0.5, 0.4, 0.0)).collect(),
+        ..strand(0.0, 0.0, 0.0)
+    };
+    let responses = [
+        WindResponse { chains: vec!["upper".into()], response: 0.6 },
+        WindResponse { chains: vec!["lower".into()], response: 0.2 },
+    ];
+    let leans = |chains: Vec<Spring>| {
+        let two = rig(chains);
+        let mut character = Character::new(&two, Substeps::Two);
+        leaning(&mut character, &two, &responses).expect("both are its chains");
+        character.springs.wind_responses.clone()
+    };
+    // The upper chain ends where the lower starts: 3 and 4 swing for the upper, 5 and 6 for the lower.
+    let (upper, lower) = (chain("upper", &[3, 4, 5]), chain("lower", &[5, 6, 7]));
+    assert_eq!(leans(vec![lower.clone(), upper.clone()]), [0.6, 0.6, 0.2, 0.2]);
+    assert_eq!(leans(vec![upper, lower]), [0.6, 0.6, 0.2, 0.2]);
+    // Both swing 5: the first listed has it.
+    let (upper, lower) = (chain("upper", &[3, 4, 5, 6]), chain("lower", &[5, 6, 7]));
+    assert_eq!(leans(vec![upper, lower]), [0.6, 0.6, 0.6, 0.2]);
+}
+
 /// Responses name chains: a name the rig gives several names all of them; a name it lacks, a chain named
 /// twice and a response out of range are refused, leaving every chain at 0.
 #[test]

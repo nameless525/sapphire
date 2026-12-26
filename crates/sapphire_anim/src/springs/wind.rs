@@ -61,7 +61,7 @@ impl SpringBones {
         }
         let mut changed = false;
         self.wind_chains = 0;
-        for spring in rig.springs.iter() {
+        for (chain, spring) in rig.springs.iter().enumerate() {
             let response = responses
                 .iter()
                 .find(|entry| entry.chains.iter().any(|name| name == spring.name.as_str()))
@@ -69,7 +69,10 @@ impl SpringBones {
             let mut leans = false;
             for joint in spring.joints.iter() {
                 let joint = joint.joint.to_native();
-                if let Ok(swing) = self.swings.binary_search_by_key(&joint, |swing| swing.joint) {
+                // A joint in two chains leans by the one it swings for.
+                if let Ok(swing) = self.swings.binary_search_by_key(&joint, |swing| swing.joint)
+                    && usize::from(self.swings[swing].chain) == chain
+                {
                     changed |= self.wind_responses[swing] != response;
                     self.wind_responses[swing] = response;
                     leans |= response > 0.0;

@@ -776,6 +776,8 @@ struct Step {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Swing {
     joint: u16,
+    /// The rig's spring it swings for.
+    chain: u16,
     /// Toward its tail, in its own space at the pose: a unit vector.
     tail: Vec3,
     /// How far its tail is, at the scale of its own space.
@@ -1288,7 +1290,7 @@ impl SpringBones {
         let mut collider_lists: Vec<u16> = Vec::new();
         let mut centers: Vec<Center> = Vec::new();
         let mut center_joints: Vec<(u16, bool)> = Vec::new();
-        for spring in rig.springs.iter() {
+        for (chain, spring) in rig.springs.iter().enumerate() {
             let first = collider_lists.len();
             for group in spring.collider_groups.iter() {
                 let group = &rig.collider_groups[group.to_native() as usize];
@@ -1353,6 +1355,7 @@ impl SpringBones {
                 let gravity = Vec3::from(entry.gravity_dir.map(|c| c.to_native()));
                 swings.push(Swing {
                     joint,
+                    chain: chain as u16,
                     tail: tail / length,
                     length,
                     hit_radius: entry.hit_radius.to_native(),

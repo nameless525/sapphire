@@ -449,9 +449,15 @@ impl ZoneField {
             if self.foliage.as_ref().is_some_and(|foliage| server.state(foliage) == LoadState::Loading) {
                 return;
             }
-            if let Some(error) = self.ask_meshes(server, LoadPriority::High).err() {
-                tracing::warn!(target: LOG_TARGET, %error, "a zone's foliage meshes can't be asked for");
-                self.meshes_absent = Some(server.pack_changes());
+            // One in no pack is asked for, and warned of, again only once a pack changes, however long the atlases
+            // take.
+            let packs = server.pack_changes();
+            if self.meshes_absent != Some(packs) {
+                let refused = self.ask_meshes(server, LoadPriority::High).err();
+                if let Some(error) = &refused {
+                    tracing::warn!(target: LOG_TARGET, %error, "a zone's foliage meshes can't be asked for");
+                }
+                self.meshes_absent = refused.map(|_| packs);
             }
             let meshes = &self.meshes;
             let failed = meshes.iter().any(|handle| matches!(server.state(handle), LoadState::Failed(_)));

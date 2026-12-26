@@ -607,6 +607,8 @@ struct RoomLook {
     beams: bool,
     /// It has [`SyntheticZone::room_foliage`]'s plants (M6 G2d).
     foliage: bool,
+    /// Its tree's impostor atlas is in no pack.
+    lost_atlas: bool,
     /// Its foliage has its tree alone, the grass kind left out: the same sets, cooked with another foliage.
     tree_alone: bool,
     /// Its grass kind's mesh doesn't read.
@@ -879,6 +881,11 @@ impl RoomLook {
             }
             if self.lost_grass {
                 plants.retain(|asset| asset.id != SyntheticZone::room_foliage_mesh(room, 1));
+            }
+            let atlas = SyntheticZone::room_foliage_id(room);
+            let atlas = sapphire_zone::foliage::ImpostorAtlas::of(atlas, "tree").albedo;
+            if self.lost_atlas {
+                plants.retain(|asset| asset.id != atlas);
             }
             assets.extend(plants);
             // Its plants' meshes' key, listed as a cook lists every mesh's in its pack.
@@ -3811,6 +3818,57 @@ fn a_wipe_lifts_on_a_zone_whose_recooked_plants_failed() {
     }
     assert_eq!(walk.renderer.stats().foliage_field.kinds, 0, "its grass didn't load");
     assert!(walk.scene.zone_arrived(&walk.content), "nothing more is coming");
+}
+
+/// A plant's mesh in no pack is warned of once a pack change, however many frames its trees' atlases take to come.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_plant_in_no_pack_is_warned_of_once_a_cook() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use tracing::span::{Attributes, Id, Record};
+
+    #[derive(Clone, Default)]
+    struct Warnings(Arc<AtomicU32>);
+    impl tracing::field::Visit for Warnings {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            let asked =
+                field.name() == "message" && format!("{value:?}").contains("meshes can't be asked for");
+            self.0.fetch_add(u32::from(asked), Ordering::Relaxed);
+        }
+    }
+    impl tracing::Subscriber for Warnings {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() == tracing::Level::WARN
+        }
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            event.record(&mut self.clone());
+        }
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+
+    let look = RoomLook { foliage: true, tree_alone: true, lost_atlas: true, ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    source.insert(BASE_PACK, write_pack(vec![character()]).expect("a pack"));
+    source.insert(&room_pack(0), dressed_room(SMALL, 0, 1, &look));
+    let mut walk = Walk::standing(SlowReads(source.clone()), BASE_PACK, no_limits(), None);
+    walk.trip(0, small_settings());
+    walk.settle();
+    let log = Warnings::default();
+    tracing::subscriber::with_default(log.clone(), || {
+        let lost = RoomLook { tree_alone: false, lost_atlas: false, lost_grass: true, ..look };
+        recook(&mut walk, &source, &lost, |walk| walk.renderer.stats().foliage_field.kinds == 0);
+        for _ in 0..200 {
+            walk.frame();
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    });
+    assert_eq!(log.0.load(Ordering::Relaxed), 1);
 }
 
 /// A recooked probe grid the renderer refuses leaves the one before it lighting the zone, as any reload that fails

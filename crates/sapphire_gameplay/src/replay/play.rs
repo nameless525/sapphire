@@ -39,7 +39,11 @@ pub enum PlayError {
          what moved"
     )]
     MovesChanged { recorded: u64, current: u64 },
-    #[error("the replay's starting cast or cleared encounters changed, record it again")]
+    /// The digest covers who starts, where each stands and faces, and what's cleared.
+    #[error(
+        "the replay's starting cast, where it stands or its cleared encounters changed since an earlier \
+         build recorded it, record it again"
+    )]
     CastChanged,
     #[error("the tuning selected by {command:?} at tick {tick} changed, record it again")]
     TuningChanged { tick: u32, command: ReplayCommand },
@@ -1212,7 +1216,9 @@ mod tests {
             let moved = Scenario { setup: ScenarioSetup::Code(setup), ..duel };
             let (sim, _) = moved.start(moved.config).unwrap();
             assert_eq!(sim.tables_hash(), replay.tables_hash(), "no table holds where an actor starts");
-            assert!(matches!(Player::new(replay.clone(), &[moved]), Err(PlayError::CastChanged)));
+            let refused = Player::new(replay.clone(), &[moved]).err().expect("another start is refused");
+            assert!(matches!(refused, PlayError::CastChanged));
+            assert!(refused.to_string().contains("where it stands"), "{refused}");
         }
     }
 

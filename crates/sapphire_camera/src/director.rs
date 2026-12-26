@@ -952,8 +952,8 @@ impl CameraDirector {
         if shot.is_none() {
             self.takeover_way = Way::default();
             self.takeover_fade = None;
-            if self.takeover_eye.is_none() {
-                self.eye_off = Vec3::ZERO;
+            // An exact shot over before its eye arrived leaves the rest of the way to the collision's rule.
+            if self.takeover_eye.is_none() && self.eye_off == Vec3::ZERO {
                 return;
             }
         }

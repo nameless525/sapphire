@@ -410,6 +410,41 @@ fn an_exact_shot_over_a_held_eye_eases_from_where_the_eye_was() {
     }
 }
 
+/// A cutscene skipped a frame or two after it took over from a cinematic that was handing back, whose eye a wall
+/// had held far from its shot: none of the view is left to blend, and the eye still has most of the way to go.
+#[test]
+fn a_brief_exact_shot_over_a_held_eye_doesnt_drop_it_home() {
+    let wall = (Shape::Box { half_extents: Vec3::new(0.5, 40.0, 60.0) }, Vec3::new(-1.5, 0.0, 0.0));
+    let world = ground_with(&[wall]);
+    for shown in 1..4 {
+        let mut camera = director();
+        let home = camera.update(&alone(), &world).eye;
+        camera.set_takeover_terms(TakeoverTerms { eye: ShotEye::Clear, blend_half_life: 0.05 });
+        camera.set_takeover(Some(shot_at(Vec3::new(-8.0, 2.0, 0.0))));
+        camera.cut();
+        camera.update(&alone(), &world);
+        let across = shot_at(Vec3::new(8.0, 2.0, 6.0));
+        camera.set_takeover(Some(across));
+        let mut last = camera.update(&alone(), &world).eye;
+        assert!(last.x < -2.0, "the wall holds it: {last}");
+        camera.set_takeover(None);
+        for _ in 0..4 {
+            last = camera.update(&alone(), &world).eye;
+        }
+        camera.set_takeover_terms(TakeoverTerms { eye: ShotEye::Exact, blend_half_life: 0.3 });
+        camera.set_takeover(Some(across));
+        for frame in 0..400 {
+            if frame == shown {
+                camera.set_takeover(None);
+            }
+            let eye = camera.update(&alone(), &world).eye;
+            assert!(eye.distance(last) < 3.0, "{} m at frame {frame} of {shown}", eye.distance(last));
+            last = eye;
+        }
+        assert!(last.distance(home) < 0.02, "home: {last} for {home}");
+    }
+}
+
 /// Such an eye, still on its way when the next shot's a cinematic's again, goes on from there.
 #[test]
 fn a_clear_shot_after_an_exact_one_whose_eye_was_on_its_way_doesnt_jump() {

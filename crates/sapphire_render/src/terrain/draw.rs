@@ -1305,7 +1305,7 @@ impl TerrainGpu {
                 bytemuck::cast_slice(&self.texels),
             );
         }
-        if !uploads.is_empty() {
+        if frame.pages.table_changed {
             let table = bytemuck::cast_slice(frame.table());
             write_texels(queue, &self.table, [0, 0, 0], frame.shape().cells, 4, table);
         }

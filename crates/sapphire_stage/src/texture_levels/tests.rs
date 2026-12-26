@@ -329,12 +329,21 @@ fn an_arrival_waits_for_the_first_views_textures_at_their_plan() {
     assert!(!levels.at_plan(at(ABOVE)), "at its tail, A is short of its plan: the wipe holds");
     assert!(!levels.at_plan(at(1)), "a level short still holds it");
     assert!(levels.at_plan(at(0)), "at its plan, the arrival may end");
-    levels.stats.tails_over_pool = 1;
+    let small = TextureStreaming { pool: 1, ..streaming };
+    levels.set_streaming(Some(small));
+    levels.plan(at(ABOVE), coverage, small, u64::MAX, 0, false);
+    assert_eq!(levels.stats.tails_over_pool, 1);
+    assert!(levels.tails_over_pool);
     assert!(
         levels.at_plan(at(ABOVE)),
         "a pool too small for the tails never settles: it doesn't hold the wipe"
     );
-    levels.stats.tails_over_pool = 0;
+    levels.set_streaming(Some(streaming));
+    assert!(!levels.tails_over_pool);
+    levels.plan(at(ABOVE), coverage, streaming, u64::MAX, 0, false);
+    assert_eq!(levels.stats.tails_over_pool, 1, "the counter keeps its history");
+    assert!(!levels.at_plan(at(ABOVE)), "a later arrival must wait again");
+    assert!(levels.at_plan(at(0)));
     levels.set_streaming(None);
     assert!(levels.at_plan(at(ABOVE)), "streaming off holds nothing");
     assert_eq!(raise_budget(streaming, true), ARRIVAL_RAISE, "the wipe's budget");

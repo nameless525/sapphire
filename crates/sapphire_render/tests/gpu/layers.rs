@@ -665,7 +665,25 @@ fn the_reflection_add_shows_the_sky_at_the_ambients_strength_above_the_gate() {
     let sky = harness.sky;
     harness.sky.zenith *= 0.99;
     assert_eq!(harness.render().stats.ambient.prefiltered_faces, 7);
+    for _ in 0..4 {
+        harness.render();
+    }
+    let settled = harness.render();
+    assert_eq!(settled.stats.ambient.prefiltered_faces, 17, "five single faces, then all six");
+    let faces = settled.stats.sky.cube_faces;
+    harness.ambient.intensity = 0.5;
+    let dimmed = harness.render();
+    assert_eq!(dimmed.stats.ambient.prefiltered_faces, 23);
+    assert_eq!(dimmed.stats.sky.cube_faces, faces);
+    for normal in normals {
+        let (point, _) = reflected(normal);
+        assert_near(dimmed.at(point), settled.at(point).map(|v| v * 0.5), "half the ambient");
+    }
+    harness.ambient.intensity = 1.0;
     harness.sky = sky;
+    for _ in 0..6 {
+        harness.render();
+    }
     // A rough metal reads a rougher mip: the gradient between the zenith and below the horizon
     // blurs toward its mean.
     harness.update(material, &metal(albedo, 1.0, 1.0));
@@ -701,6 +719,36 @@ fn floor_part(y: f32) -> Part {
         .collect();
     // a (−x, −z), b (+x, −z), c (+x, +z), d (−x, +z): a, d, c and a, c, b, as a lake's squares.
     Part { vertices, indices: vec![0, 3, 2, 0, 2, 1] }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_dry_metals_reflection_mask_is_the_same_in_separate_prepasses() {
+    let marched = |separate, masked, metallic| {
+        let mut harness = Harness::with(RenderSettings {
+            temporal: true,
+            msaa: Msaa::Off,
+            measure_separate_prepasses: separate,
+            screen_reflections: ScreenReflections::Half,
+            measure_pixels: true,
+            ..RenderSettings::default()
+        });
+        let mut material = metal([0.9; 3], metallic, 0.0);
+        if masked {
+            material.alpha = AlphaMode::Mask { cutoff: 0.3 };
+        }
+        ball(&mut harness, &material);
+        for _ in 0..5 {
+            harness.complete();
+        }
+        harness.render().stats.screen_reflections.counted.marched
+    };
+    for masked in [false, true] {
+        let shared = marched(false, masked, 1.0);
+        assert!(shared > 0);
+        assert_eq!(marched(true, masked, 1.0), shared);
+        assert_eq!(marched(true, masked, 0.0), 0);
+    }
 }
 
 /// Screen-space reflections on a metal (M6 W10): on a renderer that traces, a metal ball's reflection add takes

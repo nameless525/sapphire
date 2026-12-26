@@ -79,16 +79,15 @@ pub(crate) enum SpotCast {
 impl SpotFit {
     /// The fit of `light`'s tile of `resolution` texels, if it is a flagged spot that can cast.
     pub(crate) fn of(light: &LocalLight, resolution: u32) -> SpotCast {
-        let LightKind::Spot { direction, outer_angle, shadow: true, .. } = light.kind else {
+        let LightKind::Spot { outer_angle, shadow: true, .. } = light.kind else {
             return SpotCast::No;
         };
-        let valid = light.position.is_finite()
-            && light.range.is_finite()
-            && light.range > SPOT_NEAR
-            && light.intensity > 0.0
-            && outer_angle.is_finite()
-            && outer_angle > 0.0;
-        let Some(direction) = direction.try_normalize().filter(|_| valid) else { return SpotCast::No };
+        // A spot the light buffer rejects must never take a shadow tile.
+        let Some(packed) = crate::lights::GpuLight::new(light) else { return SpotCast::No };
+        if light.range <= SPOT_NEAR || outer_angle <= 0.0 {
+            return SpotCast::No;
+        }
+        let direction = Vec4::from_array(packed.spot).truncate();
         if outer_angle > MAX_HALF_ANGLE {
             return SpotCast::TooWide;
         }
@@ -425,6 +424,19 @@ mod tests {
         let (two, _) = run(&lights, 2, &tiles);
         assert_eq!(two.len(), 2);
         assert!(run(&lights, 0, &tiles).0.is_empty(), "phones cast none");
+    }
+
+    #[test]
+    fn a_black_spot_leaves_the_tile_to_a_visible_one() {
+        let mut lights =
+            [lamp(Vec3::new(1.5, 4.0, 0.0), 40.0, true), lamp(Vec3::new(1.5, 4.0, -6.0), 40.0, true)];
+        let tiles = [SpotTile::default(); MAX_SPOT_SHADOWS];
+        for color in [Vec3::ZERO, Vec3::splat(f32::NAN), Vec3::NEG_ONE] {
+            lights[0].color = color;
+            assert_eq!(run(&lights, 1, &tiles).0[0].light, 1);
+        }
+        lights[0].color = Vec3::ONE;
+        assert_eq!(run(&lights, 1, &tiles).0[0].light, 0);
     }
 
     /// As a fifth lamp comes as near as the fourth, the fourth's shadow fades out, continuously,

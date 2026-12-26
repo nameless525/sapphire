@@ -662,6 +662,8 @@ struct ExternalFrame {
     clear_output: bool,
     /// An output made for a frame that never ran, still to clear.
     unclear: bool,
+    /// A retained scaler whose first frame never ran still needs a reset.
+    fresh_scaler: bool,
     /// The exposure to write this frame, where it changed.
     exposure: Option<f32>,
     /// The exposure last written, which the texture holds.
@@ -803,6 +805,8 @@ struct Before {
     stats: TemporalStats,
     /// MetalFX's exposure as the texture held it (M6 W17a).
     written_exposure: Option<f32>,
+    /// The scaler had no submitted history yet.
+    fresh_scaler: bool,
 }
 
 /// What [`Temporal::begin`] decided for a frame.
@@ -918,6 +922,7 @@ impl Temporal {
         }
         let mut reset = history_reset(textures.previous, resized, cut);
         let mut remade = false;
+        let mut fresh_scaler = self.passes.external.fresh_scaler;
         if external {
             let scaler = &mut self.passes.scaler;
             let fits = scaler.as_ref().is_some_and(|scaler| scaler.desc().input_size == input);
@@ -941,13 +946,24 @@ impl Temporal {
                 && (!fits || scaler.as_ref().is_some_and(|scaler| scaler.desc().output_size != output))
             {
                 *scaler = make_scaler(device, input, output, self.depth_format);
+                fresh_scaler = scaler.is_some();
                 self.passes.refused = scaler.is_none().then_some((input, output));
+            }
+            if fresh_scaler && reset.is_none() {
+                reset = Some(HistoryReset::Rescale);
+                remade = true;
             }
         }
         let scaler_cost = self.passes.scaler.as_ref().map(TemporalScaler::cost).unwrap_or_default();
         let written_exposure = self.passes.external.written_exposure;
-        self.before =
-            Before { write, previous: textures.previous && !resized, frames, stats, written_exposure };
+        self.before = Before {
+            write,
+            previous: textures.previous && !resized,
+            frames,
+            stats,
+            written_exposure,
+            fresh_scaler,
+        };
         textures.previous = true;
 
         let phases = jitter_phases(input.1, output.1);
@@ -989,6 +1005,7 @@ impl Temporal {
                 reset: reset.is_some(),
                 clear_output: resized || self.passes.external.unclear,
                 unclear: false,
+                fresh_scaler: false,
                 exposure: (written_exposure != Some(exposure)).then_some(exposure),
                 written_exposure: Some(exposure),
             };
@@ -1017,13 +1034,17 @@ impl Temporal {
     /// history of the last one that did, at the jitter's place after it. Textures it made for a
     /// new size stay, since sizes are checked again; they hold nothing to read.
     pub(crate) fn frame_lost(&mut self) {
-        let Before { write, previous, frames, stats, written_exposure } = self.before;
+        let Before { write, previous, frames, stats, written_exposure, fresh_scaler } = self.before;
         (self.textures.write, self.textures.previous) = (write, previous);
         (self.frames, self.stats) = (frames, stats);
         // MetalFX's textures: the exposure as it was, and an output made for the lost frame still to clear.
         let lost = self.passes.external;
-        self.passes.external =
-            ExternalFrame { written_exposure, unclear: lost.clear_output, ..ExternalFrame::default() };
+        self.passes.external = ExternalFrame {
+            written_exposure,
+            fresh_scaler,
+            unclear: lost.clear_output,
+            ..ExternalFrame::default()
+        };
     }
 
     /// The textures this frame imports, and the passes it records, borrowed apart.

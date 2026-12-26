@@ -82,6 +82,19 @@ impl MeshPool {
             .collect()
     }
 
+    /// Materials that will still override a slot after replacing the base.
+    pub(crate) fn variant_materials(&self, owner: MeshHandle) -> impl Iterator<Item = MaterialHandle> {
+        self.shared
+            .iter()
+            .flatten()
+            .filter(move |sharing| sharing.owner == owner)
+            .flat_map(|sharing| &sharing.choices)
+            .filter_map(|choice| match choice {
+                SlotChoice::Material(material) => Some(material.handle),
+                SlotChoice::Base | SlotChoice::Hidden => None,
+            })
+    }
+
     /// Makes variant `handle` again from its base's record as it is now (its base replaced, or adopted another
     /// record), and returns the record it had.
     pub(crate) fn rederive(&mut self, handle: MeshHandle) -> MeshRecord {

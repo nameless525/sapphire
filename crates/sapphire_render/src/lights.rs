@@ -86,7 +86,9 @@ use glam::{Mat4, Vec3, Vec4};
 use sapphire_rhi::wgpu;
 use serde::{Deserialize, Serialize};
 
+use crate::bounds::Sphere;
 use crate::buffer::{self, GrowableBuffer};
+use crate::foliage::WindPush;
 use crate::mesh_pool::MeshRecord;
 use crate::pipeline_builds::PipelineBuilds;
 use crate::scene::InstanceSlots;
@@ -280,6 +282,8 @@ pub(crate) struct Lights {
     /// Cluster lists (fixed size) or per-object lists (one per instance slot, growing).
     lists: GrowableBuffer,
     objects: ObjectLists,
+    /// The wind used to choose the last per-object foliage lists.
+    wind: WindPush,
     /// The clustered path's compute pass, unless local lights are off.
     cluster_pass: Option<ClusterPass>,
     /// The cluster pass runs this frame.
@@ -411,7 +415,8 @@ impl ListRoom {
 
     /// Writes what changed through `write`: each tenant's lists' byte offset in the list buffer, and the lists.
     fn upload(&mut self, mut write: impl FnMut(u64, &[ObjectLightList])) {
-        for tenant in &mut self.tenants {
+        for index in 0..self.tenants.len() {
+            let tenant = &mut self.tenants[index];
             if !std::mem::take(&mut tenant.unsent) {
                 continue;
             }
@@ -426,7 +431,19 @@ impl ListRoom {
             } else {
                 self.written.start.min(tenant.base)..self.written.end.max(end)
             };
-            write(u64::from(tenant.base) * LIST_BYTES, &tenant.lists);
+            let start = tenant.base;
+            write(u64::from(start) * LIST_BYTES, &tenant.lists);
+            // A tenant with no lists this frame may return at the same base after another
+            // tenant has written across it. Only disjoint cached ranges are still current.
+            for (other, cached) in self.tenants.iter_mut().enumerate() {
+                if other != index
+                    && let Some(base) = cached.sent_at
+                    && base < end
+                    && start < base + cached.lists.len() as u32
+                {
+                    cached.sent_at = None;
+                }
+            }
         }
     }
 }
@@ -505,6 +522,7 @@ impl Lights {
             light_buffer,
             lists,
             objects: ObjectLists::default(),
+            wind: WindPush::default(),
             cluster_pass,
             bin: false,
             uniforms: LightUniforms::default(),
@@ -545,9 +563,9 @@ impl Lights {
         }
     }
 
-    /// A mesh was replaced in place, with new bounds: every per-object list is chosen again on
+    /// A mesh or its foliage material was replaced with new bounds: every per-object list is chosen again on
     /// the next frame (a rare event, so its instances aren't looked for).
-    pub(crate) fn mesh_replaced(&mut self) {
+    pub(crate) fn bounds_changed(&mut self) {
         self.objects.invalidate();
     }
 
@@ -564,7 +582,7 @@ impl Lights {
         packet: &FramePacket,
         spot_tiles: &[(u32, u8)],
         slots: &InstanceSlots,
-        meshes: &[MeshRecord],
+        (meshes, wind, margin): (&[MeshRecord], WindPush, impl Fn(&MeshRecord, &Sphere) -> f32),
         field_lists: u32,
     ) -> bool {
         profiling::scope!("Lights::prepare");
@@ -635,9 +653,15 @@ impl Lights {
                 self.room.give(Tenant::Field, field_lists);
                 self.warn_full(lists_over_limit);
                 replaced = self.reserve_room((device, queue));
-                let bounds = |mesh: MeshHandle| meshes.get(mesh.index()).map(|record| record.bounds);
-                let changed_instances = &packet.instances.changed;
-                self.objects.update(&self.packed, changed, slots, changed_instances, limit, bounds);
+                let margin = &margin;
+                let bounds = |mesh: MeshHandle| {
+                    let record = meshes.get(mesh.index())?;
+                    let padding = move |region: Sphere| margin(record, &region);
+                    Some((record.bounds, record.foliage.is_some().then_some(padding)))
+                };
+                let changes = (changed, self.wind != wind);
+                self.wind = wind;
+                self.objects.update(&self.packed, changes, slots, &packet.instances.changed, limit, bounds);
                 if !over.is_empty() {
                     self.objects.rewrite(over);
                 }
@@ -1119,6 +1143,28 @@ mod tests {
         room.set(Tenant::Field, &lists[..1]);
         assert_eq!(sent(&mut room).first().map(|(_, sent)| sent.len()), Some(1));
         assert_eq!(field_at(&mut room, 23, 8), 20..23);
+    }
+
+    #[test]
+    fn a_returning_tenant_rewrites_only_if_its_lists_were_overwritten() {
+        let mut room = ListRoom::default();
+        let field = [ObjectLightList::new(&[1]), ObjectLightList::new(&[2])];
+        let terrain = [ObjectLightList::new(&[3])];
+        let mut frame = |count: u32, draw: bool| {
+            field_at(&mut room, 0, count);
+            room.give(Tenant::Terrain, u32::from(draw));
+            room.set(Tenant::Field, &field);
+            if draw {
+                room.set(Tenant::Terrain, &terrain);
+            }
+            sent(&mut room)
+        };
+        assert_eq!(frame(1, true).len(), 2);
+        assert!(frame(1, false).is_empty());
+        assert!(frame(1, true).is_empty());
+        assert_eq!(frame(2, false), [(0, field.to_vec())]);
+        assert_eq!(frame(1, true), [(0, field[..1].to_vec()), (LIST_BYTES, terrain.to_vec())]);
+        assert!(frame(1, true).is_empty());
     }
 
     #[test]

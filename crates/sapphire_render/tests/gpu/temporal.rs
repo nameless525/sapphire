@@ -1211,6 +1211,34 @@ fn history_resets_on_start_resize_and_cut_but_not_on_rescale() {
 
 #[test]
 #[ignore = "needs a GPU"]
+fn a_scalers_first_reset_survives_a_dropped_graph() {
+    let gpu = gpu();
+    let size = (320, 180);
+    let settings = RenderSettings { temporal_upscaler: TemporalUpscaler::MetalFx, ..taa_settings() };
+    let mut frames = Frames::new(&gpu, settings, size);
+    let view = ViewData::new(camera(size, Vec3::ZERO, 2.0));
+    frames.complete(&gpu, view, &[], &[]);
+    let metal_fx = super::metal_fx(&frames.renderer);
+    frames.renderer.set_render_scale(0.75);
+    for _ in 0..2 {
+        frames.packets.begin().views.push(view);
+        frames.renderer.prepare(&gpu, frames.packets.current());
+        let target = frames.target.create_view(&Default::default());
+        let mut graph = FrameGraph::new();
+        let output = graph.import_texture("target", &target);
+        frames.renderer.record(&mut graph, output);
+        // Drop without submitting.
+    }
+    frames.complete(&gpu, view, &[], &[]);
+    let stats = frames.renderer.stats().temporal;
+    assert_eq!(stats.reset, metal_fx.then_some(HistoryReset::Rescale));
+    assert_eq!(stats.scaler_remakes, u32::from(metal_fx));
+    frames.complete(&gpu, view, &[], &[]);
+    assert_eq!(frames.renderer.stats().temporal.reset, None);
+}
+
+#[test]
+#[ignore = "needs a GPU"]
 fn a_render_scale_step_keeps_the_image_steady() {
     let gpu = gpu();
     let size = (480, 270);

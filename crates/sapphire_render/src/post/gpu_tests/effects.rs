@@ -512,6 +512,45 @@ fn largest_swing(image: &[[u8; 4]], plain: &[[u8; 4]]) -> f32 {
     image.iter().zip(plain).map(|(&a, &b)| (luminance(a) - luminance(b)).abs()).fold(0.0, f32::max)
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn reduced_flashes_hold_at_phone_edges_and_keep_the_sharpened_reference() {
+    let table = TierTable::shipped();
+    for id in [TierId::MobileLow, TierId::MobileHigh] {
+        let tier = table.get(id);
+        let mut harness = Harness::new(tier.render_settings(), (320, 180));
+        harness.sky = grey_sky(0.8);
+        harness.sphere(Vec3::ZERO, 0.65, flat([0.02; 3]), false);
+        for scale in [1.0, 0.65] {
+            harness.renderer.set_render_scale(scale);
+            let swing = crate::EffectScale::SAFE_FLASH_SWING;
+            let params = PostParams {
+                effects: PostEffects { swing, ..PostEffects::NONE },
+                sharpening: 1.0,
+                ..passthrough()
+            };
+            let plain = harness.render(params);
+            assert!(!harness.renderer.stats().post.upscale);
+            let lens = RadialBlur { center: Vec2::splat(0.5), strength: 0.1 };
+            let held = PostEffects { radial_blur: lens, swing: 0.0, ..params.effects };
+            let reference = harness.render(PostParams { effects: held, ..params });
+            assert!(max_step(&reference, &plain) <= 1, "lens reference at {scale}");
+
+            for effects in [
+                PostEffects { flash: Flash { amount: 1.0, ..Flash::NONE }, ..params.effects },
+                PostEffects { radial_blur: lens, ..params.effects },
+            ] {
+                let image = harness.render(PostParams { effects, ..params });
+                let change = largest_swing(&image, &plain);
+                assert!(
+                    change > 0.0 && change <= swing + 1.0 - srgb_to_linear(254),
+                    "{id:?} at {scale}: {change}"
+                );
+            }
+        }
+    }
+}
+
 /// Reduced flashes (M4 A3): an impact frame's every effect at once, blur and lines included, moves no pixel's
 /// relative luminance from the frame without them by more than its swing, past 8-bit rounding, on the plain
 /// and the compositing variants alike, and still shows. A swing of 1 draws them exactly as without one.

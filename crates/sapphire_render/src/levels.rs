@@ -9,11 +9,11 @@
 //! - **The main view's family** (the scene prepass, the main pass, the outline hulls, the debug
 //!   views' replays) draws one and the same level of an instance in a frame, chosen with its
 //!   culling verdict (the `view_cull` module), so the prepass's depth and the main pass's agree. A
-//!   level is good enough when its error, times the instance's largest stretch, projected at the
-//!   nearest point of its bounds, covers at most the frame's allowance in **output** pixels: one
+//!   level is good enough when its error, times the instance's largest stretch, at the largest projection
+//!   stretch over its bounds, covers at most the frame's allowance in **output** pixels: one
 //!   pixel × 2^bias ([`allowance`]). The coarsest good enough draws. Output pixels, not the scene's,
 //!   so dynamic resolution and a phone's upscale never move a switch (`CullView` measures by the
-//!   target's rows).
+//!   target's dimensions).
 //! - **Hysteresis** ([`choose`]): an instance the main view drew last frame goes coarser only when
 //!   the coarser level is good enough within the allowance over [`COARSER_MARGIN`], and comes back
 //!   finer once its level stops being good enough within the allowance itself: a band of

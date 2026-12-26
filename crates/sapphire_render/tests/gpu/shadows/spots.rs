@@ -478,10 +478,17 @@ fn a_spot_tile_draws_again_when_a_texture_its_masked_caster_reads_changes() {
     };
     rewrite(&mut harness, OPAQUE, 1);
     assert_eq!(harness.render().stats.shadows.spot_tiles_drawn, 0, "the opaque card's map: no tile");
+    // Only the opaque lamp stays in view while the masked card changes.
+    let absent = harness.lights.remove(0);
     rewrite(&mut harness, MASKED, 0);
+    assert_eq!(harness.render().stats.shadows.spot_tiles_drawn, 0);
+    harness.lights.insert(0, absent);
     let stats = harness.render().stats.shadows;
     assert_eq!((stats.spot_tiles_drawn, stats.spot_tiles_cached), (1, 1), "the masked card's map: its tile");
     assert_eq!(harness.render().stats.shadows.spot_tiles_drawn, 0, "and settles");
+    rewrite(&mut harness, MASKED, 0);
+    assert_eq!(harness.render().stats.shadows.spot_tiles_drawn, 1, "changed while selected");
+    assert_eq!(harness.render().stats.shadows.spot_tiles_drawn, 0);
 }
 
 #[test]

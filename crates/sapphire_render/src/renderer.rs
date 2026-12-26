@@ -2116,6 +2116,10 @@ impl Renderer {
         // A held inset picture showing it shows the old payload, and a spot tile its old cutout.
         self.insets.redraw();
         self.shadows.forget_maps();
+        if family == MaterialFamily::Foliage {
+            // A new sway, bend or flutter changes the reach even in the same wind.
+            self.lights.bounds_changed();
+        }
         // An eye that moves to another layer keeps its pipelines, but its draws move among the
         // variant's (M1 C6). A material that starts or stops reflecting changes whether the
         // ambient pass prefilters the reflection cube, which the draw list's rebuild decides
@@ -2490,6 +2494,7 @@ impl Renderer {
         let Some(views) = self.coverage_views.take() else { return };
         self.texture_coverage.estimate(&CoverageInputs {
             list: self.scene.draw_list(),
+            characters: self.characters.table(),
             slots: self.scene.slots(),
             meshes: self.meshes.records(),
             materials: self.materials.records(),
@@ -2679,6 +2684,7 @@ impl Renderer {
         let rebinds = self.materials.rebind(&self.device, &self.layouts.materials, id, texture, |material| {
             shadows.texture_changed(material);
             field.texture_changed(material);
+            self.insets.texture_changed(material);
         });
         // Frames up to the one being prepared or recorded may draw the old texture, and the copies out of
         // it are submitted by the next at the latest.
@@ -2693,6 +2699,7 @@ impl Renderer {
         self.materials.binding(id, |material| {
             shadows.texture_changed(material);
             field.texture_changed(material);
+            self.insets.texture_changed(material);
             sky.texture_rewritten(material);
         });
     }
@@ -2780,12 +2787,12 @@ impl Renderer {
         let pad = view_cull::PAD_PIXELS + jitter[0].abs().max(jitter[1].abs());
         let hull = self.outlines.widest();
         let mut views = [None; view_cull::CULL_VIEWS];
-        views[0] = Some(CullView::new(camera, size, output.1, pad, hull));
+        views[0] = Some(CullView::new(camera, size, output, pad, hull));
         let mut drawn = [false; view_cull::CULL_VIEWS];
         drawn[0] = true;
         for (index, inset) in self.insets.cull_views().into_iter().enumerate() {
             if let Some(inset) = inset {
-                views[index + 1] = Some(CullView::new(&inset.camera, inset.scene, inset.scene.1, pad, hull));
+                views[index + 1] = Some(CullView::new(&inset.camera, inset.scene, inset.scene, pad, hull));
                 drawn[index + 1] = inset.draws;
             }
         }
@@ -2945,7 +2952,7 @@ impl Renderer {
                 }
             });
         }
-        check_foliage(mesh, families)?;
+        check_foliage(mesh, families.into_iter().chain(self.variant_families(handle)))?;
         let frame = self.fence.frame();
         let (materials, moves, old) = self.all_or_nothing(|renderer| {
             let mut handles = Vec::with_capacity(plans.len());
@@ -2983,7 +2990,7 @@ impl Renderer {
         }
         self.prepare_mesh(handle, &materials, moves);
         self.rederive_variants(handle);
-        self.lights.mesh_replaced();
+        self.lights.bounds_changed();
         self.shadows.forget_maps();
         self.scene.mesh_replaced(handle);
         self.insets.redraw();
@@ -3017,6 +3024,10 @@ impl Renderer {
             if slots(existing) != slots(prepared) && !self.meshes.variants_of(existing).is_empty() {
                 return Err(RenderError::VariantSlots { slots: slots(existing), found: slots(prepared) });
             }
+            if self.variant_families(existing).any(|family| family == MaterialFamily::Foliage) {
+                let record = &self.meshes.records()[prepared.index()];
+                check_foliage_stream(record.deform().is_some(), record.foliage.is_some())?;
+            }
         }
         for &(existing, prepared) in replacements {
             self.meshes.swap_records(existing, prepared);
@@ -3025,7 +3036,7 @@ impl Renderer {
             self.rederive_variants(existing);
         }
         if !replacements.is_empty() {
-            self.lights.mesh_replaced();
+            self.lights.bounds_changed();
             self.shadows.forget_maps();
             self.insets.redraw();
             self.update_pool_stats();
@@ -3080,12 +3091,7 @@ impl Renderer {
                         .is_some_and(|record| record.family == MaterialFamily::Foliage)
                     {
                         let record = &self.meshes.records()[base.index()];
-                        if record.deform().is_some() {
-                            return Err(RenderError::DeformedFoliage);
-                        }
-                        if record.foliage.is_none() {
-                            return Err(RenderError::NoFoliageStream);
-                        }
+                        check_foliage_stream(record.deform().is_some(), record.foliage.is_some())?;
                     }
                     SlotChoice::Material(material)
                 }
@@ -3102,6 +3108,14 @@ impl Renderer {
         self.scene.mesh_uploaded();
         self.update_pool_stats();
         Ok(handle)
+    }
+
+    /// Replacement must also suit every material override that will survive it. Inherited slots
+    /// have already been checked with the base.
+    fn variant_families(&self, owner: MeshHandle) -> impl Iterator<Item = MaterialFamily> {
+        self.meshes
+            .variant_materials(owner)
+            .filter_map(|handle| self.materials.record(handle).map(|r| r.family))
     }
 
     /// Makes each variant over mesh `owner` again from its record as it is now, after the base was replaced:
@@ -4802,12 +4816,15 @@ impl Renderer {
         let leave = self.froxels_drawn() && packet.froxels.is_some() && packet.underwater.is_none();
         let beams = self.beams.as_ref().filter(|_| leave);
         self.lights.leave_to_beams(beams.into_iter().flat_map(|draw| draw.drawn_lights(&packet.beams)));
+        let push = WindPush::new(&packet.wind, &self.settings);
         let lists_replaced = self.lights.prepare(
             (device, queue),
             packet,
             &spot_tiles[..spots],
             self.scene.slots(),
-            self.meshes.records(),
+            (self.meshes.records(), push, |record: &MeshRecord, region: &Sphere| {
+                wind_margin(&self.materials, record, &push, region)
+            }),
             field_lists,
         );
         // A set shown under a cover is read from the frame that makes it whole (M6 E4), and an inset's picture
@@ -4871,8 +4888,7 @@ impl Renderer {
         // maps by where it moves a plant (M6 S1g).
         let trail_remade = self.prepare_trail(device, queue, packet);
         let materials = &self.materials;
-        let push =
-            WindPush::new(&packet.wind, &self.settings).with_previous(self.wind.last_drawn(), &self.settings);
+        let push = push.with_previous(self.wind.last_drawn(), &self.settings);
         let margin = |record: &MeshRecord, region: &Sphere| wind_margin(materials, record, &push, region);
         let air = |record: &MeshRecord| wind_air(materials, record);
         let least_texels =
@@ -5048,7 +5064,7 @@ impl Renderer {
                 ui: &self.ui,
                 labels: self.labels,
             };
-            self.insets.prepare(packet, self.scene.slots(), &world, &bindings);
+            self.insets.prepare(packet, self.scene.slots(), self.meshes.records(), &world, &bindings);
             // The characters the mirror may draw (M6 W11), planned once the frame knows its water.
             if let Some(mirror) = &mut self.planar_reflection {
                 let slots = self.scene.slots();
@@ -6302,7 +6318,7 @@ impl Renderer {
             }
             scene_draws.count_left_out();
             // The anime character family's frame and scene groups, which the prepasses bind for
-            // every family's draws but foliage's (they read no material): the characters' but for
+            // every family's draws but foliage's: the characters' but for
             // the character prepass's targets, where this pass writes them.
             let frame = if shared_values.is_some() { FrameGroup::Prepass } else { FrameGroup::Characters };
             let characters = groups.frame.get(frame);
@@ -7219,6 +7235,8 @@ impl Renderer {
             && !self.device_lost
             && self.ui.holds()
             && packet.insets.is_empty()
+            // The first frame without insets must still retire the pictures the last one showed.
+            && !self.insets.any()
             && packet.debug.lines.is_empty()
             && self.debug_view == DebugView::Off
             && self.color_vision.dichromacy().is_none()
@@ -8748,10 +8766,17 @@ fn check_foliage(
     if !families.into_iter().any(|family| family == MaterialFamily::Foliage) {
         return Ok(());
     }
-    if mesh.skin.is_some() || !mesh.morph_targets.is_empty() {
+    check_foliage_stream(
+        mesh.skin.is_some() || !mesh.morph_targets.is_empty(),
+        !mesh.streams.foliage_bytes().is_empty(),
+    )
+}
+
+fn check_foliage_stream(deformed: bool, has_foliage: bool) -> Result<(), RenderError> {
+    if deformed {
         return Err(RenderError::DeformedFoliage);
     }
-    if mesh.streams.foliage_bytes().is_empty() {
+    if !has_foliage {
         return Err(RenderError::NoFoliageStream);
     }
     Ok(())

@@ -155,7 +155,9 @@
 //!   without them, mixed back toward that in linear light past it. So no effect, nor all of them
 //!   together, makes a flash by WCAG 2.3.1 at any rate. The frame without effects is composited a
 //!   second time in the same pass, under a branch every pixel takes alike, so a held frame costs
-//!   about a plain composite more, and only while an effect plays.
+//!   about a plain composite more, and only while an effect plays. Throughout reduced mode,
+//!   including frames with no effect, smaller scenes use the fused pass's bilinear read into the
+//!   output. Adaptive upscale and sharpen after the limit could amplify the difference again.
 //!
 //! **The effects pack (M5 L9)** is all in the color effects' variant, so it built no pipeline:
 //!
@@ -725,6 +727,8 @@ pub(crate) struct PostProcess {
     glaring: bool,
     /// Levels the thermal ladder sheds in place, from the widest ([`Self::shed_bloom_levels`]).
     shed_levels: u32,
+    /// Bloom and its dependent passes all use the ladder state seen at preparation.
+    prepared_levels: u32,
     /// Eye adaptation's pass (M6 V4): only on a tier that has it. Boxed: a renderer moves whole.
     adaptation: Option<Box<EyeAdaptation>>,
     /// The flares' step's buffers (M6 V10b), on every pass; its pipeline is [`Slot::Flare`]'s. Boxed likewise.
@@ -1368,6 +1372,7 @@ impl PostProcess {
             shed_shafts: false,
             glaring: false,
             shed_levels: 0,
+            prepared_levels: bloom_levels,
             adaptation,
             flare,
             bind_groups: Box::default(),
@@ -1405,11 +1410,6 @@ impl PostProcess {
     /// nothing builds when they come back.
     pub(crate) fn shed_shafts(&mut self, shed: bool) {
         self.shed_shafts = shed;
-    }
-
-    /// The levels a frame draws.
-    fn drawn_levels(&self) -> u32 {
-        self.bloom_levels - self.shed_levels
     }
 
     /// Builds the inset resolve's pipeline unless it is built (M3 U6): an inventory's, while nothing draws,
@@ -1736,7 +1736,8 @@ impl PostProcess {
             |body: DiscOnScreen| [body.uv.x, body.uv.y, body.radius, body.luminance * FLARE_VISIBLE_SHARE];
         uniforms.flare_sun = flare_sun.map_or([0.0; 4], disc);
         uniforms.flare_moon = flare_moon.map_or([0.0; 4], disc);
-        self.bloom = self.drawn_levels() > 0 && (uniforms.composite[1] > 0.0 || layers.diffusion());
+        self.prepared_levels = self.bloom_levels - self.shed_levels;
+        self.bloom = self.prepared_levels > 0 && (uniforms.composite[1] > 0.0 || layers.diffusion());
         // The character mask changes only what blooms.
         self.variant = Variant {
             characters: layers.variant.characters && self.bloom,
@@ -1746,7 +1747,7 @@ impl PostProcess {
         };
         // Light shafts (M5 L13): where the tier has them and the ladder hasn't shed them, with bloom's chain to
         // carry them (two levels or more, an intensity above 0) and the sun where they can be seen.
-        let carried = self.bloom && uniforms.composite[1] > 0.0 && self.drawn_levels() >= 2;
+        let carried = self.bloom && uniforms.composite[1] > 0.0 && self.prepared_levels >= 2;
         self.shaft_frame = camera
             .zip(shaft_toward)
             .filter(|_| self.shafts.is_some() && !self.shed_shafts && carried)
@@ -1762,7 +1763,7 @@ impl PostProcess {
         // The glare (M6 V15): where its pipeline is built, on a chain with an intensity that reaches the quarter's
         // next level.
         let built = self.pipelines.get(Slot::Glare).is_some();
-        self.glaring = built && carried && self.drawn_levels() > 2;
+        self.glaring = built && carried && self.prepared_levels > 2;
         if self.shaft_frame.is_none() {
             self.bind_groups.shaft_mask = CachedBindGroup::default();
             self.bind_groups.shaft_march = CachedBindGroup::default();
@@ -1816,7 +1817,7 @@ impl PostProcess {
         let focus = if self.focus { self.focus_slots() } else { Vec::new() };
         let distorting = self.distorting;
         // The upscaler's pipelines (M5 L14) build with the renderer, never here.
-        let drawn = Slot::drawn(self.variant, self.bloom, self.drawn_levels())
+        let drawn = Slot::drawn(self.variant, self.bloom, self.prepared_levels)
             .map(move |slot| if distorting { slot.distorted().unwrap_or(slot) } else { slot })
             .chain(focus);
         let built = self.pipelines.build(&self.builder, &self.module, drawn);
@@ -1859,7 +1860,11 @@ impl PostProcess {
         let built =
             self.upscaler.passes().iter().all(|&pass| self.pipelines.get(Slot::Upscale(pass)).is_some());
         let metal_fx = self.metal_fx.as_ref().is_none_or(|metal_fx| metal_fx.drawable(input, output));
-        self.upscale.is_some() && input != output && built && metal_fx
+        self.uniforms.effects.chromatic[2] >= 1.0
+            && self.upscale.is_some()
+            && input != output
+            && built
+            && metal_fx
     }
 
     /// [`Self::upscales`], having made what MetalFX's arm needs for the sizes first (M6 W17b): the renderer calls
@@ -1868,6 +1873,7 @@ impl PostProcess {
         let built =
             self.upscaler.passes().iter().all(|&pass| self.pipelines.get(Slot::Upscale(pass)).is_some());
         if let Some(metal_fx) = self.metal_fx.as_deref_mut()
+            && self.uniforms.effects.chromatic[2] >= 1.0
             && self.upscale.is_some()
             && input != output
             && built
@@ -1906,7 +1912,7 @@ impl PostProcess {
     /// The bilinear reads the glare's arms take in the frame just prepared (M6 V15) from a post input of `input`
     /// texels: none unless it draws them.
     pub(crate) fn glare_reads(&self, input: (u32, u32)) -> u64 {
-        if self.glaring { self.builder.glare.reads(input, self.drawn_levels()) } else { 0 }
+        if self.glaring { self.builder.glare.reads(input, self.prepared_levels) } else { 0 }
     }
 
     /// Which body the frame just prepared streams its light shafts from (M6 V10), if it has any.
@@ -2035,8 +2041,7 @@ impl PostProcess {
             ref no_bloom,
             ref lut_views,
             ref mut bind_groups,
-            bloom_levels,
-            shed_levels,
+            prepared_levels: bloom_levels,
             bound,
             bloom,
             variant,
@@ -2066,7 +2071,6 @@ impl PostProcess {
             ref mut shaft_march,
             ref mut shaft_up,
         } = **bind_groups;
-        let bloom_levels = bloom_levels - shed_levels;
         let pass = |pipeline, layout, cache| Fullscreen {
             device,
             labels,

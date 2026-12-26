@@ -41,7 +41,7 @@
 //!    its cost is latency, which a sixth of the samples cuts by about as much. The threads' sums
 //!    pass between dispatches through a buffer of the pass's own, not workgroup memory (below,
 //!    "Cost").
-//! 2. **The prefilter** of the same faces (below, "Reflections").
+//! 2. **The prefilter** of those faces, all six once the scale settles (below, "Reflections").
 //! 3. **The relight:** atlas texels relit as sky visibility × the sky plus the bounce of the keys
 //!    the frame blends ([`FramePacket::probe_keys`]: time of day resolves keys and weights from
 //!    the hour and the grid's key hours, rule R4; the renderer never sees an hour), each key's
@@ -123,7 +123,9 @@
 //! With a grid and environment specular on, the sky cube's faces drawn each frame are prefiltered
 //! into a reflection cube's roughness mips (`cs_prefilter`; [`ReflectionSettings`] per tier): mip
 //! 0 is the sky at the ambient's scale, and each rougher mip filters the one before it with GGX's
-//! lobe for the difference of their roughnesses, 32 importance samples a texel. The environment's
+//! lobe for the difference of their roughnesses, 32 importance samples a texel. The scale depends
+//! on all six faces. When the sky catches up, or the ambient alone changes, one prefilter of all
+//! faces reconciles the moving cube's incremental work to the same scale. The environment's
 //! ambient specular reads the mip for its roughness where the grid's sky visibility along the
 //! reflection vector sees the sky, and the grid's irradiance from that direction where geometry
 //! blocks it. The cube and its prefilter are made with the first grid where environment specular
@@ -883,6 +885,8 @@ struct RelightSchedule {
     /// The last frame's keys, and the authored ambient sky the projection last ran with.
     keys: ProbeKeys,
     sky: Vec3,
+    /// Last observed ambient, including small changes deferred until the next face.
+    seen: Vec3,
     /// Slices still due since the last change, and the slice the next one is.
     remaining: u32,
     next: u32,
@@ -939,7 +943,11 @@ impl RelightSchedule {
         let faces = if arrived || reproject { 0..6 } else { faces };
         let sky_jump =
             arrived || (sky - self.sky).abs().max_element() > SKY_JUMP * sky.max(self.sky).max_element();
-        let project = sky_jump || !faces.is_empty();
+        // Accumulate slow changes against the last projection. Once a fade stops, even the
+        // remainder below the jump threshold must reach a sky whose cube now draws nothing.
+        let settled = self.seen == sky && self.sky != sky;
+        self.seen = sky;
+        let project = sky_jump || settled || !faces.is_empty();
         let changed = project || keys != self.keys;
         let jump = sky_jump
             || keys_change(&self.keys, &keys) > KEY_JUMP
@@ -2438,6 +2446,9 @@ impl Ambient {
             composing = active.schedule.frame(keys, sky, faces, cube.caught_up, eye, &active.boxes);
             if composing != 0 {
                 block.compose = active.compose_uniforms(keys);
+                // Composition must see the scale for the ambient it is accepting, even if
+                // the last change was too small to project on its own (including a capture).
+                schedule.seen = sky;
                 if !*projected {
                     schedule.reproject();
                 }
@@ -2458,9 +2469,11 @@ impl Ambient {
             let texels = [work.bricks.start * BRICK_PROBES, work.bricks.end * BRICK_PROBES];
             stats.relit_bricks = work.bricks.len() as u32;
             block.ambient.counts[2..].copy_from_slice(&[work.faces.start, work.faces.len() as u32]);
-            // The prefilter, for the faces the projection projects (whose scale mip 0 reads).
-            let faces = work.faces;
-            let projected_faces = faces.len() as u32;
+            // Mip zero bakes a scale shared by every face. Reconcile all six when an
+            // incremental turn finishes, or the projection only changed the scale.
+            let projected_faces = work.faces.len() as u32;
+            let faces =
+                if work.project && (cube.caught_up || work.faces.is_empty()) { 0..6 } else { work.faces };
             let mut prefilter = None;
             if let (Some(reflection), Some(pipeline)) =
                 (reflected.filter(|_| !faces.is_empty()), &pipelines.prefilter)
@@ -3388,9 +3401,12 @@ mod tests {
         assert_eq!(schedule.frame(10, 0..0, drift(0.1), sky), work(false, 0..0, 0..10));
         assert_eq!(schedule.frame(10, 0..0, drift(0.1), sky * 1.2), work(true, 0..0, 0..10));
         assert_eq!(schedule.frame(10, 0..0, drift(0.1), sky * 1.21), work(false, 0..0, 0..0));
-        // A key entering at no weight is no change of the blend's light.
+        assert_eq!(schedule.frame(10, 0..0, drift(0.1), sky * 1.21), work(true, 0..0, 0..3));
         // A reflective character's prefilter starting again (M1 C7): every face, and the bricks
         // in slices, as after any projection: from the first, since the jumps relit every brick.
+        for _ in 0..3 {
+            schedule.frame(10, 0..0, drift(0.1), sky * 1.21);
+        }
         schedule.reproject();
         assert_eq!(schedule.frame(10, 0..0, drift(0.1), sky * 1.21), work(true, 0..6, 0..3));
         // A change while slices are due goes on from the next; once every slice has relit, the next change

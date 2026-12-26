@@ -482,6 +482,18 @@ fn pages_hold_every_tile_in_reach_and_give_one_back_only_past_the_margin() {
         }
     }
     assert!(uploads > 0 && pages.resident() <= needed);
+    let current = pages.table().to_vec();
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(pages.follow([bad, eye[1]]).is_empty());
+        assert_eq!(pages.table(), current);
+        assert!(!pages.table_changed);
+    }
+    assert!(pages.resident() > 0);
+    assert!(pages.follow([1e6; 2]).is_empty());
+    assert_eq!(pages.resident(), 0);
+    assert!(pages.table_changed, "evictions alone invalidate the GPU table");
+    assert!(pages.follow([1e6; 2]).is_empty());
+    assert!(!pages.table_changed);
     let small = TerrainSettings { pages: needed - 1, ..SETTINGS };
     assert!(matches!(Pages::new(wide, &small), Err(TerrainError::Pages { .. })));
 }

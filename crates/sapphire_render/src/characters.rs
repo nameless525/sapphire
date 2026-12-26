@@ -769,6 +769,32 @@ impl CharacterTable<'_> {
         })
     }
 
+    /// Smallest UV scale the material's maps can see, including untransformed reads and an
+    /// eye atlas's whole transform at partial weight (anime_character.wgsl).
+    pub(crate) fn uv_scale(&self, slot: u32, material: u32) -> f32 {
+        let Some(&entry) = self.entries.get(slot as usize) else { return 1.0 };
+        if entry == 0 {
+            return 1.0;
+        }
+        let binds = &self.gpu[entry as usize].drive.binds;
+        let Some(bind) = binds.iter().find(|b| b.material[0] == material) else { return 1.0 };
+        let weight = bind.weights[1];
+        if weight <= 0.0 {
+            return 1.0;
+        }
+        bind.uv[..2]
+            .iter()
+            .fold(1.0_f32, |scale, &axis| scale.min(axis.abs()).min((1.0 + (axis - 1.0) / weight).abs()))
+    }
+
+    /// Whether the character the slot actually draws has faded or dissolved all the way.
+    pub(crate) fn unseen(&self, slot: u32) -> bool {
+        self.entries
+            .get(slot as usize)
+            .and_then(|&entry| self.gpu.get(entry as usize))
+            .is_some_and(GpuCharacter::unseen)
+    }
+
     /// The index in [`Self::bodies`] of the body the instance in `slot` casts with: `None` if
     /// its character's body casts nothing, or the frame doesn't list it.
     pub(crate) fn body(&self, slot: u32) -> Option<u32> {
@@ -923,7 +949,14 @@ impl CharacterList {
                 self.ignored += 1;
                 continue;
             };
-            let entry = match self.shared(character, &packet.characters) {
+            // The materials its mesh draws its bound slots with (M6 A21).
+            let mesh = slots.mesh(slot).and_then(|mesh| meshes.get(mesh.index()));
+            let material = |bound: u32| {
+                let slot = mesh?.slots.get(bound as usize)?;
+                (family(slot.material.handle) == MaterialFamily::AnimeCharacter).then_some(slot.material.slot)
+            };
+            let inset = inset_ambient(packet, character.id);
+            let entry = match self.shared(character, packet, inset, &material) {
                 Some(entry) => entry,
                 // An entry past the character prepass's ID bits would alias an earlier
                 // character's (or none), so new characters stop there.
@@ -933,14 +966,7 @@ impl CharacterList {
                 }
                 // An inset's character takes its inset's ambient light (M3 U6), and no probe.
                 None => {
-                    // The materials its mesh draws its bound slots with (M6 A21).
-                    let mesh = slots.mesh(slot).and_then(|mesh| meshes.get(mesh.index()));
-                    let material = |bound: u32| {
-                        let slot = mesh?.slots.get(bound as usize)?;
-                        (family(slot.material.handle) == MaterialFamily::AnimeCharacter)
-                            .then_some(slot.material.slot)
-                    };
-                    match inset_ambient(packet, character.id) {
+                    match inset {
                         Some(inset) => {
                             // And no head for the face pass (M6 V12): an inset stands where no shadow of the
                             // world reaches, the storm deck's included, so its faces stay lit.
@@ -974,7 +1000,7 @@ impl CharacterList {
             }
             for (entry, gpu) in self.entries.iter_mut().enumerate().skip(1) {
                 let visibility = match self.groups[entry] {
-                    NO_GROUP => capsule_visibility(&self.bodies[entry], occluders),
+                    NO_GROUP => 1.0,
                     group => self.visibilities[group as usize],
                 };
                 gpu.ambient = gpu.ambient.occluded(visibility);
@@ -1013,14 +1039,26 @@ impl CharacterList {
     }
 
     /// The entry this frame already made for `character`'s character, if an earlier listing in
-    /// `listed` (the packet's) is another of its parts.
-    fn shared(&self, character: &CharacterInstance, listed: &[CharacterInstance]) -> Option<u32> {
+    /// the packet is another of its parts with the same lighting context and resolved expression materials.
+    fn shared(
+        &self,
+        character: &CharacterInstance,
+        packet: &FramePacket,
+        inset: Option<&AmbientLight>,
+        material: &dyn Fn(u32) -> Option<u32>,
+    ) -> Option<u32> {
         if !character.body.casts() {
             return None;
         }
         let mut entry = *self.by_body.get(&body_key(&character.body))?;
         while entry != 0 {
-            if one_character(&listed[self.sources[entry as usize] as usize], character) {
+            let other = &packet.characters[self.sources[entry as usize] as usize];
+            let binds = &character.drive.binds;
+            if one_character(other, character)
+                && inset_ambient(packet, other.id) == inset
+                && (binds.slots().is_empty()
+                    || self.entries[entry as usize].drive.binds == GpuCharacterBind::pack(binds, material))
+            {
                 return Some(entry);
             }
             entry = self.same_body[entry as usize];
@@ -1422,6 +1460,16 @@ mod tests {
         inset.push_inset(InsetView::new(1, camera, (64, 64), AmbientLight::default()), [InstanceId(1)]);
         list.update(&inset, (&mut slots, &[], &anime_family), false, None);
         assert_eq!(probe(&list, &slots), [0.0; 4], "an inset's has none");
+        inset.characters[0].body = CharacterBody::capsule(Vec3::ZERO, Vec3::Y, 0.3);
+        let mut outside = inset.characters[0];
+        outside.id = InstanceId(0);
+        inset.characters.push(outside);
+        for _ in 0..2 {
+            list.update(&inset, (&mut slots, &[], &anime_family), false, None);
+            assert_ne!(entry_of(&slots, 0), entry_of(&slots, 1));
+            assert_eq!(probe(&list, &slots), [0.0; 4]);
+            inset.characters.reverse();
+        }
     }
 
     #[test]
@@ -1583,6 +1631,17 @@ mod tests {
         assert_eq!(fallback.axis[3], 1.0, "the world's fallback has no body");
         assert!(first.axis[3] < 1.0 && first.axis[3] == second.axis[3], "{first:?}");
         assert_eq!(first.sky[0], first.axis[3], "the hemisphere scaled by it");
+    }
+
+    #[test]
+    fn a_character_without_a_body_does_not_receive_occlusion_at_the_origin() {
+        let mut slots = slots(0..2);
+        let mut list = CharacterList::default();
+        let mut frame = packet(&[(0, 1.0), (1, 1.0)]);
+        frame.ambient = AmbientLight { sky: Vec3::ONE, ground: Vec3::ONE, intensity: 1.0 };
+        frame.characters[0].body = CharacterBody::capsule(Vec3::ZERO, Vec3::Y, 0.3);
+        list.update(&frame, (&mut slots, &[], &anime_family), true, None);
+        assert_eq!(list.entries[2].ambient.axis[3], 1.0);
     }
 
     /// The entry the instance `id` reads.
@@ -1823,5 +1882,28 @@ mod tests {
         // No binds pack as none.
         let none = GpuCharacterDrive::new(&MaterialDrive::NONE, &material);
         assert!(none.binds.iter().all(|bind| bind.material[0] == NO_BIND));
+
+        // The same authored binds can name different materials on two parts of a character.
+        let mut frame = packet(&[(0, 1.0)]);
+        let part = &mut frame.characters[0];
+        part.body = CharacterBody::capsule(Vec3::ZERO, Vec3::Y, 0.3);
+        part.drive.binds = binds;
+        let mut list = CharacterList::default();
+        let fallback = packet(&[(1, 1.0)]);
+        list.push(0, &fallback.characters[0], &frame.ambient, None, &material);
+        let entry = list.push(0, part, &frame.ambient, None, &material);
+        list.next = vec![entry];
+        assert_eq!(list.table().uv_scale(0, 7), 0.5);
+        assert_eq!(list.table().uv_scale(0, 3), 1.0);
+        // Halfway to a quarter-sized shape, the transform is 0.625 but the atlas reads 0.25.
+        let bind = &mut list.entries[entry as usize].drive.binds[1];
+        bind.uv = [0.625, 1.0, 0.0, 0.0];
+        bind.weights[1] = 0.5;
+        assert_eq!(list.table().uv_scale(0, 7), 0.25);
+        list.entries[entry as usize].drive.binds[1] = swapped;
+        let part = &frame.characters[0];
+        assert_eq!(list.shared(part, &frame, None, &material), Some(entry));
+        assert_eq!(list.shared(part, &frame, None, &|_| Some(9)), None);
+        assert_eq!(list.shared(part, &frame, None, &|_| None), None);
     }
 }

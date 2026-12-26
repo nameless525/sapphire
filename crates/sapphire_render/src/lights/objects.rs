@@ -9,7 +9,7 @@
 //!   the choice is deterministic. A list holds its lights in index order, as cluster lists do,
 //!   so both paths sum a pixel's lights in the same order.
 //! - **When:** an instance's list is chosen again when the instance is added, moved or
-//!   re-meshed or its pose's bounds changed, and every list when the frame's lights changed (or
+//!   re-meshed or its pose's bounds or wind margin changed, and every list when the frame's lights changed (or
 //!   after a frame without a view). Lists that come out the same aren't uploaded; the rest go up in
 //!   runs of consecutive slots.
 //!
@@ -174,27 +174,40 @@ impl ObjectLists {
     /// update (or it was invalidated), otherwise only the `changed` instances' (the packet's
     /// additions and changes, already applied to `slots`) and those whose pose's bounds changed.
     /// `bounds` gives each mesh's object-space bounding sphere, which an instance's pose's replaces.
+    /// Foliage also gives its wind margin in world metres for the region the plant samples.
     /// Only slots below `limit`, the list buffer's, get lists (review RA-004).
-    pub(crate) fn update(
+    pub(crate) fn update<M: Fn(Sphere) -> f32>(
         &mut self,
         lights: &[GpuLight],
-        lights_changed: bool,
+        (lights_changed, wind_changed): (bool, bool),
         slots: &InstanceSlots,
         changed: &[MeshInstance],
         limit: u32,
-        bounds: impl Fn(MeshHandle) -> Option<Sphere>,
+        bounds: impl Fn(MeshHandle) -> Option<(Sphere, Option<M>)>,
     ) {
         profiling::scope!("ObjectLists::update");
         let listed = slots.len().min(limit as usize);
         self.lists.resize(listed, ObjectLightList::default());
         self.queued.resize(listed, false);
         self.chosen = 0;
-        let sphere = |slot: u32, mesh: MeshHandle| slots.posed(slot).or_else(|| bounds(mesh));
+        let sphere = |slot: u32, mesh: MeshHandle| {
+            let (base, margin) = bounds(mesh)?;
+            Some((slots.posed(slot).unwrap_or(base), margin))
+        };
         if std::mem::take(&mut self.stale) || lights_changed {
             for (slot, mesh, transform) in slots.live_transforms().take_while(|&(slot, ..)| slot < limit) {
                 self.choose(lights, slot, sphere(slot, mesh), transform);
             }
         } else {
+            if wind_changed {
+                for (slot, mesh, transform) in slots.live_transforms().take_while(|&(slot, ..)| slot < limit)
+                {
+                    let shape = sphere(slot, mesh);
+                    if matches!(shape, Some((_, Some(_)))) {
+                        self.choose(lights, slot, shape, transform);
+                    }
+                }
+            }
             for instance in changed {
                 if let Some(slot) = slots.slot(instance.id).filter(|&slot| slot < limit) {
                     self.choose(lights, slot, sphere(slot, instance.mesh), instance.transform);
@@ -208,11 +221,23 @@ impl ObjectLists {
         }
     }
 
-    fn choose(&mut self, lights: &[GpuLight], slot: u32, sphere: Option<Sphere>, transform: Mat4) {
+    fn choose<M: Fn(Sphere) -> f32>(
+        &mut self,
+        lights: &[GpuLight],
+        slot: u32,
+        sphere: Option<(Sphere, Option<M>)>,
+        transform: Mat4,
+    ) {
         debug_assert!(sphere.is_some(), "a mesh that was not uploaded to this renderer");
-        let Some(sphere) = sphere else { return };
+        let Some((sphere, margin)) = sphere else { return };
         self.chosen += 1;
-        let list = choose(lights, &sphere.transformed(transform));
+        let mut world = sphere.transformed(transform);
+        if let Some(margin) = margin {
+            // As for view and shadow culling, local air can reach the vertices or the plant's root.
+            let root = Sphere { center: transform.w_axis.truncate(), radius: 0.0 };
+            world.radius += margin(world.union(root));
+        }
+        let list = choose(lights, &world);
         let slot = slot as usize;
         if self.lists[slot] != list {
             self.lists[slot] = list;
@@ -259,6 +284,7 @@ mod tests {
     }
 
     const UNIT: Sphere = Sphere { center: Vec3::ZERO, radius: 1.0 };
+    const STILL: Option<fn(Sphere) -> f32> = None;
 
     #[test]
     fn influence_peaks_inside_and_ends_at_the_range() {
@@ -506,8 +532,48 @@ mod tests {
         let nan = MeshInstance { transform: Mat4::from_scale(Vec3::NAN), ..instance(1, 0.0) };
         apply(&mut slots, &[nan, instance(2, 0.0)]);
         let lights = [point(Vec3::new(0.0, 1.0, 0.0), 1.0, 2.0)];
-        lists.update(&lights, true, &slots, &[], u32::MAX, |_| Some(UNIT));
+        lists.update(&lights, (true, false), &slots, &[], u32::MAX, |_| Some((UNIT, STILL)));
         assert_eq!((lists.lists[0].lights(), lists.lists[1].lights()), (vec![], vec![0]));
+    }
+
+    #[test]
+    fn wind_reaches_past_a_scaled_plant_in_world_metres() {
+        let mut lists = ObjectLists::default();
+        let mut slots = InstanceSlots::default();
+        let plant = MeshInstance { transform: Mat4::from_scale(Vec3::splat(0.1)), ..instance(1, 0.0) };
+        let rock = MeshInstance { mesh: MeshHandle::from_raw(1), ..instance(2, 0.0) };
+        apply(&mut slots, &[plant, rock]);
+        let lights = [point(Vec3::X, 1.0, 0.5)];
+        for (changed, wind, chosen) in [
+            ((true, false), 0.0, 2),
+            ((false, true), 0.8, 1),
+            ((false, false), 0.8, 0),
+            ((false, true), 0.0, 1),
+        ] {
+            lists.update(&lights, changed, &slots, &[], u32::MAX, |mesh| {
+                Some((UNIT, (mesh.index() == 0).then_some(|_| wind)))
+            });
+            assert_eq!(lists.chosen(), chosen);
+            assert_eq!(lists.lists[0].is_empty(), wind == 0.0);
+        }
+    }
+
+    #[test]
+    fn foliage_light_lists_sample_wind_at_the_world_bounds_and_root() {
+        let mut lists = ObjectLists::default();
+        let mut slots = InstanceSlots::default();
+        let root = Vec3::X * 10.0;
+        let plant = MeshInstance { transform: Mat4::from_translation(root), ..instance(1, 0.0) };
+        apply(&mut slots, &[plant]);
+        let leaves = Sphere { center: Vec3::X * 4.0, radius: 1.0 };
+        let margin = |region: Sphere| {
+            assert_eq!(region, Sphere { center: Vec3::X * 12.5, radius: 2.5 });
+            1.0
+        };
+        let lights = [point(root, 1.0, 0.5), point(Vec3::X * 16.0, 1.0, 0.5)];
+        lists.update(&lights, (true, false), &slots, &[], u32::MAX, |_| Some((leaves, Some(margin))));
+        // The root determines the wind, but only the displaced leaves need lighting.
+        assert_eq!(lists.lists[0].lights(), [1]);
     }
 
     #[test]
@@ -518,12 +584,12 @@ mod tests {
         let three = [instance(1, 0.0), instance(2, 0.0), instance(3, 0.0)];
         apply(&mut slots, &three);
         let lights = [point(Vec3::new(0.0, 1.0, 0.0), 1.0, 2.0)];
-        lists.update(&lights, true, &slots, &three, 2, |_| Some(UNIT));
+        lists.update(&lights, (true, false), &slots, &three, 2, |_| Some((UNIT, STILL)));
         assert_eq!((lists.chosen(), lists.lists.len()), (2, 2));
         assert_eq!(flushed(&mut lists), [(0, 2)]);
         let moved = [instance(1, 0.1), instance(3, 0.1)];
         apply(&mut slots, &moved);
-        lists.update(&lights, false, &slots, &moved, 2, |_| Some(UNIT));
+        lists.update(&lights, (false, false), &slots, &moved, 2, |_| Some((UNIT, STILL)));
         assert_eq!(lists.chosen(), 1, "only the moved instance within the limit");
     }
 
@@ -579,22 +645,22 @@ mod tests {
     #[test]
     fn a_pose_past_its_bounds_chooses_its_lights_again() {
         let mut lists = ObjectLists::default();
-        let bounds = |_: MeshHandle| Some(Sphere::around([[-0.5; 3], [0.5; 3]]));
+        let bounds = |_: MeshHandle| Some((Sphere::around([[-0.5; 3], [0.5; 3]]), STILL));
         let mut slots = InstanceSlots::default();
         let two = [instance(1, 0.0), instance(2, 10.0)];
         apply(&mut slots, &two);
         let lights = [point(Vec3::new(3.0, 0.0, 0.0), 1.0, 1.0)];
-        lists.update(&lights, true, &slots, &two, u32::MAX, bounds);
+        lists.update(&lights, (true, false), &slots, &two, u32::MAX, bounds);
         assert_eq!(lists.lists[0].lights(), Vec::<u32>::new(), "out of its reach");
         flushed(&mut lists);
 
         // The next frame: no instance changed, one's pose did.
         apply(&mut slots, &[]);
-        lists.update(&lights, false, &slots, &[], u32::MAX, bounds);
+        lists.update(&lights, (false, false), &slots, &[], u32::MAX, bounds);
         assert_eq!(lists.chosen(), 0, "nothing moved");
         apply(&mut slots, &[]);
         slots.set_posed(0, Some(Sphere { center: Vec3::new(1.0, 0.0, 0.0), radius: 1.5 }));
-        lists.update(&lights, false, &slots, &[], u32::MAX, bounds);
+        lists.update(&lights, (false, false), &slots, &[], u32::MAX, bounds);
         assert_eq!(lists.chosen(), 1);
         assert_eq!(lists.lists[0].lights(), [0], "the pose reaches it");
         assert_eq!(flushed(&mut lists), [(0, 1)]);
@@ -602,11 +668,11 @@ mod tests {
         // The same pose again costs nothing; going back inside chooses once more.
         apply(&mut slots, &[]);
         slots.set_posed(0, Some(Sphere { center: Vec3::new(1.0, 0.0, 0.0), radius: 1.5 }));
-        lists.update(&lights, false, &slots, &[], u32::MAX, bounds);
+        lists.update(&lights, (false, false), &slots, &[], u32::MAX, bounds);
         assert_eq!(lists.chosen(), 0);
         apply(&mut slots, &[]);
         slots.set_posed(0, None);
-        lists.update(&lights, false, &slots, &[], u32::MAX, bounds);
+        lists.update(&lights, (false, false), &slots, &[], u32::MAX, bounds);
         assert_eq!(lists.chosen(), 1);
         assert_eq!(lists.lists[0].lights(), Vec::<u32>::new());
     }
@@ -614,13 +680,14 @@ mod tests {
     #[test]
     fn updates_choose_only_what_changed() {
         let mut lists = ObjectLists::default();
-        let bounds = |mesh: MeshHandle| (mesh.index() == 0).then(|| Sphere::around([[-0.5; 3], [0.5; 3]]));
+        let bounds =
+            |mesh: MeshHandle| (mesh.index() == 0).then(|| (Sphere::around([[-0.5; 3], [0.5; 3]]), STILL));
         let mut slots = InstanceSlots::default();
         let three = [instance(1, 0.0), instance(2, 10.0), instance(3, 20.0)];
         apply(&mut slots, &three);
         let lights = [point(Vec3::new(0.0, 1.0, 0.0), 1.0, 2.0), point(Vec3::new(20.0, 1.0, 0.0), 1.0, 2.0)];
 
-        lists.update(&lights, true, &slots, &three, u32::MAX, bounds);
+        lists.update(&lights, (true, false), &slots, &three, u32::MAX, bounds);
         assert_eq!(lists.chosen(), 3, "new lights: every instance");
         assert_eq!(lists.lists[0].lights(), [0]);
         assert_eq!(lists.lists[1].lights(), Vec::<u32>::new());
@@ -631,19 +698,19 @@ mod tests {
         // Same lights: only the instance that moved is chosen again.
         let moved = [instance(2, 0.5)];
         apply(&mut slots, &moved);
-        lists.update(&lights, false, &slots, &moved, u32::MAX, bounds);
+        lists.update(&lights, (false, false), &slots, &moved, u32::MAX, bounds);
         assert_eq!(lists.chosen(), 1);
         assert_eq!(lists.lists[1].lights(), [0]);
         assert_eq!(flushed(&mut lists), [(1, 1)]);
 
         // Unchanged lists aren't uploaded again.
-        lists.update(&lights, true, &slots, &[], u32::MAX, bounds);
+        lists.update(&lights, (true, false), &slots, &[], u32::MAX, bounds);
         assert_eq!(lists.chosen(), 3);
         assert_eq!(flushed(&mut lists), []);
 
         // After a frame without a view, everything is chosen again.
         lists.invalidate();
-        lists.update(&lights, false, &slots, &[], u32::MAX, bounds);
+        lists.update(&lights, (false, false), &slots, &[], u32::MAX, bounds);
         assert_eq!(lists.chosen(), 3);
     }
 }

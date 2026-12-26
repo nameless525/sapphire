@@ -539,8 +539,8 @@ struct ScenePrepassTargets {
     // x: the outline mask. Every nearest surface replaces the previous mask, including opaque
     // surfaces drawn after a fading surface in another format or two-sided variant. y: the
     // reflection ask (M6 W10, `screen_reflections`): 0 for none, else the roughness the surface may
-    // reach, which only the plain scene prepass and the environment's cut one write (`reflection_ask`), and only
-    // a renderer that traces reflections keeps (`Rg8Unorm`; elsewhere the target is `R8Unorm`).
+    // reach. Character materials and wet world surfaces ask. Only a renderer that traces
+    // reflections keeps it (`Rg8Unorm`; elsewhere the target is `R8Unorm`).
     @location(2) outline: vec2<f32>,
 }
 

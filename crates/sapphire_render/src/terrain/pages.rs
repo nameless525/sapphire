@@ -19,6 +19,8 @@ pub struct Pages {
     slots: Vec<Option<[u32; 2]>>,
     /// Each cell's slot, row after row along +Z, or [`NO_PAGE`]: what the vertex stage reads a page by.
     table: Vec<u32>,
+    /// The GPU needs the new table even on a frame that only gave pages back.
+    pub(super) table_changed: bool,
     /// What [`Self::follow`] uploaded last: each slot and the cell it now holds.
     uploads: Vec<(u32, [u32; 2])>,
 }
@@ -48,6 +50,7 @@ impl Pages {
             reach: Self::reach(&shape, settings),
             slots: vec![None; needed as usize],
             table: vec![NO_PAGE; cells],
+            table_changed: false,
             uploads: Vec::new(),
         })
     }
@@ -77,6 +80,10 @@ impl Pages {
     /// frame draws.
     pub fn follow(&mut self, eye: [f32; 2]) -> &[(u32, [u32; 2])] {
         self.uploads.clear();
+        self.table_changed = false;
+        if !eye.into_iter().all(f32::is_finite) {
+            return &self.uploads;
+        }
         let keep = self.reach * PAGE_RETURN;
         for slot in 0..self.slots.len() {
             if let Some(cell) = self.slots[slot]
@@ -85,6 +92,7 @@ impl Pages {
                 self.slots[slot] = None;
                 let index = self.index(cell);
                 self.table[index] = NO_PAGE;
+                self.table_changed = true;
             }
         }
         let size = self.shape.cell_size;
@@ -104,10 +112,12 @@ impl Pages {
                     continue;
                 }
                 // Enough slots for every tile within the margin is what `new` held the budget to.
-                while self.slots[free].is_some() {
+                while self.slots.get(free).is_some_and(Option::is_some) {
                     free += 1;
                 }
-                self.slots[free] = Some(cell);
+                let Some(slot) = self.slots.get_mut(free) else { return &self.uploads };
+                *slot = Some(cell);
+                self.table_changed = true;
                 let index = self.index(cell);
                 self.table[index] = free as u32;
                 self.uploads.push((free as u32, cell));

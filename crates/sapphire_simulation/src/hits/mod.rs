@@ -745,11 +745,13 @@ fn write_swing(hasher: &mut StateHasher, swing: &DodgedSwing) {
     hasher.f32(swing.travel);
 }
 
-/// The time a share of the way through a sub-step, to the sub-tick.
+/// The time a share of the way through a sub-step, to the sub-tick. A re-arm ends a sub-step, so only a
+/// touch at its very end has that time: one short of it is still in the volley before.
 fn time_along(sub: &SubStep, share: f32) -> SimDuration {
     let (from, to) = (sub.from.as_subticks(), sub.to.as_subticks());
     let span = to - from;
-    SimDuration::from_subticks(from + ((span as f32 * share).round() as u64).min(span))
+    let last = if share < 1.0 { span.saturating_sub(1) } else { span };
+    SimDuration::from_subticks(from + ((span as f32 * share).round() as u64).min(last))
 }
 
 /// The stated order, total so sorting needs no stability: nearest, then the volume (attacker, instance,

@@ -988,25 +988,22 @@ impl TextureLevels {
         }
     }
 
-    /// Keeps only what the server still holds, by `resident`: a renderer set aside while a new one was
-    /// tried missed what the server unloaded meanwhile.
-    pub(crate) fn take_stale(&mut self, resident: impl Fn(AssetId) -> bool) {
-        self.owners.retain(|_, (texture, index)| resident(TextureLevel::id(*texture, *index)));
+    /// Keeps only what the server still holds, whose slots are `live`: a renderer set aside while a new one
+    /// was tried missed what the server unloaded meanwhile.
+    pub(crate) fn take_stale(&mut self, live: impl Fn(AssetSlot) -> bool) {
+        self.owners.retain(|&slot, _| live(slot));
         for (&texture, wanted) in &mut self.textures {
             unstage(texture, wanted, &mut self.cancels);
-            let gone: Vec<u32> = wanted
-                .written
-                .keys()
-                .copied()
-                .filter(|&index| !resident(TextureLevel::id(texture, index)))
-                .collect();
+            let written = wanted.written.iter();
+            let gone: Vec<u32> =
+                written.filter(|(_, version)| !live(version.slot)).map(|(&index, _)| index).collect();
             if let Some(&deepest) = gone.last() {
                 wanted.lost = wanted.lost.max(Some(deepest));
             }
             for index in gone {
                 wanted.written.remove(&index);
             }
-            wanted.arrived.retain(|&index, _| resident(TextureLevel::id(texture, index)));
+            wanted.arrived.retain(|_, arrived| live(arrived.version.slot));
         }
     }
 

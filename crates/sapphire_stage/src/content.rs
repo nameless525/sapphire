@@ -527,23 +527,24 @@ impl GpuAssets {
         renderer.compact_meshes();
     }
 
-    /// Lets go of what's held of any asset `resident` no longer says is: this renderer was set aside
-    /// while a new one was tried, and only the new one heard of what the server unloaded meanwhile.
-    fn take_stale(&mut self, resident: impl Fn(AssetId) -> bool) {
-        let mut texture_bytes = self.texture_bytes;
+    /// Lets go of what's held for any slot `live` no longer says is: this renderer was set aside while a
+    /// new one was tried, and only the new one heard of what the server unloaded meanwhile. What it
+    /// unloaded and loaded again is in another slot, whose unload wouldn't free the copy held for this one.
+    fn take_stale(&mut self, live: impl Fn(AssetSlot) -> bool) {
+        self.levels.take_stale(&live);
+        let (texture_bytes, levels) = (&mut self.texture_bytes, &mut self.levels);
         self.textures.retain(|&id, held| {
-            let kept = resident(id);
+            let kept = live(held.slot);
             if !kept {
-                texture_bytes -= held.object.bytes();
+                *texture_bytes -= held.object.bytes();
+                levels.tail_unloaded(id);
             }
             kept
         });
-        self.texture_bytes = texture_bytes;
-        self.levels.take_stale(&resident);
         let (stale_materials, levels) = (&mut self.stale_materials, &mut self.levels);
         let material_textures = &mut self.material_textures;
         self.materials.retain(|&id, held| {
-            let kept = resident(id);
+            let kept = live(held.slot);
             if !kept {
                 stale_materials.push(held.object);
                 for (texture, whole) in material_textures.remove(&id).into_iter().flatten() {
@@ -554,8 +555,8 @@ impl GpuAssets {
         });
         let (stale_meshes, mesh_materials, variant_parts) =
             (&mut self.stale_meshes, &mut self.mesh_materials, &mut self.variant_parts);
-        self.meshes.retain(|&id, held| {
-            let kept = resident(id);
+        self.meshes.retain(|_, held| {
+            let kept = live(held.slot);
             if !kept {
                 stale_meshes.push(held.object.handle);
                 mesh_materials.remove(&held.object.handle);
@@ -567,8 +568,8 @@ impl GpuAssets {
                 *copy = None;
             }
         }
-        self.variants.retain(|&id, held| {
-            let kept = resident(id);
+        self.variants.retain(|_, held| {
+            let kept = live(held.slot);
             if !kept {
                 stale_meshes.push(held.object);
                 mesh_materials.remove(&held.object);
@@ -577,8 +578,8 @@ impl GpuAssets {
             kept
         });
         let stale_reflections = &mut self.stale_reflections;
-        self.reflections.retain(|&id, held| {
-            let kept = resident(id);
+        self.reflections.retain(|_, held| {
+            let kept = live(held.slot);
             if !kept {
                 stale_reflections.push(held.object.0);
             }
@@ -588,14 +589,14 @@ impl GpuAssets {
             self.shown_reflections = None;
         }
         let stale_water = &mut self.stale_water;
-        self.water.retain(|&id, held| {
-            let kept = resident(id);
+        self.water.retain(|_, held| {
+            let kept = live(held.slot);
             if !kept {
                 stale_water.push(held.object);
             }
             kept
         });
-        self.coasts.retain(|&id, _| resident(id));
+        self.coasts.retain(|_, held| live(held.slot));
     }
 
     /// Frees what's been let go of, on the renderer it's held on.
@@ -5804,7 +5805,7 @@ impl Content {
     pub fn keep_renderer(&mut self, previous: RendererAssets) {
         self.gpu = previous.0;
         let server = &self.server;
-        self.gpu.take_stale(|id| server.is_resident(id));
+        self.gpu.take_stale(|slot| server.is_live(slot));
         self.server.reupload_all();
     }
 
@@ -8143,6 +8144,52 @@ pub(crate) mod tests {
         assert!(content.mesh_copy(PART).is_none());
         let _again = content.hold::<Mesh>(PART, renderer, gpu).unwrap();
         assert!(content.mesh_copy(PART).is_some());
+    }
+
+    /// What's unloaded while another renderer is tried, and asked for again there, is another asset under its ID: the
+    /// renderer kept gives back its copy of the last one, though the new one doesn't load.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_renderer_kept_after_a_trial_gives_back_what_was_loaded_anew_during_it() {
+        use sapphire_assets::mesh::SlotMaterial;
+        let mut assets: Vec<PackAsset> = split_texture_assets(&[10, 20, 30], 1);
+        assets.retain(|asset| asset.id != MESH);
+        let mut part = triangle(0.0);
+        part.materials[0].material = SlotMaterial::Asset(SPLIT_MATERIAL);
+        let part = part.to_cooked().expect("cooked");
+        assets.push(packed_with(PART, AssetKind::Mesh, &part, vec![SPLIT_MATERIAL]));
+        assets.push(packed(MESH, AssetKind::Mesh, &triangle(0.0).to_cooked().expect("cooked")));
+        let mut stage =
+            Stage::over_pack_with(write_pack(assets).expect("a pack"), |_, _, _, mesh, bounds| {
+                Scene::with_character(mesh, bounds, false)
+            });
+        stage.frame();
+        let without = (stage.renderer.stats().meshes, stage.renderer.stats().materials);
+        let Stage { content, renderer, gpu, .. } = &mut stage;
+        let part = content.hold::<Mesh>(PART, renderer, gpu).expect("loads");
+        assert!(content.texture_bytes() > 0);
+
+        let kept = content.renderer_rebuilt();
+        let mut trial = Renderer::new(gpu, FORMAT, RenderSettings::default()).expect("renderer");
+        content.server.finish(&part, |upload| content.gpu.upload(upload, &mut trial, gpu)).expect("loads");
+        drop(part);
+        content.trim();
+        assert!(!content.is_resident(PART) && !content.is_resident(SPLIT));
+        let part = content.server.load::<Mesh>(PART).expect("its pack holds it");
+        content.server.finish(&part, |_| Err("out of memory".into())).expect_err("refused");
+        assert!(content.is_resident(PART) && content.is_resident(SPLIT));
+
+        content.keep_renderer(kept);
+        assert_eq!(content.texture_bytes(), 0);
+        for _ in 0..8 {
+            stage.frame();
+        }
+        let stats = stage.renderer.stats();
+        assert_eq!((stats.meshes, stats.materials), without, "{stats:?}");
+        // Loaded at last, it's all there again.
+        let Stage { content, renderer, gpu, .. } = &mut stage;
+        let _part = content.hold::<Mesh>(PART, renderer, gpu).expect("loads");
+        assert!(content.texture_bytes() > 0 && content.mesh_on_renderer(PART).is_some());
     }
 
     #[test]

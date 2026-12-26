@@ -1082,6 +1082,12 @@ impl AssetServer {
         self.by_id.contains_key(&id)
     }
 
+    /// Whether the asset uploaded for `slot` is still here. One unloaded and asked for again since has another
+    /// slot, under the same ID.
+    pub fn is_live(&self, slot: AssetSlot) -> bool {
+        self.slots.contains_key(slot.0)
+    }
+
     /// Loads asset `id` as a `T` at [`LoadPriority::Normal`]: see [`Self::load_with`].
     pub fn load<T: Asset>(&mut self, id: AssetId) -> Result<Handle<T>, LoadError> {
         self.load_with(id, LoadPriority::Normal)

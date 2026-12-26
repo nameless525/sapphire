@@ -8,6 +8,8 @@
 //! the real time the fight's camera was given ([`FightShow::take_trip_time`](game_combat::fight::FightShow::take_trip_time)),
 //! which in a capture is the steps' sixtieths, so a frame at a tick shows the same wipe every run. The tree
 //! takes what it's told on a frame it draws, dated when the trip moved, and says it's covered a frame after it is.
+//! Asked to turn back part way, it goes the rest of its way first: its slats leave on the other side from the one
+//! they come in from, so there's no way back for them to take.
 //!
 //! With no trip and nothing on screen, it draws nothing and costs a branch. One look for every trip, and
 //! that look's a first draft: the document's to change, not this.
@@ -99,8 +101,12 @@ pub struct ZoneWipe {
     now: f64,
     /// What it was last asked.
     asked: Option<WipeAsk>,
-    /// What its machine's to be told on the next frame drawn, and when it happened on its clock.
+    /// What its machine's to be told on the first frame drawn from then on, and when, on its clock.
     told: Option<(&'static str, f64)>,
+    /// When its slats have gone the way they were last told, on its clock.
+    still_at: f64,
+    /// How long, in seconds, its slats take to cover the screen or to clear it.
+    way: f64,
     /// It has something on screen, or is about to.
     showing: bool,
     /// How long it's held covered, on its clock, while still asked to cover.
@@ -114,7 +120,19 @@ impl ZoneWipe {
         let document = assets.documents.first().ok_or("no wipe document")?;
         let mut layer = ScreenStack::new(assets.tables, assets.fonts, atlas, setup)?;
         layer.push(document, Box::new(WipeModel::default()), Timestamp::from_nanos(0), Vec::new())?;
-        Ok(Self { layer, now: 0.0, asked: None, told: None, showing: false, covered_for: 0.0 })
+        let moves = document.timelines.iter().filter(|each| matches!(&*each.name, "cover" | "uncover"));
+        let last_keys = moves.flat_map(|timeline| &timeline.tracks).filter_map(|track| track.keys.last());
+        let way = last_keys.map(|key| f64::from(key.at)).fold(0.0, f64::max);
+        Ok(Self {
+            layer,
+            now: 0.0,
+            asked: None,
+            told: None,
+            still_at: 0.0,
+            way,
+            showing: false,
+            covered_for: 0.0,
+        })
     }
 
     /// [`ZONE_WIPE`], loaded, over `atlas`, with what it draws through built, so its first frame builds
@@ -144,17 +162,19 @@ impl ZoneWipe {
         } else {
             0.0
         };
-        match (self.asked, ask) {
-            (None | Some(WipeAsk::Clear), Some(WipeAsk::Cover)) => {
-                self.told = Some(("cover", at));
-                self.showing = true;
-            }
-            // An ask that ended at once, with nothing drawn between, too.
-            (Some(WipeAsk::Cover), Some(WipeAsk::Clear) | None) => {
-                self.told = Some(("uncover", at));
-            }
-            _ => {}
+        let turn = match (self.asked, ask) {
+            (None | Some(WipeAsk::Clear), Some(WipeAsk::Cover)) => Some("cover"),
+            (Some(WipeAsk::Cover), Some(WipeAsk::Clear) | None) => Some("uncover"),
+            _ => None,
+        };
+        if let Some(turn) = turn {
+            // One that ends before it's told leaves nothing to tell.
+            self.told = match self.told {
+                None => Some((turn, at.max(self.still_at))),
+                Some(_) => None,
+            };
         }
+        self.showing |= ask == Some(WipeAsk::Cover);
         self.asked = ask;
     }
 
@@ -227,7 +247,8 @@ impl ZoneWipe {
             }
             list.viewport = viewport;
         }
-        if let Some((event, at)) = self.told.take() {
+        if let Some((event, at)) = self.told.take_if(|&mut (_, at)| at <= self.now) {
+            self.still_at = at + self.way;
             self.layer.tree_mut(0).fire(event, Timestamp::from_nanos((at * 1e9) as u64));
         }
         if self.asked.is_none() && self.clear() {
@@ -400,5 +421,48 @@ mod tests {
         }
         assert_eq!(wipe.tree().state(), Some("uncovering"));
         frames(&mut wipe, Some(TripPhase::Covering), ZoneWipe::covered);
+    }
+
+    /// How much of the screen the slats in `list` cover, 0 to 1.
+    fn covered_share(list: &UiDrawList) -> f32 {
+        let [wide, high] = list.viewport;
+        let area = |slat: &sapphire_look::UiQuad| {
+            let (left, right) = (slat.origin[0], slat.origin[0] + slat.axis_x[0]);
+            (right.min(wide) - left.max(0.0)).max(0.0) * slat.axis_y[1]
+        };
+        list.quads.iter().map(area).sum::<f32>() / (wide * high)
+    }
+
+    /// Asked to turn back part way, its slats finish their way first rather than jump to where the other way
+    /// starts, which bared the whole screen in a frame, or hid it. Turned back twice, it goes on as it was.
+    #[test]
+    fn a_wipe_asked_to_turn_back_moves_no_faster() {
+        use WipeAsk::{Clear, Cover};
+        let cases: [(&[(u32, WipeAsk)], &str); 4] = [
+            (&[(8, Clear), (90, Cover)], "covered"),
+            (&[(8, Cover), (90, Clear)], "clear"),
+            (&[(8, Clear), (3, Cover), (90, Clear)], "clear"),
+            (&[(8, Cover), (3, Clear), (90, Cover)], "covered"),
+        ];
+        for (asks, ends) in cases {
+            let mut wipe = wipe();
+            let mut shown = 0.0;
+            if asks[0].1 == Clear {
+                frames(&mut wipe, Some(TripPhase::Covering), ZoneWipe::covered);
+                shown = 1.0;
+            }
+            let mut list = UiDrawList::default();
+            let asked = asks.iter().flat_map(|&(frames, ask)| std::iter::repeat_n(ask, frames as usize));
+            for (frame, ask) in asked.enumerate() {
+                wipe.follow(Some(ask), 1.0 / 60.0);
+                list.reset();
+                wipe.draw((1280, 720), &mut list);
+                let share = covered_share(&list);
+                // Left alone it moves at most 0.08 of the screen a frame.
+                assert!((share - shown).abs() < 0.1, "{asks:?}, frame {frame}: {shown} to {share}");
+                shown = share;
+            }
+            assert_eq!(wipe.tree().state(), Some(ends), "{asks:?}");
+        }
     }
 }

@@ -64,6 +64,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L2 | `sapphire_ecs` | Pinned `bevy_ecs` and the engine's schedules |
 | L2 | `sapphire_look` | The frame's look as plain data, and CPU models of how the renderer draws it |
 | L2 | `sapphire_moves` | Moves' documents and cooked per-tick data |
+| L2 | `sapphire_pose_formats` | Cooked skeletons, clips, rigs and animation graphs, shared by `sapphire_assets` and the pose evaluator |
 | L2 | `sapphire_reflect` | Reflection, stable type names, schema versions |
 | L2 | `sapphire_rhi` | wgpu device, capability probing, surfaces |
 | L2 | `sapphire_serialize` | Data formats: RON documents, the rkyv cooked envelope, `AssetId` |
@@ -88,7 +89,8 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L3 | `sapphire_ui` | The retained UI tree, touch zones, the HUD's quads |
 | L3 | `sapphire_text` | Fonts, shaping, the glyph atlas |
 | L4 | `sapphire_world` | Time of day at runtime, light rigs, screen effects, zone streaming |
-| L4 | `sapphire_gameplay` | The headless simulation: moves, controller, hits, brains, party, replays, checksums |
+| L4 | `sapphire_simulation` | The headless simulation: moves, controller, hits, brains, party, checksums |
+| L4 | `sapphire_gameplay` | The simulation re-exported, with the project's arena, named scenarios and replays |
 | L4 | `sapphire_script` | Luau hooks in the fixed step |
 | L4 | `sapphire_camera` | The camera director (presentation, outside the checksum) |
 | L4 | `sapphire_sequencer` | The timeline player's presentation half |

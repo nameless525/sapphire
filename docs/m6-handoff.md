@@ -26,7 +26,7 @@ M5 asked whether the engine could hold the reference games' picture at their den
 
 ## Stores and the first upload
 
-M5 changed no step of [m5-handoff.md](m5-handoff.md)'s "Before a first upload", so it is still what the maintainer acts on first before a release to a store, and its "The stores' next deadlines" (read 2026-11-11) is still the table to read again before each upload. Two things M5 added for it:
+M5 changed no step of [m5-handoff.md](m5-handoff.md)'s "Before a first upload", so it is still what the maintainer acts on first before a release to a store, and its "The stores' next deadlines" (read 2026-11-11) is still the table to read again before each upload. What M5 and M6 added for it:
 
 - **The phones' upscaler follows AMD's FSR 1** (MIT), written from the method; its notice is at the shader's head and in `content/third_party/amd_fsr1/` (L14). Every bundle's `NOTICES.txt` carries it (M6 X6).
 - **MetalFX's binding, `objc2-metal-fx`** (M6 W17a), is taken under Zlib of its three licences (Zlib, Apache-2.0 or MIT), which owes no notice in a binary; its comment in the root `Cargo.toml` says so. MetalFX itself is Apple's system framework, linked from the OS on Apple's devices, so it ships nothing of ours. The bundles' `NOTICES.txt` names it among the crates under a licence that asks for nothing (M6 X6).
@@ -939,7 +939,7 @@ Since M4 T4. The table is [gpus.ron](../crates/sapphire_render/gpus.ron), whose 
 
 Since M4 T2 and T3. The tiers are [tiers.ron](../crates/sapphire_render/tiers.ron), compiled in.
 
-1. **A rung** is a row in a tier's `ladder`: `Scale` (a render scale), `Shed` (optional passes, each an `OptionalPass`), `FrameRate` (a cap) or `Tier` (a lower tier). The renderer refuses a ladder on load (`quality::ladder`'s `validate`) with more than 8 rungs, scales that don't fall within 0.25 to 1, a pass shed twice or one only a new renderer can shed (the cirrus or a wind level), a second cap or one not under the tier's rate, and a tier rung that isn't lower, of the same class and last. So every rung sheds in place.
+1. **A rung** is a row in a tier's `ladder`: `Scale` (a render scale), `Shed` (optional passes, each an `OptionalPass`), `LodBias` (coarser levels of detail, added to the tier's `lod_bias`), `FrameRate` (a cap) or `Tier` (a lower tier). The renderer refuses a ladder on load (`quality::ladder`'s `validate`) with more than 8 rungs, scales that don't fall within 0.25 to 1, a pass shed twice or one only a new renderer can shed (the cirrus or a wind level), a second `LodBias` or one that isn't above 0 or takes the tier's bias past 4, a second cap or one not under the tier's rate, and a tier rung that isn't lower, of the same class and last. So every rung sheds in place.
 2. **Goldens:** a `tier-*-rung-*` row in `tests/golden/scenes.ron` with `--rung <depth>` ("A golden"). Scene names take letters and hyphens only, so a depth is spelled out (`tier-face-desktop-high-rung-two`).
 3. **Its walk is data:** `declares_every_setting` stands each shipped tier and holds each in-place rung, so a new rung or tier joins it with no edit. `look_tiers` holds the lines and the two-tone edge at each tier's floor.
 

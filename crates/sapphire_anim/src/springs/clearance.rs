@@ -673,8 +673,8 @@ pub(super) struct Clearance {
     /// takes as its elapsed time when it next does: [`CUT`] and up since a cut it hasn't solved since, which
     /// it takes as no time at all, so it solves as across a cut ([`Self::enter`]).
     pending: Vec<f64>,
-    /// Per part, the presented ticks drawn since it last solved or the character last entered: a part held
-    /// two whole intervals is due whatever its tick ([`Self::due`]).
+    /// Per part, the presented ticks drawn at an interval since it last solved or the last cut
+    /// ([`Self::count_held`]): a part held two whole intervals is due whatever its tick ([`Self::due`]).
     held: Vec<f64>,
     /// The tick of the last update at an interval: `None` begins an interval at the next, or solves every
     /// part there after an entry settled by solving ([`Self::due`]).
@@ -1310,7 +1310,11 @@ impl Clearance {
             // A wake keeps a part's cut since it slept.
             *pending = if *pending >= CUT { CUT } else { since };
         }
-        self.held.fill(0.0);
+        if reset {
+            self.held.fill(0.0);
+        } else {
+            self.count_held(interval, 1.0);
+        }
         self.last = None;
         // J1's chain solves beside the interval's first tick. The shipped schedule's entry spread puts the
         // whole chain on the entry's tick and the rest on the next ([`Self::begin`]); `SplitChain` the chain
@@ -1351,11 +1355,22 @@ impl Clearance {
         interval: Option<u32>,
         entry: SpringEntry,
     ) -> (u32, bool) {
-        for (pending, held) in self.pending.iter_mut().zip(&mut self.held) {
+        for pending in &mut self.pending {
             *pending += span;
-            *held += span;
         }
+        self.count_held(interval, span);
         self.solve(pose, ticks, span as f32, interval, entry, 0)
+    }
+
+    /// Counts `span` ticks drawn at `interval` toward what [`Self::due`] starves a part by. Ticks no interval runs
+    /// on (taking turns, past the far band, asleep) add nothing and forget nothing: a lead that comes back often
+    /// enough to begin its interval again every time still reaches the parts on its later ticks.
+    fn count_held(&mut self, interval: Option<u32>, span: f64) {
+        if interval.is_some() {
+            for held in &mut self.held {
+                *held += span;
+            }
+        }
     }
 
     /// [`Self::update`], solving `also` beside what is due where it solves at all.
@@ -1374,9 +1389,7 @@ impl Clearance {
                 for pending in self.pending.iter_mut().filter(|pending| **pending >= CUT) {
                     *pending = 0.0;
                 }
-                // Held counts only at an interval, so a return to the lead begins its interval as ever.
-                self.held.fill(0.0);
-                // So does a lead back from past the far band, held a whole interval but never slept: the hold
+                // A lead back from past the far band, held a whole interval but never slept, begins one: the hold
                 // isn't lateness, which would solve every part on the frame of the return. One back sooner
                 // goes on with its interval, or straddling the band's edge would leave the parts on its later
                 // ticks to wait until they starve.
@@ -3915,6 +3928,46 @@ mod tests {
                 let waited = clearance.pending[Clearance::strand_part(strand)];
                 assert!(waited < 8.0, "strand {strand} waited {waited} ticks at the band's edge");
             }
+        }
+    }
+
+    /// A character in and out of the lead every tick, or in and out of sight, begins an interval at each return:
+    /// a strand on its last tick still solves within two whole intervals drawn at one.
+    #[test]
+    fn a_lead_that_comes_and_goes_starves_no_part() {
+        for (away, pace, active) in
+            [("taking turns", SpringPace::Step, true), ("out of sight", SpringPace::Lead, false)]
+        {
+            let (mut pose, mut springs, mut frame, clearance) = turned_strand();
+            let rest = pose.locals()[1].rotation;
+            springs.clearance = Some(Box::new(clearance));
+            springs.set_entry(SpringEntry::Seed);
+            springs.set_clearance_interval(Some(4));
+            frame.pose_moved = true;
+            let mut next = |springs: &mut SpringBones, pace: SpringPace, active: bool| {
+                springs.set_pace(pace);
+                frame.ticks += 1.0;
+                frame.active = active;
+                pose.locals_mut()[1].rotation = rest;
+                pose.finish();
+                springs.update(&mut pose, &frame);
+                springs.clearance.as_ref().expect("fitted").strands[0].relief
+            };
+            for _ in 0..8 {
+                next(&mut springs, SpringPace::Lead, true);
+            }
+            let mut drawn = next(&mut springs, pace, active);
+            let mut solved = Vec::new();
+            for turn in 1..=24 {
+                let relief = next(&mut springs, SpringPace::Lead, true);
+                if relief != drawn {
+                    solved.push(turn);
+                }
+                drawn = relief;
+                assert_eq!(next(&mut springs, pace, active), drawn, "{away}, it holds");
+            }
+            assert!(solved.first().is_some_and(|&first| first <= 8), "{away}: {solved:?}");
+            assert!(solved.windows(2).all(|pair| pair[1] - pair[0] <= 8), "{away}: {solved:?}");
         }
     }
 

@@ -1085,6 +1085,9 @@ pub struct GraphPlayer {
     judged_feet: bool,
     /// When the pose was last drawn, on the clock. `None` before the first frame.
     drawn: Option<f64>,
+    /// What it drew was on other joints ([`Self::continue_from`]), so `output` and `earlier` hold the rest pose
+    /// until the next frame: nothing for a transition to leave.
+    unposed: bool,
     key: Option<Key>,
     gather_requested: bool,
     gather_started: Option<f64>,
@@ -1181,6 +1184,7 @@ impl GraphPlayer {
             pose,
             layers,
             drawn: None,
+            unposed: false,
             key: None,
             gather_requested: false,
             gather_started: None,
@@ -1368,7 +1372,8 @@ impl GraphPlayer {
             },
         );
         self.stats.missing_clips += u32::from(missing);
-        if let Some(decay) = decay {
+        let unposed = std::mem::take(&mut self.unposed);
+        if let Some(decay) = decay.filter(|_| !unposed) {
             // The new pose where the pose was drawn, and a tick on from there, for its velocity.
             let at_drawn = Moment::at(drawn, phase_then, combat - f64::from(dt));
             self.layers.write_target(
@@ -1436,6 +1441,11 @@ impl GraphPlayer {
         self.output.copy(&self.target);
         self.inertia.apply(now, &mut self.output.joints, &mut self.output.weights);
         self.steer_takeoff_arm(now);
+        if unposed {
+            // It has no pose before this one, so no velocity either.
+            self.earlier.copy(&self.output);
+            self.earlier_step = 0.0;
+        }
         self.hand_over(now);
         if dt > 0.0 {
             let from = match (previous_move, self.layers.combat) {
@@ -1620,6 +1630,7 @@ impl GraphPlayer {
             },
         );
         self.inertia.clear();
+        self.unposed = false;
         self.output.copy(&self.target);
         self.earlier.copy(&self.target);
         self.earlier_step = 0.0;
@@ -2904,6 +2915,7 @@ impl GraphPlayer {
         self.facing_seen = other.facing_seen;
         self.key = None;
         let same = self.pose.compatible_with(&other.pose);
+        self.unposed = other.unposed || (!same && other.drawn.is_some());
         self.footwork = None;
         self.judged_feet = false;
         if same {

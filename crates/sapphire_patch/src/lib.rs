@@ -71,7 +71,9 @@
 //! <root>/release.smanifest            the current release, as signed: the one name that switches releases
 //! <root>/packs/<header hash>.spack    each pack the app didn't ship, by its header hash in hex
 //! <root>/files/<blake3>               each file outside the packs the app didn't ship, by its blake3 in hex
-//! <root>/lock                         held while an install or a confirmed launch's cleaning runs
+//! <root>/<blake3>.trial               a release that hasn't stood yet, by its signed manifest's blake3 in hex
+//! <root>/given-up                     the last release given up
+//! <root>/lock                         held while an install, a start's count or a confirmed launch's cleaning runs
 //! ```
 //!
 //! A release's pack lives where the app shipped it if the app shipped the same pack under the same name
@@ -132,6 +134,17 @@
 //! launched well on the current one. A process still running on the old release may yet mount its packs, so
 //! only the next launch, on the new one, removes them, and with them whatever a killed install left.
 //!
+//! **A release that never stands** is given up. Its signature and hashes say it's what was released, not that the game
+//! starts on it, and one that ends every launch would also end each before a fixed release could come in. So an
+//! install puts the new release on trial, a small file written before the switch, with the last patch that stood in it,
+//! and [`Installation::confirm_launch`] ends the trial. Each launch counts its start
+//! ([`Installation::begin_launch`]) before anything reads the content; after three that didn't stand, the one that
+//! installed it among them, the release before is current again, whole since nothing was removed, and the game starts
+//! on it at once. The one given up is noted first, so neither a download nor an install takes it, or an earlier one,
+//! again; a later one is taken as ever, and so is the same one by another app build. What this can't tell apart is a
+//! crash, a kill or a power cut that has nothing to do with the release: three in a row put it off until the next one. A
+//! release that has stood once is never given up, and one an older build installed has no trial and counts as stood.
+//!
 //! **Room:** an install asks the disk first ([`InstallSteps::free_space`]) and refuses, with
 //! [`InstallError::NoRoom`], a release whose new packs and files wouldn't fit with [`DISK_RESERVE`] left over.
 //! A download given its installation's [`Room`] ([`Installation::room`]) asks the same before it fetches a block,
@@ -187,6 +200,7 @@ mod keys;
 mod plan;
 mod staging;
 mod transport;
+mod trial;
 
 pub use download::{
     Download, DownloadError, Outcome, Phase, Progress, Request, Retries, Room, Staged, Watch,

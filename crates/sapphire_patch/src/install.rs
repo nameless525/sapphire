@@ -16,6 +16,7 @@ use sapphire_platform::{
 use crate::download::{Room, table};
 use crate::plan::{Installed, InstalledError};
 use crate::staging::{Staging, StagingError};
+use crate::trial::{GIVEN_UP, GivenUp, STARTS, TRIAL, Trial};
 use crate::{file_path, pack_path};
 
 /// The content an app ships with, read-only: a directory on the desktop and in an iOS bundle, the APK's
@@ -209,6 +210,8 @@ pub enum InstallError {
     GroupShipped { group: String },
     #[error("the staged release is refused: {0}")]
     Refused(ManifestError),
+    #[error("release {version} was given up: it never stood here, so only a later one is installed")]
+    GivenUp { version: u64 },
     #[error(
         "release {version} changes {path}, which the simulation reads, so only an app build may change it"
     )]
@@ -453,7 +456,7 @@ impl<S: Shipped> Installation<S> {
         Installed::read(self.current().clone(), self.held_groups(), |pack, offset, len| {
             readers.read_at(self, &self.pack_location(pack), pack, offset, len)
         })
-        .map(|installed| installed.started_by(self.trusted()))
+        .map(|installed| installed.started_by(self.trusted()).passing_over(self.given_up()))
     }
 
     /// Installs the release a download staged in `staging`, at `now` (seconds since the Unix epoch) in app
@@ -491,6 +494,9 @@ impl<S: Shipped> Installation<S> {
         // The current patch may name a key this build doesn't trust: a release only that key signed would start
         // nothing, and its commit would lose the patch.
         Manifest::verify(&signed, &self.trusted()).map_err(InstallError::Refused)?;
+        if self.given_up().is_some_and(|given_up| next.version <= given_up) {
+            return Err(InstallError::GivenUp { version: next.version });
+        }
         if let Some(path) = self.current().unpatchable_change(&next) {
             return Err(InstallError::NotPatchable { version: next.version, path: path.to_owned() });
         }
@@ -542,6 +548,9 @@ impl<S: Shipped> Installation<S> {
             let synced = if committed { steps.sync_part_dir(&dir) } else { steps.sync_dir(&dir) };
             synced.map_err(|source| InstallError::Io { path: dir, source })?;
         }
+
+        // Before the switch, so the release is never current without it.
+        self.put_on_trial(&signed, committed, steps)?;
 
         // The one step that switches releases: everything it names is in place and whole, and its flush persists
         // what the parts' flushes left in the drive's cache before its rename (M6 K2d).
@@ -708,7 +717,124 @@ impl<S: Shipped> Installation<S> {
         keep
     }
 
-    /// Says the app launched well on the release it opened: removes what belongs neither to that release nor
+    /// Says a launch is about to start on the current release, before anything reads its content. One that hasn't
+    /// stood yet ([`Self::confirm_launch`]) has this start counted. After [`STARTS`] that none stood from, it's given
+    /// up: the last patch that stood is current again, or the shipped release if there's none, or it's no longer
+    /// usable, and only a later release than the one given up is taken from then on. An error leaves the current
+    /// release as it was. Not called by a launch that installed the release itself, which is its first start.
+    pub fn begin_launch(&mut self) -> Result<(), InstallError> {
+        self.begin_launch_with(&mut OsSteps)
+    }
+
+    /// [`Self::begin_launch`], through `steps`.
+    pub fn begin_launch_with(&mut self, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
+        // A release that has stood costs a launch this one look.
+        let Some(path) = self.trial_path().filter(|path| path.exists()) else { return Ok(()) };
+        let _lock = self.lock()?;
+        let Some(mut trial) = Trial::read(&path).map_err(io_error(&path))? else { return Ok(()) };
+        // Another process moved on since this one opened: its launch is the one counted.
+        let disk = self.read_patch()?;
+        if disk.as_ref().map(|patch| &patch.signed) != self.patch.as_ref().map(|patch| &patch.signed) {
+            return Ok(());
+        }
+        if trial.app_build != self.app_build {
+            (trial.app_build, trial.starts) = (self.app_build, 0);
+        }
+        if trial.starts < STARTS {
+            trial.starts += 1;
+            return durable_replace_with(&path, &trial.encode(), steps).map_err(io_error(&path));
+        }
+
+        let previous = match trial.previous.as_slice() {
+            [] => None,
+            signed => match self.check_patch(signed) {
+                Ok(patch) => Some(patch).filter(|patch| patch.manifest.min_app_build <= self.app_build),
+                // Unread it may be whole, but the game hasn't started for three launches, and the shipped release does.
+                Err(why) => {
+                    tracing::warn!(target: "sapphire::patch", %why, "the release that stood before isn't usable");
+                    None
+                }
+            },
+        };
+        let given_up = GivenUp { version: self.version(), app_build: self.app_build };
+        // First, so a kill between the two never offers the release again: the next launch gives it up again.
+        let marker = self.root().join(GIVEN_UP);
+        durable_replace_with(&marker, &given_up.encode(), steps).map_err(io_error(&marker))?;
+        let pointer = self.root().join(manifest::FILE_NAME);
+        match &previous {
+            Some(patch) => durable_replace_with(&pointer, &patch.signed, steps),
+            None => steps.remove(&pointer).and_then(|()| steps.sync_dir(self.root())),
+        }
+        .map_err(io_error(&pointer))?;
+        self.patch = previous;
+        self.opened = self.patch.as_ref().map(|patch| patch.manifest.clone());
+        tracing::warn!(
+            target: "sapphire::patch",
+            given_up = given_up.version,
+            version = self.version(),
+            "a release never stood, so the one before it is back"
+        );
+        Ok(())
+    }
+
+    /// The version this app build gave up, if it did: neither it nor an earlier one is taken again.
+    fn given_up(&self) -> Option<u64> {
+        let given_up = GivenUp::read(self.root()).unwrap_or_else(|error| {
+            let root = self.root().display();
+            tracing::warn!(target: "sapphire::patch", root = %root, %error, "can't tell which release was given up");
+            None
+        })?;
+        (given_up.app_build == self.app_build).then_some(given_up.version)
+    }
+
+    /// Where the installed patch's trial is kept while it hasn't stood.
+    fn trial_path(&self) -> Option<PathBuf> {
+        self.patch.as_ref().map(|patch| Trial::path(self.root(), &patch.signed))
+    }
+
+    /// Puts the release `signed` names on trial, beside the last one that stood, its first start this launch's. Its
+    /// flush is the parts': the manifest's persists it, unless they aren't `committed` by it.
+    fn put_on_trial(
+        &self,
+        signed: &[u8],
+        committed: bool,
+        steps: &mut impl InstallSteps,
+    ) -> Result<(), InstallError> {
+        let previous = match (&self.patch, self.trial_path()) {
+            (Some(patch), Some(path)) => match Trial::read(&path).map_err(io_error(&path))? {
+                // The current one hasn't stood either.
+                Some(trial) => trial.previous,
+                None => patch.signed.to_vec(),
+            },
+            _ => Vec::new(),
+        };
+        let trial = Trial { app_build: self.app_build, starts: 1, previous };
+        let path = Trial::path(self.root(), signed);
+        let partial = PartialFile(path.with_added_extension(PART));
+        let part = &partial.0;
+        let mut file = File::create(part).map_err(io_error(part))?;
+        steps.write_temp(&mut file, &trial.encode()).map_err(io_error(part))?;
+        if committed { steps.sync_part(&file) } else { steps.sync_temp(&file) }.map_err(io_error(part))?;
+        drop(file);
+        steps.rename(part, &path).map_err(io_error(&path))?;
+        if committed { steps.sync_part_dir(self.root()) } else { steps.sync_dir(self.root()) }
+            .map_err(io_error(self.root()))
+    }
+
+    /// Ends the current patch's trial: it stood. Flushed, since a power cut that undid it would leave the starts
+    /// counted.
+    fn end_trial(&self) {
+        let Some(path) = self.trial_path().filter(|path| path.exists()) else { return };
+        let ended = fs::remove_file(&path).and_then(|()| OsSteps.sync_dir(self.root()));
+        let Err(error) = ended else { return };
+        tracing::warn!(target: "sapphire::patch", path = %path.display(), %error, "a trial's end isn't on the disk");
+        // One that can't be removed, held open by another process, say, mustn't go on counting.
+        if let Ok(Some(trial)) = Trial::read(&path) {
+            let _ = durable_replace_with(&path, &Trial { starts: 0, ..trial }.encode(), &mut OsSteps);
+        }
+    }
+
+    /// Says the app launched well on the release it opened: ends its trial ([`Self::begin_launch`]) and removes what belongs neither to that release nor
     /// to the current one (which is another if this process has installed one since), so the release before
     /// them and whatever a killed install left half made go, and an installed patch the app no longer starts
     /// on. Until then the release before stays whole, since a process that started on it may still mount its
@@ -722,6 +848,7 @@ impl<S: Shipped> Installation<S> {
             return Ok(Cleaned::default());
         }
         let _lock = self.lock()?;
+        self.end_trial();
         // A boot may still be using its previous view after a device loss.
         // Leave both releases intact until a launch on the new one succeeds.
         let disk = match self.read_patch() {
@@ -753,7 +880,20 @@ impl<S: Shipped> Installation<S> {
         if self.patch.is_none() {
             remove(&pointer);
         }
-        remove(&pointer.with_added_extension("tmp"));
+        // Earlier releases' trials, and what a kill left of a write beside the pointer.
+        let root = self.root();
+        for entry in fs::read_dir(root).map_err(io_error(root))? {
+            let path = entry.map_err(io_error(root))?.path();
+            if path
+                .extension()
+                .is_some_and(|extension| [TRIAL, PART, "tmp"].iter().any(|left| extension == *left))
+            {
+                remove(&path);
+            }
+        }
+        if self.given_up().is_none_or(|given_up| given_up <= self.version()) {
+            remove(&root.join(GIVEN_UP));
+        }
         // A group the install holds stays with its release, over the shipped one too (M6 U13b); one only part
         // fetched or deleted goes.
         let keep = self.kept_paths();
@@ -822,8 +962,14 @@ impl<S: Shipped> Installation<S> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(source) => return Err(InstallError::Io { path, source }),
         };
+        self.check_patch(&bytes).map(Some)
+    }
+
+    /// The patch whose manifest is `bytes`, if it's usable (see [`Self::current`]): an [`InstallError::Refresh`]
+    /// says why it isn't, any other that it couldn't be read.
+    fn check_patch(&self, bytes: &[u8]) -> Result<Patch, InstallError> {
         let shipped = &self.layout.shipped_release;
-        let patch = Manifest::verify(&bytes, &self.trusted()).map_err(|error| {
+        let patch = Manifest::verify(bytes, &self.trusted()).map_err(|error| {
             InstallError::Refresh(format!("its manifest isn't one this build takes: {error}"))
         })?;
         if patch.version <= shipped.version {
@@ -851,7 +997,7 @@ impl<S: Shipped> Installation<S> {
             .map(|pack| (self.pack_location(pack), Placed::Pack(pack)));
         let files = patch.files.iter().map(|file| (self.file_location(file), Placed::File(file)));
         // The release this handle stands on was read through when it was taken: its sizes say it's still there.
-        let read_before = self.patch.as_ref().is_some_and(|patch| *patch.signed == *bytes);
+        let read_before = self.patch.as_ref().is_some_and(|patch| &*patch.signed == bytes);
         for (location, placed) in packs.chain(files) {
             let Location::Patched(path) = location else { continue };
             // A failed read says nothing of what's there: only an answer retires the patch.
@@ -860,7 +1006,7 @@ impl<S: Shipped> Installation<S> {
                 return Err(InstallError::Refresh(format!("{} is missing or damaged", path.display())));
             }
         }
-        Ok(Some(Patch { manifest: patch, signed: bytes.into() }))
+        Ok(Patch { manifest: patch, signed: bytes.into() })
     }
 
     /// The keys a patch starts by: the build's, and those the shipped release names (see [`Self::open`]).

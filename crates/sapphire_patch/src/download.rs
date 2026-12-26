@@ -414,6 +414,12 @@ impl<T: Transport> Patcher<T> {
                     offered: next.version,
                 });
             }
+            // The app gave it up, so it waits for a later one.
+            (Ok(next), None) if installed.passes_over(next.version) => {
+                tracing::info!(target: "sapphire::patch", version = next.version, "the host's release was given up");
+                staging.clear()?;
+                return Ok(Outcome::UpToDate { version: current.version });
+            }
             (Ok(next), None) => {
                 let (from, to) = (current.version, next.version);
                 tracing::info!(target: "sapphire::patch", from, to, "fetching a release");

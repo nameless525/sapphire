@@ -18,6 +18,8 @@ pub struct Installed {
     blocks: HashMap<[u8; 32], InstalledBlock>,
     /// The keys the app starts a patch by, if it says ([`Self::started_by`]).
     trusted: Option<Vec<PublicKey>>,
+    /// The latest release the app gave up, if any ([`Self::passing_over`]).
+    given_up: Option<u64>,
 }
 
 /// Where an installed block's stored bytes lie.
@@ -84,7 +86,7 @@ impl Installed {
                     .or_insert_with(|| InstalledBlock { pack: pack.name.clone(), range: block.range() });
             }
         }
-        Ok(Self { manifest, held, blocks, trusted: None })
+        Ok(Self { manifest, held, blocks, trusted: None, given_up: None })
     }
 
     pub fn manifest(&self) -> &Manifest {
@@ -97,6 +99,18 @@ impl Installed {
     pub fn started_by(mut self, trusted: Vec<PublicKey>) -> Self {
         self.trusted = Some(trusted);
         self
+    }
+
+    /// Passes over the release `given_up` and those before it, which the app gave up for never standing: a download
+    /// takes one as nothing new.
+    #[must_use]
+    pub fn passing_over(mut self, given_up: Option<u64>) -> Self {
+        self.given_up = given_up;
+        self
+    }
+
+    pub(crate) fn passes_over(&self, version: u64) -> bool {
+        self.given_up.is_some_and(|given_up| version <= given_up)
     }
 
     /// Takes `next` as its release's successor ([`Manifest::accept_successor`]), if the app would start on it.

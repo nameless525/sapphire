@@ -155,7 +155,11 @@ fn a_launch_confirmed_on_a_release_the_disk_has_left_removes_nothing() {
     assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 2, to: 3 });
     let before = listing(&app.root);
     assert_eq!(on_two.confirm_launch().expect("confirms"), Default::default(), "nothing removed");
-    assert_eq!(listing(&app.root), before);
+    // Its own trial ends, for it stood; 3's goes on, and falls back on 2 as before.
+    let after = listing(&app.root);
+    let ended: Vec<_> = before.iter().filter(|name| !after.contains(name)).collect();
+    assert!(matches!(ended[..], [trial] if trial.ends_with(".trial")), "{ended:?}");
+    assert_eq!(after.len(), before.len() - 1);
     assert_starts_on(&on_two, &app.shipped, &second, 2);
 
     let mut on_three = app.open();
@@ -414,7 +418,9 @@ fn a_patch_to_one_block_of_a_part_writes_that_block_alone() {
         assert_eq!(outcome, InstallOutcome::Installed { from: 1, to: 2 });
         assert_starts_on(&app.open(), &app.shipped, &second, 2);
         let manifest = fs::metadata(app.root.join("release.smanifest")).expect("the manifest").len();
-        let written = steps.bytes - manifest;
+        // The trial's write isn't the part's either.
+        let trial: usize = steps.lengths[steps.lengths.len() - 2];
+        let written = steps.bytes - manifest - trial as u64;
         println!(
             "a patch to one block of a part of {} bytes, clones refused {refused:?}, {} cloned: {written} bytes \
              written for it",
@@ -635,8 +641,8 @@ fn a_patch_that_moves_blocks_writes_them_in_runs() {
         let outcome = app.open().install_with(&app.staging, NOW, APP_BUILD, &mut steps).expect("installs");
         assert_eq!(outcome, InstallOutcome::Installed { from: 1, to: 2 });
         assert_starts_on(&app.open(), &app.shipped, &second, 2);
-        // The manifest's write is the last.
-        let part_writes = steps.writes - 1;
+        // The trial's write and the manifest's are the last.
+        let part_writes = steps.writes - 2;
         println!(
             "a patch moving {moved} of {} blocks of a part of {} bytes, clones refused {refused:?}, {} cloned: \
              {part_writes} writes",
@@ -665,8 +671,8 @@ fn moved_blocks_past_a_mib_go_out_in_runs_of_a_mib() {
     let outcome = app.open().install_with(&app.staging, NOW, APP_BUILD, &mut steps).expect("installs");
     assert_eq!(outcome, InstallOutcome::Installed { from: 1, to: 2 });
     assert_starts_on(&app.open(), &app.shipped, &second, 2);
-    // The manifest's write is the last.
-    let part_writes = &steps.lengths[..steps.lengths.len() - 1];
+    // The trial's write and the manifest's are the last.
+    let part_writes = &steps.lengths[..steps.lengths.len() - 2];
     let written: usize = part_writes.iter().sum();
     println!("{written} bytes of the part written in {} writes, {} cloned", part_writes.len(), steps.cloned);
     assert!(written > 2 * RUN, "the moved blocks, cloned or not: {written} bytes");
@@ -740,7 +746,8 @@ fn a_release_is_committed_by_the_manifest_s_two_full_flushes() {
         // On another device than the manifest, the manifest's full flush can't persist the parts.
         let (part, part_dir) = if apart { ("full", "full dir") } else { ("part", "part dir") };
         let mut expected = vec![part; made];
-        expected.extend([part_dir, part_dir, "full", "switch", "full dir"]);
+        // The trial is flushed as the parts are, and its directory too.
+        expected.extend([part_dir, part_dir, part, part_dir, "full", "switch", "full dir"]);
         assert_eq!(steps.seen, expected, "{made} parts and files made, then the commit; apart: {apart}");
     }
 
@@ -758,7 +765,7 @@ fn a_release_is_committed_by_the_manifest_s_two_full_flushes() {
     assert_starts_on(&app.open(), &app.shipped, &required, 2);
     let parts = unheld.groups.values().filter(|group| *group == GROUP).count();
     let mut expected = vec!["full"; parts];
-    expected.extend(["part dir", "part dir", "full", "switch", "full dir"]);
+    expected.extend(["part dir", "part dir", "part", "part dir", "full", "switch", "full dir"]);
     assert_eq!(steps.seen, expected, "the group's {parts} parts, at paths release 1 names, then the commit");
 
     // A group fetched beside the release: no manifest commits it.
@@ -1447,6 +1454,196 @@ fn a_patch_that_cant_be_read_for_now_is_kept() {
     assert!(patched.version() == 2 && patched.holds(GROUP));
     patched.confirm_launch().expect("confirms");
     assert!(readable(&part, true), "it's still there");
+}
+
+/// Launches `app` as a boot does up to where it would read the content.
+fn launch(app: &App) -> Installation<ShippedDir> {
+    let mut installation = app.open();
+    installation.begin_launch().expect("counts the start");
+    installation
+}
+
+/// An app on `second` as release 2, which stood, with `third` installed over it as release 3: its first start.
+fn on_trial(dir: &TestDir) -> (App, Content, Content, Content) {
+    let (first, second, third) = (first_release(), second_release(), third_release());
+    let app = App::new(dir, &first);
+    stage(&app.staging, &first, &second, 2);
+    app.install().expect("installs");
+    launch(&app).confirm_launch().expect("confirms");
+    stage(&app.staging, &second, &third, 3);
+    app.install().expect("installs");
+    (app, first, second, third)
+}
+
+/// A release whose starts all end before the game stands gives way to the last that stood, after three. The host
+/// that still offers it has nothing new, and a later one is taken.
+#[test]
+fn a_release_that_never_stands_gives_way_to_the_last_that_stood() {
+    let dir = TestDir::new("given_up");
+    let (app, _, second, third) = on_trial(&dir);
+    for _ in 0..2 {
+        assert_starts_on(&launch(&app), &app.shipped, &third, 3);
+    }
+    let mut back = launch(&app);
+    assert_starts_on(&back, &app.shipped, &second, 2);
+    assert_starts_on(&app.open(), &app.shipped, &second, 2);
+
+    stage(&app.staging, &second, &third, 3);
+    assert!(matches!(back.install(&app.staging, NOW, APP_BUILD), Err(InstallError::GivenUp { version: 3 })));
+    let host = Host::start(third.host(&third.signed(3, EXPIRES, TRUSTED)));
+    let offered = app.download(&host, None, None).expect("nothing went wrong");
+    assert!(matches!(offered, Outcome::UpToDate { version: 2 }), "{offered:?}");
+    assert_eq!(host.log().len(), 1, "its manifest alone is fetched");
+
+    back.confirm_launch().expect("confirms");
+    let mut left = settled(&back);
+    left.push("given-up".to_owned());
+    left.sort();
+    assert_eq!(listing(&app.root), left, "the release given up goes, and is remembered");
+    let host = Host::start(third.host(&third.signed(4, EXPIRES, TRUSTED)));
+    assert!(matches!(app.download(&host, None, None), Ok(Outcome::Staged(_))));
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 2, to: 4 });
+    let mut later = launch(&app);
+    later.confirm_launch().expect("confirms");
+    assert_starts_on(&later, &app.shipped, &third, 4);
+    assert_eq!(listing(&app.root), settled(&later));
+}
+
+/// A release that has stood once is never given up, whatever its launches come to after.
+#[test]
+fn a_release_that_stood_once_stays() {
+    let dir = TestDir::new("stood");
+    let (app, _, _, third) = on_trial(&dir);
+    for _ in 0..2 {
+        launch(&app);
+    }
+    app.open().confirm_launch().expect("confirms");
+    for _ in 0..5 {
+        assert_starts_on(&launch(&app), &app.shipped, &third, 3);
+    }
+}
+
+/// With no patch before it, or one that's no longer whole, the release given up gives way to the shipped one.
+#[test]
+fn a_release_given_up_with_none_before_it_leaves_the_shipped_one() {
+    let dir = TestDir::new("given_up_first");
+    let (first, second) = (first_release(), second_release());
+    let app = App::new(&dir, &first);
+    stage(&app.staging, &first, &second, 2);
+    app.install().expect("installs");
+    for _ in 0..2 {
+        assert_eq!(launch(&app).version(), 2);
+    }
+    let mut back = launch(&app);
+    assert_starts_on(&back, &app.shipped, &first, 1);
+    back.confirm_launch().expect("confirms");
+    assert_eq!(listing(&app.root), ["given-up", "lock"]);
+
+    let dir = TestDir::new("given_up_lost");
+    let (app, first, ..) = on_trial(&dir);
+    let lost = app.root.join(pack_path(&header(&second.packs["loc"]).hash()));
+    fs::remove_file(lost).expect("release 2 loses a pack");
+    for _ in 0..2 {
+        assert_eq!(launch(&app).version(), 3);
+    }
+    assert_starts_on(&launch(&app), &app.shipped, &first, 1);
+}
+
+/// A later release that comes in while one is on trial has the last that stood behind it, not that one.
+#[test]
+fn a_release_installed_over_one_on_trial_falls_back_past_it() {
+    let dir = TestDir::new("given_up_twice");
+    let (app, _, second, third) = on_trial(&dir);
+    launch(&app);
+    let fourth = first_release();
+    stage(&app.staging, &third, &fourth, 4);
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 3, to: 4 });
+    for _ in 0..2 {
+        assert_starts_on(&launch(&app), &app.shipped, &fourth, 4);
+    }
+    assert_starts_on(&launch(&app), &app.shipped, &second, 2);
+}
+
+/// Another app build counts its own starts, and may take a release the one before gave up. An older build that can't
+/// run the release counts nothing.
+#[test]
+fn another_app_build_gives_a_release_its_starts_again() {
+    let dir = TestDir::new("given_up_build");
+    let (app, _, second, third) = on_trial(&dir);
+    let launch = |build| {
+        let mut installation =
+            Installation::open_for_build(ShippedDir(app.shipped.clone()), &app.root, &[], build).unwrap();
+        installation.begin_launch().expect("counts the start");
+        installation
+    };
+    for build in [1300, 1301] {
+        for _ in 0..3 {
+            assert_starts_on(&launch(build), &app.shipped, &third, 3);
+        }
+        for _ in 0..4 {
+            assert_eq!(launch(1199).version(), 1, "the patches need build 1200");
+        }
+    }
+    assert_starts_on(&launch(1301), &app.shipped, &second, 2);
+    stage(&app.staging, &second, &third, 3);
+    let refused = launch(1301).install(&app.staging, NOW, 1301).unwrap_err();
+    assert!(matches!(refused, InstallError::GivenUp { version: 3 }), "{refused}");
+    let outcome = launch(1302).install(&app.staging, NOW, 1302).expect("installs");
+    assert_eq!(outcome, InstallOutcome::Installed { from: 2, to: 3 });
+}
+
+/// A fault at every step of a counted start and of giving a release up leaves one whole release, and the next launch
+/// takes it from there.
+#[test]
+fn a_fault_at_every_step_of_giving_a_release_up_leaves_one_whole_release() {
+    let dir = TestDir::new("given_up_faults");
+    let (template, _, second, third) = on_trial(&dir);
+    let mut steps_taken = Vec::new();
+    for starts in 1..=3 {
+        let run = |at: usize, fault: Fault| {
+            let app = App {
+                shipped: template.shipped.clone(),
+                root: dir.join(&format!("root-{starts}-{at}-{fault:?}")),
+                staging: dir.join("staging-none"),
+            };
+            copy_dir(&template.root, &app.root);
+            let mut steps = Faulty::new(at, fault, &app.root);
+            let mut installation = app.open();
+            let result = panic::catch_unwind(AssertUnwindSafe(|| installation.begin_launch_with(&mut steps)));
+            (app, installation, result, steps)
+        };
+        let (_, clean, result, steps) = run(0, Fault::Fail);
+        assert!(matches!(result, Ok(Ok(()))));
+        assert_eq!(clean.version(), if starts < 3 { 3 } else { 2 });
+        for at in 1..=steps.count {
+            for fault in [Fault::Fail, Fault::Die] {
+                let (app, installation, result, _) = run(at, fault);
+                let context = format!("{fault:?} at step {at} of {} from {starts} starts", steps.count);
+                match result {
+                    Err(payload) => assert!(payload.is::<Died>(), "{context}: another panic"),
+                    Ok(result) => assert!(result.is_err(), "{context}"),
+                }
+                let switched = steps.commit.is_some_and(|commit| at > commit);
+                let (expected, version) = if switched { (&second, 2) } else { (&third, 3) };
+                assert_starts_on(&app.open(), &app.shipped, expected, version);
+                assert_eq!(installation.version(), 3, "{context}: this launch goes on as it was");
+                let mut launches = 0;
+                while launch(&app).version() == 3 {
+                    launches += 1;
+                    assert!(launches <= 3, "{context}: never given up");
+                }
+                assert_starts_on(&app.open(), &app.shipped, &second, 2);
+                launch(&app).confirm_launch().expect("confirms");
+                assert!(
+                    !listing(&app.root).iter().any(|name| name.ends_with(".tmp") || name.ends_with(".trial"))
+                );
+                let _ = fs::remove_dir_all(&app.root);
+            }
+        }
+        steps_taken.push(steps.count);
+        launch(&template);
+    }
+    println!("starts counted and a release given up in {steps_taken:?} steps, each failed and died at");
 }
 
 // Optional groups (M6 U13b): a voice language fetched, installed beside the release, patched and deleted.

@@ -24,6 +24,11 @@
 //! ([`Installation::room`]), so a release the disk can't hold installed is never fetched; an install that finds
 //! the room gone since keeps what's staged, and the next launch's check stops at the same question.
 //!
+//! **A release the game never stands on** is given up: a launch says it's starting before anything reads the content
+//! (`Installation::begin_launch`), and the first frame of a stood game that it stood ([`Patches::confirm_launch`]).
+//! After three starts of an update with no such frame, the boot that installed it among them, the game is back on the
+//! release before and waits for a later one.
+//!
 //! # Optional groups
 //!
 //! A release's optional groups (M6 U13b), each voice language's pack but the base's, are the player's to fetch and
@@ -134,11 +139,13 @@ impl Patches {
         };
         let staging = patches.staging();
         let staged = patches.setup.dir.join(STAGED);
+        let mut installed = false;
         if staged.exists() {
             let outcome = install(&mut installation, &staging, patches.setup.app_build);
             unmark(&staged);
             match outcome {
                 Ok(InstallOutcome::Installed { from, to }) => {
+                    installed = true;
                     tracing::info!(target: LOG_TARGET, from, to, "installed the release an earlier launch fetched");
                 }
                 Ok(InstallOutcome::UpToDate { .. }) => {}
@@ -146,6 +153,10 @@ impl Patches {
                     tracing::warn!(target: LOG_TARGET, %error, "the staged release isn't installed; the game starts on what it has");
                 }
             }
+        }
+        // The install counted this start.
+        if !installed && let Err(error) = installation.begin_launch() {
+            tracing::warn!(target: LOG_TARGET, %error, "this launch isn't counted against the installed release");
         }
         clear_group_staging(&patches.setup.dir);
         patches.installation = Some(installation);
@@ -1277,6 +1288,56 @@ mod tests {
         assert!(earlier.exists(), "and confirmed nothing either");
         patches.confirm_launch();
         assert!(!earlier.exists(), "a stood game's frame confirms it");
+    }
+
+    /// An update whose launches all end before the game stands is given up at the third after the one that installed
+    /// it, which counts once, whether the check installed it or a release an earlier launch staged was. The check then
+    /// has nothing new.
+    #[test]
+    fn an_update_the_game_never_stands_on_is_given_up() {
+        let release = Manifest {
+            version: 1,
+            expires: u64::MAX,
+            min_app_build: 0,
+            cook: "desktop".to_owned(),
+            successor_keys: Vec::new(),
+            packs: Vec::new(),
+            files: Vec::new(),
+        };
+        let signed = signed_by_the_test_key(&release);
+        let url = serve(signed.clone());
+        for staged in [false, true] {
+            let dir = TestDir::new(&format!("never-stands-{staged}"));
+            let mut patches = shipped_patches(&dir, url.clone(), vec![sapphire_patch::TEST_KEY]);
+            if staged {
+                make_patch_dir(&patches.setup.dir).expect("makes the patch directory");
+                std::fs::create_dir_all(patches.staging()).expect("makes the staging");
+                std::fs::write(patches.staging().join(manifest::FILE_NAME), &signed)
+                    .expect("stages the release");
+                std::fs::write(patches.setup.dir.join(STAGED), []).expect("marks it staged");
+            } else {
+                let mut update = patches.check().expect("the check starts");
+                update.deadline = Duration::from_secs(60);
+                let stopwatch = Stopwatch::start();
+                while !matches!(update.poll(), UpdateState::Done(Some(_))) {
+                    assert!(stopwatch.elapsed() < Duration::from_secs(60), "never installed");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            let launch = || {
+                Patches::open(&Host::with_content_at(&dir.0.join("content")), patches.setup.clone()).version()
+            };
+            // The launch that installs what was staged is itself a start.
+            let starts = if staged { 3 } else { 2 };
+            for start in 0..starts {
+                assert_eq!(launch(), Some(1), "start {start}, staged {staged}");
+            }
+            assert_eq!(launch(), Some(0), "the shipped release is back, staged {staged}");
+            patches = Patches::open(&Host::with_content_at(&dir.0.join("content")), patches.setup.clone());
+            let mut update = patches.check().expect("the check starts");
+            update.deadline = Duration::from_secs(60);
+            until_done(&mut update, Stopwatch::start(), Duration::from_secs(60));
+        }
     }
 
     /// The boot's poll past the check's deadline, its download still checking as it last read (M6 K2c): it gives up

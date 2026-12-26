@@ -3030,6 +3030,70 @@ fn a_near_field_plant_asks_for_finer_levels_of_its_texture() {
     assert_eq!(wanted(None), None, "no plant, no read");
 }
 
+/// A held cascade's reads of the field stand as the mesh pool compacts: the plant's indices move while the maps that
+/// hold it aren't drawn again, and its card is read as finely as before, not asked for whole.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_held_cascades_field_reads_stand_as_the_mesh_pool_compacts() {
+    use sapphire_render::CascadeCache;
+    let shadows = ShadowSettings { cache: CascadeCache::Held, ..ShadowSettings::default() };
+    let mut harness = Harness::new(RenderSettings {
+        msaa: Msaa::Off,
+        temporal: false,
+        shadows: Some(shadows),
+        ..RenderSettings::default()
+    });
+    harness.sun.direction = -Vec3::new(-1.0, 0.8, 0.3).normalize();
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
+    // A mesh before the plant's in the pool, of enough indices (8 MiB) to grow their buffer: freed, the pool packs
+    // the plant's into the room it leaves.
+    let map = card_map(&harness.gpu, |_, _| 1.0);
+    let leaf = harness.material(&flat(0.5, 0.0, STILL), &[(CARD, &map)]);
+    let (vertices, indices) = square(Vec3::ZERO, Vec3::Z, Vec3::X, 0.5);
+    let large = mesh(vec![(vertices, indices.repeat((2 << 20) / 6))], Some(FoliageVertex::default()));
+    let large = harness.mesh(&large, &[leaf]);
+    let standing = plant(&mut harness);
+    harness
+        .renderer
+        .set_field_kinds(&[FieldKind {
+            mesh: standing,
+            casts_shadows: true,
+            ring_grass: false,
+            impostor: None,
+            vine: false,
+            palettes: 0,
+        }])
+        .expect("kinds");
+    let root = Vec3::ZERO;
+    let plants = [FieldInstance::new(root, 0, 127, 0, 0)];
+    let chunk = FieldChunk { kind: 0, roots_min: root, roots_max: root, instances: &plants, far: false };
+    harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    let read = |harness: &mut Harness| {
+        harness.renderer.estimate_texture_coverage();
+        let coverage = harness.renderer.texture_coverage();
+        let card = coverage.textures.iter().find(|entry| entry.texture == id(CARD));
+        card.expect("the plant's card is read").uv_per_pixel
+    };
+    for _ in 0..8 {
+        harness.render();
+    }
+    assert_eq!(harness.renderer.stats().shadows.cascades_drawn, 0, "the maps are held");
+    let held = read(&mut harness);
+    assert!(held > 0.0, "a read of a known density");
+
+    let compactions = harness.renderer.stats().mesh_pool.compactions;
+    harness.renderer.free_mesh(large);
+    harness.renderer.compact_meshes();
+    for frame in 0..12 {
+        harness.gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        harness.render();
+        assert_eq!(harness.renderer.stats().shadows.cascades_drawn, 0, "frame {frame}: still held");
+        assert_eq!(read(&mut harness), held, "frame {frame}: the same maps, read as finely");
+    }
+    assert!(harness.renderer.stats().mesh_pool.compactions > compactions, "the pool compacted");
+}
+
 /// An impostor atlas of 48² texels whose every view is a green, front-facing disc, its radius squared
 /// `radius_squared` of a cell's side squared (M6 W16): the surface's octahedral normal faces the view (0.5, 0.5 folds to +Z), with full occlusion, at the
 /// centre's depth.

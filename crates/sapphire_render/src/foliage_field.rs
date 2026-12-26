@@ -823,9 +823,9 @@ pub(crate) struct FieldDraw {
     pub indices: Range<u32>,
     pub plants: u32,
     pub level: u8,
-    /// Its kind's mesh's index in the pool, and the distance from the eye to its nearest chunk's box
+    /// Its submesh's texel density, and the distance from the eye to its nearest chunk's box
     /// (the texture coverage's, M6 G2d).
-    pub mesh: u32,
+    pub density: f32,
     pub near: f32,
     /// An impostor draw's kind (M6 W16): six vertices a plant through the impostor pipeline, its atlas's group
     /// at group 3; its block holds the kind's frame in its dequantization's place.
@@ -1041,6 +1041,8 @@ struct KindSubmesh {
     /// Its material's slot in its mesh, which [`FieldKind::palette_of`] reads (M6 G4b).
     mesh_slot: u32,
     coverage: Coverage,
+    /// Its mesh's texel density for it ([`crate::coverage::TexelDensity::of_draw`]).
+    density: f32,
 }
 
 /// A kind, resolved this frame from its mesh's record: what its draws bind.
@@ -1048,8 +1050,6 @@ struct KindSubmesh {
 struct KindDraws {
     /// `None` where its mesh is stale or can't draw here: its chunks draw nothing.
     format: Option<PositionFormat>,
-    /// Its mesh's index in the pool.
-    mesh: u32,
     first_vertex: u32,
     foliage: u32,
     dequantize: crate::gpu_types::Dequantize,
@@ -1983,8 +1983,7 @@ impl FieldLists {
             .filter(|draw| draw.impostor.is_none() && (!casting || draw.coverage != Coverage::Opaque));
         into.extend(read.map(|draw| FieldRead {
             material: draw.material.index() as u32,
-            mesh: draw.mesh,
-            first_index: draw.indices.start,
+            density: draw.density,
             near: draw.near,
         }));
     }
@@ -2747,7 +2746,7 @@ impl FieldLists {
                     indices: 0..6,
                     plants: before,
                     level: (LEVELS - 1) as u8,
-                    mesh: resolved.mesh,
+                    density: submesh.density,
                     near: f32::from_bits(near),
                     impostor: Some(kind),
                     crossfade,
@@ -2826,7 +2825,7 @@ impl FieldLists {
                     indices,
                     plants: before,
                     level,
-                    mesh: resolved.mesh,
+                    density: submesh.density,
                     near: f32::from_bits(near),
                     impostor: None,
                     crossfade,
@@ -3672,7 +3671,6 @@ impl FoliageField {
             match record.filter(|_| inputs.meshes.is_current(kind.mesh)) {
                 Some(record) => {
                     resolve(record, inputs.materials, resolved);
-                    resolved.mesh = kind.mesh.index() as u32;
                     resolved.reach += inputs.push.margin((inputs.air)(record), 0);
                     // Drawn through its cards' material, framed by its bounds' sphere, once its pipeline is in.
                     let cards = resolved.levels.first().and_then(|level| {
@@ -3911,6 +3909,7 @@ fn resolve(record: &MeshRecord, materials: &[MaterialRecord], into: &mut KindDra
                 slot: submesh.material.slot,
                 mesh_slot: submesh.mesh_slot,
                 coverage: variant.coverage,
+                density: record.texel_density.of_draw(&record.lods, submesh.first_index),
             })
         }));
     }
@@ -3923,6 +3922,7 @@ fn resolve(record: &MeshRecord, materials: &[MaterialRecord], into: &mut KindDra
             slot: proxy.material.slot,
             mesh_slot: proxy.mesh_slot,
             coverage: Coverage::Opaque,
+            density: record.texel_density.of_draw(&record.lods, proxy.first_index),
         })
     });
     if into.levels.first().is_none_or(Vec::is_empty) {

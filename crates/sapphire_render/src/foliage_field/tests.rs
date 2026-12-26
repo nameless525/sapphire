@@ -82,6 +82,7 @@ fn kind(levels: usize) -> KindDraws {
         slot: 7,
         mesh_slot: 0,
         coverage: Coverage::Opaque,
+        density: 1.0,
     };
     KindDraws {
         format: Some(PositionFormat::Unorm16),
@@ -1083,6 +1084,7 @@ fn tree(levels: usize) -> KindDraws {
         slot: 9,
         mesh_slot: 0,
         coverage: Coverage::AlphaTest,
+        density: 1.0,
     };
     let frame = Sphere { center: Vec3::new(0.0, 4.0, 0.0), radius: 6.0 };
     KindDraws { impostor: Some((cards, frame)), ..kind(levels) }
@@ -1649,6 +1651,7 @@ fn proxied_tree() -> KindDraws {
         slot: 7,
         mesh_slot: 0,
         coverage,
+        density: 1.0,
     };
     KindDraws {
         levels: (0..4)

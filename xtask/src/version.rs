@@ -101,8 +101,17 @@ impl Checkout {
             _ => None,
         };
         let mut status = vec!["status", "--porcelain", "--untracked-files=normal"];
+        // Resolved first: an absolute path may still hold a `..`, and one through the checkout to a
+        // directory beside it would make a pathspec git refuses.
+        let resolve = |path: &Path| {
+            path.canonicalize().with_context(|| format!("failed to resolve {}", path.display()))
+        };
+        let inside = match output {
+            Some(out) => resolve(out)?.strip_prefix(resolve(repo)?).ok().map(Path::to_owned),
+            None => None,
+        };
         let exclusions;
-        if let Some(relative) = output.and_then(|out| out.strip_prefix(repo).ok()) {
+        if let Some(relative) = inside {
             exclusions = ["partial", "bundle.lock"].map(|file| {
                 let path = relative.join(file);
                 format!(
@@ -391,6 +400,26 @@ mod tests {
         fs::write(repo.0.join("source"), "changed").unwrap();
         fs::write(out.join("other"), "").unwrap();
         assert!(changes().contains("source") && changes().contains("packages"));
+    }
+
+    /// `package --out ../dist`: the output's absolute path still goes through the checkout.
+    #[test]
+    fn a_release_recheck_takes_an_output_reached_through_the_checkout() {
+        let repo = Repo::new();
+        repo.commit("source");
+        let name = repo.0.file_name().unwrap().to_str().unwrap();
+        let out = repo.0.join("..").join(format!("{name}-out"));
+        fs::create_dir_all(out.join("partial")).unwrap();
+        fs::write(out.join("bundle.lock"), "").unwrap();
+        let outside = Checkout::while_staging(&repo.0, Some(&out));
+        fs::remove_dir_all(&out).unwrap();
+        assert_eq!(outside.unwrap().changes, "");
+
+        // Out of the checkout and back in: its own staging paths are still left out.
+        let out = repo.0.join("..").join(name).join("packages");
+        fs::create_dir_all(out.join("partial")).unwrap();
+        fs::write(out.join("partial/manifest"), "data").unwrap();
+        assert_eq!(Checkout::while_staging(&repo.0, Some(&out)).unwrap().changes, "");
     }
 
     #[test]

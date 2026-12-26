@@ -215,7 +215,9 @@ impl Gizmo {
         Self { origin, length, hot: None, handles }
     }
 
-    /// The handle nearest `at` and within [`Self::REACH`] of it, in a frame shown in `rect`.
+    /// The handle nearest `at` and within [`Self::REACH`] of it, in a frame shown in `rect`: a ball `at` is on goes
+    /// before an arrow through it, which has the rest of its length to be taken by. A path's first point is where all
+    /// three arrows start, so none is ever farther than its ball.
     #[must_use]
     pub fn pick(&self, camera: &ViewCamera, rect: egui::Rect, at: egui::Pos2) -> Option<Handle> {
         let from = camera.to_screen(self.origin, rect);
@@ -238,11 +240,12 @@ impl Gizmo {
                             .min_by(f32::total_cmp)?
                     }
                 };
-                Some((distance, handle))
+                let on_ball = matches!(spot, Spot::Ball(_)) && distance <= Self::REACH * 0.5;
+                Some((distance, !on_ball, handle))
             })
-            .filter(|(distance, _)| *distance <= Self::REACH)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, handle)| handle)
+            .filter(|(distance, ..)| *distance <= Self::REACH)
+            .min_by(|a, b| a.1.cmp(&b.1).then(a.0.total_cmp(&b.0)))
+            .map(|(.., handle)| handle)
     }
 
     /// How many calls of debug draw [`Self::draw`] makes (M6 T11: what's left of the thread's room is the
@@ -370,6 +373,22 @@ mod tests {
         assert_eq!(gizmo.pick(&camera, rect(), rect().center()), Some(Handle::Point(1)));
         gizmo.handles = vec![(Handle::Yaw, Spot::Ring(2.0))];
         assert_eq!(gizmo.pick(&camera, rect(), rect().center()), Some(Handle::Yaw));
+    }
+
+    /// A path's gizmo stands on its first point, so its arrows start in that point's ball: the pointer on the ball
+    /// takes the point, and along an arrow the arrow.
+    #[test]
+    fn the_first_points_ball_is_taken_where_the_arrows_start() {
+        let camera = camera();
+        let mut gizmo = Gizmo::at(Vec3::new(1.0, 0.0, 1.0), &camera);
+        gizmo.handles.push((Handle::Point(0), Spot::Ball(gizmo.origin)));
+        let at = camera.to_screen(gizmo.origin, rect()).expect("in front");
+        assert_eq!(gizmo.pick(&camera, rect(), at), Some(Handle::Point(0)));
+        for axis in Axis::ALL {
+            let middle = gizmo.origin + axis.direction() * gizmo.length * 0.6;
+            let at = camera.to_screen(middle, rect()).expect("in front");
+            assert_eq!(gizmo.pick(&camera, rect(), at), Some(Handle::Move(axis)));
+        }
     }
 
     /// The pointer on an arrow's middle takes that arrow, and far from all of them takes none.

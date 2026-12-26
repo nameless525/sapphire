@@ -141,12 +141,12 @@ impl LanternGeometry for Lantern {
                     false,
                 );
                 if matches!(self.mount, Mount::Hang(_)) {
-                    // A tassel under it.
+                    // A tassel under it, from the bottom up so that it faces out.
                     let tassel = [
-                        (0.25 * rim, 0.0),
-                        (0.18 * rim, -0.12 * height),
-                        (0.3 * rim, -0.32 * height),
                         (0.0, -0.34 * height),
+                        (0.3 * rim, -0.32 * height),
+                        (0.18 * rim, -0.12 * height),
+                        (0.25 * rim, 0.0),
                     ];
                     mesh.lathe(Part::Frame, base, &tassel, 6, [false, false], false);
                 }

@@ -283,7 +283,9 @@ pub struct InUse(File);
 impl InUse {
     /// `None` where there's no `root`, so nothing's installed: it makes no directory.
     pub fn take(root: &Path) -> io::Result<Option<Self>> {
-        let file = match OpenOptions::new().create(true).truncate(false).write(true).open(root.join(IN_USE)) {
+        // NFS takes a shared lock only on a file that's open to read, an exclusive one only on one open to write.
+        let mut options = OpenOptions::new();
+        let file = match options.create(true).truncate(false).read(true).write(true).open(root.join(IN_USE)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             file => file?,
         };
@@ -2060,4 +2062,22 @@ fn verify_pack(
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use super::*;
+
+    /// A network disk refuses a shared lock on a file that isn't open to read.
+    #[test]
+    fn a_shared_lock_is_asked_on_a_file_open_to_read() {
+        let root = std::env::temp_dir().join(format!("sapphire_patch-in-use-{}", std::process::id()));
+        fs::create_dir_all(&root).expect("makes the root");
+        let in_use = InUse::take(&root).expect("takes it").expect("there's a root");
+        let read = (&in_use.0).read(&mut [0]);
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(read.expect("reads"), 0);
+    }
 }

@@ -184,7 +184,8 @@ impl Path {
     ///
     /// A route that found no way doesn't ask again until the target moves, or every tick would search
     /// the whole of an island for nothing. [`Navigation::follow`] also asks again once the target is
-    /// somewhere there is a way to, which takes the graph to say.
+    /// somewhere there is a way to, which takes the graph to say, and once the character is within reach of
+    /// the end of such a route, short of its last polygon.
     #[must_use]
     pub fn wants_search(&self, to: Vec3, to_polygon: Option<u32>) -> bool {
         self.needs_search(to, to_polygon, false)
@@ -211,10 +212,23 @@ impl Path {
             || self.at == last && (self.truncated || end == RouteEnd::Reached && changed)
     }
 
-    /// Whether its last search found no way, and there is one now to a target at `goal` from `here`: it has
-    /// stepped off a ledge, say, which needn't take it a metre.
+    /// Whether its route is no more use to a character at `here`, with its target at `goal`:
+    ///
+    /// - Its last search found no way, and there is one now: the target has stepped off a ledge, say, which
+    ///   needn't take it a metre.
+    /// - It has come to the end of a truncated route, or of a route to an old goal, without quite reaching the
+    ///   last polygon. The end can be just over the edge, and that near counts as there.
     fn outdated(&self, graph: &NavGraph, here: Location, goal: Location) -> bool {
-        self.searched == Searched::Ended(RouteEnd::Unreachable) && graph.joined(here.polygon, goal.polygon)
+        let Searched::Ended(end) = self.searched else {
+            return false;
+        };
+        if end == RouteEnd::Unreachable && graph.joined(here.polygon, goal.polygon) {
+            return true;
+        }
+        let changed = Some(&goal.polygon) != self.corridor().last();
+        (self.truncated || end == RouteEnd::Reached && changed)
+            && walk_toward(here.position, self.goal).is_none()
+            && (self.goal.y - here.position.y).abs() <= Reach::CHARACTER.vertical
     }
 
     /// Feeds what it holds to `write`, every field that decides what it does next, in a fixed order, for a
@@ -974,6 +988,24 @@ mod tests {
         for _ in 0..60 {
             nav.begin_tick();
             assert!(matches!(nav.way(&mut path, old, new), Way::Along(_)));
+        }
+        assert_eq!(nav.take_stats().searches, 2);
+    }
+
+    /// Its old destination is a step past the edge of the next square, so it's within reach of that before it's on
+    /// that square, and its target has gone round the corner meanwhile.
+    #[test]
+    fn an_old_destination_just_over_an_edge_isnt_arrival() {
+        let mut nav = navigation(&crate::graph::tests::squares(4, 2, &[(1, 1), (3, 0)]));
+        let mut path = Path::new();
+        let (old, new) = (floor(2.05, 0.5), floor(2.02, 1.4));
+        assert!(matches!(nav.way(&mut path, floor(0.5, 1.75), old), Way::Along(_)));
+        let here = floor(1.95, 0.5);
+        assert_eq!(nav.line(here, new), Some(false));
+        for _ in 0..60 {
+            nav.begin_tick();
+            let way = nav.way(&mut path, here, new);
+            assert!(matches!(way, Way::Along(direction) if direction.z > 0.0), "round the corner: {way:?}");
         }
         assert_eq!(nav.take_stats().searches, 2);
     }

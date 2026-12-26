@@ -1915,10 +1915,12 @@ impl ArenaActors {
             let actor = id.and_then(|id| simulation.actor(id));
             // Someone else came in: what's drawn starts on them, with no blend from who left.
             let swapped = self.seen[place].zip(actor).is_some_and(|(seen, actor)| seen.id != actor.id);
-            // Put somewhere by a teleport: what's drawn stands there, rather than sweeping across.
-            let teleported = self.seen[place]
-                .zip(actor)
-                .is_some_and(|(seen, actor)| seen.id == actor.id && seen.teleports != actor.teleports);
+            // Put somewhere by a teleport: what's drawn stands there, rather than sweeping across. So does someone
+            // who came in on that very step for the one it moved.
+            let teleported = self.seen[place].zip(actor).is_some_and(|(seen, actor)| {
+                let now = if seen.id == actor.id { Some(actor) } else { simulation.actor(seen.id) };
+                now.is_some_and(|now| now.teleports != seen.teleports)
+            });
             if place == 0 {
                 came_in[0] = swapped;
                 player_teleported = teleported;
@@ -2668,6 +2670,33 @@ mod tests {
         let sidecar = include_str!("../../../content/arena/square.colliders.ron.meta");
         let id = sidecar.split("id: \"").nth(1).and_then(|rest| rest.split('"').next()).expect("an ID");
         assert_eq!(AssetId::from_text(id), COLLIDERS);
+    }
+
+    /// A swap on the first step after a teleport: whoever comes in stands where the teleport put the one who left, and
+    /// the camera cuts there, though it isn't the actor drawn before.
+    #[test]
+    fn a_swap_right_after_a_teleport_stands_where_it_put_them() {
+        let (mut actors, mut world, mut sim, cast) = fight_of(PARTY_SCENARIO);
+        for _ in 0..30 {
+            step_fight(&mut actors, &mut sim, &cast, Buttons::NONE);
+        }
+        actors.graph_input(0, 1.0);
+        let far = Vec3::new(8.6, 0.0, 7.0);
+        let place = sapphire_gameplay::Place { position: far, yaw: 1.0 };
+        sim.teleport(cast[0], place).expect("the player is alive");
+        step_fight(&mut actors, &mut sim, &cast, Buttons::SWAP);
+        let on_field = sim.party().on_field(cast[0]);
+        assert_ne!(on_field, cast[0], "it swaps on that step");
+        let landed = sim.actor(on_field).expect("alive").position;
+        assert!(landed.distance(far) < 0.5, "{landed}");
+        assert_eq!(actors.fighters[0].root.position(0.0), landed, "nothing sweeps across the square");
+        assert_eq!(actors.fighters[0].root.position(1.0), landed);
+        assert!(actors.graph_input(0, 1.0).expect("a fight").cut);
+
+        actors.drive_camera(1.0 / 60.0, Vec2::ZERO, 0.0);
+        actors.present(&mut world, 1.0, Some(16.0 / 9.0));
+        let eye = world.resource::<OrbitCamera>().eye();
+        assert!(eye.distance(landed) < 8.0, "{eye} from {landed}");
     }
 
     /// The HUD's party (M5 C9) is the party's own state: none in a fight without one; with one, who's on the

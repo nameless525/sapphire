@@ -5,7 +5,8 @@
     version: 1,
     data: (
         fonts: {
-            "body": ["M PLUS 1"],
+            // Dela Gothic One is here for the arrows and shapes that name keys and buttons, which M PLUS 1 lacks.
+            "body": ["M PLUS 1", "Dela Gothic One"],
             "heading": ["Oxanium", "M PLUS 1"],
             "display": ["Oxanium", "M PLUS 1"],
         },

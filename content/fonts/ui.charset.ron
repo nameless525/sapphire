@@ -2,7 +2,8 @@
 // screen's key can show, in the fonts its role's chain names, so this is what no document can say: what
 // code passes as a variable (a name a player typed, so kana and the commonest Han) and the accents
 // pseudo-localization adds past Latin-1. Ranges are shown whole: printable ASCII and Latin-1, general
-// punctuation, CJK punctuation, kana, and fullwidth forms. A test holds it all in M PLUS 1. It also holds
+// punctuation, CJK punctuation, kana, and fullwidth forms. A test holds the list below in M PLUS 1, and the
+// arrows and shapes that name keys and buttons, which it lacks, come from Dela Gothic One. It also holds
 // every character the string tables use (M3 C3, then M3 Q2's dialogue, Z3's boss names, M4 A3's notice,
 // M4 Z3b's privacy page and M6 U15's 延, for the audio delay: 606 Han), so a key code picks at run time
 // draws whatever screen shows it: `game_ui`'s strings test says which are missing.

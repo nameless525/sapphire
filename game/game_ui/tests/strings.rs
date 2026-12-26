@@ -11,12 +11,16 @@ mod support;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use game_ui::menus::{MenuDocument, MenuScreen, WINDOW_TITLE};
 use sapphire_assets::ui::UiDocument;
 use sapphire_dialogue::DialogueDocument;
+use sapphire_input::{GamepadFamily, Key, PadAxis, PadButton, Source};
 use sapphire_pipeline::font::Characters;
+use sapphire_platform::Scancode;
 use sapphire_strings::{Expression, Part, Pattern, StringTable};
+use sapphire_text::{TextStyle, TextSystem, family_list};
 use support::{content, document, document_in, kind_names, menus, subtitles, table, testdata, with_help};
 
 const LOCALES: [&str; 2] = ["en", "ja"];
@@ -340,5 +344,103 @@ fn the_character_set_holds_every_character_the_tables_use() {
             .filter(|&c| !c.is_whitespace() && !set.contains(c))
             .collect();
         assert!(missing.is_empty(), "content/fonts/ui.charset.ron lacks {locale}'s {missing}");
+    }
+}
+
+/// Every name a remap screen can give a key or a pad's button.
+fn glyph_names() -> BTreeSet<String> {
+    use GamepadFamily::{Generic, Nintendo, PlayStation, Steam, Xbox};
+    use PadButton::{
+        Back, DpadDown, DpadLeft, DpadRight, DpadUp, East, Guide, LeftPaddle1, LeftPaddle2, LeftShoulder,
+        LeftStick, Misc1, Misc2, Misc3, Misc4, Misc5, Misc6, North, RightPaddle1, RightPaddle2,
+        RightShoulder, RightStick, South, Start, Touchpad, West,
+    };
+    let buttons = [
+        South,
+        East,
+        West,
+        North,
+        Back,
+        Guide,
+        Start,
+        LeftStick,
+        RightStick,
+        LeftShoulder,
+        RightShoulder,
+        DpadUp,
+        DpadDown,
+        DpadLeft,
+        DpadRight,
+        Misc1,
+        RightPaddle1,
+        LeftPaddle1,
+        RightPaddle2,
+        LeftPaddle2,
+        Touchpad,
+        Misc2,
+        Misc3,
+        Misc4,
+        Misc5,
+        Misc6,
+    ];
+    let axes = [PadAxis::LeftTrigger, PadAxis::RightTrigger];
+    let keys = (0..256).map(|usage| Source::Key(Key::from_scancode(Scancode(usage))));
+    let pads = buttons.map(Source::Pad).into_iter().chain(axes.map(Source::PadAxis));
+    let mut names: BTreeSet<String> =
+        keys.map(|key| sapphire_controls::glyph(&key, Xbox).into_owned()).collect();
+    for source in pads {
+        for family in [Xbox, Steam, PlayStation, Nintendo, Generic] {
+            names.insert(sapphire_controls::glyph(&source, family).into_owned());
+        }
+    }
+    names
+}
+
+/// A key's or a button's name reaches a screen as a variable, which no cook holds to the fonts: every
+/// character of every one is in the shipped character set, and in a font of the role that shows it, in every
+/// language.
+#[test]
+fn every_key_and_button_s_name_draws_in_both_languages() {
+    let set = Characters::from_document(&fs::read_to_string(content().join("fonts/ui.charset.ron")).unwrap())
+        .unwrap();
+    let ui = content().join("ui");
+    let mut roles = BTreeSet::new();
+    for screen in menus().screens {
+        let document = document_in(&screen.name, std::slice::from_ref(&ui));
+        let named = document.texts().filter(|(_, text, _)| text.args.iter().any(|arg| arg.name == "glyph"));
+        roles.extend(named.map(|(_, _, role)| role.to_owned()));
+    }
+    assert!(!roles.is_empty(), "no screen shows a key's name");
+    let characters: BTreeSet<char> = glyph_names().iter().flat_map(|name| name.chars()).collect();
+    assert!(characters.contains(&'\u{25cb}'), "a PlayStation pad's circle");
+
+    let mut system = TextSystem::new();
+    for font in support::assets().assets.fonts {
+        system.register_font(Arc::new(font.file));
+    }
+    for locale in LOCALES {
+        let table = table(locale);
+        for role in &roles {
+            let chain = table.font_chain(role).expect("the role's fonts");
+            let families = family_list(chain.iter().map(String::as_str));
+            let style = TextStyle {
+                families: &families,
+                size: 18.0,
+                weight: 700.0,
+                line_height: 1.3,
+                locale: Some(locale),
+            };
+            let mut undrawn = String::new();
+            for &character in &characters {
+                let shaped = system.shape(character.encode_utf8(&mut [0; 4]), &style, 1.0, None);
+                if !set.contains(character) || shaped.glyphs.iter().any(|glyph| glyph.id == 0) {
+                    undrawn.push(character);
+                }
+            }
+            assert_eq!(
+                undrawn, "",
+                "{locale}: `{role}` can't draw these characters of keys' and buttons' names"
+            );
+        }
     }
 }

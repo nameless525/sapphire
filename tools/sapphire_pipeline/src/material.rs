@@ -48,10 +48,11 @@ pub const IMPORTER: Stage = Stage { name: "material", version: 1 };
 /// Validation, texture checks and packing. Bump the version whenever they change output for the
 /// same document and textures.
 ///
-/// 3: the anime character family folds a control map that holds one value a region into the
-/// material (M6 K4, [`fold`]). 2: the anime character family packs its through-hair cosines
-/// through `sapphire_math::det` (M4 C3).
-pub const COOKER: Stage = Stage { name: "smat", version: 3 };
+/// 4: an anime character material whose outlines have no width asks for no outline pass, and a
+/// water material's drift divides in `f64`. 3: the anime character family folds a control map
+/// that holds one value a region into the material (M6 K4, [`fold`]). 2: the anime character
+/// family packs its through-hair cosines through `sapphire_math::det` (M4 C3).
+pub const COOKER: Stage = Stage { name: "smat", version: 4 };
 
 /// What a material source's file name ends with.
 pub const SOURCE_SUFFIX: &str = ".material.ron";

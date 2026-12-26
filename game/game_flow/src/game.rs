@@ -615,7 +615,11 @@ fn play_beat(
         combat.play_timeline(timelines[place].1)
     };
     match played {
-        Ok(()) => seen.playing = Some(place),
+        Ok(()) => {
+            seen.playing = Some(place);
+            // An earlier beat's play of it may have ended this run: this one hasn't yet.
+            seen.ended[place] = false;
+        }
         Err(error) => {
             stats.refused += 1;
             tracing::warn!(target: LOG_TARGET, %timeline, %error, "a beat's timeline didn't play");
@@ -849,6 +853,38 @@ mod tests {
         game.seen.cleared_before[64] = true;
         game.seen.reset();
         assert!(!game.seen.ended[64] && !game.seen.cleared_before[64]);
+    }
+
+    /// Two beats may play one timeline, as two fights sharing an opening. On the steps' clock the run goes on
+    /// beneath it, and the second cutscene lasts as long as the first did, though its timeline has ended once.
+    #[test]
+    fn a_timeline_a_second_beat_plays_holds_its_cutscene_again() {
+        let mut content = ward_content();
+        let beats = &mut content.document.beats;
+        (beats[0].when, beats[0].retry_after_clear) = (When::Reached("court".into()), false);
+        beats[1].then = Then::Timeline(COURT_GATE);
+        let mut game = Game::new(content, GameSetup::default()).expect("stands");
+        let mut combat = Combat::new(&game.first_run()).expect("the run stands");
+        // The gate holds the steps, so the run's other timeline, on their clock, stands in for it.
+        let mut loaded = combat.simulation().timeline_presentations();
+        let over_steps = loaded.position(|(asset, _)| asset != Some(COURT_GATE)).expect("a move's cinematic");
+        drop(loaded);
+        game.timelines = vec![(COURT_GATE, TimelineId::from_raw(over_steps as u32))];
+        game.command(FlowCommand::NewGame);
+        combat.return_to_checkpoint("court").expect("the ward has one");
+        for beat in [0, 1] {
+            let mut steps = 0;
+            while game.flow().state() != (FlowState::Cutscene { beat }) {
+                step(&mut game, &mut combat);
+                steps += 1;
+                assert!(steps < 600, "beat {beat} never played: {:?}", game.stats());
+            }
+            for _ in 0..3 {
+                step(&mut game, &mut combat);
+                assert!(combat.simulation().timeline().is_some());
+                assert_eq!(game.flow().state(), FlowState::Cutscene { beat }, "its timeline still plays");
+            }
+        }
     }
 
     /// A step of `combat` with nobody pressing anything, and the game after it.

@@ -28,7 +28,10 @@ def oid(ref, kind="commit"):
     return git("rev-parse", "--verify", "--end-of-options", ref + "^{" + kind + "}").strip().decode()
 
 
-EMAIL = re.compile(rb"[A-Za-z0-9_.+%~-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}")
+# The last letter before the at sign may be one ASCII lacks.
+EMAIL = re.compile(rb"(?:[A-Za-z0-9_.+%~-]{1,64}|[\x80-\xff])@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}")
+# A slash or an at sign as a URL, a string escape or XML writes it.
+ENCODED_SIGN = re.compile(rb"(?:%|\\+u00|\\+x)(2F|40)|&#0{0,8}(47|64);|&#x0{0,8}(2F|40);", re.I)
 # A slash may be escaped, as JSON allows, or doubled.
 HOME = re.compile(rb"(?:/(?:Users|home)(?:\\*/)+|%2FUsers%2F|%2Fhome%2F|[A-Za-z]:[\\/]+(?:Users|Documents and Settings)[\\/]+"
                   rb"|\\\\[^\\/\s]+\\[^\\/\s]+\\(?:Users|home)\\)([A-Za-z0-9_.@\x80-\xff-]+)", re.I)
@@ -193,6 +196,10 @@ def markers(buf, binary):
     return home, domain
 
 
+def plain_sign(match):
+    return b"@" if match.group(match.lastindex) in (b"40", b"64") else b"/"
+
+
 def content_findings(data, path=b"", metadata=False):
     """Return rule/line only. Never return matching values or source snippets."""
     data = utf16_as_utf8(data)
@@ -240,6 +247,8 @@ def content_findings(data, path=b"", metadata=False):
     scan(data)
     if not text:
         scan(data.replace(b"\0", b""))
+    elif ENCODED_SIGN.search(data):
+        scan(ENCODED_SIGN.sub(plain_sign, data))
     return sorted(found)
 
 

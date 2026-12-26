@@ -55,6 +55,21 @@ class ContentTests(unittest.TestCase):
             with self.subTest(rule=rule, encoding="utf16"):
                 self.assertIn(rule, self.rules(value.encode("utf-16")))
 
+    def test_an_encoded_slash_or_at_sign_hides_nothing(self):
+        for slash in ("%2F", "%2f", "\\u002f", "\\\\u002F", "\\x2f", "&#47;", "&#x2F;", "&#x0002f;"):
+            with self.subTest(slash=slash):
+                self.assertIn("personal-home-path", self.rules(HOME.replace("/", slash).encode()))
+                self.assertFalse(self.rules((HOMES + "runner/work").replace("/", slash).encode()))
+        for at in ("%40", "\\u0040", "\\x40", "&#64;", "&#x40;"):
+            with self.subTest(at=at):
+                found = pg.content_findings(("\n" + PRIVATE.replace(AT, at)).encode())
+                self.assertEqual(found, [("non-public-email", 2)])
+                self.assertFalse(self.rules(PUBLIC.replace(AT, at).encode()))
+
+    def test_an_address_may_end_its_name_in_a_letter_ascii_lacks(self):
+        self.assertIn("non-public-email", self.rules(("jos\u00e9" + AT + "personal.test").encode()))
+        self.assertFalse(self.rules(("jos\u00e9" + AT + "example.com").encode()))
+
     def test_binary_paths_and_personal_email(self):
         self.assertIn("personal-home-path", self.rules(b"\xff\0" + HOME.encode("utf-16-le")))
         value = "person" + "@" + "protonmail.com"

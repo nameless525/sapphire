@@ -138,6 +138,17 @@ pub struct Reach {
 }
 
 impl Reach {
+    /// The ordered interval must give a positive score at some physical distance.
+    /// A peak at contact still scores one, even with a far edge of zero.
+    pub(crate) fn is_usable(self) -> bool {
+        self.near.is_finite()
+            && self.far.is_finite()
+            && self.near <= self.best
+            && self.best <= self.far
+            && self.near < self.far
+            && (self.far > 0.0 || self.best == 0.0)
+    }
+
     /// How well a target this far away suits it, within 0..=1.
     #[must_use]
     pub fn at(&self, distance: f32) -> f32 {

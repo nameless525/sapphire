@@ -133,7 +133,7 @@ fn eyes(pose: &CharacterPose) -> EyeRig {
     }
 }
 
-fn character() -> (CharacterPose, CharacterIk) {
+pub(super) fn character() -> (CharacterPose, CharacterIk) {
     let mut pose = pose();
     let rig = IkRig::new(&pose, &bones(), Vec3::new(0.05, 0.03, 0.0), Some(eyes(&pose)), 0.0);
     let ik = CharacterIk::new(rig, FootSettings::default(), LookSettings::default());
@@ -528,6 +528,104 @@ fn a_foot_that_cannot_reach_brings_the_hips_down_and_no_bone_stretches() {
     let bent = pose.model()[LEFT_LOWER_LEG].translation.distance(pose.model()[LEFT_UPPER_LEG].translation);
     assert!((bent - upper).abs() < 1e-5, "{bent} against {upper}");
     assert!((world_position(&pose, world, LEFT_FOOT).y - (ANKLE - 0.2)).abs() < 2e-3);
+}
+
+#[test]
+fn a_turn_catch_survives_an_initial_miss_and_mirrors_at_the_limit_of_reach() {
+    let catch = |free: usize, travel: f32, missed| {
+        let (mut pose, mut ik) = character();
+        let mut ankle = Vec3::ZERO;
+        for tick in 0..=12 {
+            let forward = if tick == 12 {
+                travel + if missed { 0.03 } else { 0.07 }
+            } else {
+                travel * (tick as f32 / 9.0).min(1.0)
+            };
+            let world = Affine3A::from_translation(Vec3::Z * forward);
+            let request = IkInput {
+                world_from_model: world,
+                feet: FeetInput { weight: 1.0, ..FeetInput::default() },
+                ..input()
+            };
+            let contact = if tick == 0 || tick == 12 {
+                FootContact::Stance
+            } else {
+                FootContact::TurnStep { phase: tick as f32 * 0.08 }
+            };
+            pose.reset();
+            if tick < 9 {
+                pose.locals_mut()[[LEFT_UPPER_LEG, RIGHT_UPPER_LEG][free]].translation.y += 0.07;
+            }
+            ik.solve_on_ground(&mut pose, request, contact, 1.0, |at, _| {
+                if missed && tick == 0 && at.x < 0.0 { None } else { Some(on_plane(at, Vec3::ZERO, Vec3::Y)) }
+            });
+            pose.finish();
+            ankle = world_position(&pose, world, [LEFT_FOOT, RIGHT_FOOT][free]);
+        }
+        ankle
+    };
+    let left = catch(0, 0.28, false);
+    let right = catch(1, 0.28, false);
+    assert!(left.with_x(-left.x).abs_diff_eq(right, 1e-4), "{left} vs {right}");
+    let held = catch(1, 0.0, true);
+    assert!(held.z.abs() < 0.01, "missed first probe, then caught at {held}");
+}
+
+#[test]
+fn a_public_reset_discards_the_takeoff_release_policy() {
+    let (_, mut ik) = character();
+    ik.set_prepared_release(true);
+    assert!(ik.feet().unwrap().prepared_release());
+    ik.reset();
+    assert!(!ik.feet().unwrap().prepared_release());
+}
+
+#[test]
+fn a_grounded_brake_fades_without_beginning_a_takeoff() {
+    let floor = |probe| Some(on_plane(probe, Vec3::ZERO, Vec3::Y));
+    let (mut pose, mut ik) = character();
+    let world = Affine3A::IDENTITY;
+    step(&mut pose, &mut ik, world, 1.0, &floor);
+    for tick in 1..=20 {
+        ik.set_foot_contact(FootContact::Brake {
+            support: 0,
+            elapsed: tick as f32,
+            remaining: 0.0,
+            speed: 1.0,
+        });
+        step(&mut pose, &mut ik, world, 1.0, &floor);
+    }
+    let start = world_position(&pose, world, LEFT_FOOT);
+    let mut departing = ik.clone();
+    departing.set_airborne(true);
+    step(&mut pose, &mut departing, world, 0.0, &floor);
+    assert!(world_position(&pose, world, LEFT_FOOT).y > start.y + 0.015);
+    for _ in 0..6 {
+        step(&mut pose, &mut ik, world, 0.0, &floor);
+        assert!(world_position(&pose, world, LEFT_FOOT).y < start.y + 0.015);
+    }
+}
+
+#[test]
+fn a_launch_at_minimal_weight_keeps_the_animated_shoe_turns() {
+    let floor = |probe| Some(on_plane(probe, Vec3::ZERO, Vec3::Y));
+    let at = |weight| {
+        let (mut pose, mut ik) = character();
+        ik.set_foot_contact(FootContact::Stance);
+        step(&mut pose, &mut ik, Affine3A::IDENTITY, weight, &floor);
+        ik.set_foot_contact(FootContact::Launch {
+            support: 0,
+            elapsed: 3.0,
+            speed: 4.0,
+            gait: 0.0,
+            toe_off: 0.5,
+        });
+        step(&mut pose, &mut ik, Affine3A::IDENTITY, weight, &floor);
+        pose.locals()[RIGHT_FOOT].rotation
+    };
+    let raw = at(0.0);
+    assert!(raw.angle_between(at(1.0)) > 0.01);
+    assert!(raw.angle_between(at(0.001)) < 0.005);
 }
 
 /// In the air, or in a move that says so: it fades off smoothly, and on again.
@@ -946,6 +1044,12 @@ fn looking_fades_in_and_out_from_the_pose() {
     let fade_ticks = (LookSettings::default().fade / TICK).ceil() as usize;
     looking(&mut pose, &mut ik, Some(target), 1.0, TICK);
     let early = head_forward(&pose);
+    let fade = ik.look().unwrap().fade();
+    for dt in [-1.0, f32::NAN, f32::INFINITY] {
+        looking(&mut pose, &mut ik, None, 1.0, dt);
+        assert_eq!(ik.look().unwrap().fade(), fade);
+        assert_eq!(head_forward(&pose), early);
+    }
     let mut last = early;
     for _ in 0..fade_ticks {
         looking(&mut pose, &mut ik, Some(target), 1.0, TICK);
@@ -1204,6 +1308,26 @@ fn a_grip_moving_under_a_frozen_clock_has_its_own_key() {
 // Everything together.
 
 #[test]
+fn disconnected_bones_do_not_participate_in_ik() {
+    let pose = pose();
+    let bound = |bone, joint| {
+        let mut bones = bones();
+        bones.iter_mut().find(|(name, _)| *name == bone).unwrap().1 = joint;
+        IkRig::new(&pose, &bones, Vec3::ZERO, None, 0.0)
+    };
+    assert!(bound(HumanBone::LeftLowerArm, RIGHT_LOWER_ARM).arms.is_none());
+    assert!(bound(HumanBone::LeftLowerLeg, LEFT_FOOT).legs.is_none());
+    // Helper joints on the way to the ankle are allowed.
+    assert!(bound(HumanBone::LeftUpperLeg, HIPS).legs.is_some());
+    let legs = bound(HumanBone::LeftToes, RIGHT_TOES).legs.unwrap();
+    assert_eq!(legs[0].toes, None);
+    let look = bound(HumanBone::Neck, RIGHT_LOWER_ARM).look.unwrap();
+    assert_eq!(look.neck, None);
+    assert_eq!(look.chain.len(), 2);
+    assert!((look.chain.iter().map(|entry| entry.1).sum::<f32>() - 1.0).abs() < 1e-6);
+}
+
+#[test]
 fn a_rig_without_some_bones_does_what_it_can() {
     let mut pose = pose();
     let few = [(HumanBone::Head, HEAD), (HumanBone::Hips, HIPS)];
@@ -1394,6 +1518,7 @@ fn the_hips_come_home_after_a_fade_with_no_jump() {
 #[test]
 fn hips_on_their_way_home_are_not_settled() {
     let (mut pose, mut ik) = character();
+    assert!(!ik.feet().unwrap().is_settled(), "ground not yet sampled");
     let world = Affine3A::IDENTITY;
     let ground = |probe: Vec3| Some(GroundHit { point: Vec3::new(probe.x, -0.18, probe.z), normal: Vec3::Y });
     for _ in 0..60 {
@@ -1675,6 +1800,25 @@ fn a_flat_face_where_the_clip_was_keyed_moves_nothing_and_a_nearer_one_only_the_
     }
 }
 
+#[test]
+fn scaled_faces_hold_the_authored_offset_and_freeze_the_last_pull() {
+    for scale in [0.5, 1.0, 2.0] {
+        for turn in [None, Some([FACE_NORMAL, Vec3::X])] {
+            let world = Affine3A::from_scale(Vec3::splat(scale));
+            let (mut pose, mut ik) = character();
+            let held = Some(HeldFace { normal: FACE_NORMAL, turn });
+            ik.solve_on_face(&mut pose, &world, held, 0.0, flat_face(0.32 * scale));
+            assert_eq!(ik.face.weights(), [1.0; 4]);
+            assert!(ik.face.pulls().iter().all(|p| p.length() < 1e-6));
+            let frozen = ik.face;
+            ik.solve_on_face(&mut pose, &world, held, 0.0, |_| panic!("no cast on a frozen clock"));
+            assert_eq!(ik.face, frozen);
+            ik.solve_on_face(&mut pose, &world, held, TICK, flat_face(0.28 * scale));
+            assert!(ik.face.pulls().iter().all(|p| p.abs_diff_eq(-0.04 * Vec3::Z, 1e-6)));
+        }
+    }
+}
+
 /// Mid-corner (M6 A18, A16c's owed half): the held normal is the carry's, a third of the way from the face she
 /// left to the one she turns onto, a quarter turn round. A hit on the face she turns onto, over 45° off the held
 /// normal, holds each limb only while the hold names the turn, and moves it along that face's own normal.
@@ -1728,6 +1872,9 @@ fn hands_on_a_moves_hold_ease_onto_their_points_and_off() {
         ik.solve_hands_on(&mut pose, &Affine3A::IDENTITY, Some(points), TICK);
     }
     assert_eq!(ik.hands_on.weights(), [1.0; 2]);
+    let held = ik.hands_on;
+    ik.solve_hands_on(&mut pose, &Affine3A::IDENTITY, Some(wrists), 0.0);
+    assert_eq!(ik.hands_on, held);
     pose.finish();
     for (hand, point) in [LEFT_HAND, RIGHT_HAND].into_iter().zip(points) {
         let at = Vec3::from(pose.model()[hand].translation);

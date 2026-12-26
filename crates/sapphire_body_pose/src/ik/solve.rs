@@ -246,7 +246,14 @@ pub fn two_bone(pose: &mut SolvePose<'_>, chain: TwoBone, goal: &TwoBoneGoal) ->
         .clamp(-1.0, 1.0);
     let (sine, cosine) = math.sin_cos(math.acos(cosine));
     let bent = along_upper * -cosine + hinge.cross(along_upper) * sine;
-    let mid_turn = math.rotation_arc(along_lower, bent);
+    // An antiparallel arc has no unique axis. Split it in the chosen bend plane
+    // so the forearm keeps its twist at full flexion.
+    let mid_turn = if along_lower.dot(bent) < -1.0 + 2.0 * f32::EPSILON {
+        let midway = hinge.cross(along_lower).normalize();
+        math.multiply(math.rotation_arc(midway, bent), math.rotation_arc(along_lower, midway))
+    } else {
+        math.rotation_arc(along_lower, bent)
+    };
 
     // Then swing the whole chain until the end lies on the line to the target.
     let ended = upper + math.rotate(mid_turn, lower);
@@ -315,7 +322,7 @@ pub fn aim(pose: &mut SolvePose<'_>, joint: usize, goal: &AimGoal) -> Quat {
     // there is.
     let side = goal.offset.dot(goal.forward);
     let room = side * side - goal.offset.length_squared() + local.length_squared();
-    let ray = if room >= 0.0 {
+    let ray = if room >= 0.0 && room.sqrt() >= side {
         (goal.offset + goal.forward * (room.sqrt() - side)).normalize_or(goal.forward)
     } else {
         goal.forward
@@ -432,6 +439,21 @@ mod tests {
         for joint in 0..4 {
             assert!(pose.position(joint).is_finite());
             assert!(pose.local(joint).rotation.is_normalized());
+        }
+    }
+
+    #[test]
+    fn a_full_fold_keeps_the_hinted_hinge() {
+        for math in [PoseMath::Legacy, PoseMath::Pinned] {
+            let (parents, mut locals, mut model) = straight();
+            locals[3].translation.x = 0.2;
+            let mut pose = SolvePose::with_math(&parents, &mut locals, &mut model, math);
+            pose.refresh(&ALL);
+            let hint = (Vec3::Y + Vec3::Z).normalize();
+            let hinge = hint.cross(Vec3::X);
+            two_bone(&mut pose, CHAIN, &TwoBoneGoal { hint, ..goal(Vec3::ZERO) });
+            assert!((pose.local(CHAIN.mid).rotation * hinge).abs_diff_eq(hinge, 1e-5));
+            assert!(pose.position(CHAIN.end).length() < 1e-4);
         }
     }
 
@@ -594,6 +616,17 @@ mod tests {
         let along = pose.rotation(1) * Vec3::Z;
         let wanted = (target - pose.position(1)).normalize();
         assert!(along.abs_diff_eq(wanted, 1e-4), "{along} against {wanted}");
+    }
+
+    #[test]
+    fn aim_falls_back_to_the_axis_if_both_intersections_are_behind_the_origin() {
+        let (parents, mut locals, mut model) = head();
+        let mut pose = SolvePose::new(&parents, &mut locals, &mut model);
+        pose.refresh(&[0, 1]);
+        let target = pose.position(1) + Vec3::X * 0.2;
+        let offset = Vec3::new(0.1, 0.0, 0.4);
+        aim(&mut pose, 1, &AimGoal { offset, ..aim_goal(target) });
+        assert!((pose.rotation(1) * Vec3::Z).abs_diff_eq(Vec3::X, 1e-4));
     }
 
     /// The offset ray itself passes through the target, not the axis through the joint.

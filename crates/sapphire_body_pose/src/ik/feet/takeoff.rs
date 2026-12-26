@@ -124,11 +124,12 @@ impl TakeoffSupport {
         if push > 0.0 {
             let heel_roll = math.axis_angle(lateral, 13.0_f32.to_radians() * push);
             pose.set_rotation(ankle, math.multiply(heel_roll, pose.rotation(ankle)));
-            pose.refresh(&leg.path);
+            // The ankle changed the toe's model rotation, through any helper joints.
+            // The setter computes a delta from that rotation, so refresh before it.
+            pose.refresh_chain(usize::from(toes));
             let align = math.rotation_arc(forward, tangent);
             let flat_toe = math.multiply(align, toe_rotation);
             pose.set_rotation(usize::from(toes), flat_toe);
-            pose.refresh(&[toes]);
         }
         let soles = leg.sole(pose, true).map(|point| place.transform_point3(point));
         let pivot = soles[self.pivot].lerp(soles[1], push);
@@ -207,5 +208,38 @@ impl TakeoffCarry {
         pose.refresh(&leg.path);
         let rolled = place.transform_point3(leg.sole(pose, true)[pivot]);
         math.rotate(model_turn, target - rolled) / scale
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_heel_roll_keeps_the_loaded_toe_tangent() {
+        for side in 0..2 {
+            for phase in [0.5, 1.0] {
+                for normal in [Vec3::Y, Vec3::new(0.0, 1.0, -0.1).normalize()] {
+                    let (mut body, ik) = crate::ik::tests::character();
+                    ik.prepare(&mut body);
+                    let mut pose = body.solving();
+                    let placement = ik.feet().unwrap();
+                    let leg = &placement.legs[side];
+                    let points = leg.sole(&pose, true);
+                    let support = TakeoffSupport { side, pivot: 1, points };
+                    let plane = Plane { normal, offset: normal.dot(points[1]) };
+                    let ankle = pose.rotation(leg.chain.end);
+                    let (shift, _) = support
+                        .push(placement, &mut pose, &Affine3A::IDENTITY, plane, phase, normal)
+                        .unwrap();
+                    assert!(pose.math().dot(pose.rotation(leg.chain.end), ankle).abs() < 0.99875);
+                    let toe = pose.rotation(usize::from(leg.toes.unwrap()));
+                    let forward = toe * leg.rest_toes.unwrap().inverse() * Vec3::Z;
+                    assert!(forward.dot(normal).abs() < 1e-5, "{side} at {phase}: {forward}");
+                    let ball = leg.sole(&pose, true)[1] + shift;
+                    assert!(ball.y >= plane.height_at(ball) - 1e-4);
+                }
+            }
+        }
     }
 }

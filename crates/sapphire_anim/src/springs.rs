@@ -862,7 +862,8 @@ impl Rate {
             // What a sub-step's correction does to the motion it moves with, in the share the stride's
             // last sub-step keeps of the motion it went with: a correction taking out all the motion it
             // went with, as the bone's length does of the radial, leaves none.
-            carry: one.carry * (length * last / sum),
+            // At full drag no correction carries across a multi-step stride.
+            carry: if sum == 0.0 { 0.0 } else { one.carry * (length * last / sum) },
             keep_end: last,
             force_end: one.force * settles * length,
         }
@@ -926,6 +927,9 @@ impl Placed {
 #[inline]
 fn contact(from: Vec3, to: Vec3, was: &Placed, now: &Placed, hit_radius: f32) -> Option<Vec3> {
     let reach = now.radius + hit_radius;
+    if reach <= 0.0 {
+        return None;
+    }
     let square = reach * reach;
     let nearest = now.nearest(to);
     let end = to - nearest;
@@ -1484,12 +1488,18 @@ impl SpringBones {
     }
 
     /// Takes `tuning` from now on. [`SpringTuning::VRM`] is VRM's step as it is written.
+    /// Each nonfinite setting leaves its previous value in effect.
     pub fn set_tuning(&mut self, tuning: SpringTuning) {
+        let finite = |next: f32, previous| if next.is_finite() { next } else { previous };
         let tuning = SpringTuning {
-            root_inertia: tuning.root_inertia.clamp(0.0, 1.0),
-            anchor_inertia: tuning.anchor_inertia.clamp(0.0, 1.0),
-            ..tuning
+            root_inertia: finite(tuning.root_inertia, self.tuning.root_inertia).clamp(0.0, 1.0),
+            anchor_inertia: finite(tuning.anchor_inertia, self.tuning.anchor_inertia).clamp(0.0, 1.0),
+            swing_limit: finite(tuning.swing_limit, self.tuning.swing_limit),
+            bend_limit: finite(tuning.bend_limit, self.tuning.bend_limit),
         };
+        if self.tuning != tuning {
+            self.wake();
+        }
         self.tuning = tuning;
         self.swing_cone = Cone::new(tuning.swing_limit);
         self.bend_cone = Cone::new(tuning.bend_limit);
@@ -1573,7 +1583,11 @@ impl SpringBones {
     /// `None`. The plane is in the model's space, as the next frame's `world_from_model` places it, so a
     /// caller gives it each frame from what it finds under the feet (spec §5.13, M5 C2).
     pub fn set_floor(&mut self, floor: Option<SpringFloor>) {
-        self.floor = floor.filter(|floor| floor.normal.is_finite() && floor.point.is_finite());
+        let floor = floor.filter(|floor| floor.normal.is_finite() && floor.point.is_finite());
+        if floor != self.floor {
+            self.wake();
+            self.floor = floor;
+        }
     }
 
     /// The floor it keeps its tails above.
@@ -1651,6 +1665,9 @@ impl SpringBones {
         self.centers_was.clone_from(&other.centers_was);
         self.set_tuning(other.tuning);
         self.world = other.world;
+        if let Some(cloth) = &mut self.cloth {
+            cloth.scale = Frame::of(&self.world).scale;
+        }
         self.world_rotation = other.world_rotation;
         self.origin = other.origin;
         self.drawn_at = other.drawn_at;
@@ -1684,7 +1701,28 @@ impl SpringBones {
             return self.settling || (!self.resting && ticks > self.shown_at);
         }
         let stirred = self.air_of(wind) != self.air;
-        self.settling || (ticks > self.drawn_at && (!self.resting || *world != self.world || stirred))
+        self.settling
+            || self.targets_stale
+            || self.moved_waiting
+            || (ticks > self.drawn_at && (!self.resting || *world != self.world || stirred))
+    }
+
+    /// Checks an active frame whose pose didn't move. When no job is needed, advance
+    /// the resting clock just as an idle update would. Waiting turns retain their time.
+    #[must_use]
+    pub fn schedule(&mut self, ticks: f64, world: &Affine3A, wind: Vec3) -> bool {
+        let due = self.is_due(ticks, world, wind);
+        if !due && self.pace != SpringPace::Wait && ticks > self.drawn_at {
+            self.index = self.index_at(ticks);
+            self.drawn_at = ticks;
+        }
+        due
+    }
+
+    /// Start stepping again without disturbing the two motion samples.
+    fn wake(&mut self) {
+        self.resting = false;
+        self.still_for = 0;
     }
 
     /// The air its chains lean into in `wind`: none with no chain that leans, or air that isn't a number.
@@ -1737,6 +1775,10 @@ impl SpringBones {
         let torso_contact = torso_contact.clamp(0.0, 1.0);
         if !frame.active {
             self.sleep();
+            self.targets_stale |= frame.pose_moved;
+            return SpringWork::default();
+        }
+        if !frame.world_from_model.is_finite() {
             self.targets_stale |= frame.pose_moved;
             return SpringWork::default();
         }
@@ -2074,6 +2116,10 @@ impl SpringBones {
                 let posed = parent_posed * self.targets[at];
                 self.posed[index] = posed;
                 let length = swing.length * scale;
+                if !tail.now.is_finite() || !tail.before.is_finite() {
+                    let posed = position + toward_pose * length;
+                    tail = Tail { now: posed, before: posed };
+                }
                 let velocity = tail.now - tail.before;
                 let mut push = toward_pose * swing.stiffness + swing.gravity;
                 // The air, only where it blows on a chain that leans into it: a calm sub-step adds

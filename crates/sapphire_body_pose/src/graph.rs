@@ -395,14 +395,14 @@ enum Value {
 }
 
 /// An event the graph sends to presentation, resolved.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct BoundEvent {
     name: Name,
     from: EventFrom,
     min_weight: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum EventFrom {
     /// A contact marker of a foot's track, and the foot's joint in the rig, if it maps one.
     Foot { foot: HumanBone, marker: sapphire_assets::clip::Marker, joint: Option<u16> },
@@ -644,14 +644,25 @@ impl GraphBinding {
     /// The state of `old` (another binding, or this one) by its machine's name and its own, entered
     /// to its leaf.
     fn state_like(&self, old: &Self, state: u16) -> Option<u16> {
-        let state = &old.states[usize::from(state)];
-        let machine = old.machines[usize::from(state.machine)].name;
-        self.states
-            .iter()
-            .position(|found| {
-                found.name == state.name && self.machines[usize::from(found.machine)].name == machine
-            })
-            .map(|index| self.leaf(index as u16))
+        let (before, depth) = old.chain(state);
+        let same = |previous: u16, current: u16| {
+            let a = &old.states[usize::from(previous)];
+            let b = &self.states[usize::from(current)];
+            a.name == b.name
+                && old.machines[usize::from(a.machine)].name == self.machines[usize::from(b.machine)].name
+        };
+        let found = (0..self.states.len() as u16).find(|&index| same(state, index))?;
+        let (after, new_depth) = self.chain(found);
+        (depth == new_depth && (0..depth).all(|i| same(before[i], after[i]))).then(|| self.leaf(found))
+    }
+
+    fn root(&self, state: u16) -> u16 {
+        let (chain, _) = self.chain(state);
+        self.states[usize::from(chain[0])].machine
+    }
+
+    fn base_like(&self, old: &Self, state: u16) -> Option<u16> {
+        self.state_like(old, state).filter(|&found| self.root(found) == self.root(self.start))
     }
 
     /// `state`, or if it plays a machine that machine's start, until a state that plays motion.
@@ -1060,13 +1071,13 @@ pub struct GraphPlayer {
     fired: [FiredEvent; MAX_FIRED_EVENTS],
     fired_count: usize,
     dropped_events: u32,
-    /// For each of the graph's events, how far ahead of the clip a placed foot's marker last lay (M6 A6): a
+    /// For each layer and event, how far ahead of the clip a placed foot's marker last lay (M6 A6): a
     /// blend's or a landing's, in cycles or clip lengths, `NaN` where none was. It fires as that goes from ahead
     /// to behind. Presentation's alone, as the events are.
-    placed: [f32; v2::MAX_EVENTS],
+    placed: [[f32; v2::MAX_EVENTS]; MAX_LAYERS],
     /// Where each of `placed` was judged (M6 A6's third review): a place from another layer op, state or start (a
     /// landing's in clip lengths, the gait's after it in cycles) says nothing about this one.
-    placed_in: [PlacedIn; v2::MAX_EVENTS],
+    placed_in: [[PlacedIn; v2::MAX_EVENTS]; MAX_LAYERS],
     /// The layers as the base's last change left them, its state, start, blend and a landing's shots as they
     /// were, until the next frame that sends events judges that state up to and including its exit (M6 A6's third
     /// review). Plain data, so a change copies it and allocates nothing.
@@ -1159,8 +1170,8 @@ impl GraphPlayer {
             fired: [FiredEvent::NONE; MAX_FIRED_EVENTS],
             fired_count: 0,
             dropped_events: 0,
-            placed: [f32::NAN; v2::MAX_EVENTS],
-            placed_in: [NOWHERE; v2::MAX_EVENTS],
+            placed: [[f32::NAN; v2::MAX_EVENTS]; MAX_LAYERS],
+            placed_in: [[NOWHERE; v2::MAX_EVENTS]; MAX_LAYERS],
             left: None,
             judged_feet: false,
             sampled: pose.rest().to_vec(),
@@ -1289,6 +1300,10 @@ impl GraphPlayer {
             self.layers.follow(&input.locomotion, self.graph.smoothing, dt);
         }
         self.layers.prepare_descent(&input, drawn, &self.graph);
+        // The combat cursor follows the move, which can hold or advance faster than its owner.
+        let previous_move = self.layers.combat.map(|playing| {
+            (self.graph.moves[usize::from(playing.entry)].name, playing.serial, playing.position)
+        });
         let (decay, landing_handoff, takeoff_handoff) = self.settle(&input, drawn, clips);
         self.choose_move_clip();
         let turn_support = turn_support.filter(|&side| {
@@ -1424,7 +1439,18 @@ impl GraphPlayer {
         self.steer_takeoff_arm(now);
         self.hand_over(now);
         if dt > 0.0 {
-            self.fire_events(Moment::at(drawn, phase_then, combat - f64::from(dt)), now_moment, clips);
+            let from = match (previous_move, self.layers.combat) {
+                (Some((name, serial, position)), Some(current))
+                    if current.serial == serial
+                        && self.graph.moves[usize::from(current.entry)].name == name =>
+                {
+                    position
+                }
+                _ => combat - f64::from(dt),
+            };
+            // Only the event visitor needs to know whether this frame spanned entire cycles.
+            let until = Moment::at(now, phase_then + rate * phase_dt, combat);
+            self.fire_events(Moment::at(drawn, phase_then, from), until, clips);
         }
         self.key = Some(Key { revision: self.revision, ..key });
         true
@@ -1494,8 +1520,8 @@ impl GraphPlayer {
     /// This frame stands alone: the layers take what `input` says at once, with nothing decaying.
     fn start_over(&mut self, input: &GraphInput, clips: &(impl ClipSource + ?Sized)) {
         // A cut or a teleport sends nothing for the jump, and a place from before it says nothing after.
-        self.placed = [f32::NAN; v2::MAX_EVENTS];
-        self.placed_in = [NOWHERE; v2::MAX_EVENTS];
+        self.placed = [[f32::NAN; v2::MAX_EVENTS]; MAX_LAYERS];
+        self.placed_in = [[NOWHERE; v2::MAX_EVENTS]; MAX_LAYERS];
         self.left = None;
         self.judged_feet = false;
         self.adopt_replacement();
@@ -1527,7 +1553,18 @@ impl GraphPlayer {
             // can still tell us how this flight began.
             self.layers.state = if input.locomotion.grounded { self.graph.start } else { takeoff };
             self.layers.phase = 0.0;
-            if !input.locomotion.grounded {
+            // A climber or swimmer can be off the ground without being in flight.
+            // Resolve the mode transition before sampling, with no outgoing pose
+            // or events to carry across the discontinuity.
+            if input.locomotion.traversal != TraversalMode::None
+                && self.graph.parameters.iter().any(|value| matches!(value, Value::Mode))
+            {
+                self.layers.refresh_values(&self.graph, input, &self.slots, &self.overrides);
+                if let Some((_, change)) = self.next_change(self.layers.state, now, true, input, now, clips) {
+                    self.layers.state = self.graph.leaf(change.to);
+                }
+            }
+            if !input.locomotion.grounded && self.layers.state == takeoff {
                 self.layers.departure =
                     Some(input.locomotion.departure_speed.unwrap_or(input.locomotion.speed));
                 self.layers.pose_entry = self.layers.departure;
@@ -1544,7 +1581,16 @@ impl GraphPlayer {
         self.layers.reaction = None;
         self.layers.reaction_count = input.reaction.count;
         // A cut changes where it's seen from: it doesn't get a defeated character up.
-        let lying = self.layers.combat.filter(|_| input.defeated && input.combat.is_none());
+        let lying = self
+            .layers
+            .combat
+            .filter(|_| self.layers.defeated && input.defeated && input.combat.is_none())
+            .map(|mut playing| {
+                // During a fall the graph can miss the rest of the defeat. Sample the
+                // same instant as uninterrupted playback without firing skipped events.
+                playing.position += (now - self.drawn.unwrap_or(now)).max(0.0);
+                playing
+            });
         self.layers.combat = input
             .combat
             .and_then(|combat| {
@@ -1623,6 +1669,7 @@ impl GraphPlayer {
         let mut takeoff_handoff = false;
         let shortest =
             |decay: &mut Option<f32>, new: f32| *decay = Some(decay.map_or(new, |old| old.min(new)));
+        let was_defeated = self.layers.defeated;
         self.layers.defeated = input.defeated;
         // Combat first: a move's start or end is where a replaced graph comes in. It comes in before its
         // table's asked for a clip, since the row that's wanted may be why it was replaced. Nothing plays a
@@ -1660,7 +1707,7 @@ impl GraphPlayer {
             }
             None if had.is_none() => {}
             // The last move of a defeated character: it goes on to its clip's end, and stays.
-            None if input.defeated => {
+            None if input.defeated && was_defeated => {
                 let adopted = self.adopt_replacement();
                 match &mut self.layers.combat {
                     Some(playing) => {
@@ -1693,9 +1740,13 @@ impl GraphPlayer {
             let left = self.layers.clone();
             // A move that's playing keeps its clip to its end: no new graph under it.
             let adopted = self.layers.combat.is_none() && self.adopt_replacement();
+            if adopted {
+                // Upper transitions below read the replacement's register layout.
+                self.layers.refresh_values(&self.graph, input, &self.slots, &self.overrides);
+            }
             // The state left, for its exit: a replaced graph's states aren't this one's.
             self.left = (!adopted).then_some(left);
-            self.layers.state = self.graph.state_like(&before, change.to).unwrap_or(self.graph.start);
+            self.layers.state = self.graph.base_like(&before, change.to).unwrap_or(self.graph.start);
             // The catch already supplies the load. Pick up the preparation as the heels roll
             // so a repeated jump rises from the drawn pose instead of going back through guard.
             self.layers.started = if rebound { drawn - 2.0 } else { drawn };
@@ -1773,7 +1824,8 @@ impl GraphPlayer {
                 shortest(&mut decay, change.decay);
             }
         }
-        // The other layers' machines: each tries its own transitions, by their conditions alone.
+        // Finish all upper transitions against the same program before adopting a pending edit.
+        let mut changed_layer = false;
         for op in 0..self.graph.ops.len() {
             let LayerOp::Machine(layer) = self.graph.ops[op] else { continue };
             let active = self.layers.layer_states[usize::from(layer.slot)];
@@ -1781,10 +1833,14 @@ impl GraphPlayer {
                 self.next_change(active.state, active.started, false, input, drawn, clips)
             {
                 self.note(Reached::change(index));
+                changed_layer = true;
                 let state = self.graph.leaf(change.to);
                 self.layers.layer_states[usize::from(layer.slot)] = LayerState { state, started: drawn };
                 shortest(&mut decay, change.decay);
             }
+        }
+        if changed_layer && self.layers.combat.is_none() {
+            self.adopt_replacement();
         }
         // Reactions: the first has nothing to fade in, but one starting over another jumps.
         if input.reaction.count != self.layers.reaction_count {
@@ -2009,18 +2065,45 @@ impl GraphPlayer {
         // A state left and a place judged are the old graph's indices, which say nothing in this one: a state
         // left on a frozen clock and not yet judged is never judged against the new graph's states.
         self.left = None;
-        self.placed_in = [NOWHERE; v2::MAX_EVENTS];
-        self.layers.state = self.graph.state_like(&old, self.layers.state).unwrap_or(self.graph.start);
-        // A layer the new graph starts begins when the old graph's last frame was drawn.
-        let starts = self.graph.layer_starts(self.drawn.unwrap_or(0.0));
-        for (slot, start) in starts.into_iter().enumerate() {
-            let active = self.layers.layer_states[slot];
-            self.layers.layer_states[slot] = old
-                .has_layer(slot)
-                .then(|| self.graph.has_layer(slot).then(|| self.graph.state_like(&old, active.state)))
-                .flatten()
-                .flatten()
-                .map_or(start, |state| LayerState { state, started: active.started });
+        self.placed = [[f32::NAN; v2::MAX_EVENTS]; MAX_LAYERS];
+        self.placed_in = [[NOWHERE; v2::MAX_EVENTS]; MAX_LAYERS];
+        let drawn = self.drawn.unwrap_or(0.0);
+        if let Some(state) = self.graph.base_like(&old, self.layers.state) {
+            self.layers.state = state;
+        } else {
+            self.layers.state = self.graph.start;
+            self.layers.started = drawn;
+            self.layers.landing = None;
+        }
+        if self.footwork.is_some() && (self.graph.footwork != old.footwork || self.graph.clips != old.clips) {
+            self.footwork = None;
+        }
+        // Numeric slots belong to a single program. Read the entire old layout before reordering.
+        let previous = self.layers.layer_states;
+        self.layers.layer_states = self.graph.layer_starts(drawn);
+        for op in &self.graph.ops {
+            let LayerOp::Machine(layer) = *op else { continue };
+            let name = self.graph.machines[usize::from(layer.machine)].name;
+            let active = old.ops.iter().find_map(|op| match *op {
+                LayerOp::Machine(old_layer) if old.machines[usize::from(old_layer.machine)].name == name => {
+                    Some(previous[usize::from(old_layer.slot)])
+                }
+                _ => None,
+            });
+            if let Some(active) = active
+                && let Some(state) = self.graph.state_like(&old, active.state)
+                && self.graph.root(state) == layer.machine
+            {
+                self.layers.layer_states[usize::from(layer.slot)] =
+                    LayerState { state, started: active.started };
+            }
+        }
+        let slots = self.slots;
+        self.slots.fill(0.0);
+        for (index, name) in self.graph.slots.iter().enumerate() {
+            if let Some(previous) = old.slots.iter().position(|found| found == name) {
+                self.slots[index] = slots[previous];
+            }
         }
         self.layers.combat = self.layers.combat.and_then(|playing| {
             let name = old.moves[usize::from(playing.entry)].name;
@@ -2320,10 +2403,13 @@ impl GraphPlayer {
 
     /// What the eyes would show at `ticks` on the owner's clock over a pose the fixed step published, as
     /// bits (gaze and share): when it changes, [`Self::turn_published_eyes`] has something new to draw.
-    /// `None` without eyes. Allocates nothing.
+    /// `None` without bone gaze or when fully suppressed. Allocates nothing.
     #[must_use]
     pub fn published_eyes(&self, ticks: f64) -> Option<[u32; 3]> {
         let eyes = self.graph.eyes.as_ref()?;
+        if self.eyes_share == 0.0 || !eyes.turns_bones() {
+            return None;
+        }
         let [yaw, pitch] = eyes.gaze(ticks, self.seed);
         Some([yaw.to_bits(), pitch.to_bits(), self.eyes_share.to_bits()])
     }
@@ -2335,6 +2421,9 @@ impl GraphPlayer {
     /// presentation, their model transforms refreshed. Whether it turned them. Allocates nothing.
     pub fn turn_published_eyes(&mut self, ticks: f64) -> bool {
         let Some(eyes) = self.graph.eyes.as_ref() else { return false };
+        if self.eyes_share == 0.0 {
+            return false;
+        }
         eyes.apply_published(eyes.gaze(ticks, self.seed), self.eyes_share, &mut self.pose)
     }
 
@@ -2352,7 +2441,8 @@ impl GraphPlayer {
     ///
     /// **Once a contact, at any speed and through any hold.** An evaluation sends what the clips it shows
     /// passed from the last pose drawn to this one: each clip's ticks in `[then, now)` on the owner's clock,
-    /// half open, and only when that clock moved (`dt > 0`). So the windows of successive frames tile the clock
+    /// half open (combat uses the move's own interval), and only when that clock moved (`dt > 0`).
+    /// So the windows of successive frames tile the clock
     /// with no gap and no overlap: at 0.5× a contact falls in exactly one of twice as many frames; a frozen
     /// clock (hitstop's `EntityClock` held) evaluates nothing new and sends nothing, and the first frame after
     /// the thaw takes the window from where the hold began, so a contact the hold stood on fires once, then. A
@@ -2425,7 +2515,7 @@ impl GraphPlayer {
         }
         let mut sent = 0_u64;
         // The events a placed marker was judged for this frame: the others' places are forgotten.
-        let mut seen = 0_u64;
+        let mut seen = [0_u64; MAX_LAYERS];
         let mut judged = false;
         let placed = &mut self.placed;
         let placed_in = &mut self.placed_in;
@@ -2478,9 +2568,7 @@ impl GraphPlayer {
                     }
                     continue;
                 }
-                if sent & (1 << index) != 0 {
-                    continue;
-                }
+                // Deduplicate emission, never the next layer's or incoming state's history.
                 let passed = match &event.from {
                     EventFrom::Foot { foot, marker, .. } => {
                         let Some(feet) = feet.filter(|&feet| feet >= event.min_weight) else { continue };
@@ -2506,10 +2594,11 @@ impl GraphPlayer {
                                     .min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
                                 let Some((ahead, tick)) = ahead else { continue };
                                 followed[index] = tick;
-                                seen |= 1 << index;
+                                let layer = visiting.get();
+                                seen[layer] |= 1 << index;
                                 let here = judging.get();
-                                let before = std::mem::replace(&mut placed[index], ahead);
-                                let was = std::mem::replace(&mut placed_in[index], here);
+                                let before = std::mem::replace(&mut placed[layer][index], ahead);
+                                let was = std::mem::replace(&mut placed_in[layer][index], here);
                                 let before = place_before(before, was, here, (handed.get(), beyond[index]));
                                 passed_place(before, ahead, reads.loops())
                             }
@@ -2518,8 +2607,9 @@ impl GraphPlayer {
                     EventFrom::Clip(name) => {
                         events.is_some_and(|weight| weight >= event.min_weight)
                             && clip.events.iter().any(|found| {
+                                let tick = f32::from(found.tick.to_native());
                                 found.name.as_str() == name
-                                    && crossed(f32::from(found.tick.to_native()), from, to, reads.loops())
+                                    && (reads == Reads::FullLoop || crossed(tick, from, to, reads.loops()))
                             })
                     }
                 };
@@ -2583,7 +2673,8 @@ impl GraphPlayer {
                     let at = |moment: Moment| looped_position(clip, moment.ticks);
                     let mask = layer.mask.map(|mask| &graph.masks[usize::from(mask)]);
                     let weight = Some(layer.weight);
-                    visit(clip, (weight, weight), mask, at(then), at(now), Reads::Loop, None);
+                    let reads = Reads::cycle(clip, false, then, now);
+                    visit(clip, (weight, weight), mask, at(then), at(now), reads, None);
                 }
                 LayerOp::Reactions => {
                     let Some(playing) = layers.reaction else { continue };
@@ -2596,9 +2687,11 @@ impl GraphPlayer {
                 }
             }
         }
-        for (index, place) in self.placed.iter_mut().enumerate() {
-            if seen & (1 << index) == 0 {
-                *place = f32::NAN;
+        for (places, seen) in self.placed.iter_mut().zip(seen).take(graph.ops.len()) {
+            for (index, place) in places.iter_mut().enumerate() {
+                if seen & (1 << index) == 0 {
+                    *place = f32::NAN;
+                }
             }
         }
         self.judged_feet = judged;
@@ -2727,10 +2820,37 @@ impl GraphPlayer {
         self.graph.clips.iter().chain(waiting).copied()
     }
 
+    /// Preserve a marker crossing through a compatible reload, even when indices have moved.
+    fn continue_places(&mut self, other: &Self) {
+        for (op, layer) in self.graph.ops.iter().enumerate() {
+            let active = match *layer {
+                LayerOp::Base => LayerState { state: self.layers.state, started: self.layers.started },
+                LayerOp::Machine(machine) => self.layers.layer_states[usize::from(machine.slot)],
+                _ => continue,
+            };
+            for (index, event) in self.graph.events.iter().enumerate() {
+                let Some(previous) = other.graph.events.iter().position(|old| old == event) else { continue };
+                for (places, contexts) in other.placed.iter().zip(&other.placed_in) {
+                    let (_, state, start) = contexts[previous];
+                    if places[previous].is_finite()
+                        && start == active.started.to_bits()
+                        && self.graph.state_like(&other.graph, state) == Some(active.state)
+                    {
+                        self.placed[op][index] = places[previous];
+                        self.placed_in[op][index] = (op, active.state, start);
+                        self.judged_feet = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     /// Takes over another player's place, for a new version of the character under a graph that keeps
     /// playing: what its layers are doing, and if the joints are the same ones, its pose and decay.
     pub fn continue_from(&mut self, other: &Self) {
         self.layers = other.layers.clone();
+        self.slots = other.slots;
         // Its indices are its graph's, so they find their places in this one's by name, at once: the
         // joints may be others.
         self.replacement = Some(std::mem::replace(&mut self.graph, other.graph.clone()));
@@ -2747,15 +2867,19 @@ impl GraphPlayer {
         self.facing_seen = other.facing_seen;
         self.key = None;
         let same = self.pose.compatible_with(&other.pose);
+        self.footwork = None;
+        self.judged_feet = false;
         if same {
             self.output.copy(&other.output);
             self.earlier.copy(&other.earlier);
             self.earlier_step = other.earlier_step;
             self.inertia = other.inertia.clone();
-            // Its feet's places go on too, so a plant crossing on the first frame still sounds (M6 A6).
-            self.placed = other.placed;
-            self.placed_in = other.placed_in;
-            self.judged_feet = other.judged_feet;
+            self.footwork = other.footwork.filter(|_| {
+                self.graph.footwork_over(self.layers.state)
+                    && self.graph.footwork == other.graph.footwork
+                    && self.graph.clips == other.graph.clips
+            });
+            self.continue_places(other);
         } else {
             self.inertia.clear();
             self.earlier_step = 0.0;
@@ -3429,7 +3553,11 @@ impl Layers {
                     }
                 };
                 let weight = Some(layer);
-                let reads = Reads::of(*looping || sync.is_some());
+                let reads = if *looping || sync.is_some() {
+                    Reads::cycle(clip, sync.is_some(), then, now)
+                } else {
+                    Reads::Once
+                };
                 visit(clip, (weight, weight), mask, at(then), at(now), reads, None);
             }
             Motion::Takeoff(shots) | Motion::Touchdown(shots) => {
@@ -3508,7 +3636,7 @@ impl Layers {
                             graph.synced_position(
                                 clip,
                                 space.group,
-                                (moment.phase + sample.phase).rem_euclid(1.0),
+                                (moment.phase.rem_euclid(1.0) + sample.phase).rem_euclid(1.0),
                             )
                         } else {
                             looped_position(clip, moment.ticks)
@@ -3520,7 +3648,8 @@ impl Layers {
                         ahead(foot, marker, own(tick))
                     };
                     let synced = (feet.is_some() && sample.sync).then_some(&feet_at as &dyn Fn(_, _, _) -> _);
-                    visit(clip, (Some(layer * weight), feet), mask, at(then), at(now), Reads::Loop, synced);
+                    let reads = Reads::cycle(clip, sample.sync, then, now);
+                    visit(clip, (Some(layer * weight), feet), mask, at(then), at(now), reads, synced);
                 }
             }
             Motion::Machine(_) => {}
@@ -3690,6 +3819,7 @@ pub fn foot_markers(
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Reads {
     Loop,
+    FullLoop,
     Once,
     Landing,
 }
@@ -3699,8 +3829,14 @@ impl Reads {
         if looping { Self::Loop } else { Self::Once }
     }
 
+    fn cycle(clip: &ArchivedClip, synced: bool, then: Moment, now: Moment) -> Self {
+        let length = clip_ticks(clip);
+        let complete = if synced { now.phase - then.phase >= 1.0 } else { now.ticks - then.ticks >= length };
+        if length > 0.0 && complete { Self::FullLoop } else { Self::Loop }
+    }
+
     fn loops(self) -> bool {
-        self == Self::Loop
+        matches!(self, Self::Loop | Self::FullLoop)
     }
 }
 
@@ -3719,7 +3855,7 @@ fn read_markers(
         if is_marker(marker, Marker::Down) { Marker::Down } else { Marker::Up }
     };
     let start = match reads {
-        Reads::Loop => {
+        Reads::Loop | Reads::FullLoop => {
             track.planted && track.markers.last().is_some_and(|last| kind(&last.marker) == Marker::Up)
         }
         Reads::Landing => track.planted,

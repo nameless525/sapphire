@@ -10,7 +10,7 @@ use crate::{ClearanceMeasures, RagdollWork, SpringWork};
 const JOBS_PER_THREAD: usize = 2;
 
 /// Runs `evaluate` on each character in jobs on the compute pool (spec §5.13), each character once,
-/// and returns how many jobs that took: 1 for a slice that fits one, which runs on the calling thread
+/// and returns how many jobs that took: 0 for an empty slice, 1 for a small slice on the calling thread
 /// and allocates nothing. Characters go to jobs in runs, two for each of the pool's
 /// threads and the caller, so the job system's allocations (`sapphire_jobs`' docs: about 3 a call and
 /// 1 a job) stay bounded however many characters there are. Nothing here runs in the fixed step, as
@@ -21,7 +21,7 @@ pub fn evaluate_all<T: Send>(characters: &mut [T], evaluate: impl Fn(&mut T) + S
     let jobs = characters.len().min(JOBS_PER_THREAD * threads).max(1);
     let run = characters.len().div_ceil(jobs).max(1);
     sapphire_jobs::par_for_each_chunk_mut(characters, run, |_, chunk| chunk.iter_mut().for_each(&evaluate));
-    characters.len().div_ceil(run).max(1)
+    characters.len().div_ceil(run)
 }
 
 /// `list`, emptied, as a list of `U`, keeping its allocation: a frame's list of jobs whose items borrow
@@ -507,7 +507,7 @@ mod tests {
         let bytes = swing().to_cooked().expect("cooked");
         let clip = Clip::read(&bytes).expect("a valid clip");
         let threads = sapphire_jobs::system().compute_pool().thread_num() + 1;
-        for count in [1, 2, 7, 15, 60, 65] {
+        for count in [0, 1, 2, 7, 15, 60, 65] {
             let mut crowd: Vec<(f32, u32, CharacterPose)> =
                 (0..count).map(|index| (index as f32 * 0.5, 0, arm())).collect();
             let jobs = evaluate_all(&mut crowd, |(position, visits, pose)| {

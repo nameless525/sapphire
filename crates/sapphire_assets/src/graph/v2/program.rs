@@ -726,7 +726,9 @@ impl GraphProgram {
         }
         for op in &self.ops {
             let ok = match *op {
-                PoseOp::Clip { clip: index, sync: group, .. } => clip(index) && sync(group),
+                PoseOp::Clip { clip: index, sync: group, looping, .. } => {
+                    clip(index) && sync(group) && (looping || group.is_none())
+                }
                 PoseOp::Blend { blend, .. } => usize::from(blend) < self.blends.len(),
                 PoseOp::Entry { entry, .. } => usize::from(entry) < self.entries.len(),
                 PoseOp::Machine { machine, into } => {
@@ -765,18 +767,26 @@ impl GraphProgram {
                 fit && placed
                     && axes
                     && (1..=most).contains(&usize::from(blend.samples.len))
+                    && super::valid_rate(blend.rate)
                     && sync(blend.sync)
                     && blend.footwork.is_none_or(|index| usize::from(index) < self.footwork.len()),
                 "a blend",
             )?;
         }
-        fits(self.samples.iter().all(|sample| clip(sample.clip)), "a blend's sample")?;
+        fits(
+            self.samples.iter().all(|sample| clip(sample.clip) && (0.0..=1.0).contains(&sample.phase)),
+            "a blend's sample",
+        )?;
         for entry in &self.entries {
             fits(
                 clip(entry.standing)
                     // As the compiler holds them: a takeoff has one moving clip, a landing up to three.
                     && (1..=if entry.landing { 3 } else { 1 }).contains(&entry.moving.len())
-                    && entry.moving.iter().all(|sample| clip(sample.clip)),
+                    && entry.moving.iter().enumerate().all(|(index, sample)| {
+                        clip(sample.clip) && super::valid_speeds(sample.fade)
+                            && sample.short_lead.is_some() == (index == 2)
+                            && sample.short_lead.is_none_or(super::valid_speeds)
+                    }),
                 "an entry",
             )?;
         }

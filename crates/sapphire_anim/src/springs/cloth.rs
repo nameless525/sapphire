@@ -90,7 +90,7 @@ pub enum ClothError {
     EmptyChain(String),
     #[error("a sheet needs at least {needs} chains, and this one has {has}")]
     TooFewChains { has: usize, needs: usize },
-    #[error("{field} is {value}, where it must be 0 or more")]
+    #[error("{field} is {value}, where it must be nonnegative and finite at every substep rate")]
     BadCompliance { field: &'static str, value: f32 },
 }
 
@@ -202,7 +202,9 @@ impl SpringBones {
     /// Allocates; updating doesn't.
     pub fn set_cloth(&mut self, rig: &ArchivedCharacterRig, sheets: &[ClothSheet]) -> Result<(), ClothError> {
         if sheets.is_empty() {
-            self.cloth = None;
+            if self.cloth.take().is_some() {
+                self.wake();
+            }
             return Ok(());
         }
         // Each sheet's chains as their swings, root first.
@@ -212,7 +214,10 @@ impl SpringBones {
             for (field, value) in
                 [("lateral_compliance", sheet.lateral_compliance), ("bend_compliance", sheet.bend_compliance)]
             {
-                if !(value >= 0.0 && value.is_finite()) {
+                // A quality change can increase the rate after binding. The scaled
+                // XPBD coefficient must stay finite even at the shortest step.
+                let max_rate = (SPRING_TICK_HZ * super::Substeps::Four.count()) as f32;
+                if !(value >= 0.0 && (value * (max_rate * max_rate)).is_finite()) {
                     return Err(ClothError::BadCompliance { field, value });
                 }
             }
@@ -324,9 +329,13 @@ impl SpringBones {
     /// character with no cloth ignores it.
     pub fn set_cloth_iterations(&mut self, iterations: u32) {
         if let Some(cloth) = &mut self.cloth {
+            let before = (cloth.iterations, cloth.weight);
             cloth.iterations = iterations.min(MAX_CLOTH_ITERATIONS);
             cloth.on = iterations > 0;
             cloth.settle();
+            if before != (cloth.iterations, cloth.weight) {
+                self.wake();
+            }
         }
     }
 
@@ -335,6 +344,9 @@ impl SpringBones {
     /// chains up, or let them go, without a pop. Going off, it solves at the iterations it had until it
     /// is out, then not at all; a change of iterations while on is at once. A frozen clock eases nothing.
     pub fn ease_cloth_iterations(&mut self, iterations: u32) {
+        if self.cloth_iterations() == Some(iterations.min(MAX_CLOTH_ITERATIONS)) {
+            return;
+        }
         let Some(cloth) = &mut self.cloth else { return };
         if iterations == 0 {
             cloth.on = false;
@@ -345,6 +357,7 @@ impl SpringBones {
             cloth.iterations = iterations.min(MAX_CLOTH_ITERATIONS);
             cloth.on = true;
         }
+        self.wake();
     }
 
     /// The cloth's iterations a sub-step as last asked, 0 once asked to go off (though it may still be

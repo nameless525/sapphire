@@ -55,8 +55,10 @@ pub struct AuthoredHeadLook {
 
 impl AuthoredHeadLook {
     /// Starts an authored neck/head control envelope, leaving eyes under the existing IK policy.
+    /// Nonfinite retention leaves procedural look in full control.
     pub fn new(movement: Name, retained: f32, source_ticks: [f32; 4]) -> Self {
-        Self { movement, retained: retained.clamp(0.0, 1.0), source_ticks, last: None, outgoing: None }
+        let retained = if retained.is_finite() { retained.clamp(0.0, 1.0) } else { 0.0 };
+        Self { movement, retained, source_ticks, last: None, outgoing: None }
     }
 
     /// Move whose authored source position drives the envelope.
@@ -208,7 +210,9 @@ impl GroundTurn {
             let delta = math.atan2(math.sin(delta), math.cos(delta));
             let steering = eligible && speed >= 0.4 && delta.abs() >= 0.12 * dt as f32;
             let brakes_into_turn = old_speed >= 1.6 && old_speed - speed >= 0.35 * dt as f32;
-            let starts_sideways = old_speed <= 0.4 && input.locomotion.direction.abs() >= 0.6;
+            let direction = input.locomotion.direction;
+            let starts_sideways =
+                old_speed <= 0.4 && math.atan2(math.sin(direction), math.cos(direction)).abs() >= 0.6;
             if steering && !self.steering && self.started.is_none() && (brakes_into_turn || starts_sideways) {
                 self.started = Some(then);
                 self.from_gait = brakes_into_turn;
@@ -222,15 +226,22 @@ impl GroundTurn {
             }
         }
         self.started = self.started.filter(|&start| eligible && now - start <= STEP_TICKS * 1.45);
-        let phase = self.started.map(|start| ((now - start) / STEP_TICKS) as f32);
+        let Some(start) = self.started else {
+            // These flags belong only to the active turn. Leaving them set
+            // would distinguish identical settled states in canonical history.
+            self.from_gait = false;
+            self.matches_next_step = false;
+            return (None, false);
+        };
+        let phase = ((now - start) / STEP_TICKS) as f32;
         let ready = if self.from_gait {
-            phase.is_some_and(|phase| phase >= 0.8) && speed >= 1.8 && speed > old_speed
+            phase >= 0.8 && speed >= 1.8 && speed > old_speed
         } else {
-            phase.is_some_and(|phase| phase >= 0.65) && speed >= 1.5
+            phase >= 0.65 && speed >= 1.5
         };
         let rejoin = self.matches_next_step && ready;
         self.matches_next_step &= !rejoin;
-        (phase, rejoin)
+        (Some(phase), rejoin)
     }
 }
 
@@ -283,6 +294,20 @@ mod tests {
     }
 
     #[test]
+    fn a_forward_start_across_the_yaw_seam_is_still_forward() {
+        for math in [PoseMath::Legacy, PoseMath::Pinned] {
+            let mut turn = GroundTurn::default();
+            let mut input = GraphInput::default();
+            turn.update(&input, 3.0, true, math);
+            input.ticks = 1.0;
+            input.locomotion.speed = 1.0;
+            input.locomotion.direction = -std::f32::consts::TAU;
+            assert_eq!(turn.update(&input, -3.0, true, math), (None, false));
+            assert_eq!(turn.twist, 0.0);
+        }
+    }
+
+    #[test]
     fn a_fast_reversal_selects_one_receiving_step_and_yields_to_combat() {
         let mut turn = GroundTurn::default();
         let mut input = GraphInput::default();
@@ -304,6 +329,21 @@ mod tests {
         input.cut = true;
         turn.update(&input, heading, true, PoseMath::Legacy);
         assert_eq!(turn.twist, 0.0);
+    }
+
+    #[test]
+    fn an_expired_turn_forgets_its_gait_and_pending_step() {
+        let mut turn = GroundTurn::default();
+        let mut input = GraphInput::default();
+        input.locomotion.speed = 6.0;
+        turn.update(&input, 0.0, true, PoseMath::Pinned);
+        input.ticks = 1.0;
+        input.locomotion.speed = 5.0;
+        turn.update(&input, 0.25, true, PoseMath::Pinned);
+        assert!(turn.from_gait && turn.matches_next_step);
+        input.ticks = 15.0;
+        assert_eq!(turn.update(&input, 0.25, true, PoseMath::Pinned), (None, false));
+        assert!(!turn.from_gait && !turn.matches_next_step);
     }
 
     #[test]

@@ -155,23 +155,35 @@ pub struct Stretch {
     /// The reading before this one, or `None` if this is the move's first.
     previous: Option<SimDuration>,
     end: SimDuration,
-    /// Whether the move goes on from `end`, having been read there. Otherwise something cut it off
-    /// at `end`, and `end` itself belongs to whatever came next.
-    reached: bool,
+    ending: Ending,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ending {
+    Reading,
+    Cut,
+    Complete,
 }
 
 impl Stretch {
     /// A step's reading of a move that goes on from it.
     #[must_use]
     pub const fn read(previous: Option<SimDuration>, reading: SimDuration) -> Self {
-        Self { previous, end: reading, reached: true }
+        Self { previous, end: reading, ending: Ending::Reading }
     }
 
-    /// A move's last stretch, cut off at `at` by a cancel or its own end. What happens exactly at
+    /// A move's last stretch, cut off at `at` by a cancel. What happens exactly at
     /// `at` belongs to what follows.
     #[must_use]
     pub const fn cut(previous: Option<SimDuration>, at: SimDuration) -> Self {
-        Self { previous, end: at, reached: false }
+        Self { previous, end: at, ending: Ending::Cut }
+    }
+
+    /// A natural end. The end itself belongs to what follows, but every remaining
+    /// hit volume finishes its arc through its last authored tick.
+    #[must_use]
+    pub const fn complete(previous: Option<SimDuration>, duration: SimDuration) -> Self {
+        Self { previous, end: duration, ending: Ending::Complete }
     }
 
     /// The reading before this stretch, or `None` if it starts the move.
@@ -200,7 +212,11 @@ impl Stretch {
     pub const fn contains(self, instant: SimDuration) -> bool {
         let instant = instant.as_subticks();
         self.first() <= instant
-            && if self.reached { instant <= self.end.as_subticks() } else { instant < self.end.as_subticks() }
+            && if matches!(self.ending, Ending::Reading) {
+                instant <= self.end.as_subticks()
+            } else {
+                instant < self.end.as_subticks()
+            }
     }
 }
 
@@ -245,10 +261,13 @@ impl Span {
     /// steps that read ticks `a` to `b − 1`, and at any speed no window goes uncounted.
     #[must_use]
     pub const fn live(self, stretch: Stretch) -> bool {
+        if self.from >= self.to {
+            return false;
+        }
         let (start, end) = (self.start().as_subticks(), self.end().as_subticks());
         let first = stretch.first();
         let last = stretch.end.as_subticks();
-        if stretch.reached {
+        if matches!(stretch.ending, Ending::Reading) {
             start <= last && (last < end || first <= start)
         } else {
             first <= start && start < last
@@ -263,14 +282,17 @@ impl Span {
     /// inside its last tick, the volume stays live and holds still.
     #[must_use]
     pub fn sweep(self, stretch: Stretch) -> Option<(SimDuration, SimDuration)> {
+        if self.from >= self.to {
+            return None;
+        }
         let (start, end, arc_end) =
             (self.start().as_subticks(), self.end().as_subticks(), self.last_tick().as_subticks());
         let first = stretch.first();
         let last = stretch.end.as_subticks();
-        let live = if stretch.reached {
-            start <= last && (last < end || first <= arc_end)
-        } else {
-            first <= start && start < last
+        let live = match stretch.ending {
+            Ending::Reading => start <= last && (last < end || first <= arc_end),
+            Ending::Cut => first <= start && start < last,
+            Ending::Complete => first <= arc_end && start < last,
         };
         if !live {
             return None;
@@ -1288,6 +1310,14 @@ impl MoveSet {
     }
 
     fn check_fighter(&self, fighter: &FighterDef) -> Result<(), MoveSetError> {
+        if let Some(energy) = fighter.energy {
+            if !(1..=MAX_ENERGY).contains(&energy.max) {
+                return damaged("a fighter with an invalid energy capacity");
+            }
+            if energy.landed > energy.max || energy.taken > energy.max {
+                return damaged("a hit awards more energy than a fighter can hold");
+            }
+        }
         if fighter.health == 0 {
             return damaged("a fighter with no health");
         }
@@ -1406,6 +1436,11 @@ impl MoveSet {
 
     fn check_move(&self, mv: &Move) -> Result<(), MoveSetError> {
         let label = mv.label();
+        let capacity =
+            self.fighter.as_ref().and_then(|fighter| fighter.energy).map_or(0, |energy| energy.max);
+        if mv.cost > capacity {
+            return damaged(format!("move `{label}` costs more energy than its fighter can hold"));
+        }
         if !is_named(mv.name(), label) {
             return damaged(format!("a move isn't what its label `{label}` says"));
         }
@@ -1627,8 +1662,10 @@ fn check_brain_attack(name: &str, attack: &BrainAttack) -> Result<(), MoveSetErr
         return damaged(format!("a brain's attack `{name}` has a weight of {}", attack.weight));
     }
     let Reach { near, best, far } = attack.reach;
-    if !(near.is_finite() && far.is_finite() && near <= best && best <= far && near < far) {
-        return damaged(format!("a brain's attack `{name}` has a reach {near}, {best}, {far} out of order"));
+    if !attack.reach.is_usable() {
+        return damaged(format!(
+            "a brain's attack `{name}` has a reach {near}, {best}, {far} out of order or unreachable"
+        ));
     }
     let Against { free, swinging, opening, reacting, untouchable } = attack.against;
     if ![free, swinging, opening, reacting, untouchable].iter().all(|at| at.is_finite() && *at >= 0.0) {
@@ -1766,6 +1803,25 @@ mod tests {
         assert!(cut(Some(5000), 6001).contains(instant));
     }
 
+    #[test]
+    fn completion_finishes_only_the_unread_arc_and_leaves_the_next_instant_free() {
+        let complete = |before| Stretch::complete(Some(sub(before)), sub(10000));
+        assert_eq!(WINDOW.sweep(complete(8000)), Some((sub(8000), sub(9000))));
+        assert_eq!(WINDOW.sweep(complete(9000)), None);
+        assert_eq!(WINDOW.sweep(cut(Some(8000), 10000)), None);
+        assert!(!complete(8000).contains(sub(10000)));
+        assert!(!WINDOW.live(complete(8000)));
+        let one = Span { from: 9, to: 10 };
+        assert_eq!(one.sweep(complete(8000)), Some((sub(9000), sub(9000))));
+        assert_eq!(one.sweep(complete(9000)), None);
+        for span in [Span { from: 0, to: 0 }, Span { from: 5, to: 5 }, Span { from: 5, to: 4 }] {
+            for step in [read(None, 5000), cut(None, 6000), complete(0)] {
+                assert!(!span.live(step));
+                assert_eq!(span.sweep(step), None);
+            }
+        }
+    }
+
     /// However the readings fall, a window's sweeps join up into its arc, from its first tick to its
     /// last, and at 1× it's the steps you'd expect.
     #[test]
@@ -1867,6 +1923,27 @@ mod tests {
 
     fn volume(set: &mut MoveSet) -> &mut DodgeVolume {
         perfect(set).volume.as_mut().expect("in the test content")
+    }
+
+    #[test]
+    fn cooked_energy_gains_and_costs_fit_the_fighters_capacity() {
+        let meter = EnergyDef { max: 10, landed: 10, taken: 10 };
+        for (energy, cost, valid) in [
+            (None, 0, true),
+            (None, 1, false),
+            (Some(meter), 10, true),
+            (Some(meter), 11, false),
+            (Some(EnergyDef { max: 0, landed: 0, taken: 0 }), 0, false),
+            (Some(EnergyDef { max: MAX_ENERGY + 1, ..meter }), 0, false),
+            (Some(EnergyDef { landed: 11, ..meter }), 0, false),
+            (Some(EnergyDef { taken: 11, ..meter }), 0, false),
+        ] {
+            let mut set = whole();
+            fighter(&mut set).energy = energy;
+            light(&mut set).cost = cost;
+            let bytes = set.to_cooked().unwrap();
+            assert_eq!(MoveSet::from_cooked(&bytes).is_ok(), valid, "{energy:?} at {cost}");
+        }
     }
 
     /// A bytecheck can't say a number means nothing: well-formed bytes holding what no document can make

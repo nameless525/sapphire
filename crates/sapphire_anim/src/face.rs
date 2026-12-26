@@ -223,8 +223,11 @@ pub struct FaceLayer {
     blend: f32,
     /// The layer's own clock, in seconds.
     now: f64,
-    /// The order it shows: `None` once handed back.
+    /// Last request key, including one for an unknown name.
     order: Option<u64>,
+    controlled: bool,
+    /// How much of the blend's starting weight comes from rest, not an order.
+    rest_from: f32,
     mouth: Mouth,
     /// The weight each expression's face curve gives it now, by [`ExpressionPreset`] then custom: `None` for no
     /// curve (M6 A23).
@@ -316,7 +319,7 @@ impl FaceLayer {
         }
         let mut resting = [0.0; SHOWN];
         if let Some((preset, weight)) = rest {
-            resting[preset as usize] = weight.clamp(0.0, 1.0);
+            resting[preset as usize] = if weight.is_finite() { weight.clamp(0.0, 1.0) } else { 0.0 };
         }
         Some(Self {
             presets,
@@ -330,6 +333,8 @@ impl FaceLayer {
             blend: 0.0,
             now: 0.0,
             order: None,
+            controlled: false,
+            rest_from: 1.0,
             mouth: Mouth::CLOSED,
             curves: [None; SHOWN],
             clip: Vec::with_capacity(morph_targets),
@@ -360,13 +365,14 @@ impl FaceLayer {
         let mut to = [0.0; SHOWN];
         to[index] = if order.weight > 0.0 { order.weight.min(1.0) } else { 0.0 };
         let since = if order.since > 0.0 { f64::from(order.since) } else { 0.0 };
-        self.blend_to(to, order.blend, since);
+        self.blend_to(to, order.blend, since, true);
     }
 
     /// Goes back to the resting expression over `blend` seconds, if anything was asked of it.
     pub fn hand_back(&mut self, blend: f32) {
-        if self.order.take().is_some() {
-            self.blend_to(self.rest, blend, 0.0);
+        self.order = None;
+        if self.controlled {
+            self.blend_to(self.rest, blend, 0.0, false);
         }
     }
 
@@ -449,7 +455,7 @@ impl FaceLayer {
     /// lane.
     #[must_use]
     pub fn is_idle(&self) -> bool {
-        self.order.is_none()
+        !self.controlled
             && self.settled()
             && self.mouth.speaking() == 0.0
             && self.curves.iter().all(Option::is_none)
@@ -570,11 +576,30 @@ impl FaceLayer {
             }
             weights[usize::from(target)] = weight;
         }
-        for (&weight, bound) in shown.iter().zip(&self.presets) {
-            if weight > 0.0 {
-                for &(target, share) in &bound.targets {
-                    weights[usize::from(target)] += weight * share;
+        for (index, (&weight, bound)) in shown.iter().zip(&self.presets).enumerate() {
+            if weight <= 0.0 {
+                continue;
+            }
+            // A clip already replaced the pose, including the underlying rest. Keep
+            // explicit orders (even for the same preset), curves and speech over it.
+            let mut baseline = 0.0;
+            if !self.clip.is_empty() && self.rest[index] > 0.0 && self.curves[index].is_none() {
+                baseline = self.rest[index] * self.rest_share();
+                if bound.binary {
+                    let full = self.blended()[index];
+                    baseline = f32::from(full >= 0.5 && full - baseline < 0.5);
                 }
+                if let Some(family) = family_at(index) {
+                    baseline *= kept_by[family];
+                    if family == MOUTH {
+                        baseline *= silent;
+                    }
+                }
+            }
+            for &(target, share) in &bound.targets {
+                let replaces_rest = baseline > 0.0 && self.clip.iter().any(|&(key, _)| key == target);
+                let contribution = if replaces_rest { (weight - baseline).max(0.0) } else { weight };
+                weights[usize::from(target)] += contribution * share;
             }
         }
         for &target in &self.targets {
@@ -678,8 +703,15 @@ impl FaceLayer {
         (overridden, curves_mouth)
     }
 
-    fn blend_to(&mut self, to: [f32; SHOWN], blend: f32, since: f64) {
+    fn rest_share(&self) -> f32 {
+        let to = if self.controlled { 0.0 } else { 1.0 };
+        self.rest_from + (to - self.rest_from) * self.share()
+    }
+
+    fn blend_to(&mut self, to: [f32; SHOWN], blend: f32, since: f64, controlled: bool) {
         self.from = self.blended();
+        self.rest_from = self.rest_share();
+        self.controlled = controlled;
         self.to = to;
         self.blend = if blend > 0.0 && blend.is_finite() { blend } else { 0.0 };
         self.started = self.now - since;
@@ -1140,6 +1172,45 @@ mod tests {
 
     fn read(bytes: &[u8]) -> &ArchivedClip {
         sapphire_assets::clip::Clip::read(bytes).expect("it reads")
+    }
+
+    #[test]
+    fn a_clip_replaces_only_the_resting_share_even_during_handoffs() {
+        let mut layer = layer();
+        let clip = face_clip(TARGETS as u32, &[(FUN, [0.0, 0.4])]);
+        let smile = |layer: &FaceLayer| applied(layer)[usize::from(FUN)];
+        layer.set_clip(Some((read(&clip), 0.0))).unwrap();
+        assert_eq!(smile(&layer), 0.0);
+        layer.set_clip(Some((read(&clip), 0.5))).unwrap();
+        assert!((smile(&layer) - 0.4).abs() < 0.001);
+        layer.show(order(1, "relaxed", 0.4, 1.0));
+        layer.advance(0.5);
+        assert!((smile(&layer) - 0.6).abs() < 0.001);
+        layer.hand_back(1.0);
+        layer.advance(0.5);
+        assert!((smile(&layer) - 0.5).abs() < 0.001);
+        layer.advance(0.5);
+        assert!((smile(&layer) - 0.4).abs() < 0.001);
+        curves(&mut layer, &[("relaxed", 0.3)]);
+        assert!((smile(&layer) - 0.7).abs() < 0.001);
+        assert_eq!(applied(&layer)[8], posed()[8]);
+    }
+
+    #[test]
+    fn unknown_orders_stay_idle_and_nonfinite_rest_is_neutral() {
+        let bytes = rig();
+        let mut layer =
+            FaceLayer::new(CharacterRig::read(&bytes).unwrap(), TARGETS, Some((REST.0, f32::NAN))).unwrap();
+        layer.show(order(1, "missing", 1.0, 1.0));
+        layer.show(order(1, "angry", 1.0, 1.0));
+        assert!(layer.is_idle());
+        layer.show(order(2, "angry", 1.0, 1.0));
+        layer.advance(0.5);
+        assert!(!layer.is_idle());
+        assert!(layer.weights().iter().all(|weight| weight.is_finite()));
+        layer.hand_back(0.5);
+        layer.advance(0.5);
+        assert_eq!(layer.weights(), [0.0; PRESETS]);
     }
 
     /// M6 A23: a face clip's morphs show in place of the pose's, held at its end; on a blink target it takes the

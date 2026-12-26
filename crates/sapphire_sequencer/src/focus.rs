@@ -42,13 +42,14 @@ impl FocusAim {
     }
 
     /// How far the plane is along the view from `eye` looking along `forward`, with `head_of` finding a role's
-    /// head: `None` for a role it can't find.
+    /// head: `None` for a missing target or a plane at or behind the eye.
     pub fn distance(&self, eye: Vec3, forward: Vec3, head_of: &impl Fn(Name) -> Option<Vec3>) -> Option<f32> {
         match *self {
             Self::Distance(distance) => Some(distance),
             Self::Point(point) => Some((point - eye).dot(forward)),
             Self::Role(role) => head_of(role).map(|head| (head - eye).dot(forward)),
         }
+        .filter(|depth| depth.is_finite() && *depth > 0.0)
     }
 }
 
@@ -128,7 +129,7 @@ impl FocusFollow {
             return Focus::NONE;
         };
         let forward = shot.rotation * Vec3::Z;
-        let distance = |aim: FocusAim| aim.distance(shot.eye, forward, &head_of).filter(|d| d.is_finite());
+        let distance = |aim: FocusAim| aim.distance(shot.eye, forward, &head_of);
         let target = match (distance(keys.from), distance(keys.to)) {
             (Some(from), Some(to)) => Some(from + (to - from) * keys.share),
             (Some(one), None) | (None, Some(one)) => Some(one),
@@ -139,6 +140,8 @@ impl FocusFollow {
             return Focus::NONE;
         };
         let distance = match self.distance {
+            // A pull between two fixed planes already follows the authored ease.
+            _ if matches!((keys.from, keys.to), (FocusAim::Distance(_), FocusAim::Distance(_))) => target,
             Some(held) if !shot.cut && dt.is_finite() && dt > 0.0 => {
                 let kept = 0.5_f32.powf(dt / FOCUS_FOLLOW_HALF_LIFE);
                 target + (held - target) * kept
@@ -179,6 +182,8 @@ mod tests {
         assert_eq!((first.sharp, first.near, first.far, first.blur), (0.5, 1.0, 6.0, 0.01));
         let lost = follow.follow(Some(&shot(Some(aim), false)), 1.0, 1.0 / 60.0, |_| None);
         assert_eq!(lost.distance, 4.0, "a lost role holds where it was");
+        let behind = follow.follow(Some(&shot(Some(aim), false)), 1.0, 1.0 / 60.0, head(-2.0));
+        assert_eq!(behind, lost);
         let found = follow.follow(Some(&shot(Some(aim), false)), 1.0, 1.0 / 60.0, head(8.0));
         assert!(found.distance > 4.0 && found.distance < 5.0, "a jump eases: {}", found.distance);
         let mut last = found.distance;
@@ -188,6 +193,19 @@ mod tests {
         assert!((last - 8.0).abs() < 1e-3, "and gets there: {last}");
         let cut = follow.follow(Some(&shot(Some(aim), true)), 1.0, 1.0 / 60.0, head(2.0));
         assert_eq!(cut.distance, 2.0, "a cut lands at once");
+    }
+
+    #[test]
+    fn a_fixed_pull_reaches_its_keys_on_time_at_both_rates() {
+        for rate in [32, 64] {
+            let mut follow = FocusFollow::default();
+            for frame in 0..=rate {
+                let share = frame as f32 / rate as f32;
+                let aim = on(FocusAim::Distance(2.0), FocusAim::Distance(8.0), share);
+                let focus = follow.follow(Some(&shot(Some(aim), false)), 1.0, 1.0 / rate as f32, |_| None);
+                assert_eq!(focus.distance, 2.0 + 6.0 * share);
+            }
+        }
     }
 
     #[test]

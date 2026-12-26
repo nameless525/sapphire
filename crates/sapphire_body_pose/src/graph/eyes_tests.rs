@@ -97,7 +97,7 @@ impl Character {
         let range = sapphire_assets::rig::LookAtRange { input_max_degrees: 30.0, output_scale: 1.0 };
         rig.look_at = rig.look_at.map(|look| sapphire_assets::rig::LookAt {
             kind: LookAtKind::Expression,
-            horizontal_inner: range,
+            horizontal_inner: sapphire_assets::rig::LookAtRange { output_scale: 0.5, ..range },
             horizontal_outer: range,
             vertical_down: range,
             vertical_up: range,
@@ -261,6 +261,8 @@ fn the_eyes_turn_through_the_rigs_look_at() {
             assert!((weights[LOOK_LEFT] - 20.0 / 30.0).abs() < 1e-6, "{weights:?}");
             assert!((weights[LOOK_DOWN] - 10.0 / 30.0).abs() < 1e-6, "{weights:?}");
             assert_eq!([weights[LOOK_RIGHT], weights[LOOK_UP]], [0.0, 0.0]);
+            eyes.apply([-gaze[0], 0.0], 1.0, &mut player.pose, PoseMath::Legacy);
+            assert!((player.pose.weights()[LOOK_RIGHT] - 20.0 / 30.0).abs() < 1e-6);
         }
     }
 }
@@ -389,6 +391,20 @@ fn the_eyes_turn_over_a_published_pose() {
         pose.locals()[left].rotation
     });
     assert_ne!(turned[0], turned[1], "a gaze each");
+
+    let active = player.published_eyes(wide);
+    player.set_eyes_share(0.5);
+    assert_ne!(player.published_eyes(wide), active);
+    player.set_eyes_share(0.0);
+    assert_eq!(player.published_eyes(wide), None);
+    assert_eq!(player.published_eyes(other), None);
+    player.pose_mut().locals_mut().copy_from_slice(&rest);
+    player.finish();
+    let body = player.pose().clone();
+    assert!(!player.turn_published_eyes(wide));
+    assert_eq!(player.pose(), &body);
+    player.set_eyes_share(1.0);
+    assert_eq!(player.published_eyes(wide), active);
 
     let character = Character::new(LookAtKind::Expression);
     let graph = character.bind(&program(&text(&eyes_of(0.0), ""), Target::COOKED));

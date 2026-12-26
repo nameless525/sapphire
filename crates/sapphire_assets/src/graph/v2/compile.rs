@@ -99,7 +99,7 @@ impl Issues {
     }
 
     fn speeds(&mut self, path: String, [low, high]: [f32; 2]) {
-        if !(low.is_finite() && high.is_finite() && low >= 0.0 && high > low) {
+        if !super::valid_speeds([low, high]) {
             self.push(path, format!("({low}, {high}) isn't an increasing range of speeds"));
         }
     }
@@ -511,6 +511,9 @@ fn compile_machine_states<'a>(
         let (op, cost) = match &state.plays {
             Motion::Clip { clip, looping, sync } => {
                 let clip = names.clip(issues, path.clone(), clip);
+                if !looping && sync.is_some() {
+                    issues.push(format!("{path}.sync"), "a sync group requires a looping clip");
+                }
                 let sync = names.sync(issues, format!("{path}.sync"), sync.as_ref());
                 (PoseOp::Clip { clip, looping: *looping, sync, into }, 1)
             }
@@ -624,7 +627,7 @@ fn blend_2d(
     }
     issues.limit(&samples, blend.samples.len(), MAX_BLEND_SAMPLES);
     let [low, high] = blend.rate;
-    if !(low.is_finite() && high.is_finite() && 0.0 < low && low <= high) {
+    if !super::valid_rate(blend.rate) {
         issues.push(format!("{path}.rate"), format!("({low}, {high}) isn't a range, least to most"));
     }
     let start = program.samples.len() as u16;

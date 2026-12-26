@@ -101,7 +101,7 @@ fn full_apply_keeps_relief_across_frozen_lod_and_releases_at_fractional_time() {
         history: false,
         distal: None,
     };
-    let strands = [Strand {
+    let mut strands = [Strand {
         joints: vec![1, 2, 3, 4],
         tip: None,
         samples: Vec::new(),
@@ -115,32 +115,81 @@ fn full_apply_keeps_relief_across_frozen_lod_and_releases_at_fractional_time() {
     let close = [Vec3::new(-0.07, -0.50, 0.013), Vec3::new(0.07, -0.50, 0.013), Vec3::new(0.0, -0.30, 0.013)];
     let far = close.map(|p| p - Vec3::Z);
     let mut pose = test_pose();
-    residual.apply(&mut pose, Affine3A::IDENTITY, &strands, &close, &close, None);
+    residual.apply(
+        &mut pose,
+        Affine3A::IDENTITY,
+        &strands,
+        &close,
+        &close,
+        Step { elapsed: None, draw_dt: 0.0 },
+    );
     assert_eq!(pose.locals()[1].rotation, Quat::IDENTITY);
-    residual.apply(&mut pose, Affine3A::IDENTITY, &strands, &close, &close, Some(1.0));
+    residual.apply(
+        &mut pose,
+        Affine3A::IDENTITY,
+        &strands,
+        &close,
+        &close,
+        Step { elapsed: Some(1.0), draw_dt: 1.0 },
+    );
     let drawn = residual.locks[0].angles;
     assert!(drawn.iter().any(|p| p.length() > 0.001));
     assert_eq!(pose.model()[1].translation, Affine3A::IDENTITY.translation);
 
     pose = test_pose();
     residual.sleep();
-    residual.apply(&mut pose, Affine3A::IDENTITY, &strands, &far, &close, Some(0.0));
+    residual.apply(
+        &mut pose,
+        Affine3A::IDENTITY,
+        &strands,
+        &far,
+        &close,
+        Step { elapsed: Some(0.0), draw_dt: 0.0 },
+    );
     for (joint, angle) in (1..=4).zip(drawn) {
         let target = Quat::from_scaled_axis(angle);
         assert!(pose.locals()[joint].rotation.dot(target).abs() > 0.999999);
     }
     pose = test_pose();
     residual.sleep();
-    residual.apply(&mut pose, Affine3A::IDENTITY, &strands, &far, &far, Some(0.25));
+    residual.apply(
+        &mut pose,
+        Affine3A::IDENTITY,
+        &strands,
+        &far,
+        &far,
+        Step { elapsed: Some(0.25), draw_dt: 0.25 },
+    );
     let released = residual.locks[0].angles;
     assert!(released.iter().zip(drawn).all(|(a, b)| a.length() <= b.length() + 1.0e-7));
     assert!(released.iter().zip(drawn).any(|(a, b)| a.length() < b.length() - 1.0e-6));
 
     pose = test_pose();
     residual.reset();
-    residual.apply(&mut pose, Affine3A::IDENTITY, &strands, &far, &far, None);
+    residual.apply(&mut pose, Affine3A::IDENTITY, &strands, &far, &far, Step { elapsed: None, draw_dt: 0.0 });
     assert_eq!(pose.locals()[1].rotation, Quat::IDENTITY);
     assert_eq!(residual.locks[0].angles, [Vec3::ZERO; LINKS]);
+
+    // A held 3.5 degree supplement composes with a fresh 27.966 degree
+    // primary. Then the primary jumps away from the last combined draw.
+    let turn = |degrees: f32| Quat::from_rotation_z(degrees.to_radians());
+    residual.locks[0].angles[0] = Vec3::Z * 3.5_f32.to_radians();
+    residual.locks[0].total_root = Some(turn(27.972));
+    for (goal, dt) in [(27.966, 1.0), (7.944, 2.0), (26.0, 0.125), (26.0, 0.0)] {
+        let previous = residual.locks[0].total_root.unwrap();
+        let mut primary = turn(goal);
+        residual.bound_primary(0, &mut primary, dt);
+        strands[0].relief.rotation = primary;
+        let mut pose = test_pose();
+        residual.hold(&mut pose, Affine3A::IDENTITY, &strands, dt);
+        let combined = pose.locals()[1].rotation * primary;
+        assert!(degrees_between(previous, combined) <= dt * 4.5 + 0.001);
+        assert!(degrees_between(Quat::IDENTITY, combined) <= 28.001);
+        assert!(degrees_between(primary, combined) <= 4.001);
+        let old = residual.locks[0].clone();
+        residual.hold(&mut test_pose(), Affine3A::IDENTITY, &strands, 0.0);
+        assert_eq!(old, residual.locks[0]);
+    }
 }
 
 #[test]
@@ -165,7 +214,7 @@ fn combined_projection_preserves_global_extent_and_root_supplement_after_rate_li
                     let mut angles = [Vec3::ZERO; LINKS];
                     angles[0] = candidate_axis * 4.0_f32.to_radians();
                     let desired = angles.map(|a| -a);
-                    let result = project(desired, angles, previous, parent, current_p8, dt);
+                    let result = project(desired, angles, previous, parent, current_p8, dt, dt);
                     let actual = total_root(parent, result, current_p8);
                     assert!(degrees_between(previous, actual) <= dt * 4.5 + 0.001);
                     assert!(degrees_between(Quat::IDENTITY, actual) <= 28.001);

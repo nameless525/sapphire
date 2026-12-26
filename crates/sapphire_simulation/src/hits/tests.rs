@@ -274,7 +274,8 @@ fn a_teleport_doesnt_open_one_to_a_swing_that_has_landed() {
 }
 
 /// A touch just short of a re-arm belongs to the volley it came in, however near it rounds, so the target is
-/// there to be hit again as the group re-arms.
+/// there to be hit again as the group re-arms. A replay file from before exact timing keeps its old answer, the
+/// one hit in the volley after.
 #[test]
 fn a_touch_just_before_a_rearm_comes_before_it() {
     let mut world = PhysicsWorld::new(Vec::new(), 4).unwrap();
@@ -287,13 +288,12 @@ fn a_touch_just_before_a_rearm_comes_before_it() {
     let samples = [0.0, 4.0, 4.0].map(|x| PathSample { translation: [x, 1.0, 0.0], ..PathSample::IDENTITY });
     let path = BakedPath::new(Name::new("blade"), samples.to_vec());
     let root = ActorTransform::default();
-    let mut hits = HitQuery::new();
-    let mut volleys = Vec::new();
-    for tick in 1..=2 {
-        let (from, to) = (SimDuration::from_ticks(tick - 1), SimDuration::from_ticks(tick));
-        hits.sweep(
-            &world,
-            &VolumeSweep {
+    for (legacy, expected) in [(false, vec![(0, 999), (1, 1000)]), (true, vec![(1, 1000)])] {
+        let mut hits = HitQuery::new();
+        let mut volleys = Vec::new();
+        for tick in 1..=2 {
+            let (from, to) = (SimDuration::from_ticks(tick - 1), SimDuration::from_ticks(tick));
+            let volume = VolumeSweep {
                 attacker: actor(1),
                 faction: Faction::NONE,
                 instance: 1,
@@ -312,10 +312,11 @@ fn a_touch_just_before_a_rearm_comes_before_it() {
                 },
                 from,
                 to,
-            },
-        );
-        hits.finish_step();
-        volleys.extend(hits.events().iter().map(|event| (event.volley, event.at.as_subticks())));
+            };
+            hits.sweep_excluding(&world, &volume, None, legacy);
+            hits.finish_step();
+            volleys.extend(hits.events().iter().map(|event| (event.volley, event.at.as_subticks())));
+        }
+        assert_eq!(volleys, expected, "legacy: {legacy}");
     }
-    assert_eq!(volleys, [(0, 999), (1, 1000)]);
 }

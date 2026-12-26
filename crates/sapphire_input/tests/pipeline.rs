@@ -2210,6 +2210,28 @@ fn a_captured_trigger_that_rests_above_zero_presses_on_its_next_pull() {
     }
 }
 
+/// The pad that captured may rest above zero for good, once let go. Another pad's pull is a press all the same, but
+/// not while the captured pull is still held.
+#[test]
+fn a_captured_pull_let_go_on_one_pad_leaves_the_others_theirs() {
+    let bindings = r#"(name: "main", bindings: [(action: "fire", source: PadAxis(RightTrigger), trigger: DownFromPress)])"#;
+    let mut rig = Rig::new(map(r#"(name: "fire", kind: Button)"#, bindings), &["main"]);
+    let axis = |pad, value| RawInput::PadAxis { pad, axis: PadAxis::RightTrigger, value };
+    for pad in [0, 1] {
+        rig.push(1, RawInput::GamepadAdded { pad, kind: GamepadType::XboxOne });
+    }
+    rig.input.capture_next(CaptureFrom::Gamepad);
+    rig.push(2, axis(0, 0.9));
+    assert_eq!(rig.update(3), []);
+    assert_eq!(rig.input.take_captured(), Some(Source::PadAxis(PadAxis::RightTrigger)));
+    for (at, pad, value) in [(10, 1, 0.9), (20, 1, 0.0), (30, 0, 0.02)] {
+        rig.push(at, axis(pad, value));
+        assert_eq!(rig.update(at + 5), [], "pad {pad} at {value}, with the captured pull not yet let go");
+    }
+    rig.push(40, axis(1, 0.9));
+    assert!(rig.update(45).contains(&ev("fire", Triggered, 40)), "the other pad's pull");
+}
+
 #[test]
 fn a_lift_moves_under_the_press_gate_before_releasing_it() {
     for moved_first in [false, true] {

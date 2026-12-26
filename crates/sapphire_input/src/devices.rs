@@ -191,6 +191,12 @@ impl Devices {
         if edge || value == 0. {
             slot.captured[axis.index()] = false;
         }
+        if edge {
+            // One let go on another pad is over as well: that pad may rest above zero, and never be pulled again.
+            for slot in &mut self.pads {
+                slot.captured[axis.index()] &= slot.capture_down[axis.index()];
+            }
+        }
         edge
     }
 

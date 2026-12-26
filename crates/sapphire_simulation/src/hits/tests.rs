@@ -243,3 +243,32 @@ fn a_full_ledger_leaves_a_dodged_swing_unspent() {
     assert_eq!(hits.stats().swings_unspent, 1);
     assert_eq!(hits.records.volley_of(actor(1), 1, (Name::new("swing"), actor(2))), Some(1));
 }
+
+/// One moved to another place in the reach of a swing that has landed on it isn't hit by it again. What
+/// a swing that's over did to it goes, as what its own swings did does.
+#[test]
+fn a_teleport_doesnt_open_one_to_a_swing_that_has_landed() {
+    let mut sim = Simulation::new(SimConfig::default());
+    let moves = Some(sim.add_move_set(crate::fixtures::slice().compile().unwrap()));
+    let attacker = sim.spawn(crate::ActorSpawn { moves, ..crate::ActorSpawn::default() }).unwrap();
+    let position = Vec3::new(0.0, 0.0, 1.2);
+    let target = sim.spawn(crate::ActorSpawn { moves, position, ..crate::ActorSpawn::default() }).unwrap();
+    sim.step(&crate::TickActions::NEUTRAL);
+    assert!(sim.force_move(attacker, Name::new("light_1")));
+    while sim.hits().events().is_empty() {
+        sim.step(&crate::TickActions::NEUTRAL);
+        assert!(sim.tick() < 60, "it never landed");
+    }
+    let events = sim.hits().stats().events;
+    let place = crate::Place { position, yaw: 0.0 };
+    sim.teleport(target, place).unwrap();
+    for _ in 0..40 {
+        sim.step(&crate::TickActions::NEUTRAL);
+    }
+    assert_eq!(sim.hits().stats().events, events);
+
+    assert!(sim.actor(attacker).unwrap().moves.current.is_none(), "the swing's over");
+    assert_eq!(sim.hits().record_count(), 1);
+    sim.teleport(target, place).unwrap();
+    assert_eq!(sim.hits().record_count(), 0, "and has nothing left to land");
+}

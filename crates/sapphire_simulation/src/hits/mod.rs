@@ -663,6 +663,26 @@ impl HitQuery {
         self.stopped.forget(|entry| entry.attacker == actor);
     }
 
+    /// Forgets what an actor's own swings have hit, as a teleport cuts them off. Allocates nothing.
+    pub(crate) fn forget_swings(&mut self, attacker: ActorId) {
+        self.cut_overhead_delivery(attacker);
+        self.records.forget(|entry| entry.attacker == attacker);
+        self.stopped.forget(|entry| entry.attacker == attacker);
+    }
+
+    /// The swings on record as having hit `target`, or been dodged by it: each attacker and instance.
+    pub(crate) fn swings_on(&self, target: ActorId) -> impl Iterator<Item = (ActorId, u32)> + '_ {
+        let on = self.records.entries.iter().filter(move |entry| entry.key.1 == target);
+        on.map(|entry| (entry.attacker, entry.instance))
+    }
+
+    /// Forgets what one swing did to `target`. Allocates nothing.
+    pub(crate) fn forget_swing_on(&mut self, target: ActorId, (attacker, instance): (ActorId, u32)) {
+        self.records.forget(|entry| {
+            entry.key.1 == target && entry.attacker == attacker && entry.instance == instance
+        });
+    }
+
     /// How many targets are on record now.
     #[must_use]
     pub fn record_count(&self) -> usize {

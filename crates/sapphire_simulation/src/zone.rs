@@ -903,6 +903,13 @@ pub(crate) enum Capsule {
     Moved,
 }
 
+/// Whether `attacker` is still in the move that's its instance `swing`.
+fn is_live(world: &World, attacker: ActorId, swing: u32) -> bool {
+    let entity = world.resource::<ActorTable>().entity(attacker);
+    let runner = entity.and_then(|entity| world.get::<MoveRunner>(entity));
+    runner.and_then(|runner| runner.running).is_some_and(|running| running.serial == swing)
+}
+
 /// Stands an actor at `position`, facing `yaw`, as if it had always been there, and counts it for
 /// presentation; false for one that isn't alive. See [`Simulation::teleport`](crate::Simulation::teleport).
 pub(crate) fn place(world: &mut World, actor: ActorId, position: Vec3, yaw: f32, capsule: Capsule) -> bool {
@@ -910,7 +917,16 @@ pub(crate) fn place(world: &mut World, actor: ActorId, position: Vec3, yaw: f32,
     // On ground a live edit raised over the cook's (M6 W14d); unchanged in any simulation none reached.
     let position = on_edited_ground(world.resource::<CharacterWorld>(), position);
     let on_field = !world.resource::<Party>().is_off_field(actor);
-    world.resource_mut::<HitQuery>().forget_actor(actor);
+    world.resource_mut::<HitQuery>().forget_swings(actor);
+    // A swing still live where it arrives can't land on it twice, so only what's over is forgotten. One at a
+    // time, since lending the hits out of the world takes from the heap.
+    loop {
+        let mut swings = world.resource::<HitQuery>().swings_on(actor);
+        let over = swings.find(|&(attacker, swing)| !is_live(world, attacker, swing));
+        drop(swings);
+        let Some(over) = over else { break };
+        world.resource_mut::<HitQuery>().forget_swing_on(actor, over);
+    }
     crate::body::cut(world, actor);
     let mut entry = world.entity_mut(entity);
     if let Some(mut controls) = entry.get_mut::<Controls>() {

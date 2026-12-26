@@ -83,6 +83,20 @@ fn a_face_unwrapped_in_another_tile_bakes_the_same_masks() {
 }
 
 #[test]
+fn an_arc_that_ends_before_it_starts_is_refused() {
+    let arc = |arc: (f32, f32)| {
+        let mut figure = small();
+        let Shape::Loft(skirt) = &mut figure.shapes[2] else { panic!("the skirt is a loft") };
+        skirt.arc = Some(arc);
+        build(&figure).map(|_| ()).map_err(|error| error.to_string())
+    };
+    // Across 0°, written on past 360°. Wrapped back to 30° it would run the other way round, inside out.
+    assert_eq!(arc((330.0, 390.0)), Ok(()));
+    let error = arc((330.0, 30.0)).unwrap_err();
+    assert!(error.contains("past its start"), "{error}");
+}
+
+#[test]
 fn a_loft_faces_outward_and_its_mirror_across_x() {
     let built = build(&small()).unwrap();
     let geometry = &built.primitives[0].geometry;

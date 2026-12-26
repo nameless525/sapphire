@@ -763,6 +763,44 @@ fn a_climb_to_the_top_tops_out_by_a_mantle() {
     assert!(view.position.z > FACE_Z + 0.3, "past the edge: {}", view.position);
 }
 
+/// A wall 3 m high with a taller part beside it, and a slab over the low part's top that refuses the top-out: held
+/// up and sideways, or up again once beside the taller part, she climbs on up it, though her hands reached the low
+/// part's lip on the way.
+#[test]
+fn a_lip_reached_low_doesnt_hold_her_down_beside_a_taller_part() {
+    for diagonal in [false, true] {
+        let low = block(1, Vec3::new(-3.0, 0.0, FACE_Z), Vec3::new(0.0, 3.0, FACE_Z + 2.0), climbable());
+        let tall = block(2, Vec3::new(0.0, 0.0, FACE_Z), Vec3::new(3.0, 6.0, FACE_Z + 2.0), climbable());
+        let slab =
+            block(3, Vec3::new(-3.0, 3.5, FACE_Z), Vec3::new(0.0, 4.0, FACE_Z + 2.0), Group::World.mask());
+        let (mut sim, actor) = heroine(vec![floor(), low, tall, slab], -1.5);
+        grab(&mut sim, actor);
+        for _ in 0..150 {
+            step(&mut sim, actor, Buttons::NONE, TOWARD);
+        }
+        let held = feet(&sim, actor);
+        let hold = sim.actor(actor).unwrap().controller.state.climb.expect("climbing");
+        assert_eq!(hold.lip, Lip::Refused, "no room on the low part");
+        // Along the low part's top at the climbing speed, each tick asking once more whether the face goes on up.
+        for _ in 0..30 {
+            assert_eq!(step(&mut sim, actor, Buttons::NONE, EAST), 4, "a sweep, the hold, ahead and above");
+        }
+        let along = feet(&sim, actor);
+        assert!((along.x - held.x - 0.5 * CLIMB_SPEED).abs() < 0.01, "{held} to {along}");
+        assert!((along.y - held.y).abs() < 1e-4, "level: {held} to {along}");
+        for _ in 0..60 {
+            step(&mut sim, actor, Buttons::NONE, if diagonal { Stick::new(127, 127) } else { EAST });
+        }
+        assert!(feet(&sim, actor).x > 0.0, "beside the taller part: {}", feet(&sim, actor));
+        let from = feet(&sim, actor).y;
+        for _ in 0..60 {
+            step(&mut sim, actor, Buttons::NONE, TOWARD);
+        }
+        let rose = feet(&sim, actor).y - from;
+        assert!((rose - CLIMB_SPEED).abs() < 0.03, "diagonal {diagonal}: rose {rose}");
+    }
+}
+
 #[test]
 fn the_mantle_range_must_cover_the_last_climbing_hold() {
     let text = include_str!("../../../content/combat/player/player.moves.ron");

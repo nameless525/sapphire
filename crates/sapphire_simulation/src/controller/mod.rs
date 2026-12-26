@@ -422,7 +422,7 @@ pub enum Lip {
     /// asks for a top-out.
     Reached,
     /// At the top, and the top-out was refused there (no room, or no top a mantle takes): it hangs until it
-    /// climbs down from the lip.
+    /// climbs down from the lip or along it.
     Refused,
 }
 

@@ -35,7 +35,9 @@
 //! 6. **Otherwise it stays where it was:** past the tagged face's end, or, when the upward part alone found no
 //!    face, at its top: the hands have reached the lip ([`Lip::Reached`]), and from there the stick takes it no
 //!    higher. A top-out is a move, which [`crate::traversal`] starts from there; a refused one
-//!    ([`Lip::Refused`]) is tried again once the climber has moved along the top.
+//!    ([`Lip::Refused`]) is tried again once the climber has moved along the top. Each tick along the top
+//!    casts one more ray, two ticks' climb over the hands: where the face goes on up there, the hands are below
+//!    its top again.
 //!
 //! # A corner takes ticks (M6 A16c)
 //!
@@ -68,16 +70,16 @@
 //!
 //! A tick hanging still casts the hold's ray, 1 (and a sweep to the gap on a grab's first tick); a tick moving
 //! up or down a flat face 2, the sweep and the hold, and 3 when it settles back to the gap; a tick moving along
-//! it 1 more, the ray ahead for an inside corner. The tick finding an inside corner ahead casts 4, the sweep, the
-//! hold, the ray ahead and the hold where the turn ends; one already in it (a sweep met it) 2, the sweep and the
-//! corner's ray; the tick finding an outside corner 6, the sweep, the hold that misses, the corner's ray, the hold
-//! where the turn ends and the two sweeps round that find room there. Each tick of a turn casts 1, its sweep, and
-//! its last 2 or 3, the sweep, the hold and a settle. A diagonal past a side end casts up to 3 more for its upward
-//! part. A tick that tries all of them, a corner ray that misses, an outside corner whose room is taken and the
-//! upward part, is at most 10. On a square corner the heroine casts 6 + 24 = 30 over an outside one's 23 ticks
-//! and the tick before, and 4 + 16 = 20 over an inside one's 15. Only static scenery in [`Group::Climbable`] is
-//! held: a face in [`Group::World`] alone is never climbed, and the move's sweep meets whatever the capsule
-//! meets.
+//! it 1 more, the ray ahead for an inside corner, and along its top another, the ray above. The tick finding an
+//! inside corner ahead casts 4, the sweep, the hold, the ray ahead and the hold where the turn ends; one already in
+//! it (a sweep met it) 2, the sweep and the corner's ray; the tick finding an outside corner 6, the sweep, the hold
+//! that misses, the corner's ray, the hold where the turn ends and the two sweeps round that find room there. Each
+//! tick of a turn casts 1, its sweep, and its last 2 or 3, the sweep, the hold and a settle. A diagonal past a side
+//! end casts up to 3 more for its upward part. A tick that tries all of them, a corner ray that misses, an outside
+//! corner whose room is taken and the upward part, is at most 10. On a square corner the heroine casts 6 + 24 = 30
+//! over an outside one's 23 ticks and the tick before, and 4 + 16 = 20 over an inside one's 15. Only static scenery
+//! in [`Group::Climbable`] is held: a face in [`Group::World`] alone is never climbed, and the move's sweep meets
+//! whatever the capsule meets.
 //!
 //! # Letting go
 //!
@@ -689,9 +691,12 @@ fn on_face(
     };
     if motion.y < 0.0 {
         hold.lip = Lip::Below;
-    } else if sideways.is_some() && hold.lip == Lip::Refused {
-        // Along the top to somewhere else on it, where a top-out may find room.
-        hold.lip = Lip::Reached;
+    } else if sideways.is_some() && hold.lip != Lip::Below {
+        // Along the top to somewhere else on it, where a top-out may find room, or where the face goes on up
+        // past what a top-out reaches. After a corner, the turn's end asks.
+        let above = center + up * climb.profile.authored().climb_rise_limit();
+        let goes_on = !cornered && !climb.legacy && climb.hold(above, hold.normal).is_some();
+        hold.lip = if goes_on { Lip::Below } else { Lip::Reached };
     }
     if cornered {
         // The stick keeps the meaning it had on the face it left until it's released or swings.

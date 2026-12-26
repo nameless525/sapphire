@@ -199,8 +199,24 @@ fn a_disk_recook_reaches_the_same_mixer_as_a_push() {
     };
     app.until(&mut client, "the original swing", |report| heard(report, before));
     let next = root.join("audio.partial");
-    fs::write(&next, with_swing_priority(&cooked, after, -6.0)).unwrap();
-    fs::rename(next, path).unwrap();
+    let land = |pack: &[u8]| {
+        fs::write(&next, pack).unwrap();
+        fs::rename(&next, &path).unwrap();
+    };
+    // The recook lands damaged first, the swing unreadable under the table it should have, then whole.
+    let recooked = with_swing_priority(&cooked, after, -6.0);
+    let mut damaged = recooked.clone();
+    let reader = PackReader::new(&recooked).unwrap();
+    let swing = reader.toc().stored_range(reader.toc().find(SWING).unwrap());
+    damaged[swing.start as usize..swing.end as usize].fill(0);
+    land(&damaged);
+    let started = Stopwatch::start();
+    while !app.log().contains("pack changed") {
+        app.assert_running();
+        assert!(started.elapsed() < PATIENCE, "the damaged pack never landed:\n{}", app.log());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    land(&recooked);
     app.until(&mut client, "the recooked swing", |report| heard(report, after));
     client.push_pack("audio", &cooked).expect("push the original");
     app.until(&mut client, "the restored swing", |report| heard(report, before));

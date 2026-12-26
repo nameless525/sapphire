@@ -230,7 +230,8 @@ impl Reload {
 
     /// Applies what changed since the last frame; `changes` are the asset server's since then.
     /// New shader sources go to the renderer through `shaders`, which answers them once they are
-    /// swapped in. Returns whether a successful disk remount changed a pack, for the mixer's own copies.
+    /// swapped in. Returns whether a pack was remounted from the disk, for the mixer's own copies: a repaired
+    /// pack's table is the damaged one's, so what the remount counts as changed doesn't say.
     pub fn update(
         &mut self,
         changes: &[AssetChange],
@@ -245,7 +246,7 @@ impl Reload {
             return false;
         }
         profiling::scope!("hot reload");
-        let mut changed = false;
+        let mut remounted = false;
         let live = content.live_packs();
         let packs = disk_packs(packs, pack_stems, |stem| cook_not_in_use(&live, stem), &mut errors);
         let mut queue = std::collections::VecDeque::from(packs);
@@ -261,7 +262,7 @@ impl Reload {
             match content.remount(&pack) {
                 Ok(report) => {
                     queue.extend(self.moves.remounted(&pack));
-                    changed |= report.changed != 0 || report.removed != 0;
+                    remounted = true;
                     tracing::info!(target: LOG_TARGET, pack, ?report, elapsed = ?stopwatch.elapsed(), "pack changed");
                 }
                 Err(error) => {
@@ -304,7 +305,7 @@ impl Reload {
             }
         }
         self.complete_round(changes, errors);
-        changed
+        remounted
     }
 
     /// Asset completions and disk changes belong to the same diagnostic round. An unrelated

@@ -225,11 +225,10 @@ impl App for GameApp {
                     self.take_back_start();
                     return AppControl::Exit;
                 }
-                WindowEvent::PixelSizeChanged { width, height } => self.resize(width, height),
                 // SDL reports no 0×0 size on minimize; park the surface so nothing is acquired.
                 WindowEvent::Minimized => self.resize(0, 0),
-                WindowEvent::Restored => {
-                    let size = self.window.pixel_size();
+                WindowEvent::PixelSizeChanged { .. } | WindowEvent::Restored => {
+                    let size = self.window.surface_size();
                     self.resize(size.width, size.height);
                 }
                 // Whoever's holding the pad isn't watching any more, and a desktop's fight waits for them.
@@ -1011,7 +1010,7 @@ fn boot_on_device(
     };
     let device = |error| failure(error, Failure::Device);
     let game = |error| failure(error, Failure::Game);
-    let size = window.pixel_size();
+    let size = window.surface_size();
     surface
         .configure(&gpu, size.width, size.height, PresentPolicy::Fifo)
         .map_err(|error| device(error.into()))?;
@@ -1050,7 +1049,7 @@ fn window_desc(title: &str, info: &SystemInfo) -> WindowDesc {
 
 /// Makes the surface again from a freshly fetched native handle, or none, logged, for another try later.
 fn rebuild_surface(window: &Window, gpu: &GpuContext) -> Option<RenderSurface> {
-    let size = window.pixel_size();
+    let size = window.surface_size();
     let result = window.surface_handle().map_err(|error| error.to_string()).and_then(|handle| {
         let target = surface_target(&handle).map_err(|error| error.to_string())?;
         // SAFETY: this app owns the surface and drops it before SDL ends the run. The surface owns `handle`,

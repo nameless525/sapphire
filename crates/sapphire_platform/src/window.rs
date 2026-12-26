@@ -32,10 +32,11 @@ use sdl3_sys::video::{
     SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER, SDL_PROP_WINDOW_X11_DISPLAY_POINTER,
     SDL_PROP_WINDOW_X11_SCREEN_NUMBER, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, SDL_SetWindowTitle,
     SDL_WINDOW_FULLSCREEN, SDL_WINDOW_HIGH_PIXEL_DENSITY, SDL_WINDOW_INPUT_FOCUS, SDL_WINDOW_METAL,
-    SDL_WINDOW_RESIZABLE, SDL_Window,
+    SDL_WINDOW_MINIMIZED, SDL_WINDOW_RESIZABLE, SDL_Window, SDL_WindowFlags,
 };
 
 use crate::app::RunId;
+use crate::system::Os;
 use crate::{LOG_TARGET, PlatformError, sdl};
 
 /// Identifies a window in [`Event::Window`](crate::Event::Window) and input events.
@@ -250,6 +251,16 @@ impl Window {
         // SAFETY: as in `size`.
         unsafe { SDL_GetWindowSizeInPixels(raw, &mut w, &mut h) };
         to_size(w, h)
+    }
+
+    /// The size to keep the swapchain at: [`Self::pixel_size`], or 0×0 while a desktop's window is minimized. SDL
+    /// goes on giving that one a size, and tells of a change to it, as when its display's scale changes, but nobody
+    /// sees its frames. Its [`Restored`](crate::WindowEvent::Restored) comes once it's back.
+    pub fn surface_size(&self) -> Size {
+        let Some(raw) = self.raw() else { return Size::default() };
+        // SAFETY: the window is live.
+        let flags = unsafe { SDL_GetWindowFlags(raw) };
+        surface_size(self.pixel_size(), flags, Os::CURRENT)
     }
 
     /// Pixels per window coordinate (2.0 on a Retina display); 0 once the window is gone, as SDL
@@ -630,6 +641,13 @@ fn to_size(width: c_int, height: c_int) -> Size {
     Size { width: u32::try_from(width).unwrap_or(0), height: u32::try_from(height).unwrap_or(0) }
 }
 
+/// [`Window::surface_size`] of a window of `pixels` with SDL's `flags`. A phone's is marked minimized until the app is
+/// back in front, which is when its surface is made again, so its size there stands.
+fn surface_size(pixels: Size, flags: SDL_WindowFlags, os: Os) -> Size {
+    let phone = matches!(os, Os::Ios | Os::Android);
+    if !phone && (flags & SDL_WINDOW_MINIMIZED).0 != 0 { Size::default() } else { pixels }
+}
+
 /// The window-system family of the compilation target, deciding how SDL's window
 /// properties map to raw-window-handle types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -812,6 +830,19 @@ mod tests {
         assert!(matches!(headless.window_handle(WindowSystem::Unix), Err(HandleError::NotSupported)));
     }
 
+    #[test]
+    fn a_minimized_desktop_window_has_nothing_to_draw_on() {
+        let pixels = Size { width: 1600, height: 900 };
+        let shown = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+        for os in [Os::Windows, Os::Linux, Os::MacOs] {
+            assert_eq!(surface_size(pixels, shown, os), pixels, "{os:?}");
+            assert_eq!(surface_size(pixels, shown | SDL_WINDOW_MINIMIZED, os), Size::default(), "{os:?}");
+        }
+        for os in [Os::Ios, Os::Android] {
+            assert_eq!(surface_size(pixels, shown | SDL_WINDOW_MINIMIZED, os), pixels, "{os:?}");
+        }
+    }
+
     /// Review PA-005: a window and surface handle kept past the run they were made in lend no
     /// native object, since SDL destroyed them all as it shut down. SDL's dummy video driver
     /// makes no window on Apple targets (they all have Metal views), so the window here is
@@ -852,6 +883,7 @@ mod tests {
         assert_eq!(handle.metal_layer(), None);
         assert!(matches!(window.surface_handle(), Err(HandleError::Unavailable)));
         assert_eq!((window.size(), window.pixel_size()), (Size::default(), Size::default()));
+        assert_eq!(window.surface_size(), Size::default());
         assert_eq!((window.pixel_density(), window.display_scale()), (0.0, 0.0));
         assert_eq!(window.safe_area(), Rect::default());
         assert!(!window.is_text_input_active());

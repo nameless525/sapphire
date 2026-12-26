@@ -628,11 +628,10 @@ impl App for SandboxApp {
             Event::Quit { .. } => return self.quit_requested(),
             Event::Window { event, .. } => match *event {
                 WindowEvent::CloseRequested => return self.quit_requested(),
-                WindowEvent::PixelSizeChanged { width, height } => self.resize(width, height),
                 // SDL reports no 0×0 size on minimize; park the surface so nothing is acquired.
                 WindowEvent::Minimized => self.resize(0, 0),
-                WindowEvent::Restored => {
-                    let size = self.window.pixel_size();
+                WindowEvent::PixelSizeChanged { .. } | WindowEvent::Restored => {
+                    let size = self.window.surface_size();
                     self.resize(size.width, size.height);
                 }
                 // Whoever's holding the pad isn't watching any more.
@@ -1252,7 +1251,7 @@ impl SandboxApp {
         self.surface = None;
         self.steady = false;
         self.recovery.attempted(self.real.elapsed());
-        let size = self.window.pixel_size();
+        let size = self.window.surface_size();
         let result = self.window.surface_handle().map_err(|error| error.to_string()).and_then(|handle| {
             let target = surface_target(&handle).map_err(|error| error.to_string())?;
             // SAFETY: the surface owns `handle`, retaining the native window. App state drops
@@ -1737,7 +1736,7 @@ fn create_device(platform: &Platform, window: &Window) -> Result<GpuDevice, AppI
     let gpu = GpuContext::new(&instance, &desc, Some(&surface))?;
     tracing::info!(target: LOG_TARGET, caps = ?gpu.caps(), "GPU ready");
 
-    let size = window.pixel_size();
+    let size = window.surface_size();
     surface.configure(&gpu, size.width, size.height, PresentPolicy::Fifo)?;
     let format = surface.format().ok_or_else(|| AppInitError::msg("configured surface reports no format"))?;
     Ok(GpuDevice { surface, gpu, format })

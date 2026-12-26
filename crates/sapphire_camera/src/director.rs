@@ -377,7 +377,7 @@ pub struct CameraDirector {
 struct Angle {
     /// Where it's heading, input and rigs together. A yaw isn't wrapped.
     heading: f32,
-    /// How much of that the rigs have turned.
+    /// How much of that the rigs have turned, since it was last [`rewrapped`](Self::rewrap).
     turned: f32,
     /// Where the rigs last asked it to go, while they ask.
     goal: Option<f32>,
@@ -444,15 +444,23 @@ impl Angle {
         self.goal = Some(goal);
     }
 
-    /// Keeps a yaw near zero by whole turns, which changes nothing it's used for.
+    /// Keeps a yaw near zero by whole turns, which changes nothing it's used for, and what the rigs have turned
+    /// of any angle near zero too.
     fn rewrap(&mut self) {
-        if self.heading.abs() < YAW_REWRAP {
-            return;
+        if self.heading.abs() >= YAW_REWRAP {
+            let by = wrap_angle(self.heading) - self.heading;
+            self.heading += by;
+            self.from_input.shift(by);
+            self.goal = self.goal.map(|goal| goal + by);
         }
-        let by = wrap_angle(self.heading) - self.heading;
-        self.heading += by;
-        self.from_input.shift(by);
-        self.goal = self.goal.map(|goal| goal + by);
+        // The rigs' part grows by itself, as they circle or as input holds an angle against them. Input's part
+        // takes up what it gives away, so the view stays where it is.
+        if self.turned.abs() >= YAW_REWRAP {
+            let by = -self.turned;
+            self.turned = 0.0;
+            self.from_rigs.shift(by);
+            self.from_input.shift(-by);
+        }
     }
 }
 
@@ -795,6 +803,7 @@ impl CameraDirector {
         }
 
         self.yaw.rewrap();
+        self.pitch.rewrap();
         self.pose = pose;
         pose
     }
@@ -1441,5 +1450,31 @@ mod tests {
         let forward = looking(Vec3::ZERO, Vec3::Z, Vec3::Z, Some(Vec3::Z), 0.5, &mut turn);
         assert!(forward.z > 0.99);
         assert_eq!(turn, 0.0);
+    }
+
+    /// The rigs turn a view one way for as long as a fight circles, with nothing from input: an hour of it is
+    /// thousands of radians, where a step of the view would no longer be the size it was.
+    #[test]
+    fn an_angle_the_rigs_turn_for_an_hour_moves_as_evenly_as_a_new_one() {
+        const DT: f32 = 1.0 / 60.0;
+        let look = CameraTuning::default_tuning().look;
+        let mut angle = Angle::new(0.0);
+        let mut last = 0.0;
+        let mut turn = |angle: &mut Angle| {
+            let pull = Pull { full_turn: 1.0, turn: 1.0, rate: 1.0, held: true };
+            angle.steer(pull, look.max_turn_rate, DT, false, (f32::NEG_INFINITY, f32::INFINITY));
+            let value = angle.follow(&look, DT, false);
+            let step = wrap_angle(value - last);
+            last = value;
+            angle.rewrap();
+            step
+        };
+        for _ in 0..216_000 {
+            turn(&mut angle);
+        }
+        for _ in 0..600 {
+            let step = turn(&mut angle);
+            assert!((step - DT).abs() < 5e-5, "{step} rad in a frame for {DT}: {angle:?}");
+        }
     }
 }

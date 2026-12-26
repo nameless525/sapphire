@@ -329,6 +329,31 @@ fn a_stance_foot_holds_small_slip_and_releases_for_an_authored_step() {
     }
 }
 
+/// A gait's hold on a shoe goes over the fade when a move that holds none starts, not in one frame.
+#[test]
+fn a_rolling_foots_hold_fades_when_a_move_takes_over() {
+    let (mut pose, mut ik) = character();
+    ik.set_foot_contact(FootContact::RollingStance);
+    let floor = |probe| Some(on_plane(probe, Vec3::ZERO, Vec3::Y));
+    let at = |z| Affine3A::from_translation(Vec3::Z * z);
+    step(&mut pose, &mut ik, at(0.0), 1.0, &floor);
+    let plant = world_position(&pose, at(0.0), LEFT_FOOT).z;
+    step(&mut pose, &mut ik, at(0.02), 1.0, &floor);
+    let mut shown = world_position(&pose, at(0.02), LEFT_FOOT).z;
+    assert!((shown - plant).abs() < 1e-3, "the gait holds it");
+
+    ik.set_foot_contact(FootContact::Sole);
+    for frame in 0..6 {
+        step(&mut pose, &mut ik, at(0.02), 1.0, &floor);
+        let foot = world_position(&pose, at(0.02), LEFT_FOOT).z;
+        // A quarter of the two centimetres it was held back.
+        assert!((foot - shown).abs() < 0.006, "frame {frame}: {shown} to {foot}");
+        shown = foot;
+    }
+    assert!((shown - plant - 0.02).abs() < 1e-3);
+    assert!(ik.is_settled());
+}
+
 #[test]
 fn a_stance_foot_holds_its_contact_on_a_slope() {
     let (mut pose, mut ik) = character();

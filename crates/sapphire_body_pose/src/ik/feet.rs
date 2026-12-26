@@ -901,7 +901,12 @@ impl FootPlacement {
                 foot.pin = Vec3::ZERO;
                 foot.can_plant = true;
             } else if advance && (self.pin_fade > 0.0 || foot.anchor.is_some() || !foot.can_plant) {
-                let rolling = matches!(self.contact, FootContact::RollingStance | FootContact::Launch { .. });
+                let rolling = match foot.anchor {
+                    // With no hold asked for, the one there fades out as it was taken. Not in the fixed step,
+                    // whose recorded runs let it go at once.
+                    Some(anchor) if pin_goal == 0.0 && math != PoseMath::Pinned => anchor.rolling,
+                    _ => matches!(self.contact, FootContact::RollingStance | FootContact::Launch { .. }),
+                };
                 let (points, lifts) = if rolling {
                     let soles = leg.sole(pose, true).map(|point| world_from_model.transform_point3(point));
                     (soles, soles.map(|point| point.y - foot.plane.height_at(point)))

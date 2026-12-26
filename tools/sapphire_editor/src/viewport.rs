@@ -1425,8 +1425,9 @@ pub struct StageView {
     layout_failed: bool,
     /// The stage stood is a foliage document's cell's (M6 G2c).
     fielded: bool,
-    /// The foliage document, cell and cook it draws the plants of.
-    field: Option<(AssetId, CellCoord, u64)>,
+    /// The foliage document, cell and cook it draws the plants of: no cook once the stage has taken another, for the
+    /// cell to be laid out again.
+    field: Option<(AssetId, CellCoord, Option<u64>)>,
     /// What it shows of the plants (M6 G2c): a new one stands the stage again.
     field_view: FieldPreview,
     /// The timeline the stage plays, and the frame it's played to.
@@ -1635,6 +1636,7 @@ impl StageView {
             self.sequenced = None;
         }
         // A run plays what it started on: its stage goes with it, and the next stands on the new cook.
+        let mut taken = Ok(true);
         if self.run.is_none() && self.cooked != cooked {
             if self.stage.is_none() {
                 // A stand that failed may have failed on what this cook made again: it tries again unasked.
@@ -1644,11 +1646,13 @@ impl StageView {
                 // it stands again on the new cook, whose manifest `Content::new` reads.
                 self.stage = None;
                 self.sequenced = None;
-            } else if !self.take_cook(content, pane) {
-                // Keep the current stage and leave this generation pending.
-                return;
+            } else {
+                taken = self.take_cook(content, pane);
             }
-            self.cooked = cooked;
+            // A cook that can't be read yet stays pending: until it's taken, edits show on the one the stage has.
+            if taken == Ok(true) {
+                self.cooked = cooked;
+            }
         }
         if self.stage.is_none() {
             if !self.stood(gpu, content, stood, pane) {
@@ -1678,6 +1682,12 @@ impl StageView {
         self.look(pane, size);
         self.advance_run(now);
         self.draw_at(gpu, painter, pane, size);
+        match taken {
+            Ok(true) => {}
+            Ok(false) => pane.settling = true,
+            // Tried again on the next UI pass, without spinning on a persistent filesystem error.
+            Err(why) => pane.note = Some(why),
+        }
         pane.overlay_drawn =
             (stood == Stood::Zone).then(|| self.stage.as_ref().map(|stage| stage.show.drawn)).flatten();
     }
@@ -1846,21 +1856,13 @@ impl StageView {
     /// cook, so a cook that has started packing since isn't read half new. An unchanged pack's header says so and
     /// costs nothing more. New versions come in behind the handles the stage holds, as hot reload's do, and a zone's
     /// laid out again, so a placement whose shape the cook has just made draws. Says whether it looked: not while
-    /// another cook holds the folder.
-    fn take_cook(&mut self, content: Option<&Path>, pane: &mut ViewportPane) -> bool {
-        let (Some(stage), Some(content)) = (&mut self.stage, content) else { return true };
+    /// another cook holds the folder, and why if the lock can't be opened.
+    fn take_cook(&mut self, content: Option<&Path>, pane: &mut ViewportPane) -> Result<bool, String> {
+        let (Some(stage), Some(content)) = (&mut self.stage, content) else { return Ok(true) };
         let lock = match read_lock(content) {
             Ok(Some(lock)) => lock,
-            Ok(None) => {
-                pane.settling = true;
-                return false;
-            }
-            Err(error) => {
-                pane.note = Some(format!("Cannot lock the new cook: {error}"));
-                // Retry on the next UI pass without spinning on a persistent filesystem error.
-                pane.settling = false;
-                return false;
-            }
+            Ok(None) => return Ok(false),
+            Err(error) => return Err(format!("Cannot lock the new cook: {error}")),
         };
         if pane.note.as_deref().is_some_and(|note| note.starts_with("Cannot lock the new cook:")) {
             pane.note = None;
@@ -1872,7 +1874,7 @@ impl StageView {
             Ok(release) => release,
             Err(error) => {
                 pane.note = Some(format!("The new cook's {} can't be read: {error}", manifest::FILE_NAME));
-                return true;
+                return Ok(true);
             }
         };
         if pane.note.as_deref().is_some_and(|note| note.starts_with(RELOAD_FAILED)) {
@@ -1889,7 +1891,7 @@ impl StageView {
             tracing::warn!(%refused, "the viewport kept the cook it had");
             pane.note = Some(refused);
             self.settling = SETTLING_FRAMES;
-            return true;
+            return Ok(true);
         }
         if let Some((_, revision, laid)) = &mut self.zone {
             stage.scene.close_layout();
@@ -1900,8 +1902,12 @@ impl StageView {
             self.tiles_laid.clear();
             self.stroked = false;
         }
+        // A cell followed while the cook waited was laid out from the old one.
+        if let Some((.., landed)) = &mut self.field {
+            *landed = None;
+        }
         self.settling = SETTLING_FRAMES;
-        true
+        Ok(true)
     }
 
     /// Starts the fight over on the document's moves, when they've changed.
@@ -2067,7 +2073,7 @@ impl StageView {
         let Some(stage) = &mut self.stage else { return };
         // What the pane shows of the plants, set every pass: a stage of its own, so nothing else sees it.
         stage.renderer.set_field_preview(Some(view));
-        let key = (preview.foliage, preview.cell, preview.landed);
+        let key = (preview.foliage, preview.cell, Some(preview.landed));
         if self.field == Some(key) {
             return;
         }

@@ -1959,6 +1959,78 @@ fn a_fights_viewport_stands_again_when_a_cook_lands() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A cook that lands while the next one holds the packs, or whose lock can't be opened, waits to be taken, and what's
+/// edited meanwhile still draws, over the cook the stage has.
+#[test]
+#[ignore = "needs a GPU and an editor's cook"]
+fn edits_draw_while_a_landed_cook_waits_for_its_lock() {
+    let dir = std::env::temp_dir().join(format!("sapphire_editor_held_cook_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let packs = dir.join("editor");
+    copy_tree(&editor_cook(), &packs);
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    let mut editor = Editor::new(Options {
+        file: Some(proving_ground("held_cook")),
+        content: Some(packs.clone()),
+        link: None,
+        pipeline: None,
+        game: None,
+    });
+    editor.cook_with(Box::new(LandsAtOnce));
+    editor.shell_mut().open(Pane::Viewport);
+    let mut harness = harness_on(&painter, editor, (1200.0, 700.0), 1.0);
+    let mut view = StageView::default();
+    settle(&mut harness, &mut view, &gpu, &painter);
+
+    let lock = packs.with_added_extension("lock");
+    let _ = std::fs::remove_file(&lock);
+    for (landed, held) in [(1, true), (2, false)] {
+        let writer = held.then(|| {
+            let writer = std::fs::File::create(&lock).expect("the lock");
+            writer.lock().expect("held, as a cook holds it");
+            writer
+        });
+        if !held {
+            std::fs::create_dir(&lock).expect("a lock nothing opens");
+        }
+        let script = dir.join(format!("move_{landed}{SCRIPT_SUFFIX}"));
+        let commands =
+            format!(r#"SetProperty(path: "placements[{CART}].at", value: "({landed}.0, 0.0, 10.0)"), Save"#);
+        std::fs::write(&script, format!("(version: 1, commands: [{commands}])")).expect("a script");
+        harness.state_mut().run_script(&Script::read(&script).expect("reads")).expect("runs");
+        harness.state_mut().finish_cooks();
+        assert_eq!(harness.state().cooks_landed(), landed, "{:?}", harness.state().cook_refusal());
+
+        let frames = view.frames();
+        for _ in 0..SETTLING_FRAMES + 2 {
+            harness.step();
+            view.draw(&gpu, &mut painter.renderer.write(), harness.state_mut().viewport_frame());
+        }
+        assert!(view.frames() > frames, "the cart's move draws, held: {held}");
+        let note = harness.state_mut().viewport().note().map(ToOwned::to_owned);
+        if held {
+            assert_eq!(note, None);
+            assert!(harness.state_mut().viewport().is_settling(), "it looks again for the packs");
+        } else {
+            assert!(note.as_deref().is_some_and(|note| note.starts_with("Cannot lock")), "{note:?}");
+        }
+
+        // Once the packs can be read, the cook is taken and the zone laid out again on it.
+        drop(writer);
+        let gone = if held { std::fs::remove_file(&lock) } else { std::fs::remove_dir(&lock) };
+        gone.expect("free");
+        let frames = view.frames();
+        settle(&mut harness, &mut view, &gpu, &painter);
+        assert!(view.frames() > frames, "the cook is taken, held: {held}");
+        assert_eq!(harness.state_mut().viewport().note(), None);
+        assert_eq!(view.stands(), 1, "on the stage it had");
+        let _ = std::fs::remove_file(&lock);
+    }
+    drop((harness, view));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A prefab nothing has cooked: a lantern from the kit, which takes the place of the pillar at (2, 0, 2).
 const BEACON: &str = r#"// A prefab no cook has seen until a test's placement names it (M6 T5).
 (

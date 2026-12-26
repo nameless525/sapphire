@@ -159,6 +159,7 @@ impl FixedBodyRenderer {
         key: SpringKey,
     ) -> (bool, SpringWork, Duration) {
         assert!(self.ready, "presenting requires a body read");
+        driver.grounded = self.sample.grounded();
         let span = self.sample.span().expect("read a stamped body");
         let reset = std::mem::take(&mut self.reset_springs)
             || self.last_generation.is_some_and(|before| before != span.after.generation);

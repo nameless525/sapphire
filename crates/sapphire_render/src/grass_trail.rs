@@ -34,8 +34,8 @@
 //!   [`MAX_TRAIL_BODIES`]: its footprint, swept from last frame's place to this one's (so a dash's lane is whole at
 //!   any frame rate), flattens the plants under it and bends those about it away from it and along its way. Its
 //!   speed is read from last frame's place, so the stage adds nothing for it: a body in the
-//!   air (rising or falling past [`AIRBORNE_SPEED`] or away from the terrain under its feet) writes
-//!   nothing, a dash (past [`DASH_SPEED`] across the
+//!   air (rising or falling past [`AIRBORNE_SPEED`], in the air as the stage says, or away from the terrain under
+//!   its feet) writes nothing, a dash (past [`DASH_SPEED`] across the
 //!   ground) cuts a lane, and a body that was falling past [`LANDING_SPEED`] and isn't any more has just landed,
 //!   and cuts a patch [`LANDING_SPREAD`] times its radius.
 //! - **Blasts:** each of the frame's wind volumes that blows outward ([`WindVolume::burst`]'s, `radial` above 0)
@@ -94,12 +94,12 @@ use sapphire_look::{WindField, WindVolume};
 use sapphire_rhi::wgpu;
 use serde::{Deserialize, Serialize};
 
-use crate::CharacterBody;
 use crate::bounds::Sphere;
 use crate::characters::{BodyKey, body_key};
 use crate::mesh_pool::MeshRecord;
 use crate::snow_press::{PressInputs, SnowPress, SnowPressStats};
 use crate::terrain::TerrainFrame;
+use crate::{CharacterBody, Footing};
 
 /// The foliage shader's constant: 0 off, 1 the buffer, 2 the nearest bodies alone ([`TrailRead`]).
 pub(crate) const TRAIL_CONSTANT: &str = "FOLIAGE_TRAIL";
@@ -708,6 +708,44 @@ pub struct TrailFrame {
     pub brought_in: u32,
     /// The time of the last frame that ran, which this one relaxes from: none on a first frame.
     pub then: Option<f64>,
+    /// The height of what each written body stands on, in the uniforms' order.
+    pub grounds: [f32; MAX_TRAIL_BODIES],
+}
+
+/// How far a body's feet may be from what it stands on and still touch it, in metres: a step's clearance, for
+/// animation and sampled slopes.
+const CONTACT: f32 = 0.25;
+
+/// The lowest point of `body`'s capsule: the stage places the lower sphere's centre one radius over the feet.
+fn foot(body: &CharacterBody) -> f32 {
+    body.base.y - body.radius
+}
+
+/// Whether `body` stands on the terrain as it's drawn, or there is none to say.
+fn on_terrain(body: &CharacterBody, terrain: Option<&TerrainFrame>) -> bool {
+    terrain.is_none_or(|terrain| {
+        let ground = terrain.ground_at(body.base.x, body.base.z);
+        ground.is_some_and(|height| (foot(body) - height).abs() <= CONTACT)
+    })
+}
+
+/// Whether `body` lies the plants down under it: it stands on the ground they grow from, the terrain where there is
+/// one, not on a bridge over it.
+fn presses_grass(body: &CharacterBody, terrain: Option<&TerrainFrame>) -> bool {
+    match body.footing {
+        Footing::Air => false,
+        Footing::On(height) => (foot(body) - height).abs() <= CONTACT && on_terrain(body, terrain),
+        Footing::Unknown => on_terrain(body, terrain),
+    }
+}
+
+/// Whether `body` presses the snow it stands in, whatever that lies on.
+pub(crate) fn presses_snow(body: &CharacterBody, terrain: Option<&TerrainFrame>) -> bool {
+    match body.footing {
+        Footing::Air => false,
+        Footing::On(height) => (foot(body) - height).abs() <= CONTACT,
+        Footing::Unknown => on_terrain(body, terrain),
+    }
 }
 
 impl TrailFrames {
@@ -735,6 +773,19 @@ impl TrailFrames {
         bodies: impl IntoIterator<Item = &'b CharacterBody>,
         wind: &WindField,
         terrain: Option<&TerrainFrame>,
+    ) -> TrailFrame {
+        self.frame_where(settings, time, eye, bodies, wind, |body| presses_grass(body, terrain))
+    }
+
+    /// As [`Self::frame`], writing the bodies `presses` says touch what the square is of.
+    pub(crate) fn frame_where<'b>(
+        &mut self,
+        settings: &GrassTrailSettings,
+        time: f64,
+        eye: Vec3,
+        bodies: impl IntoIterator<Item = &'b CharacterBody>,
+        wind: &WindField,
+        presses: impl Fn(&CharacterBody) -> bool,
     ) -> TrailFrame {
         self.frame_ran();
         let mut uniforms = TrailUniforms::default();
@@ -798,6 +849,7 @@ impl TrailFrames {
         }
         made.seen.clear();
         let mut written = 0;
+        let mut grounds = [0.0; MAX_TRAIL_BODIES];
         for body in distinct.iter() {
             let mut nearest = Nearest::new(body.base);
             nearest.search(&self.prior, &ran.seen);
@@ -808,15 +860,10 @@ impl TrailFrames {
             if written == cap || velocity.y.abs() > AIRBORNE_SPEED {
                 continue;
             }
-            // Stage places the lower sphere's centre one radius above the feet. Allow
-            // a step's clearance for animation and sampled slopes. Keep airborne bodies
-            // in motion history above so the first contact after a fall still lands.
-            if let Some(terrain) = terrain {
-                let foot = body.base.y - body.radius;
-                let ground = terrain.ground_at(body.base.x, body.base.z);
-                if ground.is_none_or(|height| (foot - height).abs() > 0.25) {
-                    continue;
-                }
+            // Airborne bodies stay in the motion history above, so the first contact after a fall still lands.
+            // A figure standing for a picture far below the world isn't on this ground.
+            if !presses(body) || (body.base.y - eye.y).abs() > settings.extent as f32 {
+                continue;
             }
             let across = Vec2::new(velocity.x, velocity.z);
             let speed = across.length();
@@ -832,6 +879,10 @@ impl TrailFrames {
             uniforms.bodies[written] = TrailBody {
                 base: [body.base.x, body.base.y, body.base.z, radius],
                 motion: [across.x, across.y, push, cut],
+            };
+            grounds[written] = match body.footing {
+                Footing::On(height) => height,
+                Footing::Unknown | Footing::Air => foot(body),
             };
             written += 1;
         }
@@ -896,7 +947,7 @@ impl TrailFrames {
         made.time = Some(time);
         made.origin = Some(now);
         self.pending = true;
-        TrailFrame { uniforms, brought_in, then: last_time.filter(|_| !first) }
+        TrailFrame { uniforms, brought_in, then: last_time.filter(|_| !first), grounds }
     }
 
     /// The last frame made ran: the next carries on from it, though a later frame that makes none (a held one) is

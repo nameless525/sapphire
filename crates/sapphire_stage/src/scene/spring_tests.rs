@@ -138,6 +138,7 @@ fn stage_playing(player: ClipPlayer) -> Scene {
     let figure = Figure {
         head: Vec3::new(0.0, 1.6, 0.0),
         feet: Vec3::ZERO,
+        floor: 0.0,
         body_radius: 0.16,
         face: Quat::IDENTITY,
         expression: FaceExpression::default(),

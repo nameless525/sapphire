@@ -10,7 +10,9 @@
 //! The cover's thresholds are held to a CPU model by the library's own GPU test
 //! (`cover_surfaces::tests::the_include_s_cover_matches_the_cpu_model`).
 
-use sapphire_render::{CoverLattice, CoverSurfaceSettings, CoverSurfaceStats, Glints, SnowPressSettings};
+use sapphire_render::{
+    CoverLattice, CoverSurfaceSettings, CoverSurfaceStats, Footing, Glints, SnowPressSettings,
+};
 
 use super::*;
 
@@ -220,6 +222,16 @@ fn walked(
     weather: Weather,
     change: impl Fn(&mut Harness),
 ) -> (Frame, sapphire_render::SnowPressStats) {
+    walked_on(settings, weather, 0.0, change)
+}
+
+/// As [`walked`], the walk on a surface at height `level` over or under the floor's.
+fn walked_on(
+    settings: RenderSettings,
+    weather: Weather,
+    level: f32,
+    change: impl Fn(&mut Harness),
+) -> (Frame, sapphire_render::SnowPressStats) {
     let light = Light { key_direction: Vec3::new(0.0, -0.6, -0.8), ..KEY_ONLY };
     let mut harness = Harness::new(without_drops(settings), &surface(0.3, 0.9, 0.0, Some(0.0)), 3.0, light);
     change(&mut harness);
@@ -227,8 +239,9 @@ fn walked(
     let built = harness.renderer.stats().pipelines.first_use_builds;
     harness.weather = weather;
     for step in 0..=WALK {
-        let place = Vec3::new(-1.5 + 3.0 * step as f32 / WALK as f32, 0.0, 0.0);
-        harness.bodies = vec![CharacterBody::capsule(place, place + Vec3::Y * 1.4, 0.3)];
+        let place = Vec3::new(-1.5 + 3.0 * step as f32 / WALK as f32, level + 0.3, 0.0);
+        let body = CharacterBody::capsule(place, place + Vec3::Y * 1.4, 0.3);
+        harness.bodies = vec![body.with_footing(Footing::On(level))];
         harness.time += 1.0 / 30.0;
         harness.draw();
     }
@@ -342,7 +355,7 @@ fn a_walk_leaves_a_trench_in_the_snow_and_nothing_beside_it() {
     for relief in [0, 1, 4] {
         let on = RenderSettings { snow_press: SnowPressSettings { relief, ..full.snow_press }, ..full };
         let (trench, stats) = walked(on, SNOW, |_| {});
-        assert_eq!(stats.bytes, 2 * 512 * 512 + 512, "{stats:?}");
+        assert_eq!(stats.bytes, 4 * 512 * 512 + 512, "{stats:?}");
         assert!(stats.trenches >= 2, "the walk's metres in view: {stats:?}");
         for step in 0..9 {
             let x = -1.2 + 0.3 * step as f32;
@@ -384,6 +397,25 @@ fn a_walk_leaves_a_trench_in_the_snow_and_nothing_beside_it() {
     assert_eq!(pressed(stats), sapphire_render::SnowPressStats::default(), "Mobile-Low has no press");
     let middle = Vec3::ZERO;
     assert_eq!(low_walked.at(middle), low_walked.at(Vec3::new(0.0, 0.0, 0.8)), "one flat white");
+}
+
+/// A walk over the floor on a bridge, or under it, leaves the floor's snow whole to the byte, relief or none, on every
+/// tier with a press: a trench shows only on the surface it was pressed on.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_walk_over_or_under_a_floor_leaves_its_snow_untouched() {
+    let phone = TierTable::shipped().get(TierId::MobileHigh).render_settings();
+    for (name, tier) in [("Desktop-High", settings(EnvironmentSpecular::Full)), ("Mobile-High", phone)] {
+        let off = RenderSettings { snow_press: SnowPressSettings::OFF, ..tier };
+        let (smooth, _) = walked(off, SNOW, |_| {});
+        let (trench, _) = walked(tier, SNOW, |_| {});
+        assert!(pixels_apart(&trench, &smooth) > 50, "{name}: a walk on the floor shows");
+        for level in [-3.0, 3.0] {
+            let (apart, stats) = walked_on(tier, SNOW, level, |_| {});
+            assert_eq!(stats.bodies, 1, "{name}, {level}: the walk pressed: {stats:?}");
+            assert_eq!(apart.differs_from(&smooth), 0, "{name}, {level}: the floor's snow");
+        }
+    }
 }
 
 /// A print trodden into a trench (M6 V8b) takes the darker of its shade and the trench floor's: no lighter than the

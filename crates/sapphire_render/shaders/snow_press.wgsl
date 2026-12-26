@@ -6,10 +6,11 @@
 // (`press_cell`, `grass_trail::cell_of`), each texel how far bodies have pressed the snow there, in whole units of
 // 1/65535: 0 is untouched snow, 65535 pressed to the ground. It lives in the trenches' buffer (M6 V8b,
 // `trenches::TrenchBuffer`, `trench.wgsl`'s `snow_trench`), after its header, two texels a word, row by row, the
-// low half the first, and the cover reads it there. The refill (`cs_snow_press`, M6 V8c) takes each word in place:
-// a texel's next value reads only its own last one, so no copy of last frame's is kept. Each texel the camera's
-// move brought in starts at rest, the rest fill back by the frame's whole units of snowfall, and each body's
-// footprint, swept from where it stood the frame before, is kept where it presses deeper. It takes the words of
+// low half the first, then in the same order the height of the surface each texel was pressed on, and the cover reads
+// it there. The refill (`cs_snow_press`, M6 V8c) takes each word in place: a texel's next value reads only its own
+// last one, so no copy of last frame's is kept. Each texel the camera's move brought in starts at rest, the rest fill
+// back by the frame's whole units of snowfall, and each body's footprint, swept from where it stood the frame before,
+// is kept where it presses deeper, or where the texel held another surface's press. It takes the words of
 // `press.rect` alone, carried on past the square's edge by its wrap: the whole square on every tier, or under the
 // rectangle's arm (M6 V8d, `snow_press::refill_rect`) the texels that can change, every one it leaves out holding
 // rest and staying at rest.
@@ -19,8 +20,12 @@ const PRESS_UNITS: f32 = 65535.0;
 // Words before the texels: the trenches' header (`trenches::TrenchHeader`, 512 bytes).
 const PRESS_HEADER_WORDS: u32 = 128u;
 
+// The heights' steps a metre, and how many steps apart are one surface still (`snow_press::SAME_SURFACE`).
+const PRESS_HEIGHT_STEPS: f32 = 128.0;
+const PRESS_SAME_SURFACE: u32 = 192u;
+
 struct PressBody {
-    // Its ground point (x, z), height (y) and radius (w).
+    // Its place (x, z), the height of what it stands on (y) and its radius (w).
     base: vec4<f32>,
     // Its velocity across the ground (x, z: metres a second) and how deep it presses (z, 0 to 1).
     motion: vec4<f32>,
@@ -61,22 +66,37 @@ fn press_body(body: PressBody, p: vec2<f32>) -> f32 {
     return (1.0 - smoothstep(0.25 * radius, 1.1 * radius, distance)) * body.motion.z;
 }
 
-// This frame's units at `texel`, which held `last` units the frame before.
-fn press_texel(texel: vec2<i32>, last: u32) -> u32 {
+// Whether two heights, in steps wrapped to 16 bits, are one surface's.
+fn same_surface(a: u32, b: u32) -> bool {
+    return ((a - b + PRESS_SAME_SURFACE) & 0xffffu) <= 2u * PRESS_SAME_SURFACE;
+}
+
+// This frame's units at `texel` (x) and the height they were pressed at (y, 0 at rest), which held `last` the frame
+// before.
+fn press_texel(texel: vec2<i32>, last: vec2<u32>) -> vec2<u32> {
     let n = i32(press.counts.x);
     let now = press_cell(texel, press.origin.xy, n);
     let then = press_cell(texel, press.origin.zw, n);
-    var units = select(i32(last), 0, press.counts.z != 0u || any(now != then));
+    var units = select(i32(last.x), 0, press.counts.z != 0u || any(now != then));
     // Snowfall fills it back by the frame's whole units.
     units = max(units - i32(press.fill.x), 0);
-    // The frame's bodies, where they press deeper than what's there.
+    let next = vec2<u32>(u32(units), select(0u, last.y, units > 0));
+    // The frame's bodies: the deepest of those on the first one's surface, the nearest the eye's.
     let p = (vec2<f32>(now) + 0.5) * press.grid.x;
-    var pressed = 0.0;
+    var pressed = vec2<u32>(0u);
     let bodies = min(press.counts.y, PRESS_MAX_BODIES);
     for (var i = 0u; i < bodies; i++) {
-        pressed = max(pressed, press_body(press.bodies[i], p));
+        let depth = u32(clamp(round(press_body(press.bodies[i], p) * PRESS_UNITS), 0.0, PRESS_UNITS));
+        let height = bitcast<u32>(i32(floor(press.bodies[i].base.y * PRESS_HEIGHT_STEPS))) & 0xffffu;
+        if depth > pressed.x && (pressed.x == 0u || same_surface(height, pressed.y)) {
+            pressed = vec2<u32>(depth, height);
+        }
     }
-    return u32(clamp(max(units, i32(round(pressed * PRESS_UNITS))), 0, 65535));
+    // Over what's there where they press deeper, and over another surface's whatever that is.
+    if pressed.x > 0u && (pressed.x >= next.x || !same_surface(pressed.y, next.y)) {
+        return pressed;
+    }
+    return next;
 }
 
 // A word of this frame's press: two texels side by side in a row, `id` words and rows into its rectangle. The
@@ -89,10 +109,13 @@ fn cs_snow_press(@builtin(global_invocation_id) id: vec3<u32>) {
         let word = (press.rect.x + id.x) & (words - 1u);
         let row = (press.rect.y + id.y) & (n - 1u);
         let at = PRESS_HEADER_WORDS + row * words + word;
+        let at_height = at + n * words;
         let last = snow_press[at];
+        let last_height = snow_press[at_height];
         let texel = vec2<i32>(i32(2u * word), i32(row));
-        let low = press_texel(texel, last & 0xffffu);
-        let high = press_texel(texel + vec2<i32>(1, 0), last >> 16u);
-        snow_press[at] = low | (high << 16u);
+        let low = press_texel(texel, vec2<u32>(last & 0xffffu, last_height & 0xffffu));
+        let high = press_texel(texel + vec2<i32>(1, 0), vec2<u32>(last >> 16u, last_height >> 16u));
+        snow_press[at] = low.x | (high.x << 16u);
+        snow_press[at_height] = low.y | (high.y << 16u);
     }
 }

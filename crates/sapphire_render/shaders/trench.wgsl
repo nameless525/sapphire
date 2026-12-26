@@ -3,8 +3,9 @@
 // footprints' stamps, so a print in a trench isn't shaded twice. It follows frame.wgsl and cover.wgsl, whose `Cover` it
 // reads, and binds the press as a buffer, since no family has a texture slot left.
 //
-// - **The press** (`trench_press`): how far bodies pressed the snow at a point of the ground's plane, 0 to 1, and its
-//   slope a metre, by a 3 x 3 quadratic B-spline of the texels, so their steps don't show. It fades to nothing over
+// - **The press** (`trench_press`): how far bodies pressed the snow at a point of a surface, 0 to 1, and its
+//   slope a metre, by a 3 x 3 quadratic B-spline of the texels, so their steps don't show. A texel pressed on another
+//   surface, a bridge over this ground or the ground under this bridge, counts as untouched. It fades to nothing over
 //   TRENCH_FADE inside the square's edge. Where nothing is pressed it is exactly 0, and every function here gives back
 //   what it was given.
 // - **The shape** (`trench_lift`): the snow's surface over the untouched snow's, in shares of its depth: down by the
@@ -16,8 +17,8 @@
 //   is thin.
 //
 // The buffer also holds the window of the cover patches' lattice about the camera (M6 V5e, `cover_surfaces::lattice`),
-// after the press's texels, which every program that takes the cover reads through `cover_window_level` (foliage's
-// too, which includes this file for it).
+// after the press's texels and heights, which every program that takes the cover reads through `cover_window_level`
+// (foliage's too, which includes this file for it).
 
 // The most reads of the press a pixel may take: 0 where nothing reads it (the tier has no press), 1 without relief.
 override COVER_TRENCHES: u32 = 0u;
@@ -37,12 +38,13 @@ struct SnowTrench {
     // every pressed texel's reach. Empty (min over max) where nothing is.
     bounds: vec4<f32>,
     // The cover patches' window (M6 V5e): its first cell (x, z), cells a side (a power of two; 0 for none, which reads
-    // as a window everything is past) and the word of `words` where its first slot starts, after the press's texels.
+    // as a window everything is past) and the word of `words` where its first slot starts, after the press's heights.
     // Four words a slot, the corners' values as `cover_corners` orders them, slot (x mod side, z mod side) row by row.
     lattice: vec4<i32>,
     // To the copy's alignment.
     unused: array<vec4<u32>, 29>,
     // Two texels a word, the first in the low half, row by row: each 0 (untouched) to 65535 (pressed to the ground).
+    // Then the height each was pressed at, in the same order (`snow_press::press_height`).
     words: array<u32>,
 }
 
@@ -67,6 +69,9 @@ const TRENCH_RIM_TINT: f32 = 0.02;
 // trench loses at its floor (it sees less of the sky).
 const TRENCH_FLOOR_SHADE: f32 = 0.6;
 const TRENCH_FLOOR_SKY: f32 = 0.35;
+// The heights' steps a metre, and how many steps apart are one surface still (`snow_press::SAME_SURFACE`).
+const PRESS_HEIGHT_STEPS: f32 = 128.0;
+const PRESS_SAME_SURFACE: u32 = 192u;
 // The least the sight falls, as a share of its length, for the relief's reach: lower sights reach no farther.
 const TRENCH_GRAZING: f32 = 0.2;
 
@@ -77,19 +82,39 @@ struct Trench {
     depth: f32,
 }
 
-// Three texels of row `row` from column `first`, wrapped across the square, 0 to 1 each: two words.
-fn trench_row(row: u32, first: u32) -> vec3<f32> {
-    let words = snow_trench.texels >> 1u;
-    let at = first >> 1u;
-    let low = snow_trench.words[row * words + at];
-    let high = snow_trench.words[row * words + ((at + 1u) & (words - 1u))];
-    let even = vec3<u32>(low & 0xffffu, low >> 16u, high & 0xffffu);
-    let odd = vec3<u32>(low >> 16u, high & 0xffffu, high >> 16u);
-    return vec3<f32>(select(even, odd, (first & 1u) == 1u)) / 65535.0;
+// Word `at` of the buffer's words.
+fn trench_word(at: u32) -> u32 {
+    return snow_trench.words[at];
 }
 
-// The press at `ground` (world x, z) and its slope a metre (see the top).
-fn trench_press(ground: vec2<f32>) -> vec3<f32> {
+// Three halves in a row of the two words `low` and `high`, from the first or, where `odd`, the second.
+fn trench_halves(low: u32, high: u32, odd: bool) -> vec3<u32> {
+    let even_halves = vec3<u32>(low & 0xffffu, low >> 16u, high & 0xffffu);
+    let odd_halves = vec3<u32>(low >> 16u, high & 0xffffu, high >> 16u);
+    return select(even_halves, odd_halves, odd);
+}
+
+// Three texels of row `row` from column `first`, wrapped across the square, 0 to 1 each, as the surface at `height`
+// shows them (0 for one pressed on another): two words, and their heights' two where any is pressed.
+fn trench_row(row: u32, first: u32, height: u32) -> vec3<f32> {
+    let words = snow_trench.texels >> 1u;
+    let at = first >> 1u;
+    let next = (at + 1u) & (words - 1u);
+    let odd = (first & 1u) == 1u;
+    let low = trench_word(row * words + at);
+    let high = trench_word(row * words + next);
+    if (low | high) == 0u {
+        return vec3<f32>(0.0);
+    }
+    let heights = (snow_trench.texels + row) * words;
+    let over = trench_halves(trench_word(heights + at), trench_word(heights + next), odd) - height;
+    let same = ((over + PRESS_SAME_SURFACE) & vec3<u32>(0xffffu)) <= vec3<u32>(2u * PRESS_SAME_SURFACE);
+    return select(vec3<f32>(0.0), vec3<f32>(trench_halves(low, high, odd)) / 65535.0, same);
+}
+
+// The press at `position` of a surface and its slope a metre (see the top).
+fn trench_press(position: vec3<f32>) -> vec3<f32> {
+    let ground = position.xz;
     if snow_trench.texels == 0u || any(ground < snow_trench.bounds.xy) || any(ground > snow_trench.bounds.zw) {
         return vec3<f32>(0.0);
     }
@@ -103,12 +128,13 @@ fn trench_press(ground: vec2<f32>) -> vec3<f32> {
     }
     let cell = floor(at);
     let t = at - cell - 0.5;
+    let height = bitcast<u32>(i32(floor(position.y * PRESS_HEIGHT_STEPS)));
     let wrap = vec2<i32>(i32(snow_trench.texels) - 1);
     let first = vec2<u32>((vec2<i32>(cell) - 1) & wrap);
     let rows = array<vec3<f32>, 3>(
-        trench_row(first.y, first.x),
-        trench_row((first.y + 1u) & u32(wrap.y), first.x),
-        trench_row((first.y + 2u) & u32(wrap.y), first.x),
+        trench_row(first.y, first.x, height),
+        trench_row((first.y + 1u) & u32(wrap.y), first.x, height),
+        trench_row((first.y + 2u) & u32(wrap.y), first.x, height),
     );
     // The spline's weights and their slopes, across and along.
     let across = vec3<f32>(0.5 * (0.5 - t.x) * (0.5 - t.x), 0.75 - t.x * t.x, 0.5 * (0.5 + t.x) * (0.5 + t.x));
@@ -143,10 +169,10 @@ fn trench_lift(press: f32, slope: vec2<f32>) -> vec2<f32> {
 fn trench_at(position: vec3<f32>, view_dir: vec3<f32>, snow: f32, share: f32) -> Trench {
     var trench: Trench;
     trench.depth = TRENCH_DEPTH * share * snow;
-    var seen = trench_press(position.xz);
+    var seen = trench_press(position);
     if seen.x > 0.0 && COVER_TRENCHES > 1u {
         // The ground the sight crosses while it falls through the whole snow.
-        let across = -view_dir.xz * (trench.depth / max(view_dir.y, TRENCH_GRAZING));
+        let across = -vec3<f32>(view_dir.x, 0.0, view_dir.z) * (trench.depth / max(view_dir.y, TRENCH_GRAZING));
         // One more read looks where the snow pressed here would put it; more walk the whole depth.
         let reach = select(1.0, seen.x, COVER_TRENCHES == 2u);
         let pace = reach / (f32(COVER_TRENCHES) - 1.0);
@@ -154,7 +180,7 @@ fn trench_at(position: vec3<f32>, view_dir: vec3<f32>, snow: f32, share: f32) ->
         var last = seen;
         for (var read = 1u; read < COVER_TRENCHES; read++) {
             let fallen = pace * f32(read);
-            seen = trench_press(position.xz + across * fallen);
+            seen = trench_press(position + across * fallen);
             if fallen >= seen.x {
                 // Met between the two reads.
                 let before = last.x - above;
@@ -213,11 +239,6 @@ fn trench_print(shade: vec3<f32>, position: vec3<f32>, view_dir: vec3<f32>, snow
     return select(min(shade / drawn, vec3<f32>(1.0)), shade, shade > vec3<f32>(1.0));
 }
 
-// Word `at` of the buffer's words: the window's read (`cover_window_level`).
-fn cover_window_word(at: u32) -> u32 {
-    return snow_trench.words[at];
-}
-
 // The cover's patch level at `ground` (world x, z), cover.wgsl's `cover_level` to the bit (M6 V5e): with COVER_WINDOW
 // the four lattice values about its cell from the window where the cell is in it, else hashed, into the same
 // interpolation (`cover_mix`); without, the hash alone. Where the window lies, and whether there is one, changes
@@ -238,10 +259,10 @@ fn cover_window_level(ground: vec2<f32>) -> f32 {
         let slot = bitcast<vec2<u32>>(corner) & vec2<u32>(side - 1u);
         let at = bitcast<u32>(window.w) + 4u * (slot.y * side + slot.x);
         corners = bitcast<vec4<f32>>(vec4<u32>(
-            cover_window_word(at),
-            cover_window_word(at + 1u),
-            cover_window_word(at + 2u),
-            cover_window_word(at + 3u),
+            trench_word(at),
+            trench_word(at + 1u),
+            trench_word(at + 2u),
+            trench_word(at + 3u),
         ));
     } else {
         corners = cover_corners(corner);

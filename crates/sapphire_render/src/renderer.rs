@@ -2478,11 +2478,11 @@ impl Renderer {
         self.press_declared = covers;
     }
 
-    /// Deep snow's press as the work submitted left it (M6 V8a): its side and its texels' units, row by row, read
+    /// Deep snow's press as the work submitted left it (M6 V8a): its side and its texels, row by row, read
     /// back once the GPU is done from the trenches' buffer the cover reads (M6 V8b, V8c); none without a press. For
     /// tests that compare it with the CPU's twin ([`snow_press::press_texel`](crate::snow_press::press_texel)).
     #[doc(hidden)]
-    pub fn snow_press_texels(&self) -> Option<(u32, Vec<u16>)> {
+    pub fn snow_press_texels(&self) -> Option<(u32, Vec<crate::snow_press::PressTexel>)> {
         self.field.trail().press().read(&self.device, &self.queue)
     }
 

@@ -281,6 +281,7 @@ pub(crate) fn held(skin: &Skin, skeleton: &ArchivedSkeleton, look: &Look) -> Res
     let figure = Figure {
         head: head + head_rotation * look.shape.head_center,
         feet: Vec3::new(head.x, 0.0, head.z),
+        floor: 0.0,
         body_radius: look.shape.body_radius,
         face: Quat::IDENTITY,
         expression: look.shape.expression,

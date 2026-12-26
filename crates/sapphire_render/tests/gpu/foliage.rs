@@ -26,6 +26,7 @@ use sapphire_assets::texture::{Swizzle, Texture, TextureDesc, TextureFormat};
 use sapphire_render::foliage::wind_offset;
 use sapphire_render::graph::{FrameGraph, GraphExecutor, TextureId};
 use sapphire_render::quality::TierTable;
+use sapphire_render::snow_press::PressTexel;
 use sapphire_render::terrain::{TerrainLook, TerrainSettings, TerrainShape, TerrainTile, TerrainTiles};
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
@@ -4370,13 +4371,18 @@ fn an_impostor_writes_the_scene_prepass_s_depth_where_its_card_covers() {
     }
 }
 
-/// What the desktops' press holds: the trenches' buffer (M6 V8b), its header and then 512² texels of two bytes, where
-/// it lives (M6 V8c).
-const PRESS_BYTES: u64 = 2 * 512 * 512 + 512;
+/// What the desktops' press holds: the trenches' buffer (M6 V8b), its header and then 512² texels of two bytes and
+/// their heights of two, where it lives (M6 V8c).
+const PRESS_BYTES: u64 = 4 * 512 * 512 + 512;
+
+/// Whether two texels of the press part by more than the GPU's rounding: a unit, or another height under a press.
+fn parted((a, b): &(&PressTexel, &PressTexel)) -> bool {
+    a.units.abs_diff(b.units) > 1 || (a.height != b.height && a.units > 0 && b.units > 0)
+}
 
 /// What [`press_walk`] gives back: the GPU's press (its side and texels), none without one; the twin's texels; the
 /// last frame drawn; and the counters.
-type PressWalk = (Option<(u32, Vec<u16>)>, Vec<u16>, Frame, sapphire_render::RenderStats);
+type PressWalk = (Option<(u32, Vec<PressTexel>)>, Vec<PressTexel>, Frame, sapphire_render::RenderStats);
 
 /// M6 V8a: a body walking over a floor, frame `i` at `10 + i / 30` seconds (`None`: no body that frame), with deep
 /// snow's press made where `cover` declares a load whose weather may lay one; the frame at `lose` (an index into
@@ -4409,7 +4415,7 @@ fn press_walk(
     let floor = harness.mesh(&mesh(vec![square(Vec3::ZERO, Vec3::Y, Vec3::X, 3.0)], None), &[ground]);
     harness.add(floor, Mat4::IDENTITY);
     let mut twin = PressFrames::default();
-    let mut texels = vec![0u16; (grid.texels * grid.texels) as usize];
+    let mut texels = vec![PressTexel::default(); (grid.texels * grid.texels) as usize];
     let mut last = None;
     for (index, &(frame, place)) in walk.iter().enumerate() {
         if Some(index) == reset {
@@ -4469,9 +4475,9 @@ fn the_press_after_a_walk_matches_its_twin_and_a_still_frame_writes_nothing() {
     // arm takes the lane's bounds alone (M6 V8d), which `the_press_refilled_over_its_rectangle_is_the_whole_squares_
     // bit_for_bit` holds to this, bit for bit.
     assert_eq!(made.texels, 512 * 512, "{made:?}");
-    let off = press.iter().zip(&twin).filter(|(gpu, cpu)| gpu.abs_diff(**cpu) > 1).count();
+    let off = press.iter().zip(&twin).filter(parted).count();
     assert_eq!(off, 0, "texels more than a unit from the twin");
-    let pressed = press.iter().filter(|&&texel| texel > 0).count();
+    let pressed = press.iter().filter(|texel| texel.units > 0).count();
     // The lane: about 1.4 m long and 0.6 m wide, in 6.25 cm texels.
     assert!((150..600).contains(&pressed), "{pressed} texels pressed");
     // No grass, no trail: the trail's own counters are untouched.
@@ -4489,6 +4495,26 @@ fn the_press_after_a_walk_matches_its_twin_and_a_still_frame_writes_nothing() {
     assert_eq!(walked.pixels, unpressed.pixels);
 }
 
+/// The press's heights on the GPU are the twin's: a body walks east over the floor, then north 3 m over it, each texel
+/// it crossed twice holding the second walk's height, the wrap of the heights below 0 among them.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_walk_over_another_holds_the_heights_its_twin_holds() {
+    let settings = RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() };
+    let mut walk: Vec<(u32, Option<Vec3>)> =
+        (0..8).map(|i| (i, Some(Vec3::new(-0.8 + 0.2 * i as f32, 0.0, 0.3)))).collect();
+    walk.push((8, None));
+    walk.extend((0..8).map(|i| (9 + i, Some(Vec3::new(0.0, 3.0, -0.5 + 0.2 * i as f32)))));
+    let (press, twin, _, _) = press_walk(settings, true, &walk, None, None, None);
+    let (_, press) = press.expect("a press");
+    assert_eq!(press.iter().zip(&twin).filter(parted).count(), 0, "texels parted from the twin");
+    let heights = [-0.3, 2.7].map(sapphire_render::snow_press::press_height);
+    let held =
+        heights.map(|height| press.iter().filter(|texel| texel.units > 0 && texel.height == height).count());
+    assert!(held.iter().all(|&held| held > 80), "both walks' texels: {held:?}");
+    assert!(press.iter().all(|texel| texel.units > 0 || texel.height == 0), "none at rest holds a height");
+}
+
 /// M6 V8b, a fix after its review: the trenches read the press the last refill that ran left, when the walk's last
 /// frame is the one lost: the buffer holds the frame before it (the twin's, which skipped it), not what the lost frame
 /// would have pressed (the same walk with that frame drawn).
@@ -4503,9 +4529,9 @@ fn a_lost_last_frame_leaves_the_trenches_the_refill_before_it() {
     let (press, twin, _, _) = press_walk(settings, true, &walk, Some(walk.len() - 1), None, None);
     let (_, press) = press.expect("a press");
     // The press the trenches read is the refill before the lost frame.
-    let off = press.iter().zip(&twin).filter(|(gpu, cpu)| gpu.abs_diff(**cpu) > 1).count();
+    let off = press.iter().zip(&twin).filter(parted).count();
     assert_eq!(off, 0, "texels more than a unit from the refill before the lost frame");
-    let moved = press.iter().zip(&drawn).filter(|(lost, drawn)| lost.abs_diff(**drawn) > 1).count();
+    let moved = press.iter().zip(&drawn).filter(parted).count();
     assert!(moved > 10, "the lost frame would have pressed {moved} texels more");
 }
 
@@ -4523,9 +4549,9 @@ fn a_zones_change_starts_the_press_over() {
     let (_, press) = press.expect("a press");
     let made = stats.grass_trail.press;
     assert_eq!((made.started, made.texels_brought_in), (0, 0), "the frame after the reset's: {made:?}");
-    let off = press.iter().zip(&twin).filter(|(gpu, cpu)| gpu.abs_diff(**cpu) > 1).count();
+    let off = press.iter().zip(&twin).filter(parted).count();
     assert_eq!(off, 0, "texels more than a unit from the twin");
-    let pressed = |texels: &[u16]| texels.iter().filter(|&&texel| texel > 0).count();
+    let pressed = |texels: &[PressTexel]| texels.iter().filter(|texel| texel.units > 0).count();
     // Two frames' footprints against the whole lane.
     assert!(pressed(&press) * 2 < pressed(&whole), "{} of the lane's {}", pressed(&press), pressed(&whole));
     // The reset's own frame started the press over.
@@ -4548,11 +4574,12 @@ fn falling_snow_fills_the_press_back_as_its_twin_does() {
     walk.extend((8..38).map(|i| (i, None)));
     let (press, twin, _, stats) = press_walk(settings, true, &walk, None, None, Some((8, 0.5)));
     let (_, press) = press.expect("a press");
-    let off = press.iter().zip(&twin).filter(|(gpu, cpu)| gpu.abs_diff(**cpu) > 1).count();
+    let off = press.iter().zip(&twin).filter(parted).count();
     assert_eq!(off, 0, "texels more than a unit from the twin");
     let made = stats.grass_trail.press;
     assert_eq!((made.bodies, made.refills), (0, 1), "snow falling refills with no body: {made:?}");
-    let deepest = |texels: &[u16]| i32::from(*texels.iter().max().expect("texels"));
+    let deepest =
+        |texels: &[PressTexel]| i32::from(texels.iter().map(|texel| texel.units).max().expect("texels"));
     let filled = deepest(&walked) - deepest(&press);
     assert!((filled - 2731).abs() <= 8, "the lane filled {filled} units in a second");
 }
@@ -4634,7 +4661,7 @@ fn the_press_refilled_over_its_rectangle_is_the_whole_squares_bit_for_bit() {
         let ((_, whole), (_, rect)) = (whole.expect("a press"), rect.expect("a press"));
         let apart = whole.iter().zip(&rect).filter(|(whole, rect)| whole != rect).count();
         assert_eq!(apart, 0, "frame {step}: texels apart from the whole square's refill");
-        assert!(gone || whole.iter().any(|&texel| texel > 0), "frame {step} holds a press");
+        assert!(gone || whole.iter().any(|texel| texel.units > 0), "frame {step} holds a press");
         assert!(made[0] == 0 || made[0] == 512 * 512, "frame {step}: the whole square or none");
         alone += u32::from(gone && made[1] > 0);
         empty += u32::from(made[0] > 0 && made[1] == 0);

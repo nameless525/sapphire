@@ -87,7 +87,7 @@ pub struct MemoryLedger {
     /// held while a zone's field has grass.
     pub grass_trail: u64,
     /// Deep snow's press in that buffer (M6 V8a, [`SnowPressStats::bytes`](crate::snow_press::SnowPressStats)):
-    /// the trenches' buffer it lives in (M6 V8c), 0.5 MiB on the desktops, 0.125 on Mobile-High and none on
+    /// the trenches' buffer it lives in (M6 V8c), 1 MiB on the desktops, 0.25 on Mobile-High and none on
     /// Mobile-Low, held while the zone on stage may lay a cover; with the cover patches' lattice window after it in
     /// that buffer (M6 V5e, [`SnowPressStats::lattice_bytes`](crate::snow_press::SnowPressStats)), a quarter of a MiB
     /// on a tier that reads it (Mobile-High since line 78, or any under `--cover-lattice window`; Mobile-Low's would

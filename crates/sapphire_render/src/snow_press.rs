@@ -13,9 +13,15 @@
 //! to the ground. What snow lies there and how deep is the cover's ([`Weather::snow`](sapphire_look::Weather::snow)):
 //! the press is a share of it.
 //!
+//! Beside each texel's press is the height of the surface it was pressed on ([`press_height`]), so a bridge's snow and
+//! the ground's under it don't show each other's: a reader takes a texel only on the surface at that height
+//! ([`same_surface`]). A place holds one surface's press at a time, the last one pressed there: who crosses a bridge
+//! takes the trench straight under it.
+//!
 //! It lives in the trenches' storage buffer (`trenches::TrenchBuffer`, M6 V8b), which the cover reads: after the
 //! buffer's header, two texels a word, row by row, the first in the low half (M6 V8c; until then an `R16Unorm`
-//! texture and last frame's copy, with the texels copied into the buffer after each refill).
+//! texture and last frame's copy, with the texels copied into the buffer after each refill), then their heights in the
+//! same order.
 //!
 //! # A frame
 //!
@@ -28,12 +34,12 @@
 //! change.
 //!
 //! - **Bodies:** the trail's, the same frame's (`TrailUniforms::bodies`, nearest the eye first, at most
-//!   [`MAX_TRAIL_BODIES`], each with its speed read from last frame's place): a body in the air presses nothing,
-//!   and each other one's footprint, swept from where it stood the frame before as the trail's flatten is, presses
-//!   as deep as its push (the trail's: a standing body's [`STANDING_PUSH`](crate::grass_trail::STANDING_PUSH),
-//!   more as it runs) times its girth over [`FULL_PRESS_RADIUS`], the only weight the packet carries: a person
-//!   standing presses under half the snow, running three quarters, a heavy body or a landing (three radii) all of
-//!   it.
+//!   [`MAX_TRAIL_BODIES`], each with its speed read from last frame's place), but whatever they stand on, a bridge
+//!   as well as the terrain: a body in the air presses nothing, and each other one's footprint, swept from where it
+//!   stood the frame before as the trail's flatten is, presses as deep as its push (the trail's: a standing body's
+//!   [`STANDING_PUSH`](crate::grass_trail::STANDING_PUSH), more as it runs) times its girth over
+//!   [`FULL_PRESS_RADIUS`], the only weight the packet carries: a person standing presses under half the snow, running
+//!   three quarters, a heavy body or a landing (three radii) all of it.
 //! - **Snowfall:** the frame's falling snow ([`snowfall`], the precipitation's snow layers' density) fills a
 //!   pressed texel back, the whole press over [`FILL_SECONDS`] under the heaviest snow (as V7's prints fill), in
 //!   whole units of the clock ([`relax_units`]), so the fill holds at any frame rate; nothing fills it while no
@@ -100,7 +106,7 @@ use serde::{Deserialize, Serialize};
 use crate::CharacterBody;
 use crate::cover_surfaces::lattice::LatticeWindow;
 use crate::grass_trail::{
-    GrassTrailSettings, MAX_TRAIL_BODIES, TrailBody, TrailFrames, cell_of, relax_units,
+    GrassTrailSettings, MAX_TRAIL_BODIES, TrailBody, TrailFrames, cell_of, presses_snow, relax_units,
 };
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::precipitation::PrecipitationFrame;
@@ -114,6 +120,11 @@ pub const PRESS_UNITS: u16 = u16::MAX;
 pub const FILL_SECONDS: f64 = 12.0;
 /// A body's radius, in metres, at which its push presses the snow to the ground: the weight its girth stands for.
 pub const FULL_PRESS_RADIUS: f32 = 0.4;
+/// Steps a metre of the heights beside the press (`trench.wgsl`'s and `snow_press.wgsl`'s `PRESS_HEIGHT_STEPS`).
+pub const HEIGHT_STEPS: f32 = 128.0;
+/// How far a surface may be over or under the height a texel was pressed at and still show the press, in metres
+/// (`PRESS_SAME_SURFACE` in steps): past what a landing's reach climbs on a slope, under what a bridge clears.
+pub const SAME_SURFACE: f32 = 1.5;
 /// The refill's label, inside the trail's pass.
 const LABEL: &str = "snow press";
 /// The refill's workgroup: a word (two texels side by side) an invocation (`snow_press.wgsl`'s `cs_snow_press`).
@@ -244,8 +255,8 @@ pub struct PressUniforms {
     /// The words the refill takes (M6 V8d, [`refill_rect`]): the first word and row, then how many of each, the
     /// square's wrap carrying them on past its edge.
     pub rect: [u32; 4],
-    /// Each body's ground point and radius, and its velocity across the ground and how deep it presses (0 to 1):
-    /// `motion` is `[x, z, depth, 0]`.
+    /// Each body's place on what it stands on and its radius, and its velocity across the ground and how deep it
+    /// presses (0 to 1): `motion` is `[x, z, depth, 0]`.
     pub bodies: [TrailBody; MAX_TRAIL_BODIES],
 }
 
@@ -358,7 +369,7 @@ impl PressFrames {
         self.frame_on(grid, time, eye, bodies, snowfall, None)
     }
 
-    /// As [`Self::frame`], checking the capsule's contact with the terrain where available.
+    /// As [`Self::frame`], checking the capsule's contact with the terrain where nobody said what it stands on.
     pub fn frame_on<'b>(
         &mut self,
         grid: &GrassTrailSettings,
@@ -368,7 +379,9 @@ impl PressFrames {
         snowfall: f32,
         terrain: Option<&TerrainFrame>,
     ) -> PressFrame {
-        let trail = self.frames.frame_on(grid, time, eye, bodies, &WindField::CALM, terrain);
+        let trail = self
+            .frames
+            .frame_where(grid, time, eye, bodies, &WindField::CALM, |body| presses_snow(body, terrain));
         let from = trail.uniforms;
         let falling = if snowfall > 0.0 { f64::from(snowfall.min(1.0)) } else { 0.0 };
         let fill = trail.then.map_or(0, |then| {
@@ -383,9 +396,14 @@ impl PressFrames {
             rect: whole(from.counts[0]),
             ..PressUniforms::default()
         };
-        for (press, body) in uniforms.bodies.iter_mut().zip(&from.bodies).take(from.counts[1] as usize) {
-            let depth = (body.motion[2] * body.base[3] / FULL_PRESS_RADIUS).min(1.0);
-            *press = TrailBody { base: body.base, motion: [body.motion[0], body.motion[1], depth, 0.0] };
+        let written = from.bodies.iter().zip(trail.grounds).take(from.counts[1] as usize);
+        for (press, (body, ground)) in uniforms.bodies.iter_mut().zip(written) {
+            let [x, _, z, radius] = body.base;
+            let depth = (body.motion[2] * radius / FULL_PRESS_RADIUS).min(1.0);
+            *press = TrailBody {
+                base: [x, ground, z, radius],
+                motion: [body.motion[0], body.motion[1], depth, 0.0],
+            };
         }
         PressFrame { uniforms, brought_in: trail.brought_in }
     }
@@ -425,26 +443,53 @@ fn press_body(body: &TrailBody, p: [f32; 2], sweep: f32) -> f32 {
     (1.0 - smoothstep(0.25 * radius, 1.1 * radius, distance)) * body.motion[2]
 }
 
+/// A texel of the press: how far the snow is pressed there, in units, and the height of the surface it was pressed on
+/// ([`press_height`]), 0 at rest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PressTexel {
+    pub units: u16,
+    pub height: u16,
+}
+
+/// World height `y` as a texel holds it: whole steps ([`HEIGHT_STEPS`]), wrapped every 512 m.
+pub fn press_height(y: f32) -> u16 {
+    (y * HEIGHT_STEPS).floor() as i32 as u16
+}
+
+/// Whether two heights ([`press_height`]) are one surface's: within [`SAME_SURFACE`], across the wrap or not.
+pub fn same_surface(a: u16, b: u16) -> bool {
+    i32::from(a.wrapping_sub(b) as i16).abs() <= (SAME_SURFACE * HEIGHT_STEPS) as i32
+}
+
 /// What the refill writes at `texel`, which held `previous` last frame: the CPU twin of `cs_snow_press`, to
 /// within a unit of the GPU's rounding.
-pub fn press_texel(previous: u16, texel: [u32; 2], uniforms: &PressUniforms) -> u16 {
+pub fn press_texel(previous: PressTexel, texel: [u32; 2], uniforms: &PressUniforms) -> PressTexel {
     let n = uniforms.counts[0];
     if n == 0 {
-        return 0;
+        return PressTexel::default();
     }
     let now = cell_of(texel, [uniforms.origin[0], uniforms.origin[1]], n);
     let then = cell_of(texel, [uniforms.origin[2], uniforms.origin[3]], n);
-    let kept = if uniforms.counts[2] != 0 || now != then { 0 } else { i64::from(previous) };
-    let filled = (kept - i64::from(uniforms.fill[0])).max(0);
+    let kept = if uniforms.counts[2] != 0 || now != then { 0 } else { i64::from(previous.units) };
+    let filled = (kept - i64::from(uniforms.fill[0])).clamp(0, i64::from(PRESS_UNITS)) as u16;
     let size = uniforms.grid[0];
     let p = [(now[0] as f32 + 0.5) * size, (now[1] as f32 + 0.5) * size];
     let bodies = (uniforms.counts[1] as usize).min(MAX_TRAIL_BODIES);
-    let pressed = uniforms.bodies[..bodies]
-        .iter()
-        .map(|body| press_body(body, p, uniforms.grid[1]))
-        .fold(0.0_f32, f32::max);
-    let units = (pressed * f32::from(PRESS_UNITS)).round() as i64;
-    filled.max(units).clamp(0, i64::from(PRESS_UNITS)) as u16
+    let mut next = PressTexel { units: filled, height: if filled > 0 { previous.height } else { 0 } };
+    // The deepest of the bodies on the first one's surface, the nearest the eye's.
+    let mut pressed = PressTexel::default();
+    for body in &uniforms.bodies[..bodies] {
+        let units = (press_body(body, p, uniforms.grid[1]) * f32::from(PRESS_UNITS)).round() as u16;
+        let height = press_height(body.base[1]);
+        if units > pressed.units && (pressed.units == 0 || same_surface(height, pressed.height)) {
+            pressed = PressTexel { units, height };
+        }
+    }
+    // Over what's there where it's deeper, and over another surface's whatever that is.
+    if pressed.units > 0 && (pressed.units >= next.units || !same_surface(pressed.height, next.height)) {
+        next = pressed;
+    }
+    next
 }
 
 /// The refill's group 0 (`snow_press.wgsl`): its uniforms (0) and the trenches' buffer it refills in place (1).
@@ -784,7 +829,7 @@ impl SnowPress {
 
     /// The press as the work submitted left it, texel by texel, row by row, and its side; none without a press.
     /// For tests.
-    pub(crate) fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<(u32, Vec<u16>)> {
+    pub(crate) fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<(u32, Vec<PressTexel>)> {
         (self.grid.texels > 0).then(|| (self.grid.texels, self.trenches.read(device, queue)))
     }
 }
@@ -827,7 +872,7 @@ mod tests {
     /// writes nothing leaving it as it was.
     struct Twin {
         frames: PressFrames,
-        texels: Vec<u16>,
+        texels: Vec<PressTexel>,
         drawn: u32,
     }
 
@@ -835,7 +880,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 frames: PressFrames::default(),
-                texels: vec![0; (GRID.texels * GRID.texels) as usize],
+                texels: vec![PressTexel::default(); (GRID.texels * GRID.texels) as usize],
                 drawn: 0,
             }
         }
@@ -862,7 +907,7 @@ mod tests {
             let size = GRID.texel_metres();
             let cell = [(x / size).floor() as i32, (z / size).floor() as i32];
             let texel = crate::grass_trail::texel_of(cell, origin, GRID.texels).expect("inside the square");
-            self.texels[(texel[1] * GRID.texels + texel[0]) as usize]
+            self.texels[(texel[1] * GRID.texels + texel[0]) as usize].units
         }
     }
 
@@ -959,7 +1004,7 @@ mod tests {
         let quarter = u16::MAX / 4;
         assert!((before - after).abs_diff(quarter) <= 1, "{before} to {after}");
         // All of it by 24 s; none while no snow falls, and nothing is drawn.
-        assert!(fill([1.0 / 60.0; 2], 24.0, 0.5).texels.iter().all(|&texel| texel == 0));
+        assert!(fill([1.0 / 60.0; 2], 24.0, 0.5).texels.iter().all(|texel| texel.units == 0));
         let still = fill([1.0 / 60.0; 2], 6.0, 0.0);
         assert_eq!(still.texels, walked().texels);
         assert_eq!(still.drawn, walked().drawn, "a frame with no snow and no body dispatches nothing");
@@ -987,6 +1032,73 @@ mod tests {
         assert!(!still.writes());
     }
 
+    /// A walk east on the ground, then one north over it on a bridge 3 m up: each surface shows its own trench and
+    /// never the other's, but where the bridge crosses, which holds the bridge's alone. Another walk on the ground
+    /// there takes it back, and the wrap of the heights parts neither.
+    #[test]
+    fn a_bridge_and_the_ground_under_it_show_their_own_trenches() {
+        for ground in [0.0, 511.9, -300.0] {
+            let bridge = ground + 3.0;
+            let eye = Vec3::new(0.0, ground + 1.6, -3.0);
+            let mut twin = Twin::new();
+            let mut time = 10.0;
+            let mut walk = |twin: &mut Twin, way: Vec3, height: f32| {
+                // A second's rest, so no walk starts with the last one's speed.
+                time += 1.0;
+                for step in 0..=80u32 {
+                    let at = way * (-2.0 + 0.05 * step as f32) + Vec3::Y * (height + 0.3);
+                    let body = CharacterBody::capsule(at, at + Vec3::Y * 1.4, 0.3);
+                    time += 1.0 / 60.0;
+                    twin.frame(time, eye, &[body.with_footing(crate::Footing::On(height))], 0.0, false);
+                }
+            };
+            let read = |twin: &Twin, x: f32, y: f32, z: f32| {
+                let everywhere = [f32::MIN, f32::MIN, f32::MAX, f32::MAX];
+                let uniforms = PressUniforms {
+                    origin: [crate::grass_trail::origin(eye, &GRID); 2].as_flattened().try_into().unwrap(),
+                    grid: [GRID.texel_metres(), 0.0, 0.0, 0.0],
+                    counts: [GRID.texels, 0, 0, 0],
+                    ..PressUniforms::default()
+                };
+                trenches::press_at(&twin.texels, &uniforms, everywhere, Vec3::new(x, y, z)).0
+            };
+            walk(&mut twin, Vec3::X, ground);
+            assert!(read(&twin, 0.0, ground, 0.0) > 0.4, "{ground}");
+            assert_eq!(read(&twin, 0.0, bridge, 0.0), 0.0, "{ground}: nobody walked the bridge");
+            assert!(read(&twin, 0.0, ground + 0.8, 0.0) > 0.4, "{ground}: a slope's rise is the same ground");
+            walk(&mut twin, Vec3::Z, bridge);
+            for z in [-1.5, 0.0, 1.5] {
+                assert!(read(&twin, 0.0, bridge, z) > 0.4, "{ground}, {z}: the bridge's trench");
+                assert_eq!(read(&twin, 0.0, ground, z), 0.0, "{ground}, {z}: nothing of it on the ground");
+            }
+            assert!(read(&twin, 1.4, ground, 0.0) > 0.4, "{ground}: the ground's trench beside the bridge");
+            assert_eq!(read(&twin, 1.4, bridge, 0.0), 0.0, "{ground}");
+            walk(&mut twin, Vec3::X, ground);
+            assert!(read(&twin, 0.0, ground, 0.0) > 0.4, "{ground}: walked again");
+        }
+    }
+
+    /// Two bodies over one another in one frame: the nearest the eye's surface holds the place, whichever is listed
+    /// first and however deep the other presses.
+    #[test]
+    fn the_nearest_bodys_surface_holds_the_place() {
+        let on = |height: f32, radius: f32| {
+            let base = Vec3::new(0.0, height + radius, 0.0);
+            let footing = crate::Footing::On(height);
+            CharacterBody::capsule(base, base + Vec3::Y, radius).with_footing(footing)
+        };
+        let (person, giant) = (on(3.0, 0.3), on(0.0, 0.8));
+        for (eye, nearest) in [(4.6, 3.0), (-1.0, 0.0)] {
+            for bodies in [[person, giant], [giant, person]] {
+                let mut twin = Twin::new();
+                twin.frame(1.0, Vec3::new(0.0, eye, 0.0), &bodies, 0.0, false);
+                let under = twin.texels[0];
+                assert!(under.units > 0);
+                assert_eq!(under.height, press_height(nearest), "eye at {eye}: {under:?}");
+            }
+        }
+    }
+
     /// The texels `rect` takes ([`PressUniforms::rect`]) in a square of `n` a side, as `cs_snow_press` walks them:
     /// each once at most, or the test fails.
     fn covered(rect: [u32; 4], n: u32) -> Vec<[u32; 2]> {
@@ -1007,7 +1119,7 @@ mod tests {
     }
 
     /// `texels` refilled by `uniforms` over `rect` alone.
-    fn refilled(texels: &[u16], uniforms: &PressUniforms, rect: [u32; 4]) -> Vec<u16> {
+    fn refilled(texels: &[PressTexel], uniforms: &PressUniforms, rect: [u32; 4]) -> Vec<PressTexel> {
         let n = uniforms.counts[0];
         let mut next = texels.to_vec();
         for texel in covered(rect, n) {
@@ -1073,7 +1185,7 @@ mod tests {
         let size = GRID.texel_metres();
         let mut frames = PressFrames::default();
         let mut marks = TrenchMarks::default();
-        let mut whole_press = vec![0u16; (n * n) as usize];
+        let mut whole_press = vec![PressTexel::default(); (n * n) as usize];
         let mut press = whole_press.clone();
         let (mut whole_texels, mut texels, mut skipped, mut holding) = (0u64, 0u64, 0, 0);
         let mut time = 10.0;
@@ -1134,7 +1246,7 @@ mod tests {
             whole_press = refilled(&whole_press, &frame.uniforms, frame.uniforms.rect);
             press = refilled(&press, &frame.uniforms, rect);
             assert!(press == whole_press, "step {step}: {rect:?}");
-            holding += u32::from(press.iter().any(|&texel| texel > 0));
+            holding += u32::from(press.iter().any(|texel| texel.units > 0));
         }
         eprintln!(
             "{texels} texels refilled against {whole_texels}, {skipped} frames that write taking none, {holding} \
@@ -1169,11 +1281,21 @@ mod tests {
     #[test]
     fn a_disabled_press_reads_rest() {
         let mut uniforms = PressUniforms::default();
-        assert_eq!(press_texel(100, [3, 0], &uniforms), 0);
+        let held = PressTexel { units: 100, height: 7 };
+        assert_eq!(press_texel(held, [3, 0], &uniforms), PressTexel::default());
         uniforms.counts[0] = 4;
         uniforms.origin = [-2; 4];
         uniforms.grid[0] = 1.0;
-        assert_eq!(press_texel(100, [3, 0], &uniforms), 100);
+        assert_eq!(press_texel(held, [3, 0], &uniforms), held);
+    }
+
+    #[test]
+    fn the_shaders_keep_the_heights_numbers() {
+        for source in [include_str!("../shaders/snow_press.wgsl"), include_str!("../shaders/trench.wgsl")] {
+            let steps = format!("const PRESS_HEIGHT_STEPS: f32 = {HEIGHT_STEPS:?};");
+            let same = format!("const PRESS_SAME_SURFACE: u32 = {}u;", (SAME_SURFACE * HEIGHT_STEPS) as u32);
+            assert!(source.contains(&steps) && source.contains(&same), "{steps} {same}");
+        }
     }
 
     #[test]
@@ -1200,10 +1322,10 @@ mod tests {
         assert!(desktop.validate().is_ok());
         assert_eq!(
             desktop.bytes(),
-            512 * 1024 + 512,
-            "the trenches' buffer: its header, then 512² texels of two bytes"
+            1024 * 1024 + 512,
+            "the trenches' buffer: its header, then 512² texels of two bytes and their heights of two"
         );
-        assert_eq!(SnowPressSettings { texels: 256, relief: 1, ..desktop }.bytes(), 128 * 1024 + 512);
+        assert_eq!(SnowPressSettings { texels: 256, relief: 1, ..desktop }.bytes(), 256 * 1024 + 512);
         assert_eq!(SnowPressSettings::OFF.bytes(), 0);
         assert!(SnowPressSettings { texels: 300, ..desktop }.validate().is_err());
         assert!(SnowPressSettings { texels: 64, ..desktop }.validate().is_err(), "under the range");

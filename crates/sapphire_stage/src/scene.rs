@@ -116,7 +116,7 @@ use sapphire_physics::PhysicsWorld;
 use sapphire_render::color_vision::COLOR_VISION;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
-    CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, FaceExpression, Fog, FogLift,
+    CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, FaceExpression, Fog, FogLift, Footing,
     FramePacket, FroxelAir, HeadBasis, MaterialDrive, MaterialHandle, MeshHandle, MoonPhase,
     PipelineInventory, PostVariants, RenderSettings, Renderer, ShadowRole, SkyLayers, SkyOptics, StormSky,
     Underwater, ViewData, Weather, Wind, WindField, WindVolume,
@@ -365,8 +365,10 @@ pub struct Figure {
     /// The middle of the head: face and hair GI turn toward a sphere around it, and the light
     /// rig's limits are judged around it.
     pub head: Vec3,
-    /// Where it stands.
+    /// Where its feet are: over [`Self::floor`] while its pose lifts both.
     pub feet: Vec3,
+    /// The height of the floor it stands on, under its feet.
+    pub floor: f32,
     /// The radius of its body capsule (M1 R4), from its feet to its head: its torso's, which its
     /// shadow is cast from.
     pub body_radius: f32,
@@ -390,6 +392,7 @@ impl Figure {
         Self {
             head: inverse.transform_point3(self.head),
             feet: inverse.transform_point3(self.feet),
+            floor: inverse.transform_point3(Vec3::new(self.feet.x, self.floor, self.feet.z)).y,
             body_radius: 0.0,
             face: Quat::IDENTITY,
             expression: self.expression,
@@ -402,6 +405,7 @@ impl Figure {
     pub const MANNEQUIN: Self = Self {
         head: Vec3::new(0.0, 1.67, 0.0),
         feet: Vec3::new(0.0, 0.2, 0.0),
+        floor: 0.2,
         body_radius: 0.24,
         face: Quat::IDENTITY,
         expression: FaceExpression { blush: 0.0, gloom: 0.0 },
@@ -4795,11 +4799,15 @@ impl Scene {
                     up: transform.0.transform_vector3(figure.face * Vec3::Y),
                 };
                 let face = CharacterFace { head: pose, expression: figure.expression };
+                // What it stands on presses its snow and lays its grass down: a character no graph poses never
+                // leaves its floor but by its pose.
+                let grounded = graph.is_none_or(GraphDriver::grounded);
                 let body = CharacterBody::capsule(
                     figure.feet + Vec3::new(0.0, figure.body_radius, 0.0),
                     figure.head,
                     figure.body_radius,
                 )
+                .with_footing(if grounded { Footing::On(figure.floor) } else { Footing::Air })
                 .transformed(transform.0);
                 // A zone's crowd casts its capsule alone and takes no other character's shadow (M5 C10).
                 let body = if ambient.is_some() { body.with_role(ShadowRole::Ambient) } else { body };
@@ -6186,6 +6194,7 @@ mod tests {
         let figure = Figure {
             head: Vec3::new(0.0, 1.45, 0.0),
             feet: Vec3::ZERO,
+            floor: 0.0,
             body_radius: 0.16,
             face: Quat::IDENTITY,
             expression: FaceExpression::default(),
@@ -6231,6 +6240,7 @@ mod tests {
         let figure = Figure {
             head: Vec3::new(0.0, 1.45, 0.0),
             feet: Vec3::ZERO,
+            floor: 0.0,
             body_radius: 0.16,
             face: Quat::IDENTITY,
             expression: FaceExpression::default(),
@@ -6376,6 +6386,7 @@ mod tests {
             let figure = Figure {
                 head: Vec3::new(0.0, 1.6, 0.0),
                 feet: Vec3::ZERO,
+                floor: 0.0,
                 body_radius: 0.16,
                 face: Quat::IDENTITY,
                 expression: FaceExpression::default(),
@@ -7057,6 +7068,38 @@ mod tests {
                 }
             }
             assert!(farthest < -0.5, "the dodge's travel: {farthest}");
+        }
+
+        /// What the snow and the grass are pressed by: the frame says the jumping character stands on the ground until
+        /// it leaves it, in the air at the jump's top too, and on it again once it lands.
+        #[test]
+        fn a_jump_leaves_the_packets_character_in_the_air() {
+            use sapphire_render::Footing;
+            let bytes = clip().to_cooked().expect("cooked");
+            let cooked = Clip::read(&bytes).expect("a valid clip");
+            let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+            let mut scene = stage();
+            scene.play_graph(driver(&table), GraphShow::new(GraphScript::Jump));
+            let id = extract::instance_id(scene.character);
+            let (mut standing, mut highest) = (Vec::new(), (0.0_f32, None));
+            for _ in 0..120 {
+                scene.step();
+                let body = graph_frame(&mut scene, &table, 1.0, id).body;
+                let ground = match body.footing {
+                    Footing::On(height) => Some(height),
+                    Footing::Air => None,
+                    Footing::Unknown => panic!("the stage always says"),
+                };
+                if standing.last() != Some(&ground.is_some()) {
+                    standing.push(ground.is_some());
+                }
+                if body.base.y > highest.0 {
+                    highest = (body.base.y, Some(body.footing));
+                }
+            }
+            assert_eq!(standing, [true, false, true]);
+            assert_eq!(highest.1, Some(Footing::Air), "at the top");
+            assert!(highest.0 > 1.0, "{highest:?}");
         }
 
         /// M5 C5: a face asked for while the graph's clock stands still is drawn at once, over the pose's
@@ -8022,6 +8065,7 @@ mod tests {
             let figure = Figure {
                 head: Vec3::Y,
                 feet: Vec3::ZERO,
+                floor: 0.0,
                 body_radius: 0.16,
                 face: Quat::IDENTITY,
                 expression: FaceExpression::default(),

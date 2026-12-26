@@ -94,6 +94,44 @@ fn the_trail_and_press_only_take_bodies_at_the_ground() {
     assert_eq!(write(0.7, -1.5, 0.0, 1), 0.0);
 }
 
+/// A body the stage says stands on something presses the snow there whatever the terrain under it does, on a bridge or
+/// over a hole, at that surface's height; the grass, which grows from the terrain, only where that is what it stands
+/// on. In the air, or with its pose off the floor, it presses neither, and neither does a picture's stand far below.
+#[test]
+fn a_body_on_a_bridge_presses_its_snow_and_not_the_grass_under_it() {
+    use crate::grass_trail::{GrassTrailSettings, TrailFrames};
+    use crate::snow_press::PressFrames;
+    use crate::{CharacterBody, Footing};
+    use sapphire_look::WindField;
+
+    let mut tiles = terrain();
+    for tile in &mut tiles.tiles {
+        tile.heights.fill(u16::MAX);
+    }
+    let cell = SHAPE.cell_of([0, 0]).unwrap();
+    tiles.tiles[(cell[1] * SHAPE.cells[0] + cell[0]) as usize].control[0] |= HOLE_BIT;
+    let terrain = TerrainFrame::new(tiles, SETTINGS).unwrap();
+    let settings = GrassTrailSettings::default();
+    let ground = SHAPE.height_max;
+    let eye = Vec3::Y * ground;
+    let written = |x: f32, foot: f32, footing: Footing| {
+        let base = Vec3::new(x, foot + 0.3, 0.0);
+        let bodies = [CharacterBody::capsule(base, base + Vec3::Y, 0.3).with_footing(footing)];
+        let trail =
+            TrailFrames::default().frame_on(&settings, 0.0, eye, &bodies, &WindField::CALM, Some(&terrain));
+        let press = PressFrames::default().frame_on(&settings, 0.0, eye, &bodies, 0.0, Some(&terrain));
+        let height = (press.uniforms.counts[1] > 0).then_some(press.uniforms.bodies[0].base[1]);
+        (trail.uniforms.counts[1], height)
+    };
+    let bridge = ground + 4.0;
+    assert_eq!(written(-1.5, ground, Footing::On(ground)), (1, Some(ground)), "on the terrain");
+    assert_eq!(written(-1.5, bridge, Footing::On(bridge)), (0, Some(bridge)), "on a bridge");
+    assert_eq!(written(0.0, ground, Footing::On(ground)), (0, Some(ground)), "on a floor over a hole");
+    assert_eq!(written(-1.5, ground + 0.1, Footing::Air), (0, None), "just off the ground");
+    assert_eq!(written(-1.5, ground + 0.8, Footing::On(ground)), (0, None), "a pose's own leap");
+    assert_eq!(written(-1.5, -2000.0, Footing::On(-2000.0)), (0, None), "a picture's stand");
+}
+
 #[test]
 fn a_frame_draws_each_selected_quarter_once_and_counts_its_patches() {
     let mut frame = frame();

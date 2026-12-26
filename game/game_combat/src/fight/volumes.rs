@@ -106,10 +106,9 @@ impl Volumes {
     }
 
     pub(super) fn detach(&mut self, scene: &mut Scene) {
-        if self.stats.holding {
-            scene.hold_zone_streaming(false);
-            self.stats.holding = false;
-        }
+        // Even when nothing held it: the next run may start far from here, inside a trigger that holds it at once.
+        scene.hold_zone_streaming(false);
+        self.stats.holding = false;
         self.binding = None;
         self.warmth.clear();
         self.phases.clear();

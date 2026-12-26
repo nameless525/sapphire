@@ -560,12 +560,15 @@ impl<P> Streamer<P> {
     /// Holds the streamer where it is, or lets it go (see the [module docs](self#held)). Held, an update
     /// asks for, places and removes nothing and takes no time but its own stats', once an update has streamed
     /// and found nothing near the focus unready; till then it streams as it would. Let go, it looks again at the
-    /// next update's focus.
+    /// next update's focus before another hold takes, even if nothing held it: so a run that starts over says that
+    /// the focus may have jumped.
     pub fn hold(&mut self, held: bool) {
-        if self.held && !held {
+        if !held {
             // Held again before that update, it looks first too: what it caught up with was an earlier focus.
             self.caught_up = false;
-            self.scanned = None;
+            if self.held {
+                self.scanned = None;
+            }
         }
         self.held = held;
     }

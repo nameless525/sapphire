@@ -765,12 +765,12 @@ fn cirrus_drifts_with_time_without_jumping_late_in_a_session() {
     };
     let start = center(0.0, 1.0).expect("the block in view");
     let later = center(10.0, 1.0).expect("the block in view");
-    assert!((later - start + 10.0 * speed).abs() < 0.002, "drifted {} in 10 s", start - later);
+    assert!((later - start - 10.0 * speed).abs() < 0.002, "drifted {} in 10 s", later - start);
     // Five million seconds in (58 days), f32 time would have lost the hundredths of a second;
     // drift is reduced in f64, so a step moves it the same.
     let late = 5.0e6;
     let (from, to) = (center(late, 1.0).expect("in view"), center(late + 10.0, 1.0).expect("in view"));
-    assert!((to - from + 10.0 * speed).abs() < 0.002, "drifted {} in 10 s late on", from - to);
+    assert!((to - from - 10.0 * speed).abs() < 0.002, "drifted {} in 10 s late on", to - from);
     assert_eq!(center(0.0, 0.0), None, "no cirrus at zero coverage");
     // A tier without the cirrus layer draws none.
     let mut low = Harness::new(

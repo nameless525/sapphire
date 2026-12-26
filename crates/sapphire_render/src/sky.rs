@@ -352,7 +352,8 @@ pub(crate) struct SkyUniforms {
     /// x: card cloud repeats around the horizon; y: dissolve softness; z: drift around the
     /// horizon, in repeats (0 to 1).
     pub clouds: [f32; 4],
-    /// x: cirrus scale; y: dissolve softness; zw: drift, in repeats (0 to 1).
+    /// x: cirrus scale; y: dissolve softness; zw: how far back along its drift the map is read, in repeats
+    /// (0 to 1).
     pub cirrus: [f32; 4],
     /// x: the material's bound texture slots (`SkyParams::modes`); y: the slots whose swizzle is
     /// the identity, which the shader reads as sampled.
@@ -1933,7 +1934,14 @@ impl SkyUniforms {
             cloud_shade: color(clouds.shade, cirrus),
             cloud_rim: color(clouds.rim, 0.0),
             clouds: [band_repeats(params.clouds[0]), params.clouds[1], drift(card_speed, seconds), 0.0],
-            cirrus: [params.cirrus[0], params.cirrus[1], drift(cirrus_x, seconds), drift(cirrus_z, seconds)],
+            cirrus: [
+                params.cirrus[0],
+                params.cirrus[1],
+                // Read that far back along its scroll, so its wisps go the way the scroll points, as the
+                // storm's deck goes the way its wind blows.
+                drift(-cirrus_x, seconds),
+                drift(-cirrus_z, seconds),
+            ],
             modes: [params.modes[0], identity_swizzles(&params.swizzles), 0, 0],
             swizzles: params.swizzles,
             glow_shape: [sun_inverse, sun_stretch, moon_inverse, moon_stretch],
@@ -1966,7 +1974,7 @@ pub(crate) fn anchored(drift: [f32; 2], camera: Vec3) -> [f32; 2] {
 mod tests {
     use std::collections::BTreeSet;
 
-    use glam::Quat;
+    use glam::{Quat, Vec2};
 
     use super::*;
     use crate::{CloudLight, SkyDisc, SkyLayers};
@@ -2050,6 +2058,35 @@ mod tests {
         );
         packet.sky_layers.clouds.coverage = f32::NAN;
         assert_eq!(SkyUniforms::new(&packet, &params(&material)).cloud_lit[3], 0.0, "NaN is no cover");
+    }
+
+    /// `cirrus_layer` (sky.wgsl) reads the map at `dir.xz / lift * scale + cirrus.zw`, so a wisp stands where that is
+    /// its place on the map. It drifts the way its scroll points, as the storm's deck goes the way its wind blows.
+    #[test]
+    fn the_cirrus_drifts_the_way_its_scroll_points() {
+        let mut material = SkyMaterial::default();
+        material.cirrus.map =
+            Some(sapphire_assets::AssetId::from_text("00000000-0000-0000-0000-000000000001"));
+        material.cirrus.scroll = [0.004, -0.0015];
+        let params = params(&material);
+        let clouds = CloudLight { cirrus: 0.8, ..CloudLight::default() };
+        let read = |time_seconds: f64| {
+            let packet = FramePacket {
+                time_seconds,
+                sky_layers: SkyLayers { clouds, ..SkyLayers::default() },
+                ..FramePacket::default()
+            };
+            let [_, _, x, z] = SkyUniforms::new(&packet, &params).cirrus;
+            Vec2::new(x, z)
+        };
+        // How far a wisp has gone from one time to the other, in repeats: the other way from the map's reading.
+        let gone = read(10.0) - read(20.0);
+        let gone = gone - gone.round();
+        assert!((gone - Vec2::new(0.04, -0.015)).length() < 1e-6, "{gone}");
+        let (mut deck, wind) = (DeckDrift::default(), Vec2::new(12.0, -4.5));
+        let start = Vec2::from(deck.advance(10.0, wind, true));
+        let blown = start - Vec2::from(deck.advance(11.0, wind, true));
+        assert!((blown - blown.round()).dot(gone) > 0.0, "with a wind blowing that way: {blown}");
     }
 
     #[test]

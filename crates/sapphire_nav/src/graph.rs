@@ -69,6 +69,8 @@ pub struct NavGraph {
     starts: Vec<u32>,
     corners: Vec<u32>,
     neighbours: Vec<u32>,
+    /// Which island each polygon is on, by the lowest polygon there.
+    islands: Vec<u32>,
     /// Beside `corners`: the middle of the edge from this corner to the next, which a search walks.
     middles: Vec<Vec3>,
     /// Each polygon's bounds, as (min x, min z, max x, max z).
@@ -110,6 +112,8 @@ impl NavGraph {
         let corners: Vec<u32> = mesh.corners.iter().map(|v| v.to_native()).collect();
         let neighbours: Vec<u32> = mesh.neighbours.iter().map(|v| v.to_native()).collect();
 
+        let islands = islands(&starts, &neighbours);
+
         let mut middles = vec![Vec3::ZERO; corners.len()];
         let mut bounds = Vec::with_capacity(starts.len().saturating_sub(1));
         for pair in starts.windows(2) {
@@ -125,7 +129,7 @@ impl NavGraph {
         }
         let grid = Grid::new(&bounds);
         let ground = (0..bounds.len()).map(|polygon| mesh.is_ground(polygon)).collect();
-        Self { positions, starts, corners, neighbours, middles, bounds, grid, ground, heights: None }
+        Self { positions, starts, corners, neighbours, islands, middles, bounds, grid, ground, heights: None }
     }
 
     /// This graph reading the height of each polygon its mesh flags as the ground's from `heights`, not from
@@ -167,6 +171,12 @@ impl NavGraph {
     pub(crate) fn neighbour(&self, corner: usize) -> Option<u32> {
         let neighbour = self.neighbours[corner];
         (neighbour != NO_NEIGHBOUR).then_some(neighbour)
+    }
+
+    /// Whether there's any way from polygon `a` to polygon `b`, however long. A checked mesh's edges lead both
+    /// ways, so there's one back too.
+    pub(crate) fn joined(&self, a: u32, b: u32) -> bool {
+        self.islands[a as usize] == self.islands[b as usize]
     }
 
     pub(crate) fn middle(&self, corner: usize) -> Vec3 {
@@ -682,6 +692,29 @@ impl Grid {
     fn span(&self, point: Vec3, reach: f32) -> ([i32; 2], [i32; 2]) {
         (self.clamped(point.x - reach, point.z - reach), self.clamped(point.x + reach, point.z + reach))
     }
+}
+
+/// Each polygon's island, flooded across `neighbours` from the lowest polygon of each, whose ID it takes.
+fn islands(starts: &[u32], neighbours: &[u32]) -> Vec<u32> {
+    const NONE_YET: u32 = u32::MAX;
+    let mut islands = vec![NONE_YET; starts.len().saturating_sub(1)];
+    let mut open = Vec::new();
+    for lowest in 0..islands.len() {
+        if islands[lowest] != NONE_YET {
+            continue;
+        }
+        islands[lowest] = lowest as u32;
+        open.push(lowest);
+        while let Some(polygon) = open.pop() {
+            for &neighbour in &neighbours[starts[polygon] as usize..starts[polygon + 1] as usize] {
+                if neighbour != NO_NEIGHBOUR && islands[neighbour as usize] == NONE_YET {
+                    islands[neighbour as usize] = lowest as u32;
+                    open.push(neighbour as usize);
+                }
+            }
+        }
+    }
+    islands
 }
 
 #[cfg(test)]

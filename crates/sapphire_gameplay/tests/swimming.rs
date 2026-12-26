@@ -492,6 +492,33 @@ fn surface_swimmers_stand_where_their_round_foot_meets_a_walkable_bank() {
     }
 }
 
+/// So does a dive swum up a walkable bank, whose round foot meets it at her line while the water under her axis is
+/// still deep enough to swim.
+#[test]
+fn a_dive_up_a_walkable_bank_stands_her_on_it() {
+    for run in [6.0, 3.0, 2.25, 2.1] {
+        for tilt in [64, 127] {
+            let pool = pool_with_ramp(0.0, run);
+            let at = Vec3::new(run * 0.4, 0.5, 0.0);
+            let (mut sim, actors) = swimmers_in_pool(pool, true, heroine_moves(&[]), at, FRAC_PI_2, 1);
+            let actor = actors[0];
+            idle(&mut sim, 90);
+            step(&mut sim, actor, Buttons::DODGE, Stick::CENTER);
+            assert_eq!(mode(&sim, actor), TraversalMode::Diving);
+            for _ in 0..90 {
+                step(&mut sim, actor, Buttons::NONE, Stick::new(tilt, 0));
+            }
+            for _ in 0..240 {
+                step(&mut sim, actor, Buttons::NONE, Stick::new(127, 0));
+            }
+            let what = format!("run {run}, tilt {tilt}: {}", feet(&sim, actor));
+            assert_eq!(mode(&sim, actor), TraversalMode::None, "{what}");
+            assert!(feet(&sim, actor).x > run, "{what}");
+            assert_eq!(sim.actor(actor).unwrap().controller.state.mode, GroundMode::Grounded, "{what}");
+        }
+    }
+}
+
 /// A press of jump at the surface by the deck's side climbs out by the ledge probe: her high mantle over a ledge
 /// her line's height under the deck, standing her on it, out of the water.
 #[test]

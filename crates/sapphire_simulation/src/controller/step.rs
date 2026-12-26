@@ -293,7 +293,7 @@ fn in_water(
     if let Some(water) = water
         && water.surface == WaterSurface::Liquid
         && swim::stays(&water, feet, profile)
-        && (state.traversal == TraversalMode::Swimming || state.mode == GroundMode::Grounded)
+        && (swim::in_water(state.traversal) || state.mode == GroundMode::Grounded)
         && water.surface_y - feet <= line + SETTLE
         && water.depth.is_some_and(|depth| depth <= line + bank)
     {

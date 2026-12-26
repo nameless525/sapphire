@@ -99,7 +99,7 @@ impl Floor for SceneryFloor<'_> {
 
 /// Minimum depth under the swim line, in metres. On a bank the rounded foot can already stand with
 /// deeper water under its axis. At the line the controller also checks for walkable support before
-/// entering or continuing a surface swim.
+/// entering or continuing a swim or a dive.
 pub const FLOOR_ROOM: f32 = 0.1;
 
 /// How far under the surface a swimmer's feet hold, and how deep water must be to swim: the profile's `swim_depth`

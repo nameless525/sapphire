@@ -1152,6 +1152,23 @@ mod ui {
         assert!(editor.current().expect("a file").conflict().is_some());
     }
 
+    /// In commands nothing's half typed: the name set again goes on the file's text after the first one has.
+    #[test]
+    fn mine_on_top_of_the_files_keeps_what_is_being_typed() {
+        let again = "\"typed_again\"";
+        let dir = TestDir::new("typed_on_top");
+        let path = dir.write("slice.moves.ron", SLICE);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, &type_name(TYPED_NAME));
+        let elsewhere = SLICE.replacen("startup: 5", "startup: 6", 1);
+        fs::write(&path, &elsewhere).expect("someone else's save");
+        refused(&mut editor, "SaveAndPush");
+        assert!(editor.current().expect("a file").conflict().is_some());
+        run(&mut editor, &dir, &format!("{} MineOnTop", type_name(again)));
+        assert_same(&text_of(&editor), &elsewhere.replacen(CUE_NAME, again, 1), "both sides' edits");
+        assert!(editor.current().expect("a file").conflict().is_none());
+    }
+
     #[test]
     fn a_file_that_stopped_being_text_needs_saying_so_before_a_save() {
         let not_text = [0xff, 0xfe, 0x42];

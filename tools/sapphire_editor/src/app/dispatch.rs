@@ -743,6 +743,10 @@ impl Editor {
                 self.after_take();
             }
             _ => {
+                // What's being typed is one of the edits this keeps.
+                if !self.take_typed() {
+                    return self.refuse("fix or drop the typed value before putting your edits on top");
+                }
                 // Ending the gesture may put an older step past the history limit.
                 self.end_gestures();
                 if let Some(preview) = self.documents.preview_protected_rebase(id) {
@@ -753,7 +757,6 @@ impl Editor {
                         return self.refuse(format!("couldn't replay edit `{}`: {}", first.label, first.why));
                     }
                 }
-                self.typed = None;
                 if let Some(rebased) = self.documents.rebase(id) {
                     let notice = super::top_bar::rebase_notice(&rebased);
                     self.notice = Some(notice);

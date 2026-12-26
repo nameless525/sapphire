@@ -1621,6 +1621,37 @@ fn a_change_on_disk_doesnt_land_under_what_is_being_typed() {
     assert!(harness.state().current().expect("a file").conflict().is_some());
 }
 
+/// "Mine on top of the file's" keeps what's being typed with the other edits. The click lands with the keyboard still
+/// in the field, before the typing settles.
+#[test]
+fn mine_on_top_of_the_files_keeps_what_is_being_typed() {
+    let again = "\"typed_again\"";
+    let dir = TestDir::new("typed_on_top");
+    let path = dir.write("slice.moves.ron", SLICE);
+    let mut harness = harness(&path);
+    type_over_the_cue_name(&mut harness, TYPED_NAME);
+    let elsewhere = SLICE.replacen("startup: 5", "startup: 6", 1);
+    fs::write(&path, &elsewhere).expect("someone else's save");
+    // The save puts the first name in the text, and finds the file changed.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run_steps(2);
+    assert!(harness.state().current().expect("a file").conflict().is_some());
+
+    field(&harness, TYPED_NAME).focus();
+    harness.run_steps(1);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run_steps(1);
+    field(&harness, TYPED_NAME).type_text(again);
+    harness.run_steps(2);
+    assert!(field(&harness, again).is_focused(), "the field holds what's typed, and has the keyboard");
+    assert_same(&text_of(&harness), &slice_with_typed_name(), "half a name isn't an edit yet");
+
+    harness.get_by_label("Mine on top of the file's").click();
+    harness.run_steps(3);
+    assert_same(&text_of(&harness), &elsewhere.replacen(CUE_NAME, again, 1), "both sides' edits");
+    assert!(harness.state().current().expect("a file").conflict().is_none());
+}
+
 /// A file that stopped being text can't be taken and isn't saved over, and the top bar has the way past.
 #[test]
 fn a_file_that_stopped_being_text_needs_saying_so_before_a_save() {

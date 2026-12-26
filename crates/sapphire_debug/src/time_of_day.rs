@@ -32,7 +32,7 @@ use egui::{Color32, Mesh, Rect, RichText, Sense, Stroke, TextureHandle, TextureO
 use sapphire_math::Vec3;
 use sapphire_math::color::linear_to_srgb;
 use sapphire_render::{CharacterGi, CharacterInstance, CharacterLighting, DirectionalLight, SkyDisc};
-use sapphire_world::tod::{DAY_HOURS, TimeOfDay, TodFrame, TodLook, TodTimeline};
+use sapphire_world::tod::{DAY_HOURS, TimeOfDay, TodFrame, TodKey, TodLook, TodTimeline};
 
 use crate::budget::format_ms;
 
@@ -144,6 +144,22 @@ struct PreviewInputs {
 /// The characters the values list shows.
 const LISTED_CHARACTERS: usize = 4;
 
+/// Keys are strictly ordered, with no minimum separation. The clock wraps at midnight.
+fn adjacent_keys(keys: &[TodKey], hours: f32) -> (f32, f32) {
+    let previous = keys.iter().rev().map(|key| key.time).find(|&time| time < hours);
+    let next = keys.iter().map(|key| key.time).find(|&time| time > hours);
+    (previous.unwrap_or(keys[keys.len() - 1].time), next.unwrap_or(keys[0].time))
+}
+
+/// The first part of each rig in packet order, under the renderer's sharing rule.
+fn rigs(characters: &[CharacterInstance]) -> impl Iterator<Item = &CharacterInstance> {
+    characters.iter().enumerate().filter_map(|(at, character)| {
+        let shared =
+            characters[..at].iter().any(|earlier| sapphire_render::one_character(earlier, character));
+        (!shared).then_some(character)
+    })
+}
+
 /// Shows the panel for `time_of_day` and the frame's `characters`, recording what the player
 /// asks for in `controls`.
 pub(crate) fn panel(
@@ -176,14 +192,12 @@ pub(crate) fn panel(
         {
             controls.set_paused(!paused);
         }
-        let keys = tod.timeline().keys();
-        let previous = keys.iter().rev().map(|key| key.time).find(|&time| time < frame.hours - 1e-3);
-        let next = keys.iter().map(|key| key.time).find(|&time| time > frame.hours + 1e-3);
+        let (previous, next) = adjacent_keys(tod.timeline().keys(), frame.hours);
         if ui.button("Previous key").clicked() {
-            controls.scrub(previous.unwrap_or(keys[keys.len() - 1].time));
+            controls.scrub(previous);
         }
         if ui.button("Next key").clicked() {
-            controls.scrub(next.unwrap_or(keys[0].time));
+            controls.scrub(next);
         }
         ui.separator();
         ui.label("Cycle");
@@ -312,6 +326,7 @@ fn render_preview(look: &TodLook, lighting: Option<&CharacterLighting>) -> egui:
     };
     let toward_light = (-key.direction).try_normalize().unwrap_or(Vec3::Y);
     let light = key.color * key.intensity;
+    let shade = sapphire_render::character_shade_light(&look.character_shade, light);
     let size = PREVIEW_SIZE as f32;
     let display = Display::new(look.exposure);
     // A split about a texel wide, as `crisp_step` makes it on screen.
@@ -327,7 +342,7 @@ fn render_preview(look: &TodLook, lighting: Option<&CharacterLighting>) -> egui:
                 // Seen from +Z, as the sandbox's camera sees the scene: world axes as they are.
                 let normal = Vec3::new(u / RADIUS, v / RADIUS, (1.0 - radius_squared).sqrt());
                 let lit = sapphire_math::ease::smoothstep(-edge, edge, normal.dot(toward_light));
-                let diffuse = (ALBEDO * SHADE).lerp(ALBEDO, lit) * light;
+                let diffuse = (ALBEDO * SHADE * shade).lerp(ALBEDO * light, lit);
                 let ambient = ALBEDO * character_gi(look, &gi, normal);
                 let rim = if 1.0 - normal.z > 0.75 {
                     light * ALBEDO.lerp(Vec3::ONE, 0.5) * 0.3 * rim_scale * (0.25 + 0.75 * lit)
@@ -485,7 +500,8 @@ fn values(ui: &mut Ui, tod: &TimeOfDay, characters: &[CharacterInstance]) {
             ui.monospace(format!("{:.2}", light.intensity));
         });
         ui.end_row();
-        for (index, character) in characters.iter().take(LISTED_CHARACTERS).enumerate() {
+        let mut listed = rigs(characters);
+        for (index, character) in listed.by_ref().take(LISTED_CHARACTERS).enumerate() {
             let lighting = &character.lighting;
             ui.label(if index == 0 { "Character rigs" } else { "" });
             ui.horizontal(|ui| {
@@ -507,9 +523,10 @@ fn values(ui: &mut Ui, tod: &TimeOfDay, characters: &[CharacterInstance]) {
             });
             ui.end_row();
         }
-        if characters.len() > LISTED_CHARACTERS {
+        let more = listed.count();
+        if more > 0 {
             ui.label("");
-            ui.weak(format!("and {} more characters", characters.len() - LISTED_CHARACTERS));
+            ui.weak(format!("and {more} more rigs"));
             ui.end_row();
         }
         if let Some(shot) = &tod.frame().shot_rig {
@@ -761,6 +778,54 @@ mod tests {
             let direct = (linear_to_srgb(linear) * 255.0).round();
             assert!((f32::from(encode(linear)) - direct).abs() <= 1.0, "{linear}");
         }
+    }
+
+    #[test]
+    fn adjacent_keys_keep_close_neighbors_and_wrap() {
+        let keys = [0.0, 10.0, 10.0005, 23.9998].map(|time| TodKey { time, ..Default::default() });
+        assert_eq!(adjacent_keys(&keys, 10.0), (0.0, 10.0005));
+        assert_eq!(adjacent_keys(&keys, 10.0005), (10.0, 23.9998));
+        assert_eq!(adjacent_keys(&keys, 23.9998), (10.0005, 0.0));
+        assert_eq!(adjacent_keys(&keys, 0.0), (23.9998, 10.0));
+        assert_eq!(adjacent_keys(&keys[..1], 0.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn rig_slots_follow_the_renderers_multipart_entries() {
+        use sapphire_render::{CharacterBody, InstanceId, MaterialDrive};
+        let mut parts = std::array::from_fn::<_, 7, _>(|index| CharacterInstance {
+            id: InstanceId(index as u64),
+            body: CharacterBody::capsule(Vec3::ZERO, Vec3::Y, 0.3),
+            lighting: CharacterLighting::unstyled(DirectionalLight::default()),
+            face: Default::default(),
+            drive: MaterialDrive::NONE,
+            opacity: 1.0,
+        });
+        parts[1].body = CharacterBody::capsule(Vec3::X, Vec3::X + Vec3::Y, 0.3);
+        parts[3].face.expression.blush = 0.5;
+        parts[5].body = CharacterBody::default();
+        parts[6].body = CharacterBody::default();
+        assert_eq!(rigs(&parts).map(|part| part.id.0).collect::<Vec<_>>(), [0, 1, 3, 5, 6]);
+    }
+
+    #[test]
+    fn the_shadow_hue_changes_only_the_shade_side_of_the_preview() {
+        let (_, tod) = time_of_day();
+        let mut look = tod.frame().look;
+        look.exposure = -1.0;
+        let mut preview = |hue, share| {
+            look.character_shade = sapphire_render::CharacterShade { hue, share };
+            let image = render_preview(&look, None);
+            [36, 62].map(|i| image.pixels[i * PREVIEW_SIZE + i])
+        };
+        let unstyled = preview(Vec3::X, 0.0);
+        let half = preview(Vec3::X, 0.5);
+        let full = preview(Vec3::X, 1.0);
+        assert_eq!(unstyled[0], full[0]);
+        assert_ne!(unstyled[1], half[1]);
+        assert_ne!(half[1], full[1]);
+        assert_eq!(preview(Vec3::ZERO, 1.0), unstyled);
+        assert_eq!(preview(Vec3::X, 1.5), full);
     }
 
     #[test]

@@ -20,8 +20,20 @@ How to build Sapphire, run its apps on every platform, and use the tools it give
 |---|---|
 | Everything | `rustup`. The toolchain (Rust 1.99) and every target are pinned in `rust-toolchain.toml` and install themselves. CMake and Ninja build SDL3 from source. |
 | macOS and iOS | Xcode 26 or newer, and an iOS Simulator runtime (`xcodebuild -downloadPlatform iOS`). |
-| Android | JDK 17 (`JAVA_HOME` set for Gradle) and the Android SDK (`ANDROID_HOME`, or `~/Library/Android/sdk`) with NDK r28 or newer, `platforms;android-36`, `build-tools;36.0.0`, `platform-tools` and an emulator image. `cargo xtask run --platform android` boots an AVD named `sapphire_api36` when no device is connected. |
-| Linux | SDL3's build dependencies: the X11, Wayland, xkbcommon and udev development headers. |
+| Android | Build on macOS or Linux for `arm64-v8a`. Install JDK 17 (set `JAVA_HOME` for Gradle) and the Android SDK (set `ANDROID_HOME`, default `~/Library/Android/sdk`) with NDK r28 or newer, `platforms;android-36`, `build-tools;36.0.0` and `platform-tools`. |
+| Linux | SDL3 needs X11, Wayland, xkbcommon and udev development headers. On Ubuntu also install `build-essential pkg-config libasound2-dev`. Both desktop apps link the ALSA backend even for silent captures. [CI's Ubuntu package list](../.github/workflows/ci.yml#L60-L69) includes additional SDL features. |
+
+On Android, either connect an ARM64 phone with USB debugging enabled and check that `adb devices` lists it as `device`, or create an emulator. A connected phone needs no emulator packages.
+
+The emulator used for [macOS checks on Apple silicon](m6-exit-run.md) is the ARM64 AVD named `sapphire_api36`. With the SDK command-line tools and emulator directory on your path, install its image and create it once on a compatible host.
+
+```bash
+sdkmanager "emulator" "system-images;android-36;google_apis;arm64-v8a"
+avdmanager create avd --name sapphire_api36 --device pixel_8 --package "system-images;android-36;google_apis;arm64-v8a"
+emulator -list-avds
+```
+
+Check that the list includes `sapphire_api36`. With no device connected, the Android launcher boots it for you.
 
 ## Run it
 
@@ -34,23 +46,23 @@ cargo xtask run --platform ios-sim                  # the iOS Simulator, booted 
 cargo xtask run --platform android                  # the connected phone, or the sapphire_api36 emulator
 ```
 
-The default app is the engine's **sandbox**, `sapphire_sandbox`. `--app game_app` runs **the game**, the Lantern Ward: a title screen, a hub, three fights, cutscenes and a boss, in English and Japanese.
+The launcher defaults to `sapphire_sandbox`. Put launcher options before `--` and the selected app's arguments after it. Use `--release` for an optimized build, `--incremental` on desktop or macOS for an optimized build without LTO, and `--dry-run` to build and package while printing the launch command.
+
+**Sandbox.** This example shows the look-dev town, opens the developer panels and exits after 600 presented frames. The sandbox's `dev` feature adds the debug overlay, hot reload and live link.
+
+```bash
+cargo xtask run --platform desktop --features dev -- --look-dev hero --frames 600 --debug-overlay=all
+```
+
+Run `cargo run -p sapphire_sandbox -- --help` for common arguments or `cargo doc -p sapphire_sandbox --open` for the crate's Arguments section.
+
+**Game.** `--app game_app` runs the Lantern Ward, with a title screen, a hub, three fights, cutscenes and a boss in English and Japanese. The first command opens the game. The second runs an offscreen capture for 600 ticks. See the [game's options](../game/game_app/src/options.rs) for its arguments, including its own `dev` options. Both apps accept `--version` to print the build version and exit.
 
 ```bash
 cargo xtask run --platform desktop --app game_app --release
+cargo xtask run --platform desktop --app game_app --release -- --new-game --capture ward.png --ticks 600
 ```
 
-- **Flags:**
-  - `--release` builds optimized.
-  - `--incremental` (desktop and macOS) builds optimized without LTO, so a one-line edit rebuilds in seconds.
-  - `--features dev` adds the debug overlay, hot reload and live link.
-  - `--dry-run` builds and packages but prints the launch command instead.
-- **Arguments after `--`** go to the app. For example:
-  - `-- --look-dev hero` shows the look-dev stage, the town at golden hour; its other shots are `wide`, `sky`, `street` and `face`.
-  - `-- --frames 600` exits after 600 frames.
-  - `-- --version` prints the build's version (`Sapphire 0.2.0`, with the build number in a packaged build) and exits; the title screen shows the same in its corner.
-
-  `cargo run -p sapphire_sandbox -- --help` lists the rest. The crate's `Arguments` docs (`cargo doc -p sapphire_sandbox --open`) list every scene, capture, benchmark, animation, HUD and development option.
 - **On each platform:**
   - **desktop** runs the build against `target/content/desktop/`. `cargo xtask bundle --platform desktop` makes a self-contained directory to copy to another machine.
   - **macos** builds and signs `target/macos/<Name>.app`, which reads its bundled content as a player's copy does. A `dev` build reads `target/content/desktop/`, so a recook reaches it while it runs.
@@ -75,7 +87,7 @@ The bindings are documents: [`apps/sapphire_sandbox/default_bindings.ron`](../ap
 
 ## Debug overlay
 
-`dev` builds add the overlay (`sapphire_debug`, egui). It has these panels:
+Sandbox `dev` builds add the overlay (`sapphire_debug`, egui). It has these panels:
 
 - **stats:** frame time and CPU stages against the spec's budgets.
 - **graph:** the frame graph pass by pass, with GPU timings.
@@ -83,7 +95,7 @@ The bindings are documents: [`apps/sapphire_sandbox/default_bindings.ron`](../ap
 - **day:** scrubs the time of day.
 - **effects:** the screen effects.
 - **combat:** the fight's state.
-- **counts:** the benchmark's count rows for the frame, grouped, each against its spec §3.4 budget on the tier where it has one (the main view's draw calls, lights, the texture pool), past it in the warning color.
+- **counts:** the benchmark's count rows for the frame, grouped, each against its spec §3.4 budget on the tier where it has one (the main view's draw calls, lights, the texture pool), past it in the warning color. Only the benchmark measures and shows frame-thread loads.
 - **console:** `list` shows every cvar, `<name> <value>` sets one, Tab completes names.
 - **cvars:** every cvar.
 

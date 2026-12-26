@@ -1478,8 +1478,8 @@ pub struct Quality {
     dynamic: DynamicResolution,
     resolution_cap: Option<NonZeroU32>,
     ladder: Ladder,
-    /// The ladder of the tier a change replaced, for [`Self::restore`].
-    previous_ladder: Option<Ladder>,
+    /// Both controllers of the tier a change replaced, for [`Self::restore`].
+    previous: Option<(Ladder, DynamicResolution)>,
     /// What the last [`Self::render_scale`] chose.
     base_scale: f32,
     render_scale: f32,
@@ -1566,7 +1566,7 @@ impl Quality {
             dynamic,
             resolution_cap: None,
             ladder,
-            previous_ladder: None,
+            previous: None,
             base_scale: 1.0,
             render_scale: 1.0,
             running: Running::default(),
@@ -1628,7 +1628,8 @@ impl Quality {
         let forced = usize::try_from(RUNG.get()).ok();
         let asked = self.ladder.tier_request();
         let step = if self.draws_world || !self.dynamic.is_enabled() {
-            self.ladder.update(now, reading, self.dynamic.pressure(), forced)
+            let pressure = self.dynamic.recovery_pressure(self.ladder.above().scale);
+            self.ladder.update(now, reading, pressure, forced)
         } else {
             self.ladder.hold(now, reading, forced)
         };
@@ -1674,11 +1675,14 @@ impl Quality {
         let ceiling = self.settings.ceiling;
         let id = self.ladder.tier_request().map(|id| id.under(ceiling)).filter(|&id| id != self.active.id)?;
         let previous = self.active;
-        let lowered_from = (id < previous.id).then_some(previous.id);
+        // An override may have gone away while the lower renderer was warming. Recover only to
+        // the tier that automatic selection still allows, even when the previous one was higher.
+        let automatic = self.device.under(ceiling);
+        let lowered_from =
+            (id < previous.id && id.class() == automatic.class() && id < automatic).then_some(automatic);
         let ladder = Ladder::entered(self.table.get(id), &self.ladder, lowered_from, now);
-        self.previous_ladder = Some(std::mem::replace(&mut self.ladder, ladder));
         self.active = ActiveTier { id, source: TierSource::Ladder };
-        self.reset_dynamic();
+        self.install_ladder(ladder);
         tracing::info!(
             target: LOG_TARGET,
             tier = id.name(),
@@ -1751,9 +1755,8 @@ impl Quality {
         let previous = self.active;
         let source = chosen.map_or(TierSource::Device, |chosen| chosen.source);
         let ladder = Ladder::new(self.table.get(id));
-        self.previous_ladder = Some(std::mem::replace(&mut self.ladder, ladder));
         self.active = ActiveTier { id, source };
-        self.reset_dynamic();
+        self.install_ladder(ladder);
         tracing::info!(
             target: LOG_TARGET,
             tier = id.name(),
@@ -1778,10 +1781,16 @@ impl Quality {
         self.resolution_cap.map_or(rate, |cap| cap.get().min(rate))
     }
 
-    /// A new dynamic resolution for the active tier at the ladder's frame rate.
-    fn reset_dynamic(&mut self) {
+    /// Start both controllers for the new tier, retaining the current pair until adoption.
+    fn install_ladder(&mut self, ladder: Ladder) {
+        let previous = std::mem::replace(&mut self.ladder, ladder);
+        let dynamic = self.fresh_dynamic();
+        self.previous = Some((previous, std::mem::replace(&mut self.dynamic, dynamic)));
+    }
+
+    fn fresh_dynamic(&self) -> DynamicResolution {
         let budget = self.tier().resolution_budget_at(self.capped_rate());
-        self.dynamic = DynamicResolution::new(budget, self.timestamps);
+        DynamicResolution::new(budget, self.timestamps)
     }
 
     pub fn active(&self) -> ActiveTier {
@@ -1870,8 +1879,7 @@ impl Quality {
             return None;
         }
         let ladder = Ladder::new(self.tier());
-        self.previous_ladder = Some(std::mem::replace(&mut self.ladder, ladder));
-        self.reset_dynamic();
+        self.install_ladder(ladder);
         tracing::info!(
             target: LOG_TARGET,
             tier = next.id.name(),
@@ -1905,7 +1913,7 @@ impl Quality {
             return None;
         }
         self.refixed_for = Some(dynamic);
-        self.previous_ladder = None;
+        self.previous = None;
         Some(self.active)
     }
 
@@ -1919,8 +1927,8 @@ impl Quality {
         self.settings.ceiling = Some(to);
         self.active.id = to;
         self.ladder = Ladder::new(self.table.get(to));
-        self.previous_ladder = None;
-        self.reset_dynamic();
+        self.previous = None;
+        self.dynamic = self.fresh_dynamic();
         tracing::warn!(
             target: LOG_TARGET,
             tier = to.name(),
@@ -1931,13 +1939,13 @@ impl Quality {
     }
 
     /// Makes `previous` (from [`Self::update_tier`] or [`Self::take_tier_request`]) active again,
-    /// with its ladder as it was.
+    /// with its ladder, scale and timing history as they were. A same-tier scaler change keeps both.
     pub fn restore(&mut self, previous: ActiveTier) {
         self.active = previous;
-        if let Some(ladder) = self.previous_ladder.take() {
+        if let Some((ladder, dynamic)) = self.previous.take() {
             self.ladder = ladder;
+            self.dynamic = dynamic;
         }
-        self.reset_dynamic();
     }
 
     /// Whether dynamic resolution is on, so the frame graph should time passes on the GPU
@@ -3227,6 +3235,8 @@ mod tests {
         );
         // Here rather than a test of its own: both read `r.tier`, which this one sets.
         tier_changes_wait_for_the_game();
+        cooling_respects_the_automatic_tier_after_an_override();
+        mobile_low_releases_its_last_scale_only_when_the_floor_fits();
         a_tier_that_cant_be_built_falls_back_for_good();
         a_pinned_scale_holds_over_the_tiers_cap_and_dynamic_resolution();
         a_frame_that_draws_no_world_moves_neither_the_scale_nor_the_ladder_but_for_heat();
@@ -3255,6 +3265,14 @@ mod tests {
         }
         let settled = quality.stats();
         assert!(settled.render_scale < 1.0 && settled.ladder.state.depth > 0, "{settled:?}");
+        // Refusing a renderer keeps even the current estimate and the previous frame's timing history.
+        let settings = quality.settings();
+        quality.set_settings(QualitySettings { tier: Some(TierId::DesktopLow), ..settings });
+        let previous = quality.change_tier(Duration::from_secs(4)).unwrap();
+        assert_eq!(quality.stats().dynamic.estimate, None, "a fresh budget on the new tier");
+        quality.restore(previous);
+        quality.set_settings(settings);
+        assert_eq!(quality.stats(), settled);
         for frame in 241..=4_200 {
             assert_eq!(draw(&mut quality, frame, false, &calm), settled.render_scale, "frame {frame}");
         }
@@ -3338,6 +3356,74 @@ mod tests {
         let quality = Quality::new(TierTable::shipped(), &GpuTable::shipped(), &phone, told);
         assert_eq!(quality.active(), ActiveTier { id: TierId::MobileLow, source: TierSource::Setting });
         assert_eq!(quality.wanted_tier(), None);
+    }
+
+    fn mobile_low_releases_its_last_scale_only_when_the_floor_fits() {
+        let phone = device(FormFactor::Mobile, GpuKind::Integrated, GpuBackend::Metal, 4);
+        let settings = QualitySettings { dynamic_resolution: true, ..QualitySettings::default() };
+        let table = TierTable::shipped();
+        let gpus = GpuTable::shipped();
+        for delay in 1..=3 {
+            for full_ms in [34.0, 38.0, 41.0] {
+                let mut quality = Quality::new(table.clone(), &gpus, &phone, settings);
+                let mut samples = vec![Duration::ZERO];
+                for frame in 1_u64..=10_800 {
+                    let gpu =
+                        frame.checked_sub(delay).filter(|&at| at > 0).map(|at| (at, samples[at as usize]));
+                    let timing = FrameTiming { frame, gpu, frame_time: Duration::ZERO };
+                    let now = Duration::from_secs_f64(frame as f64 / 30.0);
+                    quality.follow_heat(now, &ThermalReading::default());
+                    quality.render_scale((1280, 590), &timing);
+                    let factor = quality.stats().dynamic.factor;
+                    let ms = if frame <= 9000 { full_ms } else { 20.0 };
+                    samples.push(Duration::from_secs_f32(ms * factor.powi(2) / 1000.0));
+                    if (600..=9000).contains(&frame) {
+                        let expected = if full_ms == 34.0 { 0.85 } else { 0.75 };
+                        assert_eq!(factor, expected, "{full_ms} ms, delay {delay}, frame {frame}");
+                    }
+                }
+                assert_eq!(quality.stats().dynamic.factor, 1.0, "recovered under lighter load");
+            }
+        }
+    }
+
+    fn cooling_respects_the_automatic_tier_after_an_override() {
+        use sapphire_core::thermal::ThermalState;
+        let critical = ThermalReading { state: ThermalState::Critical, ..ThermalReading::default() };
+        let high = Some(TierId::MobileHigh);
+        let low = Some(TierId::MobileLow);
+        for (ram, recovery) in [(4, None), (8, high)] {
+            let phone = device(FormFactor::Mobile, GpuKind::Integrated, GpuBackend::Metal, ram);
+            for cvar in [false, true] {
+                let mut quality = Quality::new(
+                    TierTable::shipped(),
+                    &GpuTable::shipped(),
+                    &phone,
+                    QualitySettings::default(),
+                );
+                if cvar {
+                    TIER.set(TierChoice::Tier(TierId::MobileHigh)).unwrap();
+                } else {
+                    quality.set_settings(QualitySettings { tier: high, ..quality.settings() });
+                }
+                quality.change_tier(Duration::ZERO);
+                assert_eq!(quality.active().id, TierId::MobileHigh);
+                quality.follow_heat(Duration::from_secs(1), &critical);
+                assert_eq!(quality.wanted_tier(), None, "the override still holds");
+                TIER.reset();
+                quality.set_settings(QualitySettings { tier: low, ..quality.settings() });
+                assert_eq!(quality.wanted_tier(), low);
+                // Auto while the Low renderer is still warming.
+                quality.set_settings(QualitySettings { tier: None, ..quality.settings() });
+                quality.change_tier(Duration::from_secs(2)).expect("heat still asks for Low");
+                assert_eq!(quality.active().id, TierId::MobileLow);
+                assert!(quality.ladder().state().depth > 0);
+                for second in 3..=300 {
+                    quality.follow_heat(Duration::from_secs(second), &ThermalReading::default());
+                }
+                assert_eq!(quality.wanted_tier(), recovery, "{ram} GiB, cvar {cvar}");
+            }
+        }
     }
 
     /// M4 T3: a tier the ladder, the player or `r.tier` asks for is only wanted until the game changes it, at a

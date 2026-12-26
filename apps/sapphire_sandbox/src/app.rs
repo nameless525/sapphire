@@ -1119,6 +1119,7 @@ impl SandboxApp {
                         input: Some(&self.input),
                         scene: &self.scene,
                         assets: self.content.stats(),
+                        zone_field: self.content.zone_field_stats(),
                         texture_bytes: self.content.texture_bytes(),
                         streaming: self.content.texture_streaming_stats(),
                         audio: self.audio.as_deref().map(DeviceAudio::stats),

@@ -1132,6 +1132,64 @@ fn neither_a_held_nor_a_tapped_stick_climbs_a_crease() {
     }
 }
 
+/// Nor does pressing jump again and again climb a corner of two faces too steep to stand on. With the stick held into
+/// it from any of three sides, and let go for up to four ticks before a press, a character gets no higher than one jump
+/// off the floor.
+#[test]
+fn pressing_jump_again_and_again_doesnt_climb_a_steep_corner() {
+    for lean in [5.0, 15.0, 30.0] {
+        let corner =
+            [vec![floor(1)], vec![pit_face(2, 60.0, lean, 0.2), pit_face(3, -60.0, lean, 0.2)]].concat();
+        for degrees in [0.0_f32, 20.0, 45.0] {
+            let into = det::vec2_from_angle(degrees.to_radians());
+            for (every, gone) in [(1, 0), (7, 0), (23, 0), (4, 1), (8, 2), (9, 4)] {
+                let mut rig = Rig::new(corner.clone(), Vec3::Y);
+                for tick in 0..400 {
+                    let left = every - 1 - tick % every;
+                    let stick = if left < gone { Vec2::ZERO } else { into };
+                    rig.input(ControllerInput { stick, jump: left == 0, ..ControllerInput::default() });
+                    assert!(
+                        rig.feet().y < 1.5,
+                        "{lean} degrees, stick at {degrees}, every {every}, gone {gone}: {:?} at {}",
+                        rig.mode(),
+                        rig.feet()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Whatever a pit of steep faces is like, and however the stick was held in it, once the stick is let go a press
+/// soon jumps, or the character is still on its way down.
+#[test]
+fn no_pit_of_steep_faces_holds_a_character_for_good() {
+    for faces in [3u16, 4, 5] {
+        for lean in [15.0, 30.0, 39.0] {
+            for (skew, uneven) in [(0.0, 0.0), (3.0, 12.0), (10.0, -12.0), (25.0, 12.0)] {
+                let face = |at: u16| {
+                    let turned = 360.0 / f32::from(faces) * f32::from(at) + if at == 1 { skew } else { 0.0 };
+                    let lean: f32 = lean + if at == 0 { uneven } else { 0.0 };
+                    pit_face(u32::from(at) + 1, turned, lean.min(39.5), 0.1)
+                };
+                let pit: Vec<_> = (0..faces).map(face).collect();
+                for stick in eight_ways_and_none() {
+                    let mut rig = Rig::new(pit.clone(), Vec3::new(0.0, 2.5, 0.0));
+                    rig.sticks(stick, 240);
+                    rig.sticks(Vec2::ZERO, 60);
+                    let from = rig.feet();
+                    let out = (0..30).any(|_| {
+                        rig.jump(Vec2::ZERO);
+                        rig.state.events.jumped
+                    });
+                    let what = format!("{faces} faces, {lean} degrees, {skew}, {uneven}, stick {stick}");
+                    assert!(out || rig.feet().y < from.y - 0.02, "{what}: {} at {from}", rig.state.velocity);
+                }
+            }
+        }
+    }
+}
+
 /// A slide at its top speed gains nothing from a tick, and a jump's top can fall so that a tick moves it
 /// nowhere. Neither is at rest, so a press doesn't jump.
 #[test]

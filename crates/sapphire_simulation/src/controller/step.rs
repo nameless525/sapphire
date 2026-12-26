@@ -32,12 +32,18 @@ const STEP_MARGIN: f32 = 0.02;
 /// else, in metres. It lets a stair's next edge bear a little of it, and refuses an edge the capsule
 /// only rises to the corner of, with nothing under its axis yet.
 const STEP_PERCH: f32 = 0.04;
-/// A slide slower than this can jump: it's wedged, and would otherwise never get out, in m/s.
+/// A slide slower than this can jump, unless only the stick holds it up: it's wedged, and would otherwise never
+/// get out, in m/s.
 const WEDGED_SPEED: f32 = 0.1;
 /// A tick that gets along slower than this, whatever speed it has, gets nowhere, in m/s.
 const STILL_SPEED: f32 = 0.006;
 /// A slide that gains less than this share of what gravity would give it isn't speeding up.
 const STILL_SHARE: f32 = 0.01;
+/// How far ahead a press on a slide looks for whether only the stick holds it up, in ticks.
+const LET_GO_TICKS: u8 = 8;
+/// A slide no faster than this after those ticks, in m/s, may creep for good, as in a crease that's all but level,
+/// so a press still jumps off it. It's a little over [`WEDGED_SPEED`], which such a creep reaches.
+const CREEP_SPEED: f32 = 0.12;
 /// Upward speed under this is what's left of a landing's rounding, not a rise, in m/s.
 const RISING: f32 = 0.01;
 /// Dividing by a surface's upward part stops meaning anything below this.
@@ -172,7 +178,11 @@ pub(super) fn step_counting(
 
     let request = input.jump || waited;
     let jump = release_jump(state, request, just_landed, drive, want, delta);
-    if jump && drive.gravity && (can_jump(state, profile) || tick.rests(state, &drive, want, dt)?) {
+    if jump
+        && drive.gravity
+        && (can_jump(state, profile) || tick.rests(state, &drive, want, dt)?)
+        && !tick.held_up(state, dt)?
+    {
         state.velocity.y = profile.authored().jump_speed;
         state.mode = GroundMode::Airborne;
         state.coyote = SimDuration::ZERO;
@@ -454,7 +464,7 @@ fn release_jump(
 /// Whether a press jumps from where it is: from the ground, off a ledge just left, out of a wedge, and from
 /// the one slide gentle enough to walk, on another character's top ([`slide_velocity`]), where a stick has it
 /// walking and a press can't wait for it to stop. Where none of these holds, [`Tick::rests`] can still find it
-/// at rest.
+/// at rest, and what looks like a wedge is none where only the stick holds it ([`Tick::held_up`]).
 fn can_jump(state: &ControllerState, profile: &ResolvedProfile) -> bool {
     match state.mode {
         GroundMode::Grounded => true,
@@ -895,6 +905,42 @@ impl Tick<'_> {
             next.velocity.distance(state.velocity) <= STILL_SHARE * self.profile.authored().gravity * dt
         };
         Ok(held && moved <= STILL_SPEED * dt)
+    }
+
+    /// Whether only the stick keeps a slide from going on down: with it let go for [`LET_GO_TICKS`], it would be
+    /// sliding faster than [`CREEP_SPEED`], and not down on the ground yet. A press doesn't jump then, or pressing again and again would climb
+    /// a corner of two faces too steep to stand on. Whoever is wedged stays so with the stick let go, so this
+    /// never keeps them in. Only a press asks, and nothing is moved.
+    fn held_up(&mut self, state: &ControllerState, dt: f32) -> Result<bool, WorldError> {
+        let steep = state.mode == GroundMode::Sliding && !self.profile.walkable(state.ground_normal);
+        if self.legacy || !steep {
+            return Ok(false);
+        }
+        let (start, drive) = (self.center, ControllerDrive::default());
+        let mut next = *state;
+        let mut halfway = start;
+        for tick in 0..LET_GO_TICKS {
+            if tick == LET_GO_TICKS / 2 {
+                halfway = self.center;
+            }
+            let (from, before) = (self.center, next.velocity);
+            if next.mode == GroundMode::Sliding {
+                slide_velocity(&mut next, self.profile, Vec3::ZERO, drive.gravity, dt, self.legacy);
+            } else {
+                air_velocity(&mut next, self.profile, Vec3::ZERO, drive.gravity, dt);
+            }
+            let motion = (before + next.velocity) * (0.5 * dt);
+            self.slide(&mut next, motion, false)?;
+            self.settle(&mut next, &drive, from, 0.0)?;
+            if next.mode == GroundMode::Grounded {
+                break;
+            }
+        }
+        // Over the second half, so neither the speed it had nor rounding far from the origin reads as a slide.
+        let moved = self.center.distance(halfway);
+        self.place(start)?;
+        let creep = CREEP_SPEED * 0.5 * f32::from(LET_GO_TICKS) * dt;
+        Ok(next.mode != GroundMode::Grounded && moved > creep)
     }
 
     /// Moves the feet by `drop` onto the ground. Down has been cast, so it's clear. Up happens when a

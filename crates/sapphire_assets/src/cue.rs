@@ -1089,11 +1089,10 @@ impl Cue {
     pub fn from_document(text: &str) -> Result<Self, CueError> {
         let cue = sapphire_serialize::from_ron::<Self>(text).map_err(|error| match error {
             DocumentError::Parse(spanned) => {
-                let line = spanned.span.start.line;
-                let quoted = text.lines().nth(line.saturating_sub(1)).unwrap_or_default().trim();
+                let (line, column, quoted) = sapphire_serialize::document::parse_location(text, &spanned);
                 CueError::Malformed {
                     line,
-                    column: spanned.span.start.col,
+                    column,
                     message: spanned.code.to_string(),
                     text: quoted.to_owned(),
                 }
@@ -1202,9 +1201,19 @@ impl Cue {
 
     /// Reads cooked bytes in place, checking the envelope, the archive and every value.
     pub fn read(bytes: &[u8]) -> Result<&ArchivedCue, CueError> {
-        let cue = sapphire_serialize::access::<Self>(bytes)?;
-        cue.to_owned_cue().check()?;
-        Ok(cue)
+        Ok(Self::checked(bytes)?.0)
+    }
+
+    /// Keeps the native cue used for validation when the caller needs an owned value.
+    pub fn from_cooked(bytes: &[u8]) -> Result<Self, CueError> {
+        Ok(Self::checked(bytes)?.1)
+    }
+
+    fn checked(bytes: &[u8]) -> Result<(&ArchivedCue, Self), CueError> {
+        let archived = sapphire_serialize::access::<Self>(bytes)?;
+        let cue = archived.to_owned_cue();
+        cue.check()?;
+        Ok((archived, cue))
     }
 }
 
@@ -1305,6 +1314,7 @@ mod tests {
         assert_eq!((cue.group.as_deref(), cue.looped), (Some("footsteps"), true));
         let cooked = cue.to_cooked().unwrap();
         assert_eq!(Cue::read(&cooked).unwrap().to_owned_cue(), cue);
+        assert_eq!(Cue::from_cooked(&cooked).unwrap(), cue);
     }
 
     /// M6 U4a: a version 2 cue's list, and a version 1's, read as a random node of equal weights, with everything

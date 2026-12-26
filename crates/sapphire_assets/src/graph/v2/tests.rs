@@ -137,6 +137,50 @@ fn a_document_reads_every_section() {
 }
 
 #[test]
+fn machine_layers_round_trip_up_to_the_layer_limit() {
+    let mut graph = graph();
+    let mut machine = graph.machines.remove(1);
+    machine.states.remove(0);
+    machine.start = "fall".into();
+    machine.transitions.clear();
+    let mut layer = graph.layers.remove(0);
+    graph.machines.clear();
+    graph.layers.clear();
+    for index in 0..=MAX_LAYERS {
+        machine.name = format!("part{index}");
+        layer.name = machine.name.clone();
+        let LayerMotion::Machine(played) = &mut layer.plays else { unreachable!() };
+        played.machine = machine.name.clone();
+        graph.machines.push(machine.clone());
+        graph.layers.push(layer.clone());
+        if index >= MAX_LAYERS {
+            assert!(graph.check().iter().any(|issue| issue.path == "layers"));
+            break;
+        }
+        let program = graph.compile().unwrap();
+        let mut read = GraphProgram::read(&program.to_cooked().unwrap()).unwrap();
+        assert_eq!(read.layer_ops().len(), 1 + 2 * index);
+        assert_eq!(read, program);
+        read.layers.len -= 1;
+        assert!(read.validate().is_err(), "missing base or final blend");
+    }
+}
+
+#[test]
+fn an_unknown_machine_does_not_hide_a_bad_mask_or_weight() {
+    let mut graph = graph();
+    let LayerMotion::Machine(played) = &mut graph.layers[1].plays else { unreachable!() };
+    played.machine = "missing".into();
+    played.mask = Some("missing".into());
+    played.weight = -0.5;
+    let issues = graph.check();
+    for field in ["machine", "mask", "weight"] {
+        let path = format!(r#"layers["upper"].plays.{field}"#);
+        assert!(issues.iter().any(|issue| issue.path == path), "{path}: {issues:?}");
+    }
+}
+
+#[test]
 fn the_program_lays_out_states_layers_and_registers() {
     let program = program();
     assert_eq!(program.machines.len(), 3);
@@ -283,6 +327,10 @@ fn a_cooked_program_reads_back_the_same_and_damage_is_refused() {
     };
     assert!(damaged(&|bad| bad.ops[0] = PoseOp::Clip { clip: 99, looping: false, sync: None, into: 0 }));
     assert!(damaged(&|bad| bad.layers.len += 1));
+    assert!(damaged(&|bad| {
+        bad.eyes = None;
+        bad.blink.as_mut().unwrap().every = [0, 0];
+    }));
     assert!(damaged(&|bad| bad.conditions[0] = ConditionOp::And));
     assert!(damaged(&|bad| bad.conditions[0] = ConditionOp::Truth(40)));
     assert!(damaged(&|bad| bad.cost.registers = 2));
@@ -371,7 +419,9 @@ fn a_second_blend_with_other_footwork_is_refused() {
         graph.resolve(|clip| AssetId::from_bytes([clip.name.len() as u8; 16]));
         graph.compile()
     };
-    compile("walk").unwrap_or_else(|error| panic!("the same footwork twice is one: {error}"));
+    let shared = compile("walk").unwrap_or_else(|error| panic!("the same footwork twice is one: {error}"));
+    assert_eq!(shared.footwork.len(), 1);
+    assert_eq!(shared.blends.iter().filter_map(|blend| blend.footwork).collect::<Vec<_>>(), [0, 0]);
     let Err(CompileError { issues }) = compile("run") else { panic!("another footwork compiled") };
     assert!(
         issues.iter().any(|issue| issue.path == r#"machines["air"].states["fall"].plays.footwork"#
@@ -1075,6 +1125,31 @@ fn a_version_1_document_converts_and_compiles() {
 }
 
 #[test]
+fn a_v1_state_named_star_is_never_a_wildcard() {
+    let text = version_1().replace(r#""ground""#, r#""*""#).replace(r#""air""#, r#""star""#);
+    let mut graph = AnimGraph::from_document(&text).expect("converts");
+    let machine = &graph.machines[0];
+    assert_eq!(machine.start, "star_2");
+    assert_eq!(machine.states[0].name, machine.start);
+    assert_eq!(machine.transitions[0].from, machine.start);
+    assert_eq!(machine.transitions[4].to, machine.start);
+    graph.resolve(crate::graph::clip_id);
+    let program = graph.compile().expect("compiles");
+    assert_eq!(program.transitions(0)[0].from, Some(0));
+}
+
+#[test]
+fn migration_names_both_v1_takeoffs_before_rewriting_the_graph() {
+    let text = version_1().replace("LandingBlend", "TakeoffAnticipating");
+    crate::graph::v1::AnimGraph::from_document(&text).expect("valid version 1");
+    let Err(GraphError::Invalid { issues }) = AnimGraph::from_document(&text) else {
+        panic!("expected a migration error");
+    };
+    assert_eq!(issues[0].path, r#"locomotion.states["land"]"#);
+    assert!(issues[0].message.contains("`air`"), "{issues:?}");
+}
+
+#[test]
 fn a_v1_landed_without_a_landing_reads_landed_alone() {
     let text = version_1()
         .replace(r#"(name: "land", plays: LandingBlend((standing: "land", moving: [(clip: "jab", fade: (0.6, 3.8))]))),"#, r#"(name: "land", plays: Clip(clip: "land")),"#)
@@ -1300,4 +1375,31 @@ fn a_machine_played_only_from_an_orphan_is_told_so() {
     assert!(said(r#"machines["lost"]"#, "plays nowhere"), "{issues:?}");
     assert!(said(r#"machines["upper"]"#, "inside machines no layer reaches"), "{issues:?}");
     assert!(!said(r#"machines["upper"]"#, "inside itself"), "{issues:?}");
+}
+
+#[test]
+fn footwork_and_transition_counts_are_checked_before_emission() {
+    let mut graph = graph();
+    let set_gaits = |graph: &mut AnimGraph, count| {
+        let Motion::Blend2D(ground) = &mut graph.machines[0].states[0].plays else { unreachable!() };
+        ground.footwork = Some(Footwork {
+            brake: ["idle".into(), "idle".into()],
+            launch: ["walk".into(), "walk".into()],
+            gaits: vec![FootworkGait { clip: "walk".into(), contact: 0.5 }; count],
+        });
+    };
+    set_gaits(&mut graph, crate::graph::MAX_BLEND_SAMPLES);
+    let program = graph.compile().unwrap();
+    assert_eq!(GraphProgram::read(&program.to_cooked().unwrap()).unwrap(), program);
+    set_gaits(&mut graph, crate::graph::MAX_BLEND_SAMPLES + 1);
+    let mut transition = graph.machines[0].transitions[3].clone();
+    transition.when = "grounded".into();
+    graph.machines[0].transitions = vec![transition; 65_536];
+    let issues = graph.check();
+    for path in [
+        r#"machines["locomotion"].states["ground"].plays.footwork.gaits"#,
+        r#"machines["locomotion"].transitions"#,
+    ] {
+        assert!(issues.iter().any(|issue| issue.path == path), "{path}: {issues:?}");
+    }
 }

@@ -90,10 +90,6 @@ use std::sync::Arc;
 use sapphire_anim::{ArchivedClip, ArchivedSkeleton, Clip, GraphProgram, HeroineClearance, Skeleton};
 #[cfg(feature = "dev")]
 use sapphire_anim::{ClipSource, GraphBindError, GraphBinding};
-#[cfg(feature = "dev")]
-use sapphire_assets::AssetChange;
-#[cfg(any(feature = "dev", feature = "tools"))]
-use sapphire_assets::RemountReport;
 use sapphire_assets::cue::Cue;
 use sapphire_assets::effect_sheet::EffectSheet;
 use sapphire_assets::effects::Effects;
@@ -125,6 +121,8 @@ use sapphire_assets::{
     LoadError, LoadPriority, LoadState, MountError, MountState, NamedAsset, PackFile, PackSource, ReadDone,
     TextureAsset, Unloaded, Upload, UploadError,
 };
+#[cfg(any(feature = "dev", feature = "tools"))]
+use sapphire_assets::{AssetChange, RemountReport};
 use sapphire_dialogue::Dialogue;
 #[cfg(feature = "dev")]
 use sapphire_livelink::protocol::PackOutcome;
@@ -5495,7 +5493,7 @@ impl Content {
     }
 
     /// Hot reload's changes to loaded assets since the last call.
-    #[cfg(feature = "dev")]
+    #[cfg(any(feature = "dev", feature = "tools"))]
     pub fn take_changes(&mut self) -> Vec<AssetChange> {
         self.server.take_changes()
     }

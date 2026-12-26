@@ -645,7 +645,7 @@ impl GameApp {
     /// show, which writes the run's file and the save (a lost boot has neither); then each try, a second apart,
     /// makes a device and starts a boot on it, which takes the game back where the save has it once it's stood
     /// ([`Self::stood`]). A failed try leaves the app running with no device. An error when [`Losses`] says to
-    /// stop.
+    /// stop, or if loading the game on a healthy replacement fails.
     fn recover(&mut self, platform: &mut Platform) -> Result<(), String> {
         if let Some(mut lost) = self.on_device.take() {
             match &mut lost.game {
@@ -687,11 +687,14 @@ impl GameApp {
                 self.on_device = Some(on_device);
                 tracing::info!(target: LOG_TARGET, "the game boots on a new GPU device");
             }
-            Err(Failed { error, lost: true }) => {
+            Err(Failed { error, reason: Failure::Lost }) => {
                 tracing::warn!(target: LOG_TARGET, %error, "the new GPU device was lost as the game booted");
                 self.losses.lost()?;
             }
-            Err(Failed { error, lost: false }) => {
+            Err(Failed { error, reason: Failure::Game }) => {
+                return Err(format!("the game couldn't load on a replacement device: {error}"));
+            }
+            Err(Failed { error, reason: Failure::Device }) => {
                 tracing::warn!(target: LOG_TARGET, %error, retry_in = ?RETRY, "the game didn't boot on a new GPU device");
             }
         }
@@ -865,10 +868,16 @@ impl Losses {
     }
 }
 
-/// Why the game didn't start booting on a device, and whether the device was lost.
+/// Retry device setup, count a loss, or stop if the game itself failed to load.
+enum Failure {
+    Device,
+    Lost,
+    Game,
+}
+
 struct Failed {
     error: AppInitError,
-    lost: bool,
+    reason: Failure,
 }
 
 /// The device with the release the game stands on: `patches`', else what the app shipped.
@@ -889,7 +898,7 @@ fn boot_on_device(
     ceiling: Option<TierId>,
 ) -> Result<OnDevice, Failed> {
     let info = *platform.system_info();
-    let failed = |error: AppInitError| Failed { error, lost: false };
+    let failed = |error: AppInitError| Failed { error, reason: Failure::Device };
     // Narrow the build's defaults, never widen them: the Android emulator's Vulkan driver (gfxstream) crashes
     // naming objects, so labels go off there and only there.
     let base = GpuDebug::default();
@@ -914,21 +923,25 @@ fn boot_on_device(
     let gpu = GpuContext::new(&instance, &desc, Some(&surface)).map_err(|error| failed(error.into()))?;
     tracing::info!(target: LOG_TARGET, caps = ?gpu.caps(), "GPU ready");
     let lost = gpu.lost_flag();
-    let lost =
-        move |error: AppInitError| Failed { error, lost: lost.load(std::sync::atomic::Ordering::Acquire) };
+    let failure = move |error: AppInitError, reason| Failed {
+        error,
+        reason: if lost.load(std::sync::atomic::Ordering::Acquire) { Failure::Lost } else { reason },
+    };
+    let device = |error| failure(error, Failure::Device);
+    let game = |error| failure(error, Failure::Game);
     let size = window.pixel_size();
     surface
         .configure(&gpu, size.width, size.height, PresentPolicy::Fifo)
-        .map_err(|error| lost(error.into()))?;
+        .map_err(|error| device(error.into()))?;
     let format = surface
         .format()
         .ok_or_else(|| AppInitError::msg("configured surface reports no format"))
-        .map_err(&lost)?;
-    let (show, first) = options.show(platform, host.content(), settings).map_err(failed)?;
+        .map_err(device)?;
+    let (show, first) = options.show(platform, host.content(), settings).map_err(game)?;
     // The player's tier and dynamic resolution from the start, so a held tier's renderer is the first made.
     let quality = crate::tiers::starting_quality(&show, info.device_class);
     let quality = QualitySettings { ceiling, ..quality };
-    let mut boot = Boot::start(host, Arc::new(gpu), format, quality, show, &first).map_err(&lost)?;
+    let mut boot = Boot::start(host, Arc::new(gpu), format, quality, show, &first).map_err(game)?;
     if let Some(update) = update {
         boot = boot.with_update(update);
     }

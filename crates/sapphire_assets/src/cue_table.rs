@@ -285,8 +285,8 @@ impl EventRow {
             field,
             problem,
         };
-        if self.event.is_empty() {
-            return Err(invalid("event", "can't be empty"));
+        if !crate::clip::is_event_name(&self.event) {
+            return Err(invalid("event", "must be a printable clip event name without spaces"));
         }
         if self.sounds.len() > MAX_ROW_SOUNDS {
             return Err(invalid("sounds", "has more than a row can play"));
@@ -592,8 +592,10 @@ mod tests {
         assert_eq!(CueTable::from_ron(&table.to_ron().expect("writes")).expect("reads back"), table);
         let plain = CueTable::new(Vec::new()).expect("valid");
         assert!(!plain.to_ron().expect("writes").contains("events"), "a table with none writes none");
-        let error = CueTable::from_ron(&text(r#"(event: "")"#)).expect_err("no name");
-        assert!(error.to_string().contains("events[0].event"), "{error}");
+        for name in ["", "foot step", &"x".repeat(crate::clip::MAX_EVENT_NAME + 1)] {
+            let error = CueTable::from_ron(&text(&format!("(event: {name:?})"))).expect_err("bad event");
+            assert!(error.to_string().contains("events[0].event"), "{error}");
+        }
         let error =
             CueTable::from_ron(&text(r#"(event: "footstep"), (event: "footstep")"#)).expect_err("twice");
         assert!(error.to_string().contains("`events[1].event`: event `footstep` has two rows"), "{error}");

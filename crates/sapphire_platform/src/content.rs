@@ -34,6 +34,20 @@ pub enum ContentError {
     },
 }
 
+/// A file placed over the packaged content. Small files that can change on disk
+/// (a release manifest) can be pinned to the exact bytes the caller verified.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ContentSource {
+    File(PathBuf),
+    Snapshot(Arc<[u8]>),
+}
+
+impl From<PathBuf> for ContentSource {
+    fn from(path: PathBuf) -> Self {
+        Self::File(path)
+    }
+}
+
 /// The read-only content root shipped with the app (the `pkg://` root of spec §5.1).
 ///
 /// Paths must mean the same thing on every platform: relative and `/`-separated, with
@@ -53,7 +67,7 @@ pub enum ContentError {
 ///   unless it means to override packaged files.
 ///
 /// **Patches (M4 P4):** [`Self::with_files_over`] places files over the content by path: a patch's packs and
-/// documents, and its manifest, each a file in a writable directory of its own. A path placed over is read from
+/// documents, and a snapshot of its signed manifest. A path placed over is read from
 /// its file, never from the root, by every reader of the content (the IO thread, a game's documents, the release
 /// manifest), so what a patch installed is what mounts.
 ///
@@ -62,8 +76,8 @@ pub enum ContentError {
 pub struct ContentFs {
     /// SDL path prefix, always ending in a separator.
     root: String,
-    /// Files placed over the root's, by content path: absolute paths.
-    over: Arc<BTreeMap<String, PathBuf>>,
+    /// Files placed over the root by content path.
+    over: Arc<BTreeMap<String, ContentSource>>,
 }
 
 impl ContentFs {
@@ -75,19 +89,20 @@ impl ContentFs {
     }
 
     /// The same content with `files` placed over it: each content path (`shared.spack`, `release.smanifest`,
-    /// `documents/ui/menus.ron`) read from its file, an absolute path, instead of the root's. Only these: what
+    /// `documents/ui/menus.ron`) read from its absolute path or snapshot. Only these: what
     /// was placed over this content before isn't kept. A path content can't name ([`Self::open`]'s rules), such
     /// as `NOTICES.txt`, is left out, since nothing reads it here; a file that isn't absolute is refused.
-    pub fn with_files_over(
+    pub fn with_files_over<S: Into<ContentSource>>(
         &self,
-        files: impl IntoIterator<Item = (String, PathBuf)>,
+        files: impl IntoIterator<Item = (String, S)>,
     ) -> Result<Self, ContentError> {
         let mut over = BTreeMap::new();
         for (path, file) in files {
             if validate_path(&path).is_err() {
                 continue;
             }
-            if !file.is_absolute() {
+            let file = file.into();
+            if matches!(&file, ContentSource::File(path) if !path.is_absolute()) {
                 return Err(ContentError::InvalidPath {
                     path,
                     reason: "a file placed over content is absolute",
@@ -98,10 +113,17 @@ impl ContentFs {
         Ok(Self { root: self.root.clone(), over: Arc::new(over) })
     }
 
-    /// The file placed over `path`, if one is.
+    /// The disk file placed over `path`, if one is. A snapshot has no disk path.
     #[must_use]
     pub fn file_over(&self, path: &str) -> Option<&Path> {
-        self.over.get(path).map(PathBuf::as_path)
+        match self.over.get(path)? {
+            ContentSource::File(path) => Some(path),
+            ContentSource::Snapshot(_) => None,
+        }
+    }
+
+    pub(crate) fn has_snapshot(&self, path: &str) -> bool {
+        matches!(self.over.get(path), Some(ContentSource::Snapshot(_)))
     }
 
     /// Whether any file is placed over the content.
@@ -119,9 +141,12 @@ impl ContentFs {
     /// Opens a content file for streaming reads.
     pub fn open(&self, path: &str) -> Result<ContentFile, ContentError> {
         validate_path(path)?;
-        let full = match self.file_over(path) {
+        let full = match self.over.get(path) {
+            Some(ContentSource::Snapshot(bytes)) => {
+                return Ok(ContentFile(Stream::Snapshot(io::Cursor::new(bytes.clone()))));
+            }
             // An absolute path, which SDL opens as a plain file everywhere, Android included.
-            Some(file) => sdl::c_string_lossy(&file.to_string_lossy()),
+            Some(ContentSource::File(file)) => sdl::c_string_lossy(&file.to_string_lossy()),
             None => sdl::c_string_lossy(&format!("{}{path}", self.root)),
         };
         // SAFETY: both arguments are valid C strings; SDL_IOFromFile is safe to call
@@ -129,7 +154,7 @@ impl ContentFs {
         let stream = unsafe { SDL_IOFromFile(full.as_ptr(), c"rb".as_ptr()) };
         let stream = NonNull::new(stream)
             .ok_or_else(|| ContentError::Open { path: path.to_owned(), message: sdl::last_error() })?;
-        Ok(ContentFile { stream })
+        Ok(ContentFile(Stream::Sdl(SdlStream(stream))))
     }
 
     /// Reads a whole content file.
@@ -191,20 +216,31 @@ fn component_error(component: &str) -> Option<&'static str> {
 /// Positioned reads and memory-mapping of pack files belong to the async IO layer
 /// (M1); `ContentFile` stays its fallback for APK assets.
 #[derive(Debug)]
-pub struct ContentFile {
-    stream: NonNull<SDL_IOStream>,
+pub struct ContentFile(Stream);
+
+#[derive(Debug)]
+enum Stream {
+    Snapshot(io::Cursor<Arc<[u8]>>),
+    Sdl(SdlStream),
 }
+
+#[derive(Debug)]
+struct SdlStream(NonNull<SDL_IOStream>);
 
 // SAFETY: SDL allows an SDL_IOStream to be used from any thread as long as no two
 // threads use it at once. `ContentFile` is not `Sync` and every operation takes
 // `&mut self`, so uses are serialized.
-unsafe impl Send for ContentFile {}
+unsafe impl Send for SdlStream {}
 
 impl ContentFile {
     /// The file's size in bytes.
     pub fn len(&mut self) -> io::Result<u64> {
-        // SAFETY: `self.stream` is open until drop.
-        let size = unsafe { SDL_GetIOSize(self.stream.as_ptr()) };
+        let stream = match &self.0 {
+            Stream::Snapshot(bytes) => return Ok(bytes.get_ref().len() as u64),
+            Stream::Sdl(stream) => stream.0,
+        };
+        // SAFETY: the stream is open until drop.
+        let size = unsafe { SDL_GetIOSize(stream.as_ptr()) };
         u64::try_from(size).map_err(|_| io::Error::other(sdl::last_error()))
     }
 
@@ -216,13 +252,17 @@ impl ContentFile {
 
 impl Read for ContentFile {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let stream = match &mut self.0 {
+            Stream::Snapshot(bytes) => return bytes.read(buf),
+            Stream::Sdl(stream) => stream.0,
+        };
         if buf.is_empty() {
             return Ok(0);
         }
-        // SAFETY: `self.stream` is open and `buf` is valid for `buf.len()` bytes of writes.
-        let n = unsafe { SDL_ReadIO(self.stream.as_ptr(), buf.as_mut_ptr().cast::<c_void>(), buf.len()) };
+        // SAFETY: the stream is open and `buf` is valid for `buf.len()` bytes of writes.
+        let n = unsafe { SDL_ReadIO(stream.as_ptr(), buf.as_mut_ptr().cast::<c_void>(), buf.len()) };
         // SAFETY: as above.
-        if n == 0 && unsafe { SDL_GetIOStatus(self.stream.as_ptr()) } == SDL_IO_STATUS_ERROR {
+        if n == 0 && unsafe { SDL_GetIOStatus(stream.as_ptr()) } == SDL_IO_STATUS_ERROR {
             return Err(io::Error::other(sdl::last_error()));
         }
         Ok(n)
@@ -231,6 +271,10 @@ impl Read for ContentFile {
 
 impl Seek for ContentFile {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let stream = match &mut self.0 {
+            Stream::Snapshot(bytes) => return bytes.seek(pos),
+            Stream::Sdl(stream) => stream.0,
+        };
         let (offset, whence) = match pos {
             SeekFrom::Start(offset) => (
                 i64::try_from(offset)
@@ -240,17 +284,17 @@ impl Seek for ContentFile {
             SeekFrom::Current(offset) => (offset, SDL_IO_SEEK_CUR),
             SeekFrom::End(offset) => (offset, SDL_IO_SEEK_END),
         };
-        // SAFETY: `self.stream` is open until drop.
-        let position = unsafe { SDL_SeekIO(self.stream.as_ptr(), offset, whence) };
+        // SAFETY: the stream is open until drop.
+        let position = unsafe { SDL_SeekIO(stream.as_ptr(), offset, whence) };
         u64::try_from(position).map_err(|_| io::Error::other(sdl::last_error()))
     }
 }
 
-impl Drop for ContentFile {
+impl Drop for SdlStream {
     fn drop(&mut self) {
         // SAFETY: we own the stream and close it exactly once. Closing a read-only
         // stream can't lose data, so its result is irrelevant.
-        unsafe { SDL_CloseIO(self.stream.as_ptr()) };
+        unsafe { SDL_CloseIO(self.0.as_ptr()) };
     }
 }
 

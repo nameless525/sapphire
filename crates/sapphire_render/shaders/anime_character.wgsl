@@ -1337,6 +1337,11 @@ fn wet_skin(material: u32, region: u32, uv: vec2<f32>) -> f32 {
     let grid = materials[material].dissolve.z;
     let cell = clamp(floor(uv * grid), vec2<f32>(0.0), vec2<f32>(grid - 1.0));
     let tile = u32(cell.y * grid + cell.x);
+    // MergedSkin::MAX_TILES bits fit exactly in the float. Higher tiles are cloth. Guard before
+    // shifting since a 32-bit shift count wraps around to the first bit.
+    if tile >= 24u {
+        return 0.0;
+    }
     return f32((u32(materials[material].control_regions[region].w) >> tile) & 1u);
 }
 

@@ -327,6 +327,13 @@ pub struct Ripples {
     pub scroll: [f32; 2],
 }
 
+impl Ripples {
+    /// Repeats per second, rounded to whole cycles per shader clock period.
+    fn rate(&self, axis: usize) -> f32 {
+        whole_cycles(f64::from(self.scroll[axis]) / f64::from(self.size), 1)
+    }
+}
+
 impl Default for Ripples {
     fn default() -> Self {
         Self { size: 2.0, scroll: [0.05, 0.0] }
@@ -434,9 +441,6 @@ impl WaterMaterial {
     pub fn gpu_params(&self, swizzles: &[Swizzle]) -> WaterParams {
         let bands = &self.bands;
         let [near, far] = self.ripples;
-        // A drift in metres a second is `scroll / size` repeats a second, held to whole cycles an hour.
-        let rate =
-            |ripples: Ripples, axis: usize| whole_cycles(f64::from(ripples.scroll[axis] / ripples.size), 1);
         WaterParams {
             bed: rgb_w(bands.bed, bands.middle_depth),
             middle: rgb_w(bands.middle, bands.deep_depth),
@@ -445,7 +449,7 @@ impl WaterMaterial {
             foam: rgb_w(self.foam.color, self.foam.width),
             surface: [self.foam.softness, self.ripple_strength, self.roughness, self.reflection],
             ripple_sizes: [near.size, far.size, self.highlight.intensity, self.highlight.steps as f32],
-            ripple_scroll: [rate(near, 0), rate(near, 1), rate(far, 0), rate(far, 1)],
+            ripple_scroll: [near.rate(0), near.rate(1), far.rate(0), far.rate(1)],
             sparkles: [self.sparkles.size, self.sparkles.threshold, self.sparkles.intensity, 0.0],
             modes: [bound_bits(&self.textures()), unorm8(self.highlight.color), 0, 0],
             swizzles: pack_swizzles(swizzles),
@@ -501,9 +505,9 @@ impl MaterialDocument for WaterMaterial {
         for (layer, ripples) in self.ripples.iter().enumerate() {
             positive(["ripples[0].size", "ripples[1].size"][layer], ripples.size)?;
             for axis in 0..2 {
-                if !ripples.scroll[axis].is_finite() {
+                if !(ripples.rate(axis) * super::SHADER_TIME_PERIOD as f32).is_finite() {
                     let field = ["ripples[0].scroll", "ripples[1].scroll"][layer];
-                    return Err(invalid(field, "must be finite"));
+                    return Err(invalid(field, "must give finite drift over the shader clock"));
                 }
             }
         }
@@ -513,7 +517,9 @@ impl MaterialDocument for WaterMaterial {
         positive("sparkles.size", self.sparkles.size)?;
         unit("sparkles.threshold", self.sparkles.threshold)?;
         non_negative("sparkles.intensity", self.sparkles.intensity)?;
-        color("highlight.color", &self.highlight.color)?;
+        for channel in self.highlight.color {
+            unit("highlight.color", channel)?;
+        }
         non_negative("highlight.intensity", self.highlight.intensity)?;
         let size = self.highlight.size;
         if !(0.25..=8.0).contains(&size) {

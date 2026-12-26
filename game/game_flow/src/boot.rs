@@ -188,7 +188,7 @@ pub struct BootReport {
     /// The release the update installed, only once the boot stood on it.
     pub updated: Option<Updated>,
     /// The frames that remade the show on it, from the one that saw the install's end, and the parts they made
-    /// (M6 K2b): five parts, fewer frames when parts share them; a part that failed counts as one. Zero without a
+    /// (M6 K2b): four parts, fewer frames when parts share them; a part that failed counts as one. Zero without a
     /// release installed.
     pub remake_frames: u32,
     pub remake_parts: u32,
@@ -842,16 +842,25 @@ impl Boot {
         let desc = self.desc.as_ref().expect("a desc until the stage is made");
         let (character, sky) = (desc.character, desc.sky);
         let before = remaking.made.name();
+        let defer_poll = matches!(&remaking.made, Remade::Show { stock: true, .. });
         let made = match std::mem::replace(&mut remaking.made, Remade::Nothing) {
-            Remade::Nothing => (remaking.remake)(remaking.host.content())
-                .map(|(show, first)| Remade::Show(Box::new(show), first)),
-            Remade::Show(show, first) => Content::new(&remaking.host, character, sky)
-                .map(|content| Remade::Content(show, first, Box::new(content))),
-            Remade::Content(show, first, content) => {
-                // Its setup and its scenario's documents, 65 ms of a frame on an M5, on the warm-up pool.
+            Remade::Nothing => (remaking.remake)(remaking.host.content()).map(|(show, first)| {
+                // Only the show and the option are needed to dispatch this job. If mounting fails,
+                // dropping its receiver discards the result without waiting for the worker.
                 let prepared = show.shown.fight.prepare_run_off_frame(&first, true);
-                Ok(Remade::Preparing(show, content, prepared))
-            }
+                // The first poll for the stock arena can read bodies synchronously. Give it a frame
+                // after the mount. A replay only reveals its scenario when the worker reads it.
+                let stock = match &first {
+                    CombatOption::Fight { party, .. } => !party,
+                    CombatOption::Replay { .. } => true,
+                    CombatOption::Record { scenario, .. } | CombatOption::Run { scenario, .. } => {
+                        scenario == game_combat::arena::FIGHT_SCENARIO
+                    }
+                };
+                Remade::Show { show: Box::new(show), prepared, stock }
+            }),
+            Remade::Show { show, prepared, .. } => Content::new(&remaking.host, character, sky)
+                .map(|content| Remade::Preparing(show, Box::new(content), prepared)),
             Remade::Preparing(mut show, mut content, mut prepared) => {
                 // The stock arena's fight, a build with no flow's, is prepared on this frame: its setup reads content.
                 let combat = prepared
@@ -906,7 +915,7 @@ impl Boot {
                     Part::Waiting
                 } else {
                     tracing::info!(target: LOG_TARGET, elapsed_ms = took, made = made.name(), "the update's release is made again in part");
-                    Part::Made
+                    if defer_poll { Part::Mounted } else { Part::Made }
                 };
                 self.remaking.as_deref_mut().expect("taken on above").made = made;
                 part
@@ -1059,11 +1068,13 @@ struct Remaking {
 /// How far a [`Remaking`] has got.
 enum Remade {
     Nothing,
-    /// The show and its first run.
-    Show(Box<GameShow>, CombatOption),
-    /// The content, its packs mounted and the character asked for.
-    Content(Box<GameShow>, CombatOption, Box<Content>),
-    /// The run, preparing on the warm-up pool.
+    /// The show, with its run preparing on the warm-up pool.
+    Show {
+        show: Box<GameShow>,
+        prepared: NextRun,
+        stock: bool,
+    },
+    /// The content mounted and the character requested. The run can now be polled.
     Preparing(Box<GameShow>, Box<Content>, NextRun),
     /// The run, prepared, with its plan reading on the warm-up pool.
     Run(Box<GameShow>, Box<Content>, Combat, mpsc::Receiver<Result<StandPlan, String>>),
@@ -1076,8 +1087,7 @@ impl Remade {
     const fn name(&self) -> &'static str {
         match self {
             Self::Nothing => "nothing",
-            Self::Show(..) => "show",
-            Self::Content(..) => "content",
+            Self::Show { .. } => "show",
             Self::Preparing(..) => "preparing",
             Self::Run(..) => "run",
             Self::Planned(..) => "plan",
@@ -1107,6 +1117,8 @@ fn build_renderer(
 enum Part {
     /// Made the next part: another may follow on this frame.
     Made,
+    /// Mounted the packs. A poll that may read arena bodies gets a fresh frame.
+    Mounted,
     /// Waited on the warm-up pool, which hasn't finished: the frame goes on without it.
     Waiting,
     /// The remake is over, stood on or not.
@@ -1127,6 +1139,7 @@ fn take_parts(
         match part() {
             Part::Done => return (true, made + 1),
             Part::Made => made += 1,
+            Part::Mounted => return (false, made + 1),
             Part::Waiting => return (false, made),
         }
         if elapsed() >= budget {
@@ -1176,11 +1189,18 @@ mod tests {
             move || said.next().expect("asked no more parts than there are")
         }
         let ms = Duration::from_millis;
-        let ready = [Part::Made, Part::Made, Part::Made, Part::Made, Part::Done];
+        let ready = [Part::Made, Part::Made, Part::Made, Part::Done];
         assert_eq!(
             take_parts(REMAKE_BUDGET, || ms(1), parts(&ready)),
-            (true, 5),
-            "five ready parts, one frame"
+            (true, 4),
+            "four ready parts, one frame"
+        );
+
+        let stock = [Part::Made, Part::Mounted];
+        assert_eq!(
+            take_parts(REMAKE_BUDGET, || ms(1), parts(&stock)),
+            (false, 2),
+            "a stock fight polls only after the mount's frame"
         );
 
         let waiting = [Part::Made, Part::Made, Part::Made, Part::Waiting];

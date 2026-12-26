@@ -521,6 +521,7 @@ impl From<WeatherEnvironmentKey> for WeatherEnvironment {
 /// A state's storm deck ([`StormDeck`], M6 Y4): a low lid of cloud and the storm cells on the horizon.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::world"]
+#[type_name = "StormDeckKey"]
 #[serde(deny_unknown_fields)]
 pub struct SkyKey {
     /// 0 to 1: how much of the sky it covers.

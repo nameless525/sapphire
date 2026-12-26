@@ -153,13 +153,13 @@ pub enum AssetKind {
     /// instances (G2a).
     Scatter = 35,
     /// A lake's or a river's drawn surface (`.swater`, M6 W3a): [`WaterMesh`], its mesh and its info texture, a
-    /// zone's sub-asset its presentation names. It depends on nothing. CPU data, never uploaded by the server: the
-    /// renderer takes its vertices and texels (W3b).
+    /// zone's sub-asset its presentation names. It depends on nothing. The server uploads its vertices and
+    /// texels as a water body in the renderer (W3b).
     WaterMesh = 36,
     /// A costume or skin variant of a character (`.svariant`, M6 C9): [`Variant`], its base mesh's slots drawn with
     /// other materials or hidden and static meshes at its joints, by index on the cook that wrote it. It depends on its
-    /// base, its materials and its attachments' meshes, which wearing it draws. CPU data, never uploaded by the
-    /// server: the renderer draws it from its base's ranges (W19).
+    /// base, its materials and its attachments' meshes, which wearing it draws. The server uploads a mesh
+    /// over its base's ranges (W19).
     Variant = 37,
     /// A zone's cell of terrain (`.sterrain`, M6 W12a): [`TerrainTile`], its heights, control map, tint and cover at
     /// the cook's spacing, a zone's sub-asset its presentation names. It depends on nothing. CPU data, never
@@ -334,14 +334,8 @@ impl AssetKind {
         }
     }
 
-    /// Whether assets of this kind go to the GPU, through the asset server's upload queue. A rig,
-    /// a skeleton, a clip, a collider set, a sound, a cue, a move set, an animation graph, a zone, a
-    /// string table, a font, font chains, a navmesh, a timeline, a UI document, an encounter, a script, a
-    /// dialogue, an enemy, a score, voice lines, a playable kind, a character motion, a mix, an effects library, an
-    /// effect sheet, a foliage's kinds, a scatter set, a terrain tile, a terrain
-    /// layer table or a ragdoll profile is ready once it and its dependencies are decoded. A water mesh uploads (M6 W3b): its
-    /// surface and info texture become a body of the renderer's. A character variant uploads (M6 W19): it
-    /// becomes a mesh of the renderer's over its base's ranges.
+    /// Whether the asset server queues a GPU upload. Other kinds are ready once they are decoded
+    /// and their dependencies are ready.
     pub const fn uploads(self) -> bool {
         !matches!(
             self,
@@ -461,15 +455,10 @@ impl AssetKind {
         matches!(self, Self::VoiceLines)
     }
 
-    /// Whether an asset of this kind may depend on one of `kind`: meshes on materials and skeletons,
-    /// materials on textures, texture levels on their textures, clips on skeletons, cues on sounds, scores on sounds and their stingers' cues (M6 U9), voice lines on cues, animation
-    /// graphs on clips, zones on collider sets, navmeshes and encounters, font chains on fonts, enemies on
-    /// move sets, effects libraries on sheets, character variants on meshes and materials, terrain layer tables on
-    /// textures, and textures, rigs, probe grids, skeletons, collider sets, sounds, move sets, string
-    /// tables, fonts, navmeshes, timelines, UI documents, encounters, scripts, dialogues, reflection
-    /// probes, playable kinds, character motions, ambient characters, sheets, foliages, scatter sets, water meshes, terrain tiles, ragdoll profiles and ambiences on nothing. A zone's meshes and probes and an enemy's or a playable kind's
-    /// look aren't dependencies ([`Self::reach`]). The allowed pairs form no loop, so chains are at most four long (a variant's base's materials' textures) and
-    /// cycles can't exist, whatever a pack claims. A new kind takes its place in this order.
+    /// Whether an asset of this kind may depend on one of `kind`. A zone's meshes and probes and an
+    /// enemy's or a playable kind's look aren't dependencies ([`Self::reach`]). The allowed pairs form no
+    /// loop, so chains are at most four long (a variant's base's materials' textures). A new kind takes
+    /// its place in this order.
     pub const fn may_depend_on(self, kind: AssetKind) -> bool {
         matches!(
             (self, kind),
@@ -564,12 +553,16 @@ impl AssetKind {
     /// assets and its skeleton, a material's textures, a texture level's texture, a clip's skeleton, a cue's sounds, a score's stems' sounds, voice
     /// lines' cues, a graph's clips, what the simulation reads of a zone, font chains' fonts, an enemy's move
     /// set, an effects library's sheets, a character variant's base, materials and attachments' meshes, a terrain
-    /// layer table's textures. The packer records these as the asset's dependencies, and decode jobs check that a decoded asset
+    /// layer table's material. The packer records these as the asset's dependencies, and decode jobs check that a decoded asset
     /// references exactly what its pack says it does. Bytes of a version a kind still reads but no
     /// longer writes go through [`Self::upgrade`] first.
     ///
     /// Everything but textures must start 16-byte aligned, as decoded assets do.
     pub fn references(self, bytes: &[u8]) -> Result<Vec<AssetId>, AssetError> {
+        self.collect_references(bytes, false)
+    }
+
+    fn collect_references(self, bytes: &[u8], presentation: bool) -> Result<Vec<AssetId>, AssetError> {
         sapphire_core::frame_loads::count(sapphire_core::frame_loads::LoadWork::Build);
         let mut references: Vec<AssetId> = match self {
             Self::Mesh => {
@@ -612,19 +605,10 @@ impl AssetKind {
                 Sound::read(bytes)?;
                 Vec::new()
             }
-            Self::Cue => Cue::read(bytes)?.to_owned_cue().sounds(),
+            Self::Cue => Cue::from_cooked(bytes)?.sounds(),
             Self::Score => {
-                let score = Score::read(bytes)?;
-                let stems =
-                    score.segments.iter().flat_map(|segment| segment.stems.iter().map(|stem| stem.sound));
-                stems
-                    .chain(
-                        score
-                            .transitions
-                            .iter()
-                            .filter_map(|transition| transition.stinger.as_ref().copied()),
-                    )
-                    .collect()
+                let score = Score::from_cooked(bytes)?;
+                score.sounds().chain(score.stingers()).collect()
             }
             Self::VoiceLines => VoiceLines::read(bytes)?.lines.iter().map(|line| line.cue).collect(),
             // A move set's tables are baked into it, and it refers to nothing else.
@@ -633,7 +617,14 @@ impl AssetKind {
                 Vec::new()
             }
             Self::AnimGraph => GraphProgram::read(bytes)?.clip_ids().collect(),
-            Self::Zone => Zone::read(bytes)?.references(),
+            Self::Zone => {
+                let zone = Zone::read(bytes)?;
+                let mut ids = zone.references();
+                if presentation {
+                    ids.extend(zone.presentation_references());
+                }
+                ids
+            }
             // An encounter names a zone's things and moves by name, so it needs nothing loaded first.
             Self::Encounter => {
                 Encounter::read(bytes)?;
@@ -675,7 +666,15 @@ impl AssetKind {
                 Vec::new()
             }
             // Its brains press its set's intents, so the set comes first. Its look is the stage's to load.
-            Self::Enemy => vec![Enemy::from_cooked(bytes)?.moves],
+            Self::Enemy => {
+                let enemy = Enemy::from_cooked(bytes)?;
+                let mut ids = vec![enemy.moves];
+                if presentation {
+                    let look = enemy.look;
+                    ids.extend([look.mesh, look.graph].into_iter().chain(look.held.map(|held| held.mesh)));
+                }
+                ids
+            }
             // A level is written into its texture, which comes first.
             Self::TextureLevel => vec![TextureLevel::read(bytes)?.texture()],
             // Probes are baked from a zone's meshes and materials, but read none of them.
@@ -685,8 +684,8 @@ impl AssetKind {
             }
             // Its set of moves is compiled in, and its look is the stage's to load.
             Self::Playable => {
-                Playable::from_cooked(bytes)?;
-                Vec::new()
+                let playable = Playable::from_cooked(bytes)?;
+                if presentation { playable.named().collect() } else { Vec::new() }
             }
             // Its cloth names a rig's chains by name, and the kind naming it says which rig.
             Self::Motion => {
@@ -695,8 +694,8 @@ impl AssetKind {
             }
             // Its cast's meshes and its graph are the stage's to load as the zone opens.
             Self::Ambient => {
-                Ambient::read(bytes)?;
-                Vec::new()
+                let ambient = Ambient::read(bytes)?;
+                if presentation { ambient.named() } else { Vec::new() }
             }
             // Its buses are paths of its own, and it names no sound.
             Self::Mix => {
@@ -714,8 +713,12 @@ impl AssetKind {
             // Its kinds' meshes are the renderer's to load with the zone's scatter, so they are reach, not
             // dependencies.
             Self::Foliage => {
-                Foliage::read(bytes)?;
-                Vec::new()
+                let foliage = Foliage::read(bytes)?;
+                if presentation {
+                    foliage.meshes().into_iter().chain(foliage.impostor_textures()).collect()
+                } else {
+                    Vec::new()
+                }
             }
             // It names its kinds by their index in the zone's foliage.
             Self::Scatter => {
@@ -728,13 +731,20 @@ impl AssetKind {
                 Vec::new()
             }
             // Wearing it draws its base with its materials and attachments, so they come first.
-            Self::Variant => Variant::read(bytes)?.to_variant().references(),
+            Self::Variant => {
+                let variant = Variant::read(bytes)?;
+                [variant.base]
+                    .into_iter()
+                    .chain(variant.materials.iter().map(|entry| entry.material))
+                    .chain(variant.attached.iter().map(|part| part.mesh))
+                    .collect()
+            }
             // Its layers are its zone's table's, which the zone names.
             Self::TerrainTile => {
                 TerrainTile::read(bytes)?;
                 Vec::new()
             }
-            // W13a copies each layer's textures into its arrays, so they come first.
+            // The layer table holds the textures and names its terrain material.
             Self::TerrainLayers => TerrainLayers::read(bytes)?.references(),
             // The stage loads it beside the skeleton it names by its ID.
             Self::Ragdoll => {
@@ -763,24 +773,7 @@ impl AssetKind {
     /// loading it doesn't load, so they aren't
     /// dependencies, but which must ship with it. This is what decides which pack an asset goes in.
     pub fn reach(self, bytes: &[u8]) -> Result<Vec<AssetId>, AssetError> {
-        let mut reach = self.references(bytes)?;
-        match self {
-            Self::Zone => reach.extend(Zone::read(bytes)?.presentation_references()),
-            Self::Enemy => {
-                let look = Enemy::from_cooked(bytes)?.look;
-                reach.extend([look.mesh, look.graph].into_iter().chain(look.held.map(|held| held.mesh)));
-            }
-            Self::Playable => reach.extend(Playable::from_cooked(bytes)?.named()),
-            Self::Ambient => reach.extend(Ambient::read(bytes)?.named()),
-            Self::Foliage => {
-                let foliage = Foliage::read(bytes)?;
-                reach.extend(foliage.meshes().into_iter().chain(foliage.impostor_textures()));
-            }
-            _ => {}
-        }
-        reach.sort_unstable();
-        reach.dedup();
-        Ok(reach)
+        self.collect_references(bytes, true)
     }
 }
 

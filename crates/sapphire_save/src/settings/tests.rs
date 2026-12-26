@@ -205,6 +205,31 @@ fn a_missing_comma_costs_nothing() {
 }
 
 #[test]
+fn repair_keeps_flat_nested_values_and_quoted_field_names() {
+    let dir = TestDir::new("settings_flat");
+    let file = file(&dir);
+    for version in [2, 9] {
+        let text = format!(
+            r#"(type: "sapphire::save_test::Options", version: {version}, data: (
+volume: 0.25 language: "ja
+volume: 0.75",
+keys: (
+jump: "J",
+dodge: "K",
+),
+window: bad,
+))"#
+        );
+        fs::write(file.path(), &text).unwrap();
+        let (value, dropped) = repaired(&dir, &file, text.as_bytes());
+        assert_eq!(value.language, "ja\nvolume: 0.75");
+        assert_eq!(value.volume, 0.25);
+        assert_eq!(value.keys, played().keys);
+        assert_eq!(dropped, ["window"]);
+    }
+}
+
+#[test]
 fn a_bracket_left_open_costs_only_its_field() {
     let dir = TestDir::new("settings_open");
     let file = file(&dir);
@@ -237,6 +262,24 @@ fn a_file_cut_short_keeps_what_came_before_the_cut() {
 }
 
 #[test]
+fn invalid_utf8_in_a_quoted_value_needs_a_backup() {
+    let dir = TestDir::new("settings_utf8");
+    let file = file(&dir);
+    let text = edited(&file, |text| text.replace("\"ja\"", "\"日本語\""));
+    let loaded = file.load();
+    assert_eq!(loaded.value.language, "日本語");
+    assert!(matches!(loaded.outcome, SettingsOutcome::Read));
+    let mut bytes = text.into_bytes();
+    let at = bytes.windows(3).position(|word| word == "日".as_bytes()).unwrap();
+    bytes[at] = 0xff;
+    fs::write(file.path(), &bytes).unwrap();
+    let (value, dropped) = repaired(&dir, &file, &bytes);
+    assert!(value.language.ends_with("本語"));
+    assert_eq!(value.volume, 0.25);
+    assert!(dropped.is_empty());
+}
+
+#[test]
 fn garbage_and_an_empty_file_give_the_defaults_and_arent_stuck() {
     for (name, bytes) in [("empty", &b""[..]), ("garbage", &[0xff, 0x00, 0xfe, 0x28, 0x0a, 0x29][..])] {
         let dir = TestDir::new(name);
@@ -246,6 +289,31 @@ fn garbage_and_an_empty_file_give_the_defaults_and_arent_stuck() {
         assert_eq!(value, Options::default());
         assert!(dropped.is_empty(), "{dropped:?}");
     }
+}
+
+#[test]
+fn one_bad_field_in_a_newer_document_only_splits_its_own_group() {
+    for count in [16, 256] {
+        let mut text = String::from("volume: 0.25, window: bad,");
+        for i in 0..count {
+            text.push_str(&format!("future_{i}: {i},"));
+        }
+        text.push_str(r#"language: "ja""#);
+        let mut parses = 0;
+        let mut merged = Vec::new();
+        let mut dropped = Vec::new();
+        merge_fields(&mut merged, &salvage::data_entries(&text), &mut dropped, &mut |entries| {
+            parses += 1;
+            from_ron::<Options>(&document::<Options>(entries)).is_ok()
+        });
+        assert!(parses <= 20, "{parses} parses for {count} unknown fields");
+        assert_eq!(dropped, ["window"]);
+        let value = from_ron::<Options>(&document::<Options>(&merged)).unwrap();
+        assert_eq!((value.volume, value.language.as_str()), (0.25, "ja"));
+    }
+    let (value, dropped) = salvage_fields::<Options>("volume: 0.25, volume: bad, volume: 0.5, volume: bad");
+    assert_eq!(value.volume, 0.5);
+    assert_eq!(dropped, ["volume", "volume"]);
 }
 
 #[test]

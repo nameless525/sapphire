@@ -23,6 +23,7 @@ pub(super) struct CountedSource {
     pub(super) opened: Mutex<u32>,
     pub(super) bad_closes: Mutex<u32>,
     pub(super) hold: AtomicBool,
+    stale: Mutex<Option<PackFile>>,
     /// Holds a file's opening back while set, as a slow disk does.
     pub(super) hold_open: AtomicBool,
     held: Mutex<Vec<HeldRead>>,
@@ -71,7 +72,9 @@ impl PackSource for CountedSource {
     }
 
     fn read(&self, file: PackFile, offset: u64, len: usize, priority: LoadPriority, done: ReadDone) {
-        if self.hold.load(Ordering::SeqCst) {
+        if *self.stale.lock().unwrap() == Some(file) {
+            done(Err(io::Error::other("stale reader")));
+        } else if self.hold.load(Ordering::SeqCst) {
             self.read_held((file, offset, len, priority, done));
         } else {
             self.inner.read(file, offset, len, priority, done);
@@ -261,6 +264,31 @@ fn a_pack_file_can_be_deleted_or_replaced_once_its_server_is_gone() {
             Ok(())
         })
         .unwrap();
+    drop(server);
+    assert_eq!(source.open_files(), 0);
+}
+
+#[test]
+fn an_identical_remount_replaces_a_failed_reader_without_changing_generations() {
+    let source = Arc::new(CountedSource::default());
+    source.inner.insert("shared", write_pack(textures(2)).unwrap());
+    let mut server = AssetServer::new(source.clone(), unlimited());
+    server.mount_now("shared").unwrap();
+    let first = server.load::<TextureAsset>(id(1)).unwrap();
+    assert_eq!(server.remount("shared").unwrap(), RemountReport::default());
+    assert_eq!(server.stats().reads_in_flight, 1);
+    server.finish(&first, |_| Ok(())).unwrap();
+
+    let file = server.mounts.values().next().unwrap().files[0].file();
+    *source.stale.lock().unwrap() = Some(file);
+    let held = server.load::<TextureAsset>(id(2)).unwrap();
+    assert!(matches!(server.finish(&held, |_| Ok(())), Err(LoadError::Io { .. })));
+    assert_eq!(server.remount("shared").unwrap(), RemountReport::default());
+    let retry = server.load::<TextureAsset>(id(2)).unwrap();
+    server.finish(&retry, |_| Ok(())).unwrap();
+    assert_eq!(server.state(&held), LoadState::Ready);
+    assert_eq!(server.generation(&first), 0);
+    assert_eq!(source.open_files(), 1);
     drop(server);
     assert_eq!(source.open_files(), 0);
 }

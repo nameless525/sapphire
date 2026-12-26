@@ -1,5 +1,6 @@
 //! Settings: one RON file that always gives the game a value.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::marker::PhantomData;
@@ -132,12 +133,17 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
                     };
                 }
             };
-            let text = String::from_utf8_lossy(&bytes);
-            match from_ron::<T>(&text) {
-                Ok(value) => return LoadedSettings { value, outcome: SettingsOutcome::Read },
-                Err(error) if lock.is_some() => return self.repair(&text, &error.to_string()),
-                Err(_) => lock = Some(WriteLock::take(&self.lock_path)),
+            let error = match std::str::from_utf8(&bytes) {
+                Ok(text) => match from_ron::<T>(text) {
+                    Ok(value) => return LoadedSettings { value, outcome: SettingsOutcome::Read },
+                    Err(error) => error.to_string(),
+                },
+                Err(error) => error.to_string(),
+            };
+            if lock.is_some() {
+                return self.repair(&String::from_utf8_lossy(&bytes), &error);
             }
+            lock = Some(WriteLock::take(&self.lock_path));
         }
     }
 
@@ -195,20 +201,44 @@ fn salvage_fields<T: Versioned + Serialize + DeserializeOwned + TypePath + Defau
     };
     let mut merged: Vec<Entry<'_>> = salvage::data_entries(&defaults_text);
     let mut dropped = Vec::new();
-    for entry in salvage::data_entries(text) {
-        let previous = merged.iter().position(|kept| kept.name == entry.name);
-        let mut trial = merged.clone();
-        match previous {
-            Some(at) => trial[at] = entry,
+    merge_fields(&mut merged, &salvage::data_entries(text), &mut dropped, &mut |entries| {
+        from_ron::<T>(&document::<T>(entries)).is_ok()
+    });
+    (from_ron::<T>(&document::<T>(&merged)).unwrap_or_default(), dropped)
+}
+
+/// Try a whole group at once, bisecting only groups with unreadable values or repeated names.
+/// Always take the left group first so a later valid duplicate wins and a broken one is reported.
+fn merge_fields<'a>(
+    merged: &mut Vec<Entry<'a>>,
+    group: &[Entry<'a>],
+    dropped: &mut Vec<String>,
+    valid: &mut impl FnMut(&[Entry<'a>]) -> bool,
+) {
+    if group.is_empty() {
+        return;
+    }
+    let mut trial = merged.clone();
+    // A present index points to an existing field. None marks a name already tried in this group.
+    let mut positions: BTreeMap<_, _> =
+        merged.iter().enumerate().map(|(i, entry)| (entry.name, Some(i))).collect();
+    let distinct = group.iter().all(|&entry| {
+        match positions.insert(entry.name, None) {
+            Some(Some(at)) => trial[at] = entry,
+            Some(None) => return false,
             None => trial.push(entry),
         }
-        if from_ron::<T>(&document::<T>(&trial)).is_ok() {
-            merged = trial;
-        } else {
-            dropped.push(entry.name.to_owned());
-        }
+        true
+    });
+    if distinct && valid(&trial) {
+        *merged = trial;
+    } else if let [entry] = group {
+        dropped.push(entry.name.to_owned());
+    } else {
+        let (left, right) = group.split_at(group.len() / 2);
+        merge_fields(merged, left, dropped, valid);
+        merge_fields(merged, right, dropped, valid);
     }
-    (from_ron::<T>(&document::<T>(&merged)).unwrap_or_default(), dropped)
 }
 
 /// A whole document at this build's version, holding `entries`.

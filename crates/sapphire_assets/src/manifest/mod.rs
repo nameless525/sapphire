@@ -339,7 +339,9 @@ impl Manifest {
 
     /// The optional group called `name`, if the release has it.
     pub fn group(&self, name: &str) -> Option<ReleasedGroup> {
-        self.groups().into_iter().find(|group| group.name == name)
+        let (size, packs) =
+            self.group_packs(name).fold((0, 0), |(size, packs), pack| (size + pack.size, packs + 1));
+        (packs > 0).then(|| ReleasedGroup { name: name.to_owned(), size, packs })
     }
 
     /// The packs of the optional group called `name`, in name order: none if the release has no such group.
@@ -350,13 +352,16 @@ impl Manifest {
     /// The bytes a signature covers. Fails if the manifest breaks a rule a reader checks.
     pub fn body(&self) -> Result<Vec<u8>, ManifestError> {
         self.check()?;
-        let mut out = Vec::with_capacity(
-            FIXED_LEN
-                + 32 * self.successor_keys.len()
-                + self.cook.len()
-                + self.packs.iter().map(|pack| 42 + pack.name.len() + group_len(pack)).sum::<usize>()
-                + self.files.iter().map(|file| 42 + file.path.len()).sum::<usize>(),
-        );
+        let len = FIXED_LEN
+            + 32 * self.successor_keys.len()
+            + self.cook.len()
+            + self.packs.iter().map(|pack| 42 + pack.name.len() + group_len(pack)).sum::<usize>()
+            + self.files.iter().map(|file| 42 + file.path.len()).sum::<usize>();
+        // Even an unsigned manifest ends with a signature count.
+        if len + 1 > MAX_LEN {
+            return Err(ManifestError::TooLong(len + 1));
+        }
+        let mut out = Vec::with_capacity(len);
         out.extend_from_slice(&MAGIC);
         out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
         out.extend_from_slice(&self.version.to_le_bytes());
@@ -449,14 +454,19 @@ impl Manifest {
             {
                 return Err(fail("a group's name is a pack's, without a part's number"));
             }
-            // In name order, a pack's parts follow it (`vo_ja`, `vo_ja.1`, `vo_ja.2`): each names its pack's group.
-            let whole = crate::pack::pack_of_part(&pack.name).0;
-            let earlier = self.packs[..index]
-                .iter()
-                .rev()
-                .find(|earlier| crate::pack::pack_of_part(&earlier.name).0 == whole);
-            if earlier.is_some_and(|earlier| earlier.group != pack.group) {
-                return Err(fail("the parts of one pack name different groups"));
+            // Lexical order puts part 10 before 2. Check the numerical
+            // predecessor anywhere in the release, down to the base.
+            let (whole, part) = crate::pack::pack_of_part(&pack.name);
+            if part >= crate::pack::MAX_PARTS {
+                return Err(fail("a part exceeds the pack format's limit"));
+            }
+            if part > 0 {
+                let previous = self
+                    .pack(&crate::pack::part_name(whole, part - 1))
+                    .ok_or_else(|| fail("a pack is missing an earlier part"))?;
+                if previous.group != pack.group {
+                    return Err(fail("the parts of one pack name different groups"));
+                }
             }
         }
         if self.files.len() > MAX_FILES {

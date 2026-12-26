@@ -170,7 +170,7 @@ impl Staging {
     }
 
     /// Removes everything staged: what a download does when the install is already the host's release.
-    pub(crate) fn clear(&self) -> Result<(), StagingError> {
+    pub fn clear(&self) -> Result<(), StagingError> {
         self.clear_with(|path| fs::remove_file(path))
     }
 

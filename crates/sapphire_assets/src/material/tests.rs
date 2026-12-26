@@ -527,6 +527,9 @@ fn face_materials_bind_their_maps_and_pack_their_settings() {
     let unmasked = FaceShading { mask_map: None, ..face };
     let document = AnimeCharacterMaterial { surface: CharacterSurface::Face(unmasked), ..Default::default() };
     assert!(!document.flags().contains(MaterialFlags::THROUGH_HAIR));
+    assert!(document.validate().unwrap_err().to_string().starts_with("`surface.mask_map"));
+    let transparent = AnimeCharacterMaterial { alpha: AlphaMode::Blend, ..document };
+    transparent.validate().unwrap();
     // An eye draws all of itself through, unless its opacity is 0.
     let eye = |opacity| AnimeCharacterMaterial {
         surface: CharacterSurface::Eye(EyeShading {
@@ -1009,6 +1012,20 @@ fn materials_without_the_new_settings_pack_and_write_as_before() {
 }
 
 #[test]
+fn an_outline_needs_positive_width_at_every_scale_in_at_least_one_region() {
+    let mut material = layered();
+    material.outline.model_scale = 0.0;
+    assert!(!material.flags().contains(MaterialFlags::OUTLINE));
+    material.outline.model_scale = 1.0;
+    for region in &mut material.regions {
+        region.outline_width = 0.0;
+    }
+    assert!(!material.flags().contains(MaterialFlags::OUTLINE));
+    material.regions[1].outline_width = 0.5;
+    assert!(material.flags().contains(MaterialFlags::OUTLINE));
+}
+
+#[test]
 fn layers_validate_their_ranges() {
     let invalid = |edit: fn(&mut AnimeCharacterMaterial)| {
         let mut document = layered();
@@ -1016,6 +1033,15 @@ fn layers_validate_their_ranges() {
         document.validate().unwrap_err().to_string()
     };
     assert!(layered().validate().is_ok());
+    assert!(invalid(|m| m.specular.softness = 1.5).starts_with("`specular.softness"));
+    assert!(invalid(|m| m.regions[0].specular_size = 1.5).starts_with("`regions[0].specular_size"));
+    assert!(invalid(|m| m.specular.model = SpecularModel::Blinn).starts_with("`regions[0].specular_size"));
+    let mut boundary = layered();
+    boundary.regions[0].specular_size = 1.0;
+    boundary.specular.softness = 1.0;
+    boundary.validate().unwrap();
+    boundary.specular.model = SpecularModel::Blinn;
+    boundary.validate().unwrap();
     assert!(invalid(|m| m.specular.albedo = 1.5).starts_with("`specular.albedo"));
     assert!(invalid(|m| m.regions[0].metallic = -0.1).starts_with("`regions[0].metallic"));
     assert!(invalid(|m| m.regions[0].roughness = 2.0).starts_with("`regions[0].roughness"));
@@ -1052,7 +1078,15 @@ fn layers_validate_their_ranges() {
             m.regions[0].glass = 0.5;
             m.surface = CharacterSurface::Face(FaceShading::new(id(RAMP)));
         })
-        .contains("for bodies")
+        .starts_with("`regions[0].glass")
+    );
+    assert!(
+        invalid(|m| {
+            m.layer_mask = None;
+            m.regions[0].opacity = 0.5;
+            m.surface = CharacterSurface::Face(FaceShading::new(id(RAMP)));
+        })
+        .starts_with("`regions[0].opacity")
     );
     assert!(invalid(|m| m.dissolve.scale = 0.0).starts_with("`dissolve.scale"));
     assert!(invalid(|m| m.dissolve.edge = 1.5).starts_with("`dissolve.edge"));
@@ -1106,6 +1140,10 @@ fn rates_on_the_shaders_clock_pack_as_whole_cycles_an_hour() {
         alpha: AlphaMode::Blend,
         ..AnimeCharacterMaterial::default()
     };
+    for (drift_rate, sparkle_rate, field) in [(1e36, 0.4, "drift_rate"), (0.3, 1e36, "sparkle_rate")] {
+        let motion = HighlightMotion { drift_rate, sparkle_rate, ..HighlightMotion::default() };
+        assert!(highlight(motion).validate().unwrap_err().to_string().contains(field));
+    }
     for rate in [0.37f32, 1.0 / 7.0, 1.0 / 11.0, 0.013, 2.71] {
         let emission = Emission { period: rate.recip(), ..Emission::default() };
         let material = AnimeCharacterMaterial { emission, ..AnimeCharacterMaterial::default() };
@@ -1380,6 +1418,23 @@ fn a_water_material_out_of_its_ranges_is_refused_by_field() {
     let mut material = WaterMaterial::default();
     material.ripples[1].size = 0.0;
     assert_eq!(refused(material), "ripples[1].size");
+    for (layer, field) in ["ripples[0].scroll", "ripples[1].scroll"].into_iter().enumerate() {
+        let mut material = WaterMaterial::default();
+        material.ripples[layer].size = 1e-20;
+        material.ripples[layer].scroll = [1e-20; 2];
+        material.validate().unwrap();
+        assert_eq!(material.gpu_params(&[Swizzle::IDENTITY; 2]).ripple_scroll[2 * layer], 1.0);
+        for scroll in [1e20, 1e17] {
+            material.ripples[layer].scroll[1] = scroll;
+            assert_eq!(refused(material.clone()), field);
+        }
+    }
+    let mut bright = WaterMaterial::default();
+    bright.highlight.intensity = 2.0;
+    bright.validate().unwrap();
+    assert_eq!(bright.gpu_params(&[Swizzle::IDENTITY; 2]).ripple_sizes[2], 2.0);
+    bright.highlight.color[0] = 2.0;
+    assert_eq!(refused(bright), "highlight.color");
     let material = WaterMaterial { clear_depth: f32::NAN, ..WaterMaterial::default() };
     assert_eq!(refused(material), "clear_depth");
     let mut material = WaterMaterial::default();

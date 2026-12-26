@@ -48,7 +48,7 @@ fn track(track: UiTrack) -> GridTemplateComponent<String> {
 }
 
 fn placement(start: u16, span: u16) -> Line<GridPlacement<String>> {
-    Line { start: line(start as i16), end: taffy::style_helpers::span(span) }
+    Line { start: line(i16::try_from(start).unwrap_or(i16::MAX)), end: taffy::style_helpers::span(span) }
 }
 
 /// `layout` as a style, with `insets` added to its padding.

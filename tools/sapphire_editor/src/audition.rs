@@ -528,9 +528,9 @@ impl<O: Output> Audition<O> {
             self.mix_problem = Some(format!("{} has no sidecar", path.display()));
             return;
         };
-        let read = self.read_asset(id, "the mix").and_then(|bytes| {
-            Mix::read(&bytes).map(|mix| mix.to_mix()).map_err(|error| format!("the mix {id}: {error}"))
-        });
+        let read = self
+            .read_asset(id, "the mix")
+            .and_then(|bytes| Mix::from_cooked(&bytes).map_err(|error| format!("the mix {id}: {error}")));
         let mix = match read {
             Ok(mix) => mix,
             Err(problem) => {
@@ -589,7 +589,7 @@ impl<O: Output> Audition<O> {
     /// Reads cue `id` and its sounds from the cook, and gives the mixer what changed.
     fn read_cue(&mut self, id: AssetId) -> Result<(), String> {
         let bytes = self.read_asset(id, "the cue")?;
-        let cue = Cue::read(&bytes).map_err(|error| format!("the cue {id}: {error}"))?.to_owned_cue();
+        let cue = Cue::from_cooked(&bytes).map_err(|error| format!("the cue {id}: {error}"))?;
         let uses = self.sound_uses(Some((id, &cue)), None);
         for sound in cue.sounds() {
             self.read_sound(sound, uses.of_sound(sound), true)?;
@@ -665,8 +665,7 @@ impl<O: Output> Audition<O> {
     /// place or restarted, as [`AudioSystem::add_score`] says.
     fn read_score(&mut self, id: AssetId) -> Result<(), String> {
         let bytes = self.read_asset(id, "the score")?;
-        let score: Score =
-            Score::read(&bytes).map_err(|error| format!("the score {id}: {error}"))?.to_owned_score();
+        let score: Score = Score::from_cooked(&bytes).map_err(|error| format!("the score {id}: {error}"))?;
         let uses = self.sound_uses(None, Some(&score));
         for stem in score.sounds() {
             self.read_sound(stem, uses.of_sound(stem), false)?;
@@ -1082,7 +1081,7 @@ fn scores_in(cook: &Cook) -> Vec<(AssetId, Vec<String>)> {
         .into_iter()
         .filter_map(|id| {
             let bytes = cook.read(id).ok()??;
-            let score = Score::read(&bytes).ok()?.to_owned_score();
+            let score = Score::from_cooked(&bytes).ok()?;
             Some((id, score.phases.into_iter().map(|phase| phase.name).collect()))
         })
         .collect()

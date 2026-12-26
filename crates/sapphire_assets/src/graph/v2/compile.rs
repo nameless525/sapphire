@@ -19,7 +19,7 @@ use super::{
     MAX_MACHINES, MAX_PARAMETERS, MAX_STATES, MAX_SYNC_GROUPS, MAX_TRANSITIONS, Machine, Motion,
     ParameterKind, ParameterSource,
 };
-use crate::clip::MAX_EVENT_NAME;
+use crate::clip::{MAX_EVENT_NAME, is_event_name};
 use crate::graph::{
     Blink, Eyes, FIT_STRIDE_RANGE, Fit, Impact, MAX_BLEND_SAMPLES, MAX_DECAY_TICKS, MAX_FIT_LEAN_DEGREES,
     MAX_FIT_ORIENT_DEGREES, MAX_GAZE_DEGREES, MAX_GRAPH_CLIPS, MAX_GRAPH_MOVES, MAX_IMPACT_DEGREES,
@@ -654,6 +654,7 @@ fn blend_2d(
         if footwork.gaits.is_empty() {
             issues.push(format!("{at}.gaits"), "footwork hands to no gait");
         }
+        issues.limit(&format!("{at}.gaits"), footwork.gaits.len(), MAX_BLEND_SAMPLES);
         let gaits = footwork
             .gaits
             .iter()
@@ -671,11 +672,14 @@ fn blend_2d(
             .collect();
         let own = ProgramFootwork { brake, launch, gaits };
         // The runtime keeps one footwork for the graph, which each blend that has it turns on.
-        if program.footwork.first().is_some_and(|first| *first != own) {
-            issues.push(&at, "differs from an earlier blend's footwork: a graph's blends share one");
+        match program.footwork.first() {
+            Some(first) if *first != own => {
+                issues.push(&at, "differs from an earlier blend's footwork: a graph's blends share one");
+            }
+            Some(_) => {}
+            None => program.footwork.push(own),
         }
-        program.footwork.push(own);
-        program.footwork.len() as u16 - 1
+        0
     });
     program.blends.push(ProgramBlend {
         axes: BlendAxes::Two(x, y),
@@ -737,6 +741,10 @@ fn compile_transitions(
 ) -> (u16, u8) {
     let list = format!("{at}.transitions");
     issues.limit(&list, machine.transitions.len(), MAX_TRANSITIONS);
+    // The condition counters and spans assume the transition limit.
+    if machine.transitions.len() > MAX_TRANSITIONS {
+        return (0, 0);
+    }
     let mut steps = vec![0u16; machine.states.len()];
     let mut deepest = 0u8;
     for (index, transition) in machine.transitions.iter().enumerate() {
@@ -828,11 +836,11 @@ fn compile_layers(
         }
         match &layer.plays {
             LayerMotion::Machine(played) => {
+                let mask = names.mask(issues, format!("{path}.mask"), played.mask.as_ref());
+                issues.weight(format!("{path}.weight"), played.weight);
                 let Some(&machine) = names.machines.get(played.machine.as_str()) else { continue };
                 let into = placements.get(&usize::from(machine)).map_or(0, |placement| placement.register);
                 program.ops.push(PoseOp::Machine { machine, into });
-                let mask = names.mask(issues, format!("{path}.mask"), played.mask.as_ref());
-                issues.weight(format!("{path}.weight"), played.weight);
                 if !base {
                     program.ops.push(PoseOp::Layer {
                         from: into,
@@ -956,12 +964,9 @@ fn compile_layers(
 fn compile_events(graph: &AnimGraph, program: &mut GraphProgram, issues: &mut Issues) {
     issues.limit("events", graph.events.len(), MAX_EVENTS);
     issues.names("events", graph.events.iter().map(|event| event.name.as_str()));
-    let printable = |name: &str| {
-        !name.is_empty() && name.len() <= MAX_EVENT_NAME && name.bytes().all(|byte| byte.is_ascii_graphic())
-    };
     for event in &graph.events {
         let at = named("events", &event.name);
-        if !event.name.is_empty() && !printable(&event.name) {
+        if !event.name.is_empty() && !is_event_name(&event.name) {
             issues.push(
                 &at,
                 format!("an event's name is 1 to {MAX_EVENT_NAME} bytes of printable ASCII, no spaces"),
@@ -971,7 +976,7 @@ fn compile_events(graph: &AnimGraph, program: &mut GraphProgram, issues: &mut Is
         let from = match &event.from {
             EventSource::Foot(foot) => ProgramEventSource::Foot { foot: foot.foot, contact: foot.contact },
             EventSource::Clip(name) => {
-                if !printable(name) {
+                if !is_event_name(name) {
                     issues.push(format!("{at}.from"), format!("`{name}` can't be a clip's event"));
                 }
                 ProgramEventSource::Clip(name.clone())
@@ -979,6 +984,12 @@ fn compile_events(graph: &AnimGraph, program: &mut GraphProgram, issues: &mut Is
         };
         program.events.push(ProgramEvent { name: event.name.clone(), from, min_weight: event.min_weight });
     }
+}
+
+pub(super) fn valid_blink(blink: &Blink) -> bool {
+    let mut issues = Issues::default();
+    check_blink(blink, &mut issues);
+    issues.0.is_empty()
 }
 
 fn check_blink(blink: &Blink, issues: &mut Issues) {

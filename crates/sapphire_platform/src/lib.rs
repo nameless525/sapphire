@@ -186,7 +186,7 @@ mod workers;
 #[doc(hidden)]
 pub use app::__private;
 pub use app::{App, AppControl, AppInitError, AppMetadata, RunOptions, run, run_with};
-pub use content::{CONTENT_DIR_ENV, ContentError, ContentFile, ContentFs};
+pub use content::{CONTENT_DIR_ENV, ContentError, ContentFile, ContentFs, ContentSource};
 pub use cores::{
     CoreKind, CoreLayout, ThreadClass, core_layout, current_core, set_thread_class, thread_class,
 };

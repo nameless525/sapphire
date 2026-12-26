@@ -966,7 +966,12 @@ impl ArchivedCharacterRig {
                 finite_all(|| what("UV scale"), &bind.scale.map(|v| v.to_native()))?;
                 finite_all(|| what("UV offset"), &bind.offset.map(|v| v.to_native()))?;
             }
-            let colors = expression.material_colors.iter().map(|bind| bind.slot.to_native());
+            // Imported matcap bindings have no shader target, so they use no slot in the bind block.
+            let colors = expression
+                .material_colors
+                .iter()
+                .filter(|bind| BOUND_COLORS.contains(&bind.color))
+                .map(|bind| bind.slot.to_native());
             for slot in colors.chain(expression.texture_transforms.iter().map(|bind| bind.slot.to_native())) {
                 if !bound.contains(&slot) {
                     if bound.len() == MAX_BOUND_SLOTS {

@@ -10,7 +10,7 @@
 //! `<patch directory>/staging`, installs, hashes the packs it installed again (what the install's last check
 //! reads), confirms the launch, then opens and checks once more, as every later launch does. It prints one
 //! `key=value` line a measurement: the `_ms` ones are times, so worth reading only on a quiet machine, and the
-//! rest are counts, exact anywhere. After `install_ms`, one line counts and times each of the install's steps on the
+//! rest are counts, including a sample. After `install_ms`, one line counts and times each of the install's steps on the
 //! disk (M6 K2d): its writes, clones, flushes (`sync_file` and `sync_dir` the full ones, `sync_part` and
 //! `sync_part_dir` those the manifest's full flush persists), renames and removals. The release is trusted by
 //! [`TEST_KEY`], so it rehearses test releases only.
@@ -37,6 +37,7 @@ type Failure = Box<dyn Error>;
 
 /// The app build that reads the rehearsal's releases: none asks for a later one.
 const APP_BUILD: u32 = u32::MAX;
+const SAMPLE_INTERVAL_MS: u64 = 50;
 
 fn main() -> Result<(), Failure> {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
@@ -57,6 +58,8 @@ pub struct Counts {
     pub installed_bytes: u64,
     /// What the patch directory holds once the launch is confirmed.
     pub settled: u64,
+    /// Staged and installed files together, just before clearing the staging.
+    pub held_before_clear: u64,
 }
 
 /// Takes the patch `url` serves over the content shipped in `content`, under `patch`.
@@ -68,14 +71,16 @@ pub fn run(content: &Path, patch: &Path, url: &str) -> Result<Counts, Failure> {
         scope.spawn(|| {
             while !stop.load(Ordering::Relaxed) {
                 peak.fetch_max(held(patch).0, Ordering::Relaxed);
-                thread::sleep(Duration::from_millis(50));
+                thread::sleep(Duration::from_millis(SAMPLE_INTERVAL_MS));
             }
         });
         // The scope waits for the sampler, so a panic in a phase must stop it too.
         let _stop = StopOnDrop(&stop);
         phases(content, patch, url)
     })
-    .inspect(|_| println!("held_peak_sampled={}", peak.load(Ordering::Relaxed)))
+    .inspect(|_| {
+        println!("held_peak_sampled={} sample_interval_ms={SAMPLE_INTERVAL_MS}", peak.load(Ordering::Relaxed))
+    })
 }
 
 /// Stops the sampler however the phases end.
@@ -138,7 +143,7 @@ fn phases(content: &Path, patch: &Path, url: &str) -> Result<Counts, Failure> {
     memory("after_download");
 
     let watch = Stopwatch::start();
-    let mut steps = Timed::default();
+    let mut steps = Timed { patch, staging: &staging, before_clear: None, steps: Vec::new() };
     let outcome =
         installation.install_with(&staging, sapphire_time::calendar_seconds(), APP_BUILD, &mut steps)?;
     println!("install_ms={} outcome={outcome:?}", ms(&watch));
@@ -146,6 +151,8 @@ fn phases(content: &Path, patch: &Path, url: &str) -> Result<Counts, Failure> {
     if !matches!(outcome, InstallOutcome::Installed { .. }) {
         return Err(format!("the staged release didn't install: {outcome:?}").into());
     }
+    let held_before_clear = steps.before_clear.ok_or("the install didn't clear its staging")?;
+    println!("held_before_clear={held_before_clear}");
     memory("after_install");
     println!("held_after_install={}", held(patch).0);
 
@@ -181,17 +188,19 @@ fn phases(content: &Path, patch: &Path, url: &str) -> Result<Counts, Failure> {
     if !matches!(outcome, Outcome::UpToDate { .. }) {
         return Err(format!("the patched app isn't current: {outcome:?}").into());
     }
-    Ok(Counts { received: staged.received, installed_packs, installed_bytes, settled })
+    Ok(Counts { received: staged.received, installed_packs, installed_bytes, settled, held_before_clear })
 }
 
 /// The install's steps on the disk, the real ones, each counted and timed: where an install's time goes that isn't
 /// reading and hashing (M6 K2d). `install_<step>=<count>` and `install_<step>_ms=<time>`, one line.
-#[derive(Default)]
-struct Timed {
+struct Timed<'a> {
+    patch: &'a Path,
+    staging: &'a Path,
+    before_clear: Option<u64>,
     steps: Vec<(&'static str, u32, Duration)>,
 }
 
-impl Timed {
+impl Timed<'_> {
     fn time<T>(&mut self, step: &'static str, run: impl FnOnce() -> T) -> T {
         let watch = Stopwatch::start();
         let done = run();
@@ -213,7 +222,7 @@ impl Timed {
     }
 }
 
-impl ReplaceSteps for Timed {
+impl ReplaceSteps for Timed<'_> {
     fn write_temp(&mut self, temp: &mut File, bytes: &[u8]) -> std::io::Result<()> {
         self.time("write", || OsSteps.write_temp(temp, bytes))
     }
@@ -231,8 +240,12 @@ impl ReplaceSteps for Timed {
     }
 }
 
-impl InstallSteps for Timed {
+impl InstallSteps for Timed<'_> {
     fn remove(&mut self, path: &Path) -> std::io::Result<()> {
+        // Count staged and installed files together just before the first staging removal.
+        if self.before_clear.is_none() && path.starts_with(self.staging) {
+            self.before_clear = Some(held(self.patch).0);
+        }
         self.time("remove", || OsSteps.remove(path))
     }
 

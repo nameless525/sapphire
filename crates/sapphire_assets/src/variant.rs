@@ -214,7 +214,7 @@ impl Variant {
     /// and what it says by itself: bytes from anywhere are refused as no cook writes them.
     pub fn read(bytes: &[u8]) -> Result<&ArchivedVariant, VariantError> {
         let archived = cooked::access::<Self>(bytes)?;
-        archived.to_variant().check().map_err(|error| VariantError::Damaged(error.to_string()))?;
+        archived.check().map_err(|error| VariantError::Damaged(error.to_string()))?;
         Ok(archived)
     }
 
@@ -229,7 +229,9 @@ impl Variant {
         references.dedup();
         references
     }
+}
 
+impl ArchivedVariant {
     /// What it says by itself, naming the document's field where one is to blame.
     fn check(&self) -> Result<(), VariantError> {
         if !self.materials.windows(2).all(|pair| pair[0].slot < pair[1].slot) {
@@ -238,17 +240,21 @@ impl Variant {
         if !self.hidden.windows(2).all(|pair| pair[0] < pair[1]) {
             return Err(invalid("hidden", "slots out of order, or one twice"));
         }
-        if self.hidden.iter().any(|&slot| self.materials.iter().any(|entry| entry.slot == slot)) {
-            return Err(invalid("hidden", "a hidden slot is given a material"));
+        let mut materials = self.materials.iter().peekable();
+        for hidden in self.hidden.iter() {
+            while materials.next_if(|entry| entry.slot < *hidden).is_some() {}
+            if materials.peek().is_some_and(|entry| entry.slot == *hidden) {
+                return Err(invalid("hidden", "a hidden slot is given a material"));
+            }
         }
         for (index, part) in self.attached.iter().enumerate() {
-            check_socket(&format!("attached[{index}]"), &part.offset, &part.rotation)?;
+            let offset = part.offset.map(|v| v.to_native());
+            let rotation = part.rotation.map(|v| v.to_native());
+            check_socket(&format!("attached[{index}]"), &offset, &rotation)?;
         }
         Ok(())
     }
-}
 
-impl ArchivedVariant {
     /// It, out of the archive. The archive was checked when it was read ([`Variant::read`]).
     #[must_use]
     pub fn to_variant(&self) -> Variant {
@@ -347,6 +353,18 @@ mod tests {
             let error = document.check().expect_err(field).to_string();
             assert!(error.contains(field), "{field}: {error}");
         }
+    }
+
+    #[test]
+    fn interleaved_materials_and_hidden_slots_are_disjoint() {
+        let mut variant = cooked();
+        let material = variant.materials[0].material;
+        variant.materials = (0..4096).map(|i| VariantMaterial { slot: 2 * i, material }).collect();
+        variant.hidden = (0..4096).map(|i| 2 * i + 1).collect();
+        let bytes = variant.to_cooked().unwrap();
+        assert_eq!(crate::AssetKind::Variant.references(&bytes).unwrap(), variant.references());
+        *variant.hidden.last_mut().unwrap() -= 1;
+        assert!(matches!(Variant::read(&variant.to_cooked().unwrap()), Err(VariantError::Damaged(_))));
     }
 
     /// Bytes from anywhere: what no cook writes is refused.

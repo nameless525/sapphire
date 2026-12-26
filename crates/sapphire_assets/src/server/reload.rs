@@ -77,6 +77,7 @@ fn failed_dependency(slot: &Slot) -> Option<AssetId> {
         SlotState::Failed(
             LoadError::Dependency { dependency, .. } | LoadError::DependencyKind { dependency, .. },
         ) => Some(dependency),
+        SlotState::Ready => slot.retry_dependency,
         _ => None,
     }
 }
@@ -111,6 +112,27 @@ impl AssetServer {
         // The headers hold the tables of contents' hashes, so equal ones are the same pack, laid out
         // the same: reads in flight from the earlier files stay good.
         if parts.same_as(&old.parts) {
+            // A reconnected source may have invalidated the old reader.
+            // Refresh only a failed open. Healthy reads keep their place.
+            if old.read_failed {
+                self.mounts[mount].files = files;
+                self.mounts[mount].read_failed = false;
+                let reading: Vec<_> = self
+                    .slots
+                    .iter()
+                    .filter(|(_, slot)| {
+                        slot.mount == mount
+                            && slot.entry.is_some()
+                            && slot.held.is_none()
+                            && (slot.state == SlotState::Loading
+                                || slot.next.as_ref().is_some_and(|next| next.stage == NextStage::Loading))
+                    })
+                    .map(|(key, _)| key)
+                    .collect();
+                for key in reading {
+                    self.read(key);
+                }
+            }
             return Ok(RemountReport::default());
         }
         self.check_duplicates(name, &parts, Some(mount))?;
@@ -123,6 +145,7 @@ impl AssetServer {
         let parts = Arc::new(parts);
         let old_files = std::mem::replace(&mut self.mounts[mount].files, files);
         self.mounts[mount].parts = parts.clone();
+        self.mounts[mount].read_failed = false;
         self.index.retain(|_, &mut (other, _)| other != mount);
         self.index
             .extend(parts.entries().enumerate().map(|(index, entry)| (entry.id, (mount, index as u32))));
@@ -164,10 +187,29 @@ impl AssetServer {
             let (id, kind) = (slot.handle.id(), slot.handle.kind());
             let was_present = slot.entry.is_some();
             slot.mount = mount;
+            slot.retry_dependency = None;
             let found = parts.position(id);
             let found_kind = found.map(|index| parts.entry(index).kind);
             slot.entry = found.filter(|_| found_kind == Some(kind));
             moved.push((key, found_kind, was_present));
+        }
+        // Drop changed, unused parents before deciding whether to reload
+        // their children. The dependency depth bounds the number of passes.
+        loop {
+            let mut removed = false;
+            for &(key, _, _) in &moved {
+                if let Some(slot) = self.slots.get(key)
+                    && slot.state == SlotState::Ready
+                    && !slot.wanted()
+                    && slot.entry.is_some_and(|index| parts.entry(index).hash != slot.hash)
+                {
+                    self.remove(key);
+                    removed = true;
+                }
+            }
+            if !removed {
+                break;
+            }
         }
         // Found before any load starts: the loads below retry some of them, but not all they hold up.
         let failed_on_this_pack: Vec<SlotKey> = self
@@ -215,11 +257,17 @@ impl AssetServer {
             pending.extend_from_slice(&slot.parents);
             if slot.mount != mount
                 && slot.entry.is_some()
-                && slot.users() > 0
+                && slot.wanted()
                 && failed_dependency(slot).is_some()
             {
-                self.resolve(key);
-                retried += 1;
+                if slot.state == SlotState::Ready {
+                    let parts = self.mounts[slot.mount].parts.clone();
+                    self.slots[key].retry_dependency = None;
+                    retried += u32::from(self.relocate(key, &parts));
+                } else {
+                    self.resolve(key);
+                    retried += 1;
+                }
             }
         }
         retried
@@ -277,10 +325,11 @@ impl AssetServer {
                 // has (an edit undone).
                 self.cancel_next(key);
                 if !changed {
+                    self.try_queue_next(key);
                     return false;
                 }
                 let slot = &self.slots[key];
-                if slot.users() == 0 && slot.pins == 0 {
+                if !slot.wanted() {
                     // Cached and unused: the next load reads the new version.
                     self.remove(key);
                     return false;
@@ -291,7 +340,7 @@ impl AssetServer {
             SlotState::Failed(_) => {
                 // A failed asset that something still wants loads again: the new pack may have
                 // fixed it or what it depends on, or hold it again.
-                let retry = slot.users() > 0;
+                let retry = slot.wanted();
                 if retry {
                     self.resolve(key);
                 }
@@ -310,6 +359,7 @@ impl AssetServer {
             None => LoadError::Removed(id),
         };
         self.cancel_next(key);
+        self.try_queue_next(key);
         match self.slots[key].state {
             SlotState::Loading | SlotState::Waiting | SlotState::Queued => self.fail(key, error),
             SlotState::Ready => {
@@ -349,7 +399,23 @@ impl AssetServer {
     /// once the asset's current version is ready (a new renderer gets that first). Fails it if a
     /// dependency failed. A kind that doesn't go to the GPU is swapped in at once.
     pub(super) fn try_queue_next(&mut self, key: SlotKey) {
-        let Some(slot) = self.slots.get(key).filter(|slot| slot.state == SlotState::Ready) else { return };
+        let Some(slot) = self.slots.get_mut(key).filter(|slot| slot.state == SlotState::Ready) else {
+            return;
+        };
+        // A replacement normally binds the new texture. If it was undone
+        // or failed, send the material the app still has instead.
+        if slot.needs_rebind && slot.next.is_none() {
+            slot.next = Some(Next {
+                stage: NextStage::Waiting,
+                data: slot.data.clone(),
+                copy: None,
+                children: slot.children.clone(),
+                size: slot.size,
+                hash: slot.hash,
+                admitted: None,
+            });
+        }
+        let slot = &self.slots[key];
         let Some(next) = slot.next.as_ref().filter(|next| next.stage == NextStage::Waiting) else { return };
         let mut failed = None;
         for child in &next.children {
@@ -380,6 +446,7 @@ impl AssetServer {
     pub(super) fn swap(&mut self, key: SlotKey) {
         let before = self.resident(key);
         let slot = &mut self.slots[key];
+        slot.needs_rebind = false;
         let next = slot.next.take().expect("only a slot with a next version swaps");
         slot.data = if slot.handle.kind().keeps_bytes() { next.data } else { None };
         (slot.size, slot.hash) = (next.size, next.hash);
@@ -400,7 +467,7 @@ impl AssetServer {
         self.reloads += 1;
         self.changes.push(AssetChange::Reloaded { id, kind, slot: AssetSlot(key), generation });
         for parent in self.parents(key) {
-            self.dependency_replaced(parent);
+            self.dependency_replaced(parent, key);
         }
     }
 
@@ -408,22 +475,14 @@ impl AssetServer {
     /// it may go on, and an asset that binds its dependencies is sent again as a version of its
     /// own, so the app binds the new dependency: a ready one from its kept bytes, one on its way
     /// to a new renderer ([`Self::reupload_all`]) as the next generation.
-    fn dependency_replaced(&mut self, parent: SlotKey) {
+    fn dependency_replaced(&mut self, parent: SlotKey, child: SlotKey) {
         let Some(slot) = self.slots.get_mut(parent) else { return };
-        if slot.next.is_none() && slot.loaded && slot.handle.kind().binds_dependencies() {
+        if slot.loaded
+            && slot.handle.kind().binds_dependencies()
+            && slot.children.iter().any(|handle| handle.key() == child)
+        {
             match slot.state {
-                SlotState::Ready => {
-                    let Some(data) = slot.data.clone() else { return };
-                    slot.next = Some(Next {
-                        stage: NextStage::Waiting,
-                        data: Some(data),
-                        copy: None,
-                        children: slot.children.clone(),
-                        size: slot.size,
-                        hash: slot.hash,
-                        admitted: None,
-                    });
-                }
+                SlotState::Ready => slot.needs_rebind = true,
                 SlotState::Loading | SlotState::Waiting | SlotState::Queued => slot.replaces = true,
                 SlotState::Failed(_) => {}
             }
@@ -434,8 +493,11 @@ impl AssetServer {
     /// Drops the next version of the asset in `key`, which failed: the asset keeps the version it
     /// has, and new versions of assets waiting on this one go on with it.
     pub(super) fn fail_next(&mut self, key: SlotKey, error: LoadError) {
-        if self.slots[key].next.is_none() {
-            return;
+        let slot = &mut self.slots[key];
+        let Some(next) = &slot.next else { return };
+        if next.hash == slot.hash {
+            // The rebind itself failed. Don't retry it indefinitely.
+            slot.needs_rebind = false;
         }
         self.cancel_next(key);
         self.reload_failed(key, error);
@@ -446,11 +508,17 @@ impl AssetServer {
 
     /// Reports that a new version of the asset in `key` failed.
     fn reload_failed(&mut self, key: SlotKey, error: LoadError) {
+        if let LoadError::Dependency { dependency, .. } | LoadError::DependencyKind { dependency, .. } =
+            &error
+        {
+            self.slots[key].retry_dependency = Some(*dependency);
+        }
         let handle = &self.slots[key].handle;
         let (id, kind) = (handle.id(), handle.kind());
         tracing::warn!(target: LOG_TARGET, %id, %kind, error = error_chain(&error), "reload failed; keeping the loaded version");
         self.reload_failures += 1;
         self.changes.push(AssetChange::ReloadFailed { id, kind, error });
+        self.try_queue_next(key);
     }
 
     /// Drops the next version of the asset in `key`, if any, releasing the dependencies only it
@@ -459,6 +527,9 @@ impl AssetServer {
     pub(super) fn cancel_next(&mut self, key: SlotKey) {
         let before = self.resident(key);
         if let Some(next) = self.slots[key].next.take() {
+            if next.stage == NextStage::Queued {
+                self.upload_queue.retain(|&(queued, _)| queued != key);
+            }
             self.recount(key, before);
             // Only a ready asset has a next version, so a read held back was the next version's.
             self.unhold(key);
@@ -473,6 +544,7 @@ impl AssetServer {
     pub(super) fn promote(&mut self, key: SlotKey) {
         let before = self.resident(key);
         let slot = &mut self.slots[key];
+        slot.needs_rebind = false;
         let next = slot.next.take().expect("only a slot with a next version is promoted");
         (slot.size, slot.hash) = (next.size, next.hash);
         slot.replaces = true;

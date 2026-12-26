@@ -1172,6 +1172,12 @@ fn a_face_and_the_skin_beside_it_take_the_weather_alike() {
 #[test]
 #[ignore = "needs a GPU"]
 fn a_merged_body_soaks_its_skin_by_tile() {
+    for (grid, skin_tile) in [(2, 1), (5, 23), (6, 0)] {
+        check_merged_skin(grid, skin_tile);
+    }
+}
+
+fn check_merged_skin(grid: u32, skin_tile: u32) {
     let mut harness = Harness::new();
     let sdf = harness.sdf(|_| 0.5, never);
     let mut skin = face_material(plain_face());
@@ -1183,8 +1189,8 @@ fn a_merged_body_soaks_its_skin_by_tile() {
         ..skin.clone()
     };
     let mut tiles = [0; AnimeCharacterParams::MAX_REGIONS];
-    tiles[0] = 0b0010;
-    let merged = AnimeCharacterMaterial { merged_skin: Some(MergedSkin { grid: 2, tiles }), ..cloth.clone() };
+    tiles[0] = 1 << skin_tile;
+    let merged = AnimeCharacterMaterial { merged_skin: Some(MergedSkin { grid, tiles }), ..cloth.clone() };
     let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0)) * Mat4::from_scale(Vec3::splat(0.3));
     let spots = [-0.66f32, 0.0, 0.66];
     let squares = [&merged, &skin, &cloth].map(|document| {
@@ -1192,8 +1198,8 @@ fn a_merged_body_soaks_its_skin_by_tile() {
         harness.mesh(&square(), material)
     });
     let ids: Vec<InstanceId> = squares.iter().zip(spots).map(|(&mesh, x)| harness.add(mesh, at(x))).collect();
-    // The quarters' middles, by tile: the top left, the top right, the bottom left, the bottom right.
-    let quarters = [(-0.15, 0.15), (0.15, 0.15), (-0.15, -0.15), (0.15, -0.15)];
+    // Sample each tile's middle, including tile 32 on the six-wide atlas with skin at tile zero.
+    let center = |cell: u32| 0.6 * ((cell as f32 + 0.5) / grid as f32 - 0.5);
     for wetness in [0.0, 1.0] {
         for &id in &ids {
             harness.character(id, toward(50.0, 20.0), HeadBasis::REST, FaceExpression::default());
@@ -1205,10 +1211,10 @@ fn a_merged_body_soaks_its_skin_by_tile() {
             frame.pixels[y * SIDE as usize + x]
         };
         let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1);
-        for (tile, &quarter) in quarters.iter().enumerate() {
-            let (merged, skin, cloth) =
-                (read(spots[0], quarter), read(spots[1], quarter), read(spots[2], quarter));
-            let like = if tile == 1 { skin } else { cloth };
+        for tile in 0..grid * grid {
+            let offset = (center(tile % grid), -center(tile / grid));
+            let [merged, skin, cloth] = spots.map(|x| read(x, offset));
+            let like = if tile == skin_tile { skin } else { cloth };
             assert!(near(merged, like), "wetness {wetness}, tile {tile}: {merged:?}, not {like:?}");
             if wetness > 0.0 {
                 assert!(!near(skin, cloth), "tile {tile}: skin {skin:?} and cloth {cloth:?} soak apart");

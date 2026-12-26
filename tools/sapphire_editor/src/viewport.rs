@@ -77,9 +77,9 @@ use game_combat::combat::{CombatOption, read_bindings};
 use game_combat::documents::FightDocuments;
 use game_combat::fight::{Fight, fight_stage};
 use game_ui::screen::{ScreenStack, StackSetup};
-use sapphire_assets::AssetId;
 use sapphire_assets::manifest::{self, Manifest};
 use sapphire_assets::ui::UiDocument;
+use sapphire_assets::{AssetChange, AssetId};
 use sapphire_controls::CombatControls;
 use sapphire_gameplay::ActorId;
 use sapphire_gameplay::replay::{LiveMoves, RunStart};
@@ -1067,7 +1067,20 @@ impl GraphSource {
     }
 }
 
+const RELOAD_FAILED: &str = "The preview kept the previous version of ";
+
 impl ViewportPane {
+    /// An accepted cook can fail later, when the server decodes or uploads
+    /// a replacement. Keep one diagnostic and discard the completed batch.
+    fn take_reloads(&mut self, changes: Vec<AssetChange>) {
+        for change in changes {
+            if let AssetChange::ReloadFailed { id, kind, error } = change {
+                self.note = Some(format!("{RELOAD_FAILED}{kind} {id}. {error}"));
+                break;
+            }
+        }
+    }
+
     /// What the viewport's graph-posed character's graph did as of the last frame drawn, if one played a graph.
     #[must_use]
     pub fn graph_snapshot(&self) -> Option<&sapphire_anim::GraphSnapshot> {
@@ -1795,6 +1808,9 @@ impl StageView {
                 return true;
             }
         };
+        if pane.note.as_deref().is_some_and(|note| note.starts_with(RELOAD_FAILED)) {
+            pane.note = None;
+        }
         let taken = stage.content.take_cook(&release);
         drop(lock);
         for (pack, report) in &taken.remounted {
@@ -2173,9 +2189,15 @@ impl StageView {
             if playing.is_none() {
                 stage.renderer.settle_eye();
             }
-            if let Err(error) = stage.render(&target.render_view, playing.unwrap_or(1.0), |_, _| {}) {
+            let drawn = stage.render(&target.render_view, playing.unwrap_or(1.0), |_, _| {});
+            pane.take_reloads(stage.content.take_changes());
+            if let Err(error) = drawn {
                 pane.note = Some(error.to_string());
                 self.settling = 0;
+            } else if playing.is_none() && self.settling == 0 && stage.content.stats().reloading > 0 {
+                // A replacement may still be in flight when the still
+                // preview would otherwise stop updating its content.
+                self.settling = 1;
             }
             stage.scene.end_frame();
             let aspect = size.0 as f32 / size.1 as f32;
@@ -2575,6 +2597,39 @@ mod tests {
     use sapphire_stage::orbit::OrbitCamera;
 
     use super::*;
+
+    #[test]
+    fn a_late_reload_failure_reaches_the_pane_once() {
+        use sapphire_assets::material::{Material, TerrainMaterial};
+        use sapphire_assets::pack::{Codec, PackAsset, write_pack};
+        use sapphire_assets::{AssetBudgets, AssetKind, AssetServer, MemoryPackSource};
+
+        let id = AssetId::from_bytes([1; 16]);
+        let pack = |wrap| {
+            let doc = TerrainMaterial { wrap, ..TerrainMaterial::default() };
+            let bytes = Material::from_document(&doc, &[]).unwrap().to_cooked().unwrap();
+            let asset = PackAsset::encode(id, AssetKind::Material, Codec::Lz4, &bytes, vec![], 3).unwrap();
+            write_pack(vec![asset]).unwrap()
+        };
+        let source = Arc::new(MemoryPackSource::new());
+        source.insert("shared", pack(0.1));
+        let mut server = AssetServer::new(source.clone(), AssetBudgets::UNLIMITED);
+        server.mount_now("shared").unwrap();
+        let material = server.load::<Material>(id).unwrap();
+        server.finish(&material, |_| Ok(())).unwrap();
+        let mut pane = ViewportPane::default();
+        for (wrap, refuse) in [(0.2, false), (0.3, false), (0.4, true)] {
+            source.insert("shared", pack(wrap));
+            assert_eq!(server.remount("shared").unwrap().reloading, 1);
+            pane.take_reloads(server.take_changes());
+            assert!(pane.note().is_none());
+            assert!(server.wait(Duration::from_secs(3)));
+            server.upload(|_| if refuse { Err("refused upload".into()) } else { Ok(()) });
+            pane.take_reloads(server.take_changes());
+            assert_eq!(pane.note().is_some_and(|note| note.contains("refused upload")), refuse);
+            assert!(server.take_changes().is_empty());
+        }
+    }
 
     /// Eye adaptation's reading is still to come (M6 V4) while no stage stands, its last frame didn't draw the view and
     /// look asked for, or it did and none since is read back on a tier that runs the pass or before a frame has said

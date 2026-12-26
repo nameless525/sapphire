@@ -68,7 +68,7 @@ impl FrameRow {
         let mut rows = Vec::new();
         for (index, line) in lines {
             let Some(line) = line.strip_suffix('\n') else { break };
-            let row = Self::parse(line)
+            let row = Self::parse(line.strip_suffix('\r').unwrap_or(line))
                 .map_err(|reason| FramesError { line: index + 1, reason: reason.to_owned() })?;
             rows.push(row);
         }
@@ -82,7 +82,14 @@ impl FrameRow {
         else {
             return Err("it doesn't have 11 columns");
         };
-        let number = |text: &str| text.parse::<f64>().map_err(|_| "a number doesn't read");
+        let at = at.parse::<f64>().map_err(|_| "the time doesn't read")?;
+        if !at.is_finite() {
+            return Err("the time isn't finite");
+        }
+        let number = |text: &str| {
+            let value = text.parse::<f32>().map_err(|_| "a number doesn't read")?;
+            value.is_finite().then_some(value).ok_or("a number isn't finite")
+        };
         let count = |text: &str| text.parse::<u64>().map_err(|_| "a count doesn't read");
         let state = ThermalState::ALL
             .into_iter()
@@ -90,7 +97,7 @@ impl FrameRow {
             .ok_or("the thermal state isn't one of ThermalState's")?;
         let headroom = match headroom {
             "" => None,
-            text => Some(number(text)? as f32),
+            text => Some(number(text)?),
         };
         let low_power = match low_power {
             "" => None,
@@ -99,14 +106,14 @@ impl FrameRow {
             _ => return Err("low_power is neither true, false nor empty"),
         };
         Ok(Self {
-            at: number(at)?,
+            at,
             run: u32::try_from(count(run)?).map_err(|_| "the run's number is too big")?,
             tick: count(tick)?,
             frames: u32::try_from(count(frames)?).map_err(|_| "too many frames")?,
-            mean_ms: number(mean_ms)? as f32,
-            max_ms: number(max_ms)? as f32,
+            mean_ms: number(mean_ms)?,
+            max_ms: number(max_ms)?,
             late: u32::try_from(count(late)?).map_err(|_| "too many late frames")?,
-            budget_ms: number(budget_ms)? as f32,
+            budget_ms: number(budget_ms)?,
             heat: ThermalReading { state, headroom, hint_session: None, low_power },
         })
     }
@@ -197,6 +204,28 @@ mod tests {
         assert_eq!(read[0].heat.state, ThermalState::Moderate);
         assert_eq!(read[0].heat.headroom, Some(0.9));
         assert_eq!((read[0].frames, read[0].late, read[0].tick), (55, 5, row.tick));
+    }
+
+    #[test]
+    fn complete_rows_accept_both_line_endings_and_require_finite_numbers() {
+        for ending in ["\n", "\r\n"] {
+            for low in ["true", "false", ""] {
+                let row = format!("1,1,60,60,16,20,0,16.67,Moderate,0.9,{low}");
+                let text = format!("{FRAMES_HEADER}{ending}{row}{ending}{row}");
+                let rows = FrameRow::read_all(&text).unwrap();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].heat.low_power, low.parse::<bool>().ok());
+            }
+        }
+        let mut row = ["1", "1", "60", "60", "16", "20", "0", "16.67", "Moderate", "0.9", ""];
+        for at in [0, 4, 5, 7, 9] {
+            for bad in ["NaN", "inf", if at == 0 { "1e400" } else { "1e100" }] {
+                let old = std::mem::replace(&mut row[at], bad);
+                let text = format!("{FRAMES_HEADER}\n{}\n", row.join(","));
+                assert_eq!(FrameRow::read_all(&text).unwrap_err().line, 2);
+                row[at] = old;
+            }
+        }
     }
 
     #[test]

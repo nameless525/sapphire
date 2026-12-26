@@ -63,7 +63,7 @@ use sapphire_patch::{
     Download, DownloadError, GroupOutcome, HttpTransport, InUse, InstallError, InstallOutcome, Installation,
     Outcome, Phase, Progress, Request, Retries, Roots, Staging, Timeouts, Watch,
 };
-use sapphire_platform::{ContentFs, Host, OsSteps};
+use sapphire_platform::{ContentFs, Host, Os, OsSteps};
 use sapphire_time::Stopwatch;
 
 use crate::LOG_TARGET;
@@ -440,7 +440,7 @@ impl Patches {
 
     /// Tells other games that this one reads what's installed, once anything is.
     fn use_installed(&mut self) {
-        if self.in_use.is_some() {
+        if self.in_use.is_some() || !runs_beside_another(Os::CURRENT) {
             return;
         }
         match InUse::take(&self.setup.dir.join(INSTALLED)) {
@@ -1014,6 +1014,12 @@ pub fn voice_group(locale: &str) -> String {
     sapphire_assets::voice::pack_name(locale)
 }
 
+/// Whether two of the game can run at once on `os`. A phone runs one, and iOS kills an app it suspends with a file
+/// locked, so nothing is locked there while the game runs.
+const fn runs_beside_another(os: Os) -> bool {
+    !matches!(os, Os::Ios | Os::Android)
+}
+
 /// `shipped` with `installation`'s current release placed over it.
 fn content_of(shipped: &ContentFs, installation: &Installation<ContentFs>) -> Result<ContentFs, String> {
     shipped.with_files_over(installation.files_over()).map_err(|error| error.to_string())
@@ -1298,6 +1304,12 @@ mod tests {
             assert_eq!(patches.version(), Some(u64::from(at.is_none())), "a byte wrong at {at:?}");
             patches.confirm_launch();
         }
+    }
+
+    #[test]
+    fn a_phone_locks_nothing_while_the_game_runs() {
+        assert!(!runs_beside_another(Os::Ios) && !runs_beside_another(Os::Android));
+        assert!([Os::Windows, Os::MacOs, Os::Linux].into_iter().all(runs_beside_another));
     }
 
     /// A game opens a zone's pack when it goes there, so one still running on the release before needs that release's

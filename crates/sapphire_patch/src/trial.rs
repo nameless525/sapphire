@@ -29,16 +29,22 @@ impl Trial {
         root.join(hex(blake3::hash(signed).as_bytes())).with_extension(TRIAL)
     }
 
-    /// The trial at `path`: none if there's no file, or it isn't one this build wrote whole.
+    /// The trial at `path`: none if there's no file. One that isn't as this build writes it still says its release
+    /// hasn't stood, so that one gets its starts again, with the shipped release behind it: taken as none, a release
+    /// that never stands would stay for good.
     pub(crate) fn read(path: &Path) -> io::Result<Option<Self>> {
-        let Some(body) = read_sealed(path)? else { return Ok(None) };
-        let Some((app_build, rest)) = body.split_first_chunk::<4>() else { return Ok(None) };
-        let Some((starts, previous)) = rest.split_first_chunk::<4>() else { return Ok(None) };
-        Ok(Some(Self {
+        let trial = read_sealed(path)?.and_then(|body| Self::decode(&body));
+        Ok(trial.or_else(|| path.exists().then(|| Self { app_build: 0, starts: 0, previous: Vec::new() })))
+    }
+
+    fn decode(body: &[u8]) -> Option<Self> {
+        let (app_build, rest) = body.split_first_chunk::<4>()?;
+        let (starts, previous) = rest.split_first_chunk::<4>()?;
+        Some(Self {
             app_build: u32::from_le_bytes(*app_build),
             starts: u32::from_le_bytes(*starts),
             previous: previous.to_vec(),
-        }))
+        })
     }
 
     pub(crate) fn encode(&self) -> Vec<u8> {

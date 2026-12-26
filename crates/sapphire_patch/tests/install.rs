@@ -1598,6 +1598,22 @@ fn a_release_given_up_with_none_before_it_leaves_the_shipped_one() {
     assert_starts_on(&launch(&app), &app.shipped, &first, 1);
 }
 
+/// A trial that can't be read whole still says its release hasn't stood: it gets its starts again, then gives way to the
+/// shipped release, since the one before was named in it.
+#[test]
+fn a_release_whose_trial_is_damaged_is_still_given_up() {
+    for left in [0, 40] {
+        let dir = TestDir::new(&format!("trial_damaged_{left}"));
+        let (app, first, _, third) = on_trial(&dir);
+        let trial = listing(&app.root).into_iter().find(|name| name.ends_with(".trial")).expect("a trial");
+        fs::write(app.root.join(trial), vec![0; left]).expect("damages the trial");
+        for _ in 0..3 {
+            assert_starts_on(&launch(&app), &app.shipped, &third, 3);
+        }
+        assert_starts_on(&launch(&app), &app.shipped, &first, 1);
+    }
+}
+
 /// A check of suspected packs that can't finish, or that a kill ends, neither comes back at every launch nor keeps the
 /// start from being counted: a release that never stands is given up as ever, and what's damaged is found by the next
 /// check asked for.

@@ -3,7 +3,7 @@
 //!
 //! A [`DialogueRunner`] holds the cooked dialogues whose simulation halves the run loaded, in the order it
 //! loaded them, so a [`DialogueId`] is a place in both (`Fight::hold_dialogues` finds them in the packs by
-//! the digests the simulation pins). It opens one when a zone's trigger fires the event the dialogue's
+//! asset ID and checks their simulation digests). It opens one when a zone's trigger fires the event the dialogue's
 //! `opens_on` names, or when something asks for it by ID ([`DialogueRunner::open`]), and from then on a
 //! panel reads [`DialogueRunner::view`] and drives [`DialogueRunner::next`] and [`DialogueRunner::choose`].
 //!
@@ -24,8 +24,10 @@
 
 use std::sync::Arc;
 
+use sapphire_assets::AssetId;
 use sapphire_audio::{CueTarget, LineKey, SpeechRequest};
 use sapphire_dialogue::{ConditionId, Dialogue, DialogueView, DialogueWalk, DialogueWorld, EffectId};
+use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_gameplay::replay::Recording;
 use sapphire_gameplay::zone::ZoneId;
 use sapphire_gameplay::{DialogueEffect, DialogueId, Simulation};
@@ -121,14 +123,16 @@ struct Open {
     id: DialogueId,
     dialogue: Arc<Dialogue>,
     walk: DialogueWalk,
+    first_line: u64,
 }
 
 /// How far each dialogue's trigger had fired when last looked at, and on what.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Watched {
     zone: Option<ZoneId>,
-    tick: u64,
-    fires: u32,
+    run: Option<(WorldId, u64)>,
+    last_fire: Option<u64>,
+    pending: bool,
 }
 
 /// See the [module docs](self).
@@ -136,6 +140,7 @@ struct Watched {
 pub struct DialogueRunner {
     /// By [`DialogueId`].
     dialogues: Vec<Arc<Dialogue>>,
+    assets: Vec<Option<AssetId>>,
     /// By [`DialogueId`], for those with an `opens_on`.
     watched: Vec<Watched>,
     /// By [`DialogueId`]: each one's conditions, bound in the run's VM by [`Self::bind`] before its first
@@ -174,7 +179,15 @@ impl DialogueRunner {
     pub fn new(dialogues: Vec<Arc<Dialogue>>) -> Self {
         let watched = vec![Watched::default(); dialogues.len()];
         let conditions = dialogues.iter().map(|_| ConditionSet::default()).collect();
-        Self { dialogues, watched, conditions, open: None, ended: None, lines: 0 }
+        Self {
+            assets: vec![None; dialogues.len()],
+            dialogues,
+            watched,
+            conditions,
+            open: None,
+            ended: None,
+            lines: 0,
+        }
     }
 
     /// Binds every dialogue's conditions in `host`'s VM, once a run's attached and before its first step, so
@@ -196,13 +209,11 @@ impl DialogueRunner {
         }
     }
 
-    /// A runner over every dialogue `simulation` loaded, found among the shared pack's and `zone`'s by the
-    /// digest the simulation pins, as a fight's timelines are: the production load. Loads nothing for a
-    /// simulation with none.
+    /// A runner over every dialogue the simulation loaded, by asset and verified against its effects.
     ///
     /// # Errors
     ///
-    /// If a digest has no cooked dialogue: a cook older than the build.
+    /// If a cooked dialogue is missing, ambiguous or differs from its expected digest.
     pub fn hold(
         simulation: &Simulation,
         zone: Option<&str>,
@@ -210,12 +221,42 @@ impl DialogueRunner {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<Self, AppInitError> {
-        let digests: Vec<u64> =
-            (0..).map_while(|raw| simulation.dialogue_digest(DialogueId::from_raw(raw))).collect();
-        if digests.is_empty() {
-            return Ok(Self::default());
+        let requests: Vec<_> = simulation.dialogue_presentations().collect();
+        let mut runner = Self::new(content.resolve_dialogues(&requests, zone, renderer, gpu)?);
+        for (asset, (id, _)) in runner.assets.iter_mut().zip(requests) {
+            *asset = id;
         }
-        Ok(Self::new(content.find_dialogues(&digests, zone, renderer, gpu)?))
+        Ok(runner)
+    }
+
+    /// Checks the complete registration order before the previous run ends.
+    ///
+    /// # Errors
+    ///
+    /// Different assets or simulation effects require a fresh stand.
+    pub fn check_restart(&self, simulation: &Simulation) -> Result<(), String> {
+        let held = self
+            .assets
+            .iter()
+            .zip(&self.dialogues)
+            .map(|(&asset, dialogue)| (asset, dialogue.simulation.digest()));
+        if !simulation.dialogue_presentations().eq(held) {
+            return Err("the run loads different dialogues or effects and needs a fresh stand".to_owned());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restarted(&self, simulation: &Simulation) -> Result<Self, String> {
+        self.check_restart(simulation)?;
+        let mut runner = Self::new(self.dialogues.clone());
+        runner.assets.clone_from(&self.assets);
+        // A voice or face key may still be held while the run changes.
+        runner.lines = self.lines;
+        Ok(runner)
+    }
+
+    pub(crate) fn first_line(&self) -> Option<u64> {
+        self.open.as_ref().map(|open| open.first_line)
     }
 
     /// The dialogues it holds, by [`DialogueId`].
@@ -275,23 +316,27 @@ impl DialogueRunner {
         host: &mut (impl DialogueHost + ?Sized),
     ) -> Result<Option<DialogueId>, DialogueRunError> {
         let simulation = host.simulation();
-        let (tick, zone) = (simulation.tick(), simulation.current_zone());
-        let mut fired = None;
-        for (index, (dialogue, watched)) in self.dialogues.iter().zip(&mut self.watched).enumerate() {
+        let zone = simulation.current_zone();
+        let run = Some((simulation.world().id(), simulation.run_generation()));
+        let takes = host.takes_dialogue();
+        for (dialogue, watched) in self.dialogues.iter().zip(&mut self.watched) {
             let Some(event) = dialogue.presentation.opens_on else { continue };
-            let fires = simulation.zone().map_or(0, |held| held.fires(sapphire_core::Name::from_u64(event)));
-            let again = zone != watched.zone || tick < watched.tick || fires < watched.fires;
-            if !again && fires > watched.fires && fired.is_none() {
-                fired = Some(DialogueId::from_raw(index as u16));
-            }
-            *watched = Watched { zone, tick, fires };
+            let last_fire =
+                simulation.zone().and_then(|held| held.last_fire(sapphire_core::Name::from_u64(event)));
+            let same_visit = watched.zone == zone && watched.run == run;
+            let pending = takes
+                && last_fire.is_some()
+                && (!same_visit || last_fire != watched.last_fire || watched.pending);
+            *watched = Watched { zone, run, last_fire, pending };
         }
-        match fired {
-            Some(id) if self.open.is_none() && host.takes_dialogue() => {
-                self.open(id, host).map(|()| Some(id))
-            }
-            _ => Ok(None),
+        if self.open.is_none()
+            && let Some(index) = self.watched.iter().position(|watch| watch.pending)
+        {
+            self.watched[index].pending = false;
+            let id = DialogueId::from_raw(index as u16);
+            return self.open(id, host).map(|()| Some(id));
         }
+        Ok(None)
     }
 
     /// Opens dialogue `id` between steps: runs its branches to the first line and applies what showing that
@@ -325,7 +370,7 @@ impl DialogueRunner {
         let failed = world.failed.take();
         let tick = world.host.simulation().tick();
         tracing::info!(target: LOG_TARGET, dialogue = id.raw(), tick, "a conversation opens");
-        self.open = Some(Open { id, dialogue, walk });
+        self.open = Some(Open { id, dialogue, walk, first_line: self.lines + 1 });
         self.after_move(tick, failed)
     }
 
@@ -432,6 +477,61 @@ mod tests {
             }
         }
         panic!("the conversation never ended");
+    }
+
+    #[test]
+    fn a_trigger_on_the_first_step_in_a_zone_opens_once() {
+        use sapphire_dialogue::{DialogueDocument, FlagRegistry};
+        use sapphire_gameplay::replay::{GROUND_START, SCENARIOS, find_scenario};
+        use sapphire_gameplay::{Place, TickActions};
+        struct Run(Simulation);
+        impl DialogueHost for Run {
+            fn simulation(&self) -> &Simulation {
+                &self.0
+            }
+            fn ask(&mut self, _: &mut ConditionSet, _: ConditionId) -> bool {
+                unreachable!()
+            }
+            fn apply(&mut self, _: DialogueEffect) -> Result<(), String> {
+                unreachable!()
+            }
+        }
+        let scenario = find_scenario(&SCENARIOS, "zone-trip").unwrap();
+        let (sim, cast) = scenario.start(scenario.config).unwrap();
+        let doc = DialogueDocument::from_ron(
+            r#"(type:"sapphire::dialogue::DialogueDocument",version:2,
+            data:(start:"ask",opens_on:"cart_yard_entered",nodes:[
+            (name:"ask",say:(speaker:"dialogue-guide-name",line:"dialogue-guide-ask"))
+            ]))"#,
+        )
+        .unwrap();
+        let dialogue = doc.cook(&FlagRegistry::default(), |_| Ok(())).unwrap();
+        let mut run = Run(sim);
+        run.0.add_dialogue(dialogue.simulation.clone()).unwrap();
+        let dialogue = Arc::new(dialogue);
+        let second = run.0.add_dialogue(dialogue.simulation.clone()).unwrap();
+        let mut runner = DialogueRunner::new(vec![Arc::clone(&dialogue), dialogue]);
+        runner.check_restart(&run.0).unwrap();
+        runner.assets[1] = Some(AssetId::from_bytes([1; 16]));
+        assert!(runner.check_restart(&run.0).is_err());
+        runner.assets[1] = None;
+        let held = std::mem::replace(&mut runner.dialogues[1], Arc::new(ward_guide()));
+        assert!(runner.restarted(&run.0).is_err());
+        runner.dialogues[1] = held;
+        run.0.step(&TickActions::NEUTRAL);
+        assert_eq!(runner.follow(&mut run).unwrap(), None);
+        run.0.enter_zone(GROUND_START, cast[0]).unwrap();
+        run.0
+            .teleport(cast[0], Place { position: sapphire_math::Vec3::new(9.0, 0.0, 10.0), yaw: 0.0 })
+            .unwrap();
+        run.0.step(&TickActions::NEUTRAL);
+        assert_eq!(runner.follow(&mut run).unwrap(), Some(GUIDE));
+        assert_eq!(runner.follow(&mut run).unwrap(), None);
+        runner.close(run.0.tick());
+        assert_eq!(runner.follow(&mut run).unwrap(), Some(second));
+        runner.close(run.0.tick());
+        run.0.step(&TickActions::NEUTRAL);
+        assert_eq!(runner.follow(&mut run).unwrap(), None);
     }
 
     /// A game's run is a recording whether it keeps its file or not (M3 G1), so a conversation's conditions

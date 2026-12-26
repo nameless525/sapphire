@@ -38,6 +38,13 @@ doc = "1 if an actor has fallen and is still in the world, or 0."
 
 [[function]]
 kind = "query"
+name = "is_on_field"
+args = ["actor"]
+returns = ["on_field"]
+doc = "1 if an actor is present and on the field, 0 if benched or absent."
+
+[[function]]
+kind = "query"
 name = "faction"
 args = ["actor"]
 returns = ["faction"]
@@ -48,7 +55,7 @@ kind = "query"
 name = "position"
 args = ["actor"]
 returns = ["x", "y", "z"]
-doc = "Where an actor stands, in metres, or the origin if it's gone."
+doc = "Where an actor stands in metres, its last position if benched, or the origin if gone."
 
 [[function]]
 kind = "query"

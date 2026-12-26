@@ -3,7 +3,7 @@
 //! so no build of the game links a signing key's code.
 //!
 //! [`write_manifest`] names everything a cook's directory ships: each pack by its size and header hash, and
-//! `NOTICES.txt` and every file under `documents/` by its size and blake3, with whether a patch may change it
+//! `NOTICES.txt`, the fixed-body record and every file under `documents/` by size, blake3 and patchability
 //! (`sapphire_assets::documents`' module docs say which). Anything else in the directory is an error, so the
 //! manifest can't leave a shipped file out.
 //!
@@ -28,10 +28,8 @@
 //! anything is written unless an install of the earlier release would take it, of the same cook, newer, and
 //! signed by a key the earlier names, and unless it carries only what a patch may: every file the simulation
 //! reads as the earlier release has it, the first one that isn't named (m4-plan §3 "What a patch may carry").
-//! What the simulation reads otherwise is compiled into the app, but for the stock arena's two bound bodies,
-//! which hash their graphs, clips, skeletons and rigs, and the warrior's kind, from packs: a patch that
-//! changes those bytes changes the simulation, and nothing here refuses it, since every pack file counts as
-//! patchable. M5's review measured that and left it as a known risk. A patch also counts
+//! A protected record covers the stock arena's packed body inputs, independent of compression and pack
+//! layout. Changing those inputs requires an app release. A patch also counts
 //! what it moves, by kind, and is warned of when that's more than an edit moves or when the two releases were
 //! cooked on different architectures ([`PatchSize`], M4 S7).
 //!
@@ -56,6 +54,7 @@ use crate::cook::Cook;
 use crate::meta;
 use crate::pack::NOTICES;
 
+mod fixed;
 mod patch_size;
 
 pub use patch_size::{ARCH_EXTENSION, KindBytes, PatchSize, WARN_SHARE};
@@ -92,6 +91,8 @@ pub enum ReleaseError {
         #[source]
         source: Box<sapphire_serialize::DocumentError>,
     },
+    #[error("{}: invalid fixed-body input {id}: {reason}", path.display())]
+    FixedBody { path: PathBuf, id: sapphire_assets::AssetId, reason: String },
     #[error("{} ships beside the packs, but no cook writes it: remove it, or teach the manifest it", path.display())]
     Unknown { path: PathBuf },
     #[error("missing files named by {MANIFEST_FILE}: {}", .0.join(", "))]
@@ -181,6 +182,10 @@ pub struct ReleaseOptions {
 
 /// What the cook's directory `packs` ships, as an unsigned manifest of `cook` (see the module docs).
 pub fn manifest_of(packs: &Path, cook: Cook) -> Result<Manifest, ReleaseError> {
+    inventory(packs, cook, false)
+}
+
+fn inventory(packs: &Path, cook: Cook, writing: bool) -> Result<Manifest, ReleaseError> {
     let io_error = |path: &Path| {
         let path = path.to_owned();
         move |source| ReleaseError::Io { path, source }
@@ -194,7 +199,7 @@ pub fn manifest_of(packs: &Path, cook: Cook) -> Result<Manifest, ReleaseError> {
         let Some(name) = name else {
             return Err(ReleaseError::Unknown { path });
         };
-        if name == manifest::FILE_NAME {
+        if name == manifest::FILE_NAME || name == fixed::FILE {
             continue;
         }
         if path.is_dir() && name == SHIPPED_DIR {
@@ -218,6 +223,9 @@ pub fn manifest_of(packs: &Path, cook: Cook) -> Result<Manifest, ReleaseError> {
         return Err(ReleaseError::MissingDocuments(missing));
     }
     released.sort_by(|a, b| a.name.cmp(&b.name));
+    if fixed::record(packs, &released, writing)? {
+        files.insert(fixed::FILE.to_owned(), file_entry(&packs.join(fixed::FILE), fixed::FILE, false)?);
+    }
     let manifest = Manifest {
         version: 0,
         expires: 0,
@@ -235,7 +243,7 @@ pub fn manifest_of(packs: &Path, cook: Cook) -> Result<Manifest, ReleaseError> {
 /// cook has one. Returns its path if it was written.
 pub fn write_manifest(packs: &Path, cook: Cook) -> Result<Option<PathBuf>, ReleaseError> {
     let path = packs.join(manifest::FILE_NAME);
-    let manifest = manifest_of(packs, cook)?;
+    let manifest = inventory(packs, cook, true)?;
     let bytes =
         manifest.encode(&[]).map_err(|source| ReleaseError::Manifest { path: path.clone(), source })?;
     if fs::read(&path).is_ok_and(|current| current == bytes) {

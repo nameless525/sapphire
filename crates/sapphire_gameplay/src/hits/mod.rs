@@ -420,7 +420,8 @@ impl HitQuery {
         let pose = Pose::new(sub.start.position, rotation);
 
         if volume.blocked_by != GroupMask::NONE {
-            let walls = QueryFilter { groups: volume.blocked_by, ..*filter };
+            let walls = QueryFilter { groups: volume.blocked_by, ..*filter }
+                .excluding(crate::controller::actor_body(volume.attacker));
             if let Some(wall) = world.cast_shape(&volume.shape, pose, direction, distance, &walls) {
                 distance = wall.distance;
                 let volley = volume.volley_at(time_along(sub, if still { 0.0 } else { distance / length }));

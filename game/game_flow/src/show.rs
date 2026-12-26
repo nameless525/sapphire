@@ -743,7 +743,10 @@ impl GameShow {
         let fight = &mut self.shown.fight;
         let next = match standing {
             RunStanding::Preparing(mut next) => match next.poll(fight, move || Ok(content)) {
-                Ok(Some(combat)) => Ok(Some(RunStanding::Ending(combat))),
+                Ok(Some(combat)) => fight
+                    .dialogue
+                    .check_restart(combat.simulation())
+                    .map(|()| Some(RunStanding::Ending(combat))),
                 Ok(None) => Ok(Some(RunStanding::Preparing(next))),
                 Err(error) => Err(error),
             },

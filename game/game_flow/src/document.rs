@@ -53,6 +53,9 @@ pub struct Beat {
     /// framed. Only a timeline's beat has one.
     #[serde(default)]
     pub align: Option<String>,
+    /// Save this alignment checkpoint once its encounter clears, even if the timeline was skipped.
+    #[serde(default)]
+    pub retry_after_clear: bool,
     pub then: Then,
 }
 
@@ -151,6 +154,12 @@ impl FlowDocument {
             if let Some(flag) = &beat.unless {
                 named(&field("unless"), flag)?;
             }
+            if beat.retry_after_clear && (beat.align.is_none() || !matches!(beat.when, When::Started(_))) {
+                return Err(FlowError::invalid(
+                    field("retry_after_clear"),
+                    "a retry needs an encounter start and an alignment checkpoint",
+                ));
+            }
             if let Some(checkpoint) = &beat.align {
                 named(&field("align"), checkpoint)?;
                 if !matches!(beat.then, Then::Timeline(_)) {
@@ -211,6 +220,7 @@ mod tests {
     #[test]
     fn what_a_flow_gets_wrong_is_named_by_field() {
         let cases = [
+            ("align: Some(\"gate\")", "retry_after_clear: true", "`beats[0].retry_after_clear`"),
             ("scenario: \"duel\"", "scenario: \" \"", "`scenario`"),
             ("align: Some(\"gate\")", "align: Some(\"\")", "`beats[0].align`"),
             ("unless: Some(\"gate_answered\")", "unless: Some(\"\")", "`beats[0].unless`"),

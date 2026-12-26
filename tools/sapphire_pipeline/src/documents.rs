@@ -122,7 +122,7 @@ fn manifest_error(error: DocumentError) -> DocumentsError {
 
 /// What an app's content path won't take, as `sapphire_platform`'s `ContentFs` says: a game finds out at its
 /// cook, rather than on the first phone that reads it.
-fn path_problem(path: &str) -> Option<&'static str> {
+pub(crate) fn path_problem(path: &str) -> Option<&'static str> {
     let good = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-');
     if path.is_empty() {
         return Some("it's empty");

@@ -32,9 +32,9 @@ use sapphire_cues::RumbleSink;
 use sapphire_dialogue::DialogueView;
 use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::*;
+use sapphire_gameplay::Simulation;
 use sapphire_gameplay::body::{BodySample, HeadAuthority};
 use sapphire_gameplay::replay::{KindOfEnemy, LiveMoves};
-use sapphire_gameplay::{DialogueId, Simulation};
 use sapphire_math::{Mat4, Vec2, Vec3};
 use sapphire_moves::Enemy;
 use sapphire_physics::PhysicsWorld;
@@ -588,7 +588,7 @@ pub struct FightShow {
     /// fixed step, which allocates nothing (M3 Q3).
     timeline: Option<TimelineShow>,
     /// What plays beside each of the simulation's timelines, by its ID (M3 Q3): what a run the simulation
-    /// starts shows, found by its digest ([`Self::hold_timelines`]).
+    /// starts shows, found by its asset ID ([`Self::hold_timelines`]).
     timelines: Vec<Arc<Timeline>>,
     /// How many of the simulation's runs presentation has followed, so it starts each once.
     timelines_followed: u64,
@@ -1110,6 +1110,13 @@ impl FightShow {
         self.fighters_posed = true;
     }
 
+    fn follow_combat(&mut self, scene: &mut Scene, combat: &Combat) -> Followed {
+        if let Some(arena) = &mut self.arena {
+            arena.set_lock_on_level(combat.lock_on_level());
+        }
+        self.follow_simulation(scene, combat.simulation(), combat.cast())
+    }
+
     /// Takes the arena's actors from `simulation`, after a step of it: nothing without `--arena`.
     /// `cast` is its scenario's, the player first. Whatever the stage, the scene's world clock takes up
     /// the fight's slow motion, as the simulation's does from its next step.
@@ -1438,8 +1445,7 @@ impl FightShow {
         self.focus = FocusFollow::default();
     }
 
-    /// Holds what plays beside each timeline `simulation` has loaded, found among the shared pack's and those
-    /// of the fight's `zone` by the digest the simulation pins (M3 Q3): from then on a run the simulation
+    /// Holds each timeline by asset and verifies its gameplay digest. From then on a run the simulation
     /// starts, whoever started it (a replay's command, a recording's script, the fight itself), plays on the
     /// stage between the two steps it came between. Loads nothing for a simulation with none.
     pub fn hold_timelines(
@@ -1450,15 +1456,11 @@ impl FightShow {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<(), AppInitError> {
-        let digests: Vec<u64> = (0..)
-            .map_while(|raw| simulation.timeline_digest(sapphire_gameplay::TimelineId::from_raw(raw)))
-            .collect();
-        self.timelines = if digests.is_empty() {
-            Vec::new()
-        } else {
-            content.find_timelines(&digests, zone, renderer, gpu)?
-        };
-        self.timelines_followed = simulation.timelines_played();
+        let requests: Vec<_> = simulation.timeline_presentations().collect();
+        self.timelines = content.resolve_timelines(&requests, zone, renderer, gpu)?;
+        // A replay can apply its first play command before the stage attaches.
+        let fresh = simulation.timeline().is_some_and(|progress| progress.tick == 0);
+        self.timelines_followed = simulation.timelines_played().saturating_sub(u64::from(fresh));
         Ok(())
     }
 
@@ -1534,10 +1536,31 @@ impl FightShow {
         self.timeline.as_ref().is_some_and(TimelineShow::holds_simulation) || self.trips.holds_simulation()
     }
 
+    /// Sample before animation, or at packet extraction when the frame has no animation pass.
+    fn sample_timeline(&mut self, alpha: f32) {
+        if let Some(show) = &mut self.timeline {
+            show.sample(alpha);
+        }
+        if let Some(arena) = &mut self.arena {
+            for fighter in 0..arena.fighter_count() {
+                let mark = self
+                    .timeline
+                    .as_ref()
+                    .and_then(|show| show.cue_of_fighter(fighter, arena))
+                    .and_then(|cue| cue.placed);
+                arena.stage_at(fighter, mark);
+                if let Some(Some(fixed)) = self.fixed_fighters.get_mut(fighter) {
+                    fixed.renderer.stage_at(mark.map(|_| arena.drawn(fighter, alpha)));
+                }
+            }
+        }
+    }
+
     /// Moves the timeline to this frame and gives the director its shot, ahead of the director's own frame.
     /// A timeline over is gone from here: every post track ended on nothing, and the director's blend out
     /// goes on by itself.
     fn present_timeline(&mut self, scene: &mut Scene, alpha: f32) {
+        self.sample_timeline(alpha);
         let weight = self.arena.as_deref().map_or(0.0, ArenaActors::takeover_weight);
         let Some(show) = &mut self.timeline else {
             // A shot's focus fades with the blend back to the gameplay camera.
@@ -3097,7 +3120,7 @@ impl Fight {
         let Some(combat) = &self.combat else { return Followed::default() };
         let mut stopwatch = Stopwatch::start();
         laps.physics += combat.simulation().stats().controllers_last;
-        let followed = self.show.follow_simulation(scene, combat.simulation(), combat.cast());
+        let followed = self.show.follow_combat(scene, combat);
         self.show.show_cues(scene, combat.simulation());
         laps.cues += stopwatch.lap();
         followed
@@ -3245,6 +3268,7 @@ impl Fight {
                 let show = &mut self.show;
                 show.hold_timelines(combat.simulation(), stem, content, renderer, gpu)?;
                 self.dialogue = DialogueRunner::hold(combat.simulation(), stem, content, renderer, gpu)?;
+                self.show.dialogue_faces.prepare(self.dialogue.dialogues());
                 self.dialogue.bind(combat);
                 let show = &mut self.show;
                 show.set_zone_streaming(stream_settings(tier, renderer.settings()));
@@ -3289,7 +3313,7 @@ impl Fight {
                 let library = sapphire_cues::default_table().effect_library();
                 let effects = library.map(|id| content.load_effects(id)).transpose()?;
                 show.play_cues_with(scene, vfx::budget(tier), effects).map_err(AppInitError::msg)?;
-                let followed = show.follow_simulation(scene, combat.simulation(), combat.cast());
+                let followed = show.follow_combat(scene, &combat);
                 self.attach_prepared_combat(combat, scene, content)?;
                 scene.warm_fixed_step();
                 Ok(Some(followed))
@@ -3311,7 +3335,7 @@ impl Fight {
             self.prepare_stock_fight_on(option, moves, content).map_err(|error| error.to_string())?;
         let party = matches!(option, CombatOption::Fight { party: true, .. });
         crate::arena::check_scenario(&combat, party)?;
-        let followed = self.show.follow_simulation(scene, combat.simulation(), combat.cast());
+        let followed = self.show.follow_combat(scene, &combat);
         self.attach_prepared_combat(combat, scene, content).map_err(|error| error.to_string())?;
         Ok(followed)
     }
@@ -3339,6 +3363,7 @@ impl Fight {
         scene: &mut Scene,
         content: &Content,
     ) -> Result<Followed, String> {
+        self.dialogue.check_restart(combat.simulation())?;
         self.end_run();
         crate::arena::check_scenario(&combat, combat.simulation().party().is_formed())?;
         self.start_checked_run(combat, scene, content)
@@ -3378,18 +3403,10 @@ impl Fight {
     ) -> Result<Followed, String> {
         // A game's runs are its one scenario's, which loads the same dialogues each time: the runner starts
         // over on them, with nothing open and no trigger counted.
-        let held = self.dialogue.dialogues().to_vec();
-        let loads =
-            (0..).map_while(|raw| combat.simulation().dialogue_digest(DialogueId::from_raw(raw))).count();
-        if loads != held.len() {
-            return Err(format!(
-                "the run loads {loads} dialogues, where the one before it held {}",
-                held.len()
-            ));
-        }
-        self.dialogue = DialogueRunner::new(held);
+        self.dialogue = self.dialogue.restarted(combat.simulation())?;
+        self.show.dialogue_faces.prepare(self.dialogue.dialogues());
         self.dialogue.bind(&combat);
-        let followed = self.show.follow_simulation(scene, combat.simulation(), combat.cast());
+        let followed = self.show.follow_combat(scene, &combat);
         self.attach_prepared_combat(combat, scene, content).map_err(|error| error.to_string())?;
         self.go_home(scene);
         Ok(followed)
@@ -3483,6 +3500,7 @@ impl SceneShow for Fight {
     }
 
     fn animate(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
+        self.show.dialogue_faces.begin(self.dialogue.first_line());
         self.show.follow_dialogue(self.dialogue.view().as_ref(), self.dialogue.lines_shown());
         let simulation = self.combat.as_ref().map(Combat::simulation);
         self.show.animate_with_simulation(scene, content, alpha, simulation);

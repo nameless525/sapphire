@@ -129,33 +129,45 @@ fn read_recorded(path: &Path, architecture: &str) -> anyhow::Result<Result<Check
     })
 }
 
-/// Plays one replay to its end. With `update`, a replay whose move data has changed takes the new
-/// hash first. An `Err` is that replay's failure.
-fn play_one(suite: &Suite<'_>, name: &str) -> Result<Played, String> {
+/// Plays one replay to its end. Stage any migration until the whole selection has passed.
+fn play_one(
+    suite: &Suite<'_>,
+    name: &str,
+    migrations: &mut Vec<(PathBuf, Vec<u8>)>,
+) -> Result<Played, String> {
     if !is_valid_name(name) {
         return Err("that can't name a replay: 1 to 64 of a-z, 0-9, - and _".to_owned());
     }
     let path = replay_path(suite.dir, name);
     let bytes = fs::read(&path).map_err(|error| format!("reading it: {error}"))?;
     let replay = Replay::decode(&bytes).map_err(|error| error.to_string())?;
+    let plain = replay.recorded_plain();
+    let mut migration = None;
     let started = match Player::new(replay, suite.scenarios) {
+        Err(PlayError::MovesChanged { recorded, current }) if !plain => {
+            return Err(format!(
+                "tables differ ({recorded:016x}, now {current:016x}). This replay requires its original runtime setup \
+                 or has no setup marker. The headless runner cannot migrate it. Use its recording build and configuration"
+            ));
+        }
         Err(PlayError::MovesChanged { current, .. }) if suite.update => {
             // Only the exceptional migration path needs the replay again. Normal checks move
             // its action stream into the player without a second full copy.
             let mut replay = Replay::decode(&bytes).map_err(|error| error.to_string())?;
             replay.set_tables_hash(current);
-            fs::write(&path, replay.encode()).map_err(|error| format!("writing it: {error}"))?;
-            eprintln!(
-                "{name}: stamped the new move data's hash, {current:016x}: its actions are as they were"
-            );
+            migration = Some(replay.encode());
             Player::new(replay, suite.scenarios)
         }
         started => started,
     };
     let mut player = started.map_err(|error| error.to_string())?;
     player.run_to_end();
+    player.check_commands()?;
     let played = player.finish();
     played.allocation_gate().map_err(|error| error.to_string())?;
+    if let Some(bytes) = migration {
+        migrations.push((path, bytes));
+    }
     Ok(played)
 }
 
@@ -167,8 +179,15 @@ pub fn check(suite: &Suite<'_>) -> anyhow::Result<Outcome> {
     let file_name = checksums_file_name(suite.architecture);
     output_paths::disjoint(&suite.out.join(&file_name), &[suite.dir]).map_err(anyhow::Error::msg)?;
     let file_path = suite.dir.join(&file_name);
-    // One that doesn't read is a failure, until an update replaces it.
-    let recorded = read_recorded(&file_path, suite.architecture)?.unwrap_or_else(|problem| {
+    // A selective update can't reconstruct the records it won't play.
+    let recorded = read_recorded(&file_path, suite.architecture)?;
+    if suite.update
+        && suite.only.is_some()
+        && let Err(problem) = &recorded
+    {
+        bail!("cannot update one replay: {problem}");
+    }
+    let recorded = recorded.unwrap_or_else(|problem| {
         if suite.update {
             eprintln!("replacing what's there: {problem}");
         } else {
@@ -187,8 +206,9 @@ pub fn check(suite: &Suite<'_>) -> anyhow::Result<Outcome> {
     ensure!(!selected.is_empty(), "no replays in {}", suite.dir.display());
 
     let mut current = recorded;
+    let mut migrations = Vec::new();
     for name in selected {
-        let played = match play_one(suite, name) {
+        let played = match play_one(suite, name, &mut migrations) {
             Ok(played) => played,
             Err(failure) => {
                 outcome.failures.push(format!("{name}: {failure}"));
@@ -240,7 +260,11 @@ pub fn check(suite: &Suite<'_>) -> anyhow::Result<Outcome> {
     let out_path = suite.out.join(&file_name);
     fs::write(&out_path, &text).with_context(|| format!("writing {}", out_path.display()))?;
 
-    if suite.update {
+    if suite.update && outcome.failures.is_empty() {
+        for (path, bytes) in migrations {
+            fs::write(&path, bytes).with_context(|| format!("writing {}", path.display()))?;
+            eprintln!("{}: stamped the new move data's hash, keeping the actions", path.display());
+        }
         update_file(&file_path, &file_name, suite.architecture, &text)?;
     } else if outcome.failures.is_empty() {
         eprintln!("{} replays reach their checksums on {}", outcome.played, suite.architecture);
@@ -395,6 +419,7 @@ pub fn record(request: &Record<'_>) -> anyhow::Result<()> {
     let bytes = replay.encode();
     let mut player = Player::new(Replay::decode(&bytes)?, scenarios)?;
     player.run_to_end();
+    player.check_commands().map_err(str::to_owned).map_err(anyhow::Error::msg)?;
     let replayed = player.finish();
     ensure!(replayed.trail == played.trail, "the recording doesn't play back to the same checksums");
 

@@ -69,7 +69,7 @@ SAPPHIRE_CONTENT_DIR=<abs>/target/content/desktop/ target/debug/sapphire_sandbox
 `tests/replays/` holds the combat regression suite (spec §9, gates 2 and 4): `<name>.sreplay` files of per-tick actions, and one `checksums.<architecture>.txt` per architecture (`aarch64`, `x86_64`) of what each must reach. CI's `Replays` job plays them on Linux, Windows and macOS with no GPU.
 
 - **Run them:** `cargo xtask replay`, or one with `--replay <name>`. A failure names the first tick that differs, counted as steps run, and a step that allocated fails its replay too.
-- **A change moved one on purpose:** `cargo xtask replay --update`, then read the diff, as with a golden. It rewrites this architecture's file alone and prints what moved from which tick. If move data changed, it also stamps the new hash into each replay; the actions stay.
+- **A change moved one on purpose:** `cargo xtask replay --update`, then read the diff, as with a golden. It rewrites this architecture's file alone and prints what moved from which tick. After a move edit it can stamp the new hash into verified plain recordings once playback and the allocation check pass. A mismatched legacy recording has no setup marker, so the runner refuses to migrate it. Re-record with the original setup. Configured recordings need their matching runtime setup.
 - **See what there is:** `cargo xtask replay --list`.
 
 ### Adding a replay

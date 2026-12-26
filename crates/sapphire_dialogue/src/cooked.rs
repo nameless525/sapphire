@@ -337,6 +337,14 @@ impl DialogueSimulation {
                 let problem = format!("{} writes, outside 1 to {MAX_WRITES}", effect.writes.len());
                 return Err(DialogueError::invalid(format!("effects[{index}].writes"), problem));
             }
+            for (at, write) in effect.writes.iter().enumerate() {
+                if effect.writes[..at].iter().any(|other| other.flag == write.flag) {
+                    return Err(DialogueError::invalid(
+                        format!("effects[{index}].writes[{at}]"),
+                        "this effect already writes the flag",
+                    ));
+                }
+            }
         }
         Ok(())
     }

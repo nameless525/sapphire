@@ -49,6 +49,17 @@ unsafe extern "C-unwind" fn is_defeated(state: *mut lua_State) -> c_int {
     1
 }
 
+unsafe extern "C-unwind" fn is_on_field(state: *mut lua_State) -> c_int {
+    let result = with_frame(|frame| {
+        // SAFETY: Luau passes a live state, and reading a number can't raise.
+        let actor = unsafe { number(state, 1, frame) };
+        api::is_on_field(frame, actor)
+    });
+    // SAFETY: Luau passes a live state and a slot for each result.
+    unsafe { ffi::lua_pushnumber(state, result.unwrap_or_default()) };
+    1
+}
+
 unsafe extern "C-unwind" fn faction(state: *mut lua_State) -> c_int {
     let result = with_frame(|frame| {
         // SAFETY: Luau passes a live state, and reading a number can't raise.
@@ -217,6 +228,7 @@ pub const API: &[Declared] = &[
     Declared { binding: Binding { name: "health", function: health }, args: &["actor"], returns: &["health"] },
     Declared { binding: Binding { name: "max_health", function: max_health }, args: &["actor"], returns: &["max_health"] },
     Declared { binding: Binding { name: "is_defeated", function: is_defeated }, args: &["actor"], returns: &["defeated"] },
+    Declared { binding: Binding { name: "is_on_field", function: is_on_field }, args: &["actor"], returns: &["on_field"] },
     Declared { binding: Binding { name: "faction", function: faction }, args: &["actor"], returns: &["faction"] },
     Declared { binding: Binding { name: "position", function: position }, args: &["actor"], returns: &["x", "y", "z"] },
     Declared { binding: Binding { name: "soft_lock_target", function: soft_lock_target }, args: &["actor"], returns: &["target"] },

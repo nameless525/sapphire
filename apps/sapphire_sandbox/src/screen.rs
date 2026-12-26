@@ -512,7 +512,7 @@ mod tests {
         assert_eq!(asked.line, "dialogue-guide-ask");
         assert!(!asked.next);
         let answers = [&asked.first, &asked.second, &asked.third, &asked.fourth].map(|choice| choice.shown);
-        assert_eq!(answers, [true, true, false, false], "asking again needs the ward lit");
+        assert_eq!(answers, [true, true, false, false], "the preview answers every condition false");
         assert!(shown(2).unwrap_err().contains("wants an answer"));
 
         let preview = DialoguePreview { name: GUIDE.to_owned(), lines: 1 };

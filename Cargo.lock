@@ -1580,6 +1580,7 @@ name = "game_combat"
 version = "0.2.0"
 dependencies = [
  "bevy_ecs",
+ "blake3",
  "profiling",
  "sapphire_anim",
  "sapphire_assets",

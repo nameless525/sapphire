@@ -66,7 +66,7 @@ use sapphire_dialogue::ConditionId;
 use sapphire_gameplay::replay::document::ScenarioDocument;
 use sapphire_gameplay::replay::{
     ARCHITECTURE, ActionSource, ChecksumFile, Divergence, FightWorld, KindOfEnemy, LiveMoves, Played, Player,
-    PreparedFight, RecordedTrail, Recording, Replay, ReplayCommand, ReplayError, RunStart, SCRIPTS, Scenario,
+    PreparedFight, RecordedTrail, Recording, Replay, ReplayCommand, RunStart, SCRIPTS, Scenario,
     ScenarioError, Script, Trail, checksums_file_name, find_scenario, find_script,
 };
 use sapphire_gameplay::zone::{ZoneEntry, ZoneGround};
@@ -236,8 +236,8 @@ enum Mode {
         recording: Recording,
         /// The script it plays. With none, it records the bindings it's given.
         script: Option<ScriptActions>,
-        /// The tick limit, once reached.
-        stopped: Option<ReplayError>,
+        /// The tick limit or the first command that failed during an automated recording.
+        stopped: Option<String>,
         /// The files its session has reached.
         files: SessionFiles,
         /// The timelines its script starts, each at the boundary before the step it names (M3 Q3).
@@ -546,10 +546,11 @@ impl Combat {
         let fail = |error: &dyn std::fmt::Display| format!("--replay {}: {error}", path.display());
         let bytes = fs::read(path).map_err(|error| fail(&error))?;
         let replay = Replay::decode(&bytes).map_err(|error| fail(&error))?;
+        let name = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default().to_owned();
+        let recorded = recorded_trail(path, &name, replay.ticks()).map_err(|error| fail(&error))?;
         let player =
             Player::tuned_with_setup(replay, &SCENARIOS, live, setup).map_err(|error| fail(&error))?;
-        let name = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default().to_owned();
-        let recorded = recorded_trail(path, &name).map_err(|error| fail(&error))?;
+        player.check_commands().map_err(|error| fail(&error))?;
         let mode = Mode::Replaying { player, name, recorded };
         Ok(Self { path: path.to_owned(), mode, steps_past_end: 0, last_step_allocations: 0 })
     }
@@ -602,13 +603,25 @@ impl Combat {
             let known: Vec<&str> = SCENARIOS.iter().map(|scenario| scenario.name).collect();
             return Err(format!("{what}: no scenario `{scenario}`; there's {known:?}"));
         };
-        let starts =
-            ScriptStarts::new(script.and_then(find_script).map_or(&[], |script| &script.commands[..]));
         let script = script.map(script_actions).transpose()?;
+        let starts = ScriptStarts::new(script.map_or(&[], |script| &script.commands[..]));
         let mut recording = Recording::starting_from(scenario, scenario.config, live, start, setup)
             .map_err(|error| format!("{what}: {error}"))?;
         if matches!(kind, Kind::Run { .. }) {
             recording = recording.go_on_past_limit();
+        }
+        if let Some(script) = script {
+            recording.check_script(script).map_err(|error| format!("{what}: {error}"))?;
+            if let Some((tick, command)) = script.commands.iter().find(|(_, command)| {
+                matches!(command, ReplayCommand::SkipTimeline { .. } | ReplayCommand::EnterZone(_))
+            }) {
+                return Err(format!(
+                    "{what}: {command:?} at tick {tick} requires presentation. Record with `cargo xtask replay --record` and play it with --replay"
+                ));
+            }
+        }
+        if script.is_none() {
+            recording = recording.with_live_bindings();
         }
         starts.clone().apply(&mut recording).map_err(|error| format!("{what}: {error}"))?;
         let files = SessionFiles::new(std::env::temp_dir());
@@ -894,6 +907,14 @@ impl Combat {
         }
     }
 
+    /// The resolved level for live input and recordings of it, pulses for legacy files and scripts.
+    pub(crate) fn lock_on_level(&self) -> bool {
+        match &self.mode {
+            Mode::Replaying { player, .. } => player.replay().lock_on_level(),
+            _ => self.is_played(),
+        }
+    }
+
     /// The scenario's kinds of enemy, and the sets their fighters play: what the stage draws each as
     /// ([`crate::fight::FightShow::load_kinds`]).
     pub fn kinds_of_enemy(&self) -> Result<Vec<KindOfEnemy>, String> {
@@ -975,9 +996,12 @@ impl Combat {
                 }
                 let asks = script.is_none();
                 if let Err(error) = recording.step(action_source(script, bindings)) {
-                    *stopped = Some(error);
+                    *stopped = Some(error.to_string());
                 } else if let Err(error) = starts.apply(recording) {
-                    tracing::warn!(target: LOG_TARGET, %error, "the script's command didn't take");
+                    *stopped = Some(format!(
+                        "script command at tick {} failed: {error}",
+                        recording.recorded_ticks()
+                    ));
                 }
                 asks
             }
@@ -1138,7 +1162,12 @@ impl Combat {
     /// An error if the run has left its recorded checksums, as far as it's got. Checked before a
     /// capture writes its picture, which then can't show another fight.
     pub(crate) fn check(&self) -> Result<(), String> {
-        let Mode::Replaying { player, name, recorded: Some(recorded) } = &self.mode else { return Ok(()) };
+        if let Mode::Recording { script: Some(_), stopped: Some(error), .. } = &self.mode {
+            return Err(error.clone());
+        }
+        let Mode::Replaying { player, name, recorded } = &self.mode else { return Ok(()) };
+        player.check_commands()?;
+        let Some(recorded) = recorded else { return Ok(()) };
         match recorded.first_difference(player.trail()) {
             Some(difference) => Err(diverged(name, &self.path, difference)),
             None => Ok(()),
@@ -1156,7 +1185,7 @@ impl Combat {
         let replay = recording.so_far();
         let bytes = replay.encode();
         let size = bytes.len();
-        match files.write(&self.path, bytes) {
+        match files.write(&self.path, &bytes) {
             Ok(()) => tracing::info!(
                 target: LOG_TARGET,
                 path = %self.path.display(),
@@ -1178,18 +1207,21 @@ impl Combat {
     pub fn finish(mut self) -> Result<(), String> {
         self.check()?;
         let written = self.write_recording();
-        self.report_end(written.is_ok());
-        written.map_err(Unwritten::into_message)
+        self.report_end(written.as_ref().ok().copied());
+        written.map(|_| ()).map_err(Unwritten::into_message)
     }
 
     /// Writes a recording as it stands, with the run going on, so that a session that reaches no file at
     /// all can stay in memory and be tried again. Nothing else has a file to write.
-    fn write_recording(&mut self) -> Result<(), Unwritten> {
-        let Mode::Recording { recording, files, kind, .. } = &mut self.mode else { return Ok(()) };
+    fn write_recording(&mut self) -> Result<usize, Unwritten> {
+        let Mode::Recording { recording, files, kind, .. } = &mut self.mode else { return Ok(0) };
         if !kind.has_file() {
-            return Ok(());
+            return Ok(0);
         }
-        files.write(&self.path, recording.so_far().encode())
+        let bytes = recording.so_far().encode();
+        let size = bytes.len();
+        files.write(&self.path, &bytes)?;
+        Ok(size)
     }
 
     /// Removes what a recording thrown away wrote on the way.
@@ -1202,7 +1234,7 @@ impl Combat {
 
     /// Logs where the run got to. A recording says so only if its file was `written`: what became of it
     /// otherwise is the error's to say.
-    fn report_end(self, written: bool) {
+    fn report_end(self, written: Option<usize>) {
         let Self { path, mode, steps_past_end, .. } = self;
         match mode {
             Mode::Replaying { player, name, recorded } => {
@@ -1279,12 +1311,12 @@ impl Combat {
                 }
                 let (replay, played) = recording.finish();
                 log_gate(&played);
-                if written {
+                if let Some(bytes) = written {
                     tracing::info!(
                         target: LOG_TARGET,
                         path = %path.display(),
                         ticks = replay.ticks(),
-                        bytes = replay.encode().len(),
+                        bytes,
                         checksum = %format_args!("{:016x}", played.trail.end()),
                         allocations = played.stats.allocations,
                         "recorded a replay",
@@ -1303,9 +1335,9 @@ struct SessionFiles {
     /// Where the session goes if its own file won't take it.
     rescue_dir: PathBuf,
     /// What this session last put at its own name.
-    kept: Option<Vec<u8>>,
+    kept: Option<blake3::Hash>,
     /// Where it last went instead, and what it put there: always later than `kept`.
-    rescued: Option<(PathBuf, Vec<u8>)>,
+    rescued: Option<(PathBuf, blake3::Hash)>,
 }
 
 impl SessionFiles {
@@ -1316,28 +1348,28 @@ impl SessionFiles {
     /// Writes the session as `bytes` to `path`, or if it can't, to its one file in `rescue_dir`, however
     /// many trips to the background that takes. Reaching `path` again removes that file, which is only an
     /// older part of this now.
-    fn write(&mut self, path: &Path, bytes: Vec<u8>) -> Result<(), Unwritten> {
-        let error = match write_file(path, &bytes, self.kept.as_deref()) {
+    fn write(&mut self, path: &Path, bytes: &[u8]) -> Result<(), Unwritten> {
+        let error = match write_file(path, bytes, self.kept.as_ref()) {
             Ok(()) => {
                 if let Some((rescue, held)) = self.rescued.take()
                     && holds(&rescue, &held)
                 {
                     let _ = fs::remove_file(rescue);
                 }
-                self.kept = Some(bytes);
+                self.kept = Some(blake3::hash(bytes));
                 return Ok(());
             }
             Err(error) => error,
         };
         let failed = format!("--record {}: {error}", path.display());
         let (rescue, ours) = match &self.rescued {
-            Some((rescue, held)) if holds(rescue, held) => (rescue.clone(), Some(held.as_slice())),
+            Some((rescue, held)) if holds(rescue, held) => (rescue.clone(), Some(held)),
             _ => (self.free_rescue(path), None),
         };
-        match write_file(&rescue, &bytes, ours) {
+        match write_file(&rescue, bytes, ours) {
             Ok(()) => {
                 let message = format!("{failed}. The session is in {} instead", rescue.display());
-                self.rescued = Some((rescue, bytes));
+                self.rescued = Some((rescue, blake3::hash(bytes)));
                 Err(Unwritten::Rescued(message))
             }
             Err(second) => {
@@ -1420,7 +1452,7 @@ impl Unwritten {
 /// claim and the rename leaves an empty file at the name, with the session whole beside it, so what lies
 /// beside a file may be all there is of a session: this goes through a part of its own ([`new_partial`]),
 /// and removes that and nothing else.
-fn write_file(path: &Path, bytes: &[u8], ours: Option<&[u8]>) -> std::io::Result<()> {
+fn write_file(path: &Path, bytes: &[u8], ours: Option<&blake3::Hash>) -> std::io::Result<()> {
     let (partial, file) = new_partial(path)?;
     fill(file, &partial, bytes)?;
     let replacing = ours.is_some_and(|ours| holds(path, ours));
@@ -1481,9 +1513,10 @@ fn fill(mut file: impl Write, path: &Path, bytes: &[u8]) -> std::io::Result<()> 
     })
 }
 
-/// Whether the file at `path` holds exactly `bytes`.
-fn holds(path: &Path, bytes: &[u8]) -> bool {
-    fs::read(path).is_ok_and(|now| now == bytes)
+/// Compare a previous write in bounded chunks. A read error never authorizes replacement.
+fn holds(path: &Path, expected: &blake3::Hash) -> bool {
+    let Ok(file) = fs::File::open(path) else { return false };
+    blake3::Hasher::new().update_reader(file).is_ok_and(|hasher| hasher.finalize() == *expected)
 }
 
 /// What a [`Combat`] is running, as the overlay shows it.
@@ -1606,10 +1639,10 @@ impl SessionRecorder {
             *combat = Some(recording);
             return;
         }
-        recording.report_end(written.is_ok());
+        recording.report_end(written.as_ref().ok().copied());
         self.note = Some(match (written, edited_at) {
-            (Ok(()), None) => format!("Saved {ticks} ticks to {}", path.display()),
-            (Ok(()), Some(_)) => {
+            (Ok(_), None) => format!("Saved {ticks} ticks to {}", path.display()),
+            (Ok(_), Some(_)) => {
                 format!("Saved {ticks} ticks to {}: a live edit ended the file there", path.display())
             }
             (Err(error), _) => error.into_message(),
@@ -1684,7 +1717,9 @@ impl ScriptStarts {
                 ReplayCommand::TimingAssist(step) => {
                     recording.set_timing_assist(step);
                 }
-                ReplayCommand::SkipTimeline { .. } | ReplayCommand::EnterZone(_) => {}
+                ReplayCommand::SkipTimeline { .. } | ReplayCommand::EnterZone(_) => {
+                    return Err(format!("presentation owns {command:?}"));
+                }
             }
         }
         Ok(())
@@ -1720,7 +1755,7 @@ fn diverged(name: &str, path: &Path, difference: Divergence) -> String {
 
 /// What's recorded for a replay in the checksum file beside it, for this architecture. A file that's
 /// there and doesn't read is an error; none at all is a replay outside the suite.
-fn recorded_trail(path: &Path, name: &str) -> Result<Option<RecordedTrail>, String> {
+fn recorded_trail(path: &Path, name: &str, ticks: u32) -> Result<Option<RecordedTrail>, String> {
     let file = path.with_file_name(checksums_file_name(ARCHITECTURE));
     let text = match fs::read_to_string(&file) {
         Ok(text) => text,
@@ -1728,7 +1763,22 @@ fn recorded_trail(path: &Path, name: &str) -> Result<Option<RecordedTrail>, Stri
         Err(error) => return Err(format!("{}: {error}", file.display())),
     };
     let checksums = ChecksumFile::parse(&text).map_err(|error| format!("{}: {error}", file.display()))?;
-    Ok(checksums.get(name).cloned())
+    let Some(recorded) = checksums.get(name) else { return Ok(None) };
+    if checksums.architecture() != ARCHITECTURE {
+        return Err(format!(
+            "{} is for {}, expected {ARCHITECTURE}",
+            file.display(),
+            checksums.architecture()
+        ));
+    }
+    if recorded.ticks() != ticks {
+        return Err(format!(
+            "{} has {} ticks for `{name}`, the replay has {ticks}",
+            file.display(),
+            recorded.ticks()
+        ));
+    }
+    Ok(Some(recorded.clone()))
 }
 
 /// The kinds of enemy in the scenario named `scenario`, and the sets their fighters play: what
@@ -1853,7 +1903,9 @@ mod tests {
         combat.step(&mut no_bindings);
         combat.finish().expect("writes");
         let file = CombatOption::Replay { path: scripted.0.clone(), to_end: true };
-        assert!(!Combat::new(&file).expect("reads").is_played());
+        let replay = Combat::new(&file).expect("reads");
+        assert!(!replay.is_played());
+        assert!(!replay.lock_on_level());
     }
 
     /// What a bench reads §3.2's script row from (M3 Z1): a fight whose scenario binds hooks counts their time
@@ -1963,6 +2015,55 @@ mod tests {
         };
         let refused = Combat::new(&option).err().expect("no zone to start in");
         assert!(refused.starts_with("a run: "), "{refused}");
+    }
+
+    #[test]
+    fn a_baseline_has_to_cover_the_file_even_for_an_early_capture() {
+        let dir = ScratchDir::new("baseline");
+        fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("duel.sreplay");
+        let file = dir.0.join(checksums_file_name(ARCHITECTURE));
+        let mut recording = Recording::new(&SCENARIOS[0], SCENARIOS[0].config).unwrap();
+        for _ in 0..60 {
+            recording.step(&mut no_bindings).unwrap();
+        }
+        assert!(recorded_trail(&path, "duel", 60).unwrap().is_none());
+        for architecture in ["wrong", ARCHITECTURE] {
+            let mut baselines = ChecksumFile::new(architecture);
+            baselines.set("duel", RecordedTrail::from_trail(recording.trail()));
+            fs::write(&file, baselines.to_text()).unwrap();
+            assert_eq!(recorded_trail(&path, "duel", 60).is_ok(), architecture == ARCHITECTURE);
+        }
+        for ticks in [59, 61] {
+            assert!(recorded_trail(&path, "duel", ticks).is_err());
+        }
+        fs::write(&path, recording.so_far().encode()).unwrap();
+        let mut play = Combat::replaying(&path, &LiveMoves::default(), |_, _, _| Ok(())).unwrap();
+        play.step(&mut no_bindings);
+        play.finish().unwrap();
+    }
+
+    #[test]
+    fn automated_recording_refuses_dropped_and_failed_script_commands() {
+        let scratch = Scratch::new("commands");
+        let start = |scenario: &str, script: &str| {
+            Combat::new(&CombatOption::Record {
+                path: scratch.0.clone(),
+                scenario: scenario.to_owned(),
+                script: Some(script.to_owned()),
+            })
+        };
+        for (scenario, script) in [("timelines", "cinematic-skipped"), ("zone-trip", "zone-trip")] {
+            let error = start(scenario, script).err().unwrap();
+            assert!(error.contains("--replay"), "{error}");
+        }
+        let mut combat = start("duel", "cinematic-watched").unwrap();
+        for _ in 0..130 {
+            combat.step(&mut no_bindings);
+        }
+        let error = combat.finish().unwrap_err();
+        assert!(error.contains("tick 120"), "{error}");
+        assert!(!scratch.0.exists());
     }
 
     fn recording(path: &Path, script: Option<&str>) -> Combat {
@@ -2243,7 +2344,8 @@ mod tests {
 
         // It plays back to what a recording made in one go reaches.
         let scenario = find_scenario(&SCENARIOS, "duel").expect("there");
-        let mut whole = Recording::new(scenario, scenario.config).expect("sets up");
+        assert!(replay.lock_on_level());
+        let mut whole = Recording::new(scenario, scenario.config).expect("sets up").with_live_bindings();
         for _ in 0..3 {
             whole.step(&mut press_light).expect("short");
         }
@@ -2544,6 +2646,34 @@ mod tests {
         play(&mut combat, 2);
         combat.finish().expect("the name's free");
         assert_eq!(ticks_in(&path), 4);
+    }
+
+    #[test]
+    fn a_large_session_compares_the_whole_file_before_replacing_it() {
+        let scratch = ScratchDir::new("long-recording");
+        fs::create_dir_all(&scratch.0).unwrap();
+        let path = scratch.0.join("session.sreplay");
+        let mut files = SessionFiles::new(scratch.0.clone());
+        let mut bytes = vec![7; 1 << 20];
+        files.write(&path, &bytes).map_err(Unwritten::into_message).unwrap();
+        bytes[0] = 1;
+        files.write(&path, &bytes).map_err(Unwritten::into_message).unwrap();
+        *bytes.last_mut().unwrap() = 2;
+        fs::write(&path, &bytes).unwrap();
+        assert!(matches!(files.write(&path, b"latest"), Err(Unwritten::Rescued(_))));
+        files.remove(&path);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(listing(&scratch.0), ["session.sreplay"]);
+    }
+
+    #[test]
+    fn completion_reports_the_bytes_written() {
+        let scratch = ScratchDir::new("completed-size");
+        let (mut combat, path) = played_in(&scratch);
+        play(&mut combat, 5);
+        let size = combat.write_recording().map_err(Unwritten::into_message).unwrap();
+        assert_eq!(size as u64, fs::metadata(&path).unwrap().len());
+        combat.report_end(Some(size));
     }
 
     /// One session, one file: reaching its own name again takes the rescue back, unless someone has

@@ -539,11 +539,10 @@ fn a_wave_comes_on_with_no_heap() {
     scene.end_frame();
     assert_eq!(scene.packet().characters.len(), 1 + 2 * planned, "and they're all lit");
 
-    // A timeline's `foe` is the stage's fighter 1 (`timeline::fighter_of_role`), which is the encounter's
-    // first spawn, whoever the soft lock picks (M3 G1): a beat's cutscene needs no other fallback.
+    // A timeline's foe is the encounter's first spawn, whoever the soft lock picks.
     let first = sim.zone().expect("it has one").encounters()[0].fighters().next().expect("came");
     let arena = scene.show.arena.as_ref().expect("built");
-    let foe = arena.fighters().nth(1).and_then(|(_, seen)| seen).map(|seen| seen.id);
+    let foe = arena.staged_foe().and_then(|slot| arena.actor_of(slot));
     assert_eq!(foe, Some(first), "the foe is the first to come");
 
     // One goes, and there's a place for it, heap-free too.
@@ -947,6 +946,30 @@ fn a_timeline_takes_the_view_and_the_post_and_gives_them_back() {
 }
 
 #[test]
+fn placed_tracks_move_render_roots_through_the_origin_and_release_on_skip() {
+    let (mut scene, _) = arena_stage(ArenaShot::Director);
+    let actor = scene.character();
+    let root = |stage: &Staged| stage.world().get::<RenderTransform>(actor).unwrap().0;
+    timeline_frame(&mut scene, 0.0);
+    let before = root(&scene);
+    let text = r#"(type:"sapphire::timeline::TimelineDocument",version:4,data:(
+        length:3.0, clock:Real,
+        characters:[(role:"hero", places:[
+          (at:0.0, position:(1.0,0.0,0.0), yaw_degrees:0.0),
+          (at:2.0, position:(3.0,0.0,0.0), yaw_degrees:0.0)])]))"#;
+    let timeline = sapphire_timeline::TimelineDocument::from_ron(text).unwrap().cook().unwrap();
+    let origin = Origin { position: Vec3::new(10.0, 0.0, 0.0), yaw: std::f32::consts::FRAC_PI_2 };
+    scene.show.play_timeline(Arc::new(timeline), origin);
+    timeline_frame(&mut scene, 1.0);
+    let expected =
+        Mat4::from_rotation_translation(Quat::from_rotation_y(origin.yaw), Vec3::new(10.0, 0.0, -2.0));
+    assert!(root(&scene).abs_diff_eq(expected, 1e-4));
+    assert_eq!(scene.show.skip_timeline(), Some(1000));
+    timeline_frame(&mut scene, 0.0);
+    assert!(root(&scene).abs_diff_eq(before, 1e-4));
+}
+
+#[test]
 fn a_skip_lets_go_on_the_next_frame_and_blends_home() {
     const FRAME: f32 = 1.0 / 60.0;
     let (mut scene, _) = arena_stage(ArenaShot::Director);
@@ -957,6 +980,7 @@ fn a_skip_lets_go_on_the_next_frame_and_blends_home() {
         timeline_frame(&mut scene, FRAME);
     }
     let at_ms = scene.show.skip_timeline().expect("playing");
+    assert_eq!(scene.show.skip_timeline(), None, "the same run cannot skip twice");
     assert!((1450..=1550).contains(&at_ms), "{at_ms} ms in");
     assert!(!scene.show.holds_simulation(), "the fight goes on from here");
     let (eye, post) = timeline_frame(&mut scene, FRAME);
@@ -2083,6 +2107,7 @@ fn a_timelines_face_lane_reaches_the_players_face_and_a_body_clip_is_refused() {
         scene.drive_arena_camera(FRAME, Vec2::ZERO, 0.0);
         scene.animate_fighters(&table, &table, 1.0);
         let cue = scene.show.timeline_player().and_then(|player| player.character(Name::new("hero")));
+        assert!((scene.show.timeline_player().unwrap().playhead() - FRAME * frame as f32).abs() < 1e-5);
         let clip = cue.expect("the hero's track").face_clip.expect("a span the whole while");
         let refused = scene.anim_stats().face_clips_refused;
         let pose =

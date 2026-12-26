@@ -39,6 +39,9 @@ use serde::{Deserialize, Serialize};
 /// `Faction::COUNT`, which a test there holds this to.
 pub const FACTIONS: u8 = 16;
 
+/// The maximum number of members accepted by gameplay's party.
+pub const PARTY_SLOTS: usize = 3;
+
 /// What's wrong with a scenario's document, by the field.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("`{field}`: {problem}")]
@@ -160,7 +163,8 @@ pub struct CastMember {
     pub playable: Option<String>,
 }
 
-/// The cast's party, by places in the cast, the first on the field.
+/// The cast's party, by places in the cast. Slot zero leads, since zone starts,
+/// travel and the default input track all refer to the first cast member.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::gameplay"]
 #[serde(deny_unknown_fields)]
@@ -209,7 +213,33 @@ impl ScenarioDocument {
         if self.cast.is_empty() {
             return Err(invalid("cast", "input has to have someone to drive"));
         }
-        match (&self.built, self.colliders.is_empty()) {
+        if self.cast.len() > self.max_actors as usize {
+            return Err(invalid("max_actors", "the actor pool must hold the starting cast"));
+        }
+        for (field, value) in [("built", &self.built), ("zone", &self.zone), ("flags", &self.flags)] {
+            if value.as_ref().is_some_and(|name| name.trim().is_empty()) {
+                return Err(invalid(field, "supply a name or omit the field"));
+            }
+        }
+        for (field, paths) in [
+            ("moves", &self.moves),
+            ("enemies", &self.enemies),
+            ("shelf", &self.shelf),
+            ("dialogues", &self.dialogues),
+            ("timelines", &self.timelines),
+            ("encounters", &self.encounters),
+            ("cleared", &self.cleared),
+        ] {
+            for (index, path) in paths.iter().enumerate() {
+                if path.trim().is_empty() {
+                    return Err(invalid(format!("{field}[{index}]"), "supply a path"));
+                }
+                if matches!(field, "encounters" | "cleared") && paths[..index].contains(path) {
+                    return Err(invalid(format!("{field}[{index}]"), "this encounter is already listed"));
+                }
+            }
+        }
+        match (&self.built, self.colliders.trim().is_empty()) {
             (Some(_), false) => return Err(invalid("colliders", "a zone code builds brings its own")),
             (None, true) => {
                 return Err(invalid(
@@ -235,6 +265,12 @@ impl ScenarioDocument {
             }
         }
         for (index, member) in self.cast.iter().enumerate() {
+            if member.at.trim().is_empty() {
+                return Err(invalid(format!("cast[{index}].at"), "name a spawn point"));
+            }
+            if member.moves.trim().is_empty() {
+                return Err(invalid(format!("cast[{index}].moves"), "name a kind"));
+            }
             let is_enemy = self.enemies.iter().any(|path| kind_of(path) == member.moves);
             if !is_enemy && !self.moves.iter().any(|path| kind_of(path) == member.moves) {
                 let problem = format!("`{}` isn't one of `moves` or `enemies`", member.moves);
@@ -255,7 +291,22 @@ impl ScenarioDocument {
             return Err(invalid("flags", "its dialogues cook against a flag registry, and it names none"));
         }
         if let Some(party) = &self.party {
+            if party.members.first() != Some(&0) {
+                return Err(invalid(
+                    "party.members[0]",
+                    "put the leader first in the cast and start the party with slot 0",
+                ));
+            }
+            if party.members.len() > PARTY_SLOTS {
+                return Err(invalid("party.members", format!("a party holds at most {PARTY_SLOTS} members")));
+            }
             for (index, &member) in party.members.iter().enumerate() {
+                if party.members[..index].contains(&member) {
+                    return Err(invalid(
+                        format!("party.members[{index}]"),
+                        "this member is already in the party",
+                    ));
+                }
                 if member >= self.cast.len() {
                     return Err(invalid(format!("party.members[{index}]"), "there's nobody at that place"));
                 }
@@ -295,7 +346,14 @@ mod tests {
     /// Each thing that can be wrong says where, and these are what a document's author has to go on.
     #[test]
     fn a_bad_document_is_refused_naming_the_field() {
-        let cases: [Spoiled; 8] = [
+        let cases: [Spoiled; 15] = [
+            ("max_actors", |d| d.max_actors = 1),
+            ("cast[0].at", |d| d.cast[0].at.clear()),
+            ("zone", |d| d.zone = Some(String::new())),
+            ("timelines[0]", |d| d.timelines = vec![" ".to_owned()]),
+            ("flags", |d| d.flags = Some(String::new())),
+            ("encounters[1]", |d| d.encounters = vec!["e".to_owned(); 2]),
+            ("cleared[1]", |d| d.cleared = vec!["e".to_owned(); 2]),
             ("about", |d| d.about.clear()),
             ("max_actors", |d| d.max_actors = 0),
             ("moves", |d| d.moves.clear()),
@@ -312,8 +370,15 @@ mod tests {
             assert!(error.to_string().contains(&format!("`{field}`")), "{field}: {error}");
         }
         let mut document = arena_fight();
-        document.party = Some(CastParty { members: vec![9], swap_cooldown: 1, rest: 1 });
+        document.party = Some(CastParty { members: vec![0, 0], swap_cooldown: 1, rest: 1 });
+        assert_eq!(document.check().unwrap_err().field, "party.members[1]");
+        document.party = Some(CastParty { members: vec![0, 1, 2, 3], swap_cooldown: 1, rest: 1 });
+        assert_eq!(document.check().unwrap_err().field, "party.members");
+        document.party = Some(CastParty { members: vec![0, 9], swap_cooldown: 1, rest: 1 });
         let error = document.check().expect_err("nobody's there");
+        assert!(error.to_string().contains("`party.members[1]`"), "{error}");
+        document.party = Some(CastParty { members: vec![1, 0], swap_cooldown: 1, rest: 1 });
+        let error = document.check().expect_err("the player would be benched");
         assert!(error.to_string().contains("`party.members[0]`"), "{error}");
     }
 

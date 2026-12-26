@@ -15,6 +15,7 @@
 //! [`BetweenSteps`](sapphire_gameplay::BetweenSteps), it steps the VM's collector once, so whatever steps the simulation, a game or a replay's
 //! runner, collects as a game does.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use sapphire_bytecode::compile::CookedScript;
@@ -31,7 +32,7 @@ use sapphire_math::Pcg32;
 use sapphire_time::Stopwatch;
 
 use crate::bindings::{Binding, HOOK_COUNT, HOOKS, ON_BEAT, ON_DEFEAT, ON_HIT, ON_MOVE, ON_PHASE};
-use crate::vm::{Hook, HookEnd, Limits, ScriptVm, VmError};
+use crate::vm::{Hook, HookArgs, HookEnd, Limits, ScriptVm, VmError};
 
 /// A script host's counters (rule R9).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -92,6 +93,7 @@ impl ConditionSet {
 }
 
 /// A chunk bound in a host's VM: its hooks, and whose events they hear.
+#[derive(Clone)]
 struct Bound {
     scope: ScriptScope,
     /// Its hooks, by [`HOOKS`]' position; swapped whole when it's bound again, between steps.
@@ -111,12 +113,28 @@ impl Bound {
     }
 }
 
+/// A scope's names must always go back to it, including on unwinding a host callback.
+fn with_names<T>(frame: &mut HookFrame, names: &mut Vec<Name>, run: impl FnOnce(&mut HookFrame) -> T) -> T {
+    struct Restore<'a>(&'a mut HookFrame, &'a mut Vec<Name>);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            self.0.swap_names(self.1);
+        }
+    }
+    frame.swap_names(names);
+    let loan = Restore(frame, names);
+    run(loan.0)
+}
+
 /// One simulation's VM and what's bound to it, as a resource in its world: a system takes it by `ResMut`,
 /// so firing a hook costs no lock, and whoever swaps a chunk or steps the collector does it between steps
 /// through the simulation that owns it.
 #[derive(Resource)]
 pub struct ScriptHost {
     vm: ScriptVm,
+    // A live conversation must never consume combat's heap allowance. Replays never need this VM.
+    conditions_vm: OnceLock<ScriptVm>,
+    more: Vec<Binding>,
     /// What's bound, one chunk for each scope at most: the fight's first, if there is one, then each kind's in
     /// the order they were bound, which is the order they answer an event in.
     bound: Vec<Bound>,
@@ -136,6 +154,8 @@ impl ScriptHost {
     pub fn new_with_bindings(limits: Limits, more: &[Binding]) -> Result<Self, VmError> {
         Ok(Self {
             vm: ScriptVm::with_bindings(limits, more)?,
+            conditions_vm: OnceLock::new(),
+            more: more.to_vec(),
             bound: Vec::new(),
             beat_every: 0,
             stats: ScriptStats::default(),
@@ -218,7 +238,14 @@ impl ScriptHost {
             let _vm = alloc::VmAllocations::enter();
             sapphire_bytecode::cook(&dialogue.presentation.source)?
         };
-        let table = self.vm.load(&chunk, name)?;
+        let vm = match self.conditions_vm.get() {
+            Some(vm) => vm,
+            None => {
+                let vm = ScriptVm::with_bindings(self.vm.limits(), &self.more)?;
+                self.conditions_vm.get_or_init(|| vm)
+            }
+        };
+        let table = vm.load(&chunk, name)?;
         let functions = table.conditions()?;
         if functions.len() != expected {
             return Err(VmError::ConditionCount { name: name.to_owned(), expected, found: functions.len() });
@@ -232,7 +259,10 @@ impl ScriptHost {
     /// one kept past its fight's is, reads false, and one with no conditions needs no VM.
     #[must_use]
     pub fn holds(&self, conditions: &ConditionSet) -> bool {
-        conditions.functions.iter().all(|function| self.vm.owns(function))
+        conditions
+            .functions
+            .iter()
+            .all(|function| self.conditions_vm.get().is_some_and(|vm| vm.owns(function)))
     }
 
     /// Asks one condition on a frame lent read-only, with the set's names on it for the time it runs.
@@ -247,10 +277,15 @@ impl ScriptHost {
             self.stats.conditions_faulted += 1;
             return false;
         };
+        // A function presented before this host bound any conditions necessarily
+        // belongs to a different VM. Report the same failure as ScriptVm::ask.
+        let Some(vm) = self.conditions_vm.get() else {
+            self.error = Some("the condition belongs to another VM".to_owned());
+            self.stats.conditions_faulted += 1;
+            return false;
+        };
         frame.fault = false;
-        frame.swap_names(&mut conditions.names);
-        let (end, holds) = self.vm.ask(frame, function);
-        frame.swap_names(&mut conditions.names);
+        let (end, holds) = with_names(frame, &mut conditions.names, |frame| vm.ask(frame, function));
         let faulted = frame.fault;
         if let HookEnd::Failed(error) = &end {
             self.error = Some(error.clone());
@@ -282,7 +317,11 @@ impl ScriptHost {
     /// every step by itself.
     pub fn gc_step(&self) -> Result<bool, VmError> {
         let _vm = alloc::VmAllocations::enter();
-        self.vm.gc_step()
+        let completed = self.vm.gc_step()?;
+        if let Some(vm) = self.conditions_vm.get() {
+            vm.gc_step()?;
+        }
+        Ok(completed)
     }
 
     /// The step of collection a tick boundary takes, counted. A collector that can't step is a VM gone
@@ -318,16 +357,14 @@ impl ScriptHost {
                 if answers.hooks[hook].is_none() || !answers.scope.hears(event, scripts.frame_mut()) {
                     continue;
                 }
-                if ScriptVm::interrupts().wrapping_sub(spent_before) >= limits.step_interrupts {
+                let spent = ScriptVm::interrupts().wrapping_sub(spent_before);
+                let remaining = limits.step_interrupts.saturating_sub(spent);
+                if remaining == 0 {
                     self.stats.hooks_skipped += 1;
                     scripts.record_end(index, HookEnding::Skipped);
                     continue;
                 }
-                let frame = scripts.frame_mut();
-                frame.swap_names(&mut self.bound[bound].names);
-                let args = args_of(event, frame);
-                let ending = self.fire(bound, hook, args, frame);
-                frame.swap_names(&mut self.bound[bound].names);
+                let ending = self.fire(bound, event, scripts.frame_mut(), remaining);
                 scripts.record_end(index, ending);
             }
         }
@@ -340,20 +377,18 @@ impl ScriptHost {
     }
 
     /// Runs one of a bound chunk's hooks. One that doesn't end well leaves no commands and doesn't touch
-    /// the board.
-    fn fire(
-        &mut self,
-        bound: usize,
-        hook: usize,
-        args: (f64, f64, f64),
-        frame: &mut HookFrame,
-    ) -> HookEnding {
-        let Some(function) = self.bound[bound].hooks[hook].as_ref() else { return HookEnding::Returned };
+    /// the board. Draws are spent as soon as the script observes them, even on failure.
+    fn fire(&mut self, bound: usize, event: HookEvent, frame: &mut HookFrame, remaining: u64) -> HookEnding {
+        let binding = &mut self.bound[bound];
+        let Some(function) = binding.hooks[hook_of(event)].as_ref() else { return HookEnding::Returned };
         let before = alloc::vm_counts();
         frame.fault = false;
         let queued_before = frame.queued().len();
         let board_before = frame.board;
-        let end = self.vm.fire(frame, function, args);
+        let end = with_names(frame, &mut binding.names, |frame| {
+            let args = args_of(event, frame);
+            self.vm.fire_limited(frame, function, args, remaining)
+        });
         let ending = match (&end, frame.fault) {
             (HookEnd::Returned, false) => HookEnding::Returned,
             (HookEnd::Returned, true) => HookEnding::Faulted,
@@ -390,6 +425,26 @@ fn chunk_hash(cooked: &[u8]) -> u64 {
     hash.finish()
 }
 
+/// Preserve the pinned default encoding. Only limits affecting simulation belong in table identity.
+fn chunk_with_limits(chunk: u64, limits: Limits) -> u64 {
+    let defaults = Limits::default();
+    if limits.interrupts == defaults.interrupts
+        && limits.step_interrupts == defaults.step_interrupts
+        && limits.memory == defaults.memory
+        && limits.gc_step_kb == defaults.gc_step_kb
+    {
+        return chunk;
+    }
+    let mut hash = StateHasher::new();
+    hash.bytes(b"script-limits-v1");
+    hash.u64(chunk);
+    hash.u64(limits.interrupts);
+    hash.u64(limits.step_interrupts);
+    hash.u64(limits.memory as u64);
+    hash.bytes(&limits.gc_step_kb.to_le_bytes());
+    hash.finish()
+}
+
 /// Which hook answers an event.
 const fn hook_of(event: HookEvent) -> usize {
     match event {
@@ -403,14 +458,14 @@ const fn hook_of(event: HookEvent) -> usize {
 
 /// What an event's hook is handed, as `api.toml` declares each, with the answering chunk's names on
 /// `frame`. A hook reads as many of these as it names.
-fn args_of(event: HookEvent, frame: &HookFrame) -> (f64, f64, f64) {
+fn args_of(event: HookEvent, frame: &HookFrame) -> HookArgs {
     let id = |actor: sapphire_gameplay::ActorId| f64::from(actor.raw());
     match event {
-        HookEvent::Phase { actor, phase, health } => (id(actor), f64::from(phase), f64::from(health)),
-        HookEvent::MoveStarted { actor, name } => (id(actor), frame.place_of(name) as f64, 0.0),
-        HookEvent::Hit { attacker, target, damage } => (id(attacker), id(target), f64::from(damage)),
-        HookEvent::Defeated { actor } => (id(actor), 0.0, 0.0),
-        HookEvent::Beat { tick } => (tick as f64, 0.0, 0.0),
+        HookEvent::Phase { actor, phase, health } => (id(actor), f64::from(phase), f64::from(health)).into(),
+        HookEvent::MoveStarted { actor, name } => (id(actor), frame.place_of(name) as f64).into(),
+        HookEvent::Hit { attacker, target, damage } => (id(attacker), id(target), f64::from(damage)).into(),
+        HookEvent::Defeated { actor } => id(actor).into(),
+        HookEvent::Beat { tick } => (tick as f64).into(),
     }
 }
 
@@ -436,7 +491,11 @@ fn tell(sim: &mut Simulation) {
     let any = |hook: usize| host.bound.iter().any(|bound| bound.hooks[hook].is_some());
     let wants =
         HookWants { phases: any(ON_PHASE), moves: any(ON_MOVE), hits: any(ON_HIT), defeats: any(ON_DEFEAT) };
-    let chunks: Vec<(ScriptScope, u64)> = host.bound.iter().map(|bound| (bound.scope, bound.chunk)).collect();
+    let chunks: Vec<(ScriptScope, u64)> = host
+        .bound
+        .iter()
+        .map(|bound| (bound.scope, chunk_with_limits(bound.chunk, host.vm.limits())))
+        .collect();
     let beat_every = if any(ON_BEAT) { host.beat_every } else { 0 };
     let mut scripts = sim.scripts_mut().expect("whoever attaches a host enables scripts");
     scripts.bind(wants, &chunks);
@@ -479,10 +538,27 @@ pub enum Reloaded {
     Unchanged,
 }
 
+/// Resolve a repository path or unique basename. Multiple consumers of one path share its edit.
+pub fn source_path<'a>(
+    origin: &str,
+    paths: impl Iterator<Item = &'a str>,
+) -> Result<Option<&'a str>, ReloadError> {
+    let mut found = None;
+    let file = sapphire_gameplay::replay::document_file_name(origin);
+    for path in paths {
+        if path == origin || (origin == file && sapphire_gameplay::replay::document_file_name(path) == file) {
+            if found.is_some_and(|other| other != path || path == file) {
+                return Err(ReloadError::Ambiguous { pushed: origin.to_owned() });
+            }
+            found = Some(path);
+        }
+    }
+    Ok(found)
+}
+
 /// A script's source, cooked as the cooker does it ([`cook`](crate::cook): the pinned compiler, then the scan)
 /// and bound on an attached host between steps, wherever a chunk of that file is bound, keeping each one's
-/// scope: what hot reload and live link bring (M3 L3). `source_name` is the file's name, which a host's
-/// chunk name must be (`=` and it), so an edit can't land on another script. The board and everything else
+/// scope: what hot reload and live link bring (M3 L3). Supply a repository path or unique filename. The board and everything else
 /// outside the VM stay, so the fight goes on from the same numbers with new decisions.
 ///
 /// # Errors
@@ -493,29 +569,30 @@ pub fn reload(sim: &mut Simulation, source_name: &str, source: &str) -> Result<R
     let Some(host) = sim.world().get_resource::<ScriptHost>() else {
         return Err(ReloadError::NoScript { pushed: source_name.to_owned() });
     };
-    let scopes: Vec<ScriptScope> = host
-        .bound
-        .iter()
-        .filter(|bound| bound.source_name() == source_name)
-        .map(|bound| bound.scope)
-        .collect();
-    if scopes.is_empty() {
+    let Some(resolved) = source_path(source_name, host.source_names())? else {
         let bound = host.source_names().collect::<Vec<_>>().join(", ");
         return Err(ReloadError::NotBound { pushed: source_name.to_owned(), bound });
-    }
+    };
+    let scopes: Vec<ScriptScope> =
+        host.bound.iter().filter(|bound| bound.source_name() == resolved).map(|bound| bound.scope).collect();
     let cooked = sapphire_bytecode::compile::cook(source).map_err(VmError::Cook)?;
     let chunk = chunk_hash(cooked.as_ref());
-    if host.bound.iter().filter(|bound| scopes.contains(&bound.scope)).all(|bound| bound.chunk == chunk) {
+    if host.bound.iter().filter(|bound| bound.source_name() == resolved).all(|bound| bound.chunk == chunk) {
         return Ok(Reloaded::Unchanged);
     }
-    // Every one loads before any is bound, so a chunk that can't leaves all of them as they were.
-    let name = format!("={source_name}");
-    let loaded =
-        scopes.iter().map(|&scope| host.load(scope, &cooked, &name)).collect::<Result<Vec<_>, _>>()?;
+    // The loader freezes globals and captured tables, and the scan disallows upvalue writes.
+    // Share those immutable functions but keep the scope and its scratch name list independent.
+    let name = format!("={resolved}");
+    let staged = host.load(scopes[0], &cooked, &name);
     let mut host = host_of_mut(sim);
-    for bound in loaded {
-        host.install(bound);
+    if let Ok(template) = &staged {
+        for scope in scopes {
+            host.install(Bound { scope, ..template.clone() });
+        }
     }
+    // A paused run may take arbitrarily many edits between ticks, including rejected loads.
+    host.collect();
+    staged?;
     tell(sim);
     Ok(Reloaded::Replaced)
 }
@@ -525,6 +602,8 @@ pub fn reload(sim: &mut Simulation, source_name: &str, source: &str) -> Result<R
 pub enum ReloadError {
     #[error("{pushed}: this fight runs no script")]
     NoScript { pushed: String },
+    #[error("{pushed} names multiple scripts, specify a repository path")]
+    Ambiguous { pushed: String },
     /// `bound` is the file names of what's bound, joined by commas.
     #[error("{pushed} isn't a script this fight runs, which are {bound:?}")]
     NotBound { pushed: String, bound: String },
@@ -578,6 +657,144 @@ mod tests {
     use super::*;
     use crate::cook;
 
+    #[test]
+    fn distinct_origins_require_a_path_and_shared_paths_stay_shared() {
+        let paths = ["a/action.luau", "b/action.luau", "a/action.luau"];
+        assert!(source_path("action.luau", paths.into_iter()).is_err());
+        assert_eq!(source_path(paths[0], paths.into_iter()).unwrap(), Some(paths[0]));
+        assert_eq!(source_path("action.luau", [paths[0], paths[0]].into_iter()).unwrap(), Some(paths[0]));
+        assert!(source_path("action.luau", ["action.luau", "action.luau"].into_iter()).is_err());
+    }
+
+    #[cfg(panic = "unwind")]
+    #[test]
+    fn a_panicking_callback_returns_the_frame_names_and_access_mode() {
+        use sapphire_gameplay::SimConfig;
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let mut sim = Simulation::new(SimConfig::default());
+        attach(&mut sim, ScriptHost::new(Limits::default()).unwrap());
+        let mut names = vec![Name::new("condition")];
+        sim.scripts_mut().unwrap().frame_mut().fault = true;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            sim.read_only_frame::<ScriptHost, _>(|_, frame| {
+                frame.fault = false;
+                with_names(frame, &mut names, |frame| {
+                    assert!(frame.is_read_only());
+                    panic!("host callback");
+                });
+            });
+        }));
+        assert!(result.is_err());
+        assert_eq!(names, [Name::new("condition")]);
+        let mut scripts = sim.scripts_mut().unwrap();
+        let frame = scripts.frame_mut();
+        assert!(frame.fault && !frame.is_read_only());
+        assert!(frame.name(1).is_none());
+        assert!(sim.world().contains_resource::<ScriptHost>());
+    }
+
+    #[test]
+    fn paused_edits_of_a_shared_script_collect_and_replace_every_scope_atomically() {
+        use sapphire_gameplay::TickActions;
+        use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+        let scenario = find_scenario(&SCENARIOS, "ward-market").unwrap();
+        let (mut sim, _) = scenario.start(scenario.config).unwrap();
+        let mut host = ScriptHost::new(Limits::default()).unwrap();
+        let path = "actors/shared.luau";
+        for kind in ["warrior.moves.ron", "lancer.moves.ron"] {
+            host.bind_for(
+                ScriptScope::Kind(scenario.set_of(kind).unwrap()),
+                &cook("return {}").unwrap(),
+                path,
+            )
+            .unwrap();
+        }
+        host.beat_every(1);
+        attach(&mut sim, host);
+        for revision in 1..=128 {
+            let source = format!(
+                "return {{on_beat = function() sapphire.set_board(0, sapphire.board(0) + {revision}) end}}"
+            );
+            assert_eq!(reload(&mut sim, path, &source).unwrap(), Reloaded::Replaced);
+        }
+        assert_eq!(host_of(&sim).stats().collections, 128);
+        assert!(reload(&mut sim, path, "return {on_beat = 42}").is_err());
+        sim.step(&TickActions::NEUTRAL);
+        assert_eq!(sim.scripts().unwrap().board()[0], 256.0);
+    }
+
+    #[test]
+    fn finite_hooks_share_one_budget_and_receive_only_declared_arguments() {
+        use sapphire_gameplay::TickActions;
+        use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+        let scenario = find_scenario(&SCENARIOS, "ward-market").unwrap();
+        let script = cook(
+            r##"return {on_beat = function(...)
+            local sum = 0
+            for n = 1, 110 do sum += n end
+            sapphire.set_board(0, sapphire.board(0)+sum)
+            sapphire.set_board(1, select("#", ...))
+            sapphire.set_board(2, select(1, ...))
+            sapphire.set_board(3, math.log(8, 2))
+        end}"##,
+        )
+        .unwrap();
+        let run = |step_interrupts| {
+            let (mut sim, _) = scenario.start(scenario.config).unwrap();
+            let mut host = ScriptHost::new(Limits { step_interrupts, ..Limits::default() }).unwrap();
+            for kind in ["warrior.moves.ron", "lancer.moves.ron"] {
+                host.bind_for(ScriptScope::Kind(scenario.set_of(kind).unwrap()), &script, "=test").unwrap();
+            }
+            host.beat_every(2);
+            attach(&mut sim, host);
+            sim.step(&TickActions::NEUTRAL);
+            let before = ScriptVm::interrupts();
+            sim.step(&TickActions::NEUTRAL);
+            let spent = ScriptVm::interrupts() - before;
+            let board = sim.scripts().unwrap().board();
+            assert_eq!(&board[1..3], &[1.0, 2.0]);
+            assert!((board[3] - 3.0).abs() < 1e-5);
+            (spent, board[0], host_of(&sim).stats().hooks_over_budget, sim.tables_hash())
+        };
+        let (both, total, over, _) = run(1000);
+        assert_eq!((total, over), (12210.0, 0));
+        let (spent, total, over, exact) = run(both);
+        assert_eq!((spent, total, over), (both, 12210.0, 0));
+        let (spent, total, over, short) = run(both - 1);
+        // The last callback stops the second handler before it commits.
+        assert_eq!((spent, total, over), (both, 6105.0, 1));
+        assert_ne!(short, exact);
+    }
+
+    #[test]
+    fn elapsed_time_is_only_telemetry() {
+        let defaults = Limits::default();
+        assert_eq!(chunk_with_limits(3, Limits { step_budget: Duration::ZERO, ..defaults }), 3);
+        for changed in [
+            Limits { memory: defaults.memory * 2, ..defaults },
+            Limits { interrupts: 17, ..defaults },
+            Limits { step_interrupts: 20, ..defaults },
+            Limits { gc_step_kb: 32, ..defaults },
+        ] {
+            assert_ne!(chunk_with_limits(3, changed), 3);
+        }
+    }
+
+    #[test]
+    fn failed_hooks_still_spend_draws_they_observed() {
+        let mut host = ScriptHost::new(Limits::default()).unwrap();
+        let mut frame = HookFrame::new(0);
+        for after in ["", "sapphire.board(-1)", "error('test')", "while true do end"] {
+            let source = format!("return {{on_beat = function() sapphire.random() {after} end}}");
+            host.bind(&cook(&source).unwrap(), "=test").unwrap();
+            let mut drawn = frame.rng;
+            let _ = drawn.unit_f32();
+            let end = host.fire(0, HookEvent::Beat { tick: 0 }, &mut frame, 50);
+            assert_eq!(end == HookEnding::Returned, after.is_empty());
+            assert_eq!(frame.rng, drawn);
+        }
+    }
+
     /// A reload that doesn't load leaves what was bound, and the board is the simulation's, so it stays
     /// whatever the host does.
     #[test]
@@ -589,11 +806,11 @@ mod tests {
         )
         .unwrap();
         let mut frame = HookFrame::new(0);
-        host.fire(0, ON_BEAT, (0.0, 0.0, 0.0), &mut frame);
+        host.fire(0, HookEvent::Beat { tick: 0 }, &mut frame, 20);
         assert_eq!(frame.board[0], 1.0);
         for source in ["return {on_phase = function() end, on_beat = 42}", "while true do end return {}"] {
             assert!(host.bind(&cook(source).unwrap(), "=bad").is_err());
-            host.fire(0, ON_BEAT, (0.0, 0.0, 0.0), &mut frame);
+            host.fire(0, HookEvent::Beat { tick: 0 }, &mut frame, 20);
         }
         assert_eq!(frame.board[0], 3.0);
         assert_eq!(host.stats.hooks_fired, 3);

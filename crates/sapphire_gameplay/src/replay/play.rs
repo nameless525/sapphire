@@ -6,7 +6,7 @@ use sapphire_ecs::prelude::{Component, Resource};
 use sapphire_moves::MoveSet;
 
 use super::checksums::Trail;
-use super::file::{Cursor, MAX_TICKS, Recorder, Replay, ReplayCommand, ReplayError};
+use super::file::{Cursor, Identity, MAX_TICKS, Recorder, Replay, ReplayCommand, ReplayError};
 use super::inputs::Script;
 use super::scenario::{Scenario, ScenarioError, find_scenario};
 use super::script::ActionSource;
@@ -15,6 +15,7 @@ use crate::actions::TickActions;
 use crate::actors::ActorId;
 use crate::assist::TimingAssist;
 use crate::checkpoint::{CheckpointId, TeleportError, ZoneStart};
+use crate::checksum::StateHasher;
 use crate::dialogue::{DialogueEffect, DialogueEffectError};
 use crate::moves::{MoveSetId, Tuned};
 use crate::script::HookFrame;
@@ -42,6 +43,10 @@ pub enum PlayError {
          what moved"
     )]
     MovesChanged { recorded: u64, current: u64 },
+    #[error("the replay's starting cast changed, record it again")]
+    CastChanged,
+    #[error("the tuning selected by {command:?} at tick {tick} changed, record it again")]
+    TuningChanged { tick: u32, command: ReplayCommand },
     #[error(transparent)]
     File(#[from] ReplayError),
     #[error(transparent)]
@@ -50,6 +55,11 @@ pub enum PlayError {
         "the recording ended at tick {tick}, at a live edit or its length's limit; it cannot record more ticks"
     )]
     RecordingEnded { tick: u32 },
+    #[error(
+        "script `{name}` drives too many of the {members} actors for one tick (capacity {})",
+        TickActions::CAPACITY
+    )]
+    ScriptCapacity { name: String, members: usize },
     /// A move's cinematic is the move's own steps, and the move has no way out (M3 Q3b).
     #[error("the timeline playing at tick {tick} is a move's cinematic, which can't be skipped")]
     Unskippable { tick: u32 },
@@ -143,6 +153,50 @@ pub struct RunStart {
     pub flags: Vec<(Name, i32)>,
 }
 
+// Only portable setup data belongs here. A simulation checksum can differ by architecture.
+fn cast_digest(scenario: &Scenario, cast: &[ActorId]) -> u64 {
+    let mut hash = StateHasher::new();
+    hash.u32(cast.len() as u32);
+    for actor in cast {
+        hash.u32(actor.raw());
+    }
+    if let Some(document) = scenario.document() {
+        hash.u32(document.cast.len() as u32);
+        for member in &document.cast {
+            for name in [&member.moves, &member.at] {
+                hash.u64(name.len() as u64);
+                hash.bytes(name.as_bytes());
+            }
+            hash.u8(member.faction);
+            hash.u8(u8::from(member.soft_lock));
+            hash.u8(u8::from(member.brain));
+            hash.u8(u8::from(member.standing_jump));
+        }
+        hash.u8(u8::from(document.warps_round));
+        if let Some(party) = &document.party {
+            hash.u32(party.members.len() as u32);
+            for &member in &party.members {
+                hash.u32(member as u32);
+            }
+        }
+    }
+    hash.finish()
+}
+
+impl Identity {
+    fn check_tuning(&self, sim: &Simulation, replay: &Replay) -> Result<(), PlayError> {
+        let mut recorded = self.tuning.iter();
+        for &(tick, command) in replay.commands() {
+            if let Some(current) = command.tuning(Some(sim))
+                && recorded.next() != Some(&current)
+            {
+                return Err(PlayError::TuningChanged { tick, command });
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Runs a [`Replay`] from its scenario, one tick at a time.
 pub struct Player {
     tracked: Tracked,
@@ -150,6 +204,7 @@ pub struct Player {
     cursor: Cursor,
     /// The next of the replay's commands.
     next_command: usize,
+    command_failure: Option<String>,
     /// Ticks it has played.
     played: u32,
     cast: Vec<ActorId>,
@@ -164,8 +219,8 @@ impl Player {
     }
 
     /// Tries a tick-zero setup for recordings with a configured table hash.
-    /// An exact unconfigured match never calls `setup`. Every other replay must match the
-    /// configured tables before it can apply commands or take a step.
+    /// An exact plain match, including the tuning selected by commands, skips `setup`.
+    /// A configured run must match its tables before applying any commands.
     pub fn new_with_setup(
         replay: Replay,
         scenarios: &[Scenario],
@@ -189,12 +244,26 @@ impl Player {
     ) -> Result<Self, PlayError> {
         let (scenario, mut sim, cast) = Self::setup(&replay, scenarios, live)?;
         let recorded = replay.tables_hash();
-        if sim.tables_hash() != recorded {
+        if let Some(identity) = &replay.identity
+            && identity.cast != cast_digest(scenario, &cast)
+        {
+            return Err(PlayError::CastChanged);
+        }
+        if sim.tables_hash() != recorded
+            || replay
+                .identity
+                .as_ref()
+                .is_some_and(|identity| identity.configured || identity.check_tuning(&sim, &replay).is_err())
+        {
             setup(scenario, &mut sim, &cast)
                 .map_err(|reason| PlayError::Configure { name: scenario.name.to_owned(), reason })?;
+            sim.start_with_flags(replay.starting_flags())?;
             let current = sim.tables_hash();
             if current != recorded {
                 return Err(PlayError::MovesChanged { recorded, current });
+            }
+            if let Some(identity) = &replay.identity {
+                identity.check_tuning(&sim, &replay)?;
             }
         }
         Ok(Self::started(sim, cast, replay))
@@ -232,6 +301,7 @@ impl Player {
             replay,
             cursor: Cursor::START,
             next_command: 0,
+            command_failure: None,
             played: 0,
             cast,
         };
@@ -265,16 +335,35 @@ impl Player {
     /// allows commands at and which no step comes past.
     fn reach_boundary(&mut self) {
         if self.played == self.replay.ticks() {
+            let before = self.next_command;
             self.apply_commands();
+            if self.next_command != before {
+                self.tracked.trail.after_commands(self.tracked.sim.checksum());
+            }
         } else {
             let _ = self.due_zone_entry();
         }
     }
 
+    /// The first command the simulation refused. Checked playback must reject this
+    /// run even when the replay has no checksum baseline or is being migrated.
+    pub fn check_commands(&self) -> Result<(), &str> {
+        match &self.command_failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    fn rejected(&mut self, command: ReplayCommand, reason: &dyn std::fmt::Display) {
+        self.command_failure.get_or_insert_with(|| {
+            format!("command {} ({command:?}) at tick {} failed: {reason}", self.next_command, self.played)
+        });
+    }
+
     /// Carries out every command at the boundary the run stands on, zone entries included.
     fn apply_commands(&mut self) {
         while self.due_zone_entry().is_some() {
-            // As for a timeline's: a recording only holds what happened.
+            // The entry consumes the command and retains any error for checked playback.
             let _ = self.enter_due_zone();
         }
     }
@@ -288,18 +377,22 @@ impl Player {
         {
             match command {
                 ReplayCommand::EnterZone(entry) => return Some(entry),
-                // A recording only holds what happened or was applied, so a refusal here is a crafted file, and it
-                // refuses the same every run.
                 ReplayCommand::PlayTimeline(id) => {
-                    let _ = self.tracked.sim.play_timeline(id);
+                    if let Err(error) = self.tracked.sim.play_timeline(id) {
+                        self.rejected(command, &error);
+                    }
                 }
                 // Presentation's: see the `timeline` module.
                 ReplayCommand::SkipTimeline { .. } => {}
                 ReplayCommand::ReturnTo(checkpoint) => {
-                    let _ = self.tracked.sim.return_to_checkpoint(checkpoint);
+                    if let Err(error) = self.tracked.sim.return_to_checkpoint(checkpoint) {
+                        self.rejected(command, &error);
+                    }
                 }
                 ReplayCommand::Dialogue(effect) => {
-                    let _ = self.tracked.sim.apply_dialogue_effect(effect);
+                    if let Err(error) = self.tracked.sim.apply_dialogue_effect(effect) {
+                        self.rejected(command, &error);
+                    }
                 }
                 ReplayCommand::AutoTarget(strength) => {
                     self.tracked.sim.set_auto_target(strength);
@@ -316,9 +409,13 @@ impl Player {
     /// Enters the zone [`Self::due_zone_entry`] said, if there is one, with the cast's first travelling.
     pub fn enter_due_zone(&mut self) -> Result<(), ZoneEntryError> {
         let Some(entry) = self.due_zone_entry() else { return Ok(()) };
-        self.next_command += 1;
         let traveller = *self.cast.first().expect("a scenario's cast names the player first");
-        self.tracked.sim.enter_zone(entry, traveller)
+        let result = self.tracked.sim.enter_zone(entry, traveller);
+        if let Err(error) = &result {
+            self.rejected(ReplayCommand::EnterZone(entry), error);
+        }
+        self.next_command += 1;
+        result
     }
 
     /// Plays every tick left.
@@ -381,6 +478,10 @@ pub struct Recording {
     filled_at: Option<u32>,
     /// Whether the run goes on past that limit, rather than refusing a step there.
     past_limit: bool,
+    /// Commands already consumed at this exact boundary, including successful ones
+    /// before a refusal. The next scripted call resumes here.
+    script_boundary: usize,
+    script_neutral: u32,
 }
 
 impl Recording {
@@ -423,10 +524,16 @@ impl Recording {
         let (mut sim, cast) = live
             .start_from(scenario, config, start)
             .map_err(|source| PlayError::Setup { name: scenario.name.to_owned(), source })?;
+        // Both setup callbacks observe the same starting flags. A callback configures
+        // tables only, so restore the saved flags before the first checksum on either path.
+        sim.start_with_flags(&start.flags)?;
+        let plain = sim.tables_hash();
         setup(scenario, &mut sim, &cast)
             .map_err(|reason| PlayError::Configure { name: scenario.name.to_owned(), reason })?;
         sim.start_with_flags(&start.flags)?;
-        recorder.set_tables_hash(sim.tables_hash());
+        let tables = sim.tables_hash();
+        recorder.set_identity(tables, cast_digest(scenario, &cast), plain != tables);
+        recorder.record_exact_timing();
         recorder.start_with_flags(sim.flags());
         Ok(Self {
             tracked: Tracked::new(sim, MAX_TICKS),
@@ -435,7 +542,17 @@ impl Recording {
             edited_at: None,
             filled_at: None,
             past_limit: false,
+            script_boundary: 0,
+            script_neutral: 0,
         })
+    }
+
+    /// Live bindings have already resolved the player's Hold or Toggle preference.
+    /// Preserve that interpretation for the replay camera. Authored scripts retain pulses.
+    #[must_use]
+    pub fn with_live_bindings(mut self) -> Self {
+        self.recorder.record_lock_on_level();
+        self
     }
 
     /// The same recording, going on past the limit on a run's length: see the [type's docs](Self).
@@ -510,21 +627,24 @@ impl Recording {
         &self.cast
     }
 
+    fn keep_command(&mut self, command: ReplayCommand) {
+        if self.keeps() {
+            self.recorder.command_from(command, Some(&self.tracked.sim));
+            self.tracked.trail.after_commands(self.tracked.sim.checksum());
+        }
+    }
+
     /// Starts a timeline before the next step, and records that.
     pub fn play_timeline(&mut self, id: TimelineId) -> Result<(), TimelinePlayError> {
         self.tracked.sim.play_timeline(id)?;
-        if self.keeps() {
-            self.recorder.command(ReplayCommand::PlayTimeline(id));
-        }
+        self.keep_command(ReplayCommand::PlayTimeline(id));
         Ok(())
     }
 
     /// Applies a dialogue's effect before the next step, and records that.
     pub fn apply_dialogue_effect(&mut self, effect: DialogueEffect) -> Result<(), DialogueEffectError> {
         self.tracked.sim.apply_dialogue_effect(effect)?;
-        if self.keeps() {
-            self.recorder.command(ReplayCommand::Dialogue(effect));
-        }
+        self.keep_command(ReplayCommand::Dialogue(effect));
         Ok(())
     }
 
@@ -534,8 +654,8 @@ impl Recording {
     /// ended, so it only changes the run. Says whether it changed anything.
     pub fn set_auto_target(&mut self, strength: AutoTarget) -> bool {
         let changed = self.tracked.sim.set_auto_target(strength);
-        if changed && self.keeps() {
-            self.recorder.command(ReplayCommand::AutoTarget(strength));
+        if changed {
+            self.keep_command(ReplayCommand::AutoTarget(strength));
         }
         changed
     }
@@ -546,8 +666,8 @@ impl Recording {
     /// only changes the run. Says whether it changed anything.
     pub fn set_timing_assist(&mut self, step: TimingAssist) -> bool {
         let changed = self.tracked.sim.set_timing_assist(step);
-        if changed && self.keeps() {
-            self.recorder.command(ReplayCommand::TimingAssist(step));
+        if changed {
+            self.keep_command(ReplayCommand::TimingAssist(step));
         }
         changed
     }
@@ -556,26 +676,33 @@ impl Recording {
     /// input for, on neutral input: exactly the steps watching it would have run. See the `timeline`
     /// module, which is why this is all a skip is. A move's cinematic is refused, recording nothing.
     pub fn skip_timeline(&mut self, at_ms: u32) -> Result<(), PlayError> {
-        if self.tracked.sim.timeline().is_some_and(|run| run.owner.is_some()) {
-            return Err(PlayError::Unskippable { tick: self.recorded_ticks() });
-        }
-        if self.keeps() {
-            self.recorder.command(ReplayCommand::SkipTimeline { at_ms });
-        }
         let mut neutral = |_: u64, _: &[ActorId]| TickActions::NEUTRAL;
-        for _ in 0..self.tracked.sim.timeline_steps_held() {
+        for _ in 0..self.begin_skip(at_ms)? {
             self.step(&mut neutral)?;
         }
         Ok(())
+    }
+
+    fn begin_skip(&mut self, at_ms: u32) -> Result<u32, PlayError> {
+        if self.tracked.sim.timeline().is_some_and(|run| run.owner.is_some()) {
+            return Err(PlayError::Unskippable { tick: self.recorded_ticks() });
+        }
+        let held = self.tracked.sim.timeline_steps_held();
+        if self.keeps() && !self.past_limit && held > MAX_TICKS - self.recorded_ticks() {
+            return Err(ReplayError::TooManyTicks {
+                count: u64::from(self.recorded_ticks()) + u64::from(held),
+            }
+            .into());
+        }
+        self.keep_command(ReplayCommand::SkipTimeline { at_ms });
+        Ok(held)
     }
 
     /// Enters a zone on the shelf before the next step, with the cast's first travelling, and records that.
     pub fn enter_zone(&mut self, entry: ZoneEntry) -> Result<(), ZoneEntryError> {
         let traveller = *self.cast.first().expect("a scenario's cast names the player first");
         self.tracked.sim.enter_zone(entry, traveller)?;
-        if self.keeps() {
-            self.recorder.command(ReplayCommand::EnterZone(entry));
-        }
+        self.keep_command(ReplayCommand::EnterZone(entry));
         Ok(())
     }
 
@@ -583,30 +710,42 @@ impl Recording {
     /// [`crate::Simulation::return_to_checkpoint`].
     pub fn return_to_checkpoint(&mut self, checkpoint: CheckpointId) -> Result<ActorId, TeleportError> {
         let player = self.tracked.sim.return_to_checkpoint(checkpoint)?;
-        if self.keeps() {
-            self.recorder.command(ReplayCommand::ReturnTo(checkpoint));
-        }
+        self.keep_command(ReplayCommand::ReturnTo(checkpoint));
         Ok(player)
     }
 
-    /// Runs `script`, its commands included, until the file holds at least `ticks` ticks.
+    /// Checks the resolved driven cast before taking any scripted steps or commands.
+    pub fn check_script(&self, script: &Script) -> Result<(), PlayError> {
+        let members = self.cast.len();
+        if !script.fits(members) {
+            return Err(PlayError::ScriptCapacity { name: script.name.clone(), members });
+        }
+        Ok(())
+    }
+
+    /// Runs `script` through the commands at `ticks`, in order. A subsequent call
+    /// with that script resumes at the first command not yet applied.
     /// Refuses to extend a file ended by a live edit, without consuming any actions or commands.
     pub fn run_script(&mut self, script: &Script, ticks: u32) -> Result<(), PlayError> {
-        if self.recorded_ticks() < ticks
-            && let Some(tick) = self.edited_at.or(self.filled_at)
-        {
-            return Err(PlayError::RecordingEnded { tick });
+        if ticks < self.recorded_ticks() {
+            return Ok(());
         }
+        if let Some(tick) = self.edited_at.or(self.filled_at) {
+            return if ticks == tick { Ok(()) } else { Err(PlayError::RecordingEnded { tick }) };
+        }
+        self.check_script(script)?;
         let mut source = script;
-        let mut commands = script.commands.iter().peekable();
-        while self.recorded_ticks() < ticks {
+        let start = script.commands.partition_point(|&(at, _)| at < self.recorded_ticks());
+        let mut commands = script.commands[start..].iter().skip(self.script_boundary).peekable();
+        let mut neutral = |_: u64, _: &[ActorId]| TickActions::NEUTRAL;
+        loop {
             if let Some(tick) = self.filled_at {
                 return Err(PlayError::RecordingEnded { tick });
             }
-            while let Some(&(_, command)) = commands.next_if(|&&(at, _)| at <= self.recorded_ticks()) {
+            while let Some(&(_, command)) = commands.next_if(|&&(at, _)| at == self.recorded_ticks()) {
                 match command {
                     ReplayCommand::PlayTimeline(id) => self.play_timeline(id)?,
-                    ReplayCommand::SkipTimeline { at_ms } => self.skip_timeline(at_ms)?,
+                    ReplayCommand::SkipTimeline { at_ms } => self.script_neutral = self.begin_skip(at_ms)?,
                     ReplayCommand::EnterZone(entry) => self.enter_zone(entry)?,
                     ReplayCommand::ReturnTo(checkpoint) => {
                         self.return_to_checkpoint(checkpoint)?;
@@ -619,10 +758,19 @@ impl Recording {
                         self.set_timing_assist(step);
                     }
                 }
+                self.script_boundary += 1;
             }
-            self.step(&mut source)?;
+            if self.recorded_ticks() == ticks {
+                return Ok(());
+            }
+            // A skip neutralizes just the steps the timeline holds. Commands still
+            // run in document order before their specified step, including during a skip.
+            if self.script_neutral > 0 {
+                self.step(&mut neutral)?;
+            } else {
+                self.step(&mut source)?;
+            }
         }
-        Ok(())
     }
 
     /// Asks `source` for the next tick's actions, records them and steps. Refuses at the file's limit
@@ -636,7 +784,11 @@ impl Recording {
             return Ok(());
         }
         match self.recorder.push(&actions) {
-            Ok(()) => self.tracked.step(&actions),
+            Ok(()) => {
+                self.script_boundary = 0;
+                self.script_neutral = self.script_neutral.saturating_sub(1);
+                self.tracked.step(&actions);
+            }
             Err(ReplayError::TooManyTicks { .. }) if self.past_limit => {
                 self.filled_at = Some(self.recorder.ticks());
                 self.tracked.step_unkept(&actions);
@@ -904,6 +1056,8 @@ mod tests {
             recording.step(&mut sweep()).unwrap();
         }
         let (replay, recorded) = recording.finish();
+        let replay = Replay::decode(&replay.encode()).unwrap();
+        assert!(!replay.recorded_plain());
         assert!(matches!(Player::new(replay.clone(), &SCENARIOS), Err(PlayError::MovesChanged { .. })));
         let unavailable = Player::new_with_setup(replay.clone(), &SCENARIOS, |_, _, _| {
             Err("the required mesh is missing".to_owned())
@@ -918,6 +1072,81 @@ mod tests {
         let mut player = Player::new_with_setup(replay, &SCENARIOS, configure_tables).unwrap();
         player.run_to_end();
         assert_eq!(player.finish().trail, recorded.trail);
+    }
+
+    #[test]
+    fn selected_tuning_is_checked_before_any_command_even_after_switching_back() {
+        use crate::assist::TimingAssistTuning;
+        let mut other = TimingAssistTuning::shipped();
+        other.wide.counter = 1;
+        let setup = |_: &Scenario, sim: &mut Simulation, _: &[ActorId]| {
+            sim.insert_resource(other);
+            Ok(())
+        };
+        let mut recording =
+            Recording::tuned_with_setup(melee(), melee().config, &LiveMoves::default(), setup).unwrap();
+        recording.step(&mut idle()).unwrap();
+        let plain = recording.so_far();
+        assert!(Player::new(plain.clone(), &SCENARIOS).is_ok(), "unused row");
+        recording.set_timing_assist(TimingAssist::Wide);
+        recording.step(&mut idle()).unwrap();
+        recording.set_timing_assist(TimingAssist::Off);
+        recording.step(&mut idle()).unwrap();
+        let (replay, played) = recording.finish();
+        let part = replay.encode_since(plain.reached()).unwrap();
+        let mut resumed = Recorder::resume(plain.clone());
+        assert!(resumed.extend(&part[..part.len() - 1]).is_err());
+        assert_eq!(resumed.clone().finish(), plain);
+        resumed.extend(&part).unwrap();
+        assert_eq!(resumed.finish().encode(), replay.encode());
+        let replay = Replay::decode(&replay.encode()).unwrap();
+        assert!(matches!(
+            Player::new(replay.clone(), &SCENARIOS),
+            Err(PlayError::TuningChanged { tick: 1, .. })
+        ));
+        let mut player = Player::new_with_setup(replay, &SCENARIOS, setup).unwrap();
+        player.run_to_end();
+        assert_eq!(player.finish().trail, played.trail);
+    }
+
+    #[test]
+    fn a_tick_zero_strength_binds_its_touch_row() {
+        let mut live = LiveMoves::default();
+        let mut other = TargetingTuning::shipped();
+        other.touch_strong.range = 1.0;
+        live.set_targeting(other);
+        let mut recording = Recording::tuned(melee(), melee().config, &live).unwrap();
+        recording.set_auto_target(AutoTarget::Strong);
+        recording
+            .step(&mut |_: u64, cast: &[ActorId]| {
+                let mut actions = TickActions::NEUTRAL;
+                actions.set(cast[0], ActorActions { buttons: Buttons::TOUCH, ..Default::default() }).unwrap();
+                actions
+            })
+            .unwrap();
+        let (replay, played) = recording.finish();
+        let replay = Replay::decode(&replay.encode()).unwrap();
+        assert!(matches!(
+            Player::new(replay.clone(), &SCENARIOS),
+            Err(PlayError::TuningChanged { tick: 0, .. })
+        ));
+        let mut player = Player::tuned(replay, &SCENARIOS, &live).unwrap();
+        player.run_to_end();
+        assert_eq!(player.finish().trail, played.trail);
+    }
+
+    #[test]
+    fn the_document_cast_binds_brains_but_ignores_descriptions() {
+        let scenario = find_scenario(&SCENARIOS, "arena-fight").unwrap();
+        let replay = Recording::new(scenario, scenario.config).unwrap().so_far();
+        let mut doc = scenario.document().unwrap().clone();
+        doc.about.push_str(" revised");
+        let revised =
+            Scenario { setup: ScenarioSetup::Document(Box::leak(Box::new(doc.clone()))), ..*scenario };
+        assert!(Player::new(replay.clone(), &[revised]).is_ok());
+        doc.cast[1].brain = false;
+        let changed = Scenario { setup: ScenarioSetup::Document(Box::leak(Box::new(doc))), ..*scenario };
+        assert!(matches!(Player::new(replay, &[changed]), Err(PlayError::CastChanged)));
     }
 
     #[test]
@@ -1016,12 +1245,71 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_command_runs_once_and_a_skip_refuses_before_the_first_overflowing_step() {
+        let scenario = find_scenario(&SCENARIOS, "timelines").unwrap();
+        let mut script = idle().clone();
+        script.commands.push((10, ReplayCommand::PlayTimeline(super::super::CINEMATIC)));
+        let mut recording = Recording::new(scenario, scenario.config).unwrap();
+        recording.run_script(&script, 10).unwrap();
+        assert_eq!(recording.so_far().commands(), script.commands);
+        recording.run_script(&script, 11).unwrap();
+        assert_eq!(recording.so_far().commands(), script.commands);
+        recording.recorder.fill();
+        let before = recording.simulation().tick();
+        assert!(matches!(recording.skip_timeline(0), Err(PlayError::File(ReplayError::TooManyTicks { .. }))));
+        assert_eq!(recording.simulation().tick(), before);
+        assert_eq!(recording.so_far().commands(), script.commands);
+    }
+
+    #[test]
+    fn both_setup_callbacks_see_the_same_saved_flags() {
+        let flag = Name::new("saved");
+        let start = RunStart { flags: vec![(flag, 7)], ..Default::default() };
+        let setup = |scenario: &Scenario, sim: &mut Simulation, cast: &[ActorId]| {
+            assert_eq!(sim.flags().get(flag), 7);
+            sim.start_with_flags(&[]).unwrap();
+            configure_tables(scenario, sim, cast)
+        };
+        let recording =
+            Recording::starting_from(melee(), melee().config, &LiveMoves::default(), &start, setup).unwrap();
+        let (replay, played) = recording.finish();
+        assert_eq!(replay.starting_flags(), start.flags);
+        let player = Player::new_with_setup(replay, &SCENARIOS, setup).unwrap();
+        assert_eq!(player.finish().trail, played.trail);
+    }
+
+    #[test]
+    fn a_split_script_never_repeats_a_command_or_delays_it_during_a_skip() {
+        let scenario = find_scenario(&SCENARIOS, "timelines").unwrap();
+        let mut script = find_script("cinematic-skipped").unwrap().clone();
+        for (tick, step) in [(170, TimingAssist::Wide), (190, TimingAssist::Off), (270, TimingAssist::Wider)]
+        {
+            script.commands.push((tick, ReplayCommand::TimingAssist(step)));
+        }
+        let run = |split| {
+            let mut recording = Recording::new(scenario, scenario.config).unwrap();
+            recording.run_script(&script, split).unwrap();
+            recording.run_script(&script, 300).unwrap();
+            let (replay, played) = recording.finish();
+            assert_eq!(replay.commands(), script.commands);
+            (replay.encode(), played.trail)
+        };
+        let once = run(0);
+        for split in [119, 120, 130, 170, 190, 270] {
+            assert_eq!(once, run(split));
+        }
+    }
+
+    #[test]
     fn every_script_records_and_plays_back_on_every_scenario() {
         for scenario in crate::replay::scenario::WITH_ZONES.iter() {
             for script in SCRIPTS.iter() {
                 let mut recording = Recording::new(scenario, scenario.config).unwrap();
                 // A script for everyone on a party's fight against twelve would press for more than a tick holds.
                 if !script.fits(recording.cast().len()) {
+                    assert!(matches!(recording.run_script(script, 2), Err(PlayError::ScriptCapacity { .. })));
+                    assert_eq!(recording.recorded_ticks(), 0);
+                    assert!(recording.so_far().commands().is_empty());
                     continue;
                 }
                 let mut source = script;

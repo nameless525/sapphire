@@ -47,6 +47,7 @@
 
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
+use sapphire_serialize::AssetId;
 use sapphire_time::ScaleSource;
 use sapphire_timeline::{Beat, BeatKind, TimelineError, TimelineSimulation};
 use xxhash_rust::xxh3::xxh3_64_with_seed;
@@ -94,6 +95,8 @@ pub enum CinematicError {
          `Steps` clock"
     )]
     Held(String),
+    #[error("move cinematic `{name}` freezes its owner at tick {tick}, speeds must be positive")]
+    Frozen { name: String, tick: u32 },
     #[error(
         "move `{mv}` of move set {set} plays the cinematic {name}, which this fight hasn't loaded: load it \
          with `add_cinematic` before the set"
@@ -126,6 +129,7 @@ pub struct TimelineProgress {
 struct Loaded {
     timeline: TimelineSimulation,
     digest: u64,
+    asset: Option<AssetId>,
     name: Option<Name>,
 }
 
@@ -140,11 +144,12 @@ impl TimelineLibrary {
         &mut self,
         timeline: TimelineSimulation,
         name: Option<Name>,
+        asset: Option<AssetId>,
     ) -> Result<TimelineId, TimelineError> {
         timeline.validate()?;
         let id = TimelineId(self.timelines.len() as u32);
         let digest = timeline.digest();
-        self.timelines.push(Loaded { timeline, digest, name });
+        self.timelines.push(Loaded { timeline, digest, name, asset });
         Ok(id)
     }
 
@@ -163,6 +168,10 @@ impl TimelineLibrary {
     #[must_use]
     pub fn digest(&self, id: TimelineId) -> Option<u64> {
         self.timelines.get(id.0 as usize).map(|loaded| loaded.digest)
+    }
+
+    pub(crate) fn presentations(&self) -> impl Iterator<Item = (Option<AssetId>, u64)> + '_ {
+        self.timelines.iter().map(|loaded| (loaded.asset, loaded.digest))
     }
 
     fn beats(&self, id: TimelineId) -> &[Beat] {
@@ -473,6 +482,12 @@ mod tests {
     #[test]
     fn a_scale_of_nothing_cant_stall_a_timeline() {
         let mut sim = Simulation::new(SimConfig::default());
+        for tick in [0, 4] {
+            assert!(matches!(
+                sim.add_cinematic("move", timeline(5, vec![scale(tick, 0)])),
+                Err(CinematicError::Frozen { tick: at, .. }) if at == tick
+            ));
+        }
         let id = sim.add_timeline(timeline(5, vec![scale(0, 0)])).unwrap();
         sim.play_timeline(id).unwrap();
         for _ in 0..5 {

@@ -1874,7 +1874,7 @@ fn cook_held(
     let localization = check_localization(&assets)?;
     let rivers = river_lines(&plan, &zones, &assets)?;
     check_dialogues(&assets)?;
-    check_timelines(&assets)?;
+    check_timelines(source_root, &assets, &screens)?;
     // Standalone unlocked previews may have their own manifests. A game loads just one.
     let game_fonts = options.locked || assets.iter().any(|asset| asset.id == UI_FONT_CHAINS);
     check_screens(&screens, &assets, game_fonts.then_some(UI_FONT_CHAINS))?;
@@ -2088,7 +2088,7 @@ fn check_dialogues(assets: &[CookedAsset]) -> Result<(), CookError> {
 
 /// Checks every key the tree's timelines' subtitles show against every locale's table (M6 T16a), from the files as
 /// they now are, as [`check_dialogues`] does.
-fn check_timelines(assets: &[CookedAsset]) -> Result<(), CookError> {
+fn check_timelines(source_root: &Path, assets: &[CookedAsset], screens: &Screens) -> Result<(), CookError> {
     let of = |extension: &'static str| {
         assets.iter().filter(move |asset| asset.output.extension().is_some_and(|e| e == extension))
     };
@@ -2107,19 +2107,13 @@ fn check_timelines(assets: &[CookedAsset]) -> Result<(), CookError> {
     if timelines.is_empty() {
         return Ok(());
     }
-    let mut tables = Vec::new();
-    for asset in of(STRINGS_EXTENSION) {
-        let bytes = fs::read(&asset.output)
-            .map_err(|source| CookError::Read { path: asset.output.clone(), source })?;
-        tables.push(StringTable::read(&bytes).map_err(|error| {
-            CookError::Localization(Box::new(LocCheckError::Read {
-                path: asset.output.clone(),
-                source: Box::new(error),
-            }))
-        })?);
+    timeline::check_keys(&timelines, screens.tables())
+        .map_err(|(path, missing)| CookError::TimelineKey { path, source: Box::new(missing) })?;
+    if let Some(id) = ui::game_hud(source_root)? {
+        let screen = assets.iter().find(|asset| asset.id == id).map(|asset| asset.source.as_path());
+        screens.check_subtitles(screen, &timelines)?;
     }
-    timeline::check_keys(&timelines, &tables)
-        .map_err(|(path, missing)| CookError::TimelineKey { path, source: Box::new(missing) })
+    Ok(())
 }
 
 /// The tree's screens and tables, from the files as they now are.

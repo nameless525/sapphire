@@ -6,7 +6,7 @@
 //! it rests on ([`BODY`]). Her playable kind's document (`heroine.playable.ron`) draws her, and a patch may
 //! change it, so it supplies none of them: a stand only checks that the kind it draws the player as names these
 //! assets, so what's drawn is the body the simulation solved. The assets' own bytes still come from the packs
-//! (M4's binding, which the release tool counts as presentation).
+//! (protected by the release tool's fixed-body record).
 
 use std::time::Duration;
 

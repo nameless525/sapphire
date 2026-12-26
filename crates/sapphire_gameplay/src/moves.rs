@@ -229,8 +229,7 @@ impl MoveLibrary {
 
     pub(crate) fn add(&mut self, set: MoveSet) -> MoveSetId {
         let id = MoveSetId(u32::try_from(self.sets.len()).expect("fewer than 2³² sets"));
-        let stand_in = self.stand_ins.iter().position(|(stands_for, _)| *stands_for == id);
-        let set = stand_in.map_or(set, |index| self.stand_ins.swap_remove(index).1);
+        let set = self.take_stand_in(id).unwrap_or(set);
         self.sets.push(vec![revision(0, set)]);
         self.minds.push(None);
         id
@@ -278,6 +277,12 @@ impl MoveLibrary {
             Some(mind) => PhaseThresholds::Enemy(mind),
             None => PhaseThresholds::Quarters,
         }
+    }
+
+    /// A document consumes this before registration so its edited set drives cinematic discovery.
+    pub(crate) fn take_stand_in(&mut self, id: MoveSetId) -> Option<MoveSet> {
+        let index = self.stand_ins.iter().position(|(stands_for, _)| *stands_for == id)?;
+        Some(self.stand_ins.swap_remove(index).1)
     }
 
     /// Has the set that will be added as `id` be `set`, whatever it's added with.

@@ -803,7 +803,7 @@ impl LiveTuning {
         });
     }
 
-    /// Takes a script's new source, by its file name, for the fight running it: what it did, or why the
+    /// Takes a script's new source, by its path or unique file name, for the fight running it: what it did, or why the
     /// fight keeps what it runs. Every fight after this one starts from it.
     pub fn script(
         &mut self,
@@ -811,15 +811,25 @@ impl LiveTuning {
         source: &str,
         combat: Option<&mut Combat>,
     ) -> Result<Reloaded, String> {
-        let script = document_file_name(origin);
-        if !self.documents_of(Document::Script).any(|known| known == script) {
-            return Err(format!("{script} isn't a script any fight here runs"));
-        }
+        let paths = || {
+            self.sources
+                .iter()
+                .filter(|source| source.document == Document::Script)
+                .map(|source| source.path.as_str())
+        };
+        let origin = origin.replace('\\', "/");
+        let canonical = paths()
+            .find(|path| Path::new(&origin).ends_with(path))
+            .unwrap_or_else(|| document_file_name(&origin));
+        let script = sapphire_script::host::source_path(canonical, paths())
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("{origin} isn't a script any fight here runs"))?
+            .to_owned();
         let Some(combat) = combat else { return Err(format!("{script}: no fight is running")) };
-        let reloaded = combat.reload_script(script, source)?;
+        let reloaded = combat.reload_script(&script, source)?;
         if reloaded == Reloaded::Replaced {
-            self.moves.remember_script(script, source);
-            self.count_edit(script);
+            self.moves.remember_script(&script, source);
+            self.count_edit(&script);
             tracing::info!(
                 target: LOG_TARGET,
                 script,
@@ -861,8 +871,10 @@ impl LiveTuning {
     }
 
     fn count_edit(&mut self, document: &str) {
-        if let Some(source) =
-            self.sources.iter_mut().find(|source| document_file_name(&source.path) == document)
+        if let Some(source) = self
+            .sources
+            .iter_mut()
+            .find(|source| source.path == document || document_file_name(&source.path) == document)
         {
             source.edits += 1;
         }

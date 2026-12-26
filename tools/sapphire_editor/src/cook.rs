@@ -28,6 +28,10 @@ use crate::cooked::{self, PackStamp};
 /// How long a request waits for no newer one before its cook starts.
 pub const DEBOUNCE_SECONDS: f64 = 0.3;
 
+/// The size an editor's first cook prunes the cache to, as the pipeline's `--cache-max` reads it: every save adds
+/// entries, and no cook takes old ones away unasked. Another cook under way at most cooks again what it lost.
+const CACHE_MAX: &str = "10G";
+
 /// The name of the counter of the last cook's time, in milliseconds (R9).
 pub const COOK_MS: &str = "editor.cook_ms";
 /// The name of the counter of cooks that failed (R9).
@@ -458,12 +462,15 @@ pub const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 #[derive(Debug)]
 pub struct Pipeline {
     plan: CookPlan,
+    /// Whether one of its cooks was asked to prune the cache to [`CACHE_MAX`]. Only the first is: looking through a
+    /// cache that size takes about half a second, as long as the cook of many a save.
+    pruned: bool,
 }
 
 impl Pipeline {
     #[must_use]
     pub const fn new(plan: CookPlan) -> Self {
-        Self { plan }
+        Self { plan, pruned: false }
     }
 
     #[must_use]
@@ -529,10 +536,14 @@ impl Runner for Pipeline {
         let log = File::create(plan.log())
             .map_err(|error| CookRefusal::general(format!("{}: {error}", plan.log().display())))?;
         let output = log.try_clone().map_err(|error| CookRefusal::general(error.to_string()))?;
-        let child =
-            plan.command().stdin(Stdio::null()).stdout(output).stderr(log).spawn().map_err(|error| {
-                CookRefusal::general(format!("the cooker {} didn't start: {error}", plan.pipeline.display()))
-            })?;
+        let mut command = plan.command();
+        if !self.pruned {
+            command.args(["--cache-max", CACHE_MAX]);
+        }
+        let child = command.stdin(Stdio::null()).stdout(output).stderr(log).spawn().map_err(|error| {
+            CookRefusal::general(format!("the cooker {} didn't start: {error}", plan.pipeline.display()))
+        })?;
+        self.pruned = true;
         Ok(Some(Box::new(PipelineCook { child, _lock: lock, plan: plan.clone(), before })))
     }
 }
@@ -925,6 +936,28 @@ mod tests {
         assert!(message.contains("999") && message.contains("last log line"), "{message}");
         fs::write(plan.refusal(), record).unwrap();
         assert_eq!(read_refusal(&plan, "failed"), stale);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The first cook prunes the cache every cook shares; the ones after it don't spend a save's time on that.
+    #[cfg(unix)]
+    #[test]
+    fn an_editors_first_cook_prunes_the_cache() {
+        let dir = std::env::temp_dir().join(format!("sapphire_editor_prune_{}", std::process::id()));
+        let packs = dir.join("target/content/editor");
+        fs::create_dir_all(&packs).unwrap();
+        fs::create_dir_all(dir.join("content")).unwrap();
+        // A cooker that says what it was asked for, which goes to the cook's log: `echo`.
+        let plan = CookPlan::for_cook(&packs, Some(Path::new("/bin/echo"))).expect("a plan");
+        let mut cooker = Cooker::new(Box::new(Pipeline::new(plan.clone())));
+        for first in [true, false, false] {
+            cooker.ask(0.0);
+            assert_eq!(cooker.settle(), Some(Ok(Cooked::default())));
+            let asked = fs::read_to_string(plan.log()).unwrap();
+            let cache = format!("--cache {}", plan.cache.display());
+            assert!(asked.starts_with("cook ") && asked.contains(&cache), "{asked}");
+            assert_eq!(asked.contains("--cache-max 10G"), first, "{asked}");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

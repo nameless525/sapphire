@@ -72,8 +72,11 @@ pub(crate) struct ZoneField {
     /// its tail, under the level the desktop cook splits off (M6 W16b). One that isn't in any pack is left out,
     /// warned of once.
     atlases: Vec<Handle<TextureAsset>>,
-    /// The atlases are asked for (or the coming look asked), so they're never asked for, or warned of, again.
+    /// The atlases are asked for (or the coming look asked), so they're not asked for, or warned of, again until a
+    /// pack changes ([`Self::atlas_mended`]).
     atlases_asked: bool,
+    /// [`AssetServer::pack_changes`] as the kinds were set, or their missing atlases were last asked for again.
+    atlases_tried: u64,
     /// The tier's top of the atlases (M6 W16b, [`atlas_top`]).
     top: AtlasTop,
     /// The atlases this holds whole in the stage's texture levels ([`Self::hold_atlases`]).
@@ -443,6 +446,7 @@ impl ZoneField {
         renderer.declare_cover(self.covers);
         self.ask_atlas_levels(server);
         self.hold_atlases(levels, &texture);
+        self.kinds_wanted |= self.atlas_mended(server, &texture);
         if self.kinds_wanted {
             // A foliage still loading waits, and so do its kinds' meshes until each is on the renderer; none, or
             // one that won't read or whose meshes won't load, clears the field.
@@ -527,6 +531,7 @@ impl ZoneField {
                 tracing::warn!(target: LOG_TARGET, "a zone's foliage meshes didn't load: it draws no plants");
             }
             self.meshes_failed = failed;
+            self.atlases_tried = packs;
             self.cells.set_kinds(read.filter(|_| set));
             self.leaving = None;
             self.kinds_wanted = false;
@@ -556,6 +561,32 @@ impl ZoneField {
                 renderer.remove_field_cell(coord);
             }
         });
+    }
+
+    /// Whether an impostor atlas one of its set kinds went without is on the renderer now, so the kinds are to be set
+    /// again with it: a later pack mended one that failed, or holds one that no pack did, which is asked for again as a
+    /// pack changes. Not while another is on its way, which would take the plants out until it's in.
+    fn atlas_mended<'t>(
+        &mut self,
+        server: &mut AssetServer,
+        texture: &impl Fn(AssetId) -> Option<&'t GpuTexture>,
+    ) -> bool {
+        let mut kinds = self.kind_atlases.iter().zip(&self.field_atlases);
+        if !self.kinds_set || !kinds.any(|(maps, given)| maps.is_some() && given.is_none()) {
+            return false;
+        }
+        let packs = server.pack_changes();
+        if std::mem::replace(&mut self.atlases_tried, packs) != packs {
+            (self.atlases_asked, self.atlas_levels_asked) = (false, false);
+            self.ask_atlases(server, LoadPriority::High);
+        }
+        let loading = |atlas: &Handle<TextureAsset>| {
+            !matches!(server.state(atlas), LoadState::Failed(_)) && texture(atlas.id()).is_none()
+        };
+        let came = |(maps, given): (&Option<(AssetId, AssetId)>, &Option<FieldImpostor>)| {
+            given.is_none() && maps.is_some_and(|maps| field_atlas(maps, texture).is_some())
+        };
+        self.kind_atlases.iter().zip(&self.field_atlases).any(came) && !self.atlases.iter().any(loading)
     }
 
     /// Asks for the levels above its atlases' tails where the tier takes the atlases whole, once the atlases are

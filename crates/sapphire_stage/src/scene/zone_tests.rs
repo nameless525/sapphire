@@ -609,6 +609,8 @@ struct RoomLook {
     foliage: bool,
     /// Its tree's impostor atlas is in no pack.
     lost_atlas: bool,
+    /// Its tree's impostor atlas doesn't read.
+    bad_atlas: bool,
     /// Its foliage has its tree alone, the grass kind left out: the same sets, cooked with another foliage.
     tree_alone: bool,
     /// Its grass kind's mesh doesn't read.
@@ -886,6 +888,11 @@ impl RoomLook {
             let atlas = sapphire_zone::foliage::ImpostorAtlas::of(atlas, "tree").albedo;
             if self.lost_atlas {
                 plants.retain(|asset| asset.id != atlas);
+            }
+            if self.bad_atlas {
+                *plants.iter_mut().find(|asset| asset.id == atlas).expect("the room's atlas") =
+                    PackAsset::encode(atlas, AssetKind::Texture, Codec::None, &[0; 64], Vec::new(), 0)
+                        .unwrap();
             }
             assets.extend(plants);
             // Its plants' meshes' key, listed as a cook lists every mesh's in its pack.
@@ -3818,6 +3825,33 @@ fn a_wipe_lifts_on_a_zone_whose_recooked_plants_failed() {
     }
     assert_eq!(walk.renderer.stats().foliage_field.kinds, 0, "its grass didn't load");
     assert!(walk.scene.zone_arrived(&walk.content), "nothing more is coming");
+}
+
+/// A tree whose impostor atlas is in no pack, or doesn't read, stands without it, and draws with it once a later pack
+/// holds it whole, its plants standing meanwhile.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_impostor_atlas_in_no_pack_or_broken_comes_with_a_later_one() {
+    for lost_atlas in [true, false] {
+        let look = RoomLook { foliage: true, lost_atlas, bad_atlas: !lost_atlas, ..RoomLook::default() };
+        let source = Arc::new(MemoryPackSource::new());
+        let mut walk =
+            Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&look), no_limits());
+        walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+        walk.trip(0, small_settings());
+        walk.settle();
+        walk.frame();
+        let without = walk.renderer.stats().foliage_field;
+        assert!(without.kinds == 2 && without.plants > 0 && without.atlas_bytes == 0, "{without:?}");
+        let whole = RoomLook { lost_atlas: false, bad_atlas: false, ..look };
+        let stood = std::cell::Cell::new(true);
+        recook(&mut walk, &source, &whole, |walk| {
+            let field = walk.renderer.stats().foliage_field;
+            stood.set(stood.get() && field.plants == without.plants);
+            field.atlas_bytes > 0
+        });
+        assert!(stood.get(), "its plants never left");
+    }
 }
 
 /// A plant's mesh in no pack is warned of once a pack change, however many frames its trees' atlases take to come.

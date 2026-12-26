@@ -14,8 +14,8 @@ use sapphire_assets::material::{AnimeCharacterMaterial, Material};
 use sapphire_assets::pack::{Codec, PackAsset, PackHeader, write_pack};
 use sapphire_assets::texture::{Swizzle, Texture, TextureDesc, TextureFormat};
 use sapphire_assets::{
-    AssetBudgets, AssetId, AssetKind, AssetServer, AssetSlot, Handle, LoadPriority, MemoryPackSource,
-    PackFile, PackSource, ReadDone,
+    AssetBudgets, AssetChange, AssetId, AssetKind, AssetServer, AssetSlot, Handle, LoadError, LoadPriority,
+    MemoryPackSource, PackFile, PackSource, ReadDone,
 };
 use sapphire_core::cvar::{AnyCvar, Cvar, CvarRegistry};
 use sapphire_livelink::protocol::{
@@ -360,6 +360,37 @@ fn a_pushed_material_change_reloads_behind_the_same_handle() {
         app.serve(on_client(app.address(), move |client| client.push_pack("shared", &again).unwrap()));
     assert_eq!((outcome.changed, outcome.reloading, outcome.received), (0, 0, 0));
     assert_eq!(app.server.generation(&handle), 1);
+}
+
+/// A push waits for everything still loading, so an asset it broke may be mended by the next push before it's answered:
+/// the answer is what the asset came to, not that it kept its version.
+#[test]
+fn an_asset_mended_while_its_push_waits_is_not_listed_as_failed() {
+    let base = MemoryPackSource::new();
+    base.insert("shared", shared([1.0, 0.5, 0.5, 1.0]));
+    let mut app = App::new(base);
+    let handle = app.load(MATERIAL);
+    let edited = shared([0.2, 0.4, 1.0, 1.0]);
+    let client = on_client(app.address(), move |client| client.push_pack("shared", &edited).unwrap());
+    let timer = Stopwatch::start();
+    let (reply, outcome) = loop {
+        match app.link.poll() {
+            Some(Push::Pack { pack, reply }) => {
+                break (reply, pack.apply(&app.packs, &mut app.server).unwrap());
+            }
+            Some(_) => panic!("only a pack was pushed"),
+            None => std::thread::sleep(Duration::from_millis(1)),
+        }
+        assert!(timer.elapsed() < Duration::from_secs(20), "the pack never came");
+    };
+    app.tracker.track(reply, outcome);
+    // The version before this one failed while the push waited, and this one is still to swap in.
+    let error = LoadError::Stalled { id: MATERIAL };
+    app.tracker.record(&[AssetChange::ReloadFailed { id: MATERIAL, kind: AssetKind::Material, error }]);
+    let outcome = app.serve(client);
+    assert_eq!(app.server.generation(&handle), 1);
+    assert_eq!(outcome.reloaded.len(), 1, "{outcome:?}");
+    assert!(outcome.failed.is_empty(), "{outcome:?}");
 }
 
 #[test]

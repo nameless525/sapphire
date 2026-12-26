@@ -19,9 +19,16 @@
                 name: "root",
                 layout: (safe_area: true),
             ),
+            // What everything hangs from: anchors are places in a node's whole box, its padding included, so they'd
+            // pass over the root's.
+            (
+                name: "safe",
+                parent: "root",
+                layout: (grow: 1),
+            ),
             (
                 name: "player",
-                parent: "root",
+                parent: "safe",
                 layout: (anchored: (left: Points(10), top: Points(52)), direction: Row, align: Center, gap: 8, padding: (left: 6, right: 6)),
                 look: (shape: Slice(sprite: Bar, corner: 4), fill: Color((9, 12, 20, 238))),
                 binds: [(to: Opacity, path: "fight_words")],
@@ -55,7 +62,7 @@
             // reads over anything.
             (
                 name: "party",
-                parent: "root",
+                parent: "safe",
                 layout: (anchored: (left: Points(120), top: Points(78)), direction: Column),
                 binds: [(to: Shown, path: "has_party"), (to: Opacity, path: "fight_words")],
             ),
@@ -175,7 +182,7 @@
             ),
             (
                 name: "enemy",
-                parent: "root",
+                parent: "safe",
                 layout: (anchored: (left: Points(0), right: Points(0), top: Points(38)), direction: Column, align: Center),
                 binds: [(to: Shown, path: "has_enemy"), (to: Opacity, path: "fight_words")],
             ),
@@ -210,7 +217,7 @@
             ),
             (
                 name: "objective",
-                parent: "root",
+                parent: "safe",
                 layout: (anchored: (right: Points(10), top: Points(64)), direction: Column, align: End, gap: 2, max_width: Percent(38), padding: (left: 6, right: 6)),
                 look: (shape: Slice(sprite: Bar, corner: 4), fill: Color((9, 12, 20, 238))),
                 binds: [(to: Shown, path: "has_objective"), (to: Opacity, path: "fight_words")],
@@ -239,7 +246,7 @@
             // The corner's buttons, for a finger or a pointer: a cutscene's way out, and the pause.
             (
                 name: "corner",
-                parent: "root",
+                parent: "safe",
                 layout: (anchored: (right: Points(16), top: Points(14)), direction: Row, align: Center, gap: 8),
             ),
             (
@@ -280,7 +287,7 @@
             // a shadow, on a strip plain under the words that fades out to both ends, rather than a slab (M6 W26).
             (
                 name: "banner",
-                parent: "root",
+                parent: "safe",
                 layout: (anchored: (left: Points(0), right: Points(0), top: Points(120)), direction: Column, align: Center),
                 binds: [(to: Shown, path: "has_banner")],
             ),
@@ -325,7 +332,7 @@
             // fainter one, none, or an opaque one under it.
             (
                 name: "subtitle",
-                parent: "root",
+                parent: "safe",
                 layout: (anchored: (left: Points(0), right: Points(0), bottom: Points(40)), direction: Column, align: Center, padding: (left: 24, right: 24)),
                 binds: [(to: Shown, path: "has_subtitle")],
             ),

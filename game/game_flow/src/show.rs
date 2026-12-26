@@ -531,13 +531,17 @@ impl GameShow {
     /// takes the game back to ([`Self::reload_from`]).
     pub fn end_for_reload(&mut self) -> Reload {
         let settings = self.settings().clone();
+        // Left for the title, the run is over, though it stays open until the wipe covers it.
+        let leaving = self.game().is_some_and(|game| {
+            matches!(game.flow().state(), FlowState::Restarting { then: After::Title, .. })
+        });
         // A second loss during warm-up still belongs to the first run. A newer title choice
         // replaces the held reload just as it would in play_ready.
         let mut reload = match self.held.take() {
             Some(HeldPlay::Reload(held)) => Reload { settings, ..*held },
             held => Reload {
                 settings,
-                run: self.fight_open,
+                run: self.fight_open && !leaving,
                 played: self.is_played(),
                 notice: self.menus().is_some_and(|menus| menus.is_open(MenuScreen::NOTICE)),
                 picture: Saved::None,
@@ -1988,6 +1992,40 @@ mod tests {
             assert_eq!(is_open(&next, MenuScreen::NOTICE), opened);
             assert!(!next.settings().flash_notice_read);
         }
+    }
+
+    /// The run a player left for the title is over as soon as the wipe starts to cover it: a device lost then
+    /// comes back to the title, not to that run.
+    #[test]
+    fn a_device_lost_on_the_way_to_the_title_comes_back_to_the_title() {
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("game_flow-lost-to-title-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let stood = || {
+            let document = FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).unwrap();
+            let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
+            let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
+            let store = crate::progress::progress_store(&dir, |path, bytes| fs::write(path, bytes));
+            let setup = GameSetup { store: Some(store), ..GameSetup::default() };
+            undrawn().with_game(Game::new(FlowContent { document, registered }, setup).unwrap())
+        };
+        let mut show = stood();
+        show.choose(FlowCommand::NewGame);
+        show.choose(FlowCommand::Pause);
+        show.choose(FlowCommand::ToTitle);
+        assert!(matches!(
+            flow_state(&show),
+            FlowState::Restarting { then: After::Title, covered: false, .. }
+        ));
+        let reload = show.end_for_reload();
+
+        let mut next = stood();
+        assert!(next.game().unwrap().flow().can_continue(), "the save's there to go back to");
+        next.reload_from(&reload);
+        assert!(next.on_title());
+        assert_eq!(flow_state(&next), FlowState::Title { stood: Run::Saved });
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -29,6 +29,9 @@ on:
     paths-ignore: ['docs/**', '**/*.md']
   # A pull request's run, from ci.yml's `gpu-tests-warp` job when `pr-gates` chooses it.
   workflow_call:
+  # Refresh the build cache weekly even if consecutive pushes keep cancelling each other.
+  schedule:
+    - cron: '37 6 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -36,7 +39,7 @@ permissions:
 
 # Only the newest push is worth the runner: it holds the older ones' changes.
 concurrency:
-  group: gpu-tests-warp-${{ github.ref }}
+  group: gpu-tests-warp-${{ github.event_name == 'schedule' && 'refresh' || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -77,11 +80,13 @@ jobs:
           cargo test --package sapphire_render --package sapphire_rhi --package sapphire_world --package sapphire_debug --locked --tests --no-run --message-format=json-render-diagnostics >> "$messages"
           cargo test --package sapphire_sandbox --package sapphire_stage --package game_combat --package game_ui --features dev --locked --lib --no-run --message-format=json-render-diagnostics >> "$messages"
       - name: Package exact-commit GPU test inputs
+        if: github.event_name != 'schedule'
         shell: bash
         run: |
           python .github/scripts/app_tests_bundle.py create --tests-only --archive "$RUNNER_TEMP/gpu-tests.tar.gz" \
             --commit "$GITHUB_SHA" --messages "$RUNNER_TEMP/gpu-tests.jsonl"
       - name: Upload GPU test inputs
+        if: github.event_name != 'schedule'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gpu-test-inputs-dx12-warp
@@ -91,6 +96,7 @@ jobs:
           retention-days: 1
 
   gpu-tests:
+    if: github.event_name != 'schedule'
     name: GPU tests (dx12-warp, ${{ matrix.shard }}/8)
     needs: gpu-tests-build
     strategy:
@@ -147,7 +153,7 @@ jobs:
   gpu-tests-summary:
     name: GPU tests (dx12-warp)
     needs: [gpu-tests-build, gpu-tests]
-    if: always()
+    if: always() && github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

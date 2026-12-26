@@ -3341,13 +3341,24 @@ fn froxel_fog_stops_at_the_seas_plane() {
 /// one, a river's and the sea's beach, seen from the land out over the water. The surface's own shading is swapped
 /// for a fixed half-transparent red over the black frame, so a pixel drawn once holds 0.5 and one drawn twice 0.75
 /// or more; the wet bank's film is green. The bank's copy of the margin draws the film alone: where its ray reaches
-/// the water, the flat surface draws it. Where the frame reads no scene depth, the film shows on the bank, except on
-/// WARP, which draws no bank (`water::draws_no_bank`).
+/// the water, the flat surface draws it. Without scene depth the film shows wherever the bank is enabled.
+/// WARP (`water::draws_no_bank`) and Mobile-High (M6 H8c) draw neither the copy nor its film.
 #[test]
 #[ignore = "needs a GPU"]
 fn every_water_pixel_on_a_shore_is_drawn_once() {
     let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
     let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
+    let adapter = gpu.adapter().get_info();
+    let flat = sapphire_render::water::draws_no_bank(&adapter);
+    if std::env::var_os("SAPPHIRE_REQUIRE_HARDWARE_DX12").is_some() {
+        assert_eq!(adapter.backend, wgpu::Backend::Dx12);
+        assert!(
+            matches!(adapter.device_type, wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu),
+            "a physical D3D12 adapter is required, got {adapter:?}"
+        );
+        assert!(!flat, "hardware must use the full surface shader");
+    }
+    let mut checked_coast = false;
     let mut marking = ShaderSources::compiled_in();
     let mut water = marking.get(ShaderFile::Water).to_string();
     for (from, to) in [
@@ -3447,13 +3458,14 @@ fn fs_water_flat(vertex: WaterVaryings) -> @location(0) vec4<f32> {
                 tier.id
             );
             assert_eq!(twice, 0, "{:?}, {shore}: water drawn twice at {twice} pixels of {once}", tier.id);
-            // WARP draws no bank (`water::draws_no_bank`), nor does Mobile-High since M6 H8c's step (`bank: false`).
-            if !settings.water.scene_depth
-                && settings.water.bank
-                && !sapphire_render::water::draws_no_bank(&gpu.adapter().get_info())
-            {
+            if flat || !settings.water.bank {
+                assert_eq!(frame.stats.water.bank_draws, 0, "{:?}, {shore}: unexpected bank copy", tier.id);
+                assert_eq!(film, 0, "{:?}, {shore}: unexpected bank film", tier.id);
+            } else if !settings.water.scene_depth {
+                checked_coast |= shore == "coast";
                 assert!(film > 0, "{:?}, {shore}: the bank's copy draws the film", tier.id);
             }
         }
     }
+    assert!(flat || checked_coast, "no tier exercised the coast's wet bank");
 }

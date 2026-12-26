@@ -1535,13 +1535,24 @@ const RAIN_FRAME: u64 = 15 * 60;
 #[cfg(feature = "dev")]
 #[test]
 #[ignore = "needs a GPU and the `ci` benchmark beside the cooked content (`cargo xtask bench-content --preset ci --with-content`)"]
-fn the_every_feature_walk_plays_with_no_hitch_cold_and_warm() {
+fn the_every_feature_walk_plays_with_no_hitch_cold_and_warm_on_desktop_high() {
+    every_feature_walk("desktop-high");
+}
+
+#[cfg(feature = "dev")]
+#[test]
+#[ignore = "needs a GPU and the `ci` benchmark beside the cooked content (`cargo xtask bench-content --preset ci --with-content`)"]
+fn the_every_feature_walk_plays_with_no_hitch_cold_and_warm_on_mobile_low() {
+    every_feature_walk("mobile-low");
+}
+
+#[cfg(feature = "dev")]
+fn every_feature_walk(tier: &str) {
     let content = district_content();
     assert!(content.join("zone_nature.spack").is_file(), "no nature zone in {}", content.display());
-    for (tier, cache) in
-        [("desktop-high", "cold"), ("desktop-high", "warm"), ("mobile-low", "cold"), ("mobile-low", "warm")]
-    {
+    for cache in ["cold", "warm"] {
         let what = format!("{tier}, {cache}");
+        eprintln!("{what}: starting the every-feature walk");
         let args = [
             "--bench",
             "11000",
@@ -1561,20 +1572,18 @@ fn the_every_feature_walk_plays_with_no_hitch_cold_and_warm() {
         let log = walked_with_no_hitch(&content, &what, tier, &args);
         let trip = log.lines().find(|line| line.contains("zone trip step"));
         let trip = trip.unwrap_or_else(|| panic!("{what}: no trip: {log}"));
-        assert!(trip.contains(" asked=120"), "{what}: {trip}");
+        assert!(trip.split_whitespace().any(|field| field == "asked=120"), "{what}: {trip}");
         let coming = trip.split(" coming_frames=").nth(1).and_then(|rest| rest.split(' ').next());
         let coming: u64 =
             coming.and_then(|frames| frames.parse().ok()).unwrap_or_else(|| panic!("{what}: {trip}"));
-        assert!(
-            120 + coming < RAIN_FRAME,
-            "{what}: the zone arrived at frame {}, after the rain's",
-            120 + coming
-        );
+        eprintln!("{what}: {trip}");
+        assert!(coming < RAIN_FRAME - 120, "{what}: missed arrival before frame {RAIN_FRAME}: {trip}");
         for row in
             ["precipitation drops", "water frames under water", "fog volumes drawn", "dark fog volumes drawn"]
         {
             assert!(count_row(&log, row, "total") > 0, "{what}: no {row}");
         }
+        eprintln!("{what}: every-feature walk passed");
     }
 }
 

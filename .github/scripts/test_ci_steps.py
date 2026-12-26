@@ -72,9 +72,10 @@ def runs(text: str) -> list[tuple[str, list[str]]]:
         for name, value in env.items():
             rest = rest.replace("${" + name + "}", value).replace("$" + name, value)
         if "${tier//-/_}" in rest:
-            # The exit day's lanes name their tier (`exit-day-desktop-high`), which the step's shell turns into the
-            # test's suffix: one run for each lane of the matrix.
-            for tier in sorted(set(re.findall(r"\bexit-day-([a-z]+(?:-[a-z]+)*)", text))):
+            # The step strips its lane prefix and turns the tier into the test's suffix.
+            prefix = "nature" if "${EVERY_FEATURE_WALK}" in command else "exit-day"
+            lanes = " ".join(re.findall(r"\blane: \[([^]]+)\]", text))
+            for tier in sorted(re.findall(rf"\b{prefix}-([a-z]+(?:-[a-z]+)*)", lanes)):
                 found.append((match.group(1), shlex.split(rest.replace("${tier//-/_}", tier.replace("-", "_")))))
             continue
         if "$FLASH_FILTER" in rest:
@@ -139,6 +140,13 @@ class CiStepsTests(unittest.TestCase):
             runs(text), [("replays", ["--exact", "d_on_desktop_high"]), ("replays", ["--exact", "d_on_mobile_low"])]
         )
 
+    def test_both_nature_walks_run_once_per_tier(self):
+        text = WORKFLOW.read_text()
+        selectors = [names(args) for target, args in runs(text) if target == "replays" and "--exact" in args]
+        for walk in ("EVERY_FEATURE_WALK", "EXIT_RUNS_DAY"):
+            for tier in ("desktop_high", "mobile_low"):
+                self.assertEqual(selectors.count([f"{environment(text)[walk]}_on_{tier}"]), 1)
+
     def test_every_step_runs_a_built_target_and_names_tests_that_exist(self):
         text = WORKFLOW.read_text()
         # What the App tests' producer builds, not what another job's `cargo test` names.
@@ -148,6 +156,8 @@ class CiStepsTests(unittest.TestCase):
         self.assertGreater(len(found), 20, "the reader found too few steps: has the workflow's shape changed?")
         problems = []
         for target, arguments in found:
+            if "--ignored" not in arguments:
+                problems.append(f"{target}: missing --ignored")
             if target not in built:
                 problems.append(f"{target}: not among the producer's `--test` builds")
             files = sources(target)

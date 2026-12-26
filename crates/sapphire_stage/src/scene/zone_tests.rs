@@ -3765,6 +3765,54 @@ fn a_recooked_zone_on_stage_brings_its_look_again() {
     assert_eq!(walk.scene.time_of_day().timeline(), &stage_day, "a day left out gives the stage's back");
 }
 
+/// What of a zone's look and ground the stage has: its probe grid, sky material, reflection probes, terrain, footsteps'
+/// layers and plants.
+fn on_stage(walk: &Walk) -> [bool; 6] {
+    [
+        walk.renderer.stats().ambient.grid,
+        walk.content.zone_sky_material().is_some(),
+        !walk.content.reflection_hours().is_empty(),
+        walk.renderer.has_terrain(),
+        walk.scene.ground_layers().is_some(),
+        walk.renderer.stats().foliage_field.plants > 0,
+    ]
+}
+
+/// Remounts room 0 as `look` cooks it, and draws until `landed`.
+fn recook(walk: &mut Walk, source: &MemoryPackSource, look: &RoomLook, landed: impl Fn(&Walk) -> bool) {
+    source.insert(&room_pack(0), dressed_room(SMALL, 0, 1, look));
+    walk.content.remount(&room_pack(0)).expect("the new pack");
+    for _ in 0..5_000 {
+        walk.frame();
+        if landed(walk) {
+            return;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    panic!("the recook never landed: {:?}", on_stage(walk));
+}
+
+/// A recook under a trip's wipe whose plant doesn't read holds the wipe no longer than it takes to fail.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_wipe_lifts_on_a_zone_whose_recooked_plants_failed() {
+    let look = RoomLook { foliage: true, tree_alone: true, ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&look), no_limits());
+    walk.trip(0, small_settings());
+    let bad = RoomLook { tree_alone: false, bad_grass: true, ..look };
+    recook(&mut walk, &source, &bad, |walk| {
+        let field = walk.renderer.stats().foliage_field;
+        field.kinds == 0
+    });
+    for _ in 0..200 {
+        walk.frame();
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    assert_eq!(walk.renderer.stats().foliage_field.kinds, 0, "its grass didn't load");
+    assert!(walk.scene.zone_arrived(&walk.content), "nothing more is coming");
+}
+
 /// A recooked probe grid the renderer refuses leaves the one before it lighting the zone, as any reload that fails
 /// keeps the last version, and a good cook after it goes on. One refused as its zone arrives is replaced by a good
 /// cook too.

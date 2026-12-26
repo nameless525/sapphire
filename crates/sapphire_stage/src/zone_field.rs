@@ -237,9 +237,10 @@ impl ZoneField {
     }
 
     /// Whether the zone's kinds are set in the field, or it has none to set: what a trip's arrival waits for, so
-    /// its plants are drawn as the wipe lifts.
+    /// its plants are drawn as the wipe lifts. Kinds that couldn't be set (a mesh that failed) are none: only a later
+    /// cook brings them, and it sets them then.
     pub(crate) fn kinds_in(&self) -> bool {
-        !self.kinds_wanted && (self.meshes.is_empty() || self.kinds_set)
+        !self.kinds_wanted
     }
 
     /// Whether every cell held is in the field, every grass chunk inside the ring with it, and none waits to come
@@ -516,6 +517,9 @@ impl ZoneField {
                 self.renderer_kinds = true;
                 true
             };
+            if failed {
+                tracing::warn!(target: LOG_TARGET, "a zone's foliage meshes didn't load: it draws no plants");
+            }
             self.meshes_failed = failed;
             self.cells.set_kinds(read.filter(|_| set));
             self.leaving = None;

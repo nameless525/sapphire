@@ -308,8 +308,9 @@
 //!   `display-text-japanese` show it, at one and three pixels to the point.
 //! - `--game title|new-game|continue` (with `--capture`): the game's own show, as `game_app` stands it, on the
 //!   flow the content names (M3 G1, `game_flow::capture`): its title, or past it as that row would, with no
-//!   save kept. `--capture-ticks` frames, a tick each, and `--size`. The tier owns antialiasing, so
-//!   `--aa` and `--msaa` are refused.
+//!   save kept. `--capture-ticks` frames, a tick each, and `--size`. It takes the quality settings (`--tier`,
+//!   `--render-scale`, `--shadows` and the like), `--shadow-cache`, `--local-air` and `--spring-wind`. Any
+//!   other flag about the scene or the frame is refused, `--aa` and `--msaa` too: the tier owns antialiasing.
 //!   `--game-photo` opens photo mode over the paused fight before the last frame (M6 W18), as the pause's row
 //!   does. The fight must be open 20 frames before capture, as in the `game-photo-mode-*` goldens.
 //! - `--progress <file.ron>` starts `--game` with a Progress document in a scratch save directory.

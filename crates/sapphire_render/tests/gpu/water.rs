@@ -858,6 +858,49 @@ fn a_renderer_without_water_builds_no_water_pipeline() {
     assert_eq!(frame.stats.water.draws, 1);
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn only_the_first_valid_surface_builds_the_shared_water_passes() {
+    let mut config = settings();
+    config.temporal = true;
+    config.water.refraction = true;
+    config.water.caustics = sapphire_render::WaterCaustics::Dive;
+    let lake = Lake::new(OPEN, 4);
+    let look = WaterLook { shown: true, ..Default::default() };
+    let shared = |harness: &Harness| {
+        let built = harness.renderer.built_pipelines();
+        ["water refraction copy", "water dive"]
+            .map(|name| built.iter().filter(|p| p.pipeline.contains(name)).count())
+    };
+    let mut inland = Harness::new(config, AMBIENT);
+    let mut wrong_size = lake.surface();
+    wrong_size.info.texels = &wrong_size.info.texels[..1];
+    assert!(inland.renderer.upload_water(wrong_size, look).is_err());
+    let mut partial = lake.surface();
+    partial.indices = &partial.indices[..2];
+    assert!(inland.renderer.upload_water(partial, look).is_err());
+    assert_eq!(shared(&inland), [0, 0]);
+    inland.lake(&lake, None);
+    assert_eq!(shared(&inland), [1, 1]);
+    inland.renderer.upload_sea(-1.0, None, look).expect("a sea");
+    assert_eq!(shared(&inland), [1, 1]);
+
+    let mut ocean = Harness::on(inland.gpu.clone(), config, AMBIENT);
+    ocean.renderer.upload_sea(-1.0, None, look).expect("a sea");
+    assert_eq!(shared(&ocean), [1, 1]);
+    ocean.lake(&lake, None);
+    assert_eq!(shared(&ocean), [1, 1]);
+
+    // Declaring either surface in a prewarm turns on underwater fog. Hold those
+    // shader constants fixed while adding the other surface to the inventory.
+    let mut warm = Harness::on(inland.gpu.clone(), config, AMBIENT);
+    warm.renderer.prewarm(&PipelineInventory { ocean: true, ..Default::default() });
+    assert_eq!(shared(&warm), [1, 1]);
+    warm.renderer.prewarm(&PipelineInventory { water: true, ..Default::default() });
+    warm.lake(&lake, None);
+    assert_eq!(shared(&warm), [1, 1]);
+}
+
 /// Every shipped tier's renderer draws a body, each with its own constants (the desktops reading the scene
 /// prepass's depth under temporal AA), without a validation error.
 #[test]
@@ -2111,6 +2154,26 @@ fn the_gpu_breaks_the_sea_on_its_coast_as_the_twin_does() {
     }
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn a_seas_bank_copies_its_rings_but_leaves_one_skirt_per_side() {
+    let (origin, texel, (width, height), texels) = beach();
+    let coast = WaterInfo { origin, texel, width, height, texels: &texels, flow_scale: 0.0 };
+    let look = WaterLook { shown: true, shore_margin: 1.0, ..Default::default() };
+    let mut harness = Harness::new(settings(), AMBIENT);
+    let empty = harness.settle(2).stats.passes.main.triangles;
+    for map in [None, Some(coast)] {
+        let sea = harness.renderer.upload_sea(0.0, map, look).expect("sea");
+        for y in [2.0, 0.0, -2.0] {
+            harness.camera = CameraData::look_at(Vec3::Y * y, Vec3::NEG_Z, Vec3::Y, FOV, 1.0, 0.05);
+            let stats = harness.settle(2).stats;
+            assert!(stats.water.grid_draws > 0);
+            assert_eq!(stats.water.triangles, stats.passes.main.triangles - empty);
+        }
+        assert!(harness.renderer.free_water(sea));
+    }
+}
+
 /// The sea with its coast through the renderer (M6 H2): on every shipped tier a storm's sea over the beach draws
 /// from above without a validation error, its coast's texture in its vertex stage, and moves near the shore as it
 /// doesn't without; looking down past the band's landward side, where no ground covers it, the sea is drawn, its
@@ -2208,6 +2271,12 @@ fn refraction_copies_the_scene_only_with_a_surface_in_view() {
             let sky = harness.settle(1);
             assert_eq!(sky.stats.water.draws + sky.stats.water.underside_draws, 0);
             assert_eq!((sky.stats.water.refraction_copies, sky.stats.water.refraction_bytes), (0, 0));
+
+            // Looking straight up close enough to straddle all four side planes.
+            harness.camera = CameraData::look_at(Vec3::Y, Vec3::Y * 2.0, Vec3::Z, FOV, 1.0, 0.05);
+            let rear = harness.settle(1);
+            assert_eq!(rear.stats.water.bound_pixels, 0);
+            assert_eq!((rear.stats.water.draws, rear.stats.water.refraction_copies), (0, 0));
 
             // From below, the underside alone: no copy either.
             harness.camera = CameraData::look_at(
@@ -3082,6 +3151,32 @@ fn water_off_the_mirrors_plane_reads_none_of_it() {
     assert!(stats.mirrored && stats.characters == 1, "the pond mirrors the ball: {stats:?}");
     assert!(on_the_water(ball).x > 0.0, "the image lies off the pond");
     assert!(on.pixels == off.pixels, "the lower body draws as without the mirror");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn water_views_draw_the_coast_with_inland_bodies_and_skip_unmapped_seas() {
+    use sapphire_render::DebugView;
+    let (origin, texel, (width, height), texels) = beach();
+    let coast = WaterInfo { origin, texel, width, height, texels: &texels, flow_scale: 0.0 };
+    let look = WaterLook { shown: true, ..Default::default() };
+    let mut harness = Harness::new(settings(), AMBIENT);
+    harness.renderer.set_debug_view(DebugView::WaterDepth);
+    let empty = harness.settle(2).stats.passes.debug.triangles;
+    let sea = harness.renderer.upload_sea(0.0, Some(coast), look).expect("coastal sea");
+    let depth = harness.settle(2);
+    assert!(depth.stats.passes.debug.triangles > empty);
+    harness.renderer.set_debug_view(DebugView::WaterShore);
+    let shore = harness.settle(2);
+    let side = SIDE as usize;
+    let middle = side * side / 4..3 * side * side / 4;
+    assert!(depth.pixels[middle.clone()] != shore.pixels[middle], "the coast shows clear of the legend");
+    let lake = harness.lake(&Lake::new(OPEN, 4).at_height(0.5), None);
+    assert!(harness.settle(2).stats.passes.debug.triangles > shore.stats.passes.debug.triangles);
+    assert!(harness.renderer.free_water(lake));
+    assert!(harness.renderer.free_water(sea));
+    harness.renderer.upload_sea(0.0, None, look).expect("open sea");
+    assert_eq!(harness.settle(2).stats.passes.debug.triangles, empty);
 }
 
 /// The water debug views (M6 H7) draw each body's info texture on its surface over the frame: each strip of a lake

@@ -154,8 +154,8 @@
 //!   the material views' replay (`Replay::Values`): what hides water writes its depth first, then
 //!   each body whose surface the main pass draws writes its values through the water's own debug
 //!   pipeline (`fs_water_debug` in `water.wgsl`, built with the first frame one shows), so a view
-//!   shows the info texture as cooked, never the frame's colour. The sea's grid isn't drawn (its
-//!   info texture is one texel of open water), and neither is a body seen from below.
+//!   shows the info texture as cooked, never the frame's colour. A sea draws its coast map on
+//!   its rings. Open seas without a map and bodies seen from below stay out of the view.
 //!
 //! # Later milestones
 //!

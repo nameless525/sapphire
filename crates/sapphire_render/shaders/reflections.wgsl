@@ -176,6 +176,13 @@ fn screen_reflection_over(
 // keeps no distance, so one stands for all: a far bank's trees and the sky bend a little less than they should.
 const SCREEN_REFLECTION_REACH: f32 = 8.0;
 
+// Fade the last trace texel to the probe. A clamp sampler alone would repeat a
+// confident border hit across every ripple that projects outside the image.
+fn water_trace_coverage(uv: vec2<f32>, size: vec2<f32>) -> f32 {
+    let inside = min(uv, vec2<f32>(1.0) - uv) * size;
+    return saturate(min(inside.x, inside.y));
+}
+
 // `light`, the reflection water read, with the frame's trace over it as `screen_reflection_over` lays it, read where
 // the tilted surface at `position`, seen along `dir`, sees it (M6 H8a): the trace holds what each pixel's ray sees off
 // the flat surface, so what the ray off `normal` sees at SCREEN_REFLECTION_REACH, mirrored back under the flat surface,
@@ -194,7 +201,8 @@ fn water_reflection_over(
     let ahead = clip.w > 0.0;
     let at = clip.xy / select(1.0, clip.w, ahead) * vec2<f32>(0.5, -0.5) + 0.5;
     let traced = textureSampleLevel(screen_reflections, ambient_sampler, at, 0.0);
-    let share = select(0.0, screen_reflection_share(roughness), ahead);
+    let coverage = water_trace_coverage(at, vec2<f32>(textureDimensions(screen_reflections, 0)));
+    let share = select(0.0, screen_reflection_share(roughness) * coverage, ahead);
     return light * (1.0 - traced.a * share) + traced.rgb * share;
 }
 

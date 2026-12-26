@@ -195,13 +195,14 @@ fn shape_at(shape: StampShape, p: Vec2) -> (f32, f32) {
             (crescent.min(frog), floor)
         }
         StampShape::Drag => {
+            // Its ends leave room for the rim inside the square, as the slide's do.
             let d =
-                capsule(p, Vec2::new(0.0, -0.82), Vec2::new(0.0, 0.7), 0.3 + 0.12 * unit(p.y * 0.5 + 0.5));
+                capsule(p, Vec2::new(0.0, -0.55), Vec2::new(0.0, 0.43), 0.3 + 0.12 * unit(p.y * 0.5 + 0.5));
             // Deepest where it stopped, at its toe.
             (d, 0.45 + 0.55 * unit(p.y * 0.5 + 0.5))
         }
         StampShape::Slide => {
-            let d = capsule(p, Vec2::new(0.0, -0.75), Vec2::new(0.0, 0.62), 0.62);
+            let d = capsule(p, Vec2::new(0.0, -0.23), Vec2::new(0.0, 0.23), 0.62);
             let streaks = 0.55 + 0.25 * wave(p.x * 3.5);
             (d, streaks)
         }
@@ -310,13 +311,14 @@ mod tests {
             }
         }
         assert_eq!(stamp_atlas(), atlas, "made twice, the same bytes");
-        assert_eq!(digest(&atlas), 0x83ea_b40b_63f6_588a, "the atlas's digest");
+        assert_eq!(digest(&atlas), 0x1ccd_3221_ea75_3420, "the atlas's digest");
     }
 
     /// Every shape is a hollow with a rim round it: deep inside, untouched at its square's corners, lifted just
     /// outside its edge; its last level is its mean.
     #[test]
     fn every_shape_is_a_hollow_with_a_rim() {
+        let last = STAMP_SIDE as usize - 1;
         for shape in StampShape::ALL {
             let (centre, _) =
                 stamp_at(shape, Vec2::new(0.0, if shape == StampShape::Ring { 0.68 } else { 0.0 }));
@@ -326,6 +328,16 @@ mod tests {
             }
             let layer = stamp_layer(shape);
             assert!(layer.chunks(2).any(|texel| texel[1] == 255), "{shape:?} has a rim");
+            // A foot's rim runs a little past its square at the heel and toe; every other shape ends inside, give or
+            // take a byte's last step of its rim.
+            if !matches!(shape, StampShape::Boot | StampShape::Bare) {
+                let cut = layer.chunks(2).enumerate().find(|&(at, texel)| {
+                    let (row, column) = (at / (last + 1), at % (last + 1));
+                    let edge = row == 0 || row == last || column == 0 || column == last;
+                    edge && texel.iter().any(|&byte| byte > 1)
+                });
+                assert_eq!(cut, None, "{shape:?} is cut off at its square's edge");
+            }
             assert_eq!(StampShape::of(shape.layer()), shape);
         }
         assert_eq!(StampShape::of(200), StampShape::Boot);

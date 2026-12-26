@@ -838,6 +838,61 @@ fn a_part_set_back_over_a_top_drops_nobody() {
     }
 }
 
+/// Straight up from under a part set back too far for her capsule to follow her hands, or sideways onto one, she
+/// stays where she held rather than fall: at the lower part's lip, which refuses her a top-out, or at its side.
+#[test]
+fn a_part_set_back_is_a_lip_to_a_climber_under_it() {
+    for back in [0.012, 0.1, 0.35] {
+        for stick in [TOWARD, Stick::new(127, 127), Stick::new(-127, 127)] {
+            let base = block(1, Vec3::new(-3.0, 0.0, FACE_Z), Vec3::new(3.0, 3.0, FACE_Z + 2.0), climbable());
+            let upper =
+                block(2, Vec3::new(-3.0, 3.0, FACE_Z + back), Vec3::new(3.0, 6.0, FACE_Z + 2.0), climbable());
+            let (mut sim, actor) = heroine(vec![floor(), base, upper], 0.0);
+            grab(&mut sim, actor);
+            for _ in 0..80 {
+                step(&mut sim, actor, Buttons::NONE, stick);
+            }
+            let what = format!("{back} m back, {stick:?}: {}", feet(&sim, actor));
+            assert!(climbing(&sim, actor), "{what}");
+            let hold = sim.actor(actor).unwrap().controller.state.climb.unwrap();
+            assert_ne!(hold.lip, Lip::Below, "{what}");
+            let hands = feet(&sim, actor).y + 1.61;
+            assert!(hands > 3.0 - CLIMB_TICK && hands < 3.0 + 0.01, "{what}");
+        }
+        let near = block(1, Vec3::new(-3.0, 0.0, FACE_Z), Vec3::new(0.0, 6.0, FACE_Z + 2.0), climbable());
+        let far =
+            block(2, Vec3::new(0.0, 0.0, FACE_Z + back), Vec3::new(3.0, 6.0, FACE_Z + 2.0), climbable());
+        let (mut sim, actor) = heroine(vec![floor(), near, far], -0.5);
+        grab(&mut sim, actor);
+        for _ in 0..40 {
+            step(&mut sim, actor, Buttons::NONE, TOWARD);
+        }
+        let from = feet(&sim, actor).y;
+        for _ in 0..80 {
+            step(&mut sim, actor, Buttons::NONE, EAST);
+        }
+        assert!(climbing(&sim, actor), "beside one {back} m back: {}", feet(&sim, actor));
+        for _ in 0..40 {
+            step(&mut sim, actor, Buttons::NONE, TOWARD);
+        }
+        assert!(feet(&sim, actor).y > from + 0.9, "and on up beside it: {}", feet(&sim, actor));
+    }
+}
+
+/// A grab over something that keeps her capsule off the face isn't held, whichever way the stick points.
+#[test]
+fn a_grab_across_something_lets_go_with_the_stick_held() {
+    for stick in [Stick::CENTER, TOWARD, EAST, AWAY, Stick::new(127, 127)] {
+        let before =
+            block(2, Vec3::new(-3.0, 0.0, FACE_Z - 0.1), Vec3::new(3.0, 1.0, FACE_Z), Group::World.mask());
+        let (mut sim, actor) = heroine(vec![floor(), wall(6.0, climbable()), before], 0.0);
+        step(&mut sim, actor, Buttons::JUMP, stick);
+        step(&mut sim, actor, Buttons::NONE, stick);
+        assert!(!climbing(&sim, actor), "{stick:?}: {}", feet(&sim, actor));
+        assert!(feet(&sim, actor).y < 0.05, "{stick:?}: {}", feet(&sim, actor));
+    }
+}
+
 #[test]
 fn the_mantle_range_must_cover_the_last_climbing_hold() {
     let text = include_str!("../../../content/combat/player/player.moves.ron");

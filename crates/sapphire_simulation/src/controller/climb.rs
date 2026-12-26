@@ -32,12 +32,12 @@
 //!    the turn will end must hold it; the climber is carried round it over the ticks after.
 //! 5. **A diagonal past a side end:** with nothing held after a move both up and sideways, the upward part is
 //!    tried alone, so brushing a tagged face's side end on the way up still climbs.
-//! 6. **Otherwise it stays where it was:** past the tagged face's end, or, when the upward part alone found no
-//!    face, at its top: the hands have reached the lip ([`Lip::Reached`]), and from there the stick takes it no
-//!    higher. A top-out is a move, which [`crate::traversal`] starts from there; a refused one
-//!    ([`Lip::Refused`]) is tried again once the climber has moved along the top. Each tick along the top
-//!    casts one more ray, two ticks' climb over the hands: where the face goes on up there, no further back than
-//!    the capsule can follow, the hands are below its top again.
+//! 6. **Otherwise it stays where it was:** past the tagged face's end or before a part set back too far for the
+//!    capsule to follow its hands, or, when the upward part alone found no face, at its top: the hands have
+//!    reached the lip ([`Lip::Reached`]), and from there the stick takes it no higher. A top-out is a move, which
+//!    [`crate::traversal`] starts from there; a refused one ([`Lip::Refused`]) is tried again once the climber
+//!    has moved along the top. Each tick along the top casts one more ray, two ticks' climb over the hands: where
+//!    the face goes on up there, no further back than the capsule can follow, the hands are below its top again.
 //!
 //! # A corner takes ticks (M6 A16c)
 //!
@@ -255,9 +255,9 @@ enum Went {
     Held { at: Vec3, normal: Vec3 },
     /// It found a corner's face and starts to turn onto it, from where its sweep left it.
     Turning(ClimbTurn),
-    /// Something stopped the capsule short of the hold.
+    /// Something stopped the capsule short of the hold, and it had none where it was: a grab across something.
     Blocked,
-    /// It found nothing to hold.
+    /// It found nothing to hold, or nothing the capsule can follow its hands onto.
     Missed,
 }
 
@@ -406,7 +406,12 @@ impl Climb<'_> {
             }
         }
         if let Some(held) = self.hold(center, normal) {
-            let Some(at) = self.settle(center, held.normal, held.distance)? else { return Ok(Went::Blocked) };
+            let Some(at) = self.settle(center, held.normal, held.distance)? else {
+                // A face set back too far to follow the hands onto is none, if it had a hold to stay on.
+                let stays = !self.legacy
+                    && self.hold(start, normal).is_some_and(|held| held.distance <= follows(self.profile));
+                return Ok(if stays { Went::Missed } else { Went::Blocked });
+            };
             if let Some(way) = sideways
                 && let Some(turn) = self.ahead(at, held.normal, way)
             {
@@ -528,6 +533,12 @@ impl ClimbTurn {
 /// How far a capsule's centre holds off a face: its radius and the hold's gap.
 fn want(profile: &ResolvedProfile) -> f32 {
     profile.authored().radius + hold_gap(profile)
+}
+
+/// How far a held face may be from a capsule's centre for it to follow its hands there: the hold's gap is two
+/// skins and a sweep stops one short, so a skin further back than it holds. Further, what it hung on stops it.
+fn follows(profile: &ResolvedProfile) -> f32 {
+    want(profile) + profile.authored().skin + SETTLE
 }
 
 /// The yaw from level direction `from` to level direction `to`, the short way round.
@@ -695,12 +706,9 @@ fn on_face(
         // Along the top to somewhere else on it, where a top-out may find room, or where the face goes on up
         // past what a top-out reaches. After a corner, the turn's end asks.
         let above = center + up * climb.profile.authored().climb_rise_limit();
-        // The hold's gap is two skins and a sweep stops one short, so the capsule follows its hands onto a face up
-        // to a skin further back. Further, this face's top would stop it short of the hold, and it would fall.
-        let follows = want(climb.profile) + p.skin + SETTLE;
         let goes_on = !cornered
             && !climb.legacy
-            && climb.hold(above, hold.normal).is_some_and(|held| held.distance <= follows);
+            && climb.hold(above, hold.normal).is_some_and(|held| held.distance <= follows(climb.profile));
         hold.lip = if goes_on { Lip::Below } else { Lip::Reached };
     }
     if cornered {

@@ -4542,7 +4542,13 @@ impl Content {
                 tracing::warn!(target: LOG_TARGET, error, "an impostor atlas didn't load: its kind draws its coarsest level");
             }
         }
-        renderer.prewarm(&PipelineInventory { foliage_field: true, ..PipelineInventory::default() });
+        // With grass's read of its interaction buffer, as a zone's load declares it, or the kinds going in would
+        // build the field's pipelines again.
+        renderer.prewarm(&PipelineInventory {
+            foliage_field: true,
+            grass_trail: true,
+            ..PipelineInventory::default()
+        });
         for &(coord, set, grass) in cells {
             self.zone_field.cells.place(coord, set, [0.0; 3]);
             let mut chunks: std::collections::BTreeMap<[i32; 2], Vec<_>> = std::collections::BTreeMap::new();

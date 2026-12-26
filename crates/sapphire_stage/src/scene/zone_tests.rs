@@ -4899,6 +4899,24 @@ fn a_zones_far_trees_stand_in_for_each_cell_it_doesnt_hold_every_frame() {
     assert_eq!(walk.renderer.stats().foliage_field.far_trees, trees);
 }
 
+/// An editor's preview of a zone's foliage declares its grass with its plants, as a zone's load does: the field's
+/// pipelines are built once, as its grass draws them, and not a second time as its kinds go in.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_previewed_field_builds_its_grass_pipelines_once() {
+    let look = RoomLook { foliage: true, ..RoomLook::default() };
+    let mut walk = Walk::dressed_rooms(SMALL, std::slice::from_ref(&look), no_limits());
+    let (server, _) = walk.content.streaming_parts();
+    server.mount_now(&room_pack(0)).expect("the room's pack");
+    assert!(!walk.renderer.field_draws_grass_edge());
+    let foliage = SyntheticZone::room_foliage_id(0);
+    walk.content.preview_zone_field(foliage, &[], &mut walk.renderer, &walk.gpu).expect("the preview");
+    assert!(walk.renderer.field_draws_grass_edge(), "the preview's own prewarm declares the grass");
+    // Its kinds go in at the next update.
+    walk.frame();
+    assert_eq!(walk.renderer.stats().foliage_field.kinds, 2);
+}
+
 /// A recook of a zone's foliage as the game runs sets its kinds again: a scatter set names a kind by its place in the
 /// foliage it was cooked with, and the streamer places a recooked set at once. Here a kind goes, then comes back; and
 /// goes, comes with a mesh that doesn't read or that no pack holds, and stands once a later pack mends the mesh alone.

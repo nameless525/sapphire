@@ -4401,6 +4401,23 @@ mod panes {
         assert_same(&text_of(&editor), WEATHER_DAY, "the region, another");
     }
 
+    /// The twin of the stand that's gone: the scrub fails with the words the pane shows.
+    #[test]
+    fn a_weather_pane_standing_nowhere_known_says_so() {
+        let dir = TestDir::new("weather_stand_gone");
+        let mut editor = editor(&dir, Some(&weather_day(&dir)));
+        run(
+            &mut editor,
+            &dir,
+            r#"AddWeatherRegion(name: "region-1", state: "clear", at: (0.0, 0.0, 0.0)), WeatherStand(Some("region-1"))"#,
+        );
+        assert!(editor.weather_scrub().expect("a scrub").is_ok());
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), WEATHER_DAY, "the region");
+        let why = editor.weather_scrub().expect("a scrub").expect_err("no such stand");
+        assert!(why.contains("no matching weather stand called \"region-1\""), "{why}");
+    }
+
     #[test]
     fn a_region_and_a_volume_with_one_name_have_separate_weather_stands() {
         let dir = TestDir::new("weather_stands");

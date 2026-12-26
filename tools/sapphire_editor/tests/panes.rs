@@ -3602,6 +3602,21 @@ fn a_weather_region_added_and_moved_is_a_step_each() {
     assert_eq!(text_of(&harness), WEATHER_DAY, "the region, another");
 }
 
+/// Standing in a region that's then taken out, the weather pane says why it shows no weather.
+#[test]
+fn a_weather_pane_standing_nowhere_known_says_so() {
+    let dir = TestDir::new("weather_stand_gone");
+    let mut harness = on_the_weather_plan(&dir);
+    press(&mut harness, "Add a region");
+    harness.state_mut().run(Command::WeatherStand(Some("region-1".to_owned()))).expect("stands there");
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("Shares on arriving").is_some());
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), WEATHER_DAY);
+    assert!(harness.query_by_label_contains("Shares on arriving").is_none());
+    assert!(harness.query_by_label_contains("no matching weather stand called \"region-1\"").is_some());
+}
+
 /// A click on the weather pane's day scrubs to its hour, which edits nothing: about halfway through the change into
 /// the rain at 10:00, half a minute of world time on a day of 24 (M6 Y8).
 #[test]

@@ -457,17 +457,25 @@ impl Editor {
         let read = self.weather.read.as_ref().expect("read with the scrub");
         let states = read.states.as_ref().ok().cloned();
         let setup = read.setup.as_ref().ok().and_then(Option::as_ref).cloned();
+        let planned = read.setup.is_ok();
         if let Err(why) = &read.setup {
             ui.colored_label(Color32::from_rgb(255, 120, 110), format!("The plan doesn't read: {why}"));
         }
         if let (Some(states), Some(setup)) = (&states, &setup) {
             self.weather_strip(ui, states, setup, &view, &mut asked);
         }
-        if let Some(Ok(scrubbed)) = self.weather.shown.as_ref().map(|shown| &shown.scrubbed) {
-            readout(ui, scrubbed, &view, self.capture_of(scrubbed, &view));
-            if view.adaptation {
-                adaptation_readout(ui, self.viewport.adaptation(), self.eye_to_come(&view));
+        match self.weather.shown.as_ref().map(|shown| &shown.scrubbed) {
+            Some(Ok(scrubbed)) => {
+                readout(ui, scrubbed, &view, self.capture_of(scrubbed, &view));
+                if view.adaptation {
+                    adaptation_readout(ui, self.viewport.adaptation(), self.eye_to_come(&view));
+                }
             }
+            // A plan that doesn't read has said why above.
+            Some(Err(why)) if planned => {
+                ui.colored_label(Color32::from_rgb(255, 120, 110), format!("Nothing to show: {why}"));
+            }
+            _ => {}
         }
         if let (Some(id), Some(zone_path)) = (pair.zone, &zone_path) {
             self.stands_ui(ui, id, zone_path, &view, &mut asked);

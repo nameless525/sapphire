@@ -976,6 +976,37 @@ fn held_it_asks_and_places_nothing_and_let_go_it_catches_up() {
     assert_eq!(host.lights.len(), fresh_host.lights.len());
 }
 
+/// Let go and held again with no update between, as by a fight that starts over inside its trigger, a hold waits for
+/// what's near the focus as it is now: what it had caught up with was where the last fight was.
+#[test]
+fn held_again_before_an_update_it_brings_in_the_new_focus_first() {
+    let (mut server, _) = server_over(SMALL);
+    let mut host = Ledger::default();
+    let mut streamer = streamer(&mut server, settings());
+    let width = SMALL.cell_size * SMALL.side as f32;
+    let (near, across) = ([0.0, 0.0, 0.0], [width, 0.0, width]);
+    settle(&mut streamer, near, &mut server, &mut host);
+    streamer.hold(true);
+    frame(&mut streamer, near, &mut server, &mut host);
+    assert!(streamer.stats().held);
+    let last = SMALL.side - 1;
+    let corner = SyntheticZone::cell_mesh(last, last);
+    assert!(!host.has(corner), "it's past the release radius");
+
+    streamer.hold(false);
+    streamer.hold(true);
+    let start = Stopwatch::start();
+    frame(&mut streamer, across, &mut server, &mut host);
+    assert!(!streamer.stats().held, "it hasn't looked from there yet");
+    while !streamer.stats().held {
+        server.wait(Duration::from_millis(1));
+        frame(&mut streamer, across, &mut server, &mut host);
+        assert!(start.elapsed() < Duration::from_secs(60), "it stalled: {:?}", streamer.stats());
+    }
+    assert!(host.has(corner), "the ground under the focus");
+    assert_eq!(streamer.stats().unready, 0, "{:?}", streamer.stats());
+}
+
 /// A pack of [`SMALL`] as room 0 with shelter tiles for `cells` (M6 W6), 4 m texels, every texel 3 m up.
 fn sheltered_pack(cells: &[[i32; 2]]) -> Vec<u8> {
     sheltered_pack_without(cells, None)

@@ -563,6 +563,8 @@ impl<P> Streamer<P> {
     /// next update's focus.
     pub fn hold(&mut self, held: bool) {
         if self.held && !held {
+            // Held again before that update, it looks first too: what it caught up with was an earlier focus.
+            self.caught_up = false;
             self.scanned = None;
         }
         self.held = held;

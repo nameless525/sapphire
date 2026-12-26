@@ -299,7 +299,8 @@ impl Resolved {
                 Pulled::Attract { center, strength, kill_squared } => {
                     let toward = center - position;
                     let distance_squared = toward.length_squared();
-                    if distance_squared <= kill_squared {
+                    // With no radius it ends none, not even one born right at the point.
+                    if kill_squared > 0.0 && distance_squared <= kill_squared {
                         return false;
                     }
                     if distance_squared > 1e-12 {

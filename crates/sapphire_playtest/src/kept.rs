@@ -91,6 +91,17 @@ pub fn write_artifact(path: &Path, bytes: &[u8]) -> io::Result<()> {
     publish(path, |file| file.write_all(bytes))
 }
 
+/// Flushes `file` to its disk, unless its volume can't: macOS's full flush is refused on some network volumes, and
+/// what a host writes there can be written again.
+fn flush(file: &fs::File) -> io::Result<()> {
+    let result = file.sync_all();
+    let Err(error) = &result else { return result };
+    // `ENOTTY` and macOS's `ENOTSUP`, which have no kind of their own.
+    let unknown_call = cfg!(unix) && matches!(error.raw_os_error(), Some(25 | 45));
+    let unsupported = matches!(error.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported);
+    if unknown_call || unsupported { Ok(()) } else { result }
+}
+
 fn publish(path: &Path, write: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
     let mut index = 0_u64;
     let (temp, mut file) = loop {
@@ -101,7 +112,7 @@ fn publish(path: &Path, write: impl FnOnce(&mut fs::File) -> io::Result<()>) -> 
             Ok(file) => break (temp, file),
         }
     };
-    let result = write(&mut file).and_then(|()| file.sync_all());
+    let result = write(&mut file).and_then(|()| flush(&file));
     drop(file);
     let result = result.and_then(|()| fs::rename(&temp, path));
     if result.is_err() {
@@ -169,4 +180,11 @@ fn a_short_write_keeps_the_previous_file() {
     assert_eq!(fs::read(&file).unwrap(), b"original");
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// `/dev` refuses the full flush on macOS, as some network volumes do.
+#[cfg(unix)]
+#[test]
+fn a_volume_that_cannot_flush_is_no_failure() {
+    flush(&fs::File::open("/dev").unwrap()).unwrap();
 }

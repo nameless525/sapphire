@@ -749,7 +749,7 @@ impl DumpWriter {
         let result = File::create_new(&staged).and_then(|mut out| {
             let _ = out.try_lock();
             let result = edit(&mut dump.file, &mut out)
-                .and_then(|()| out.sync_all())
+                .and_then(|()| report::flush(&out))
                 .and_then(|()| fs::rename(&staged, final_path));
             if result.is_err() {
                 let _ = fs::remove_file(&staged);
@@ -763,7 +763,7 @@ impl DumpWriter {
             }
             Err(err) => {
                 eprintln!("sapphire_crash monitor: keeping the unedited minidump: {err}");
-                dump.file.sync_all()?;
+                report::flush(&dump.file)?;
                 fs::rename(&dump.path, final_path)
             }
         }

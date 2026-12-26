@@ -23,7 +23,7 @@ use std::path::Path;
 ///
 /// | OS | Flushes | Stops at |
 /// |---|---|---|
-/// | macOS, iOS | `F_FULLFSYNC` on the temp and on the directory (`File::sync_all`), then APFS's atomic rename | A drive that lies about its cache |
+/// | macOS, iOS | `F_FULLFSYNC` on the temp and on the directory (`File::sync_all`), then APFS's atomic rename | A drive that lies about its cache, and a volume without `F_FULLFSYNC` (NFS, some SMB and FUSE mounts), which gets a plain `fsync`: what its server or its drive still caches may be lost |
 /// | Linux, Android | `fsync` on the temp and the directory | The same, and a filesystem that refuses a directory's `fsync`, which is taken as done: the rename may then be lost, though never torn |
 /// | Windows | `FlushFileBuffers` on the temp, then `MoveFileExW` with `MOVEFILE_WRITE_THROUGH`, since a directory has no handle to flush | The same, and Microsoft documents write-through's flush but not the replace's atomicity across a power cut; NTFS's journal is what provides it |
 ///
@@ -84,9 +84,33 @@ fn append_with(
     file.set_len(at)?;
     io::Seek::seek(&mut file, io::SeekFrom::Start(at))?;
     file.write_all(bytes)?;
-    file.sync_all()?;
+    full_sync(&file)?;
     drop(file);
     if at == 0 { flush(containing_dir(target)) } else { Ok(()) }
+}
+
+/// [`File::sync_all`], or as much of it as `file`'s volume can do. On macOS and iOS that call is `F_FULLFSYNC` alone,
+/// which a home folder on a network volume can refuse, and then every save would fail: there it's a plain `fsync`,
+/// the most the volume offers. Any other error stands, a failed write's among them.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn full_sync(file: &File) -> io::Result<()> {
+    match file.sync_all() {
+        Err(error) if lacks_flush(&error) => os_sync_for_commit(file),
+        result => result,
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+fn full_sync(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
+/// Whether `error` is a volume's answer to a flush it doesn't have, rather than a flush that failed. By code: macOS's
+/// `ENOTSUP` has no [`io::ErrorKind`].
+#[cfg(not(target_os = "windows"))]
+fn lacks_flush(error: &io::Error) -> bool {
+    let unsupported = [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS, libc::ENOTTY, libc::EINVAL];
+    error.raw_os_error().is_some_and(|code| unsupported.contains(&code))
 }
 
 /// Moves `file`'s writes to its disk for a commit that follows to make lasting (M6 K2d): a file that matters only
@@ -96,7 +120,7 @@ fn append_with(
 ///
 /// | OS | Flush | Why it's enough |
 /// |---|---|---|
-/// | macOS, iOS | `fsync`, which leaves the writes in the drive's cache | The commit's `F_FULLFSYNC` drains that cache: fcntl(2) says data `fsync`ed on the same device before it is persisted when it returns. The full flush costs about 3.5 ms a call on an M5 Max's SSD, and an install of one part and one file made six |
+/// | macOS, iOS | `fsync`, which leaves the writes in the drive's cache | The commit's `F_FULLFSYNC`, where the volume has it, drains that cache: fcntl(2) says data `fsync`ed on the same device before it is persisted when it returns. The full flush costs about 3.5 ms a call on an M5 Max's SSD, and an install of one part and one file made six |
 /// | Linux, Android, Windows | [`File::sync_all`]: `fsync` and `FlushFileBuffers` reach the drive's permanent storage already | It is the full flush |
 ///
 /// The commit must follow on the same device ([`crate::same_device`] says), and nothing may be read as whole before
@@ -128,9 +152,7 @@ fn os_sync_for_commit(file: &File) -> io::Result<()> {
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 fn os_sync_dir_for_commit(dir: &Path) -> io::Result<()> {
     match os_sync_for_commit(&File::open(dir)?) {
-        Err(error) if matches!(error.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported) => {
-            Ok(())
-        }
+        Err(error) if lacks_flush(&error) => Ok(()),
         result => result,
     }
 }
@@ -164,7 +186,7 @@ pub trait ReplaceSteps {
 
     /// Flushes the temp's contents to the disk.
     fn sync_temp(&mut self, temp: &File) -> io::Result<()> {
-        temp.sync_all()
+        full_sync(temp)
     }
 
     /// Renames the closed temp over the target.
@@ -243,12 +265,10 @@ fn is_held(error: &io::Error) -> bool {
 
 #[cfg(not(target_os = "windows"))]
 fn sync_dir(dir: &Path) -> io::Result<()> {
-    match File::open(dir)?.sync_all() {
+    match full_sync(&File::open(dir)?) {
         // Some filesystems can't flush a directory, and refuse with EINVAL or ENOTSUP. A save
         // on one of them is as durable as that filesystem allows, which is no reason to fail it.
-        Err(error) if matches!(error.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported) => {
-            Ok(())
-        }
+        Err(error) if lacks_flush(&error) => Ok(()),
         result => result,
     }
 }
@@ -361,6 +381,20 @@ mod tests {
         );
         durable_replace(&dir.temp().with_file_name("commit"), b"names it").expect("the commit");
         assert_eq!(fs::read(dir.file()).expect("read"), b"a part");
+    }
+
+    /// A volume that refuses the full flush, as a network home folder does and `/dev` does here, gets a plain one,
+    /// and a flush that failed stays failed.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[test]
+    fn a_volume_without_the_full_flush_takes_a_plain_one() {
+        let refusing = File::open("/dev").expect("opens");
+        let refused = refusing.sync_all().expect_err("`/dev` has no full flush");
+        assert!(lacks_flush(&refused), "{refused}");
+        full_sync(&refusing).expect("flushes as far as it can");
+        for failed in [libc::EIO, libc::ENOSPC, libc::EDQUOT, libc::EROFS, libc::ESTALE] {
+            assert!(!lacks_flush(&io::Error::from_raw_os_error(failed)), "{failed}");
+        }
     }
 
     #[test]

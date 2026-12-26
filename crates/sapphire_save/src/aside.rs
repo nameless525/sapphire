@@ -81,13 +81,31 @@ fn copy_aside(file: &Path) -> io::Result<PathBuf> {
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = File::create(path)?;
     file.write_all(bytes)?;
-    file.sync_all()
+    flush(&file)
+}
+
+/// Flushes `file` to its disk, unless its volume can't: macOS's full flush is refused on some network volumes, and a
+/// copy that's there but unflushed is worth keeping.
+fn flush(file: &File) -> io::Result<()> {
+    let result = file.sync_all();
+    let Err(error) = &result else { return result };
+    // `ENOTTY` and macOS's `ENOTSUP`, which have no kind of their own.
+    let unknown_call = cfg!(unix) && matches!(error.raw_os_error(), Some(25 | 45));
+    let unsupported = matches!(error.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported);
+    if unknown_call || unsupported { Ok(()) } else { result }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::TestDir;
+
+    /// `/dev` refuses the full flush on macOS, as some network volumes do.
+    #[cfg(unix)]
+    #[test]
+    fn a_volume_that_cannot_flush_is_no_failure() {
+        flush(&File::open("/dev").unwrap()).unwrap();
+    }
 
     /// A replacement that fails again and again finds the same damage each time, which mustn't push out copies
     /// of other damage.

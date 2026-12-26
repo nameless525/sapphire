@@ -208,6 +208,17 @@ pub(crate) fn create_partial(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Flushes `file` to its disk, unless its volume can't: macOS's full flush is refused on some network volumes, and an
+/// unflushed report is worth more than none.
+pub(crate) fn flush(file: &File) -> io::Result<()> {
+    let result = file.sync_all();
+    let Err(error) = &result else { return result };
+    // `ENOTTY` and macOS's `ENOTSUP`, which have no kind of their own.
+    let unknown_call = cfg!(unix) && matches!(error.raw_os_error(), Some(25 | 45));
+    let unsupported = matches!(error.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported);
+    if unknown_call || unsupported { Ok(()) } else { result }
+}
+
 /// Writes `contents` to `dir/name` through a `.partial` file, synced to disk before the rename.
 pub(crate) fn write_atomically(dir: &Path, name: &str, contents: &[u8]) -> io::Result<PathBuf> {
     let final_path = dir.join(name);
@@ -215,7 +226,7 @@ pub(crate) fn write_atomically(dir: &Path, name: &str, contents: &[u8]) -> io::R
     // The file, and with it the writer's lock, is dropped only after the rename.
     let result = create_partial(&partial_path).and_then(|mut file| {
         file.write_all(contents)?;
-        file.sync_all()?;
+        flush(&file)?;
         fs::rename(&partial_path, &final_path)
     });
     match result {
@@ -545,6 +556,13 @@ mod tests {
             message: "first line\n\nbacktrace:\nnot really a backtrace".into(),
             backtrace: "   0: demo::main\n             at ./src/main.rs:10:5\n".into(),
         }
+    }
+
+    /// `/dev` refuses the full flush on macOS, as some network volumes do.
+    #[cfg(unix)]
+    #[test]
+    fn a_volume_that_cannot_flush_is_no_failure() {
+        flush(&File::open("/dev").unwrap()).unwrap();
     }
 
     #[test]

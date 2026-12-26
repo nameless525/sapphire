@@ -615,6 +615,8 @@ struct RoomLook {
     bad_atlas: bool,
     /// All its [`Self::terrain`] is the second layer.
     rock: bool,
+    /// Its [`Self::terrain`] stands a metre up at its cell's first sample.
+    spike: bool,
     /// Its [`Self::terrain`] is all one kind of ground: its second layer names none.
     one_kind: bool,
     /// Its foliage has its tree alone, the grass kind left out: the same sets, cooked with another foliage.
@@ -732,6 +734,9 @@ impl RoomLook {
         } else {
             HeightRange { min: 0.0, max: 1.0 }
         };
+        if look.spike {
+            file.heights[0] = u16::MAX;
+        }
         let field = CookedTerrainField::of_tiles(side, range, [(CellCoord { x: 0, z: 0 }, &file)]);
         let tile = TerrainTile::of(CellCoord { x: 0, z: 0 }, file, 1, [range.min, range.max], None);
         // A format the renderer reads, so a stage draws it (M6 W14c: a layout of the room stands it).
@@ -3914,6 +3919,27 @@ fn push_a_spike(walk: &mut Walk) {
 fn spike(walk: &Walk) -> (u16, Option<Option<f32>>) {
     let drawn = walk.renderer.terrain_tile([0, 0]).expect("its one cell").heights[0];
     (drawn, walk.content.pushed_ground().and_then(|pushed| pushed.height_at(0.0, 0.0)))
+}
+
+/// Ground a brush pushed is the cook's again once a cook has it too and a later one changes it: its grass, footsteps
+/// and fights stand on what's drawn.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_later_cook_replaces_the_ground_a_brush_pushed() {
+    let look = RoomLook { terrain: true, ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&look), no_limits());
+    walk.trip(0, small_settings());
+    walk.settle();
+    push_a_spike(&mut walk);
+    let tile = walk.content.streaming_parts().0.load::<TerrainTile>(RoomLook::terrain_ids(0).1);
+    let tile = tile.expect("held");
+    let version = walk.content.version_of(&tile);
+    let caught_up = RoomLook { spike: true, ..look.clone() };
+    recook(&mut walk, &source, &caught_up, |walk| walk.content.version_of(&tile) > version);
+    walk.frame();
+    assert_eq!(spike(&walk), (u16::MAX, Some(Some(1.0))), "the cook has it too");
+    recook(&mut walk, &source, &look, |walk| spike(walk) == (0, None));
 }
 
 /// A recook that lays the zone's terrain anew, here naming no layer's kind and then naming one again, keeps what a

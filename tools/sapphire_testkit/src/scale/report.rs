@@ -2444,6 +2444,8 @@ fn pipelines(
     let _ = writeln!(out);
 }
 
+/// Holds each phase of a run under a running day to one starting hour. A counting run has one phase, whose
+/// `zone walk` line gives no hour, and nothing to hold it to.
 fn day_check(
     out: &mut String,
     failures: &mut Vec<String>,
@@ -2452,6 +2454,9 @@ fn day_check(
     rounds: &Rounds,
     label: &str,
 ) {
+    if pipeline_phases(run).len() < 2 {
+        return;
+    }
     let _ = writeln!(out, "{label}The running day (each phase must start the tour at one hour):\n");
     for round in &rounds.rounds {
         let hours: Vec<(String, f64)> = round
@@ -3249,6 +3254,42 @@ mod tests {
         // The fixture's warm lap reads 41 frames and its cold lap 90: the bound is the cold lap's (M5 Z3, F3).
         assert!(text.contains("90 frames**, over 30"), "the debt bound from the trace: {text}");
         assert!(text.contains("on the cold lap, the worse"), "the lap is named: {text}");
+    }
+
+    /// A counting walk is one phase, so a day running over it has no second start to hold to the first. A run of
+    /// three phases still fails when they start apart, or say no hour.
+    #[test]
+    fn a_running_day_holds_only_runs_of_more_than_one_phase() {
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let read = |name: &str, log: &str| {
+            let run = batch.run(name).unwrap();
+            let on = |tier: &&Tier| run.tiers.is_empty() || run.tiers.contains(&tier.name);
+            let tier = batch.tiers.iter().find(on).unwrap();
+            assert!(run.day_on(&tier.name, None), "{name}'s day runs");
+            let (mut out, mut failures) = (String::new(), Vec::new());
+            day_check(&mut out, &mut failures, run, tier, &rounds(&[log]), "");
+            failures
+        };
+        let walk = "x INFO sapphire::sandbox: zone walk frames=8300 requested=8300 laps=1 steps=8300 drawn=1186 \
+                    first_use=0 rebuilt=0 frame_thread=0 frame_waits=0\n";
+        assert_eq!(read("device-nature", walk), Vec::<String>::new());
+
+        let phases = |hours: [&str; 3]| -> String {
+            ["first", "cpu", "gpu"]
+                .into_iter()
+                .zip(hours)
+                .map(|(phase, hour)| {
+                    format!(
+                        "x INFO sapphire::sandbox: fight pipelines phase=\"{phase}\" first_use=0 rebuilt=0 \
+                         frame_thread=0 frame_waits=0{hour}\n"
+                    )
+                })
+                .collect()
+        };
+        let (dusk, night) = (" first_hour=19.7500", " first_hour=20.5000");
+        assert!(read("exit-walk", &phases([dusk; 3])).is_empty());
+        assert_eq!(read("exit-walk", &phases([dusk, dusk, night])).len(), 1);
+        assert_eq!(read("exit-walk", &phases([""; 3])).len(), 1);
     }
 
     /// A fight round's log (M6 B1): its CPU and GPU frames and its GPU reading, `lock` as the bench prints it

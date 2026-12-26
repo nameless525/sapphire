@@ -1275,6 +1275,29 @@ fn a_new_timeline_lands_on_its_own_focus() {
     assert_eq!(post.focus.distance, 10.0, "the next lands on its own, not eased from the last one's");
 }
 
+/// One with no camera has no focus to land on: the last one's fades with the blend back, as after its end.
+#[test]
+fn a_new_timeline_with_no_camera_lets_the_last_focus_fade_with_the_view() {
+    const FRAME: f32 = 1.0 / 60.0;
+    let (mut scene, _) = arena_stage(ArenaShot::Director);
+    scene.show.play_timeline(focused_look(2.0), Origin::default());
+    for _ in 0..90 {
+        timeline_frame(&mut scene, FRAME);
+    }
+    let (_, focused) = timeline_frame(&mut scene, FRAME);
+    let mut unfocused = focused_look(2.0);
+    Arc::make_mut(&mut unfocused).presentation.camera = None;
+    scene.show.play_timeline(unfocused, Origin::default());
+    let mut last = focused.focus.blur;
+    assert!(last > 0.009, "{last}");
+    for frame in 0..180 {
+        let blur = timeline_frame(&mut scene, FRAME).1.focus.blur;
+        assert!((0.0..0.0015).contains(&(last - blur)), "from {last} to {blur} at frame {frame}");
+        last = blur;
+    }
+    assert_eq!(last, 0.0);
+}
+
 /// A timeline's time scale is on the simulation's world, and what the scene's clock times has to stay
 /// with it, as it does with a perfect dodge.
 #[test]

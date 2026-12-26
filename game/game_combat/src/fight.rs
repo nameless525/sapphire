@@ -1496,12 +1496,14 @@ impl FightShow {
         }
         self.timeline_generation = self.timeline_generation.wrapping_add(1);
         self.draws_latest = show.holds_simulation() || self.trips.holds_simulation();
-        self.timeline = Some(show);
-        self.timeline_unready = None;
         // Its first shot lands on its own focus: the plane the last timeline held is no shot of this one's to
         // ease from. Not a cut of the player's, which would also snap the camera's blend in and drop temporal
-        // AA's history.
-        self.focus = FocusFollow::default();
+        // AA's history. With no camera it has no shot, and the last focus fades with the view's blend back.
+        if show.player().camera_terms().is_some() {
+            self.focus = FocusFollow::default();
+        }
+        self.timeline = Some(show);
+        self.timeline_unready = None;
     }
 
     /// Holds each timeline by asset and verifies its gameplay digest. From then on a run the simulation

@@ -26,6 +26,9 @@ pub trait FlowView {
     fn encounter_cleared(&self, encounter: AssetId) -> bool;
     /// Whether the timeline has played to its end, or been skipped there, this run.
     fn timeline_ended(&self, timeline: AssetId) -> bool;
+    /// Whether another timeline than this one is playing, as a move's cinematic: a run plays one at a time, so
+    /// this one can't start yet.
+    fn plays_another(&self, timeline: AssetId) -> bool;
     /// Whether the checkpoint, by its name, has been reached.
     fn checkpoint_reached(&self, name: &str) -> bool;
     /// The checkpoint the player would come back to, by name.
@@ -293,6 +296,12 @@ impl Flow {
                     When::Reached(checkpoint) => view.checkpoint_reached(checkpoint),
                 }
         })?;
+        // A cutscene waits for the player's ultimate to play out, and what comes after it waits for its turn.
+        if let Then::Timeline(timeline) = self.document.beats[index].then
+            && view.plays_another(timeline)
+        {
+            return None;
+        }
         self.fired |= 1 << index;
         self.stats.beats_fired += 1;
         let beat_index = u8::try_from(index).expect("a checked flow has at most MAX_BEATS beats");
@@ -499,6 +508,8 @@ mod tests {
         started: Vec<AssetId>,
         cleared: Vec<AssetId>,
         ended: Vec<AssetId>,
+        /// The timeline playing, if any.
+        playing: Option<AssetId>,
         reached: Vec<&'static str>,
         flags: Vec<(&'static str, i32)>,
         fallen: bool,
@@ -513,6 +524,9 @@ mod tests {
         }
         fn timeline_ended(&self, timeline: AssetId) -> bool {
             self.ended.contains(&timeline)
+        }
+        fn plays_another(&self, timeline: AssetId) -> bool {
+            self.playing.is_some_and(|playing| playing != timeline)
         }
         fn checkpoint_reached(&self, name: &str) -> bool {
             self.reached.contains(&name)
@@ -578,6 +592,22 @@ mod tests {
         assert_eq!(wipe_through(&mut fresh), Run::New);
         assert_eq!(fresh.state(), FlowState::Playing);
         assert_eq!(fresh.stats().restarts, 1);
+    }
+
+    /// A cutscene due while another timeline plays, as an ultimate's, fires once that's over; its own already
+    /// playing, as in a replay, doesn't hold it.
+    #[test]
+    fn a_cutscene_waits_for_the_timeline_playing() {
+        let mut flow = playing();
+        let mut seen =
+            Seen { started: vec![id(GATE_FIGHT)], playing: Some(id(LAST_FIGHT)), ..Seen::default() };
+        for _ in 0..3 {
+            assert_eq!(flow.observe(&seen), None);
+            assert_eq!((flow.state(), flow.stats().beats_fired), (FlowState::Playing, 0));
+        }
+        seen.playing = Some(id(GATE_SCENE));
+        let played = flow.observe(&seen);
+        assert_eq!(played, Some(FlowAction::PlayTimeline { timeline: id(GATE_SCENE), align: Some("gate") }));
     }
 
     /// The gate's beats in order: its fight starts the cutscene, aligned; a skip is a command; its end opens

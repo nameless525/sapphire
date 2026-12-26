@@ -174,6 +174,12 @@ impl FlowView for RunView<'_> {
         place.is_some_and(|place| self.seen.ended[place])
     }
 
+    /// A replay's run has started a beat's own timeline by now, which isn't another.
+    fn plays_another(&self, timeline: AssetId) -> bool {
+        let own = self.timelines.iter().find(|&&(asset, _)| asset == timeline).map(|&(_, id)| id);
+        self.sim.timeline().is_some_and(|playing| Some(playing.id) != own)
+    }
+
     fn checkpoint_reached(&self, name: &str) -> bool {
         let Some(zone) = self.sim.zone().filter(|_| self.home) else { return false };
         let Some(id) = zone.checkpoint(name) else { return false };
@@ -568,9 +574,10 @@ impl Game {
     }
 }
 
-/// A beat's timeline: the player brought to `align` first, then it plays, each a recorded command. One the
-/// run can't play, as when a move's cinematic is playing, has ended, so the flow goes on. What takes
-/// allocates nothing.
+/// A beat's timeline: the player brought to `align` first, then it plays, each a recorded command. The flow
+/// waits for a move's cinematic to end before it asks ([`FlowView::plays_another`]). One the run can't play
+/// all the same, as when its recording has stopped, has ended, so the flow goes on. What takes allocates
+/// nothing.
 ///
 /// A replay's run is asked nothing: it applies what it recorded by itself, a boundary's commands right after
 /// the step before it, so a timeline the recording's beat played is already playing when the same beat fires
@@ -816,9 +823,8 @@ mod tests {
         refuses("beats[0].align", |flow| flow.beats[0].align = Some("platform".into()));
     }
 
-    /// A beat's timeline the run refuses (a fight with no file plays none, and a recording refuses one while
-    /// a move's cinematic plays) has ended where the flow looks for it, so its cutscene doesn't wait for
-    /// ever, and nothing grows.
+    /// A beat's timeline the run refuses (a fight with no file plays none) has ended where the flow looks for
+    /// it, so its cutscene doesn't wait for ever, and nothing grows.
     #[test]
     fn a_timeline_the_run_refuses_has_ended() {
         let mut game = ward();

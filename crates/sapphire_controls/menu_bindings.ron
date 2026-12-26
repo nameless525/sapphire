@@ -5,7 +5,11 @@
 //   ui_move      Left stick, D-pad       Arrow keys, W A S D     a pointer moves focus by itself
 //   ui_confirm   South (A, Cross)        Return, Space           a pointer lets go on what it pressed
 //   ui_back      East (B, Circle), Back  Esc, Backspace          Android's Back
+//   ui_pause     Start                   P
 //   ui_scroll    Right stick                                     wheel; a finger drags what it's on
+//
+// `ui_pause` is what opens the pause from play. It goes back from the pause's own screen, and does
+// nothing on any other (`MenuControls::set_pause_up`).
 //
 // A pointer isn't an action: `InputSystem::pointers` says where it is and what it did, since what it
 // means depends on what's under it, and `sapphire_ui`'s tree is what knows that.
@@ -19,6 +23,7 @@
             (name: "ui_move", kind: Axis2D),
             (name: "ui_confirm", kind: Button),
             (name: "ui_back", kind: Button),
+            (name: "ui_pause", kind: Button),
             (name: "ui_scroll", kind: Axis2D),
             (name: "ui_page", kind: Axis1D),
         ],
@@ -55,6 +60,9 @@
                     (action: "ui_back", source: Key(Backspace), trigger: Pressed),
                     // Android's Back reaches input as SDL's AC_BACK.
                     (action: "ui_back", source: Key(Hid(282)), trigger: Pressed),
+
+                    (action: "ui_pause", source: Pad(Start), trigger: Pressed, name: "ui_pause.gamepad"),
+                    (action: "ui_pause", source: Key(P), trigger: Pressed, name: "ui_pause.keyboard"),
 
                     // Short enough that even a compact notice has overlapping stops.
                     (action: "ui_page", source: Key(PageDown), trigger: Pressed, modifiers: [Scale((48.0, 0.0))]),

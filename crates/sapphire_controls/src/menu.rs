@@ -52,6 +52,7 @@ struct MenuIds {
     moves: ActionId,
     confirm: ActionId,
     back: ActionId,
+    pause: Option<ActionId>,
     scroll: ActionId,
     page: Option<ActionId>,
 }
@@ -70,6 +71,7 @@ impl MenuIds {
             moves: of_kind("ui_move", ActionKind::Axis2D)?,
             confirm: of_kind("ui_confirm", ActionKind::Button)?,
             back: of_kind("ui_back", ActionKind::Button)?,
+            pause: map.action("ui_pause").map(|_| of_kind("ui_pause", ActionKind::Button)).transpose()?,
             scroll: of_kind("ui_scroll", ActionKind::Axis2D)?,
             page: map.action("ui_page").map(|_| of_kind("ui_page", ActionKind::Axis1D)).transpose()?,
         })
@@ -85,6 +87,7 @@ pub struct MenuControls {
     held: Option<(UiStep, Timestamp)>,
     pointers: Vec<UiPointer>,
     player_scale: f32,
+    pause_up: bool,
 }
 
 impl MenuControls {
@@ -99,7 +102,14 @@ impl MenuControls {
         let context = map.context(MENU_CONTEXT).ok_or(MenuError::Missing(MENU_CONTEXT))?;
         let mut input = InputSystem::new(map);
         input.enable_context(context, 0);
-        Ok(Self { input, ids: Some(ids), held: None, pointers: Vec::with_capacity(32), player_scale: 1.0 })
+        Ok(Self {
+            input,
+            ids: Some(ids),
+            held: None,
+            pointers: Vec::with_capacity(32),
+            player_scale: 1.0,
+            pause_up: false,
+        })
     }
 
     /// The input system: the last-used device, and a remap's capture.
@@ -129,6 +139,12 @@ impl MenuControls {
     /// points: what `UiMetrics::of_window` was given.
     pub fn set_player_scale(&mut self, scale: f32) {
         self.player_scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    }
+
+    /// Whether the pause's own screen takes the next [`Self::update`]: there, the press that opens the pause
+    /// from play goes back, as `ui_back` does. On any other screen it does nothing.
+    pub fn set_pause_up(&mut self, up: bool) {
+        self.pause_up = up;
     }
 
     /// Queues a platform event for the next [`Self::update`].
@@ -182,10 +198,11 @@ impl MenuControls {
                 }
             }
         }
+        let fired = |action: ActionId| self.input.state(action).fire_count() > 0;
         UiInput {
             step,
-            confirm: self.input.state(ids.confirm).fire_count() > 0,
-            back: self.input.state(ids.back).fire_count() > 0,
+            confirm: fired(ids.confirm),
+            back: fired(ids.back) || (self.pause_up && ids.pause.is_some_and(fired)),
             scroll,
             scroll_focus,
             pointers: &self.pointers,

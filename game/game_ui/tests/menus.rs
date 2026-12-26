@@ -941,6 +941,40 @@ fn back_means_what_each_screen_says() {
     assert!(walk.menus.tree(MenuScreen::PAUSE).is_none());
 }
 
+/// What opens the pause from the fight closes it, as `combat_bindings.ron` says, and means nothing anywhere else.
+#[test]
+fn start_and_p_close_the_pause_and_no_other_screen() {
+    type Press = (&'static str, fn(&mut Walk));
+    let presses: [Press; 2] =
+        [("Start", |walk| walk.pad(sapphire_input::PadButton::Start)), ("P", |walk| walk.key(Scancode::P))];
+    for (name, press) in presses {
+        let mut walk = Walk::new(assets(), "en", false, (1280, 720), Device::Keyboard);
+        walk.menus.open(MenuScreen::TITLE);
+        walk.settle();
+        press(&mut walk);
+        walk.settle();
+        assert!(walk.commands.is_empty(), "{name} on the title: {:?}", walk.commands);
+        walk.menus.close(MenuScreen::TITLE);
+        walk.settle();
+
+        walk.menus.open(MenuScreen::PAUSE);
+        walk.settle();
+        walk.menus.open(SETTINGS);
+        walk.settle();
+        press(&mut walk);
+        walk.settle();
+        assert!(walk.commands.is_empty(), "{name} over the settings: {:?}", walk.commands);
+        assert!(walk.menus.is_open(SETTINGS) && walk.menus.is_open(MenuScreen::PAUSE), "{name}");
+        walk.menus.close(SETTINGS);
+        walk.settle();
+
+        press(&mut walk);
+        walk.settle();
+        assert_eq!(walk.commands, [MenuCommand::Resume], "{name}");
+        assert!(walk.menus.tree(MenuScreen::PAUSE).is_none(), "{name}");
+    }
+}
+
 #[test]
 fn a_slow_wipe_covers_the_hud_and_shares_its_language_and_pages() {
     use game_ui::wipe::{WipeAsk, ZoneWipe};

@@ -2122,6 +2122,32 @@ mod tests {
         assert!(show.controls.is_paused());
     }
 
+    #[test]
+    fn start_and_p_close_the_pause_they_opened() {
+        use sapphire_platform::{GamepadButton, GamepadId, GamepadType};
+
+        let gamepad = GamepadId::from_raw(3);
+        let (mut show, mut clock) = fight();
+        let pad = |clock, event| Event::Gamepad { timestamp: Timestamp::from_nanos(clock), gamepad, event };
+        show.handle_event(&pad(clock + 1, GamepadEvent::Added { kind: GamepadType::XboxOne }));
+        for with_pad in [true, false] {
+            for paused in [true, false] {
+                if with_pad {
+                    for down in [true, false] {
+                        let event = GamepadEvent::Button { button: GamepadButton::Start, down };
+                        show.handle_event(&pad(clock + 1, event));
+                        frame(&mut show, &mut clock);
+                    }
+                } else {
+                    press(&mut show, &mut clock, Scancode::P);
+                }
+                frame(&mut show, &mut clock);
+                assert_eq!(show.controls.is_paused(), paused, "with a pad: {with_pad}");
+                assert_eq!(is_open(&show, MenuScreen::PAUSE), paused, "with a pad: {with_pad}");
+            }
+        }
+    }
+
     /// The pause's way back stands the fight behind the title, whose continue goes on with it.
     #[test]
     fn the_pause_goes_back_to_the_title_and_its_continue_goes_on_with_the_fight() {

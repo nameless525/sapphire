@@ -1248,6 +1248,8 @@ impl GameMenus {
         }
         let modal = self.is_modal();
         let alone = self.alone().filter(|&index| self.stack.taking_input() == Some(index));
+        let taking = self.stack.taking_input();
+        self.controls.set_pause_up(taking.is_some() && taking == self.index_of(MenuScreen::PAUSE));
         let input = self.controls.update(now);
         self.turned = if let Some(index) = alone {
             input.scroll + self.orbit.update(self.stack.tree(index), input.pointers)

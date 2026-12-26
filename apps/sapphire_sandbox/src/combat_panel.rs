@@ -205,6 +205,9 @@ fn tracks_of(mv: &Move, elapsed: SimDuration) -> Vec<TrackSnapshot> {
     for span in &mv.parry {
         add("parry".to_owned(), *span, palette::PARRY);
     }
+    for window in &mv.armour {
+        add("armour".to_owned(), window.span, ARMOUR);
+    }
     for window in &mv.cancels {
         add("cancel".to_owned(), window.span, CANCEL);
     }
@@ -224,6 +227,7 @@ mod tests {
 
     use sapphire_gameplay::replay::find_scenario;
     use sapphire_gameplay::{ActorActions, Buttons, TickActions};
+    use sapphire_moves::ArmourWindow;
 
     use super::*;
     use game_combat::combat::CombatOption;
@@ -349,12 +353,29 @@ mod tests {
             + skill.invulnerable.len()
             + skill.perfect_dodge.len()
             + skill.parry.len()
+            + skill.armour.len()
             + skill.cancels.len()
             + skill.warps.len()
             + skill.cues.len();
         assert_eq!(tracks.len(), count);
         let parry = tracks.iter().find(|track| track.name == "parry").expect("a skill parries");
         assert_eq!((parry.from, parry.to, parry.live, parry.color), (2, 6, true, palette::PARRY));
+    }
+
+    #[test]
+    fn a_moves_armour_is_a_track() {
+        let scenario = find_scenario(&SCENARIOS, "duel").expect("there");
+        let (sim, cast) = scenario.start(scenario.config).expect("sets up");
+        let set = sim.move_library().current(sim.actor(cast[0]).unwrap().moves.set.unwrap()).unwrap();
+        let mut skill = set.find(Name::new("skill")).expect("a skill").1.clone();
+        skill.armour = vec![ArmourWindow { span: Span { from: 2, to: 5 }, threshold: 10 }];
+        let armour = |ticks| {
+            let tracks = tracks_of(&skill, SimDuration::from_ticks(ticks));
+            let track = tracks.into_iter().find(|track| track.name == "armour").expect("a track");
+            (track.from, track.to, track.live, track.color)
+        };
+        assert_eq!(armour(3), (2, 5, true, ARMOUR));
+        assert_eq!(armour(5), (2, 5, false, ARMOUR), "closed at its end");
     }
 
     #[test]

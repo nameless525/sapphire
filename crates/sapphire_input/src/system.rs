@@ -210,8 +210,9 @@ struct BindingState {
     /// A motion binding's share of its channel's motion this update.
     accepted: Accepted,
     active: bool,
-    /// A captured analog source remains physical state, but cannot dispatch until it's at rest: its
-    /// value zero once its modifiers have had it, so at or under its dead zone, whatever its threshold.
+    /// A captured analog source remains physical state, but cannot dispatch until it's at rest, its
+    /// value zero once its modifiers have had it, so at or under its dead zone, whatever its threshold;
+    /// or until it's let go and pulled again, as a capture judges a pull.
     captured: bool,
     /// Whether this binding was held as focus went away, by an axis that may be held still: it hasn't
     /// reported since.
@@ -830,6 +831,16 @@ impl InputSystem {
                 if held {
                     // A zero report clears the pre-loss hold even when the level is already zero.
                     self.enter_held_axis(axis);
+                }
+                if edge && !captured {
+                    // Let go and pulled again: a new press, whether or not it came to rest between. A worn
+                    // trigger may never read zero.
+                    for &index in &self.active {
+                        let source = self.map.bindings()[index].source;
+                        if source.reads_axis(axis) {
+                            self.bindings[index].captured &= self.devices.was_captured(source);
+                        }
+                    }
                 }
                 if changed || captured {
                     if captured {

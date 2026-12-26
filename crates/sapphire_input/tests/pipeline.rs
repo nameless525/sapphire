@@ -2184,6 +2184,32 @@ fn a_capture_lasts_until_rest_past_a_threshold_above_it() {
     assert!(events.iter().any(|(_, kind, _)| *kind == Triggered), "{events:?}");
 }
 
+/// A worn trigger rests a little above zero, and a binding with no dead zone never reads that as rest. Let go and
+/// pulled again is a new press all the same, though the pull that captured isn't, however it wavers.
+#[test]
+fn a_captured_trigger_that_rests_above_zero_presses_on_its_next_pull() {
+    for trigger in ["Pressed", "DownFromPress"] {
+        let bindings = format!(
+            r#"(name: "main", bindings: [(action: "fire", source: PadAxis(RightTrigger), trigger: {trigger})])"#
+        );
+        let mut rig = Rig::new(map(r#"(name: "fire", kind: Button)"#, &bindings), &["main"]);
+        rig.push(1, RawInput::GamepadAdded { pad: 0, kind: GamepadType::XboxOne });
+        let axis = |value| RawInput::PadAxis { pad: 0, axis: PadAxis::RightTrigger, value };
+        rig.push(2, axis(0.02));
+        rig.update(3);
+        rig.input.capture_next(CaptureFrom::Anything);
+        rig.push(4, axis(0.55));
+        assert_eq!(rig.update(5), [], "{trigger}");
+        assert_eq!(rig.input.take_captured(), Some(Source::PadAxis(PadAxis::RightTrigger)));
+        for (at, value) in [(10, 0.9), (20, 0.47), (30, 1.0), (40, 0.02)] {
+            rig.push(at, axis(value));
+            assert_eq!(rig.update(at + 5), [], "{trigger}: the pull that captured, at {value}");
+        }
+        rig.push(50, axis(0.9));
+        assert!(rig.update(55).contains(&ev("fire", Triggered, 50)), "{trigger}: the next pull");
+    }
+}
+
 #[test]
 fn a_lift_moves_under_the_press_gate_before_releasing_it() {
     for moved_first in [false, true] {

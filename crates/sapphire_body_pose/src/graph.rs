@@ -177,7 +177,8 @@ pub struct LocomotionInput {
     /// Metres a second over the ground.
     pub speed: f32,
     /// Which way, relative to where the character faces, in radians about +Y: 0 is straight ahead and
-    /// a quarter turn is toward +X, the character's left, as yaw turns.
+    /// a quarter turn is toward +X, the character's left, as yaw turns. It can be whole turns off: a
+    /// heading less a yaw isn't wrapped.
     pub direction: f32,
     /// Whether it's on the ground, not in the air.
     pub grounded: bool,
@@ -3208,7 +3209,9 @@ impl Layers {
         for (register, value) in self.values.iter_mut().zip(&graph.parameters) {
             *register = match *value {
                 Value::Locomotion(L::Speed) => locomotion.speed,
-                Value::Locomotion(L::Direction) => locomotion.direction,
+                // Within half a turn, or a condition or blend on it would depend on where in the world
+                // the character faces.
+                Value::Locomotion(L::Direction) => sapphire_math::det::wrap_angle(locomotion.direction),
                 Value::Locomotion(L::Forward) => locomotion.speed * self.math.cos(locomotion.direction),
                 Value::Locomotion(L::SmoothedSpeed) => self.velocity.length(),
                 Value::Locomotion(L::SmoothedX) => self.velocity.x,

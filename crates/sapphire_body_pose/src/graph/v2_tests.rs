@@ -1147,6 +1147,44 @@ fn a_snapshot_says_each_layers_state_and_weights_and_every_parameter() {
     assert_eq!(label(Name::new("height")), None);
 }
 
+/// A `Direction` parameter reads the same whichever way the character faces: across the yaw's seam, the
+/// controller's heading less its yaw is a whole turn off.
+#[test]
+fn a_direction_parameter_reads_the_same_across_the_yaw_seam() {
+    let humanoid = feature_humanoid();
+    let source = humanoid.source();
+    let text = features(OVER).replacen(r#"from: Game("aim")"#, "from: Locomotion(Direction)", 1);
+    let binding = humanoid.bind(&feature_program(&text, Target::Presentation));
+    // A little to the left of a character facing ahead, then of one facing just short of the seam.
+    for yaw in [0.0_f32, 3.0] {
+        let (sin, cos) = sapphire_math::det::sin_cos(yaw + 0.2);
+        let observed = body::MotionObservation {
+            velocity: Vec3::new(sin, 0.0, cos) * 1.5,
+            yaw,
+            grounded: true,
+            preparing_jump: false,
+            moving_jump_preparation: None,
+            jumped: false,
+            left_ground: false,
+            landed: false,
+            traversal: TraversalMode::None,
+            face: None,
+        };
+        let mut player = GraphPlayer::new(Arc::clone(&binding), humanoid.pose(), 1);
+        let input = GraphInput { locomotion: observed.legacy_input(), ..GraphInput::default() };
+        player.evaluate(&input, source.as_slice(), 0);
+        let mut snapshot = GraphSnapshot::new();
+        player.debug_snapshot(&mut snapshot);
+        // The graph's own parameter, and the controller's input under its own name.
+        for name in ["aim", "direction"] {
+            let read = snapshot.parameter(Name::new(name)).expect("it's listed").value;
+            assert!((read - 0.2).abs() < 1e-5, "{name} at yaw {yaw}: {read}");
+        }
+        let [low, high] = snapshot.layers()[1].weights() else { panic!("{snapshot:?}") };
+        assert!((low - 0.4).abs() < 1e-5 && (high - 0.6).abs() < 1e-5, "yaw {yaw}: {low}, {high}");
+    }
+}
+
 /// An override (M6 A9) is what the graph reads, from the next frame and on a frozen clock too, until it's
 /// cleared: one read from the controller in the input, a game slot in its register. A parameter the graph
 /// doesn't have, or a value that isn't a number, is refused and pins nothing.

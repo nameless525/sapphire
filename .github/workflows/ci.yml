@@ -105,6 +105,9 @@ jobs:
           save-if: ${{ env.SAVE_RUST_CACHE }}
       - name: Test CI setup and artifact verification
         run: python3 .github/scripts/run_tests.py -v
+      # How it reads its host's log and stops it, and what it refuses: no game, cook or GPU, under a second.
+      - name: Test the patch rehearsal
+        run: python3 -B -m unittest discover -s tools/patch_rehearsal -p 'test_*.py' -v
       - name: Check generated motion against committed clips
         env:
           OPENBLAS_NUM_THREADS: "1"

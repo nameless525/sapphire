@@ -9,6 +9,7 @@ holding a shell expansion (the exit day's tier) must match some test with the ex
 from pathlib import Path
 import re
 import shlex
+import subprocess
 import unittest
 
 import flash_lanes
@@ -368,6 +369,18 @@ class CiStepsTests(unittest.TestCase):
         self.assertIn("!cancelled()", guard[1])
         for output in outputs:
             self.assertIn(f"needs.test.outputs.{output} != ''", guard[1])
+
+    def test_every_python_test_runs(self):
+        text = WORKFLOW.read_text()
+        self.assertIn("python3 .github/scripts/run_tests.py", text)
+        discovered = set(re.findall(r"unittest discover -s (\S+) -p 'test_\*\.py'", text))
+        files = subprocess.run(["git", "ls-files", "-z", "test_*.py", "*/test_*.py"], cwd=ROOT, capture_output=True,
+                               text=True, check=True).stdout.split("\0")[:-1]
+        self.assertIn(".github/scripts/test_ci_steps.py", files)
+        # `run_tests.py` discovers its own folder's; Blender runs its tests by name.
+        unrun = [name for name in files if str(Path(name).parent) not in discovered | {".github/scripts"}
+                 and not re.search(rf'"\$\{{blender\[@\]\}}" {re.escape(name)}(?!\S)', text)]
+        self.assertEqual(unrun, [])
 
     def test_one_nightly_failure_hides_no_other_step(self):
         steps = re.split(r"^      - ", job_body(WORKFLOW.read_text(), "nightly-metal"), flags=re.M)

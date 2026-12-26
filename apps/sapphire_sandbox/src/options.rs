@@ -8165,6 +8165,23 @@ mod tests {
     }
 
     #[test]
+    fn the_exit_storm_trace_runs_from_tick_one_to_six_hundred() {
+        let mut args: Vec<_> = "--zone nature --weather-state storm --strike 5,0,600 --view 0,-60 \
+            --no-hot-reload --live-link off --size 640x360 --capture storm.png --capture-frames 600 --capture-step 1"
+            .split_whitespace()
+            .collect();
+        assert!(parse(&args).is_err(), "the default last tick is too early");
+        args.extend(["--capture-ticks", "600"]);
+        let (options, unknown) = parse(&args).unwrap();
+        assert!(unknown.is_empty());
+        let Some(Offscreen { mode: OffscreenMode::Capture { ticks, frames, .. }, .. }) = options.offscreen
+        else {
+            panic!("a capture");
+        };
+        assert_eq!((frames.first_tick(ticks), ticks, frames.count), (Some(1), 600, 600));
+    }
+
+    #[test]
     fn captures_draw_frames_up_to_their_tick() {
         let (options, _) = parse(&[
             "--capture",

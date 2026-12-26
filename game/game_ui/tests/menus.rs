@@ -195,6 +195,91 @@ fn the_title_keeps_the_focus_outline_inside_its_scroll_mask() {
     }
 }
 
+/// A notice about the save leaves a small phone's title less room for its rows. At the default sizes the longest
+/// fits on one line, so it hides nothing more than the tagline does. At the largest text, where one wraps, every
+/// device still reaches the last row: a pad and a keyboard by focus, a finger by a drag, a mouse by its wheel.
+#[test]
+fn a_small_phones_title_reaches_its_last_row_under_every_notice() {
+    let title = MenuScreen::TITLE;
+    for locale in ["en", "ja"] {
+        let table = table(locale);
+        let keys = table.entries.iter().map(|entry| table.str(entry.key));
+        let notices: Vec<&str> = keys.filter(|key| key.starts_with("title-tagline-")).collect();
+        assert!(notices.len() > 1, "{notices:?}");
+        for larger in [false, true] {
+            for device in [Some(Device::Pad), Some(Device::Keyboard), Some(Device::Finger), None] {
+                // No device of the walk's is the mouse, which moves no focus.
+                let device_of_walk = device.unwrap_or(Device::Finger);
+                let mut walk = Walk::new(assets(), locale, false, (667, 375), device_of_walk);
+                if larger {
+                    walk.menus.open(DISPLAY);
+                    walk.settle();
+                    walk.choose(DISPLAY, "text");
+                    walk.choose(DISPLAY, "text");
+                    assert_eq!(walk.menus.settings().text_size, game_ui::menus::TextSize::Larger);
+                    walk.menus.close_all();
+                }
+                walk.menus.set_can_continue(true);
+                walk.menus.open(title);
+                walk.settle();
+                let room = |walk: &Walk| {
+                    let tree = walk.tree(title);
+                    tree.screen_rect(tree.find("foot").unwrap()).height()
+                };
+                let plain = room(&walk);
+                for notice in &notices {
+                    walk.menus.close_all();
+                    walk.menus.open(title);
+                    walk.menus.model_mut::<MenuModel>(title).unwrap().save_notice = (*notice).to_owned();
+                    walk.settle();
+                    let at = format!("{locale}, larger {larger}, {device:?}, {notice}");
+                    if !larger {
+                        assert_eq!(room(&walk), plain, "{at}");
+                    }
+                    walk.commands.clear();
+                    if device.is_some() {
+                        walk.choose(title, "leave");
+                    } else {
+                        wheel_to_and_click(&mut walk, title, "foot", "leave");
+                    }
+                    assert_eq!(walk.commands, [MenuCommand::Leave], "{at}");
+                }
+            }
+        }
+    }
+}
+
+/// Turns the mouse's wheel over `list` until `node` is wholly in it, and clicks it.
+fn wheel_to_and_click(walk: &mut Walk, screen: MenuScreen, list: &str, node: &str) {
+    use sapphire_input::{MouseButton, RawInput};
+
+    let rect = |walk: &Walk, node: &str| {
+        let tree = walk.tree(screen);
+        tree.screen_rect(tree.find(node).unwrap())
+    };
+    let point = |walk: &mut Walk, to: Vec2| {
+        let position = to * walk.menus.settings().scale();
+        let at = walk.now();
+        walk.menus.controls_mut().push(at, RawInput::MouseAt { position });
+        walk.frame();
+    };
+    let over = rect(walk, list).center();
+    point(walk, over);
+    for _ in 0..10 {
+        if rect(walk, list).contains_rect(rect(walk, node)) {
+            break;
+        }
+        walk.wheel(Vec2::new(0.0, -1.0));
+        walk.settle();
+    }
+    let center = rect(walk, node).center();
+    assert!(rect(walk, list).contains(center), "{node} isn't in reach of the wheel on {screen:?}");
+    point(walk, center);
+    let press = |down| RawInput::MouseButton { button: MouseButton::Left, down };
+    walk.press(press(true), press(false));
+    walk.settle();
+}
+
 #[test]
 fn settings_fit_the_last_row_inside_the_scroll_mask_at_720p() {
     for locale in ["en", "ja"] {

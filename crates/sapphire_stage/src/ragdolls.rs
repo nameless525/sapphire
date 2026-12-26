@@ -397,6 +397,8 @@ enum Phase {
 struct Powered {
     reaction: PoweredReaction,
     phase: Phase,
+    /// Last weight of the graph pose in the blend back from the fall.
+    shown: f32,
 }
 
 /// A ragdoll asked for and not yet started.
@@ -498,7 +500,8 @@ impl RagdollDriver {
         match (&mut self.powered, self.asked) {
             (Some(powered), None) if self.slot.is_some() => {
                 self.ragdoll.strike(reaction.strike.velocity, reaction.strike.spin);
-                *powered = Powered { reaction, phase: Phase::Driving };
+                powered.reaction = reaction;
+                powered.phase = Phase::Driving;
             }
             (None, None) if self.slot.is_none() => self.asked = Some(Ask::Powered(reaction)),
             (None, Some(Ask::Powered(_))) => self.asked = Some(Ask::Powered(reaction)),
@@ -725,7 +728,7 @@ impl RagdollDriver {
         let moving = (pose.locals(), &self.before[..], seconds);
         self.ragdoll.start_powered(moving, world_from_model, placed_before, drives);
         self.ragdoll.strike(reaction.strike.velocity, reaction.strike.spin);
-        self.powered = Some(Powered { reaction, phase: Phase::Driving });
+        self.powered = Some(Powered { reaction, phase: Phase::Driving, shown: 0.0 });
         self.events.started = true;
         self.seen = ticks;
         self.target.copy_from_slice(pose.locals());
@@ -747,7 +750,9 @@ impl RagdollDriver {
         world_from_model: &Mat4,
         quality: RagdollQuality,
     ) -> (bool, RagdollWork) {
-        let Some(Powered { reaction, phase }) = self.powered else { return (false, RagdollWork::default()) };
+        let Some(Powered { reaction, phase, shown: previous }) = self.powered else {
+            return (false, RagdollWork::default());
+        };
         let held = combat.filter(|combat| combat.serial == reaction.serial);
         let Some(position) = held.map(|combat| combat.position) else {
             // Its move ended or another started: the graph's pose is this frame's, and the slot goes back.
@@ -805,7 +810,12 @@ impl RagdollDriver {
             pose.locals_mut().copy_from_slice(&self.target);
             return (true, work);
         }
-        self.powered = Some(Powered { reaction, phase });
+        self.powered = Some(Powered { reaction, phase, shown });
+        // A graph evaluation overwrote the pose even on a frozen clock. Without one, a stationary
+        // reaction already draws the right pose unless its blend or placement changed.
+        if !evaluated && !work.stepped && previous == shown && self.drawn_at == *world_from_model {
+            return (false, work);
+        }
         self.ragdoll.place_at(world_from_model);
         self.ragdoll.write_pose(pose.locals_mut());
         if shown > 0.0 {
@@ -1443,6 +1453,17 @@ mod tests {
                 assert!(wrote && !work.stepped);
                 assert_eq!(bits(&pose), held, "a frozen clock moved the powered pose");
             }
+            for _ in 0..5 {
+                let (wrote, work) =
+                    driver.frame_posed(&mut pose, (false, combat(2, 3.0)), 103.0, &place, quality);
+                assert!(!wrote && !work.stepped);
+                assert_eq!(bits(&pose), held);
+            }
+            let moved = Mat4::from_translation(Vec3::X);
+            let (wrote, work) =
+                driver.frame_posed(&mut pose, (false, combat(2, 3.0)), 103.0, &moved, quality);
+            assert!(wrote && !work.stepped);
+            assert_ne!(bits(&pose), held);
             graph_pose(&mut pose, &rest, 0.0);
             let graphs = bits(&pose);
             let (wrote, _) = driver.frame_posed(&mut pose, (true, combat(3, 0.0)), 104.0, &place, quality);

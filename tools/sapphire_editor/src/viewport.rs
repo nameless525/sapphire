@@ -59,7 +59,7 @@
 //!
 //! An effects library (M6 T14) stands the same stage the same way, at the effects pane's shot and tier and at
 //! [`crate::effects::HOUR`], with an effect still at its playhead in front of the character
-//! ([`sapphire_stage::scene::Scene::show_effect`]): stepped from its start at the fixed step, in the tier's budget,
+//! ([`sapphire_stage::scene::Scene::preview_effect`]): stepped from its start at the fixed step, in the tier's budget,
 //! so a time reached forward or by a scrub back draws one frame. The stage declares what the whole library can draw,
 //! so another effect or time builds nothing; a library that draws more builds it off the frame first. What it draws
 //! is counted for the pane by the renderer, as any frame's effects are ([`sapphire_render::VfxRenderStats`]).
@@ -2337,7 +2337,13 @@ impl StageView {
         let budget = sapphire_stage::vfx::budget(stage.quality.active().id);
         if state.effect != effect || state.budget != budget {
             let before = stage.scene.declared_pipelines(&*stage.show);
-            match stage.scene.show_effect(effect.clone(), budget) {
+            match stage.scene.preview_effect(
+                effect.clone(),
+                stage.quality.active().id,
+                &mut stage.content,
+                &mut stage.renderer,
+                &stage.gpu,
+            ) {
                 Err(why) => pane.note = Some(format!("{CANT_PLAY}{why}")),
                 // One it plays clears what the last refused said, and leaves a note of the town's.
                 Ok(()) if pane.note.as_deref().is_some_and(|note| note.starts_with(CANT_PLAY)) => {

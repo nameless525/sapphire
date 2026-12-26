@@ -136,7 +136,7 @@ impl CharacterCopies {
     /// and upload failures discard the temporary copies; publication is one renderer adoption.
     pub(crate) fn prepare_character(
         &self,
-        character: &Mesh,
+        character: &mut Mesh,
         materials: impl Fn(AssetId) -> Option<MaterialHandle> + Copy,
         renderer: &mut Renderer,
     ) -> Result<PreparedCopies, UploadError> {
@@ -144,12 +144,8 @@ impl CharacterCopies {
         if self.studio.is_none() && self.rim_figure.is_none() {
             return Ok(prepared);
         }
-        let (figure, pedestal) = split_pedestal(character);
-        let figure = figure.to_cooked()?;
+        let (figure, pedestal) = split_pedestal(character, self.studio.is_some(), Mesh::to_cooked)?;
         let figure = Mesh::read(&figure)?;
-        let pedestal = pedestal
-            .map(|mesh| Ok::<_, UploadError>((mesh.to_cooked()?, drawn_bounds(&mesh))))
-            .transpose()?;
         let pedestal = pedestal
             .as_ref()
             .map(|(bytes, bounds)| Ok::<_, UploadError>((Mesh::read(bytes)?, *bounds)))
@@ -204,23 +200,23 @@ pub(crate) struct Subject {
 
 /// Uploads the floor and the pillar, each with its embedded material, and the `character`
 /// split from its pedestal (see the module docs).
-pub(crate) fn upload_studio(renderer: &mut Renderer, character: &Mesh) -> Result<StudioMeshes, AppInitError> {
-    let (figure, pedestal) = split_pedestal(character);
-    Ok(StudioMeshes {
-        floor: upload(renderer, &floor_mesh())?,
-        pillar: upload(renderer, &pillar_mesh())?,
-        figure: upload(renderer, &figure)?,
-        pedestal: pedestal
-            .as_ref()
-            .map(|mesh| Ok::<_, AppInitError>((upload(renderer, mesh)?, drawn_bounds(mesh))))
-            .transpose()?,
-    })
+pub(crate) fn upload_studio(
+    renderer: &mut Renderer,
+    character: &mut Mesh,
+) -> Result<StudioMeshes, AppInitError> {
+    let floor = upload(renderer, &floor_mesh())?;
+    let pillar = upload(renderer, &pillar_mesh())?;
+    let (figure, pedestal) = split_pedestal(character, true, |part| upload(renderer, part))?;
+    Ok(StudioMeshes { floor, pillar, figure, pedestal })
 }
 
 /// Uploads the `character` without its pedestal: the studio's figure, and the rim rig's
 /// (`crate::rims`).
-pub(crate) fn upload_figure(renderer: &mut Renderer, character: &Mesh) -> Result<MeshHandle, AppInitError> {
-    upload(renderer, &split_pedestal(character).0)
+pub(crate) fn upload_figure(
+    renderer: &mut Renderer,
+    character: &mut Mesh,
+) -> Result<MeshHandle, AppInitError> {
+    Ok(split_pedestal(character, false, |part| upload(renderer, part))?.0)
 }
 
 /// Uploads the pillar's stone box alone, for whatever else wants a block of the studio's stone
@@ -247,22 +243,37 @@ fn drawn_bounds(mesh: &Mesh) -> Bounds {
     Bounds::enclosing(drawn.filter_map(|&index| Some(mesh.streams.vertex(index as usize)?.position)))
 }
 
-/// `mesh` without its pedestal's submeshes, and the pedestal's alone (`None` without a
-/// [`PEDESTAL_SLOT`]): every LOD's submeshes split by material slot, the streams and slots kept as
-/// they are, so each part draws exactly as it did in the whole.
-fn split_pedestal(mesh: &Mesh) -> (Mesh, Option<Mesh>) {
+/// The figure and its optional pedestal with the bounds used to place it.
+type StudioParts<T> = (T, Option<(T, Bounds)>);
+
+/// Visit the figure and, if wanted, its pedestal. Both use the original geometry. Only the draw
+/// lists are copied, and the complete lists go back even when cooking or uploading fails.
+fn split_pedestal<T, E>(
+    mesh: &mut Mesh,
+    include_pedestal: bool,
+    mut visit: impl FnMut(&Mesh) -> Result<T, E>,
+) -> Result<StudioParts<T>, E> {
     let Some(slot) = mesh.materials.iter().position(|slot| slot.name == PEDESTAL_SLOT) else {
-        return (mesh.clone(), None);
-    };
-    let part = |keep: &dyn Fn(&Submesh) -> bool| {
-        let mut part = mesh.clone();
-        for lod in &mut part.lods {
-            lod.submeshes.retain(|submesh| keep(submesh));
-        }
-        part
+        return Ok((visit(mesh)?, None));
     };
     let slot = slot as u32;
-    (part(&|submesh| submesh.material != slot), Some(part(&|submesh| submesh.material == slot)))
+    let scratch = mesh.lods.clone();
+    let original = std::mem::replace(&mut mesh.lods, scratch);
+    for lod in &mut mesh.lods {
+        lod.submeshes.retain(|submesh| submesh.material != slot);
+    }
+    let result = visit(mesh).and_then(|figure| {
+        if !include_pedestal {
+            return Ok((figure, None));
+        }
+        for (lod, all) in mesh.lods.iter_mut().zip(&original) {
+            lod.submeshes.clear();
+            lod.submeshes.extend(all.submeshes.iter().filter(|submesh| submesh.material == slot));
+        }
+        Ok((figure, Some((visit(mesh)?, drawn_bounds(mesh)))))
+    });
+    mesh.lods = original;
+    result
 }
 
 /// Where each piece of `layout` stands around `subject`, for a key light toward `toward_light`:
@@ -452,23 +463,40 @@ mod tests {
             Submesh { first_index: 0, index_count: 12, material: 1 },
             Submesh { first_index: 12, index_count: 24, material: 0 },
         ];
-        let (figure, pedestal) = split_pedestal(&mesh);
-        let pedestal = pedestal.expect("a pedestal slot");
-        assert_eq!(figure.lods[0].submeshes, [Submesh { first_index: 0, index_count: 12, material: 1 }]);
-        assert_eq!(pedestal.lods[0].submeshes, [Submesh { first_index: 12, index_count: 24, material: 0 }]);
-        assert_eq!(
-            (figure.streams.clone(), figure.materials.clone()),
-            (mesh.streams.clone(), mesh.materials.clone())
-        );
-        assert_eq!(pedestal.streams, mesh.streams, "the streams as cooked");
-        // The pillar's box: its first two faces (+X, −X) for the figure, the other four for the
-        // pedestal, which together still span the whole box.
-        assert_eq!(drawn_bounds(&pedestal), Bounds { min: [-0.5, 0.0, -0.5], max: [0.5, 1.0, 0.5] });
-        let mut sides = pedestal.clone();
-        sides.lods[0].submeshes = vec![Submesh { first_index: 0, index_count: 6, material: 0 }];
-        assert_eq!(drawn_bounds(&sides), Bounds { min: [0.5, 0.0, -0.5], max: [0.5, 1.0, 0.5] }, "+X alone");
-        let (whole, none) = split_pedestal(&floor_mesh());
-        assert_eq!((whole, none), (floor_mesh(), None), "no pedestal: the whole mesh");
+        mesh.lods.push(mesh.lods[0].clone());
+        let original = mesh.lods.clone();
+        mesh.indices.resize(100_000, 0);
+        let indices = mesh.indices.as_ptr();
+        let streams = mesh.streams.clone();
+        let materials = mesh.materials.clone();
+        let (((), pedestal), counts) = sapphire_core::alloc::count_in_scope(|| {
+            let mut slot = 1_usize;
+            split_pedestal(&mut mesh, true, |part| {
+                assert_eq!(part.indices.as_ptr(), indices);
+                assert_eq!(part.streams, streams);
+                assert_eq!(part.materials, materials);
+                for (lod, all) in part.lods.iter().zip(&original) {
+                    assert_eq!(lod.submeshes, [all.submeshes[1 - slot]]);
+                }
+                slot = 0;
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+        });
+        assert_eq!(mesh.lods, original);
+        assert!(counts.bytes < 4096);
+        assert_eq!(pedestal.unwrap().1, Bounds { min: [-0.5, 0.0, -0.5], max: [0.5, 1.0, 0.5] });
+        assert!(split_pedestal(&mut mesh, true, |_| Err::<(), _>(())).is_err());
+        assert_eq!(mesh.lods, original);
+        mesh.lods[0].submeshes = vec![Submesh { first_index: 0, index_count: 6, material: 0 }];
+        assert_eq!(drawn_bounds(&mesh), Bounds { min: [0.5, 0.0, -0.5], max: [0.5, 1.0, 0.5] }, "+X alone");
+
+        let mut floor = floor_mesh();
+        let (result, counts) = sapphire_core::alloc::count_in_scope(|| {
+            split_pedestal(&mut floor, true, |part| Ok::<_, ()>(part.indices.as_ptr()))
+        });
+        assert_eq!(result.unwrap(), (floor.indices.as_ptr(), None));
+        assert_eq!(counts.allocations, 0);
     }
 
     #[test]

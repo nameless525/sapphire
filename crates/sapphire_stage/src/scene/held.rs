@@ -80,6 +80,7 @@ pub(crate) fn place(world: &mut World, holder: Entity, holder_figure: Figure, it
         }
     }
     .unwrap_or(item.rest);
+    let rig = character.get::<CharacterLightRig>().map_or(LightRigId::DEFAULT, |rig| rig.rig);
     let holder = character.get::<Figure>().copied().unwrap_or(holder_figure);
     let at = joint * item.socket;
     let figure = holder.of_item_at(at);
@@ -90,8 +91,8 @@ pub(crate) fn place(world: &mut World, holder: Entity, holder_figure: Figure, it
     if let Some(mut own) = held.get_mut::<Figure>() {
         own.set_if_neq(figure);
     }
-    if let Some(mut rig) = held.get_mut::<CharacterLightRig>() {
-        rig.head = figure.head;
+    if let Some(mut light) = held.get_mut::<CharacterLightRig>() {
+        light.set_if_neq(CharacterLightRig { rig, head: figure.head });
     }
 }
 

@@ -666,8 +666,11 @@ impl GraphDriver {
     /// The lighting/capsule shape of the same pose published with `render_pose`.
     pub(crate) fn render_figure(&self) -> Figure {
         let figure = self.joints.moving(self.player.pose());
-        // The material binds of what its face shows (M6 A21).
-        Figure { binds: self.face.as_ref().map_or(ExpressionBinds::NONE, FaceLayer::binds), ..figure }
+        Figure { binds: self.face_binds(), ..figure }
+    }
+
+    fn face_binds(&self) -> ExpressionBinds {
+        self.face.as_ref().map_or(ExpressionBinds::NONE, FaceLayer::binds)
     }
 
     /// What the character's pose looks like now, in the shape its [`RenderPose`] takes.
@@ -686,18 +689,24 @@ impl GraphDriver {
         self.teleports = other.teleports;
         self.springs_on = other.springs_on;
         self.authored_head_look = other.authored_head_look;
+        let compatible = self.player.pose().compatible_with(other.player.pose());
+        self.turn =
+            other.turn.as_ref().map(|turn| if compatible { turn.clone() } else { GroundTurn::default() });
         if let Some(look) = &mut self.authored_head_look
-            && !self.player.pose().compatible_with(other.player.pose())
+            && !compatible
         {
             look.reset();
         }
         match (&mut self.springs, &other.springs) {
-            (Some(springs), Some(old)) if self.player.pose().compatible_with(other.player.pose()) => {
-                springs.continue_from(old)
-            }
+            (Some(springs), Some(old)) if compatible => springs.continue_from(old),
             (springs, _) if !other.springs_on => *springs = None,
             _ => {}
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn turns_on_ground(&self) -> bool {
+        self.turn.is_some()
     }
 
     /// The teleports its springs have started over for, for tests.
@@ -949,10 +958,12 @@ impl<'a> GraphEvaluation<'a> {
             }
         }
         let posed = self.evaluated || self.ragdoll_wrote;
+        let face_moved = driver.take_face_moved();
         if posed {
-            let figure = driver.joints.moving(driver.player.pose());
-            *self.figure = figure;
-            self.rig.head = figure.head;
+            *self.figure = driver.render_figure();
+            self.rig.head = self.figure.head;
+        } else if face_moved {
+            self.figure.binds = driver.face_binds();
         }
         let frame = SpringFrame {
             world_from_model: self.world_from_model,
@@ -966,7 +977,6 @@ impl<'a> GraphEvaluation<'a> {
             driver.run_springs(&frame, self.input.locomotion.grounded, &self.figure, floor);
         // `Extract` watches the pose: a frame with nothing to do must not touch it. A face that moved on
         // its own clock is something to do (M5 C5).
-        let face_moved = driver.take_face_moved();
         if posed || self.spring_work.wrote_pose || face_moved {
             let render = &mut *self.render;
             if posed || self.spring_work.wrote_pose {

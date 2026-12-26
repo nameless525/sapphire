@@ -603,6 +603,8 @@ struct RoomLook {
     far_trees_unpacked: bool,
     /// It stands on terrain, one cell of it, whose `surfaces` name a kind for its second layer (M6 W13c).
     terrain: bool,
+    /// Its terrain tile fails to decode after the rest of the room has loaded.
+    bad_tile: bool,
     /// Its ground takes a print (M6 V7): one kind, `grass`, whose print is a boot's, all its ground; on its
     /// `terrain`, the second layer's kind, `stone`, takes it instead, and the terrain's own, `grass`, none.
     prints: bool,
@@ -803,7 +805,7 @@ impl RoomLook {
                 PackAsset::encode(layers_id, AssetKind::TerrainLayers, Codec::Lz4, &bytes, Vec::new(), 3)
                     .unwrap(),
             );
-            let bytes = tile.to_cooked().expect("a tile").into_vec();
+            let bytes = if self.bad_tile { vec![0; 4] } else { tile.to_cooked().expect("a tile").into_vec() };
             assets.push(
                 PackAsset::encode(tile_id, AssetKind::TerrainTile, Codec::Lz4, &bytes, Vec::new(), 3)
                     .unwrap(),
@@ -2168,18 +2170,59 @@ fn a_whole_layout_places_what_a_zones_load_places() {
     );
 }
 
-/// A layout with its zone's water that fails partway (M6 H7's review), its pond's water material in no pack, leaves
-/// none of its water once the next layout, a pack with no zone, is laid out: no body for the twin, none on the
-/// renderer and none drawn.
 #[test]
 #[ignore = "needs a GPU"]
-fn a_layout_that_fails_partway_leaves_no_water_after_the_next() {
+fn a_layout_releases_its_mesh_with_the_last_placement() {
+    let mut walk = Walk::rooms(SMALL, 2, no_limits(), vec![]);
+    let Walk { scene, content, renderer, gpu, .. } = &mut walk;
+    let item = LaidOut { mesh: SyntheticZone::room_instance_mesh(0), transform: Mat4::IDENTITY };
+    let pack = room_pack(0);
+    let layout = scene.lay_out_zone(content, &pack, &[item; 2], renderer, gpu).unwrap();
+    assert!(layout.missing.is_empty());
+    scene.lay_out_zone(content, &pack, &[item], renderer, gpu).unwrap();
+    assert!(!content.streaming_parts().0.unload(item.mesh));
+    assert!(scene.lay_out_zone(content, "absent", &[], renderer, gpu).is_err());
+    let layout = scene.lay_out_zone(content, &pack, &[item], renderer, gpu).unwrap();
+    assert_eq!(layout.spawned, 0, "the failed mount left the placement in place");
+    scene.lay_out_zone(content, &pack, &[], renderer, gpu).unwrap();
+    assert!(content.streaming_parts().0.unload(item.mesh));
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_failed_terrain_tile_leaves_the_current_grid_and_water_in_place() {
+    let looks = [
+        RoomLook { water: true, grid: Some(vec![6.0]), ..RoomLook::default() },
+        RoomLook {
+            water: true,
+            frozen: true,
+            grid: Some(vec![9.0]),
+            terrain: true,
+            bad_tile: true,
+            ..RoomLook::default()
+        },
+    ];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    let Walk { content, renderer, gpu, .. } = &mut walk;
+    let _first = content.begin_zone(room(0).zone, &room_pack(0), renderer, gpu).unwrap();
+    assert_eq!(content.probe_hours(), [6.0]);
+    assert!(content.begin_zone(room(1).zone, &room_pack(1), renderer, gpu).is_err());
+    assert_eq!(content.probe_hours(), [6.0]);
+    assert!(!content.water_bodies()[0].frozen);
+    walk.frame();
+    assert_eq!(walk.content.probe_hours(), [6.0]);
+    assert!(!walk.content.water_bodies()[0].frozen);
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_layout_that_fails_partway_never_publishes_its_water() {
     let looks = [RoomLook { water: true, lost_material: true, ..RoomLook::default() }];
     let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
     let Walk { scene, content, renderer, gpu, .. } = &mut walk;
     let failed = scene.lay_out_whole_zone(content, &room_pack(0), &[], renderer, gpu);
     assert!(failed.is_err(), "the pond's material is in no pack");
-    assert_eq!(content.water_bodies().len(), 1, "the mount had taken the pond's twin before it failed");
+    assert!(content.water_bodies().is_empty(), "the failed mount never took the pond's twin");
     scene.lay_out_whole_zone(content, BASE_PACK, &[], renderer, gpu).expect("a pack with no zone mounts");
     assert!(content.water_bodies().is_empty(), "the failed layout's pond is let go");
     walk.frame();
@@ -3369,6 +3412,7 @@ fn a_zone_whose_look_does_not_read_cannot_come() {
         matches!(&load, ZoneLoad::Failed(error) if error.contains("light rigs") && error.contains("twice")),
         "{load:?}"
     );
+    assert!(!walk.content.prewarms_pack(&room_pack(1)));
     assert!(walk.scene.arrive_in_zone(room(1).zone, &mut walk.content).is_none());
     walk.frame();
     walk.frame();
@@ -3439,6 +3483,31 @@ fn a_prefetched_zone_rechecks_its_look_before_arrival_after_a_recook() {
             assert!(walk.content.zone_sky_material().is_some());
         }
     }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_late_terrain_failure_releases_the_destination_grid() {
+    let looks = [RoomLook { grid: Some(vec![6.0]), terrain: true, bad_tile: true, ..RoomLook::default() }];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    let Walk { scene, content, renderer, gpu, .. } = &mut walk;
+    content.streaming_parts().0.mount_now(&room_pack(0)).unwrap();
+    let grid = RoomLook::grid_id(0);
+    drop(content.hold::<ProbeGrid>(grid, renderer, gpu).unwrap());
+    scene.prefetch_zone(room(0), small_settings());
+    scene.hurry_zone(room(0).zone);
+    for _ in 0..10_000 {
+        walk.frame();
+        if matches!(walk.scene.zone_load(room(0).zone), ZoneLoad::Failed(_)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    assert!(
+        matches!(walk.scene.zone_load(room(0).zone), ZoneLoad::Failed(error) if error.contains("terrain"))
+    );
+    assert!(!walk.content.prewarms_pack(&room_pack(0)));
+    assert!(walk.content.streaming_parts().0.unload(grid));
 }
 
 /// A save of a zone's own day or rigs reaches the stage as the zone recooks (Z3 review F5): the zone on stage, at a

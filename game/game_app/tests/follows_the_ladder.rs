@@ -55,7 +55,7 @@ fn frame(stage: &mut Stage<GameShow>) -> Result<Vec<u8>, AppInitError> {
     let target = stage.target(WIDTH, HEIGHT, wgpu::TextureUsages::COPY_SRC);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let readback = Readback::new(&stage.gpu, WIDTH, HEIGHT);
-    stage.render(&view, 1.0, |graph, target| readback.record(graph, target))?;
+    stage.render_capture_frame(&view, 1.0, Some(&readback))?;
     stage.check_gpu()?;
     readback.read(&stage.gpu).map_err(AppInitError::msg)
 }

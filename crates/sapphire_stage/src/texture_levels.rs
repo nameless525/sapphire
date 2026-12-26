@@ -430,6 +430,9 @@ pub struct TextureLevelState {
 #[derive(Default)]
 pub(crate) struct TextureLevels {
     textures: BTreeMap<AssetId, Wanted>,
+    /// A strong request handle cannot unload. Once handed over, a level may outlive its
+    /// request in the staging or written maps. Route its eventual unload by slot.
+    owners: HashMap<AssetSlot, (AssetId, u32)>,
     /// Tops asked for ([`crate::Content::want_texture_top`]), which outlast a renderer.
     asked: BTreeMap<AssetId, u32>,
     /// Levels let go of, which go back to the server once nothing here holds them again.
@@ -905,6 +908,7 @@ impl TextureLevels {
     ) -> Result<(), UploadError> {
         let version = Version { slot: upload.slot(), generation: upload.generation() };
         let index = level.level();
+        self.owners.insert(version.slot, (level.texture(), index));
         let wanted = self.textures.entry(level.texture()).or_default();
         // A new version of a level a raise in flight stages: that raise is dropped, and this one raises.
         if wanted.staging.is_some_and(|staged| index >= staged) && wanted.arrived.contains_key(&index) {
@@ -937,9 +941,8 @@ impl TextureLevels {
         }
     }
 
-    /// The server unloaded asset `id` in `slot`: a texture's tail, which takes what's held of its levels
-    /// with it, or a level, which takes the texture under it.
-    pub(crate) fn unloaded(&mut self, id: AssetId, slot: AssetSlot) {
+    /// The server unloaded the current tail, which takes its levels with it.
+    pub(crate) fn tail_unloaded(&mut self, id: AssetId) {
         if let Some(mut wanted) = self.textures.remove(&id) {
             unstage(id, &mut wanted, &mut self.cancels);
             wanted.let_go(id, |_| false, &mut self.give_back);
@@ -949,28 +952,30 @@ impl TextureLevels {
                     Wanted { users: wanted.users, whole_users: wanted.whole_users, ..Wanted::default() };
                 self.textures.insert(id, users);
             }
-            return;
         }
-        for (&texture, wanted) in &mut self.textures {
-            let arrived = wanted.arrived.len();
-            wanted.handles.retain(|_, handle| handle.id() != id);
-            wanted.arrived.retain(|_, arrived| arrived.version.slot != slot);
-            let lost =
-                wanted.written.iter().filter(|(_, written)| written.slot == slot).map(|(&index, _)| index);
-            if let Some(index) = lost.max() {
-                wanted.written.remove(&index);
-                wanted.lost = wanted.lost.max(Some(index));
-            }
-            if arrived != wanted.arrived.len() {
-                // A staged level may be the one gone: its raise is dropped.
-                unstage(texture, wanted, &mut self.cancels);
-            }
+    }
+
+    /// Any handle still held at this index belongs to a newer slot. A replacement upload
+    /// may also have arrived before this notification was drained.
+    pub(crate) fn level_unloaded(&mut self, slot: AssetSlot) {
+        let Some((texture, index)) = self.owners.remove(&slot) else { return };
+        let Some(wanted) = self.textures.get_mut(&texture) else { return };
+        let arrived = wanted.arrived.get(&index).is_some_and(|arrival| arrival.version.slot == slot);
+        let written = wanted.written.get(&index).is_some_and(|version| version.slot == slot);
+        if arrived {
+            wanted.arrived.remove(&index);
+            unstage(texture, wanted, &mut self.cancels);
+        }
+        if written {
+            wanted.written.remove(&index);
+            wanted.lost = wanted.lost.max(Some(index));
         }
     }
 
     /// Keeps only what the server still holds, by `resident`: a renderer set aside while a new one was
     /// tried missed what the server unloaded meanwhile.
     pub(crate) fn take_stale(&mut self, resident: impl Fn(AssetId) -> bool) {
+        self.owners.retain(|_, (texture, index)| resident(TextureLevel::id(*texture, *index)));
         for (&texture, wanted) in &mut self.textures {
             unstage(texture, wanted, &mut self.cancels);
             let gone: Vec<u32> = wanted
@@ -1106,7 +1111,8 @@ impl TextureLevels {
         add_pass(stats, !unlimited, [raised, lowered, started]);
         stats.raised_bytes += raised_bytes;
         stats.reraised_bytes += reraised_bytes;
-        count(wants, asked, streaming, arriving, stats);
+        let pass = TexturePass { arriving, finishing: unlimited };
+        count(wants, asked, streaming, pass, stats);
         if !unlimited {
             stats.walked = walked;
             self.stats.raising = raising;
@@ -1116,7 +1122,7 @@ impl TextureLevels {
             self.step_arrival(arriving, |id| textures.get(&id).map(|held| Shape::of(&held.object)));
         }
         let Self { textures: wants, give_back, .. } = self;
-        for (texture, index) in std::mem::take(give_back) {
+        for (texture, index) in give_back.drain(..) {
             // Let go of and asked for again since, it stays. One the server can't unload yet (loading, or
             // held elsewhere) comes back as an arrival nothing wants, or is found ready and never handed over
             // when it's asked for again, and goes back then.
@@ -1593,13 +1599,21 @@ fn add_pass(stats: &mut TextureStreamingStats, first: bool, [raised, lowered, st
     stats.started += started;
 }
 
+/// A capture may make several finishing passes within the same update. They can end
+/// waits but spend no additional frames in debt.
+#[derive(Clone, Copy, Default)]
+struct TexturePass {
+    arriving: bool,
+    finishing: bool,
+}
+
 /// The frame's counters: bytes held, debt and what's held whole. A texture's debt counts the frames its top
 /// has been coarser than what's wanted of it: its need while streaming, its wanted top otherwise.
 fn count(
     wants: &mut BTreeMap<AssetId, Wanted>,
     asked: &BTreeMap<AssetId, u32>,
     streaming: Option<TextureStreaming>,
-    arriving: bool,
+    pass: TexturePass,
     stats: &mut TextureStreamingStats,
 ) {
     let (mut resident, mut tails, mut count, mut held_whole) = (0, 0, 0, 0);
@@ -1634,7 +1648,7 @@ fn count(
         let pool_held = streaming.is_some() && wanted.choice.planned > required;
         // What holds it this frame, if it's waiting: its next level come and not raised, asked for and not come,
         // or not asked for yet; or the pool, while the views want more than it holds.
-        if shown > required {
+        if shown > required && !pass.finishing {
             let choice = &mut wanted.choice;
             if pool_held {
                 choice.held_over |= views_over;
@@ -1648,7 +1662,7 @@ fn count(
                 choice.held_by[by] = choice.held_by[by].saturating_add(1);
             }
         }
-        if wait(&mut wanted.choice, shown, required, pool_held, arriving, stats) {
+        if wait(&mut wanted.choice, shown, required, pool_held, pass, stats) {
             in_debt += 1;
             worst_debt = worst_debt.max(wanted.choice.debt);
             over_pool += u32::from(pool_held);
@@ -1687,16 +1701,16 @@ fn wait(
     top: u32,
     required: u32,
     pool_held: bool,
-    arriving: bool,
+    pass: TexturePass,
     stats: &mut TextureStreamingStats,
 ) -> bool {
     let in_debt = top > required;
     // A wait opens at its first frame in debt, or when it's needed finer than it held with its levels come at
     // once (a wait of 0 frames).
     if choice.debt == 0 && (in_debt || required < choice.counted_top) {
-        choice.arrival = arriving;
+        choice.arrival = pass.arriving;
     }
-    if in_debt {
+    if in_debt && !pass.finishing {
         choice.debt = choice.debt.saturating_add(1);
         choice.debt_held |= pool_held;
     }

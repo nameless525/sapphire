@@ -383,13 +383,13 @@ pub struct Figure {
 impl Figure {
     /// The figure something held draws as, placed by `item` in this figure's space, in its own space:
     /// no body, so it adds no capsule to the holder's shadow or occlusion, and its head where the
-    /// holder's is, so the light rig lights the two alike. Its mesh is its own, so the holder's binds,
-    /// by slot of the holder's mesh, aren't its.
+    /// holder's is, so the light rig lights the two alike. Keep the feet too for wading depth. Its mesh
+    /// uses its own slots, so it receives none of the holder's material binds.
     pub fn of_item_at(&self, item: Mat4) -> Self {
-        let head = item.inverse().transform_point3(self.head);
+        let inverse = item.inverse();
         Self {
-            head,
-            feet: head,
+            head: inverse.transform_point3(self.head),
+            feet: inverse.transform_point3(self.feet),
             body_radius: 0.0,
             face: Quat::IDENTITY,
             expression: self.expression,
@@ -761,6 +761,9 @@ pub struct Scene {
     /// The ground IK casts for, and the blocks drawn for it, with `--ik on`.
     ik_ground: Option<Arc<PhysicsWorld>>,
     ik_blocks: Vec<Entity>,
+    ik_height: f32,
+    /// Additional scenery from `stand_blocks` survives a change of demonstration ground.
+    scenery_blocks: Vec<Entity>,
     /// What the character looks at, and how high it stands, with `--ik-look`.
     ik_look: Option<(IkLook, f32)>,
     /// Whether `Extract` writes poses: with `--skinned`, a posed character or the face rig, whose
@@ -942,6 +945,8 @@ pub struct Scene {
     vfx: Option<Box<VfxPlayer>>,
     /// One effect still at a time (M6 T14, `--effect`, the editor's effects pane), drawn in place of `vfx`'s.
     effect: Option<EffectPlayer>,
+    /// The look-dev preview's atlas. In-place renderer tier changes retain it.
+    preview_atlas: Option<(sapphire_assets::texture::AtlasTop, crate::vfx::LoadedAtlas)>,
     /// Width over height of the last frame drawn, which puts a hit's point on screen.
     view_aspect: f32,
 }
@@ -1096,6 +1101,8 @@ impl Scene {
             aspect: 16.0 / 9.0,
             ik_ground: None,
             ik_blocks: Vec::new(),
+            ik_height: 0.0,
+            scenery_blocks: Vec::new(),
             ik_look: None,
             poses: skinned,
             bounds,
@@ -1182,6 +1189,7 @@ impl Scene {
             pushed_effects: PostVariants::NONE,
             vfx: None,
             effect: None,
+            preview_atlas: None,
             view_aspect: 16.0 / 9.0,
         }
     }
@@ -1406,7 +1414,8 @@ impl Scene {
     /// presents, for each swimmer at the surface; one it doesn't call for, or one over no water the stage draws,
     /// is forgotten. The swimmer pushes floaters off its place too (M6 H5b). Allocates nothing.
     pub fn follow_swimmer(&mut self, id: u64, at: Vec3) {
-        self.floaters.collisions.follow(id, Some(at));
+        let place = at + self.zone.as_ref().map_or(Vec3::ZERO, |zone| zone.stand);
+        self.floaters.collisions.follow(id, Some(place));
         if self.draws_water_at(at) {
             self.wakes.follow(id, at);
         }
@@ -1427,7 +1436,7 @@ impl Scene {
         let place = feet + self.zone.as_ref().map_or(Vec3::ZERO, |zone| zone.stand);
         let in_water =
             surface.is_some_and(|surface| surface > feet.y) && self.water_twin.open_water(place.x, place.z);
-        self.floaters.collisions.follow(id, in_water.then_some(feet));
+        self.floaters.collisions.follow(id, in_water.then_some(place));
         let surface = surface.filter(|_| self.draws_water_at(feet));
         let effects = self.world_effects_on.then_some(&mut *self.world_effects);
         self.wakes.wade(id, feet, surface, effects);
@@ -2309,18 +2318,9 @@ impl Scene {
     ) -> Result<IkDriver, String> {
         let ground = Arc::new(options.ground.world());
         let height = IkGround::stand(&ground, 0.0, 0.0);
-        let world = self.ecs.world_mut();
-        self.ik_blocks = options
-            .ground
-            .blocks()
-            .into_iter()
-            .map(|place| world.spawn((RenderMesh(block), RenderTransform(place))).id())
-            .collect();
-        if let Some(mut transform) = world.get_mut::<RenderTransform>(self.character) {
-            transform.0 = Mat4::from_translation(Vec3::new(0.0, height, 0.0)) * transform.0;
-        }
-        world.resource_mut::<OrbitCamera>().raise_target(height);
-        self.ik_on(ground, options.look.map(|look| (look, height)), content, pose)
+        let driver = self.ik_on(ground, options.look.map(|look| (look, height)), content, pose)?;
+        self.set_demo_ground(block, options.ground.blocks(), height);
+        Ok(driver)
     }
 
     /// IK for the character, with `pose` a pose of it, casting in `ground`, looking at `look` for a
@@ -2365,17 +2365,23 @@ impl Scene {
         // The cook's none (no bodies) is no profile, as no file is.
         let driver = RagdollDriver::cooked(cooked, pose, ground.clone())?.ok_or_else(none)?;
         let height = IkGround::stand(&ground, 0.0, 0.0);
-        let world = self.ecs.world_mut();
-        self.ik_blocks = bed
-            .blocks()
-            .into_iter()
-            .map(|place| world.spawn((RenderMesh(block), RenderTransform(place))).id())
-            .collect();
-        if let Some(mut transform) = world.get_mut::<RenderTransform>(self.character) {
-            transform.0 = Mat4::from_translation(Vec3::new(0.0, height, 0.0)) * transform.0;
-        }
-        world.resource_mut::<OrbitCamera>().raise_target(height);
+        self.set_demo_ground(block, bed.blocks(), height);
         Ok(driver)
+    }
+
+    fn set_demo_ground(&mut self, block: MeshHandle, places: Vec<Mat4>, height: f32) {
+        let world = self.ecs.world_mut();
+        for old in self.ik_blocks.drain(..) {
+            world.despawn(old);
+        }
+        for place in places {
+            self.ik_blocks.push(world.spawn((RenderMesh(block), RenderTransform(place))).id());
+        }
+        let rise = height - std::mem::replace(&mut self.ik_height, height);
+        if let Some(mut transform) = world.get_mut::<RenderTransform>(self.character) {
+            transform.0 = Mat4::from_translation(Vec3::Y * rise) * transform.0;
+        }
+        world.resource_mut::<OrbitCamera>().raise_target(rise);
     }
 
     /// Draws a stone block with `block` at each of `places`, each the transform of a unit box standing on its
@@ -2384,7 +2390,7 @@ impl Scene {
     pub fn stand_blocks(&mut self, block: MeshHandle, places: impl IntoIterator<Item = Mat4>) {
         let world = self.ecs.world_mut();
         for place in places {
-            self.ik_blocks.push(world.spawn((RenderMesh(block), RenderTransform(place))).id());
+            self.scenery_blocks.push(world.spawn((RenderMesh(block), RenderTransform(place))).id());
         }
     }
 
@@ -2410,7 +2416,7 @@ impl Scene {
 
     /// Sets the mesh the IK ground's blocks draw again: after GPU device loss.
     pub fn set_ik_block_mesh(&mut self, mesh: MeshHandle) {
-        for &block in &self.ik_blocks {
+        for &block in self.ik_blocks.iter().chain(&self.scenery_blocks) {
             self.ecs.world_mut().entity_mut(block).insert(RenderMesh(mesh));
         }
     }
@@ -2644,11 +2650,10 @@ impl Scene {
     pub fn animate(&mut self, content: &Content, alpha: f32, show: &mut impl SceneShow) {
         self.spring_turn = self.spring_turn.wrapping_add(1);
         self.take_spring_air(alpha);
-        if self.animating {
-            self.animate_clip(content.clip(), alpha);
-        }
-        if self.graph_show.is_some() {
-            self.animate_graph(&content.character_clips(), alpha);
+        if self.animating || self.graph_show.is_some() {
+            let clip = if self.animating { content.clip() } else { None };
+            let graphs = self.graph_show.is_some().then(|| content.character_clips());
+            self.animate_players(clip, graphs.as_ref(), alpha);
         }
         show.animate(self, content, alpha);
         self.animate_ambient(content, alpha);
@@ -2665,13 +2670,36 @@ impl Scene {
         };
     }
 
+    // A secondary character may still play a clip while the main one plays a graph.
+    // Sample shared slot occupancy and drain events once, after both passes.
+    fn animate_players(
+        &mut self,
+        clip: Option<(&ArchivedClip, u32)>,
+        graphs: Option<&ClipTable<'_>>,
+        alpha: f32,
+    ) {
+        let mut stats = self.evaluate_clips(clip, alpha);
+        if let Some(graphs) = graphs {
+            stats = ambient::sum(stats, self.evaluate_graph(graphs, alpha));
+        }
+        stats.ragdolls = self.ragdoll_slots.held();
+        stats.ragdolls_refused = self.ragdoll_slots.take_refused();
+        stats.ragdolls_lost = self.ragdoll_slots.take_lost();
+        self.anim_stats = stats;
+    }
+
+    #[cfg(test)]
+    fn animate_graph(&mut self, clips: &ClipTable<'_>, alpha: f32) {
+        self.animate_players(None, Some(clips), alpha);
+    }
+
     /// Plays the show's frame on the character. Allocates nothing: the show has one character, so
     /// this frame has no list of jobs to make.
-    fn animate_graph(&mut self, clips: &ClipTable<'_>, alpha: f32) {
+    fn evaluate_graph(&mut self, clips: &ClipTable<'_>, alpha: f32) -> AnimStats {
         profiling::scope!("animate graph");
         let started = Stopwatch::start();
         let mut stats = AnimStats::default();
-        let Some(show) = &mut self.graph_show else { return };
+        let Some(show) = &mut self.graph_show else { return stats };
         let input = show.frame(alpha);
         let hits = show.hits();
         let powered = show.powered();
@@ -2765,11 +2793,8 @@ impl Scene {
             stats.ragdolls_powered_late = u32::from(events.late);
             stats.ragdolls_powered_forced = u32::from(events.forced);
         }
-        stats.ragdolls = self.ragdoll_slots.held();
-        stats.ragdolls_refused = self.ragdoll_slots.take_refused();
-        stats.ragdolls_lost = self.ragdoll_slots.take_lost();
         stats.time = started.elapsed();
-        self.anim_stats = stats;
+        stats
     }
 
     /// [`Self::animate`], given the clip.
@@ -2783,10 +2808,14 @@ impl Scene {
     /// [`Self::animate`], with its clip and the clip's version. Only the character plays one
     /// ([`Self::play_clip`]), on this thread, so this frame has no list of jobs to make.
     pub fn animate_clip(&mut self, clip: Option<(&ArchivedClip, u32)>, alpha: f32) {
-        profiling::scope!("animate");
-        let started = Stopwatch::start();
+        self.animate_players(clip, None, alpha);
+    }
+
+    fn evaluate_clips(&mut self, clip: Option<(&ArchivedClip, u32)>, alpha: f32) -> AnimStats {
         let mut stats = AnimStats::default();
         if let Some((clip, version)) = clip {
+            profiling::scope!("animate");
+            let started = Stopwatch::start();
             let world = self.ecs.world_mut();
             let camera = world.resource::<OrbitCamera>().camera_data(self.aspect);
             let mut view = SpringView::new(
@@ -2846,12 +2875,9 @@ impl Scene {
                 stats.count_springs(job.spring_work, job.spring_time);
                 stats.count_ragdoll(job.ragdoll_work, job.ragdoll_time);
             }
+            stats.time = started.elapsed();
         }
-        stats.ragdolls = self.ragdoll_slots.held();
-        stats.ragdolls_refused = self.ragdoll_slots.take_refused();
-        stats.ragdolls_lost = self.ragdoll_slots.take_lost();
-        stats.time = started.elapsed();
-        self.anim_stats = stats;
+        stats
     }
 
     /// The character's graph player, for hot reload's tests.
@@ -3105,7 +3131,7 @@ impl Scene {
         let source = world.get_entity(of).map_err(|_| "the cut-in's character is gone".to_owned())?;
         let mesh = *source.get::<RenderMesh>().ok_or("the cut-in's character has no mesh")?;
         let rig = *source.get::<CharacterLightRig>().ok_or("the cut-in's character has no light rig")?;
-        let (figure, pose) = (source.get::<Figure>().copied(), source.get::<RenderPose>().cloned());
+        let (figure, pose) = (player.render_figure(), player.render_pose());
         let at = cutin::stand();
         let stand = CutInStand {
             player,
@@ -3118,12 +3144,10 @@ impl Scene {
             reach: Vec3::from(cutin.camera.offset).length(),
             framed: at,
         };
-        let mut stood = world.spawn((stand, mesh, rig, RenderTransform(Mat4::from_translation(at))));
-        stood.insert(figure.unwrap_or(self.figure));
-        if let Some(pose) = pose {
-            stood.insert(pose);
-        }
-        self.cutin = Some(stood.id());
+        let rig = CharacterLightRig { head: figure.head, ..rig };
+        let transform = RenderTransform(Mat4::from_translation(at));
+        self.cutin = Some(world.spawn((stand, mesh, rig, transform, figure, pose)).id());
+        self.extract_poses();
         Ok(())
     }
 
@@ -3174,7 +3198,7 @@ impl Scene {
             let Some(&Showcased { of, .. }) = world.get::<Showcased>(showcase) else { continue };
             let Ok(source) = world.get_entity(of) else { continue };
             let mesh = source.get::<RenderMesh>().copied();
-            let rig = source.get::<CharacterLightRig>().map(|rig| rig.head);
+            let rig = source.get::<CharacterLightRig>().copied();
             let figure = source.get::<Figure>().copied();
             let mut shown = world.entity_mut(showcase);
             if let Some(mesh) = mesh
@@ -3182,11 +3206,10 @@ impl Scene {
             {
                 shown_mesh.set_if_neq(mesh);
             }
-            if let Some(head) = rig
+            if let Some(rig) = rig
                 && let Some(mut shown_rig) = shown.get_mut::<CharacterLightRig>()
-                && shown_rig.head != head
             {
-                shown_rig.head = head;
+                shown_rig.set_if_neq(rig);
             }
             if let Some(figure) = figure
                 && let Some(mut shown_figure) = shown.get_mut::<Figure>()
@@ -3364,7 +3387,20 @@ impl Scene {
         let mut character = self.ecs.world_mut().entity_mut(self.character);
         character.remove::<ClipPlayer>();
         character.remove::<Turntable>();
-        character.insert((driver, figure));
+        if character.get::<RenderPose>().is_some_and(|pose| driver.fits(pose)) {
+            // Keep the held pose and the figure it draws until the show advances.
+            if !character.contains::<Figure>() {
+                character.insert(figure);
+            }
+        } else {
+            let figure = driver.render_figure();
+            character.insert((driver.render_pose(), figure));
+            if let Some(mut rig) = character.get_mut::<CharacterLightRig>() {
+                rig.head = figure.head;
+            }
+        }
+        character.insert(driver);
+        self.extract_poses();
         self.animating = self.players.iter(self.ecs.world()).next().is_some();
         self.graph_show = None;
         self.character_waits = false;
@@ -3713,7 +3749,8 @@ impl Scene {
     /// none: the same effect at a later time steps on from where it is, an earlier one steps again from its start.
     /// What it may draw is declared from its library ([`Self::declared_pipelines`]), so a live change to another
     /// time or another of its effects needs nothing built. Fails, keeping what it shows, on an effect its library
-    /// doesn't have.
+    /// doesn't have. Use [`Self::preview_effect`] for look-dev playback with automatic atlas ownership,
+    /// or bind a caller-owned atlas with [`Self::set_vfx_sheets`] after this low-level call.
     pub fn show_effect(&mut self, effect: Option<EffectAt>, budget: VfxBudget) -> Result<(), String> {
         match (effect, &mut self.effect) {
             (None, _) => self.effect = None,
@@ -3723,15 +3760,67 @@ impl Scene {
         Ok(())
     }
 
-    /// The library `--vfx`'s show plays, if it plays one whose quads may show painted sheets (M6 N4b): what the stage
-    /// loads as its atlas, then hands back by [`Self::set_vfx_sheets`].
+    /// Shows a look-dev preview with its painted sheets. Keep the current preview intact
+    /// until a replacement library's atlas is ready. Scrubbing an unchanged library needs no load.
+    pub fn preview_effect(
+        &mut self,
+        effect: Option<EffectAt>,
+        tier: TierId,
+        content: &mut Content,
+        renderer: &mut Renderer,
+        gpu: &sapphire_rhi::GpuContext,
+    ) -> Result<(), String> {
+        let budget = crate::vfx::budget(tier);
+        let top = crate::vfx::atlas_top(tier);
+        let library = effect.as_ref().map(|shown| &shown.library).filter(|library| library.has_sheets());
+        let replace = match (&self.preview_atlas, library) {
+            (None, None) => false,
+            (Some((level, loaded)), Some(library)) if *level == top => {
+                !self.effect.as_ref().is_some_and(|player| player.same_library(library))
+                    && !loaded.sheets.iter().map(|(id, _)| *id).eq(library.sheets())
+            }
+            _ => true,
+        };
+        let next = if replace && let Some(library) = library {
+            content.load_effect_atlas(library, top, renderer, gpu).map_err(|error| error.to_string())?
+        } else {
+            None
+        };
+        let rebind = self.effect.is_none() && library.is_some();
+        if let Err(error) = self.show_effect(effect, budget) {
+            if let Some(next) = next {
+                renderer.release_effect_atlas(next.atlas.id);
+            }
+            return Err(error);
+        }
+        if replace {
+            if let Some((_, old)) = self.preview_atlas.take() {
+                renderer.release_effect_atlas(old.atlas.id);
+            }
+            self.preview_atlas = next.map(|loaded| (top, loaded));
+        }
+        if (replace || rebind)
+            && let Some(player) = &mut self.effect
+        {
+            let sheets = self.preview_atlas.as_ref().map_or(&[][..], |(_, loaded)| loaded.sheets.as_slice());
+            player.set_sheets(sheets);
+        }
+        Ok(())
+    }
+
+    /// The library currently drawing painted sheets, for [`Self::set_vfx_sheets`].
     pub fn vfx_library_with_sheets(&self) -> Option<&sapphire_vfx::EffectLibrary> {
+        if let Some(player) = &self.effect {
+            return player.library().has_sheets().then_some(player.library());
+        }
         self.vfx.as_deref().filter(|player| player.has_sheets()).map(VfxPlayer::library)
     }
 
-    /// Shows `sheets` on `--vfx`'s show (M6 N4b): its library's atlas as `Content::load_effect_atlas` loaded it.
+    /// Binds the active player's sheets as [`Content::load_effect_atlas`] loaded them.
     pub fn set_vfx_sheets(&mut self, sheets: &[(sapphire_assets::AssetId, sapphire_render::VfxSheet)]) {
-        if let Some(player) = &mut self.vfx {
+        if let Some(player) = &mut self.effect {
+            player.set_sheets(sheets);
+        } else if let Some(player) = &mut self.vfx {
             player.set_sheets(sheets);
         }
     }
@@ -3960,15 +4049,18 @@ impl Scene {
         self.footprints.offer(footfall);
     }
 
-    /// Lets the last run go as a game's run starts over in the same zone (M6 V7, after M6 Z3's review), whose ground is
-    /// the same but whose steps and story aren't: every print; the characters' soaking, frost and breath; the storm's
-    /// flashes and thunders on their way; and the weather, which arrives in the plan laid as a load's does, snapped and
-    /// its shares re-warmed ([`WeatherSystem::start_over`]), the new run's flags laying its beat, or none, before that
+    /// Lets the last run go as a game's run starts over in the same zone (M6 V7, after M6 Z3's review), whose ground
+    /// is the same but whose steps and story aren't. Clears prints, wakes, the carried light, soaking, frost, breath,
+    /// and the storm's flashes and thunders on their way. The weather arrives in the plan laid as a load's does, snapped
+    /// and its shares re-warmed ([`WeatherSystem::start_over`]), the new run's flags laying its beat, or none, before that
     /// resolve ([`Self::follow_flags`]), so the new run's first frame is a freshly stood stage's. A zone's look taken
     /// or its close clears the prints and lays its plan on its own. Allocates nothing: the sandbox's restarts reach it
     /// inside a fixed step (rule R6).
     pub fn start_run_over(&mut self) {
         self.footprints.clear();
+        self.wakes.start_over();
+        self.dark.carried.on = 0.0;
+        self.dark.carried.seconds = None;
         self.soaking.clear();
         self.breathing.clear();
         self.lightning.forget();
@@ -4091,7 +4183,10 @@ impl Scene {
     /// nature zone's valley and its mist. Set before the walk starts. The beams' pipeline is the zone's to declare.
     #[doc(hidden)]
     pub fn set_walk_camps(&mut self, on: bool) {
-        self.walk_camps = on.then(zone::WalkCamps::default);
+        if self.walk_camps.is_some() != on {
+            self.clear_walk_camps();
+            self.walk_camps = on.then(zone::WalkCamps::default);
+        }
     }
 
     /// Draws the weather's storm sky, or none (`--storm-sky off`, M6 Y4): off, the frame carries no deck and
@@ -4151,7 +4246,7 @@ impl Scene {
             effect_meshes: self.vfx.as_deref().is_some_and(VfxPlayer::has_meshes) || effect.0,
             decals: self.vfx.as_deref().is_some_and(VfxPlayer::has_decals) || effect.1,
             distortion: self.vfx.as_deref().is_some_and(VfxPlayer::has_distortion) || effect.2,
-            effect_sheets: self.vfx.as_deref().is_some_and(VfxPlayer::has_sheets),
+            effect_sheets: self.vfx_library_with_sheets().is_some(),
             effect_bands: self.vfx.as_deref().is_some_and(VfxPlayer::has_banded)
                 || self.effect.as_ref().is_some_and(EffectPlayer::has_banded),
             effect_mesh_bands: self.vfx.as_deref().is_some_and(VfxPlayer::has_banded_meshes)
@@ -5393,6 +5488,32 @@ mod tests {
         assert_ne!(declared, dry_pool);
     }
 
+    #[test]
+    fn preview_sheets_are_declared_and_rebound_on_held_and_resized_frames() {
+        use sapphire_render::{VfxAtlasId, VfxSheet, VfxSheetTiming};
+        let mut library = sapphire_vfx::EffectLibrary::default_effects();
+        crate::vfx::lay_placeholder_sheets(&mut library);
+        let shown = EffectAt {
+            library: Arc::new(library),
+            effect: "hit_spark".into(),
+            place: crate::vfx::EffectPlace::Hit,
+            ticks: 3,
+        };
+        let mut scene = scene();
+        scene.show_effect(Some(shown.clone()), VfxBudget::DESKTOP_HIGH).unwrap();
+        assert!(scene.declared_pipelines(&()).effect_sheets);
+        let ids = scene.vfx_library_with_sheets().unwrap().sheets();
+        for atlas in [VfxAtlasId(1), VfxAtlasId(2)] {
+            let sheet = VfxSheet { atlas, first_layer: 0, frames: 1, timing: VfxSheetTiming::Life };
+            scene.set_vfx_sheets(&ids.iter().map(|&id| (id, sheet)).collect::<Vec<_>>());
+            for budget in [VfxBudget::DESKTOP_HIGH, VfxBudget::MOBILE_LOW] {
+                scene.show_effect(Some(shown.clone()), budget).unwrap();
+                let frame = scene.effect.as_ref().unwrap().frame();
+                assert!(frame.sprites.iter().any(|sprite| sprite.sheet.is_some_and(|s| s.atlas == atlas)));
+            }
+        }
+    }
+
     /// An effect's preview (the editor's pane, M6 T14) declares the banded variant's ribbon path when its library holds
     /// banded strips (M6 N6b), whichever of its effects it shows, so the editor warms it before a banded strip's
     /// first frame; the shipped library, none banded, declares none of it. Without the presets (M6 N11), whose own
@@ -6228,6 +6349,7 @@ mod tests {
             head: Option<Vec3>,
             forward: Vec3,
             body: CharacterBody,
+            binds: ExpressionBinds,
             removed: bool,
         }
 
@@ -6260,6 +6382,7 @@ mod tests {
                 head: entry.and_then(|entry| entry.lighting.gi.head),
                 forward: entry.map_or(Vec3::ZERO, |entry| entry.face.head.forward),
                 body: entry.map_or(CharacterBody::default(), |entry| entry.body),
+                binds: entry.map_or(ExpressionBinds::NONE, |entry| entry.drive.binds),
                 removed: packet.instances.removed.contains(&id),
             }
         }
@@ -6429,6 +6552,64 @@ mod tests {
                 let lowest = driver.ragdoll().clearance(&surface);
                 assert!(driver.is_active() && lowest < 0.02, "{height}: slept {lowest} m over the terrain");
             }
+        }
+
+        #[test]
+        fn a_drop_takes_the_current_clips_travel_and_launch_speed() {
+            use crate::ragdolls::RagdollThrow;
+            let bytes = clip().to_cooked().unwrap();
+            let clip = Clip::read(&bytes).unwrap();
+            let launch = |moving| {
+                let mut scene = stage();
+                let driver = ragdoll(Arc::new(PhysicsWorld::new(Vec::new(), 0).unwrap()));
+                scene.play_clip(player().with_root_motion(moving).with_ragdoll(driver));
+                let entity = scene.character;
+                for _ in 0..8 {
+                    scene.step();
+                }
+                scene.animate_clip(Some((clip, 0)), 1.0);
+                let mut player = scene.world_mut().get_mut::<ClipPlayer>(entity).unwrap();
+                player.ragdoll_mut().unwrap().ask(RagdollThrow::default());
+                [0, 1].map(|_| {
+                    scene.step();
+                    scene.animate_clip(Some((clip, 0)), 1.0);
+                    let mut player = scene.world_mut().get_mut::<ClipPlayer>(entity).unwrap();
+                    player.ragdoll_mut().unwrap().ragdoll().bodies().next().unwrap().0.z
+                })
+            };
+            let [at, next] = launch(true);
+            let [still, after] = launch(false);
+            assert!((at - still - 0.45).abs() < 0.001, "nine ticks of root travel");
+            assert!((next - after - (at - still) - 0.05).abs() < 0.005, "another tick in flight");
+        }
+
+        #[test]
+        fn a_lost_fall_restores_a_zero_tick_clip() {
+            use crate::ragdolls::RagdollThrow;
+            let held = Clip {
+                name: "held".into(),
+                skeleton: clip().skeleton,
+                joint_count: 5,
+                morph_target_count: 2,
+                rate: DEFAULT_RATE,
+                ..Clip::default()
+            };
+            let bytes = held.to_cooked().unwrap();
+            let clip = Clip::read(&bytes).unwrap();
+            let mut scene = stage();
+            let mut driver = ragdoll(Arc::new(PhysicsWorld::new(Vec::new(), 0).unwrap()));
+            driver.ask(RagdollThrow::default());
+            scene.play_clip(player().with_ragdoll(driver));
+            for _ in 0..500 {
+                scene.step();
+                scene.animate_clip(Some((clip, 0)), 1.0);
+                if scene.anim_stats().ragdolls_lost == 1 {
+                    break;
+                }
+            }
+            assert_eq!(scene.anim_stats().ragdolls_lost, 1);
+            let pose = &scene.world().get::<RenderPose>(scene.character).unwrap().palette;
+            assert!((pose[0].translation.y - HIPS[1]).abs() < 0.001);
         }
 
         /// A drop falling past everything (a world with nothing in it) is ended after `LOST_AFTER` in
@@ -6665,6 +6846,36 @@ mod tests {
         }
 
         #[test]
+        fn a_replacement_driver_inherits_ground_turns() {
+            let bytes = clip().to_cooked().unwrap();
+            let clip = Clip::read(&bytes).unwrap();
+            let table = ClipTable::new(0, [(GRAPH_CLIP, Some(clip))].into_iter());
+            let mut next = driver(&table);
+            next.continue_from(&driver(&table).with_ground_turn());
+            assert!(next.turns_on_ground());
+            next.continue_from(&driver(&table));
+            assert!(!next.turns_on_ground());
+        }
+
+        #[test]
+        fn changing_demo_ground_replaces_blocks_and_height() {
+            let block = MeshHandle::from_raw(4);
+            let mut changed = stage();
+            changed.stand_blocks(block, [Mat4::IDENTITY]);
+            changed.set_demo_ground(block, IkGround::Step.blocks(), 0.5);
+            let previous = changed.ik_blocks[0];
+            changed.set_demo_ground(block, IkGround::Slope.blocks(), 0.25);
+            let mut fresh = stage();
+            fresh.set_demo_ground(block, IkGround::Slope.blocks(), 0.25);
+            let place = |scene: &Scene| scene.world().get::<RenderTransform>(scene.character).unwrap().0;
+            assert!(place(&changed).abs_diff_eq(place(&fresh), 1e-6));
+            assert!(changed.camera().eye().abs_diff_eq(fresh.camera().eye(), 1e-6));
+            assert!(changed.world().get_entity(previous).is_err());
+            assert!(changed.world().get_entity(changed.scenery_blocks[0]).is_ok());
+            assert_eq!(changed.ik_blocks.len(), fresh.ik_blocks.len());
+        }
+
+        #[test]
         fn switching_animation_modes_leaves_one_driver() {
             let clip = clip().to_cooked().expect("cooked");
             let clip = Clip::read(&clip).expect("clip");
@@ -6720,6 +6931,52 @@ mod tests {
             drawn
         }
 
+        #[test]
+        fn direct_graph_setup_initializes_only_missing_or_mismatched_poses() {
+            let bytes = clip().to_cooked().expect("cooked");
+            let cooked = Clip::read(&bytes).expect("a valid clip");
+            let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+            let mut fresh = Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false);
+            let id = extract::instance_id(fresh.character);
+            fresh.pose_character_by_graph(driver(&table));
+            assert_eq!(drawn(&mut fresh, 1.0, id).palette.expect("initial pose").len(), 5);
+
+            let mut scene = stage();
+            let entity = scene.character;
+            let held = scene.world().get::<RenderPose>(entity).unwrap().clone();
+            scene.pose_character_by_graph(driver(&table));
+            assert_eq!(scene.world().get::<RenderPose>(entity), Some(&held));
+            scene.world_mut().entity_mut(entity).insert(RenderPose::default());
+            scene.pose_character_by_graph(driver(&table));
+            let pose = scene.world().get::<RenderPose>(entity).unwrap();
+            assert!(driver(&table).fits(pose));
+        }
+
+        #[test]
+        fn clip_and_graph_work_share_one_set_of_ragdoll_events() {
+            let bytes = clip().to_cooked().unwrap();
+            let cooked = Clip::read(&bytes).unwrap();
+            let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+            let mut scene = stage();
+            let clock = scene.ecs.world_mut().resource_mut::<WorldClock>().new_entity_clock();
+            let rig = CharacterLightRig { rig: LightRigId::DEFAULT, head: Vec3::Y };
+            let other = scene
+                .ecs
+                .world_mut()
+                .spawn((RenderMesh(MeshHandle::from_raw(0)), RenderTransform::default(), rig, clock))
+                .id();
+            scene.start_clip(other, player());
+            scene.play_graph(driver(&table), GraphShow::new(GraphScript::Cancel));
+            assert!(scene.animating);
+            scene.ragdoll_slots.note_lost();
+            for lost in [1, 0] {
+                scene.step();
+                scene.animate_players(Some((cooked, 0)), Some(&table), 1.0);
+                let stats = scene.anim_stats();
+                assert_eq!((stats.characters, stats.evaluated, stats.ragdolls_lost), (2, 2, lost));
+            }
+        }
+
         /// The graph writes what a clip does, and its actor places the character: the first frame
         /// is posed, and a move's root motion comes from the simulation, with no clip's in it.
         #[test]
@@ -6768,11 +7025,19 @@ mod tests {
                 override_look_at: ExpressionOverride::None,
                 override_mouth: ExpressionOverride::None,
                 morph_targets: vec![sapphire_assets::rig::MorphTargetWeight { target: 1, weight: 1.0 }],
-                material_colors: Vec::new(),
+                material_colors: vec![sapphire_assets::rig::MaterialColorBind {
+                    slot: 0,
+                    color: sapphire_assets::rig::MaterialColor::Base,
+                    value: [1.0, 0.0, 0.0, 1.0],
+                }],
                 texture_transforms: Vec::new(),
             };
-            let rig =
-                CharacterRig { morph_target_count: 2, expressions: vec![happy], ..CharacterRig::default() };
+            let rig = CharacterRig {
+                morph_target_count: 2,
+                material_slot_count: 1,
+                expressions: vec![happy],
+                ..CharacterRig::default()
+            };
             let rig = rig.to_cooked().expect("cooked");
             let face = FaceLayer::new(CharacterRig::read(&rig).expect("a rig"), 2, None);
             let bytes = clip().to_cooked().expect("cooked");
@@ -6808,6 +7073,7 @@ mod tests {
             }
             let drawn = graph_frame(&mut scene, &table, 1.0, id);
             assert_eq!(scene.anim_stats().evaluated, 0, "the graph still has nothing to do");
+            assert_eq!(drawn.binds.slots().len(), 1, "the face changed the material on a held pose");
             assert_eq!(drawn.weights, Some(vec![pose[0], (pose[1] + 0.5).min(1.0)]), "but the face did");
             let driver = scene.ecs.world().get::<GraphDriver>(character).expect("it plays");
             assert_eq!(driver.player.pose().weights(), pose, "the pose's own are the pose's");
@@ -6816,6 +7082,15 @@ mod tests {
                 None,
                 "a settled face writes nothing"
             );
+            for _ in 0..20 {
+                scene.step();
+                let moving = graph_frame(&mut scene, &table, 1.0, id);
+                if scene.anim_stats().evaluated > 0 {
+                    assert_eq!(moving.binds, drawn.binds, "a body update retains the material");
+                    return;
+                }
+            }
+            panic!("the graph never left hit stop");
         }
 
         /// A face of two presets on the test mesh's two targets: `aa` on the first, and `happy` on the second,
@@ -8085,6 +8360,51 @@ mod tests {
         assert_eq!(breathing(&mut scene), 2);
         scene.set_cold_characters(false);
         assert_eq!(breathing(&mut scene), 0);
+    }
+
+    #[test]
+    fn equipment_and_showcase_follow_the_current_rig_and_equipment_keeps_the_waterline() {
+        let mut scene = Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false);
+        let holder = scene.character;
+        let showcase = scene.spawn_showcase(holder, 0);
+        let grip = Mat4::from_translation(Vec3::new(0.3, 1.2, 0.0));
+        let item = scene.spawn_held(MeshHandle::from_raw(1), Grip::RightHand, grip, Mat4::IDENTITY);
+        scene.set_character_rig("portrait").unwrap();
+        scene.place_held(&item);
+        scene.follow_showcases();
+        let world = scene.world();
+        let rig = |entity| world.get::<CharacterLightRig>(entity).unwrap().rig;
+        assert_eq!(rig(item.entity), rig(holder));
+        assert_eq!(rig(showcase), rig(holder));
+        let figure = world.get::<Figure>(item.entity).unwrap();
+        assert_eq!(figure.body_radius, 0.0);
+        assert!(grip.transform_point3(figure.feet).distance(scene.figure.feet) < 1.0e-5);
+        assert!(grip.transform_point3(figure.head).distance(scene.figure.head) < 1.0e-5);
+    }
+
+    #[test]
+    fn restarting_clears_old_rings_and_the_carried_light_fade() {
+        let mut scene = scene();
+        scene.wakes.mark(WaterMark::Enter, Vec3::ZERO, 0.0, None);
+        scene.wakes.forget();
+        assert_eq!(
+            scene.frame_packet(1.0, None, &mut ()).ring_events.len(),
+            1,
+            "ordinary travel keeps rings"
+        );
+        scene.end_frame();
+        scene.dark.carried.step(true, 0.0);
+        assert_eq!(scene.dark.carried.step(true, 1.0), 1.0);
+        scene.dark.carried.place(scene.ecs.world_mut(), Vec3::ZERO, 1.0);
+        let lamp = scene.dark.carried.entity.unwrap();
+        scene.start_run_over();
+        scene.step();
+        assert!(scene.frame_packet(1.0, Some((16, 9)), &mut ()).ring_events.is_empty());
+        assert!(scene.world().get::<RenderLight>(lamp).is_none());
+        assert_eq!(scene.dark.carried.entity, Some(lamp));
+        scene.end_frame();
+        scene.wakes.mark(WaterMark::Enter, Vec3::ZERO, 0.0, None);
+        assert_eq!(scene.frame_packet(1.0, None, &mut ()).ring_events.len(), 1);
     }
 
     /// A character's [`NearFade`] fades it from a wider capsule than its body, and what fades with a

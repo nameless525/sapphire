@@ -606,7 +606,7 @@ impl Draw for Watch {
         stage.lose_frames = !draw;
         let target = if self.on_pages { &self.pages } else { &self.target };
         let before = stage.laps;
-        stage.render(target, 1.0, |_, _| {})?;
+        stage.render_capture_frame(target, 1.0, None)?;
         let laps = laps_since(before, stage.laps);
         let recorded = began.elapsed();
         if draw {

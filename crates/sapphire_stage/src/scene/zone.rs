@@ -121,6 +121,8 @@ pub fn stream_settings(tier: TierId, render: &RenderSettings) -> StreamSettings 
 pub struct ZoneEntity(Placed);
 
 enum Placed {
+    /// A terrain stand-in suppressed by a drawn tile. No entity to remove or rebind.
+    Suppressed,
     /// A mesh or a light, an entity of the scene's world.
     Entity {
         entity: Entity,
@@ -138,7 +140,10 @@ impl ZoneEntity {
     pub(super) fn drawn(&self) -> Option<(Entity, AssetId)> {
         match self.0 {
             Placed::Entity { entity, mesh: Some(mesh) } => Some((entity, mesh)),
-            Placed::Entity { mesh: None, .. } | Placed::Effect(_) | Placed::Scatter(_) => None,
+            Placed::Suppressed
+            | Placed::Entity { mesh: None, .. }
+            | Placed::Effect(_)
+            | Placed::Scatter(_) => None,
         }
     }
 }
@@ -538,9 +543,17 @@ impl NextZone {
             if let Err(error) = following.and_then(|()| {
                 if self.look.ready { content.check_field_meshes(&self.look.foliage_meshes) } else { Ok(()) }
             }) {
-                self.coming = Coming::Failed(error);
+                self.fail_look(error, content);
             }
         }
+    }
+
+    /// Keep only the reason for failure until the next request. A failed look cannot arrive.
+    fn fail_look(&mut self, error: String, content: &mut Content) {
+        self.coming = Coming::Failed(error);
+        self.look = ComingLook::default();
+        self.strikes = false;
+        content.drop_zone_prewarm(&self.target.pack);
     }
 
     /// Whether it's ready to arrive in: the meshes around where it's arrived at, its grid and its sky in.
@@ -1280,6 +1293,7 @@ fn thicken(fog: &mut Fog, zone: ZoneFog, origin: f32) {
 /// A zone half stood ([`Scene::begin_stand_in_zone`], [`Scene::begin_town_zone`]): the zone, by its stem, and
 /// where the character stands.
 pub struct ZoneStanding {
+    walk: Option<ZoneWalk>,
     zone: Handle<Zone>,
     stem: String,
     position: Vec3,
@@ -1320,8 +1334,8 @@ pub(super) struct ZoneWalk {
 /// places none.
 #[derive(Debug, Default)]
 pub(super) struct WalkCamps {
-    /// Each camp's place and its embers while it burns, once laid.
-    embers: Vec<(Vec3, Option<sapphire_vfx::EffectHandle>)>,
+    /// Each camp's lamp, place and embers while it burns, once laid.
+    embers: Vec<(Entity, Vec3, Option<sapphire_vfx::EffectHandle>)>,
 }
 
 impl WalkCamps {
@@ -1429,6 +1443,7 @@ impl Scene {
             server.unmount(&previous.pack)?;
         }
         if let Some(previous) = self.zone.take() {
+            self.leave_ambient();
             let effects = &mut self.world_effects;
             let world = self.ecs.world_mut();
             let mut host = Host {
@@ -1445,6 +1460,7 @@ impl Scene {
         }
         // The layers held are the zone on stage's (M6 W13c): a fight in a zone gives the new one's after this; a
         // town arena's ground, held before its zone opens, has none.
+        self.end_zone_walk();
         self.ground_layers = None;
         self.zone = Some(zone);
         // Whether it holds water a swimmer may splash in (M6 W5), for what the stage declares before its first
@@ -1512,7 +1528,6 @@ impl Scene {
         // The zone stage's own breeze, for a zone that names no wind.
         self.wind = lookdev::WIND;
         self.take_zone_look(look).map_err(AppInitError::msg)?;
-        self.zone_walk = walk;
         let world = self.ecs.world_mut();
         let place = Mat4::from_translation(position) * Mat4::from_rotation_y(yaw);
         let mut character = world.entity_mut(self.character);
@@ -1530,7 +1545,7 @@ impl Scene {
             ZONE_CAMERA_DISTANCE,
             ZONE_CAMERA_FOV.to_radians(),
         ));
-        Ok(ZoneStanding { zone: handle, stem: stem.to_owned(), position, settings })
+        Ok(ZoneStanding { zone: handle, stem: stem.to_owned(), position, settings, walk })
     }
 
     /// [`Self::stand_in_zone`]'s second part, after [`Self::begin_stand_in_zone`]: what the zone's meshes draw
@@ -1540,7 +1555,7 @@ impl Scene {
     /// (none under `--footprints off`).
     pub fn light_zone(
         &mut self,
-        standing: ZoneStanding,
+        mut standing: ZoneStanding,
         content: &mut Content,
         renderer: &mut Renderer,
         gpu: &GpuContext,
@@ -1550,7 +1565,7 @@ impl Scene {
         // The walk's prints (M6 V7), each on the kind of ground its layer names where the foot lands (M6 W13b), read
         // once here, where its terrain's tiles are in; with the footprints off, nothing is read.
         if self.footprints.on()
-            && let Some(walk) = self.zone_walk.as_mut()
+            && let Some(walk) = standing.walk.as_mut()
             && let Some(read) = content.read(&zone)
             && takes_prints(&read.presentation)
         {
@@ -1574,11 +1589,13 @@ impl Scene {
         gpu: &GpuContext,
     ) -> Result<(), AppInitError> {
         profiling::scope!("ZoneStage::open");
-        let ZoneStanding { zone, stem, position, settings } = standing;
+        let ZoneStanding { zone, stem, position, settings, walk } = standing;
         let streamer = content.preload_zone(zone, position.to_array(), settings, renderer, gpu);
         let pack = sapphire_zone::pack_name(&stem);
         let opened = ZoneStage { streamer, pack, stand: Vec3::ZERO, held_focus: None, streamed_focus: None };
-        self.open_zone(opened, content).map_err(AppInitError::msg)
+        self.open_zone(opened, content).map_err(AppInitError::msg)?;
+        self.zone_walk = walk;
+        Ok(())
     }
 
     /// Walks the zone on stage's spline `name` at `metres_per_second` from its start (M6 W1b, the sandbox's
@@ -1602,6 +1619,7 @@ impl Scene {
             }
         }
         self.footprints.clear();
+        self.end_zone_walk();
         self.zone_walk = Some(walk);
         Ok(())
     }
@@ -1621,6 +1639,21 @@ impl Scene {
         let mut camera = world.resource_mut::<OrbitCamera>();
         camera.set_target(place + Vec3::new(0.0, ZONE_CAMERA_HEIGHT, 0.0));
         camera.look_from(yaw + PI, ZONE_CAMERA_PITCH.to_radians());
+    }
+
+    fn end_zone_walk(&mut self) {
+        self.zone_walk = None;
+        self.clear_walk_camps();
+    }
+
+    pub(super) fn clear_walk_camps(&mut self) {
+        let Some(camps) = &mut self.walk_camps else { return };
+        for (lamp, _, embers) in camps.embers.drain(..) {
+            self.ecs.world_mut().despawn(lamp);
+            if let Some(handle) = embers {
+                self.world_effects.end(handle);
+            }
+        }
     }
 
     /// Keeps the walk's dev camps ([`Scene::set_walk_camps`]): lays them on the first step of a walk, burns
@@ -1651,14 +1684,14 @@ impl Scene {
                         strength: 1.0,
                     });
                 }
-                camps.embers.push((camp, None));
+                camps.embers.push((entity, camp, None));
             }
         }
         let effects = &mut self.world_effects;
         let Some(id) = effects.find("ember_drift") else { return };
         let walker = self.ecs.world().get::<RenderTransform>(self.character);
         let walker = walker.map_or(Vec3::ZERO, |transform| transform.0.w_axis.truncate());
-        for (place, handle) in &mut camps.embers {
+        for (_, place, handle) in &mut camps.embers {
             let burning = handle.filter(|embers| effects.is_playing(*embers));
             *handle = match (place.distance(walker) <= WalkCamps::BURNS_WITHIN, burning) {
                 (true, None) => effects.spawn(id, sapphire_vfx::Placement::at(*place)),
@@ -1699,7 +1732,7 @@ impl Scene {
         let position = self.town_stand.ok_or_else(|| AppInitError::msg("the town isn't spawned"))?;
         let stem = lookdev::TOWN_STEM;
         let zone = content.begin_zone(lookdev::TOWN_ZONE, &sapphire_zone::pack_name(stem), renderer, gpu)?;
-        Ok(ZoneStanding { zone, stem: stem.to_owned(), position, settings })
+        Ok(ZoneStanding { zone, stem: stem.to_owned(), position, settings, walk: None })
     }
 
     /// [`Self::open_town_zone`]'s second half, after [`Self::begin_town_zone`]: its cells loaded and on
@@ -1712,7 +1745,7 @@ impl Scene {
         gpu: &GpuContext,
     ) -> Result<(), AppInitError> {
         profiling::scope!("ZoneStage::open");
-        let ZoneStanding { zone, stem, position, settings } = standing;
+        let ZoneStanding { zone, stem, position, settings, .. } = standing;
         let streamer = content.preload_zone(zone, position.to_array(), settings, renderer, gpu);
         let pack = sapphire_zone::pack_name(&stem);
         let opened = ZoneStage { streamer, pack, stand: position, held_focus: None, streamed_focus: None };
@@ -1902,7 +1935,7 @@ impl Scene {
         let read = self.next_zones[at].look.read.take().expect("a ready zone's look was read");
         if let Err(error) = self.take_zone_look(read) {
             tracing::error!(target: LOG_TARGET, %zone, error, "a zone's look didn't take");
-            self.next_zones[at].coming = Coming::Failed(format!("its look: {error}"));
+            self.next_zones[at].fail_look(format!("its look: {error}"), content);
             return None;
         }
         #[cfg(feature = "dev")]
@@ -2253,7 +2286,9 @@ impl Scene {
         content: &mut Content,
         kept: &[String],
     ) -> Option<Result<UnmountReport, MountError>> {
+        self.end_zone_walk();
         let ZoneStage { streamer, pack, .. } = self.zone.take()?;
+        self.leave_ambient();
         let (server, _, _, field) = content.zone_streaming_parts();
         let effects = &mut self.world_effects;
         let world = self.ecs.world_mut();
@@ -2452,15 +2487,17 @@ impl Scene {
     /// Draws what the zone has placed with its meshes on a new `renderer`: after device loss or for a new
     /// quality tier.
     pub fn set_zone_meshes(&mut self, content: &mut Content, renderer: &mut Renderer, gpu: &GpuContext) {
-        self.set_ambient_meshes(content);
         for next in &mut self.next_zones {
             if let Coming::Near(streamer) = &mut next.coming {
                 content.finish_zone_meshes(streamer.as_mut(), renderer, gpu);
             }
         }
         content.finish_zone_field(renderer, gpu);
+        if let Some(zone) = &mut self.zone {
+            content.finish_zone_meshes(&mut zone.streamer, renderer, gpu);
+        }
+        self.set_ambient_meshes(content, renderer, gpu);
         let Some(zone) = &mut self.zone else { return };
-        content.finish_zone_meshes(&mut zone.streamer, renderer, gpu);
         let (_, meshes) = content.streaming_parts();
         let world = self.ecs.world_mut();
         for placed in zone.streamer.placed_mut() {
@@ -2521,10 +2558,10 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
     type Placed = ZoneEntity;
 
     fn place_mesh(&mut self, mesh: AssetId, transform: Mat4, cell: Option<InCell>) -> ZoneEntity {
-        let mut entity = self.world.spawn(RenderTransform(self.to_world * transform));
         if self.undrawn.binary_search(&mesh).is_ok() {
-            return ZoneEntity(Placed::Entity { entity: entity.id(), mesh: None });
+            return ZoneEntity(Placed::Suppressed);
         }
+        let mut entity = self.world.spawn(RenderTransform(self.to_world * transform));
         if let Some(cell) = cell {
             entity.insert(RenderCell(CellPart { cell: cell.index, proxy: cell.proxy }));
         }
@@ -2547,7 +2584,8 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
     ) -> ZoneEntity {
         let placed = self.place_mesh(mesh, transform, cell);
         if let ZoneEntity(Placed::Entity { entity, mesh: Some(_) }) = placed {
-            self.world.entity_mut(entity).insert(Floater::new(self.to_world * transform, floats));
+            let floater = Floater::in_zone(transform, floats, self.to_world.w_axis.truncate());
+            self.world.entity_mut(entity).insert(floater);
         }
         placed
     }
@@ -2602,6 +2640,7 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
 
     fn remove(&mut self, placed: ZoneEntity) {
         match placed.0 {
+            Placed::Suppressed => {}
             Placed::Entity { entity, .. } => {
                 self.world.despawn(entity);
             }
@@ -2633,6 +2672,33 @@ mod tests {
         assert_eq!(declared(&banded, "arc_beam"), (true, false, true));
         assert_eq!(declared(&shipped, "dust_puff"), (true, false, false));
         assert_eq!(declared(&shipped, "arc_beam"), (true, false, false));
+    }
+
+    #[test]
+    fn a_walk_retires_its_route_lamps_and_beams() {
+        let mut scene = Scene::new([[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
+        let counts = |scene: &mut Scene| {
+            let world = scene.world_mut();
+            let lamps = world.query::<&RenderLight>().iter(world).count();
+            let beams = world.query::<&RenderBeam>().iter(world).count();
+            (lamps, beams)
+        };
+        let initial = counts(&mut scene);
+        scene.zone_walk = Some(ZoneWalk::new(vec![Vec3::ZERO, Vec3::NEG_Z * 80.0], 0.1, vec![]));
+        scene.step_zone_walk();
+        for _ in 0..2 {
+            scene.set_walk_camps(true);
+            scene.keep_walk_camps();
+            assert_eq!(counts(&mut scene), (initial.0 + 4, initial.1 + 3));
+            scene.set_walk_camps(false);
+            assert_eq!(counts(&mut scene), initial);
+        }
+        scene.set_walk_camps(true);
+        scene.keep_walk_camps();
+        scene.end_zone_walk();
+        scene.step_zone_walk();
+        assert_eq!(scene.zone_walked(), None);
+        assert_eq!(counts(&mut scene), initial);
     }
 
     /// The dev camps stand every spacing along a rail, round its corner, each lamp over its left and each camp on its

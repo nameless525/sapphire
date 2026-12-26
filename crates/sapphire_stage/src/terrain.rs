@@ -745,16 +745,20 @@ fn span(coords: &[[i32; 2]]) -> Result<([i32; 2], [u32; 2]), String> {
     let (Some(x0), Some(z0), Some(x1), Some(z1)) = (least(0), least(1), most(0), most(1)) else {
         return Err("its terrain has no cells".to_owned());
     };
-    let cells = [x1.abs_diff(x0) + 1, z1.abs_diff(z0) + 1];
-    let mut seen = vec![false; cells[0] as usize * cells[1] as usize];
+    let width = x1.abs_diff(x0).checked_add(1).ok_or("its terrain is too wide")?;
+    let depth = z1.abs_diff(z0).checked_add(1).ok_or("its terrain is too deep")?;
+    let cells = [width, depth];
+    let area = u64::from(width) * u64::from(depth);
+    if area > coords.len() as u64 {
+        return Err(format!("its terrain's {} cells don't fill the {cells:?} they span", coords.len()));
+    }
+    // At most one flag per input. Extra coordinates still identify the duplicate below.
+    let mut seen = vec![false; area as usize];
     for &[x, z] in coords {
         let place = z.abs_diff(z0) as usize * cells[0] as usize + x.abs_diff(x0) as usize;
         if std::mem::replace(&mut seen[place], true) {
             return Err(format!("its terrain has cell ({x}, {z}) twice"));
         }
-    }
-    if seen.contains(&false) {
-        return Err(format!("its terrain's {} cells don't fill the {cells:?} they span", coords.len()));
     }
     Ok(([x0, z0], cells))
 }
@@ -1005,6 +1009,8 @@ mod tests {
         assert!(span(&[]).unwrap_err().contains("no cells"));
         assert!(span(&[[0, 0], [1, 0], [0, 0]]).unwrap_err().contains("(0, 0) twice"));
         assert!(span(&[[0, 0], [1, 1]]).unwrap_err().contains("don't fill"));
+        assert!(span(&[[-30_000, -30_000], [30_000, 30_000]]).unwrap_err().contains("don't fill"));
+        assert!(span(&[[i32::MIN, 0], [i32::MAX, 0]]).is_err());
     }
 
     /// M6 W14d (a fix after its first review): a terrain's follow says it took a later version once, when its versions

@@ -26,7 +26,7 @@
 //!     let target = stage.target(640, 360, wgpu::TextureUsages::COPY_SRC);
 //!     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 //!     let readback = Readback::new(&stage.gpu, 640, 360);
-//!     stage.render(&view, 1.0, |graph, target| readback.record(graph, target))?;
+//!     stage.render_capture_frame(&view, 1.0, Some(&readback))?;
 //!     stage.check_gpu()?;
 //!     readback.read(&stage.gpu).map_err(AppInitError::msg)
 //! }

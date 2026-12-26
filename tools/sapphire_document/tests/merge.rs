@@ -121,6 +121,42 @@ fn entries_both_sides_add_both_go_in_with_their_comments() {
     assert_eq!(merged.text, expected);
 }
 
+/// An entry of theirs that goes in under a comment the base has, or takes the place of the entry below it, stands
+/// under that comment, which is there once even where ours changed the lines beside it.
+#[test]
+fn a_comment_theirs_put_an_entry_under_stays_one() {
+    const HEADING: &str = "            // A post.\n";
+    const REWORDED: &str = "            // Our post.\n";
+    const OURS: &str = "            // Our gate.\n";
+    const POST: &str = "            (id: \"post\", prefab: \"1ff3290e-5fa9-4f61-b891-2ca6d76b285f\", at: (-6.0, 0.0, -6.0)),\n";
+    let was = format!("{HEADING}{POST}");
+    assert_eq!(YARD.matches(&was).count(), 1);
+    let with = |lines: &[&str]| YARD.replace(&was, &lines.concat());
+    let turned = POST.replace("-6.0)),", "-6.0), turn: 10.0),");
+    let pole = POST.replace("\"post\"", "\"pole\"");
+    // Ours, theirs, the merge, and how many notes it has.
+    let cases = [
+        (with(&[HEADING, &turned]), with(&[HEADING, CART, POST]), with(&[HEADING, CART, &turned]), 0),
+        (with(&[HEADING, POST, OURS]), with(&[HEADING, &pole]), with(&[HEADING, &pole, OURS]), 0),
+        // Theirs wrote it twice.
+        (
+            with(&[HEADING, &turned]),
+            with(&[HEADING, CART, HEADING, POST]),
+            with(&[HEADING, CART, HEADING, &turned]),
+            0,
+        ),
+        // Ours says it another way, which stays.
+        (with(&[REWORDED, POST]), with(&[HEADING, CART, POST]), with(&[CART, REWORDED, POST]), 1),
+    ];
+    for (ours, theirs, expected, notes) in cases {
+        let merged = merge(Path::new(ZONE), YARD, &ours, &theirs);
+        assert!(merged.is_clean(), "{merged:?}");
+        by_path(&merged);
+        assert_eq!(merged.text, expected);
+        assert_eq!(merged.notes.len(), notes, "{:?}", merged.notes);
+    }
+}
+
 /// Two fields of one entry, one on each side, both land, and so does a value inside a tuple (a position's `y`
 /// beside the other side's `x`).
 #[test]

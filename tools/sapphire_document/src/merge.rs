@@ -221,10 +221,15 @@ where
         }
     }
     let [base_document, ours_document, theirs_document] = &sides;
+    let (Some(base_spelled), Some(ours_spelled)) =
+        (Spelled::of(root_of(base_document), base), Spelled::of(root_of(ours_document), ours))
+    else {
+        return lines("a side's text doesn't scan".to_owned());
+    };
     let edits_to = |side: &Document<T>| {
         let spelled =
             Spelled::of(root_of(side), side.text()).ok_or_else(|| ValueTextError("no scan".to_owned()))?;
-        edits(root_of(base_document), &spelled, &registry, kind == Kind::Zone && versions[0] == Some(1))
+        edits(&base_spelled, &spelled, &registry, kind == Kind::Zone && versions[0] == Some(1))
     };
     let (mine, theirs_edits) = match (edits_to(ours_document), edits_to(theirs_document)) {
         (Ok(mine), Ok(theirs)) => (mine, theirs),
@@ -243,11 +248,6 @@ where
         return lines("their edits by path don't remake their side".to_owned());
     }
 
-    let (Some(base_spelled), Some(ours_spelled)) =
-        (Spelled::of(root_of(base_document), base), Spelled::of(root_of(ours_document), ours))
-    else {
-        return lines("a side's text doesn't scan".to_owned());
-    };
     let mut merged = open(ours);
     let (mut clashes, mut laid, mut notes) = (Vec::new(), 0, Vec::new());
     for edit in &theirs_edits {
@@ -255,7 +255,7 @@ where
         if mine.iter().any(|ours| ours.same(edit)) {
             // An entry both added alike stays as ours wrote it.
             if let (Edit::Set { path, .. }, Some(spelled)) = (edit, &spelled) {
-                respell(&mut merged, LABEL, path, spelled);
+                respell(&mut merged, LABEL, path, spelled, 0);
             }
             notes.extend(edit.comments_left_out(&base_spelled, &ours_spelled, &merged));
             continue;
@@ -431,6 +431,14 @@ impl<'a> Spelled<'a> {
         Some(&self.text[start..span.end])
     }
 
+    /// The comments [`Self::with_comments_above`] finds above the value at `path`, a line each.
+    fn comments_above(&self, path: &PropertyPath) -> Vec<&'a str> {
+        let (Some(all), Some(value)) = (self.with_comments_above(path), self.value_text(path)) else {
+            return Vec::new();
+        };
+        all[..all.len() - value.len()].lines().map(str::trim).filter(|line| !line.is_empty()).collect()
+    }
+
     /// The node of the value at `path`, if the file writes it.
     pub fn node(&self, path: &PropertyPath) -> Option<&Node> {
         let (node, taken) = walk::place(self.root, self.body(), self.text, path).ok()?;
@@ -458,13 +466,15 @@ enum Edit {
     Set { path: PropertyPath, value: String, entry: Box<dyn Reflect>, spelled: Option<String> },
     /// A new entry called `key` in the list at `list`, after the entries `after` names (nearest first) in the
     /// side's list. `known` is every key the base's or the side's list has, so an entry the other side added
-    /// can be told from them.
+    /// can be told from them. The first `heading` lines of `spelled` are comments the base has where the entry goes
+    /// in, which now stand above it.
     Insert {
         list: PropertyPath,
         key: String,
         value: String,
         entry: Box<dyn Reflect>,
         spelled: Option<String>,
+        heading: usize,
         after: Vec<String>,
         known: Arc<BTreeSet<String>>,
     },
@@ -564,38 +574,64 @@ fn lay<T>(document: &mut Document<T>, edit: &Edit, spelled: Option<&str>) -> Res
 where
     T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
 {
-    let (outcome, at) = match edit {
+    let (outcome, at, heading) = match edit {
         Edit::Set { path, entry, .. } => {
-            (document.set(LABEL, path, entry.as_partial_reflect())?, path.clone())
+            (document.set(LABEL, path, entry.as_partial_reflect())?, path.clone(), 0)
         }
-        Edit::Insert { list, key, entry, after, known, .. } => {
+        Edit::Insert { list, key, entry, heading, after, known, .. } => {
             let at = place_for(document, list, after, known)?;
             let outcome = document.insert(LABEL, list, at, entry.as_partial_reflect())?;
-            (outcome, list.join(Step::Key(key.clone())))
+            (outcome, list.join(Step::Key(key.clone())), *heading)
         }
         Edit::Remove { list, key } => return document.remove(LABEL, &list.join(Step::Key(key.clone()))),
     };
     if let Some(spelled) = spelled {
-        respell(document, LABEL, &at, spelled);
+        respell(document, LABEL, &at, spelled, heading);
     }
     Ok(outcome)
 }
 
 /// Writes the value at `path` as `spelled` says it, if the text then reads as the same document: what a person
-/// wrote, comments and all, where the edit wrote it in the file's style.
-fn respell<T>(document: &mut Document<T>, label: &str, path: &PropertyPath, spelled: &str)
+/// wrote, comments and all, where the edit wrote it in the file's style. The first `heading` lines of `spelled` are
+/// comments the file has already, right below the entry the edit put in: they go above it, never twice, and where
+/// the file says something else there by now, that stays as it is.
+fn respell<T>(document: &mut Document<T>, label: &str, path: &PropertyPath, spelled: &str, heading: usize)
 where
     T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
 {
     let Some(value) = document.value() else { return };
     let Some(written) = Spelled::of(value.as_partial_reflect(), document.text()) else { return };
     let Some(span) = written.node(path).map(|node| node.span.clone()) else { return };
-    if &document.text()[span.clone()] == spelled {
+    let (before, after) = (&document.text()[..span.start], &document.text()[span.end..]);
+    let own: usize = spelled.split_inclusive('\n').take(heading).map(str::len).sum();
+    let (spelled, after) = match without_lines_below(after, &spelled[..own]) {
+        Some(after) => (spelled, after),
+        None => (spelled[own..].trim_start(), after.to_owned()),
+    };
+    if &document.text()[span] == spelled {
         return;
     }
-    let text = format!("{}{spelled}{}", &document.text()[..span.start], &document.text()[span.end..]);
+    let text = format!("{before}{spelled}{after}");
     // Spelled another way that reads as something else, it keeps the file's own spelling.
     let _ = document.rewrite(label, text);
+}
+
+/// `text`, which starts with the comma that ends an entry's line, without `lines` right below that line. `None` if
+/// it doesn't have them there.
+fn without_lines_below(text: &str, lines: &str) -> Option<String> {
+    if lines.is_empty() {
+        return Some(text.to_owned());
+    }
+    let start = text.find('\n')? + 1;
+    let mut end = start;
+    for line in lines.lines() {
+        let below = text[end..].split_inclusive('\n').next()?;
+        if below.trim() != line.trim() {
+            return None;
+        }
+        end += below.len();
+    }
+    (text[..start].trim() == ",").then(|| format!("{}{}", &text[..start], &text[end..]))
 }
 
 /// `value` as a value of its own type, whatever reflection holds it as.
@@ -640,13 +676,18 @@ where
 
 /// The edits that take `base` to the side `side` spells.
 fn edits(
-    base: &dyn PartialReflect,
+    base: &Spelled<'_>,
     side: &Spelled<'_>,
     registry: &TypeRegistry,
     positional_zone: bool,
 ) -> Result<Vec<Edit>, ValueTextError> {
     let mut found = Vec::new();
-    Differ { side, registry, positional_zone }.descend(base, side.root, &PropertyPath::root(), &mut found)?;
+    Differ { base, side, registry, positional_zone }.descend(
+        base.root,
+        side.root,
+        &PropertyPath::root(),
+        &mut found,
+    )?;
     Ok(found)
 }
 
@@ -673,6 +714,7 @@ fn same_float_bits(a: &dyn PartialReflect, b: &dyn PartialReflect) -> bool {
 }
 
 struct Differ<'s, 'a> {
+    base: &'s Spelled<'a>,
     side: &'s Spelled<'a>,
     registry: &'s TypeRegistry,
     positional_zone: bool,
@@ -763,23 +805,43 @@ impl Differ<'_, '_> {
         }
         let known: Arc<BTreeSet<String>> =
             Arc::new(before_keys.iter().chain(after_keys).map(|key| (*key).to_owned()).collect());
+        // The base's entry a new one stands before, until one of them has the comments that were above it.
+        let mut next = before_keys.first();
         for (at, key) in after_keys.iter().enumerate() {
             let entry = path.join(Step::Key((*key).to_owned()));
             let side = after.get(at).expect("a key a place");
-            match base_at.get(key) {
-                Some(&was) => self.descend(before.get(was).expect("a key a place"), side, &entry, found)?,
-                None => found.push(Edit::Insert {
-                    list: path.clone(),
-                    key: (*key).to_owned(),
-                    value: write::canonical(side, self.registry)?,
-                    entry: concrete(side, self.registry)?,
-                    spelled: self.side.with_comments_above(&entry).map(ToOwned::to_owned),
-                    after: after_keys[..at].iter().rev().map(|key| (*key).to_owned()).collect(),
-                    known: Arc::clone(&known),
-                }),
+            if let Some(&was) = base_at.get(key) {
+                next = before_keys.get(was + 1);
+                self.descend(before.get(was).expect("a key a place"), side, &entry, found)?;
+                continue;
             }
+            let heading =
+                next.map_or(0, |next| self.heading(&entry, &path.join(Step::Key((*next).to_owned()))));
+            if heading > 0 {
+                next = None;
+            }
+            found.push(Edit::Insert {
+                list: path.clone(),
+                key: (*key).to_owned(),
+                value: write::canonical(side, self.registry)?,
+                entry: concrete(side, self.registry)?,
+                spelled: self.side.with_comments_above(&entry).map(ToOwned::to_owned),
+                heading,
+                after: after_keys[..at].iter().rev().map(|key| (*key).to_owned()).collect(),
+                known: Arc::clone(&known),
+            });
         }
         Ok(())
+    }
+
+    /// How many of the comments above the new `entry` are those the base has above `next`, which the side doesn't
+    /// have there any more: the entry went in under them, or took the place of `next`.
+    fn heading(&self, entry: &PropertyPath, next: &PropertyPath) -> usize {
+        let stood = self.base.comments_above(next);
+        let shared =
+            |lines: Vec<&str>| stood.iter().zip(lines).take_while(|(stood, line)| *stood == line).count();
+        let heading = shared(self.side.comments_above(entry));
+        if shared(self.side.comments_above(next)) < heading { heading } else { 0 }
     }
 
     fn set(

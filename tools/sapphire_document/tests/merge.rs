@@ -157,6 +157,60 @@ fn a_comment_theirs_put_an_entry_under_stays_one() {
     }
 }
 
+/// A comment ours wrote in an entry theirs took out goes with it, and a note says so; one ours has more than once
+/// is missed as any other is. A comment theirs put an entry under that stands above ours by then is no loss.
+#[test]
+fn a_note_names_the_comments_a_merge_leaves_out() {
+    const GATE: &str = "            (\n                id: \"gate\",\n                // A turned one.\n                prefab: \"1ff3290e-5fa9-4f61-b891-2ca6d76b285f\",\n                at: (6.0, 0.0, -6.0),\n                turn: 30.0,\n            ),\n";
+    assert_eq!(YARD.matches(GATE).count(), 1);
+    let theirs = YARD.replace(GATE, "");
+    let merged = |ours: &str, theirs: &str| {
+        let merged = merge(Path::new(ZONE), YARD, ours, theirs);
+        assert!(merged.is_clean(), "{merged:?}");
+        by_path(&merged);
+        merged
+    };
+    for ours in ["// Keep it shut.", "// A turned one."] {
+        let ours = YARD.replace(
+            "                turn: 30.0,\n",
+            &format!("                {ours}\n                turn: 30.0,\n"),
+        );
+        let merged = merged(&ours, &theirs);
+        assert_eq!(merged.text, theirs);
+        assert!(
+            matches!(merged.notes.as_slice(), [note] if note.contains("placements[\"gate\"]")),
+            "{:?}",
+            merged.notes
+        );
+    }
+    assert_eq!(merged(&YARD.replace("intensity: 6.0", "intensity: 7.0"), &theirs).notes, [""; 0]);
+
+    // Both put an entry under the post's comment.
+    let heading = "            // A post.\n";
+    let bench = CART.replace("\"cart\"", "\"bench\"");
+    let (ours, theirs) = (format!("{heading}{bench}"), format!("{heading}{CART}"));
+    let merged = merged(&YARD.replace(heading, &ours), &YARD.replace(heading, &theirs));
+    assert_eq!(merged.text, YARD.replace(heading, &format!("{ours}{CART}")));
+    assert_eq!(merged.notes, [""; 0]);
+}
+
+/// Ours takes one of a list's comments out where theirs puts a point in: the list is laid out again, and a note says
+/// so if the comment both left went with it.
+#[test]
+fn a_note_says_a_list_laid_out_again_lost_its_comments() {
+    let brook = YARD.replace(
+        "        spawners: [],\n",
+        "        water: [(name: \"brook\", shape: River(points: [\n            (at: (0.0, 0.0, 0.0), width: 2.0, speed: 1.0),\n            // The bend.\n            (at: (4.0, 0.0, 0.0), width: 2.0, speed: 1.0),\n            // The ford.\n            (at: (8.0, 0.0, 0.0), width: 2.0, speed: 1.0),\n        ]))],\n        spawners: [],\n",
+    );
+    let bend = "            // The bend.\n";
+    let ours = brook.replace(bend, "");
+    let theirs = brook.replace(bend, "            (at: (2.0, 0.0, 0.0), width: 2.0, speed: 1.0),\n");
+    let merged = merge(Path::new(ZONE), &brook, &ours, &theirs);
+    assert!(merged.is_clean(), "{merged:?}");
+    assert_eq!(read_zone(&merged.text).water, read_zone(&theirs).water);
+    assert!(merged.text.contains("// The ford.") || !merged.notes.is_empty(), "{}", merged.text);
+}
+
 /// Two fields of one entry, one on each side, both land, and so does a value inside a tuple (a position's `y`
 /// beside the other side's `x`).
 #[test]

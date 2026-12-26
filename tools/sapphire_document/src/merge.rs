@@ -530,8 +530,8 @@ impl Edit {
         merged.conflicts.is_empty().then_some(merged.text)
     }
 
-    /// A note if a comment either side wrote in the value this sets, or theirs with the entry it adds, isn't in
-    /// `merged`.
+    /// A note if `merged` lacks a comment that belongs in it: one either side wrote, or both left, in the value this
+    /// sets, one theirs wrote with the entry it adds, or one ours wrote in the entry it takes out.
     fn comments_left_out<T>(
         &self,
         base: &Spelled<'_>,
@@ -542,21 +542,31 @@ impl Edit {
         T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
     {
         let at = self.touches();
-        let mut wrote = text::comments(self.spelled().unwrap_or_default());
-        if matches!(self, Self::Set { .. }) {
-            let before = text::comments(base.value_text(&at).unwrap_or_default());
-            wrote.extend(text::comments(ours.value_text(&at).unwrap_or_default()));
-            wrote.retain(|comment| !before.contains(comment));
-        }
-        if wrote.is_empty() {
-            return None;
-        }
+        let theirs = text::comments(self.spelled().unwrap_or_default());
+        let (before, now) = match self {
+            Self::Insert { .. } => (Vec::new(), Vec::new()),
+            _ => (
+                text::comments(base.value_text(&at).unwrap_or_default()),
+                text::comments(ours.value_text(&at).unwrap_or_default()),
+            ),
+        };
         let written = Spelled::of(root_of(merged), merged.text())?;
-        let kept = text::comments(written.with_comments_above(&at).unwrap_or_default());
-        wrote
-            .iter()
-            .any(|comment| !kept.contains(comment))
-            .then(|| format!("not every comment the sides wrote in `{at}` was kept: both changed its text"))
+        let mut kept = text::comments(written.with_comments_above(&at).unwrap_or_default());
+        if let Self::Insert { spelled: Some(spelled), heading, .. } = self {
+            // A comment it went in under can stand above an entry ours put there too.
+            let under: Vec<&str> = spelled.lines().take(*heading).map(str::trim).collect();
+            kept.extend(text::comments(merged.text()).into_iter().filter(|comment| under.contains(comment)));
+        }
+        // The same words can be written more than once.
+        let left_out = theirs.iter().chain(&now).any(|comment| {
+            let count = |list: &[&str]| list.iter().filter(|other| *other == comment).count();
+            let most = count(&now).max(count(&theirs));
+            count(&kept) < most.min((count(&now) + count(&theirs)).saturating_sub(count(&before)))
+        });
+        left_out.then(|| match self {
+            Self::Remove { .. } => format!("a comment ours wrote in `{at}` went with it: theirs took it out"),
+            _ => format!("not every comment in `{at}` was kept: both sides changed its text"),
+        })
     }
 }
 

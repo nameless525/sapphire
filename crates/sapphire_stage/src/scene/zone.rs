@@ -1868,6 +1868,27 @@ impl Scene {
         self.ground_layers = layers;
     }
 
+    /// Takes the layers footsteps read ([`Self::ground_layers`]) as the zone on stage's recooked terrain has them, once
+    /// they're built again, brushes' live pushes laid over them, and reads a zone walk's prints still to come again.
+    /// Whether it took any.
+    pub(super) fn follow_ground(&mut self, content: &mut Content) -> bool {
+        let Some(layers) = content.take_ground_again() else { return false };
+        self.ground_layers = layers;
+        #[cfg(feature = "dev")]
+        {
+            let none = crate::terrain::PushedGround::default();
+            let pushed = content.pushed_ground().unwrap_or(&none);
+            if let Some(layers) = self.ground_layers.as_mut().filter(|_| !pushed.is_empty()) {
+                let layers = Arc::make_mut(layers);
+                for (cell, control) in pushed.controls() {
+                    layers.lay_cell(cell, control);
+                }
+            }
+            self.reprint_walk(content, pushed);
+        }
+        true
+    }
+
     /// After a live terrain push landed on `content` (M6 W14c, [`Content::edit_terrain`]): the layers footsteps read
     /// ([`Self::ground_layers`]) take every pushed cell's control map, and a zone walk standing on ground that takes
     /// prints reads its steps still to come again, on the pushed cells' heights and layers. Returns the layers, for

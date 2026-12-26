@@ -2231,7 +2231,8 @@ impl Scene {
             self.replace_player(content);
         }
         let graph_changed = content.take_graph_changed();
-        let changes = ContentChanges { character: character_changed, graphs: graph_changed };
+        let ground = self.follow_ground(content);
+        let changes = ContentChanges { character: character_changed, graphs: graph_changed, ground };
         // A show can swap before the streamer runs. Invalidate old destinations before it asks.
         self.refresh_destinations(content);
         show.follow_content(self, content, changes);

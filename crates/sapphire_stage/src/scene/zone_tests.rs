@@ -611,6 +611,8 @@ struct RoomLook {
     lost_atlas: bool,
     /// Its tree's impostor atlas doesn't read.
     bad_atlas: bool,
+    /// All its [`Self::terrain`] is the second layer.
+    rock: bool,
     /// Its foliage has its tree alone, the grass kind left out: the same sets, cooked with another foliage.
     tree_alone: bool,
     /// Its grass kind's mesh doesn't read.
@@ -699,20 +701,20 @@ impl RoomLook {
     }
 
     /// A room's terrain (M6 W13c): one cell at the zone's origin, flat at 0, its −X half the first of two layers and
-    /// its +X half the second, each a white texel; and its field, which the simulation stands on. With `nature`,
-    /// its heights are the nature zone's land from [`NATURE_CORNER`] as its tiles hold them (M6 Z3's fall on its own
-    /// land).
-    fn terrain(cell_size: f32, nature: bool) -> (TerrainLayers, TerrainTile, CookedTerrainField) {
+    /// its +X half the second, each a white texel, as `look` changes them; and its field, which the simulation stands
+    /// on. With [`Self::nature_falls`], its heights are the nature zone's land from [`NATURE_CORNER`] as its tiles hold
+    /// them (M6 Z3's fall on its own land).
+    fn terrain(cell_size: f32, look: &Self) -> (TerrainLayers, TerrainTile, CookedTerrainField) {
         use sapphire_synthetic_zone::nature::land;
         let side = cell_size as u32 + 1;
         let mut file = TileFile::filled(side, Control::default(), [255; 4], 0, [0, 0]);
         for j in 0..side {
-            for i in side / 2..side {
+            for i in if look.rock { 0 } else { side / 2 }..side {
                 let index = file.index_of(i, j);
                 file.control[index] = Control { base: 1, ..Control::default() }.pack();
             }
         }
-        let range = if nature {
+        let range = if look.nature_falls {
             for j in 0..side {
                 for i in 0..side {
                     let index = file.index_of(i, j);
@@ -908,7 +910,7 @@ impl RoomLook {
             id
         });
         let terrain = (self.terrain || self.nature_falls).then(|| {
-            let (layers, tile, field) = Self::terrain(SMALL.cell_size, self.nature_falls);
+            let (layers, tile, field) = Self::terrain(SMALL.cell_size, self);
             let (layers_id, tile_id) = Self::terrain_ids(room);
             let bytes = layers.to_cooked().expect("a table").into_vec();
             assets.push(
@@ -1343,7 +1345,7 @@ fn the_zone_walks_prints_go_by_the_layer_under_each_step() {
     let zone = server.load_with::<Zone>(SyntheticZone::room_id(0), LoadPriority::Critical).expect("loading");
     let read = server.finish_cpu(&zone, &|| Duration::from_secs(30)).expect("it loads");
     let presentation = &read.view().presentation;
-    let (_, tile, _) = RoomLook::terrain(SMALL.cell_size, false);
+    let (_, tile, _) = RoomLook::terrain(SMALL.cell_size, &RoomLook::default());
     let cooked = tile.to_cooked().expect("a tile");
     let layers = sapphire_zone::GroundLayers::of_tiles([TerrainTile::read(&cooked).expect("it reads")]);
     let layers = layers.expect("one tile");
@@ -3804,6 +3806,21 @@ fn recook(walk: &mut Walk, source: &MemoryPackSource, look: &RoomLook, landed: i
         std::thread::sleep(Duration::from_micros(200));
     }
     panic!("the recook never landed: {:?}", on_stage(walk));
+}
+
+/// A recooked terrain's footsteps read its own layers, built again off the frame.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_recooked_terrain_brings_the_layers_its_footsteps_read() {
+    let look = RoomLook { terrain: true, ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&look), no_limits());
+    walk.trip(0, small_settings());
+    walk.settle();
+    let under = |walk: &Walk| walk.scene.ground_layers().and_then(|layers| layers.layer_at(4.0, 4.0));
+    assert_eq!(under(&walk), Some(0), "the meadow");
+    let rock = RoomLook { rock: true, ..look };
+    recook(&mut walk, &source, &rock, |walk| under(walk) == Some(1));
 }
 
 /// Reflection probes the renderer wouldn't show go on with the next good cook of them, and nothing waits meanwhile.

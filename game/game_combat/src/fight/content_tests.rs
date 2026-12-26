@@ -689,10 +689,27 @@ fn a_new_character_and_a_new_enemy_graph_in_one_pack_reach_the_enemy_too() {
     stage.show.follow_content(
         &mut stage.scene,
         &mut stage.content,
-        ContentChanges { graphs: true, character: false },
+        ContentChanges { graphs: true, ..ContentChanges::default() },
     );
     assert!(stage.player_of(spare).has_replacement());
     assert!(stage.show.stocks[0].driver.is_some());
+}
+
+/// The arena's footsteps read a recooked terrain's layers, which the scene took.
+#[cfg(feature = "dev")]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_recooked_grounds_layers_reach_the_arena() {
+    let mut stage = Stage::new();
+    stage.play_fighters();
+    let layers = sapphire_zone::GroundLayers::default();
+    stage.scene.hold_ground_layers(Some(Arc::new(layers)));
+    for ground in [false, true] {
+        let changes = ContentChanges { ground, ..ContentChanges::default() };
+        stage.show.follow_content(&mut stage.scene, &mut stage.content, changes);
+        let arena = stage.show.arena_mut().expect("an arena");
+        assert_eq!(arena.ground_mut().layers().is_some(), ground);
+    }
 }
 
 #[test]

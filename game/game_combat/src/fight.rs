@@ -2712,6 +2712,11 @@ impl SceneShow for FightShow {
     }
 
     fn follow_content(&mut self, scene: &mut Scene, content: &mut Content, changes: ContentChanges) {
+        // A recooked terrain's layers, for the arena's footsteps.
+        #[cfg(feature = "dev")]
+        if let Some(arena) = self.arena.as_mut().filter(|_| changes.ground) {
+            arena.take_ground_layers(scene.ground_layers());
+        }
         if let Some(party) = &mut self.party_looks {
             party.replace_looks(content.replaced_looks());
         }

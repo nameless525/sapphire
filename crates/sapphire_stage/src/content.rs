@@ -163,7 +163,7 @@ use crate::scene;
 use crate::studio::{self, CharacterCopies, StudioMeshes};
 #[cfg(feature = "samples")]
 use crate::swatches::{self, SWATCHES};
-use crate::terrain::{ZoneGround, ZoneTerrain};
+use crate::terrain::{GroundBuild, ZoneGround, ZoneTerrain};
 use crate::texture_levels::{
     TextureLevelState, TextureLevels, TextureLowers, TextureStreaming, TextureStreamingStats,
 };
@@ -1552,6 +1552,9 @@ pub struct Content {
     /// volumes, and the material its surface names, whether the water draws or not ([`twin_water`]).
     zone_twin: Vec<TwinWater>,
     water_source: Option<WaterSource>,
+    /// The layers footsteps read, built again as the zone on stage's terrain has a later version, until the scene takes
+    /// them ([`Self::take_ground_again`]).
+    ground_again: Option<GroundBuild>,
     /// The water, terrain and foliage on stage are a layout's ([`Self::mount_zone_layout`], M6 H7, W14c), which the
     /// next layout lets go of ([`Self::leave_zone_layout`]).
     layout_zone: bool,
@@ -2365,6 +2368,7 @@ impl Content {
             zone_water_materials: Vec::new(),
             zone_twin: Vec::new(),
             water_source: None,
+            ground_again: None,
             layout_zone: false,
             layout_sets: Vec::new(),
             water_stamp: 0,
@@ -3589,6 +3593,7 @@ impl Content {
         self.install_water(water);
         self.water_source = Some(source);
         self.zone_terrain = terrain;
+        self.ground_again = None;
         if let Some(terrain) = &mut self.zone_terrain {
             // Read before any cell is placed: no cell needs placing again for them.
             terrain.read_stand_ins(&self.server);
@@ -3688,6 +3693,7 @@ impl Content {
             terrain.take_stand_ins_moved();
         }
         self.zone_terrain = terrain;
+        self.ground_again = None;
         let reflections = reflections.and_then(|id| match self.server.load_with(id, LoadPriority::Critical) {
             Ok(reflections) => Some(reflections),
             Err(error) => {
@@ -3727,6 +3733,23 @@ impl Content {
 
     pub(crate) fn watch_water(&mut self, zone: &Handle<Zone>) {
         self.water_source = Some(WaterSource::read(zone, &self.server));
+    }
+
+    /// The zone on stage's terrain has a later version, or gave way to another: its grass is made again on it, and the
+    /// layers its footsteps read.
+    fn terrain_changed(&mut self) {
+        self.zone_field.terrain_reloaded();
+        self.ground_again = Some(GroundBuild::default());
+    }
+
+    /// The layers footsteps read on the zone on stage's terrain, once they're built again from a later version of it:
+    /// `None` while there are none new, and none inside it for a zone that names no layer's kind now.
+    pub(crate) fn take_ground_again(&mut self) -> Option<Option<Arc<sapphire_zone::GroundLayers>>> {
+        let build = self.ground_again.as_mut()?;
+        if self.zone_terrain.as_ref().is_some_and(|terrain| !build.follow(terrain, &self.server)) {
+            return None;
+        }
+        self.ground_again.take().map(|mut built| built.take())
     }
 
     pub(crate) fn water_volumes(&self) -> &[CookedWaterVolume] {
@@ -3937,12 +3960,12 @@ impl Content {
     /// Gives the renderer the zone on stage's terrain once it's in, again for a new version or a new renderer, or
     /// takes the last zone's off (the `terrain` module).
     /// A later version of the terrain (a cooked pack landing as the game runs) makes the zone's grass again on it
-    /// (M6 W14d).
+    /// (M6 W14d), and the layers its footsteps read ([`Self::take_ground_again`]).
     fn follow_terrain(&mut self, renderer: &mut Renderer) {
         match &mut self.zone_terrain {
             Some(terrain) => {
                 if terrain.follow(&mut self.server, renderer) {
-                    self.zone_field.terrain_reloaded();
+                    self.terrain_changed();
                 }
             }
             None if renderer.has_terrain() => {
@@ -4093,6 +4116,7 @@ impl Content {
         self.zone_water_materials = Vec::new();
         self.zone_twin = Vec::new();
         self.water_source = None;
+        self.ground_again = None;
         self.gpu.water_looks = HashMap::new();
         self.gpu.zone_sea = None;
         self.gpu.water_changed = true;

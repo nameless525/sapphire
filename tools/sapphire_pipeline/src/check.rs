@@ -47,6 +47,7 @@
 //! | `duplicate-spring-name` | warning | A VRM whose spring chains share a name: a cloth sheet names chains, so it can't name these. |
 //! | `duplicate-texture` | warning | A texture source with the same bytes as another, under its own ID. |
 //! | `unmarked-export` | warning | A glTF source that authors outline normals (`_OUTLINE_NORMAL`) with no mark of the Sapphire Blender add-on ([`gltf::addon_export`]): if Blender's exporter wrote it without the add-on, or the add-on before 0.3.1, its outline normals on a turned or scaled rig may be in another space than its normals, so re-export it with the add-on. Also a glTF whose JSON doesn't read, so its mark can't be (the cook refuses it with the reason). Only the JSON is read, a GLB's JSON chunk without its buffers ([`gltf::read_json`]). |
+//! | `gltf-instancing` | warning | A glTF or VRM source whose nodes draw instances on the GPU (`EXT_mesh_gpu_instancing`), which the importer doesn't read: each such node's mesh is drawn once, and the warning counts the instances dropped ([`gltf::dropped_instances`]). A file that requires the extension is refused by the cook. |
 //! | `fbx-set-name` | warning | An FBX source with a UV or color set whose name is near one the importer reads the anime data from by name (`sapphire_data`, `_MATERIAL_ID`, `_OUTLINE_NORMAL`) but isn't it, such as `Sapphire_Data` or `material_id`, or one of those names on the other kind of set (a color set named `_OUTLINE_NORMAL`): its data is read as plain coordinates or colors, or not at all ([`fbx::warnings`], M6 C13). Also an FBX that doesn't read (the cook refuses it with the reason). |
 //! | `fbx-material-property` | warning | An FBX material's user property named as a material extra (`shade_color`, `outline_color`, `character_shading`, `rim_regions`, `rim_<setting>`, or `rim` itself) whose value can't be read as it, such as Blender's FBX export of a property group or an array of arrays, which it writes as Python's text: the setting keeps its default. Export glTF for it, or write it as JSON ([`fbx::UnreadableProperty`], M6 C13). |
 //! | `fbx-srgb-ids` | warning | An FBX mesh whose material IDs are all among 0, 4, 6 and 7, with a 4 or a 6: what IDs 2 and 5 read as when `_MATERIAL_ID` was exported as sRGB, which no tolerance can tell from the real ones. If 2 or 5 were painted, export the set linear (M6 C13). |
@@ -178,7 +179,8 @@ use crate::{audit, character_maps, merge, procedural};
 /// 12: report orphaned sidecars during standalone checks.
 /// 13: flag redundant waivers and only count additional level names when present.
 /// 14: report malformed materials and skip only their dependent measurements.
-pub const CHECKER: Stage = Stage { name: "content check", version: 14 };
+/// 15: the `gltf-instancing` rule.
+pub const CHECKER: Stage = Stage { name: "content check", version: 15 };
 
 /// The cook a check runs beside, under whose keys it keeps what it measures of each source
 /// ([`check_resolved`]).
@@ -383,6 +385,7 @@ pub enum Rule {
     InputOutsideTree,
     OrphanedSidecar,
     MaterialDocument,
+    GltfInstancing,
 }
 
 impl Rule {
@@ -422,6 +425,7 @@ impl Rule {
             Self::InputOutsideTree => "input-outside-tree",
             Self::OrphanedSidecar => "orphaned-sidecar",
             Self::MaterialDocument => "material-document",
+            Self::GltfInstancing => "gltf-instancing",
         }
     }
 
@@ -441,7 +445,8 @@ impl Rule {
             | Self::IdleStrokes
             | Self::UncheckedMap
             | Self::InputOutsideTree
-            | Self::OrphanedSidecar => Severity::Warning,
+            | Self::OrphanedSidecar
+            | Self::GltfInstancing => Severity::Warning,
             Self::Triangles
             | Self::Joints
             | Self::Slots
@@ -749,6 +754,9 @@ fn check_with_facts(
         };
         if matches!(asset.meta.importer, ImportSettings::Gltf(_)) {
             check.addon_mark(asset);
+        }
+        if matches!(asset.meta.importer, ImportSettings::Gltf(_) | ImportSettings::Vrm(_)) {
+            check.gltf_instancing(asset);
         }
         if matches!(asset.meta.importer, ImportSettings::Fbx(_)) {
             check.fbx_set_names(asset);
@@ -1576,6 +1584,17 @@ impl<'a> Checker<'a> {
             Err(error) => format!("its mark can't be read: {}", crate::refusal::chain(&error).replace('\n', ": ")),
         };
         self.find(asset, Rule::UnmarkedExport, None, message);
+    }
+
+    /// `gltf-instancing`, on a glTF or VRM source, from its JSON document alone. A file that doesn't read, or that
+    /// requires the extension, finds nothing here: the cook refuses it with the reason.
+    fn gltf_instancing(&mut self, asset: &SourceAsset) {
+        let dropped = gltf::read_json(&asset.path).and_then(|json| gltf::dropped_instances(&json));
+        // Read in part, so held apart, as in `addon_mark`.
+        let _ = self.files.hash(&asset.path);
+        if let Ok(Some(message)) = dropped {
+            self.find(asset, Rule::GltfInstancing, None, message);
+        }
     }
 
     /// `fbx-set-name`, on an FBX source. A file that doesn't read is a finding of its own, by path: the cook

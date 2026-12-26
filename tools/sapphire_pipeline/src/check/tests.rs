@@ -1832,3 +1832,50 @@ fn a_lone_level_is_no_warning_and_a_near_miss_is() {
     assert!(found["lower.glb"].contains("node `Rock_lod1` is read as LOD0"), "{report}");
     assert!(found["asked.glb"].contains("node `Rock_Lod1` is read as LOD0"), "{report}");
 }
+
+/// `gltf-instancing`: a glTF node with `EXT_mesh_gpu_instancing` draws its mesh once, so the instances the
+/// importer drops are a warning naming the node and counting them. A file that requires the extension is refused.
+#[test]
+fn instances_a_gltf_draws_on_the_gpu_are_a_warning() {
+    let scene = |instanced: bool, required: bool| {
+        let triangle = Geometry {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            indices: vec![0, 1, 2],
+            ..Geometry::default()
+        };
+        let mut writer = GltfWriter::default();
+        let mesh = writer.add_mesh("Blade", &[(&triangle, None)]);
+        for (name, count) in [("Meadow", 5), ("Verge", 2)] {
+            let mut node = json!({ "name": name, "mesh": mesh });
+            if instanced {
+                let moves = writer.add_floats("VEC3", &vec![1.0; count * 3]);
+                node["extensions"] =
+                    json!({ "EXT_mesh_gpu_instancing": { "attributes": { "TRANSLATION": moves } } });
+                writer.use_extension("EXT_mesh_gpu_instancing");
+            }
+            let node = writer.add_node(node);
+            writer.add_root(node);
+        }
+        let mut document = writer.document(None);
+        if required {
+            document["extensionsRequired"] = json!(["EXT_mesh_gpu_instancing"]);
+        }
+        crate::gltf_writer::glb(&document, writer.bin())
+    };
+    let tree = Tree::new("gltf_instancing");
+    let gltf = ImportSettings::Gltf(MeshSettings::default());
+    tree.source("plain.glb", &scene(false, false), gltf.clone(), None);
+    tree.source("instanced.glb", &scene(true, false), gltf, None);
+    let report = tree.check();
+    let found: Vec<(&str, &str, bool)> = (report.findings.iter())
+        .filter(|finding| finding.rule.name() == "gltf-instancing")
+        .map(|finding| (finding.source.as_str(), finding.message.as_str(), finding.fails()))
+        .collect();
+    let [(source, message, fails)] = found[..] else { panic!("one finding: {report}") };
+    assert_eq!((source, fails), ("instanced.glb", false), "a warning: {report}");
+    assert!(message.contains("7 instances") && message.contains("`Meadow`"), "{message}");
+
+    let refused = gltf::import_slice(&scene(true, true), None).expect_err("required");
+    let why = crate::refusal::chain(&refused);
+    assert!(why.contains("EXT_mesh_gpu_instancing") && why.contains("extensionsRequired"), "{why}");
+}

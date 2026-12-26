@@ -48,6 +48,9 @@
 //!   ([`ADDON_MARK`], since 0.3.1). A file marked with a version known to export wrong
 //!   ([`BAD_ADDON_VERSIONS`]) is refused; an unmarked one imports as it is, and `check` warns
 //!   when it authors outline normals ([`addon_export`]).
+//! - **GPU instancing** ([`INSTANCING`]) isn't supported: a file that requires it is refused, and one that
+//!   only uses it draws each such node's mesh once, where the node stands, which `check` warns of
+//!   ([`dropped_instances`]).
 //!
 //! # Skins
 //!
@@ -411,6 +414,45 @@ pub fn addon_export(json: &[u8]) -> Result<AddonExport, GltfImportError> {
             primitive.get("attributes").and_then(|attributes| attributes.get(&outline)).is_some()
         });
     Ok(AddonExport { version: mark(extras)?, outline_normals })
+}
+
+/// The extension that draws a node's mesh at many instances' transforms.
+pub const INSTANCING: &str = "EXT_mesh_gpu_instancing";
+
+/// What the import loses of a glTF's instances ([`INSTANCING`]), from its JSON document alone ([`read_json`]):
+/// each instanced node of its scene draws its mesh once. `None` for a file without any.
+pub fn dropped_instances(json: &[u8]) -> Result<Option<String>, GltfImportError> {
+    let Gltf { document, .. } = parse(json).map_err(GltfImportError::Parse)?;
+    let scene =
+        document.default_scene().or_else(|| document.scenes().next()).ok_or(GltfImportError::NoScene)?;
+    // Each node's name and instances: every attribute has one element an instance.
+    let mut instanced: Vec<(String, usize)> = Vec::new();
+    for visit in flatten(&document, &scene)? {
+        let node = document.nodes().nth(visit.node).expect("flattened from this document");
+        let Some(instancing) = node.extension_value(INSTANCING).filter(|_| node.mesh().is_some()) else {
+            continue;
+        };
+        let attributes = instancing.get("attributes").and_then(serde_json::Value::as_object);
+        let count = attributes
+            .into_iter()
+            .flat_map(|attributes| attributes.values())
+            .filter_map(|accessor| usize::try_from(accessor.as_u64()?).ok())
+            .filter_map(|accessor| document.accessors().nth(accessor))
+            .map(|accessor| accessor.count())
+            .max()
+            .unwrap_or(0);
+        instanced.push((node.name().map_or_else(|| format!("#{}", node.index()), str::to_owned), count));
+    }
+    let Some((name, count)) = instanced.first() else { return Ok(None) };
+    let total = instanced.iter().fold(0_usize, |total, (_, count)| total.saturating_add(*count));
+    let more = match instanced.len() - 1 {
+        0 => String::new(),
+        more => format!(" (and {more} more like it)"),
+    };
+    Ok(Some(format!(
+        "`{INSTANCING}` isn't read, so its {total} instances are dropped: node `{name}` has {count}{more}, and its \
+         mesh is drawn once, where the node stands. Export the instances as nodes or as one mesh"
+    )))
 }
 
 /// The JSON document of the glTF or GLB at `path`, read alone: a GLB's JSON chunk, without its binary one.

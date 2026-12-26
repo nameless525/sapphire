@@ -26,7 +26,8 @@ pub struct PhysicsStats {
     pub move_hits: u32,
     /// Moves that began by pushing a body out of something.
     pub overlaps_resolved: u32,
-    /// Moves whose pushes ran out with the body still in something: non-zero means a body is squeezed.
+    /// Moves whose pushes ended with the body still in something: non-zero means a body is squeezed, or
+    /// held in another by a wall.
     pub overlaps_unresolved: u32,
     /// Ray casts.
     pub ray_casts: u32,

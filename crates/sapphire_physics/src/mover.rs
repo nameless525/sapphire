@@ -84,8 +84,9 @@ pub struct MoveOutcome {
     /// The part of [`Self::moved`] that pushed the body out of overlaps it started in. Pushes back and
     /// forth can add up to nothing, so [`Self::started_overlapping`] is what says whether there were any.
     pub overlap_push: Vec3,
-    /// The pushes ran out with the body still in something: a gap narrower than it, say, where each one
-    /// out of one side goes into the other. The move goes on from where they left it.
+    /// The pushes ended with the body still in something. They ran out, as in a gap narrower than it, where
+    /// each one out of one side goes into the other, or a wall stopped one out of another body. The move
+    /// goes on from where they left it.
     pub still_overlapping: bool,
     started_overlapping: bool,
     hits: [MoveHit; MAX_MOVE_HITS],

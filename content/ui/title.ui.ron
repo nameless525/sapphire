@@ -39,6 +39,8 @@
                     key: "title-tagline",
                     key_from: (path: "save_notice", prefix: "title-tagline"),
                     style: "tagline",
+                    // A notice about the save stands here too, and is far longer.
+                    wrap: true,
                     color: (255, 255, 255, 255),
                 ),
             ),

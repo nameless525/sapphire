@@ -9,8 +9,8 @@
 mod support;
 
 use game_ui::menus::{
-    DialogueModel, GameMenus, HudModel, MenuScreen, MenuSetup, PARTY_DOWN, PARTY_NEXT, PlayerSettings,
-    SubtitleSize, Subtitles, TextSize,
+    DialogueModel, GameMenus, HudModel, MenuModel, MenuScreen, MenuSetup, PARTY_DOWN, PARTY_NEXT,
+    PlayerSettings, SubtitleSize, Subtitles, TextSize,
 };
 use sapphire_look::UiDrawList;
 use sapphire_math::Vec2;
@@ -334,6 +334,42 @@ fn every_subtitle_stays_on_the_screen_at_the_largest_sizes_at_every_aspect() {
                 let overflowing = tree.overflowing();
                 if !overflowing.is_empty() {
                     wrong.push(format!("{at}: {overflowing:?} doesn't fit"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What the title says about the save, in its tagline's place, is far longer than the tagline: each such
+/// notice stays on the screen, at the default sizes and at the largest, at every aspect, in both languages.
+#[test]
+fn every_notice_about_the_save_fits_the_title_at_every_aspect() {
+    let mut wrong = Vec::new();
+    for language in ["en", "ja"] {
+        let table = support::table(language);
+        let keys = table.entries.iter().map(|entry| table.str(entry.key));
+        let notices: Vec<&str> = keys.filter(|key| key.starts_with("title-tagline-")).collect();
+        assert!(notices.len() > 1, "{notices:?}");
+        let default = PlayerSettings { language: language.to_owned(), ..PlayerSettings::default() };
+        let largest = PlayerSettings { size: "large".to_owned(), ..largest(language) };
+        for (sizes, settings) in [("default", default), ("largest", largest)] {
+            let mut menus = menus_with(settings);
+            menus.open(MenuScreen::TITLE);
+            let mut list = UiDrawList::default();
+            for size in SIZES {
+                for &notice in &notices {
+                    let model = menus.model_mut::<MenuModel>(MenuScreen::TITLE).expect("the title is up");
+                    model.save_notice = notice.to_owned();
+                    for frame in 1..=30u64 {
+                        menus.update(Timestamp::from_nanos(1_000_000_000 + frame * 16_666_667));
+                        list.reset();
+                        menus.draw(size, &mut list);
+                    }
+                    let overflowing = menus.tree(MenuScreen::TITLE).unwrap().overflowing();
+                    if !overflowing.is_empty() {
+                        wrong.push(format!("{language}, {sizes} sizes, {size:?}: {notice}: {overflowing:?}"));
+                    }
                 }
             }
         }

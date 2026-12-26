@@ -130,6 +130,9 @@ fn the_tour_passes_every_variant_and_every_set() {
     {
         let Generated { district, plan, zone, sources } = generated_for(preset, cook);
         let sets = district.presets.get(preset).texture_sets;
+        if preset != Preset::Ci {
+            assert_eq!(sets, if preset == Preset::Budget { 160 } else { 320 });
+        }
         // What a walk along it has in view close by.
         const NEAR: f32 = SEEN;
         let mut seen = BTreeSet::new();
@@ -360,6 +363,27 @@ fn cell_materials(plan: &Plan, zone: &ZoneDocument) -> BTreeMap<[u32; 2], BTreeS
     cells
 }
 
+/// The zone apart from the material choices allowed to differ between cooks and presets.
+fn unbound(zone: &ZoneDocument) -> ZoneDocument {
+    let mut zone = zone.clone();
+    for placement in &mut zone.placements {
+        placement.materials.clear();
+    }
+    zone
+}
+
+#[test]
+fn doubling_the_texture_pool_preserves_the_budget_crowd_and_zone() {
+    for cook in [Cook::Desktop, Cook::Mobile] {
+        let budget = generated_for(Preset::Budget, cook);
+        let double = generated_for(Preset::Double, cook);
+        let people = double.zone.ambient.as_ref().expect("double also exercises the crowd");
+        let walking: usize = people.walks.iter().map(|walk| walk.count as usize).sum();
+        assert_eq!(people.posts.len() + walking, 720);
+        assert!(unbound(&budget.zone) == unbound(&double.zone), "{cook}: only bindings may change");
+    }
+}
+
 /// The phones' cells carry four materials where the desktop's carry sixteen (M5 B6), and nothing else differs:
 /// every source but the zone is the desktop's byte for byte, and the zone differs only in its placements' binds.
 #[test]
@@ -382,13 +406,6 @@ fn the_phones_cells_draw_four_materials_where_the_desktops_draw_sixteen() {
                 assert!(phone.sources[path] == *source, "{preset}: {path} differs on the phones");
             }
         }
-        let unbound = |zone: &ZoneDocument| {
-            let mut zone = zone.clone();
-            for placement in &mut zone.placements {
-                placement.materials.clear();
-            }
-            zone
-        };
         assert!(
             unbound(&desktop.zone) == unbound(&phone.zone),
             "{preset}: the zones differ past their binds"

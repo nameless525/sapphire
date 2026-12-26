@@ -33,18 +33,20 @@
 //! - **On the Mac Studio** (the `translated` module, M6 B10): with a reference, every budgeted row judged at its
 //!   line times its factor (`scale::reference`), and the report fails on any over it.
 
+mod bursts;
 mod recurrence;
+pub(super) mod smoke;
 pub mod studio;
 mod translated;
 mod verdict;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
 use super::limits::{self, LoadLimits};
 use super::log::{Counted, Entry, Log, MAIN_DEPTH_PREPASS, NoUpload, Timed, percentile, trace_column};
-use super::manifest::{Device, Read, Run, ScaleBench, Seen, SeenAt, Tier, Unit};
+use super::manifest::{Device, Kind, Read, Run, ScaleBench, Seen, SeenAt, Tier, Unit};
 use super::reference::Reference;
 use super::status::Status;
 
@@ -190,16 +192,20 @@ impl Round {
 
     /// The round's restart's own time in µs (the restart row, M6 B3): the worst of its CPU phase's restarts (`fight
     /// excluded … reason="restart"`), or in a log from before B3 its one restart (`fight phase`'s `restart_us`).
-    /// `None` where neither line reads above 0. A walk's phase line reads a few tenths of a µs, the cost of
-    /// restarting nothing, so this is `Some` on a walk too: only the restart row's own gate, a run that replays
-    /// (`translated`'s `--replay`), keeps walks out of it.
+    /// A measured zero costs nothing. A missing duration or zero restart frames
+    /// cannot establish the cost. Use the old phase field only on older logs.
     fn restart(&self) -> Option<f64> {
-        let excluded =
-            self.log.excluded.iter().find(|((phase, reason), _)| phase == "cpu" && reason == studio::RESTART);
-        excluded
-            .map(|(_, read)| read.restart_worst)
-            .or_else(|| self.log.restart_us.get("cpu").copied())
-            .filter(|restart| *restart > 0.0)
+        let reading = if self.log.excluded.is_empty() {
+            self.log.restart_us.get("cpu").copied()
+        } else {
+            self.log
+                .excluded
+                .iter()
+                .find(|((phase, reason), _)| phase == "cpu" && reason == studio::RESTART)
+                .filter(|(_, read)| read.frames > 0)
+                .and_then(|(_, read)| read.restart_worst)
+        };
+        reading.filter(|us| us.is_finite() && *us >= 0.0)
     }
 
     /// Whether a row timed in `phase` counts: the display's lock voids the GPU's rows alone, a busy machine every
@@ -439,6 +445,9 @@ impl Rounds {
                 Entry::NotExercised => None,
             })
             .collect();
+        if entries.len() != self.rounds.len() {
+            return CountCell::Missing;
+        }
         match (read.first(), entries.is_empty()) {
             (None, true) => CountCell::Missing,
             (None, false) => CountCell::NotExercised,
@@ -447,6 +456,47 @@ impl Rounds {
                 CountCell::Read(first)
             }
             (Some(_), _) => CountCell::Differs(read),
+        }
+    }
+
+    /// Exactness applies even to rows outside the summary tables, including
+    /// a row explicitly unexercised in one round but missing in another.
+    fn check_counts(&self, out: &mut String, failures: &mut Vec<String>, run: &Run, tier: &Tier, arm: &str) {
+        if !run.exact() || self.rounds.is_empty() {
+            return;
+        }
+        let keys: BTreeSet<_> =
+            self.rounds.iter().flat_map(|r| r.log.counted.iter().map(|(key, _)| key)).collect();
+        for (phase, row) in keys {
+            if crate::counts::REPORTED.iter().any(|(reported, _)| *reported == row) {
+                continue;
+            }
+            let first = self.rounds[0].log.counted(phase, row);
+            if self.rounds.iter().all(|r| r.log.counted(phase, row) == first) {
+                continue;
+            }
+            let readings = self
+                .rounds
+                .iter()
+                .map(|round| {
+                    let value = match round.log.counted(phase, row) {
+                        Some(Entry::Read(c)) => {
+                            format!("{}/{}/{}", c.p50, c.p95, c.worst)
+                        }
+                        Some(Entry::NotExercised) => "not exercised".into(),
+                        None => "missing".into(),
+                    };
+                    format!("r{} {value}", round.round)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let unit = if arm.is_empty() { run.name.clone() } else { format!("{} {arm}", run.name) };
+            let why = format!(
+                "{unit} on {}: the count {row:?} differs between rounds ({phase}: {readings})",
+                tier.name
+            );
+            let _ = writeln!(out, "- **Fail:** {why}");
+            failures.push(why);
         }
     }
 
@@ -475,15 +525,46 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
     let manifest = inputs.manifest;
     let mut out = String::new();
     let mut failures = Vec::new();
+    let _ = writeln!(out, "# {}: {}\n", manifest.title(), inputs.commit);
+    let preparation =
+        super::preparation::verify(manifest, inputs.logs, inputs.smoke.then_some(super::manifest::SMOKE));
+    let preset = match preparation {
+        Ok(preset) => preset.unwrap_or_else(|| manifest.preset.clone()),
+        Err(error) => {
+            let _ = writeln!(out, "**Unverified inputs. Diagnostic report only.** {error}\n");
+            failures.push(error);
+            "unverified".into()
+        }
+    };
+    if inputs.smoke {
+        smoke::report(
+            &mut out,
+            &mut failures,
+            manifest,
+            inputs.logs,
+            &manifest.every_unit(Some(super::manifest::SMOKE)),
+            &preset,
+        );
+        return (out, failures);
+    }
     let units: Vec<Unit> = manifest.every_unit(None);
-    let statuses: BTreeMap<&str, Option<Status>> =
+    let mut statuses: BTreeMap<&str, Option<Status>> =
         units.iter().map(|unit| (unit.name.as_str(), Status::read(inputs.logs, &unit.name))).collect();
+    for (name, status) in &mut statuses {
+        if status.as_ref().is_some_and(Status::complete)
+            && let Err(error) = Status::checked_log(inputs.logs, name)
+        {
+            let why = format!("{name}: cannot read completed log: {error}");
+            let _ = writeln!(out, "**Fail:** {why}");
+            failures.push(why);
+            *status = None;
+        }
+    }
     let done = statuses.values().filter(|status| status.as_ref().is_some_and(Status::complete)).count();
 
-    let _ = writeln!(out, "# {}: {}\n", manifest.title(), inputs.commit);
     let _ = writeln!(
         out,
-        "The `{}` district{}, {} round(s) of each run. A time is one round's own, named: the round a verdict \
+        "The `{}` district, {} round(s) of each run. A time is one round's own, named: the round a verdict \
          reads, the least p95 of every round on the CPU and of the valid rounds on the GPU, where a round the \
          display's lock voids is left out; a round a busy machine voids is left out of both; where each statistic's least over every round, void ones too, \
          differs from it, that is shown beside as a diagnostic, judged on nothing, since no round need have read \
@@ -506,12 +587,7 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
          passes overlap, and `gpu depth only` where they don't. §3.4's draw budget is on the main view's draw calls after culling (a run of equal draws is one call), as \
          m5-plan §3 decided: `main draws`; `draw calls` is every call the frame submitted, every pass's, \
          beside it with no budget.\n",
-        manifest.preset,
-        if inputs.smoke {
-            " (a smoke run: 200 frames at 320×180, read for its shape, never its numbers)"
-        } else {
-            ""
-        },
+        preset,
         manifest.rounds,
         units.len(),
         manifest.load_bound
@@ -566,10 +642,23 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
     }
     // Units with no status yet, by run (a batch part-way has hundreds); a unit that ran and failed by name.
     let mut not_run: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let exit_seven = manifest.runs.iter().any(|run| run.serves.contains(&7));
     for unit in &units {
-        let entry = not_run.entry(manifest.runs[unit.run].name.as_str()).or_default();
+        let run = &manifest.runs[unit.run];
+        let entry = not_run.entry(run.name.as_str()).or_default();
+        let status = &statuses[unit.name.as_str()];
+        if status.is_none()
+            && unit.device.is_none()
+            && !run.timed
+            && run.read.contains(&Read::Pipelines)
+            && exit_seven
+        {
+            let why = format!("{}: missing exit test 7 counting unit", unit.name);
+            let _ = writeln!(out, "- **Fail:** {why}");
+            failures.push(why);
+        }
         entry.1 += 1;
-        if statuses[unit.name.as_str()].is_none() {
+        if status.is_none() {
             entry.0 += 1;
         }
     }
@@ -694,6 +783,10 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
                 exercised_note(&mut notes, &mut failures, run, tier, rounds, &variant.name);
                 stood_note(&mut notes, &mut failures, run, tier, rounds, &variant.name);
                 locks_note(&mut notes, rounds, &what);
+                rounds.check_counts(&mut notes, &mut failures, run, tier, &variant.name);
+                if run.read.contains(&Read::Pipelines) && !rounds.rounds.is_empty() {
+                    pipelines(&mut notes, &mut failures, run, tier, rounds, &variant.name);
+                }
             }
         }
         let _ = writeln!(out);
@@ -818,6 +911,8 @@ fn section(
         rounds_table(out, rounds);
     }
     let beside_name = run.beside.as_deref().unwrap_or("baseline");
+    rounds.check_counts(out, failures, run, tier, "");
+    bursts::diagnostics(out, rounds);
     let blind = not_seen(run, tier, &[("", rounds)], None);
     seen_floors_note(out, run, tier, &[("", rounds)], None);
     if !blind.is_empty() {
@@ -856,10 +951,10 @@ fn section(
                         matches!(rounds.counted(phase, row), CountCell::Read(_) | CountCell::Differs(_))
                     }))
                     .collect();
-                count_table(out, failures, run, tier, rounds, beside, beside_name, &rows);
+                count_table(out, rounds, beside, beside_name, &rows);
             }
             Read::Streaming => {
-                streaming_table(out, failures, run, tier, rounds, beside, beside_name);
+                streaming_table(out, run, tier, rounds, beside, beside_name);
                 streaming_notes(out, rounds);
             }
             Read::Cast => {
@@ -875,12 +970,12 @@ fn section(
                     );
                     let _ = writeln!(out, "| {} | {cell} | {over} |", title(row));
                 }
-                count_rows(out, failures, run, tier, rounds, None, &CAST_COUNTED, false);
+                count_rows(out, rounds, None, &CAST_COUNTED, false);
                 let _ = writeln!(out);
             }
             Read::Memory => memory_table(out, tier, rounds, beside, beside_name),
             Read::Trips => trips(out, rounds),
-            Read::Pipelines => pipelines(out, failures, run, tier, rounds),
+            Read::Pipelines => pipelines(out, failures, run, tier, rounds, ""),
         }
     }
     if run.runs_the_day() {
@@ -1139,6 +1234,11 @@ fn not_seen(
     if arms.iter().all(|(_, rounds)| rounds.rounds.is_empty()) {
         return short;
     }
+    for (_, rounds) in arms {
+        for round in &rounds.rounds {
+            short.extend(round.log.burst_errors.iter().map(|problem| format!("r{} {problem}", round.round)));
+        }
+    }
     for seen in run.seen.iter().filter(|seen| seen.judges(&tier.name)) {
         for (who, rounds) in seen_by(seen, arms, companion) {
             let (least, _) = seen_floor(seen, tier, rounds);
@@ -1147,6 +1247,12 @@ fn not_seen(
             }
             let phase = phase_of_counts(rounds);
             for round in &rounds.rounds {
+                if let Some(row) = &seen.timing
+                    && !(round.valid("gpu")
+                        && matches!(round.log.timed("gpu", row), Some(Entry::Read(t)) if t.p95.is_finite() && t.p95 > 0.0))
+                {
+                    short.push(format!("{who} r{} lacks a valid `{row}` timing", round.round));
+                }
                 let read = counted_at(round, phase, &seen.row, seen.at);
                 if read < least {
                     let who = if who.is_empty() { String::new() } else { format!("{who} ") };
@@ -1593,7 +1699,10 @@ fn excluded_table(out: &mut String, rounds: &Rounds) {
                 let own = excluded.restart_allocations_worst.map_or_else(String::new, |count| {
                     format!(", {} allocated on its thread", thousands(count))
                 });
-                format!("{} / {}{own}", ms(excluded.restart_p50), ms(excluded.restart_worst))
+                excluded.restart_worst.map_or_else(
+                    || "not read".to_owned(),
+                    |worst| format!("{} / {}{own}", ms(excluded.restart_p50), ms(worst)),
+                )
             } else {
                 String::new()
             };
@@ -1710,6 +1819,25 @@ fn rounds_table(out: &mut String, rounds: &Rounds) {
         let _ = writeln!(out, "| {name} | {lock} | {floor} | {chance} | {frame} |");
     }
     let _ = writeln!(out);
+    for round in rounds.rounds.iter().filter(|r| r.void()) {
+        let mut peaks = Vec::new();
+        for name in ["secondary motion", "texture streaming"] {
+            if let Some(Entry::Read(timed)) = round.log.timed("cpu", name) {
+                peaks.push(format!("{name} {}", ms(timed.worst)));
+            }
+        }
+        if let Some(us) = round.restart() {
+            peaks.push(format!("restart {}", ms(us)));
+        }
+        if !peaks.is_empty() {
+            let _ = writeln!(
+                out,
+                "r{} CPU peaks excluded from exit 4 (ms): {}.\n",
+                round.round,
+                peaks.join(", ")
+            );
+        }
+    }
 }
 
 /// A timed row's cells as a verdict reads it: its figure, and where the backend overlaps its passes the figure a
@@ -1814,28 +1942,14 @@ fn over_note(readings: &[(&str, f64)], budget: f64) -> String {
         .join(", ")
 }
 
-#[allow(clippy::too_many_arguments, reason = "one table's inputs, each named")]
-fn count_table(
-    out: &mut String,
-    failures: &mut Vec<String>,
-    run: &Run,
-    tier: &Tier,
-    rounds: &Rounds,
-    beside: Option<&Rounds>,
-    beside_name: &str,
-    rows: &[&str],
-) {
+fn count_table(out: &mut String, rounds: &Rounds, beside: Option<&Rounds>, beside_name: &str, rows: &[&str]) {
     let _ = writeln!(out, "Counts ({} phase), p50 / p95 / worst @ metres:\n", phase_of_counts(rounds));
-    count_rows(out, failures, run, tier, rounds, beside.map(|beside| (beside, beside_name)), rows, true);
+    count_rows(out, rounds, beside.map(|beside| (beside, beside_name)), rows, true);
     let _ = writeln!(out);
 }
 
-#[allow(clippy::too_many_arguments, reason = "one table's inputs, each named")]
 fn count_rows(
     out: &mut String,
-    failures: &mut Vec<String>,
-    run: &Run,
-    tier: &Tier,
     rounds: &Rounds,
     beside: Option<(&Rounds, &str)>,
     rows: &[&str],
@@ -1849,21 +1963,6 @@ fn count_rows(
     }
     for row in rows {
         let cell = rounds.counted(phase, row);
-        if let CountCell::Differs(readings) = &cell
-            && run.exact()
-            && !crate::counts::REPORTED.iter().any(|(reported, _)| reported == row)
-        {
-            failures.push(format!(
-                "{} on {}: the count \"{row}\" differs between rounds ({})",
-                run.name,
-                tier.name,
-                readings
-                    .iter()
-                    .map(|(round, c)| format!("r{round} {}/{}/{}", c.p50, c.p95, c.worst))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
         let (text, over) = count_text(&cell);
         if header {
             let base = beside.map_or_else(
@@ -1879,10 +1978,8 @@ fn count_rows(
 
 /// The phase a unit's counts come from: `cpu` for a measured bench, `drawn` for a counting one.
 fn phase_of_counts(rounds: &Rounds) -> &'static str {
-    let counting = rounds
-        .rounds
-        .first()
-        .is_some_and(|round| round.log.counted.iter().any(|((phase, _), _)| phase == "drawn"));
+    let counting =
+        rounds.rounds.iter().any(|round| round.log.counted.iter().any(|((phase, _), _)| phase == "drawn"));
     if counting { "drawn" } else { "cpu" }
 }
 
@@ -2056,7 +2153,6 @@ fn pace_note(run: &Run, tier: &Tier) -> String {
 
 fn streaming_table(
     out: &mut String,
-    failures: &mut Vec<String>,
     run: &Run,
     tier: &Tier,
     rounds: &Rounds,
@@ -2065,7 +2161,7 @@ fn streaming_table(
 ) {
     let _ = writeln!(out, "{}\n", pace_note(run, tier));
     if phase_of_counts(rounds) == "drawn" {
-        count_table(out, failures, run, tier, rounds, beside, beside_name, &STREAMING);
+        count_table(out, rounds, beside, beside_name, &STREAMING);
         return;
     }
     let _ = writeln!(
@@ -2078,18 +2174,6 @@ fn streaming_table(
     let _ = writeln!(out, "|---|---|---|---|---|");
     for row in STREAMING {
         let cells = LAPS.map(|(phase, _)| rounds.counted(phase, row));
-        if run.exact() {
-            for cell in &cells {
-                if let CountCell::Differs(_) = cell {
-                    failures.push(format!(
-                        "{} on {}: the count \"{row}\" differs between rounds ({})",
-                        run.name,
-                        tier.name,
-                        count_text(cell).0
-                    ));
-                }
-            }
-        }
         let [(cold, cold_over), (warm, warm_over)] = [count_text(&cells[0]), count_text(&cells[1])];
         let (over, lap) = if cell_worst(&cells[0]) >= cell_worst(&cells[1]) {
             (cold_over, "cold")
@@ -2123,19 +2207,28 @@ fn cell_worst(cell: &CountCell) -> u64 {
 fn copies_note(out: &mut String, rounds: &Rounds) {
     let (mut raised, mut none) = (Vec::new(), Vec::new());
     let traced = || rounds.rounds.iter().filter(|round| round.trace.is_some());
+    let mut omitted = 0;
     for trace in traced().filter(|round| !round.void()).filter_map(|round| round.trace.as_deref()) {
-        let (Some(wait), Some(span), Some(levels)) = (
-            trace_column(trace, "gpu", "wait"),
-            trace_column(trace, "gpu", "gpu_span"),
-            trace_column(trace, "gpu", "levels_raised"),
-        ) else {
-            continue;
-        };
-        if wait.len() != span.len() || wait.len() != levels.len() {
-            continue;
-        }
-        for ((wait, span), levels) in wait.iter().zip(&span).zip(&levels) {
-            if *levels > 0.0 { &mut raised } else { &mut none }.push(wait - span);
+        // A delayed timestamp can leave one empty span. Read by frame so
+        // dropping that sample never moves the next span to a different wait.
+        let mut lines = trace.lines();
+        let header: Vec<_> = lines.next().unwrap_or_default().split(',').collect();
+        let column = |name: &str| header.iter().position(|&cell| cell == name);
+        let Some(phase) = column("phase") else { continue };
+        let indices = ["wait", "gpu_span", "levels_raised"].map(column);
+        for line in lines {
+            let cells: Vec<_> = line.split(',').collect();
+            if cells.get(phase) != Some(&"gpu") {
+                continue;
+            }
+            let values = indices.map(|index| {
+                cells.get(index?)?.parse::<f64>().ok().filter(|value| value.is_finite() && *value >= 0.0)
+            });
+            let [Some(wait), Some(span), Some(levels)] = values else {
+                omitted += 1;
+                continue;
+            };
+            if levels > 0.0 { &mut raised } else { &mut none }.push(wait - span);
         }
     }
     let spread = |gaps: &[f64]| match (percentile(gaps, 0.5), percentile(gaps, 0.95)) {
@@ -2144,12 +2237,18 @@ fn copies_note(out: &mut String, rounds: &Rounds) {
     };
     // Traces of void rounds alone read as none, said as that rather than as no trace.
     let void_only = traced().next().is_some() && traced().all(Round::void);
-    let unread = if void_only { "every traced round void" } else { "no trace" };
+    let unread = if void_only {
+        "every traced round void"
+    } else if traced().next().is_some() {
+        "trace with no usable GPU samples"
+    } else {
+        "no trace"
+    };
     let _ = writeln!(
         out,
         "- **The GPU frame leaves out the streamer's copies:** they are submitted before the frame's first pass, \
          outside its timestamps. The wait past the GPU frame (the `gpu` lap, the valid rounds pooled), where a \
-         copy's cost would show: on frames that raised a level: {}; on frames that raised none: {}.\n",
+         copy's cost would show: on frames that raised a level: {}; on frames that raised none: {}. Omitted {omitted} incomplete GPU samples.\n",
         if raised.is_empty() && none.is_empty() { unread.to_owned() } else { spread(&raised) },
         if raised.is_empty() && none.is_empty() { unread.to_owned() } else { spread(&none) },
     );
@@ -2275,32 +2374,37 @@ fn trips(out: &mut String, rounds: &Rounds) {
     let _ = writeln!(out);
 }
 
-fn pipelines(out: &mut String, failures: &mut Vec<String>, run: &Run, tier: &Tier, rounds: &Rounds) {
-    let mut lines = Vec::new();
+fn pipeline_phases(run: &Run) -> &'static [&'static str] {
+    if !run.args.iter().any(|arg| arg == "--draw-every") {
+        &["first", "cpu", "gpu"]
+    } else if run.kind() == Kind::Fights {
+        &["first"]
+    } else {
+        &["drawn"]
+    }
+}
+
+fn pipelines(
+    out: &mut String,
+    failures: &mut Vec<String>,
+    run: &Run,
+    tier: &Tier,
+    rounds: &Rounds,
+    arm: &str,
+) {
+    let arm = if arm.is_empty() { String::new() } else { format!(" {arm}") };
+    let unit = format!("{}{arm} on {}", run.name, tier.name);
+    let _ = writeln!(out, "Pipelines built after the load ({unit}, exit test 7, by counts):\n");
     for round in &rounds.rounds {
         for (phase, built) in &round.log.pipelines {
-            lines.push(format!(
-                "r{} {phase}: first use {}, on the frame's thread {}, frames waiting {}",
-                round.round, built.first_use, built.frame_thread, built.frame_waits
-            ));
-            if built.first_use + built.frame_thread + built.frame_waits > 0 {
-                failures.push(format!(
-                    "{} on {}: r{} {phase} built a pipeline after its load",
-                    run.name, tier.name, round.round
-                ));
-            }
+            let _ = writeln!(out, "- r{} {phase}: {built}", round.round);
+        }
+        for problem in round.log.pipeline_failures(pipeline_phases(run)) {
+            let _ = writeln!(out, "- **Fail** r{} {problem}", round.round);
+            failures.push(format!("{unit}: r{} {problem}", round.round));
         }
     }
-    let _ = writeln!(out, "Pipelines built after the load (exit test 7, by counts):\n");
-    if lines.is_empty() {
-        // A fight's bench logs a phase line and a counting walk its `zone walk` line; neither is missing.
-        let _ = writeln!(out, "- missing: no round logged its pipelines\n");
-    } else {
-        for line in lines {
-            let _ = writeln!(out, "- {line}");
-        }
-        let _ = writeln!(out);
-    }
+    let _ = writeln!(out);
 }
 
 fn day_check(out: &mut String, failures: &mut Vec<String>, run: &Run, tier: &Tier, rounds: &Rounds) {
@@ -2439,9 +2543,8 @@ fn gather(
         if !status.complete() {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(inputs.logs.join(format!("{}.log", unit.name))) else {
-            continue;
-        };
+        let text =
+            std::fs::read_to_string(inputs.logs.join(format!("{}.log", unit.name))).unwrap_or_default();
         let trace = std::fs::read_to_string(inputs.logs.join(format!("{}.csv", unit.name))).ok();
         // A round of counts alone reads no time, so no load voids it. A sitting's first unit's start is held to the
         // manifest's bound; a later one's, and every end, to its kind's limit, which the window's calibrating
@@ -2456,7 +2559,14 @@ fn gather(
         let busy = [started, ended].into_iter().flatten().reduce(f64::max).filter(|_| timed);
         let end_load =
             status.load_end.filter(|&load| timed && end.is_none() && load > f64::from(manifest.load_bound));
-        rounds.push(Round { round: unit.round, log: Log::parse(&text), busy, end_load, trace });
+        let mut log = Log::parse(&text);
+        let run = &manifest.runs[run];
+        if run.lines.iter().any(|line| line.test == 12 && line.row == "physical animation") {
+            let tier = &manifest.tiers[tier];
+            let frames = manifest.frames(run, tier, inputs.smoke.then_some(super::manifest::SMOKE));
+            bursts::check(&mut log, run, tier, frames);
+        }
+        rounds.push(Round { round: unit.round, log, busy, end_load, trace });
     }
     rounds.sort_by_key(|round| round.round);
     Rounds { rounds }
@@ -2557,7 +2667,7 @@ mod tests {
     }
 
     /// A run's rounds from each round's log text, the first round 1.
-    fn rounds(logs: &[&str]) -> Rounds {
+    pub(super) fn rounds(logs: &[&str]) -> Rounds {
         Rounds {
             rounds: (1..)
                 .zip(logs)
@@ -2764,8 +2874,8 @@ mod tests {
         let mut out = String::new();
         section(&mut out, &mut Vec::new(), &manifest, run, tier, &walk, None);
         let line = out.lines().find(|line| line.contains("streamer's copies")).expect(&out);
-        assert!(line.contains("raised a level: p50 600 / p95 700 µs (3 frames)"), "{line}");
-        assert!(line.contains("raised none: p50 500 / p95 550 µs (3 frames)"), "{line}");
+        assert!(line.contains("raised a level: p50 600 / p95 600 µs (3 frames)"), "{line}");
+        assert!(line.contains("raised none: p50 500 / p95 500 µs (3 frames)"), "{line}");
     }
 
     /// B4's baseline drew the phones at their scenes' size; the report says so once, beside a baseline.
@@ -2825,6 +2935,25 @@ mod tests {
         let simulation = text.lines().find(|line| line.starts_with("| Simulation |")).unwrap();
         assert!(simulation.contains("not exercised"), "{simulation}");
         assert!(text.contains("**Not run yet**, units by run: "), "the units with no log are counted");
+    }
+
+    #[test]
+    fn missing_counts_differ_from_measured_and_unexercised_even_outside_the_table() {
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let run = batch.run("counted-night").unwrap();
+        let line = count_line("drawn", "another count", [1, 2, 3], None);
+        let absent = "x INFO sapphire::sandbox: count row not exercised phase=drawn row=\"another count\"";
+        for (logs, expected) in [
+            (vec![line.as_str()], false),
+            (vec![line.as_str(), ""], true),
+            (vec!["", absent], true),
+            (vec![absent, line.as_str()], true),
+            (vec![absent, absent], false),
+        ] {
+            let mut failures = Vec::new();
+            rounds(&logs).check_counts(&mut String::new(), &mut failures, run, &batch.tiers[0], "dry");
+            assert_eq!(!failures.is_empty(), expected, "{logs:?}");
+        }
     }
 
     #[test]
@@ -3163,6 +3292,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_missing_timestamp_omits_only_its_own_frame() {
+        let trace = "phase,wait,gpu_span,levels_raised\ngpu,100,90,1\ngpu,200,180,0\ngpu,300,270,1\n";
+        for (span, raised, other) in
+            [("90", "p50 30", "p50 20"), ("180", "p50 10", "no frames"), ("270", "p50 10", "p50 20")]
+        {
+            let mut run = rounds(&[""]);
+            run.rounds[0].trace = Some(trace.replace(&format!(",{span},"), ",,"));
+            let mut text = String::new();
+            copies_note(&mut text, &run);
+            assert!(text.contains(&format!("raised a level: {raised}")), "{text}");
+            assert!(text.contains(&format!("raised none: {other}")), "{text}");
+            assert!(text.contains("Omitted 1 incomplete GPU"), "{text}");
+        }
+    }
+
     /// The streamer's copies note pools the valid rounds' traces alone (B1's review), as the GPU tables read them.
     #[test]
     fn the_copies_note_leaves_out_a_void_rounds_trace() {
@@ -3311,6 +3456,7 @@ mod tests {
             tier_least: BTreeMap::new(),
             tiers: Vec::new(),
             at: SeenAt::P50,
+            timing: None,
             counted: false,
         }];
         let tier = &batch.tiers[0];
@@ -3402,6 +3548,7 @@ mod tests {
             tier_least: BTreeMap::new(),
             tiers: Vec::new(),
             at: SeenAt::P50,
+            timing: None,
             counted: false,
         }];
         let tier = &batch.tiers[0];
@@ -3441,6 +3588,7 @@ mod tests {
             tier_least: BTreeMap::new(),
             tiers: Vec::new(),
             at: SeenAt::P50,
+            timing: None,
             counted: false,
         }];
         let tier = &batch.tiers[0];
@@ -3464,6 +3612,7 @@ mod tests {
             tier_least: BTreeMap::new(),
             tiers: vec![tier.into()],
             at,
+            timing: None,
             counted: false,
         };
         run.seen = vec![
@@ -3534,6 +3683,7 @@ mod tests {
             tier_least: BTreeMap::new(),
             tiers: Vec::new(),
             at: SeenAt::P50,
+            timing: None,
             counted: true,
         }];
         lake.counted_by = BTreeMap::from([("desktop-low".to_owned(), "counted-lake".to_owned())]);
@@ -3596,7 +3746,8 @@ mod tests {
         // Seen, its difference is printed raw and scaled by the counted share, 40% over 10%.
         let (seen, failures) = written(Some(1_440));
         std::fs::remove_dir_all(&folder).unwrap();
-        assert!(failures.is_empty(), "{failures:#?}");
+        assert_eq!(failures.len(), 1, "{failures:#?}");
+        assert!(failures[0].contains("historical logs"));
         assert!(seen.contains("The trace's pixels on water: 10.0% at the median, by count"), "{seen}");
         assert!(seen.contains("`ssr marched` 1,440 of `ssr pixels` 14,400, `counted-lake`"), "{seen}");
         assert!(seen.contains("| gpu frame | on − off | r1 | +0.100,"), "{seen}");
@@ -3962,5 +4113,129 @@ mod tests {
         let mut none = String::new();
         overlap_table(&mut none, &rounds(&[&fight_round(1_400.0, [3_000.0, 12_000.0, 13_000.0], None)]));
         assert!(none.is_empty(), "{none}");
+    }
+
+    #[test]
+    fn the_coast_dive_and_the_desktop_caustics_pass_must_run() {
+        let coast = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let probes = ScaleBench::parse(include_str!("../../../../bench/probes.ron")).unwrap();
+        let dive = coast.run("nature-coast").unwrap();
+        let sun = probes.run("water-caustics").unwrap();
+        let wet = count_line("cpu", "water frames under water", [0, 1, 1], None);
+        let pass = count_line("cpu", "water dive passes", [0, 1, 1], None);
+        let untimed = format!("{wet}\n{pass}");
+        let full = format!(
+            "{untimed}\nx INFO sapphire::sandbox: fight row phase=\"gpu\" row=\"gpu main under water\" samples=10 p50_us=1 p95_us=2 p99_us=3 worst_us=3 worst_tick=1"
+        );
+        for tier in &coast.tiers {
+            assert_eq!(
+                not_seen(dive, tier, &[("walk", &rounds(&[""])), ("dive", &rounds(&[&wet, ""]))], None).len(),
+                1
+            );
+            assert!(
+                not_seen(sun, tier, &[("off", &rounds(&[&wet])), ("on", &rounds(&[&full]))], None).is_empty()
+            );
+            if tier.name.starts_with("desktop") {
+                for bad in
+                    [full.replace("phase=\"gpu\"", "phase=\"cpu\""), full.replace("samples=10", "samples=0")]
+                {
+                    assert_eq!(not_seen(sun, tier, &[("on", &rounds(&[&bad]))], None).len(), 1);
+                }
+            }
+            assert_eq!(
+                not_seen(sun, tier, &[("on", &rounds(&[&wet, &untimed]))], None).len(),
+                if tier.name.starts_with("desktop") { 3 } else { 0 }
+            );
+        }
+    }
+
+    #[test]
+    fn exit_seven_needs_both_rounds_of_all_eight_counted_arms_per_tier() {
+        use std::fs;
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let folder = std::env::temp_dir().join(format!("testkit_exit_seven_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let missing = || {
+            let (_, failures) = report(&Inputs {
+                manifest: &batch,
+                logs: &folder,
+                baseline: None,
+                reference: None,
+                commit: "coverage",
+                smoke: false,
+            });
+            failures
+                .into_iter()
+                .filter(|f| f.contains("missing exit test 7 counting unit"))
+                .collect::<Vec<_>>()
+        };
+        let record = |unit: &Unit| {
+            let phase = pipeline_phases(&batch.runs[unit.run])[0];
+            let event = if phase == "drawn" { "zone walk" } else { "fight pipelines phase=first" };
+            let log = format!("x INFO sandbox: {event} first_use=0 frame_thread=0 frame_waits=0 rebuilt=0");
+            fs::write(folder.join(format!("{}.log", unit.name)), log).unwrap();
+            Status {
+                exit: Some(0),
+                timed_out: false,
+                seconds: 10.0,
+                load: None,
+                load_end: None,
+                opened: true,
+                command: String::new(),
+            }
+            .write_result(&folder, &unit.name)
+            .unwrap();
+        };
+        assert_eq!(missing().len(), 64);
+        for unit in batch.counting(None) {
+            record(&unit);
+        }
+        let left = missing();
+        assert_eq!(left.len(), 8);
+        assert!(left.iter().all(|why| why.starts_with("counted-streaming.")));
+        for unit in batch.units(None).iter().filter(|unit| unit.name.starts_with("counted-streaming.")) {
+            record(unit);
+        }
+        assert!(missing().is_empty());
+        fs::remove_file(folder.join("counted-streaming.mobile-low.r2.log")).unwrap();
+        assert_eq!(missing(), ["counted-streaming.mobile-low.r2: missing exit test 7 counting unit"]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn pipeline_tables_hold_each_phase_and_counter_in_each_round() {
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        for name in ["counted-day", "counted-ships", "counted-nature", "district-fight"] {
+            let run = batch.run(name).unwrap();
+            let phases = match name {
+                "counted-ships" => vec!["first"],
+                "district-fight" => vec!["first", "cpu", "gpu"],
+                _ => vec!["drawn"],
+            };
+            let rows = phases.iter().map(|&phase| {
+                let message = if phase == "drawn" { "zone walk".into() } else { format!("fight pipelines phase={phase}") };
+                format!("x INFO sapphire::sandbox: {message} first_use=0 frame_thread=0 frame_waits=0 rebuilt=0\n")
+            }).collect::<Vec<_>>();
+            let good = rows.concat();
+            let read = |second: &str| {
+                let mut failures = Vec::new();
+                let mut out = String::new();
+                pipelines(&mut out, &mut failures, run, &batch.tiers[0], &rounds(&[&good, second]), "");
+                assert!(out.contains("rebuilt 0"));
+                for failure in &failures {
+                    assert!(failure.contains(name) && failure.contains("r2"), "{failure}");
+                }
+                failures
+            };
+            assert!(read(&good).is_empty());
+            for row in &rows {
+                assert!(!read(&good.replace(row, "")).is_empty());
+            }
+            for field in ["first_use", "frame_thread", "frame_waits", "rebuilt"] {
+                let bad = good.replace(&format!("{field}=0"), &format!("{field}=1"));
+                assert_eq!(read(&bad).len(), phases.len());
+            }
+        }
     }
 }

@@ -31,9 +31,6 @@
 //!   (their triangles and their distance band, `view_cull`'s), so a reading splits the unseen by distance as
 //!   the frame's far counts are split ([`PAST_64_M`]).
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
-
 use sapphire_assets::mesh::PositionFormat;
 use sapphire_rhi::wgpu;
 
@@ -42,6 +39,7 @@ use crate::draw::{Bound, ListedDraw, MeshDraws, Source};
 use crate::graph::{FrameGraph, TextureId};
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::pipelines::{Layouts, MeshPass, SurfaceVariant, format_index};
+use crate::readbacks::Readbacks;
 use crate::shader_builds::Step;
 use crate::shaders::{self, Program, ShaderSources};
 
@@ -60,13 +58,6 @@ const QUERY_SIZE: usize = wgpu::QUERY_SIZE as usize;
 
 /// Readbacks in flight at most; a frame finding none free goes uncounted.
 const READBACKS: usize = 3;
-
-/// A readback's states, as the `measure` module's.
-const FREE: u8 = 0;
-/// A frame's pass copied the results into it; mapped once that frame is known to have been submitted.
-const COPIED: u8 = 1;
-const MAPPING: u8 = 2;
-const MAPPED: u8 = 3;
 
 /// What the unseen draws' pass counted in one frame (M6 J7, [`RenderSettings::measure_occlusion`]), read back a
 /// few frames late. All zero before the first reading and wherever the pass isn't built.
@@ -128,11 +119,8 @@ impl Ask {
 /// One ask's results in a readback: a query's 8 bytes for each of a frame's most draws.
 const ASK_BYTES: u64 = QUERIES as u64 * wgpu::QUERY_SIZE as u64;
 
-#[derive(Debug)]
-struct Readback {
-    buffer: wgpu::Buffer,
-    state: Arc<AtomicU8>,
-    frame: u64,
+#[derive(Debug, Default)]
+struct TestedDraws {
     /// The frame's tested draws, in their queries' order.
     draws: Vec<ListedDraw>,
     /// Each one's distance band (`view_cull`'s), as `draws`.
@@ -154,10 +142,7 @@ pub(crate) struct UnseenCounter {
     /// A query set for each [`Ask`].
     queries: [wgpu::QuerySet; Ask::ALL.len()],
     resolved: wgpu::Buffer,
-    readbacks: Vec<Readback>,
-    /// The readback this frame copies into, if one was free.
-    current: Option<usize>,
-    frames: u64,
+    readbacks: Readbacks<TestedDraws>,
     latest: UnseenDraws,
 }
 
@@ -192,21 +177,7 @@ impl UnseenCounter {
             bind_group_layouts: &[None, Some(&layouts.view), Some(&layouts.scene[0])],
             immediate_size: 0,
         });
-        let readbacks = (0..READBACKS)
-            .map(|_| Readback {
-                buffer: device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("unseen draws readback"),
-                    size: bytes,
-                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }),
-                state: Arc::new(AtomicU8::new(FREE)),
-                frame: 0,
-                draws: Vec::new(),
-                bands: Vec::new(),
-                untested: 0,
-            })
-            .collect();
+        let readbacks = Readbacks::new(device, READBACKS, "unseen draws readback", bytes);
         let pipelines = build(device, &layout, depth, builds, sources);
         Self {
             pipelines,
@@ -216,8 +187,6 @@ impl UnseenCounter {
             queries,
             resolved,
             readbacks,
-            current: None,
-            frames: 0,
             latest: UnseenDraws::default(),
         }
     }
@@ -237,45 +206,17 @@ impl UnseenCounter {
     /// At the start of a prepared frame: whether the frame before ran (`ran`), so a readback it copied into is
     /// mapped, now that it was submitted.
     pub(crate) fn settle(&mut self, ran: bool) {
-        for readback in &self.readbacks {
-            if readback.state.load(Ordering::Acquire) != COPIED {
-                continue;
-            }
-            if !ran {
-                readback.state.store(FREE, Ordering::Release);
-                continue;
-            }
-            readback.state.store(MAPPING, Ordering::Release);
-            let state = Arc::clone(&readback.state);
-            readback.buffer.map_async(wgpu::MapMode::Read, .., move |result| {
-                // A failed map (device lost, buffer dropped) frees the readback with nothing read.
-                state.store(if result.is_ok() { MAPPED } else { FREE }, Ordering::Release);
-            });
-        }
+        self.readbacks.settle(ran);
     }
 
     /// Reads every mapped readback, keeping the newest frame's, and takes a free one for the frame about to be
     /// recorded, listing the draws its pass tests from `main`, the main view's mesh draws.
     pub(crate) fn begin(&mut self, main: &MeshDraws<'_>) {
-        for readback in &mut self.readbacks {
-            if readback.state.load(Ordering::Acquire) != MAPPED {
-                continue;
-            }
-            if readback.frame > self.latest.frame {
-                // The buffer mapped successfully, so the range is available.
-                if let Ok(bytes) = readback.buffer.get_mapped_range(..) {
-                    self.latest = read(readback, &bytes);
-                }
-            }
-            readback.buffer.unmap();
-            readback.state.store(FREE, Ordering::Release);
-        }
-        self.frames += 1;
-        self.current =
-            self.readbacks.iter().position(|readback| readback.state.load(Ordering::Acquire) == FREE);
-        let Some(index) = self.current else { return };
-        let readback = &mut self.readbacks[index];
-        readback.frame = self.frames;
+        let Some(readback) = self.readbacks.begin(self.latest.frame, |frame, data, bytes| {
+            self.latest = count(frame, data.untested, &data.draws, &data.bands, bytes);
+        }) else {
+            return;
+        };
         readback.draws.clear();
         readback.bands.clear();
         // Static meshes by format, then what deforms, each through its own pipeline.
@@ -313,8 +254,8 @@ impl UnseenCounter {
         depth: TextureId,
         labels: bool,
     ) {
-        let Some(index) = self.current else { return };
-        let readback = &self.readbacks[index];
+        let Some(slot) = self.readbacks.current() else { return };
+        let readback = &slot.data;
         graph.add_pass(UNSEEN_PASS).read(depth).side_effect().record(move |ctx| {
             let count = readback.draws.len() as u32;
             for ask in Ask::ALL {
@@ -357,17 +298,12 @@ impl UnseenCounter {
                 for (ask, queries) in Ask::ALL.iter().zip(&self.queries) {
                     let at = ASK_BYTES * ask.index() as u64;
                     ctx.encoder.resolve_query_set(queries, 0..count, &self.resolved, at);
-                    ctx.encoder.copy_buffer_to_buffer(&self.resolved, at, &readback.buffer, at, bytes);
+                    ctx.encoder.copy_buffer_to_buffer(&self.resolved, at, &slot.buffer, at, bytes);
                 }
             }
-            readback.state.store(COPIED, Ordering::Release);
+            slot.copied();
         });
     }
-}
-
-/// What `readback` counted, from its mapped `bytes`.
-fn read(readback: &Readback, bytes: &[u8]) -> UnseenDraws {
-    count(readback.frame, readback.untested, &readback.draws, &readback.bands, bytes)
 }
 
 /// What frame `frame`'s pass counted from the results `bytes` of its tests of `draws` (in `bands`, their

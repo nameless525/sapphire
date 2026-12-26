@@ -104,6 +104,8 @@ pub struct AnimStats {
     /// Falls that came to rest this frame and gave their ragdolls back (M6 A11): each fighter lies as it
     /// fell, its pose held, and the slot is free for the next defeat.
     pub ragdolls_rested: u32,
+    /// Death falls started by a requested burst this frame, including a powered reaction taken over.
+    pub burst_starts: u32,
     /// Powered heavy-hit reactions (M6 A12): those held this frame (started, holding their slot, within
     /// [`Self::ragdolls`]; one asked for and waiting for its clock to move is not yet held), started,
     /// refused past the tier's cap (within [`Self::ragdolls_refused`]), handed back late (their count ran

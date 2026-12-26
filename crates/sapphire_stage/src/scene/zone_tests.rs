@@ -1236,6 +1236,25 @@ fn the_zone_walks_prints_go_by_the_layer_under_each_step() {
     assert_eq!((one_kind(rock), one_kind(meadow)), (None, None), "no layers read: the terrain's one kind");
 }
 
+#[test]
+fn a_stand_rejects_bad_walk_speeds_before_selecting_a_rail() {
+    let mut content = content_over_room(&RoomLook::default());
+    let mut scene = Scene::new([[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
+    for speed in [f32::NAN, f32::INFINITY, -6.0] {
+        let show = ZoneShow {
+            stem: "room_0",
+            at: "16, 0, 16, 0",
+            walk: Some(("rail", speed)),
+            settings: small_settings(),
+            pose: RenderPose::default(),
+            figure: scene.figure(),
+        };
+        let Err(error) = scene.begin_stand_in_zone(show, &mut content) else { panic!("accepted {speed}") };
+        assert!(error.to_string().contains("walk speed"), "{error}");
+        assert_eq!(scene.zone_walked(), None);
+    }
+}
+
 /// A zone closed with no arrival lets its prints go (M6 V7, after its second review): they lay on its ground, and
 /// nothing of them is declared after it.
 #[test]
@@ -1892,6 +1911,10 @@ fn a_trip_takes_the_ground_layers_its_zone_built_as_it_came() {
     walk.look_from(Vec3::new(8.0, 0.5, 8.0));
     walk.trip(0, settings);
     assert!(walk.scene.ground_layers().is_none(), "room 0 names no layer's kind");
+    // A bad post-trip walk must fail before selecting its rail or laying any prints on the new ground.
+    let error = walk.scene.walk_zone("rail", -1.0, &walk.content).unwrap_err();
+    assert!(error.contains("walk speed"), "{error}");
+    assert_eq!(walk.scene.zone_walked(), None);
     assert_eq!(walk.scene.ground_layer_bytes(), 0);
 
     // Room 1 comes as the hub's next: its layers are built before it's ready, with nobody going.

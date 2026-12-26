@@ -104,6 +104,7 @@ fn a_burst_drops_the_tiers_cap_and_refuses_the_rest() {
             scene.follow_simulation(&sim, &cast);
             scene.animate_fighters(&table, &table, 1.0);
             let stats = scene.anim_stats();
+            assert_eq!(stats.burst_starts, if sim.tick() == 3 { cap } else { 0 });
             dropped = dropped.max(stats.ragdolls);
             refused += stats.ragdolls_refused;
             stepped += u32::from(stats.ragdolls_stepped > 0);

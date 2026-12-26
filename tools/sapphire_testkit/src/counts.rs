@@ -53,6 +53,7 @@ use sapphire_time::Stopwatch;
 
 use self::differences::Differences;
 use self::table::{Counted, Key, Reading, Table};
+use crate::scale::log::{Log, fields, message};
 use crate::scenes::{CONTENT_DIR_ENV, Mode, log_tail, run_with_deadline};
 
 /// The preset the lane walks.
@@ -420,11 +421,6 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
     inputs.extend(paths.mobile_content.as_deref());
     inputs.extend(paths.differences.as_deref());
     crate::output_paths::disjoint(&paths.out, &inputs)?;
-    if paths.out.exists() {
-        fs::remove_dir_all(&paths.out)
-            .map_err(|e| format!("failed to empty {}: {e}", paths.out.display()))?;
-    }
-    fs::create_dir_all(&paths.out).map_err(|e| format!("failed to create {}: {e}", paths.out.display()))?;
     let text = fs::read_to_string(&paths.table).or_else(|error| match (mode, error.kind()) {
         (Mode::Update, std::io::ErrorKind::NotFound) => Ok(String::new()),
         _ => Err(format!("failed to read {}: {error}", paths.table.display())),
@@ -432,13 +428,22 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
     let table = Table::parse(&text).map_err(|error| format!("{}: {error}", paths.table.display()))?;
     // What the walks are held to: the table, plus a family's differences where given (read before any walk, so a
     // file that doesn't hold fails at once).
-    let expected = match &paths.differences {
+    let mut expected = match &paths.differences {
         None => table.clone(),
         Some(path) => differences::apply(&table, &read_differences(path, &table)?),
     };
+    measured_zeros(&mut expected);
     let digest = paths.sources.as_deref().map(sources_digest).transpose()?;
     let mobile_digest = paths.mobile_sources.as_deref().map(sources_digest).transpose()?;
 
+    if mode == Mode::Update {
+        check_refresh(&table, &selected, digest.as_deref(), mobile_digest.as_deref())?;
+    }
+    if paths.out.exists() {
+        fs::remove_dir_all(&paths.out)
+            .map_err(|e| format!("failed to empty {}: {e}", paths.out.display()))?;
+    }
+    fs::create_dir_all(&paths.out).map_err(|e| format!("failed to create {}: {e}", paths.out.display()))?;
     let mut failures = Vec::new();
     for (what, digest, key) in
         [("district's", &digest, SOURCES), ("phones' district's", &mobile_digest, MOBILE_SOURCES)]
@@ -484,8 +489,20 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
             Some(_) => {
                 let text =
                     fs::read_to_string(&log).map_err(|e| format!("failed to read {}: {e}", log.display()))?;
-                let rows = read_log(&text);
-                over_budget.push((walk.name, streamed_over_budget(&text)));
+                let log_data = Log::parse(&text);
+                let rows = count_rows(&text, &log_data);
+                let phase = match walk.tour.course {
+                    Course::Fight => "first",
+                    Course::Zone { .. } => {
+                        if let Some(frames) = log_data.over_budget_frames {
+                            over_budget.push((walk.name, frames));
+                        } else {
+                            failures.push(failed("missing or malformed over_budget_frames".into()));
+                        }
+                        "drawn"
+                    }
+                };
+                failures.extend(log_data.pipeline_failures(&[phase]).into_iter().map(failed));
                 let late = landed_late(&text);
                 if late > 0 {
                     failures.push(failed(format!(
@@ -567,6 +584,45 @@ fn read_differences(path: &Path, table: &Table) -> Result<Differences, String> {
     Differences::parse(&text, table).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// A cook's single header digest vouches for every retained walk that used it.
+/// Check before launching a walk or emptying the previous run's output.
+fn check_refresh(
+    table: &Table,
+    selected: &[Walk],
+    desktop: Option<&str>,
+    mobile: Option<&str>,
+) -> Result<(), String> {
+    for (key, digest, phone) in [(SOURCES, desktop, false), (MOBILE_SOURCES, mobile, true)] {
+        if digest.is_none() || header_digest(&table.header, key) == digest {
+            continue;
+        }
+        for (name, _) in table.rows.keys() {
+            let walk = WALKS
+                .iter()
+                .find(|walk| walk.name == name)
+                .ok_or_else(|| format!("cannot change {key}unknown walk {name} in the table"))?;
+            if walk.is_phone() == phone && !selected.contains(walk) {
+                return Err(format!(
+                    "cannot change {key}{name} would keep old counts. Refresh all walks for this cook together"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn measured_zeros(table: &mut Table) {
+    // The original exact table spelled a measured pipeline zero "not exercised".
+    // Read it as exactly zero on these rows alone, still requiring an explicit reading.
+    for ((_, row), value) in &mut table.rows {
+        if WALK_ROWS.iter().any(|(line, _, name)| *line == "zone walk" && *name == row.as_str())
+            && *value == table::Expected::Exact(Reading::NotExercised)
+        {
+            *value = table::Expected::Exact(Reading::Counted(Counted::default()));
+        }
+    }
+}
+
 /// Rewrites the differences file at `differences` from finished runs' folders (`folders`, each holding the
 /// `counts.txt` a run of the lane wrote, as CI's `scale-lane-<walk>` artifacts do), walking nothing: each walk
 /// the folders counted has its lines rewritten against `table`, every other walk's lines are kept, and each line
@@ -578,7 +634,8 @@ pub fn refresh_differences(
     folders: &[PathBuf],
 ) -> Result<Vec<String>, String> {
     let text = fs::read_to_string(table).map_err(|e| format!("failed to read {}: {e}", table.display()))?;
-    let table_read = Table::parse(&text).map_err(|error| format!("{}: {error}", table.display()))?;
+    let mut table_read = Table::parse(&text).map_err(|error| format!("{}: {error}", table.display()))?;
+    measured_zeros(&mut table_read);
     let old = match fs::read_to_string(differences) {
         // A reason still owed is kept owed: the refresh writes the placeholder back.
         Ok(text) => Differences::parse_owing(&text, &table_read),
@@ -591,7 +648,8 @@ pub fn refresh_differences(
         let path = folder.join("counts.txt");
         let text =
             fs::read_to_string(&path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        let counted = Table::parse(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+        let mut counted = Table::parse(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+        measured_zeros(&mut counted);
         for (key, expected) in counted.rows {
             let table::Expected::Exact(reading) = expected else {
                 return Err(format!("{}: {} | {} is a ceiling, not a count", path.display(), key.0, key.1));
@@ -754,8 +812,12 @@ pub const WALK_ROWS: [(&str, &str, &str); 8] = [
 ];
 
 /// The rows a walk's log reads: each `count row` (or `count row not exercised`), and [`WALK_ROWS`], one
-/// reading each, `not exercised` at zero.
+/// reading each. A pipeline zero was measured, even if no build was needed.
 pub fn read_log(text: &str) -> BTreeMap<String, Reading> {
+    count_rows(text, &Log::parse(text))
+}
+
+fn count_rows(text: &str, log: &Log) -> BTreeMap<String, Reading> {
     let mut rows = BTreeMap::new();
     for line in text.lines() {
         let fields = fields(line);
@@ -773,14 +835,27 @@ pub fn read_log(text: &str) -> BTreeMap<String, Reading> {
             };
             rows.insert(row.to_owned(), Reading::Counted(Counted { p50, p95, worst, total }));
         } else {
-            for (message, name, row) in WALK_ROWS {
-                // The message ends where the fields begin: `<message> <first field>=`.
-                let Some(at) = line.find(&format!(" {message} ")) else { continue };
-                if line[at + message.len() + 2..].split(' ').next().is_none_or(|first| !first.contains('=')) {
+            for (label, name, row) in WALK_ROWS {
+                if !message(line, label) {
                     continue;
                 }
-                if let Some(count) = number(name) {
-                    let reading = if count == 0 {
+                let count = if label == "zone walk" {
+                    let Some(built) = log.pipelines.get("drawn").filter(|_| log.pipeline_errors.is_empty())
+                    else {
+                        continue;
+                    };
+                    match name {
+                        "first_use" => Some(built.first_use),
+                        "frame_thread" => Some(built.frame_thread),
+                        "frame_waits" => Some(built.frame_waits),
+                        "rebuilt" => Some(built.rebuilt),
+                        _ => number(name),
+                    }
+                } else {
+                    number(name)
+                };
+                if let Some(count) = count {
+                    let reading = if count == 0 && label != "zone walk" {
                         Reading::NotExercised
                     } else {
                         Reading::Counted(Counted { p50: count, p95: count, worst: count, total: count })
@@ -800,41 +875,6 @@ const LANDED_LATE: &str = "reads still in flight after an update's wait for them
 /// How many times a walk's updates gave up waiting for the reads in flight ([`LANDED_LATE`]), from its log.
 fn landed_late(text: &str) -> usize {
     text.lines().filter(|line| line.contains(LANDED_LATE)).count()
-}
-
-/// The frames a walk's zone spent its streaming budget on, from its `zone walk` line.
-fn streamed_over_budget(text: &str) -> u64 {
-    text.lines()
-        .filter(|line| line.contains(" zone walk "))
-        .find_map(|line| {
-            fields(line).into_iter().find(|(key, _)| *key == "over_budget_frames")?.1.parse().ok()
-        })
-        .unwrap_or(0)
-}
-
-/// A log line's `key=value` fields, a quoted value without its quotes.
-fn fields(line: &str) -> Vec<(&str, &str)> {
-    let mut fields = Vec::new();
-    let mut rest = line;
-    while let Some(at) = rest.find('=') {
-        let key = rest[..at].rsplit(' ').next().unwrap_or_default();
-        let after = &rest[at + 1..];
-        let (value, next) = match after.strip_prefix('"') {
-            Some(quoted) => match quoted.find('"') {
-                Some(end) => (&quoted[..end], &quoted[end + 1..]),
-                None => (quoted, ""),
-            },
-            None => {
-                let end = after.find(' ').unwrap_or(after.len());
-                (&after[..end], &after[end..])
-            }
-        };
-        if !key.is_empty() {
-            fields.push((key, value));
-        }
-        rest = next;
-    }
-    fields
 }
 
 #[cfg(test)]
@@ -857,15 +897,18 @@ mod tests {
             Reading::Counted(Counted { p50: 1180, p95: 1342, worst: 1406, total: 456789 })
         );
         assert_eq!(rows["lod1+ draws"], Reading::NotExercised);
-        assert_eq!(rows["pipelines built on first use"], Reading::NotExercised);
+        assert_eq!(rows["pipelines built on first use"], Reading::Counted(Counted::default()));
         let once = |count| Reading::Counted(Counted { p50: count, p95: count, worst: count, total: count });
         assert_eq!(rows["pipelines prewarmed"], once(56));
         assert_eq!(rows["entities placed"], once(244), "the streaming line's, not the zone walk's");
         assert_eq!(rows["entities removed"], Reading::NotExercised);
         assert!(!rows.contains_key("script"), "a fight row isn't a count row");
         assert_eq!(rows.len(), 2 + WALK_ROWS.len());
-        assert_eq!(streamed_over_budget(log), 0);
-        assert_eq!(streamed_over_budget(&log.replace("over_budget_frames=0", "over_budget_frames=2")), 2);
+        assert_eq!(Log::parse(log).over_budget_frames, Some(0));
+        assert_eq!(
+            Log::parse(&log.replace("over_budget_frames=0", "over_budget_frames=2")).over_budget_frames,
+            Some(2)
+        );
     }
 
     /// A counting walk whose update stopped waiting for its reads (M6 fix) is named, by each warning in its log.
@@ -1070,6 +1113,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_digest_can_change_only_with_every_retained_walk_of_its_cook() {
+        let mut table = Table { header: header(Some("old"), Some("old")), ..Table::default() };
+        for walk in WALKS {
+            table.rows.insert(
+                (walk.name.into(), "triangles".into()),
+                table::Expected::Exact(Reading::NotExercised),
+            );
+        }
+        for phone in [true, false] {
+            let same: Vec<_> = WALKS.iter().copied().filter(|walk| walk.is_phone() == phone).collect();
+            let refresh = |selected: &[Walk], desktop, mobile| {
+                check_refresh(&table, selected, Some(desktop), Some(mobile))
+            };
+            assert!(refresh(&same[..1], "old", "old").is_ok());
+            assert!(refresh(&same[..1], "old", "new").is_err());
+            assert!(refresh(&same[..1], "new", "old").is_err());
+            assert!(refresh(&same, "new", "new").is_err());
+            assert_eq!(refresh(&same, "old", "new").is_ok(), phone);
+            assert_eq!(refresh(&same, "new", "old").is_ok(), !phone);
+            assert!(refresh(&WALKS, "new", "new").is_ok());
+        }
+    }
+
     /// The header names both trees the walks read (M5 Z2): the desktop's sources and the phones' (M5 B6), each
     /// read back by its own line, so a change to either generator is caught.
     #[test]
@@ -1097,5 +1164,30 @@ mod tests {
         assert_ne!(sources_digest(&dir).unwrap(), first, "a file renamed");
         fs::remove_dir_all(&dir).unwrap();
         assert!(sources_digest(&dir).is_err());
+    }
+
+    #[test]
+    fn both_walk_readers_distinguish_zero_from_an_incomplete_record() {
+        let log = "x INFO sapphire::sandbox: zone walk first_use=0 frame_thread=0 frame_waits=0 rebuilt=0";
+        for field in ["first_use", "frame_thread", "frame_waits", "rebuilt"] {
+            let row = WALK_ROWS.iter().find(|(_, key, _)| *key == field).unwrap().2;
+            for count in [0, 7] {
+                let text = log.replace(&format!("{field}=0"), &format!("{field}={count}"));
+                assert_eq!(Log::parse(&text).pipeline_failures(&["drawn"]).is_empty(), count == 0);
+                assert!(matches!(read_log(&text)[row], Reading::Counted(value) if value.total == count));
+            }
+            for bad in
+                [String::new(), format!("{field}="), format!("{field}=x"), format!("{field}=0 {field}=0")]
+            {
+                let text = log.replace(&format!("{field}=0"), &bad);
+                assert!(!read_log(&text).contains_key(row));
+                let errors = Log::parse(&text).pipeline_errors;
+                assert!(errors.iter().any(|error| error.contains(field)), "{text}: {errors:?}");
+            }
+        }
+        for text in [String::new(), format!("{log}\n{log}"), format!("log message=\"{log}\"")] {
+            assert!(!Log::parse(&text).pipeline_failures(&["drawn"]).is_empty());
+            assert!(!read_log(&text).contains_key("pipelines rebuilt"));
+        }
     }
 }

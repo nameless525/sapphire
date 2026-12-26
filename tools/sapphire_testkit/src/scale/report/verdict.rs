@@ -474,7 +474,7 @@ pub(super) fn judge(test: u32, run: &Run, name: &str, tier: &Tier, rounds: &Roun
                 crowd(&mut findings, name, tier, rounds);
             }
         }
-        7 => pipelines(&mut findings, name, rounds),
+        7 => pipelines(&mut findings, run, name, rounds),
         _ => {}
     }
     findings
@@ -881,21 +881,14 @@ fn crowd(findings: &mut Findings, name: &str, tier: &Tier, rounds: &Rounds) {
 
 /// Every round's pipelines after the load: no first use, none on the frame's thread, no frame waiting, none
 /// rebuilt.
-fn pipelines(findings: &mut Findings, name: &str, rounds: &Rounds) {
+fn pipelines(findings: &mut Findings, run: &Run, name: &str, rounds: &Rounds) {
     for round in &rounds.rounds {
-        if round.log.pipelines.is_empty() {
-            findings.fail(format!("{name} r{}: no pipelines line", round.round));
-            continue;
+        let failures = round.log.pipeline_failures(super::pipeline_phases(run));
+        if failures.is_empty() {
+            findings.pass();
         }
-        for (phase, built) in &round.log.pipelines {
-            if built.first_use + built.frame_thread + built.frame_waits + built.rebuilt > 0 {
-                findings.fail(format!(
-                    "{name} r{} {phase}: first use {}, frame thread {}, frames waiting {}, rebuilt {}",
-                    round.round, built.first_use, built.frame_thread, built.frame_waits, built.rebuilt
-                ));
-            } else {
-                findings.pass();
-            }
+        for problem in failures {
+            findings.fail(format!("{name} r{} {problem}", round.round));
         }
     }
 }

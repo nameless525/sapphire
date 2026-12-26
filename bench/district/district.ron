@@ -149,7 +149,7 @@
         presets: (
             ci: (cells: 4, texture_sets: 4, texture_size: 256, crowd: true),
             budget: (cells: 8, texture_sets: 160, texture_size: 2048, crowd: true, proxies: true, palette: Some(13)),
-            double: Some((cells: 8, texture_sets: 320, texture_size: 2048, proxies: true, palette: Some(13))),
+            double: Some((cells: 8, texture_sets: 320, texture_size: 2048, crowd: true, proxies: true, palette: Some(13))),
         ),
     ),
 )

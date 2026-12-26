@@ -92,7 +92,7 @@ use game_combat::combat::CombatOption;
 use game_combat::fight::NextRun;
 use game_combat::fight::trip::TripPhase;
 use sapphire_stage::FrameLaps;
-use sapphire_stage::audio::{CueSounds, OfflineAudio};
+use sapphire_stage::audio::{CueSounds, OfflineAudio, ShowSounds};
 use sapphire_stage::{LONG_WAIT, RERAISE_WITHIN, TextureStreamingStats, WAIT_BINS, WaitReason};
 
 pub(crate) mod counts;
@@ -299,6 +299,9 @@ struct Traced {
     animation: Duration,
     springs: Duration,
     ragdolls: Duration,
+    /// The burst's death falls before sparse drawing carries events to another frame.
+    burst_starts: u32,
+    burst_refused: u32,
     /// Solves and joints it did.
     poses: u32,
     joints: u32,
@@ -480,7 +483,8 @@ const ROWS: [Row; 63] = [
     // (0.05 ms a tier, proposed), outside the total; only the frames with a floater placed.
     cpu_row("water twin", |t| t.timed.water_twin, UNBUDGETED).proposing_all([50, 50, 50, 50]),
     // Of `render`, the foliage field's cull and listing (M6 G2a), in `prepare`: only the frames it culled.
-    cpu_row("field cull", |t| (!t.timed.field_cull.is_zero()).then_some(t.timed.field_cull), UNBUDGETED),
+    cpu_row("field cull", |t| (!t.timed.field_cull.is_zero()).then_some(t.timed.field_cull), UNBUDGETED)
+        .proposing_all([150, 200, 250, 400]),
     // Of `content`, the zone's grass ring (M6 W15a): the jobs pool's time placing the chunks a frame took (summed,
     // none of it the frame thread's), and the frame thread's wait for those still on the pool, which a counted or
     // timed walk owes (a game's frame takes what's done). Only the frames that took or waited.
@@ -918,6 +922,25 @@ pub(crate) fn pipelines(stage: &Stage) -> usize {
     })
 }
 
+/// Prime the zone and any weather thunder before measuring loads in play.
+/// A zone can later change its cues even if it starts silent.
+fn bench_sounds(
+    show: Option<ShowSounds>,
+    zone: bool,
+    ambience: Vec<sapphire_assets::AssetId>,
+) -> Option<ShowSounds> {
+    if show.is_none() && !zone && ambience.is_empty() {
+        return None;
+    }
+    Some(ShowSounds { ambience, ..show.unwrap_or_default() })
+}
+
+fn report_audio(audio: Option<&OfflineAudio>) {
+    if let Some(audio) = audio {
+        tracing::info!(target: LOG_TARGET, stats = ?audio.stats(), thunders = audio.thunders_asked(), "the fight's sound, with no device");
+    }
+}
+
 /// Plays and measures the fight the stage holds, or walks its zone stage's rail (`option` `None`). See the
 /// [module docs](self). `frames` is the least any phase measures, and `startup` what loading took.
 pub(crate) fn run(
@@ -932,7 +955,8 @@ pub(crate) fn run(
     let rate = options.initial_frame_rate(stage.quality.tier());
     let steps = steps_a_frame(rate);
     let settings = stage.quality.fixed_size(options.render_settings(stage.quality.tier_settings()));
-    let audio = match stage.show.fight.show.cue_show().map(game_combat::cues::CueShow::sounds_to_load) {
+    let show = stage.show.fight.show.cue_show().map(game_combat::cues::CueShow::sounds_to_load);
+    let audio = match bench_sounds(show, stage.scene.zone_on_stage().is_some(), stage.scene.ambience_cues()) {
         Some(sounds) => {
             Some(OfflineAudio::for_show(&sounds, &mut stage.content, &mut stage.renderer, &stage.gpu)?)
         }
@@ -972,6 +996,8 @@ pub(crate) fn run(
     }
     if let Some(every) = run.draw_every {
         run.phase(Phase::First, frames)?;
+        report_audio(run.audio.as_ref());
+        report_bursts(&run.trace, &options.defeat_burst);
         zone::report(run.stage, &run.trace, Phase::First);
         counts::report_drawn(&run.trace, Phase::First, every.get(), &counts::RunBudgets::of(run.stage));
         if let Some(path) = &options.bench_trace {
@@ -990,11 +1016,10 @@ pub(crate) fn run(
         }
         measured[index] = run.phase(phase, frames)?;
     }
+    report_bursts(&run.trace, &options.defeat_burst);
     report(&run, options, (width, height), rate, startup);
     let trace = std::mem::take(&mut run.trace);
-    if let Some(audio) = &run.audio {
-        tracing::info!(target: LOG_TARGET, stats = ?audio.stats(), "the fight's sound, with no device");
-    }
+    report_audio(run.audio.as_ref());
     if let Some(path) = &options.bench_trace {
         write_trace(path, &trace)
             .map_err(|error| AppInitError::msg(format!("--bench-trace {}: {error}", path.display())))?;
@@ -1021,12 +1046,14 @@ impl Run<'_> {
         self.first_traced = self.trace.len();
         self.stage.content.start_texture_waits_over();
         let (mut played, mut fight, mut start_over) = (0_u32, 0_u32, phase != Phase::First);
+        let mut stepped = 0_u64;
         let at_start = pipelines(self.stage);
         let mut after_first_frame = at_start;
         let mut first_hour = 0.0;
         loop {
             self.stage.lose_frames = self.draw_every.is_some_and(|every| played % every != 0);
             let frame = self.frame(phase, played, fight, start_over)?;
+            stepped += u64::from(frame.steps);
             self.trace.push(frame);
             played += 1;
             self.read_gpu_times();
@@ -1048,6 +1075,10 @@ impl Run<'_> {
                 tracing::info!(
                     target: LOG_TARGET,
                     phase = phase.name(),
+                    requested = frames,
+                    laps = if endless { 0 } else { fight + 1 },
+                    steps = stepped,
+                    drawn = self.draw_every.map_or(played, |every| played.div_ceil(every.get())),
                     at_start,
                     after_first_frame,
                     at_end = pipelines(self.stage),
@@ -1068,6 +1099,7 @@ impl Run<'_> {
                         self.trace.iter_mut().rev().take_while(|traced| traced.phase == phase);
                     if let Some(last) = phase_frames.find(|traced| traced.frame.is_multiple_of(every.get())) {
                         last.counted.frame_thread_loads += loads - std::mem::replace(&mut self.loads, loads);
+                        carry_ragdoll_events(&mut last.counted, &mut self.ragdoll_events, true);
                     }
                 }
                 self.waits.drain(self.stage.gpu.device()).map_err(AppInitError::msg)?;
@@ -1160,6 +1192,7 @@ impl Run<'_> {
         let frame_dt = steps as f32 / TICK_HZ as f32;
         stopwatch.lap();
         if let Some(audio) = &mut self.audio {
+            audio.follow_zone(&stage.scene, &mut stage.content, &mut stage.renderer, &stage.gpu)?;
             let sounds =
                 CueSounds { scenery: stage.show.fight.scenery(), ..stage.show.fight.show.cue_sounds() };
             audio.update(frame_dt, stage.scene.sound(), sounds);
@@ -1222,25 +1255,7 @@ impl Run<'_> {
             frame_thread_loads: if drawn { loads - std::mem::replace(&mut self.loads, loads) } else { 0 },
             ..counts::Counted::of(&stats, &assets, &self.assets, &streaming).with_stage(stage)
         };
-        // Ragdolls refused and lost are a frame's events, as loads are: a drawn frame takes those since the
-        // last (M6 A11), so a burst of defeats on a frame not drawn is still counted; powered reactions'
-        // too (M6 A12).
-        // An undrawn frame keeps none of its own, so a trace doesn't count them twice.
-        let events = [
-            &mut counted.ragdolls_refused,
-            &mut counted.ragdolls_lost,
-            &mut counted.ragdolls_rested,
-            &mut counted.ragdolls_powered_started,
-            &mut counted.ragdolls_powered_refused,
-            &mut counted.ragdolls_powered_late,
-            &mut counted.ragdolls_powered_forced,
-        ];
-        for (event, carried) in events.into_iter().zip(&mut self.ragdoll_events) {
-            *carried += std::mem::take(event);
-            if drawn {
-                *event = std::mem::take(carried);
-            }
-        }
+        carry_ragdoll_events(&mut counted, &mut self.ragdoll_events, drawn);
         self.assets = assets;
         Ok(Traced {
             phase,
@@ -1262,6 +1277,8 @@ impl Run<'_> {
             animation: anim.time,
             springs: anim.spring_time,
             ragdolls: anim.ragdoll_time,
+            burst_starts: anim.burst_starts,
+            burst_refused: anim.ragdolls_refused.saturating_sub(anim.ragdolls_powered_refused),
             poses: anim.evaluated,
             joints: anim.joints,
             camera: stage.show.fight.show.camera_time(),
@@ -1316,6 +1333,76 @@ impl Run<'_> {
             {
                 frame.gpu = GpuTimes::of(timings, frame.bloom_levels, frame.bloom_chain);
             }
+        }
+    }
+}
+
+/// Move each event to the next drawn frame. At phase end the last drawn frame
+/// takes any remaining events in addition to those it already counted.
+fn carry_ragdoll_events(counted: &mut counts::Counted, pending: &mut [u32; 7], drawn: bool) {
+    let events = [
+        &mut counted.ragdolls_refused,
+        &mut counted.ragdolls_lost,
+        &mut counted.ragdolls_rested,
+        &mut counted.ragdolls_powered_started,
+        &mut counted.ragdolls_powered_refused,
+        &mut counted.ragdolls_powered_late,
+        &mut counted.ragdolls_powered_forced,
+    ];
+    for (event, carried) in events.into_iter().zip(pending) {
+        if drawn {
+            *event += std::mem::take(carried);
+        } else {
+            *carried += std::mem::take(event);
+        }
+    }
+}
+
+/// Resting and active time count from the trigger. Safety counts cover the whole lap, including
+/// any loss, ground drop or over-cap use before the first trigger, with no double counting.
+fn burst_windows<'a>(lap: &'a [Traced], ticks: &[u64], index: usize) -> (&'a [Traced], &'a [Traced]) {
+    let start = lap.partition_point(|frame| frame.tick < ticks[index]);
+    let end = ticks.get(index + 1).map_or(lap.len(), |&next| lap.partition_point(|frame| frame.tick < next));
+    let window = &lap[start..end];
+    (window, if index == 0 { &lap[..end] } else { window })
+}
+
+/// Price active frames separately for diagnosis. The gate still reads the full phase.
+/// A replay restart can draw the previous fight's final tick while waiting for the
+/// next one to stand. Only frames that stepped belong to the new lap.
+fn report_bursts(trace: &[Traced], ticks: &[u64]) {
+    if ticks.is_empty() {
+        return;
+    }
+    let mut ticks = ticks.to_vec();
+    ticks.sort_unstable();
+    for frames in trace.chunk_by(|a, b| a.phase == b.phase && a.fight == b.fight) {
+        let Some(last) = frames.last() else { continue };
+        let lap = &frames[frames.partition_point(|frame| frame.steps == 0)..];
+        for (index, &tick) in ticks.iter().enumerate() {
+            let (window, safety) = burst_windows(lap, &ticks, index);
+            let Some(first) = window.first() else { continue };
+            let held = |frame: &Traced| frame.counted.ragdolls.saturating_sub(frame.counted.ragdolls_powered);
+            let active = spread(
+                window.iter().filter(|frame| held(frame) > 0).map(|frame| (frame.ragdolls, frame.tick)),
+            );
+            tracing::info!(
+                target: LOG_TARGET,
+                phase = last.phase.name(),
+                lap = last.fight + 1,
+                end = last.tick,
+                trigger = tick,
+                tick = first.tick,
+                starts = first.burst_starts,
+                held = held(first),
+                refused = first.burst_refused,
+                rested = window.iter().map(|f| f.counted.ragdolls_rested).sum::<u32>(),
+                lost = safety.iter().map(|f| f.counted.ragdolls_lost).sum::<u32>(),
+                dropped = safety.iter().map(|f| f.counted.ragdoll_dropped).sum::<u32>(),
+                peak = safety.iter().map(|f| f.counted.ragdolls).max().unwrap_or(0),
+                active_p95_us = active.map_or(0.0, |s| s.p95.as_secs_f64() * 1e6),
+                "defeat burst",
+            );
         }
     }
 }
@@ -1769,6 +1856,21 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn the_bench_primes_zone_audio_even_without_combat_cues() {
+        use sapphire_assets::AssetId;
+        let bed = AssetId::from_text("a7000000-0000-4000-8000-000000000001");
+        let thunder = AssetId::from_text("a7000000-0000-4000-8000-000000000002");
+        let hit = AssetId::from_text("a7000000-0000-4000-8000-000000000003");
+        assert!(bench_sounds(None, false, vec![]).is_none());
+        assert_eq!(bench_sounds(None, false, vec![thunder]).unwrap().ambience, [thunder]);
+        for show in [None, Some(ShowSounds { cues: vec![hit], ..ShowSounds::default() })] {
+            let sounds = bench_sounds(show.clone(), true, vec![bed, thunder]).unwrap();
+            assert_eq!(sounds.ambience, [bed, thunder]);
+            assert_eq!(sounds.cues, show.unwrap_or_default().cues);
+        }
+    }
+
     pub(super) fn traced(tick: u64, cpu_us: u64) -> Traced {
         Traced {
             phase: Phase::Cpu,
@@ -1790,6 +1892,8 @@ mod tests {
             animation: Duration::ZERO,
             springs: Duration::ZERO,
             ragdolls: Duration::ZERO,
+            burst_starts: 0,
+            burst_refused: 0,
             poses: 0,
             joints: 0,
             camera: Duration::ZERO,
@@ -1830,6 +1934,54 @@ mod tests {
             core: None,
             counted: counts::Counted::default(),
             timed: counts::Timed::default(),
+        }
+    }
+
+    #[test]
+    fn defeat_burst_safety_includes_the_start_of_the_lap_once() {
+        let mut lap = [1, 420, 899, 900, 1600].map(|tick| traced(tick, 0));
+        lap[0].counted.ragdoll_dropped = 1;
+        let ticks = [420, 900];
+        let (first, before) = burst_windows(&lap, &ticks, 0);
+        let (second, after) = burst_windows(&lap, &ticks, 1);
+        assert_eq!((first[0].tick, second[0].tick), (420, 900));
+        assert_eq!(before[0].counted.ragdoll_dropped, 1);
+        assert_eq!((before.last().unwrap().tick, after[0].tick), (899, 900));
+        assert_eq!(before.len() + after.len(), lap.len());
+    }
+
+    #[test]
+    fn the_last_draw_keeps_the_undrawn_tails_ragdoll_events_once() {
+        for (length, every, first) in
+            [(1600_usize, 7, 1595), (1600, 7, 1597), (1597, 7, 1595), (1600, 1, 1595)]
+        {
+            let mut pending = [0; 7];
+            let mut samples = Vec::new();
+            for index in 0..length {
+                let mut c = counts::Counted::default();
+                if index >= first {
+                    c.ragdolls_refused = 1;
+                    c.ragdolls_lost = 2;
+                    c.ragdolls_rested = 3;
+                    c.ragdolls_powered_started = 4;
+                    c.ragdolls_powered_refused = 5;
+                    c.ragdolls_powered_late = 6;
+                    c.ragdolls_powered_forced = 7;
+                }
+                let drawn = index.is_multiple_of(every);
+                carry_ragdoll_events(&mut c, &mut pending, drawn);
+                samples.push(c);
+            }
+            let last = (length - 1) / every * every;
+            carry_ragdoll_events(&mut samples[last], &mut pending, true);
+            assert_eq!(pending, [0; 7]);
+            for (index, c) in samples.iter_mut().enumerate() {
+                if !index.is_multiple_of(every) {
+                    assert_eq!(c.ragdolls_refused, 0);
+                }
+                carry_ragdoll_events(c, &mut pending, false);
+            }
+            assert_eq!(pending, [1, 2, 3, 4, 5, 6, 7].map(|n| n * u32::try_from(length - first).unwrap()));
         }
     }
 
@@ -1981,6 +2133,9 @@ mod tests {
         assert_eq!(spread.p50, Duration::from_micros(50));
         assert_eq!(spread.p99, Duration::from_micros(70), "the rank below the last, of five");
         assert_eq!(super::spread(std::iter::empty()), None);
+        let us = Duration::from_micros;
+        let ten = super::spread((1..=10).rev().map(|n| (us(n), n))).unwrap();
+        assert_eq!((ten.p50, ten.p95, ten.p99), (us(5), us(9), us(9)));
     }
 
     /// The frame that starts a fight over is reported on its own, so a restart reads as what it is
@@ -2510,6 +2665,26 @@ mod tests {
         let flight = uploads_in_flight(&[0, 0, 0, 0, 7, 0, 0, 0, 0]);
         assert_eq!(flight, [false, false, false, true, true, true, true, false, false]);
         assert!(uploads_in_flight(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_planner_prices_the_replays_we_play() {
+        use sapphire_gameplay::replay::{Replay, find_script};
+        use sapphire_testkit::scale::manifest::ScaleBench;
+        let replays = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/replays");
+        for text in [include_str!("../../../bench/scale.ron"), include_str!("../../../bench/probes.ron")] {
+            let manifest = ScaleBench::parse(text).unwrap();
+            for run in &manifest.runs {
+                let Some(file) = run.replay() else { continue };
+                let ticks = if file == "crowd-60.sreplay" {
+                    find_script("chase-laps").unwrap().ticks
+                } else {
+                    let bytes = std::fs::read(replays.join(file)).unwrap();
+                    Replay::decode(&bytes).unwrap().ticks()
+                };
+                assert_eq!(manifest.replay_ticks[file], ticks, "{file}");
+            }
+        }
     }
 
     /// What the manifests' test of walks that outlast their rail counts on is what a bench does (M6 Z3): the steps a

@@ -559,7 +559,8 @@
 //!   camera behind it. A game mounts a zone like this, by its pack: no code names one. Not with
 //!   `--look-dev` or `--arena`, whose town is a stage of its own; `--stream` says how it streams.
 //! - `--zone-walk <spline>[:<metres a second>]`: the zone stage's character walks that spline of the zone, the
-//!   camera behind it, each fixed step, at a run's speed unless told. Moves only what's drawn. A bench of it is
+//!   camera behind it, each fixed step, at a run's speed unless told. A finite, nonnegative speed is required.
+//!   Zero holds the start. Moves only what's drawn. A bench of it is
 //!   a fight's bench with no fight (M5 B4, `fight_bench.rs`): three phases, each walking the rail from its start
 //!   for at least `<frames>`, every row and count with its worst frame's metres along the rail, the frames split
 //!   by the kind of core they ran on, and `--bench-trace` takes every frame. Under `--day-length` each phase

@@ -432,3 +432,57 @@ fn the_committed_suite_reads() {
         }
     }
 }
+
+#[test]
+fn pull_checks_only_the_document_even_with_partial_or_missing_journals() {
+    use sapphire_gameplay::replay::{Recording, SCENARIOS, find_script};
+    use sapphire_playtest::{About, Device, Disk, Session};
+
+    struct Local;
+    impl Disk for Local {
+        fn replace(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+            fs::write(path, bytes)
+        }
+        fn append(&self, path: &Path, at: u64, bytes: &[u8]) -> std::io::Result<()> {
+            use std::io::Write;
+            let file = fs::OpenOptions::new().create(true).append(true).open(path)?;
+            file.set_len(at)?;
+            (&file).write_all(bytes)
+        }
+    }
+    let suite = Suite::new("settle");
+    let about = About {
+        device: Device { architecture: ARCHITECTURE.into(), ..Device::default() },
+        build: Default::default(),
+        began: None,
+    };
+    let mut session = Session::begin(&suite.dir(), about, std::sync::Arc::new(Local)).unwrap();
+    let path = session.dir().to_owned();
+    let document = path.join("session.ron");
+    let settle = || {
+        Command::new(env!("CARGO_BIN_EXE_sapphire_replay"))
+            .args(["settle", "--session"])
+            .arg(&path)
+            .arg("--out")
+            .arg(suite.out())
+            .output()
+            .unwrap()
+    };
+    session.flush(None);
+    let empty = fs::read(&document).unwrap();
+    let mut recording = Recording::new(&SCENARIOS[0], SCENARIOS[0].config).unwrap();
+    recording.step(&mut find_script("melee-play").unwrap()).unwrap();
+    session.run_ended(recording.so_far(), recording.trail().clone());
+    session.flush(None);
+    let first = fs::read(&document).unwrap();
+    session.end(Some((recording.so_far(), recording.trail().clone())));
+    let both = fs::read(&document).unwrap();
+    fs::write(&document, empty).unwrap();
+    assert_passes(&settle());
+    fs::write(&document, first).unwrap();
+    assert_passes(&settle());
+    fs::write(&document, both).unwrap();
+    assert_passes(&settle());
+    fs::rename(path.join("runs/1"), path.join("withheld")).unwrap();
+    assert_fails_saying(&settle(), &["run 1 doesn't read", "ok ", "1 of 2 committed runs failed"]);
+}

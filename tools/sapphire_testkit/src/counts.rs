@@ -38,7 +38,8 @@
 //!   them, so two families' walks can be told apart by frame), has a deadline, and the run writes what it saw
 //!   as a table, `<out>/counts.txt`, which CI uploads with the logs and traces. [`Mode::Update`] rewrites the
 //!   table's rows for the walks it ran, and [`refresh_differences`] a differences file from such a folder,
-//!   walking nothing.
+//!   walking nothing. What a walk that drew but failed counted is there to read, under a header line that says so
+//!   (`UNSOUND`), and is never refreshed from.
 
 pub mod differences;
 pub mod table;
@@ -458,6 +459,7 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
         }
     }
     let mut seen = BTreeMap::new();
+    let mut unsound = Vec::new();
     let mut over_budget = Vec::new();
     let mut names = Vec::new();
     let clock = Stopwatch::start();
@@ -490,25 +492,28 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
                     fs::read_to_string(&log).map_err(|e| format!("failed to read {}: {e}", log.display()))?;
                 let log_data = Log::parse(&text);
                 let rows = count_rows(&text, &log_data);
+                let mut wrong = Vec::new();
                 let phase = match walk.tour.course {
                     Course::Fight => "first",
                     Course::Zone { .. } => {
                         if let Some(frames) = log_data.over_budget_frames {
                             over_budget.push((walk.name, frames));
                         } else {
-                            failures.push(failed("missing or malformed over_budget_frames".into()));
+                            wrong.push("missing or malformed over_budget_frames".to_owned());
                         }
                         "drawn"
                     }
                 };
-                failures.extend(log_data.pipeline_failures(&[phase]).into_iter().map(failed));
+                wrong.extend(log_data.pipeline_failures(&[phase]));
                 let late = landed_late(&text);
                 if late > 0 {
-                    failures.push(failed(format!(
+                    wrong.push(format!(
                         "its updates gave up waiting for reads in flight {late} time(s), so what it counted followed \
                          when they landed"
-                    )));
+                    ));
                 }
+                unsound.extend(wrong.iter().map(|what| format!("{UNSOUND}{}: {what}", walk.name)));
+                failures.extend(wrong.into_iter().map(failed));
                 if rows.is_empty() {
                     failures.push(failed("logged no count rows".to_owned()));
                 }
@@ -527,7 +532,8 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
         mobile_digest.as_deref().or_else(|| header_digest(&table.header, MOBILE_SOURCES)),
     );
     // Everything the walks counted goes in `counts.txt`; the table holds all but the rows only reported.
-    let counted = table::update(&Table::default(), &seen, &names, header.clone(), is_ceiling, HEADROOM);
+    let counted_header = unsound.into_iter().chain(header.iter().cloned()).collect();
+    let counted = table::update(&Table::default(), &seen, &names, counted_header, is_ceiling, HEADROOM);
     seen.retain(|(_, row), _| !is_reported(row));
     let written = paths.out.join("counts.txt");
     fs::write(&written, counted.format())
@@ -624,8 +630,9 @@ fn measured_zeros(table: &mut Table) {
 /// Rewrites the differences file at `differences` from finished runs' folders (`folders`, each holding the
 /// `counts.txt` a run of the lane wrote, as CI's `scale-lane-<walk>` artifacts do), walking nothing: each walk
 /// the folders counted has its lines rewritten against `table`, every other walk's lines are kept, and each line
-/// keeps its reason. Returns one message per new difference, each written under
-/// [`differences::NEEDS_A_REASON`], which the file fails to read with until it's replaced.
+/// keeps its reason. A folder whose file says that a walk counted wrong is refused. Returns one message per new
+/// difference, each written under [`differences::NEEDS_A_REASON`], which the file fails to read with until it's
+/// replaced.
 pub fn refresh_differences(
     table: &Path,
     differences: &Path,
@@ -647,6 +654,9 @@ pub fn refresh_differences(
         let text =
             fs::read_to_string(&path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
         let mut counted = Table::parse(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+        if let Some(why) = counted.header.iter().find_map(|line| line.strip_prefix(UNSOUND)) {
+            return Err(format!("{}: {why}. Walk it again before refreshing from it", path.display()));
+        }
         measured_zeros(&mut counted);
         for (key, expected) in counted.rows {
             let table::Expected::Exact(reading) = expected else {
@@ -691,6 +701,9 @@ pub fn select(names: &[String]) -> Result<Vec<Walk>, String> {
         .filter(|walk| names.is_empty() || names.iter().any(|name| name == walk.name))
         .collect())
 }
+
+/// Starts a header line of `counts.txt` for a walk that drew but failed, with why: its counts aren't the scene's.
+const UNSOUND: &str = "unsound: ";
 
 /// The header's line naming the desktop's generated sources, and the phones'.
 const SOURCES: &str = "sources: ";
@@ -1089,6 +1102,30 @@ mod tests {
         let new = refresh_differences(&table, &file, &[dir.join("dh")]).unwrap();
         assert!(new.is_empty(), "{new:?}");
         assert_eq!(fs::read_to_string(&file).unwrap(), "# d\n\n# Why.\ndh | draw calls | total -7\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A walk that gave up on its reads counted what landed in time: its run's file says so, and no difference is taken
+    /// from it.
+    #[test]
+    fn a_refresh_refuses_a_walk_that_counted_wrong() {
+        let dir = std::env::temp_dir().join(format!("sapphire_counts_unsound_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("dh")).unwrap();
+        let table = dir.join("table.txt");
+        fs::write(&table, "# t\n\ndh | draw calls | p50 10 p95 12 worst 14 total 100\n").unwrap();
+        let file = dir.join("differences.txt");
+        let differences = "# d\n\n# Why.\ndh | draw calls | total -5\n";
+        fs::write(&file, differences).unwrap();
+        fs::write(
+            dir.join("dh/counts.txt"),
+            "# what the walk counted\n# unsound: dh: its updates gave up waiting for reads in flight 2 time(s)\n\n\
+             dh | draw calls | p50 10 p95 12 worst 14 total 40\n",
+        )
+        .unwrap();
+        let refused = refresh_differences(&table, &file, &[dir.join("dh")]).unwrap_err();
+        assert!(refused.contains("dh: its updates gave up waiting"), "{refused}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), differences);
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -4043,6 +4043,41 @@ fn an_impostor_atlas_in_no_pack_or_broken_comes_with_a_later_one() {
     }
 }
 
+/// An impostor atlas in no pack as a trip asked for it, in one mounted before the zone arrives, is drawn with too.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_impostor_atlas_mounted_under_a_trip_is_drawn_with() {
+    let look = RoomLook { foliage: true, lost_atlas: true, ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&look), no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    walk.scene.prefetch_zone(room(0), small_settings());
+    for _ in 0..5_000 {
+        if walk.scene.zone_load(room(0).zone) == ZoneLoad::Ready {
+            break;
+        }
+        walk.frame();
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    assert_eq!(walk.scene.zone_load(room(0).zone), ZoneLoad::Ready);
+    let atlas = SyntheticZone::room_foliage_id(0);
+    let atlas = sapphire_zone::foliage::ImpostorAtlas::of(atlas, "tree").albedo;
+    let (mut plants, _) = SMALL.room_foliage(0);
+    plants.retain(|asset| asset.id == atlas);
+    source.insert("atlases", write_pack(plants).expect("a pack"));
+    walk.content.streaming_parts().0.mount_now("atlases").expect("mounted");
+    walk.trip(0, small_settings());
+    for _ in 0..5_000 {
+        if walk.renderer.stats().foliage_field.atlas_bytes > 0 {
+            break;
+        }
+        walk.frame();
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    let field = walk.renderer.stats().foliage_field;
+    assert!(field.plants > 0 && field.atlas_bytes > 0, "{field:?}");
+}
+
 /// A plant's mesh in no pack is warned of once a pack change, however many frames its trees' atlases take to come.
 #[test]
 #[ignore = "needs a GPU"]

@@ -76,8 +76,9 @@ pub(crate) struct ZoneField {
     /// The atlases are asked for (or the coming look asked), so they're not asked for, or warned of, again until a
     /// pack changes ([`Self::atlas_mended`]).
     atlases_asked: bool,
-    /// [`AssetServer::pack_changes`] as the kinds were set, or their missing atlases were last asked for again.
-    atlases_tried: u64,
+    /// [`AssetServer::pack_changes`] as the kinds were set, or their missing atlases were last asked for again: `None`
+    /// where a pack that came between their asking and the kinds' setting holds one.
+    atlases_tried: Option<u64>,
     /// The tier's top of the atlases (M6 W16b, [`atlas_top`]).
     top: AtlasTop,
     /// The atlases this holds whole in the stage's texture levels ([`Self::hold_atlases`]).
@@ -547,7 +548,11 @@ impl ZoneField {
                 tracing::warn!(target: LOG_TARGET, "a zone's foliage meshes didn't load: it draws no plants");
             }
             self.meshes_failed = failed;
-            self.atlases_tried = packs;
+            // A trip asks for its atlases as it comes, and a pack mounted since may hold one that was in none.
+            let unasked = |id| server.contains(id) && !self.atlases.iter().any(|atlas| atlas.id() == id);
+            let found =
+                kind_atlases.iter().flatten().any(|&(albedo, surface)| unasked(albedo) || unasked(surface));
+            self.atlases_tried = (!found).then_some(packs);
             self.cells.set_kinds(read.filter(|_| set));
             self.leaving = None;
             self.kinds_wanted = false;
@@ -592,7 +597,7 @@ impl ZoneField {
             return false;
         }
         let packs = server.pack_changes();
-        if std::mem::replace(&mut self.atlases_tried, packs) != packs {
+        if self.atlases_tried.replace(packs) != Some(packs) {
             (self.atlases_asked, self.atlas_levels_asked) = (false, false);
             self.ask_atlases(server, LoadPriority::High);
         }

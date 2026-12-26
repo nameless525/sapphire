@@ -127,7 +127,7 @@ impl Options {
     /// reach here, and a typo in an unattended run should say so.
     pub(crate) fn parse(args: &[String]) -> Result<Self, String> {
         let mut options = Self::default();
-        let mut ticks = false;
+        let (mut ticks, mut size) = (false, false);
         for (arg, operand) in arguments(args) {
             let value = || operand.ok_or_else(|| format!("{arg} needs a value"));
             match arg {
@@ -156,6 +156,7 @@ impl Options {
                     options.capture = Some(PathBuf::from(path));
                 }
                 "--size" => {
+                    size = true;
                     let raw = value()?;
                     let size = raw
                         .split_once('x')
@@ -211,6 +212,21 @@ impl Options {
                 .ok()
                 .and_then(|tick| tick.checked_add(HELD_FRAMES))
                 .ok_or_else(|| format!("--at-tick {tick} is past any run's end"))?;
+        }
+        for (given, flag) in [(size, "--size"), (ticks, "--ticks")] {
+            if given && options.capture.is_none() {
+                return Err(format!("{flag} says what a capture draws: it needs --capture"));
+            }
+        }
+        #[cfg(feature = "dev")]
+        if options.lose_device.is_some() && options.capture.is_some() {
+            return Err("--lose-device destroys a window's device: drop --capture".to_owned());
+        }
+        #[cfg(feature = "dev")]
+        if options.update_host.is_some() && !options.patches() {
+            return Err(
+                "--update-host with --capture needs --patch-dir: a capture patches only there".to_owned()
+            );
         }
         if options.photo && options.capture.is_none() {
             return Err("--photo takes a picture in a capture's photo mode: it needs --capture".to_owned());
@@ -511,6 +527,11 @@ mod tests {
         assert!(parse(&["--size", "640"]).is_err());
         assert!(parse(&["--size", "0x10"]).is_err());
         assert!(parse(&["--ticks", "many"]).is_err());
+        assert!(
+            parse(&["--size", "640x360"]).unwrap_err().contains("--capture"),
+            "a window's size is its own"
+        );
+        assert!(parse(&["--ticks", "9"]).unwrap_err().contains("--capture"));
         assert!(parse(&["--script"]).is_err());
         assert!(parse(&["--save-dir"]).is_err());
         assert!(parse(&["--patch-dir"]).is_err());
@@ -528,6 +549,9 @@ mod tests {
         let options = parse(&["--update-host", "http://127.0.0.1:8475/"]).unwrap();
         assert_eq!(options.update_host.as_deref(), Some("http://127.0.0.1:8475/"));
         assert!(parse(&["--update-host"]).is_err());
+        let capture = ["--capture", "a.png", "--update-host", "http://127.0.0.1:8475/"];
+        assert!(parse(&capture).unwrap_err().contains("--patch-dir"), "a capture that doesn't patch");
+        assert!(parse(&[&capture[..], &["--patch-dir", "patches"]].concat()).is_ok());
     }
 
     #[cfg(not(feature = "dev"))]
@@ -542,5 +566,6 @@ mod tests {
         assert_eq!(parse(&["--lose-device", "120"]).unwrap().lose_device, Some(120));
         assert_eq!(parse(&[]).unwrap().lose_device, None);
         assert!(parse(&["--lose-device", "soon"]).is_err());
+        assert!(parse(&["--lose-device", "9", "--capture", "a.png"]).unwrap_err().contains("--capture"));
     }
 }

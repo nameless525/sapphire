@@ -181,6 +181,10 @@ impl AssetServer {
             let found = parts.position(id);
             let found_kind = found.map(|index| parts.entry(index).kind);
             slot.entry = found.filter(|_| found_kind == Some(kind));
+            if slot.entry.is_none() {
+                // The loads below may give out admission before `gone` reaches this one.
+                self.unhold(key);
+            }
             moved.push((key, found_kind, was_present));
         }
         // Drop changed, unused parents before deciding whether to reload

@@ -1545,7 +1545,7 @@ fn an_update_comes_in_past_a_group_s_pack_that_cant_be_read() {
         app
     };
     let unreadable = |path: &Path| {
-        fs::set_permissions(path, fs::Permissions::from_mode(0)).expect("sets its mode");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o0)).expect("sets its mode");
         fs::read(path).is_err()
     };
 

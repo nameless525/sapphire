@@ -88,6 +88,25 @@ fn session_of(scratch: &Scratch, name: &str, marks: &[u64]) -> PathBuf {
     dir
 }
 
+/// The rows after those the document counts are a keep's that never ended, so whatever a power cut left there is no
+/// part of the session.
+#[test]
+fn a_session_reads_past_what_a_cut_keep_left_in_its_frames() {
+    let scratch = Scratch::new("cut");
+    let dir = session_of(&scratch, "dodge-counter", &[]);
+    let whole = sapphire_playtest::Kept::read(&dir).unwrap();
+    let path = dir.join(sapphire_playtest::FRAMES_FILE);
+    let kept = fs::read(&path).unwrap();
+    for cut in [&b"19.0,1,1000,\n"[..], b"\0\0\0\0\n\0", b"19.0,1,\xff\xfe\n"] {
+        fs::write(&path, [&kept[..], cut].concat()).unwrap();
+        let read = sapphire_playtest::Kept::read(&dir).unwrap_or_else(|error| panic!("{cut:?}: {error}"));
+        assert_eq!(read.frames, whole.frames, "{cut:?}");
+    }
+    // A row it counts still has to read.
+    fs::write(&path, [&kept[..kept.len() - 8], b"\xff\xff\xff\xff\xff\xff\xff\n"].concat()).unwrap();
+    assert!(sapphire_playtest::Kept::read(&dir).is_err());
+}
+
 /// `dodge-counter` on the duel: the player dodges five times, three of them perfect, two of those answered by
 /// the counter; the dodge that came too late is the one hit it takes, and nobody falls. Its file's presses
 /// are those nine, and its idle stretches the rests between its rounds that no press breaks for a second.

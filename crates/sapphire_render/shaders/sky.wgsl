@@ -62,7 +62,7 @@ struct SkyUniforms {
     // The storm (M6 Y4). x: the deck's cover (0 skips it and the cells); y: its darkness; z: its
     // base over the camera, in metres; w: 0 (its detail is `SKY_STORM_DETAIL`, M6 Z3).
     storm: vec4<f32>,
-    // xy: the deck's drift, in noise tiles (0 to 1); z: noise tiles a metre; w: 0 (the cells drawn are
+    // xy: the deck's drift, in noise tiles (0 to 10); z: noise tiles a metre; w: 0 (the cells drawn are
     // `SKY_STORM_CELLS`).
     storm_drift: vec4<f32>,
     // xyz: toward the brightest flash under the deck; w: its weight (0: none).

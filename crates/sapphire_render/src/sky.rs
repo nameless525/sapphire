@@ -370,7 +370,7 @@ pub(crate) struct SkyUniforms {
     /// The storm (M6 Y4). x: the deck's cover (0 skips it and the cells); y: its darkness; z: its
     /// base over the camera, in metres; w: 0 (its detail is `SKY_STORM_DETAIL`, M6 Z3).
     pub storm: [f32; 4],
-    /// xy: the deck's drift, in noise tiles (0 to 1, set by [`Sky::prepare`]); z: noise tiles a
+    /// xy: the deck's drift, in noise tiles (0 to 10, set by [`Sky::prepare`]); z: noise tiles a
     /// metre; w: 0 (the cells drawn are `SKY_STORM_CELLS`).
     pub storm_drift: [f32; 4],
     /// xyz: toward the brightest flash under the deck; w: its weight (0: none).
@@ -1642,7 +1642,7 @@ impl Sky {
         (self.stats.cube_faces, self.stats.last_face) = (cube_faces, last_face);
     }
 
-    /// The storm deck's drift as the prepared frame draws it, in noise tiles (0 to 1), for the cloud
+    /// The storm deck's drift as the prepared frame draws it, in noise tiles (0 to 10), for the cloud
     /// shadows under it (M6 V12, `shadows::clouds`): none before the first `prepare`.
     pub(crate) fn deck_drift(&self) -> [f32; 2] {
         self.prepared.as_ref().map_or([0.0; 2], |prepared| prepared.deck)
@@ -1956,7 +1956,8 @@ mod gpu_tests;
 pub(crate) fn anchored(drift: [f32; 2], camera: Vec3) -> [f32; 2] {
     let tiles = f64::from(storm::TILES_PER_METRE);
     let fold = |drift: f32, metres: f32| {
-        ((f64::from(drift) + f64::from(metres) * tiles).rem_euclid(1.0) as f32) % 1.0
+        let place = (f64::from(drift) + f64::from(metres) * tiles).rem_euclid(storm::DRIFT_WRAP);
+        place as f32 % storm::DRIFT_WRAP as f32
     };
     [fold(drift[0], camera.x), fold(drift[1], camera.z)]
 }

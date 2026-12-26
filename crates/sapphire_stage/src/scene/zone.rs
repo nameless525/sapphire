@@ -2505,6 +2505,8 @@ impl Scene {
     /// quality tier.
     pub fn set_zone_meshes(&mut self, content: &mut Content, renderer: &mut Renderer, gpu: &GpuContext) {
         for next in &mut self.next_zones {
+            // Its sky, water and plants are on their way there again: it waits for them as it did the first time.
+            next.look.ready = false;
             if let Coming::Near(streamer) = &mut next.coming {
                 content.finish_zone_meshes(streamer.as_mut(), renderer, gpu);
             }

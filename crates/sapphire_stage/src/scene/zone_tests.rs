@@ -1598,6 +1598,43 @@ fn a_new_renderer_draws_what_the_zone_had_placed() {
     assert_eq!(walk.scene.stream_stats().expect("a zone is open").failed, 0);
 }
 
+/// A zone ready to arrive in isn't on a new renderer until its look has come to it again: its sky and its water, which
+/// nothing waits for as its meshes are finished there.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_zone_coming_waits_for_its_look_on_a_new_renderer() {
+    let settings = small_settings();
+    let looks = [RoomLook::default(), RoomLook { sky: true, water: true, ..RoomLook::default() }];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    walk.trip(0, settings);
+    walk.scene.prefetch_zone(room(1), settings);
+    let until_ready = |walk: &mut Walk| {
+        for _ in 0..100_000 {
+            if walk.scene.zone_load(room(1).zone) == ZoneLoad::Ready {
+                return;
+            }
+            walk.frame();
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        panic!("it never came: {:?}", walk.scene.zone_load(room(1).zone));
+    };
+    until_ready(&mut walk);
+
+    let _old = walk.content.renderer_rebuilt();
+    let mut renderer = Renderer::new(&walk.gpu, FORMAT, RenderSettings::default()).expect("renderer");
+    walk.content.character(&mut renderer, &walk.gpu).expect("the character");
+    walk.scene.set_zone_meshes(&mut walk.content, &mut renderer, &walk.gpu);
+    walk.renderer = renderer;
+    walk.scene.resend_instances();
+
+    let early = walk.scene.arrive_in_zone(room(1).zone, &mut walk.content);
+    assert!(early.is_none(), "arrived in with its look still to come to the renderer");
+    until_ready(&mut walk);
+    walk.scene.arrive_in_zone(room(1).zone, &mut walk.content).expect("it's ready");
+    assert!(walk.content.zone_sky_material().is_some(), "its sky came first");
+}
+
 #[test]
 #[ignore = "needs a GPU"]
 fn closing_a_zone_takes_its_instances_away_and_lets_its_pack_go() {

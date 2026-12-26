@@ -166,8 +166,8 @@ impl VoiceFollow {
     /// A game stood with `language` chosen: what the install has of it is read, and nothing is fetched, so a
     /// language deleted before speaks in the base until its row is pressed.
     pub(crate) fn stood(&mut self, language: &str, patches: Option<&Patches>) {
+        self.pack = self.pack_shown(patches, language);
         language.clone_into(&mut self.language);
-        self.pack = pack_of(patches, language);
         self.wanted = restarts(&mut self.load);
         self.confirmed = false;
     }
@@ -185,11 +185,25 @@ impl VoiceFollow {
     /// is added if the install holds it; one it lacks waits on a press of its row. A fetch of another language
     /// goes on: its pack is the player's to delete once held.
     pub(crate) fn choose(&mut self, language: &str, patches: Option<&Patches>, audio: Option<&DeviceAudio>) {
+        self.pack = self.pack_shown(patches, language);
         language.clone_into(&mut self.language);
-        self.pack = pack_of(patches, language);
         self.confirmed = false;
         self.wanted =
             language != BASE_VOICE_LANGUAGE && audio.is_none_or(|audio| !audio.voice_route().has(language));
+    }
+
+    /// What the row shows of `language`, about to be the chosen one: its pack as the install has it, or its fetch
+    /// where one is on, which a check or an install polls no progress of. Every setting's change asks.
+    fn pack_shown(&self, patches: Option<&Patches>, language: &str) -> VoicePack {
+        let pack = pack_of(patches, language);
+        let fetched = self.fetch.as_ref().is_some_and(|fetch| fetch.group() == voice_group(language));
+        match pack {
+            VoicePack::Download { .. } if fetched => match self.pack {
+                shown @ VoicePack::Fetching { .. } if self.language == language => shown,
+                _ => VoicePack::Fetching { percent: 0 },
+            },
+            pack => pack,
+        }
     }
 
     /// A frame's share: a fetch, a delete and a decode polled, a language held read into the mixer, the settings
@@ -649,6 +663,31 @@ mod tests {
         let mut voice = VoiceFollow::default();
         voice.stood("ja", Some(&patches));
         assert!(!voice.wanted, "with no load, a stand reads nothing");
+    }
+
+    /// Every setting's change chooses the voice language again. While its pack's fetch is still being checked, the
+    /// row goes on showing the fetch rather than asking for it again, as it does after a lost device.
+    #[test]
+    fn a_choose_while_its_pack_is_fetched_goes_on_showing_the_fetch() {
+        // A host that takes the connection and never answers.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
+        let host = format!("http://{}", listener.local_addr().expect("bound"));
+        let (_dir, patches) = without_japanese("fetching", Some(host), Vec::new());
+        let mut voice = VoiceFollow::default();
+        voice.stood("ja", Some(&patches));
+        let fetching = VoicePack::Fetching { percent: 40 };
+        voice.fetch = patches.fetch_group(&voice_group("ja"));
+        assert!(voice.fetch.is_some(), "the fetch starts");
+        voice.pack = fetching;
+        voice.choose("ja", Some(&patches), None);
+        assert_eq!(voice.pack, fetching, "another setting changed");
+        voice.stood("ja", Some(&patches));
+        assert_eq!(voice.pack, fetching, "a new device");
+        assert_eq!(voice.mounted(), BASE_VOICE_LANGUAGE);
+        voice.choose(BASE_VOICE_LANGUAGE, Some(&patches), None);
+        assert_eq!(voice.pack, VoicePack::BuiltIn, "another language's row isn't the fetch's");
+        voice.choose("ja", Some(&patches), None);
+        assert!(matches!(voice.pack, VoicePack::Fetching { .. }), "chosen again: {:?}", voice.pack);
     }
 
     /// A choose while a delete runs: nothing of the language is read, nor a fetch taken, until the delete says what's

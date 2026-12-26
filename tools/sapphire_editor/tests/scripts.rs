@@ -2767,6 +2767,29 @@ mod panes {
         assert_same(&text_of(&editor), CHARACTER_RAMP, "one step of undo");
     }
 
+    /// The document's side of the kittest of this name: Escape is `Cancel`, and what isn't a colour is refused.
+    #[test]
+    fn a_colour_typed_as_hex_goes_at_escape_and_into_a_save() {
+        let dir = TestDir::new("hex_typed");
+        let path = dir.write("l/character.ramp.ron", CHARACTER_RAMP);
+        let mut editor = editor(&dir, Some(&path));
+        let typed = |hex: &str| {
+            let path = format!("{SKIN_DAY}[1].color");
+            Command::SetProperty { path, value: format!("\"{hex}\"") }.to_text()
+        };
+        let set = format!(r#"Begin("recolor"), {}"#, typed("#a0b0c0"));
+        run(&mut editor, &dir, &format!("{set}, Cancel"));
+        assert_same(&text_of(&editor), CHARACTER_RAMP, "taken back");
+        assert!(!editor.is_dirty());
+        run(&mut editor, &dir, &format!("{set}, End, Save"));
+        let saved = file(&path);
+        assert!(saved.contains("#a0b0c0"), "{saved}");
+        assert_same(&text_of(&editor), &saved, "saved");
+        refused(&mut editor, &typed("#a0b0"));
+        assert_same(&text_of(&editor), &saved, "it's no colour");
+        assert!(!editor.is_dirty());
+    }
+
     /// The document's side of the kittest of this name: two stops a thousandth apart are each recoloured alone, a
     /// step each (M6 T15b).
     #[test]

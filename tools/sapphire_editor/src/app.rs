@@ -440,13 +440,15 @@ pub(crate) enum TypedAt {
     Property { document: AssetId, path: PropertyPath, label: String },
     /// A field every selected object has, by its path under each.
     Shared { objects: Vec<ObjectId>, path: PropertyPath, label: String },
+    /// A colour of any document, as its sRGB hex.
+    Hex { document: AssetId, path: PropertyPath, label: String },
 }
 
 impl TypedAt {
     fn label(&self) -> &str {
         match self {
             Self::Entry { path, .. } => path,
-            Self::Property { label, .. } | Self::Shared { label, .. } => label,
+            Self::Property { label, .. } | Self::Shared { label, .. } | Self::Hex { label, .. } => label,
         }
     }
 }
@@ -2014,16 +2016,18 @@ impl Editor {
     /// stays in its field, and the top bar says why.
     fn take_typed(&mut self) -> bool {
         let Some(typed) = self.typed.take() else { return true };
-        // It lands as the command it amounts to, on the document it was typed in, which a script then repeats.
-        let (result, command): (Result<(), EditError>, Command) = match &typed.at {
+        // It lands as the commands it amounts to, on the document it was typed in, which a script then repeats.
+        let result: Result<Vec<Command>, EditError> = match &typed.at {
             TypedAt::Entry { entry, path } => {
                 let Some(document) = self.moves_document_mut() else { return true };
                 let label = format!("edit {path}");
                 let result = document
                     .together(&label, |document| edits::set_entry_value(document, *entry, path, &typed.text));
-                (result, Command::SetValue { entry: *entry, path: path.clone(), value: typed.text.clone() })
+                result.map(|()| {
+                    vec![Command::SetValue { entry: *entry, path: path.clone(), value: typed.text.clone() }]
+                })
             }
-            TypedAt::Property { document: id, path, .. } => {
+            TypedAt::Property { document: id, path, .. } | TypedAt::Hex { document: id, path, .. } => {
                 if self.current != Some(*id)
                     && let Some(path) = self.documents.path(*id).map(Path::to_owned)
                 {
@@ -2033,9 +2037,14 @@ impl Editor {
                 if self.documents.any(*id).is_none() {
                     return true;
                 }
-                let label = format!("edit {}", dispatch::last_step(path));
-                let result = self.spell(*id, &label, path, &typed.text);
-                (result, Command::SetProperty { path: path.to_string(), value: typed.text.clone() })
+                if matches!(typed.at, TypedAt::Hex { .. }) {
+                    self.spell_hex(*id, path, &typed.text)
+                } else {
+                    let label = format!("edit {}", dispatch::last_step(path));
+                    self.spell(*id, &label, path, &typed.text).map(|()| {
+                        vec![Command::SetProperty { path: path.to_string(), value: typed.text.clone() }]
+                    })
+                }
             }
             TypedAt::Shared { objects, path, .. } => {
                 // SetShared replays on the selection. If a target vanished, neither edit a subset nor record
@@ -2045,12 +2054,15 @@ impl Editor {
                 } else {
                     Err(EditError("the objects being edited are no longer all selected".to_owned()))
                 };
-                (result, Command::SetShared { path: path.to_string(), value: typed.text.clone() })
+                result
+                    .map(|()| vec![Command::SetShared { path: path.to_string(), value: typed.text.clone() }])
             }
         };
         match result {
-            Ok(()) => {
-                self.record(command);
+            Ok(commands) => {
+                for command in commands {
+                    self.record(command);
+                }
                 self.notice = None;
                 self.link.clear_push();
                 self.refresh();

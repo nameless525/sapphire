@@ -2288,8 +2288,54 @@ fn a_regions_colour_changed_is_one_step_of_undo() {
     assert_eq!(text_of(&harness), HERO_SKIN, "one step");
 }
 
+/// A colour being typed as hex is held as any field's text is: Escape takes it back, and a save puts it in first.
+#[test]
+fn a_colour_typed_as_hex_goes_at_escape_and_into_a_save() {
+    let dir = TestDir::new("hex_typed");
+    let path = dir.write("l/character.ramp.ron", CHARACTER_RAMP);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    let handle = format!("Stop 1 of {SKIN_DAY}");
+    harness.get_by_label(&handle).scroll_to_me();
+    harness.run_steps(4);
+    harness.get_by_label(&handle).click();
+    harness.run_steps(2);
+    let name = format!("{SKIN_DAY}[1].color as hex");
+    type_over_hex(&mut harness, &name, "#a0b0c0");
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), CHARACTER_RAMP, "Escape takes the colour back");
+    assert!(!harness.state().is_dirty(), "with nothing left to save");
+
+    type_over_hex(&mut harness, &name, "#a0b0c0");
+    assert!(harness.state().is_dirty(), "what's typed counts as an edit");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run_steps(2);
+    assert_eq!(skin_day(&harness)[1].color, "#a0b0c0".parse().expect("a color"));
+    let saved = fs::read_to_string(&path).expect("the file");
+    assert!(saved.contains("#a0b0c0"), "the colour is in the file:\n{saved}");
+    assert!(!harness.state().is_dirty(), "and nothing's left to save");
+
+    // One that's no colour stays in its field, as any value that can't go in does, until it's dropped.
+    type_over_hex(&mut harness, &name, "#a0b0");
+    harness.key_press(Key::Enter);
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), saved);
+    let _ = harness.get_by_label_contains("nothing else can until");
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    assert!(!harness.state().is_dirty());
+}
+
 /// Types `hex` into the colour field called `name` and lets it go with Enter.
 fn type_hex(harness: &mut Harness<'static, Editor>, name: &str, hex: &str) {
+    type_over_hex(harness, name, hex);
+    harness.key_press(Key::Enter);
+    harness.run_steps(2);
+}
+
+/// Types `hex` over what the colour field called `name` holds, and leaves the keyboard in it.
+fn type_over_hex(harness: &mut Harness<'static, Editor>, name: &str, hex: &str) {
     harness.get_by_label(name).scroll_to_me();
     harness.run_steps(4);
     harness.get_by_label(name).click();
@@ -2298,8 +2344,6 @@ fn type_hex(harness: &mut Harness<'static, Editor>, name: &str, hex: &str) {
     harness.run_steps(1);
     harness.get_by_label(name).type_text(hex);
     harness.run_steps(1);
-    harness.key_press(Key::Enter);
-    harness.run_steps(2);
 }
 
 /// The repository's `content/`.

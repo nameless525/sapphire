@@ -10,7 +10,7 @@ mod support;
 
 use game_ui::menus::{
     DialogueModel, GameMenus, HudModel, MenuModel, MenuScreen, MenuSetup, PARTY_DOWN, PARTY_NEXT,
-    PlayerSettings, SubtitleSize, Subtitles, TextSize,
+    PlayerSettings, SubtitleSize, Subtitles, TextSize, VoicePack,
 };
 use sapphire_look::UiDrawList;
 use sapphire_math::Vec2;
@@ -405,6 +405,39 @@ fn a_taken_press_s_line_stays_on_its_panel_whatever_it_names() {
                     if !overflowing.is_empty() {
                         wrong.push(format!("{language}, {screen:?} at {size:?}, {named}: {overflowing:?}"));
                     }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The Voice pack row's every value stays in its row at the largest text, at every aspect, in both languages.
+#[test]
+fn every_voice_pack_value_stays_in_its_row_at_the_largest_text() {
+    const SETTINGS: MenuScreen = MenuScreen::named("settings");
+    let mut wrong = Vec::new();
+    for language in ["en", "ja"] {
+        let mut menus = menus_with(largest(language));
+        menus.open(SETTINGS);
+        let mut list = UiDrawList::default();
+        for size in SIZES {
+            for pack in [
+                VoicePack::BuiltIn,
+                VoicePack::Held { megabytes: 240 },
+                VoicePack::Download { megabytes: 240 },
+                VoicePack::Fetching { percent: 100 },
+                VoicePack::UpdateFirst,
+            ] {
+                menus.set_voice_pack(pack);
+                for frame in 1..=30u64 {
+                    menus.update(Timestamp::from_nanos(1_000_000_000 + frame * 16_666_667));
+                    list.reset();
+                    menus.draw(size, &mut list);
+                }
+                let overflowing = menus.tree(SETTINGS).unwrap().overflowing();
+                if !overflowing.is_empty() {
+                    wrong.push(format!("{language}, {size:?}, {pack:?}: {overflowing:?}"));
                 }
             }
         }

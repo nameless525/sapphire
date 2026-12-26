@@ -195,6 +195,7 @@
                 text: (
                     key: "settings-voice-pack-built-in",
                     style: "value",
+                    wrap: true,
                     color: (255, 192, 56, 255),
                     key_from: (path: "voice_pack", prefix: "settings-voice-pack-"),
                     args: [(name: "megabytes", path: "voice_pack_megabytes"), (name: "percent", path: "voice_pack_percent")],

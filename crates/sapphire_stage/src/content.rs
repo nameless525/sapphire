@@ -1552,9 +1552,15 @@ pub struct Content {
     /// volumes, and the material its surface names, whether the water draws or not ([`twin_water`]).
     zone_twin: Vec<TwinWater>,
     water_source: Option<WaterSource>,
+    /// The zone on stage, watched for a recook that names another look or ground ([`Self::follow_zone_names`]). None
+    /// for a layout, which its editor lays again.
+    zone_names: Option<ZoneNames>,
     /// The layers footsteps read, built again as the zone on stage's terrain has a later version, until the scene takes
     /// them ([`Self::take_ground_again`]).
     ground_again: Option<GroundBuild>,
+    /// The meshes the zone places undrawn moved as its terrain gave way to another, or to none
+    /// ([`Self::take_zone_stand_ins_moved`]).
+    stand_ins_moved: bool,
     /// The water, terrain and foliage on stage are a layout's ([`Self::mount_zone_layout`], M6 H7, W14c), which the
     /// next layout lets go of ([`Self::leave_zone_layout`]).
     layout_zone: bool,
@@ -2368,7 +2374,9 @@ impl Content {
             zone_water_materials: Vec::new(),
             zone_twin: Vec::new(),
             water_source: None,
+            zone_names: None,
             ground_again: None,
+            stand_ins_moved: false,
             layout_zone: false,
             layout_sets: Vec::new(),
             water_stamp: 0,
@@ -2425,6 +2433,7 @@ impl Content {
         let assets = &mut self.gpu;
         self.server.upload(|upload| assets.upload(upload, renderer, gpu));
         self.follow_zone_water(renderer);
+        self.follow_zone_names(renderer);
         self.gpu.follow_wanted_grid(&self.server, self.zone_probes.as_ref(), renderer);
         self.gpu.follow_wanted_reflections(renderer);
         self.gpu.follow_water_looks(renderer);
@@ -3502,6 +3511,7 @@ impl Content {
         let source = WaterSource::read(&zone, &self.server);
         let draws = self.zone_draws(pack, read, self.zone_air(presentation));
         let drawn = self.mount_zone_pack(pack, draws, renderer)?;
+        let names = ZoneNames::read(&zone, pack, &self.server);
         let AskedLook { probes, sky, reflections } = self.ask_look(&zone)?;
         let water = ComingWater::ask(&mut self.server, (&water, sea), twin, LoadPriority::Critical)
             .map_err(AppInitError::msg)?;
@@ -3527,6 +3537,7 @@ impl Content {
         self.take_zone_ground(source, water, foliage, renderer, gpu)?;
         self.layout_zone = false;
         self.layout_sets.clear();
+        self.zone_names = Some(names);
         self.zone_drawn = Some(drawn);
         self.select_zone_grid(probes);
         // A zone without reflection probes reflects its sky alone, whatever the last one had.
@@ -3594,6 +3605,7 @@ impl Content {
         self.water_source = Some(source);
         self.zone_terrain = terrain;
         self.ground_again = None;
+        self.stand_ins_moved = false;
         if let Some(terrain) = &mut self.zone_terrain {
             // Read before any cell is placed: no cell needs placing again for them.
             terrain.read_stand_ins(&self.server);
@@ -3694,19 +3706,33 @@ impl Content {
         }
         self.zone_terrain = terrain;
         self.ground_again = None;
+        self.stand_ins_moved = false;
         let reflections = reflections.and_then(|id| match self.server.load_with(id, LoadPriority::Critical) {
             Ok(reflections) => Some(reflections),
             Err(error) => {
                 tracing::error!(target: LOG_TARGET, %error, "a zone's reflection probes can't be asked for");
+                if let Some(names) = &mut self.zone_names {
+                    names.absent = Some(self.server.pack_changes());
+                }
                 None
             }
         });
         self.zone_field.take(foliage, meshes, atlases, far);
         self.zone_field.zone_on_stage = true;
         self.select_zone_grid(grid);
-        self.gpu.wanted_reflections = reflections.as_ref().map(Handle::id);
         self.gpu.covered_show = true;
         self.zone_sky = sky;
+        self.replace_reflections(reflections);
+        // Its water bodies, uploaded unshown as they came, are shown at the next update with its looks; the last
+        // zone's go with their handles, and the renderer frees them as the server lets them go (M6 W3b).
+        self.install_water(water);
+        self.gpu.give_back = GiveBack::Arrived;
+    }
+
+    /// Wants `reflections` shown in place of the zone on stage's, which go from the server now and from the renderer at
+    /// the next update, though their pack stays mounted: it holds one zone's keys at a time (M6 E4).
+    fn replace_reflections(&mut self, reflections: Option<Handle<ReflectionProbes>>) {
+        self.gpu.wanted_reflections = reflections.as_ref().map(Handle::id);
         if let Some(left) = std::mem::replace(&mut self.zone_reflections, reflections) {
             let id = left.id();
             drop(left);
@@ -3714,10 +3740,6 @@ impl Content {
                 self.server.unload(id);
             }
         }
-        // Its water bodies, uploaded unshown as they came, are shown at the next update with its looks; the last
-        // zone's go with their handles, and the renderer frees them as the server lets them go (M6 W3b).
-        self.install_water(water);
-        self.gpu.give_back = GiveBack::Arrived;
     }
 
     /// Publish a direct load's or a trip's water only once all required assets have arrived.
@@ -3731,13 +3753,142 @@ impl Content {
         self.gpu.water_changed = true;
     }
 
-    pub(crate) fn watch_water(&mut self, zone: &Handle<Zone>) {
+    /// Follows `zone`, of pack `pack`, which a trip is bringing on stage, as its cook changes: its water, and what it
+    /// names of its look and ground.
+    pub(crate) fn watch_zone(&mut self, zone: &Handle<Zone>, pack: &str) {
         self.water_source = Some(WaterSource::read(zone, &self.server));
+        self.zone_names = Some(ZoneNames::read(zone, pack, &self.server));
+    }
+
+    /// Follows a recook of the zone on stage to what it names now: another probe grid, sky material, set of reflection
+    /// probes, foliage or terrain, or none where it named one. Its cells, far trees and water follow it themselves, as
+    /// does a new version of any of these under the same ID. Each takes the last one's place once it's in and what it
+    /// draws through is built; one in no pack, or that doesn't load, leaves the last until a later pack brings it. The
+    /// foliage alone goes at once, since the recooked zone's sets number the next one's kinds. Allocates nothing while
+    /// nothing changed.
+    fn follow_zone_names(&mut self, renderer: &mut Renderer) {
+        let Some(mut names) = self.zone_names.take() else { return };
+        let (version, packs) = (self.server.generation(&names.zone), self.server.pack_changes());
+        if names.seen != version || names.absent.is_some_and(|at| at != packs) {
+            self.ask_zone_names(&mut names, version);
+        }
+        self.take_zone_names(&mut names, renderer);
+        self.zone_names = Some(names);
+    }
+
+    /// Reads what `names`' zone names at `version`, and asks for what isn't on stage.
+    fn ask_zone_names(&mut self, names: &mut ZoneNames, version: u32) {
+        let Some(zone) = self.server.get(&names.zone) else { return };
+        let presentation = &zone.presentation;
+        let probes = presentation.probes.as_ref().copied().filter(|_| self.probe_grids);
+        let sky = presentation.sky.as_ref().copied();
+        let reflections = presentation.reflections.as_ref().copied().filter(|_| self.reflection_probes);
+        let foliage = presentation.foliage.as_ref().map(|foliage| foliage.foliage);
+        let mut draws = self.zone_draws(&names.pack, zone, self.zone_air(presentation));
+        if let Some(last) = &self.zone_drawn {
+            // Its water changes apart ([`Self::follow_zone_water`]).
+            (draws.water, draws.ocean, draws.ice) = (last.water, last.ocean, last.ice);
+        }
+        self.arrive_zone_draws(draws);
+        (names.seen, names.warmed) = (version, None);
+        // A walk's prints read the zone's own field and its surfaces' kinds.
+        self.ground_again = Some(GroundBuild::default());
+        let mut absent = false;
+        names.probes = Renamed::ask(&mut self.server, self.zone_probes.as_ref(), probes, &mut absent);
+        names.sky = Renamed::ask(&mut self.server, self.zone_sky.as_ref(), sky, &mut absent);
+        names.reflections =
+            Renamed::ask(&mut self.server, self.zone_reflections.as_ref(), reflections, &mut absent);
+        let held = self.zone_field.foliage().map(|(foliage, _)| foliage.id());
+        names.foliage = None;
+        if held != foliage {
+            names.foliage = foliage.and_then(|id| asked(&mut self.server, id, &mut absent));
+            self.zone_field.replace_foliage(None);
+        }
+        let terrain = match self.ground {
+            ZoneGround::Terrain => ZoneTerrain::ask(&mut self.server, &names.zone, LoadPriority::High),
+            ZoneGround::Meshes => Ok(None),
+        };
+        names.terrain = match terrain {
+            Ok(None) if self.zone_terrain.is_none() => None,
+            Ok(Some(next)) if self.zone_terrain.as_ref().is_some_and(|last| last.same_as(&next)) => None,
+            Ok(next) => Some(Renamed { next, failed: false }),
+            Err(error) => {
+                let zone = names.zone.id();
+                tracing::warn!(target: LOG_TARGET, %zone, error, "a recooked zone keeps its last terrain");
+                absent = true;
+                None
+            }
+        };
+        names.absent = absent.then(|| self.server.pack_changes());
+    }
+
+    /// Puts what `names`' zone names since its recook on stage, each once it's in.
+    fn take_zone_names(&mut self, names: &mut ZoneNames, renderer: &mut Renderer) {
+        let ZoneNames { probes, sky, reflections, foliage, terrain, warmed, .. } = names;
+        let looks = probes.is_some() || sky.is_some() || reflections.is_some();
+        if !looks && foliage.is_none() && terrain.is_none() {
+            return;
+        }
+        let request = match (*warmed, &self.zone_drawn) {
+            (Some(request), _) if renderer.owns_warm_up(request) => request,
+            (_, Some(draws)) => *warmed.insert(renderer.warm(draws)),
+            (_, None) => return,
+        };
+        if !renderer.is_warm(request) {
+            return;
+        }
+        if let Some(foliage) = foliage.take() {
+            self.zone_field.replace_foliage(Some(foliage));
+        }
+        let server = &self.server;
+        let state = |handle: &Handle<ProbeGrid>| server.state(handle);
+        if let Some(probes) = Renamed::take(probes, "probe grid", state) {
+            self.select_zone_grid(probes);
+        }
+        let server = &self.server;
+        if let Some(sky) = Renamed::take(sky, "sky material", |handle| server.state(handle)) {
+            self.zone_sky = sky;
+        }
+        if let Some(reflections) =
+            Renamed::take(reflections, "reflection probes", |handle| server.state(handle))
+        {
+            self.gpu.covered_show = false;
+            self.replace_reflections(reflections);
+        }
+        let server = &self.server;
+        if let Some(terrain) = Renamed::take(terrain, "terrain", |terrain| terrain.state(server)) {
+            self.replace_terrain(terrain);
+        }
+    }
+
+    /// Stands `terrain` in place of the zone on stage's, whose recook lays it otherwise, or none: what brushes pushed
+    /// live stays on the cells both have, the meshes that stood in for the last ground, or stand in for this, are
+    /// placed again, and its grass and footsteps' layers are made again.
+    fn replace_terrain(&mut self, mut terrain: Option<ZoneTerrain>) {
+        let last = self.zone_terrain.take();
+        if let Some(terrain) = &mut terrain {
+            terrain.read_stand_ins(&self.server);
+            terrain.take_stand_ins_moved();
+        }
+        let undrawn = |terrain: &Option<ZoneTerrain>| {
+            terrain.as_ref().map_or_else(Vec::new, |terrain| terrain.stand_ins().to_vec())
+        };
+        self.stand_ins_moved |= undrawn(&terrain) != undrawn(&last);
+        #[cfg(any(feature = "dev", feature = "tools"))]
+        if let (Some(terrain), Some(last)) = (&mut terrain, last) {
+            terrain.take_live(last);
+        }
+        self.zone_terrain = terrain;
+        self.terrain_changed();
     }
 
     /// The zone on stage's terrain has a later version, or gave way to another: its grass is made again on it, and the
     /// layers its footsteps read.
     fn terrain_changed(&mut self) {
+        #[cfg(any(feature = "dev", feature = "tools"))]
+        if let Some(terrain) = &self.zone_terrain {
+            self.zone_field.terrain_pushed(terrain.pushed().clone(), &[]);
+        }
         self.zone_field.terrain_reloaded();
         self.ground_again = Some(GroundBuild::default());
     }
@@ -4116,7 +4267,9 @@ impl Content {
         self.zone_water_materials = Vec::new();
         self.zone_twin = Vec::new();
         self.water_source = None;
+        self.zone_names = None;
         self.ground_again = None;
+        self.stand_ins_moved = false;
         self.gpu.water_looks = HashMap::new();
         self.gpu.zone_sea = None;
         self.gpu.water_changed = true;
@@ -4198,6 +4351,7 @@ impl Content {
         }
         self.take_zone_ground(source, water, foliage, renderer, gpu)?;
         self.layout_zone = true;
+        self.zone_names = None;
         // A still view's grass is placed whole at once, as a capture's settles.
         self.zone_field.grass_chunks = u32::MAX;
         for ((coord, _), set) in cells.into_iter().zip(&sets) {
@@ -4260,9 +4414,11 @@ impl Content {
     }
 
     /// Whether the meshes the zone places undrawn moved since the last call: its terrain refused, or a version taken
-    /// after one was (M6 W13a). The stage places the zone's cells again if so.
+    /// after one was (M6 W13a), or another terrain or none in its place since a recook. The stage places the zone's
+    /// cells again if so.
     pub(crate) fn take_zone_stand_ins_moved(&mut self) -> bool {
-        self.zone_terrain.as_mut().is_some_and(ZoneTerrain::take_stand_ins_moved)
+        let replaced = std::mem::take(&mut self.stand_ins_moved);
+        self.zone_terrain.as_mut().is_some_and(ZoneTerrain::take_stand_ins_moved) || replaced
     }
 
     /// [`Self::streaming_parts`] with the meshes a zone places undrawn, sorted: the stand-ins its terrain's tiles
@@ -10966,6 +11122,97 @@ pub(crate) type ComingFoliage = (
     Option<Vec<Handle<TextureAsset>>>,
     Option<Handle<ScatterSet>>,
 );
+
+/// The zone on stage, and what a recook of it names in place of what's on stage, on its way
+/// ([`Content::follow_zone_names`]).
+struct ZoneNames {
+    zone: Handle<Zone>,
+    /// Its pack, whose meshes' keys what it draws through starts from.
+    pack: String,
+    /// The version of it last read.
+    seen: u32,
+    /// [`AssetServer::pack_changes`] when it named something no pack held, so it's read again once a pack changes.
+    absent: Option<u64>,
+    probes: Option<Renamed<Handle<ProbeGrid>>>,
+    sky: Option<Renamed<Handle<Material>>>,
+    reflections: Option<Renamed<Handle<ReflectionProbes>>>,
+    foliage: Option<Handle<Foliage>>,
+    terrain: Option<Renamed<ZoneTerrain>>,
+    /// What it draws through now, warming up for them off the frame.
+    warmed: Option<WarmUpRequest>,
+}
+
+impl ZoneNames {
+    /// `zone`, of pack `pack`, as it is now: what's on stage is what it names.
+    fn read(zone: &Handle<Zone>, pack: &str, server: &AssetServer) -> Self {
+        Self {
+            zone: zone.clone(),
+            pack: pack.to_owned(),
+            seen: server.generation(zone),
+            absent: None,
+            probes: None,
+            sky: None,
+            reflections: None,
+            foliage: None,
+            terrain: None,
+            warmed: None,
+        }
+    }
+}
+
+/// What a recooked zone names in place of what's on stage, or that it names none.
+struct Renamed<T> {
+    next: Option<T>,
+    /// It failed to load, which is logged. It stays held, so the server loads it again from a later pack.
+    failed: bool,
+}
+
+impl<T: Asset> Renamed<Handle<T>> {
+    /// Asks for `wanted` in place of `held`: `None` if it's what's held, or in no pack (`absent` then says so).
+    fn ask(
+        server: &mut AssetServer,
+        held: Option<&Handle<T>>,
+        wanted: Option<AssetId>,
+        absent: &mut bool,
+    ) -> Option<Self> {
+        if held.map(Handle::id) == wanted {
+            return None;
+        }
+        let next = wanted.map(|id| asked(server, id, absent));
+        if matches!(next, Some(None)) { None } else { Some(Self { next: next.flatten(), failed: false }) }
+    }
+}
+
+impl<T> Renamed<T> {
+    /// Takes `waiting`'s, once `state` says it's in: `Some(None)` where the zone names none now.
+    fn take(waiting: &mut Option<Self>, what: &str, state: impl Fn(&T) -> LoadState) -> Option<Option<T>> {
+        let renamed = waiting.as_mut()?;
+        match renamed.next.as_ref().map_or(LoadState::Ready, state) {
+            LoadState::Ready => waiting.take().map(|renamed| renamed.next),
+            LoadState::Loading => {
+                renamed.failed = false;
+                None
+            }
+            LoadState::Failed(error) => {
+                if !std::mem::replace(&mut renamed.failed, true) {
+                    tracing::warn!(target: LOG_TARGET, %error, "a recooked zone keeps its last {what}");
+                }
+                None
+            }
+        }
+    }
+}
+
+/// Asks for asset `id` a recooked zone names; one in no pack is warned of, and `absent` set.
+fn asked<T: Asset>(server: &mut AssetServer, id: AssetId, absent: &mut bool) -> Option<Handle<T>> {
+    let asked = server.load_with(id, LoadPriority::High);
+    asked
+        .inspect_err(|error| {
+            tracing::warn!(target: LOG_TARGET, %error, "what a recooked zone names can't be asked for");
+            *absent = true;
+        })
+        .ok()
+}
 
 /// Source generation read for the current zone or editor layout, and an in-flight replacement.
 struct WaterSource {

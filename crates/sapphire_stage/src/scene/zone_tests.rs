@@ -607,14 +607,20 @@ struct RoomLook {
     beams: bool,
     /// It has [`SyntheticZone::room_foliage`]'s plants (M6 G2d).
     foliage: bool,
+    /// The grid, sky material, reflection probes and terrain it names are in no pack.
+    lost_names: bool,
     /// Its tree's impostor atlas is in no pack.
     lost_atlas: bool,
     /// Its tree's impostor atlas doesn't read.
     bad_atlas: bool,
     /// All its [`Self::terrain`] is the second layer.
     rock: bool,
+    /// Its [`Self::terrain`] is all one kind of ground: its second layer names none.
+    one_kind: bool,
     /// Its foliage has its tree alone, the grass kind left out: the same sets, cooked with another foliage.
     tree_alone: bool,
+    /// Its foliage doesn't read.
+    bad_foliage: bool,
     /// Its grass kind's mesh doesn't read.
     bad_grass: bool,
     /// Its grass kind's mesh is in no pack.
@@ -878,6 +884,11 @@ impl RoomLook {
                 *plants.iter_mut().find(|asset| asset.id == id).expect("the room's foliage") =
                     PackAsset::encode(id, AssetKind::Foliage, Codec::Lz4, &bytes, Vec::new(), 3).unwrap();
             }
+            if self.bad_foliage {
+                let id = foliage.foliage;
+                *plants.iter_mut().find(|asset| asset.id == id).expect("the room's foliage") =
+                    PackAsset::encode(id, AssetKind::Foliage, Codec::None, &[0; 64], Vec::new(), 0).unwrap();
+            }
             if self.bad_grass {
                 let id = SyntheticZone::room_foliage_mesh(room, 1);
                 *plants.iter_mut().find(|asset| asset.id == id).expect("the room's grass") =
@@ -946,6 +957,15 @@ impl RoomLook {
                 .push(PackAsset::encode(id, AssetKind::Shelter, Codec::Lz4, &bytes, Vec::new(), 3).unwrap());
             CookedZoneShelter { texel: 1.0, cells: vec![CookedShelterCell { coord: [0, 0], tile: id }] }
         });
+        if self.lost_names {
+            let lost = [
+                Self::grid_id(room),
+                Self::sky_id(room),
+                Self::reflections_id(room),
+                Self::terrain_ids(room).0,
+            ];
+            assets.retain(|asset| !lost.contains(&asset.id));
+        }
         let look = self.clone();
         let dress = move |zone: &mut Zone| {
             zone.presentation.foliage = foliage;
@@ -961,7 +981,11 @@ impl RoomLook {
                     kinds: vec![kind("grass", None), kind("stone", look.prints.then_some(GRASS_PRINT))],
                     colliders: Vec::new(),
                     terrain: Some(0),
-                    layers: vec![CookedLayerSurface { layer: 1, surface: 1 }],
+                    layers: if look.one_kind {
+                        Vec::new()
+                    } else {
+                        vec![CookedLayerSurface { layer: 1, surface: 1 }]
+                    },
                 });
             }
             if let Some((volume, _)) = pond {
@@ -3808,6 +3832,57 @@ fn recook(walk: &mut Walk, source: &MemoryPackSource, look: &RoomLook, landed: i
     panic!("the recook never landed: {:?}", on_stage(walk));
 }
 
+/// A recook that names a probe grid, sky material, reflection probes, terrain or foliage the zone on stage named none
+/// of brings each, one that names them no more takes each off, and those in no pack, and foliage that doesn't read,
+/// come with a later pack that holds them whole, the zone itself as it was. Nothing builds a pipeline on the frame's
+/// thread.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_recooked_zone_on_stage_has_what_it_names_now() {
+    let bare = RoomLook::default();
+    let full = RoomLook {
+        grid: Some(vec![6.0]),
+        sky: true,
+        reflections: Some(1),
+        terrain: true,
+        foliage: true,
+        ..RoomLook::default()
+    };
+    let lost = RoomLook { lost_names: true, ..full.clone() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&bare), no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    walk.trip(0, small_settings());
+    walk.settle();
+    walk.frame();
+    assert_eq!(on_stage(&walk), [false; 6]);
+    let built = walk.renderer.stats().pipelines.frame_thread_builds;
+    recook(&mut walk, &source, &full, |walk| on_stage(walk) == [true; 6]);
+    recook(&mut walk, &source, &bare, |walk| on_stage(walk) == [false; 6]);
+    recook(&mut walk, &source, &lost, |walk| on_stage(walk)[5]);
+    for _ in 0..20 {
+        walk.frame();
+    }
+    assert_eq!(on_stage(&walk), [false, false, false, false, false, true], "the rest is in no pack");
+    recook(&mut walk, &source, &bare, |walk| on_stage(walk) == [false; 6]);
+    let broken = RoomLook { bad_foliage: true, ..full.clone() };
+    recook(&mut walk, &source, &broken, |walk| on_stage(walk) == [true, true, true, true, true, false]);
+    for _ in 0..20 {
+        walk.frame();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!on_stage(&walk)[5], "its foliage doesn't read");
+    recook(&mut walk, &source, &full, |walk| on_stage(walk) == [true; 6]);
+    assert_eq!(
+        walk.renderer.stats().pipelines.frame_thread_builds,
+        built,
+        "{:?}",
+        walk.renderer.first_use_report()
+    );
+    walk.settle();
+    walk.field_follows_its_cells(0);
+}
+
 /// A recooked terrain's footsteps read its own layers, built again off the frame.
 #[test]
 #[ignore = "needs a GPU"]
@@ -3821,6 +3896,43 @@ fn a_recooked_terrain_brings_the_layers_its_footsteps_read() {
     assert_eq!(under(&walk), Some(0), "the meadow");
     let rock = RoomLook { rock: true, ..look };
     recook(&mut walk, &source, &rock, |walk| under(walk) == Some(1));
+}
+
+/// Raises the first sample of room 0's one cell of terrain to its height range's top, a metre, as a brush's push does.
+fn push_a_spike(walk: &mut Walk) {
+    use sapphire_livelink::protocol::{TerrainEdit, TileWrite, TileWrites};
+
+    let side = SMALL.cell_size as u32 + 1;
+    let heights = sapphire_zone::terrain::tile::channel_offsets(side)[2] as u32;
+    let write = TileWrite { at: heights, bytes: u16::MAX.to_le_bytes().to_vec() };
+    let tiles = vec![TileWrites { cell: [0, 0], writes: vec![write] }];
+    let edit = TerrainEdit { zone: room(0).zone, side, tiles };
+    walk.content.edit_terrain(&edit, &mut walk.renderer).expect("laid");
+}
+
+/// The first sample of room 0's terrain as it's drawn, and its height where a pushed cell holds it.
+fn spike(walk: &Walk) -> (u16, Option<Option<f32>>) {
+    let drawn = walk.renderer.terrain_tile([0, 0]).expect("its one cell").heights[0];
+    (drawn, walk.content.pushed_ground().and_then(|pushed| pushed.height_at(0.0, 0.0)))
+}
+
+/// A recook that lays the zone's terrain anew, here naming no layer's kind and then naming one again, keeps what a
+/// brush pushed onto it.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_terrain_laid_anew_keeps_what_a_brush_pushed() {
+    let look = RoomLook { terrain: true, ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&look), no_limits());
+    walk.trip(0, small_settings());
+    walk.settle();
+    push_a_spike(&mut walk);
+    for one_kind in [true, false] {
+        let recooked = RoomLook { one_kind, ..look.clone() };
+        recook(&mut walk, &source, &recooked, |walk| walk.scene.ground_layers().is_none() == one_kind);
+        walk.frame();
+        assert_eq!(spike(&walk), (u16::MAX, Some(Some(1.0))), "one kind: {one_kind}");
+    }
 }
 
 /// Reflection probes the renderer wouldn't show go on with the next good cook of them, and nothing waits meanwhile.
@@ -3841,6 +3953,20 @@ fn reflection_probes_the_renderer_refused_come_with_the_next_cook() {
     let other = ReflectionProbes::read(&other).expect("it reads");
     walk.renderer.upload_reflection_probes(other).expect("room for it");
     recook(&mut walk, &source, &look(2), |walk| !walk.content.reflection_hours().is_empty());
+}
+
+/// A zone whose reflection probes were in no pack as it arrived has them once a later pack holds them.
+#[test]
+#[ignore = "needs a GPU"]
+fn reflection_probes_in_no_pack_come_with_a_later_one() {
+    let look = RoomLook { reflections: Some(1), lost_names: true, ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&look), no_limits());
+    walk.trip(0, small_settings());
+    walk.settle();
+    assert!(walk.content.reflection_hours().is_empty(), "no pack holds them");
+    let whole = RoomLook { lost_names: false, ..look };
+    recook(&mut walk, &source, &whole, |walk| !walk.content.reflection_hours().is_empty());
 }
 
 /// A recook under a trip's wipe whose plant doesn't read holds the wipe no longer than it takes to fail.

@@ -64,8 +64,9 @@ pub(crate) struct ZoneField {
     meshes_failed: bool,
     /// [`AssetServer::pack_changes`] when no pack held one of them, so they're asked for again once a pack changes.
     meshes_absent: Option<u64>,
-    /// The generation of it its kinds are taken from, from the first update that holds it ([`Self::follow_foliage`]).
-    foliage_version: Option<u32>,
+    /// The generation of it its kinds are taken from, and whether that one failed, from the first update that holds it
+    /// ([`Self::follow_foliage`]): a good one after a failed first load has the same generation.
+    foliage_version: Option<(u32, bool)>,
     /// Its kinds' meshes, in its kinds' order, once asked for.
     meshes: Vec<Handle<Mesh>>,
     /// Its tree kinds' impostor atlases' textures (M6 W16), albedo then surface, kind by kind, once asked for: each
@@ -399,7 +400,7 @@ impl ZoneField {
     /// zone whose streamer places the later sets: a layout's or a preview's stay as they were laid until laid again.
     pub(crate) fn follow_foliage(&mut self, server: &AssetServer) {
         let Some(foliage) = &self.foliage else { return };
-        let version = server.generation(foliage);
+        let version = (server.generation(foliage), matches!(server.state(foliage), LoadState::Failed(_)));
         let later = match self.foliage_version.replace(version) {
             Some(last) => last != version,
             // A trip asked for its kinds' meshes as it came, maybe of the version before.
@@ -417,9 +418,24 @@ impl ZoneField {
         if !later && !mended && !found {
             return;
         }
+        self.start_kinds_again(Some(foliage.clone()));
+    }
+
+    /// Takes `foliage` as the zone on stage's in place of the one it named before a recook, or none: its kinds are set
+    /// once it's in, the cells the streamer placed kept, since the recooked zone's sets number the new kinds.
+    pub(crate) fn replace_foliage(&mut self, foliage: Option<Handle<Foliage>>) {
+        let last = std::mem::replace(&mut self.foliage, foliage);
+        self.foliage_version = None;
+        self.atlases.clear();
+        self.start_kinds_again(last);
+    }
+
+    /// Sets the kinds again from the next update, their meshes and atlases asked for again and the grass made again:
+    /// `last`, what the field holds the kinds of now, is held with its meshes until then.
+    fn start_kinds_again(&mut self, last: Option<Handle<Foliage>>) {
         let meshes = std::mem::take(&mut self.meshes);
         if self.leaving.is_none() {
-            self.leaving = Some((foliage.clone(), meshes));
+            self.leaving = last.map(|last| (last, meshes));
         }
         (self.atlases_asked, self.atlas_levels_asked) = (false, false);
         (self.kinds_wanted, self.kinds_set) = (true, false);

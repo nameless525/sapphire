@@ -1995,7 +1995,7 @@ impl Scene {
             .map(|exit| exit.pack.as_str().to_owned())
             .collect();
         let foliage = (look.foliage, look.foliage_meshes, look.foliage_atlases, look.far_trees);
-        content.watch_water(streamer.zone());
+        content.watch_zone(streamer.zone(), &target.pack);
         content.arrive_zone_draws(look.draws);
         content.arrive_in_zone(look.grid, look.sky, look.reflections, look.water, look.terrain, foliage);
         // The arrived zone's water (M6 W5), as `open_zone` takes it: its splashes declared while it holds water it

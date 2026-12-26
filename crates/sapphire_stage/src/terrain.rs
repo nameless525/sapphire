@@ -193,6 +193,35 @@ impl ZoneTerrain {
         }))
     }
 
+    /// Whether `other`, asked for from a later version of its zone, is of the same table and tiles, laid the same: what
+    /// changed is in their new versions alone, which it follows.
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        self.layers.id() == other.layers.id()
+            && self.tiles.iter().map(Handle::id).eq(other.tiles.iter().map(Handle::id))
+            && self.shape == other.shape
+            && self.places == other.places
+            && self.names_layers == other.names_layers
+    }
+
+    /// Takes the cells brushes pushed live onto `last`, the terrain this one takes the place of, where both have them
+    /// and lie the same: laid over this one's as it's given to the renderer ([`Self::give_live`]).
+    #[cfg(any(feature = "dev", feature = "tools"))]
+    pub(crate) fn take_live(&mut self, last: Self) {
+        let lie = |shape: &TerrainShape| (shape.cell_size, shape.spacing, shape.height_min, shape.height_max);
+        if lie(&self.shape) != lie(&last.shape) {
+            return;
+        }
+        let shape = self.shape;
+        let has = |[x, z]: [i32; 2]| {
+            let [i, j] = [x - shape.first[0], z - shape.first[1]];
+            (0..shape.cells[0] as i32).contains(&i) && (0..shape.cells[1] as i32).contains(&j)
+        };
+        self.live = last.live;
+        self.live.retain(|&cell, _| has(cell));
+        self.pushed = last.pushed;
+        self.pushed.cells.retain(|&cell, _| has(cell));
+    }
+
     /// Whether the table and every tile are in, or why one can't come.
     pub(crate) fn state(&self, server: &AssetServer) -> LoadState {
         let states = std::iter::once(server.state(&self.layers))

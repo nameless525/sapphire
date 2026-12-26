@@ -80,8 +80,9 @@ use crate::cook::Cook;
 /// The `.swater` writer. Bump the version whenever it changes output for the same body, sizes and colliders.
 /// 2: M6 H2, the sea's coast. 3: M6 H8a, the info texture in metres, its shore between its texels. 5: M6 H8b, a fall's
 /// sheet curving past its lip, cut finely (4 was its unlanded first draft's). 6: M6 Z3 (H8b's owed), a turned lip's
-/// sheet leaving along the reach above. 7: frozen rivers use the walkable sheet.
-pub const WATER_COOKER: Stage = Stage { name: "swater", version: 7 };
+/// sheet leaving along the reach above. 7: frozen rivers use the walkable sheet. 8: a lake's corners in line across its
+/// water stay corners of the triangles either side.
+pub const WATER_COOKER: Stage = Stage { name: "swater", version: 8 };
 
 /// What a texel of an info texture costs, in bytes: four half floats.
 pub const TEXEL_BYTES: u64 = size_of::<drawn::InfoTexel>() as u64;
@@ -854,20 +855,23 @@ fn grow(outline: &[[f32; 2]], margin: f32) -> Vec<[f32; 2]> {
 }
 
 /// An anticlockwise simple polygon's triangles, by ear clipping from its first corner each time, each
-/// anticlockwise; a corner in line with its neighbours goes without one. `None` only if no ear is found, which
-/// exact orientations rule out for a simple polygon.
+/// anticlockwise; a corner the polygon has in line with its neighbours goes without one. A corner that only comes to
+/// lie in line once its other triangles are cut waits for an ear beside it, or it would stand partway along a
+/// triangle's edge and open a crack there. `None` only if no ear is found, which exact orientations rule out for a
+/// simple polygon.
 fn ear_clip(points: &[[f64; 2]]) -> Option<Vec<[usize; 3]>> {
     let mut ring: Vec<usize> = (0..points.len()).collect();
     let mut triangles = Vec::with_capacity(points.len());
+    let mut used = vec![false; points.len()];
     while ring.len() > 3 {
         let count = ring.len();
         let ear = (0..count).find_map(|k| {
             let (a, b, c) = (ring[(k + count - 1) % count], ring[k], ring[(k + 1) % count]);
             let turn = orient(points[a], points[b], points[c]);
-            if turn == 0.0 {
+            if turn == 0.0 && !used[b] {
                 return Some((k, None));
             }
-            let blocked = turn < 0.0
+            let blocked = turn <= 0.0
                 || ring.iter().any(|&other| {
                     other != a
                         && other != b
@@ -876,7 +880,12 @@ fn ear_clip(points: &[[f64; 2]]) -> Option<Vec<[usize; 3]>> {
                 });
             (!blocked).then_some((k, Some([a, b, c])))
         })?;
-        triangles.extend(ear.1);
+        if let Some(corners) = ear.1 {
+            for corner in corners {
+                used[corner] = true;
+            }
+            triangles.push(corners);
+        }
         ring.remove(ear.0);
     }
     if orient(points[ring[0]], points[ring[1]], points[ring[2]]) > 0.0 {
@@ -1978,6 +1987,40 @@ mod tests {
         let other = cook(&lake(&backwards, 1.5, 1.0), WaterGround::NONE, SIZES).expect("cooks");
         assert_eq!(one.vertices, other.vertices);
         assert_eq!(one.indices, other.indices, "and the same triangles, wound the same way");
+    }
+
+    /// A T whose bar's lower edge lies in one line either side of its stem has no edge along another's middle: the
+    /// stem's corners stay corners of the bar's triangles beside them, so waves open no crack across its mouth.
+    #[test]
+    fn a_lakes_corners_in_line_across_its_water_leave_no_crack() {
+        const TEE: [[f32; 2]; 8] = [
+            [3.0, -5.0],
+            [7.0, -5.0],
+            [7.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 4.0],
+            [0.0, 4.0],
+            [0.0, 0.0],
+            [3.0, 0.0],
+        ];
+        for (margin, perimeter) in [(0.0, 38.0), (0.5, 42.0)] {
+            let mesh = cook(&lake(&TEE, 1.5, margin), WaterGround::NONE, SIZES).expect("cooks");
+            let mut edges: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+            for triangle in mesh.indices.chunks(3) {
+                for k in 0..3 {
+                    let (a, b) = (triangle[k], triangle[(k + 1) % 3]);
+                    *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+                }
+            }
+            // Only the outline's edges are one triangle's.
+            let open: f64 = (edges.iter().filter(|(_, count)| **count == 1))
+                .map(|(&(a, b), _)| {
+                    let [a, b] = [a, b].map(|index| mesh.vertices[index as usize].position.map(f64::from));
+                    ((b[0] - a[0]).powi(2) + (b[2] - a[2]).powi(2)).sqrt()
+                })
+                .sum();
+            assert!((open - perimeter).abs() < 1e-3, "margin {margin}: {open} m against {perimeter} m round");
+        }
     }
 
     /// A U whose arms stand 2 m apart, grown by more than half that, meets itself: refused by its margin.

@@ -430,6 +430,13 @@ impl DialogueRunner {
         Ok(())
     }
 
+    /// Lets what's open go with a run that's over, and says nothing of it: nobody waits for its end. The
+    /// lines still count on, since a voice or face key may be held.
+    pub fn abandon(&mut self) {
+        self.open = None;
+        self.ended = None;
+    }
+
     /// Closes what's open, saying so once through [`Self::take_ended`].
     fn close(&mut self, tick: u64) {
         if let Some(open) = self.open.take() {

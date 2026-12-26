@@ -850,12 +850,18 @@ impl GameShow {
         };
         match next {
             Ok(next) => self.run_standing = next,
-            Err(error) => {
-                tracing::error!(target: LOG_TARGET, %error, "the run didn't stand");
-                if let Some(game) = &mut self.game {
-                    game.stand_failed();
-                }
-            }
+            Err(error) => self.run_didnt_stand(&error),
+        }
+    }
+
+    /// The run the flow asked for can't stand: the title comes back, to try again from.
+    fn run_didnt_stand(&mut self, error: &str) {
+        tracing::error!(target: LOG_TARGET, %error, "the run didn't stand");
+        // What the old run had open is over with it, and nothing on the title could answer it.
+        self.shown.fight.dialogue.abandon();
+        self.beat_dialogue = None;
+        if let Some(game) = &mut self.game {
+            game.stand_failed();
         }
     }
 
@@ -2773,6 +2779,40 @@ mod tests {
         show.leave_foreground();
         frame(&mut show, &mut clock);
         assert!(show.controls.is_paused() && is_open(&show, MenuScreen::PAUSE));
+    }
+
+    /// A conversation open as the player leaves for the title goes with its run, though the next one doesn't
+    /// stand: over the title nothing would answer it, or it would answer into a run that's over.
+    #[test]
+    fn a_run_that_doesnt_stand_leaves_no_conversation_over_the_title() {
+        for ended in [false, true] {
+            let greeting = conversation(
+                r#"(type:"sapphire::dialogue::DialogueDocument",version:2,
+                data:(start:"ask",nodes:[
+                (name:"ask",say:(speaker:"dialogue-guide-name",line:"dialogue-guide-ask"))
+                ]))"#,
+            );
+            let (mut show, mut clock) = at_the_gates_cutscene(vec![greeting]);
+            show.open_dialogue(DialogueId::from_raw(0)).unwrap();
+            frame(&mut show, &mut clock);
+            assert!(is_open(&show, MenuScreen::DIALOGUE));
+            let lines = show.shown.fight.dialogue.lines_shown();
+            show.choose(FlowCommand::Pause);
+            show.choose(FlowCommand::ToTitle);
+            assert!(show.game.as_mut().unwrap().wipe(true, false).is_some(), "a run to stand");
+            if ended {
+                show.shown.fight.combat = None;
+            }
+            show.run_didnt_stand("no room to record it");
+            show.follow_flow();
+            for _ in 0..3 {
+                frame(&mut show, &mut clock);
+            }
+            assert_eq!(flow_state(&show), FlowState::Retry);
+            assert!(!is_open(&show, MenuScreen::DIALOGUE), "over the title, the old run ended: {ended}");
+            assert!(show.on_title() && !show.panel.is_up() && show.beat_dialogue.is_none());
+            assert_eq!(show.shown.fight.dialogue.lines_shown(), lines, "a voice's key is never used twice");
+        }
     }
 
     /// The conversation in `text`, cooked over the content's flags.

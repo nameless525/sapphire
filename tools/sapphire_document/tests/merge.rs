@@ -734,6 +734,53 @@ fn appends_to_a_list_of_unnamed_entries_clash_on_the_list() {
     assert!(reads(&resolve(&merged.text, Side::Theirs)) == *theirs.value().expect("reads"));
 }
 
+/// A list of unnamed entries is set whole, but only the values are theirs: a comment ours wrote in it stays beside
+/// their change, with the comment they wrote in it, and one of theirs that can't go in is a note. So it is where
+/// both made the same change.
+#[test]
+fn comments_both_sides_write_in_a_list_set_whole_stay() {
+    const FIRST: &str =
+        "                    (from: 2, to: 34, allow: [(intent: \"dodge\", move: \"dodge\")]),\n";
+    const SECOND: &str = "                    (from: 14, to: 28, allow: [\n";
+    const LATER: &str = "                    (from: 14, to: 27, allow: [\n";
+    const OURS: &str = "                    // Ours.\n";
+    const THEIRS: &str = "                    // Theirs.\n";
+    let relative = "content/combat/player/player.moves.ron";
+    let base = support::read(relative);
+    let was = format!("{FIRST}{SECOND}");
+    assert_eq!(base.matches(&was).count(), 1);
+    let with = |lines: &[&str]| base.replace(&was, &lines.concat());
+    let reads = |text: &str| (kinds::moves().parse)(text).expect("reads");
+    // Ours, theirs, the merge, and whether a comment is left out of it.
+    let cases = [
+        (with(&[OURS, FIRST, SECOND]), with(&[FIRST, LATER]), with(&[OURS, FIRST, LATER]), false),
+        (with(&[FIRST, OURS, SECOND]), with(&[FIRST, LATER]), with(&[FIRST, OURS, LATER]), false),
+        (
+            with(&[OURS, FIRST, SECOND]),
+            with(&[FIRST, THEIRS, LATER]),
+            with(&[OURS, FIRST, THEIRS, LATER]),
+            false,
+        ),
+        (with(&[FIRST, OURS, SECOND]), with(&[FIRST, THEIRS, LATER]), with(&[FIRST, OURS, LATER]), true),
+        (with(&[FIRST, LATER]), with(&[THEIRS, FIRST, LATER]), with(&[THEIRS, FIRST, LATER]), false),
+    ];
+    for (ours, theirs, expected, left_out) in cases {
+        let merged = merge(Path::new(relative), &base, &ours, &theirs);
+        assert!(merged.is_clean(), "{merged:?}");
+        by_path(&merged);
+        assert!(reads(&merged.text) == reads(&theirs));
+        assert!(merged.text == expected, "{}", lines_apart(&expected, &merged.text));
+        assert_eq!(!merged.notes.is_empty(), left_out, "{:?}", merged.notes);
+    }
+}
+
+/// The lines of `expected` and `text` that aren't in the other.
+fn lines_apart(expected: &str, text: &str) -> String {
+    let missing = expected.lines().filter(|line| !text.lines().any(|other| other == *line));
+    let extra = text.lines().filter(|line| !expected.lines().any(|other| other == *line));
+    format!("missing {:#?}, extra {:#?}", missing.collect::<Vec<_>>(), extra.collect::<Vec<_>>())
+}
+
 const WELL: &str =
     "            (id: \"well\", prefab: \"1ff3290e-5fa9-4f61-b891-2ca6d76b285f\", at: (0.0, 0.0, 6.0)),\n";
 const BENCH: &str =

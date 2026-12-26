@@ -233,7 +233,7 @@ where
     // Their edits laid on the base must remake their side, or laying them on ours can't be trusted.
     let mut remade = open(base);
     for edit in &theirs_edits {
-        if let Err(why) = lay(&mut remade, edit) {
+        if let Err(why) = lay(&mut remade, edit, edit.spelled()) {
             return lines(format!("their edit of `{}` doesn't go back on the base ({why})", edit.touches()));
         }
     }
@@ -243,10 +243,21 @@ where
         return lines("their edits by path don't remake their side".to_owned());
     }
 
+    let (Some(base_spelled), Some(ours_spelled)) =
+        (Spelled::of(root_of(base_document), base), Spelled::of(root_of(ours_document), ours))
+    else {
+        return lines("a side's text doesn't scan".to_owned());
+    };
     let mut merged = open(ours);
-    let (mut clashes, mut laid) = (Vec::new(), 0);
+    let (mut clashes, mut laid, mut notes) = (Vec::new(), 0, Vec::new());
     for edit in &theirs_edits {
+        let spelled = edit.spelled_with_ours(&base_spelled, &ours_spelled);
         if mine.iter().any(|ours| ours.same(edit)) {
+            // An entry both added alike stays as ours wrote it.
+            if let (Edit::Set { path, .. }, Some(spelled)) = (edit, &spelled) {
+                respell(&mut merged, LABEL, path, spelled);
+            }
+            notes.extend(edit.comments_left_out(&base_spelled, &ours_spelled, &merged));
             continue;
         }
         let touches = edit.touches();
@@ -260,13 +271,15 @@ where
             clashes.push(markers::Clash { at, why: None });
             continue;
         }
-        match lay(&mut merged, edit) {
-            Ok(_) => laid += 1,
+        match lay(&mut merged, edit, spelled.as_deref()) {
+            Ok(_) => {
+                laid += 1;
+                notes.extend(edit.comments_left_out(&base_spelled, &ours_spelled, &merged));
+            }
             Err(why) => clashes.push(markers::Clash { at: touches, why: Some(why.to_string()) }),
         }
     }
 
-    let mut notes = Vec::new();
     // What they changed beside their values (comments, layout), carried by lines onto ours.
     if remade.text() != theirs {
         let carried = lines::merge(remade.text(), merged.text(), theirs);
@@ -484,6 +497,57 @@ impl Edit {
             _ => false,
         }
     }
+
+    /// The text of its value as its side writes it, if it writes it.
+    fn spelled(&self) -> Option<&str> {
+        match self {
+            Self::Set { spelled, .. } | Self::Insert { spelled, .. } => spelled.as_deref(),
+            Self::Remove { .. } => None,
+        }
+    }
+
+    /// How their edit is spelled laid on ours: as they wrote it, with what ours changed of the comments and layout
+    /// in that value, which a list set whole can hold. `None` if the two meet, which leaves it as the document's
+    /// own edit writes it, around our comments.
+    fn spelled_with_ours(&self, base: &Spelled<'_>, ours: &Spelled<'_>) -> Option<String> {
+        let theirs = self.spelled()?;
+        let Self::Set { path, .. } = self else { return Some(theirs.to_owned()) };
+        let (before, now) = (base.value_text(path), ours.value_text(path));
+        if now.is_none() || before == now {
+            return Some(theirs.to_owned());
+        }
+        let merged = lines::merge(before?, now?, theirs);
+        merged.conflicts.is_empty().then_some(merged.text)
+    }
+
+    /// A note if a comment either side wrote in the value this sets, or theirs with the entry it adds, isn't in
+    /// `merged`.
+    fn comments_left_out<T>(
+        &self,
+        base: &Spelled<'_>,
+        ours: &Spelled<'_>,
+        merged: &Document<T>,
+    ) -> Option<String>
+    where
+        T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
+    {
+        let at = self.touches();
+        let mut wrote = text::comments(self.spelled().unwrap_or_default());
+        if matches!(self, Self::Set { .. }) {
+            let before = text::comments(base.value_text(&at).unwrap_or_default());
+            wrote.extend(text::comments(ours.value_text(&at).unwrap_or_default()));
+            wrote.retain(|comment| !before.contains(comment));
+        }
+        if wrote.is_empty() {
+            return None;
+        }
+        let written = Spelled::of(root_of(merged), merged.text())?;
+        let kept = text::comments(written.with_comments_above(&at).unwrap_or_default());
+        wrote
+            .iter()
+            .any(|comment| !kept.contains(comment))
+            .then(|| format!("not every comment the sides wrote in `{at}` was kept: both changed its text"))
+    }
 }
 
 /// Whether `outer` is `inner` or holds it.
@@ -491,21 +555,23 @@ fn holds(outer: &PropertyPath, inner: &PropertyPath) -> bool {
     inner.steps().starts_with(outer.steps())
 }
 
-/// Lays `edit` on `document`, through its own edits, so its parser and the value check hold it, then spells it as
-/// the side did.
-fn lay<T>(document: &mut Document<T>, edit: &Edit) -> Result<crate::Outcome, Refused>
+/// What a merge's steps are called in the history of the document it's made in.
+const LABEL: &str = "merge";
+
+/// Lays `edit` on `document`, through its own edits, so its parser and the value check hold it, then spells its
+/// value as `spelled` does.
+fn lay<T>(document: &mut Document<T>, edit: &Edit, spelled: Option<&str>) -> Result<crate::Outcome, Refused>
 where
     T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
 {
-    const LABEL: &str = "merge";
-    let (outcome, at, spelled) = match edit {
-        Edit::Set { path, entry, spelled, .. } => {
-            (document.set(LABEL, path, entry.as_partial_reflect())?, path.clone(), spelled)
+    let (outcome, at) = match edit {
+        Edit::Set { path, entry, .. } => {
+            (document.set(LABEL, path, entry.as_partial_reflect())?, path.clone())
         }
-        Edit::Insert { list, key, entry, spelled, after, known, .. } => {
+        Edit::Insert { list, key, entry, after, known, .. } => {
             let at = place_for(document, list, after, known)?;
             let outcome = document.insert(LABEL, list, at, entry.as_partial_reflect())?;
-            (outcome, list.join(Step::Key(key.clone())), spelled)
+            (outcome, list.join(Step::Key(key.clone())))
         }
         Edit::Remove { list, key } => return document.remove(LABEL, &list.join(Step::Key(key.clone()))),
     };

@@ -274,7 +274,11 @@ impl Fight {
                 None => tracing::error!(target: LOG_TARGET, ?entry, "a zone entry names no zone"),
             }
         }
-        self.show.holds_simulation() || self.dialogue.is_open()
+        let holds = self.show.holds_simulation() || self.dialogue.is_open();
+        if holds {
+            self.show.draw_latest();
+        }
+        holds
     }
 
     /// Whether this fight goes between zones: its simulation has a zone on its shelf, as a replay of the

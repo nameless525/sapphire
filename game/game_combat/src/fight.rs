@@ -606,7 +606,7 @@ pub struct FightShow {
     focus: FocusFollow,
     /// This frame's focus, for post.
     frame_focus: Focus,
-    /// Fighters draw on the latest step, not between it and the one before: a timeline has held the
+    /// Fighters draw on the latest step, not between it and the one before: something has held the
     /// simulation, and the next step hasn't come. Past that, a frame can't draw earlier than this one did.
     draws_latest: bool,
     /// Made once: a query made each frame would allocate.
@@ -1695,8 +1695,16 @@ impl FightShow {
         }
     }
 
-    /// Where a frame at `alpha` draws the fighters: see [`Self::draws_latest`].
-    fn alpha_of_fighters(&self, alpha: f32) -> f32 {
+    /// Draws the fighters and what's on their clocks on the latest step until the next one follows: for whoever
+    /// holds a step, since the frames' alphas go round through held steps as through any others.
+    pub fn draw_latest(&mut self) {
+        self.draws_latest = true;
+    }
+
+    /// Where a frame at `alpha` draws the fighters: on the latest step while the simulation's held
+    /// ([`Self::draw_latest`]).
+    #[must_use]
+    pub fn alpha_of_fighters(&self, alpha: f32) -> f32 {
         if self.draws_latest { 1.0 } else { alpha }
     }
 
@@ -2819,6 +2827,8 @@ impl SceneShow for FightShow {
     }
 
     fn write_effects(&mut self, frame: &mut VfxFrame, alpha: f32) {
+        // With the fighters they're on, as the trails' samples were taken.
+        let alpha = self.alpha_of_fighters(alpha);
         if let Some(cues) = &mut self.cues {
             cues.write(frame, alpha);
         }

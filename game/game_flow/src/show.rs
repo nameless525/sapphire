@@ -752,6 +752,7 @@ impl GameShow {
         let runs = self.game.as_ref().map_or(!self.on_title(), |game| game.flow().runs_steps());
         if !runs {
             self.controls.let_go();
+            self.shown.fight.show.draw_latest();
             return true;
         }
         let holds = self.shown.fight.holds_step();
@@ -2635,6 +2636,29 @@ mod tests {
         step(&mut show);
         assert_ne!(flow_state(&show), FlowState::Cutscene { beat: 0 });
         assert_eq!(pressed(&show), Buttons::NONE, "nobody pressed anything");
+    }
+
+    /// A restart's wipe holds the steps before it covers, so the fight under it draws on its latest one, not back
+    /// and forth between its last two as the frames' alphas go round.
+    #[test]
+    fn a_fight_under_a_restarts_wipe_draws_on_its_latest_step() {
+        let document = FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).unwrap();
+        let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
+        let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
+        let game = Game::new(FlowContent { document, registered }, GameSetup::default()).unwrap();
+        let mut show = undrawn().with_game(game);
+        let mut clock = 0;
+        frame(&mut show, &mut clock);
+        show.choose(FlowCommand::NewGame);
+        frame(&mut show, &mut clock);
+        assert!(!show.holds_step());
+        assert_eq!(show.shown.fight.show.alpha_of_fighters(0.25), 0.25, "played, it draws between its steps");
+
+        let game = show.game.as_mut().unwrap();
+        game.command(FlowCommand::Pause);
+        game.command(FlowCommand::ToTitle);
+        assert!(show.holds_step());
+        assert_eq!(show.shown.fight.show.alpha_of_fighters(0.25), 1.0);
     }
 
     /// Paused, let go on and paused again under a restart's wipe, the way to the title still goes there, and what's

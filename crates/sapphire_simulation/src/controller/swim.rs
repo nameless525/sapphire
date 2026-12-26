@@ -37,8 +37,9 @@
 //! - **A plunge:** water takes a fall faster than the line's speed off at [`PLUNGE_BRAKE`], from the surface for
 //!   a fall faster than [`PLUNGE_SPEED`], so a high fall sinks a little way under the line and comes back up.
 //! - It moves as anyone in the air does, one slide along what it meets, so a pool's walls and floor stop it, and
-//!   casts nothing of its own: the water's sample is the caller's, a body's column by its rays from the surface,
-//!   one down and, where that floor doesn't stand over the feet, one up (M6 W2b).
+//!   the rest of its rise after it, so a push into a bank never holds it under. It casts nothing of its own: the
+//!   water's sample is the caller's, a body's column by its rays from the surface, one down and, where that floor
+//!   doesn't stand over the feet, one up (M6 W2b).
 //!
 //! Nobody jumps in water: a press of jump at the surface is a climb out over the edge in front, by A15's ledge
 //! probe from where it floats ([`crate::traversal`]), and does nothing else.

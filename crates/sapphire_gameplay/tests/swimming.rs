@@ -519,6 +519,66 @@ fn a_dive_up_a_walkable_bank_stands_her_on_it() {
     }
 }
 
+/// However far the stick leans, a swim or a dive toward a bank gentle enough to stand on gets her out of the water:
+/// the bank takes the push, never the water's lift to her line.
+#[test]
+fn any_push_ashore_leaves_the_water_on_a_walkable_bank() {
+    // The bank's run for its 2.25 m rise: 29, 37, 40, 43, 45, 47, 48 and 49 degrees.
+    for run in [4.0, 3.0, 2.7, 2.4, 2.25, 2.1, 2.0, 1.95] {
+        for tilt in [20, 30, 45, 57, 64, 80, 100, 127] {
+            for dive in [false, true] {
+                let pool = pool_with_ramp(0.0, run);
+                let at = Vec3::new(run * 0.4, 0.5, 0.0);
+                let (mut sim, actors) = swimmers_in_pool(pool, true, heroine_moves(&[]), at, FRAC_PI_2, 1);
+                let actor = actors[0];
+                idle(&mut sim, 90);
+                if dive {
+                    step(&mut sim, actor, Buttons::DODGE, Stick::CENTER);
+                }
+                for _ in 0..900 {
+                    step(&mut sim, actor, Buttons::NONE, Stick::new(tilt, 0));
+                }
+                let what = format!("run {run}, tilt {tilt}, dive {dive}: {}", feet(&sim, actor));
+                assert_eq!(mode(&sim, actor), TraversalMode::None, "{what}");
+                assert!(feet(&sim, actor).x > run, "{what}");
+            }
+        }
+    }
+}
+
+/// So does one at a bank's foot, where the bed bends: her side meets the bank before her axis is over it, and under
+/// her axis the bed is still too deep to stand on.
+#[test]
+fn a_swim_leaves_the_water_where_the_bed_bends_up_to_a_bank() {
+    for deeper in [0.11, 0.13, 0.15] {
+        for degrees in [45.0f32, 47.0, 49.0] {
+            for (tilt, dive) in [(45, false), (127, false), (45, true), (127, true)] {
+                let bench = LINE - deeper;
+                let run = |rise: f32| rise / sapphire_math::det::tan(degrees.to_radians());
+                let mut pool = pool_with_ramp(run(BED - bench), run(SHALLOWS - bench));
+                pool.push(block(4, Vec3::new(-1.5, BED - 1.0, -60.0), Vec3::new(0.0, bench, 60.0)));
+                let at = Vec3::new(-2.5, 0.5, 0.0);
+                let (mut sim, actors) = swimmers_in_pool(pool, true, heroine_moves(&[]), at, FRAC_PI_2, 1);
+                let actor = actors[0];
+                idle(&mut sim, 90);
+                while feet(&sim, actor).x < -0.8 {
+                    step(&mut sim, actor, Buttons::NONE, Stick::new(127, 0));
+                }
+                if dive {
+                    step(&mut sim, actor, Buttons::DODGE, Stick::CENTER);
+                }
+                for _ in 0..600 {
+                    step(&mut sim, actor, Buttons::NONE, Stick::new(tilt, 0));
+                }
+                let what =
+                    format!("{deeper} m, {degrees} degrees, tilt {tilt}, {dive}: {}", feet(&sim, actor));
+                assert_eq!(mode(&sim, actor), TraversalMode::None, "{what}");
+                assert!(feet(&sim, actor).x > run(SHALLOWS - bench), "{what}");
+            }
+        }
+    }
+}
+
 /// A press of jump at the surface by the deck's side climbs out by the ledge probe: her high mantle over a ledge
 /// her line's height under the deck, standing her on it, out of the water.
 #[test]

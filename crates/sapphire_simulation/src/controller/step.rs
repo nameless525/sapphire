@@ -298,7 +298,13 @@ fn in_water(
         && water.depth.is_some_and(|depth| depth <= line + bank)
     {
         let tick = Tick { world, body, profile, legacy, center: pose.position, rotation: pose.rotation };
-        if let Footing::Ground { normal, .. } = tick.footing(0.0, 0.0)? {
+        let support = match tick.footing(0.0, 0.0)? {
+            Footing::Ground { normal, .. } => Some(normal),
+            // Where the bed bends up to a bank, the line holds her over the bed under her axis, her side on the bank.
+            Footing::Nothing if !legacy => tick.touching()?,
+            _ => None,
+        };
+        if let Some(normal) = support {
             swim::leave(state);
             state.mode = GroundMode::Grounded;
             state.velocity.y = 0.0;
@@ -324,9 +330,9 @@ fn in_water(
     Ok(water.filter(|water| swim::enters(water, feet, rising, profile)).inspect(|_| swim::enter(state)))
 }
 
-/// A tick in water (M6 A19): the swim's velocity, one slide along what it meets, and the facing toward the stick.
-/// With a move on the stick (a hit's reaction) the move's table carries her across and the stick is dropped, while
-/// the water still holds her to her line: no gravity pulls a swimmer.
+/// A tick in water (M6 A19): the swim's velocity, one slide along what it meets, a second up where that took its
+/// rise, and the facing toward the stick. With a move on the stick (a hit's reaction) the move's table carries her
+/// across and the stick is dropped, while the water still holds her to her line: no gravity pulls a swimmer.
 #[allow(clippy::too_many_arguments, reason = "step_controller's, and the water")]
 fn swim_tick(
     world: &mut PhysicsWorld,
@@ -357,6 +363,12 @@ fn swim_tick(
     }
     let mut tick = Tick { world, body, profile, legacy, center: pose.position, rotation: pose.rotation };
     tick.slide(state, motion, false)?;
+    // A push into a slope is turned up it, no faster than the tick rises: near the line, that leaves the whole
+    // tick pressed into the bank. The water lifts her past it all the same.
+    let short = motion.y - (tick.center.y - pose.position.y);
+    if motion.y > 0.0 && short > SETTLE && !legacy {
+        tick.slide(state, Vec3::Y * short, false)?;
+    }
     let facing = if legacy { None } else { drive.face };
     turn(transform, profile, facing, Vec3::new(stick.x, 0.0, stick.y), dt);
     let rotation = det::quat_from_rotation_y(transform.yaw);
@@ -686,6 +698,13 @@ impl Tick<'_> {
         state.events.stepped_up = true;
         state.events.height_pop += up;
         Ok(true)
+    }
+
+    /// The walkable surface the round foot rests against, wherever on the foot that is.
+    fn touching(&self) -> Result<Option<Vec3>, WorldError> {
+        let reach = TOUCHING_SKINS * self.profile.authored().skin;
+        let hit = self.world.cast_body(self.body, Vec3::ZERO, Vec3::NEG_Y, reach)?;
+        Ok(hit.filter(|hit| is_static(hit.target) && self.profile.walkable(hit.normal)).map(|hit| hit.normal))
     }
 
     /// What's under the feet now, within `snap` of where they'd rest, plus what `travelled` metres

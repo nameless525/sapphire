@@ -257,6 +257,8 @@ const LOCK: &str = "lock";
 const PART: &str = "part";
 const PACKS: &str = "packs";
 const FILES: &str = "files";
+/// An empty file that asks the next launch to read the installed packs through ([`Installation::suspect`]).
+const SUSPECT: &str = "suspect";
 
 /// The manifest and its exact signed bytes, selected together even if another
 /// installer replaces the release pointer before the first mount.
@@ -717,17 +719,63 @@ impl<S: Shipped> Installation<S> {
         keep
     }
 
+    /// Says a load or an install found bytes of the current release that aren't what it names, or a start on it
+    /// failed: the next launch reads the installed packs through ([`Self::begin_launch`]), since a launch's own look
+    /// at them stops at their tables. It removes nothing itself: this process may still mount them.
+    pub fn suspect(&self) {
+        let root = self.root();
+        if !root.join(PACKS).exists() {
+            return;
+        }
+        if let Err(error) = fs::write(root.join(SUSPECT), []) {
+            tracing::warn!(target: "sapphire::patch", root = %root.display(), %error, "the next launch won't check the installed packs");
+        }
+    }
+
+    /// Reads the current release's installed packs through and removes those that aren't whole, for
+    /// [`Self::suspect`], then sees what's current without them: a release short of a pack is none, so the app
+    /// starts on what it shipped and the next check installs it again, and a group short of one isn't held. One that
+    /// can't be read stays: that says nothing of what it holds.
+    fn remove_damaged(&mut self, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
+        let _lock = self.lock()?;
+        for pack in &self.current().packs {
+            let Location::Patched(path) = self.pack_location(pack) else { continue };
+            match verify_pack(&path, pack, None) {
+                Ok(true) => {}
+                Ok(false) => {
+                    tracing::warn!(target: "sapphire::patch", pack = pack.name, "an installed pack is damaged; removed");
+                    steps.remove(&path).map_err(io_error(&path))?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    tracing::warn!(target: "sapphire::patch", pack = pack.name, %error, "an installed pack can't be read");
+                }
+            }
+        }
+        // Last, so a kill leaves the next launch to look again.
+        let marker = self.root().join(SUSPECT);
+        steps.remove(&marker).map_err(io_error(&marker))?;
+        self.patch = self.launch_patch().filter(|patch| patch.manifest.min_app_build <= self.app_build);
+        self.opened = self.patch.as_ref().map(|patch| patch.manifest.clone());
+        Ok(())
+    }
+
     /// Says a launch is about to start on the current release, before anything reads its content. One that hasn't
     /// stood yet ([`Self::confirm_launch`]) has this start counted. After [`STARTS`] that none stood from, it's given
     /// up: the last patch that stood is current again, or the shipped release if there's none, or it's no longer
     /// usable, and only a later release than the one given up is taken from then on. An error leaves the current
     /// release as it was. Not called by a launch that installed the release itself, which is its first start.
+    ///
+    /// First it removes what's damaged, if anything said something is ([`Self::suspect`]).
     pub fn begin_launch(&mut self) -> Result<(), InstallError> {
         self.begin_launch_with(&mut OsSteps)
     }
 
     /// [`Self::begin_launch`], through `steps`.
     pub fn begin_launch_with(&mut self, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
+        if self.root().join(SUSPECT).exists() {
+            self.remove_damaged(steps)?;
+        }
         // A release that has stood costs a launch this one look.
         let Some(path) = self.trial_path().filter(|path| path.exists()) else { return Ok(()) };
         let _lock = self.lock()?;
@@ -1434,6 +1482,8 @@ impl<S: Shipped> Assembler<'_, S> {
         );
         let kept = cloned.map(|base| base.blocks);
         if !verify_pack(part, pack, kept.as_ref()).map_err(io_error(part))? {
+            // The staged blocks were checked, so a kept one is wrong.
+            installation.suspect();
             return Err(InstallError::NotWhole { pack: pack.name.clone() });
         }
         steps.rename(part, &target).map_err(io_error(&target))?;
@@ -1660,6 +1710,8 @@ impl<S: Shipped> Assembler<'_, S> {
                 {
                     return Ok(bytes);
                 }
+                // The download planned it as held, so nothing staged it.
+                installation.suspect();
             }
         }
         let hashes_to = |bytes: &[u8]| blake3::hash(bytes).as_bytes() == hash;

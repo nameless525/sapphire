@@ -171,7 +171,10 @@ impl App for GameApp {
             .and_then(Patches::check)
             .map(|update| BootUpdate { update, remake: options.make_show(platform, chosen.clone()) });
         let on_device = boot_on_device(platform, &host, &window, &options, chosen.clone(), update, None)
-            .map_err(|failed| failed.error)?;
+            .map_err(|failed| {
+                suspect(patches.as_ref());
+                failed.error
+            })?;
         Ok(Self {
             on_device: Some(on_device),
             reload: None,
@@ -264,6 +267,7 @@ impl App for GameApp {
         let Some(on_device) = self.on_device.as_mut().filter(|on_device| !on_device.gpu().is_lost()) else {
             if let Err(error) = self.recover(platform) {
                 tracing::error!(target: LOG_TARGET, %error, "the game can't stand on a GPU device");
+                suspect(self.patches.as_ref());
                 return AppControl::Fail;
             }
             std::thread::sleep(IDLE_FRAME);
@@ -307,6 +311,7 @@ impl App for GameApp {
                     }
                     Err(error) => {
                         tracing::error!(target: LOG_TARGET, %error, "the game didn't boot");
+                        suspect(self.patches.as_ref());
                         return AppControl::Fail;
                     }
                 }
@@ -314,6 +319,7 @@ impl App for GameApp {
                     && let Err(error) = self.stood()
                 {
                     tracing::error!(target: LOG_TARGET, %error, "the game didn't boot");
+                    suspect(self.patches.as_ref());
                     return AppControl::Fail;
                 }
                 profiling::finish_frame!();
@@ -347,6 +353,7 @@ impl App for GameApp {
                 }
                 Err(error) => {
                     tracing::error!(target: LOG_TARGET, %error, "the game's sounds didn't load");
+                    suspect(self.patches.as_ref());
                     return AppControl::Fail;
                 }
             }
@@ -424,6 +431,9 @@ impl App for GameApp {
             std::thread::sleep(IDLE_FRAME);
         }
         stage.scene.end_frame();
+        if stage.content.take_failed_reads() {
+            suspect(self.patches.as_ref());
+        }
         #[cfg(feature = "playtest")]
         if let Some(playtest) = &mut self.playtest {
             playtest.frame(stage, frame_time, heat);
@@ -909,6 +919,13 @@ fn follow_release(patches: Option<&mut Patches>, boot: &Boot) {
         && let Err(error) = patches.reopen(running)
     {
         tracing::warn!(target: LOG_TARGET, %error, "deferring release confirmation and optional packs");
+    }
+}
+
+/// A start or a load failed: what's installed may be damaged, so the next launch checks it.
+fn suspect(patches: Option<&Patches>) {
+    if let Some(patches) = patches {
+        patches.suspect();
     }
 }
 

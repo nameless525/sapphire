@@ -73,6 +73,7 @@
 //! <root>/files/<blake3>               each file outside the packs the app didn't ship, by its blake3 in hex
 //! <root>/<blake3>.trial               a release that hasn't stood yet, by its signed manifest's blake3 in hex
 //! <root>/given-up                     the last release given up
+//! <root>/suspect                      something installed didn't load or verify: the next launch looks
 //! <root>/lock                         held while an install, a start's count or a confirmed launch's cleaning runs
 //! ```
 //!
@@ -128,7 +129,9 @@
 //! as the release names them; else on the shipped release. So an app update past a patch starts on its own content,
 //! and so does a patch that lost a file, or one whose pack rotted where a mount would refuse it. A read that fails
 //! starts the app on the shipped release too, but never retires the patch: a later launch may read it. A pack's blocks
-//! aren't read at a launch: one that rotted fails the load that reads it.
+//! aren't read at a launch: one that rotted fails the load that reads it, or the install that keeps it. Either says so
+//! ([`Installation::suspect`]), and the next launch alone reads the installed packs through and removes a damaged one,
+//! so the release is none, as with a lost file, and is installed again.
 //!
 //! **The release before stays** until [`Installation::confirm_launch`], which the game calls once it has
 //! launched well on the current one. A process still running on the old release may yet mount its packs, so

@@ -1456,6 +1456,46 @@ fn a_patch_that_cant_be_read_for_now_is_kept() {
     assert!(readable(&part, true), "it's still there");
 }
 
+/// A pack that rotted in a block opens still. What finds it, a failed load or an install that keeps the block, says so,
+/// and the next launch removes the pack: the app starts on what it shipped, and the release installs again, whole.
+#[test]
+fn a_block_that_rotted_is_found_by_the_launch_after_it_is_suspected() {
+    let (first, second, third) = (district(4, false), district(4, true), district_shortened(4));
+    let part = "zone_district.1";
+    let last = toc(&second.packs[part]);
+    let last = last.entries().iter().flat_map(|entry| last.blocks(entry)).last().expect("a block").offset;
+    for by_install in [false, true] {
+        let dir = TestDir::new(&format!("install_rot_block_{by_install}"));
+        let app = App::new(&dir, &first);
+        stage(&app.staging, &first, &second, 2);
+        app.install().expect("installs");
+        launch(&app).confirm_launch().expect("confirms");
+        let Some(Location::Patched(damaged)) = app.open().pack(part) else { panic!("a patched part") };
+        // A block the third release keeps and moves.
+        rot(&damaged, last as usize + 100);
+        assert_eq!(launch(&app).version(), 2, "a launch reads no blocks");
+        if by_install {
+            stage(&app.staging, &second, &third, 3);
+            let refused = app.install().unwrap_err();
+            assert!(matches!(refused, InstallError::NotWhole { .. }), "{refused}");
+        } else {
+            app.open().suspect();
+        }
+        assert!(listing(&app.root).contains(&"suspect".to_owned()));
+        assert_starts_on(&launch(&app), &app.shipped, &first, 1);
+        assert!(!damaged.exists() && !listing(&app.root).contains(&"suspect".to_owned()));
+        stage(&app.staging, &first, &second, 2);
+        assert_eq!(app.install().expect("installs again"), InstallOutcome::Installed { from: 1, to: 2 });
+        assert_starts_on(&launch(&app), &app.shipped, &second, 2);
+
+        // Suspected for nothing, everything stays.
+        app.open().suspect();
+        let before = listing(&app.root);
+        assert_starts_on(&launch(&app), &app.shipped, &second, 2);
+        assert_eq!(listing(&app.root).len(), before.len() - 1, "the marker alone goes");
+    }
+}
+
 /// Launches `app` as a boot does up to where it would read the content.
 fn launch(app: &App) -> Installation<ShippedDir> {
     let mut installation = app.open();

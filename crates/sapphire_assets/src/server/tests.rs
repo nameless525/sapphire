@@ -790,6 +790,7 @@ fn failures_reach_every_asset_waiting_on_them() {
         server.state(&texture),
         LoadState::Failed(LoadError::Pack(PackError::BlockHash { id: id(TEXTURE), block: 0 }))
     );
+    assert!(server.take_failed_reads() && !server.take_failed_reads(), "said once");
     drop((mesh, texture));
     // One update per level: each frees the dependencies of what the last one dropped.
     for _ in 0..3 {

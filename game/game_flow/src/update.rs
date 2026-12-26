@@ -273,6 +273,15 @@ impl Patches {
         Ok(())
     }
 
+    /// Says a start on the release failed, or a load from it did: its packs may be damaged, so the next launch reads
+    /// them through, and one that is damaged is fetched again (`Installation::suspect`).
+    pub fn suspect(&self) {
+        if let Some(installation) = &self.installation {
+            tracing::warn!(target: LOG_TARGET, version = installation.version(), "the next launch checks the installed packs");
+            installation.suspect();
+        }
+    }
+
     /// Says the game launched well on its release: what earlier releases and killed installs left goes
     /// (`Installation::confirm_launch`). Call it once a stood game has shown a frame.
     pub fn confirm_launch(&mut self) {

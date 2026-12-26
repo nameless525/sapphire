@@ -136,10 +136,10 @@ fn the_gates_stomp_comes_as_the_blade_lands() {
     let from = chop.expect("the warden's chop").from;
     let stomp = gate.cues.iter().find(|cue| cue.cue == "court_stomp").expect("the stomp").at;
 
-    // Its blade's tip is about 1.6 m from the slot, before the fighter's scale.
+    // Its blade's tip is 1.17 m from the slot, before the fighter's scale.
     let warden = Figure::load(("enemy", "warrior"));
     let clip = warden.clip("overhead");
-    let height = |tick: &u16| warden.drawn(&clip, usize::from(*tick), "handslot.r", Vec3::Y * 1.6).y;
+    let height = |tick: &u16| warden.drawn(&clip, usize::from(*tick), "handslot.r", Vec3::Y * 1.17).y;
     let lands = (0..=clip.ticks).min_by(|a, b| height(a).total_cmp(&height(b))).expect("ticks");
     let lands = from + f32::from(lands) / TICK_HZ as f32;
     assert!((stomp - lands).abs() < 0.04, "the stomp is at {stomp} s, the blade lands at {lands} s");

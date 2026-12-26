@@ -473,7 +473,7 @@ impl AssetServer {
     pub(super) fn swap(&mut self, key: SlotKey) {
         let before = self.resident(key);
         let slot = &mut self.slots[key];
-        slot.needs_rebind = false;
+        (slot.needs_rebind, slot.replaces) = (false, false);
         let next = slot.next.take().expect("only a slot with a next version swaps");
         slot.data = if slot.handle.kind().keeps_bytes() { next.data } else { None };
         (slot.size, slot.hash) = (next.size, next.hash);
@@ -510,8 +510,10 @@ impl AssetServer {
         {
             match slot.state {
                 SlotState::Ready => slot.needs_rebind = true,
-                SlotState::Loading | SlotState::Waiting | SlotState::Queued => slot.replaces = true,
-                SlotState::Failed(_) => {}
+                // A renderer that was kept still has its copy, which binds the dependency's version before.
+                SlotState::Loading | SlotState::Waiting | SlotState::Queued | SlotState::Failed(_) => {
+                    slot.replaces = true;
+                }
             }
         }
         self.try_queue_next(parent);
@@ -523,8 +525,10 @@ impl AssetServer {
         let slot = &mut self.slots[key];
         let Some(next) = &slot.next else { return };
         if next.hash == slot.hash {
-            // The rebind itself failed. Don't retry it indefinitely.
+            // The rebind itself failed. Don't retry it indefinitely, but the next time it's sent it isn't
+            // the copy the app has, which binds the dependency's version before.
             slot.needs_rebind = false;
+            slot.replaces = true;
         }
         self.cancel_next(key);
         self.reload_failed(key, error);

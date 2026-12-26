@@ -419,3 +419,56 @@ fn a_mesh_retries_when_the_texture_its_new_material_lacked_arrives() {
     settle(&mut server, recording(&mut uploads));
     assert_eq!(uploads, [(id(5), 0), (id(12), 0), (id(MESH), 1)]);
 }
+
+#[test]
+fn a_failed_material_whose_texture_was_replaced_loads_as_a_new_generation() {
+    let material = packed(id(MATERIAL), AssetKind::Material, &material_bytes(Some(id(1))));
+    let (mut server, source) = serve_two(vec![material], vec![texture(1, 7)]);
+    let handle: Handle<Material> = server.load(id(MATERIAL)).unwrap();
+    server.finish(&handle, |_| Ok(())).unwrap();
+
+    // Sent again to a renderer that kept what it had, which refuses the material once.
+    server.reupload_all();
+    settle(&mut server, |upload| match upload.kind() {
+        AssetKind::Material => Err("out of memory".into()),
+        _ => Ok(()),
+    });
+    source.insert(B, pack(vec![texture(1, 9)]));
+    server.remount(B).unwrap();
+    let mut uploads = Vec::new();
+    settle(&mut server, recording(&mut uploads));
+    assert_eq!(uploads, [(id(1), 1)]);
+
+    // The renderer's copy binds the texture before, so the same bytes are a version it lacks.
+    server.load::<Material>(id(MATERIAL)).unwrap();
+    uploads.clear();
+    settle(&mut server, recording(&mut uploads));
+    assert_eq!(uploads, [(id(MATERIAL), 1)]);
+}
+
+#[test]
+fn a_material_that_couldnt_bind_a_new_texture_is_sent_again_as_a_new_generation() {
+    let material = packed(id(MATERIAL), AssetKind::Material, &material_bytes(Some(id(1))));
+    let (mut server, source) = serve_two(vec![material], vec![texture(1, 7)]);
+    let handle: Handle<Material> = server.load(id(MATERIAL)).unwrap();
+    server.finish(&handle, |_| Ok(())).unwrap();
+
+    source.insert(B, pack(vec![texture(1, 9)]));
+    server.remount(B).unwrap();
+    settle(&mut server, |upload| match upload.kind() {
+        AssetKind::Material => Err("out of memory".into()),
+        _ => Ok(()),
+    });
+    assert_eq!(server.generation(&handle), 0);
+
+    // The renderer has the material at generation 0, with the texture before.
+    server.reupload_all();
+    let mut uploads = Vec::new();
+    settle(&mut server, recording(&mut uploads));
+    assert_eq!(uploads, [(id(1), 1), (id(MATERIAL), 1)]);
+    // Only that once.
+    server.reupload_all();
+    uploads.clear();
+    settle(&mut server, recording(&mut uploads));
+    assert_eq!(uploads, [(id(1), 1), (id(MATERIAL), 1)]);
+}

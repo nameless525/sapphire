@@ -586,7 +586,8 @@ struct Slot {
     loaded: bool,
     /// The version `state` loads replaces one the app holds, so uploading it is a new
     /// generation: a reload that [`AssetServer::reupload_all`] took over. It stays set through a
-    /// failure, since what is tried again still isn't what the app holds.
+    /// failure, since what is tried again still isn't what the app holds. So is one with the same bytes
+    /// that the app holds bound to a dependency's version before.
     replaces: bool,
     /// The retained material still binds a replaced texture until a new
     /// version or its own rebind succeeds.

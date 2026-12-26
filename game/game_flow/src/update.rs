@@ -60,7 +60,7 @@ use std::time::Duration;
 use sapphire_assets::manifest::PublicKey;
 pub use sapphire_patch::Group;
 use sapphire_patch::{
-    Download, DownloadError, GroupOutcome, HttpTransport, InstallError, InstallOutcome, Installation,
+    Download, DownloadError, GroupOutcome, HttpTransport, InUse, InstallError, InstallOutcome, Installation,
     Outcome, Phase, Progress, Request, Retries, Roots, Staging, Timeouts, Watch,
 };
 use sapphire_platform::{ContentFs, Host, OsSteps};
@@ -107,6 +107,8 @@ pub struct Patches {
     installation: Option<Installation<ContentFs>>,
     /// Whether this launch is counted against the release of [`Self::installation`], should it never have stood.
     counted: bool,
+    /// Keeps a second game from removing the files this one reads. `None` until something is installed.
+    in_use: Option<InUse>,
     host: Host,
 }
 
@@ -126,7 +128,9 @@ impl Patches {
     #[must_use]
     pub fn open(host: &Host, setup: PatchSetup) -> Self {
         let shipped = host.content().clone();
-        let mut patches = Self { installation: None, counted: false, shipped, setup, host: host.clone() };
+        let mut patches =
+            Self { installation: None, counted: false, in_use: None, shipped, setup, host: host.clone() };
+        patches.use_installed();
         let root = patches.setup.dir.join(INSTALLED);
         let mut installation = match Installation::open_for_build(
             patches.shipped.clone(),
@@ -168,6 +172,8 @@ impl Patches {
             }
         }
         clear_group_staging(&patches.setup.dir);
+        // The install may have made the root.
+        patches.use_installed();
         patches.installation = Some(installation);
         patches.follow_current();
         patches
@@ -265,6 +271,7 @@ impl Patches {
         self.installation = None;
         // The boot's install counted this launch against the release it brought.
         self.counted = true;
+        self.use_installed();
         let root = self.setup.dir.join(INSTALLED);
         let installation = Installation::open_for_build(
             self.shipped.clone(),
@@ -308,7 +315,7 @@ impl Patches {
     /// (`Installation::confirm_launch`). Call it once a stood game has shown a frame.
     pub fn confirm_launch(&mut self) {
         let Some(installation) = &mut self.installation else { return };
-        match installation.confirm_launch() {
+        match installation.confirm_launch_beside(self.in_use.as_ref()) {
             Ok(cleaned) if cleaned.removed + cleaned.left > 0 => {
                 tracing::info!(target: LOG_TARGET, removed = cleaned.removed, left = cleaned.left, "earlier releases' files cleared");
             }
@@ -379,6 +386,7 @@ impl Patches {
             tracing::warn!(target: LOG_TARGET, fetched = installation.version(), running = ?self.version(), "the fetch ended on another release: it's the next launch's");
             return false;
         }
+        self.use_installed();
         self.installation = Some(installation);
         self.follow_current();
         true
@@ -428,6 +436,19 @@ impl Patches {
 
     fn staging(&self) -> PathBuf {
         self.setup.dir.join(STAGING)
+    }
+
+    /// Tells other games that this one reads what's installed, once anything is.
+    fn use_installed(&mut self) {
+        if self.in_use.is_some() {
+            return;
+        }
+        match InUse::take(&self.setup.dir.join(INSTALLED)) {
+            Ok(in_use) => self.in_use = in_use,
+            Err(error) => {
+                tracing::warn!(target: LOG_TARGET, %error, "a second game could remove the release this one reads");
+            }
+        }
     }
 
     /// The content with the current release placed over what the app shipped.
@@ -1279,6 +1300,64 @@ mod tests {
         }
     }
 
+    /// A game opens a zone's pack when it goes there, so one still running on the release before needs that release's
+    /// files after a second game has stood on a newer one. The first launch confirmed once it has ended clears them.
+    #[test]
+    fn a_second_game_leaves_the_release_a_running_one_reads() {
+        use sapphire_assets::AssetKind;
+        use sapphire_assets::manifest::ReleasedPack;
+        use sapphire_assets::pack::{Codec, PackAsset, PackHeader, write_pack};
+        use sapphire_stage::content::CHARACTER;
+
+        let dir = TestDir::new("two-games");
+        let setup = shipped_patches(&dir, "http://127.0.0.1:9/".to_owned(), vec![sapphire_patch::TEST_KEY])
+            .setup
+            .clone();
+        let root = setup.dir.join(INSTALLED);
+        std::fs::create_dir_all(root.join("packs")).expect("makes the root");
+        // What an install of `version` leaves: its pack beside the others, and the manifest in the last one's place.
+        let install = |version: u8| {
+            let mesh = PackAsset::encode(CHARACTER, AssetKind::Mesh, Codec::Lz4, &[version; 64], vec![], 3);
+            let pack = write_pack(vec![mesh.expect("encodes")]).expect("a pack");
+            let header_hash = PackHeader::read(&pack).expect("its header").hash();
+            let release = Manifest {
+                version: u64::from(version),
+                expires: u64::MAX,
+                min_app_build: 0,
+                cook: "desktop".to_owned(),
+                successor_keys: Vec::new(),
+                packs: vec![ReleasedPack {
+                    name: "zone_far".to_owned(),
+                    size: pack.len() as u64,
+                    header_hash,
+                    group: None,
+                }],
+                files: Vec::new(),
+            };
+            let path = root.join(sapphire_patch::pack_path(&header_hash));
+            std::fs::write(&path, pack).expect("installs the pack");
+            std::fs::write(root.join(manifest::FILE_NAME), signed_by_the_test_key(&release))
+                .expect("installs the manifest");
+            path
+        };
+        let launch = || Patches::open(&Host::with_content_at(&dir.0.join("content")), setup.clone());
+
+        let earlier = install(1);
+        let mut running = launch();
+        assert_eq!(running.version(), Some(1));
+        running.confirm_launch();
+        install(2);
+        let mut second = launch();
+        assert_eq!(second.version(), Some(2));
+        second.confirm_launch();
+        let zone = running.host().content().read("zone_far.spack");
+        assert!(zone.is_ok(), "the running game's next zone: {zone:?}");
+
+        drop((running, second));
+        launch().confirm_launch();
+        assert!(!earlier.exists(), "nobody reads the earlier release any more");
+    }
+
     /// A boot that installed a release and lost its device reopens on it before any game has stood. That confirms
     /// nothing, however often it's done: what the release before left stays until a stood game has shown a frame.
     #[test]
@@ -1317,6 +1396,7 @@ mod tests {
         let killed = Patches::open(&Host::with_content_at(&dir.0.join("content")), patches.setup.clone());
         assert_eq!(killed.version(), Some(1), "a launch killed before it stood was on the update");
         assert!(earlier.exists(), "and confirmed nothing either");
+        drop(killed);
         patches.confirm_launch();
         assert!(!earlier.exists(), "a stood game's frame confirms it");
     }

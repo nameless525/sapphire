@@ -75,6 +75,7 @@
 //! <root>/given-up                     the last release given up
 //! <root>/suspect                      something installed didn't load or verify: the next launch looks
 //! <root>/lock                         held while an install, a start's count or a confirmed launch's cleaning runs
+//! <root>/in-use                       held shared by each running game ([`InUse`])
 //! ```
 //!
 //! A release's pack lives where the app shipped it if the app shipped the same pack under the same name
@@ -138,7 +139,8 @@
 //!
 //! **The release before stays** until [`Installation::confirm_launch`], which the game calls once it has
 //! launched well on the current one. A process still running on the old release may yet mount its packs, so
-//! only the next launch, on the new one, removes them, and with them whatever a killed install left.
+//! only the next launch, on the new one, removes them, and with them whatever a killed install left. It leaves them
+//! too while another game runs ([`InUse`]).
 //!
 //! **A release that never stands** is given up. Its signature and hashes say it's what was released, not that the game
 //! starts on it, and one that ends every launch would also end each before a fixed release could come in. So an
@@ -215,8 +217,8 @@ pub use download::{
 };
 pub use http::{HttpError, HttpTransport, Roots, Timeouts};
 pub use install::{
-    Cleaned, DISK_RESERVE, Group, GroupOutcome, InstallError, InstallOutcome, InstallSteps, Installation,
-    Location, Shipped, ShippedFile,
+    Cleaned, DISK_RESERVE, Group, GroupOutcome, InUse, InstallError, InstallOutcome, InstallSteps,
+    Installation, Location, Shipped, ShippedFile,
 };
 pub use keys::TEST_KEY;
 pub use plan::{Installed, InstalledBlock, InstalledError, Plan, PlanError, PlannedBlock};

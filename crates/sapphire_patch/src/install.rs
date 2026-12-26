@@ -266,11 +266,45 @@ pub struct Cleaned {
 pub const DISK_RESERVE: u64 = 64 << 20;
 
 const LOCK: &str = "lock";
+/// Locked shared by every process that reads the installed files ([`InUse`]).
+const IN_USE: &str = "in-use";
 const PART: &str = "part";
 const PACKS: &str = "packs";
 const FILES: &str = "files";
 /// An empty file that asks the next launch to read the installed packs through ([`Installation::suspect`]).
 const SUSPECT: &str = "suspect";
+
+/// Says this process reads what's installed under a root, for as long as it's kept. A game opens packs as it needs
+/// them, so while another one has this, a confirmed launch removes nothing ([`Installation::confirm_launch_beside`]).
+/// Taken before the [`Installation`] opens. The OS lets go of a killed process's.
+#[derive(Debug)]
+pub struct InUse(File);
+
+impl InUse {
+    /// `None` where there's no `root`, so nothing's installed: it makes no directory.
+    pub fn take(root: &Path) -> io::Result<Option<Self>> {
+        let file = match OpenOptions::new().create(true).truncate(false).write(true).open(root.join(IN_USE)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            file => file?,
+        };
+        file.lock_shared()?;
+        Ok(Some(Self(file)))
+    }
+
+    /// Whether no other process has one. Asked under the root's lock: a process that takes one during it opens the
+    /// release current then, whose files a cleaning keeps, and nobody else is asking.
+    fn is_alone(&self) -> io::Result<bool> {
+        // Not every OS turns a shared lock into an exclusive one, or keeps the shared one if it can't.
+        self.0.unlock()?;
+        let alone = match self.0.try_lock() {
+            Ok(()) => self.0.unlock().map(|()| true),
+            Err(TryLockError::WouldBlock) => Ok(false),
+            Err(TryLockError::Error(error)) => Err(error),
+        };
+        self.0.lock_shared()?;
+        alone
+    }
+}
 
 /// The manifest and its exact signed bytes, selected together even if another
 /// installer replaces the release pointer before the first mount.
@@ -1020,6 +1054,12 @@ impl<S: Shipped> Installation<S> {
     /// on (M6 K2c): another installation, in this process or another, put a release on the disk since this one
     /// read it, so this one's files are still read. The next launch, on the disk's release, clears them.
     pub fn confirm_launch(&mut self) -> Result<Cleaned, InstallError> {
+        self.confirm_launch_beside(None)
+    }
+
+    /// [`Self::confirm_launch`] by a process that has the root [`InUse`]: while another one has too, the trial ends
+    /// but nothing is removed. A later launch, alone, clears it.
+    pub fn confirm_launch_beside(&mut self, in_use: Option<&InUse>) -> Result<Cleaned, InstallError> {
         if !self.root().exists() {
             return Ok(Cleaned::default());
         }
@@ -1043,6 +1083,16 @@ impl<S: Shipped> Installation<S> {
             if let Some(disk) = &disk {
                 self.stand_behind(disk);
             }
+            return Ok(Cleaned::default());
+        }
+        if let Some(in_use) = in_use
+            && !in_use.is_alone().map_err(io_error(&self.root().join(IN_USE)))?
+        {
+            tracing::info!(
+                target: "sapphire::patch",
+                version = self.version(),
+                "another game is running: a later launch clears what earlier releases left"
+            );
             return Ok(Cleaned::default());
         }
         let mut cleaned = Cleaned::default();

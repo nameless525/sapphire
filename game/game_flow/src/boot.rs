@@ -317,8 +317,8 @@ pub struct Boot {
     update_share: f32,
     /// How far its download has got, 0 to 1.
     downloaded: f32,
-    /// What stands, until it does.
-    desc: Option<StageDesc>,
+    /// What stands, until it does. Boxed, as the content is: 1.7 KiB.
+    desc: Option<Box<StageDesc>>,
     /// Boxed, as the update's remade content is: about 2 KiB that a boot moving by value doesn't carry (the size
     /// test below).
     content: Option<Box<Content>>,
@@ -418,7 +418,7 @@ impl Boot {
             remaking: None,
             update_share: 0.0,
             downloaded: 0.0,
-            desc: Some(desc),
+            desc: Some(Box::new(desc)),
             content: Some(Box::new(content)),
             show: Some(Box::new(show)),
             combat: Some(combat),
@@ -963,7 +963,7 @@ impl Boot {
             unreachable!("a boot makes its stage once, with everything it was started with");
         };
         let stage =
-            Stage::new_with_renderer(self.gpu.clone(), desc, content, renderer)?.with_boxed_show(show);
+            Stage::new_with_renderer(self.gpu.clone(), *desc, content, renderer)?.with_boxed_show(show);
         self.stage = Some(Box::new(stage));
         tracing::info!(
             target: LOG_TARGET,

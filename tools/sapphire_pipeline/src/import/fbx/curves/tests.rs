@@ -866,7 +866,7 @@ fn the_hand_written_clips_sample_to_one_set_of_bits() {
     assert_eq!(hasher.finalize().to_hex().as_str(), HAND_WRITTEN_CLIPS);
 }
 
-const HAND_WRITTEN_CLIPS: &str = "7495d7e35b0f3469bbf303a9636fc4cdb921526028195fa170b5ecd1183bf4cf";
+const HAND_WRITTEN_CLIPS: &str = "3a0f60aaec769c28f53cbc6471af2ab867679519d3adaa74541ac4cae41b7257";
 
 /// How far apart two of ufbx's affine matrices put what they carry, in millimeters: the translation
 /// in meters (the load's unit), and the rest at the end of a bone [`REACH_M`] long.

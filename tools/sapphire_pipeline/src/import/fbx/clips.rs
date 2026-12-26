@@ -38,7 +38,7 @@ use std::collections::HashSet;
 use sapphire_assets::clip::MAX_TICKS;
 use sapphire_assets::skeleton::Joint;
 
-use super::curves::{Connected, Evaluation};
+use super::curves::{Connected, Evaluation, LCL_SCALING, scales_read};
 use super::{
     FbxImportError, Skeleton, channel_keys, channel_split, flatten, import_scene_with, joint_transform, load,
     name_of,
@@ -53,6 +53,7 @@ use crate::mesh::ImportedMesh;
 /// name does (a test keeps it in step with `Cargo.lock`). Bump the version whenever sampling changes
 /// output for the same file.
 ///
+/// 9: a joint with no curves moves with an animated scale it doesn't inherit.
 /// 8: handle flat cubic time derivatives and collapsed tangents, reject unsupported takes.
 /// 7: sample each target from the blend channel that set its default weight.
 /// 6: honour a single shape's authored full weight.
@@ -61,7 +62,7 @@ use crate::mesh::ImportedMesh;
 /// 4: curves and transforms evaluated in Rust from the raw keys, and rests with them (M6 A2).
 /// 3: clamp the last sample to LocalStop and retain unnamed morph channels.
 /// 2: root motion lifts in scalars, which can move a lifted track's last bit (M2 N1).
-pub const IMPORTER: Stage = Stage { name: "fbx clips (ufbx 0.11.5)", version: 8 };
+pub const IMPORTER: Stage = Stage { name: "fbx clips (ufbx 0.11.5)", version: 9 };
 
 /// The transform properties whose curves move a node.
 const TRANSFORM_PROPS: [&str; 3] = ["Lcl Translation", "Lcl Rotation", "Lcl Scaling"];
@@ -72,16 +73,31 @@ fn boxed(error: FbxImportError) -> ClipImportError {
 
 /// The nodes any of `scene`'s stacks move, by ufbx's typed ID, increasing.
 pub(super) fn animated_nodes(scene: &ufbx::Scene) -> Vec<u32> {
-    let mut nodes: Vec<u32> = scene
-        .anim_layers
-        .iter()
-        .flat_map(|layer| layer.anim_props.iter())
-        .filter(|prop| prop.element.type_ == ufbx::ElementType::Node)
-        .filter(|prop| TRANSFORM_PROPS.contains(&&*prop.prop_name))
-        .map(|prop| prop.element.typed_id)
-        .collect();
+    moved_nodes(scene, &scene.anim_layers)
+}
+
+/// The nodes `layers` move, by ufbx's typed ID, increasing: each with a transform curve of its own, and
+/// each whose transform reads another node's animated scale. A node that doesn't inherit its parent's
+/// scale the plain way still sits where that scale puts it, so it moves with no curve of its own.
+fn moved_nodes(scene: &ufbx::Scene, layers: &[ufbx::Ref<ufbx::AnimLayer>]) -> Vec<u32> {
+    let (mut moved, mut scaled) = (HashSet::new(), HashSet::new());
+    for prop in layers.iter().flat_map(|layer| layer.anim_props.iter()) {
+        if prop.element.type_ != ufbx::ElementType::Node || !TRANSFORM_PROPS.contains(&&*prop.prop_name) {
+            continue;
+        }
+        moved.insert(prop.element.typed_id);
+        if &*prop.prop_name == LCL_SCALING {
+            scaled.insert(prop.element.typed_id);
+        }
+    }
+    if !scaled.is_empty() {
+        let reads = |node: &ufbx::Node| {
+            scales_read(node).iter().any(|helper| scaled.contains(&helper.element.typed_id))
+        };
+        moved.extend(scene.nodes.iter().filter(|node| reads(node)).map(|node| node.element.typed_id));
+    }
+    let mut nodes: Vec<u32> = moved.into_iter().collect();
     nodes.sort_unstable();
-    nodes.dedup();
     nodes
 }
 
@@ -226,19 +242,12 @@ impl FbxClips {
         let count = usize::from(ticks) + 1;
 
         // Only what this stack's curves touch moves: the rest would sample to rest.
-        let moved: HashSet<u32> = stack
-            .layers
-            .iter()
-            .flat_map(|layer| layer.anim_props.iter())
-            .filter(|prop| prop.element.type_ == ufbx::ElementType::Node)
-            .filter(|prop| TRANSFORM_PROPS.contains(&&*prop.prop_name))
-            .map(|prop| prop.element.typed_id)
-            .collect();
+        let moved = moved_nodes(&self.scene, &stack.layers);
         let moving: Vec<(u16, u32)> = self
             .joint_nodes
             .iter()
             .enumerate()
-            .filter(|(_, node)| moved.contains(node))
+            .filter(|(_, node)| moved.binary_search(node).is_ok())
             .map(|(joint, node)| (joint as u16, *node))
             .collect();
         let per_tick = moving.len().saturating_mul(10).saturating_add(self.channels.len());

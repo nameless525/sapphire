@@ -145,6 +145,7 @@ pub(crate) mod tests;
 /// step with `Cargo.lock`: a ufbx upgrade can change what a file imports to. Bump the version
 /// whenever import output changes for the same file.
 ///
+/// 11: a cook with clips makes a joint of a node that moves only with a scale it doesn't inherit.
 /// 10: retain finite influences alongside nonfinite weights.
 /// 9: retain each authored level's vertex range.
 /// 8: refuse ambiguous joint names across authored levels.
@@ -157,7 +158,7 @@ pub(crate) mod tests;
 /// palette, evaluated in Rust, as clips are, the same bits on every architecture (M6 A2).
 /// 3: reject nonfinite morph deltas before noise filtering.
 /// 2: generated materials take a material's double-sided feature (M1 C8).
-pub const IMPORTER: Stage = Stage { name: "fbx (ufbx 0.11.5)", version: 10 };
+pub const IMPORTER: Stage = Stage { name: "fbx (ufbx 0.11.5)", version: 11 };
 
 /// The color set the data color is read from (the Blender add-on's name for its attribute).
 pub const DATA_COLOR_SET: &str = "sapphire_data";

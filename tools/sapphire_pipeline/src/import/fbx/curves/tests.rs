@@ -414,6 +414,45 @@ fn the_inherit_file_has_scale_helpers_and_a_compensated_child() {
     assert!(named("Uniform").scale_helper.is_none() && named("Compensated").has_adjust_transform);
 }
 
+/// A joint that ignores its parent's scale and has no curves of its own still moves as the parent
+/// scales: its offset scales, though its axes don't. So does one under a parent that is still, whose
+/// own parent's scale it takes by component.
+#[test]
+fn a_joint_without_curves_moves_with_the_scale_it_does_not_inherit() {
+    let mut scene = Scene::default();
+    let stack = scene.stack("Grow", Some((0.0, 1.0)));
+    let layer = scene.layer(stack, &[]);
+    let stretch = scene.model("Stretch", 0, &[]);
+    let grow = curve(&[key(0.0, 1.0, LINEAR), key(1.0, 2.0, LINEAR)]);
+    scene.curves(
+        layer,
+        stretch,
+        "Lcl Scaling",
+        &[("d|X", 1.0, grow), ("d|Y", 1.0, None), ("d|Z", 1.0, None)],
+    );
+    let still = |scene: &mut Scene, name: &str, parent: u64, inherit: &str| {
+        let offset = "\"Lcl Translation\", \"Lcl Translation\", \"\", \"A\",3,0,0";
+        scene.model(name, parent, &[inherit, offset])
+    };
+    let compensate = "\"InheritType\", \"enum\", \"\", \"\",2";
+    let by_component = "\"InheritType\", \"enum\", \"\", \"\",0";
+    still(&mut scene, "Ignores", stretch, compensate);
+    let component = still(&mut scene, "ByComponent", stretch, by_component);
+    still(&mut scene, "UnderComponent", component, by_component);
+    let bytes = scene.bytes(Y_UP, 100.0);
+
+    let clips = crate::import::fbx::clips::FbxClips::import(&bytes, false).unwrap();
+    let clip = clips.sample(0, &crate::clip::ClipSettings::default()).unwrap();
+    for name in ["Ignores", "ByComponent", "UnderComponent"] {
+        let joint = clips.joints().iter().position(|joint| joint.name == name);
+        let joint = joint.unwrap_or_else(|| panic!("{name} joins the skeleton")) as u16;
+        let track = clip.translations.iter().find(|(at, _)| *at == joint);
+        let (_, track) = track.unwrap_or_else(|| panic!("{name} has a track"));
+        let (first, last) = (track[0], track[track.len() - 1]);
+        assert!((first.x - 3.0).abs() < 1e-5 && (last.x - 6.0).abs() < 1e-5, "{name}: {first} to {last}");
+    }
+}
+
 /// Layers of every blend mode and accumulation, one with an animated weight, over two stacks.
 fn layers_scene() -> Vec<u8> {
     let mut scene = Scene::default();

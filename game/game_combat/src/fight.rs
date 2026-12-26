@@ -1283,10 +1283,13 @@ impl FightShow {
         self.slow_motion = handles;
     }
 
-    /// Takes the fight's scales off the scene's world clock, until a step is next followed.
+    /// Takes the fight's scales off the scene's world clock and the world's sounds, until a step is next followed.
     fn let_go_of_slow_motion(&mut self, scene: &mut Scene) {
         for (_, handle) in std::mem::take(&mut self.slow_motion).into_iter().flatten() {
             scene.world_clock_mut().0.pop_scale(handle);
+        }
+        if let Some(cues) = &mut self.cues {
+            cues.let_go_of_slow_motion();
         }
     }
 
@@ -3699,6 +3702,10 @@ impl SceneShow for Fight {
     }
 
     fn present(&mut self, scene: &mut Scene, alpha: f32, aspect: Option<f32>) {
+        // No step comes to end a slow motion a conversation opened in, which would last as long as the player reads.
+        if self.dialogue.is_open() {
+            self.show.let_go_of_slow_motion(scene);
+        }
         self.show.present(scene, alpha, aspect);
         if let Some(combat) = &self.combat {
             combat.draw_views_with(&DrawnBlades { show: &self.show, scene });

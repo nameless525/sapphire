@@ -690,11 +690,14 @@ impl CueShow {
         self.dispatcher.contacts()
     }
 
-    /// Moves the effects by `dt` seconds with the simulation held under a cutscene, which has no step to
-    /// move them, and which holds no one's clock: what's running plays out, and the world's sounds are at
-    /// their own speed, whatever slowed the step before.
-    pub(crate) fn advance_held(&mut self, dt: f32) {
+    /// Plays the world's sounds at their own speed, whatever slowed the last step, until the next one's told.
+    pub(crate) fn let_go_of_slow_motion(&mut self) {
         self.world_time_scale = 1.0;
+    }
+
+    /// Moves the effects by `dt` seconds with the simulation held under a cutscene, which has no step to
+    /// move them, and which holds no one's clock: what's running plays out.
+    pub(crate) fn advance_held(&mut self, dt: f32) {
         self.world.advance(&OwnerSteps { world: dt, owners: &[] });
     }
 

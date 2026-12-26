@@ -1382,6 +1382,58 @@ fn a_cutscene_isnt_slowed_by_the_dodge_before_it() {
     assert_eq!(scales(&mut scene), (slowed, slowed), "the fight goes on as it was");
 }
 
+/// A conversation opened within a slow motion, as one is by the step after a cutscene that began in a perfect
+/// dodge's, is read at the world's own speed, and what was left of the slow motion comes back with the next step.
+#[test]
+fn a_conversation_isnt_slowed_by_the_dodge_before_it() {
+    let option = CombatOption::Run {
+        scenario: "dialogue-flag".to_owned(),
+        start: sapphire_gameplay::replay::RunStart::default(),
+        script: None,
+        keep: None,
+    };
+    let mut staged = scene();
+    staged.play_cues(VfxBudget::DESKTOP_LOW).expect("the shipped table resolves");
+    let mut fight = Fight {
+        combat: Some(Combat::new(&option).expect("sets up")),
+        show: std::mem::take(&mut staged.show),
+        dialogue: DialogueRunner::new(vec![Arc::new(sapphire_script::scenarios::ward_guide())]),
+        ..Fight::default()
+    };
+    let mut sim = Simulation::new(sapphire_gameplay::SimConfig::default());
+    let step = |sim: &mut Simulation, fight: &mut Fight, scene: &mut Scene| {
+        sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+        fight.show.follow_simulation(scene, sim, &[]);
+        fight.show.show_cues(scene, sim);
+    };
+    let frame = |fight: &mut Fight, scene: &mut Scene| {
+        fight.present(scene, 1.0, None);
+        (scene.world_clock_mut().0.effective_scale(), fight.show.cue_sounds().world_time_scale)
+    };
+    sim.request_slow_motion(200, 30);
+    step(&mut sim, &mut fight, &mut staged.scene);
+    let slowed = sim.world().resource::<WorldClock>().0.effective_scale();
+    assert!(slowed < 1.0);
+    assert_eq!(frame(&mut fight, &mut staged.scene), (slowed, slowed));
+
+    let run = fight.combat.as_mut().expect("on");
+    fight.dialogue.open(sapphire_gameplay::DialogueId::from_raw(0), run).expect("it opens");
+    for _ in 0..3 {
+        assert!(fight.holds_step());
+        assert_eq!(frame(&mut fight, &mut staged.scene), (1.0, 1.0), "held, at the world's own speed");
+    }
+
+    let run = fight.combat.as_mut().expect("on");
+    for _ in 0..16 {
+        if fight.dialogue.is_open() && !fight.dialogue.next(run).expect("goes on") {
+            assert!(fight.dialogue.choose(0, run).expect("answers"));
+        }
+    }
+    assert!(!fight.holds_step());
+    step(&mut sim, &mut fight, &mut staged.scene);
+    assert_eq!(frame(&mut fight, &mut staged.scene), (slowed, slowed), "the fight goes on as it was");
+}
+
 /// A cutscene holds a fight that steps itself, and the fight takes its next step once it's let go, with
 /// the fighters' clock never drawn behind what the hold drew.
 #[test]

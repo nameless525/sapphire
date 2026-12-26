@@ -544,8 +544,8 @@ impl Mtoon {
     /// properties (VRM 0.x's `materialProperties`), as UniVRM and three-vrm (both MIT) migrate
     /// them:
     ///
-    /// - **Colors** (`_Color`, `_ShadeColor`, `_RimColor`, `_OutlineColor`, `_EmissionColor`)
-    ///   are Unity's sRGB values: decoded to linear, alpha kept.
+    /// - **Colors** (`_Color`, `_ShadeColor`, `_RimColor`, `_OutlineColor`) are Unity's sRGB
+    ///   values: decoded to linear, alpha kept.
     /// - **Shading:** 0.x maps N·L linearly from `_ShadeShift` up to
     ///   `lerp(1, _ShadeShift, _ShadeToony)`. The same ramp in 1.0's terms is
     ///   `toony = lerp(_ShadeToony, 1, ½ + ½ _ShadeShift)` and `shift = −_ShadeShift − (1 − toony)`.
@@ -560,7 +560,8 @@ impl Mtoon {
     ///   is read from its R channel, as 0.x reads it. `_OutlineColorMode` 1 (mixed lighting)
     ///   takes `_OutlineLightingMix` as 1.0's lighting mix; 0 (a fixed color, the default) draws
     ///   the line unlit, a lighting mix of 0.
-    /// - **Emission:** `_EmissionColor` and `_EmissionMap`.
+    /// - **Emission:** `_EmissionColor`, an HDR color, which Unity holds linear: taken as it is, as
+    ///   UniVRM does (three-vrm decodes it as the others), and `_EmissionMap`.
     /// - **Alpha:** `_BlendMode` 0 opaque, 1 cutout at `_Cutoff`, 2 and 3 (with Z write) blend.
     /// - **Textures:** `_MainTex`, `_ShadeTexture`, `_BumpMap` and `_UvAnimMaskTexture` (R).
     ///   `_MainTex`'s scale and offset, `_ReceiveShadow*`, `_LightColorAttenuation`,
@@ -578,21 +579,24 @@ impl Mtoon {
         let float = |name: &str, default: f32| {
             properties.float_properties.as_ref().and_then(|map| map.get(name)).map_or(default, |&v| v as f32)
         };
-        // Unity colors: sRGB RGB, linear alpha.
-        let color = |name: &str, default: [f32; 4]| {
-            let value = properties
+        let stored = |name: &str, default: [f32; 4]| {
+            properties
                 .vector_properties
                 .as_ref()
                 .and_then(|map| map.get(name))
                 .filter(|value| value.len() >= 4)
-                .map_or(default, |value| [0, 1, 2, 3].map(|i| value[i] as f32));
-            let [r, g, b, a] = value;
+                .map_or(default, |value| [0, 1, 2, 3].map(|i| value[i] as f32))
+        };
+        // Unity colors: sRGB RGB, linear alpha.
+        let color = |name: &str, default: [f32; 4]| {
+            let [r, g, b, a] = stored(name, default);
             [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), a]
         };
         let rgb = |name: &str, default: [f32; 4]| {
             let [r, g, b, _] = color(name, default);
             [r, g, b]
         };
+        let [glow_r, glow_g, glow_b, _] = stored("_EmissionColor", [0.0, 0.0, 0.0, 1.0]);
         let index = |name: &str| properties.texture_properties.as_ref().and_then(|map| map.get(name));
         let texture = |name: &str, channel: Channel| {
             index(name).map(|index| check.reference(name, index.value(), channel)).transpose()
@@ -648,7 +652,7 @@ impl Mtoon {
             outline_width_multiply_texture: texture("_OutlineWidthTexture", Channel::R)?,
             outline_color: rgb("_OutlineColor", [0.0, 0.0, 0.0, 1.0]),
             outline_lighting_mix,
-            emissive: rgb("_EmissionColor", [0.0, 0.0, 0.0, 1.0]).map(|c| c.max(0.0)),
+            emissive: [glow_r, glow_g, glow_b].map(|c| c.max(0.0)),
             emissive_texture: layer("_EmissionMap")?,
             uv_animation_mask_texture: texture("_UvAnimMaskTexture", Channel::R)?,
             eye: None,

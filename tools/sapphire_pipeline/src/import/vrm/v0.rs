@@ -20,10 +20,11 @@
 //!   `sad`, `fun` → `relaxed`, `a`/`i`/`u`/`e`/`o` → `aa`/`ih`/`ou`/`ee`/`oh`, `blink_l` →
 //!   `blinkLeft`, `lookup` → `lookUp`, …); `unknown` groups are custom expressions by name.
 //!   Binds name a mesh and a morph target with a 0–100 weight (÷100). Material values set
-//!   `_Color`, `_ShadeColor`, `_EmissionColor`, `_RimColor` and `_OutlineColor` (sRGB,
-//!   decoded) and `_MainTex_ST` (a UV transform, flipped from Unity's bottom-left origin to
-//!   glTF's top-left), or its U or V alone as `_MainTex_ST_S` or `_MainTex_ST_T`; other
-//!   properties have no 1.0 counterpart and are dropped. 0.x has no overrides, so they are `none`.
+//!   `_Color`, `_ShadeColor`, `_RimColor` and `_OutlineColor` (sRGB, decoded), `_EmissionColor`
+//!   (an HDR color, linear already) and `_MainTex_ST` (a UV transform, flipped from Unity's
+//!   bottom-left origin to glTF's top-left), or its U or V alone as `_MainTex_ST_S` or
+//!   `_MainTex_ST_T`; other properties have no 1.0 counterpart and are dropped. 0.x has no
+//!   overrides, so they are `none`.
 //! - **Look-at:** `firstPersonBoneOffset`, `lookAtTypeName` and the degree maps' `xRange`
 //!   (input) and `yRange` (output); the maps' curves are dropped, as 1.0 has none.
 //! - **Secondary animation → springs:** each bone group lists root nodes, and UniVRM 0.x swings
@@ -226,12 +227,13 @@ impl VrmData {
                     ));
                 }
                 if let Some(color) = color {
-                    let [r, g, b, a] = components;
-                    expression.material_colors.push((
-                        index,
-                        color,
-                        [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), a],
-                    ));
+                    let linear = if color == MaterialColor::Emission {
+                        components
+                    } else {
+                        let [r, g, b, a] = components;
+                        [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), a]
+                    };
+                    expression.material_colors.push((index, color, linear));
                 } else {
                     // One axis alone leaves the other's scale at 1 and offset at 0.
                     let [sx, sy, ox, oy] = match (property, components) {

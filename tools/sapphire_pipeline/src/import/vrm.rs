@@ -106,6 +106,7 @@ use crate::skeleton::JointCap;
 /// light gate (M1 C5).
 /// 7: colors decode and MToon's rim and outline compute through `sapphire_math::det` (M4 C3).
 /// 8: retain the individual nodes addressed by VRM 1.0 expressions.
+/// 9: VRM 0.x's emission color, and expressions that set it, are linear.
 /// 10: VRM 0.x expressions set a texture's transform along one axis alone.
 pub const IMPORTER: Stage = Stage { name: "vrm", version: (10 << 16) | gltf_import::IMPORTER.version };
 

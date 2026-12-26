@@ -195,8 +195,9 @@ impl ReductionError {
 /// )),
 /// ```
 ///
-/// Those clips cook twice: `Hit_A` for the file's own skeleton, with the ID derived from
-/// `clip/Hit_A`, and retargeted for the character, from `clip/Hit_A@<target's ID>`.
+/// Those clips cook twice: `Hit_A` for the file's own skeleton and retargeted for the character,
+/// each with the ID `sapphire_assets::graph::imported_clip_id` derives from the source, the name and
+/// the target.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ClipSettings {

@@ -99,7 +99,7 @@ const PRECIPITATION_BILLOW_FIRST: f32 = 0.125;
 const PRECIPITATION_BILLOW_SECOND: f32 = 0.0625;
 const PRECIPITATION_SQRT_2: f32 = 1.41421356237310;
 
-// One layer (`precipitation::GpuLayer`, 128 bytes at a 256-byte stride): the draw's uniform.
+// One layer (`precipitation::GpuLayer`, 144 bytes at a 256-byte stride): the draw's uniform.
 struct PrecipitationLayer {
     // x: the kind; y: its drops; z: 0 (splashes are `PRECIPITATION_SPLASHES`, M6 Z3); w: its kind's seed.
     counts: vec4<u32>,

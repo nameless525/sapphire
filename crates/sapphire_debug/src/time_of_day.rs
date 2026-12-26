@@ -151,6 +151,19 @@ fn adjacent_keys(keys: &[TodKey], hours: f32) -> (f32, f32) {
     (previous.unwrap_or(keys[keys.len() - 1].time), next.unwrap_or(keys[0].time))
 }
 
+/// Seconds within which a second press of "Previous key" goes a key further, though a running clock has left the
+/// key the first one went to.
+const SECOND_PRESS: f32 = 2.0;
+
+/// The key before `hours` on a clock that runs a day in `day_length` seconds, or stands: as a music player's button
+/// does, one just passed counts as the one it's on.
+fn previous_key(keys: &[TodKey], hours: f32, day_length: Option<f32>) -> f32 {
+    let key = adjacent_keys(keys, hours).0;
+    let since = (hours - key).rem_euclid(DAY_HOURS) / DAY_HOURS;
+    let just_left = day_length.is_some_and(|seconds| since * seconds < SECOND_PRESS);
+    if just_left { adjacent_keys(keys, key).0 } else { key }
+}
+
 /// The first part of each rig in packet order, under the renderer's sharing rule.
 fn rigs(characters: &[CharacterInstance]) -> impl Iterator<Item = &CharacterInstance> {
     characters.iter().enumerate().filter_map(|(at, character)| {
@@ -192,12 +205,12 @@ pub(crate) fn panel(
         {
             controls.set_paused(!paused);
         }
-        let (previous, next) = adjacent_keys(tod.timeline().keys(), frame.hours);
+        let keys = tod.timeline().keys();
         if ui.button("Previous key").clicked() {
-            controls.scrub(previous);
+            controls.scrub(previous_key(keys, frame.hours, clock.day_length().filter(|_| !paused)));
         }
         if ui.button("Next key").clicked() {
-            controls.scrub(next);
+            controls.scrub(adjacent_keys(keys, frame.hours).1);
         }
         ui.separator();
         ui.label("Cycle");
@@ -788,6 +801,20 @@ mod tests {
         assert_eq!(adjacent_keys(&keys, 23.9998), (10.0005, 0.0));
         assert_eq!(adjacent_keys(&keys, 0.0), (23.9998, 10.0));
         assert_eq!(adjacent_keys(&keys[..1], 0.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_running_clock_steps_back_past_the_key_it_just_left() {
+        let keys = [0.0, 5.9, 6.0, 12.0].map(|time| TodKey { time, ..Default::default() });
+        // A day a minute goes 0.4 hours a second.
+        let running = |hours| previous_key(&keys, hours, Some(60.0));
+        assert_eq!(running(12.0), 6.0);
+        assert_eq!(running(12.1), 6.0, "a quarter of a second after the jump to 12:00");
+        assert_eq!(running(6.1), 5.9, "a key close by isn't passed over");
+        assert_eq!(running(0.1), 12.0, "over midnight");
+        assert_eq!(running(14.0), 12.0, "well past it, the key itself");
+        assert_eq!(previous_key(&keys, 12.1, None), 12.0, "a clock that stands goes to the key it's past");
+        assert_eq!(previous_key(&keys, 12.0, None), 6.0);
     }
 
     #[test]

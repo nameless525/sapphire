@@ -212,17 +212,22 @@ mod tests {
                 assert!((4..=most).contains(&flat), "{flat} tracks on a wall facing {facing}");
             }
         }
-        // Walls are often built at a sixteenth of a turn, where the rounding of a normal must not mix two ways.
-        let facing = turn / 16.0;
-        let (sin, cos) = f32::sin_cos(facing);
-        let wall: Vec<[f32; 4]> = (0..count)
-            .map(|i| {
-                let rounded = facing + if i % 2 == 0 { 1e-5 } else { -1e-5 };
-                [5.0 - sin * along(i), 1.0, 3.0 + cos * along(i), rounded]
-            })
-            .collect();
-        let (flat, _) = tracks(&wall);
-        assert!((4..=most).contains(&flat), "{flat} tracks on a wall at a sixteenth of a turn");
+        // Walls are often built at a sixteenth of a turn, or on a grid two metres across in five: the rounding of a
+        // normal must not mix two ways there.
+        for facing in [turn / 16.0, f32::atan2(2.0, 5.0)] {
+            let (sin, cos) = f32::sin_cos(facing);
+            let wall: Vec<[f32; 4]> = (0..count)
+                .map(|i| {
+                    let rounded = facing + if i % 2 == 0 { 1e-5 } else { -1e-5 };
+                    [5.0 - sin * along(i), 1.0, 3.0 + cos * along(i), rounded]
+                })
+                .collect();
+            let (flat, _) = tracks(&wall);
+            assert!(
+                (4..=most).contains(&flat),
+                "{flat} tracks on a wall facing {facing}, its normal rounded"
+            );
+        }
     }
 
     #[test]

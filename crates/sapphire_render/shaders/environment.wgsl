@@ -707,9 +707,9 @@ fn wall_streak(position: vec3<f32>, facing: vec3<f32>, footprint: f32, time: f32
 fn wall_way(across: vec2<f32>) -> vec2<f32> {
     let way = vec2<f32>(-across.y, across.x);
     let size = abs(way);
-    // Past this tangent the way is a diagonal: just short of a sixteenth of a turn's (0.414), which walls are often
-    // built at, where a normal's rounding would mix two ways' columns over one flat wall.
-    let kept = step(vec2<f32>(0.4 * max(size.x, size.y)), size);
+    // Past this tangent the way is a diagonal: between a sixteenth of a turn's (0.414) and two metres across in five
+    // (0.4), which walls are built at, where a normal's rounding would mix two ways' columns over one flat wall.
+    let kept = step(vec2<f32>(0.407 * max(size.x, size.y)), size);
     return safe_normalize2(sign(way) * kept);
 }
 

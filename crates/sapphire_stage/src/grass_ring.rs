@@ -346,6 +346,8 @@ pub(crate) struct ZoneGrass {
     bed: Option<Option<Arc<GrassBed>>>,
     /// The zone's generation its bed is made from.
     zone_version: u32,
+    /// The cell size of the zone's grid its chunks went to `cells` by, the last bed's.
+    cell_size: f32,
     /// The bed on its way from a job, until it's made.
     making: Option<mpsc::Receiver<Option<GrassBed>>>,
     batches: InFlight,
@@ -432,15 +434,15 @@ impl ZoneGrass {
     }
 
     /// A later version of the zone itself landed: its grass is made again from it, as from a later terrain's
-    /// ([`Self::terrain_reloaded`]). On a grid of another size the chunks lie in other cells, so what's placed goes.
+    /// ([`Self::terrain_reloaded`]). On a grid of another size the chunks lie in other cells, so what's placed goes,
+    /// the bed it was placed by gone already where the terrain's new tiles landed first.
     fn zone_reloaded(&mut self, server: &AssetServer, zone: &Handle<Zone>, cells: &mut FieldCells) {
         let cell_size = server.get(zone).map(|zone| zone.presentation.cell_size.to_native());
-        match &self.bed {
-            Some(Some(bed)) if cell_size.is_some_and(|size| size != bed.cell_size) => {
-                cells.clear_grass();
-                self.foliage_reloaded();
-            }
-            _ => self.terrain_reloaded(),
+        if self.followed && cell_size.is_some_and(|size| size != self.cell_size) {
+            cells.clear_grass();
+            self.foliage_reloaded();
+        } else {
+            self.terrain_reloaded();
         }
     }
 
@@ -551,7 +553,7 @@ impl ZoneGrass {
             self.ring.again(|_| true);
             self.batches.forget(|_| true);
         }
-        self.offset = offset;
+        (self.offset, self.cell_size) = (offset, bed.cell_size);
         self.followed = true;
         self.start.clear();
         self.dropped.clear();
@@ -940,7 +942,7 @@ mod tests {
             PackAsset::encode(id, kind, Codec::None, bytes, Vec::new(), 1).expect("encoded")
         };
         let cooked = document.cook(FOLIAGE, |_| Vec::new()).expect("cooks");
-        let pack = |zone: &Zone| {
+        let pack_with = |zone: &Zone, file: &dyn Fn(CellCoord) -> TileFile| {
             let mut assets = vec![
                 encode(ZONE, AssetKind::Zone, &zone.to_cooked().expect("cooked")),
                 encode(FOLIAGE, AssetKind::Foliage, &cooked.to_cooked().expect("cooked")),
@@ -955,6 +957,7 @@ mod tests {
             }
             write_pack(assets).expect("a pack")
         };
+        let pack = |zone: &Zone| pack_with(zone, &file);
         let source = Arc::new(MemoryPackSource::new());
         source.insert("hills", pack(&zone_document));
         let mut server = AssetServer::new(source.clone(), AssetBudgets::UNLIMITED);
@@ -1061,6 +1064,35 @@ mod tests {
                 assert_eq!(again[chunk].len(), first[chunk].len(), "{chunk:?}: its cover is as it was");
             }
         }
+
+        // A recook on a grid of another size, its new tiles taken a frame before it: nothing stays in the old cells.
+        let wide = |_: CellCoord| TileFile::filled(33, Control::default(), [255; 4], 6_554, [255, 0]);
+        zone_document.presentation.cell_size = 32.0;
+        zone_document.presentation.terrain.as_mut().expect("laid above").side = 33;
+        zone_document.simulation.terrain = Some(CookedTerrainField {
+            side: 33,
+            cells: coords.iter().map(|&coord| field_cell(coord, &wide(coord))).collect(),
+            ..field_of(6_554)
+        });
+        source.insert("hills", pack_with(&zone_document, &wide));
+        server.remount("hills").expect("a new cook");
+        let landed = |server: &AssetServer| {
+            server.generation(&zone) == 2 && tiles.iter().all(|tile| server.generation(tile) == 1)
+        };
+        for _ in 0..30_000 {
+            if landed(&server) {
+                break;
+            }
+            server.update();
+            server.wait(std::time::Duration::from_millis(1));
+        }
+        assert!(landed(&server), "the recook of another size never landed");
+        grass.terrain_reloaded();
+        let regrid = follow(&server, &mut grass, &mut cells);
+        for cell in about.iter().filter(|[x, z]| *x > 1 || *z > 1) {
+            assert_eq!(regrid.get(cell), Some(&Vec::new()), "{cell:?} is past the new grid");
+        }
+        assert!(regrid.values().any(|clumps| !clumps.is_empty()), "placed again in the new cells");
     }
 
     #[test]

@@ -908,9 +908,10 @@ impl Tick<'_> {
     }
 
     /// Whether only the stick keeps a slide from going on down: with it let go for [`LET_GO_TICKS`], it would be
-    /// sliding faster than [`CREEP_SPEED`], and not down on the ground yet. A press doesn't jump then, or pressing again and again would climb
-    /// a corner of two faces too steep to stand on. Whoever is wedged stays so with the stick let go, so this
-    /// never keeps them in. Only a press asks, and nothing is moved.
+    /// sliding faster than [`CREEP_SPEED`], and not down on the ground yet. A press doesn't jump then, or pressing
+    /// again and again would climb a corner of two faces too steep to stand on. Whoever is wedged stays so with the
+    /// stick let go, and a press jumps. Down a crease that rises gently the slide can take seconds first: the stick
+    /// pulled out of it is quicker. Only a press asks, and nothing is moved.
     fn held_up(&mut self, state: &ControllerState, dt: f32) -> Result<bool, WorldError> {
         let steep = state.mode == GroundMode::Sliding && !self.profile.walkable(state.ground_normal);
         if self.legacy || !steep {

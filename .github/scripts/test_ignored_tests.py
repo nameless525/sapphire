@@ -448,6 +448,20 @@ class IgnoredTestsTests(unittest.TestCase):
                     unrun.append(path.relative_to(ROOT).as_posix())
         self.assertEqual(unrun, [])
 
+    def test_a_test_without_a_default_feature_has_a_lane(self):
+        steps = [step for step in plain_runs(CI.read_text(encoding="utf-8")) if "--no-default-features" in step]
+        gated, unrun = set(), []
+        for package, directory in package_dirs().items():
+            manifest = tomllib.loads((ROOT / directory / "Cargo.toml").read_text(encoding="utf-8"))
+            for feature in manifest.get("features", {}).get("default", []):
+                absent = f'#[cfg(all(test, not(feature = "{feature}")))]'
+                if any(absent in path.read_text(encoding="utf-8") for path in (ROOT / directory / "src").rglob("*.rs")):
+                    gated.add(package)
+                    if not any(picks(step, "--package", package) for step in steps):
+                        unrun.append(package)
+        self.assertEqual(gated, {"sapphire_hot_reload", "sapphire_watch"})
+        self.assertEqual(unrun, [])
+
     def test_the_filters_match_as_libtest_matches_them(self):
         self.assertTrue(matches("the_exit_runs_day_on_x", [], [], False))
         self.assertFalse(matches("the_exit_runs_day_on_x", [], ["the_exit_runs_day"], False))

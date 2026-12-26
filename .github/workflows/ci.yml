@@ -1005,6 +1005,11 @@ jobs:
           size_test=app::size_tests::a_sandbox_app_is_small_enough_to_move_on_the_main_thread
           cargo test --package sapphire_sandbox --package sapphire_stage --package game_combat --package game_ui --features dev --locked --lib --no-fail-fast -- --color never | tee "$RUNNER_TEMP/dev-lib-tests.txt"
           grep -qx "test $size_test ... ok" "$RUNNER_TEMP/dev-lib-tests.txt"
+      # The file watcher and hot reload as a phone builds them, watching nothing: the Test job has `notify` on, so
+      # their tests of that compile nowhere else.
+      - name: The watcher's tests without its backend
+        if: ${{ !cancelled() && steps.upload.outcome == 'success' }}
+        run: cargo test --locked --package sapphire_watch --package sapphire_hot_reload --no-default-features --lib
 
   gpu-tests:
     name: GPU tests (vulkan-lavapipe, ${{ matrix.shard }}/2)

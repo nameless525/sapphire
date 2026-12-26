@@ -1879,3 +1879,33 @@ fn instances_a_gltf_draws_on_the_gpu_are_a_warning() {
     let why = crate::refusal::chain(&refused);
     assert!(why.contains("EXT_mesh_gpu_instancing") && why.contains("extensionsRequired"), "{why}");
 }
+
+/// `fbx-transparency-texture`: a texture on an FBX material's transparency isn't read, so it's a warning naming
+/// the material and the texture. One on its color alone isn't.
+#[test]
+fn a_texture_on_an_fbx_transparency_is_a_warning() {
+    use crate::import::fbx::tests::material_triangle;
+    let tree = Tree::new("fbx_transparency");
+    let texture = "\tTexture: 300, \"Texture::Cutout\", \"\" {\n\t\tType: \"TextureVideoClip\"\n\
+                   \t\tVersion: 202\n\t\tFileName: \"cutout.png\"\n\t\tRelativeFilename: \"cutout.png\"\n\t}\n";
+    let fbx = ImportSettings::Fbx(MeshSettings::default());
+    for (file, properties) in [
+        ("color.fbx", &["DiffuseColor"][..]),
+        ("maya.fbx", &["TransparentColor"][..]),
+        ("blender.fbx", &["DiffuseColor", "TransparencyFactor"][..]),
+    ] {
+        let connections: String =
+            properties.iter().map(|property| format!("\tC: \"OP\",300,200, \"{property}\"\n")).collect();
+        tree.source(file, &material_triangle("", texture, &connections), fbx.clone(), None);
+    }
+    let report = tree.check();
+    let found: Vec<(&str, &str, bool)> = (report.findings.iter())
+        .filter(|finding| finding.rule.name() == "fbx-transparency-texture")
+        .map(|finding| (finding.source.as_str(), finding.message.as_str(), finding.fails()))
+        .collect();
+    let sources: Vec<&str> = found.iter().map(|&(source, ..)| source).collect();
+    assert_eq!(sources, ["blender.fbx", "maya.fbx"], "{report}");
+    for (_, message, fails) in found {
+        assert!(!fails && message.contains("material Cloth") && message.contains("`cutout`"), "{message}");
+    }
+}

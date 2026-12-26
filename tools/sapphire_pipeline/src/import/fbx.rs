@@ -30,7 +30,9 @@
 //!   Blender's FBX says nothing of it, though its glTF does; everything else keeps its default.
 //!   Textures are left out of generated materials, as glTF's are: they are separate sources, which
 //!   `extract-materials` binds in documents ([`crate::extract`]), from files the FBX names relative to
-//!   itself or images it embeds. Blender writes its Principled BSDF as FBX Phong in a fixed way, which
+//!   itself or images it embeds. A texture on the transparency isn't read, since FBX doesn't say
+//!   whether it cuts out or blends, and `check`'s `fbx-transparency-texture` names it.
+//!   Blender writes its Principled BSDF as FBX Phong in a fixed way, which
 //!   is read back as such. A material's user properties (Maya's extra attributes, Blender's custom properties)
 //!   named as glTF's material extras (`shade_color`, `outline_color`, `character_shading`,
 //!   `rim_regions`, and since FBX properties don't nest, `rim_<setting>` for the `rim` extra's
@@ -291,7 +293,7 @@ pub(crate) struct FbxTexture {
     pub embedded: Option<Vec<u8>>,
 }
 
-/// What `check` warns of in an FBX's anime data (M6 C13), one message each.
+/// What `check` warns of in an FBX, its anime data (M6 C13) and its materials, one message each.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FbxWarnings {
     /// `fbx-set-name`: each mesh's UV or color set whose name is near one the importer reads by name but isn't
@@ -304,9 +306,12 @@ pub struct FbxWarnings {
     /// `fbx-srgb-ids`: each mesh whose material IDs are all among 0, 4, 6 and 7, with a 4 or a 6: what IDs 2
     /// and 5 read as when the ID set was exported as sRGB, which no tolerance can tell apart.
     pub srgb_ids: Vec<String>,
+    /// `fbx-transparency-texture`: each material with a texture on its transparency, which isn't read, so the
+    /// material is as see-through all over as its opacity says.
+    pub transparency_textures: Vec<String>,
 }
 
-/// What `check` warns of in FBX bytes' anime data (see [`FbxWarnings`]).
+/// What `check` warns of in FBX bytes (see [`FbxWarnings`]).
 pub fn warnings(bytes: &[u8]) -> Result<FbxWarnings, FbxImportError> {
     let scene = load(bytes, false, false)?;
     // A name, folded to lowercase letters and digits, and the set it is near: (the name, whether it's a UV set).
@@ -391,6 +396,18 @@ pub fn warnings(bytes: &[u8]) -> Result<FbxWarnings, FbxImportError> {
             warnings.material_properties.push(format!(
                 "material {material_name}: its user property `{name}` holds {value}, which can't be read as the \
                  `{name}` extra, so it keeps its default: {fix}"
+            ));
+        }
+        let (pbr, own) = (&material.pbr, &material.fbx);
+        let transparency = [&pbr.opacity, &own.transparency_color, &own.transparency_factor]
+            .into_iter()
+            .find_map(|map| map.texture.as_deref());
+        if let Some(texture) = transparency {
+            let texture = fbx_texture(texture).map_or_else(|| name_of(&texture.element), |image| image.name);
+            warnings.transparency_textures.push(format!(
+                "material {material_name}: the texture `{texture}` on its transparency isn't read, so nothing is \
+                 cut out or see-through where the texture says: put it in the alpha of the base color's texture \
+                 and set the material document's `alpha`, or export glTF"
             ));
         }
     }

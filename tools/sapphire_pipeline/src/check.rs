@@ -51,6 +51,7 @@
 //! | `fbx-set-name` | warning | An FBX source with a UV or color set whose name is near one the importer reads the anime data from by name (`sapphire_data`, `_MATERIAL_ID`, `_OUTLINE_NORMAL`) but isn't it, such as `Sapphire_Data` or `material_id`, or one of those names on the other kind of set (a color set named `_OUTLINE_NORMAL`): its data is read as plain coordinates or colors, or not at all ([`fbx::warnings`], M6 C13). Also an FBX that doesn't read (the cook refuses it with the reason). |
 //! | `fbx-material-property` | warning | An FBX material's user property named as a material extra (`shade_color`, `outline_color`, `character_shading`, `rim_regions`, `rim_<setting>`, or `rim` itself) whose value can't be read as it, such as Blender's FBX export of a property group or an array of arrays, which it writes as Python's text: the setting keeps its default. Export glTF for it, or write it as JSON ([`fbx::UnreadableProperty`], M6 C13). |
 //! | `fbx-srgb-ids` | warning | An FBX mesh whose material IDs are all among 0, 4, 6 and 7, with a 4 or a 6: what IDs 2 and 5 read as when `_MATERIAL_ID` was exported as sRGB, which no tolerance can tell from the real ones. If 2 or 5 were painted, export the set linear (M6 C13). |
+//! | `fbx-transparency-texture` | warning | An FBX material with a texture on its transparency (`TransparentColor`, `TransparencyFactor`), such as hair or leaf cards: the importer doesn't read it, so nothing is cut out or see-through where the texture says ([`fbx::warnings`]). |
 //! | `lod-names` | warning | A glTF or FBX source with mesh nodes at LOD0 and at an authored level, named `<mesh>_LOD<n>` (`n` from 1) or a level group's later children, whose sidecar doesn't ask for authored LODs (`lods: (authored: true)`, [`crate::authored_levels`], M6 C14): every level imports into LOD0, drawn together, and the simplifier makes the levels. A lone far level (only `Rock_LOD1`) draws alone and isn't warned of. Also an FBX whose level groups don't read (a child named for another level, a group inside a group), which cooks every level together, and, asked or not, a node named near a level (`_lod1`, `_Lod1`), which is read as LOD0. |
 //! | `sheet` | error | An effect sheet whose document names a wrong field ([`EffectSheetDocument::problem`]) or doesn't read, whose painting is missing or isn't its grid's size, an effects library that doesn't read (so its sheets can't be checked), or one whose emitter names an ID that's no sheet of the tree (M6 N4a). |
 //! | `atlas-budget` | error | An effects library whose sheets' frames take more than its atlas holds on a cook: [`ATLAS_BUDGET_DESKTOP`] or [`ATLAS_BUDGET_MOBILE`], each layer at its whole chain, or more than [`ATLAS_MAX_LAYERS`] layers, the most a device's texture array holds. |
@@ -180,7 +181,8 @@ use crate::{audit, character_maps, merge, procedural};
 /// 13: flag redundant waivers and only count additional level names when present.
 /// 14: report malformed materials and skip only their dependent measurements.
 /// 15: the `gltf-instancing` rule.
-pub const CHECKER: Stage = Stage { name: "content check", version: 15 };
+/// 16: the `fbx-transparency-texture` rule.
+pub const CHECKER: Stage = Stage { name: "content check", version: 16 };
 
 /// The cook a check runs beside, under whose keys it keeps what it measures of each source
 /// ([`check_resolved`]).
@@ -386,6 +388,7 @@ pub enum Rule {
     OrphanedSidecar,
     MaterialDocument,
     GltfInstancing,
+    FbxTransparencyTexture,
 }
 
 impl Rule {
@@ -426,6 +429,7 @@ impl Rule {
             Self::OrphanedSidecar => "orphaned-sidecar",
             Self::MaterialDocument => "material-document",
             Self::GltfInstancing => "gltf-instancing",
+            Self::FbxTransparencyTexture => "fbx-transparency-texture",
         }
     }
 
@@ -446,7 +450,8 @@ impl Rule {
             | Self::UncheckedMap
             | Self::InputOutsideTree
             | Self::OrphanedSidecar
-            | Self::GltfInstancing => Severity::Warning,
+            | Self::GltfInstancing
+            | Self::FbxTransparencyTexture => Severity::Warning,
             Self::Triangles
             | Self::Joints
             | Self::Slots
@@ -1597,8 +1602,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `fbx-set-name`, on an FBX source. A file that doesn't read is a finding of its own, by path: the cook
-    /// refuses it with the reason.
+    /// `fbx-set-name` and the other rules of [`fbx::warnings`], on an FBX source. A file that doesn't read is a
+    /// finding of its own, by path: the cook refuses it with the reason.
     fn fbx_set_names(&mut self, asset: &SourceAsset) {
         let warnings = self
             .files
@@ -1606,11 +1611,12 @@ impl<'a> Checker<'a> {
             .map_err(|source| fbx::FbxImportError::Io { path: asset.path.clone(), source })
             .and_then(|bytes| fbx::warnings(&bytes));
         match warnings {
-            Ok(fbx::FbxWarnings { set_names, material_properties, srgb_ids }) => {
+            Ok(fbx::FbxWarnings { set_names, material_properties, srgb_ids, transparency_textures }) => {
                 for (rule, messages) in [
                     (Rule::FbxSetName, set_names),
                     (Rule::FbxMaterialProperty, material_properties),
                     (Rule::FbxSrgbIds, srgb_ids),
+                    (Rule::FbxTransparencyTexture, transparency_textures),
                 ] {
                     for message in messages {
                         self.find(asset, rule, None, message);

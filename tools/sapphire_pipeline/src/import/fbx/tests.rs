@@ -589,7 +589,7 @@ fn a_materials_user_properties_are_its_extras() {
 
 /// A triangle whose one material, `Cloth`, holds `properties`, with `objects` and `connections` beside it (the
 /// material is 200).
-fn material_triangle(properties: &str, objects: &str, connections: &str) -> Vec<u8> {
+pub(crate) fn material_triangle(properties: &str, objects: &str, connections: &str) -> Vec<u8> {
     let objects = format!(
         "\tGeometry: 101, \"Geometry::Plate\", \"Mesh\" {{\n\
          \t\tVertices: *9 {{ a: 0,0,0,1,0,0,0,1,0 }}\n\

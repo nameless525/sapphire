@@ -30,9 +30,9 @@
 //! | `` ` ``, a still two-finger hold (1 s) | Show or hide the debug overlay (`dev` builds) |
 //!
 //! Combat's verbs (`sapphire_controls`' `combat_bindings.ron`) sit under these, so a source only
-//! they bind reaches a tick: `J`, or gamepad West, is the light attack. Nothing plays ticks yet, so
-//! `dev` builds log them as they change, as `tick actions`. `--combat-input` takes the table's
-//! other rows away, leaving combat's bindings alone.
+//! they bind reaches a tick: `J`, or gamepad West, is the light attack. A tick plays in the fight or the
+//! recording a run stands (`--fight`, `--record`), and `dev` builds log each as it changes, as
+//! `tick actions`. `--combat-input` takes the table's other rows away, leaving combat's bindings alone.
 //!
 //! # Development builds
 //!
@@ -65,9 +65,10 @@
 //!   (`sapphire_render::quality`) instead of the one selected for the device. The `r.tier` cvar
 //!   overrides it in `dev` builds, and a change makes a new renderer.
 //! - `--render-scale <0.25..1>`: the player's base render scale instead of the tier's.
-//! - `--upscaler bilinear|edge`: how a phone tier takes a frame below scale 1 to the output (M5 L14):
+//! - `--upscaler bilinear|edge|metal-fx`: how a phone tier takes a frame below scale 1 to the output (M5 L14):
 //!   `edge`, the tier's own, upscales along edges and sharpens after post's fused pass; `bilinear` reads it
-//!   bilinearly in the fused pass, as the goldens from before the upscaler pin. Changes nothing on a desktop
+//!   bilinearly in the fused pass, as the goldens from before the upscaler pin; `metal-fx` (`dev` builds) puts
+//!   MetalFX's spatial scaler in the edge upscale's place, where the device has it. Changes nothing on a desktop
 //!   tier, whose temporal AA upsamples.
 //! - `--dynamic-resolution`: let dynamic resolution lower the render scale to hold the tier's
 //!   GPU budget (off by default; `r.dynamic_resolution` overrides it).
@@ -452,6 +453,8 @@
 //!   4 s after someone falls, or on `R` or the d-pad's down. With `--script <name>` and `--capture`,
 //!   `--bench` or `--offscreen` a script plays it, down the same path, for agents; each fight's log line
 //!   says how it went.
+//! - `--timeline <uuid>` (with `--arena`, on the director's shot): plays this timeline's presentation from the
+//!   first frame, its shots in the arena's own space (M3 Q1).
 //! - `--zone-blocks` (with `--arena` and `--replay`): stands the replay's zone in the square as stone
 //!   blocks, its box colliders, for look-dev (M6 A16b). The traversal course is a zone code builds, so
 //!   its replays (`tests/replays/course-*.sreplay`) set up only in a `dev` build. The golden scenes
@@ -527,7 +530,7 @@
 //!   place of the zone's and its day's (M5 L4), the last of the three places the frame's weather comes from; all
 //!   five of the accumulated shares (M6 Y8), as the editor's weather pane re-warms them at a scrub point.
 //! - `--weather-state <state>` or `--weather-state <from>:<to>@<weight>`: show this weather state, or a
-//!   transition `weight` (0 to 1) of the way between two, by name (`sapphire_world::weather`'s shipped ten
+//!   transition `weight` (0 to 1) of the way between two, by name (`sapphire_world::weather`'s shipped ones
 //!   unless a zone's plan names others), in place of the plan's, a story flag's and a cutscene's (M6 W8a).
 //! - `--weather-plan <file>`: lay this weather plan (a `*.weather_plan.ron`, a zone's `weather_plan` as a document of
 //!   its own, its `states` beside it) over the zone's and the stage's own (M6 Y9, `Scene::set_tool_weather_plan`):
@@ -660,6 +663,8 @@
 //!   session's windowed sittings on the iOS Simulator, which plays through the Mac's speakers).
 //! - `--combat-input`: the windowed app's input is combat's bindings alone: every verb on the pad
 //!   and the keyboard, its camera on `look`, and `Esc` pausing rather than quitting.
+//! - `--watch-document <file>` (`dev` builds, repeatable): hot reload watches this file too, as the document its
+//!   name says it is: a copy of a fight's moves to tune, say (M2 T2).
 //! - `--live-link off|<addr>|listen=<addr>|connect=<addr>` (`dev` builds): how live link takes
 //!   connections instead of the run's own way: listening at another address (one
 //!   beyond loopback, such as `0.0.0.0:7811`, takes pushes from the network: an opt-in, logged as
@@ -680,7 +685,7 @@
 //!   audio and a pushed audio pack's changed cues reach it.
 //! - `--debug-overlay[=panels]` (`dev` builds): show the overlay from the start, with its
 //!   default panels or a comma-separated list (`stats`, `graph`, `time`, `day`, `effects`,
-//!   `combat`, `console`, `cvars`, `all`). Offscreen captures draw it too.
+//!   `combat`, `console`, `cvars`, `counts`, `all`). Offscreen captures draw it too.
 //! - `--cue click|hit|swing`: play this cue (`content/audio/`) at the character on the real audio
 //!   device (M2 E1, `audio.rs`); `--cue-repeat <seconds>` plays it again every so often. Slow motion
 //!   bends and darkens it, and hitstop freezes `swing`. Only these flags open a device: no device is

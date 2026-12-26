@@ -1,6 +1,6 @@
 //! `sapphire_pipeline`: command-line front end to the asset pipeline.
 //!
-//! The arguments are parsed by hand, as in xtask: six commands and a handful of options don't
+//! The arguments are parsed by hand, as in xtask: the commands and their options don't
 //! justify clap's build time, which xtask's cook pays in a release build too.
 
 use std::collections::BTreeMap;
@@ -256,8 +256,8 @@ Options:
   --json                     check: the report as JSON on stdout.
   --index <FILE>             graph: the asset index to read.
   --reverse                  graph: what uses the asset, rather than what it uses.
-  --force                    gen-samples, gen-lookdev, gen-combat, gen-effects, gen-figures: also replace generated files that
-                             differ from what the generator makes, after changing it.
+  --force                    gen-samples, gen-lookdev, gen-combat, gen-effects, gen-figures, gen-plant: also replace
+                             generated files that differ from what the generator makes, after changing it.
   --cook <COOK>              Target cook: desktop or mobile.
   --packs <DIR>              Where packs go: the content apps ship. Not in --source, for a cook.
   --code <DIR>               With --packs: fail if an asset the Rust code under DIR names would

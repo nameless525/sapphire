@@ -4,8 +4,8 @@
 //! grid's edge.
 //!
 //! It reads the cooks on disk: the shipped content's (`target/content/loose/<cook>/`, from `cargo xtask
-//! content`) and the benchmark's `ci` preset's (`target/bench/ci/loose/<cook>/`, from `cargo xtask bench
-//! gen` and a cook of it), each where its index is, with each grid's document and the meshes, materials
+//! content`) and the benchmark's `ci` preset's (`target/bench/ci/loose/<cook>/`, from `cargo xtask
+//! bench-content` with each `--cook`), each where its index is, with each grid's document and the meshes, materials
 //! and maps it names, as the cook read them. So it is ignored until a cook has run: `cargo test -p
 //! sapphire_pipeline --test probe_grid_room -- --ignored` after one. A cook from before the box grew fails
 //! it, so cook again first. It names the grids it expects: the content's three must be in each cook, and

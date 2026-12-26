@@ -146,7 +146,8 @@
 //! and [`Installation::confirm_launch`] ends the trial. Each launch counts its start
 //! ([`Installation::begin_launch`]) before anything reads the content; after three that didn't stand, the one that
 //! installed it among them, the release before is current again, whole since nothing was removed, and the game starts
-//! on it at once. The one given up is noted first, so neither a download nor an install takes it, or an earlier one,
+//! on it at once. One found damaged before it stood gives way to that release too, but isn't given up: it's installed
+//! again. The one given up is noted first, so neither a download nor an install takes it, or an earlier one,
 //! again; a later one is taken as ever, and so is the same one by another app build. What this can't tell apart is a
 //! crash, a kill or a power cut that has nothing to do with the release: three in a row put it off until the next one. A
 //! release that has stood once is never given up, and one an older build installed has no trial and counts as stood.

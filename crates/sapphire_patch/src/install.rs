@@ -805,7 +805,9 @@ impl<S: Shipped> Installation<S> {
     /// usable, and only a later release than the one given up is taken from then on. An error leaves the current
     /// release as it was. Not called by a launch that installed the release itself, which is its first start.
     ///
-    /// First it removes what's damaged, if anything said something is ([`Self::suspect`]).
+    /// First it removes what's damaged, if anything said something is ([`Self::suspect`]), and goes back to the last
+    /// patch that stood if the one on trial isn't usable, by that or since the last launch. That one isn't given up:
+    /// an update brings it again.
     pub fn begin_launch(&mut self) -> Result<(), InstallError> {
         self.begin_launch_with(&mut OsSteps)
     }
@@ -817,6 +819,9 @@ impl<S: Shipped> Installation<S> {
             && let Err(error) = self.remove_damaged(steps)
         {
             tracing::warn!(target: "sapphire::patch", %error, "the installed packs aren't checked");
+        }
+        if self.patch.is_none() && self.root().join(manifest::FILE_NAME).exists() {
+            self.go_back(steps)?;
         }
         // A release that has stood costs a launch this one look.
         let Some(path) = self.trial_path().filter(|path| path.exists()) else { return Ok(()) };
@@ -835,17 +840,7 @@ impl<S: Shipped> Installation<S> {
             return durable_replace_with(&path, &trial.encode(), steps).map_err(io_error(&path));
         }
 
-        let previous = match trial.previous.as_slice() {
-            [] => None,
-            signed => match self.check_patch(signed) {
-                Ok(patch) => Some(patch).filter(|patch| patch.manifest.min_app_build <= self.app_build),
-                // Unread it may be whole, but the game hasn't started for three launches, and the shipped release does.
-                Err(why) => {
-                    tracing::warn!(target: "sapphire::patch", %why, "the release that stood before isn't usable");
-                    None
-                }
-            },
-        };
+        let previous = self.last_stood();
         let given_up = GivenUp { version: self.version(), app_build: self.app_build };
         // First, so a kill between the two never offers the release again: the next launch gives it up again.
         let marker = self.root().join(GIVEN_UP);
@@ -865,6 +860,54 @@ impl<S: Shipped> Installation<S> {
             "a release never stood, so the one before it is back"
         );
         Ok(())
+    }
+
+    /// Stands on the last patch that stood, if the installed one is damaged and hadn't stood yet. The shipped release,
+    /// which a damaged patch leaves otherwise, would clear that patch at its first good frame.
+    fn go_back(&mut self, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
+        let _lock = self.lock()?;
+        let damaged = match self.read_patch() {
+            Err(InstallError::Refresh(_)) => true,
+            Err(InstallError::Unreadable { source, .. }) => sapphire_platform::is_media_error(&source),
+            // Whole, for a later app build, or not readable just now: it stays.
+            _ => false,
+        };
+        let Some(patch) = damaged.then(|| self.last_stood()).flatten() else { return Ok(()) };
+        let signed = patch.signed.clone();
+        tracing::warn!(
+            target: "sapphire::patch",
+            version = patch.manifest.version,
+            "the installed patch is damaged and never stood, so the one before it is back"
+        );
+        self.opened = Some(patch.manifest.clone());
+        self.patch = Some(patch);
+        // This launch stands on it even if that can't be written: then its good frame clears nothing, as the disk names
+        // another, and the next launch does this again.
+        let pointer = self.root().join(manifest::FILE_NAME);
+        if let Err(error) = durable_replace_with(&pointer, &signed, steps) {
+            tracing::warn!(target: "sapphire::patch", path = %pointer.display(), %error, "the next launch goes back again");
+        }
+        Ok(())
+    }
+
+    /// The last patch that stood, as the trials in the root name it, if it's still usable. Every trial names the same
+    /// one: a release that comes in over one on trial takes it from there, and one that stood ends them all.
+    fn last_stood(&self) -> Option<Patch> {
+        let entries = fs::read_dir(self.root()).ok()?.flatten().map(|entry| entry.path());
+        let trials = entries.filter(|path| path.extension().is_some_and(|extension| extension == TRIAL));
+        trials
+            .filter_map(|path| Trial::read(&path).ok().flatten())
+            .filter(|trial| !trial.previous.is_empty())
+            .filter_map(|trial| match self.check_patch(&trial.previous) {
+                Ok(patch) => Some(patch),
+                // One that can't be read may be whole, but the shipped release starts for sure.
+                Err(why) => {
+                    tracing::warn!(target: "sapphire::patch", %why, "the release that stood before isn't usable");
+                    None
+                }
+            })
+            .filter(|patch| patch.manifest.min_app_build <= self.app_build)
+            .max_by_key(|patch| patch.manifest.version)
     }
 
     /// The version this app build gave up, if it did: neither it nor an earlier one is taken again.
@@ -901,7 +944,8 @@ impl<S: Shipped> Installation<S> {
                     Vec::new()
                 }
             },
-            _ => Vec::new(),
+            // The installed one is damaged or can't be read, if there is one: what stood before it still did.
+            _ => self.last_stood().map_or_else(Vec::new, |patch| patch.signed.to_vec()),
         };
         let trial = Trial { app_build: self.app_build, starts: 1, previous };
         let path = Trial::path(self.root(), signed);

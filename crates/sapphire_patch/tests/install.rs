@@ -1705,6 +1705,95 @@ fn a_check_cut_short_neither_comes_back_nor_keeps_a_start_from_counting() {
     assert!(!damaged.exists() && !suspected());
 }
 
+/// A release damaged before it stood gives way to the last that stood, whole, not to the shipped one, whether a launch
+/// finds the damage itself or was asked to look for it. It isn't given up: it installs again.
+#[test]
+fn a_release_damaged_on_trial_gives_way_to_the_last_that_stood() {
+    for damage in ["a block", "the header", "a lost file"] {
+        let dir = TestDir::new(&format!("damaged_on_trial_{}", damage.replace(' ', "_")));
+        let (app, first, second, third) = on_trial(&dir);
+        let shared = || match app.open().pack("shared") {
+            Some(Location::Patched(path)) => path,
+            other => panic!("a patched pack, not {other:?}"),
+        };
+        let spoil = |path: &Path| match damage {
+            "a block" => {
+                rot(path, fs::metadata(path).expect("its size").len() as usize - 200);
+                app.open().suspect();
+            }
+            "the header" => rot(path, 0),
+            _ => fs::remove_file(path).expect("loses it"),
+        };
+        spoil(&shared());
+        let mut back = launch(&app);
+        assert_starts_on(&back, &app.shipped, &second, 2);
+        assert_starts_on(&app.open(), &app.shipped, &second, 2);
+        back.confirm_launch().expect("confirms");
+        assert_eq!(listing(&app.root), settled(&back), "{damage}: release 2 whole, and nothing else");
+
+        stage(&app.staging, &second, &third, 3);
+        assert_eq!(app.install().expect("installs again"), InstallOutcome::Installed { from: 2, to: 3 });
+        if damage != "a block" {
+            // A later release installed before a launch looked has the same one behind it.
+            spoil(&shared());
+            stage(&app.staging, &first, &first, 4);
+            assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 1, to: 4 });
+        }
+        for _ in 0..2 {
+            assert!(launch(&app).version() > 2);
+        }
+        assert_starts_on(&launch(&app), &app.shipped, &second, 2);
+    }
+}
+
+/// A fault at every step of going back to the last release that stood leaves it whole: the launch stands on it where it
+/// lives on, a good frame then removes nothing of it, and the next launch is on it.
+#[test]
+fn a_fault_at_every_step_of_going_back_keeps_the_release_that_stood() {
+    let dir = TestDir::new("going_back_faults");
+    let (template, _, second, _) = on_trial(&dir);
+    let Some(Location::Patched(shared)) = template.open().pack("shared") else { panic!("a patched pack") };
+    rot(&shared, fs::metadata(&shared).expect("its size").len() as usize - 200);
+    template.open().suspect();
+    let run = |at: usize, fault: Fault| {
+        let app = App {
+            shipped: template.shipped.clone(),
+            root: dir.join(&format!("root-{at}-{fault:?}")),
+            staging: dir.join("staging-none"),
+        };
+        copy_dir(&template.root, &app.root);
+        let mut steps = Faulty::new(at, fault, &app.root);
+        let mut installation = app.open();
+        let result = panic::catch_unwind(AssertUnwindSafe(|| installation.begin_launch_with(&mut steps)));
+        (app, installation, result, steps)
+    };
+    let (_, clean, _, steps) = run(0, Fault::Fail);
+    assert_eq!(clean.version(), 2);
+    // Its first two steps are the check's: the marker's removal, and the damaged pack's.
+    assert!(steps.count > 2 && steps.commit.is_some());
+    for at in 1..=steps.count {
+        for fault in [Fault::Fail, Fault::Die] {
+            let (app, mut installation, result, _) = run(at, fault);
+            let context = format!("{fault:?} at step {at} of {}", steps.count);
+            if fault == Fault::Fail {
+                assert!(matches!(result, Ok(Ok(()))), "{context}");
+                // A check that couldn't end leaves the damage to the load that meets it, which asks again.
+                let found = at > 2;
+                assert_eq!(installation.version(), if found { 2 } else { 3 }, "{context}");
+                if found {
+                    installation.confirm_launch().expect("confirms");
+                }
+            }
+            app.open().suspect();
+            let mut next = launch(&app);
+            assert_starts_on(&next, &app.shipped, &second, 2);
+            next.confirm_launch().expect("confirms");
+            assert_eq!(listing(&app.root), settled(&next), "{context}");
+        }
+    }
+    println!("went back in {} steps, each failed and died at", steps.count);
+}
+
 /// A later release that comes in while one is on trial has the last that stood behind it, not that one.
 #[test]
 fn a_release_installed_over_one_on_trial_falls_back_past_it() {

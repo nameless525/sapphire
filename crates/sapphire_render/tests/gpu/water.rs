@@ -3216,6 +3216,39 @@ fn water_views_draw_the_coast_with_inland_bodies_and_skip_unmapped_seas() {
     assert_eq!(harness.settle(2).stats.passes.debug.triangles, empty);
 }
 
+/// An edit that leaves the water views' shader with no pipeline to build (its entry point renamed), made while one
+/// shows: the renderer goes back to the compiled-in shaders, as for any pipeline built after an edit was applied, and
+/// the view draws as it did, on a lake and on a coast.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_edit_the_water_views_cannot_build_goes_back_to_the_compiled_in_shaders() {
+    use sapphire_render::DebugView;
+    let (origin, texel, (width, height), texels) = beach();
+    let coast = WaterInfo { origin, texel, width, height, texels: &texels, flow_scale: 0.0 };
+    let look = WaterLook { shown: true, ..Default::default() };
+    let mut renamed = ShaderSources::compiled_in();
+    let text = renamed.get(ShaderFile::Water);
+    assert_eq!(text.matches("fn fs_water_debug(").count(), 1);
+    renamed.set(ShaderFile::Water, text.replace("fn fs_water_debug(", "fn fs_water_renamed("));
+    for sea in [false, true] {
+        let mut harness = Harness::new(settings(), AMBIENT);
+        harness.renderer.set_debug_view(DebugView::WaterDepth);
+        let empty = harness.settle(2).stats.passes.debug.triangles;
+        if sea {
+            harness.renderer.upload_sea(0.0, Some(coast), look).expect("coastal sea");
+        } else {
+            harness.lake(&Lake::new(OPEN, 4), None);
+        }
+        let before = harness.settle(2);
+        assert!(before.stats.passes.debug.triangles > empty, "sea {sea}: the view draws the water");
+        harness.renderer.set_shader_sources(&renamed).expect("the water itself still builds");
+        let after = harness.settle(2);
+        let water = harness.renderer.shader_sources().get(ShaderFile::Water);
+        assert!(water == ShaderFile::Water.compiled_in(), "sea {sea}: went back to the compiled-in shaders");
+        assert!(after.pixels == before.pixels, "sea {sea}: the view draws as before the edit");
+    }
+}
+
 /// The water debug views (M6 H7) draw each body's info texture on its surface over the frame: each strip of a lake
 /// in its depth's colour on the depth view's ramp and its shore distance's on the shore view's (the bank's tone where
 /// it's on land), and a running lake in its speed's on the flow view's, with arrows along the current, where still

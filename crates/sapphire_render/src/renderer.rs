@@ -5412,6 +5412,9 @@ impl Renderer {
         if let Some(terrain) = &terrain {
             views.prepare_terrain(&self.pipelines, terrain);
         }
+        if let Some((_, depth_format)) = views.water_draws() {
+            self.water.build_debug(&self.shaders, depth_format);
+        }
     }
 
     /// Readies the frame's debug lines, making the pass's state with the first frame that has any.
@@ -5705,9 +5708,8 @@ impl Renderer {
         // And the dive's caustics (M6 H4), where the camera is under water by day.
         self.water.set_dive(dives);
         // And their surfaces a water debug view draws (M6 H7).
-        if let Some((draws, depth_format)) = self.debug_views.as_deref_mut().and_then(DebugViews::water_draws)
-        {
-            self.water.debug_draws(&self.shaders, depth_format, draws);
+        if let Some((draws, _)) = self.debug_views.as_deref_mut().and_then(DebugViews::water_draws) {
+            self.water.debug_draws(draws);
         }
         let before = self.previous_clip_from_world.replace(clip_from_world);
         self.recorded = Some(RecordedFrame { previous_clip_from_world: before });

@@ -364,23 +364,28 @@ struct Repeating {
     repeat: Option<f32>,
     /// Seconds until the next play; none once a cue that doesn't repeat has played.
     next_play: Option<f32>,
+    /// It has played once.
+    played: bool,
 }
 
 impl Repeating {
     fn new(option: &CueOption) -> Self {
-        Self { cue: option.id, repeat: option.repeat, next_play: Some(0.0) }
+        Self { cue: option.id, repeat: option.repeat, next_play: Some(0.0), played: false }
     }
 
     /// The cue, if it's due `dt` seconds after the last frame.
     fn due(&mut self, dt: f32) -> Option<AssetId> {
-        let is_due = self.next_play.as_mut().is_some_and(|left| {
-            *left -= dt;
-            *left <= 0.0
-        });
-        is_due.then(|| {
-            self.next_play = self.repeat;
-            self.cue
-        })
+        let left = self.next_play.as_mut()?;
+        *left -= dt;
+        if *left > 0.0 {
+            return None;
+        }
+        // Its time runs from the first play. A repeat late by part of a frame doesn't put off the next, and
+        // those a long frame missed are left out.
+        let late = if self.played { *left } else { 0.0 };
+        self.next_play = self.repeat.map(|repeat| repeat + late % repeat);
+        self.played = true;
+        Some(self.cue)
     }
 }
 
@@ -2231,6 +2236,23 @@ mod ambience_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cue repeated every two and a half frames plays two and a half frames apart on average, not every third, and
+    /// once after a frame longer than several repeats.
+    #[test]
+    fn a_repeated_cue_keeps_to_its_period() {
+        const FRAME: f32 = 1.0 / 64.0;
+        let option = CueOption { id: AssetId::from_bytes([1; 16]), repeat: Some(2.5 * FRAME) };
+        let mut repeating = Repeating::new(&option);
+        let played: Vec<u32> = (0..=10).filter(|_| repeating.due(FRAME).is_some()).collect();
+        assert_eq!(played, [0, 3, 5, 8, 10]);
+
+        assert!(repeating.due(20.0 * FRAME).is_some());
+        assert!(repeating.due(0.0).is_none(), "what the long frame missed isn't made up for");
+
+        let mut once = Repeating::new(&CueOption { repeat: None, ..option });
+        assert_eq!((0..=10).filter(|_| once.due(FRAME).is_some()).count(), 1);
+    }
 
     #[test]
     fn worker_results_arrive_once_even_after_disconnection() {

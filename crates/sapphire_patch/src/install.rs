@@ -198,6 +198,14 @@ pub enum InstallError {
     Refresh(String),
     #[error("release {current} is current, not {expected}: the delete waits on the next launch")]
     ReleaseChanged { expected: u64, current: u64 },
+    /// A pack or a file of the installed patch can't be read. The patch's manifest was, so its version is known.
+    #[error("{} of release {version} can't be read: {source}", path.display())]
+    Unreadable {
+        version: u64,
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error(transparent)]
     Staging(#[from] StagingError),
     #[error("nothing is staged to install")]
@@ -482,7 +490,18 @@ impl<S: Shipped> Installation<S> {
     ) -> Result<InstallOutcome, InstallError> {
         let staging = Staging::open(staging)?;
         let _lock = self.lock()?;
-        self.refresh()?;
+        // A patch that can't be read starts nothing, so this handle stands on what the app shipped: the same release
+        // or a later one may replace it, or storage that goes on failing would refuse every install.
+        let unreadable = match self.refresh() {
+            Err(InstallError::Unreadable { version, path, source }) if self.patch.is_none() => {
+                tracing::warn!(target: "sapphire::patch", version, path = %path.display(), %source, "the installed patch can't be read; a release as new replaces it");
+                Some(version)
+            }
+            refreshed => {
+                refreshed?;
+                None
+            }
+        };
         let signed = staging.manifest()?.ok_or(InstallError::NothingStaged)?;
         let from = self.version();
         let next = match self.current().accept_successor(&signed, now, app_build.min(self.app_build)) {
@@ -493,6 +512,9 @@ impl<S: Shipped> Installation<S> {
             }
             Err(error) => return Err(InstallError::Refused(error)),
         };
+        if let Some(installed) = unreadable.filter(|&version| next.version < version) {
+            return Err(InstallError::Refused(ManifestError::NotNewer { installed, offered: next.version }));
+        }
         // The current patch may name a key this build doesn't trust: a release only that key signed would start
         // nothing, and its commit would lose the patch.
         Manifest::verify(&signed, &self.trusted()).map_err(InstallError::Refused)?;
@@ -734,13 +756,18 @@ impl<S: Shipped> Installation<S> {
 
     /// Reads the current release's installed packs through and removes those that aren't whole, for
     /// [`Self::suspect`], then sees what's current without them: a release short of a pack is none, so the app
-    /// starts on what it shipped and the next check installs it again, and a group short of one isn't held. One that
-    /// can't be read stays: that says nothing of what it holds.
+    /// starts on what it shipped and the next check installs it again, and a group short of one isn't held. One whose
+    /// bytes the storage lost ([`sapphire_platform::is_media_error`]) goes as well; any other failed read says nothing
+    /// of what it holds, so it stays.
     fn remove_damaged(&mut self, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
         let _lock = self.lock()?;
         for pack in &self.current().packs {
             let Location::Patched(path) = self.pack_location(pack) else { continue };
-            match verify_pack(&path, pack, None) {
+            let whole = match verify_pack(&path, pack, None) {
+                Err(error) if sapphire_platform::is_media_error(&error) => Ok(false),
+                read => read,
+            };
+            match whole {
                 Ok(true) => {}
                 Ok(false) => {
                     tracing::warn!(target: "sapphire::patch", pack = pack.name, "an installed pack is damaged; removed");
@@ -967,7 +994,8 @@ impl<S: Shipped> Installation<S> {
     /// shipped content on a read failure could let it overwrite a newer release.
     /// One that stands on the shipped content already takes an unusable patch as none, as
     /// [`Self::confirm_launch`] does: an app update past it, or a lost pack, mustn't refuse the patch that
-    /// replaces it.
+    /// replaces it. One whose packs or files can't be read is [`InstallError::Unreadable`], which only an install of
+    /// a release as new goes past.
     fn refresh(&mut self) -> Result<(), InstallError> {
         let disk = match self.read_patch() {
             Err(InstallError::Refresh(_)) if self.patch.is_none() => None,
@@ -1050,7 +1078,10 @@ impl<S: Shipped> Installation<S> {
             let Location::Patched(path) = location else { continue };
             // A failed read says nothing of what's there: only an answer retires the patch.
             let usable = if read_before { placed.is_at_size(&path) } else { placed.is_usable(&path) };
-            if !usable.map_err(io_error(&path))? {
+            let version = patch.version;
+            let usable =
+                usable.map_err(|source| InstallError::Unreadable { version, path: path.clone(), source });
+            if !usable? {
                 return Err(InstallError::Refresh(format!("{} is missing or damaged", path.display())));
             }
         }
@@ -1436,7 +1467,11 @@ impl<S: Shipped> Assembler<'_, S> {
         }
         // A killed install's, or an earlier release's: kept if it's whole, else made again.
         if target.exists() {
-            if verify_pack(&target, pack, None).map_err(io_error(&target))? {
+            let whole = verify_pack(&target, pack, None).unwrap_or_else(|error| {
+                tracing::warn!(target: "sapphire::patch", pack = pack.name, %error, "a pack in place can't be read; made again");
+                false
+            });
+            if whole {
                 return Ok(());
             }
             if at_size(&target, pack.size) {
@@ -1652,8 +1687,11 @@ impl<S: Shipped> Assembler<'_, S> {
                 self.budget.check(installation.root(), steps)?;
             }
             Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(source) => return Err(InstallError::Io { path: target, source }),
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    tracing::warn!(target: "sapphire::patch", path = file.path, %error, "a file in place can't be read; made again");
+                }
+            }
         }
         let bytes = self.file_bytes(file).filter(|bytes| whole(bytes)).ok_or_else(|| {
             InstallError::Unavailable { what: format!("{} ({} bytes)", file.path, file.size) }

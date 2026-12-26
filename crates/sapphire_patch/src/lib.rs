@@ -128,7 +128,9 @@
 //! shipped it, and has every pack and file it installed at its size, with each pack's header and tables and each file
 //! as the release names them; else on the shipped release. So an app update past a patch starts on its own content,
 //! and so does a patch that lost a file, or one whose pack rotted where a mount would refuse it. A read that fails
-//! starts the app on the shipped release too, but never retires the patch: a later launch may read it. A pack's blocks
+//! starts the app on the shipped release too, but never retires the patch: a later launch may read it. Only an install
+//! of the same release or a later one replaces it, its unreadable parts made again. Where the manifest itself can't be
+//! read, its version isn't known, and nothing is installed over what may be a newer release. A pack's blocks
 //! aren't read at a launch: one that rotted fails the load that reads it, or the install that keeps it. Either says so
 //! ([`Installation::suspect`]), and the next launch alone reads the installed packs through and removes a damaged one,
 //! so the release is none, as with a lost file, and is installed again.

@@ -62,6 +62,19 @@ fn os_free_space(path: &Path) -> io::Result<u64> {
     if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(available) }
 }
 
+/// Whether `error`, a read's, says the storage lost what was there (a bad sector, a damaged file), rather than that this
+/// process can't read it just now: no permission, a locked device, too many files open.
+pub fn is_media_error(error: &io::Error) -> bool {
+    /// `EIO`.
+    #[cfg(unix)]
+    const LOST: &[i32] = &[libc::EIO];
+    /// `ERROR_CRC`, `ERROR_SECTOR_NOT_FOUND`, `ERROR_READ_FAULT`, `ERROR_IO_DEVICE`, `ERROR_FILE_CORRUPT` and
+    /// `ERROR_DISK_CORRUPT`.
+    #[cfg(not(unix))]
+    const LOST: &[i32] = &[23, 27, 30, 1117, 1392, 1393];
+    error.raw_os_error().is_some_and(|code| LOST.contains(&code))
+}
+
 /// Whether `a` and `b`, which must exist, are on one device: what decides whether one full flush of a file in `b`
 /// persists what was flushed only to the disk in `a` ([`crate::sync_for_commit`], M6 K2d). Their device ids on Unix,
 /// links followed. Windows answers true without asking: there every flush is the full one, so nothing rests on it.
@@ -202,6 +215,21 @@ fn os_clone_file(from: &Path, _to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the storage's own failure says a file's bytes are gone: one that can't be opened may be whole.
+    #[test]
+    fn a_file_that_cannot_be_opened_is_no_media_error() {
+        let missing = std::fs::File::open(std::env::temp_dir().join("sapphire_platform-none"))
+            .expect_err("no such file");
+        assert!(!is_media_error(&missing));
+        assert!(!is_media_error(&io::ErrorKind::PermissionDenied.into()));
+        #[cfg(unix)]
+        for (code, lost) in
+            [(libc::EIO, true), (libc::EACCES, false), (libc::EPERM, false), (libc::EMFILE, false)]
+        {
+            assert_eq!(is_media_error(&io::Error::from_raw_os_error(code)), lost, "{code}");
+        }
+    }
 
     /// A directory and one inside it are on one device; a missing path fails. On Unix, `/dev` is a device of its
     /// own (devfs on macOS, devtmpfs on Linux), so the temporary directory isn't on it.

@@ -1416,7 +1416,8 @@ fn a_patch_whose_tables_or_documents_rotted_is_none_and_installs_again() {
 }
 
 /// A pack or a document that can't be read just now says nothing of what it holds: the app starts on what it
-/// shipped, nothing replaces or removes the patch, and it's back once it reads.
+/// shipped, nothing older replaces the patch and nothing removes it, and it's back once it reads. The same release
+/// installs over it, or storage that goes on failing would refuse every update.
 #[cfg(unix)]
 #[test]
 fn a_patch_that_cant_be_read_for_now_is_kept() {
@@ -1427,7 +1428,7 @@ fn a_patch_that_cant_be_read_for_now_is_kept() {
     let app = App::without(&dir, &first, &[GROUP]);
     stage_group(&app.staging, &first, 1, GROUP);
     app.open().install_group(&app.staging, GROUP).expect("installs the group");
-    stage(&app.staging, &first, &second, 2);
+    stage(&app.staging, &first, &second, 3);
     app.install().expect("installs");
     let before = listing(&app.root);
     let readable = |path: &Path, on: bool| {
@@ -1440,18 +1441,26 @@ fn a_patch_that_cant_be_read_for_now_is_kept() {
     }
     let mut fallback = app.open();
     assert_eq!(fallback.version(), 1);
-    assert!(matches!(fallback.confirm_launch(), Err(InstallError::Io { .. })));
+    assert!(matches!(fallback.confirm_launch(), Err(InstallError::Unreadable { version: 3, .. })));
     stage(&app.staging, &first, &second, 2);
-    assert!(matches!(fallback.install(&app.staging, NOW, APP_BUILD), Err(InstallError::Io { .. })));
+    let refused = fallback.install(&app.staging, NOW, APP_BUILD).unwrap_err();
+    let newer = ManifestError::NotNewer { installed: 3, offered: 2 };
+    assert!(matches!(&refused, InstallError::Refused(error) if *error == newer), "{refused}");
     assert_eq!(listing(&app.root), before);
     assert!(readable(&shared, true));
-    assert_starts_on(&app.open(), &app.shipped, &second, 2);
+    assert_starts_on(&app.open(), &app.shipped, &second, 3);
+
+    let Some(Location::Patched(menus)) = app.open().file("documents/ui/menus.ron") else { panic!("patched") };
+    assert!(!readable(&shared, false) && !readable(&menus, false));
+    stage(&app.staging, &first, &second, 3);
+    assert_eq!(app.install().expect("installs over it"), InstallOutcome::Installed { from: 1, to: 3 });
+    assert_starts_on(&app.open(), &app.shipped, &second, 3);
 
     // A group's pack the same: still held, so a confirmed launch keeps it.
     let Some(Location::Patched(part)) = app.open().pack("vo_ja.1") else { panic!("a patched part") };
     assert!(!readable(&part, false));
     let mut patched = app.open();
-    assert!(patched.version() == 2 && patched.holds(GROUP));
+    assert!(patched.version() == 3 && patched.holds(GROUP));
     patched.confirm_launch().expect("confirms");
     assert!(readable(&part, true), "it's still there");
 }

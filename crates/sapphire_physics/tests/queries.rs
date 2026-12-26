@@ -1835,20 +1835,22 @@ fn invalid_moves_leave_the_stored_pose_unchanged() {
 
 #[test]
 fn touching_query_shapes_report_zero_even_when_tangent_or_separating() {
-    let ball = Shape::Sphere { radius: 1.0 };
-    let at = Vec3::new(2.0, 0.0, 0.0);
-    let mut body_world = world(Vec::new());
-    body_world.add_body(in_the_world(1, ball, at)).expect("fits");
-    for world in [world(vec![collider(1, ball, at)]), body_world] {
-        for direction in [Vec3::X, Vec3::NEG_X, Vec3::Y] {
-            let first =
-                world.cast_shape(&ball, Pose::IDENTITY, direction, 0.0, &ALL).expect("starts touching");
-            assert_eq!(first.distance, 0.0);
-            assert!(!first.started_overlapping);
-            let mut hits = [ShapeHit::NONE; 2];
-            let found = world.cast_shape_all(&ball, Pose::IDENTITY, direction, 0.0, &ALL, &mut hits);
-            assert_eq!(found.written, 1);
-            assert_eq!(hits[0], first);
+    for shape in [Shape::Sphere { radius: 1.0 }, Shape::Box { half_extents: Vec3::ONE }] {
+        let at = Vec3::new(2.0, 0.0, 0.0);
+        let mut body_world = world(Vec::new());
+        body_world.add_body(in_the_world(1, shape, at)).expect("fits");
+        for world in [world(vec![collider(1, shape, at)]), body_world] {
+            for direction in [Vec3::X, Vec3::NEG_X, Vec3::Y] {
+                let first =
+                    world.cast_shape(&shape, Pose::IDENTITY, direction, 0.0, &ALL).expect("starts touching");
+                assert_eq!(first.distance, 0.0);
+                assert!(!first.started_overlapping);
+                assert_eq!((first.normal, first.point.x), (Vec3::NEG_X, 1.0));
+                let mut hits = [ShapeHit::NONE; 2];
+                let found = world.cast_shape_all(&shape, Pose::IDENTITY, direction, 0.0, &ALL, &mut hits);
+                assert_eq!(found.written, 1);
+                assert_eq!(hits[0], first);
+            }
         }
     }
 }

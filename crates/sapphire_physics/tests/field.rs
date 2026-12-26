@@ -75,22 +75,14 @@ fn same(field: Vec3, mesh: Vec3, what: &str) {
     assert!((field - mesh).abs().max_element() <= SAME, "{what}: the field says {field}, the mesh {mesh}");
 }
 
-/// How far a box's cast may stand from its mesh's, in metres. A sweep reads each triangle's distance only as far
-/// as the best hit so far (`narrow::sweep`), so where a shape meets two triangles at almost the same distance its
-/// answer moves, within GJK's own accuracy, with the order it meets them in; and a field's walk and a mesh's tree
-/// meet them in different orders. A round shape's distance stays within [`SAME`]; a box's flat face meeting an edge
-/// moves further (2.8e-5 m measured).
-const BOX_CAST: f32 = 1e-4;
-
 /// How far apart two hits' points may be, in metres: a point where a shape touches a nearly flat face is poorly
 /// held by its distance (3.7e-5 m apart for a capsule measured, its distance within [`SAME`]).
 const POINT: f32 = 1e-3;
 
-/// Whether two hits are the same: the same thing, as far within `tolerance`, facing the same way; at the same
-/// point too, within [`POINT`], for a round shape (a box's face meeting an edge touches it along a segment,
-/// anywhere on which a hit may be).
+/// Whether two hits are the same: the same thing, as far within [`SAME`], facing the same way, at the same point
+/// within [`POINT`]. Returns how far apart they are.
 #[track_caller]
-fn same_hit(field: Option<ShapeHit>, mesh: Option<ShapeHit>, tolerance: f32, what: &str) -> f32 {
+fn same_hit(field: Option<ShapeHit>, mesh: Option<ShapeHit>, what: &str) -> f32 {
     match (field, mesh) {
         (None, None) => 0.0,
         (Some(field), Some(mesh)) => {
@@ -100,12 +92,10 @@ fn same_hit(field: Option<ShapeHit>, mesh: Option<ShapeHit>, tolerance: f32, wha
                 "{what}"
             );
             let apart = (field.distance - mesh.distance).abs();
-            assert!(apart <= tolerance, "{what}: {field:?} against {mesh:?}");
+            assert!(apart <= SAME, "{what}: {field:?} against {mesh:?}");
             assert!(field.normal.dot(mesh.normal) > 0.999, "{what}: {field:?} against {mesh:?}");
-            if tolerance <= SAME {
-                let off = (field.point - mesh.point).abs().max_element();
-                assert!(off <= POINT, "{what}: {field:?} against {mesh:?}");
-            }
+            let off = (field.point - mesh.point).abs().max_element();
+            assert!(off <= POINT, "{what}: {field:?} against {mesh:?}");
             apart
         }
         _ => panic!("{what}: the field says {field:?}, the mesh {mesh:?}"),
@@ -204,8 +194,7 @@ fn shapes_cast_onto_a_field_as_onto_its_mesh_once_a_cell() {
         let pose = Pose::at(at + Vec3::Y * 1.5);
         let [field, mesh] = [&fields, &meshes].map(|world| world.cast_shape(&shape, pose, along, 12.0, &ALL));
         hits += usize::from(field.is_some());
-        let tolerance = if k % 3 == 2 { BOX_CAST } else { SAME };
-        let apart = same_hit(field, mesh, tolerance, &format!("{shape:?} from {at} along {along}"));
+        let apart = same_hit(field, mesh, &format!("{shape:?} from {at} along {along}"));
         largest[k % 3] = largest[k % 3].max(apart);
     }
     eprintln!(
@@ -225,7 +214,7 @@ fn shapes_cast_onto_a_field_as_onto_its_mesh_once_a_cell() {
     assert_eq!(field.0, mesh.0);
     assert_eq!(field.0.found, 2, "both cells, once each: {:?}", field.1);
     for k in 0..2 {
-        same_hit(Some(field.1[k]), Some(mesh.1[k]), SAME, "cast_shape_all");
+        same_hit(Some(field.1[k]), Some(mesh.1[k]), "cast_shape_all");
     }
     assert_eq!(fields.cast_shape_all(&ball, start, Vec3::X, 30.0, &ALL, &mut out).found, 2);
 }
@@ -266,12 +255,12 @@ fn rays_on_a_diagonal_and_on_the_seam_and_sweeps_along_it_meet_the_mesh() {
 
     // Along the seam's line, low over the ground as it rises along +Z, and sinking towards it.
     let shapes = [
-        (Shape::Sphere { radius: 0.4 }, SAME),
-        (common::CAPSULE, SAME),
-        (Shape::Box { half_extents: Vec3::new(0.4, 0.3, 0.5) }, BOX_CAST),
+        Shape::Sphere { radius: 0.4 },
+        common::CAPSULE,
+        Shape::Box { half_extents: Vec3::new(0.4, 0.3, 0.5) },
     ];
     let mut hits = 0;
-    for (shape, tolerance) in shapes {
+    for shape in shapes {
         for (over, along) in
             [(1.0, Vec3::Z), (2.5, Vec3::new(0.0, -0.15, 1.0)), (2.5, Vec3::new(0.0, -0.4, -1.0))]
         {
@@ -288,17 +277,12 @@ fn rays_on_a_diagonal_and_on_the_seam_and_sweeps_along_it_meet_the_mesh() {
             hits += 1;
             assert!(either(field.target) && either(mesh.target), "{what}: {field:?} against {mesh:?}");
             assert_eq!(field.started_overlapping, mesh.started_overlapping, "{what}");
+            assert!((field.distance - mesh.distance).abs() <= SAME, "{what}: {field:?} against {mesh:?}");
+            assert!(field.normal.dot(mesh.normal) > 0.999, "{what}: {field:?} against {mesh:?}");
             assert!(
-                (field.distance - mesh.distance).abs() <= tolerance,
+                (field.point - mesh.point).abs().max_element() <= POINT,
                 "{what}: {field:?} against {mesh:?}"
             );
-            assert!(field.normal.dot(mesh.normal) > 0.999, "{what}: {field:?} against {mesh:?}");
-            if tolerance <= SAME {
-                assert!(
-                    (field.point - mesh.point).abs().max_element() <= POINT,
-                    "{what}: {field:?} against {mesh:?}"
-                );
-            }
         }
     }
     assert!(hits >= 6, "most sweeps along the seam meet the ground: {hits}");

@@ -24,10 +24,18 @@
 //! That holds for the true gap, and GJK's reads up to [`GJK_STOP`] of the distance long. A shape's
 //! radius covers that error: its core stays on the near side of whatever it reaches. A shape too
 //! small for the distance holds its step back by the error instead.
+//!
+//! A box has no radius either to hide where GJK's simplex gets too thin to go on: millimetres short against
+//! something tens of metres wide, with a normal that can point anywhere. So a box against a box or a triangle
+//! goes by the space along the few directions that can part them, which needs no steps.
+
+use std::array;
 
 use glam::Vec3;
 use parry3d::math::Pose as ParryPose;
+use parry3d::query::details::closest_points_segment_segment;
 use parry3d::query::gjk::{self, CsoPoint, GJKResult, VoronoiSimplex};
+use parry3d::query::{ClosestPoints, PointQuery};
 use parry3d::shape::{Ball, Cuboid, Segment, SupportMap, Triangle};
 
 /// A surface a sweep meets at less than this cosine (about 0.06°) doesn't block a moving body: at
@@ -50,6 +58,10 @@ const GJK_STOP: f32 = 1.1e-3;
 /// Newton's steps a sweep may take. Stopping early is safe: every step is short of the surface, so
 /// the sweep just reports a stop a little before it. Only a near miss of a round shape comes close.
 const MAX_SWEEP_STEPS: u32 = 32;
+
+/// How far behind the foremost corner of a box or a triangle another may be and still be among the first looked at
+/// for where it touches, in metres.
+const FACING: f32 = 0.01;
 
 /// Two cores whose lines meet at less than this sine count as lying along one line: their cross product
 /// is too small a difference of large numbers to point anywhere useful.
@@ -194,6 +206,180 @@ fn measure_supports<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(
     }
 }
 
+/// The corners of a box or a triangle. A box's are numbered so that an edge joins two whose numbers differ by one
+/// bit.
+fn corners(core: &Core) -> [Option<Vec3>; 8] {
+    match core {
+        Core::Box { cuboid } => array::from_fn(|at| {
+            let side = |bit: usize| if at & bit == 0 { -1.0 } else { 1.0 };
+            Some(cuboid.half_extents * Vec3::new(side(1), side(2), side(4)))
+        }),
+        Core::Triangle { triangle: Triangle { a, b, c } } => {
+            [Some(*a), Some(*b), Some(*c), None, None, None, None, None]
+        }
+        Core::Point { .. } | Core::Segment { .. } => [None; 8],
+    }
+}
+
+/// The edges of a box or a triangle between the `corners` it has left.
+fn edges(core: &Core, corners: [Option<Vec3>; 8]) -> impl Iterator<Item = Segment> + Clone {
+    let triangle = matches!(core, Core::Triangle { .. });
+    (0..8_usize)
+        .flat_map(|a| (a + 1..8).map(move |b| (a, b)))
+        .filter(move |(a, b)| triangle || (a ^ b).is_power_of_two())
+        .filter_map(move |(a, b)| Some(Segment::new(corners[a]?, corners[b]?)))
+}
+
+/// Where a target and a box touch along `normal`, on the target. GJK can't tell from shapes that touch. But one
+/// has a corner there that's on the other, or an edge of each cross there. That's looked for among what faces the
+/// other, then everywhere, since far from the target's origin rounding can turn the normal a little. Where it
+/// parts them too, it's where they come nearest.
+fn touching_point(target: &Core, relative: &ParryPose, mover: &Core, normal: Vec3) -> Vec3 {
+    let nearest = |core: &Core, point: Vec3| match core {
+        Core::Box { cuboid } => cuboid.project_local_point(point, true).point,
+        Core::Triangle { triangle } => triangle.project_local_point(point, true).point,
+        Core::Point { .. } | Core::Segment { .. } => point,
+    };
+    let facing = |corners: [Option<Vec3>; 8], toward: Vec3| {
+        let most = corners.iter().flatten().map(|corner| corner.dot(toward)).fold(f32::MIN, f32::max);
+        corners.map(|corner| corner.filter(|corner| most - corner.dot(toward) <= FACING))
+    };
+    let meet = |on_target: [Option<Vec3>; 8], on_mover: [Option<Vec3>; 8]| {
+        let targets = on_target.into_iter().flatten().map(|corner| {
+            let other = relative.transform_point(nearest(mover, relative.inverse_transform_point(corner)));
+            (corner, other)
+        });
+        let movers = on_mover.into_iter().flatten().map(|corner| (nearest(target, corner), corner));
+        let others = edges(mover, on_mover);
+        let crossings = edges(target, on_target)
+            .flat_map(move |edge| others.clone().map(move |other| (edge, other)))
+            .filter_map(|(edge, other)| {
+                match closest_points_segment_segment(&ParryPose::IDENTITY, &edge, &other, f32::MAX) {
+                    ClosestPoints::WithinMargin(point, other) => Some((point, other)),
+                    ClosestPoints::Intersecting | ClosestPoints::Disjoint => None,
+                }
+            });
+        let (mut best, mut least) = (Vec3::ZERO, f32::MAX);
+        for (point, other) in targets.chain(movers).chain(crossings) {
+            let gap = point.distance(other);
+            if gap < least {
+                (best, least) = (point, gap);
+            }
+            if gap <= TOUCHING {
+                break;
+            }
+        }
+        (best, least)
+    };
+    let (on_target, on_mover) =
+        (corners(target), corners(mover).map(|corner| corner.map(|corner| relative.transform_point(corner))));
+    let (point, gap) = meet(facing(on_target, normal), facing(on_mover, -normal));
+    if gap <= TOUCHING {
+        return point;
+    }
+    let (other, other_gap) = meet(on_target, on_mover);
+    if other_gap < gap { other } else { point }
+}
+
+/// The directions of a flat target's faces and edges. A triangle's face comes from each two of its edges, since a
+/// sliver's shows best between the two least alike.
+fn flat_axes(target: &Core) -> ([Vec3; 3], [Vec3; 3]) {
+    match target {
+        Core::Triangle { triangle: Triangle { a, b, c } } => {
+            let edges = [*b - *a, *c - *b, *a - *c].map(|edge| edge.normalize_or_zero());
+            ([edges[0].cross(edges[1]), edges[1].cross(edges[2]), edges[2].cross(edges[0])], edges)
+        }
+        _ => (Vec3::AXES, Vec3::AXES),
+    }
+}
+
+/// How far a core reaches along `axis` in its own space, from its least to its most.
+fn extent(core: &Core, axis: Vec3) -> (f32, f32) {
+    let along = |toward: Vec3| core.support().local_support_point_toward(toward).dot(axis);
+    (along(-axis), along(axis))
+}
+
+/// [`sweep`] for a box against a box or a triangle, which have no radius to cover GJK's error. Two such shapes
+/// are apart as long as they are along one of their faces' normals or across two of their edges, and along each
+/// of those they close at a steady speed. So they touch when the last of them closes, unless one has opened
+/// again by then.
+fn sweep_box(
+    target: &Core,
+    target_pose: &ParryPose,
+    mover: &Core,
+    mover_pose: &ParryPose,
+    direction: Vec3,
+    max_distance: f32,
+    separating_passes: bool,
+) -> Option<Sweep> {
+    let mut relative = target_pose.inv_mul(mover_pose);
+    let local_direction = target_pose.rotation.inverse() * direction;
+    let turned = Vec3::AXES.map(|axis| relative.rotation * axis);
+    let (faces, edges) = flat_axes(target);
+    let across = edges.into_iter().flat_map(|edge| turned.map(|other| edge.cross(other)));
+
+    // The widest space between them where the sweep starts, and the way from the target it's along.
+    let (mut apart, mut side) = (f32::NEG_INFINITY, Vec3::ZERO);
+    let (mut touch, mut normal) = (f32::NEG_INFINITY, Vec3::ZERO);
+    let mut leave = f32::INFINITY;
+    // How fast it closes the slowest of the spaces that are shut where it starts.
+    let mut pressed = f32::INFINITY;
+    for axis in faces.into_iter().chain(turned).chain(across).filter_map(Vec3::try_normalize) {
+        // Against the way it moves, so it comes from the far side.
+        let axis = if axis.dot(local_direction) > 0.0 { -axis } else { axis };
+        let speed = -axis.dot(local_direction);
+        let (low, high) = extent(target, axis);
+        let (near, far) = extent(mover, relative.rotation.inverse() * axis);
+        let center = relative.translation.dot(axis);
+        // Until it touches along this axis, and until it has passed.
+        let (space, rest) = (center + near - high, center + far - low);
+        if rest < 0.0 || (speed <= 0.0 && space > 0.0) {
+            return None;
+        }
+        if space > apart {
+            (apart, side) = (space, axis);
+        }
+        if -rest > apart {
+            (apart, side) = (-rest, -axis);
+        }
+        if space == 0.0 {
+            pressed = pressed.min(speed);
+        }
+        if rest == 0.0 {
+            pressed = pressed.min(-speed);
+        }
+        if speed > 0.0 {
+            leave = leave.min(rest / speed);
+            if space / speed > touch {
+                (touch, normal) = (space / speed, axis);
+            }
+        }
+    }
+    if apart < 0.0 {
+        // It starts inside. Which way is out would take EPA.
+        return Some(Sweep {
+            distance: 0.0,
+            normal: -direction,
+            point: mover_pose.translation,
+            overlapping: true,
+        });
+    }
+    if apart == 0.0 {
+        // It starts touching, which counts whichever way it's headed.
+        (touch, normal) = (0.0, side);
+    } else if touch > leave || touch > max_distance {
+        return None;
+    } else {
+        pressed = pressed.min(-normal.dot(local_direction));
+    }
+    if separating_passes && pressed < GRAZE {
+        return None;
+    }
+    relative.translation += local_direction * touch;
+    let point = touching_point(target, &relative, mover, normal);
+    Some(world_sweep(target_pose, touch, point, normal, false))
+}
+
 /// Sweeps `mover`, starting at `mover_pose` along the unit vector `direction`, against `target`, for
 /// up to `max_distance`. A body overlapping or touching something may move away
 /// from it; a query still reports what it starts inside, whichever way it's headed.
@@ -207,6 +393,9 @@ pub(crate) fn sweep(
     mode: SweepMode,
 ) -> Option<Sweep> {
     let separating_passes = !matches!(mode, SweepMode::Query);
+    if let (Core::Box { .. } | Core::Triangle { .. }, Core::Box { .. }) = (target, mover) {
+        return sweep_box(target, target_pose, mover, mover_pose, direction, max_distance, separating_passes);
+    }
     let local_direction = target_pose.rotation.inverse() * direction;
     let mut relative = target_pose.inv_mul(mover_pose);
     let radii = target.radius() + mover.radius();
@@ -713,6 +902,164 @@ mod tests {
                 hit.normal.dot(face)
             );
         }
+    }
+
+    /// By GJK, which gives up millimetres short against something this wide, some of these went through the ground
+    /// and others ended inside it.
+    #[test]
+    fn a_box_stops_on_wide_ground_and_faces_it() {
+        let mut state = 0x2545_f491_u32;
+        let mut unit = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let half = 60.0;
+        let slab = cube(Vec3::new(half, 0.5, half));
+        let triangle = Core::triangle(Triangle::new(
+            Vec3::new(-half, 0.0, -half),
+            Vec3::new(0.0, 0.0, half),
+            Vec3::new(half, 0.0, -half),
+        ));
+        for case in 0..4000 {
+            let (ground, name, top) =
+                if case % 2 == 0 { (&slab, "slab", 0.5) } else { (&triangle, "triangle", 0.0) };
+            let half_extents = Vec3::new(0.1 + unit() * 0.5, 0.1 + unit() * 0.5, 0.1 + unit() * 0.5);
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "a test's random turn: its last bit matters to nothing"
+            )]
+            let rotation =
+                Quat::from_xyzw(unit() - 0.5, unit() - 0.5, unit() - 0.5, unit() - 0.5).normalize();
+            let start = Vec3::new((unit() - 0.5) * 15.0, 1.1 + top + unit() * 3.0, (unit() - 0.5) * 15.0);
+            let direction = Vec3::new(unit() - 0.5, -0.3 - unit(), unit() - 0.5).normalize();
+            let below = Vec3::AXES
+                .iter()
+                .zip(half_extents.to_array())
+                .map(|(&axis, half)| (rotation * axis).y.abs() * half);
+            let height = start.y - top - below.sum::<f32>();
+
+            let hit = sweep(
+                ground,
+                &ParryPose::IDENTITY,
+                &cube(half_extents),
+                &ParryPose::from_parts(start, rotation),
+                direction,
+                50.0,
+                SweepMode::Query,
+            )
+            .unwrap_or_else(|| panic!("case {case}: a box {height} m over the {name} went through it"));
+            let left = height + direction.y * hit.distance;
+            let corner = rotation.inverse() * (hit.point - start - direction * hit.distance);
+            assert!(
+                (corner.abs() - half_extents).abs().max_element() < 1e-3 && (hit.point.y - top).abs() < 1e-3,
+                "case {case}: over the {name} it touched at {}, off its corner at {corner}",
+                hit.point
+            );
+            assert!(
+                left.abs() < 1e-3 && hit.normal.y > 0.9999 && !hit.overlapping,
+                "case {case}: over the {name} it stopped with {left} m left, facing {}",
+                hit.normal
+            );
+        }
+    }
+
+    #[test]
+    fn a_box_says_where_it_touches() {
+        let onto = |target: &Core, half_extents: Vec3, start: Vec3, turn: Quat, direction: Vec3| {
+            let pose = ParryPose::from_parts(start, turn);
+            sweep(target, &ParryPose::IDENTITY, &cube(half_extents), &pose, direction, 50.0, SweepMode::Query)
+        };
+        let check = |hit: Option<Sweep>, distance: f32, normal: Vec3, point: Vec3| {
+            let hit = hit.expect("they meet");
+            assert!((hit.distance - distance).abs() < 1e-3, "{hit:?}, not after {distance}");
+            assert!(
+                hit.normal.dot(normal) > 0.9999 && hit.point.distance(point) < 1e-3,
+                "{hit:?}, not {point}"
+            );
+        };
+        let level = Quat::IDENTITY;
+        // A turned box's lower edge, on the crest of a wall 120 m long.
+        let wall = Core::triangle(Triangle::new(
+            Vec3::new(0.0, 0.0, -60.0),
+            Vec3::new(0.0, 0.0, 60.0),
+            Vec3::new(0.0, -60.0, 0.0),
+        ));
+        let (sine, cosine) = sapphire_math::det::sin_cos(core::f32::consts::FRAC_PI_8);
+        let turned = Quat::from_xyzw(sine, 0.0, 0.0, cosine);
+        let slant = Vec3::new(0.6, -0.8, 0.0);
+        let reach = core::f32::consts::SQRT_2 * 0.5;
+        check(
+            onto(&wall, Vec3::splat(0.5), Vec3::new(-3.0, 4.0 + reach, 20.0), turned, slant),
+            5.0,
+            Vec3::Y,
+            Vec3::new(0.0, 0.0, 20.0),
+        );
+        // The corner of a box, in the middle of a wide one's face.
+        let post = cube(Vec3::new(0.1, 1.0, 0.1));
+        let hit = onto(&post, Vec3::new(5.0, 0.5, 5.0), Vec3::new(1.0, 4.5, 1.0), level, Vec3::NEG_Y)
+            .expect("they meet");
+        assert!(hit.distance == 3.0 && hit.point.abs() == Vec3::new(0.1, 1.0, 0.1), "{hit:?}");
+        // Two planks laid across each other, from square to nearly along: no corner of either is on the other.
+        let plank = cube(Vec3::new(4.0, 0.5, 0.25));
+        for degrees in [90.0_f32, 45.0, 20.0, 10.0, 8.0] {
+            let (sine, cosine) = sapphire_math::det::sin_cos(degrees.to_radians() * 0.5);
+            let turned = Quat::from_xyzw(0.0, sine, 0.0, cosine);
+            let hit = onto(&plank, Vec3::new(4.0, 0.5, 0.25), Vec3::new(0.0, 3.0, 0.0), turned, Vec3::NEG_Y)
+                .expect("they meet");
+            assert!((hit.distance - 2.0).abs() < 1e-6 && hit.normal == Vec3::Y, "{degrees}: {hit:?}");
+            let on_other = turned.inverse() * (hit.point - Vec3::Y);
+            for on in [hit.point, on_other] {
+                assert!(on.x.abs() < 4.001 && on.z.abs() < 0.251, "{degrees}: {hit:?}, {on} on one of them");
+            }
+        }
+        // Just over it, sliding along, it touches nothing.
+        assert!(onto(&plank, Vec3::splat(0.5), Vec3::new(-6.0, 1.001, 0.0), level, Vec3::X).is_none());
+    }
+
+    #[test]
+    fn a_box_passes_what_it_only_grazes_and_a_query_reports_it() {
+        let target = cube(Vec3::ONE);
+        // Edge to edge, so it touches along two axes at once: flush over the top, and away from it.
+        let grazing = [
+            (Vec3::new(2.0, 2.0, 0.0), Vec3::NEG_X),
+            (Vec3::new(0.0, 2.0, 2.0), Vec3::NEG_Z),
+            (Vec3::new(2.0, 2.0, 0.0), Vec3::new(-0.8, 0.6, 0.0)),
+            (Vec3::new(0.0, 2.0, 0.0), Vec3::X),
+        ];
+        for (start, direction) in grazing {
+            let pose = ParryPose::from_parts(start, Quat::IDENTITY);
+            let go =
+                |mode| sweep(&target, &ParryPose::IDENTITY, &cube(Vec3::ONE), &pose, direction, 5.0, mode);
+            assert!(go(SweepMode::Blocking).is_none(), "{start} along {direction}");
+            let hit = go(SweepMode::Query).unwrap_or_else(|| panic!("{start} along {direction}: a touch"));
+            assert!(hit.distance == 0.0 && !hit.overlapping, "{start} along {direction}: {hit:?}");
+        }
+        let into = ParryPose::from_parts(Vec3::new(2.0, 2.0, 0.0), Quat::IDENTITY);
+        let direction = Vec3::new(-0.6, -0.8, 0.0);
+        let hit = sweep(
+            &target,
+            &ParryPose::IDENTITY,
+            &cube(Vec3::ONE),
+            &into,
+            direction,
+            5.0,
+            SweepMode::Blocking,
+        );
+        assert!(hit.is_some_and(|hit| hit.distance == 0.0), "{hit:?}");
+        // Flush over the top from further off, as over the seam of two level tiles.
+        let off = ParryPose::from_parts(Vec3::new(3.0, 2.0, 0.0), Quat::IDENTITY);
+        let hit = sweep(
+            &target,
+            &ParryPose::IDENTITY,
+            &cube(Vec3::ONE),
+            &off,
+            Vec3::NEG_X,
+            5.0,
+            SweepMode::Blocking,
+        );
+        assert!(hit.is_none(), "{hit:?}");
     }
 
     #[test]

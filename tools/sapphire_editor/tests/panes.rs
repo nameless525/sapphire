@@ -3876,6 +3876,36 @@ fn escape_mid_drag_drops_a_foliage_stroke() {
     assert!(!harness.state().is_dirty());
 }
 
+/// Escape between a press on the foliage plan and its release, with nothing moved, drops the dab too; the next click
+/// dabs.
+#[test]
+fn escape_before_a_foliage_clicks_release_drops_its_dab() {
+    let dir = TestDir::new("foliage_escape_click");
+    let (mut harness, _grove) = on_the_grove(&dir, true);
+    // The passes here are half a second long, too long for a click of three.
+    harness.ctx.options_mut(|options| options.input_options.max_click_duration = 10.0);
+    harness.state_mut().run(Command::FoliageCell(Some([0, 0]))).expect("a cell");
+    harness.run_steps(3);
+    let (_, _, drawn) = harness.state().foliage_plan().expect("a plan");
+    let at = drawn.expect("drawn").center();
+    harness.hover_at(at);
+    harness.run_steps(1);
+    harness.drag_at(at);
+    harness.run_steps(1);
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    harness.drop_at(at);
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), foliage_cook::GROVE, "dropped");
+    assert!(!harness.state().is_dirty());
+    harness.drag_at(at);
+    harness.drop_at(at);
+    harness.run_steps(2);
+    assert_ne!(text_of(&harness), foliage_cook::GROVE, "a click of its own dabs");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), foliage_cook::GROVE, "one step");
+}
+
 /// A drag across the plan with a grass kind picked paints the terrain's cover (M6 G8): the pane says so under the
 /// row, and how much grass the cell holds; the stroke is one step of undo, which the foliage document has no part in.
 #[test]

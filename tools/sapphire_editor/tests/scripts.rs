@@ -4762,6 +4762,21 @@ mod panes {
         assert!(!editor.is_dirty());
     }
 
+    /// The kittest's dropped dab sends nothing; its click is a stroke that stays where it starts, one step.
+    #[test]
+    fn escape_before_a_foliage_clicks_release_drops_its_dab() {
+        let dir = TestDir::new("foliage_escape_click");
+        let (mut editor, _grove) = on_the_grove(&dir, true);
+        run(
+            &mut editor,
+            &dir,
+            r#"FoliageStroke(kind: "oak", from: (16.0, 16.0), to: (16.0, 16.0), radius: 4.0, density: 0)"#,
+        );
+        assert_ne!(text_of(&editor), foliage_cook::GROVE, "dabbed");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), foliage_cook::GROVE, "one step");
+    }
+
     /// The twin of a stroke of grass dragged on the foliage plan (M6 G8): the cover's, one step.
     #[test]
     fn a_grass_stroke_dragged_on_the_foliage_plan_paints_the_terrains_cover() {

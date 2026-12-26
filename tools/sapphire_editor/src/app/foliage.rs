@@ -75,6 +75,8 @@ pub(super) struct FoliagePanel {
     brush: Brush,
     /// Where on the ground a drag across the plan began, in X and Z.
     stroking: Option<[f32; 2]>,
+    /// Whether Escape was pressed since the button last went down, which drops the stroke it would end.
+    escaped: bool,
     /// Each open tile an open foliage or terrain document named when [`Editor::follow_tiles`] last looked, by the
     /// first document naming it.
     named: BTreeMap<AssetId, AssetId>,
@@ -834,15 +836,18 @@ impl Editor {
             let origin = [picked.x as f32 * cell_size, picked.z as f32 * cell_size];
             [origin[0] + (at.x - rect.min.x) / per_metre, origin[1] + (at.y - rect.min.y) / per_metre]
         };
+        // egui stops a drag at Escape as at a release, and still takes a quick press that hasn't moved as a click.
+        let (pressed, escape) =
+            ui.input(|input| (input.pointer.any_pressed(), input.key_pressed(egui::Key::Escape)));
+        self.foliage.escaped = escape || (self.foliage.escaped && !pressed);
+        let dropped = self.foliage.escaped;
         if response.drag_started() {
             self.foliage.stroking = ui.input(|input| input.pointer.press_origin()).map(ground);
         }
         let ended = if response.drag_stopped() {
-            // egui stops a drag at Escape as at a release: Escape drops the stroke.
-            let dropped = ui.input(|input| input.key_pressed(egui::Key::Escape));
             let from = self.foliage.stroking.take().filter(|_| !dropped);
             from.zip(response.interact_pointer_pos().map(ground))
-        } else if response.clicked() {
+        } else if response.clicked() && !dropped {
             response.interact_pointer_pos().map(ground).map(|at| (at, at))
         } else {
             None

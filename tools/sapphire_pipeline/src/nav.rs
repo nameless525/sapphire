@@ -143,7 +143,7 @@ pub enum NavBakeError {
     TooManyCorners { corners: usize },
     #[error("a tile of {cells} cells a side is past `rerecast`'s limit of {limit}")]
     TileTooLarge { cells: i32, limit: i32 },
-    #[error("tile {coord:?}'s contours cross or wind backward, even following the cells")]
+    #[error("tile {coord:?}'s contours cross, collapse or wind backward, even following the cells")]
     Tangled { coord: [i32; 2] },
     #[error("navigation needs finite, ordered bounds and positive cell sizes that fit the bake grid")]
     InvalidBounds,

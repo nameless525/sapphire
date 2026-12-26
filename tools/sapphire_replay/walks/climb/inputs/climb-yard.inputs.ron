@@ -1,0 +1,14 @@
+(
+    type: "sapphire::gameplay::InputsDocument",
+    version: 1,
+    data: (
+        about: "stand, grab the wall and climb for one second",
+        ticks: 72,
+        tracks: [(
+            stick: Legs([
+                (stick: (0, 0), ticks: 12, jump: 10),
+                (stick: (0, 127), ticks: 60),
+            ]),
+        )],
+    ),
+)

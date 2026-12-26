@@ -60,12 +60,14 @@
 
 use std::collections::BTreeMap;
 
+use sapphire_colliders::document::MIN_TRIANGLE_AREA;
 use sapphire_zone::terrain::CookedTerrainField;
 use sapphire_zone::water::check_outline_points;
 use sapphire_zone::water::drawn::{
     self, INLAND, InfoTexture, MAX_DEPTH, MAX_INFO_SIDE, OPEN_SEA, REACH, SEA_BAND_DEPTH, WaterMesh,
     WaterVertex,
 };
+use sapphire_zone::water::ice::river_ice;
 use sapphire_zone::water::river::stretch_falls;
 use sapphire_zone::{RiverPoint, WaterBody, WaterKind, WaterShape};
 use serde::Serialize;
@@ -77,8 +79,8 @@ use crate::cook::Cook;
 /// The `.swater` writer. Bump the version whenever it changes output for the same body, sizes and colliders.
 /// 2: M6 H2, the sea's coast. 3: M6 H8a, the info texture in metres, its shore between its texels. 5: M6 H8b, a fall's
 /// sheet curving past its lip, cut finely (4 was its unlanded first draft's). 6: M6 Z3 (H8b's owed), a turned lip's
-/// sheet leaving along the reach above.
-pub const WATER_COOKER: Stage = Stage { name: "swater", version: 6 };
+/// sheet leaving along the reach above. 7: frozen rivers use the walkable sheet.
+pub const WATER_COOKER: Stage = Stage { name: "swater", version: 7 };
 
 /// What a texel of an info texture costs, in bytes: four half floats.
 pub const TEXEL_BYTES: u64 = size_of::<drawn::InfoTexel>() as u64;
@@ -192,6 +194,7 @@ fn recipe_on(
         None => sapphire_serialize::postcard::to_allocvec(&(
             id,
             &body.shape,
+            frozen_river(body),
             body.shore_margin,
             sizes,
             triangulation,
@@ -199,6 +202,7 @@ fn recipe_on(
         Some(terrain) => sapphire_serialize::postcard::to_allocvec(&(
             id,
             &body.shape,
+            frozen_river(body),
             body.shore_margin,
             sizes,
             triangulation,
@@ -450,11 +454,25 @@ fn shallows(ground: WaterGround<'_>, height: f32, texel: f32) -> Option<([f64; 2
     found
 }
 
+fn frozen_river(body: &WaterBody) -> bool {
+    body.surface == sapphire_zone::WaterSurface::Frozen && body.shape.kind() == WaterKind::River
+}
+
 /// Cooks a body's drawn surface at `sizes`, its bed on `ground`, the zone's colliders and terrain: the mesh, or
 /// what's wrong with the body, by its field under `water[i]`.
 pub fn cook(body: &WaterBody, ground: WaterGround<'_>, sizes: Sizes) -> Result<WaterMesh, (String, String)> {
     let (vertices, indices) = match &body.shape {
         WaterShape::Lake { outline, height } => lake(outline, *height, body.shore_margin, sizes.spacing)?,
+        WaterShape::River { points } if frozen_river(body) => {
+            // Ice has no flowing ribbon or wave displacement. Keep each collision triangle
+            // on its own plane, even where the same XZ occurs at different elevations.
+            let (points, faces) = river_ice(points, MIN_TRIANGLE_AREA);
+            let vertices = points
+                .into_iter()
+                .map(|point| WaterVertex { position: point.to_array(), uv: [point.x, point.z] })
+                .collect();
+            (vertices, faces.into_iter().flatten().collect())
+        }
         WaterShape::River { points } => river(points, body.shore_margin, sizes.spacing)?,
         WaterShape::Ocean { .. } => unreachable!("the sea has no sizes"),
     };
@@ -488,6 +506,9 @@ fn drawn(body: &WaterBody) -> ([f64; 2], [f64; 2]) {
         // texture covers.
         WaterShape::River { points } => {
             let (min, max) = body.shape.bounds();
+            if frozen_river(body) {
+                return (min.map(f64::from), max.map(f64::from));
+            }
             let mut corners = bank_corners(points, body.shore_margin);
             corners.extend([min, max].map(|corner| corner.map(f64::from)));
             corners
@@ -508,6 +529,13 @@ fn span(min: f64, max: f64, size: f64) -> (i64, i64) {
 fn quads(body: &WaterBody, spacing: f32) -> u64 {
     let size = f64::from(spacing);
     match &body.shape {
+        WaterShape::River { points } if frozen_river(body) => {
+            // The sheet's tessellation is independent of spacing. Charge its exact size
+            // in whole quads, three vertices and three indices for every triangle.
+            let (vertices, faces) = river_ice(points, MIN_TRIANGLE_AREA);
+            let bytes = vertices.len() * size_of::<WaterVertex>() + faces.len() * size_of::<[u32; 3]>();
+            (bytes as u64).div_ceil(QUAD_BYTES)
+        }
         WaterShape::River { points } => {
             let sections: u64 = points
                 .windows(2)
@@ -1779,6 +1807,57 @@ mod tests {
             })
             .sum::<f64>()
             .abs()
+    }
+
+    #[test]
+    fn a_frozen_river_draws_every_walkable_triangle_even_at_the_round_ends() {
+        use sapphire_gameplay::zone::ice_colliders;
+        use sapphire_physics::{ColliderId, Group, PhysicsWorld, QueryFilter, StaticShape};
+        use sapphire_serialize::AssetId;
+        use sapphire_zone::{Zone, ZoneDocument, ZoneGeometry};
+
+        for (width, drop) in [(10.0, 0.0), (10.0, 2.0), (4.0, 2.0)] {
+            for margin in [0.0, 1.0] {
+                let text = format!(
+                    r#"(type:"sapphire::zone::ZoneDocument",version:2,data:(
+                    grid:(cell_size:32.0),water:[(name:"bend",surface:Frozen,shore_margin:{margin:?},
+                    shape:River(points:[(at:(-10.0,{drop:?},0.0),width:{width:?}),
+                        (at:(0.0,0.0,0.0),width:4.0),(at:(0.0,-{drop:?},10.0),width:4.0)]))]))"#
+                );
+                let doc = ZoneDocument::from_ron(&text).expect("river");
+                let reflections = Some(AssetId::from_bytes([0x77; 16]));
+                let zone = doc.cook(ZoneGeometry { reflections, ..ZoneGeometry::default() }).expect("zone");
+                let bytes = zone.to_cooked().expect("archives");
+                let zone = Zone::read(&bytes).expect("reads");
+                let colliders: Vec<_> = ice_colliders(&zone.simulation.water, ColliderId(0)).collect();
+                let StaticShape::Mesh { vertices, indices } = &colliders[0].shape else { panic!("a sheet") };
+                let body = &doc.water[0];
+                let liquid = WaterBody { surface: WaterSurface::Liquid, ..body.clone() };
+                for target in [Cook::Desktop, Cook::Mobile] {
+                    let sizes = Sizes { spacing: spacing(target), texel: super::texel(target) };
+                    assert_ne!(recipe(body, Some(sizes), None), recipe(&liquid, Some(sizes), None));
+                    let mesh = cook(body, WaterGround::NONE, sizes).expect("mesh");
+                    WaterMesh::read(&mesh.to_cooked().expect("archives")).expect("reads");
+                    assert!(
+                        mesh.vertices.iter().map(|v| v.position).eq(vertices.iter().map(|v| v.to_array()))
+                    );
+                    assert!(mesh.indices.iter().eq(indices.iter().flatten()));
+                    assert!(facing(&mesh).iter().all(|&area| area > 0.0));
+                    assert_eq!(mesh.bounds_max[2], 12.0);
+                    let bytes = mesh.vertices.len() * size_of::<WaterVertex>()
+                        + mesh.indices.len() * size_of::<u32>();
+                    assert!(quads(body, sizes.spacing) * QUAD_BYTES >= bytes as u64);
+                }
+                let world = PhysicsWorld::new(colliders, 0).expect("ice");
+                let filter = QueryFilter::new(Group::World.mask());
+                for (x, z) in [(-11.5, 0.1), (0.1, 11.5), (0.5, -1.1), (-1.8, 2.2), (-1.8, 1.5)] {
+                    let start = glam::Vec3::new(x, 5.0, z);
+                    let hit = world.cast_ray(start, glam::Vec3::NEG_Y, 10.0, &filter).expect("sheet");
+                    let (height, _) = body.shape.column(x, z).expect("river");
+                    assert!((hit.point.y - height).abs() < 0.001, "({x}, {z}) {drop} m drop");
+                }
+            }
+        }
     }
 
     /// A lake's mesh covers its outline grown by its margin and nothing else, every triangle facing up within

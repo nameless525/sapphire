@@ -65,7 +65,7 @@ pub struct SimStats {
     pub volumes_dropped: u64,
     /// Steps on which an actor hit the limit on moves started in one step.
     pub transition_limit_steps: u64,
-    /// Casts the ledge probes made so far (M6 A15): at most five on a tick a traversing fighter presses jump,
+    /// Casts the ledge probes made so far (M6 A15): at most eight on a tick a traversing fighter presses jump,
     /// and none on any other ([`crate::traversal`]).
     pub ledge_casts: u64,
     /// Mantles a ledge started so far.

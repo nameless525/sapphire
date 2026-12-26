@@ -96,10 +96,9 @@ impl Floor for SceneryFloor<'_> {
     }
 }
 
-/// How far under a swimmer's feet, at its line, the floor must be for it to swim, in metres. Shallower, it stands:
-/// a swim up a sloping bed leaves the water this far over the bed and comes down onto it, rather than its capsule
-/// meeting the slope first, which holds a swimmer (nothing in the air rises by what it meets) a hair short of
-/// shallow enough to leave.
+/// Minimum depth under the swim line, in metres. On a bank the rounded foot can already stand with
+/// deeper water under its axis. At the line the controller also checks for walkable support before
+/// entering or continuing a surface swim.
 pub const FLOOR_ROOM: f32 = 0.1;
 
 /// How far under the surface a swimmer's feet hold, and how deep water must be to swim: the profile's `swim_depth`

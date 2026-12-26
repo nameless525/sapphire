@@ -1632,3 +1632,67 @@ fn a_bodys_groups_change_where_it_stands() {
     assert_eq!(world.body_pose(BodyId(1)), Some(Pose::at(Vec3::ZERO)));
     assert!(matches!(world.set_body_groups(BodyId(2), gone), Err(WorldError::UnknownBody(_))));
 }
+
+#[test]
+fn an_axis_aligned_sweep_at_maximum_range_keeps_nearby_bodies() {
+    for axis in [Vec3::X, Vec3::NEG_Y, Vec3::Z] {
+        let mut world = world(Vec::new());
+        world.add_body(in_the_world(1, SPHERE, axis * 3.0)).expect("fits");
+        for range in [100.0, f32::MAX / 2.0, f32::MAX] {
+            let first = world.cast_shape(&SPHERE, Pose::IDENTITY, axis, range, &ALL).expect("a body");
+            assert_close(first.distance, 2.0);
+            let mut hits = [ShapeHit::NONE];
+            let all = world.cast_shape_all(&SPHERE, Pose::IDENTITY, axis, range, &ALL, &mut hits);
+            assert_eq!(all.found, 1);
+            assert_eq!(hits[0], first);
+        }
+    }
+}
+
+#[test]
+fn a_thin_slabs_nearer_face_decides_whether_the_ray_passes() {
+    let centre = Vec3::X * 10_000.0;
+    let slab = Shape::Box { half_extents: Vec3::new(1.0, 0.001, 1.0) };
+    let world = world(vec![collider(1, slab, centre), collider(2, UNIT_BOX, centre - Vec3::Y * 2.0)]);
+    for y in [0.001, 0.0009, 0.0, -0.0009, -0.001] {
+        let at = centre + Vec3::Y * y;
+        let inside = y >= 0.0;
+        assert_eq!(world.ground_over(at, 5.0), inside, "from {at}");
+        assert_close(world.floor_below(at, 5.0).expect("a floor"), if inside { y } else { -1.0 });
+    }
+}
+
+#[test]
+fn invalid_query_geometry_never_reaches_a_collider() {
+    let mut world = world(vec![collider(1, UNIT_BOX, Vec3::ZERO)]);
+    let bad_turn = Pose::new(Vec3::ZERO, Quat::from_xyzw(0.0, 0.0, 0.0, 2.0));
+    let huge = Pose::at(Vec3::X * f32::MAX);
+    for (shape, pose) in [
+        (Shape::Sphere { radius: -0.5 }, Pose::IDENTITY),
+        (Shape::Capsule { half_height: f32::NAN, radius: 1.0 }, Pose::IDENTITY),
+        (SPHERE, bad_turn),
+        (SPHERE, Pose::at(Vec3::NAN)),
+        (Shape::Sphere { radius: f32::MAX }, huge),
+    ] {
+        assert!(world.cast_shape(&shape, pose, Vec3::X, 1.0, &ALL).is_none());
+        assert_eq!(world.cast_shape_all(&shape, pose, Vec3::X, 1.0, &ALL, &mut []).found, 0);
+        assert_eq!(world.overlap(&shape, pose, &ALL, &mut []).found, 0);
+        assert!(world.penetration(&shape, pose, &ALL).is_none());
+    }
+    let id = BodyId(5);
+    world.add_body(character(5, Vec3::ZERO)).expect("fits");
+    for range in [f32::NAN, f32::INFINITY, -1.0] {
+        assert!(world.cast_ray(Vec3::ZERO, Vec3::X, range, &ALL).is_none());
+        assert!(world.floor_below(Vec3::ZERO, range).is_none());
+        assert!(!world.ground_over(Vec3::ZERO, range));
+        assert!(world.cast_shape(&SPHERE, Pose::IDENTITY, Vec3::X, range, &ALL).is_none());
+        assert_eq!(world.cast_shape_all(&SPHERE, Pose::IDENTITY, Vec3::X, range, &ALL, &mut []).found, 0);
+        assert!(world.cast_body(id, Vec3::ZERO, Vec3::X, range).expect("known").is_none());
+    }
+    assert!(matches!(
+        world.cast_body(id, Vec3::splat(f32::INFINITY), Vec3::X, 1.0),
+        Err(WorldError::InvalidBody(BodyId(5)))
+    ));
+    assert_eq!(world.take_stats().narrow_tests, 0);
+    assert!(world.cast_shape(&SPHERE, Pose::IDENTITY, Vec3::X, 0.0, &ALL).is_some());
+}

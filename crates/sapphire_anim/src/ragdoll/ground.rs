@@ -51,6 +51,19 @@ pub enum RagdollShape {
 }
 
 impl RagdollShape {
+    /// The same shape in a frame translated by `origin`, with world axes.
+    pub(super) fn relative_to(self, origin: Vec3) -> Self {
+        match self {
+            Self::Plane { normal, offset } => Self::Plane { normal, offset: offset - normal.dot(origin) },
+            Self::Sphere { center, radius } => Self::Sphere { center: center - origin, radius },
+            Self::Capsule { a, b, radius } => Self::Capsule { a: a - origin, b: b - origin, radius },
+            Self::Box { center, rotation, half_extents } => {
+                Self::Box { center: center - origin, rotation, half_extents }
+            }
+            Self::Triangle { a, b, c } => Self::Triangle { a: a - origin, b: b - origin, c: c - origin },
+        }
+    }
+
     /// Whether it is a shape anything can stand on: finite, with a unit normal, a radius or extents
     /// above zero, or a triangle with an area.
     #[must_use]
@@ -65,6 +78,7 @@ impl RagdollShape {
             Self::Box { center, rotation, half_extents } => {
                 finite(center)
                     && rotation.is_finite()
+                    && (rotation.length_squared() - 1.0).abs() < 1e-3
                     && finite(half_extents)
                     && half_extents.min_element() > 0.0
             }

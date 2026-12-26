@@ -165,14 +165,8 @@ pub struct TilePolygon {
 }
 
 impl TilePolygon {
-    /// Whether no three corners in a row turn backward, as `sapphire_navmesh` will insist.
     fn winds_right(&self) -> bool {
-        let n = self.corners.len();
-        (0..n).all(|i| {
-            let (a, b, c) = (self.corners[i], self.corners[(i + 1) % n], self.corners[(i + 2) % n]);
-            i64::from(b[2] - a[2]) * i64::from(c[0] - a[0]) - i64::from(b[0] - a[0]) * i64::from(c[2] - a[2])
-                >= 0
-        })
+        sapphire_navmesh::winds_right(self.corners.len(), |i| self.corners[i])
     }
 }
 
@@ -343,6 +337,7 @@ pub fn bake_tile(
                 }
                 let tile = tile_from(&mesh, coord, cell_exact, holes_lost as u32, settings);
                 if !tile.polygons.iter().all(TilePolygon::winds_right) {
+                    last_error = Some(NavBakeError::Tangled { coord });
                     continue;
                 }
                 if holes_lost == 0 {

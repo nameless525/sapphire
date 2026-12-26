@@ -186,6 +186,7 @@ fn traced_probe_before(
             &mut |cast| traced.push(cast),
         )
     });
+    assert_eq!(traced.len(), casts as usize);
     assert_eq!((again, traced_casts), (found, casts), "the traced probe finds what the probe does");
     assert!(counted.ray_casts + counted.shape_casts > 0, "the probe's casts are counted");
     let uncounted = sim.physics().take_stats();
@@ -254,9 +255,9 @@ fn a_vault_asks_for_the_ground_past_its_depth_and_room_over_its_arc() {
     let profile = ControllerProfile::default();
     let low = || vec![floor(), wall(0.5, 0.4), ceiling(2.4)];
     let cases: [ProbeCase; 5] = [
-        ("0.4 m deep at a run", vec![floor(), wall(1.0, 0.4)], RUNNING, Ok(LedgeKind::Vault), 5),
-        ("0.8 m deep at a run", vec![floor(), wall(1.0, 0.8)], RUNNING, Ok(LedgeKind::Vault), 5),
-        ("1 m deep at a run", vec![floor(), wall(1.0, 1.0)], RUNNING, Ok(LedgeKind::Mantle), 5),
+        ("0.4 m deep at a run", vec![floor(), wall(1.0, 0.4)], RUNNING, Ok(LedgeKind::Vault), 7),
+        ("0.8 m deep at a run", vec![floor(), wall(1.0, 0.8)], RUNNING, Ok(LedgeKind::Vault), 7),
+        ("1 m deep at a run", vec![floor(), wall(1.0, 1.0)], RUNNING, Ok(LedgeKind::Mantle), 7),
         ("under a ceiling at a run", low(), RUNNING, Err(Refused::NoRoom), 3),
         ("under a ceiling at a walk", low(), 0.0, Ok(LedgeKind::Mantle), 4),
     ];
@@ -267,6 +268,57 @@ fn a_vault_asks_for_the_ground_past_its_depth_and_room_over_its_arc() {
             assert!(ledge.target.y.abs() < 1e-3, "{what}: lands on the floor, at {}", ledge.target);
         }
     }
+}
+
+#[test]
+fn a_vault_needs_no_standing_room_on_the_wall_and_includes_the_depth_limit() {
+    let profile = ControllerProfile::default();
+    for depth in [0.2, 0.36, 0.38, 0.84, 0.85, 0.87] {
+        let course = || vec![floor(), wall(1.0, depth)];
+        let (running, _) = probe_before(course(), 0.0, RUNNING, &profile);
+        let (walking, _) = probe_before(course(), 0.0, 0.0, &profile);
+        let kind = if depth <= 0.85 { LedgeKind::Vault } else { LedgeKind::Mantle };
+        assert_eq!(running.map(|ledge| ledge.kind), Ok(kind), "running at {depth}");
+        let walk = if depth < 0.37 { Err(Refused::Height) } else { Ok(LedgeKind::Mantle) };
+        assert_eq!(walking.map(|ledge| ledge.kind), walk, "walking at {depth}");
+    }
+}
+
+#[test]
+fn check_the_landing_axis_and_the_whole_descent_even_when_the_depth_ray_found_ground() {
+    let profile = ControllerProfile::default();
+    let course =
+        |depth, end| vec![block(0, Vec3::splat(-5.0), Vec3::new(5.0, 0.0, FACE_Z + end)), wall(1.0, depth)];
+    let far = |start, y| block(2, Vec3::new(-5.0, -5.0, FACE_Z + start), Vec3::new(5.0, y, 5.0));
+    for angle in [0.0, 30.0] {
+        for (end, next, height) in [(0.9, 0.9, -4.0), (1.15, 1.19, 0.0)] {
+            for depth in [0.2, 0.4] {
+                let mut blocks = course(depth, end);
+                blocks.push(far(next, height));
+                let (found, made) = probe_before(blocks, angle, RUNNING, &profile);
+                if depth < 0.37 {
+                    assert_eq!(found, Err(Refused::Height));
+                } else {
+                    assert_eq!(found.map(|ledge| ledge.kind), Ok(LedgeKind::Mantle));
+                    assert_eq!(made, 8);
+                }
+            }
+        }
+    }
+    let mut step = course(0.4, 0.9);
+    step.push(far(0.9, -0.1));
+    let (found, _) = probe_before(step, 0.0, RUNNING, &profile);
+    let ledge = found.unwrap();
+    assert_eq!(ledge.kind, LedgeKind::Vault);
+    assert!((ledge.target.y + 0.1).abs() < 1e-4);
+
+    // A low block misses the axis and the crossing but catches the descending capsule.
+    let side = block(2, Vec3::new(0.15, 0.0, FACE_Z + 1.1), Vec3::new(0.5, 0.5, FACE_Z + 1.3));
+    let (found, _, trace) = traced_probe_before(vec![floor(), wall(1.0, 0.4), side], 0.0, RUNNING, &profile);
+    assert_eq!(found, Err(Refused::NoRoom));
+    assert!(
+        matches!(trace.last(), Some(ProbeCast::Capsule { direction, clear: false, .. }) if direction.y < -0.99)
+    );
 }
 
 /// A profile whose step is higher than its lowest mantle: a ledge within the step, the slack included, is
@@ -379,7 +431,7 @@ fn a_run_vaults_a_low_wall_and_a_walk_mantles_it() {
             assert_eq!((stats.vaults_started, stats.mantles_started), (1, 0), "{stats:?}");
             // The whole capsule past the wall's back, not on its edge.
             assert!(at.z > FACE_Z + 0.4 + 0.3 && at.y.abs() < 1e-3, "over it, on the floor: {at}");
-            assert!(stats.ledge_casts <= 5, "a vault's probe is five casts");
+            assert!(stats.ledge_casts == 7, "a vault's probe is seven casts");
         } else {
             assert_eq!((stats.vaults_started, stats.mantles_started), (0, 1), "{stats:?}");
         }

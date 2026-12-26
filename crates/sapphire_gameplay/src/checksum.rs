@@ -459,7 +459,10 @@ pub(crate) fn legacy_state(world: &World) -> StateHasher {
     world.resource::<TimelineRun>().write_canonical(&mut hasher);
     world.resource::<ZoneShelf>().write_state(&mut hasher);
 
-    let navigated = world.contains_resource::<SimNavigation>();
+    let navigation = world.get_resource::<SimNavigation>();
+    if let Some(nav) = navigation {
+        nav.navigation().write_state(&mut |bytes| hasher.bytes(bytes));
+    }
     let table = world.resource::<ActorTable>();
     hasher.u32(table.len() as u32);
     for (id, entity) in table.iter() {
@@ -501,7 +504,9 @@ pub(crate) fn legacy_state(world: &World) -> StateHasher {
             write_soft_lock(&mut hasher, lock);
         }
         // With no navmesh nothing has a path, and the checksum is what it was before there were any.
-        if navigated && let Some(path) = actor.get::<WalkPath>() {
+        if navigation.is_some()
+            && let Some(path) = actor.get::<WalkPath>()
+        {
             path.write_state(&mut hasher);
         }
     }

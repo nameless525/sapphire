@@ -5,7 +5,7 @@ use sapphire_physics::{
     BodyId, Group, HitTarget, MoveHit, MoveOptions, PhysicsWorld, Pose, QueryFilter, WorldError,
 };
 use sapphire_time::SimDuration;
-use sapphire_zone::WaterSample;
+use sapphire_zone::{WaterSample, WaterSurface};
 
 use super::profile::ResolvedProfile;
 use super::{
@@ -218,7 +218,7 @@ pub(super) fn step_counting(
 fn in_water(
     state: &mut ControllerState,
     profile: &ResolvedProfile,
-    world: &PhysicsWorld,
+    world: &mut PhysicsWorld,
     body: BodyId,
     input: &ControllerInput,
     delta: SimDuration,
@@ -226,6 +226,28 @@ fn in_water(
     let water = input.water.filter(|_| input.drive.gravity);
     let pose = world.body_pose(body).ok_or(WorldError::UnknownBody(body))?;
     let feet = pose.position.y - profile.feet_to_center().y;
+    // At the swim line the round foot can already rest on a walkable bank even though the
+    // floor under its axis is deeper. Bound the extra cast by the steepest walkable slope.
+    // Give the same support priority on entry, so standing still doesn't restart the swim.
+    let line = swim::swim_line(profile);
+    let p = profile.authored();
+    let bank = (p.radius + TOUCHING_SKINS * p.skin) / profile.walkable_cos() - p.radius;
+    if let Some(water) = water
+        && water.surface == WaterSurface::Liquid
+        && swim::stays(&water, feet, profile)
+        && (state.traversal == TraversalMode::Swimming || state.mode == GroundMode::Grounded)
+        && water.surface_y - feet <= line + SETTLE
+        && water.depth.is_some_and(|depth| depth <= line + bank)
+    {
+        let tick = Tick { world, body, profile, center: pose.position, rotation: pose.rotation };
+        if let Footing::Ground { normal, .. } = tick.footing(0.0, 0.0)? {
+            swim::leave(state);
+            state.mode = GroundMode::Grounded;
+            state.velocity.y = 0.0;
+            state.ground_normal = normal;
+            return Ok(None);
+        }
+    }
     if swim::in_water(state.traversal) {
         let Some(water) = water.filter(|water| swim::stays(water, feet, profile)) else {
             swim::leave(state);

@@ -118,8 +118,7 @@ impl NavGraph {
             for corner in start..end {
                 let next = if corner + 1 == end { start } else { corner + 1 };
                 let (a, b) = (positions[corners[corner] as usize], positions[corners[next] as usize]);
-                let sum = a + b;
-                middles[corner] = if sum.is_finite() { sum * 0.5 } else { a * 0.5 + b * 0.5 };
+                middles[corner] = midpoint(a, b);
                 bound = [bound[0].min(a.x), bound[1].min(a.z), bound[2].max(a.x), bound[3].max(a.z)];
             }
             bounds.push(bound);
@@ -135,6 +134,19 @@ impl NavGraph {
     #[must_use]
     pub fn with_ground_heights(mut self, heights: Arc<dyn GroundHeights>) -> Self {
         self.heights = Some(Heights(heights));
+        // Searches measure three-dimensional distances between portal midpoints. Sample once
+        // here, rebuilding from the edge in case a previous sampler covered a hole in this one.
+        for polygon in 0..self.polygon_count() as u32 {
+            if !self.is_ground(polygon) {
+                continue;
+            }
+            for corner in self.corner_range(polygon) {
+                if self.neighbour(corner).is_some_and(|other| self.is_ground(other)) {
+                    let (a, b) = self.edge(polygon, corner);
+                    self.middles[corner] = self.onto_ground(polygon, midpoint(a, b));
+                }
+            }
+        }
         self
     }
 
@@ -330,6 +342,9 @@ impl NavGraph {
     /// Where `point` is on the mesh: the polygon under or over it with the nearest height, or failing
     /// that the nearest outline within `reach`. Among equals, the lowest polygon ID.
     pub fn locate(&self, point: Vec3, reach: Reach) -> Option<Location> {
+        if !point.is_finite() {
+            return None;
+        }
         let mut best: Option<(f32, u32)> = None;
         for &polygon in self.grid.cell_at(point) {
             let polygon_bound = self.bounds[polygon as usize];
@@ -376,7 +391,7 @@ impl NavGraph {
                     }
                     // A ground polygon's outline stands at the ground, not on the chord between its corners.
                     let on = self.onto_ground(polygon, on);
-                    if (on.y - point.y).abs() > reach.vertical {
+                    if !on.y.is_finite() || (on.y - point.y).abs() > reach.vertical {
                         continue;
                     }
                     // A polygon large enough to span cells comes up once per cell, and with the same
@@ -401,42 +416,95 @@ impl NavGraph {
     /// come out at no. So may one over 64 polygons long (`LINE_POLYGONS`), and either costs only a route.
     #[must_use]
     pub fn walks_straight(&self, from: Location, to: Location) -> bool {
+        self.line_between(from, to, false)
+    }
+
+    pub(crate) fn line_between(&self, from: Location, to: Location, legacy: bool) -> bool {
         let mut polygon = from.polygon;
+        let mut entered = 0.0;
         for _ in 0..LINE_POLYGONS {
             if polygon == to.polygon {
                 return true;
             }
             // Where the line leaves this polygon: the first of the edges with its end beyond them.
-            let mut leaving: Option<(f32, Option<u32>)> = None;
+            let mut leaving: Option<(f64, Option<u32>)> = None;
+            let mut outside = false;
+            let mut ends_on_portal = false;
             for corner in self.corner_range(polygon) {
                 let (a, b) = self.edge(polygon, corner);
-                // In `f32`, as P3 first walked them: `cross_xz` widens only what `f32` can't hold.
-                let at_end = cross_xz(a, b, to.position) as f32;
-                if at_end >= 0.0 {
+                if legacy {
+                    // Earlier replays chose the first supporting line, even beyond
+                    // the edge. Both the division and the tie were in f32.
+                    let end = cross_xz(a, b, to.position) as f32;
+                    if end < 0.0 {
+                        let start = cross_xz(a, b, from.position) as f32;
+                        let along = f64::from(start / (start - end));
+                        let across = self.neighbour(corner);
+                        if leaving.is_none_or(|(least, way)| {
+                            along < least || (along == least && way.is_none() && across.is_some())
+                        }) {
+                            leaving = Some((along, across));
+                        }
+                    }
                     continue;
                 }
-                let at_start = cross_xz(a, b, from.position) as f32;
+                let at_end = cross_xz_wide(a, b, to.position);
+                if at_end >= 0.0 {
+                    if at_end == 0.0
+                        && self.neighbour(corner) == Some(to.polygon)
+                        && (a.x.min(b.x)..=a.x.max(b.x)).contains(&to.position.x)
+                        && (a.z.min(b.z)..=a.z.max(b.z)).contains(&to.position.z)
+                    {
+                        ends_on_portal = true;
+                    }
+                    continue;
+                }
+                outside = true;
+                let at_start = cross_xz_wide(a, b, from.position);
+                if at_start < 0.0 {
+                    continue;
+                }
+                // Stitching can split one side into several edges. Only cross the segment
+                // straddling the walk, even when every segment gives the same exit fraction.
+                let side_a = cross_xz_wide(from.position, to.position, a);
+                let side_b = cross_xz_wide(from.position, to.position, b);
+                if side_a > 0.0 || side_b < 0.0 {
+                    continue;
+                }
                 let along = at_start / (at_start - at_end);
+                if along < entered {
+                    continue;
+                }
+                // At a shared corner prefer a way through, then the lower polygon ID.
                 let across = self.neighbour(corner);
-                let first = leaving.is_none_or(|(least, way)| {
-                    along < least || (along == least && way.is_none() && across.is_some())
-                });
-                if first {
+                if leaving.is_none_or(|(least, way)| {
+                    along < least
+                        || (along == least && across.unwrap_or(NO_NEIGHBOUR) < way.unwrap_or(NO_NEIGHBOUR))
+                }) {
                     leaving = Some((along, across));
                 }
             }
             match leaving {
-                // It ends over this polygon: on the edge of its own, or on another floor than this.
+                // A point over two floors can only finish the walk at their shared edge.
+                None if !legacy && (outside || !ends_on_portal) => return false,
                 None => {
                     let gap = (self.height_over(polygon, to.position) - to.position.y).abs();
                     return gap <= Reach::CHARACTER.vertical;
                 }
-                Some((_, Some(across))) => polygon = across,
+                Some((along, Some(across))) => {
+                    polygon = across;
+                    entered = along;
+                }
                 Some((_, None)) => return false,
             }
         }
         false
     }
+}
+
+fn midpoint(a: Vec3, b: Vec3) -> Vec3 {
+    let sum = a + b;
+    if sum.is_finite() { sum * 0.5 } else { a * 0.5 + b * 0.5 }
 }
 
 /// How far `c` is to one side of the line from `a` to `b` on the XZ plane, times the line's length:
@@ -842,6 +910,92 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_split_side_only_opens_on_the_bridge() {
+        use crate::{Navigation, Path, Way};
+        // A on the left, B above a two-metre notch, C on the right under B.
+        // A's right side has a portal above the notch and a wall beside it.
+        let points = [(-2, 0), (-2, 4), (0, 4), (0, 2), (0, 0), (4, 4), (4, 2), (2, 2), (2, 0), (4, 0)];
+        let wall = NO_NEIGHBOUR;
+        for turns in 0..4 {
+            let rotate = |mut x: i32, mut z: i32| {
+                for _ in 0..turns {
+                    (x, z) = (-z, x);
+                }
+                [x, 0, z]
+            };
+            for first in 0..5 {
+                let mut mesh = NavMesh {
+                    cell_size: 1.0,
+                    cell_height: 1.0,
+                    vertices: points.map(|(x, z)| rotate(x, z)).to_vec(),
+                    polygon_starts: vec![0, 5, 10, 14],
+                    corners: vec![0, 1, 2, 3, 4, 3, 2, 5, 6, 7, 8, 7, 6, 9],
+                    neighbours: vec![wall, wall, 1, wall, wall, 0, wall, wall, 2, wall, wall, 1, wall, wall],
+                    ..NavMesh::default()
+                };
+                mesh.corners[..5].rotate_left(first);
+                mesh.neighbours[..5].rotate_left(first);
+                let bytes = mesh.to_cooked().expect("write");
+                let mut nav = Navigation::new(NavMesh::read(&bytes).expect("read"));
+                let point = |x, z| Vec3::from_array(rotate(x, z).map(|v| v as f32));
+                for (a, b) in [(-1, 3), (3, -1)] {
+                    assert_eq!(nav.line(point(a, 3), point(b, 3)), Some(true));
+                    assert_eq!(nav.line(point(a, 1), point(b, 1)), Some(false));
+                    assert!(matches!(nav.way(&mut Path::new(), point(a, 1), point(b, 1)), Way::Along(_)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_diagonal_chooses_the_same_exit_at_large_scale() {
+        for size in [1.0, 1e20] {
+            for first in 0..4 {
+                let mut mesh = square_mesh(2, 2, &[(0, 1)], size);
+                mesh.corners[..4].rotate_left(first);
+                mesh.neighbours[..4].rotate_left(first);
+                let graph = graph(&mesh.to_cooked().expect("write"));
+                assert!(walks(&graph, (0.5 * size, 0.5 * size), (1.7 * size, 1.2 * size)));
+            }
+        }
+    }
+
+    #[test]
+    fn the_outline_cannot_supply_a_missing_query_height() {
+        let graph = graph(&squares(1, 1, &[]));
+        let at = |y| graph.locate(Vec3::new(1.1, y, 0.5), Reach::CHARACTER);
+        assert!(at(0.0).is_some());
+        assert!(at(f32::NAN).is_none());
+        assert!(at(5.0).is_none());
+    }
+
+    #[test]
+    fn search_costs_use_the_ground_at_shared_edges_only() {
+        struct Ridge;
+        impl GroundHeights for Ridge {
+            fn height_at(&self, x: f32, z: f32) -> Option<f32> {
+                (x == 1.0 && z == 0.5).then_some(1.0)
+            }
+        }
+        let mut mesh = square_mesh(2, 2, &[], 1.0);
+        for i in 0..4 {
+            mesh.set_ground(i, true);
+        }
+        let raised = graph(&mesh.to_cooked().expect("write")).with_ground_heights(Arc::new(Ridge));
+        assert_eq!(raised.middle(2).y, 1.0);
+        assert_eq!(raised.middle(4).y, 1.0);
+        let centre = |polygon| Location { polygon, position: raised.centre(polygon) };
+        let mut route = [0; 3];
+        let mut search = crate::PathSearch::new(&raised, 16);
+        search.find(&raised, centre(0), centre(3), &mut route);
+        assert_eq!(route, [0, 2, 3]);
+        mesh.set_ground(1, false);
+        let bridge = graph(&mesh.to_cooked().expect("write")).with_ground_heights(Arc::new(Ridge));
+        assert_eq!(bridge.middle(2).y, 0.0);
+        assert_eq!(bridge.middle(4).y, 0.0);
+    }
+
+    #[test]
     fn a_line_through_a_corner_of_the_grid_takes_the_way_that_goes_on() {
         let bytes = squares(4, 4, &[]);
         let graph = graph(&bytes);
@@ -867,14 +1021,26 @@ pub(crate) mod tests {
         mesh.corners.extend([6, 7, 8, 9]);
         mesh.neighbours.extend([NO_NEIGHBOUR; 4]);
         mesh.polygon_starts.push(12);
-        let bytes = mesh.to_cooked().expect("it writes");
-        let graph = graph(&bytes);
-        let low = graph.locate(Vec3::new(1.0, 0.0, 1.0), Reach::CHARACTER).expect("the lower floor");
-        let beside = graph.locate(Vec3::new(3.0, 0.0, 1.0), Reach::CHARACTER).expect("its neighbour");
-        let high = graph.locate(Vec3::new(3.0, 3.0, 1.0), Reach::CHARACTER).expect("the upper floor");
-        assert_eq!((low.polygon, beside.polygon, high.polygon), (0, 1, 2));
-        assert!(graph.walks_straight(low, beside));
-        assert!(!graph.walks_straight(low, high));
+        // Include a disconnected floor only 0.75 m above, within character reach.
+        for height in [0.75, 3.0] {
+            mesh.cell_height = height / 3.0;
+            let bytes = mesh.to_cooked().expect("it writes");
+            let graph = graph(&bytes);
+            let low = graph.locate(Vec3::new(1.0, 0.0, 1.0), Reach::CHARACTER).expect("the lower floor");
+            let beside = graph.locate(Vec3::new(3.0, 0.0, 1.0), Reach::CHARACTER).expect("its neighbour");
+            let high = graph.locate(Vec3::new(3.0, height, 1.0), Reach::CHARACTER).expect("the upper floor");
+            assert_eq!((low.polygon, beside.polygon, high.polygon), (0, 1, 2));
+            assert!(graph.walks_straight(low, beside));
+            let portal = graph.locate(Vec3::new(2.0, 0.0, 1.0), Reach::CHARACTER).expect("shared edge");
+            assert!(graph.walks_straight(beside, portal));
+            assert!(!graph.walks_straight(low, high));
+            assert!(!graph.walks_straight(beside, high));
+            let mut nav = crate::Navigation::new(NavMesh::read(&bytes).expect("read"));
+            nav.use_legacy_lines();
+            assert_eq!(nav.line(low.position, high.position), Some(height <= Reach::CHARACTER.vertical));
+            nav.begin_tick();
+            assert_eq!(nav.line(low.position, high.position), Some(false));
+        }
     }
 
     #[test]

@@ -443,7 +443,8 @@ impl RagdollProfile {
     /// bone of the body it holds, the document's limits in degrees, of the kind it has. What it leaves out stays as it was, and the result is checked against a skeleton of `joints`.
     /// Refuses a bone with no body or joint, a radius for a box or extents for a capsule, and limits of the
     /// other kind, by the document's field; a bone no body rides is refused naming the one that does, where
-    /// that is the chest's other bone. Allocates. A change to what it gives changes cooked profiles: bump
+    /// that is the chest's other bone. On error the profile stays as it was. Allocates. A change to what
+    /// it gives changes cooked profiles: bump
     /// `sapphire_pipeline::ragdoll::COOKER` with it, or caches keep the old ones.
     pub fn apply(
         &mut self,
@@ -471,22 +472,11 @@ impl RagdollProfile {
                 None => "no body of this ragdoll rides that bone".to_owned(),
             }
         };
-        let mut changes = Vec::new();
-        for (&bone, change) in &document.bodies {
+        let mut candidate = self.clone();
+        for (&bone, &BodyOverride { mass, radius, half_extents }) in &document.bodies {
             let field = format!("bodies.{bone:?}");
             let body = body_of(bone).ok_or_else(|| refuse(field.clone(), &rides(bone)))?;
-            changes.push((field, body, *change));
-        }
-        let mut limits = Vec::new();
-        for (&bone, limit) in &document.joints {
-            let field = format!("joints.{bone:?}");
-            let joint = body_of(bone)
-                .and_then(|body| self.joints.iter().position(|joint| usize::from(joint.child) == body))
-                .ok_or_else(|| refuse(field.clone(), "no joint of this ragdoll holds that bone's body"))?;
-            limits.push((field, joint, *limit));
-        }
-        for (field, body, BodyOverride { mass, radius, half_extents }) in changes {
-            let body = &mut self.bodies[body];
+            let body = &mut candidate.bodies[body];
             if let Some(mass) = mass {
                 body.mass = mass;
             }
@@ -512,8 +502,12 @@ impl RagdollProfile {
             }
         }
         let degrees = |degrees: f32| degrees * (PI / 180.0);
-        for (field, joint, limit) in limits {
-            let joint = &mut self.joints[joint];
+        for (&bone, &limit) in &document.joints {
+            let field = format!("joints.{bone:?}");
+            let joint = body_of(bone)
+                .and_then(|body| self.joints.iter().position(|joint| usize::from(joint.child) == body))
+                .ok_or_else(|| refuse(field.clone(), "no joint of this ragdoll holds that bone's body"))?;
+            let joint = &mut candidate.joints[joint];
             joint.limit = match (joint.limit, limit) {
                 (JointLimit::ConeTwist { .. }, JointOverride::ConeTwist { swing, twist }) => {
                     JointLimit::ConeTwist {
@@ -533,7 +527,9 @@ impl RagdollProfile {
                 }
             };
         }
-        self.check(joints)
+        candidate.check(joints)?;
+        *self = candidate;
+        Ok(())
     }
 
     /// Its cooked form, number for number. A change to what it gives changes cooked profiles: bump

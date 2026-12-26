@@ -262,8 +262,8 @@ pub use enemy::{
     NamedBrain, PER_MILLE, QUARTERS, phase_of,
 };
 pub use movement::{
-    ControllerProfile, MAX_JUMP_REACH, MAX_STAMINA, MOVEMENT_LIMITS, MovementLimit, ProfileError,
-    TraversalMode,
+    ControllerProfile, HEIGHT_SLACK, MAX_JUMP_REACH, MAX_STAMINA, MOVEMENT_LIMITS, MovementLimit,
+    ProfileError, TraversalMode,
 };
 pub use playable::{
     ArchivedPlayable, HeldWeapon, HeldWeaponDocument, NAME_PREFIX, PLAYABLE_EXTENSION, Playable,

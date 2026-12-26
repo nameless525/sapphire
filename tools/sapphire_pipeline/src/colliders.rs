@@ -17,7 +17,7 @@ use crate::cache::Stage;
 
 /// Reads and checks the document. Bump the version whenever that changes output for the same
 /// document.
-pub const IMPORTER: Stage = Stage { name: "collider document", version: 1 };
+pub const IMPORTER: Stage = Stage { name: "collider document", version: 2 };
 
 /// The `.scol` writer. Bump the version whenever it changes output for the same document.
 pub const COOKER: Stage = Stage { name: "scol", version: 1 };

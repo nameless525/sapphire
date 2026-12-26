@@ -1,0 +1,12 @@
+(
+    type: "sapphire::colliders::ColliderDocument",
+    version: 1,
+    data: (
+        colliders: [
+            (name: "floor", shape: Box(half_extents: (8.0, 0.5, 8.0)), position: (0.0, -0.5, 0.0)),
+            // The near face at Z = 1 stands 45 cm in front of the player.
+            (name: "wall", shape: Box(half_extents: (3.0, 3.0, 1.0)), position: (0.0, 3.0, 2.0),
+                groups: [World, Climbable]),
+        ],
+    ),
+)

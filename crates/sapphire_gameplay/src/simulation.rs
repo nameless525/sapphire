@@ -298,6 +298,9 @@ impl Simulation {
             zone.restart();
         }
         world.resource_mut::<ZoneShelf>().restart();
+        if let Some(mut nav) = world.get_resource_mut::<SimNavigation>() {
+            nav.navigation_mut().reset_searches();
+        }
         *world.resource_mut::<WorldClock>() = WorldClock::default();
         *world.resource_mut::<SimRng>() = SimRng(Pcg32::new(config.seed, COMBAT_STREAM));
         *world.resource_mut::<CurrentActions>() = CurrentActions::default();
@@ -929,7 +932,11 @@ impl Simulation {
         if ground > 0 {
             return Err(NavMeshError::GroundHeights { ground });
         }
-        self.ecs.world_mut().insert_resource(navigation);
+        let world = self.ecs.world_mut();
+        for mut path in world.query::<&mut WalkPath>().iter_mut(world) {
+            *path = WalkPath::default();
+        }
+        world.insert_resource(navigation);
         Ok(())
     }
 

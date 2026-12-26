@@ -275,6 +275,12 @@ impl PhysicsWorld {
         self.statics.len()
     }
 
+    /// The tags on a static hit, even when the ray had to meet all solid scenery.
+    pub fn collider_memberships(&self, id: ColliderId) -> Option<GroupMask> {
+        let at = self.statics.binary_search_by_key(&id, |entry| entry.id).ok()?;
+        Some(self.statics[at].memberships)
+    }
+
     pub fn body_count(&self) -> usize {
         self.bodies.len()
     }

@@ -19,14 +19,14 @@ const HERO_RIG: AssetId = AssetId::from_text("4b4073fd-44c5-8437-a712-1cccad486d
 pub(super) const HERO_GRAPH: AssetId = AssetId::from_text("b7f2c9a4-6e13-4d8a-a5c0-1e94d7b23f68");
 const WARRIOR: AssetId = AssetId::from_text("0a8af012-0a05-463c-8998-333a9c5d1f42");
 
-struct Source<'a> {
-    path: &'a Path,
-    toc: &'a Toc,
-    entry: &'a Entry,
+pub(super) struct Source<'a> {
+    pub path: &'a Path,
+    pub toc: &'a Toc,
+    pub entry: &'a Entry,
 }
 
 impl Source<'_> {
-    fn decode<T>(&self, read: impl FnOnce(&[u8]) -> Result<T, String>) -> Result<T, ReleaseError> {
+    pub fn decode<T>(&self, read: impl FnOnce(&[u8]) -> Result<T, String>) -> Result<T, ReleaseError> {
         let path = self.path;
         let range = self.toc.stored_range(self.entry);
         let mut stored = vec![0; (range.end - range.start) as usize];

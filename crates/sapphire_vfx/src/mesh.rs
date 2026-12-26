@@ -265,9 +265,10 @@ fn finite2(value: [f32; 2]) -> bool {
 }
 
 impl MeshLayerDesc {
-    /// When it ends, seconds from its effect's start.
-    pub(crate) fn end(&self) -> f32 {
-        self.delay + self.lifetime
+    /// Whether it has played out `age` seconds into its effect's life: by the time it shows by
+    /// ([`Self::shows`]), since its delay added to its lifetime rounds differently.
+    pub(crate) fn done(&self, age: f32) -> bool {
+        age - self.delay >= self.lifetime
     }
 
     pub(crate) fn problem(&self) -> Result<(), Problem> {
@@ -679,6 +680,25 @@ mod tests {
         assert!(world.is_playing(handle));
         let frame = step(&mut world, 0.3);
         assert!(frame.meshes.is_empty() && !world.is_playing(handle), "{:?}", frame.stats);
+    }
+
+    /// A layer's effect ends on the step it stops showing, however its times round: at 60 steps a second this one still
+    /// shows on the 15th, whose age is the sum of its delay and lifetime to the bit.
+    #[test]
+    fn a_layer_draws_on_every_step_it_shows() {
+        let ring = format!("(shape: Ring, delay: 0.15, lifetime: 0.1, {WHITE})");
+        let library = library(&ring);
+        let mut world = world(&ring, "", VfxBudget::DESKTOP_LOW);
+        let handle = world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).expect("spawned");
+        let mut age = 0.0f32;
+        let mut shown = 0;
+        for tick in 1..=20 {
+            age += 1.0 / 60.0;
+            let shows = layer(&library).shows(age);
+            assert_eq!(step(&mut world, 1.0 / 60.0).meshes.len(), usize::from(shows), "step {tick}, {age} s");
+            shown += u32::from(shows);
+        }
+        assert!(shown > 0 && !world.is_playing(handle), "{shown} steps shown");
     }
 
     #[test]

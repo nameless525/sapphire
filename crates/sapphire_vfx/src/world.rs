@@ -2469,7 +2469,7 @@ fn decals_done(effect: &Effect, slot: &Slot, budget: &VfxBudget) -> bool {
 /// Whether every mesh layer of `effect` has played out: a stop doesn't cut one short, as it doesn't a
 /// particle already born.
 fn meshes_done(effect: &Effect, slot: &Slot) -> bool {
-    effect.meshes.iter().all(|layer| slot.age >= layer.end())
+    effect.meshes.iter().all(|layer| layer.done(slot.age))
 }
 
 /// Whether every stateless emitter of `effect` (M6 N8a) can show nothing more: its effect keeps its place until its

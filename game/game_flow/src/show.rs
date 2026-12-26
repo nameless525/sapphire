@@ -59,8 +59,8 @@ use sapphire_ui::{Atlas, UiDrawList};
 use crate::LOG_TARGET;
 use crate::flow::{After, FlowAction, FlowCommand, FlowState, WipeAsk};
 use crate::game::{FlowContent, Game, GameSetup};
-use crate::menus::{flow_command, show_hud, show_title};
-use crate::photo::PhotoMode;
+use crate::menus::{flow_command, show_hud, show_save, show_title};
+use crate::photo::{PhotoMode, Pictures, Saved};
 
 /// `bindings`, a game's document, with the player's remaps and toggles over it, compiled; or the document as it
 /// is, with a log line, if those don't compile, so a player's file can't stop the game.
@@ -92,6 +92,11 @@ pub struct Reload {
     run: bool,
     /// Someone was playing it.
     played: bool,
+    /// The interactive title was still waiting for acknowledgement.
+    notice: bool,
+    /// A choice that had to wait for warm-up on the previous device.
+    pending: Option<FlowCommand>,
+    picture: Saved,
 }
 
 /// See this module.
@@ -155,6 +160,7 @@ pub struct GameShow {
     held: Option<HeldPlay>,
     /// Photo mode, while its screen is up (M6 W18): `crate::photo::follow_photo` opens and closes it.
     pub(crate) photo: Option<Box<PhotoMode>>,
+    pub(crate) pictures: Pictures,
     /// What photo mode's rows asked since `follow_photo` last acted on them.
     pub(crate) photo_asked: Vec<PhotoAsk>,
     /// Whether the frame drawing is photo mode's picture, which shows no interface.
@@ -239,6 +245,7 @@ impl GameShow {
             play_warm: None,
             held: None,
             photo: None,
+            pictures: Pictures::default(),
             photo_asked: Vec::with_capacity(4),
             taking_picture: false,
             settling_after_photo: 0,
@@ -357,14 +364,46 @@ impl GameShow {
         self.follow_flow();
     }
 
+    /// A launch argument must start the requested run. Only an interactive player can choose
+    /// to play without saving when their profile cannot be used.
+    pub fn choose_unattended(&mut self, command: FlowCommand) -> Result<(), AppInitError> {
+        if let Some(game) = &self.game {
+            let status = game.save_status();
+            if command == FlowCommand::Continue && !game.flow().can_continue() {
+                if status == crate::game::SaveStatus::Ready {
+                    return Err(AppInitError::msg("--continue: no save found"));
+                }
+                return Err(AppInitError::msg(format!("--continue: no compatible save ({status:?})")));
+            }
+            if command == FlowCommand::NewGame && status.temporary() {
+                return Err(AppInitError::msg(format!("--new-game: saving unavailable ({status:?})")));
+            }
+        }
+        self.choose(command);
+        Ok(())
+    }
+
+    /// An unattended launch has no player at the title to retry a failed restart.
+    pub fn check_restart(&self) -> Result<(), AppInitError> {
+        if self.game().is_some_and(|game| game.flow().state() == FlowState::Retry) {
+            return Err(AppInitError::msg("could not start the requested run"));
+        }
+        Ok(())
+    }
+
     /// Ends what's playing: the run, writing its file if it keeps one, and the game's save, waiting for its
     /// writes. What a quit calls.
     pub fn finish(&mut self) -> Result<(), String> {
         if let Some(game) = &mut self.game {
             game.finish();
         }
+        self.pictures.poll(true);
         keep_ended_run(&mut self.ended_runs, self.shown.fight.combat.as_ref());
-        self.shown.fight.finish()
+        self.shown.fight.finish()?;
+        if self.game().is_some_and(|game| game.save_status() == crate::game::SaveStatus::Failed) {
+            return Err("the latest progress could not be saved".into());
+        }
+        Ok(())
     }
 
     /// Puts the mark on the pause (M4 F1), for a playtest's session to hear through [`Self::take_mark`]. Before
@@ -448,41 +487,72 @@ impl GameShow {
         if let Some(game) = &mut self.game {
             game.finish();
         }
+        self.pictures.poll(true);
     }
 
     /// Ends the show for another stood in its place, as on a new device after a lost one (M4 S6): the run's
     /// file and the save are written, as a quit writes them, and what's returned says where the next show
     /// takes the game back to ([`Self::reload_from`]).
     pub fn end_for_reload(&mut self) -> Reload {
-        let reload = Reload {
-            settings: self.menus.as_deref().map_or(&self.setup.settings, GameMenus::settings).clone(),
-            run: self.fight_open,
-            played: self.is_played(),
+        let settings = self.settings().clone();
+        // A second loss during warm-up still belongs to the first run. A newer title choice
+        // replaces the held reload just as it would in play_ready.
+        let mut reload = match self.held.take() {
+            Some(HeldPlay::Reload(held)) => Reload { settings, ..*held },
+            held => Reload {
+                settings,
+                run: self.fight_open,
+                played: self.is_played(),
+                notice: self.menus().is_some_and(|menus| menus.is_open(MenuScreen::NOTICE)),
+                picture: Saved::None,
+                pending: match held {
+                    Some(HeldPlay::Command(command)) => Some(command),
+                    Some(HeldPlay::OpenFight) => Some(FlowCommand::Continue),
+                    _ => None,
+                },
+            },
         };
         if let Err(error) = self.finish() {
             tracing::warn!(target: LOG_TARGET, %error, "the run didn't end well");
         }
+        reload.picture = self.pictures.saved;
         reload
     }
 
     /// Takes the game back where the show [`Self::end_for_reload`] ended was, once this one's stood: where a
     /// run was open, past the title as its continue goes, to the save, or to the fight's start where the
-    /// content names no flow. A run someone was playing waits at the pause, the "tap to continue".
+    /// content names no flow. Playback starts again from its file. A player returns to the pause.
     pub fn reload_from(&mut self, reload: &Reload) {
+        self.pictures.saved = reload.picture;
+        if let Some(command) = reload.pending {
+            self.choose(command);
+            return;
+        }
         if !reload.run {
+            if reload.notice {
+                self.offer_flash_notice();
+            }
             return;
         }
         if self.play_waits {
             self.held = Some(HeldPlay::Reload(Box::new(reload.clone())));
             return;
         }
-        self.choose(FlowCommand::Continue);
+        // A replay starts at its own title with no save, just as it did on the first device.
+        let replay = self.game.as_ref().is_some_and(Game::is_playback);
+        self.choose(if replay { FlowCommand::NewGame } else { FlowCommand::Continue });
         if reload.played && self.is_played() {
             self.controls.set_paused(true);
             self.pause_flow();
             self.follow_pause();
         }
         tracing::info!(target: LOG_TARGET, paused = self.controls.is_paused(), "the game is back where it was saved");
+    }
+
+    /// The player's current choices, available even before the first renderer and menus are built.
+    #[must_use]
+    pub fn settings(&self) -> &PlayerSettings {
+        self.menus().map_or(&self.setup.settings, GameMenus::settings)
     }
 
     /// The menus, from [`Self::stand`] on.
@@ -558,7 +628,9 @@ impl GameShow {
     fn follow_flow(&mut self) {
         let Some(game) = &self.game else { return };
         let title = match game.flow().state() {
-            FlowState::Title { .. } | FlowState::Restarting { then: After::Title, covered: true, .. } => true,
+            FlowState::Title { .. }
+            | FlowState::Retry
+            | FlowState::Restarting { then: After::Title, covered: true, .. } => true,
             FlowState::Restarting { covered: false, .. } => return,
             _ => false,
         };
@@ -572,6 +644,7 @@ impl GameShow {
             if let Some(model) = menus.model_mut::<HudModel>(MenuScreen::HUD) {
                 show_hud(game.flow(), model);
             }
+            show_save(game.save_status(), game.flow().state() == FlowState::Retry, menus);
         }
     }
 
@@ -584,7 +657,10 @@ impl GameShow {
         // A fall and a win pause too, so the pause's rows (the title, a quit) mean what they say there.
         let command = match state {
             FlowState::Paused { .. } if !paused => FlowCommand::Resume,
-            FlowState::Paused { .. } | FlowState::Title { .. } | FlowState::Restarting { .. } => return,
+            FlowState::Paused { .. }
+            | FlowState::Title { .. }
+            | FlowState::Retry
+            | FlowState::Restarting { .. } => return,
             _ if paused => FlowCommand::Pause,
             _ => return,
         };
@@ -609,7 +685,10 @@ impl GameShow {
             None => Err("the run loads no such dialogue".to_owned()),
         };
         match opened {
-            Ok(id) => self.beat_dialogue = Some(id),
+            Ok(id) => {
+                game.save(combat.simulation());
+                self.beat_dialogue = Some(id);
+            }
             Err(error) => {
                 tracing::warn!(target: LOG_TARGET, %asset, %error, "a beat's dialogue didn't open");
                 game.command(FlowCommand::DialogueEnded);
@@ -678,7 +757,12 @@ impl GameShow {
         };
         match next {
             Ok(next) => self.run_standing = next,
-            Err(error) => tracing::error!(target: LOG_TARGET, %error, "the run didn't stand"),
+            Err(error) => {
+                tracing::error!(target: LOG_TARGET, %error, "the run didn't stand");
+                if let Some(game) = &mut self.game {
+                    game.stand_failed();
+                }
+            }
         }
     }
 
@@ -769,6 +853,7 @@ impl GameShow {
         menus.open(MenuScreen::TITLE);
         menus.set_display_scale(self.offscreen.scale);
         self.menus = Some(Box::new(menus));
+        self.follow_flow();
         self.follow_presentation();
         // A fight that goes between zones covers each trip's load (M3 W4), from the one atlas.
         let trips =
@@ -982,6 +1067,10 @@ impl GameShow {
                     let fight = &mut self.shown.fight;
                     if let Some(combat) = &mut fight.combat {
                         self.panel.hear(command, &mut fight.dialogue, combat);
+                        // A choice or the line it opened can set flags while the next step is on hold.
+                        if let Some(game) = &mut self.game {
+                            game.save(combat.simulation());
+                        }
                     }
                 }
                 // The rest is a game's flow's, where there's one.
@@ -1068,7 +1157,11 @@ impl GameShow {
     pub fn open_dialogue(&mut self, id: DialogueId) -> Result<(), DialogueRunError> {
         let fight = &mut self.shown.fight;
         let combat = fight.combat.as_mut().ok_or(DialogueRunError::Unknown(id))?;
-        fight.dialogue.open(id, combat)
+        fight.dialogue.open(id, combat)?;
+        if let Some(game) = &mut self.game {
+            game.save(combat.simulation());
+        }
+        Ok(())
     }
 
     /// The conversation that closed since this was last asked, once: what a game's flow goes on from.
@@ -1259,10 +1352,18 @@ impl SceneShow for GameShow {
         self.shown.hear(followed);
         self.shown.show_damage(scene);
         let fight = &mut self.shown.fight;
-        if let Some(combat) = &mut fight.combat
-            && let Err(error) = fight.dialogue.follow(combat)
-        {
-            tracing::warn!(target: LOG_TARGET, %error, "a trigger's conversation didn't open");
+        if let Some(combat) = &mut fight.combat {
+            match fight.dialogue.follow(combat) {
+                Ok(Some(_)) => {
+                    if let Some(game) = &mut self.game {
+                        game.save(combat.simulation());
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(target: LOG_TARGET, %error, "a trigger's conversation didn't open")
+                }
+            }
         }
     }
 
@@ -1579,6 +1680,44 @@ mod tests {
     fn back_on_the_title_leaves() {
         let (mut show, mut clock) = show();
         assert!(press(&mut show, &mut clock, Scancode::ESCAPE));
+    }
+
+    #[test]
+    fn a_lost_device_restores_only_a_notice_that_was_still_open() {
+        for opened in [false, true] {
+            let mut show = undrawn();
+            if opened {
+                assert!(show.offer_flash_notice());
+            }
+            let reload = show.end_for_reload();
+            let mut next = undrawn();
+            next.reload_from(&reload);
+            assert_eq!(is_open(&next, MenuScreen::NOTICE), opened);
+            assert!(!next.settings().flash_notice_read);
+        }
+    }
+
+    #[test]
+    fn a_second_loss_during_warm_up_keeps_the_pending_resume_or_newer_choice() {
+        let reload = Reload {
+            settings: PlayerSettings::default(),
+            run: true,
+            played: true,
+            notice: false,
+            pending: None,
+            picture: Saved::None,
+        };
+        let mut show = undrawn();
+        show.play_waits = true;
+        show.reload_from(&reload);
+        assert_eq!(show.end_for_reload(), reload);
+        let mut show = undrawn();
+        show.play_waits = true;
+        show.reload_from(&reload);
+        show.open_fight();
+        let newer = show.end_for_reload();
+        assert_eq!(newer.pending, Some(FlowCommand::Continue));
+        assert!(!newer.played);
     }
 
     /// A launch with a player at it shows the photosensitivity notice over the title until it's read (M4 A3).
@@ -1912,6 +2051,110 @@ mod tests {
         assert_eq!(hud(&mut show), (false, false), "no foe, and the flow gives no objective");
     }
 
+    #[test]
+    fn a_newer_save_offers_only_explicit_temporary_play() {
+        use game_ui::menus::MenuModel;
+        use sapphire_save::ProgressStore;
+        use std::fs;
+
+        #[derive(bevy_reflect::TypePath, serde::Serialize, serde::Deserialize)]
+        #[type_path = "sapphire::game"]
+        #[type_name = "Progress"]
+        struct Next(u8);
+        impl sapphire_reflect::Versioned for Next {
+            const VERSION: u32 = 3;
+        }
+        let dir = std::env::temp_dir().join(format!("game_flow-newer-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let next = ProgressStore::new(&dir, "progress", |path, bytes| fs::write(path, bytes));
+        next.write(&next.snapshot(&Next(3)).unwrap()).unwrap();
+        let store = crate::progress::progress_store(&dir, |_, _| panic!("temporary play cannot write"));
+        let document = FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).unwrap();
+        let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
+        let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
+        let setup = GameSetup { store: Some(store), ..GameSetup::default() };
+        let game = Game::new(FlowContent { document, registered }, setup).unwrap();
+        let mut show = undrawn().with_game(game);
+        show.follow_flow();
+        let title = show.menus.as_mut().unwrap().model_mut::<MenuModel>(MenuScreen::TITLE).unwrap();
+        assert_eq!(title.save_notice, "title-tagline-newer");
+        assert_eq!(title.new_game, "title-new-temporary");
+        assert!(!title.can_continue);
+        assert!(show.choose_unattended(FlowCommand::Continue).is_err());
+        assert!(show.choose_unattended(FlowCommand::NewGame).is_err());
+        show.choose(FlowCommand::NewGame);
+        assert!(!show.game().unwrap().flow().can_continue());
+        let hud = show.menus.as_mut().unwrap().model_mut::<HudModel>(MenuScreen::HUD).unwrap();
+        assert!(hud.has_banner && hud.banner == "hud-banner-unsaved");
+        show.finish().unwrap();
+        assert_eq!(next.load().unwrap().unwrap().value.0, 3);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn suspending_during_the_guides_thanks_keeps_the_answer_without_another_step() {
+        use game_combat::dialogue::DialogueRunner;
+        use sapphire_dialogue::DialogueDocument;
+        use std::fs;
+        use std::sync::Arc;
+
+        let document = FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).unwrap();
+        let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
+        let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
+        let guide =
+            DialogueDocument::from_ron(include_str!("../../../content/dialogue/ward_guide.dialogue.ron"))
+                .unwrap();
+        let guide = guide
+            .cook(&registry, |source| sapphire_script::cook(source).map(drop).map_err(|e| e.to_string()))
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("game_flow-guide-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let store = crate::progress::progress_store(&dir, |path, bytes| fs::write(path, bytes));
+        let setup = GameSetup { store: Some(store.clone()), ..GameSetup::default() };
+        let mut game = Game::new(FlowContent { document, registered }, setup).unwrap();
+        let combat = Combat::new(&game.first_run()).unwrap();
+        let mut show = undrawn().with_game(game);
+        show.shown.fight.attach_combat(Some(combat));
+        show.shown.fight.dialogue = DialogueRunner::new(vec![Arc::new(guide)]);
+        show.choose(FlowCommand::NewGame);
+        show.open_dialogue(DialogueId::from_raw(0)).unwrap();
+        show.commands.push(MenuCommand::DialogueNext);
+        show.update_menus(Timestamp::from_nanos(1));
+        let before = show.game().unwrap().stats().saves.asked;
+        show.commands.push(MenuCommand::DialogueChose(0));
+        show.update_menus(Timestamp::from_nanos(2));
+        assert!(show.shown.fight.dialogue.is_open());
+        show.leave_foreground();
+        assert_eq!(show.game().unwrap().stats().saves.asked, before + 1);
+        let flags = store.load().unwrap().unwrap().value.flags.flags;
+        for flag in ["ward_lit", "met_guide"] {
+            assert!(flags.contains(&(Name::new(flag).as_u64(), 1)), "{flag}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn playback_starts_again_on_a_replacement_device_without_a_save() {
+        let document = FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).unwrap();
+        let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
+        let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
+        let setup = GameSetup { replay: Some("run.sreplay".into()), ..GameSetup::default() };
+        let game = Game::new(FlowContent { document, registered }, setup).unwrap();
+        let mut show = undrawn().with_game(game);
+        show.play_waits = true;
+        show.reload_from(&Reload {
+            settings: PlayerSettings::default(),
+            run: true,
+            played: false,
+            notice: false,
+            pending: None,
+            picture: Saved::None,
+        });
+        show.play_ready();
+        assert_eq!(show.game().unwrap().flow().state(), FlowState::Playing);
+        assert_eq!(show.game().unwrap().stats().saves.asked, 0);
+    }
+
     /// While play waits for what the boot left to warm on the title (M4 C7), the title's new game, a chosen
     /// continue and an asked-for fight are held, not dropped or taken early, and each is taken once it's built.
     #[test]
@@ -1952,7 +2195,14 @@ mod tests {
         let mut show = undrawn().with_game(game());
         show.play_waits = true;
         frame(&mut show, &mut clock);
-        let reload = Reload { settings: PlayerSettings::default(), run: true, played: false };
+        let reload = Reload {
+            settings: PlayerSettings::default(),
+            run: true,
+            played: false,
+            notice: false,
+            pending: None,
+            picture: Saved::None,
+        };
         show.reload_from(&reload);
         assert_eq!(show.held, Some(HeldPlay::Reload(Box::new(reload))));
         show.play_ready();

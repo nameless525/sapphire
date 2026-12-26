@@ -2,9 +2,10 @@
 //! it. The screens know nothing of the flow: [`flow_command`] reads their [`MenuCommand`]s as its own
 //! [`FlowCommand`]s, and [`show_title`] and [`show_hud`] fill their models from it.
 
-use game_ui::menus::{GameMenus, HudModel, MenuCommand};
+use game_ui::menus::{GameMenus, HudModel, MenuCommand, MenuModel, MenuScreen};
 
 use crate::flow::{Banner, Flow, FlowCommand};
+use crate::game::SaveStatus;
 
 /// What a menu's command asks of the flow: `None` for what's the interface's own (a setting moved), the
 /// dialogue runner's (a line read, an answer chosen, which it ends with [`FlowCommand::DialogueEnded`]) or a
@@ -49,6 +50,36 @@ pub const fn banner_key(banner: Banner) -> &'static str {
 /// nothing.
 pub fn show_title(flow: &Flow, menus: &mut GameMenus) {
     menus.set_can_continue(flow.can_continue());
+}
+
+/// Use the usual title labels unless the player needs a recovery choice.
+pub(crate) fn show_save(status: SaveStatus, retry: bool, menus: &mut GameMenus) {
+    if let Some(title) = menus.model_mut::<MenuModel>(MenuScreen::TITLE) {
+        let notice = match status {
+            SaveStatus::Ready | SaveStatus::Recovered if retry => "title-tagline-restart",
+            SaveStatus::Ready => "",
+            SaveStatus::Recovered => "title-tagline-recovered",
+            SaveStatus::Incompatible => "title-tagline-incompatible",
+            SaveStatus::Damaged => "title-tagline-damaged",
+            SaveStatus::Newer => "title-tagline-newer",
+            SaveStatus::Unreadable => "title-tagline-unreadable",
+            SaveStatus::Failed => "title-tagline-failed",
+        };
+        if title.save_notice != notice {
+            notice.clone_into(&mut title.save_notice);
+            title.new_game.clear();
+            if matches!(status, SaveStatus::Newer | SaveStatus::Unreadable) {
+                title.new_game.push_str("title-new-temporary");
+            }
+        }
+    }
+    if status.temporary()
+        && let Some(hud) = menus.model_mut::<HudModel>(MenuScreen::HUD)
+        && !hud.has_banner
+    {
+        hud.has_banner = true;
+        "hud-banner-unsaved".clone_into(&mut hud.banner);
+    }
 }
 
 /// The HUD as the flow has it: its banner, and whether what's playing can be skipped. A frame's call allocates

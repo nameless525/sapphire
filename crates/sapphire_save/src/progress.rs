@@ -30,6 +30,7 @@ use crate::{LOG_TARGET, Replace, Snapshot, check_name};
 /// | Both whole | The higher generation | Over the lower |
 /// | One damaged | The other, with [`OtherSlot::Damaged`] | Over the damaged one, kept aside first |
 /// | Both damaged | [`LoadError::AllSlotsDamaged`] | Generation 1, each kept aside as it's replaced |
+/// | Either slot unreadable | [`LoadError::Unreadable`] | [`WriteError::Unreadable`], since either could be newer |
 /// | Any whole slot from a newer build | [`LoadError::Newer`] | [`WriteError::Newer`]; the file stays byte for byte |
 /// | A slot from an older schema | Upgraded by the type's [`Versioned`] chain | As for any whole slot |
 /// | A whole slot at generation `u64::MAX` | That slot, as usual | [`WriteError::GenerationExhausted`]; both slots stay byte for byte |
@@ -72,11 +73,9 @@ pub struct LoadedSave<T> {
 }
 
 impl<T> LoadedSave<T> {
-    /// Whether the other slot was damaged, so this may be the save before the last. It stays true
-    /// on every load until the next write replaces the damaged slot, so a game tells a player
-    /// once by remembering it has.
+    /// Whether the other slot was unusable, so this may be the save before the last.
     pub fn fell_back(&self) -> bool {
-        matches!(self.other, OtherSlot::Damaged(_))
+        matches!(self.other, OtherSlot::Damaged(_) | OtherSlot::Incompatible)
     }
 }
 
@@ -87,6 +86,8 @@ pub enum OtherSlot {
     Missing,
     /// Whole, and older.
     Older { generation: u64 },
+    /// A newer generation decoded, but didn't pass [`ProgressStore::load_matching`]'s check.
+    Incompatible,
     /// Couldn't be used.
     Damaged(SlotFault),
 }
@@ -113,11 +114,24 @@ pub struct NewerSave {
     pub current: u32,
 }
 
+/// A slot that couldn't be inspected. It could hold a whole save from any generation or build.
+#[derive(Debug, thiserror::Error)]
+#[error("reading slot {slot}: {source}")]
+pub struct UnreadableSlot {
+    pub slot: Slot,
+    pub source: io::Error,
+}
+
 /// A load that found saves and gave none.
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
     #[error(transparent)]
     Newer(#[from] NewerSave),
+    #[error(transparent)]
+    Unreadable(#[from] UnreadableSlot),
+    /// At least one save decoded, but none passed [`ProgressStore::load_matching`]'s check.
+    #[error("no save matches this game's content")]
+    Incompatible,
     /// Neither slot can be used. A slot that's missing is `None`.
     #[error("no save slot can be used. Slot a: {}. Slot b: {}.", describe(a), describe(b))]
     AllSlotsDamaged { a: Option<SlotFault>, b: Option<SlotFault> },
@@ -133,6 +147,8 @@ fn describe(fault: &Option<SlotFault>) -> String {
 pub enum WriteError {
     #[error(transparent)]
     Newer(#[from] NewerSave),
+    #[error(transparent)]
+    Unreadable(#[from] UnreadableSlot),
     /// A valid slot already has the largest generation; neither slot was changed.
     #[error("save generation is exhausted; the existing slots are left alone")]
     GenerationExhausted,
@@ -167,7 +183,13 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath> ProgressStore<T> {
     /// Reads the newest usable save, or `None` if nothing has been written. It only reads: a
     /// damaged slot stays until a write replaces it.
     pub fn load(&self) -> Result<Option<LoadedSave<T>>, LoadError> {
-        let [a, b] = self.read_slots();
+        self.load_matching(|_| true)
+    }
+
+    /// Like [`Self::load`], but also tries the previous generation if the newest decoded value
+    /// doesn't fit the game's current content. The same newer-build and read-error guards apply.
+    pub fn load_matching(&self, accepts: impl Fn(&T) -> bool) -> Result<Option<LoadedSave<T>>, LoadError> {
+        let [a, b] = self.read_slots()?;
         refuse_newer(&[(Slot::A, &a), (Slot::B, &b)], T::VERSION)?;
         // The higher generation first; on a tie, which only copied files can make, slot A.
         let newest = match (&a, &b) {
@@ -181,23 +203,31 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath> ProgressStore<T> {
             Slot::A => [a, b],
             Slot::B => [b, a],
         };
-        match self.decode(newest, newest_read) {
-            Ok(frame_value) => Ok(Some(loaded(newest, frame_value, other_of(other_read)))),
-            Err(newest_fault) => match self.decode(newest.other(), other_read) {
-                Ok(frame_value) => {
-                    let other = newest_fault.map_or(OtherSlot::Missing, OtherSlot::Damaged);
-                    Ok(Some(loaded(newest.other(), frame_value, other)))
-                }
-                Err(other_fault) => {
-                    let (a, b) = match newest {
-                        Slot::A => (newest_fault, other_fault),
-                        Slot::B => (other_fault, newest_fault),
-                    };
-                    let error = LoadError::AllSlotsDamaged { a, b };
-                    tracing::error!(target: LOG_TARGET, store = %self.name, %error, "no save loaded");
-                    Err(error)
-                }
-            },
+        let first = match self.decode(newest, newest_read) {
+            Ok(frame) if accepts(&frame.value) => {
+                return Ok(Some(loaded(newest, frame, other_of(other_read))));
+            }
+            other => other,
+        };
+        match (first, self.decode(newest.other(), other_read)) {
+            (first, Ok(frame)) if accepts(&frame.value) => {
+                let other = match first {
+                    Ok(_) => OtherSlot::Incompatible,
+                    Err(None) => OtherSlot::Missing,
+                    Err(Some(fault)) => OtherSlot::Damaged(fault),
+                };
+                Ok(Some(loaded(newest.other(), frame, other)))
+            }
+            (Err(newest_fault), Err(other_fault)) => {
+                let (a, b) = match newest {
+                    Slot::A => (newest_fault, other_fault),
+                    Slot::B => (other_fault, newest_fault),
+                };
+                let error = LoadError::AllSlotsDamaged { a, b };
+                tracing::error!(target: LOG_TARGET, store = %self.name, %error, "no save loaded");
+                Err(error)
+            }
+            _ => Err(LoadError::Incompatible),
         }
     }
 
@@ -213,7 +243,7 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath> ProgressStore<T> {
     pub fn write(&self, snapshot: &Snapshot<T>) -> Result<Written, WriteError> {
         let lock_path = self.dir.join(format!("{}.lock", self.name));
         let _lock = WriteLock::take(&lock_path);
-        let [a, b] = self.read_slots();
+        let [a, b] = self.read_slots()?;
         refuse_newer(&[(Slot::A, &a), (Slot::B, &b)], T::VERSION)?;
 
         let (a_generation, b_generation) = (a.generation(), b.generation());
@@ -237,8 +267,10 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath> ProgressStore<T> {
         Ok(Written { slot: target, generation, bytes: file.len() })
     }
 
-    fn read_slots(&self) -> [SlotRead; 2] {
-        Slot::BOTH.map(|slot| slot::read(&self.slot_path(slot)))
+    fn read_slots(&self) -> Result<[SlotRead; 2], UnreadableSlot> {
+        let [a, b] = Slot::BOTH
+            .map(|slot| slot::read(&self.slot_path(slot)).map_err(|source| UnreadableSlot { slot, source }));
+        Ok([a?, b?])
     }
 
     /// Decodes a slot's read, or gives its fault, `None` if it's missing.

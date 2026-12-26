@@ -99,8 +99,11 @@ pub struct KeptStats {
 pub struct Kept<S: Store> {
     store: S,
     written: Option<Receiver<Result<(), String>>>,
+    /// Request numbers distinguish a late success from acknowledgement of the latest value.
+    in_flight: u32,
+    acknowledged: u32,
     /// What was asked for during a write.
-    newest: Option<Snapshot<S::Value>>,
+    newest: Option<(u32, Snapshot<S::Value>)>,
     stats: KeptStats,
 }
 
@@ -118,7 +121,14 @@ impl<S: Store> fmt::Debug for Kept<S> {
 impl<S: Store> Kept<S> {
     #[must_use]
     pub fn new(store: S) -> Self {
-        Self { store, written: None, newest: None, stats: KeptStats::default() }
+        Self {
+            store,
+            written: None,
+            newest: None,
+            in_flight: 0,
+            acknowledged: 0,
+            stats: KeptStats::default(),
+        }
     }
 
     #[must_use]
@@ -129,6 +139,12 @@ impl<S: Store> Kept<S> {
     #[must_use]
     pub fn stats(&self) -> KeptStats {
         self.stats
+    }
+
+    /// Whether the last requested value still needs a successful write.
+    #[must_use]
+    pub fn dirty(&self) -> bool {
+        self.acknowledged != self.stats.asked
     }
 
     /// Whether a write is in flight or waiting.
@@ -142,7 +158,7 @@ impl<S: Store> Kept<S> {
         self.stats.asked += 1;
         match self.store.snapshot(value) {
             Ok(snapshot) => {
-                if self.newest.replace(snapshot).is_some() {
+                if self.newest.replace((self.stats.asked, snapshot)).is_some() {
                     self.stats.overtaken += 1;
                 }
             }
@@ -165,7 +181,8 @@ impl<S: Store> Kept<S> {
             }
             self.written = None;
         }
-        let Some(snapshot) = self.newest.take() else { return };
+        let Some((request, snapshot)) = self.newest.take() else { return };
+        self.in_flight = request;
         let (report, written) = mpsc::channel();
         let store = self.store.clone();
         sapphire_jobs::spawn_async(move || {
@@ -182,7 +199,8 @@ impl<S: Store> Kept<S> {
                 Err(_) => self.stats.failed += 1,
             }
         }
-        if let Some(snapshot) = self.newest.take() {
+        if let Some((request, snapshot)) = self.newest.take() {
+            self.in_flight = request;
             let result = self.store.write(&snapshot);
             self.report(result);
         }
@@ -190,7 +208,10 @@ impl<S: Store> Kept<S> {
 
     fn report(&mut self, result: Result<(), String>) {
         match result {
-            Ok(()) => self.stats.written += 1,
+            Ok(()) => {
+                self.stats.written += 1;
+                self.acknowledged = self.in_flight;
+            }
             Err(error) => {
                 self.stats.failed += 1;
                 tracing::error!(target: LOG_TARGET, what = S::WHAT, %error, "wasn't written");

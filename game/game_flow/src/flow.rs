@@ -70,6 +70,8 @@ pub enum Held {
 pub enum FlowState {
     /// The title, over the run it would open, `stood`, on the gameplay camera. No steps.
     Title { stood: Run },
+    /// The title after a failed restart. Neither choice may use what is left on stage.
+    Retry,
     /// The wipe covers, the old run ends and `run` stands up under it; then the wipe clears onto `then`. No
     /// steps.
     Restarting { run: Run, then: After, covered: bool },
@@ -202,6 +204,11 @@ impl Flow {
         self.saved
     }
 
+    /// A game with a store offers Continue only after the latest snapshot reached disk.
+    pub(crate) fn set_saved(&mut self, saved: bool) {
+        self.saved = saved;
+    }
+
     /// Whether the simulation steps in this state.
     #[must_use]
     pub fn runs_steps(&self) -> bool {
@@ -233,7 +240,7 @@ impl Flow {
     pub fn music_phase(&self) -> Option<&str> {
         let music = &self.document.music;
         match self.state {
-            FlowState::Title { .. } | FlowState::Restarting { .. } => Some(&music.title),
+            FlowState::Title { .. } | FlowState::Retry | FlowState::Restarting { .. } => Some(&music.title),
             FlowState::Defeat { .. } | FlowState::Paused { under: Held::Defeat { .. } } => {
                 Some(&music.defeat)
             }
@@ -249,7 +256,7 @@ impl Flow {
     pub fn wipe_ask(&self) -> Option<WipeAsk> {
         match self.state {
             FlowState::Restarting { covered: false, .. } => Some(WipeAsk::Cover),
-            FlowState::Restarting { covered: true, .. } => Some(WipeAsk::Clear),
+            FlowState::Restarting { covered: true, .. } | FlowState::Retry => Some(WipeAsk::Clear),
             _ => None,
         }
     }
@@ -314,7 +321,10 @@ impl Flow {
             FlowState::Dialogue { beat } => Some(Held::Dialogue { beat }),
             FlowState::Defeat { since } => Some(Held::Defeat { since }),
             FlowState::Victory { since } => Some(Held::Victory { since }),
-            FlowState::Title { .. } | FlowState::Restarting { .. } | FlowState::Paused { .. } => None,
+            FlowState::Title { .. }
+            | FlowState::Retry
+            | FlowState::Restarting { .. }
+            | FlowState::Paused { .. } => None,
         };
         if command == FlowCommand::Pause
             && let Some(under) = held
@@ -323,9 +333,9 @@ impl Flow {
             return None;
         }
         match (self.state, command) {
-            (FlowState::Title { stood }, FlowCommand::NewGame) => {
+            (FlowState::Title { .. } | FlowState::Retry, FlowCommand::NewGame) => {
                 self.saved = true;
-                self.state = if stood == Run::New {
+                self.state = if matches!(self.state, FlowState::Title { stood: Run::New }) {
                     self.begin_run();
                     FlowState::Playing
                 } else {
@@ -333,8 +343,8 @@ impl Flow {
                 };
                 Some(FlowAction::NewProgress)
             }
-            (FlowState::Title { stood }, FlowCommand::Continue) if self.saved => {
-                if stood == Run::Saved {
+            (FlowState::Title { .. } | FlowState::Retry, FlowCommand::Continue) if self.saved => {
+                if matches!(self.state, FlowState::Title { stood: Run::Saved }) {
                     self.begin_run();
                     self.state = FlowState::Playing;
                 } else {
@@ -433,6 +443,14 @@ impl Flow {
             }
         }
         None
+    }
+
+    /// A failed stand invalidates the old run even when it is still on stage.
+    pub(crate) fn stand_failed(&mut self) {
+        if matches!(self.state, FlowState::Restarting { covered: true, .. }) {
+            self.chosen = None;
+            self.state = FlowState::Retry;
+        }
     }
 
     /// A run starts over: no beat has fired, and its first observation only learns the checkpoint.

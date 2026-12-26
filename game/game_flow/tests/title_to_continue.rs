@@ -136,6 +136,7 @@ fn a_new_game_goes_out_and_back_saves_at_a_checkpoint_and_continues_there() {
     let mut combat = Combat::new(&option).expect("the saved run stands");
     assert_eq!(game.wipe(true, true), None);
     assert_eq!(game.flow().state(), FlowState::Title { stood: Run::Saved });
+    game.finish();
     assert!(game.flow().can_continue());
 
     // The title's continue plays it, from the platform.
@@ -154,6 +155,54 @@ fn a_new_game_goes_out_and_back_saves_at_a_checkpoint_and_continues_there() {
     assert_eq!(next.flow().state(), FlowState::Title { stood: Run::Saved });
     let combat = Combat::new(&next.first_run()).expect("the saved run stands behind the title");
     assert!(near(player(&combat), PLATFORM), "the next launch's continue starts there too");
+}
+
+#[test]
+fn a_failed_stand_requires_a_fresh_run_before_continuing() {
+    let dir = Scratch::new("retry-kept-run");
+    let record = dir.0.join("record");
+    std::fs::create_dir(&record).unwrap();
+    let content = FlowContent { document: FlowDocument::from_ron(FLOW).unwrap(), registered: Vec::new() };
+    let mut game =
+        Game::new(content, GameSetup { record: Some(record.clone()), ..GameSetup::default() }).unwrap();
+    let mut combat = Combat::new(&game.first_run()).unwrap();
+    game.command(FlowCommand::NewGame);
+    combat.return_to_checkpoint("platform").unwrap();
+    steps(&mut game, &mut combat, 5);
+    game.command(FlowCommand::Pause);
+    game.command(FlowCommand::ToTitle);
+
+    // The original run still stands. A choice made under the wipe must not activate it.
+    std::fs::remove_dir(&record).unwrap();
+    let requested = game.wipe(true, false).unwrap();
+    game.command(FlowCommand::Continue);
+    assert!(Combat::new(&requested).is_err());
+    game.stand_failed();
+    game.wipe(false, true);
+    assert_eq!(game.flow().state(), FlowState::Retry);
+    game.command(FlowCommand::Continue);
+    assert!(!game.flow().runs_steps());
+
+    // Even a failure after ending the old run must put the title back.
+    std::fs::create_dir(&record).unwrap();
+    let prepared = Combat::new(&game.wipe(true, false).unwrap()).unwrap();
+    combat.finish().unwrap();
+    drop(prepared);
+    game.stand_failed();
+    game.wipe(false, true);
+    assert_eq!(game.flow().state(), FlowState::Retry);
+    game.command(FlowCommand::Continue);
+    assert!(!game.flow().runs_steps());
+
+    let requested = game.wipe(true, false).unwrap();
+    let mut combat = Combat::new(&requested).unwrap();
+    game.wipe(false, true);
+    assert_eq!(combat.simulation().tick(), 0);
+    assert!(near(player(&combat), PLATFORM));
+    steps(&mut game, &mut combat, 1);
+    combat.finish().unwrap();
+    assert!(record.join("ground-trip-1.sreplay").is_file());
+    assert!(record.join("ground-trip-4.sreplay").is_file());
 }
 
 /// A save written on the step the run was won, its last fight cleared, continues into the cleared ground
@@ -203,6 +252,40 @@ const GATE_FLOW: &str = r#"(type: "sapphire::game::FlowDocument", version: 1, da
     holds: (banner: 2.0, defeat: 3.0, victory: 5.0),
 ))"#;
 
+#[test]
+fn the_title_uses_the_latest_compatible_place_or_stands_fresh_without_writing() {
+    use game_flow::game::SaveStatus;
+    use sapphire_save::Slot;
+
+    for stale in [
+        ZoneStart { checkpoint: Some("renamed".to_owned()), cleared: Vec::new() },
+        ZoneStart { checkpoint: None, cleared: vec![CART_YARD] },
+    ] {
+        for seeds in 0..=2 {
+            let dir = Scratch::new("stale");
+            let store = progress_store(&dir.0, |path, bytes| std::fs::write(path, bytes));
+            let mut saved = Progress::new_game(WARD);
+            saved.start.checkpoint = Some("court".to_owned());
+            for _ in 0..seeds {
+                store.write(&store.snapshot(&saved).unwrap()).unwrap();
+            }
+            saved.start = stale.clone();
+            store.write(&store.snapshot(&saved).unwrap()).unwrap();
+            let slots = || [Slot::A, Slot::B].map(|slot| std::fs::read(store.slot_path(slot)).ok());
+            let before = slots();
+            let document = FlowDocument::from_ron(GATE_FLOW).unwrap();
+            let setup = GameSetup { store: Some(store.clone()), ..GameSetup::default() };
+            let mut game = Game::new(FlowContent { document, registered: vec![] }, setup).unwrap();
+            let expected = if seeds == 0 { SaveStatus::Incompatible } else { SaveStatus::Recovered };
+            assert_eq!(game.save_status(), expected);
+            assert_eq!(game.flow().can_continue(), seeds > 0);
+            Combat::new(&game.first_run()).expect("the title's run stands");
+            game.finish();
+            assert_eq!(slots(), before);
+        }
+    }
+}
+
 /// A beat's step that saves nothing allocates nothing either: a continue at the court, which the save
 /// already holds, plays the gate on its first step, aligned to the court, both recorded commands.
 #[test]
@@ -235,4 +318,38 @@ fn a_beats_step_that_saves_nothing_allocates_nothing() {
     assert_eq!(game.stats().refused, 0, "its align and its timeline took");
     assert_eq!(game.progress().cloned(), Some(at_court), "nothing new to save");
     assert!(!allocated || !PER_THREAD_COUNTS, "the beat's step allocates nothing");
+}
+
+#[test]
+fn only_the_latest_confirmed_progress_is_resumable() {
+    use game_flow::game::SaveStatus;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static FULL: AtomicBool = AtomicBool::new(true);
+    let dir = Scratch::new("retry");
+    let store = progress_store(&dir.0, |path, bytes| {
+        if FULL.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("full"));
+        }
+        std::fs::write(path, bytes)
+    });
+    let content = FlowContent { document: FlowDocument::from_ron(FLOW).unwrap(), registered: vec![] };
+    let mut playing = Game::new(content, GameSetup { store: Some(store), ..GameSetup::default() }).unwrap();
+    let mut combat = Combat::new(&playing.first_run()).unwrap();
+    playing.command(FlowCommand::NewGame);
+    assert!(!playing.flow().can_continue());
+    combat.return_to_checkpoint("platform").unwrap();
+    steps(&mut playing, &mut combat, 5);
+    playing.finish();
+    assert!(playing.stats().saves.failed >= 2);
+    assert_eq!(playing.save_status(), SaveStatus::Failed);
+    assert!(!playing.flow().can_continue());
+    assert!(!game(&dir).flow().can_continue());
+    FULL.store(false, Ordering::Relaxed);
+    playing.update(1.1);
+    playing.finish();
+    assert_eq!(playing.save_status(), SaveStatus::Ready);
+    assert!(playing.flow().can_continue());
+    let reopened = game(&dir);
+    assert_eq!(reopened.progress().unwrap().start.checkpoint.as_deref(), Some("platform"));
 }

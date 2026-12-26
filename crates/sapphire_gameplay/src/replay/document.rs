@@ -133,6 +133,17 @@ fn id_of(document: &str) -> Result<AssetId, ScenarioError> {
     id_in(named(&path)?, &path)
 }
 
+impl super::Scenario {
+    /// The authored zone this scenario starts in, by its sidecar, for checking a flow and its saves
+    /// before standing the run. Scenarios made by code and built zones have no such document.
+    pub fn starting_zone(&self) -> Result<Option<(AssetId, ZoneDocument)>, ScenarioError> {
+        let Some(path) = self.document().and_then(|document| document.zone.as_deref()) else {
+            return Ok(None);
+        };
+        Ok(Some((id_of(path)?, ZoneDocument::from_ron(named(path)?)?)))
+    }
+}
+
 /// Encounter `id`, cooked as a pack holds it, from the document whose sidecar names it: a zone that lists it
 /// stands a fight there, and a scenario that names it is how this build holds it (M3 W4's trip into B2's yard).
 pub(super) fn cooked_encounter(id: AssetId) -> Result<AlignedVec, ScenarioError> {

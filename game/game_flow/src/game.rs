@@ -22,14 +22,14 @@ use sapphire_core::Name;
 use sapphire_dialogue::FlagRegistry;
 use sapphire_gameplay::replay::{RunStart, find_scenario};
 use sapphire_gameplay::{ActorId, DialogueId, EncounterPhase, Simulation, TimelineId};
-use sapphire_save::ProgressStore;
+use sapphire_save::{LoadError, ProgressStore};
 use sapphire_serialize::AssetId;
 
 use crate::LOG_TARGET;
 use crate::document::{FlowDocument, Then, When};
 use crate::flow::{Flow, FlowAction, FlowCommand, FlowState, FlowView, Run};
 use crate::kept::{Kept, KeptStats};
-use crate::progress::{self, Progress};
+use crate::progress::Progress;
 
 /// What a game's content says of its flow, as its manifest names it: the flow, and the flags its registry
 /// names.
@@ -109,20 +109,38 @@ pub struct GameStats {
 /// What a run has done that the flow asks about and the simulation doesn't keep: the checkpoints that have
 /// been the latest, and the timelines a beat played that have ended. Fixed in size. Its checkpoints and
 /// encounters are the flow's zone's, by their places there, so they're marked only while the run is in it.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug, Default)]
 struct RunSeen {
     /// By checkpoint, one bit each: past 64, a checkpoint counts as reached only while it's the latest.
     reached: u64,
-    /// By place in [`Game::timelines`], one bit each.
-    ended: u64,
+    /// By place in [`Game::timelines`], allocated before the first step.
+    ended: Box<[bool]>,
     /// The timeline a beat played, by place in [`Game::timelines`], until it ends.
     playing: Option<usize>,
-    /// By encounter, one bit each, those cleared before the run's first step, as a save's are: they didn't
+    /// By encounter, those cleared before the run's first step, as a save's are: they didn't
     /// begin or end in this run, so a beat waiting on one beginning or being cleared doesn't fire for them. A
     /// save written as the last fight's cleared would otherwise win again on every continue.
-    cleared_before: u64,
+    cleared_before: Box<[bool]>,
     /// Whether a step has been looked at, which [`Self::cleared_before`] is taken at.
     looked: bool,
+}
+
+impl RunSeen {
+    fn new(timelines: usize, encounters: usize) -> Self {
+        Self {
+            ended: vec![false; timelines].into_boxed_slice(),
+            cleared_before: vec![false; encounters].into_boxed_slice(),
+            ..Self::default()
+        }
+    }
+
+    fn reset(&mut self) {
+        self.reached = 0;
+        self.ended.fill(false);
+        self.playing = None;
+        self.cleared_before.fill(false);
+        self.looked = false;
+    }
 }
 
 /// A run's simulation, as the flow reads it.
@@ -147,7 +165,7 @@ impl FlowView for RunView<'_> {
 
     fn timeline_ended(&self, timeline: AssetId) -> bool {
         let place = self.timelines.iter().position(|&(asset, _)| asset == timeline);
-        place.is_some_and(|place| place < 64 && self.seen.ended & (1 << place) != 0)
+        place.is_some_and(|place| self.seen.ended[place])
     }
 
     fn checkpoint_reached(&self, name: &str) -> bool {
@@ -178,8 +196,27 @@ impl RunView<'_> {
     fn phase_this_run(&self, encounter: AssetId) -> Option<EncounterPhase> {
         let zone = self.sim.zone().filter(|_| self.home)?;
         let place = zone.encounters().iter().position(|held| held.id() == encounter)?;
-        let before = place < 64 && self.seen.cleared_before & (1 << place) != 0;
+        let before = self.seen.cleared_before.get(place).copied().unwrap_or(false);
         (!before).then(|| zone.encounters()[place].phase())
+    }
+}
+
+/// What the player needs to know about saving before choosing a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveStatus {
+    Ready,
+    Recovered,
+    Incompatible,
+    Damaged,
+    Newer,
+    Unreadable,
+    Failed,
+}
+
+impl SaveStatus {
+    /// Progress exists only for this session. An unreadable or newer profile stays untouched.
+    pub fn temporary(self) -> bool {
+        matches!(self, Self::Newer | Self::Unreadable | Self::Failed)
     }
 }
 
@@ -190,6 +227,9 @@ pub struct Game {
     registered: Vec<Name>,
     /// The save as the game goes on: what a restart stands. `None` until a new game, with no save.
     progress: Option<Progress>,
+    save_status: SaveStatus,
+    retries: u8,
+    retry_in: f32,
     kept: Option<Kept<ProgressStore<Progress>>>,
     setup: GameSetup,
     /// The timelines a beat can play, by their documents' IDs, and where the run's scenario loads each: its
@@ -216,31 +256,29 @@ impl Game {
     ///
     /// What the flow names that the game hasn't got, which only the game can check: a scenario it doesn't
     /// hold, a timeline or dialogue the scenario doesn't load, a flag the registry doesn't name.
-    pub fn new(content: FlowContent, setup: GameSetup) -> Result<Self, String> {
-        let (timelines, dialogues) = check(&content)?;
-        let zone = content.document.zone;
-        let saved = setup.store.as_ref().and_then(progress::load).filter(|saved| {
-            let ours = saved.zone == zone;
-            if !ours {
-                tracing::warn!(
-                    target: LOG_TARGET,
-                    saved = %saved.zone,
-                    flow = %zone,
-                    "the save is of another zone than the flow's, so there's nothing to continue"
-                );
-            }
-            ours
-        });
-        let kept = setup.store.clone().map(Kept::new);
+    pub fn new(content: FlowContent, mut setup: GameSetup) -> Result<Self, String> {
+        let loads = check(&content)?;
+        // Even an embedded caller supplying both gets a disposable run. New Game writes before tick one.
+        if setup.replay.is_some() {
+            setup.store = None;
+        }
+        let (saved, save_status) = match &setup.store {
+            Some(store) => loads.progress(store, content.document.zone),
+            None => (None, SaveStatus::Ready),
+        };
+        let kept = setup.store.take().filter(|_| !save_status.temporary()).map(Kept::new);
         Ok(Self {
             flow: Flow::new(content.document, saved.is_some()),
             registered: content.registered,
             progress: saved,
+            save_status,
+            retries: 0,
+            retry_in: 0.0,
             kept,
             setup,
-            timelines,
-            dialogues,
-            seen: RunSeen::default(),
+            seen: RunSeen::new(loads.timelines.len(), loads.encounters.len()),
+            timelines: loads.timelines,
+            dialogues: loads.dialogues,
             stats: GameStats::default(),
         })
     }
@@ -248,6 +286,15 @@ impl Game {
     #[must_use]
     pub fn flow(&self) -> &Flow {
         &self.flow
+    }
+
+    #[must_use]
+    pub fn save_status(&self) -> SaveStatus {
+        self.save_status
+    }
+
+    pub(crate) fn is_playback(&self) -> bool {
+        self.setup.replay.is_some()
     }
 
     #[must_use]
@@ -280,7 +327,7 @@ impl Game {
             _ => RunStart::default(),
         };
         self.stats.runs += 1;
-        self.seen = RunSeen::default();
+        self.seen.reset();
         if let Some(path) = &self.setup.replay {
             return CombatOption::Replay { path: path.clone(), to_end: false };
         }
@@ -329,11 +376,9 @@ impl Game {
         if !self.seen.looked && home {
             self.seen.looked = true;
             let encounters = sim.zone().map_or(&[][..], |zone| zone.encounters());
-            for (place, encounter) in encounters.iter().enumerate().take(64) {
+            for (cleared, encounter) in self.seen.cleared_before.iter_mut().zip(encounters) {
                 // Cleared on its first step is cleared before it: a fight takes longer than a step.
-                if encounter.phase() == EncounterPhase::Cleared {
-                    self.seen.cleared_before |= 1 << place;
-                }
+                *cleared = encounter.phase() == EncounterPhase::Cleared;
             }
         }
         if let Some(zone) = sim.zone().filter(|_| home)
@@ -346,9 +391,7 @@ impl Game {
             let id = self.timelines[place].1;
             if sim.timeline().is_none_or(|playing| playing.id != id) {
                 self.seen.playing = None;
-                if place < 64 {
-                    self.seen.ended |= 1 << place;
-                }
+                self.seen.ended[place] = true;
             }
         }
         let view = RunView {
@@ -374,7 +417,7 @@ impl Game {
 
     /// Writes the save if the run has moved on in the flow's zone: not while it's somewhere else, nor after a
     /// fall, which doesn't change the save.
-    fn save(&mut self, sim: &Simulation) {
+    pub(crate) fn save(&mut self, sim: &Simulation) {
         if matches!(self.flow.state(), FlowState::Defeat { .. }) {
             return;
         }
@@ -389,7 +432,7 @@ impl Game {
             checkpoint = next.start.checkpoint.as_deref(),
             cleared = next.start.cleared.len(),
             flags = next.flags.flags.len(),
-            "saved"
+            "progress changed"
         );
         self.keep(&next);
         self.progress = Some(next);
@@ -401,7 +444,7 @@ impl Game {
         let Some(next) = self.progress.as_ref().and_then(|progress| progress.wearing(kind, look)) else {
             return;
         };
-        tracing::info!(target: LOG_TARGET, %kind, look = ?look, "a look is saved");
+        tracing::info!(target: LOG_TARGET, %kind, look = ?look, "a look was chosen");
         self.keep(&next);
         self.progress = Some(next);
     }
@@ -409,15 +452,51 @@ impl Game {
     fn keep(&mut self, progress: &Progress) {
         if let Some(kept) = &mut self.kept {
             kept.keep(progress);
+            self.retries = 2;
+            self.retry_in = 1.0;
+            self.flow.set_saved(false);
+        } else if self.save_status.temporary() {
+            self.flow.set_saved(false);
+        }
+    }
+
+    /// Check the latest request only. A newer snapshot replaces any failed one. Allow two retries,
+    /// one second apart while playing, or one per flush if the game suspends before then.
+    fn follow_save(&mut self, seconds: f32, flush: bool) {
+        let Some(kept) = &mut self.kept else { return };
+        if flush {
+            kept.finish();
+        } else {
+            kept.poll();
+        }
+        if kept.busy() || kept.stats().asked == 0 {
+            return;
+        }
+        if kept.dirty() {
+            self.save_status = SaveStatus::Failed;
+            self.retry_in -= seconds;
+            if self.retries > 0
+                && (flush || self.retry_in <= 0.0)
+                && let Some(progress) = &self.progress
+            {
+                self.retries -= 1;
+                self.retry_in = 1.0;
+                kept.keep(progress);
+                if flush {
+                    kept.finish();
+                }
+            }
+        }
+        if !kept.dirty() {
+            self.save_status = SaveStatus::Ready;
+            self.flow.set_saved(true);
         }
     }
 
     /// Once a frame, with the real seconds that passed: the flow's holds, and how the save's writes went.
     pub fn update(&mut self, seconds: f32) {
         self.flow.update(seconds);
-        if let Some(kept) = &mut self.kept {
-            kept.poll();
-        }
+        self.follow_save(seconds, false);
     }
 
     /// Where the wipe stands, as of its last frame: once it covers a restart, the run to stand there.
@@ -432,12 +511,15 @@ impl Game {
         }
     }
 
+    /// The run requested by [`Self::wipe`] failed to stand. Return to the title to retry it.
+    pub fn stand_failed(&mut self) {
+        self.flow.stand_failed();
+    }
+
     /// Waits for the save's writes: the game's on its way out, or may be (a trip to the background). It keeps
     /// what's asked after, as before.
     pub fn finish(&mut self) {
-        if let Some(kept) = &mut self.kept {
-            kept.finish();
-        }
+        self.follow_save(0.0, true);
     }
 }
 
@@ -486,9 +568,7 @@ fn play_beat(
             stats.refused += 1;
             tracing::warn!(target: LOG_TARGET, %timeline, %error, "a beat's timeline didn't play");
             // It ends now, where the flow and a beat waiting on its end look for it.
-            if place < 64 {
-                seen.ended |= 1 << place;
-            }
+            seen.ended[place] = true;
         }
     }
 }
@@ -499,9 +579,40 @@ fn in_zone(sim: &Simulation, zone: AssetId) -> bool {
     sim.current_zone().and_then(|id| sim.zone_ground(id)).is_none_or(|row| row.asset() == zone)
 }
 
-/// What a scenario loads that a beat can name: its timelines and its dialogues, each by its document's ID
-/// and where the run holds it.
-type Loads = (Vec<(AssetId, TimelineId)>, Vec<(AssetId, DialogueId)>);
+/// The scenario's timelines and dialogues, and the places in its starting zone a save can name.
+struct Loads {
+    timelines: Vec<(AssetId, TimelineId)>,
+    dialogues: Vec<(AssetId, DialogueId)>,
+    checkpoints: Vec<String>,
+    encounters: Vec<AssetId>,
+}
+
+impl Loads {
+    fn progress(&self, store: &ProgressStore<Progress>, zone: AssetId) -> (Option<Progress>, SaveStatus) {
+        let saved = store.load_matching(|save| {
+            save.zone == zone
+                && save.start.checkpoint.as_ref().is_none_or(|name| self.checkpoints.contains(name))
+                && save.start.cleared.iter().all(|id| self.encounters.contains(id))
+        });
+        match saved {
+            Ok(Some(save)) if save.fell_back() => {
+                tracing::warn!(target: LOG_TARGET, slot = %save.slot, "using the previous save");
+                (Some(save.value), SaveStatus::Recovered)
+            }
+            Ok(save) => (save.map(|held| held.value), SaveStatus::Ready),
+            Err(error) => {
+                tracing::warn!(target: LOG_TARGET, %error, "no compatible save to continue");
+                let status = match error {
+                    LoadError::Incompatible => SaveStatus::Incompatible,
+                    LoadError::AllSlotsDamaged { .. } => SaveStatus::Damaged,
+                    LoadError::Newer(_) => SaveStatus::Newer,
+                    LoadError::Unreadable(_) => SaveStatus::Unreadable,
+                };
+                (None, status)
+            }
+        }
+    }
+}
 
 /// What a flow names that only the game can say it has: its scenario, and in it each beat's timeline and
 /// dialogue; and in the registry, each beat's `unless`. Returns what the scenario loads.
@@ -519,9 +630,30 @@ fn check(content: &FlowContent) -> Result<Loads, String> {
             document.scenario, scenario.config.max_actors
         ));
     }
+    let Some((zone_id, zone)) = scenario.starting_zone().map_err(|error| format!("zone: {error}"))? else {
+        return Err(format!("zone: `{}` has no authored starting zone", document.scenario));
+    };
+    if document.zone != zone_id {
+        return Err(format!("zone: `{}` starts in {zone_id}, not {}", document.scenario, document.zone));
+    }
+    let checkpoint = |name: &str| zone.checkpoints.iter().any(|held| held.name == name);
     let timelines = scenario.timelines().map_err(|error| format!("`{}`: {error}", document.scenario))?;
     let dialogues = scenario.dialogues().map_err(|error| format!("`{}`: {error}", document.scenario))?;
     for (index, beat) in document.beats.iter().enumerate() {
+        match &beat.when {
+            When::Started(id) | When::Cleared(id) if !zone.encounters.contains(id) => {
+                return Err(format!("beats[{index}].when: the zone has no encounter {id}"));
+            }
+            When::Reached(name) if !checkpoint(name) => {
+                return Err(format!("beats[{index}].when: the zone has no checkpoint `{name}`"));
+            }
+            _ => {}
+        }
+        if let Some(name) = &beat.align
+            && !checkpoint(name)
+        {
+            return Err(format!("beats[{index}].align: the zone has no checkpoint `{name}`"));
+        }
         let missing = match beat.then {
             Then::Timeline(id) => {
                 (!timelines.iter().any(|&(held, _)| held == id)).then_some(("timeline", id))
@@ -545,12 +677,18 @@ fn check(content: &FlowContent) -> Result<Loads, String> {
             return Err(format!("beats[{index}]: the registry names no flag `{flag}`"));
         }
     }
-    Ok((timelines, dialogues))
+    Ok(Loads {
+        timelines,
+        dialogues,
+        checkpoints: zone.checkpoints.into_iter().map(|held| held.name).collect(),
+        encounters: zone.encounters,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::progress;
 
     /// content/zones/lantern_ward/court_gate.timeline.ron
     const COURT_GATE: AssetId = AssetId::from_text("7c42b73f-d94d-4eb2-b064-2637819640a8");
@@ -558,22 +696,60 @@ mod tests {
     /// content/zones/proving_ground/proving_ground.zone.ron
     const GROUND: AssetId = AssetId::from_text("e8c21831-7d98-4a79-b592-912b806cf3e2");
 
-    /// The ward's flow over `ward-ground-trip`, with a beat on a checkpoint the proving ground has by name.
+    /// The ward's flow over `ward-ground-trip`, with a beat on a Ward checkpoint.
     const TRIP_FLOW: &str = r#"(type: "sapphire::game::FlowDocument", version: 1, data: (
         scenario: "ward-ground-trip",
         zone: "f15b7d04-631d-59b5-8c42-338147fc4e86",
-        beats: [(when: Reached("platform"), then: Victory)],
+        beats: [(when: Reached("court"), then: Victory)],
         music: (title: "waiting", victory: "cleared", defeat: "waiting"),
         holds: (banner: 2.0, defeat: 3.0, victory: 5.0),
     ))"#;
 
-    fn ward() -> Game {
+    fn ward_content() -> FlowContent {
         let document =
             FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).expect("the flow reads");
         let registry =
             FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).expect("the flags read");
         let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
-        Game::new(FlowContent { document, registered }, GameSetup::default()).expect("the ward's flow stands")
+        FlowContent { document, registered }
+    }
+
+    fn ward() -> Game {
+        Game::new(ward_content(), GameSetup::default()).expect("the ward's flow stands")
+    }
+
+    #[test]
+    fn playback_leaves_both_slots_alone_even_when_given_a_store() {
+        use sapphire_save::Slot;
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("game_flow-replay-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let store = progress::progress_store(&dir, |path, bytes| fs::write(path, bytes));
+        for saved in [
+            include_str!("../../../tests/saves/ward-gate.progress.ron"),
+            include_str!("../../../tests/saves/ward-court.progress.ron"),
+        ] {
+            let progress = sapphire_serialize::from_ron(saved).unwrap();
+            store.write(&store.snapshot(&progress).unwrap()).unwrap();
+        }
+        let slots = || [Slot::A, Slot::B].map(|slot| fs::read(store.slot_path(slot)).unwrap());
+        let before = slots();
+        let replay =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/replays/ward-whole-walk.sreplay");
+        let setup = GameSetup { replay: Some(replay), store: Some(store.clone()), ..GameSetup::default() };
+        let mut game = Game::new(ward_content(), setup).unwrap();
+        assert!(game.progress().is_none());
+        let mut combat = Combat::new(&game.first_run()).unwrap();
+        game.command(FlowCommand::NewGame);
+        game.finish();
+        assert_eq!(slots(), before);
+        step(&mut game, &mut combat);
+        assert!(game.progress().unwrap().start.checkpoint.is_some());
+        game.finish();
+        assert_eq!(game.stats().saves.asked, 0);
+        assert_eq!(slots(), before);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// The game's flow starts from no zone code builds (M5 B5): the benchmark district is a development build's,
@@ -586,6 +762,22 @@ mod tests {
         assert_eq!(scenario.built, None, "`{}` stands on a zone code builds", document.scenario);
     }
 
+    #[test]
+    fn the_zone_and_every_beat_must_name_places_in_the_scenarios_starting_zone() {
+        let refuses = |field: &str, edit: fn(&mut FlowDocument)| {
+            let mut content = ward_content();
+            edit(&mut content.document);
+            content.document.check().unwrap();
+            let error = Game::new(content, GameSetup::default()).unwrap_err();
+            assert!(error.contains(field), "{error}");
+        };
+        refuses("zone", |flow| flow.zone = GROUND);
+        refuses("beats[0].when", |flow| flow.beats[0].when = When::Started(GROUND));
+        refuses("beats[2].when", |flow| flow.beats[2].when = When::Cleared(GROUND));
+        refuses("beats[2].when", |flow| flow.beats[2].when = When::Reached("platform".into()));
+        refuses("beats[0].align", |flow| flow.beats[0].align = Some("platform".into()));
+    }
+
     /// A beat's timeline the run refuses (a fight with no file plays none, and a recording refuses one while
     /// a move's cinematic plays) has ended where the flow looks for it, so its cutscene doesn't wait for
     /// ever, and nothing grows.
@@ -593,6 +785,11 @@ mod tests {
     fn a_timeline_the_run_refuses_has_ended() {
         let mut game = ward();
         let mut fight = Combat::new(&CombatOption::Fight { script: None, party: false }).expect("stands");
+        // A beat can refer to a timeline beyond the first machine word of a scenario's list.
+        let gate = game.timelines[0];
+        game.timelines = vec![(GROUND, TimelineId::from_raw(0)); 64];
+        game.timelines.push(gate);
+        game.seen = RunSeen::new(game.timelines.len(), 65);
         let loaded = game.timelines.len();
         play_beat(&mut fight, &game.timelines, &mut game.seen, &mut game.stats, COURT_GATE, None);
         assert_eq!(game.stats().refused, 1);
@@ -605,6 +802,9 @@ mod tests {
         };
         assert!(view.timeline_ended(COURT_GATE), "the flow goes on from it");
         assert_eq!(game.timelines.len(), loaded, "nothing grows");
+        game.seen.cleared_before[64] = true;
+        game.seen.reset();
+        assert!(!game.seen.ended[64] && !game.seen.cleared_before[64]);
     }
 
     /// A step of `combat` with nobody pressing anything, and the game after it.
@@ -649,6 +849,14 @@ mod tests {
             0,
             "the ward's {shared}, at the same place, isn't marked"
         );
+        let view = RunView {
+            sim: combat.simulation(),
+            home: in_zone(combat.simulation(), game.flow.document().zone),
+            player: None,
+            seen: &game.seen,
+            timelines: &game.timelines,
+        };
+        assert!(!view.checkpoint_reached("platform"));
         assert_eq!(game.flow().state(), FlowState::Playing, "nothing of the ward's was reached");
     }
 

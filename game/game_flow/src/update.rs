@@ -232,13 +232,23 @@ impl Patches {
         }
     }
 
-    /// Reads which release is current from the disk again, after a boot installed one: the content follows.
-    pub fn reopen(&mut self) {
+    /// Follow the boot's content even if the disk becomes inaccessible or another process moves on.
+    /// Only a matching installation can confirm this launch or change its optional groups.
+    pub fn reopen(&mut self, running: &Updated) -> Result<(), String> {
+        self.host = self.host.with_content(running.content.clone());
+        self.installation = None;
         let root = self.setup.dir.join(INSTALLED);
-        if let Ok(installation) = Installation::open(self.shipped.clone(), &root, &self.setup.root_keys) {
-            self.installation = Some(installation);
-            self.follow_current();
+        let installation = Installation::open(self.shipped.clone(), &root, &self.setup.root_keys)
+            .map_err(|error| format!("reopening release {}: {error}", running.version))?;
+        if installation.version() != running.version {
+            return Err(format!(
+                "running release {}, found {} installed",
+                running.version,
+                installation.version()
+            ));
         }
+        self.installation = Some(installation);
+        Ok(())
     }
 
     /// Says the game launched well on its release: what earlier releases and killed installs left goes
@@ -530,6 +540,13 @@ impl Installer {
     }
 }
 
+/// An update's content and the version it was mounted from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Updated {
+    pub version: u64,
+    pub(crate) content: ContentFs,
+}
+
 /// Where an [`Update`] is, as a frame asks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum UpdateState {
@@ -541,7 +558,7 @@ pub enum UpdateState {
     Installing,
     /// Over: with the content on the release it installed, or `None` if the game goes on with what it has
     /// (nothing newer, or what went wrong logged).
-    Done(Option<ContentFs>),
+    Done(Option<Updated>),
 }
 
 impl Update {
@@ -619,7 +636,7 @@ impl Update {
             Ok(InstallOutcome::Installed { from, to }) => match content_of(&self.shipped, installation) {
                 Ok(content) => {
                     tracing::info!(target: LOG_TARGET, from, to, "the update is installed; the game stands on it");
-                    UpdateState::Done(Some(content))
+                    UpdateState::Done(Some(Updated { version: to, content }))
                 }
                 Err(error) => {
                     tracing::warn!(target: LOG_TARGET, %error, "the update is installed, and starts at the next launch");
@@ -994,6 +1011,36 @@ mod tests {
         shipped_patches(dir, url, Vec::new())
     }
 
+    #[test]
+    fn a_failed_refresh_cannot_confirm_or_modify_the_previous_release() {
+        let dir = TestDir::new("reopen");
+        let mut tracker = patches(&dir, "http://127.0.0.1:9/".to_owned());
+        let running = Updated { version: 1, content: tracker.host().content().clone() };
+        let path = dir.0.join("content").join(manifest::FILE_NAME);
+        let original = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(tracker.reopen(&running).is_err());
+        tracker.confirm_launch();
+        assert_eq!(tracker.version(), None);
+        assert!(tracker.fetch_group("vo_ja").is_none());
+        std::fs::write(&path, original).unwrap();
+        assert!(tracker.reopen(&running).is_err(), "the previous version is still installed");
+        assert_eq!(tracker.version(), None);
+        let updated = Manifest {
+            version: 1,
+            expires: u64::MAX,
+            min_app_build: 0,
+            cook: "desktop".to_owned(),
+            successor_keys: Vec::new(),
+            packs: Vec::new(),
+            files: Vec::new(),
+        };
+        std::fs::write(&path, updated.encode(&[]).unwrap()).unwrap();
+        tracker.reopen(&running).unwrap();
+        assert_eq!(tracker.version(), Some(1));
+        tracker.confirm_launch();
+    }
+
     /// A fetch that finds the install on another release than the process's: its start says so, and the row says
     /// the update comes first (M6 U13b).
     #[test]
@@ -1105,7 +1152,7 @@ mod tests {
         assert!(installed.is_some(), "the boot stands on the update");
         assert!(!update.claim.give_up(), "the updater claimed the install");
         assert!(!patches.setup.dir.join(STAGED).exists(), "the install ended");
-        patches.reopen();
+        patches.reopen(&installed.expect("an installed release")).expect("reopens");
         assert_eq!(patches.version(), Some(1), "release 1 is installed");
     }
 

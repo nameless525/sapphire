@@ -241,6 +241,9 @@ pub struct MenuModel {
     /// Whether there's a run to go on with: the title's row comes first, and with none, focus starts on a new
     /// game.
     pub can_continue: bool,
+    /// Optional title keys explaining a recovery choice or a session without saving.
+    pub save_notice: String,
+    pub new_game: String,
     /// The key of the language's name.
     pub language: String,
     /// The key of the voice language's name (M6 U13a), a language's as [`Self::language`]'s is.

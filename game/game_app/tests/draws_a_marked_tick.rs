@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use game_app::{GameApp, GameShow};
-use game_flow::capture::{GameCapture, capture_with};
+use game_flow::capture::{GameCapture, capture_timed};
 use game_flow::flow::FlowCommand;
 use game_flow::game::GameSetup;
 use game_ui::hud::OffscreenDisplay;
@@ -50,7 +50,17 @@ fn draw(platform: &Platform, at_tick: u64, frames: u32) -> Result<Vec<u64>, AppI
         photo: false,
     };
     let mut ticks = Vec::new();
-    capture_with(platform.host(), show, &first, &capture, None, |stage| ticks.extend(run_tick(stage)))?;
+    let mut finished = 0;
+    capture_timed(platform.host(), show, &first, &capture, None, |stage, duration| {
+        if duration.is_some() {
+            assert_eq!(finished, 0);
+            ticks.push(run_tick(stage).expect("a drawn frame still has a run"));
+        } else {
+            assert_eq!(run_tick(stage), None);
+            finished += 1;
+        }
+    })?;
+    assert_eq!(finished, 1);
     Ok(ticks)
 }
 

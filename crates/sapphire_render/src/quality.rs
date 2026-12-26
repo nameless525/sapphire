@@ -3098,6 +3098,30 @@ mod tests {
         }
     }
 
+    /// A 30 fps rung relieves nothing where the player's cap holds 30 already: the load that would take it takes the
+    /// one after it, or none.
+    #[test]
+    fn pressure_passes_a_frame_rate_rung_under_a_30_hz_cap() {
+        for (id, depths) in [(TierId::DesktopHigh, vec![2, 4, 6]), (TierId::DesktopLow, vec![2, 4])] {
+            let mut quality = quality(QualitySettings { tier: Some(id), ..QualitySettings::default() });
+            quality.set_resolution_cap(NonZeroU32::new(30));
+            quality.dynamic.set_enabled(true);
+            let gpu = quality.tier().resolution_budget_at(30).gpu_frame * 4;
+            let mut moves = Vec::new();
+            for frame in 1..=30 * 60u64 {
+                let timing = FrameTiming {
+                    frame,
+                    gpu: Some((frame.saturating_sub(1), gpu)),
+                    frame_time: Duration::from_millis(33),
+                };
+                quality.dynamic.update(&timing, 1_000_000.0);
+                let now = Duration::from_secs_f64(frame as f64 / 30.0);
+                moves.extend(quality.follow_heat(now, &ThermalReading::default()).map(|step| step.to.depth));
+            }
+            assert_eq!(moves, depths, "{id}");
+        }
+    }
+
     /// At a low base scale the controller stops where the renderer's minimum does: its factor
     /// and pixels stay the scene's, under a load that keeps asking for less (OPT-017).
     #[test]

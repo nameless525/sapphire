@@ -43,7 +43,8 @@
 //! - **Pressure:** dynamic resolution at its lowest scale and still over its budget
 //!   ([`Pressure::Over`], [`DynamicResolution::pressure`](super::DynamicResolution::pressure)). Held for
 //!   [`PRESSURE_DWELL`] it takes one more rung, skipping a scale the controller already renders at or
-//!   below, and waits as long again before the next, so each rung's saving shows in the timings first.
+//!   below or a frame rate the player's cap already holds, and waits as long again before the next, so each
+//!   rung's saving shows in the timings first.
 //!   Desktops, which report no heat, go down the ladder only this way. Dynamic resolution is off by
 //!   default, and then there's none.
 //!
@@ -593,7 +594,7 @@ impl Ladder {
                 pressed.is_none_or(|&pressed| pressed == 0 || self.depth > pressed)
             }
             Pressure::Within(share) => {
-                let cap = self.cap.map_or(u32::MAX, NonZeroU32::get);
+                let cap = self.capped_at();
                 let rate = |state: LadderState| state.frame_rate.unwrap_or(self.frame_rate).min(cap) as f32;
                 share * rate(self.above()) / rate(self.state) <= LOW_WATER
             }
@@ -614,11 +615,19 @@ impl Ladder {
     }
 
     /// The depth past `from` whose last rung saves something while dynamic resolution renders at
-    /// `factor`: a scale at or above it changes nothing.
+    /// `factor`: a scale at or above it changes nothing, nor does a frame rate the player's cap holds already.
     fn next_saving(&self, from: usize, factor: f32) -> Option<usize> {
-        let index = (from..self.rungs.len())
-            .find(|&index| !matches!(self.rungs[index], Rung::Scale(scale) if scale >= factor))?;
+        let index = (from..self.rungs.len()).find(|&index| match self.rungs[index] {
+            Rung::Scale(scale) => scale < factor,
+            Rung::FrameRate(rate) => rate < self.capped_at(),
+            _ => true,
+        })?;
         Some(index + 1)
+    }
+
+    /// The player's cap in frames a second, past any rate without one.
+    fn capped_at(&self) -> u32 {
+        self.cap.map_or(u32::MAX, NonZeroU32::get)
     }
 
     /// A lowered ladder at its top with nothing asking (`calm`) asks for the tier it came from after

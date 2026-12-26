@@ -801,6 +801,43 @@ fn a_lip_reached_low_doesnt_hold_her_down_beside_a_taller_part() {
     }
 }
 
+/// A base 3 m high with an upper part set back over its east half, and a slab over its west half that refuses the
+/// top-out: along the base's top to beside the upper part, she climbs on up it where her capsule can follow her
+/// hands, a skin back, and hangs on at the top, rather than fall, where it can't.
+#[test]
+fn a_part_set_back_over_a_top_drops_nobody() {
+    for (back, climbs) in [(0.01, true), (0.02, false), (0.1, false), (0.35, false)] {
+        for diagonal in [false, true] {
+            let base = block(1, Vec3::new(-3.0, 0.0, FACE_Z), Vec3::new(3.0, 3.0, FACE_Z + 2.0), climbable());
+            let upper =
+                block(2, Vec3::new(0.0, 3.0, FACE_Z + back), Vec3::new(3.0, 6.0, FACE_Z + 2.0), climbable());
+            let slab = block(
+                3,
+                Vec3::new(-3.0, 3.5, FACE_Z),
+                Vec3::new(0.0, 4.0, FACE_Z + 2.0),
+                Group::World.mask(),
+            );
+            let (mut sim, actor) = heroine(vec![floor(), base, upper, slab], -0.5);
+            grab(&mut sim, actor);
+            for _ in 0..150 {
+                step(&mut sim, actor, Buttons::NONE, TOWARD);
+            }
+            let top = feet(&sim, actor).y;
+            for _ in 0..60 {
+                step(&mut sim, actor, Buttons::NONE, if diagonal { Stick::new(127, 127) } else { EAST });
+            }
+            for _ in 0..60 {
+                step(&mut sim, actor, Buttons::NONE, TOWARD);
+            }
+            let what = format!("{back} m back, diagonal {diagonal}: {}", feet(&sim, actor));
+            assert!(climbing(&sim, actor), "{what}");
+            assert!(feet(&sim, actor).x > 0.0, "{what}");
+            assert_eq!(feet(&sim, actor).y > top + 1.0, climbs, "{what}");
+            assert!(climbs || (feet(&sim, actor).y - top).abs() < 1e-4, "{what}");
+        }
+    }
+}
+
 #[test]
 fn the_mantle_range_must_cover_the_last_climbing_hold() {
     let text = include_str!("../../../content/combat/player/player.moves.ron");

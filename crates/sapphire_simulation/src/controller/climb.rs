@@ -36,8 +36,8 @@
 //!    face, at its top: the hands have reached the lip ([`Lip::Reached`]), and from there the stick takes it no
 //!    higher. A top-out is a move, which [`crate::traversal`] starts from there; a refused one
 //!    ([`Lip::Refused`]) is tried again once the climber has moved along the top. Each tick along the top
-//!    casts one more ray, two ticks' climb over the hands: where the face goes on up there, the hands are below
-//!    its top again.
+//!    casts one more ray, two ticks' climb over the hands: where the face goes on up there, no further back than
+//!    the capsule can follow, the hands are below its top again.
 //!
 //! # A corner takes ticks (M6 A16c)
 //!
@@ -695,7 +695,12 @@ fn on_face(
         // Along the top to somewhere else on it, where a top-out may find room, or where the face goes on up
         // past what a top-out reaches. After a corner, the turn's end asks.
         let above = center + up * climb.profile.authored().climb_rise_limit();
-        let goes_on = !cornered && !climb.legacy && climb.hold(above, hold.normal).is_some();
+        // The hold's gap is two skins and a sweep stops one short, so the capsule follows its hands onto a face up
+        // to a skin further back. Further, this face's top would stop it short of the hold, and it would fall.
+        let follows = want(climb.profile) + p.skin + SETTLE;
+        let goes_on = !cornered
+            && !climb.legacy
+            && climb.hold(above, hold.normal).is_some_and(|held| held.distance <= follows);
         hold.lip = if goes_on { Lip::Below } else { Lip::Reached };
     }
     if cornered {

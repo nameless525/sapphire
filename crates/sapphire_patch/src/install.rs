@@ -800,7 +800,7 @@ impl<S: Shipped> Installation<S> {
     }
 
     /// Says a launch is about to start on the current release, before anything reads its content. One that hasn't
-    /// stood yet ([`Self::confirm_launch`]) has this start counted. After [`STARTS`] that none stood from, it's given
+    /// stood yet ([`Self::confirm_launch`]) has this start counted. After `STARTS` that none stood from, it's given
     /// up: the last patch that stood is current again, or the shipped release if there's none, or it's no longer
     /// usable, and only a later release than the one given up is taken from then on. An error leaves the current
     /// release as it was. Not called by a launch that installed the release itself, which is its first start.

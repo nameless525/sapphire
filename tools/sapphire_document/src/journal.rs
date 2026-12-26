@@ -447,6 +447,9 @@ pub struct Offer {
     pub modified: Option<SystemTime>,
     /// The entry's file.
     file: PathBuf,
+    /// The hash of the bytes beside it as they were when it was listed, if they could be read: a power cut can
+    /// leave them damaged already.
+    bytes_found: Option<String>,
 }
 
 impl Offer {
@@ -455,7 +458,9 @@ impl Offer {
         let (entry, passed_over) = JournalEntry::read_bytes(&bytes)?;
         let key = Self::key_for(file, &bytes);
         let modified = fs::metadata(file).and_then(|m| m.modified()).ok();
-        Ok((Self { entry, key, modified, file: file.to_owned() }, passed_over))
+        let mut offer = Self { entry, key, modified, file: file.to_owned(), bytes_found: None };
+        offer.bytes_found = offer.hash_beside();
+        Ok((offer, passed_over))
     }
 
     fn key_for(file: &Path, bytes: &[u8]) -> String {
@@ -491,6 +496,11 @@ impl Offer {
             return Err(format!("{}: its bytes don't have the hash its entry holds", beside.display()));
         }
         Ok(bytes)
+    }
+
+    /// The hash of what the file of its bytes holds now, if it can be read.
+    fn hash_beside(&self) -> Option<String> {
+        fs::read(self.bytes_file()?).ok().map(|bytes| hash_of(&bytes))
     }
 
     /// The file of its bytes, for a binary document's.
@@ -738,8 +748,12 @@ impl Journal {
         let offer = &self.offers[at];
         let payload = offer.bytes_file();
         // What's gone already can't be a later edit, and would otherwise be offered for good.
+        // Nor can bytes that were already damaged when they were offered, if they're the same ones still.
         if payload.as_ref().is_some_and(|file| !is_gone(file)) {
-            offer.bytes().map_err(io::Error::other)?;
+            let beside = offer.hash_beside();
+            if beside.is_none() || beside != offer.bytes_found {
+                offer.bytes().map_err(io::Error::other)?;
+            }
         }
         if !is_gone(&offer.file) {
             offer.check_file()?;

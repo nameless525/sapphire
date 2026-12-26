@@ -257,6 +257,29 @@ fn a_region_with_a_shallow_floor_strikes_as_a_deep_one_does() {
     assert_eq!(struck(10.0), (deep, outside));
 }
 
+/// A camera that has just risen out of a region's top still sees its strikes while its weather fades: their feet are
+/// in it, the same ones that fell for a camera inside.
+#[test]
+fn a_camera_just_over_a_region_sees_its_fading_storm_strike() {
+    let struck = |camera_y: f32| {
+        let half_extents = Vec3::new(200.0, 10.0, 200.0);
+        let region = VolumeShape::Box { center: Vec3::ZERO, half_extents, yaw: 0.0 };
+        let mut lightning = Lightning::default();
+        let mut fell = Vec::new();
+        for frame in 0..=3_600 {
+            let view = view(f64::from(frame) / 60.0, MAX_RATE);
+            let view = LightningView { camera: view.camera.with_y(camera_y), ..view };
+            lightning.update(view, Some(&|place| region.distance(place) <= 0.0));
+            fell.extend(lightning.bolts().map(|bolt| bolt.strike));
+        }
+        fell
+    };
+    let within = struck(2.0);
+    assert!(!within.is_empty());
+    assert_eq!(struck(15.0), within, "5 m over its top");
+    assert_eq!(struck(35.0), [], "its feet over the top too");
+}
+
 /// The flash's look keys the sky, the clouds, the ambient and the characters' key, nothing else: no direction to
 /// turn a shadow, no exposure or grade to change the frame's look.
 #[test]

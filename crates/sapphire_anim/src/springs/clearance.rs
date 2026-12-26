@@ -1376,6 +1376,15 @@ impl Clearance {
                 }
                 // Held counts only at an interval, so a return to the lead begins its interval as ever.
                 self.held.fill(0.0);
+                // So does a lead back from past the far band, held a whole interval but never slept: the hold
+                // isn't lateness, which would solve every part on the frame of the return. One back sooner
+                // goes on with its interval, or straddling the band's edge would leave the parts on its later
+                // ticks to wait until they starve.
+                if let (Some(last), Some((interval, _))) = (self.last, self.fitted)
+                    && ticks.floor() as i64 - last >= i64::from(interval) - 1
+                {
+                    self.last = None;
+                }
                 0
             }
             Some(0 | 1) => {
@@ -3872,6 +3881,39 @@ mod tests {
             }
             if entry == SpringEntry::Settle {
                 assert!(entered.clearance_whole, "{entered:?}");
+            }
+        }
+    }
+
+    /// A lead back from past the far band, where nothing solves, begins an interval: its parts solve on their
+    /// own ticks of it, not all on the frame of the return. One straddling that band's edge, there and back
+    /// every tick, goes on through its interval, so it still solves every strand in its turn.
+    #[test]
+    fn a_return_from_the_far_band_spreads_its_solve() {
+        let (pose, mut clearance) = twelve_strands();
+        let mut ticks = 0.0;
+        let mut next = |clearance: &mut Clearance, interval| {
+            ticks += 1.0;
+            clearance.update(&mut pose.clone(), ticks, 1.0, interval, SpringEntry::Seed)
+        };
+        for _ in 0..8 {
+            next(&mut clearance, Some(4));
+        }
+        for _ in 0..8 {
+            assert_eq!(next(&mut clearance, None), (0, false), "it holds past the far band");
+        }
+        let mut solved = 0;
+        for tick in 0..4 {
+            let (parts, whole) = next(&mut clearance, Some(4));
+            assert!(!whole, "every one of {parts} parts on tick {tick} of the return");
+            solved += parts;
+        }
+        assert_eq!(solved, clearance.every_part().count_ones(), "each part once in the interval");
+        for tick in 0..16 {
+            next(&mut clearance, (tick % 2 == 1).then_some(4));
+            for strand in 0..12 {
+                let waited = clearance.pending[Clearance::strand_part(strand)];
+                assert!(waited < 8.0, "strand {strand} waited {waited} ticks at the band's edge");
             }
         }
     }

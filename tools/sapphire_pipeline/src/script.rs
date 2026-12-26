@@ -15,8 +15,9 @@ use crate::cache::Stage;
 pub const IMPORTER: Stage = Stage { name: "luau source", version: 1 };
 
 /// Compiling and scanning. Bump the version with Luau, or with the compile options: either can change
-/// the bytes, and so every replay's `tables_hash` that holds them.
-pub const COOKER: Stage = Stage { name: "sscript", version: 1 };
+/// the bytes, and so every replay's `tables_hash` that holds them. Bump it too when the scan refuses a script it
+/// passed, or the cache answers for one the game won't load. 2: refuse `^` by a local that changes.
+pub const COOKER: Stage = Stage { name: "sscript", version: 2 };
 
 /// What a script's file name ends with.
 pub const SOURCE_SUFFIX: &str = ".luau";

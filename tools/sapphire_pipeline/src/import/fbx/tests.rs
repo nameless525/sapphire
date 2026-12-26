@@ -620,6 +620,31 @@ fn a_texture_takes_the_place_of_the_color_it_is_connected_to() {
     assert_eq!(base_color(&material_triangle(properties, "", "")), [0.25, 0.125, 0.0625, 1.0], "no texture");
 }
 
+/// FBX's own Lambert and Phong hold their opacity as `Opacity`, beside a transparency color and factor that
+/// programs disagree on. A texture on the transparency takes the value's place, so it isn't read then.
+#[test]
+fn a_material_is_as_opaque_as_its_opacity_says() {
+    let generated = |properties: &str, objects: &str, connections: &str| {
+        let mesh = import_slice(&material_triangle(properties, objects, connections)).expect("import");
+        let material = &mesh.materials[0].generated;
+        (material.base_color[3], material.alpha)
+    };
+    let glass = "\t\t\tP: \"TransparentColor\", \"Color\", \"\", \"A\",0.5,0.5,0.5\n\
+                 \t\t\tP: \"TransparencyFactor\", \"Number\", \"\", \"A\",1\n\
+                 \t\t\tP: \"Opacity\", \"double\", \"Number\", \"\",0.5\n";
+    assert_eq!(generated(glass, "", ""), (0.5, AlphaMode::Blend));
+    let solid = "\t\t\tP: \"Opacity\", \"double\", \"Number\", \"\",1\n";
+    assert_eq!(generated(solid, "", ""), (1.0, AlphaMode::Opaque));
+    assert_eq!(generated("", "", ""), (1.0, AlphaMode::Opaque));
+
+    let texture = "\tTexture: 300, \"Texture::Cutout\", \"\" {\n\t\tType: \"TextureVideoClip\"\n\
+                   \t\tVersion: 202\n\t\tFileName: \"cutout.png\"\n\t\tRelativeFilename: \"cutout.png\"\n\t}\n";
+    for property in ["TransparentColor", "TransparencyFactor"] {
+        let connected = format!("\tC: \"OP\",300,200, \"{property}\"\n");
+        assert_eq!(generated(glass, texture, &connected), (1.0, AlphaMode::Opaque), "{property}");
+    }
+}
+
 /// A user property named as an extra that can't be read as it, such as Blender's FBX export of a property
 /// group or an array of arrays (Python's text for them), keeps the setting's default and is a `check` warning
 /// naming the material, the property and the fix; one not named as an extra is never read, so a string that

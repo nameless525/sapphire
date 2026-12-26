@@ -146,6 +146,7 @@ pub(crate) mod tests;
 /// step with `Cargo.lock`: a ufbx upgrade can change what a file imports to. Bump the version
 /// whenever import output changes for the same file.
 ///
+/// 14: the opacity of FBX's own Lambert and Phong.
 /// 13: a texture on a material's color takes the color's place.
 /// 12: a cook with clips makes a joint of a node that moves only by its pivots, offsets, or pre- and
 /// post-rotations.
@@ -162,7 +163,7 @@ pub(crate) mod tests;
 /// palette, evaluated in Rust, as clips are, the same bits on every architecture (M6 A2).
 /// 3: reject nonfinite morph deltas before noise filtering.
 /// 2: generated materials take a material's double-sided feature (M1 C8).
-pub const IMPORTER: Stage = Stage { name: "fbx (ufbx 0.11.5)", version: 13 };
+pub const IMPORTER: Stage = Stage { name: "fbx (ufbx 0.11.5)", version: 14 };
 
 /// The color set the data color is read from (the Blender add-on's name for its attribute).
 pub const DATA_COLOR_SET: &str = "sapphire_data";
@@ -1160,7 +1161,7 @@ fn generated_material(
     let replaced = textured && material.shader_type != ufbx::ShaderType::GltfMaterial;
     let color = pbr.base_color.value_vec4;
     let [r, g, b] = if replaced { [1.0; 3] } else { [color.x, color.y, color.z] };
-    let opacity = if pbr.opacity.has_value { pbr.opacity.value_vec4.x.clamp(0.0, 1.0) } else { 1.0 };
+    let opacity = opacity(material).unwrap_or(1.0).clamp(0.0, 1.0);
     let base_color = [r * factor, g * factor, b * factor, opacity].map(|c| c as f32);
     let mut generated = AnimeCharacterMaterial {
         base_color,
@@ -1171,6 +1172,20 @@ fn generated_material(
     // What can't be read keeps its default; `check`'s `fbx-material-property` names it.
     apply_user_properties(&material.element, &mut generated);
     Ok(generated)
+}
+
+/// The opacity a material holds, if any. ufbx maps one for the shaders that have it as an input; FBX's own
+/// Lambert and Phong hold it in `Opacity`, beside a transparency color and factor that programs disagree on.
+/// A texture on the transparency takes the value's place, so the value says nothing then.
+fn opacity(material: &ufbx::Material) -> Option<f64> {
+    let (pbr, fbx) = (&material.pbr, &material.fbx);
+    if pbr.opacity.has_value {
+        return Some(pbr.opacity.value_vec4.x);
+    }
+    if fbx.transparency_color.texture.is_some() || fbx.transparency_factor.texture.is_some() {
+        return None;
+    }
+    material.element.props.find_prop("Opacity").map(|prop| prop.value_vec4.x)
 }
 
 /// The `rim` extra's settings, which FBX user properties name `rim_<setting>` since they can't nest.

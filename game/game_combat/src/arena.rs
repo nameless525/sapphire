@@ -1672,21 +1672,40 @@ impl ArenaActors {
             let age = (latest.saturating_sub(event.tick) as f64 / f64::from(TICK_HZ)) as f32;
             scene.mark_water(mark, Vec3::new(event.at.x, surface, event.at.z), age);
         }
-        for (fighter, seen) in self.fighters.iter().zip(&self.seen) {
-            let Some(seen) = seen else { continue };
+        for place in 0..self.fighters.len() {
             // Every fighter is followed by its drawn entity (M6 H6b): afloat while it swims or dives, otherwise on
             // its feet, in the water or out of it (its legs' rings, its wake, its splash stepping or landing in).
-            let id = fighter.entity.to_bits();
-            match WaterFollow::of(seen.controller.state.traversal, fighter.surface) {
+            let Some((follow, at)) = self.water_follow(place, alpha, |feet| scene.wading_surface(feet))
+            else {
+                continue;
+            };
+            let id = self.fighters[place].entity.to_bits();
+            match follow {
                 WaterFollow::Swimmer(surface) => {
                     scene.follow_afloat(id);
-                    let at = fighter.root.transform(alpha).w_axis;
-                    scene.follow_swimmer(u64::from(seen.id.raw()), Vec3::new(at.x, surface, at.z));
+                    let Some(swimmer) = self.actor_of(place) else { continue };
+                    scene.follow_swimmer(u64::from(swimmer.raw()), Vec3::new(at.x, surface, at.z));
                 }
                 WaterFollow::Afloat => scene.follow_afloat(id),
-                WaterFollow::Wader(surface) => scene.follow_wader(id, fighter.root.position(alpha), surface),
+                WaterFollow::Wader(surface) => scene.follow_wader(id, at, surface),
             }
         }
+    }
+
+    /// How the water follows the fighter at `place`, and where, if it has an actor. One a timeline stages is on its
+    /// feet where it's staged, in the water `surface_over` says is there, whatever its actor stands in.
+    fn water_follow(
+        &self,
+        place: usize,
+        alpha: f32,
+        surface_over: impl Fn(Vec3) -> Option<f32>,
+    ) -> Option<(WaterFollow, Vec3)> {
+        let (seen, fighter) = (self.seen[place]?, &self.fighters[place]);
+        if let Some(placed) = fighter.staged {
+            return Some((WaterFollow::Wader(surface_over(placed.position)), placed.position));
+        }
+        let follow = WaterFollow::of(seen.controller.state.traversal, fighter.surface);
+        Some((follow, fighter.root.position(alpha)))
     }
 
     /// Keeps a stroke `fighter`'s pose passed this frame, drawn at `at` (M6 A19), under the surface its body was
@@ -2298,6 +2317,23 @@ mod tests {
             .map(|scenario| Scenario { zones: sapphire_synthetic_zone::ZONES, ..*scenario })
             .collect();
         Player::new(Replay::decode(&bytes).expect("reads"), &scenarios).expect("starts")
+    }
+
+    /// The water follows a fighter where a timeline stages it, on its feet, not where its actor stands, and follows
+    /// its actor again once it's let go.
+    #[test]
+    fn the_water_follows_a_fighter_where_a_timeline_stages_it() {
+        let (mut actors, _, mut sim, cast) = fight();
+        step_fight(&mut actors, &mut sim, &cast, Buttons::NONE);
+        let stands = sim.actor(cast[0]).expect("alive").position;
+        // A pond well away from the fight.
+        let pond = Vec3::new(40.0, -0.4, 0.0);
+        let surface_over = |feet: Vec3| (feet.distance(pond) < 5.0).then_some(0.0);
+        assert_eq!(actors.water_follow(0, 1.0, surface_over), Some((WaterFollow::Wader(None), stands)));
+        actors.stage_at(0, Some(sapphire_sequencer::Placed { position: pond, yaw: 0.0 }));
+        assert_eq!(actors.water_follow(0, 1.0, surface_over), Some((WaterFollow::Wader(Some(0.0)), pond)));
+        actors.stage_at(0, None);
+        assert_eq!(actors.water_follow(0, 1.0, surface_over), Some((WaterFollow::Wader(None), stands)));
     }
 
     #[test]

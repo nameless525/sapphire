@@ -1483,15 +1483,20 @@ impl Scene {
         let Some(transform) = world.get::<RenderTransform>(self.character) else { return };
         let figure = world.get::<Figure>(self.character).copied().unwrap_or(self.figure);
         let feet = transform.0.transform_point3(figure.feet);
+        self.follow_wader(id, feet, self.wading_surface(feet));
+    }
+
+    /// The water a body the simulation doesn't stand at `feet` wades in there, for [`Self::follow_wader`]: the rest
+    /// surface of the body over them, unless they're deeper than the default movement profile wades.
+    #[must_use]
+    pub fn wading_surface(&self, feet: Vec3) -> Option<f32> {
         let stand = self.zone.as_ref().map_or(Vec3::ZERO, |zone| zone.stand);
         let place = feet + stand;
         let profile = sapphire_moves::ControllerProfile::default();
-        let surface = self
-            .water_twin
+        self.water_twin
             .column(place.x, place.z)
             .map(|(rest, _)| rest - stand.y)
-            .filter(|surface| surface - feet.y < profile.swim_depth * profile.height);
-        self.follow_wader(id, feet, surface);
+            .filter(|surface| surface - feet.y < profile.swim_depth * profile.height)
     }
 
     /// The floor the water twin reads under its bodies' surfaces for the camera (after M6 Z3's review): the ground the

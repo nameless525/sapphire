@@ -40,6 +40,11 @@ const KEYED_SEED: u64 = 0x6B65_7965_6421;
 /// hop between zones, and it lays no line of particles across the gap.
 const MAX_STEP_MOVE: f32 = 3.0;
 
+/// The age in seconds past which an effect's is summed in 64 bits. In 32 a sixtieth of a second rounds the more the
+/// longer it plays: a sixteenth too little after nine hours, and to nothing after six days. Below it a step loses at
+/// most a part in 500, and an effect's look stays to the bit what a sum in 32 bits gives.
+const LONG_AGE: f32 = 1024.0;
+
 /// An emitter that isn't stateless, in [`VfxWorld`]'s map of each effect's emitters into its stateless table.
 const NOT_STATELESS: u32 = u32::MAX;
 
@@ -178,6 +183,8 @@ struct Slot {
     events: Rng,
     /// Seconds on the owner's clock since it spawned.
     age: f32,
+    /// `age` as it's summed past [`LONG_AGE`].
+    long_age: f64,
     /// This step's time on the owner's clock, which a frame reads back along ([`VfxWorld::write_frame`]).
     step: f32,
     /// No more emission or samples; it ends when what it holds has.
@@ -284,6 +291,7 @@ impl Slot {
             rng: Rng::new(0, 0),
             events: Rng::new(0, 0),
             age: 0.0,
+            long_age: 0.0,
             step: 0.0,
             stopped: false,
             stopped_at: 0.0,
@@ -1177,7 +1185,13 @@ impl VfxWorld {
         self.world_clock += f64::from(steps.of(OwnerId::WORLD));
         for slot in self.slots.iter_mut().filter(|slot| slot.live) {
             slot.step = steps.of(slot.owner);
-            slot.age = (slot.age + slot.step).min(f32::MAX);
+            if slot.age < LONG_AGE {
+                slot.age = (slot.age + slot.step).min(f32::MAX);
+                slot.long_age = f64::from(slot.age);
+            } else {
+                slot.long_age = (slot.long_age + f64::from(slot.step)).min(f64::from(f32::MAX));
+                slot.age = slot.long_age as f32;
+            }
         }
         self.resolve_forces();
         self.update_particles();

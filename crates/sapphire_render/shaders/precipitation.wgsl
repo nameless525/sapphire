@@ -2,13 +2,14 @@
 // design): one instanced draw a layer of the weather's precipitation, four vertices a drop and nothing
 // kept between frames but the far sheets' phases, which the CPU sums. Each drop is a hash of its index
 // and its slot's cycle (`procedural_particles.wgsl`), in a box about the camera that the world's drops
-// wrap through, so the camera moving moves none of them; it falls and drifts in the frame's wind
-// (`wind.wgsl`) for one cycle of its slot and is born again elsewhere, so a gust bends the rain without
-// any drop leaping. Below the shelter's height it collapses, a splash on the occluder's top standing in
-// for the first moments of its fall past it, and a hailstone hops once off it; below the water's surface it
-// collapses with no splash, the water's own rain rings standing in for one. A layer's first instances
-// are its far sheets: large veils behind the box, facing the camera, under its drops. The program is
-// frame.wgsl, materials.wgsl, wind.wgsl, procedural_particles.wgsl, then this file.
+// wrap through, so the camera moving moves none of them; it falls and drifts in the wind (`wind.wgsl`)
+// as it blew when the drop was born, for one cycle of its slot, and is born again elsewhere, so a gust
+// bends the rain without any drop leaping. Below the shelter's height it collapses, a splash on the
+// occluder's top standing in for the first moments of its fall past it, and a hailstone hops once
+// off it; below the water's surface it collapses with no splash, the water's own rain rings standing
+// in for one. A layer's first instances are its far sheets: large veils behind the box, facing the
+// camera, under its drops. The program is frame.wgsl, materials.wgsl, wind.wgsl,
+// procedural_particles.wgsl, then this file.
 
 // `precipitation::AFTER_RESOLVE_CONSTANT`: this pipeline draws over temporal AA's resolved frame, at
 // the output's size, unjittered, testing depth by hand against the scene prepass's; otherwise at the
@@ -120,6 +121,8 @@ struct PrecipitationLayer {
     // jumps them. x: how far the pattern has fallen, m, wrapped to whole periods; y: the first carry's
     // weight, the second's its rest. z (M6 Z3): the drops' cycles, the same fall in the box's heights,
     // wrapped to whole periods of the hash's 256, so a blend of speed and the clock's wrap move no drop.
+    // w: the seconds one of those cycles takes at the layer's speed now (snow's too, whose path keeps its
+    // starting speed).
     phases: vec4<f32>,
     // M6 Y5: the wind's two carries of the sheets' pattern, m (xy the first, zw the second), each
     // bounded and set back while its weight is nought.
@@ -305,9 +308,14 @@ fn vs_precipitation(
     );
     let start = (unit * 2.0 - 1.0) * half;
 
-    // Falling, and drifting in the air where it falls.
+    // Falling, and drifting in the air where it falls, its gust and turbulence as they blew when the drop was
+    // born. Its place is its speed times its age, so air changing under it would shove it by its whole age's
+    // worth of the change: late in a slow fall, several times faster than the wind and as often against it.
+    // Born before the wind clock's wrap, its time is below 0, where every oscillator still reads its own cycle.
     let still = particles_wrap(start + vec3<f32>(0.0, -fall * age, 0.0), center, half);
-    let air = wind_air(wind.current, 0u, still) * layer.motion.y;
+    var birth = wind.current;
+    birth.time.x -= share * layer.phases.w;
+    let air = wind_air(birth, 0u, still) * layer.motion.y;
     let velocity = vec3<f32>(air.x, -fall, air.z);
     var position = start + velocity * age;
     if kind == PRECIPITATION_SNOW {

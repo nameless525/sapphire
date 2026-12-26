@@ -1786,7 +1786,9 @@ impl Scene {
     #[must_use]
     pub fn may_thunder(&self) -> bool {
         let coming = |next: &NextZone| next.strikes && !matches!(next.coming, Coming::Failed(_));
-        self.weather_system.may_strike() || self.next_zones.iter().any(coming)
+        self.weather_system.may_strike()
+            || self.lightning.needs_thunder()
+            || self.next_zones.iter().any(coming)
     }
 
     /// The ambience of each zone coming next whose look is read and makes a sound (M6 U7, line 51), until it fails or
@@ -2649,6 +2651,9 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
         }
     }
 }
+
+#[cfg(test)]
+mod day;
 
 #[cfg(test)]
 mod tests {

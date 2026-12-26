@@ -37,6 +37,13 @@ pub const DAY_SECONDS: f32 = 1_440.0;
 /// The longest day the pane's clock takes, in seconds of world time: a week.
 pub const MOST_DAY_SECONDS: f32 = 604_800.0;
 
+/// Weather regions and atmosphere volumes have separate namespaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub enum StandKind {
+    Region,
+    Volume,
+}
+
 /// How the weather pane shows the stage.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WeatherView {
@@ -48,6 +55,8 @@ pub struct WeatherView {
     pub day_seconds: f32,
     /// Where it stands: a region's or an atmosphere volume's name, or nowhere in particular.
     pub stand: Option<String>,
+    /// None with no selection or for a legacy, unqualified name.
+    pub stand_kind: Option<StandKind>,
     /// Eye adaptation's preview (M6 V4): the stage runs it, where the tier has it, and the pane prints its reading.
     /// Off by default, so the stage shows what the capture command it prints does.
     pub adaptation: bool,
@@ -62,6 +71,7 @@ impl Default for WeatherView {
             hour: 13.0,
             day_seconds: DAY_SECONDS,
             stand: None,
+            stand_kind: None,
             adaptation: false,
         }
     }
@@ -102,18 +112,39 @@ pub enum Stand {
 }
 
 impl Stand {
-    /// What `name` names in `zone`, at `path`: its weather region, else its atmosphere volume; `None` for nowhere.
+    /// Resolves a name from a legacy script only when it picks a single kind.
     pub fn of(zone: &ZoneDocument, path: &Path, name: Option<&str>) -> Result<Self, String> {
+        Self::resolve(zone, path, name, None)
+    }
+
+    pub(crate) fn resolve(
+        zone: &ZoneDocument,
+        path: &Path,
+        name: Option<&str>,
+        kind: Option<StandKind>,
+    ) -> Result<Self, String> {
         let Some(name) = name else { return Ok(Self::Nowhere) };
-        let regions = zone.weather_plan.iter().flat_map(|plan| &plan.regions);
-        if let Some(region) = regions.into_iter().find(|region| region.name == name) {
-            return Ok(Self::Region { name: name.to_owned(), at: Vec3::from(region.position) });
+        let region = zone
+            .weather_plan
+            .iter()
+            .flat_map(|plan| &plan.regions)
+            .find(|region| kind != Some(StandKind::Volume) && region.name == name);
+        let volume =
+            zone.volumes.iter().find(|volume| kind != Some(StandKind::Region) && volume.name == name);
+        match (region, volume) {
+            (Some(_), Some(_)) => Err(format!(
+                "Both a weather region and an atmosphere volume are called {name:?}. Use WeatherStandAt(kind: Region, name: {name:?}) or WeatherStandAt(kind: Volume, name: {name:?})."
+            )),
+            (Some(region), None) => {
+                Ok(Self::Region { name: name.to_owned(), at: Vec3::from(region.position) })
+            }
+            (None, Some(volume)) => Ok(Self::Volume {
+                name: name.to_owned(),
+                at: Vec3::from(volume.position),
+                look: beside(path, &volume.look),
+            }),
+            (None, None) => Err(format!("the zone has no matching weather stand called {name:?}")),
         }
-        if let Some(volume) = zone.volumes.iter().find(|volume| volume.name == name) {
-            let look = beside(path, &volume.look);
-            return Ok(Self::Volume { name: name.to_owned(), at: Vec3::from(volume.position), look });
-        }
-        Err(format!("the zone has no weather region or atmosphere volume called {name:?}"))
     }
 
     /// Where it stands, if anywhere.

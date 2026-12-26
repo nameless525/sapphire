@@ -316,6 +316,8 @@ pub enum Command {
     /// Stands the weather pane in a weather region or an atmosphere volume of the zone it follows, by name, or
     /// nowhere in particular: a region's state rules there, and a volume's look lies over the town.
     WeatherStand(Option<String>),
+    /// Picks an explicit kind even when a weather region and an atmosphere volume share a name.
+    WeatherStandAt { kind: crate::weather::StandKind, name: String },
     /// Sets how many seconds of world time the weather pane's day lasts, which a change's seconds are measured in.
     WeatherDay(f32),
     /// Picks the weather library's state by its name, on the weather pane: the one whose numbers and partial day it
@@ -648,6 +650,7 @@ impl Command {
             Self::WeatherTier(_) => "WeatherTier",
             Self::WeatherAdaptation(_) => "WeatherAdaptation",
             Self::WeatherStand(_) => "WeatherStand",
+            Self::WeatherStandAt { .. } => "WeatherStandAt",
             Self::WeatherDay(_) => "WeatherDay",
             Self::WeatherState(_) => "WeatherState",
             Self::AddWeatherRegion { .. } => "AddWeatherRegion",
@@ -869,6 +872,8 @@ const COMMANDS: &[Registered] = registry! {
     "WeatherAdaptation", "WeatherAdaptation(true)", None, "Previews eye adaptation on the weather pane's stage";
     "WeatherStand", r#"WeatherStand(Some("drizzle"))"#, None,
         "Stands the weather pane in a weather region or atmosphere volume of the zone, or nowhere";
+    "WeatherStandAt", r#"WeatherStandAt(kind: Volume, name: "cave")"#, None,
+        "Stands in a named weather region or atmosphere volume of the selected kind";
     "WeatherDay", "WeatherDay(1440.0)", None, "Sets the seconds of world time in the weather pane's day";
     "WeatherState", r#"WeatherState("rain")"#, None,
         "Picks the weather library's state to edit, which the stage shows all day with no plan naming it";

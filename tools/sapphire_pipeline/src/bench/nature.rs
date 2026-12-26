@@ -1118,6 +1118,18 @@ impl Land {
     }
 }
 
+/// The same terrain-following points as a generated nature walk, without building the
+/// rest of the zone. Used by the stage's day test to drive its actual camera.
+pub fn walk_points(dir: &Path, name: &str) -> Result<Vec<[f32; 3]>, BenchError> {
+    let path = dir.join("nature.ron");
+    let nature: BenchNature = read_document(&path)?;
+    let walk =
+        nature.walks.iter().find(|walk| walk.name == name && walk.points.len() >= 2).ok_or_else(|| {
+            BenchError::Invalid { path, why: format!("missing walk {name:?} or too few points") }
+        })?;
+    Ok(Land.rail(&walk.points, walk.lift))
+}
+
 /// A walk lamp (M6 V10): its light, and how its post's prefab turns about +Y so the post stands beyond the light
 /// from the walk (M6 V10c), in degrees.
 struct WalkLamp {

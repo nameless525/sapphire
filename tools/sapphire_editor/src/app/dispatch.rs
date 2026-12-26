@@ -520,7 +520,8 @@ impl Editor {
             Command::WeatherShot(shot) => self.weather.view.shot = *shot,
             Command::WeatherTier(tier) => self.weather.view.tier = *tier,
             Command::WeatherAdaptation(on) => self.weather.view.adaptation = *on,
-            Command::WeatherStand(name) => self.weather_stand(name.as_deref()),
+            Command::WeatherStand(name) => self.weather_stand(name.as_deref(), None),
+            Command::WeatherStandAt { kind, name } => self.weather_stand(Some(name), Some(*kind)),
             Command::WeatherDay(seconds) => match crate::weather::day_seconds(*seconds) {
                 Ok(seconds) => self.weather.view.day_seconds = seconds,
                 Err(why) => self.refuse(why),

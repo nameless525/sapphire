@@ -38,7 +38,7 @@ use super::Editor;
 use super::look::{DayCurves, Hold, KeyHold, clock};
 use crate::commands::{Command, Picked};
 use crate::look::{LookShot, LookShown};
-use crate::weather::{Band, Scrubbed, Stand, WeatherView, beside, normal, setup, strip};
+use crate::weather::{Band, Scrubbed, Stand, StandKind, WeatherView, beside, normal, setup, strip};
 
 /// The pane's state: how the stage shows, what it follows, and what a person has hold of.
 #[derive(Debug, Default)]
@@ -215,7 +215,7 @@ impl Editor {
         let id = zone?;
         let document = self.documents.get::<ZoneDocument>(id)?.last_good()?;
         let Ok(Stand::Volume { look, .. }) =
-            Stand::of(document, self.documents.path(id)?, view.stand.as_deref())
+            Stand::resolve(document, self.documents.path(id)?, view.stand.as_deref(), view.stand_kind)
         else {
             return None;
         };
@@ -313,12 +313,13 @@ impl Editor {
     }
 
     /// What [`Command::WeatherStand`] does: stands where the zone the pane follows names, or nowhere in particular.
-    pub(super) fn weather_stand(&mut self, name: Option<&str>) {
+    pub(super) fn weather_stand(&mut self, name: Option<&str>, kind: Option<StandKind>) {
+        let mut selected = None;
         if let Some(name) = name {
             let zone = self.weather_pair().and_then(|pair| pair.zone);
             let found = zone.and_then(|id| {
                 let zone = self.documents.get::<ZoneDocument>(id)?.last_good()?;
-                Some(Stand::of(zone, self.documents.path(id)?, Some(name)))
+                Some(Stand::resolve(zone, self.documents.path(id)?, Some(name), kind))
             });
             match found {
                 None => {
@@ -326,9 +327,12 @@ impl Editor {
                         .refuse("no zone's plan names a weather library here, so there's nowhere to stand");
                 }
                 Some(Err(why)) => return self.refuse(why),
-                Some(Ok(_)) => {}
+                Some(Ok(Stand::Region { .. })) => selected = Some(StandKind::Region),
+                Some(Ok(Stand::Volume { .. })) => selected = Some(StandKind::Volume),
+                Some(Ok(Stand::Nowhere)) => {}
             }
         }
+        self.weather.view.stand_kind = selected;
         self.weather.view.stand = name.map(str::to_owned);
     }
 
@@ -523,27 +527,27 @@ impl Editor {
             return;
         };
         let regions = document.weather_plan.iter().flat_map(|plan| &plan.regions);
-        let mut stands: Vec<(Option<String>, String)> = vec![(None, "Nowhere in particular".to_owned())];
-        stands.extend(
-            regions
-                .map(|region| (Some(region.name.clone()), format!("In {} ({})", region.name, region.state))),
-        );
-        stands.extend(document.volumes.iter().map(|volume| {
-            (
-                Some(volume.name.clone()),
-                format!(
-                    "In {} ({} over the whole town at full strength)",
-                    volume.name,
-                    file_name(&beside(path, &volume.look))
-                ),
-            )
-        }));
         ui.horizontal_wrapped(|ui| {
             ui.label("Stand:");
-            for (name, label) in stands {
-                if ui.selectable_label(view.stand == name, label).clicked() {
-                    asked.push(Command::WeatherStand(name));
+            if ui.selectable_label(view.stand.is_none(), "Nowhere in particular").clicked() {
+                asked.push(Command::WeatherStand(None));
+            }
+            let mut button = |kind, name: &str, label| {
+                let selected = view.stand_kind == Some(kind) && view.stand.as_deref() == Some(name);
+                if ui.selectable_label(selected, label).clicked() {
+                    asked.push(Command::WeatherStandAt { kind, name: name.to_owned() });
                 }
+            };
+            for region in regions {
+                button(StandKind::Region, &region.name, format!("In {} ({})", region.name, region.state));
+            }
+            for volume in &document.volumes {
+                let look = file_name(&beside(path, &volume.look));
+                button(
+                    StandKind::Volume,
+                    &volume.name,
+                    format!("In {} ({look} over the whole town at full strength)", volume.name),
+                );
             }
         });
     }
@@ -696,7 +700,7 @@ fn scrub(
     let stand = match zone
         .and_then(|id| Some((documents.get::<ZoneDocument>(id)?.last_good()?, documents.path(id)?)))
     {
-        Some((zone, path)) => Stand::of(zone, path, view.stand.as_deref())?,
+        Some((zone, path)) => Stand::resolve(zone, path, view.stand.as_deref(), view.stand_kind)?,
         None => Stand::Nowhere,
     };
     let over = match &stand {

@@ -67,6 +67,49 @@ const HISTORY_ONLY_ENV: &str = "SAPPHIRE_CAPTURE_HISTORY_ONLY";
 /// The directory a capture writes each of its frames to, for a flash analysis (M4 A3).
 const SEQUENCE_ENV: &str = "SAPPHIRE_CAPTURE_SEQUENCE";
 
+/// The paired lightning controls for exit 15. The stage normally gets no flash rule in a
+/// capture without fight cues. Ask the same admission callback explicitly before extraction.
+const LIGHTNING_ENV: &str = "SAPPHIRE_CAPTURE_LIGHTNING";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LightningTrace {
+    Observe,
+    Allow,
+    Hold,
+}
+
+impl LightningTrace {
+    fn requested(value: Option<&std::ffi::OsStr>) -> Result<Option<Self>, AppInitError> {
+        match value.and_then(std::ffi::OsStr::to_str) {
+            None if value.is_none() => Ok(None),
+            Some("observe") => Ok(Some(Self::Observe)),
+            Some("allow") => Ok(Some(Self::Allow)),
+            Some("hold") => Ok(Some(Self::Hold)),
+            _ => Err(AppInitError::msg(format!("{LIGHTNING_ENV} must be observe, allow or hold"))),
+        }
+    }
+
+    fn rule(self, scene: &mut sapphire_stage::scene::Scene) -> u32 {
+        let mut attempts = 0;
+        if self != Self::Observe {
+            scene.rule_lightning(sapphire_world::weather::lightning::ScreenRule { reduced: false }, |_| {
+                attempts += 1;
+                self == Self::Allow
+            });
+        }
+        attempts
+    }
+
+    fn report(self, stage: &Stage, frame: u32, attempts: u32) {
+        let stats = stage.scene.lightning_stats();
+        let packet = stage.scene.packet();
+        tracing::info!(target: LOG_TARGET,
+            frame, seconds = packet.time_seconds, rule = ?self, attempts,
+            strikes = stats.strikes, held = stats.held, global = stats.flash, deck = packet.storm.flash,
+            "capture lightning");
+    }
+}
+
 /// Where frame `index` of [`SEQUENCE_ENV`]'s sequence goes in `dir`: names that sort in the frames' order.
 fn sequence_frame(dir: &Path, index: u32) -> PathBuf {
     dir.join(format!("frame-{index:05}.png"))
@@ -338,6 +381,7 @@ pub(crate) fn run(
     width: u32,
     height: u32,
 ) -> Result<(), AppInitError> {
+    let trace = LightningTrace::requested(std::env::var_os(LIGHTNING_ENV).as_deref())?;
     let history_only = history_only_requested(std::env::var_os(HISTORY_ONLY_ENV).as_deref())?;
     let every_frame = std::env::var_os(SEQUENCE_ENV).map(PathBuf::from);
     if let Some(dir) = &every_frame {
@@ -407,6 +451,7 @@ pub(crate) fn run(
                 ],
             };
             kept += u32::from(written[1].is_some());
+            let attempts = trace.map(|trace| trace.rule(&mut stage.scene));
             let drawn = match written.iter().any(Option::is_some) {
                 true => render(stage, width, height).and_then(|pixels| {
                     written.iter().flatten().try_for_each(|path| write_png(path, width, height, &pixels))?;
@@ -416,6 +461,9 @@ pub(crate) fn run(
             };
             stage.lose_frames = false;
             history_only_frames += u32::from(drawn?);
+            if let Some((trace, attempts)) = trace.zip(attempts) {
+                trace.report(stage, frame, attempts);
+            }
             stage.scene.end_frame();
             stage.gpu.device().poll(wgpu::PollType::wait_indefinitely()).map_err(AppInitError::msg)?;
             // The frames still to come, the captured one included, each this many ticks later.
@@ -439,7 +487,14 @@ pub(crate) fn run(
     }
     // Every step has run: a world that isn't the recorded one doesn't become a picture.
     stage.show.fight.check().map_err(AppInitError::msg)?;
+    let attempts = trace.map(|trace| trace.rule(&mut stage.scene));
     let pixels = render(stage, width, height)?;
+    if let Some((trace, attempts)) = trace.zip(attempts) {
+        trace.report(stage, earlier, attempts);
+        if trace == LightningTrace::Hold && stage.scene.lightning_stats().held == 0 {
+            return Err(AppInitError::msg("the lightning capture held no strike"));
+        }
+    }
     write_capture(&stage.gpu, path, (width, height), &pixels)?;
     let last = [
         every_frame.as_deref().map(|dir| sequence_frame(dir, earlier)),
@@ -855,6 +910,42 @@ mod tests {
         assert_eq!(sequence.anothers_frame().expect("a folder"), Some(dir.join("walk-00080.png")));
         assert_eq!(std::fs::read(dir.join("walk-00080.png")).expect("still there"), b"walk-00080.png");
         std::fs::remove_dir_all(&dir).expect("the test's own folder");
+    }
+
+    #[test]
+    fn lightning_capture_records_a_real_refusal_and_a_single_deck_swell() {
+        use sapphire_world::weather::lightning::{HELD_FLASH, Strike};
+        assert_eq!(LightningTrace::requested(None).unwrap(), None);
+        assert!(LightningTrace::requested(Some("deny".as_ref())).is_err());
+        for (name, held) in [("hold", true), ("allow", false)] {
+            let trace = LightningTrace::requested(Some(name.as_ref())).unwrap().unwrap();
+            let mut scene = sapphire_stage::scene::Scene::with_character(
+                sapphire_render::MeshHandle::from_raw(0),
+                [[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]],
+                false,
+            );
+            let storm = scene.weather_system().document().state("storm").unwrap();
+            scene
+                .set_weather_state(Some(sapphire_world::tod::weather::WeatherBlend::settled(storm)))
+                .unwrap();
+            scene.camera_mut().look_from(0.0, (-60.0_f32).to_radians());
+            scene.strike(Strike { at: 5.0, bearing: 0.0, distance: 600.0 });
+            let mut attempts = 0;
+            let mut deck = [0.0; 600];
+            let mut peak = 0.0_f32;
+            for weight in &mut deck {
+                scene.step();
+                attempts += trace.rule(&mut scene);
+                *weight = scene.frame_packet(1.0, Some((640, 360)), &mut ()).storm.flash;
+                peak = peak.max(scene.lightning().flash());
+                scene.end_frame();
+            }
+            assert_eq!(attempts, 1);
+            assert_eq!(scene.lightning_stats().held, u64::from(held));
+            assert_eq!(peak <= HELD_FLASH, held);
+            assert!(deck[304] > 0.0);
+            assert_eq!(deck[304] >= deck[307], held);
+        }
     }
 
     #[test]

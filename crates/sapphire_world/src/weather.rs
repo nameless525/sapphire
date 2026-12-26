@@ -715,33 +715,40 @@ fn jumped(last: WeatherClock, clock: WeatherClock) -> bool {
     moved.is_finite() && ran.is_finite() && moved.abs() > JUMP_HOURS && (moved - ran).abs() > JUMP_HOURS
 }
 
+/// The region travels with the weather it supplied, including while fading out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Source {
+    state: Option<usize>,
+    region: Option<usize>,
+}
+
 /// The world's state changing from `from` to `to` (either none: no state, the day as it is), from
 /// `start` over `seconds`, eased slow at both ends; then, if the world wants a third state, toward `then`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Transition {
-    from: Option<usize>,
-    to: Option<usize>,
+    from: Source,
+    to: Source,
     start: f64,
     seconds: f32,
     /// A quickened pair stays quick even if its queue is cancelled.
     accelerated: bool,
-    /// The state the world wants once this one finishes (`Some(None)`: no state).
-    then: Option<Option<usize>>,
+    /// The state the world wants once this one finishes.
+    then: Option<Source>,
 }
 
 impl Transition {
-    fn settled(state: Option<usize>, now: f64) -> Self {
+    fn settled(state: Source, now: f64) -> Self {
         Self { from: state, to: state, start: now, seconds: 0.0, accelerated: false, then: None }
     }
 
     /// Where it is headed in the end.
-    fn aim(&self) -> Option<usize> {
+    fn aim(&self) -> Source {
         self.then.unwrap_or(self.to)
     }
 
     /// How far along it is at `now`, 0 to 1, before easing.
     fn progress(&self, now: f64) -> f32 {
-        if self.seconds <= 0.0 || self.from == self.to {
+        if self.seconds <= 0.0 || self.from.state == self.to.state {
             return 1.0;
         }
         (((now - self.start) / f64::from(self.seconds)) as f32).clamp(0.0, 1.0)
@@ -750,7 +757,7 @@ impl Transition {
     /// The states and weights at `now`: `to` over `from` by the eased progress.
     fn blend(&self, now: f64) -> Option<WeatherBlend> {
         let weight = Ease::Smooth.apply(self.progress(now));
-        match (self.from, self.to) {
+        match (self.from.state, self.to.state) {
             (Some(from), Some(to)) => Some(WeatherBlend { from: Some(from), to, weight }),
             (None, Some(to)) => Some(WeatherBlend { from: None, to, weight }),
             (Some(from), None) => Some(WeatherBlend { from: None, to: from, weight: 1.0 - weight }),
@@ -882,13 +889,16 @@ impl WeatherSystem {
 
     /// Puts back the world's weather as [`Self::hold`] kept it: the tool, by its states' names
     /// ([`Self::restore_tool`]), and, under the plan it was held under, the world's weather: a transition in flight
-    /// runs on, the shares are where they were, and a resolve at the clock it kept is no jump. If a plan was laid
-    /// since, as a trip's arrival lays one, that plan's weather is left as its arrival made it: the hold's state
-    /// numbers and shares are another zone's, and a resolve at an hour other than the last one's arrives there,
-    /// a jump of the hour. The plan and the override are left as they are.
+    /// runs on, the shares are where they were, and a resolve at the clock it kept is no jump. A trip under
+    /// preview keeps the destination plan and override. Resolve its arrival again at the next gameplay
+    /// camera, even if photo mode never changed the hour.
     pub fn restore(&mut self, hold: &WeatherHold) {
         self.restore_tool(hold);
-        self.restore_world(hold);
+        if hold.plans == self.plans {
+            self.restore_world(hold);
+        } else {
+            self.start_over();
+        }
     }
 
     /// [`Self::restore`] without the tool: the world's weather as `hold` kept it, if no plan was laid since.
@@ -923,7 +933,10 @@ impl WeatherSystem {
             }
             None => (None, None),
         };
-        let wanted = self.request.as_ref().map(|(request, _)| request.state).or(planned);
+        let wanted = match &self.request {
+            Some((request, _)) => Source { state: Some(request.state), region: None },
+            None => Source { state: planned, region },
+        };
         // A jump of time of day arrives at its hour, as a load there does (M6 Z3).
         self.snap |= self.clock.replace(clock).is_some_and(|last| jumped(last, clock));
         let world = match self.world.filter(|_| !self.snap) {
@@ -960,7 +973,7 @@ impl WeatherSystem {
             resolve_time: stopwatch.elapsed(),
             live: self.frame.live,
             transition: Ease::Smooth.apply(world.progress(now)),
-            state: world.aim(),
+            state: world.aim().state,
             region,
             overridden: self.request.is_some(),
             cutscene_weight,
@@ -1017,12 +1030,25 @@ impl WeatherSystem {
         self.shares.now
     }
 
+    /// The current stage can still draw an outgoing override after its request has gone.
+    /// Include its transition and any queued state until they finish. A trip carries the
+    /// requests alone and starts a fresh transition in its destination.
+    fn transitioning(&self) -> impl Iterator<Item = usize> {
+        self.world.into_iter().flat_map(|world| {
+            let moving = self.clock.is_some_and(|clock| world.progress(clock.seconds) < 1.0);
+            [world.from.state.filter(|_| moving), world.to.state, world.then.and_then(|next| next.state)]
+                .into_iter()
+                .flatten()
+        })
+    }
+
     /// Whether the shares may go wet here (M6 Y2): wet already, or a state the plan may show or the
     /// override names wets. What a stage declares the wet surfaces' pipelines by.
     pub fn may_be_wet(&self) -> bool {
         self.shares.now.is_wet()
             || self.plan.as_ref().is_some_and(|plan| plan.may_be_wet(&self.document))
             || self.override_wets()
+            || self.transitioning().any(|state| wets(&self.document, Some(state)))
     }
 
     /// Whether rain or snow may fall here (M6 W6): a state the plan may show, the override's, the tool's
@@ -1031,6 +1057,7 @@ impl WeatherSystem {
     pub fn may_precipitate(&self) -> bool {
         self.tool_falls()
             || self.override_falls()
+            || self.transitioning().any(|state| falls(&self.document, Some(state)))
             || self.shot.is_some_and(|(state, _)| falls(&self.document, Some(state)))
             || self.plan.as_ref().is_some_and(|plan| plan.may_precipitate(&self.document))
     }
@@ -1045,6 +1072,7 @@ impl WeatherSystem {
             || now.ice > 0.0
             || self.tool_covers()
             || self.override_covers()
+            || self.transitioning().any(|state| covers(&self.document, Some(state)))
             || self.shot.is_some_and(|(state, _)| covers(&self.document, Some(state)))
             || self.plan.as_ref().is_some_and(|plan| plan.may_cover(&self.document))
     }
@@ -1078,6 +1106,7 @@ impl WeatherSystem {
     pub fn may_strike(&self) -> bool {
         self.plan.as_ref().is_some_and(|plan| plan.may_strike(&self.document))
             || self.override_strikes()
+            || self.transitioning().any(|state| strikes(&self.document, state))
             || self.shot.is_some_and(|(state, _)| strikes(&self.document, state))
             || self.tool_strikes()
     }
@@ -1102,6 +1131,7 @@ impl WeatherSystem {
     pub fn may_chill(&self) -> bool {
         self.plan.as_ref().is_some_and(|plan| plan.may_chill(&self.document))
             || self.override_chills()
+            || self.transitioning().any(|state| chills(&self.document, state))
             || self.shot.is_some_and(|(state, _)| chills(&self.document, state))
             || self.tool_chills()
     }
@@ -1126,6 +1156,7 @@ impl WeatherSystem {
         let storms = |state: usize| storms(&self.document, state);
         self.plan.as_ref().is_some_and(|plan| plan.states().any(storms))
             || self.override_storms()
+            || self.transitioning().any(storms)
             || self.shot.is_some_and(|(state, _)| storms(state))
             || self.tool_storms()
     }
@@ -1149,6 +1180,7 @@ impl WeatherSystem {
         let shows = |state: usize| halo_or_aurora(&self.document, state);
         self.plan.as_ref().is_some_and(|plan| plan.states().any(shows))
             || self.override_halo_or_aurora()
+            || self.transitioning().any(shows)
             || self.shot.is_some_and(|(state, _)| shows(state))
             || self.tool_halo_or_aurora()
     }
@@ -1200,14 +1232,14 @@ impl WeatherSystem {
         match world.then {
             Some(then) if world.progress(now) >= 1.0 => {
                 let end = world.start + f64::from(world.seconds);
-                if then == world.to {
+                if then.state == world.to.state {
                     return Transition::settled(then, end);
                 }
                 Transition {
                     from: world.to,
                     to: then,
                     start: end,
-                    seconds: self.seconds(world.to, then),
+                    seconds: self.seconds(world.to.state, then.state),
                     accelerated: false,
                     then: None,
                 }
@@ -1224,13 +1256,13 @@ impl WeatherSystem {
     /// - toward a third state, the transition finishes first on its heavier state, [`TAIL_RATE`] times
     ///   faster from where it is (turned round if the outgoing state is the heavier), and the change to
     ///   `wanted` follows from there. So two states at most are ever the world's.
-    fn change(&self, world: Transition, wanted: Option<usize>, now: f64) -> Transition {
+    fn change(&self, world: Transition, wanted: Source, now: f64) -> Transition {
         let progress = world.progress(now);
         if progress >= 1.0 {
-            if world.to == wanted {
+            if world.to.state == wanted.state {
                 return Transition::settled(wanted, now);
             }
-            let seconds = self.seconds(world.to, wanted);
+            let seconds = self.seconds(world.to.state, wanted.state);
             return Transition {
                 from: world.to,
                 to: wanted,
@@ -1240,11 +1272,14 @@ impl WeatherSystem {
                 then: None,
             };
         }
-        if wanted == world.to {
-            return Transition { then: None, ..world };
+        if world.then.is_some_and(|next| next.state == wanted.state) {
+            return Transition { then: Some(wanted), ..world };
         }
-        if wanted == world.from {
-            let seconds = self.seconds(world.to, wanted);
+        if wanted.state == world.to.state {
+            return Transition { to: wanted, then: None, ..world };
+        }
+        if wanted.state == world.from.state {
+            let seconds = self.seconds(world.to.state, wanted.state);
             let start = now - f64::from(1.0 - progress) * f64::from(seconds);
             return Transition { from: world.to, to: wanted, start, seconds, accelerated: false, then: None };
         }
@@ -1260,6 +1295,27 @@ impl WeatherSystem {
         };
         let start = now - f64::from(done) * f64::from(seconds);
         Transition { from, to, start, seconds, accelerated: true, then: Some(wanted) }
+    }
+
+    /// Pick the source of a natural strike using an independent unit draw. Only regional
+    /// contributions restrict its placement. Tool, story, schedule and shot strikes are free.
+    #[must_use]
+    pub fn lightning_region(&self, draw: f64) -> Option<&WeatherRegion> {
+        if self.stats.tool {
+            return None;
+        }
+        let world = self.world?;
+        let mut remaining = draw * f64::from(self.frame.lightning);
+        for (state, weight) in self.blend?.live() {
+            let weight = weight * (1.0 - self.stats.cutscene_weight);
+            let rate = self.document.states().get(state)?.lightning.map_or(0.0, |storm| storm.per_minute);
+            remaining -= f64::from(weight * rate);
+            if remaining < 0.0 {
+                let source = if world.to.state == Some(state) { world.to } else { world.from };
+                return self.plan.as_ref()?.regions().get(source.region?);
+            }
+        }
+        None
     }
 
     /// The last resolve's blend, which [`TimeOfDay::set_weather_blend`] takes: `None` with no state live.

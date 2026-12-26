@@ -1285,6 +1285,30 @@ fn small_settings() -> StreamSettings {
 
 #[test]
 #[ignore = "needs a GPU"]
+fn opening_a_gridless_zone_releases_the_previous_grid() {
+    let looks = [RoomLook { grid: Some(vec![6.0]), ..RoomLook::default() }, RoomLook::default()];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    for (index, grid) in [(0, true), (1, false)] {
+        let next = ZoneStage::open(
+            &mut walk.content,
+            room(index).zone,
+            &format!("room_{index}"),
+            Vec3::ZERO,
+            small_settings(),
+            &mut walk.renderer,
+            &walk.gpu,
+        )
+        .expect("replacement loaded");
+        walk.scene.open_zone(next, &mut walk.content).expect("replacement installed");
+        walk.frame();
+        assert_eq!(walk.content.zone_probe_grid().is_some(), grid);
+        assert_eq!(!walk.content.probe_hours().is_empty(), grid);
+        assert_eq!(walk.renderer.stats().ambient.grid, grid);
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
 fn replacing_a_zone_does_not_orphan_its_entities_or_unmount_its_new_handles() {
     let mut walk = Walk::new(SyntheticZone::SMALL, StreamSettings::DESKTOP, Vec3::ZERO);
     walk.settle();
@@ -2928,8 +2952,14 @@ fn a_trip_into_a_storm_declares_the_bolt_and_asks_for_the_thunder_as_it_comes() 
     assert_eq!(built, 0, "the bolt's pipelines built as the zone came");
     assert!(walk.scene.may_thunder());
 
-    // A zone naming no plan gives the stage's own back, which can't strike: no bolt declared, no thunder asked.
+    // No new strikes. A bolt and thunder from before the trip can still be playing.
     walk.trip(1, settings);
+    for _ in 0..360 {
+        if !walk.scene.may_thunder() && !walk.scene.declared_pipelines(&()).effect_meshes {
+            break;
+        }
+        walk.frame();
+    }
     assert!(!walk.scene.declared_pipelines(&()).effect_meshes, "no bolt declared");
     assert!(!walk.scene.may_thunder());
     assert!(!walk.scene.ambience_cues().contains(&crate::audio::THUNDER_CUE));

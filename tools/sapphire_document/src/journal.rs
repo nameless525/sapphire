@@ -582,15 +582,34 @@ impl Appending {
     }
 }
 
+/// The lock on a session's folder, held until it's dropped. It's unlocked then, not only closed: a child process
+/// started meanwhile has a copy of every file open here until its own program runs, and one copy keeps a lock.
+#[derive(Debug)]
+struct SessionLock(File);
+
+impl SessionLock {
+    fn hold(file: File) -> Result<Self, TryLockError> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        // Closing it, next, lets go of it too, but for such a copy.
+        let _ = self.0.unlock();
+    }
+}
+
 /// One editor's session of the journal.
 #[derive(Debug)]
 pub struct Journal {
     /// This session's folder.
     session: PathBuf,
     /// Held while it runs: what tells another editor this session hasn't ended.
-    _lock: File,
+    _lock: SessionLock,
     /// The locks of the ended sessions whose entries it offers, by their folders.
-    adopted: BTreeMap<PathBuf, File>,
+    adopted: BTreeMap<PathBuf, SessionLock>,
     offers: Vec<Offer>,
     /// Entries it couldn't read, each with why, and changes of entries it offers that it passed over: left where
     /// they are for a person to look at.
@@ -616,13 +635,12 @@ impl Journal {
         // Locked under a hidden name and only then named, so an editor starting meanwhile never finds this
         // session's lock unheld: one with no lock is being made, and it leaves that alone.
         let making = session.join(format!(".{LOCK}.new"));
-        let lock = File::create(&making)?;
-        lock.try_lock().map_err(|error| match error {
+        let lock = SessionLock::hold(File::create(&making)?).map_err(|error| match error {
             TryLockError::Error(error) => error,
             TryLockError::WouldBlock => io::Error::other("a new session's lock is held already"),
         })?;
         // When this one was made, by the file system's clock, which is what the others' times are by.
-        let made = lock.metadata()?.modified().ok();
+        let made = lock.0.metadata()?.modified().ok();
         fs::rename(&making, session.join(LOCK))?;
         let mut journal = Self {
             session,
@@ -667,9 +685,7 @@ impl Journal {
                 return;
             }
         };
-        if lock.try_lock().is_err() {
-            return;
-        }
+        let Ok(lock) = SessionLock::hold(lock) else { return };
         for file in entries_in(session) {
             match Offer::read(&file) {
                 Ok((offer, passed_over)) => {
@@ -1073,7 +1089,7 @@ fn sweep_if_killed_making(session: &Path, made: SystemTime) {
     }
     match File::options().write(true).open(&making) {
         Ok(lock) => {
-            if !stale(&making) || lock.try_lock().is_err() {
+            if !stale(&making) || SessionLock::hold(lock).is_err() {
                 return;
             }
         }
@@ -1126,6 +1142,22 @@ fn same_path(a: &Path, b: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::Change;
+
+    /// As a child process has one until its own program runs.
+    #[test]
+    fn a_copy_of_its_lock_doesnt_keep_an_ended_session_running() {
+        let root = std::env::temp_dir().join(format!("sapphire_journal_lock_copy_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let ended = Journal::open(&root).expect("a session");
+        let (folder, copy) = (ended.session.clone(), ended._lock.0.try_clone().expect("a copy"));
+        let running = Journal::open(&root).expect("beside it");
+        assert!(folder.exists(), "it's running still");
+        drop((ended, running));
+        let next = Journal::open(&root).expect("after it");
+        assert!(!folder.exists(), "it ended, and had nothing to offer");
+        drop((next, copy));
+        fs::remove_dir_all(&root).expect("cleaned up");
+    }
 
     #[test]
     fn every_byte_cut_in_a_change_keeps_the_previous_frame() {

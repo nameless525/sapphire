@@ -40,7 +40,7 @@ use sapphire_look::{UiDrawList, UiPageState};
 use sapphire_math::Vec2;
 use sapphire_platform::{Event, LifecycleEvent, Timestamp, Window, WindowEvent};
 use sapphire_stage::content::ScreenAssets;
-use sapphire_ui::{Atlas, HudValues, PartyValues, UiEvent, UiHit, UiInput, UiMetrics, UiTree};
+use sapphire_ui::{Atlas, HudDesign, HudValues, PartyValues, UiEvent, UiHit, UiInput, UiMetrics, UiTree};
 use serde::{Deserialize, Serialize};
 
 pub use self::document::{
@@ -989,6 +989,9 @@ impl GameMenus {
         match placed {
             Ok(()) => {
                 self.shown.insert(index, place);
+                if self.screens.screens[place].model == ScreenModel::Hud {
+                    self.stack.set_full_size(index, HudDesign::shipped().full_size);
+                }
                 if self.screens.screens[place]
                     .rows
                     .iter()

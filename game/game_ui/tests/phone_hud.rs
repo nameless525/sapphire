@@ -3,12 +3,13 @@
 
 mod support;
 
-use game_ui::menus::{HudModel, MenuScreen, PARTY_DOWN, PARTY_NEXT};
+use game_ui::menus::{HudModel, MenuCommand, MenuScreen, PARTY_DOWN, PARTY_NEXT};
 use game_ui::screen::{ScreenStack, StackSetup};
 use sapphire_look::UiDrawList;
 use sapphire_math::Vec2;
 use sapphire_platform::Timestamp;
 use sapphire_ui::{Atlas, HudDesign, HudLayout, Insets, Rect, UiMetrics, UiTree};
+use support::walk::{Device, Walk};
 
 /// What holds each of the HUD's words and buttons that has a corner or an edge to keep to.
 const PLACED: [&str; 8] =
@@ -23,6 +24,7 @@ fn full_hud() -> HudModel {
         has_objective: true,
         has_enemy: true,
         has_boss: true,
+        names_enemy: false,
         has_party: true,
         has_party_first: true,
         has_party_second: true,
@@ -90,4 +92,37 @@ fn the_words_keep_off_what_the_device_covers_and_level_with_the_party() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// At the largest interface a phone hasn't the points for the HUD at its full size: 667×375 and 844×390 are
+/// these, at 1.2 points to one. Its words shrink with what's drawn beside them, and a finger still finds the
+/// pause.
+#[test]
+fn the_words_shrink_with_the_hud_where_it_has_to_fit() {
+    for size in [(556, 312), (703, 325)] {
+        for locale in ["en", "ja"] {
+            let at = format!("{locale}, {size:?}");
+            let mut walk = Walk::new(support::assets(), locale, false, size, Device::Finger);
+            walk.menus.open(MenuScreen::HUD);
+            *walk.menus.model_mut::<HudModel>(MenuScreen::HUD).unwrap() = full_hud();
+            walk.settle();
+
+            let frame = Vec2::new(size.0 as f32, size.1 as f32);
+            let layout = HudLayout::designed(UiMetrics::new(frame, Insets::default()), HudDesign::shipped());
+            assert!(layout.scale < 1.0, "{at}: the drawn HUD shrinks");
+            let tree = walk.tree(MenuScreen::HUD);
+            let share = |name| rect(tree, name).center() / tree.size();
+            for (row, slot) in ROWS.iter().zip(&layout.party.rows) {
+                let middle = share(row).y * frame.y;
+                assert!((middle - slot.chip.y).abs() < 0.5, "{at}: {row} at {middle}, {slot:?}");
+            }
+            let pause = share("pause");
+            assert!(walk.menus.hud_takes(pause), "{at}");
+            // The edge of it, which a finger's place in the wrong points would miss.
+            let corner = rect(tree, "pause");
+            let edge = Vec2::new(corner.min.x + 4.0, corner.center().y) / tree.size() * frame;
+            walk.tap(edge);
+            assert_eq!(walk.commands, [MenuCommand::Pause], "{at}");
+        }
+    }
 }

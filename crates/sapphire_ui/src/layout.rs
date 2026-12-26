@@ -128,6 +128,25 @@ impl UiMetrics {
         let middle = (min + max) * 0.5;
         Rect { min: min.min(middle), max: max.max(middle) }
     }
+
+    /// How large an interface made for `full` points of [`Self::safe`] can be here: 1 where they fit, and less
+    /// where it has to shrink.
+    pub fn fit(&self, full: [f32; 2]) -> f32 {
+        let safe = self.safe();
+        (safe.height() / full[1]).min(safe.width() / full[0]).clamp(0.01, 1.0)
+    }
+
+    /// The same frame, for an interface drawn `fit` times as large: its points are that much smaller, so
+    /// there are more of them.
+    #[must_use]
+    pub fn shrunk(self, fit: f32) -> Self {
+        let Insets { left, top, right, bottom } = self.insets;
+        Self {
+            size: self.size / fit,
+            insets: Insets { left: left / fit, top: top / fit, right: right / fit, bottom: bottom / fit },
+            scale: self.pixels_per_point() * fit,
+        }
+    }
 }
 
 fn positive_or_one(scale: f32) -> f32 {

@@ -12,7 +12,7 @@ use sapphire_assets::ui::{UiDocument, UiModel};
 use sapphire_loc::{LocaleSettings, Localizer, StringTable};
 use sapphire_look::{UiDrawList, UiPageState};
 use sapphire_platform::Timestamp;
-use sapphire_ui::{Atlas, Insets, UiEvent, UiFonts, UiFrame, UiInput, UiMetrics, UiTree};
+use sapphire_ui::{Atlas, Insets, UiEvent, UiFonts, UiFrame, UiInput, UiMetrics, UiPointer, UiTree};
 
 /// What [`ScreenStack::push_plain_under`] stands behind a screen. Not cooked: it says nothing, and no game
 /// shows it.
@@ -54,6 +54,10 @@ struct Screen {
     drawn: bool,
     /// Steps of focus taken as it opens, as [`UiTree::walk`] names them.
     walk: Vec<String>,
+    /// What it shrinks to fit: [`ScreenStack::set_full_size`].
+    full_size: Option<[f32; 2]>,
+    /// How large its last layout was of what it would have been: [`UiMetrics::fit`].
+    fit: f32,
 }
 
 /// Screens, ready to draw over a scene: see this module.
@@ -75,6 +79,8 @@ pub struct ScreenStack {
     /// The screen the last [`Self::input`] went to, whose events [`Self::drain_events`] reads: a press that
     /// closes it starts its leave, and its event still has to reach the game.
     took_input: Option<usize>,
+    /// An input's pointers in a shrunk screen's points, kept to be written into.
+    pointers: Vec<UiPointer>,
 }
 
 impl std::fmt::Debug for ScreenStack {
@@ -119,6 +125,7 @@ impl ScreenStack {
             pages: UiPageState::NO_RENDERER,
             now: Timestamp::default(),
             took_input: None,
+            pointers: Vec::with_capacity(32),
         })
     }
 
@@ -184,8 +191,17 @@ impl ScreenStack {
         if let Some(previous) = self.took_input.as_mut().filter(|old| **old >= index) {
             *previous += 1;
         }
-        self.screens.insert(index, Screen { tree, model, opened_at, opened: false, drawn: false, walk });
+        self.screens.insert(
+            index,
+            Screen { tree, model, opened_at, opened: false, drawn: false, walk, full_size: None, fit: 1.0 },
+        );
         Ok(())
+    }
+
+    /// Shrinks the screen at `index` where fewer than `full` points are clear of what the device covers, as
+    /// `sapphire_ui::HudLayout` shrinks what's drawn beside it.
+    pub fn set_full_size(&mut self, index: usize, full: [f32; 2]) {
+        self.screens[index].full_size = Some(full);
     }
 
     /// Takes off the screen at `index`, counting from the bottom.
@@ -269,7 +285,15 @@ impl ScreenStack {
         }
         self.took_input = next;
         if let Some(index) = self.took_input {
-            self.screens[index].tree.input(input, self.now);
+            let Screen { tree, fit, .. } = &mut self.screens[index];
+            self.pointers.clear();
+            self.pointers.extend(
+                input
+                    .pointers
+                    .iter()
+                    .map(|pointer| UiPointer { position: pointer.position / *fit, ..*pointer }),
+            );
+            tree.input(&UiInput { pointers: &self.pointers, ..*input }, self.now);
         }
     }
 
@@ -410,6 +434,8 @@ impl ScreenStack {
             }
         };
         for screen in &mut self.screens {
+            screen.fit = screen.full_size.map_or(1.0, |full| metrics.fit(full));
+            let metrics = if screen.fit < 1.0 { metrics.shrunk(screen.fit) } else { metrics };
             screen.tree.set_text_scale(text_scale);
             let model = screen.model.as_partial_reflect();
             if !screen.opened {

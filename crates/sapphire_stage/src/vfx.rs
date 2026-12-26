@@ -568,6 +568,8 @@ impl VfxPlayer {
             self.arcs.fill(None);
             self.streaks.fill(None);
             self.shown.fill(None);
+            // The show starts over with it: some effects start on its first tick alone.
+            self.world_ticks = 0;
         }
     }
 
@@ -1549,6 +1551,24 @@ mod tests {
                 player.set_tier(tier);
                 assert_eq!(player.world.stats().particles, live.particles);
             }
+        }
+    }
+
+    /// A tier change ends every effect, those a show starts only once among them: they start again on the new tier.
+    #[test]
+    fn a_show_plays_on_after_a_live_tier_change() {
+        for show in VfxShow::ALL {
+            let mut player = VfxPlayer::new(show, show.budget(TierId::DesktopHigh));
+            // Whole swings, so the character's clock comes round to where a new show's starts.
+            for _ in 0..3 * SWING_PERIOD {
+                player.tick();
+            }
+            player.set_tier(TierId::MobileLow);
+            for _ in 0..150 {
+                player.tick();
+            }
+            let (new, _) = frame_after(show, show.budget(TierId::MobileLow), 150);
+            assert_eq!(player.world.stats().effects, new.world.stats().effects, "{show:?}");
         }
     }
 

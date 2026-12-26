@@ -1501,6 +1501,10 @@ impl GameMenus {
                 self.visit_models(|model: &mut MenuModel| model.show_voice_pack(pack, armed));
             }
             Chosen::Command(command) => self.commands.push(command),
+            // A late frame can bring a double press whole: the first has covered this screen already, and the
+            // second would open the same one again, to go back from twice.
+            Chosen::Open(_) | Chosen::Switch(_)
+                if (from + 1..self.shown.len()).any(|index| self.stays(index)) => {}
             Chosen::Open(place) => self.place(place, self.shown.len()),
             Chosen::Switch(place) => {
                 self.stack.tree_mut(from).fire("close", self.now);

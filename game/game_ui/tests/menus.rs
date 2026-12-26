@@ -16,7 +16,7 @@ use sapphire_assets::ui::UiModel;
 use sapphire_gameplay::assist::TimingAssist;
 use sapphire_look::UiDrawList;
 use sapphire_math::Vec2;
-use sapphire_platform::Scancode;
+use sapphire_platform::{Scancode, TouchPhase};
 use sapphire_strings::Pattern;
 use sapphire_ui::{Atlas, BossBar, FighterValues, HudValues};
 use support::walk::{
@@ -819,6 +819,34 @@ fn a_press_while_a_screen_leaves_reaches_the_one_under_it() {
         walk.settle();
         assert!(walk.menus.tree(SETTINGS).is_none());
         assert_eq!(walk.tree(MenuScreen::TITLE).focus_name(), Some("leave"), "by {device:?}");
+    }
+}
+
+/// A late frame brings a double tap whole. The second tap was at the row too, and one back still closes what it
+/// opened.
+#[test]
+fn two_taps_in_one_update_open_a_screen_once() {
+    for (from, row, opened) in [
+        (MenuScreen::TITLE, "settings", SETTINGS),
+        (MenuScreen::PAUSE, "photo", PHOTO),
+        (REMAP_PAD, "tab-keyboard", REMAP_KEYS),
+    ] {
+        let mut walk = Walk::new(assets(), "en", false, (1280, 720), Device::Finger);
+        walk.menus.open(from);
+        walk.settle();
+        let position = {
+            let tree = walk.tree(from);
+            tree.screen_rect(tree.find(row).unwrap()).center()
+        };
+        let at = walk.now();
+        for phase in [TouchPhase::Down, TouchPhase::Up, TouchPhase::Down, TouchPhase::Up] {
+            let tap = sapphire_input::RawInput::Touch { finger: 1, phase, position };
+            walk.menus.controls_mut().push(at, tap);
+        }
+        walk.settle();
+        assert!(walk.menus.is_open(opened), "{row} opens its screen");
+        walk.back(opened);
+        assert!(!walk.menus.is_open(opened), "{row} opened its screen twice");
     }
 }
 

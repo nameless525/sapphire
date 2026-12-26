@@ -481,7 +481,19 @@ impl CueShow {
     /// Plays effects within `budget` from now on: a quality tier's change, at a pause or a wipe (M4 T3). Effects
     /// playing end.
     pub(crate) fn set_budget(&mut self, budget: VfxBudget) {
+        if self.world.budget() == budget {
+            return;
+        }
         self.world.set_budget(budget);
+        // The pool discarded every old effect. Recompute the enabled loads from its new limits.
+        #[cfg(any(test, feature = "dev"))]
+        {
+            self.set_ribbons(self.ribbons.is_some());
+            self.set_mesh_particles(self.meshes.is_some());
+            self.set_lit(self.lit.is_some());
+            self.set_hazy(self.hazy.is_some());
+            self.heavy_events = self.world.stats().events;
+        }
     }
 
     /// Reserves actor-owned presentation storage before the first fixed step.
@@ -1444,6 +1456,18 @@ mod tests {
             assert_eq!(show.ribboned.len(), laid, "{budget:?}");
             assert_eq!(show.world.stats().effects, 2 * fighters, "laid once each");
             assert!(fighters < 2 || frame.stats.strips > fighters, "{:?}", frame.stats);
+            show.set_budget(budget);
+            assert_eq!(show.ribboned.len(), laid);
+            for next in [VfxBudget::MOBILE_LOW, VfxBudget::DESKTOP_HIGH, budget] {
+                let mut fresh = CueShow::new(next, &presets).unwrap();
+                fresh.set_ribbons(true);
+                fresh.lay_ribbons(&sim);
+                show.set_budget(next);
+                show.lay_ribbons(&sim);
+                assert_eq!(show.ribboned.len(), fresh.ribboned.len());
+                assert_eq!(show.world.stats().effects, fresh.world.stats().effects);
+                assert!(show.lit.is_none() && show.meshes.is_none() && show.hazy.is_none());
+            }
             show.set_ribbons(false);
             show.lay_ribbons(&sim);
             assert!(show.ribbons.is_none() && show.ribboned.is_empty());
@@ -1948,7 +1972,7 @@ mod tests {
             })
             .collect();
         assert!(kinds.len() > 1, "{kinds:?}");
-        let elements = Elements { kinds: &kinds, party: None };
+        let elements = Elements { kinds: &kinds, ..Elements::default() };
         let mut player = Player::new(replay, &SCENARIOS).expect("recorded on these");
         let mut seen = Vec::new();
         while player.step() {

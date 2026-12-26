@@ -88,9 +88,9 @@ use sapphire_camera::{CameraDirector, CameraFrame, CameraTuning, MAX_BYSTANDERS,
 use sapphire_colliders::{ArchivedColliderSet, ArchivedCookedShape, ColliderError, Group};
 use sapphire_core::debug_draw::{Color, Shape, Style};
 use sapphire_cues::Underfoot;
+use sapphire_ecs::bevy_ecs::entity::EntityHashMap;
 use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::*;
-use sapphire_gameplay::SimZone;
 use sapphire_gameplay::arena::{ArenaSpawns, SpawnPoint, cooked_colliders, profile, spawns};
 use sapphire_gameplay::replay::{ScenarioError, ZoneFight, find_scenario};
 use sapphire_gameplay::zone::{has_ice, is_ice, zone_statics};
@@ -98,7 +98,7 @@ use sapphire_gameplay::zone::{has_ice, is_ice, zone_statics};
 use sapphire_gameplay::zone::{has_terrain_cell, replace_terrain_cells};
 use sapphire_gameplay::{
     ActorId, ActorView, Buttons, CueEvent, Faction, HitCue, HitOutcome, MoveLibrary, MoveSetId, OUTCOME_CUES,
-    PARTY_SLOTS, Simulation, TraversalMode, reaction_strength,
+    PARTY_SLOTS, SceneryFloor, SimZone, Simulation, TraversalMode, reaction_strength,
 };
 use sapphire_math::{Affine3A, Mat4, Quat, Vec2, Vec3};
 use sapphire_moves::{PER_MILLE, RootSample, Weight};
@@ -1133,6 +1133,8 @@ impl WaterFollow {
 /// follow, in the order of their actors' IDs. Each frame walks them all, with no list to make.
 pub struct ArenaActors {
     fighters: Vec<StageFighter>,
+    /// Inverse of the roster for pose and fall queries. Evaluation order stays with `fighters`.
+    places: EntityHashMap<usize>,
     /// What the last step said of each of them, for what poses them to read. Nothing before a fight.
     /// Beside [`Self::fighters`] rather than in it, so a fight's cues can read it as it stands.
     seen: Vec<Option<ActorView>>,
@@ -1195,6 +1197,7 @@ impl ArenaActors {
         let warrior = StageFighter { root: Root::at(spawns.enemy), ..StageFighter::of(enemy) };
         Self {
             fighters: vec![character, warrior],
+            places: EntityHashMap::from([(player, 0), (warrior.entity, 1)]),
             seen: vec![None; 2],
             kinds: Vec::new(),
             shown: None,
@@ -1348,7 +1351,7 @@ impl ArenaActors {
 
     /// The place of the fighter `entity` draws, if one does.
     pub(crate) fn place_of_entity(&self, entity: Entity) -> Option<usize> {
-        self.fighters.iter().position(|fighter| fighter.entity == entity)
+        self.places.get(&entity).copied()
     }
 
     /// Says how far, in ticks, the fighters' graphs' clocks run ahead of their own under a timeline's hold,
@@ -1405,6 +1408,11 @@ impl ArenaActors {
     fn take_off(&mut self, place: usize) -> RosterChange {
         let fighter = self.fighters.remove(place);
         self.seen.remove(place);
+        // Rebuild after compaction, retaining capacity for later arrivals without tombstones.
+        self.places.clear();
+        for (place, fighter) in self.fighters.iter().enumerate() {
+            self.places.insert(fighter.entity, place);
+        }
         RosterChange::Left { warrior: fighter.entity }
     }
 
@@ -1416,6 +1424,7 @@ impl ArenaActors {
     /// Makes room for `more` to stand here, so their arrival allocates nothing here.
     pub(crate) fn reserve(&mut self, more: usize) {
         self.fighters.reserve(more);
+        self.places.reserve(more);
         self.seen.reserve(more);
     }
 
@@ -1448,6 +1457,7 @@ impl ArenaActors {
 
     /// Stands `warrior` on the stage for an actor [`Self::next_change`] named, where it stands now.
     pub(crate) fn stand(&mut self, warrior: ArenaEnemy, actor: ActorView) {
+        self.places.insert(warrior.warrior, self.fighters.len());
         self.fighters.push(StageFighter {
             root: Root::standing(actor.position, actor.yaw),
             signals: FighterSignals { cut: true, ..Default::default() },
@@ -1574,7 +1584,7 @@ impl ArenaActors {
     }
 
     /// The place of `actor`, if it's on the stage.
-    fn place_of(&self, actor: ActorId) -> Option<usize> {
+    pub(crate) fn place_of(&self, actor: ActorId) -> Option<usize> {
         self.seen.iter().position(|seen| seen.is_some_and(|seen| seen.id == actor))
     }
 
@@ -1787,7 +1797,7 @@ impl ArenaActors {
     /// How long the fight's gone on, for a HUD with no clock of its own.
     pub(crate) fn fight_time(&self) -> Duration {
         let tick = self.followed_run.map_or(0, |(_, _, tick)| tick);
-        Duration::from_nanos(tick.saturating_mul(1_000_000_000 / u64::from(TICK_HZ)))
+        sapphire_time::duration_of_ticks(tick)
     }
 
     /// The camera director, if it's on: what a fight's shakes go to.
@@ -1841,11 +1851,10 @@ impl ArenaActors {
             self.swim_events.clear();
         }
         let water = simulation.zone().map_or(&[][..], SimZone::water);
-        let surface_at = |at: Vec3| {
-            WaterVolumes::over(water, |_: f32, _: f32, _: f32, _: f32| -> Option<f32> { None })
-                .at(at.x, at.y, at.z)
-                .map(|w| w.surface_y)
-        };
+        // As in the controller, a bed or ceiling between the feet and a higher surface rules it out.
+        let rays = std::cell::Cell::new(0);
+        let volumes = WaterVolumes::over(water, SceneryFloor::new(simulation.physics(), &rays));
+        let surface_at = |at: Vec3| volumes.at(at.x, at.y, at.z).map(|w| w.surface_y);
         let held = self.held;
         for (place, fighter) in self.fighters.iter_mut().enumerate() {
             // A cast names a party by its first member: the player is whoever's on the field.
@@ -1887,7 +1896,7 @@ impl ArenaActors {
             if started_over || swapped || teleported {
                 *signals = FighterSignals { cut: true, ..Default::default() };
             }
-            if !started_over {
+            if stepped && !started_over {
                 signals.locomotion.observe(&actor);
             }
             if stepped {
@@ -1981,6 +1990,7 @@ impl ArenaActors {
         surfaces: SurfaceMap,
         layers: Option<Arc<GroundLayers>>,
     ) {
+        self.swim_events.clear();
         let mut spawns = self.ground.spawns();
         self.followed_run = Some((simulation.world().id(), simulation.run_generation(), simulation.tick()));
         for (place, fighter) in self.fighters.iter_mut().enumerate() {
@@ -1990,6 +2000,7 @@ impl ArenaActors {
             };
             let actor = id.and_then(|id| simulation.actor(id));
             self.seen[place] = actor;
+            fighter.surface = None;
             fighter.signals = FighterSignals { cut: true, ..Default::default() };
             let Some(actor) = actor else { continue };
             fighter.root = Root::standing(actor.position, actor.yaw);
@@ -2005,6 +2016,7 @@ impl ArenaActors {
         self.follow_encounters(simulation);
         self.shown = None;
         if let Some(camera) = &mut self.camera {
+            camera.spawn_yaw = self.ground.spawns.player.yaw();
             camera.start_over();
         }
     }
@@ -2214,6 +2226,92 @@ mod tests {
             .map(|scenario| Scenario { zones: sapphire_synthetic_zone::ZONES, ..*scenario })
             .collect();
         Player::new(Replay::decode(&bytes).expect("reads"), &scenarios).expect("starts")
+    }
+
+    #[test]
+    fn an_overhead_channel_takes_no_wake_from_a_fighter_below_its_bed() {
+        use sapphire_gameplay::{ActorSpawn, SimConfig, TickActions, ZoneCast};
+        use sapphire_zone::{Zone, ZoneDocument, ZoneGeometry};
+
+        let geometry = ColliderDocument::from_ron(
+            r#"(type: "sapphire::colliders::ColliderDocument",version:1,data:(colliders:[
+            (name:"floor",shape:Box(half_extents:(12.,0.5,12.)),position:(0.,-0.5,0.)),
+            (name:"channel",shape:Box(half_extents:(12.,0.5,12.)),position:(0.,4.5,0.)),
+        ]))"#,
+        )
+        .unwrap()
+        .cook()
+        .unwrap()
+        .to_cooked()
+        .unwrap();
+        for lake in [false, true] {
+            let lower = if lake {
+                r#"(name:"lake",shape:Lake(outline:[(-9.,-9.),(9.,-9.),(9.,9.),(-9.,9.)],height:2.)),"#
+            } else {
+                ""
+            };
+            let text = format!(
+                r#"(type:"sapphire::zone::ZoneDocument",version:2,data:(
+                grid:(cell_size:32.), colliders:Some("6b1ce0a1-7e5e-4d7a-9b6f-5d1c0a1ce6b0"),
+                water:[(name:"channel",shape:Lake(outline:[(-8.,-8.),(8.,-8.),(8.,8.),(-8.,8.)],height:8.)),{lower}]))"#
+            );
+            let geometry_ids =
+                ZoneGeometry { reflections: Some(AssetId::from_bytes([0x77; 16])), ..Default::default() };
+            let zone =
+                ZoneDocument::from_ron(&text).unwrap().cook(geometry_ids).unwrap().to_cooked().unwrap();
+            let mut sim = Simulation::new(SimConfig { max_actors: 4, ..Default::default() });
+            sim.set_zone(Zone::read(&zone).unwrap(), ZoneCast { moves: &[], controller: None }, |_| {
+                Some(geometry.as_slice())
+            })
+            .unwrap();
+            let set = sapphire_gameplay::replay::player_moves().unwrap();
+            let profile = set.movement().copied().unwrap_or_default();
+            let controller = Some(sim.add_controller_profile(&profile).unwrap());
+            let moves = Some(sim.add_move_set(set));
+            let player = sim
+                .spawn(ActorSpawn {
+                    position: Vec3::new(0., 0.7, 0.),
+                    moves,
+                    controller,
+                    ..Default::default()
+                })
+                .unwrap();
+            sim.step(&TickActions::NEUTRAL);
+            let (mut actors, mut world) = actors_on(built(), ArenaShot::Director);
+            follow_all(&mut actors, &mut world, &sim, &[player]);
+            let surface = actors.fighters[0].surface;
+            assert_eq!(surface, lake.then_some(2.0));
+            if lake {
+                let mode = sim.actor(player).unwrap().controller.state.traversal;
+                assert_eq!(WaterFollow::of(mode, surface), WaterFollow::Swimmer(2.0));
+            }
+        }
+    }
+
+    #[test]
+    fn arrival_faces_the_new_door_and_leaves_the_previous_zones_water_behind() {
+        let (mut actors, mut world, _, _) = fight();
+        let mut swimmer = course_swim();
+        while swimmer.step() {
+            follow_all(&mut actors, &mut world, swimmer.simulation(), swimmer.cast());
+            if actors.fighters[0].surface.is_some() {
+                break;
+            }
+        }
+        assert!(actors.fighters[0].surface.is_some());
+        actors.stroke(0, Vec3::ZERO);
+        assert!(!actors.swim_events().events().is_empty());
+
+        for yaw in [std::f32::consts::PI, 0.0] {
+            let mut dry = Simulation::new(Default::default());
+            let player = dry.spawn(sapphire_gameplay::ActorSpawn { yaw, ..Default::default() }).unwrap();
+            actors.drive_camera(1.0 / 60.0, Vec2::X, 0.0);
+            actors.arrive(&dry, &[player], built().world, SurfaceMap::default(), None);
+            assert!(actors.fighters.iter().all(|fighter| fighter.surface.is_none()));
+            assert!(actors.swim_events().events().is_empty());
+            actors.present(&mut world, 1.0, Some(16.0 / 9.0));
+            assert!((actors.heading().unwrap() - yaw).cos() > 0.99);
+        }
     }
 
     /// Swim events last until their reader drains them (M6 A19): over `course-swim`, followed after each step and
@@ -2953,6 +3051,23 @@ mod tests {
         assert!(!actors.graph_input(0, 1.0).expect("a fight").cut, "once");
     }
 
+    #[test]
+    fn following_a_landing_twice_does_not_restore_a_consumed_touchdown() {
+        let (mut actors, _, mut sim, cast) = fight();
+        // The first step can itself report contact with the arena floor.
+        for tick in 0..240 {
+            let buttons = if tick == 0 { Buttons::JUMP } else { Buttons::NONE };
+            step_fight(&mut actors, &mut sim, &cast, buttons);
+            if sim.actor(cast[0]).unwrap().controller.state.events.landed {
+                assert!(actors.graph_input(0, 1.).unwrap().locomotion.landed);
+                actors.follow(&sim, &cast);
+                assert!(!actors.graph_input(0, 1.).unwrap().locomotion.landed);
+                return;
+            }
+        }
+        panic!("no landing event");
+    }
+
     /// What a landing says lasts until a frame hears it.
     #[test]
     fn a_landing_waits_for_a_frame() {
@@ -3136,6 +3251,7 @@ mod tests {
         assert_eq!(actors.fighter_count(), 8);
         assert_eq!(actors.entity(1), first);
         for (place, &actor) in cast.iter().enumerate() {
+            assert_eq!(actors.place_of_entity(actors.entity(place)), Some(place));
             assert_eq!(actors.seen[place].map(|view| view.id), Some(actor), "at {place}");
             let spot = sim.actor(actor).expect("alive").position;
             assert!(actors.drawn(place, 1.0).w_axis.truncate().distance(spot) < 1e-5, "at {place}");
@@ -3147,6 +3263,10 @@ mod tests {
         follow_all(&mut actors, &mut world, &sim, &cast);
         assert_eq!(actors.fighter_count(), 7);
         assert_eq!(actors.entity(3), stays);
+        assert_eq!(actors.place_of_entity(leaving), None);
+        for place in 0..actors.fighter_count() {
+            assert_eq!(actors.place_of_entity(actors.entity(place)), Some(place));
+        }
         assert!(world.get_entity(leaving).is_err());
         assert_eq!(actors.blades().flatten().count(), 6);
         assert_eq!(actors.blades().next(), Some(None), "the player's isn't the stage's");

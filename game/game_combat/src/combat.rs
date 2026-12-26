@@ -653,6 +653,19 @@ impl Combat {
             .map_or(Vec::new(), |scenario| scenario.sets_of(document).collect())
     }
 
+    /// Only the first change to the recording's tables ends the file.
+    #[cfg(feature = "dev")]
+    fn report_edit(before: Option<u32>, recording: &Recording, source: &str) {
+        if let (None, Some(tick)) = (before, recording.edited_at()) {
+            tracing::warn!(
+                target: LOG_TARGET,
+                source,
+                tick,
+                "a live edit ends the recording's file at this tick: the fight goes on, unrecorded",
+            );
+        }
+    }
+
     /// Gives this fight a live edit of the document with this file name, between steps: what the set
     /// that plays it did with it, if one does. A replay refuses, since it plays what it recorded and
     /// [`Self::check`] would fail it for anything else. A recording ends its file at the first edit
@@ -678,14 +691,7 @@ impl Combat {
                     recording.tune_move_set(copy, set.clone());
                 }
                 let tuned = recording.tune_move_set(id, set);
-                if let (None, Some(tick)) = (ended, recording.edited_at()) {
-                    tracing::warn!(
-                        target: LOG_TARGET,
-                        document,
-                        tick,
-                        "a live edit ends the recording's file at this tick: the fight goes on, unrecorded",
-                    );
-                }
+                Self::report_edit(ended, recording, document);
                 Ok(tuned.map(|tuned| (id, tuned)))
             }
             Mode::Fighting(fight) => {
@@ -716,14 +722,7 @@ impl Combat {
             Mode::Recording { recording, .. } => {
                 let ended = recording.edited_at();
                 let reloaded = recording.edit(reload)?;
-                if let (None, Some(tick)) = (ended, recording.edited_at()) {
-                    tracing::warn!(
-                        target: LOG_TARGET,
-                        script = source_name,
-                        tick,
-                        "a live edit ends the recording's file at this tick: the fight goes on, unrecorded",
-                    );
-                }
+                Self::report_edit(ended, recording, source_name);
                 Ok(reloaded)
             }
             // A fight with no file is the built-in arena or party, whose world takes no systems of its own,
@@ -754,13 +753,7 @@ impl Combat {
             Mode::Recording { recording, .. } => {
                 let ended = recording.edited_at();
                 let replaced = recording.edit(edit)?;
-                if let (None, Some(tick)) = (ended, recording.edited_at()) {
-                    tracing::warn!(
-                        target: LOG_TARGET,
-                        tick,
-                        "a terrain edit ends the recording's file at this tick: the fight goes on, unrecorded",
-                    );
-                }
+                Self::report_edit(ended, recording, "terrain");
                 Ok(replaced)
             }
             Mode::Fighting(fight) => fight.sim.edit_terrain(cells).map_err(|error| error.to_string()),
@@ -779,7 +772,9 @@ impl Combat {
                 Err(format!("`{name}` is a replay, which plays what it recorded: it takes no live edits"))
             }
             Mode::Recording { recording, .. } => {
+                let ended = recording.edited_at();
                 recording.tune_targeting(weights);
+                Self::report_edit(ended, recording, "targeting");
                 Ok(())
             }
             Mode::Fighting(fight) => {
@@ -1064,6 +1059,26 @@ impl Combat {
         }
     }
 
+    /// A recorded run may only take a door on its shelf. Live fights load their door on arrival.
+    pub(crate) fn check_destination(&self, asset: AssetId, arrive: u64) -> Result<(), String> {
+        match &self.mode {
+            Mode::Replaying { .. } => Err("a replay goes where it recorded".to_owned()),
+            Mode::Recording { recording, .. } => Self::recorded_entry(recording, asset, arrive).map(|_| ()),
+            Mode::Fighting(_) => Ok(()),
+        }
+    }
+
+    fn recorded_entry(recording: &Recording, asset: AssetId, arrive: u64) -> Result<ZoneEntry, String> {
+        let sim = recording.simulation();
+        let zone = sim
+            .find_zone(asset)
+            .ok_or_else(|| format!("zone {asset} isn't on scenario `{}`'s shelf", recording.scenario()))?;
+        let row = sim.zone_ground(zone).ok_or("it was just found")?;
+        let spawner =
+            row.spawner(arrive).ok_or_else(|| format!("zone {asset} has no spawner {arrive:#x}"))?;
+        Ok(ZoneEntry { zone, spawner })
+    }
+
     /// Enters the zone `asset`, in pack `pack`, at its spawner `arrive`, between two steps, with the cast's
     /// first travelling: a replay the entry it has due, whatever it's given; a recording a zone its
     /// scenario's shelf has, which it records; a fight with no file any zone, which `read` gives the cooked
@@ -1076,35 +1091,47 @@ impl Combat {
         arrive: u64,
         read: impl FnMut(AssetId) -> Option<&'a [u8]>,
     ) -> Result<(), String> {
+        match self.enter_for_stage(asset, pack, arrive, read)? {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    /// Only a refused entry returns `Err`. A replay can commit the entry but report stale content
+    /// afterwards. The stage must then follow the replay if it can still present that zone.
+    pub(crate) fn enter_for_stage<'a>(
+        &mut self,
+        asset: AssetId,
+        pack: &str,
+        arrive: u64,
+        read: impl FnMut(AssetId) -> Option<&'a [u8]>,
+    ) -> Result<Option<String>, String> {
         match &mut self.mode {
             Mode::Replaying { player, .. } => {
                 let entry = player.due_zone_entry().ok_or("the replay has no zone entry due")?;
                 let recorded = player.simulation().zone_ground(entry.zone).map(ZoneGround::digest);
                 player.enter_due_zone().map_err(|error| error.to_string())?;
-                let built = ZoneCopy::read(asset, pack, arrive, read).and_then(|copy| copy.build())?;
+                let built = match ZoneCopy::read(asset, pack, arrive, read).and_then(|copy| copy.build()) {
+                    Ok(built) => built,
+                    Err(error) => return Ok(Some(error)),
+                };
                 if recorded != Some(built.digest()) {
-                    return Err(format!(
+                    return Ok(Some(format!(
                         "zone {asset} isn't what the replay recorded: run `cargo xtask content`, or if its \
                          documents changed, take new copies (`zone_baked`'s docs)"
-                    ));
+                    )));
                 }
-                Ok(())
             }
             Mode::Recording { recording, .. } => {
-                let sim = recording.simulation();
-                let id = sim.find_zone(asset).ok_or_else(|| {
-                    format!("zone {asset} isn't on scenario `{}`'s shelf", recording.scenario())
-                })?;
-                let row = sim.zone_ground(id).ok_or("it was just found")?;
-                let spawner =
-                    row.spawner(arrive).ok_or_else(|| format!("zone {asset} has no spawner {arrive:#x}"))?;
-                recording.enter_zone(ZoneEntry { zone: id, spawner }).map_err(|error| error.to_string())
+                let entry = Self::recorded_entry(recording, asset, arrive)?;
+                recording.enter_zone(entry).map_err(|error| error.to_string())?;
             }
             Mode::Fighting(fight) => {
                 let copy = ZoneCopy::read(asset, pack, arrive, read)?;
-                enter_copy(&mut fight.sim, &copy)
+                enter_copy(&mut fight.sim, &copy)?;
             }
         }
+        Ok(None)
     }
 
     /// Starts a fight with no file over, between steps. Nothing else has anywhere to start over from.
@@ -1131,10 +1158,14 @@ impl Combat {
         }
     }
 
-    /// Draws the combat views that are on, and in `dev` builds the traversal view (M6 A20): once a frame, before its
-    /// debug draws are collected, and after `Scene::animate`, so M2 N3's `VisiblePose` has the frame's pose to read.
+    /// Draws combat and development traversal views for a simulation without a posed stage.
     pub fn draw_views(&self) {
-        crate::combat_views::draw_current(self.simulation());
+        self.draw_views_with(&crate::combat_views::NoVisiblePose);
+    }
+
+    /// Draw once per frame after the visible sockets are in place, before collecting debug draws.
+    pub(crate) fn draw_views_with(&self, visible: &dyn crate::combat_views::VisiblePose) {
+        crate::combat_views::draw_current(self.simulation(), visible);
         #[cfg(feature = "dev")]
         crate::traversal_views::draw_current(self.simulation());
     }
@@ -1886,7 +1917,12 @@ mod tests {
         }
         let mut fight = crate::fight::Fight::default();
         fight.combat = Some(combat);
-        fight.end_run();
+        let mut scene = sapphire_stage::scene::Scene::with_character(
+            sapphire_render::MeshHandle::from_raw(0),
+            [[-1.; 3], [1.; 3]],
+            false,
+        );
+        fight.end_run(&mut scene);
         assert!(fight.combat.is_none(), "the run's gone from the frame");
         fight.finish().expect("nothing's left standing to end");
         let written = Replay::decode(&fs::read(&scratch.0).expect("written")).expect("a whole file");

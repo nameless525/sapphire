@@ -1005,7 +1005,8 @@ impl Simulation {
     /// ground and is now under its new ground is lifted onto it at once, its move and everything else kept
     /// (M6 W14d): the controller never lifts a capsule out of ground raised through it. Anything placed later at
     /// an edited cell's cooked height (a spawn, a teleport, a checkpoint's return, a restart, a zone's entry) stands
-    /// on its edited ground.
+    /// on its edited ground. These edits last through same-zone entries and expire when leaving
+    /// for another zone, just like the stage's live tiles.
     /// Returns how many colliders it replaced.
     pub fn edit_terrain(
         &mut self,

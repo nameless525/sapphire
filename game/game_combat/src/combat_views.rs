@@ -26,17 +26,11 @@
 //! shows the state its last step left, and a frame with several steps shows the last of them, as a
 //! step's draws would.
 //!
-//! # What these don't show yet
+//! # Comparing with the drawn blade
 //!
-//! - **The visible pose (the plan's "against the visible pose").** Nothing skinned follows the
-//!   simulation until M2 N3, so these draw against the simulation's own transforms. [`VisiblePose`] is
-//!   the seam: give it the bone or socket a path follows, and each volume also draws a line to where
-//!   the visible character has it, which is the gap the plan says a blend may open.
-//! - **Hurtboxes the step hasn't set.** Nothing calls `HurtboxId::set` in a step until M2 G3, so
-//!   today an actor has no hurtbox bodies, and its capsule stands in, with a changed hurtbox's shape
-//!   centred on it. Once G3 sets them, those bodies draw where they are with nothing changing here,
-//!   and the stand-in shows only for an actor whose hurtboxes are all out of the world, which is what
-//!   being off or invulnerable does to them, so in that grey.
+//! A posed fight supplies the sockets after presentation has placed both the fighters and their held meshes.
+//! Each active blade volume draws a white line to its actor's visible blade. Other paths, hidden weapons
+//! and simulations without a posed stage draw just the simulation's shapes.
 
 use std::fmt;
 
@@ -153,15 +147,14 @@ impl Canvas for Facade {
     }
 }
 
-/// What the visible character shows, to compare with the simulation. M2 N3 fills this from the posed
-/// skeleton it draws; see the module docs.
+/// What the visible character shows, to compare with the simulation.
 pub(crate) trait VisiblePose {
-    /// Where `actor`'s visible character has `path`, in the world, at the tick the simulation stands
-    /// at: the bone or socket the path follows. `None` draws no comparison.
+    /// Where the visible character shows `actor`'s `path` this frame, in world space.
+    /// `None` draws no comparison.
     fn path_position(&self, actor: ActorId, path: Name) -> Option<Vec3>;
 }
 
-/// Nothing to compare with, until M2 N3.
+/// A simulation on its own has no posed frame to compare with.
 pub(crate) struct NoVisiblePose;
 
 impl VisiblePose for NoVisiblePose {
@@ -171,10 +164,10 @@ impl VisiblePose for NoVisiblePose {
 }
 
 /// Draws the views that are on, from what `sim` shows of itself.
-pub(crate) fn draw_current(sim: &Simulation) {
+pub(crate) fn draw_current(sim: &Simulation, visible: &dyn VisiblePose) {
     let views = CombatViews::current();
     if views.any() {
-        draw(views, sim, &NoVisiblePose, &mut Facade);
+        draw(views, sim, visible, &mut Facade);
     }
 }
 
@@ -911,7 +904,7 @@ mod tests {
         assert!(!hurtboxes.iter().any(|(shape, _)| matches!(shape, Draw::Capsule { .. })), "{hurtboxes:?}");
     }
 
-    /// M2 N3's seam: where the visible character has a path, a line from the volume to it.
+    /// Where the visible character has a path, a line from the volume to it.
     #[test]
     fn a_visible_pose_shows_its_gap_from_the_volume() {
         struct Held(Vec3);

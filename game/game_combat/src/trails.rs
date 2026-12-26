@@ -42,7 +42,7 @@ use sapphire_vfx::{EffectHandle, EffectId, EffectLibrary, Placement, VfxWorld};
 use sapphire_stage::anim_graph::duration_ticks;
 
 /// The path a blade's hits ride.
-const BLADE: Name = Name::new("blade");
+pub(crate) const BLADE: Name = Name::new("blade");
 
 /// How far a path's middle moves in a tick, in metres, to count as cutting: 21 m/s. The player's strikes
 /// run at 39 to 112 cm a tick, the warrior's at 38 to 47, and the wind-ups beside them mostly under 30 (the
@@ -347,6 +347,10 @@ impl FighterTrail {
             self.cuts = moved.map_or_else(Cuts::default, Cuts::of);
         }
         let Some((view, current)) = current else { return };
+        // A tier change can retire the effect without ending its cut. Restart it under the new budget.
+        if self.running.as_ref().is_some_and(|trail| !world.is_playing(trail.handle)) {
+            self.running = None;
+        }
         let elapsed = duration_ticks(current.elapsed);
         let open = self.cuts.open_at(elapsed);
         let another =
@@ -480,11 +484,30 @@ impl BladeTrails {
         world: &mut VfxWorld,
         tint: impl Fn(ActorId) -> Vec3,
     ) {
+        let mut count = 0;
         for (place, view) in fighters.into_iter().enumerate() {
+            count += 1;
             if place == self.fighters.len() {
                 self.fighters.push(FighterTrail::new(self.warrior, Rails::WARRIOR, false));
             }
+            // The arena compacts warriors towards the front. Keep the survivor's samples and handle
+            // together in the slot where this frame will supply its blade transform.
+            if place > 0
+                && let Some(actor) = view
+                && let Some(movement) = actor.moves.current
+                && let Some(offset) = self.fighters[place..]
+                    .iter()
+                    .position(|trail| trail.playing == Some((actor.id, movement.serial)))
+                && offset != 0
+            {
+                self.fighters.swap(place, place + offset);
+            }
             self.fighters[place].read_step(view, library, world, &tint);
+        }
+        for departed in &mut self.fighters[count..] {
+            if departed.playing.is_some() {
+                departed.read_step(None, library, world, &tint);
+            }
         }
     }
 
@@ -1150,6 +1173,57 @@ mod tests {
         }
         assert_eq!(bout.trails.fighters.len(), cast.len());
         assert!(cut[1..].iter().filter(|cut| **cut).count() >= 3, "{cut:?}");
+    }
+
+    #[test]
+    fn a_cut_follows_its_warrior_when_an_earlier_slot_leaves() {
+        let mut bout = Bout::new("arena-skirmish");
+        let cast = bout.combat.cast().to_vec();
+        bout.trails.stand_by(cast.len());
+        for _ in 0..1200 {
+            bout.combat.step(&mut no_bindings);
+            let sim = bout.combat.simulation();
+            let mut views: Vec<_> = cast.iter().map(|id| sim.actor(*id)).collect();
+            let read = |trails: &mut BladeTrails, world: &mut VfxWorld, views: &[Option<ActorView>]| {
+                trails.read_step(views.iter().map(Option::as_ref), sim.move_library(), world, |_| Vec3::ONE);
+            };
+            read(&mut bout.trails, &mut bout.world, &views);
+            let last = views.len() - 1;
+            let Some(cut) = bout.trails.fighters[last].running.filter(|trail| !trail.closing) else {
+                continue;
+            };
+            views.remove(1);
+            read(&mut bout.trails, &mut bout.world, &views);
+            assert_eq!(bout.trails.fighters[last - 1].running.unwrap().handle, cut.handle);
+            assert!(!bout.trails.runs_at(last));
+            views.pop();
+            read(&mut bout.trails, &mut bout.world, &views);
+            assert!(!bout.trails.runs_at(last - 1));
+            return;
+        }
+        panic!("the last warrior never cut");
+    }
+
+    #[test]
+    fn a_changed_budget_restarts_a_cut_but_reapplying_the_same_one_keeps_it() {
+        let mut bout = Bout::new("arena-fight-won");
+        while !bout.running(0) {
+            bout.step();
+        }
+        let handle = bout.trails.fighters[0].running.unwrap().handle;
+        let views = bout.views();
+        for budget in [VfxBudget::DESKTOP_HIGH, VfxBudget::DESKTOP_LOW] {
+            bout.world.set_budget(budget);
+            bout.trails.read_step(
+                views.iter().map(Option::as_ref),
+                bout.combat.simulation().move_library(),
+                &mut bout.world,
+                |_| Vec3::ONE,
+            );
+            let active = bout.trails.fighters[0].running.unwrap().handle;
+            assert!(bout.world.is_playing(active));
+            assert_eq!(active == handle, budget == VfxBudget::DESKTOP_HIGH);
+        }
     }
 
     #[test]

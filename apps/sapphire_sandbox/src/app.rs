@@ -417,6 +417,16 @@ impl App for SandboxApp {
             {
                 scene.open_town_zone(&mut content, settings, &mut renderer.renderer, &device.gpu)?;
             }
+            // Windowed arenas are in town. Hold the combat's own shots before playing an optional preview.
+            if let Some(combat) = &combat {
+                show.fight.show.hold_timelines(
+                    combat.simulation(),
+                    None,
+                    &mut content,
+                    &mut renderer.renderer,
+                    &device.gpu,
+                )?;
+            }
             if let Some(timeline) = options.timeline {
                 let timeline = content.load_timeline(timeline, &mut renderer.renderer, &device.gpu)?;
                 show.fight.show.play_timeline(timeline, sapphire_sequencer::Origin::default());
@@ -1651,8 +1661,6 @@ pub(crate) fn set_meshes(
 ) {
     scene.set_zone_meshes(content, &mut renderer.renderer, gpu);
     scene.set_character_mesh(renderer.character);
-    // Each member's kind's own mesh on the new renderer, as the show has loaded them (M5 C8).
-    renderer.party = show.fight.show.party_meshes(content, renderer.character);
     if let Some(meshes) = renderer.party {
         show.fight.show.set_party_meshes(scene, meshes);
     }
@@ -1708,7 +1716,13 @@ pub(crate) fn set_meshes(
         show.fight.show.set_enemy_meshes(scene, meshes);
     }
     if let Some(sword) = renderer.sword {
-        show.fight.show.set_blade_mesh(scene, sword);
+        // A swap may have put another kind on the field before this rebuild.
+        let blade = content
+            .character_look()
+            .and_then(|look| look.held.as_ref())
+            .and_then(|weapon| content.mesh_on_renderer(weapon.mesh))
+            .unwrap_or(sword);
+        show.fight.show.set_blade_mesh(scene, blade);
     }
 }
 
@@ -1843,7 +1857,8 @@ pub(crate) fn create_renderer(
             stage,
             ik_block,
         };
-        Ok((character, character_bounds, meshes, sky))
+        let party = fight.reload_party_meshes(content, character, &mut renderer, gpu)?;
+        Ok((character, character_bounds, meshes, sky, party))
     });
     // Uploads to a lost device do nothing; the renderer would hold dead objects (QA-001).
     let scene = scene.and_then(|scene| {
@@ -1855,7 +1870,7 @@ pub(crate) fn create_renderer(
         Ok(scene)
     });
     match scene {
-        Ok((character, character_bounds, meshes, sky)) => {
+        Ok((character, character_bounds, meshes, sky, party)) => {
             let SceneMeshes {
                 stalk,
                 swatches,
@@ -1879,7 +1894,7 @@ pub(crate) fn create_renderer(
                 renderer,
                 character,
                 character_bounds,
-                party: FightShow::party_meshes_of(None, content, character),
+                party,
                 stalk,
                 swatches,
                 layer_samples,

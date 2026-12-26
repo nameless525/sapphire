@@ -81,7 +81,7 @@ impl StockArenaAssets {
         let remaining = || Duration::from_secs(15).saturating_sub(stopwatch.elapsed());
         let kind =
             content.preload_cpu::<Enemy>(enemy::KIND, &remaining).map_err(|error| error.to_string())?;
-        let look = enemy::Look::of(&kind.view().look());
+        let look = enemy::Look::for_kind(enemy::KIND, &kind.view().look())?;
         let blade = look.held.as_ref().map(|held| held.mesh).ok_or("the stock warrior holds no blade")?;
         // The first renderer upload may drain this preload before the arena reads the warrior skin.
         content.keep_mesh_copy(look.mesh);

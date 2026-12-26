@@ -1104,7 +1104,7 @@ pub struct FigureShape {
     pub expression: FaceExpression,
 }
 
-/// A playable kind's, as every enemy kind's is `game_combat`'s `enemy::SHAPE`: a person's proportions.
+/// The default proportions for a playable kind. Enemy kinds supply their own figure.
 const PLAYABLE_SHAPE: FigureShape =
     FigureShape { head_center: HEAD_CENTER, body_radius: BODY_RADIUS, expression: FACE_EXPRESSION };
 

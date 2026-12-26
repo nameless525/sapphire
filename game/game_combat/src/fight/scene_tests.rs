@@ -351,6 +351,87 @@ pub(super) fn fighting_on(
     (scene, sim, cast)
 }
 
+/// The scene's two graphs bound to simulation-owned poses like the stock arena's.
+fn fixed_duel(table: &ClipTable<'_>, cooked: &ArchivedClip) -> (Fight, Scene) {
+    use sapphire_anim::{
+        CharacterIk, FixedBody, FixedBodyPolicy, FixedGraphHistory, FootSettings, GraphBinding, IkRig,
+        LookSettings,
+    };
+    let (mut staged, _, _) = fighting(table);
+    let mut combat = Combat::new(&CombatOption::Fight { script: None, party: false }).unwrap();
+    combat.step(&mut no_bindings);
+    staged.follow_simulation(combat.simulation(), combat.cast());
+    let Staged { mut scene, mut show } = staged;
+    let bytes = skeleton().to_cooked().unwrap();
+    let skeleton = Skeleton::read(&bytes).unwrap();
+    for (index, &actor) in combat.cast().iter().enumerate() {
+        let entity = show.arena.as_ref().unwrap().entity(index);
+        let binding = GraphBinding::from_program(&graph(), skeleton, None, 2, table).unwrap();
+        let pose = CharacterPose::new(skeleton, &[], &[], vec![0.25, 0.0]);
+        let source = [(GRAPH_CLIP, cooked)];
+        let history = FixedGraphHistory::new(Arc::new(binding), pose, 1, &source[..]);
+        let rig = IkRig::new(history.pose(), &[], Vec3::ZERO, None, 0.);
+        let ik = CharacterIk::new(rig, FootSettings::default(), LookSettings::default());
+        let policy = FixedBodyPolicy { ground_turn: false, spine: None, head_look: None };
+        let body = FixedBody::new(history, ik, policy, &[]);
+        let mut driver = scene.world_mut().get_mut::<GraphDriver>(entity).unwrap();
+        let renderer = driver.simulation_body_renderer(table, None, body.sample_buffer()).unwrap();
+        show.fixed_fighters[index] = Some(FixedFighter { renderer, actor });
+    }
+    (Fight { combat: Some(combat), show, ..Fight::default() }, scene)
+}
+
+#[test]
+fn a_frame_between_fixed_runs_holds_the_last_pose_and_releases_slow_motion() {
+    let bytes = clip().to_cooked().unwrap();
+    let cooked = Clip::read(&bytes).unwrap();
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut fight, mut scene) = fixed_duel(&table, cooked);
+    let mut simulation = Simulation::new(sapphire_gameplay::SimConfig::default());
+    simulation.world_clock_mut().0.push_scale(ScaleSource::Cinematic, 500).unwrap();
+    fight.show.follow_slow_motion(&mut scene, &simulation);
+    assert_eq!(scene.world_clock_mut().0.scales().count(), 1);
+    let poses = |scene: &Scene, show: &FightShow| {
+        show.arena
+            .as_ref()
+            .unwrap()
+            .fighters()
+            .map(|(entity, _)| scene.world().get::<RenderPose>(entity).unwrap().palette.clone())
+            .collect::<Vec<_>>()
+    };
+    let before = poses(&scene, &fight.show);
+    fight.end_run(&mut scene);
+    fight.show.animate_fighters(&mut scene, &table, std::slice::from_ref(&table), 1.0, None);
+    assert_eq!(poses(&scene, &fight.show), before);
+    assert!(fight.show.fixed_fighters.iter().all(Option::is_some));
+    assert_eq!(scene.world_clock_mut().0.scales().count(), 0);
+    fight.finish().unwrap();
+}
+
+#[cfg(feature = "dev")]
+#[test]
+fn refusing_a_change_in_body_authority_leaves_the_display_on_the_current_run() {
+    let mut content = content_tests::mounted();
+    let bytes = clip().to_cooked().unwrap();
+    let cooked = Clip::read(&bytes).unwrap();
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut fight, mut scene) = fixed_duel(&table, cooked);
+    let before = fight.show.followed_run.unwrap();
+    let option = CombatOption::Fight { script: None, party: true };
+    let error = fight.start_on(&option, LiveMoves::default(), &mut scene, &mut content).unwrap_err();
+    assert!(error.contains("body authority"));
+    assert_eq!(fight.show.followed_run, Some(before));
+    assert_eq!(fight.combat.as_ref().unwrap().simulation().world().id(), before.0);
+    assert!(fight.start_run(Combat::new(&option).unwrap(), &mut scene, &content).is_err());
+    assert_eq!(fight.show.followed_run, Some(before));
+    assert_eq!(fight.combat.as_ref().unwrap().simulation().world().id(), before.0);
+    fight.show.fixed_fighters = [None, None];
+    fight.start_on(&option, LiveMoves::default(), &mut scene, &mut content).unwrap();
+    let active = fight.combat.as_ref().unwrap().simulation().world().id();
+    assert_ne!(active, before.0);
+    assert_eq!(active, fight.show.followed_run.unwrap().0);
+}
+
 /// Two kinds of enemy in one fight (M3 B3b): each fighter draws as its own kind, at its kind's size, with
 /// its kind's mesh, and one whose kind holds nothing of its own draws with no blade. The warrior the stage
 /// stood before the fight is of the other kind than who it would draw, so it goes, and comes back for the
@@ -688,6 +769,35 @@ fn a_graphs_hand_says_nothing_until_it_has_a_pose() {
     scene.animate_fighters(&table, &table, 1.0);
     let held = scene.world().get::<GraphDriver>(character).expect("on").player.pose().model()[1];
     assert_eq!(hand(&scene), Some(Mat4::from(held)));
+}
+
+#[test]
+fn combat_views_read_the_drawn_socket_of_each_visible_blade() {
+    let bytes = clip().to_cooked().unwrap();
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(Clip::read(&bytes).unwrap()))].into_iter());
+    let (mut stage, mut sim, cast) = fighting(&table);
+    stage.spawn_blade(MeshHandle::from_raw(9), Mat4::IDENTITY);
+    sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+    stage.follow_simulation(&sim, &cast);
+    let before = sim.checksum();
+    stage.animate_fighters(&table, &table, 1.0);
+    let _ = stage.frame_packet(1.0, Some((16, 9)));
+    stage.end_frame();
+
+    let player = stage.show.blade.unwrap().entity;
+    let enemy = stage.show.warriors[0].blade.unwrap();
+    let position = |stage: &Staged, actor| {
+        DrawnBlades { show: &stage.show, scene: &stage.scene }.path_position(actor, crate::trails::BLADE)
+    };
+    for (actor, blade) in [(cast[0], player), (cast[1], enemy)] {
+        let drawn = stage.world().get::<RenderTransform>(blade).unwrap().0;
+        assert_eq!(position(&stage, actor), Some(drawn.w_axis.truncate()));
+    }
+    stage.show.blade.as_mut().unwrap().shown = false;
+    assert_eq!(position(&stage, cast[0]), None);
+    stage.show.fighters_posed = false;
+    assert_eq!(position(&stage, cast[1]), None);
+    assert_eq!(sim.checksum(), before);
 }
 
 /// Both fighters play from the steps' views, the enemy's blade goes where its hand does, a frozen
@@ -1454,7 +1564,9 @@ fn attaching_combat_prepares_cues_without_following_a_tick() {
     let (_, first) = sapphire_core::alloc::count_in_scope(|| {
         fight.show.follow_simulation(&mut staged.scene, combat.simulation(), combat.cast())
     });
-    assert_eq!(first.allocations, 0);
+    if sapphire_core::alloc::PER_THREAD_COUNTS {
+        assert_eq!(first.allocations, 0);
+    }
 }
 
 /// A fight whose cues can play a cut-in declares what drawing one builds (M5 L10): the inset path for its picture and
@@ -1537,7 +1649,10 @@ fn a_fights_cues_do_not_allocate_once_warmed() {
         allocations
     };
     let _ = fight();
-    assert_eq!(fight(), 0, "rule R6");
+    let allocations = fight();
+    if sapphire_core::alloc::PER_THREAD_COUNTS {
+        assert_eq!(allocations, 0, "rule R6");
+    }
 }
 
 /// Without `--cues`, a fight stepping beside the scene fires nothing, whatever it publishes.
@@ -2601,4 +2716,24 @@ fn a_strike_at_reduced_flashes_spends_none_of_the_fights_flashes() {
     let (shown, heaviest) = run(false, past);
     assert!(!shown && heaviest > HELD_FLASH, "the strike was a flash of the fight's: {heaviest}");
     assert!(run(true, past).0, "and at reduced it wasn't");
+}
+
+#[test]
+fn encounter_count_describes_just_the_current_zone_on_return() {
+    use sapphire_gameplay::replay::{GROUND_START, HUB_START, SCENARIOS, find_scenario};
+
+    let bytes = clip().to_cooked().unwrap();
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(Clip::read(&bytes).unwrap()))].into_iter());
+    let (mut stage, _, _) = fighting(&table);
+    let scenario = find_scenario(&SCENARIOS, "zone-trip").unwrap();
+    let (mut simulation, cast) = scenario.start(scenario.config).unwrap();
+    for entry in [GROUND_START, HUB_START, GROUND_START] {
+        simulation.enter_zone(entry, cast[0]).unwrap();
+        stage.follow_simulation(&simulation, &cast);
+        stage.follow_volumes(&simulation, &cast);
+        assert_eq!(
+            stage.show.volume_stats().encounters as usize,
+            simulation.zone().unwrap().encounters().len()
+        );
+    }
 }

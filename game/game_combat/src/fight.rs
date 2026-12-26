@@ -71,7 +71,7 @@ use crate::blade::HeldBlade;
 #[cfg(feature = "dev")]
 use crate::combat::SessionRecorder;
 use crate::combat::{Combat, CombatOption, no_bindings};
-use crate::combat_views::{CombatViews, Facade};
+use crate::combat_views::{CombatViews, Facade, VisiblePose};
 use crate::cues::{CueShow, CueStage};
 use crate::cutin::CutIns;
 use crate::elements::Elements;
@@ -136,7 +136,7 @@ const CUT_LOOKAHEAD: f32 = 1.5;
 /// H4).
 pub struct StandPlan {
     place: FightPlace,
-    playable: AssetId,
+    playable: playable::PartyMember,
     /// The kind each of its party's members draws as, if it has a party (M5 C8).
     party: Option<PartyKinds>,
     kinds: Vec<KindOfEnemy>,
@@ -151,7 +151,7 @@ impl StandPlan {
     pub fn of(scenario: &str, party: bool) -> Result<Self, String> {
         crate::arena::check_scenario_named(scenario, party)?;
         let place = FightPlace::of(scenario).map_err(|error| error.to_string())?;
-        let playable = playable::of_scenario(scenario)?;
+        let playable = playable::player_of_scenario(scenario)?;
         let party = playable::party_of_scenario(scenario)?;
         let kinds = crate::combat::kinds_of_enemy_in(scenario)?;
         Ok(Self { place, playable, party, kinds })
@@ -225,7 +225,8 @@ impl FightStand {
             StandPart::Placed => "placed",
             StandPart::Timelines => "timelines",
             StandPart::Fighters => "fighters",
-            StandPart::Taken => "taken",
+            StandPart::Failed => "failed",
+            StandPart::Complete => "complete",
         }
     }
 }
@@ -337,8 +338,8 @@ enum StandPart {
     Placed,
     Timelines,
     Fighters,
-    /// While a part's taken on.
-    Taken,
+    Failed,
+    Complete,
 }
 
 /// What [`FightShow::spawn_zone_arena`] stands in a zone: the arena's, but the town.
@@ -582,6 +583,8 @@ pub struct FightShow {
     party_looks: Option<Drawn>,
     /// The kind each of the party's members draws as, once [`Self::load_party`] has loaded them (M5 C8).
     party_kinds: Option<PartyKinds>,
+    /// Key of the first cast member's name, for their element in a fight without a party.
+    player_name: Option<String>,
     /// A fight's cues, fired (`--cues`, M2 E3).
     cues: Option<CueShow>,
     /// The timeline playing (M3 Q1), in place rather than boxed: a run the simulation starts starts this in a
@@ -751,6 +754,7 @@ impl FightShow {
         let cooked = kind.ragdoll.as_ref().ok_or("its skeleton cooked no ragdoll profile")?;
         let cooked = content.read(cooked).ok_or("its ragdoll profile isn't loaded")?;
         enemy::falls(skin, skeleton, cooked, &ground, falls::PER_KIND)
+            .map_err(|error| format!("enemy {}: {error}", kind.id))
     }
 
     /// Whether the ragdoll profile of the kind at `place` has a new version since its falls were last made
@@ -890,7 +894,8 @@ impl FightShow {
             return Err(AppInitError::msg("the enemy isn't loaded"));
         };
         let (motion, body) = (content.character_motion(), content.body_tuning());
-        enemy::driver(skin, skeleton, Arc::new(binding), ground, motion, body).map_err(AppInitError::msg)
+        enemy::driver(skin, skeleton, kind.look.shape, Arc::new(binding), ground, motion, body)
+            .map_err(|error| AppInitError::msg(format!("enemy {}: {error}", kind.id)))
     }
 
     /// The graph of the kind at `place` as it stands, bound to that kind: the one live tuning took, or the
@@ -1321,6 +1326,34 @@ impl FightShow {
         Self::party_meshes_of(self.party_kinds.as_ref(), content, character)
     }
 
+    /// Finish pending uploads for a renderer replacement before publishing any of its handles.
+    /// The playable documents and their mesh references survived the rebuild, but the uploads
+    /// can still be queued after the main character has reached the new renderer.
+    pub fn reload_party_meshes(
+        &self,
+        content: &mut Content,
+        character: MeshHandle,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<Option<[MeshHandle; sapphire_gameplay::PARTY_SLOTS]>, AppInitError> {
+        if let Some(party) = self.party_kinds.as_ref().filter(|party| party.is_mixed()) {
+            for kind in party.kinds() {
+                let look = content.playable(kind).ok_or_else(|| AppInitError::msg(NO_KIND))?;
+                let meshes = [Some(look.mesh), look.held.as_ref().map(|weapon| weapon.mesh)];
+                for mesh in meshes.into_iter().flatten() {
+                    if content.mesh_on_renderer(mesh).is_none() {
+                        content.hold::<Mesh>(mesh, renderer, gpu)?;
+                    }
+                }
+            }
+        }
+        let meshes = self.party_meshes(content, character);
+        if self.party_looks.is_some() && meshes.is_none() {
+            return Err(AppInitError::msg("the rebuilt renderer is missing a party mesh"));
+        }
+        Ok(meshes)
+    }
+
     /// [`Self::party_meshes`] for a party whose members are `party`'s kinds, or the character's kind three
     /// times: for a caller whose show hasn't loaded them yet. With no recolors watching the uploads, every
     /// member of the character's kind draws as the character.
@@ -1463,7 +1496,7 @@ impl FightShow {
             previous.set_shot(director, None);
         }
         self.timeline_generation = self.timeline_generation.wrapping_add(1);
-        self.draws_latest = show.holds_simulation();
+        self.draws_latest = show.holds_simulation() || self.trips.holds_simulation();
         self.timeline = Some(show);
         self.timeline_unready = None;
         // Its first shot lands on its own focus: the plane the last timeline held is no shot of this one's to
@@ -1784,8 +1817,13 @@ impl FightShow {
         let stage = match &mut self.arena {
             Some(arena) => {
                 let (director, fighters, kinds) = arena.cue_stage();
+                let player = fighters.first().and_then(Option::as_ref).map(|actor| actor.id);
+                let elements = Elements {
+                    kinds,
+                    party: self.party_kinds.as_ref(),
+                    player: player.zip(self.player_name.as_deref()),
+                };
                 let fighters = if posed { fighters } else { &[] };
-                let elements = Elements { kinds, party: self.party_kinds.as_ref() };
                 CueStage::Actors { director, fighters, player_blade, elements }
             }
             None => CueStage::OneCharacter { stand },
@@ -2493,7 +2531,7 @@ fn load_kind(
     let failed = |error: AppInitError| AppInitError::msg(format!("the enemy {id} didn't load: {error}"));
     let document: Handle<Enemy> = content.hold(id, renderer, gpu).map_err(failed)?;
     let look = content.read(&document).ok_or_else(|| failed(AppInitError::msg("its kind isn't resident")))?;
-    let look = Look::of(&look.look());
+    let look = Look::for_kind(id, &look.look()).map_err(AppInitError::msg)?;
     content.keep_mesh_copy(look.mesh);
     let mesh = content.hold(look.mesh, renderer, gpu).map_err(failed)?;
     let held =
@@ -2667,6 +2705,9 @@ impl SceneShow for FightShow {
     }
 
     fn follow_content(&mut self, scene: &mut Scene, content: &mut Content, changes: ContentChanges) {
+        if let Some(party) = &mut self.party_looks {
+            party.replace_looks(content.replaced_looks());
+        }
         self.follow_party_kind(scene, content);
         for kind in 0..self.assets.kinds.len() {
             let waits = self.assets.kinds[kind].waits;
@@ -2983,41 +3024,33 @@ impl Fight {
             }
         }
         self.show.fixed_fighters = [None, None];
+        self.retire_run(scene);
+    }
+
+    fn retire_run(&mut self, scene: &mut Scene) {
         self.show.impact = None;
         for (_, handle) in std::mem::take(&mut self.show.slow_motion).into_iter().flatten() {
             scene.world_clock_mut().0.pop_scale(handle);
         }
     }
 
-    fn prepare_impact_presentation(&mut self) -> Result<(), AppInitError> {
-        let actors = self.show.fixed_fighters.each_ref().map(|fixed| fixed.as_ref().map(|fixed| fixed.actor));
-        let [Some(hero), Some(warrior)] = actors else {
-            return Err(AppInitError::msg("impact presentation needs both simulation body renderers"));
+    fn prepare_impact_presentation(
+        simulation: &Simulation,
+        actors: [sapphire_gameplay::ActorId; 2],
+    ) -> Result<ImpactPair, AppInitError> {
+        let buffers = || {
+            let [Some(hero), Some(warrior)] = actors.map(|actor| simulation.body_sample_buffer(actor)) else {
+                return Err(AppInitError::msg("impact presentation needs both body bindings"));
+            };
+            Ok([hero, warrior])
         };
-        let simulation = self
-            .combat
-            .as_ref()
-            .map(Combat::simulation)
-            .ok_or_else(|| AppInitError::msg("impact presentation needs its simulation"))?;
-        let hero_sample = simulation
-            .body_sample_buffer(hero)
-            .ok_or_else(|| AppInitError::msg("impact presentation needs the heroine's body binding"))?;
-        let warrior_sample = simulation
-            .body_sample_buffer(warrior)
-            .ok_or_else(|| AppInitError::msg("impact presentation needs the warrior's body binding"))?;
-        let origins = [hero, warrior].map(|actor| simulation.body_sample_buffer(actor));
-        let [Some(hero_origin), Some(warrior_origin)] = origins else {
-            return Err(AppInitError::msg("impact release needs both original body bindings"));
-        };
-        let release = Some(ImpactRelease { origins: [hero_origin, warrior_origin], start: None });
-        self.show.impact = Some(ImpactPair {
-            actors: [hero, warrior],
-            samples: [hero_sample, warrior_sample],
+        Ok(ImpactPair {
+            actors,
+            samples: buffers()?,
             held: None,
             presented: [false; 2],
-            release,
-        });
-        Ok(())
+            release: Some(ImpactRelease { origins: buffers()?, start: None }),
+        })
     }
 
     /// What the graph of `entity`, a fighter the fixed step poses, is doing as of the last fixed step, into `out`:
@@ -3068,25 +3101,45 @@ impl Fight {
             (hero, content.character_clips(), hero_versions),
             (warrior, content.graph_clips_of(ENEMY_GRAPH), warrior_versions),
         ];
-        let mut fixed = [None, None];
-        for (index, (entity, clips, versions)) in sources.into_iter().enumerate() {
+        // Binding changes the pose's layout identity. Bind both candidates away from the scene so a
+        // refusal on the second cannot leave the first unable to publish its original sample.
+        let bind = |index: usize| -> Result<_, AppInitError> {
+            let (entity, clips, versions) = &sources[index];
             let actor = actors[index];
             let sample = simulation
                 .body_sample_buffer(actor)
                 .ok_or_else(|| AppInitError::msg("the prepared simulation lacks its body buffer"))?;
             let mut driver = scene
-                .world_mut()
-                .get_mut::<GraphDriver>(entity)
+                .world()
+                .get::<GraphDriver>(*entity)
+                .cloned()
                 .ok_or_else(|| AppInitError::msg("the prepared body's render graph is missing"))?;
             let mut renderer =
-                driver.simulation_body_renderer(&clips, versions, sample).map_err(AppInitError::msg)?;
+                driver.simulation_body_renderer(clips, *versions, sample).map_err(AppInitError::msg)?;
             renderer.discontinuity();
-            fixed[index] = Some(FixedFighter { renderer, actor });
-        }
-        self.show.impact = None;
-        self.show.fixed_fighters = fixed;
+            Ok((*entity, driver, FixedFighter { renderer, actor }))
+        };
+        let candidates = [bind(0)?, bind(1)?];
+        let impact = Self::prepare_impact_presentation(simulation, actors)?;
+        self.show.fixed_fighters = candidates.map(|(entity, driver, fixed)| {
+            *scene.world_mut().get_mut::<GraphDriver>(entity).expect("checked above") = driver;
+            Some(fixed)
+        });
+        self.show.impact = Some(impact);
         self.attach_combat(Some(combat));
-        self.prepare_impact_presentation()
+        Ok(())
+    }
+
+    /// Follow the candidate only after all fallible presentation checks have passed.
+    fn replace_and_follow(
+        &mut self,
+        combat: Combat,
+        scene: &mut Scene,
+        content: &Content,
+    ) -> Result<Followed, String> {
+        self.attach_prepared_combat(combat, scene, content).map_err(|error| error.to_string())?;
+        let combat = self.combat.as_ref().expect("just attached");
+        Ok(self.show.follow_combat(scene, combat))
     }
 
     /// Skips the timeline playing, between frames (M3 Q3): the stage lets it go and blends back to the
@@ -3159,11 +3212,27 @@ impl Fight {
         followed
     }
 
+    /// The stage already uploaded the mesh. Only a retained stock package can install the body here.
+    /// A replay asks for it only if its recorded tables require the configured simulation.
+    fn prepare_on_stage(
+        &mut self,
+        option: &CombatOption,
+        content: &mut Content,
+    ) -> Result<Combat, AppInitError> {
+        let ready = self.stock_arena.is_some();
+        self.prepare_stock_combat_with(option, || {
+            ready.then_some(content).ok_or_else(|| AppInitError::msg(
+                "prepare the stock fight with Fight::prepare_stock_combat before uploading the character, then use Fight::stand_prepared",
+            ))
+        })
+    }
+
     /// Stands `option`'s fight on a stage made from [`fight_stage`]: the arena in the director's view, both
     /// fighters on their graphs, the blade in the player's hand, the day and the cues, each for a device of
     /// `tier`. What's stood, its fighters where the simulation starts them, draws from the first frame; a bad
     /// scenario says why before anything's loaded. The caller prewarms, once it holds all it plays
-    /// ([`Scene::prewarm`]).
+    /// ([`Scene::prewarm`]). For a first stock fight, call [`Self::prepare_stock_combat`] before the
+    /// stage uploads the character, then [`Self::stand_prepared`].
     pub fn stand(
         &mut self,
         option: &CombatOption,
@@ -3173,7 +3242,7 @@ impl Fight {
         gpu: &GpuContext,
         tier: TierId,
     ) -> Result<Followed, AppInitError> {
-        let combat = Combat::from_live(option, &self.documents.live()).map_err(AppInitError::msg)?;
+        let combat = self.prepare_on_stage(option, content)?;
         let party = matches!(option, CombatOption::Fight { party: true, .. });
         crate::arena::check_scenario(&combat, party).map_err(AppInitError::msg)?;
         self.stand_prepared(combat, scene, content, renderer, gpu, tier)
@@ -3200,6 +3269,7 @@ impl Fight {
 
     /// Takes `stand` its next part on: [`Self::stand_prepared`] over frames (M4 H4). Returns what the show
     /// follows once it's stood, and `None` until then, when it may be waiting for its fit off the frame.
+    /// An error or a completed stand is terminal. Start over with a fresh stand and scene.
     pub fn stand_part(
         &mut self,
         stand: &mut FightStand,
@@ -3209,13 +3279,14 @@ impl Fight {
         gpu: &GpuContext,
     ) -> Result<Option<Followed>, AppInitError> {
         let tier = stand.tier;
-        match std::mem::replace(&mut stand.part, StandPart::Taken) {
+        // Leave every early error terminal, including errors after partial scene setup.
+        match std::mem::replace(&mut stand.part, StandPart::Failed) {
             StandPart::Place => {
                 content.set_character_motion(self.documents.motion.clone());
                 content.set_body_tuning(self.documents.body);
                 let show = &mut self.show;
                 let place = &stand.plan.place;
-                let kind = stand.plan.playable;
+                let kind = stand.plan.playable.kind;
                 let look = playable::look(content, kind).map_err(AppInitError::msg)?;
                 let (pose, figure) = lookdev::hold(content, &look, renderer, gpu)?;
                 if stand.off_frame {
@@ -3305,7 +3376,8 @@ impl Fight {
                 self.dialogue.bind(combat);
                 let show = &mut self.show;
                 show.set_zone_streaming(stream_settings(tier, renderer.settings()));
-                content.load_graph(stand.plan.playable, renderer, gpu)?;
+                content.load_graph(stand.plan.playable.kind, renderer, gpu)?;
+                show.player_name = stand.plan.playable.name.take();
                 show.load_party(stand.plan.party.as_ref(), content, renderer, gpu)?;
                 show.load_enemy_graph(content, renderer, gpu)?;
                 stand.part = StandPart::Fighters;
@@ -3320,7 +3392,7 @@ impl Fight {
                 let combat = stand.combat.take().expect("a stand has its combat until it's attached");
                 let world = stand.world.take().expect("the ground stood in the first part");
                 let show = &mut self.show;
-                let kind = stand.plan.playable;
+                let kind = stand.plan.playable.kind;
                 let player = lookdev::graph_driver_fitted(content, kind, stand.fit.take())
                     .map_err(AppInitError::msg)?;
                 let solver = scene
@@ -3361,9 +3433,14 @@ impl Fight {
                 let followed = show.follow_combat(scene, &combat);
                 self.attach_prepared_combat(combat, scene, content)?;
                 scene.warm_fixed_step();
+                stand.part = StandPart::Complete;
                 Ok(Some(followed))
             }
-            StandPart::Taken => unreachable!("a stand that's stood isn't taken on"),
+            StandPart::Failed => Err(AppInitError::msg("this fight stand has already failed")),
+            StandPart::Complete => {
+                stand.part = StandPart::Complete;
+                Err(AppInitError::msg("this fight stand is already complete"))
+            }
         }
     }
 
@@ -3380,9 +3457,7 @@ impl Fight {
             self.prepare_stock_fight_on(option, moves, content).map_err(|error| error.to_string())?;
         let party = matches!(option, CombatOption::Fight { party: true, .. });
         crate::arena::check_scenario(&combat, party)?;
-        let followed = self.show.follow_combat(scene, &combat);
-        self.attach_prepared_combat(combat, scene, content).map_err(|error| error.to_string())?;
-        Ok(followed)
+        self.replace_and_follow(combat, scene, content)
     }
 
     /// Has the stage draw each of the fight's kinds of enemy as itself ([`FightShow::load_kinds`]): for a
@@ -3401,26 +3476,41 @@ impl Fight {
     /// Stands `combat`, prepared, on what's stood, in place of the run that's there, which ends, writing its
     /// file if it keeps one: a game's restart under its wipe (M3 G1). It stands in the place the last one
     /// did: if a trip took the stage elsewhere, a trip home takes it back, the run held at its first tick
-    /// until it's there (see [`trip`]). What can't stand there leaves no run standing, and says why.
+    /// until it's there (see [`trip`]). A refused replacement leaves the current fight standing.
     pub fn start_run(
         &mut self,
         combat: Combat,
         scene: &mut Scene,
         content: &Content,
     ) -> Result<Followed, String> {
-        self.dialogue.check_restart(combat.simulation())?;
-        self.end_run();
         crate::arena::check_scenario(&combat, combat.simulation().party().is_formed())?;
-        self.start_checked_run(combat, scene, content)
+        let previous = self.combat.take();
+        match self.start_checked_run(combat, scene, content) {
+            Ok(followed) => {
+                if let Some(ended) = previous {
+                    self.finish_off_frame(ended);
+                }
+                Ok(followed)
+            }
+            Err(error) => {
+                self.combat = previous;
+                Err(error)
+            }
+        }
     }
 
-    /// Ends the run that's there, writing its file if it keeps one: [`Self::start_run`]'s first part, which a
-    /// game's restart takes a frame of its own for (M4 H4). The run ends off the frame (M4 H8): `--record`'s
+    /// Ends the run that's there, writing its file if it keeps one. A game's restart takes a frame of
+    /// its own for this (M4 H4). The run ends off the frame (M4 H8): `--record`'s
     /// file is encoded and written there, and the run let go, where they held the restart's wipe. A run ended
     /// before it is waited for first, so the files land in the order the runs ended, and [`Self::finish`]
     /// waits for it too, so a quit leaves every file whole.
-    pub fn end_run(&mut self) {
+    pub fn end_run(&mut self, scene: &mut Scene) {
         let Some(ended) = self.combat.take() else { return };
+        self.retire_run(scene);
+        self.finish_off_frame(ended);
+    }
+
+    fn finish_off_frame(&mut self, ended: Combat) {
         self.wait_for_ending();
         let (done, ending) = mpsc::channel();
         sapphire_jobs::spawn_async(move || {
@@ -3448,11 +3538,11 @@ impl Fight {
     ) -> Result<Followed, String> {
         // A game's runs are its one scenario's, which loads the same dialogues each time: the runner starts
         // over on them, with nothing open and no trigger counted.
-        self.dialogue = self.dialogue.restarted(combat.simulation())?;
+        let mut dialogue = self.dialogue.restarted(combat.simulation())?;
+        dialogue.bind(&combat);
+        let followed = self.replace_and_follow(combat, scene, content)?;
+        self.dialogue = dialogue;
         self.show.dialogue_faces.prepare(self.dialogue.dialogues());
-        self.dialogue.bind(&combat);
-        let followed = self.show.follow_combat(scene, &combat);
-        self.attach_prepared_combat(combat, scene, content).map_err(|error| error.to_string())?;
         self.go_home(scene);
         Ok(followed)
     }
@@ -3513,6 +3603,28 @@ impl Fight {
     }
 }
 
+/// The visible blade sockets, after the same placement the sword trails read.
+struct DrawnBlades<'a> {
+    show: &'a FightShow,
+    scene: &'a Scene,
+}
+
+impl VisiblePose for DrawnBlades<'_> {
+    fn path_position(&self, actor: sapphire_gameplay::ActorId, path: sapphire_core::Name) -> Option<Vec3> {
+        if !self.show.fighters_posed || path != crate::trails::BLADE {
+            return None;
+        }
+        let arena = self.show.arena.as_ref()?;
+        let blade = match arena.place_of(actor)? {
+            0 => self.show.blade.filter(|held| held.shown)?.entity,
+            place => self.show.warriors.get(place - 1)?.blade?,
+        };
+        let world = self.scene.world();
+        world.get::<RenderMesh>(blade)?;
+        Some(world.get::<RenderTransform>(blade)?.0.w_axis.truncate())
+    }
+}
+
 impl SceneShow for Fight {
     fn declare_pipelines(&self, inventory: &mut PipelineInventory) {
         self.show.declare_pipelines(inventory);
@@ -3552,11 +3664,10 @@ impl SceneShow for Fight {
     }
 
     fn present(&mut self, scene: &mut Scene, alpha: f32, aspect: Option<f32>) {
-        // After `Scene::animate`, so M2 N3's `VisiblePose` has the frame's pose to read.
-        if let Some(combat) = &self.combat {
-            combat.draw_views();
-        }
         self.show.present(scene, alpha, aspect);
+        if let Some(combat) = &self.combat {
+            combat.draw_views_with(&DrawnBlades { show: &self.show, scene });
+        }
     }
 
     fn write_effects(&mut self, frame: &mut VfxFrame, alpha: f32) {

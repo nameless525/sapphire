@@ -165,14 +165,14 @@ def sweep():
 def stomp():
     return Clip('stomp', 'Its right foot raised high and stamped down, the staff planted for balance.', 70, [
         at(0, GUARD),
-        at(26, GUARD, ease='Smooth', hips=(0.08, -0.04, -0.02), pelvis=(-6.0, -4.0, 6.0), spine=(-4.0, 0.0, -4.0),
+        at(23, GUARD, ease='Smooth', hips=(0.08, -0.04, -0.02), pelvis=(-6.0, -4.0, 6.0), spine=(-4.0, 0.0, -4.0),
            chest=(-4.0, 0.0, -2.0), head=(-14.0, 0.0, 0.0), right_foot=(-0.42, 0.2, 0.75, -14.0, -10.0),
            knees=(0.15, 0.3), grip=(-0.52, 1.8, 0.45), aim=norm((-0.08, 1.0, 0.04))),
-        at(30, ease='Out', right_foot=(-0.42, 0.24, 0.82, -14.0, -12.0), hips=(0.08, -0.02, -0.02)),
-        at(33, ease='In', dense=4, hips=(0.0, -0.3, 0.06), pelvis=(10.0, -8.0, 0.0), spine=(6.0, 0.0, 0.0),
+        at(27, ease='Out', dense=2, right_foot=(-0.42, 0.24, 0.82, -14.0, -12.0), hips=(0.08, -0.02, -0.02)),
+        at(30, ease='In', dense=4, hips=(0.0, -0.3, 0.06), pelvis=(10.0, -8.0, 0.0), spine=(6.0, 0.0, 0.0),
            chest=(6.0, 2.0, 0.0), head=(-14.0, 4.0, 0.0), right_foot=(-0.42, 0.3, 0.0, -14.0, 0.0),
            knees=(0.15, 0.15), grip=(-0.62, 1.5, 0.5)),
-        at(44, hips=(0.0, -0.32, 0.06)),
+        at(41, hips=(0.0, -0.32, 0.06)),
         at(70, GUARD, ease='Smooth', right_foot=(-0.42, 0.3, 0.0, -14.0, 0.0)),
     ])
 

@@ -79,22 +79,25 @@ pub(crate) fn bake(
     Ok(masks)
 }
 
-/// Each texel's normal where a triangle covers its centre, in `size × size` texels over UV space.
+/// Each texel's normal where a triangle covers its centre, in `size × size` texels over UV space. UV space
+/// repeats, as the shader samples the maps: a triangle outside the first tile covers the texels it wraps to.
 fn rasterize(triangles: impl Iterator<Item = [Corner; 3]>, size: u32) -> Vec<Option<Vec3>> {
     let mut texels = vec![None; (size * size) as usize];
     let scale = size as f32;
     for corners in triangles {
-        let uv = corners.map(|([u, v], _)| (u * scale, v * scale));
+        // From the tile its least corner is in.
+        let tile = |axis: usize| corners.iter().map(|(uv, _)| uv[axis]).fold(f32::MAX, f32::min).floor();
+        let (tile_u, tile_v) = (tile(0), tile(1));
+        let uv = corners.map(|([u, v], _)| ((u - tile_u) * scale, (v - tile_v) * scale));
         let normal = corners.map(|(_, normal)| normal);
         let area = (uv[1].0 - uv[0].0) * (uv[2].1 - uv[0].1) - (uv[2].0 - uv[0].0) * (uv[1].1 - uv[0].1);
         if area.abs() < 1e-9 {
             continue;
         }
-        let low = |axis: fn(&(f32, f32)) -> f32| {
-            uv.iter().map(axis).fold(f32::MAX, f32::min).floor().max(0.0) as u32
-        };
+        let low = |axis: fn(&(f32, f32)) -> f32| uv.iter().map(axis).fold(f32::MAX, f32::min).floor() as u32;
+        // Into the next tile at most: a face's triangle is never wider than its maps.
         let high = |axis: fn(&(f32, f32)) -> f32| {
-            (uv.iter().map(axis).fold(f32::MIN, f32::max).ceil() as u32).min(size)
+            (uv.iter().map(axis).fold(f32::MIN, f32::max).ceil() as u32).min(2 * size)
         };
         let (x0, x1, y0, y1) = (low(|p| p.0), high(|p| p.0), low(|p| p.1), high(|p| p.1));
         for y in y0..y1 {
@@ -106,7 +109,7 @@ fn rasterize(triangles: impl Iterator<Item = [Corner; 3]>, size: u32) -> Vec<Opt
                 let weights = [edge(uv[1], uv[2]), edge(uv[2], uv[0]), edge(uv[0], uv[1])];
                 if weights.iter().all(|&weight| weight >= -1e-6) {
                     let sum = normal[0] * weights[0] + normal[1] * weights[1] + normal[2] * weights[2];
-                    texels[(y * size + x) as usize] = sum.try_normalize();
+                    texels[(y % size * size + x % size) as usize] = sum.try_normalize();
                 }
             }
         }

@@ -852,6 +852,49 @@ fn ripples_drift_on_past_a_whole_repeat() {
     }
 }
 
+/// The renderer's own ripples drift on over the hour the shaders' clock wraps at: over the step across it, the first
+/// and a later one, a still lake and a running one change no more than over any other step as long.
+#[test]
+#[ignore = "needs a GPU"]
+fn ripples_drift_on_over_the_clocks_hour() {
+    // The lake's UV is 0 to 1 across it, so a repeat is a quarter of it and a tenth of a repeat passes a second.
+    let document = WaterMaterial {
+        ripples: [
+            Ripples { size: 0.25, scroll: [0.025, 0.025] },
+            Ripples { size: 0.25, scroll: [-0.025, 0.025] },
+        ],
+        ripple_strength: 1.0,
+        reflection: 1.0,
+        ..still()
+    };
+    for speed in [0.0, 0.2] {
+        let mut harness = Harness::new(settings(), Light { ambient: 0.0, ..AMBIENT });
+        harness.camera = CameraData::look_at(Vec3::new(0.0, 1.5, 4.0), Vec3::ZERO, Vec3::Y, FOV, 1.0, 0.05);
+        // A sky bright overhead and black at the horizon, so a ripple's lean shows in what it reflects.
+        harness.fill = |packet| packet.sky.zenith = Vec3::splat(4.0);
+        let material = harness.material(&document);
+        harness.lake(&Lake::new(OPEN, 4).running(speed), Some(material));
+        // What the step about `time` changes, codes a pixel.
+        let mut change = |time: f64| {
+            let [from, to] = [-0.5, 0.5].map(|half| {
+                harness.time = time + half / 60.0;
+                harness.settle(1).pixels
+            });
+            let moved = from.iter().zip(&to).map(|(a, b)| u64::from(a[0].abs_diff(b[0]))).sum::<u64>();
+            moved as f64 / from.len() as f64
+        };
+        let usual = change(1_808.0);
+        assert!(usual > 0.0, "{speed} m/s: the ripples move");
+        for hours in [1.0, 5.0] {
+            let over = change(hours * 3_600.0);
+            assert!(
+                over < 2.0 * usual,
+                "{speed} m/s: the step over hour {hours} changes {over}, a usual one {usual}"
+            );
+        }
+    }
+}
+
 /// From above, the surface draws and the underside doesn't; from below, the underside alone; a camera at the
 /// surface's height draws both. Each draw counts its triangles, the surface's bank copy's too (M6 H8a).
 #[test]

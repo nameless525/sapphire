@@ -120,6 +120,12 @@ pub fn shader_time(seconds: f64) -> f32 {
     if seconds.is_finite() { seconds.rem_euclid(SHADER_TIME_PERIOD) as f32 } else { 0.0 }
 }
 
+/// How many of the shaders' clock's periods `seconds` of presentation time has run through ([`shader_time`] is the
+/// rest), for what drifts over a pattern that never repeats: counted within a day, which keeps an `f32` drift smooth.
+pub fn shader_hours(seconds: f64) -> f32 {
+    if seconds.is_finite() { (seconds / SHADER_TIME_PERIOD).floor().rem_euclid(24.0) as f32 } else { 0.0 }
+}
+
 /// `rate`, in cycles a second, as shaders run it (review RS-003): rounded to the nearest whole
 /// multiple of `step` cycles per [`SHADER_TIME_PERIOD`], so an oscillator at it, and at the rate
 /// times any ratio whose denominator divides `step`, completes whole cycles every time the

@@ -36,7 +36,8 @@ struct FrameUniforms {
     sky_ground: vec4<f32>,
     // x: time in seconds. The app wraps it (to an hour in the sandbox) to keep f32 precision,
     // so use it only for effects that are periodic or tolerate the jump. y: how much of the sun's light gathers into
-    // caustics under water (M6 H4, `water::sun_gathers`), 0 to 1. zw: 0.
+    // caustics under water (M6 H4, `water::sun_gathers`), 0 to 1. z: the hours x has wrapped, 0 to 23, for a drift
+    // over a pattern that never repeats. w: 0.
     time: vec4<f32>,
     // Local lights and their lists, and the cluster grid's depth slices (see lights.wgsl).
     lights: vec4<u32>,

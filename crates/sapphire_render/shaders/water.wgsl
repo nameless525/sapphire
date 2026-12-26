@@ -984,9 +984,10 @@ fn water_ripple(uv: vec2<f32>, size: f32, rate: vec2<f32>, layer: u32, dx: vec2<
         slope = n;
     } else {
         // The noise never repeats as a map does, so its drift runs on past a repeat: held to one, every ripple would
-        // change at once each time it started over. Only the clock's own wrap, once an hour, starts it over. A layer
+        // change at once each time it started over. The hours the clock has wrapped carry it on over each wrap. A layer
         // drifting back starts a repeat on, where a map's does.
-        let at = uv * scale + drift + select(vec2<f32>(0.0), vec2<f32>(1.0), repeats < vec2<f32>(0.0));
+        let run = repeats * frame.time.z + drift;
+        let at = uv * scale + run + select(vec2<f32>(0.0), vec2<f32>(1.0), repeats < vec2<f32>(0.0));
         let wide = max(length(dx), length(dy)) * scale;
         let turned = WATER_LOOK && layer == 1u;
         let p = select(at, WATER_RIPPLE_TURN * at, turned);

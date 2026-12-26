@@ -753,6 +753,25 @@ impl RoomLook {
         (layers, tile, field)
     }
 
+    /// `count` probes 4 m apart along a room's middle, each in a box of its own, black and shut to the sky.
+    fn reflection_probes(count: u32) -> ReflectionProbes {
+        let probe = |index: u32| {
+            let x = 4.0 * index as f32;
+            ReflectionProbe {
+                name: format!("probe {index}"),
+                position: [x, 1.5, 0.0],
+                parallax_min: [x - 2.0, 0.0, -2.0],
+                parallax_max: [x + 2.0, 3.0, 2.0],
+            }
+        };
+        ReflectionProbes {
+            size: REFLECTION_SIZE,
+            key_hours: vec![12.0],
+            probes: (0..count).map(probe).collect(),
+            texels: vec![0; count as usize * ReflectionProbes::cube_len(REFLECTION_SIZE)],
+        }
+    }
+
     /// The bytes of keys `probes` of the rooms' probes hold on a desktop renderer: six layers of one key each.
     fn reflection_key_bytes(probes: u32) -> u64 {
         u64::from(probes) * 6 * u64::from(REFLECTION_SIZE * REFLECTION_SIZE) * 8
@@ -842,26 +861,7 @@ impl RoomLook {
                 .push(PackAsset::encode(id, AssetKind::Material, Codec::Lz4, bytes, Vec::new(), 3).unwrap());
         }
         if let Some(count) = self.reflections {
-            // Probes 4 m apart along the room's middle, each in a box of its own, black and shut to the sky.
-            let probes = (0..count)
-                .map(|index| {
-                    let x = 4.0 * index as f32;
-                    ReflectionProbe {
-                        name: format!("probe {index}"),
-                        position: [x, 1.5, 0.0],
-                        parallax_min: [x - 2.0, 0.0, -2.0],
-                        parallax_max: [x + 2.0, 3.0, 2.0],
-                    }
-                })
-                .collect();
-            let texels = count as usize * ReflectionProbes::cube_len(REFLECTION_SIZE);
-            let probes = ReflectionProbes {
-                size: REFLECTION_SIZE,
-                key_hours: vec![12.0],
-                probes,
-                texels: vec![0; texels],
-            };
-            let bytes = probes.to_cooked().expect("it cooks").into_vec();
+            let bytes = Self::reflection_probes(count).to_cooked().expect("it cooks").into_vec();
             let id = Self::reflections_id(room);
             assets.push(
                 PackAsset::encode(id, AssetKind::ReflectionProbes, Codec::Lz4, &bytes, Vec::new(), 3)
@@ -3804,6 +3804,26 @@ fn recook(walk: &mut Walk, source: &MemoryPackSource, look: &RoomLook, landed: i
         std::thread::sleep(Duration::from_micros(200));
     }
     panic!("the recook never landed: {:?}", on_stage(walk));
+}
+
+/// Reflection probes the renderer wouldn't show go on with the next good cook of them, and nothing waits meanwhile.
+#[test]
+#[ignore = "needs a GPU"]
+fn reflection_probes_the_renderer_refused_come_with_the_next_cook() {
+    let look = |count| RoomLook { reflections: Some(count), ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &[look(1)], no_limits());
+    walk.trip(0, small_settings());
+    walk.settle();
+    walk.content.lose_shown_reflections(&mut walk.renderer);
+    walk.frame();
+    assert!(walk.content.reflection_hours().is_empty(), "refused");
+    assert!(walk.content.reflections_whole(), "nothing to wait for");
+    // Another set takes the slot lost, so the next cook's is its own.
+    let other = RoomLook::reflection_probes(1).to_cooked().expect("it cooks");
+    let other = ReflectionProbes::read(&other).expect("it reads");
+    walk.renderer.upload_reflection_probes(other).expect("room for it");
+    recook(&mut walk, &source, &look(2), |walk| !walk.content.reflection_hours().is_empty());
 }
 
 /// A recook under a trip's wipe whose plant doesn't read holds the wipe no longer than it takes to fail.

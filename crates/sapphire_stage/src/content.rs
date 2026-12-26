@@ -402,6 +402,8 @@ struct GpuAssets {
     wanted_reflections: Option<AssetId>,
     /// The set shown, as the renderer was last told.
     shown_reflections: Option<AssetId>,
+    /// The version of a set the renderer refused to show: it isn't shown again, a later version is.
+    refused_reflections: Option<(AssetSlot, u32)>,
     /// The wanted set is shown under a cover when it comes, made over frames (M6 E4): a trip's arrival, under its
     /// wipe. A set nothing covers (a zone's stand, the first frame drawn with it stood up; a new version) is
     /// whole on its first frame.
@@ -495,6 +497,7 @@ impl GpuAssets {
             reflections: HashMap::new(),
             wanted_reflections: None,
             shown_reflections: None,
+            refused_reflections: None,
             covered_show: false,
             reflections_whole: true,
             stale_reflections: Vec::new(),
@@ -1075,6 +1078,7 @@ impl GpuAssets {
 
     fn follow_shown_reflections(&mut self, renderer: &mut Renderer) {
         let wanted = self.wanted_reflections.filter(|id| self.reflections.contains_key(id));
+        let wanted = wanted.filter(|_| !self.reflections_refused());
         if self.shown_reflections == wanted {
             return;
         }
@@ -1092,9 +1096,17 @@ impl GpuAssets {
                     tracing::error!(target: LOG_TARGET, %error, "hiding a zone's reflection probes failed");
                 }
                 self.shown_reflections = None;
-                self.wanted_reflections = None;
+                self.covered_show = false;
+                self.refused_reflections =
+                    wanted.and_then(|id| self.reflections.get(&id)).map(|held| (held.slot, held.generation));
             }
         }
+    }
+
+    /// Whether the renderer refused to show the version held of the set wanted.
+    fn reflections_refused(&self) -> bool {
+        let held = self.wanted_reflections.and_then(|id| self.reflections.get(&id));
+        held.is_some_and(|held| self.refused_reflections == Some((held.slot, held.generation)))
     }
 
     /// Puts the grid the stage wants on `renderer` if another is there, from the bytes the server kept of it,
@@ -3943,8 +3955,9 @@ impl Content {
     }
 
     /// Whether the zone on stage's reflection probes are whole on the renderer (M6 E4): shown, and every probe
-    /// composed since, or none are wanted, or they can't come (their load failed). A trip's arrival holds its
-    /// wipe until they are ([`crate::scene::Scene::zone_arrived`]), so it never opens on a set half made.
+    /// composed since, or none are wanted, or they can't come (their load failed, or the renderer refused them). A
+    /// trip's arrival holds its wipe until they are ([`crate::scene::Scene::zone_arrived`]), so it never opens on a
+    /// set half made.
     #[must_use]
     pub fn reflections_whole(&self) -> bool {
         let Some(wanted) = self.gpu.wanted_reflections else { return true };
@@ -3952,7 +3965,16 @@ impl Content {
             .zone_reflections
             .as_ref()
             .is_some_and(|reflections| matches!(self.server.state(reflections), LoadState::Failed(_)));
-        failed || (self.gpu.shown_reflections == Some(wanted) && self.gpu.reflections_whole)
+        failed
+            || self.gpu.reflections_refused()
+            || (self.gpu.shown_reflections == Some(wanted) && self.gpu.reflections_whole)
+    }
+
+    /// Takes the reflection probes shown from `renderer` under the content, so it's refused as it shows them again.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn lose_shown_reflections(&mut self, renderer: &mut Renderer) {
+        let shown = self.gpu.shown_reflections.take().and_then(|id| self.gpu.reflections.get(&id));
+        renderer.free_reflection_probes(shown.expect("a set is shown").object.0);
     }
 
     /// The zone on stage's sky material on the renderer, once it's there: what the sky draws with in place of the

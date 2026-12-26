@@ -29,12 +29,11 @@
 
 use std::collections::HashMap;
 
-use sapphire_assets::AssetId;
 use sapphire_ecs::bevy_ecs::entity::Entity;
 use sapphire_math::Vec3;
 use sapphire_render::{CharacterWeather, ShelterMap};
 use sapphire_world::weather::{Precipitation, PrecipitationKind, Temperature};
-use sapphire_zone::{ArchivedCookedWaterVolume, CookedWaterVolume, WaterSurface, WaterVolumes};
+use sapphire_zone::{CookedWaterVolume, WaterSurface, WaterVolumes};
 
 /// Seconds for a character's wetness to rise 63% of the way to the rain's density while it falls on it.
 pub(crate) const WET_RISE: f64 = 6.0;
@@ -218,8 +217,6 @@ pub(super) struct Soaking {
     frame: u64,
     seconds: f64,
     elapsed: f64,
-    /// The zone whose water the waterline reads, and its bodies, kept native.
-    zone: Option<AssetId>,
     water: Vec<CookedWaterVolume>,
 }
 
@@ -229,17 +226,9 @@ impl Soaking {
         self.characters.clear();
     }
 
-    /// Reads its water from the zone `zone`, whose simulation's bodies are `bodies`, or none without a zone.
-    pub(super) fn follow_water(&mut self, zone: Option<(AssetId, &[ArchivedCookedWaterVolume])>) {
-        let id = zone.map(|(id, _)| id);
-        if self.zone == id {
-            return;
-        }
-        self.zone = id;
-        self.water.clear();
-        if let Some((_, bodies)) = zone {
-            self.water.extend(bodies.iter().map(ArchivedCookedWaterVolume::to_native));
-        }
+    /// Read waterlines from the same installed revision as the water twin, even on an in-place recook.
+    pub(super) fn set_water(&mut self, bodies: &[CookedWaterVolume]) {
+        bodies.clone_into(&mut self.water);
     }
 
     /// Starts a frame at `seconds` on the world's clock: the time since the last one is what each character

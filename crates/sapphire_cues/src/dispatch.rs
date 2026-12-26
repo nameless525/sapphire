@@ -284,6 +284,16 @@ impl Row {
                 row: row.label(),
                 name: screen.preset.clone(),
             })?;
+            if let Some(layer) = presets
+                .preset(id)
+                .and_then(|preset| preset.layers.iter().position(|layer| layer.end(None).is_infinite()))
+            {
+                return Err(CueTableError::SustainedPreset {
+                    row: row.label(),
+                    name: screen.preset.clone(),
+                    layer,
+                });
+            }
             resolved.screen = Some((id, screen.center));
             resolved.flash = presets.preset(id).and_then(EffectPreset::flash_seconds);
             resolved.rank = screen.rank;
@@ -1900,6 +1910,41 @@ mod tests {
         let turned = Mat4::from_cols(Vec4::X, Vec4::Y, Vec4::Z, Vec4::NEG_W);
         assert_eq!(screen_point(turned, Vec3::ZERO), None);
         assert_eq!(screen_point(Mat4::IDENTITY, Vec3::new(5.0, -5.0, 0.0)), Some(Vec2::new(1.0, 1.0)));
+    }
+
+    #[test]
+    fn a_one_shot_cue_refuses_sustained_layers_at_load_and_reload() {
+        use sapphire_world::screen_effects::Envelope;
+        let tuning = CameraTuning::default_tuning();
+        let effects = VfxLibrary::default_effects();
+        let defaults = ScreenLibrary::default_effects();
+        let preset = defaults.preset(defaults.find("inversion").unwrap()).unwrap();
+        let screen = ScreenFire {
+            preset: preset.name.clone(),
+            center: ScreenCenter::Preset,
+            rank: FlashRank::Ordinary,
+        };
+        let table = CueTable::new(vec![CueRow { screen: Some(screen), ..row("hit") }]).unwrap();
+        let mut live = dispatcher(vec![with_sound("swing")]);
+        for (delay, mixed) in [(0.0, false), (0.5, false), (0.5, true)] {
+            let mut edited = preset.clone();
+            let mut layer = edited.layers[0];
+            layer.envelope = Envelope::Sustain { attack: 0.1, release: 0.1 };
+            layer.delay = delay;
+            if !mixed {
+                edited.layers.clear();
+            }
+            let index = edited.layers.len();
+            edited.layers.push(layer);
+            let presets = ScreenLibrary::new(vec![edited]).expect("valid for a stack owner");
+            let error =
+                CueTableError::SustainedPreset { row: "hit".into(), name: preset.name.clone(), layer: index };
+            assert_eq!(CueDispatcher::new(&table, &effects, &presets, &tuning).unwrap_err(), error);
+            assert_eq!(live.resolve(&table, &effects, &presets, &tuning), Err(error));
+        }
+        let mut sinks = Sinks::new();
+        sinks.read(&mut live, 1, &[event("swing", None)]);
+        assert_eq!(live.sounds().len(), 1);
     }
 
     /// A table that names what isn't there fails at load, naming the row.

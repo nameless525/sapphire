@@ -2,7 +2,7 @@
 // The pipeline culls front faces, so only the back of a hull pushed outward along the smoothed
 // outline normal survives, peeking out around the silhouette and over the parts a character's
 // other parts overlap. The outline program is frame.wgsl, materials.wgsl, lights.wgsl and
-// anime_character.wgsl, then this file: lines are lit through the anime character shader's own
+// character_surface.wgsl, then this file: lines are lit through the anime character shader's own
 // functions, and its group 3.
 //
 // Width, in pixels on a 1080-row target, scaled with the target's height:
@@ -68,7 +68,7 @@
 // see-through region's, by its share. The edge's glow and the flash stay on the surfaces.
 
 // The width's reference (`OUTLINE_REFERENCE_*`) and its curve (`outline_curve`) are
-// anime_character.wgsl's, which the depth-offset rim's width follows too (M1 C5).
+// character_surface.wgsl's, which the depth-offset rim's width follows too (M1 C5).
 // How many line widths a hull pixel's velocity follows the facing's gradient to the silhouette
 // (`fs_outline_prepass`): the facing grows like a square root of the distance from the
 // silhouette, so a linear estimate from inside the line overshoots it (by 1.6 times at a sphere
@@ -517,7 +517,7 @@ fn outline_prepass_targets(in: OutlinePrepassVaryings) -> OutlinePrepassTargets 
 // uniform control flow.
 fn line_velocity(in: OutlinePrepassVaryings) -> vec2<f32> {
     let current = in.current.xy / in.current.w;
-    let previous = in.previous.xy / in.previous.w;
+    let previous = in.previous.xy / max(in.previous.w, 1e-6);
     // NDC is y up, texture coordinates y down, and both span 2 NDC units per texture.
     let velocity = (current - previous) * vec2<f32>(0.5, -0.5);
     // Derivatives first, in uniform control flow.
@@ -531,7 +531,9 @@ fn line_velocity(in: OutlinePrepassVaryings) -> vec2<f32> {
     let sliding = along * (in.facing * followed / steepness);
     // Below a thousandth of a pixel the derivatives' rounding is all there is: a hull that holds
     // still keeps exactly no velocity.
-    return velocity - select(vec2<f32>(0.0), sliding, dot(sliding, sliding) > 1e-12);
+    // Decide only after the derivatives: all four lanes must reach them even across the previous eye.
+    let motion = velocity - select(vec2<f32>(0.0), sliding, dot(sliding, sliding) > 1e-12);
+    return select(vec2<f32>(2.0), clamp(motion, vec2<f32>(-2.0), vec2<f32>(2.0)), in.previous.w > 1e-6);
 }
 
 // An alpha-tested or fading character's hull in the scene prepass (M1 C7): `OutlinePrepassVaryings`,

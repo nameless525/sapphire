@@ -75,6 +75,7 @@ pub type Range = (f32, f32);
 /// When an emitter's particles appear.
 #[derive(Reflect, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Spawn {
     /// `count` all at once.
     Burst { count: u32 },
@@ -93,6 +94,7 @@ pub enum Spawn {
 /// Where in the effect's space its particles are born. Fixed in the world from then on.
 #[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Source {
     /// At the effect's position.
     #[default]
@@ -166,6 +168,7 @@ impl Default for Motion {
 /// How an emitter's quads turn.
 #[derive(Reflect, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Facing {
     /// Toward the camera, turning at `spin` radians per second, each from a random angle.
     Camera { spin: Range },
@@ -284,14 +287,14 @@ pub(crate) const BOUND_STEP: f64 = 1.0 / 60.0;
 /// can keep a burst more for a step, which the world's guard drops whole.
 pub(crate) const BOUND_MARGIN: f64 = 1e-4;
 
-/// The longest a mesh or strip emitter's particles live, in seconds, and those of a mesh sub-emitter's parents and
+/// The longest a mesh, strip or bend emitter's particles live, in seconds, and those of a mesh sub-emitter's parents and
 /// theirs (M6 N7): the lives `BOUND_MARGIN` was searched to, at steps of the fixed tick. Near five minutes a
 /// particle's age, summed a tick at a time in f32, outlives its life by nearly three steps, past what the margin
 /// covers; a document refuses longer, by `render`. A slowed clock's shorter steps round more, so held over most of a
 /// long life they can keep a burst more within it, which the world's guard drops whole.
 pub const MOST_ROOMED_LIFE: f32 = 240.0;
 
-/// The longest interval of a mesh or strip emitter's `Repeat`, in seconds, and of a mesh sub-emitter's parents' and
+/// The longest interval of a mesh, strip or bend emitter's `Repeat`, in seconds, and of a mesh sub-emitter's parents' and
 /// theirs (M6 N7): the intervals `BOUND_MARGIN` was searched to, at steps of the fixed tick. A repeat's countdown
 /// rounds by up to half an ulp of its interval a step, which past about a minute adds up to a step an interval, past
 /// what the margin covers; a document refuses longer, by `render`. A slowed clock's shorter steps round more often an
@@ -304,6 +307,7 @@ pub const MOST_COUNTED_INTERVAL: f32 = 60.0;
 /// or banded, never lit, and it shows no `sheet` or `shape`.
 #[derive(Reflect, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Render {
     /// Each particle a quad, as `shape`, `facing`, `light` and `sheet` say.
     #[default]
@@ -548,6 +552,8 @@ pub struct EmitterDesc {
     /// Half its width in meters, over its life.
     pub size: Curve<f32>,
     /// Linear color over its life (relative to the display if emissive; an albedo if lit).
+    /// A bend uses no color and can omit this curve.
+    #[serde(default = "Curve::empty")]
     pub color: Curve<[f32; 3]>,
     /// Whether its effect's tint ([`VfxWorld::set_tint`](crate::VfxWorld::set_tint)) reaches its colour (M6 N15): a
     /// fighter's element on the coloured layers of a blow. Off for what keeps its own, a star's white core or the
@@ -1305,8 +1311,10 @@ impl EmitterDesc {
         require(self.size_scale.0 >= 0.0, "size_scale", "can't be negative")?;
         curve_ok(&self.size, "size")?;
         require(self.size.never_negative(), "size", "can't be negative")?;
-        curve_ok(&self.color, "color")?;
-        require(self.color.never_negative(), "color", "can't be negative")?;
+        if !self.render.is_bend() || !self.color.0.is_empty() {
+            curve_ok(&self.color, "color")?;
+            require(self.color.never_negative(), "color", "can't be negative")?;
+        }
         curve_ok(&self.alpha, "alpha")?;
         require(self.alpha.never_negative() && self.alpha.at_most_one(), "alpha", "must be 0 to 1")?;
         require(
@@ -1385,6 +1393,8 @@ impl EmitterDesc {
                 "spawn",
                 "a bend's particles can't be counted along a move",
             )?;
+            require(self.lifetime.1 <= MOST_ROOMED_LIFE, "render", "a bend's particles live at most 240 s")?;
+            require(self.counted_interval_ok(), "render", "a bend repeats at most every 60 s")?;
         }
         if let Some(light) = &self.point_light {
             light.problem()?;
@@ -2464,6 +2474,8 @@ mod tests {
             .is_ok()
         };
         assert!(ok(vec![firing("sparks", &[(Death, "embers"), (Birth, "embers")]), sub("embers")]));
+        assert!(ok(vec![sub("")]));
+        assert_eq!(events_error(vec![firing("sparks", &[(Death, "")]), sub("")]).1, "events");
         assert_eq!(events_error(vec![firing("sparks", &[(Death, "ashes")])]), (part("sparks"), "events"));
         let stateless = EmitterDesc { sim: Sim::Stateless, ..firing("sparks", &[(Death, "embers")]) };
         assert_eq!(events_error(vec![stateless, sub("embers")]), (part("sparks"), "events"));
@@ -2824,6 +2836,15 @@ mod tests {
                 ],
             ),
         )"#;
+        let color = "color: [(0.0, (1.0, 1.0, 1.0))],";
+        assert!(EffectLibrary::from_ron(&text.replace(color, "")).is_err());
+        let bend = text.replace(color, "render: Bend((bend: Shimmer, strength: [(0.0, 0.01)])),");
+        let bends = EffectLibrary::from_ron(&bend).unwrap();
+        assert!(bends.effects()[0].emitters[0].color.0.is_empty());
+        let beam = text.replace(color, &format!("{color} render: Beam(to: Target, segments: 3),"));
+        EffectLibrary::from_ron(&beam).unwrap();
+        let typo = beam.replace("segments: 3", "segments: 3, jittr: 0.1");
+        assert!(EffectLibrary::from_ron(&typo).unwrap_err().to_string().contains("jittr"));
         let library = EffectLibrary::from_ron(text).expect("valid");
         let emitter = &library.effect(EffectId(0)).expect("an effect").emitters[0];
         assert_eq!(emitter.additive, 1.0);

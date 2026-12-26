@@ -2355,8 +2355,16 @@ impl FightShow {
         let Some(cues) = &mut self.cues else {
             return Err("nothing fires a fight's cues here: `--cues` does".to_owned());
         };
+        if table.effect_library() != cues.table().effect_library() {
+            return Err(
+                "the cue table changed effect_library: restart the fight with the recooked library".into()
+            );
+        }
+        let cutins = self.cutins.as_mut().expect("playing cues installs their cut-in player");
+        cutins.check_table(&table)?;
         let variants = scene.with_screen_effects(|_, presets| {
             cues.take_table(table, presets).map_err(|error| error.to_string())?;
+            cutins.take_names(cues.cutin_names());
             Ok::<_, String>(cues.post_variants(presets))
         })?;
         scene.will_push_effects(variants);
@@ -3427,9 +3435,8 @@ impl Fight {
                 }
                 scene.set_day(DEFAULT_TIME_OF_DAY, None);
                 // The library the cue table names, cooked (M6 N1), or the compiled-in one where it names none.
-                let library = sapphire_cues::default_table().effect_library();
-                let effects = library.map(|id| content.load_effects(id)).transpose()?;
-                show.play_cues_with(scene, vfx::budget(tier), effects).map_err(AppInitError::msg)?;
+                let effects = CueShow::load_effects(content)?;
+                show.play_cues_with(scene, vfx::budget(tier), Some(effects)).map_err(AppInitError::msg)?;
                 let followed = show.follow_combat(scene, &combat);
                 self.attach_prepared_combat(combat, scene, content)?;
                 scene.warm_fixed_step();
@@ -3647,7 +3654,14 @@ impl SceneShow for Fight {
         self.show.follow_content(scene, content, changes);
         self.advance_trip(scene, content);
         #[cfg(feature = "dev")]
-        self.follow_live_terrain(scene, content);
+        {
+            let zone = self.combat.as_ref().and_then(|combat| {
+                let simulation = combat.simulation();
+                simulation.zone_ground(simulation.current_zone()?).map(|zone| zone.asset())
+            });
+            content.pin_water(zone);
+            self.follow_live_terrain(scene, content);
+        }
         if let Some(combat) = &self.combat {
             self.show.follow_volumes(scene, combat.simulation(), combat.cast());
             // The story's weather (M6 Y6): a beat of the zone's weather plan whose flag a script, a conversation or

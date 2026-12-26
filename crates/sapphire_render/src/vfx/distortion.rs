@@ -133,15 +133,15 @@ pub(crate) struct GpuVfxDistortion {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct GpuVfxSpriteBend {
-    position: [f32; 3],
-    half_width: f32,
-    scroll: [f32; 2],
-    rotation: f32,
-    alpha: f32,
-    soft: f32,
-    strength: f32,
-    flags: u32,
-    padding: u32,
+    pub(crate) position: [f32; 3],
+    pub(crate) half_width: f32,
+    pub(crate) scroll: [f32; 2],
+    pub(crate) rotation: f32,
+    pub(crate) alpha: f32,
+    pub(crate) soft: f32,
+    pub(crate) strength: f32,
+    pub(crate) flags: u32,
+    pub(crate) padding: u32,
 }
 
 impl GpuVfxSpriteBend {

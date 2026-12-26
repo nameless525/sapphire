@@ -87,7 +87,7 @@ use std::time::Duration;
 
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::{
-    AssetId, AssetKind, AssetServer, Handle, LoadPriority, LoadState, Upload, UploadError,
+    AssetId, AssetKind, AssetServer, Handle, LoadError, LoadPriority, LoadState, Upload, UploadError,
 };
 use sapphire_math::Mat4;
 use sapphire_time::Stopwatch;
@@ -220,6 +220,17 @@ pub trait CellHost {
     /// place: its plants by kind and chunk, the kinds being its zone's foliage's.
     fn place_scatter(&mut self, coord: [i32; 2], set: &ArchivedScatterSet) -> Self::Placed;
 
+    /// Replaces one resident set in the same update. A field can overwrite the cell directly.
+    fn replace_scatter(
+        &mut self,
+        old: Self::Placed,
+        coord: [i32; 2],
+        set: &ArchivedScatterSet,
+    ) -> Self::Placed {
+        self.remove(old);
+        self.place_scatter(coord, set)
+    }
+
     /// Removes what [`Self::place_mesh`], [`Self::place_light`], [`Self::place_effect`] or [`Self::place_scatter`]
     /// gave.
     fn remove(&mut self, placed: Self::Placed);
@@ -288,6 +299,8 @@ pub const AHEAD: usize = 4;
 enum Meshes {
     /// Not asked for, or let go of.
     None,
+    /// A background frame spent its allowance partway through this place's mesh IDs.
+    Asking(Vec<Handle<Mesh>>),
     Loading(Loads),
     Loaded(Loads),
     /// Stays so, and takes no time, until the focus has been past [`StreamSettings::release`].
@@ -339,6 +352,8 @@ struct StreamPlace<P> {
     shelter_handle: Option<Handle<ShelterTile>>,
     /// A scatter place's set and its cell (M6 G2b), which is all it places: it has no contents.
     scatter: Option<(AssetId, [i32; 2])>,
+    /// Generation copied to the host. None for a placed set means replacement is pending.
+    scatter_version: Option<u32>,
     /// From the nearest of the focus and the points asked ahead: what streams it.
     distance: f32,
     /// From the focus alone: what the view needs now.
@@ -410,6 +425,7 @@ impl<P> StreamPlace<P> {
             shelter: None,
             shelter_handle: None,
             scatter: None,
+            scatter_version: None,
             distance: f32::INFINITY,
             shown: f32::INFINITY,
             want: Want::Nothing,
@@ -434,6 +450,7 @@ impl<P> StreamPlace<P> {
             shelter: None,
             shelter_handle: None,
             scatter: Some((scatter, coord)),
+            scatter_version: None,
             distance: f32::INFINITY,
             shown: f32::INFINITY,
             want: Want::Nothing,
@@ -451,15 +468,22 @@ impl<P> StreamPlace<P> {
         }
     }
 
+    fn replacing_scatter(&self) -> bool {
+        self.scatter.is_some() && !self.placed.is_empty() && self.scatter_version.is_none()
+    }
+
     /// Whether what the focus asks of it is done, or can't be until something changes.
     fn settled(&self) -> bool {
+        if self.replacing_scatter() {
+            return false;
+        }
         let complete = self.placed.len() == self.items as usize;
         match (self.want, &self.meshes) {
             (Want::Nothing, Meshes::None | Meshes::Failed) => self.placed.is_empty(),
             (Want::Nothing, _) => false,
             (Want::Active, Meshes::Failed) => true,
             (Want::Active, _) => complete,
-            (Want::Loaded, Meshes::None | Meshes::Loading(_)) => false,
+            (Want::Loaded, Meshes::None | Meshes::Asking(_) | Meshes::Loading(_)) => false,
             (Want::Loaded, Meshes::Loaded(_) | Meshes::Failed) => true,
             (Want::Keep, Meshes::Loading(_)) => false,
             (Want::Keep, _) => true,
@@ -473,6 +497,8 @@ pub struct Streamer<P> {
     settings: StreamSettings,
     /// The version of the zone `places` was made from.
     built: Option<u32>,
+    /// Last publication checked for changed scatter in resident cells.
+    reloads: u64,
     places: Vec<StreamPlace<P>>,
     /// Places with work to do, nearest the focus first, as of the last rescan.
     pending: Vec<u32>,
@@ -501,6 +527,7 @@ impl<P> Streamer<P> {
             zone,
             settings,
             built: None,
+            reloads: 0,
             places: Vec::new(),
             pending: Vec::new(),
             scanned: None,
@@ -582,8 +609,8 @@ impl<P> Streamer<P> {
         // Every place asked for before any is waited for, so their reads and decodes run together on the
         // workers rather than one place after another on the caller's thread (M4 H8).
         for place in &mut self.places {
-            if place.want == Want::Active && matches!(place.meshes, Meshes::None) {
-                ask(place, server, LoadPriority::Critical);
+            if place.want == Want::Active && matches!(place.meshes, Meshes::None | Meshes::Asking(_)) {
+                ask(place, server, LoadPriority::Critical, usize::MAX);
             }
         }
         for place in &mut self.places {
@@ -623,8 +650,7 @@ impl<P> Streamer<P> {
         if self.scanned != Some(focus) || self.scanned_ahead.iter().any(Option::is_some) {
             self.rescan(focus, [None; AHEAD]);
         }
-        let budget = u64::from(self.settings.budget.entities);
-        let mut asked = 0_u64;
+        let mut left = if hurried { usize::MAX } else { self.settings.budget.entities as usize };
         let stats = server.stats();
         let (resident, limit) = (stats.resident[MESH_KIND], stats.budgets.resident[MESH_KIND]);
         let room = hurried || resident < limit / 10 * 9;
@@ -633,9 +659,8 @@ impl<P> Streamer<P> {
             if place.want != Want::Active {
                 continue;
             }
-            if matches!(place.meshes, Meshes::None) && room && (hurried || asked < budget) {
-                ask(place, server, priority);
-                asked += (place.mesh_ids.len() + usize::from(place.scatter.is_some())) as u64;
+            if matches!(place.meshes, Meshes::None | Meshes::Asking(_)) && room && left > 0 {
+                left -= ask(place, server, priority, left);
             }
             poll_loading(place, server);
         }
@@ -738,7 +763,22 @@ impl<P> Streamer<P> {
                     (None, None) => false,
                     _ => true,
                 });
-            if moved {
+            // A scatter-only cook keeps the zone generation and the number of placed items.
+            // While held, defer this check along with all placement until the first free update.
+            if self.reloads != server.reload_count() {
+                self.reloads = server.reload_count();
+                for place in self.places.iter_mut().rev().take_while(|place| place.scatter.is_some()) {
+                    if !place.placed.is_empty()
+                        && let Meshes::Loaded(loads) = &place.meshes
+                        && let Some(handle) = &loads.scatter
+                        && place.scatter_version != Some(server.generation(handle))
+                    {
+                        place.scatter_version = None;
+                        self.scanned = None;
+                    }
+                }
+            }
+            if moved || self.scanned.is_none() {
                 self.rescan(focus, asked);
             }
             self.work(&stopwatch, server, host);
@@ -759,7 +799,7 @@ impl<P> Streamer<P> {
             .map(|&index| &places[index as usize])
             .filter(|place| {
                 place.shown <= activate
-                    && place.placed.len() < place.items as usize
+                    && (place.placed.len() < place.items as usize || place.replacing_scatter())
                     && !matches!(place.meshes, Meshes::Failed)
             })
             .count();
@@ -907,6 +947,11 @@ impl<P> Streamer<P> {
                 distance if distance <= release => Want::Keep,
                 _ => Want::Nothing,
             };
+            // A partial prefetch only holds inputs for the entrance it's bringing in.
+            if place.want != Want::Active && matches!(place.meshes, Meshes::Asking(_)) {
+                place.meshes = Meshes::None;
+                place.shelter_handle = None;
+            }
             // Coming back is what tries a failed place again.
             if place.want == Want::Nothing && matches!(place.meshes, Meshes::Failed) {
                 place.meshes = Meshes::None;
@@ -944,10 +989,10 @@ impl<P> Streamer<P> {
         let mut asked = 0;
         for &index in &self.pending {
             let place = &mut self.places[index as usize];
-            if place.want >= Want::Loaded && matches!(place.meshes, Meshes::None) {
+            if place.want >= Want::Loaded && matches!(place.meshes, Meshes::None | Meshes::Asking(_)) {
                 let priority =
                     if place.want == Want::Active { LoadPriority::High } else { LoadPriority::Normal };
-                ask(place, server, priority);
+                ask(place, server, priority, usize::MAX);
                 asked += 1;
                 if !unbudgeted && asked >= 1 && budget.time_spent(stopwatch.elapsed()) {
                     break;
@@ -961,20 +1006,29 @@ impl<P> Streamer<P> {
         }
 
         let zone = &server.get(&self.zone).expect("the zone is ready").presentation;
-        let (mut count, mut scatter_placed) = (0, 0);
+        let (mut count, mut scatter_placed, mut replaced) = (0, 0, 0);
         'placing: for &index in &self.pending {
             let place = &mut self.places[index as usize];
-            if place.want != Want::Active || !matches!(place.meshes, Meshes::Loaded(_)) {
+            let replace = place.want != Want::Nothing && place.replacing_scatter();
+            if (place.want != Want::Active && !replace) || !matches!(place.meshes, Meshes::Loaded(_)) {
                 continue;
             }
             if let (Some((_, coord)), Meshes::Loaded(loads)) = (place.scatter, &place.meshes) {
-                if place.placed.is_empty() {
+                if place.placed.is_empty() || replace {
                     if count > 0 && spent(count) {
                         break 'placing;
                     }
-                    let set = loads.scatter.as_ref().and_then(|handle| server.get(handle));
-                    let set = set.expect("a loaded scatter place's set is ready");
-                    place.placed.push(host.place_scatter(coord, set));
+                    let handle = loads.scatter.as_ref().expect("a scatter place has a set");
+                    let set = server.get(handle).expect("a loaded scatter place's set is ready");
+                    let placed = match place.placed.pop() {
+                        Some(old) => {
+                            replaced += 1;
+                            host.replace_scatter(old, coord, set)
+                        }
+                        None => host.place_scatter(coord, set),
+                    };
+                    place.placed.push(placed);
+                    place.scatter_version = Some(server.generation(handle));
                     count += 1;
                     scatter_placed += 1;
                 }
@@ -1024,9 +1078,9 @@ impl<P> Streamer<P> {
             place.meshes = Meshes::None;
             place.shelter_handle = None;
         }
-        self.stats.removed = removed;
-        self.stats.scatter_removed = scatter_removed;
-        self.stats.total_removed += u64::from(removed);
+        self.stats.removed = removed + replaced;
+        self.stats.scatter_removed = scatter_removed + replaced;
+        self.stats.total_removed += u64::from(removed + replaced);
 
         let places = &self.places;
         self.pending.retain(|&index| !places[index as usize].settled());
@@ -1044,7 +1098,7 @@ impl<P> Streamer<P> {
                 stats.scatter_sets += u32::from(place.scatter.is_some() && !place.placed.is_empty());
                 match &place.meshes {
                     Meshes::None => {}
-                    Meshes::Loading(_) => stats.loading += 1,
+                    Meshes::Asking(_) | Meshes::Loading(_) => stats.loading += 1,
                     Meshes::Failed => stats.failed += 1,
                     Meshes::Loaded(_) if place.placed.len() == place.items as usize => stats.active += 1,
                     Meshes::Loaded(_) => stats.loaded += 1,
@@ -1067,8 +1121,13 @@ fn ready_generation(zone: &Handle<Zone>, server: &AssetServer) -> Option<u32> {
     (server.state(zone) == LoadState::Ready).then(|| server.generation(zone))
 }
 
-/// Asks for a place's meshes. A pack that's gone is a failed place like any other.
-fn ask<P>(place: &mut StreamPlace<P>, server: &mut AssetServer, priority: LoadPriority) {
+/// Asks for up to `limit` more meshes (or a scatter set) and returns the allowance used.
+fn ask<P>(
+    place: &mut StreamPlace<P>,
+    server: &mut AssetServer,
+    priority: LoadPriority,
+    limit: usize,
+) -> usize {
     // Its shelter tile beside its meshes (M6 W6), never holding them back: a tile that isn't in any pack is open sky.
     if let Some(id) = place.shelter.filter(|_| place.shelter_handle.is_none()) {
         match server.load_with(id, priority) {
@@ -1078,19 +1137,36 @@ fn ask<P>(place: &mut StreamPlace<P>, server: &mut AssetServer, priority: LoadPr
             }
         }
     }
-    let meshes: Result<Vec<Handle<Mesh>>, _> =
-        place.mesh_ids.iter().map(|&id| server.load_with(id, priority)).collect();
-    let loads = meshes.and_then(|meshes| {
-        let scatter = place.scatter.map(|(id, _)| server.load_with(id, priority)).transpose()?;
+    let mut meshes = match std::mem::replace(&mut place.meshes, Meshes::None) {
+        Meshes::None => Vec::new(),
+        Meshes::Asking(meshes) => meshes,
+        _ => unreachable!("only unasked places or unfinished requests"),
+    };
+    // A scatter place has one set and no meshes. A mesh place can take many frames.
+    let remaining = &place.mesh_ids[meshes.len()..];
+    let mut asked = 0;
+    let loads = (|| -> Result<Loads, LoadError> {
+        for &id in remaining.iter().take(limit) {
+            asked += 1;
+            meshes.push(server.load_with(id, priority)?);
+        }
+        let scatter = if let Some((id, _)) = place.scatter {
+            asked += 1;
+            Some(server.load_with(id, priority)?)
+        } else {
+            None
+        };
         Ok(Loads { meshes, scatter })
-    });
+    })();
     place.meshes = match loads {
+        Ok(loads) if loads.meshes.len() < place.mesh_ids.len() => Meshes::Asking(loads.meshes),
         Ok(loads) => Meshes::Loading(loads),
         Err(error) => {
             tracing::warn!(target: LOG_TARGET, place = place.index, scatter = ?place.scatter, %error, "a place's meshes aren't in any pack");
             Meshes::Failed
         }
     };
+    asked
 }
 
 /// Moves a place on, if what it asked for has all landed, or some of it can't.

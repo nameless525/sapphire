@@ -34,6 +34,7 @@ pub const MAX_DECAL_SIZE: f32 = 64.0;
 /// a cone and a lane reach the way the placement faces.
 #[derive(Reflect, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum DecalShape {
     /// A disc of `radius`.
     Disc { radius: f32 },
@@ -150,14 +151,14 @@ impl DecalLayerDesc {
         }
     }
 
-    /// When it ends, seconds from its effect's start.
-    pub(crate) fn end(&self, strike: Option<f32>, budget: &VfxBudget) -> f32 {
-        self.delay + self.life(strike, budget) + self.linger
+    /// Use the same local time as resolution: adding delay to the deadline rounds differently.
+    pub(crate) fn done(&self, age: f32, strike: Option<f32>, budget: &VfxBudget) -> bool {
+        age - self.delay >= self.life(strike, budget) + self.linger
     }
 
     /// Whether it shows `age` seconds into its effect's life.
     pub(crate) fn shows(&self, age: f32, strike: Option<f32>, budget: &VfxBudget) -> bool {
-        (self.delay..self.end(strike, budget)).contains(&age)
+        age >= self.delay && !self.done(age, strike, budget)
     }
 
     pub(crate) fn problem(&self) -> Result<(), Problem> {
@@ -353,6 +354,9 @@ mod tests {
         assert!(unnamed.contains("decal layer 0"), "{unnamed}");
         let misspelled = error(&format!("(shape: Disc(radius: 1.0), lifetime: 1.0, {WHITE}, outlin: 0.1)"));
         assert!(misspelled.contains("outlin"), "{misspelled}");
+        let sector = format!("(shape: Sector(radius: 1.0, angle: 45.0), lifetime: 1.0, {WHITE})");
+        library(&sector);
+        assert!(error(&sector.replace("angle: 45.0", "angle: 45.0, iner: 0.5")).contains("iner"));
         let one = format!("(shape: Disc(radius: 1.0), lifetime: 1.0, {WHITE})");
         let many = [one.as_str(); MAX_DECAL_LAYERS + 1].join(", ");
         assert!(error(&many).contains("more than 2 decal layers"));
@@ -422,8 +426,8 @@ mod tests {
         assert_eq!(fill(0.75, Some(0.75)), None, "its life ends with the strike, with no linger");
         assert_eq!(fill(2.5, None), Some(0.5), "with no strike known, its lifetime");
         assert!(telegraph.shows(4.9, None, &low));
-        assert!((scorch.end(None, &low) - 2.0 * low.decal_life).abs() < 1e-6);
-        assert_eq!(scorch.end(None, &VfxBudget::DESKTOP_HIGH), 2.0);
+        assert!((scorch.life(None, &low) - 2.0 * low.decal_life).abs() < 1e-6);
+        assert_eq!(scorch.life(None, &VfxBudget::DESKTOP_HIGH), 2.0);
         assert_eq!(scorch.resolve(&place, 0.1, None, &low).map(|decal| decal.noise), Some(0.0));
         assert_eq!(scorch.resolve(&place, 0.1, None, &VfxBudget::DESKTOP_HIGH).map(|d| d.noise), Some(0.1));
     }
@@ -444,6 +448,22 @@ mod tests {
         let mut frame = VfxFrame::default();
         world.write_frame(&mut frame, 1.0);
         frame
+    }
+
+    #[test]
+    fn a_decal_expires_without_a_drop_and_an_invalid_multiplier_is_stable() {
+        let library =
+            library(&format!("(shape: Disc(radius: 1.0), delay: 0.1, lifetime: 0.5, linger: 0.8, {WHITE})"));
+        let budget = VfxBudget { decal_life: f32::NAN, ..VfxBudget::DESKTOP_HIGH };
+        let mut world = VfxWorld::new(library, budget, 1);
+        let handle = world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+        world.set_budget(budget);
+        assert!(world.is_playing(handle));
+        assert_eq!(step(&mut world, &[], 1.0).decals.len(), 1);
+        let frame = step(&mut world, &[], 0.4);
+        assert!(frame.decals.is_empty());
+        assert_eq!(frame.stats.dropped_decals, 0);
+        assert!(!world.is_playing(handle));
     }
 
     /// Past the cap, of equal priority the decals of the effects that started first are kept, whichever slot

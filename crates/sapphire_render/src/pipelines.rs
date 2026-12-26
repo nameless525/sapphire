@@ -1065,7 +1065,7 @@ pub(crate) mod override_constant {
     /// faces shade, and write the scene prepass's normals, with the flipped normal.
     pub const TWO_SIDED: &str = "PERMUTATION_TWO_SIDED";
     /// The main pass's samples a pixel, for the proximity fade's dither (M1 C7; declared by
-    /// `anime_character.wgsl` and `prepass.wgsl`): set under MSAA on the alpha-tested variants'
+    /// `character_surface.wgsl` and `prepass.wgsl`): set under MSAA on the alpha-tested variants'
     /// covered pipelines, which cover a share of them, and on the masked prepasses, which keep
     /// the pixels where that share isn't empty.
     pub const FADE_SAMPLES: &str = "FADE_SAMPLES";
@@ -2662,6 +2662,8 @@ pub(crate) struct MeshFingerprint {
     /// What the foliage field's are built from ([`Pipelines::field_generation`]), which the grass ring's edge
     /// turns alone (M6 G4b): without it a clone that lacks the edge would pass for the set that has it.
     pub field_generation: u32,
+    /// A declaration can change the weather kept for future meshes without adding a pipeline.
+    kept: SurfaceWeather,
     pub count: u32,
     pub scene_prepass: bool,
 }
@@ -3859,6 +3861,7 @@ impl Pipelines {
         MeshFingerprint {
             generation: self.generation,
             field_generation: self.field_generation,
+            kept: self.other_weather.kept,
             count: self.count(),
             scene_prepass: self.scene_prepass,
         }
@@ -5045,6 +5048,9 @@ impl Pipelines {
         let mut constants = SurfaceVariant::foliage(Coverage::AlphaTest).constants();
         constants.extend(target.shadows.iter().flatten());
         let _ = foliage_surface(target, Coverage::AlphaTest, piece.weathered(), &mut constants);
+        // The impostor gets its normal from the atlas in the fragment stage. Leave the vertex lookup
+        // override off so it samples the grid there, including on Mobile-Low.
+        constants.retain(|&(name, _)| name != ambient::override_constant::PROBES_PER_VERTEX);
         constants.push(field);
         target.build_with(
             device,

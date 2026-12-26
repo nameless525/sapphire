@@ -386,3 +386,22 @@ fn forces_move_no_other_particle_and_no_birth() {
         "the forced six swirled"
     );
 }
+
+#[test]
+fn distance_births_use_only_the_active_suffix() {
+    let positions = |delay, distance| {
+        let mut effect = burst(1);
+        effect.emitters[0].spawn = Spawn::PerMeter { per_meter: 4.0 };
+        effect.emitters[0].delay = delay;
+        effect.emitters[0].motion = Motion::default();
+        let mut world = world_of(vec![effect], VfxBudget::DESKTOP_LOW);
+        let handle = world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+        world.set_placement(handle, Placement::at(Vec3::X * distance));
+        let mut along: Vec<_> = after(&mut world, 1).iter().map(|p| p.x).collect();
+        along.sort_by(f32::total_cmp);
+        along
+    };
+    assert_eq!(positions(TICK * 0.5, 1.0), [0.75, 1.0]);
+    assert!(positions(TICK, 1.0).is_empty());
+    assert!(positions(TICK * 0.5, 4.0).is_empty());
+}

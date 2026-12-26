@@ -598,9 +598,6 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
     let position_dy = dpdy(in.world_position);
     let normal_dx = dpdx(geometric);
     let normal_dy = dpdy(geometric);
-    if TERRAIN_HOLES && terrain_hole(in.world_position.xz) {
-        discard;
-    }
     let to_camera = view.position.xyz - in.world_position;
     let distance = length(to_camera);
     let v = to_camera / max(distance, 1e-6);
@@ -710,7 +707,11 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
         }
     }
     // The ground's final colour, with the frame's fog over it, as every world pass's.
-    return vec4<f32>(fogged_pixel(color, in.world_position, 1.0), 1.0);
+    let output = vec4<f32>(fogged_pixel(color, in.world_position, 1.0), 1.0);
+    if TERRAIN_HOLES && terrain_hole(in.world_position.xz) {
+        discard;
+    }
+    return output;
 }
 
 // What the material debug views read of terrain (`debug_view`'s `Replay::Values`, M6 W13b), `debug_view.wgsl`'s
@@ -727,9 +728,6 @@ fn fs_terrain_debug(in: TerrainVaryings) -> @location(0) vec4<f32> {
     // Derivatives first, in uniform control flow.
     let position_dx = dpdx(in.world_position);
     let position_dy = dpdy(in.world_position);
-    if TERRAIN_HOLES && terrain_hole(in.world_position.xz) {
-        discard;
-    }
     let n = safe_normalize(in.world_normal);
     let square = terrain_square(in.world_position.xz);
     // The painting alone, by layer.
@@ -758,7 +756,11 @@ fn fs_terrain_debug(in: TerrainVaryings) -> @location(0) vec4<f32> {
             steep = terrain_face_steep(steep, face);
         }
     }
-    return vec4<f32>(TERRAIN_DEBUG_DRAWN, f32(layer), degrees(acos(clamp(n.y, -1.0, 1.0))), steep);
+    let output = vec4<f32>(TERRAIN_DEBUG_DRAWN, f32(layer), degrees(acos(clamp(n.y, -1.0, 1.0))), steep);
+    if TERRAIN_HOLES && terrain_hole(in.world_position.xz) {
+        discard;
+    }
+    return output;
 }
 
 // The scene prepass (frame.wgsl's targets): depth, normals and velocity. Terrain doesn't move, so its last
@@ -808,15 +810,16 @@ fn vs_terrain_prepass_holes(@builtin(vertex_index) index: u32, instance: Terrain
 
 @fragment
 fn fs_terrain_prepass_holes(in: TerrainHolePrepassVaryings) -> ScenePrepassTargets {
-    if terrain_hole(in.world_xz) {
-        discard;
-    }
     var plain: ScenePrepassVaryings;
     plain.clip_position = in.clip_position;
     plain.world_normal = in.world_normal;
     plain.current = in.current;
     plain.previous = in.previous;
-    return scene_prepass_targets(plain);
+    let output = scene_prepass_targets(plain);
+    if terrain_hole(in.world_xz) {
+        discard;
+    }
+    return output;
 }
 
 // The shadow casters: through the shadow view bound at the cascade's offset, positions only, each cascade's own

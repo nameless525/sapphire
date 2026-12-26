@@ -41,9 +41,10 @@ struct StatelessEmitter {
     // x: slots; y: particles born together; z: kinds (source, facing << 4, noise octaves << 8,
     // shape << 12, light << 16); w: keys (size, alpha << 8, color << 16).
     counts: vec4<u32>,
-    // x: seconds between groups' first births; y: a slot's period; z: when births end, 0 never;
-    // w: delay.
-    timing: vec4<f32>,
+    // Seconds between groups and a slot's period, total groups (zero for endless), and delay.
+    timing: vec2<f32>,
+    groups: u32,
+    delay: f32,
     // The lifetime's ends, then the speed's.
     lifetime_speed: vec4<f32>,
     // xyz: the unit direction they leave in; w: the cosine of the spread.
@@ -280,25 +281,26 @@ fn stateless_particle(emitter: StatelessEmitter, instance: StatelessInstance, in
     let keys = emitter.counts.w;
     let step = emitter.timing.x;
     let period = emitter.timing.y;
-    let end = emitter.timing.z;
-    let delay = emitter.timing.w;
-    let time = instance.position.w - delay;
-    let stop = instance.wind.w - delay;
-    var limit = stop;
-    if end > 0.0 {
-        limit = min(end, stop);
-    }
-    // A slot past its emitter's, not yet born, or born only after births ended holds nothing.
+    let time = instance.position.w - emitter.delay;
+    let stop = instance.wind.w - emitter.delay;
     if index >= slots {
         return stateless_dead();
     }
-    let first = f32(index / group) * step;
-    if time < first || first >= limit {
+    let ordinal = index / group;
+    if emitter.groups > 0u && ordinal >= emitter.groups {
+        return stateless_dead();
+    }
+    let first = f32(ordinal) * step;
+    if time < first || first >= stop {
         return stateless_dead();
     }
     var cycle = floor((time - first) / period);
-    if limit < STATELESS_NEVER {
-        cycle = min(cycle, ceil((limit - first) / period) - 1.0);
+    if emitter.groups > 0u {
+        let last = (emitter.groups - 1u - ordinal) / (slots / group);
+        cycle = min(cycle, f32(last));
+    }
+    if stop < STATELESS_NEVER {
+        cycle = min(cycle, ceil((stop - first) / period) - 1.0);
     }
     let age = max(time - (first + cycle * period), 0.0);
     let wrapped = cycle - STATELESS_CYCLES * floor(cycle / STATELESS_CYCLES);

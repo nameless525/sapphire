@@ -703,6 +703,8 @@ pub struct Scene {
     character_plays_graph: bool,
     /// The face the held character shows (`--face`, M5 C5), kept so a new version of it shows it too.
     held_face: Option<lookdev::HeldFace>,
+    /// The independently held `--model` previews.
+    pub(crate) preview_models: Vec<Entity>,
     /// A new version of the character landed that its other parts or its graph's clips don't fit yet
     /// ([`Self::replace_graph`]).
     character_waits: bool,
@@ -1067,6 +1069,7 @@ impl Scene {
             worn_parts: Box::default(),
             character_plays_graph: false,
             held_face: None,
+            preview_models: Vec::new(),
             character_waits: false,
             figure,
             animating: false,
@@ -2131,6 +2134,7 @@ impl Scene {
     /// the zone on stage brings its look again, as a save of the day or rigs it names recooks it (Z3
     /// review F5). Allocates nothing while nothing changed.
     pub fn follow_content(&mut self, content: &mut Content, show: &mut impl SceneShow) {
+        self.follow_models(content);
         self.set_probe_hours(content.probe_hours());
         // The zone's trees that shed (M6 G5), laid again whenever its foliage's kinds or cells change.
         if content.zone_field_generation() != self.shed_generation {
@@ -2144,6 +2148,8 @@ impl Scene {
         if content.water_stamp() != self.water_stamp {
             self.water_stamp = content.water_stamp();
             self.water_twin = self.water_twin.with_bodies(content.water_bodies());
+            self.soaking.set_water(content.water_volumes());
+            self.wakes.zone_water = self.wakes.water_drawn && content.holds_zone_water();
         }
         if self.reflection_hours != content.reflection_hours() {
             self.reflection_hours.clear();
@@ -2187,6 +2193,8 @@ impl Scene {
         }
         let graph_changed = content.take_graph_changed();
         let changes = ContentChanges { character: character_changed, graphs: graph_changed };
+        // A show can swap before the streamer runs. Invalidate old destinations before it asks.
+        self.refresh_destinations(content);
         show.follow_content(self, content, changes);
         // The show may have made the character draw as another kind: a party's swap to a member of another
         // kind (M5 C8), whose pose it starts from where the last one was.
@@ -3318,6 +3326,13 @@ impl Scene {
         }
         if let Some(mut rig) = character.get_mut::<CharacterLightRig>() {
             rig.head = figure.head;
+        }
+    }
+
+    /// Rebinds held previews after a renderer switch and revisits their poses when their inputs change.
+    pub fn follow_models(&mut self, content: &mut Content) {
+        for &entity in &self.preview_models {
+            lookdev::model::follow(self.ecs.world_mut(), entity, content);
         }
     }
 

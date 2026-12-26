@@ -125,7 +125,7 @@ impl GpuVfxDecal {
         if !rotation.is_finite() {
             return None;
         }
-        let (kind, shape, checked) = match decal.shape {
+        let (kind, shape, checked) = match decal.shape.canonical() {
             VfxDecalShape::Disc { radius } => {
                 let radius = size(radius)?;
                 (DISC, [radius, 0.0, 0.0, 0.0], VfxDecalShape::Disc { radius })
@@ -137,7 +137,7 @@ impl GpuVfxDecal {
             }
             VfxDecalShape::Sector { radius, angle, inner } => {
                 let radius = size(radius)?;
-                let angle = if angle.is_finite() { angle.clamp(0.0, 360.0) } else { 360.0 };
+                let angle = angle.max(0.0);
                 let inner = if inner.is_finite() { inner.clamp(0.0, radius) } else { 0.0 };
                 let (sin, cos) = (angle * 0.5).to_radians().sin_cos();
                 (SECTOR, [radius, sin, cos, inner], VfxDecalShape::Sector { radius, angle, inner })
@@ -546,6 +546,22 @@ mod tests {
             outline: 0.1,
             body: 0.3,
             noise: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_full_sector_has_no_radial_outline() {
+        for (inner, whole, tag) in [
+            (0.0, VfxDecalShape::Disc { radius: 2.0 }, DISC),
+            (0.5, VfxDecalShape::Ring { inner: 0.5, outer: 2.0 }, RING),
+        ] {
+            let shape = |angle| VfxDecalShape::Sector { radius: 2.0, angle, inner };
+            let kind = |angle| GpuVfxDecal::new(&decal(shape(angle))).unwrap().kind;
+            assert_eq!(kind(350.0), SECTOR);
+            assert_eq!(kind(360.0), tag);
+            for at in [Vec2::ZERO, Vec2::NEG_Y] {
+                assert_eq!(shape(360.0).distance(at), whole.distance(at));
+            }
         }
     }
 

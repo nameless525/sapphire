@@ -247,8 +247,11 @@ pub struct StatelessEmitter {
     /// x: slots; y: particles born together; z: kinds (source, facing << 4, noise octaves << 8, shape << 12,
     /// light << 16); w: keys (size, alpha << 8, color << 16).
     counts: [u32; 4],
-    /// x: seconds between groups' first births; y: a slot's period; z: when births end, 0 never; w: delay.
-    timing: [f32; 4],
+    /// Seconds between groups' first births and a slot's period.
+    timing: [f32; 2],
+    /// Number of groups, zero for endless. Do not recover this from rounded times.
+    groups: u32,
+    delay: f32,
     /// The lifetime's ends, then the speed's.
     lifetime_speed: [f32; 4],
     /// xyz: the unit direction they leave in; w: the cosine of the spread.
@@ -470,11 +473,14 @@ impl StatelessEmitter {
         let (group, alive) = params.spawn.groups(longest);
         let slots = (u64::from(group) * alive).min(u64::from(u32::MAX)) as u32;
         let alive = alive as f32;
-        let (step, end) = match params.spawn {
-            // One group, born at 0, whose period is its longest life: births end with it.
-            StatelessSpawn::Burst { .. } => (longest, longest),
-            StatelessSpawn::Rate { per_second, duration } => (1.0 / per_second, duration),
-            StatelessSpawn::Repeat { interval, times, .. } => (interval, times as f32 * interval),
+        let (step, groups) = match params.spawn {
+            StatelessSpawn::Burst { .. } => (longest, 1),
+            StatelessSpawn::Rate { per_second, duration } => {
+                // The first group is born at zero, and the end of the duration is exclusive.
+                let count = if duration > 0.0 { ((per_second * duration).ceil() as u32).max(1) } else { 0 };
+                (1.0 / per_second, count)
+            }
+            StatelessSpawn::Repeat { interval, times, .. } => (interval, times),
         };
         let (source_kind, source) = match params.source {
             StatelessSource::Point => (SOURCE_POINT, [0.0; 4]),
@@ -520,7 +526,7 @@ impl StatelessEmitter {
         let wrap = params.wrap.map_or([0.0; 4], |half| half.extend(1.0).to_array());
         let period = alive * step;
         // An endless emitter's age wraps (`wrapped_age`), so its noise's drift is packed to repeat with it.
-        let drift = if end > 0.0 { noise.drift } else { whole_drift(noise.drift, period) };
+        let drift = if groups > 0 { noise.drift } else { whole_drift(noise.drift, period) };
         let emitter = Self {
             counts: [
                 slots,
@@ -528,7 +534,9 @@ impl StatelessEmitter {
                 source_kind | facing << 4 | octaves << 8 | params.shape.layer() << 12 | light << 16,
                 size_keys as u32 | (alpha_keys as u32) << 8 | (color_keys as u32) << 16,
             ],
-            timing: [step, period, end, params.delay],
+            timing: [step, period],
+            groups,
+            delay: params.delay,
             lifetime_speed: [params.lifetime.0, params.lifetime.1, params.speed.0, params.speed.1],
             direction: axis.extend(params.spread.to_radians().cos()).to_array(),
             across_x: across_x.extend(0.0).to_array(),
@@ -563,22 +571,27 @@ impl StatelessEmitter {
     /// Whether it emits until its instance is stopped.
     #[must_use]
     pub fn is_endless(&self) -> bool {
-        self.timing[2] <= 0.0
+        self.groups == 0
     }
 
-    /// The age by which an instance stopped at `stopped`, or never, holds its last particle (M6 N9, N8a's note): its
-    /// delay, then its births' end or its stop, whichever comes first, and the longest life after that. `None` while
-    /// an endless one plays on. What keeps an instance's place in its world until nothing of it can show.
+    /// The last possible birth plus its longest life. A stop before activation leaves no particles.
+    /// Returns `None` while an endless emitter plays on.
     #[must_use]
     pub fn last_age(&self, stopped: Option<f32>) -> Option<f32> {
-        let [_, _, end, delay] = self.timing;
-        let births = match (end > 0.0, stopped) {
-            (true, Some(stop)) => end.min(stop - delay),
-            (true, None) => end,
-            (false, Some(stop)) => stop - delay,
-            (false, None) => return None,
+        if stopped.is_some_and(|stop| stop <= self.delay) {
+            return Some(0.0);
+        }
+        let last = if self.is_endless() {
+            stopped?
+        } else {
+            // Use the same slot and cycle as the particle model. A burst has just one birth at zero.
+            let ordinal = self.groups - 1;
+            let alive = (self.slots() / self.counts[1]).max(1);
+            let first = (ordinal % alive) as f32 * self.timing[0];
+            let birth = self.delay + (first + (ordinal / alive) as f32 * self.period());
+            stopped.map_or(birth, |stop| stop.min(birth))
         };
-        Some(delay + births.max(0.0) + self.lifetime_speed[1])
+        Some(last + self.lifetime_speed[1])
     }
 
     /// With its far opacity ([`StatelessParams::far_alpha`]) reached between `from` and `to` meters from the eye
@@ -604,7 +617,7 @@ impl StatelessEmitter {
     /// The age before which an instance shows nothing: its delay. Until then a frame needn't hold it (M6 N8b).
     #[must_use]
     pub fn delay(&self) -> f32 {
-        self.timing[3]
+        self.delay
     }
 
     /// Its wrap box's half extents, if its particles wrap about their instance's centre.
@@ -682,7 +695,7 @@ impl StatelessEmitter {
     #[must_use]
     pub fn wrapped_age(&self, age: f64, stopped: Option<f64>) -> (f32, Option<f32>) {
         let wrap = wrap_seconds(self.period());
-        let time = age - f64::from(self.timing[3]);
+        let time = age - f64::from(self.delay);
         let laps = if self.is_endless() && time >= 2.0 * wrap { (time / wrap).floor() - 1.0 } else { 0.0 };
         let back = laps * wrap;
         ((age - back) as f32, stopped.map(|stop| (stop - back) as f32))
@@ -693,21 +706,27 @@ impl StatelessEmitter {
     #[must_use]
     pub fn particle(&self, instance: &StatelessInstance, index: u32) -> StatelessParticle {
         let [slots, group, kinds, keys] = self.counts;
-        let [step, period, end, delay] = self.timing;
-        let time = instance.position[3] - delay;
-        let stop = instance.wind[3] - delay;
-        let limit = if end > 0.0 { end.min(stop) } else { stop };
-        // A slot past its emitter's, not yet born, or born only after births ended holds nothing.
+        let [step, period] = self.timing;
+        let time = instance.position[3] - self.delay;
+        let stop = instance.wind[3] - self.delay;
         if index >= slots {
             return StatelessParticle::DEAD;
         }
-        let first = (index / group) as f32 * step;
-        if time < first || first >= limit {
+        let ordinal = index / group;
+        if self.groups > 0 && ordinal >= self.groups {
+            return StatelessParticle::DEAD;
+        }
+        let first = ordinal as f32 * step;
+        if time < first || first >= stop {
             return StatelessParticle::DEAD;
         }
         let mut cycle = ((time - first) / period).floor();
-        if limit < STATELESS_NEVER {
-            cycle = cycle.min(((limit - first) / period).ceil() - 1.0);
+        if self.groups > 0 {
+            let last = (self.groups - 1 - ordinal) / (slots / group);
+            cycle = cycle.min(last as f32);
+        }
+        if stop < STATELESS_NEVER {
+            cycle = cycle.min(((stop - first) / period).ceil() - 1.0);
         }
         let age = (time - (first + cycle * period)).max(0.0);
         let cycles = STATELESS_CYCLES as f32;

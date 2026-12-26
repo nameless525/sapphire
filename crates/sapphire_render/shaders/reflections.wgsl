@@ -65,6 +65,24 @@ fn probe_weight(index: u32, position: vec3<f32>) -> f32 {
     return saturate(1.0 - length(outside) / probe.box_max.w);
 }
 
+// Box parallax (Lagarde and Zanuttini 2012). A ray parallel to a face, even on the face,
+// cannot leave through it. Outside the box a ray missing it reads toward the surface itself.
+fn probe_exit(probe: ReflectionProbe, position: vec3<f32>, ray: vec3<f32>) -> f32 {
+    let parallel = abs(ray) < vec3<f32>(1e-6);
+    let lo = probe.box_min.xyz - position;
+    let hi = probe.box_max.xyz - position;
+    let outside = select(vec3<f32>(0.0), max(lo, -hi), parallel);
+    let misses = any(outside > vec3<f32>(0.0)) || all(parallel);
+    let safe = select(ray, vec3<f32>(1.0), parallel);
+    let a = lo / safe;
+    let b = hi / safe;
+    let near = select(min(a, b), vec3<f32>(0.0), parallel);
+    let far = select(max(a, b), vec3<f32>(1e30), parallel);
+    let entry = max(max(near.x, near.y), max(near.z, 0.0));
+    let exit = min(min(far.x, far.y), far.z);
+    return select(0.0, exit, !misses && exit >= entry);
+}
+
 // The light the environment reflects at `position` along `reflected` at `roughness`: `fallback`
 // (what it read before probes) where no probe reaches, else the cube of the one of its cell's two
 // probes whose weight at `position` is larger (the first where they tie), fading into it past the
@@ -88,12 +106,7 @@ fn environment_reflection(position: vec3<f32>, reflected: vec3<f32>, roughness: 
         let probe = reflection.probes[index];
         var direction = reflected;
         if REFLECTION_PROBES == 2u {
-            // Where the ray leaves the box, seen from where the probe was baked (Lagarde and
-            // Zanuttini 2012). A component near 0 never leaves through its pair of faces; a point
-            // in the reach past the box, heading away, reads toward itself.
-            let toward = select(reflected, vec3<f32>(1e-6), abs(reflected) < vec3<f32>(1e-6));
-            let far = max((probe.box_max.xyz - position) / toward, (probe.box_min.xyz - position) / toward);
-            let distance = max(min(min(far.x, far.y), far.z), 0.0);
+            let distance = probe_exit(probe, position, reflected);
             direction = position + reflected * distance - probe.position.xyz;
         }
         let level = roughness * (probe_cube_levels() - 1.0);

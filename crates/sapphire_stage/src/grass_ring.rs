@@ -365,6 +365,17 @@ impl ZoneGrass {
         }
     }
 
+    /// Only chunks whose placement can read the recooked set need another pass.
+    pub(crate) fn scatter_reloaded(&mut self, cell: [i32; 2]) {
+        let Some(Some(bed)) = &self.bed else { return };
+        if bed.reach > 0.0 {
+            let touched =
+                |chunk| bed.cells_meeting(chunk_region(chunk).grown(bed.reach)).any(|at| at == cell);
+            self.ring.again(touched);
+            self.batches.forget(touched);
+        }
+    }
+
     /// A later version of the zone's terrain landed (a cooked pack hot-reloaded as the game runs, M6 W14d): the bed,
     /// which holds the tiles' bytes it was made from, is made again from the new ones at the next follow, the pushed
     /// cells still laid over them, and every chunk held is placed again on it, what one still on the pool places on

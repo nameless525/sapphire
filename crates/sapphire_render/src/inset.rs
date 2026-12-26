@@ -296,8 +296,8 @@ struct InsetTarget {
     ui_group: Option<wgpu::BindGroup>,
     post_buffer: wgpu::Buffer,
     post: InsetPost,
-    /// Named by this frame's packet.
-    live: bool,
+    /// The request admitted from this frame's packet. A rejected duplicate may have the same inset ID.
+    request: Option<usize>,
     /// Draws this frame.
     draw: bool,
     constants: FrameUniforms,
@@ -370,13 +370,14 @@ impl Insets {
         profiling::scope!("Insets::prepare");
         self.stats = InsetStats::default();
         for target in &mut self.targets {
-            target.live = false;
+            target.request = None;
             target.draw = false;
         }
-        for view in &packet.insets {
-            let live = self.targets.iter().filter(|target| target.live).count();
+        for (request, view) in packet.insets.iter().enumerate() {
+            let live = self.targets.iter().filter(|target| target.request.is_some()).count();
             let sizes = self.settings.sizes_of(view);
-            let taken = self.targets.iter().any(|target| target.live && target.inset == view.inset);
+            let taken =
+                self.targets.iter().any(|target| target.request.is_some() && target.inset == view.inset);
             let (Some((picture, scene)), false, true) = (sizes, taken, live < MAX_INSETS) else {
                 self.stats.over_limit += 1;
                 continue;
@@ -389,19 +390,18 @@ impl Insets {
                 }
             };
             let target = &mut self.targets[index];
-            target.live = true;
+            target.request = Some(request);
             target.fit(picture, scene, bindings);
             target.read = SceneRead::of(picture, scene, view.cutin.is_some() && self.settings.cutin_filter);
         }
-        self.targets.retain(|target| target.live);
+        self.targets.retain(|target| target.request.is_some());
 
         self.stands.clear();
         self.stands.resize(slots.len(), 0);
         self.cameras.clear();
         let grade = bindings.post.inset_grade();
-        let views = packet.insets.iter();
         for (index, target) in self.targets.iter_mut().enumerate() {
-            let Some(view) = views.clone().find(|view| view.inset == target.inset) else { continue };
+            let view = &packet.insets[target.request.expect("only admitted targets were kept")];
             let instances = packet.inset_instances(view).unwrap_or_default();
             let stand = index as u16 + 1;
             for &id in instances {
@@ -441,8 +441,8 @@ impl Insets {
     }
 
     /// Whether any inset the frame shows asks for a soft backdrop (M5 L8).
-    pub(crate) fn any_soft_backdrop(&self, packet: &FramePacket) -> bool {
-        packet.insets.iter().any(|view| crate::post::focus::backdrop_blur(view.soft_backdrop) > 0.0)
+    pub(crate) fn any_soft_backdrop(&self) -> bool {
+        self.targets.iter().any(|target| target.draw && target.post_uniforms.focus_blur[2] > 0.0)
     }
 
     /// The last prepared frame's, with the transient bytes of `samples` per pixel and a depth in `depth`.
@@ -567,7 +567,7 @@ impl InsetTarget {
             ui_group: None,
             post_buffer,
             post,
-            live: true,
+            request: None,
             draw: false,
             constants: bytemuck::Zeroable::zeroed(),
             view: bytemuck::Zeroable::zeroed(),

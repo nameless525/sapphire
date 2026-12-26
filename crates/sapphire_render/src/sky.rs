@@ -1472,8 +1472,10 @@ impl Sky {
 
     /// Draws `held`'s default material, which another renderer's material store holds, in place of its own
     /// (M4 T3): every renderer's default is the same block, so the sky taking another's place draws it the same.
-    pub(crate) fn share_default_material(&mut self, held: &Self) {
+    /// Keep the accumulated storm drift and its clock across the same change.
+    pub(crate) fn take_live_state(&mut self, held: &Self) {
         self.default_material = held.default_material;
+        self.deck_drift = held.deck_drift;
     }
 
     /// Takes in what a warm-up built that isn't built yet; and with `fog_volumes`, the constants the warm-up's

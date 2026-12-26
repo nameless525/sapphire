@@ -99,6 +99,11 @@ fn a_held_picture_draws_again_after_a_reload() {
     assert!(drawn == 1 && reddest(center), "the first frame draws the red sphere: {drawn}, {center:?}");
     assert_eq!(showcase.frame(&gpu).0, 0, "an unchanged inset holds its picture");
 
+    showcase.frames.renderer.set_outline_distance(0.0);
+    assert_eq!(showcase.frame(&gpu).0, 1, "a new outline cutoff redraws the held picture");
+    showcase.frames.renderer.set_outline_distance(-1.0);
+    assert_eq!(showcase.frame(&gpu).0, 0, "the normalized cutoff is unchanged");
+
     // A material reloaded in place, as hot reload applies one.
     let blue = cooked_material([0.0, 0.0, 1.0]);
     let renderer = &mut showcase.frames.renderer;
@@ -480,4 +485,36 @@ fn an_inset_takes_no_storm_decks_shadow() {
     };
     let calm = inset_picture(&gpu, clouded, 0.0, StormSky::default());
     assert!(calm == inset_picture(&gpu, clouded, 0.0, storm), "the storm reached the inset");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn only_an_admitted_blurred_inset_builds_its_pipeline() {
+    let gpu = gpu();
+    let settings = RenderSettings {
+        depth_of_field: DepthOfFieldSettings { view: false, insets: true },
+        ..RenderSettings::default()
+    };
+    let camera = framing_camera(38.0, SIZE, 0.6);
+    for soft in [3, 2] {
+        let mut frames = Frames::with_settings(&gpu, FORMAT, settings).unwrap();
+        let packet = frames.packets.begin();
+        packet.views.push(ViewData::new(camera));
+        for id in 1..=3 {
+            let mut view = InsetView::new(id, camera, SIZE, frames.ambient);
+            if id == soft {
+                view.soft_backdrop = 0.02;
+            }
+            packet.push_inset(view, []);
+        }
+        frames.renderer.prepare(&gpu, frames.packets.current());
+        assert_eq!(frames.renderer.stats().insets.over_limit, 1);
+        let backdrops = frames
+            .renderer
+            .built_pipelines()
+            .iter()
+            .filter(|built| built.state.contains("fs_soft_backdrop"))
+            .count();
+        assert_eq!(backdrops, usize::from(soft == 2));
+    }
 }

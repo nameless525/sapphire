@@ -55,7 +55,7 @@ struct Held {
     froxels: bool,
     /// The water's pipelines (M6 W3b): the cooked bodies' and the sea's grid's (M6 H1b).
     water: crate::water::WaterParts,
-    /// Terrain's pipelines, with terrain set (M6 W13a).
+    /// Terrain's pipelines, including a destination warmed before its tiles are installed.
     terrain: bool,
     /// The ice's pipelines (M6 V6): the next tier's built where it draws ice.
     ice: bool,
@@ -215,7 +215,7 @@ impl Renderer {
             beams: self.beams.is_some(),
             froxels: self.froxels.is_some(),
             water: self.water.held(),
-            terrain: self.terrain.is_some(),
+            terrain: self.terrain_built.is_some(),
             ice: self.ice_built.is_some(),
             fog_volumes: self.pipelines.fog_volumes(),
             clouds: self.sky.storm_ready(),
@@ -231,6 +231,7 @@ impl Renderer {
     /// Takes `next`'s settings and every owner they shape, keeping what the handles name, and binds them.
     fn swap_owners(&mut self, next: &mut Self) {
         use std::mem::swap;
+        self.tier_generation = self.tier_generation.wrapping_add(1);
         swap(&mut self.settings, &mut next.settings);
         swap(&mut self.pipelines, &mut next.pipelines);
         swap(&mut self.frame_uniforms, &mut next.frame_uniforms);
@@ -252,25 +253,18 @@ impl Renderer {
         swap(&mut self.terrain, &mut next.terrain);
         swap(&mut self.terrain_built, &mut next.terrain_built);
         swap(&mut self.terrain_layout, &mut next.terrain_layout);
-        // Built from the sources this renderer's generation names, as the ice's below (M6 Z3).
-        let sources = self.stats.shader_rebuilds;
-        if let Some(terrain) = &mut self.terrain {
-            terrain.built.0 = sources;
-        }
-        if let Some((_, stamp)) = &mut self.terrain_built {
-            stamp.0 = sources;
-        }
         self.stats.terrain_pipelines = self.terrain.as_ref().map_or(0, |terrain| terrain.pipelines.count());
         // The ice's pipelines built for the new tier's target and layers (M6 V6), from the sources this renderer's
         // generation names (the take checked they're the build's).
         swap(&mut self.ice_built, &mut next.ice_built);
-        if let Some((_, stamp)) = &mut self.ice_built {
-            stamp.0 = sources;
-        }
+        self.stamp_surface_sources();
         swap(&mut self.post, &mut next.post);
         swap(&mut self.insets, &mut next.insets);
         swap(&mut self.temporal, &mut next.temporal);
         swap(&mut self.precipitation, &mut next.precipitation);
+        if let (Some(draw), Some(previous)) = (&mut self.precipitation, &next.precipitation) {
+            draw.take_phases(previous);
+        }
         swap(&mut self.beams, &mut next.beams);
         // Made with the tier's renderer where it traces (M6 W10); its target follows the next frame's size, and it
         // learns the draw list's metals that ask for the trace.
@@ -283,7 +277,7 @@ impl Renderer {
         // A held picture was drawn on the tier just left (M6 F7): the next frame that holds takes it again.
         self.hold.retake();
         // The sky's default material was uploaded to the materials `next` made, which go with it.
-        self.sky.share_default_material(&next.sky);
+        self.sky.take_live_state(&next.sky);
         // Made by the first frame that shows one again: they're a development build's.
         self.debug_views = None;
         // The foliage field keeps its plants and takes the pipelines built for the new tier (M6 G2b).

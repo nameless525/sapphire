@@ -254,6 +254,7 @@ struct Harness {
     fog: Fog,
     wind: WindField,
     time_seconds: f64,
+    probe_keys: sapphire_render::ProbeKeys,
     added: Vec<MeshInstance>,
     next_id: u64,
     /// Copied into every packet (M6 G2d's spot and local lights).
@@ -296,6 +297,7 @@ impl Harness {
             fog: Fog::default(),
             wind: WindField::default(),
             time_seconds: 0.0,
+            probe_keys: Default::default(),
             added: Vec::new(),
             next_id: 0,
             lights: Vec::new(),
@@ -354,6 +356,7 @@ impl Harness {
         let packet = self.packets.begin();
         packet.views.push(ViewData::new(self.camera));
         packet.time_seconds = self.time_seconds;
+        packet.probe_keys = self.probe_keys;
         packet.wind = self.wind;
         packet.sun = self.sun;
         packet.sky = self.sky;
@@ -2896,7 +2899,14 @@ fn far_tree(atlas: bool) -> (Frame, sapphire_render::FieldStats) {
 
 /// [`far_tree`] whose leaves hold a second palette of `tint` alone, its kind naming it (M6 G4b).
 fn far_tree_in(atlas: bool, tint: Option<[f32; 3]>) -> (Frame, sapphire_render::FieldStats) {
-    let mut harness = Harness::exact();
+    draw_far_tree(Harness::exact(), atlas, tint)
+}
+
+fn draw_far_tree(
+    mut harness: Harness,
+    atlas: bool,
+    tint: Option<[f32; 3]>,
+) -> (Frame, sapphire_render::FieldStats) {
     harness.camera =
         CameraData::look_at(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.0, -1.0), Vec3::Y, 0.02, 1.0, 0.05);
     let plant = match tint {
@@ -4838,4 +4848,29 @@ fn declared_weather_builds_foliage_s_weathered_pipelines_ahead_and_none_where_of
     harness.render();
     let stats = harness.renderer.stats();
     assert_eq!((stats.foliage_weather.weathered, stats.foliage_weather.pipelines), (0, 0), "off builds none");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn mobile_low_impostors_keep_the_mesh_probe_lighting() {
+    use sapphire_assets::probes::ProbeGrid;
+    use sapphire_render::quality::TierId;
+    let mut grid = crate::ambient::grid(&[12.0], 0.0, |_, _| Vec3::new(0.8, 0.0, 0.0), crate::ambient::open);
+    grid.spacing = 4.0;
+    grid.origin = [-8.0, -8.0, -208.0];
+    let bytes = grid.to_cooked().unwrap();
+    for atlas in [false, true] {
+        let red = |lit| {
+            let mut harness = Harness::new(TierTable::shipped().get(TierId::MobileLow).render_settings());
+            harness.sun.intensity = 0.0;
+            harness.probe_keys = sapphire_render::ProbeKeys::single(0);
+            if lit {
+                harness.renderer.set_probe_grid(Some(ProbeGrid::read(&bytes).unwrap())).unwrap();
+            }
+            let (frame, stats) = draw_far_tree(harness, atlas, None);
+            assert_eq!(stats.impostor_draws, u32::from(atlas));
+            (0..SIDE * SIDE).map(|i| frame.linear(i % SIDE, i / SIDE).x).fold(0.0, f32::max)
+        };
+        assert!(red(true) > red(false) + 0.01);
+    }
 }

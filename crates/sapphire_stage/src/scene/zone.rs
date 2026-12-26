@@ -61,7 +61,6 @@ use sapphire_render::{
 use sapphire_rhi::GpuContext;
 use sapphire_world::ambience::ZoneAmbience;
 use sapphire_world::effects::{PlacedEffect, WorldEffects};
-use sapphire_world::field::FieldCells;
 use sapphire_world::fog_volumes::PlacedFogVolume;
 use sapphire_world::light_rig::{CharacterLightRig, LightRigLibrary, LightRigs};
 use sapphire_world::streaming::{CellHost, InCell, StreamBudget, StreamSettings, StreamStats, Streamer};
@@ -186,7 +185,10 @@ pub enum ZoneLoad {
 
 /// How far along a zone coming next is.
 enum Coming {
-    Mounting,
+    /// Whether this request already started or joined a mount. A failure before then belongs to a prior request.
+    Mounting {
+        asked: bool,
+    },
     /// The zone, and what it depends on.
     Zone(Handle<Zone>),
     /// Its day, rigs, weather and volumes' looks, parsed on a job off the frame's thread (exit test 2), the zone in.
@@ -202,10 +204,12 @@ pub(super) struct NextZone {
     target: ZoneTarget,
     settings: StreamSettings,
     coming: Coming,
+    /// The zone revision read by the parsing job and every step after it.
+    version: u32,
     /// Someone's waiting under a wipe.
     hurried: bool,
     /// Where it's arrived at, once it can be read.
-    focus: [f32; 3],
+    focus: Option<[f32; 3]>,
     /// Its probe grid, sky, reflection probes, water and foliage, coming with it.
     look: ComingLook,
     /// Whether lightning may strike in it, once it's read (M6 Z3, [`WeatherReach::strikes`]): the stage loads the
@@ -349,14 +353,34 @@ impl ComingLook {
 }
 
 impl NextZone {
+    /// A new cook needs a fresh look, warm-up, and entrance, even after the near cells were ready.
+    fn follow_revision(&mut self, content: &mut Content) {
+        let zone = match &self.coming {
+            Coming::Reading(zone, _) => zone,
+            Coming::Near(streamer) => streamer.zone(),
+            _ => return,
+        };
+        if content.version_of(zone) != self.version {
+            self.coming = Coming::Zone(zone.clone());
+            self.look = ComingLook::default();
+            self.focus = None;
+            self.strikes = false;
+            content.drop_zone_prewarm(&self.target.pack);
+        }
+    }
+
     /// Streams it as `settings` say from now on: a streamer already built with others (a tier changed since it was
     /// asked for) is built again at its pace, its cells asked for again before it's ready.
-    fn restream(&mut self, settings: StreamSettings) {
+    fn restream(&mut self, arrive: u64, settings: StreamSettings) {
+        if self.target.arrive != arrive {
+            self.target.arrive = arrive;
+            self.focus = None;
+        }
         self.settings = settings;
         if let Coming::Near(streamer) = &mut self.coming {
             let pace = streamer.settings().budget.pace;
             let paced = StreamSettings { budget: StreamBudget { pace, ..settings.budget }, ..settings };
-            if streamer.settings() != paced {
+            if self.focus.is_none() || streamer.settings() != paced {
                 **streamer = Streamer::new(streamer.zone().clone(), paced);
             }
         }
@@ -376,7 +400,7 @@ impl NextZone {
     ) {
         let pack = self.target.pack.as_str();
         match &self.coming {
-            Coming::Mounting => {
+            Coming::Mounting { asked } => {
                 let (server, _) = content.streaming_parts();
                 match server.mount_state(pack) {
                     MountState::Mounted => {
@@ -387,12 +411,13 @@ impl NextZone {
                             Err(error) => Coming::Failed(error.to_string()),
                         };
                     }
-                    MountState::Mounting => {}
-                    MountState::Failed(error) => self.coming = Coming::Failed(error.to_string()),
-                    MountState::Unmounted => {
-                        if let Err(error) = server.mount(pack) {
-                            self.coming = Coming::Failed(error.to_string());
-                        }
+                    MountState::Mounting => self.coming = Coming::Mounting { asked: true },
+                    MountState::Failed(error) if *asked => self.coming = Coming::Failed(error.to_string()),
+                    MountState::Unmounted | MountState::Failed(_) => {
+                        self.coming = match server.mount(pack) {
+                            Ok(()) => Coming::Mounting { asked: true },
+                            Err(error) => Coming::Failed(error.to_string()),
+                        };
                     }
                 }
             }
@@ -417,6 +442,7 @@ impl NextZone {
                             };
                             let _ = sender.send(parse_look(texts));
                         });
+                        self.version = server.generation(zone);
                         self.coming = Coming::Reading(zone.clone(), receiver);
                     }
                     LoadState::Failed(error) => self.coming = Coming::Failed(error.to_string()),
@@ -453,7 +479,6 @@ impl NextZone {
                 EffectPipelines::zone_starts(placed, starts, on, library).declare(&mut warmed);
                 self.strikes = air.strikes;
                 let (server, _) = content.streaming_parts();
-                self.focus = arrival(server, zone, self.target.arrive);
                 let cooked = server.get(zone).expect("the zone is ready");
                 let presentation = &cooked.presentation;
                 let reflections = presentation.reflections.as_ref().copied().filter(|_| reflects);
@@ -492,7 +517,9 @@ impl NextZone {
                     }
                     Err(error) => Coming::Failed(error),
                 };
-                content.queue_zone_prewarm(pack, warmed);
+                if matches!(self.coming, Coming::Near(_)) {
+                    content.queue_zone_prewarm(pack, warmed);
+                }
             }
             Coming::Near(_) | Coming::Failed(_) => {}
         }
@@ -503,7 +530,9 @@ impl NextZone {
             }
             let following = {
                 let (server, _) = content.streaming_parts();
-                streamer.prefetch(self.focus, server, self.hurried);
+                let focus =
+                    self.focus.get_or_insert_with(|| arrival(server, streamer.zone(), self.target.arrive));
+                streamer.prefetch(*focus, server, self.hurried);
                 self.look.follow(server, self.priority())
             };
             if let Err(error) = following.and_then(|()| {
@@ -525,8 +554,8 @@ impl NextZone {
 
     /// Lets go of what it holds, and of its pack.
     fn drop_with_pack(self, content: &mut Content) {
-        let Self { target, coming, .. } = self;
-        drop(coming);
+        let Self { target, coming, look, .. } = self;
+        drop((coming, look));
         content.drop_zone_prewarm(&target.pack);
         let (server, _) = content.streaming_parts();
         server.update();
@@ -593,6 +622,7 @@ impl ZoneStage {
 
 /// What a zone says it looks like, read from its presentation (M5 M6): what [`Scene`] takes as it opens and as a
 /// trip arrives in it. Its probe grid and its sky material are assets, which the content holds.
+#[derive(Default)]
 pub struct ZoneLook {
     day: Option<TodTimeline>,
     rigs: Option<LightRigLibrary>,
@@ -1402,9 +1432,10 @@ impl Scene {
             let effects = &mut self.world_effects;
             let world = self.ecs.world_mut();
             let mut host = Host {
+                zone: previous.streamer.zone().id(),
                 world,
                 effects,
-                field: &mut field.cells,
+                field,
                 find: &|_| None,
                 to_world: Mat4::IDENTITY,
                 undrawn: &[],
@@ -1689,13 +1720,15 @@ impl Scene {
     }
 
     /// Brings zone `target` in over frames, while what's on stage stays: see the [module docs](self). Asking
-    /// for one on its way changes nothing but how it streams, which a tier change since may have changed (after M6 Z3's
-    /// review: its streamer is built again under `settings`), and asking for one that failed tries it again.
+    /// for another gate of the same zone, or changing tiers, starts its near cells afresh. Asking for one that
+    /// failed tries it again. A trip selects the destination with [`Self::select_zone`].
     pub fn prefetch_zone(&mut self, target: ZoneTarget, settings: StreamSettings) {
         let same = self.next_zones.iter().position(|next| next.target.zone == target.zone);
         if let Some(at) = same {
             if !matches!(self.next_zones[at].coming, Coming::Failed(_)) {
-                self.next_zones[at].restream(settings);
+                if !self.next_zones[at].hurried {
+                    self.next_zones[at].restream(target.arrive, settings);
+                }
                 return;
             }
             self.next_zones.remove(at);
@@ -1703,9 +1736,10 @@ impl Scene {
         self.next_zones.push(NextZone {
             target,
             settings,
-            coming: Coming::Mounting,
+            coming: Coming::Mounting { asked: false },
+            version: 0,
             hurried: false,
-            focus: [0.0; 3],
+            focus: None,
             look: ComingLook::default(),
             strikes: false,
         });
@@ -1733,6 +1767,21 @@ impl Scene {
             .filter(|next| !matches!(next.coming, Coming::Failed(_)))
             .filter_map(|next| next.look.read.as_ref().map(|read| &read.sounds))
             .filter(|sounds| !sounds.is_empty())
+    }
+
+    /// Selects a trip's pack and entrance before the first readiness check. A different pack cannot reuse
+    /// the pending mount, even if both supply the same zone.
+    pub fn select_zone(&mut self, target: ZoneTarget, settings: StreamSettings, content: &mut Content) {
+        if let Some(at) = self.next_zones.iter().position(|next| next.target.zone == target.zone) {
+            if self.next_zones[at].target.pack != target.pack {
+                self.next_zones.remove(at).drop_with_pack(content);
+            } else {
+                self.next_zones[at].hurried = false;
+            }
+        }
+        let zone = target.zone;
+        self.prefetch_zone(target, settings);
+        self.hurry_zone(zone);
     }
 
     /// Someone's waiting for zone `zone`, under a wipe: from now on it goes as fast as it can.
@@ -1843,7 +1892,11 @@ impl Scene {
     /// until [`Self::zone_settled`], and the mesh pool gives back the last zone's room meanwhile: the wipe holds
     /// until [`Self::zone_arrived`], and [`Self::end_arrival`] lets it go. `None` for a zone that isn't ready.
     pub fn arrive_in_zone(&mut self, zone: AssetId, content: &mut Content) -> Option<ArrivedZone> {
-        let at = self.next_zones.iter().position(|next| next.target.zone == zone && next.is_ready())?;
+        let at = self.next_zones.iter().position(|next| next.target.zone == zone)?;
+        self.next_zones[at].follow_revision(content);
+        if !self.next_zones[at].is_ready() {
+            return None;
+        }
         // The stage takes the look first, read and checked as the zone came: should it not take, nothing
         // switches, the content's look included, and the zone can't come (Z3 review F4).
         let read = self.next_zones[at].look.read.take().expect("a ready zone's look was read");
@@ -1852,7 +1905,12 @@ impl Scene {
             self.next_zones[at].coming = Coming::Failed(format!("its look: {error}"));
             return None;
         }
+        #[cfg(feature = "dev")]
+        {
+            self.zone_air.look_version = Some((zone, self.next_zones[at].version));
+        }
         let NextZone { target, coming, focus, mut look, .. } = self.next_zones.remove(at);
+        let focus = focus.expect("a ready zone prefetched the cells near its arrival");
         // The layers its footsteps read, built as it came (M6 W13c): the swap only takes them.
         self.ground_layers = look.ground.take();
         let Coming::Near(streamer) = coming else { unreachable!("it was just looked at") };
@@ -1866,6 +1924,7 @@ impl Scene {
             .map(|exit| exit.pack.as_str().to_owned())
             .collect();
         let foliage = (look.foliage, look.foliage_meshes, look.foliage_atlases, look.far_trees);
+        content.watch_water(streamer.zone());
         content.arrive_zone_draws(look.draws);
         content.arrive_in_zone(look.grid, look.sky, look.reflections, look.water, look.terrain, foliage);
         // The arrived zone's water (M6 W5), as `open_zone` takes it: its splashes declared while it holds water it
@@ -2146,6 +2205,15 @@ impl Scene {
             })
             .collect();
         for target in targets {
+            // A hub can have several exits to one zone. Keep the first guess and never redirect a trip.
+            if let Some(next) = self.next_zones.iter_mut().find(|next| next.target.zone == target.zone)
+                && !matches!(next.coming, Coming::Failed(_))
+            {
+                if !next.hurried {
+                    next.restream(next.target.arrive, settings);
+                }
+                continue;
+            }
             self.prefetch_zone(target, settings);
         }
     }
@@ -2154,25 +2222,23 @@ impl Scene {
     /// wipe (M3 W4). What's unused of its assets goes with the call, and what the app holds unloads as
     /// it lets go.
     pub fn close_zone(&mut self, content: &mut Content) -> Option<Result<UnmountReport, MountError>> {
-        // Its atmosphere and wind volumes lie in its space, so they go with it, whether or not it got as far as
-        // opening. Not in `close_zone_keeping`: an arrival's has already taken the next zone's look, its volumes with
-        // it.
-        self.wind_volumes.set_zone(&[]);
-        self.zone_air.fog_volumes.clear();
-        self.zone_air.froxels = None;
-        let mut time_of_day = self.ecs.world_mut().resource_mut::<TimeOfDay>();
-        for id in self.zone_air.volumes.drain(..) {
-            time_of_day.remove_volume(id);
+        // An empty look restores the stage's own day, rigs, wind and plan, including any edits
+        // made while the zone was open. An arrival has already installed its replacement instead.
+        if self.zone_air.own.is_some() {
+            self.take_zone_look(ZoneLook::default()).expect("the stage's own day was already complete");
+            self.zone_air.own = None;
+            self.zone_air.plan_given_back = false;
         }
-        // Its terrain and its sea too (M6 W13a, H1b): the next content update takes them off the renderer. And its
-        // ground's layers (M6 W13c).
-        content.leave_zone_terrain();
-        content.leave_zone_sea();
-        content.leave_zone_draws();
-        // Its plants leave the foliage field with its foliage (M6 G2b); an arrival's field takes the next zone's.
-        content.close_zone_field();
+        self.zone_air.sky = None;
+        self.zone_air.sheds = EffectPipelines::default();
+        #[cfg(feature = "dev")]
+        {
+            self.zone_air.look_version = None;
+        }
+        content.leave_zone();
+        content.set_zone_covers(self.may_cover());
         self.ground_layers = None;
-        // And its prints, which lay on its ground (M6 V7): an arrival's look clears them as it takes the next.
+        // A partially opened zone can have prints even without a look.
         self.footprints.clear();
         self.zone_air.prints = false;
         // And its water's splashes (M6 W5): a stage left with no zone declares none.
@@ -2192,9 +2258,10 @@ impl Scene {
         let effects = &mut self.world_effects;
         let world = self.ecs.world_mut();
         let mut host = Host {
+            zone: streamer.zone().id(),
             world,
             effects,
-            field: &mut field.cells,
+            field,
             find: &|_| None,
             to_world: Mat4::IDENTITY,
             undrawn: &[],
@@ -2264,7 +2331,14 @@ impl Scene {
     /// of its own under the boot screen, where it was the title's first frame (M4 H8); otherwise the next frame's
     /// [`Self::follow_content`] does. Nothing without a zone open.
     pub fn place_zone(&mut self, content: &mut Content) {
+        self.refresh_destinations(content);
         self.stream_zone(content);
+    }
+
+    pub(super) fn refresh_destinations(&mut self, content: &mut Content) {
+        for next in &mut self.next_zones {
+            next.follow_revision(content);
+        }
     }
 
     /// Runs this frame's streaming, after the content's update. Allocates nothing while nothing changes.
@@ -2284,7 +2358,15 @@ impl Scene {
             field.grass_chunks = zone.streamer.settings().budget.grass_chunks;
             let effects = &mut self.world_effects;
             let world = self.ecs.world_mut();
-            let mut host = Host { world, effects, field: &mut field.cells, find: &meshes, to_world, undrawn };
+            let mut host = Host {
+                zone: zone.streamer.zone().id(),
+                world,
+                effects,
+                field,
+                find: &meshes,
+                to_world,
+                undrawn,
+            };
             if restand {
                 // Its terrain was refused, or taken again after: every cell is placed again, its stand-ins drawn
                 // or not as they now are (M6 W13a).
@@ -2307,18 +2389,12 @@ impl Scene {
                 }
                 None => self.shelter.clear(),
             }
-            // The water the characters' waterlines read (M6 W9).
-            let zone_id = zone.streamer.zone().id();
-            let water =
-                server.get(zone.streamer.zone()).map(|zone| (zone_id, zone.simulation.water.as_slice()));
-            self.soaking.follow_water(water);
             // The grass about the camera's own eye, not a held focus (M6 W15a), once the streaming's parts are done.
             drop(meshes);
             let at = eye + zone.stand;
             content.follow_zone_grass(zone.streamer.zone(), [at.x, at.z], (-zone.stand).to_array());
         } else {
             self.shelter.clear();
-            self.soaking.follow_water(None);
             // A whole layout's grass about the camera's eye (M6 W14c), its zone lying at the world's origin.
             if let Some(zone) = self.layout_zone() {
                 let eye = self.ecs.world().resource::<OrbitCamera>().eye();
@@ -2429,9 +2505,10 @@ pub(super) fn spawn_light(
 /// Places what the streamer says in the scene's world, its effects in the world's effects, and its cells' plants
 /// on their way to the foliage field.
 struct Host<'a, F> {
+    zone: AssetId,
     world: &'a mut World,
     effects: &'a mut WorldEffects,
-    field: &'a mut FieldCells,
+    field: &'a mut crate::zone_field::ZoneField,
     /// A mesh's handle on the renderer. A mesh the server calls ready has one.
     find: &'a F,
     to_world: Mat4,
@@ -2509,13 +2586,18 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
     }
 
     fn place_effect(&mut self, effect: &ArchivedCookedEffect) -> ZoneEntity {
-        ZoneEntity(Placed::Effect(self.effects.place(effect, self.to_world)))
+        ZoneEntity(Placed::Effect(self.effects.place_in_zone(effect, self.to_world, Some(self.zone))))
     }
 
     fn place_scatter(&mut self, coord: [i32; 2], set: &ArchivedScatterSet) -> ZoneEntity {
         // A zone's space moves into the world's by its stand alone.
-        self.field.place(coord, set, self.to_world.w_axis.truncate().to_array());
+        self.field.cells.place(coord, set, self.to_world.w_axis.truncate().to_array());
         ZoneEntity(Placed::Scatter(coord))
+    }
+
+    fn replace_scatter(&mut self, _old: ZoneEntity, coord: [i32; 2], set: &ArchivedScatterSet) -> ZoneEntity {
+        self.field.scatter_reloaded(coord);
+        self.place_scatter(coord, set)
     }
 
     fn remove(&mut self, placed: ZoneEntity) {
@@ -2524,7 +2606,7 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
                 self.world.despawn(entity);
             }
             Placed::Effect(effect) => self.effects.release(effect),
-            Placed::Scatter(coord) => self.field.remove(coord),
+            Placed::Scatter(coord) => self.field.cells.remove(coord),
         }
     }
 }

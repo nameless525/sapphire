@@ -429,6 +429,20 @@ fn a_cooldown_s_sweep_covers_its_share_clockwise_from_the_top() {
     assert!(!bright(90, 90), "not the bottom right");
     assert!(!bright(40, 90), "not the bottom left");
     assert!(!bright(40, 40), "not the top left");
+
+    // Odd width puts a column of pixel centers exactly on the start of the sweep.
+    for sweep in [0.0, 0.0001, 0.000001] {
+        let ui = list(size, |painter| {
+            let disc = painter.sprites().disc;
+            let paint = Paint::fill([255; 4]).swept(sweep);
+            painter.sprite(disc, Vec2::splat(64.5), Vec2::splat(101.0), 0.0, paint);
+        });
+        let pixels = harness.draw(Some(&ui));
+        for y in [32, 64] {
+            let code = pixels.at(64, y)[0];
+            assert!(if sweep == 0.0 { code > 240 } else { code < 50 }, "sweep {sweep}, y {y}: {code}");
+        }
+    }
 }
 
 /// The combat HUD, its fixed values, at `metrics`, with a thumb on each of the buttons `held`. Its bars' fills
@@ -627,13 +641,12 @@ fn a_new_renderer_uploads_the_atlas_it_is_handed_and_another_atlas_replaces_it()
 
 #[test]
 #[ignore = "needs a GPU"]
-fn an_edit_to_its_shader_rebuilds_its_one_pipeline_once_it_is_built() {
+fn an_edit_to_the_ui_shader_counts_the_held_scene_when_built() {
     let size = (64, 64);
     let ui = list(size, |painter| {
         let disc = painter.sprites().disc;
         painter.sprite(disc, Vec2::splat(32.0), Vec2::splat(40.0), 0.0, Paint::fill([255; 4]));
     });
-    let mut harness = Harness::new(size);
     let mut sources = ShaderSources::compiled_in();
     let original = sources.get(ShaderFile::Ui).to_owned();
     // A shader that draws everything half as bright.
@@ -642,19 +655,23 @@ fn an_edit_to_its_shader_rebuilds_its_one_pipeline_once_it_is_built() {
     assert_ne!(dimmed, original);
     sources.set(ShaderFile::Ui, dimmed.clone());
 
-    // Nothing built yet: the program changes and nothing rebuilds.
-    let update = harness.renderer.set_shader_sources(&sources).expect("it validates");
-    assert_eq!(update, ShaderUpdate { programs: 1, pipelines: 0 });
-    assert_eq!(harness.renderer.stats().ui.pipelines, 0);
+    for hold_scene in [false, true] {
+        let mut harness = Harness::with_settings(size, RenderSettings { hold_scene, ..Default::default() });
+        // Nothing built yet: the program changes and nothing rebuilds.
+        let update = harness.renderer.set_shader_sources(&sources).expect("it validates");
+        assert_eq!(update, ShaderUpdate { programs: 1, pipelines: 0 });
+        assert_eq!(harness.renderer.stats().ui.pipelines, 0);
 
-    // Built on first draw from the sources in use.
-    let dim = harness.draw(Some(&ui)).at(32, 32)[0];
-    assert!((130..=142).contains(&dim), "linear 0.25 encodes to about 137: {dim}");
+        // Built on first draw from the sources in use.
+        let dim = harness.draw(Some(&ui)).at(32, 32)[0];
+        assert!((130..=142).contains(&dim), "linear 0.25 encodes to about 137: {dim}");
 
-    // Once built, an edit rebuilds it alone.
-    let update = harness.renderer.set_shader_sources(&ShaderSources::compiled_in()).expect("it validates");
-    assert_eq!(update, ShaderUpdate { programs: 1, pipelines: 1 });
-    assert_eq!(harness.draw(Some(&ui)).at(32, 32)[0], 255);
+        // Once built, an edit rebuilds the quads and the held pipeline if present.
+        let update =
+            harness.renderer.set_shader_sources(&ShaderSources::compiled_in()).expect("it validates");
+        assert_eq!(update, ShaderUpdate { programs: 1, pipelines: 1 + u32::from(hold_scene) });
+        assert_eq!(harness.draw(Some(&ui)).at(32, 32)[0], 255);
+    }
 }
 
 #[test]

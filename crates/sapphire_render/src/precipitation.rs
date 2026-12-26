@@ -1088,6 +1088,11 @@ impl PrecipitationDraw {
         }
     }
 
+    /// Settings change the draw's target, but its weather is already in motion.
+    pub(crate) fn take_phases(&mut self, previous: &Self) {
+        self.phases = previous.phases;
+    }
+
     /// Takes the frame's layers: each one this pass draws, with drops, writes its uniform, and a copy of it for
     /// its drops where it has far sheets, which the frame's only layer writes too and never draws through.
     pub(crate) fn prepare(&mut self, queue: &wgpu::Queue, frame: &FrameLayers<'_>) {
@@ -1502,7 +1507,13 @@ fn pack(
         let drift = gpu.motion[1];
         let carry = [frame.air[0] * drift, frame.air[1] * drift];
         let fall = (gpu.motion[0], 2.0 * gpu.shape[1]);
-        (gpu.phases, gpu.carries) = phases[kind_place(layer.kind)].at(frame.time, fall, carry);
+        let phase = &mut phases[kind_place(layer.kind)];
+        (gpu.phases, gpu.carries) = phase.at(frame.time, fall, carry);
+        if layer.kind == PrecipitationKind::Snow {
+            // The speed above drives the integrated cycle. Keep the flake's path along it fixed:
+            // changing the period used to evaluate wind and flutter moves a flake even at a pause.
+            gpu.motion[0] = *phase.snow_path.get_or_insert(fall.0);
+        }
         *packed = Some((gpu, drops, sheets));
     }
     packed
@@ -1570,10 +1581,11 @@ const SHEET_CARRY_SPAN: f64 = 12.0;
 /// the pattern moves, never where it stands. The carries are flow-map-like: each
 /// runs a saw over [`SHEET_CARRY_SPAN`] meters of wind, half a saw apart, weighted by a triangle that is nought
 /// where it is set back, so the pattern is never carried more than a few meters (an unbounded carry, dotted
-/// with each pixel's own tangent around the ring, shears the pattern finer the longer the wind blows). A tier
-/// change rebuilds the draw and sets the phases back, so the sheets jump once there.
+/// with each pixel's own tangent around the ring, shears the pattern finer the longer the wind blows).
 #[derive(Clone, Copy, Debug, Default)]
 struct SheetPhase {
+    /// The reference speed along snow's path, fixed when the layer first draws.
+    snow_path: Option<f32>,
     /// The fall's, the carry's and the wind's speed's rates, m/s, as they were last frame; `None` before a
     /// first frame.
     rates: Option<[f64; 4]>,

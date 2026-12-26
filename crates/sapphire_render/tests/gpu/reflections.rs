@@ -1006,3 +1006,41 @@ fn mobile_low_holds_its_keys_at_its_size_and_a_larger_tier_keeps_them() {
     let after = held.settle(2).stats.ambient;
     assert_eq!((after.probe_key_size, after.composed_size, after.reflection_probes), (32, 32, 1));
 }
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_parallel_ray_on_either_probe_wall_reflects_the_ceiling() {
+    // A straight-down camera sees a vertical reflection from the shipped test floor.
+    // Shift the optical axis to pixel center (48.5, 48.5) on a 96x96 target.
+    let bounce = |wall: f32, sign: f32| {
+        let mut h = Harness::new(desktop(), 0.0, false);
+        h.camera = CameraData::look_at(
+            Vec3::new(0.0, 4.0, 0.0),
+            Vec3::ZERO,
+            Vec3::NEG_Z,
+            std::f32::consts::FRAC_PI_2,
+            1.0,
+            0.05,
+        );
+        h.camera.proj.x_axis.x = 1.0;
+        h.camera.proj.y_axis.y = 1.0;
+        h.camera.proj.z_axis.x = -1.0 / (SIDE as f32);
+        h.camera.proj.z_axis.y = 1.0 / (SIDE as f32);
+        let mut probes =
+            room(&[12.0], |_, side| if side == 2 { [0.6, 0.0, 0.0, 0.0] } else { [0.0, 0.0, 0.6, 0.0] });
+        let probe = &mut probes.probes[0];
+        probe.position = [-sign * 0.5, 1.5, 0.0];
+        if sign > 0.0 {
+            probe.parallax_max[0] = wall;
+        } else {
+            probe.parallax_min[0] = wall;
+        }
+        h.show(&probes);
+        let frame = h.settle(3);
+        frame.at(Vec3::ZERO)
+    };
+    let [positive, negative, inside] = [bounce(0.0, 1.0), bounce(0.0, -1.0), bounce(0.5, 1.0)];
+    for reflected in [positive, negative, inside] {
+        assert!(reflected.x > 0.5 && reflected.z < 0.1, "expected the red ceiling, got {reflected:?}");
+    }
+}

@@ -847,3 +847,67 @@ fn far_sheets_streaks_from_the_table_draw_the_hashed_frame_byte_for_byte() {
         }
     }
 }
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_change_of_snow_speed_at_a_pause_moves_no_flake() {
+    for (_, settings) in paths() {
+        let mut settings = storm(settings, PrecipitationKinds::All, 0);
+        settings.precipitation.curl = false;
+        let mut harness = Harness::new(settings);
+        let mut control = Harness::new(settings);
+        for strength in [0.0, 1.0] {
+            let snow = |harness: &mut Harness, speed| {
+                harness.render(|packet| {
+                    packet.time_seconds = 125.0;
+                    packet.wind = WindField::new(Wind { strength, ..Wind::CALM });
+                    packet.precipitation.layers[0] =
+                        Some(Precipitation { speed, ..falling(PrecipitationKind::Snow, 1.0) });
+                })
+            };
+            snow(&mut harness, 1.0);
+            snow(&mut control, 1.0);
+            let first = snow(&mut control, 1.0);
+            let faster = snow(&mut harness, 1.6);
+            assert_eq!(differing(&first.pixels, &faster.pixels), 0);
+            assert!(harness.renderer.stats().precipitation.drops > 0);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_settings_change_at_a_pause_keeps_the_moving_deck() {
+    use sapphire_render::{CameraData, StormDeck, StormSky, ViewData};
+    let mut settings = flat_settings();
+    let mut harness = Harness::new(settings);
+    let deck = |harness: &mut Harness, time| {
+        harness.render(|packet| {
+            packet.time_seconds = time;
+            packet.storm = StormSky {
+                deck: StormDeck { cover: 0.5, base: 650.0, darkness: 0.55, drift: 1.2 },
+                drift: glam::Vec2::new(40.0, 0.0),
+                ..Default::default()
+            };
+            packet.sun.intensity = 1.0;
+            packet.views[0] = ViewData::new(CameraData::look_at(
+                Vec3::ZERO,
+                Vec3::new(0.0, 0.5, -1.0),
+                Vec3::Y,
+                1.2,
+                1.0,
+                0.05,
+            ));
+        })
+    };
+    let start = deck(&mut harness, 0.0);
+    for second in 1..10 {
+        deck(&mut harness, f64::from(second));
+    }
+    let moved = deck(&mut harness, 10.0);
+    assert!(differing(&start.pixels, &moved.pixels) > 0);
+    settings.precipitation.drops -= 1;
+    harness.change_tier(settings);
+    let held = deck(&mut harness, 10.0);
+    assert_eq!(differing(&moved.pixels, &held.pixels), 0);
+}

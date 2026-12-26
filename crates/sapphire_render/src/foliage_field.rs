@@ -193,7 +193,7 @@ use crate::pipelines::{
     Coverage, FOLIAGE_WIND_BINDING, FieldLayouts, FieldPiece, FieldWarm, FrameGroup, ImpostorPiece, Layouts,
     MeshPass, Pipelines, mesh_draw, slot,
 };
-use crate::shader_builds::Step;
+use crate::shader_builds::{Cancel, Step};
 use crate::shadows::fit::CascadeFit;
 use crate::shadows::plan::{BalancedHalves, FieldCasters};
 use crate::shadows::region::CasterRegions;
@@ -1441,6 +1441,15 @@ pub(crate) struct WarmedField {
     impostors: Vec<(ImpostorPiece, wgpu::RenderPipeline)>,
     /// The trail's refill (M6 W15b), if it was lacking and the field reads the buffer.
     trail: Option<wgpu::RenderPipeline>,
+}
+
+/// An edit builds the field from the new mesh set, sharing its foliage module and generation.
+pub(crate) type RebuildField = Box<dyn FnOnce(&Pipelines, &Cancel) -> WarmedField + Send>;
+
+impl WarmedField {
+    pub(crate) fn count(&self) -> u32 {
+        (self.built.len() + self.impostors.len()) as u32 + u32::from(self.trail.is_some())
+    }
 }
 
 /// The pieces a format's field pipelines are, for `pipelines`' tier: the main pass's, the scene
@@ -3267,21 +3276,21 @@ impl FoliageField {
     ) -> u32 {
         let formats = self.kind_formats(meshes);
         let built = self.build_formats(device, pipelines, &formats);
-        built + u32::from(self.has_impostors() && self.build_impostor(device, pipelines))
+        built + if self.has_impostors() { self.build_impostor(device, pipelines) } else { 0 }
     }
 
     /// Builds the impostor pipelines (M6 W16) `pipelines` want that aren't built for their generation
-    /// ([`impostor_pieces`]); whether it built any.
-    pub(crate) fn build_impostor(&mut self, device: &wgpu::Device, pipelines: &Pipelines) -> bool {
+    /// ([`impostor_pieces`]); how many it built.
+    pub(crate) fn build_impostor(&mut self, device: &wgpu::Device, pipelines: &Pipelines) -> u32 {
         if pipelines.field_generation() != self.gpu.generation {
             self.forget_pipelines(pipelines.field_generation());
         }
-        let mut built = false;
+        let mut built = 0;
         for piece in impostor_pieces(pipelines) {
             if self.impostor(piece).is_none() {
                 let pipeline = pipelines.build_impostor(device, &self.gpu.impostor_layout, piece);
                 self.gpu.impostors.push((piece, pipeline));
-                built = true;
+                built += 1;
             }
         }
         built
@@ -3369,10 +3378,33 @@ impl FoliageField {
         if missing.is_empty() && impostors.is_empty() && !trail {
             return None;
         }
+        let step = self.field_step(device, missing, impostors, trail);
+        Some(Box::new(move |_, cancel| step(&builder, cancel)))
+    }
+
+    /// The exact set already held, including prewarmed formats, weathered twins and depth variants.
+    pub(crate) fn rebuild(&self, device: &wgpu::Device) -> Option<RebuildField> {
+        (self.pipelines_built() > 0).then(|| {
+            self.field_step(
+                device,
+                self.gpu.pipelines.iter().map(|(key, _)| *key).collect(),
+                self.gpu.impostors.iter().map(|(piece, _)| *piece).collect(),
+                self.trail.has_pipeline(),
+            )
+        })
+    }
+
+    fn field_step(
+        &self,
+        device: &wgpu::Device,
+        missing: Vec<(PositionFormat, FieldPiece)>,
+        impostors: Vec<ImpostorPiece>,
+        trail: bool,
+    ) -> RebuildField {
         let (device, layouts) = (device.clone(), self.gpu.layouts.clone());
         let impostor_layout = (!impostors.is_empty()).then(|| self.gpu.impostor_layout.clone());
         let trail_layout = trail.then(|| self.gpu.trail_layout.clone());
-        Some(Box::new(move |_, cancel| {
+        Box::new(move |builder, cancel| {
             let mut built = Vec::with_capacity(missing.len());
             for (format, piece) in missing {
                 if cancel.is_set() {
@@ -3393,7 +3425,7 @@ impl FoliageField {
                 .filter(|_| !cancel.is_set())
                 .map(|layout| builder.build_trail_refill(&device, &layout));
             WarmedField { generation: builder.field_generation(), built, impostors: built_impostors, trail }
-        }))
+        })
     }
 
     /// Takes in what [`Self::warm`] built, if it was built for the pipelines' generation now; else it was

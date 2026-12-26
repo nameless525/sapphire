@@ -667,33 +667,31 @@ fn plan_color_draws(
 /// The map of the shapes' coverage at `level` of a square of `size`: `VfxShape::ALL`'s layers, each
 /// a mean of the level above, down to one texel. Generated in code, so no art is involved.
 fn generate_map(size: u32) -> Vec<Vec<Vec<u8>>> {
+    VfxShape::ALL.into_iter().map(|shape| coverage_mips(size, |u, v| shape.coverage(u, v))).collect()
+}
+
+/// One square single-channel layer. Filter in floating point and quantize each level only once.
+fn coverage_mips(size: u32, coverage: impl Fn(f32, f32) -> f32) -> Vec<Vec<u8>> {
+    assert!(size.is_power_of_two());
     let levels = u32::BITS - size.leading_zeros();
-    VfxShape::ALL
-        .map(|shape| {
-            let mut mips: Vec<Vec<f32>> = Vec::with_capacity(levels as usize);
-            let at = |index: u32| (index as f32 + 0.5) / size as f32;
-            let top = (0..size)
-                .flat_map(|y| (0..size).map(move |x| (x, y)))
-                .map(|(x, y)| shape.coverage(at(x), at(y)))
-                .collect();
-            mips.push(top);
-            for level in 1..levels {
-                let side = (size >> level).max(1) as usize;
-                let above = &mips[level as usize - 1];
-                let mut mip = Vec::with_capacity(side * side);
-                for y in 0..side {
-                    for x in 0..side {
-                        let texel = |dx: usize, dy: usize| above[(2 * y + dy) * (2 * side) + 2 * x + dx];
-                        mip.push((texel(0, 0) + texel(1, 0) + texel(0, 1) + texel(1, 1)) * 0.25);
-                    }
-                }
-                mips.push(mip);
+    let mut mips: Vec<Vec<f32>> = Vec::with_capacity(levels as usize);
+    let at = |index: u32| (index as f32 + 0.5) / size as f32;
+    let top =
+        (0..size).flat_map(|y| (0..size).map(move |x| (x, y))).map(|(x, y)| coverage(at(x), at(y))).collect();
+    mips.push(top);
+    for level in 1..levels {
+        let side = (size >> level).max(1) as usize;
+        let above = &mips[level as usize - 1];
+        let mut mip = Vec::with_capacity(side * side);
+        for y in 0..side {
+            for x in 0..side {
+                let texel = |dx: usize, dy: usize| above[(2 * y + dy) * (2 * side) + 2 * x + dx];
+                mip.push((texel(0, 0) + texel(1, 0) + texel(0, 1) + texel(1, 1)) * 0.25);
             }
-            mips.into_iter()
-                .map(|mip| mip.into_iter().map(|value| (value * 255.0).round() as u8).collect())
-                .collect()
-        })
-        .to_vec()
+        }
+        mips.push(mip);
+    }
+    mips.into_iter().map(|mip| mip.into_iter().map(|value| (value * 255.0).round() as u8).collect()).collect()
 }
 
 /// What pipelines are built with: fixed for a renderer's life but for the fog's constants ([`Vfx::set_fog`]).
@@ -2948,6 +2946,7 @@ mod tests {
 
     #[test]
     fn the_map_is_every_shape_down_to_one_texel() {
+        assert_eq!(coverage_mips(1, |u, v| u * v), [vec![64]]);
         let map = generate_map(8);
         assert_eq!(map.len(), VfxShape::ALL.len());
         for mips in &map {

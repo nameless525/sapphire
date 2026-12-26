@@ -4,9 +4,9 @@
 //! model the renderer draws).
 //!
 //! **Which a frame takes:** the nearest by the distance from the camera to each shape, 0 inside it, so the camera's
-//! own volume comes first; equal distances go to the earlier, the zone's ascending ID. Past the tier's count the
-//! last chosen fades out as the first left out comes level with it, over [`FADE_DISTANCE`] of the gap between them,
-//! so neither pops as the camera walks: the two swap where both are at zero. None farther than [`CUT_DISTANCE`]
+//! own volume comes first; equal distances go to the earlier, the zone's ascending ID. At the tier's cap each
+//! chosen volume fades by its gap to the first left out, over [`FADE_DISTANCE`] or the distance to the first
+//! excluded volume if nearer. Volumes containing the camera retain their full density. None farther than [`CUT_DISTANCE`]
 //! is taken, and one fades out over the last [`CUT_FADE`] before it, so a frame anywhere else in a large zone
 //! pays for none, and a volume that comes into range does so from nothing. The weather's fog density
 //! (`WeatherEnvironment::fog_density`) scales every density.
@@ -24,7 +24,7 @@ use sapphire_zone::CookedFogVolume;
 
 use crate::tod::VolumeShape;
 
-/// Metres of gap between the last volume a frame takes and the first it leaves out over which the last fades in.
+/// Maximum width of the fade band just inside the first excluded volume's distance, in metres.
 pub const FADE_DISTANCE: f32 = 8.0;
 
 /// The farthest from the camera to its shape a volume is taken, in metres: past the distance at which a local
@@ -166,7 +166,7 @@ fn mix(mut x: u32) -> u32 {
 }
 
 /// Writes into `out` (cleared first) the `count` of `placed` nearest `eye` within [`CUT_DISTANCE`], the nearest
-/// first, each density times `density` (the weather's), the last and the far faded as the [module docs](self)
+/// first, each density times `density` (the weather's), the near-tied and the far faded as the [module docs](self)
 /// say. `scratch` holds the distances between frames, so a frame allocates nothing once it has grown.
 pub fn choose(
     placed: &[PlacedFogVolume],
@@ -184,16 +184,16 @@ pub fn choose(
     scratch.extend(placed.iter().enumerate().map(|(index, placed)| (placed.shape.distance(eye), index)));
     scratch.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let taken = count.min(scratch.len());
-    for (at, &(distance, index)) in scratch[..taken].iter().enumerate() {
+    for &(distance, index) in &scratch[..taken] {
         // Sorted nearest first, so none after this one is in range either.
         if distance >= CUT_DISTANCE {
             break;
         }
         let mut fade = ((CUT_DISTANCE - distance) / CUT_FADE).min(1.0);
-        if at + 1 == taken
-            && let Some(&(next, _)) = scratch.get(taken)
+        if let Some(&(next, _)) = scratch.get(taken)
+            && next > 0.0
         {
-            fade = fade.min(((next - distance) / FADE_DISTANCE).clamp(0.0, 1.0));
+            fade = fade.min((next - distance) / next.min(FADE_DISTANCE));
         }
         let volume = placed[index].volume;
         out.push(FogVolume { density: volume.density * density * fade, ..volume });
@@ -276,6 +276,28 @@ mod tests {
         assert!(out.is_empty());
         choose(&all, Vec3::ZERO, 4, 0.0, (&mut out, &mut scratch));
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn fog_follows_a_volume_through_a_change_of_rank() {
+        let ball = |x| placed("bank", x, ZoneShape::Sphere { radius: 2.0 });
+        for cap in [4, 6, 8] {
+            let mut all: Vec<_> = (0..cap - 2).map(|_| ball(0.0)).collect();
+            all.extend([ball(-10.0), ball(10.0), ball(11.0)]);
+            let sample = |x| {
+                let mut out = Vec::new();
+                choose(&all, Vec3::X * x, cap, 1.0, (&mut out, &mut Vec::new()));
+                let bank = out.iter().find(|v| v.center.x == -10.0).unwrap();
+                (bank.density, bank.depth(Vec3::ZERO, -Vec3::X, 20.0))
+            };
+            let (a, depth_a) = sample(-0.001);
+            let (b, depth_b) = sample(0.001);
+            assert!((a - b).abs() < 0.0001 && (depth_a - depth_b).abs() < 0.001);
+            let inside: Vec<_> = (0..=cap).map(|_| ball(0.0)).collect();
+            let mut out = Vec::new();
+            choose(&inside, Vec3::ZERO, cap, 1.0, (&mut out, &mut Vec::new()));
+            assert!(out.iter().all(|v| v.density == 0.1));
+        }
     }
 
     #[test]

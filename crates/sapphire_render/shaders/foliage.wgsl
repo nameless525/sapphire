@@ -1391,7 +1391,9 @@ struct ImpostorCoverage {
 
 fn impostor_coverage(point: vec3<f32>, eye_direction: vec3<f32>, share: f32) -> ImpostorCoverage {
     // The four views around the eye's direction, at or above the horizon, and their weights.
-    let eye = normalize(vec3<f32>(eye_direction.x, max(eye_direction.y, 0.0), eye_direction.z));
+    let above = vec3<f32>(eye_direction.x, max(eye_direction.y, 0.0), eye_direction.z);
+    // There is no preferred horizon view directly below the tree. Choose +X there.
+    let eye = normalize(select(vec3<f32>(1.0, 0.0, 0.0), above, dot(above, above) > 1e-12));
     let at = (impostor_encode(eye) * 0.5 + 0.5) * IMPOSTOR_VIEWS - 0.5;
     let base = clamp(floor(at), vec2<f32>(0.0), vec2<f32>(IMPOSTOR_VIEWS - 2.0));
     let f = clamp(at - base, vec2<f32>(0.0), vec2<f32>(1.0));

@@ -487,7 +487,9 @@ impl LiveTuning {
         }
         if run.cues {
             add(CUES_PATH, Document::Cues);
-            add(EFFECTS_PATH, Document::Effects);
+            if sapphire_cues::default_table().effect_library().is_none() {
+                add(EFFECTS_PATH, Document::Effects);
+            }
         }
         if run.graph_show {
             add(SHOW_MOVES_PATH, Document::Moves);

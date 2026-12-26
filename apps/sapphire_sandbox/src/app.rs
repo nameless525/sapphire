@@ -491,51 +491,15 @@ impl App for SandboxApp {
             scene.set_vfx_distortion(options.distortion != Some(false));
         }
         if options.cues {
-            show.fight.show.set_cutins(!options.cutins_off);
-            show.fight.show.set_cutins_full_frame(options.cutins_full);
-            show.fight.show.set_cutin_library(crate::offscreen::cutin_library(&options)?);
-            let budget = sapphire_stage::vfx::budget(quality.active().id);
-            if options.effect_sheets {
-                // The placeholder map over the shipped library (M6 N4b), as offscreen.rs lays it.
-                let mut effects = sapphire_vfx::EffectLibrary::default_effects();
-                sapphire_stage::vfx::lay_placeholder_sheets(&mut effects);
-                if options.effect_terms {
-                    sapphire_stage::vfx::lay_placeholder_terms(&mut effects);
-                }
-                if options.strip_bands {
-                    sapphire_stage::vfx::lay_banded_strips(&mut effects);
-                }
-                show.fight
-                    .show
-                    .play_cues_with(&mut scene, budget, Some(effects))
-                    .map_err(AppInitError::msg)?;
-            } else if options.strip_bands {
-                // The shipped library with its strips in banded light (M6 N6b), as offscreen.rs lays it.
-                let mut effects = sapphire_vfx::EffectLibrary::default_effects();
-                sapphire_stage::vfx::lay_banded_strips(&mut effects);
-                show.fight
-                    .show
-                    .play_cues_with(&mut scene, budget, Some(effects))
-                    .map_err(AppInitError::msg)?;
-            } else {
-                show.fight.show.play_cues(&mut scene, budget).map_err(AppInitError::msg)?;
-            }
-            show.fight.show.set_decals(options.decals != Some(false));
-            show.fight.show.set_distortion(options.distortion != Some(false));
-            #[cfg(feature = "dev")]
-            show.fight.show.set_heavy_effects(options.effects_heavy);
-            #[cfg(feature = "dev")]
-            show.fight.show.set_ribbon_effects(options.vfx_ribbons);
-            #[cfg(feature = "dev")]
-            show.fight.show.set_mesh_particle_effects(options.vfx_mesh_particles);
-            #[cfg(feature = "dev")]
-            if let Some(lights) = options.vfx_lights {
-                show.fight.show.set_lit_effects(lights);
-            }
-            #[cfg(feature = "dev")]
-            if let Some(bends) = options.vfx_bends {
-                show.fight.show.set_bending_effects(bends);
-            }
+            crate::offscreen::play_cues(
+                &options,
+                &mut show.fight.show,
+                &mut scene,
+                &mut content,
+                &mut renderer.renderer,
+                &device.gpu,
+                quality.active().id,
+            )?;
         }
         load_effect_sheets(
             &mut scene,
@@ -1661,6 +1625,7 @@ pub(crate) fn set_meshes(
 ) {
     scene.set_zone_meshes(content, &mut renderer.renderer, gpu);
     scene.set_character_mesh(renderer.character);
+    scene.follow_models(content);
     if let Some(meshes) = renderer.party {
         show.fight.show.set_party_meshes(scene, meshes);
     }
@@ -1789,6 +1754,10 @@ pub(crate) fn create_renderer(
     renderer.prewarm(&content.pipeline_inventory());
     // A new renderer starts empty, so every asset goes to it again. If it fails, the content goes
     // back to the renderer the app keeps.
+    if let Some(model) = options.model {
+        content.keep_mesh_copy(model.mesh);
+    }
+    let preview = options.model.filter(|model| content.mesh_on_renderer(model.mesh).is_some());
     let previous = content.renderer_rebuilt();
     let scene = content.character(&mut renderer, gpu).and_then(|(character, character_bounds)| {
         let stalk = options.skinned.then(|| skinned::upload_stalk(&mut renderer)).transpose()?;
@@ -1838,6 +1807,9 @@ pub(crate) fn create_renderer(
             .then(|| studio::upload_block(&mut renderer))
             .transpose()?;
         let sky = content.sky_material(&mut renderer, gpu)?;
+        if let Some(model) = preview {
+            lookdev::model::upload(content, &mut renderer, gpu, model)?;
+        }
         let meshes = SceneMeshes {
             stalk,
             swatches,

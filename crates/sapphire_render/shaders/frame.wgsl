@@ -551,9 +551,10 @@ fn scene_prepass_targets(in: ScenePrepassVaryings) -> ScenePrepassTargets {
     out.normal = oct_encode(safe_normalize(in.world_normal));
     if SCENE_PREPASS_VELOCITY {
         let current = in.current.xy / in.current.w;
-        let previous = in.previous.xy / in.previous.w;
+        let previous = in.previous.xy / max(in.previous.w, 1e-6);
         // NDC is y up, texture coordinates y down, and both span 2 NDC units per texture.
-        out.velocity = (current - previous) * vec2<f32>(0.5, -0.5);
+        let motion = (current - previous) * vec2<f32>(0.5, -0.5);
+        out.velocity = select(vec2<f32>(2.0), clamp(motion, vec2<f32>(-2.0), vec2<f32>(2.0)), in.previous.w > 1e-6);
     }
     return out;
 }

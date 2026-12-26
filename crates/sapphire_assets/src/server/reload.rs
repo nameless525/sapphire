@@ -273,12 +273,23 @@ impl AssetServer {
         retried
     }
 
+    /// The number of published replacements, as in `stats().reloads`, without walking the asset slots.
+    /// A reader of many handles can skip comparing their generations while this stays the same.
+    pub fn reload_count(&self) -> u64 {
+        self.reloads
+    }
+
     /// How many new versions replaced `handle`'s asset since it loaded (hot reload), and times a
     /// dependency it binds was replaced: its [`Upload::generation`](super::Upload::generation).
     /// Systems that derive data from an asset compare it with the generation they derived from.
     /// 0 for a handle of another server.
     pub fn generation<T: Asset>(&self, handle: &Handle<T>) -> u32 {
         self.untyped_generation(handle.untyped())
+    }
+
+    /// Whether a replacement is still pending behind a ready handle.
+    pub fn is_reloading<T: Asset>(&self, handle: &Handle<T>) -> bool {
+        self.slot(handle.untyped()).is_some_and(|slot| slot.next.is_some())
     }
 
     /// [`Self::generation`] for an untyped handle.

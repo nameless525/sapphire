@@ -782,3 +782,32 @@ fn a_placed_effect_marked_thinned_draws_thinned_on_mobile_low() {
     );
     assert!(thinned(strides(shipped, VfxBudget::WORLD_MOBILE_LOW, "mist_bank")), "the shipped mist bank");
 }
+
+#[test]
+fn returning_to_a_loop_draws_its_history_once() {
+    let mist = effect("mist_bank", Some(Hours { from: 9.0, to: 15.0 }), true);
+    let play = |leave, close, offset| {
+        let mut effects = world();
+        let first = effects.place(archived(&mist), Mat4::IDENTITY);
+        for _ in 0..20 {
+            effects.step(1.0);
+        }
+        if leave {
+            effects.release(first);
+        }
+        if close {
+            effects.set_hour(16.0);
+        }
+        effects.step(1.0);
+        effects.set_hour(12.0);
+        if leave {
+            effects.place(archived(&mist), Mat4::from_translation(offset));
+        }
+        run_frames(&mut effects, 1).1.stateless
+    };
+    let always = play(false, false, Vec3::ZERO);
+    assert_eq!(always.len(), 1);
+    assert_eq!(play(true, false, Vec3::ZERO), always);
+    assert_eq!(play(false, true, Vec3::ZERO), always);
+    assert_eq!(play(true, false, Vec3::X).len(), 2);
+}

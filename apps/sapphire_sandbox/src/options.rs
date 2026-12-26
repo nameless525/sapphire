@@ -5235,6 +5235,12 @@ impl Options {
                 "--game continue continues the save --progress names, and keeps none of its own".to_owned()
             );
         }
+        if options.ui_screen.is_some() && options.display_text.is_some() {
+            return Err(
+                "--ui-game and --display-text each fill the interface's glyph pages: draw one of them"
+                    .to_owned(),
+            );
+        }
         if options.ui_version.is_some() && options.game.is_none() && options.ui_screen.is_none() {
             return Err("--ui-version labels the title's version: it needs --ui-game or --game".to_owned());
         }
@@ -7409,6 +7415,21 @@ mod tests {
         ] {
             assert!(parse(args).is_err(), "{args:?}");
         }
+    }
+
+    /// A screen and the display text would each number the interface's glyph pages from 0 and write over the
+    /// other's glyphs.
+    #[test]
+    fn a_screen_and_the_display_text_are_refused_together() {
+        let both = ["--ui-game", "title", "--display-text", "latin"];
+        assert!(parse(&both).unwrap_err().contains("--ui-game and --display-text"));
+        for alone in [&both[..2], &both[2..]] {
+            assert!(parse(alone).is_ok(), "{alone:?}");
+        }
+        assert!(
+            parse(&["--hud", "fixed", "--display-text", "latin"]).is_ok(),
+            "the HUD draws no glyph pages"
+        );
     }
 
     /// The title's version label is this build's, `v` and the workspace's version with no build number, as

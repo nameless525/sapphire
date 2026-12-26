@@ -3,10 +3,15 @@ package $(PACKAGE);
 import android.annotation.TargetApi;
 import android.app.ActivityManager;
 import android.app.ApplicationExitInfo;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.pm.ApplicationInfo;
 import android.media.AudioManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Log;
 import java.io.File;
@@ -18,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.libsdl.app.SDLActivity;
@@ -138,6 +144,24 @@ public final class $(CLASS) extends SDLActivity {
         }
     }
 
+    // SDL queues at most one low-memory event. Record pressure before SDL posts it, and
+    // never let a routine UI_HIDDEN or BACKGROUND overwrite a pending warning.
+    private final AtomicInteger memoryPressure = new AtomicInteger();
+
+    @Override
+    public void onTrimMemory(int level) {
+        if ((level >= TRIM_MEMORY_RUNNING_LOW && level < TRIM_MEMORY_UI_HIDDEN)
+                || level >= TRIM_MEMORY_MODERATE) {
+            memoryPressure.set(level);
+        }
+        super.onTrimMemory(level);
+    }
+
+    /** Called on SDL's thread when dispatching its low-memory event. */
+    public int takeMemoryPressure() {
+        return memoryPressure.getAndSet(0);
+    }
+
     /**
      * A PID can belong to several launches. Use a native or panic report only if this exit's
      * summary bounds a single matching run. Older exits without a summary keep their own ID.
@@ -167,6 +191,45 @@ public final class $(CLASS) extends SDLActivity {
             }
         }
         return match == null ? fallback : match;
+    }
+
+    /**
+     * Called by the picture worker after it saves the private PNG. Only publish the row once
+     * the full copy is closed. A failure leaves the original in place and reaches the worker
+     * as a Java exception, so the game can report a private save.
+     */
+    public void publishPicture(String path) throws IOException {
+        File source = new File(path);
+        ContentResolver resolver = getContentResolver();
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, source.getName());
+        values.put(MediaStore.MediaColumns.MIME_TYPE, "image/png");
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES);
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        Uri row = resolver.insert(collection, values);
+        if (row == null) {
+            throw new IOException("MediaStore refused the picture");
+        }
+        boolean published = false;
+        try {
+            try (OutputStream out = resolver.openOutputStream(row)) {
+                if (out == null) {
+                    throw new IOException("MediaStore did not open the picture");
+                }
+                Files.copy(source.toPath(), out);
+            }
+            values.clear();
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            if (resolver.update(row, values, null, null) != 1) {
+                throw new IOException("MediaStore did not publish the picture");
+            }
+            published = true;
+        } finally {
+            if (!published) {
+                resolver.delete(row, null, null);
+            }
+        }
     }
 
     /**

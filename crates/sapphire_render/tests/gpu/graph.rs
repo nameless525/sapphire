@@ -51,6 +51,40 @@ fn large_pass_weights_record_every_pass_and_serial_reports_replace_the_previous_
     assert_eq!(executor.stats().command_buffers, 2);
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn reports_count_real_command_buffers_around_raw_passes() {
+    let gpu = gpu();
+    let mut executor = GraphExecutor::new();
+    executor.set_report(true);
+    for timing in [false, true] {
+        executor.set_gpu_timing(&gpu, timing);
+        for serial in [false, true] {
+            executor.set_serial(serial);
+            for workers in [1, MAX_ENCODERS] {
+                executor.set_max_encoders(workers);
+                for raw in [&[false, true, false][..], &[true, true, false, true, false, true, true, true]] {
+                    let mut graph = FrameGraph::new();
+                    graph.add_pass("unused").record(|_| {});
+                    for &alone in raw {
+                        let pass = graph.add_pass("work").side_effect();
+                        let pass = if alone { pass.raw_encoder() } else { pass };
+                        pass.record(|_| {});
+                    }
+                    executor.execute(&gpu, graph).expect("mixed graph");
+                    let report = executor.report().expect("on");
+                    assert_eq!(report.passes[0].command_buffer, None);
+                    // No two ordinary passes are adjacent, so every pass starts a buffer.
+                    assert_eq!(executor.stats().command_buffers, raw.len() as u32);
+                    assert!(
+                        report.running().enumerate().all(|(i, pass)| pass.command_buffer == Some(i as u32))
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn desc() -> TransientDesc {
     TransientDesc { width: SIZE, height: SIZE, format: FORMAT, sample_count: 1, usage: USAGE }
 }
@@ -244,6 +278,14 @@ fn reports_and_gpu_timings_describe_the_executed_graph() {
     let timings = executor.gpu_timings().expect("frames came back after waiting on the GPU");
     check_timings(timings, executor.frames(), encoder_writes);
     assert!(clear_timed, "the clear pass was timed in some frame: {timings:?}");
+    // A raw encoder pass cannot write timestamps. It collects the preceding frame without
+    // publishing its own empty result over that readback.
+    let measured = executor.frames();
+    let mut graph = FrameGraph::new();
+    graph.add_pass("raw").side_effect().raw_encoder().record(|_| {});
+    executor.execute(&gpu, graph).expect("raw graph");
+    assert_eq!(executor.gpu_timings_read().last().expect("measurement").frame, measured);
+    assert_eq!(executor.gpu_timings(), executor.gpu_timings_read().last());
     executor.set_gpu_timing(&gpu, false);
     assert!(executor.gpu_timings().is_none(), "turning timing off drops it");
 }

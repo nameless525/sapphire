@@ -57,6 +57,7 @@ impl Showcase {
         let packet = frames.packets.begin();
         packet.views.push(ViewData::new(self.camera));
         packet.sun = frames.sun;
+        packet.time_seconds = packet.frame as f64;
         packet.sky = frames.sky;
         packet.ambient = frames.ambient;
         packet.post = frames.post;
@@ -151,6 +152,23 @@ fn a_held_picture_draws_again_for_a_rewritten_base_map() {
     let (drawn, center) = showcase.frame(&gpu);
     assert!(drawn == 1 && bluest(center), "{center:?}");
     assert_eq!(showcase.frame(&gpu).0, 0);
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_held_inset_follows_the_sun_but_not_the_clock() {
+    let gpu = gpu();
+    let mut showcase = Showcase::new(&gpu);
+    let (drawn, bright) = showcase.frame(&gpu);
+    assert_eq!(drawn, 1);
+    assert_eq!(showcase.frame(&gpu).0, 0, "time alone holds the picture");
+    showcase.frames.sun.intensity = 0.0;
+    let (drawn, dim) = showcase.frame(&gpu);
+    assert_eq!(drawn, 1);
+    assert!(dim[0] < bright[0], "{dim:?} versus {bright:?}");
+    assert_eq!(showcase.frame(&gpu).0, 0);
+    showcase.frames.sun.direction = -showcase.frames.sun.direction;
+    assert_eq!(showcase.frame(&gpu).0, 1);
 }
 
 /// Each replacement draws the held picture again on the next frame, showing the new result, and the

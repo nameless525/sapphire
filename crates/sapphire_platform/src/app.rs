@@ -249,7 +249,9 @@ pub fn run_with<A: App>(options: RunOptions) -> ExitCode {
 ///
 /// `init`, if given, names a `fn()` that runs first in `SDL_main`, before SDL starts:
 /// the place for crash reporting (spec §5.2) and logging, which `fn main` sets up on
-/// the other platforms. It must not panic (it runs inside an `extern "C"` function).
+/// the other platforms. `init_with_args` names a `fn(&[String])` for setup that needs the
+/// launching intent's arguments, including the program name as in [`Platform::args`].
+/// Neither may panic (they run inside an `extern "C"` function).
 ///
 /// `offscreen = <App>, when = <fn(&[String]) -> bool>`, if given, runs that app instead
 /// when `when` says yes to the arguments the launching intent passed, as `fn main` picks
@@ -293,7 +295,7 @@ pub fn run_with<A: App>(options: RunOptions) -> ExitCode {
 /// ```
 #[macro_export]
 macro_rules! export_android_main {
-    ($app:ty $(, init = $init:path)? $(, offscreen = $offscreen:ty, when = $when:path)? $(,)?) => {
+    ($app:ty $(, init = $init:path)? $(, init_with_args = $setup:path)? $(, offscreen = $offscreen:ty, when = $when:path)? $(,)?) => {
         #[cfg(target_os = "android")]
         const _: () = {
             // Export SDL's own C symbols, JNI_OnLoad above all, from this cdylib.
@@ -313,7 +315,11 @@ macro_rules! export_android_main {
                 $($init();)?
                 $(
                     // SAFETY: as below.
-                    if unsafe { $crate::__private::args_ask(argc, argv, $when) } {
+                    unsafe { $crate::__private::with_args(argc, argv, $setup) };
+                )?
+                $(
+                    // SAFETY: as below.
+                    if unsafe { $crate::__private::with_args(argc, argv, $when) } {
                         // SAFETY: as below.
                         return unsafe { $crate::__private::android_main::<$offscreen>(argc, argv) };
                     }
@@ -349,16 +355,15 @@ pub mod __private {
         status
     }
 
-    /// Whether `when` says yes to the arguments in `argv`: how the `SDL_main` emitted by
-    /// [`export_android_main!`] picks its `offscreen` app.
+    /// Calls a setup hook or the offscreen selector with the same arguments the app sees.
     ///
     /// # Safety
     ///
     /// `argv` must be null or point to at least `argc` pointers, each null or a valid
     /// NUL-terminated string.
-    pub unsafe fn args_ask(argc: c_int, argv: *mut *mut c_char, when: fn(&[String]) -> bool) -> bool {
+    pub unsafe fn with_args<T>(argc: c_int, argv: *mut *mut c_char, call: fn(&[String]) -> T) -> T {
         // SAFETY: forwarded caller contract.
-        when(&unsafe { collect_args(argc, argv) })
+        call(&unsafe { collect_args(argc, argv) })
     }
 
     /// The line [`android_main`] logs as the app's main function returns: exactly
@@ -910,10 +915,10 @@ mod tests {
         let bench = |args: &[String]| args.iter().any(|arg| arg == "--bench");
         // SAFETY: `argv` holds `argc` valid C strings and a null, alive for each call.
         unsafe {
-            assert!(__private::args_ask(argc, argv.as_mut_ptr(), capture));
-            assert!(__private::args_ask(argc, argv.as_mut_ptr(), shown));
-            assert!(!__private::args_ask(argc, argv.as_mut_ptr(), bench));
-            assert!(!__private::args_ask(0, ptr::null_mut(), capture), "no arguments at all");
+            assert!(__private::with_args(argc, argv.as_mut_ptr(), capture));
+            assert!(__private::with_args(argc, argv.as_mut_ptr(), shown));
+            assert!(!__private::with_args(argc, argv.as_mut_ptr(), bench));
+            assert!(!__private::with_args(0, ptr::null_mut(), capture), "no arguments at all");
         }
     }
 

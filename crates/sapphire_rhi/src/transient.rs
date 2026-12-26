@@ -129,7 +129,7 @@ impl TransientPool {
     /// again, as at [`Self::begin_frame`], and none is released, so however many such frames run, the next
     /// [`Self::begin_frame`] finds the pool as the last frame before them left it.
     pub fn begin_unaged_frame(&mut self) {
-        self.slots.free_all();
+        self.slots.begin_unaged_frame();
     }
 
     /// A texture matching `desc` for the rest of the frame: one not yet acquired this frame,
@@ -174,9 +174,9 @@ struct SlotPool<K, T> {
     frame: u64,
     /// A key's estimated bytes.
     weigh: fn(&K) -> u64,
-    /// The most bytes a frame has used lately, and the frame that was seen at: what the unused
-    /// textures may weigh (the module docs).
-    recent_use: (u64, u64),
+    /// Whole frames' byte totals over the eviction window.
+    recent_use: [u64; EVICT_AFTER_FRAMES as usize],
+    unaged: bool,
     /// Every resident texture's estimated bytes, memoryless ones too: what the budget and releases
     /// go by, whatever the stats count.
     held: u64,
@@ -188,6 +188,8 @@ struct Slot<K, T> {
     key: K,
     value: T,
     in_use: bool,
+    /// Preserved across held frames even as they borrow slots for the interface.
+    used_by_whole_frame: bool,
     last_used: u64,
     /// It takes no memory of its own ([`TransientDesc::memoryless_on`]).
     memoryless: bool,
@@ -199,7 +201,8 @@ impl<K, T> SlotPool<K, T> {
             slots: Vec::new(),
             frame: 0,
             weigh,
-            recent_use: (0, 0),
+            recent_use: [0; EVICT_AFTER_FRAMES as usize],
+            unaged: false,
             held: 0,
             stats: TransientStats::default(),
         }
@@ -236,12 +239,17 @@ impl<K: PartialEq + Copy, T> SlotPool<K, T> {
         self.count(released[1], true, false);
         self.give_up_spares();
         self.stats.evicted += (before - self.slots.len()) as u64;
-        self.free_all();
+        self.unaged = false;
+        for slot in &mut self.slots {
+            slot.in_use = false;
+            slot.used_by_whole_frame = false;
+        }
         self.stats.textures = self.slots.len();
     }
 
     /// Frees every slot for the frame starting, ageing none.
-    fn free_all(&mut self) {
+    fn begin_unaged_frame(&mut self) {
+        self.unaged = true;
         for slot in &mut self.slots {
             slot.in_use = false;
         }
@@ -252,19 +260,17 @@ impl<K: PartialEq + Copy, T> SlotPool<K, T> {
     /// keeps what a submission uses until it finishes.
     fn give_up_spares(&mut self) {
         let weigh = self.weigh;
-        let used: u64 = self.slots.iter().filter(|slot| slot.in_use).map(|slot| weigh(&slot.key)).sum();
-        // A larger frame's textures last as long as this does, so it goes when they would.
-        if used >= self.recent_use.0 || self.frame - self.recent_use.1 > EVICT_AFTER_FRAMES {
-            self.recent_use = (used, self.frame);
-        }
-        let budget = self.recent_use.0.max(MIN_SPARE_BYTES);
+        let used: u64 =
+            self.slots.iter().filter(|slot| slot.used_by_whole_frame).map(|slot| weigh(&slot.key)).sum();
+        self.recent_use[(self.frame % EVICT_AFTER_FRAMES) as usize] = used;
+        let budget = self.recent_use.iter().copied().fold(MIN_SPARE_BYTES, u64::max);
         let mut spare = self.held - used;
         while spare > budget {
             let oldest = self
                 .slots
                 .iter()
                 .enumerate()
-                .filter(|(_, slot)| !slot.in_use)
+                .filter(|(_, slot)| !slot.used_by_whole_frame)
                 .min_by_key(|(_, slot)| slot.last_used);
             let Some((oldest, _)) = oldest else { break };
             let slot = self.slots.remove(oldest);
@@ -281,10 +287,18 @@ impl<K: PartialEq + Copy, T> SlotPool<K, T> {
             self.slots.iter_mut().enumerate().find(|(_, slot)| !slot.in_use && slot.key == *key)
         {
             slot.in_use = true;
+            slot.used_by_whole_frame |= !self.unaged;
             slot.last_used = frame;
             return index;
         }
-        self.slots.push(Slot { key: *key, value: create(), in_use: true, last_used: frame, memoryless });
+        self.slots.push(Slot {
+            key: *key,
+            value: create(),
+            in_use: true,
+            used_by_whole_frame: !self.unaged,
+            last_used: frame,
+            memoryless,
+        });
         self.stats.created += 1;
         self.stats.textures = self.slots.len();
         self.count((self.weigh)(key), memoryless, true);
@@ -346,11 +360,53 @@ mod tests {
         let a = pool.acquire(&1, false, || 'a');
         pool.acquire(&2, false, || 'b');
         for _ in 0..2 * EVICT_AFTER_FRAMES {
-            pool.free_all();
+            pool.begin_unaged_frame();
             assert_eq!(pool.acquire(&1, false, || 'x'), a, "free again, never made anew");
         }
         pool.begin_frame();
         assert_eq!((pool.stats.textures, pool.stats.created, pool.stats.evicted), (2, 2, 0), "key 2 kept");
+    }
+
+    #[test]
+    fn a_held_interface_preserves_the_first_large_frame_after_resize() {
+        let large = 2 * MIN_SPARE_BYTES;
+        for held in [1, 2 * EVICT_AFTER_FRAMES] {
+            for capture in [false, true] {
+                let mut pool = SlotPool::new(|&bytes: &u64| bytes);
+                pool.begin_frame();
+                pool.acquire(&1, false, || ());
+                pool.begin_frame();
+                pool.acquire(&large, false, || ());
+                for _ in 0..held {
+                    pool.begin_unaged_frame();
+                    if capture {
+                        pool.acquire(&2, false, || ());
+                    }
+                }
+                let before = pool.stats;
+                pool.begin_frame();
+                pool.acquire(&large, false, || ());
+                assert_eq!(pool.stats, before);
+            }
+        }
+    }
+
+    #[test]
+    fn a_small_frame_at_peak_expiry_keeps_the_recent_steady_size() {
+        let steady = 2 * MIN_SPARE_BYTES;
+        let mut pool = SlotPool::new(|&bytes: &u64| bytes);
+        pool.begin_frame();
+        pool.acquire(&(steady + 1), false, || ());
+        for _ in 0..EVICT_AFTER_FRAMES {
+            pool.begin_frame();
+            pool.acquire(&steady, false, || ());
+        }
+        pool.begin_frame();
+        pool.acquire(&1, false, || ());
+        pool.begin_frame();
+        pool.acquire(&steady, false, || ());
+        assert_eq!(pool.stats.created, 3);
+        assert_eq!(pool.stats.evicted, 1);
     }
 
     #[test]

@@ -341,7 +341,7 @@ impl<'f> LinesOverlay<'f> {
     pub(crate) fn bind(&self, depth: &wgpu::TextureView) -> wgpu::BindGroup {
         let draw = self.draw;
         draw.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(PASS),
+            label: self.labels.then_some(PASS),
             layout: &draw.bind_layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: draw.uniforms.as_entire_binding() },

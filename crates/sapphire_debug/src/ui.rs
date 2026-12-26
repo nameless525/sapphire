@@ -579,6 +579,7 @@ fn stats(ui: &mut Ui, view: &View<'_>) {
         };
         row(ui, "Temporal AA", taa);
         row(ui, "Buffer growths", render.buffer_growths.to_string());
+        row(ui, "Growth copy submissions", render.growth_submissions.to_string());
         row(ui, "LUT bakes", render.lut_bakes.to_string());
         if let Some(tod) = frame.time_of_day {
             let stats = tod.stats();

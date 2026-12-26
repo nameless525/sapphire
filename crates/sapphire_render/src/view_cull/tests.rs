@@ -151,6 +151,7 @@ fn record(foliage: bool, deformed: bool) -> MeshRecord {
         lods: vec![vec![SubmeshDraw {
             first_index: 0,
             index_count: 3,
+            mesh_slot: 0,
             material: SubmeshMaterial { handle: MaterialHandle::from_raw(0), slot: 0 },
         }]],
         texel_density: Default::default(),
@@ -564,6 +565,96 @@ fn named_characters_and_what_they_hold_are_never_culled_by_distance_or_size() {
     let named = [Sphere { center: Vec3::NEG_Z * 100.0, radius: 1.0 }];
     assert!(overlaps(&named, &Sphere { center: Vec3::new(0.5, 0.0, -100.0), radius: 0.2 }));
     assert!(!overlaps(&named, &Sphere { center: Vec3::new(3.0, 0.0, -100.0), radius: 0.2 }));
+}
+
+fn part(id: u64, body: crate::CharacterBody) -> crate::CharacterInstance {
+    crate::CharacterInstance {
+        id: InstanceId(id),
+        lighting: crate::CharacterLighting::unstyled(crate::DirectionalLight::default()),
+        face: crate::CharacterFace::default(),
+        body,
+        opacity: 1.0,
+        drive: crate::MaterialDrive::NONE,
+    }
+}
+
+#[test]
+fn small_held_props_are_kept_before_cascade_planning() {
+    let meshes = meshes();
+    let at = Vec3::NEG_Z * 6.0;
+    let tiny = Mat4::from_scale(Vec3::splat(0.001));
+    let instances = [
+        place(0, 3, Mat4::from_translation(at)),
+        place(1, 0, Mat4::from_translation(at) * tiny),
+        place(2, 0, Mat4::from_translation(at + Vec3::X * 2.0) * tiny),
+    ];
+    let (mut slots, list) = scene(&meshes, &instances);
+    let mut packet = crate::FramePacket {
+        views: vec![crate::ViewData::new(camera())],
+        characters: vec![part(0, crate::CharacterBody::capsule(at, at + Vec3::Y, 0.3))],
+        ..Default::default()
+    };
+    let mut characters = CharacterList::default();
+    for portrait in [false, true] {
+        if portrait {
+            packet.push_inset(crate::InsetView::new(0, camera(), SIZE, Default::default()), [InstanceId(0)]);
+        }
+        characters.update(&packet, (&mut slots, &[], &crate::characters::anime_family), false, None);
+        for distance in [0.0, 100.0, 3.0] {
+            let thresholds = CullingThresholds { distance, least_texels: 4.0, ..CullingThresholds::NONE };
+            let mut culling = ViewCull::default();
+            culling.prepare(
+                CullingMode::On,
+                thresholds,
+                Some(&camera()),
+                &list,
+                &slots,
+                &meshes,
+                characters.table(),
+                0..3,
+            );
+            let culled = culling.culled().expect("on");
+            assert_eq!(culled.kept(1), !portrait);
+            assert!(!culled.kept(2));
+            assert_eq!(culled.far(2), distance == 3.0);
+        }
+    }
+}
+
+#[test]
+fn an_empty_part_cannot_reset_a_crowd_members_return_distance() {
+    let mut meshes = meshes();
+    meshes[0].lods[0].clear();
+    let at = Vec3::NEG_Z * 102.0;
+    let transform = Mat4::from_translation(at);
+    let (mut slots, list) = scene(&meshes, &[place(0, 0, transform), place(1, 3, transform)]);
+    let body = crate::CharacterBody::capsule(at, at + Vec3::Y, 0.3).with_role(ShadowRole::Ambient);
+    for order in [[0, 1], [1, 0]] {
+        let packet = crate::FramePacket {
+            views: vec![crate::ViewData::new(camera())],
+            characters: order.map(|id| part(id, body)).to_vec(),
+            ..Default::default()
+        };
+        let mut characters = CharacterList::default();
+        characters.update(&packet, (&mut slots, &[], &crate::characters::anime_family), false, None);
+        let mut culling = ViewCull::default();
+        let thresholds = CullingThresholds { distance: 100.0, ..CullingThresholds::NONE };
+        for (advance, far) in [(0.0, true), (6.0, true), (14.0, false)] {
+            let eye = camera_at(Vec3::NEG_Z * advance);
+            let fresh = if advance == 0.0 { 0..2 } else { 0..0 };
+            culling.prepare(
+                CullingMode::On,
+                thresholds,
+                Some(&eye),
+                &list,
+                &slots,
+                &meshes,
+                characters.table(),
+                fresh,
+            );
+            assert_eq!(culling.culled().expect("on").far(1), far);
+        }
+    }
 }
 
 #[test]

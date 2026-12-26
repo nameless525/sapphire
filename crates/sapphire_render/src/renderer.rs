@@ -360,9 +360,8 @@ pub struct RenderSettings {
     pub screen_reflections: ScreenReflections,
     /// The characters mirrored in water (M6 W11, the [`planar_reflection`](crate::planar_reflection) module): on
     /// Mobile-High, which traces no reflections, the frame's characters drawn again through the water's plane at
-    /// half the scene's size, which the water reads over its probe. A renderer that traces screen-space reflections
-    /// never mirrors, whatever this says; off, the default, nothing is allocated and the water's pipelines are as
-    /// they were.
+    /// half the scene's size, which the water reads over its probe. Mirrors require per-object lights
+    /// and no screen-space tracing. Off by default.
     pub planar_reflection: bool,
     /// Ambient occlusion (M1 W5, the [`ambient`](crate::ambient) module): capsule AO from the
     /// characters' bodies, and GTAO. Off draws none: no passes, and shaders compiled as they were
@@ -1009,6 +1008,9 @@ pub struct RenderStats {
     /// GPU buffers reallocated to grow, since the renderer was created. Growth copies data and
     /// rebuilds bind groups, so it should settle after loading.
     pub buffer_growths: u32,
+    /// Of these growths, copies preserving populated ranges. Each submits one command buffer
+    /// outside the frame graph so later writes to that buffer land after the copy.
+    pub growth_submissions: u32,
     /// Grading LUTs baked since the renderer was created. Bakes happen only when the grade or
     /// tone curve changes, so this should grow at time-of-day keys and settings changes only.
     pub lut_bakes: u32,
@@ -1591,7 +1593,8 @@ impl Renderer {
             settings.temporal && upscaler.0 == TemporalUpscaler::Taau,
         );
         // The characters mirrored in water (M6 W11), where nothing traces: the trace holds binding 25.
-        let mirrors = crate::planar_reflection::mirrors(settings.planar_reflection, traces);
+        let mirrors =
+            crate::planar_reflection::mirrors(settings.planar_reflection, traces, settings.light_path);
         if let Some(shadows) = &settings.shadows {
             shadows.check_limit(gpu.device().limits().max_texture_dimension_2d)?;
         }
@@ -3721,6 +3724,20 @@ impl Renderer {
         self.warm_ups.stats().warming
     }
 
+    /// After a successful presentation, confirm this device's cache and persist newly completed
+    /// warm-ups on the same pool that builds them. A later load may add pipelines to the cache.
+    pub fn confirm_pipeline_cache(&self, gpu: &GpuContext) {
+        if gpu.pipeline_cache().is_none() || gpu.is_lost() {
+            return;
+        }
+        gpu.confirm_pipeline_cache();
+        if !self.is_warming()
+            && let Some(save) = gpu.save_warm_up(self.pipeline_builds.stats().prewarmed)
+        {
+            sapphire_jobs::spawn_warm_up(save);
+        }
+    }
+
     /// How far the warm-up has got: what a screen that keeps drawing while it builds shows.
     pub fn warm_up(&self) -> WarmUpProgress {
         self.warm_ups.progress(self.pipeline_builds.stats().warmed_off_frame)
@@ -3812,10 +3829,14 @@ impl Renderer {
             covered: inventory.cover_surfaces && self.settings.cover_surfaces.cover,
         };
         // The field's, for the formats its foliage keys draw in (M6 G2b), with the constants the mesh step sets. A
-        // load that turns the receivers' cloud shadows on (M6 V12) moves the field's generation, so it builds the
-        // formats the field holds again too, though it may declare no field of its own.
+        // load that changes these constants moves the field's generation. Include the formats the field holds
+        // even when the load declares no new kinds. The field checks which pieces it actually needs to rebuild.
         let clouds = self.expected_clouds(inventory);
-        let flips = clouds && !self.pipelines.casts_clouds();
+        let fog_volumes = self.expected_fog_volumes(inventory);
+        let flips = ambient.is_some()
+            || fog_volumes.is_some()
+            || inventory.grass_trail
+            || (clouds && !self.pipelines.casts_clouds());
         // So does one that keeps a weather foliage takes that the live pipelines don't keep (M6 G4), for the field's
         // weathered twins: a scene's own prewarm, after its zone's, may declare a tool's snow.
         let live = self.pipelines.kept_weather();
@@ -3854,6 +3875,7 @@ impl Renderer {
                     &self.pipelines,
                     FieldWarm {
                         ambient: ambient.as_deref(),
+                        fog_volumes: fog_volumes.as_deref(),
                         clouds,
                         trail: self.expected_trail(inventory),
                         kept,
@@ -3874,8 +3896,8 @@ impl Renderer {
             scene_prepass: inventory.debug_draw,
             wet_surfaces: inventory.wet_surfaces,
             cover_surfaces: kept.covered,
-            fog_volumes: self.expected_fog_volumes(inventory),
-            clouds: self.expected_clouds(inventory),
+            fog_volumes,
+            clouds,
             trail: self.expected_trail(inventory),
             keys,
         };
@@ -4258,6 +4280,8 @@ impl Renderer {
                 (inventory.probe_grid || inventory.reflection_probes).then(|| renderer.ambient.constants());
             let fog_volumes = renderer.expected_fog_volumes(inventory);
             let clouds = renderer.expected_clouds(inventory);
+            let field_constants =
+                clouds || ambient.is_some() || fog_volumes.is_some() || inventory.grass_trail;
             let on = BuildOn::sources(renderer.edited_shaders);
             renderer.pipelines.set_look_constants(&renderer.device, ambient, fog_volumes.clone(), clouds, on);
             if let Some(constants) = fog_volumes {
@@ -4387,12 +4411,10 @@ impl Renderer {
             }
             if renderer.settings.foliage_field.enabled
                 && renderer.field.has_kinds()
-                && (kept != SurfaceWeather::default() || clouds)
+                && (kept != SurfaceWeather::default() || field_constants)
             {
-                // And a field whose kinds are set where the load keeps a weather or the cloud shadows (M6 G4, V12),
-                // as terrain's above, declared or not: a warm-up that failed, or whose job was made before the kinds
-                // came, leaves their weathered or clouded pieces to the first frame, and a declared field's step
-                // builds only the inventory's formats. Nothing where they're built so.
+                // A failed warm-up, or one started before the kinds came, may have missed their formats.
+                // Build the missing pieces with the new constants before the first frame.
                 renderer.field.build_pipelines(&renderer.device, &renderer.pipelines, &renderer.meshes);
             }
         });
@@ -4895,7 +4917,7 @@ impl Renderer {
         );
         // Grass's interaction buffer's frame (M6 W15b) before the shadows plan theirs, which keep the fresh cascades'
         // maps by where it moves a plant (M6 S1g).
-        let trail_remade = self.prepare_trail(device, queue, packet);
+        let press_remade = self.prepare_trail(device, queue, packet);
         let materials = &self.materials;
         let push = push.with_previous(self.wind.last_drawn(), &self.settings);
         let margin = |record: &MeshRecord, region: &Sphere| wind_margin(materials, record, &push, region);
@@ -4939,7 +4961,7 @@ impl Renderer {
         if packet.main_view().is_some() {
             self.characters.receive(self.shadows.received());
         }
-        self.prepare_field(device, queue, packet, &push, trail_remade);
+        self.prepare_field(device, queue, packet, &push, press_remade);
 
         // The interface's pipelines (the held frame's too, where it may hold) with its first quads. On a lost device
         // nothing draws.
@@ -4992,7 +5014,9 @@ impl Renderer {
         self.pending_settle |= std::mem::take(&mut self.settle_asked);
         // The shelter's map when the stage hands a new one (M6 W6), which the world's group 0 binds and the
         // frame's constants place (M6 W7), and the rain on surfaces.
-        if self.shelter.prepare(&self.device, &self.queue, packet.precipitation.shelter.as_ref()) {
+        let shelter_changed =
+            self.shelter.prepare(&self.device, &self.queue, packet.precipitation.shelter.as_ref());
+        if shelter_changed {
             self.rebuild_frame_bind_groups();
         }
         let rain = self.settings.rain_surfaces.uniform(&packet.precipitation);
@@ -5218,7 +5242,13 @@ impl Renderer {
         // camera under water none falls, the rain over the surface seen from below dropped with the rest (M6 H6b);
         // and the water's map when the stage hands a new one, which ends drops at the surface.
         let water = packet.precipitation.water.as_ref().filter(|_| self.settings.precipitation.water);
-        self.water_heights.prepare(&self.device, &self.queue, water);
+        let water_changed = self.water_heights.prepare(&self.device, &self.queue, water);
+        if (shelter_changed || water_changed)
+            && let Some(draw) = &mut self.precipitation
+        {
+            // Release the old views even on a frame that prepares but never records the pass.
+            draw.skip();
+        }
         let eye = packet.main_view().map(|view| view.camera.position);
         let submerged = self.settings.precipitation.water
             && packet.underwater.as_ref().zip(eye).is_some_and(|(water, eye)| eye.y < water.surface_y);
@@ -5252,7 +5282,11 @@ impl Renderer {
         }
         if let Some((camera, air)) = lit {
             self.checked_build(|renderer| renderer.make_froxels());
-            let lights = (self.stats.lights.drawn, self.lights.left_to_beams());
+            let lights = if self.settings.light_path == LightPath::Clustered {
+                (self.stats.lights.drawn, self.lights.left_to_beams())
+            } else {
+                (0, 0)
+            };
             let draw = self.froxels.as_mut().expect("made above");
             draw.prepare(&self.queue, camera.proj.w_axis.z, air, lights);
         } else if let Some(draw) = &mut self.froxels {
@@ -5277,6 +5311,21 @@ impl Renderer {
             && self.color_vision_draw.is_none();
         self.hold.follow(asks, holds);
         self.stats.hold = self.hold.stats();
+    }
+
+    /// Ends a prepared frame that has no target. Call only while the app is active. Pending
+    /// texture and buffer writes would otherwise wait for a graph submission, potentially for
+    /// the entire time the window is hidden. Leave the frame unrecorded so histories stay put.
+    pub fn finish_skipped_frame(&mut self, gpu: &GpuContext) {
+        debug_assert_eq!(gpu.device(), &self.device);
+        if gpu.is_lost() {
+            return;
+        }
+        self.meshes.end_uploads(&self.queue);
+        if !gpu.is_lost() {
+            self.queue.submit([]);
+            let _ = self.device.poll(wgpu::PollType::Poll);
+        }
     }
 
     /// Finds out whether the last prepared frame ran, before anything of this frame is prepared.
@@ -6041,6 +6090,7 @@ impl Renderer {
         } else {
             post.uniforms(temporal.is_none() && size != output, output)
         };
+        let adaptation_upload = post.adaptation_uniforms();
         let upscale_upload = post
             .upscale_uniforms(size, output)
             .filter(|_| upscales)
@@ -6139,6 +6189,9 @@ impl Renderer {
                 skinning.upload(uploads, ctx.encoder);
             }
             upload(uploads, ctx.encoder, &post_buffer, bytemuck::bytes_of(&post_uniforms));
+            if let Some((uniforms, buffer)) = &adaptation_upload {
+                upload(uploads, ctx.encoder, buffer, bytemuck::bytes_of(uniforms));
+            }
             if let Some((uniforms, buffer)) = &upscale_upload {
                 upload(uploads, ctx.encoder, buffer, bytemuck::bytes_of(uniforms));
             }
@@ -7556,8 +7609,8 @@ impl Renderer {
     /// Grass's interaction buffer's frame (M6 W15b), before the shadows plan theirs: the foliage field's pipelines
     /// where a shader edit or a tier change dropped them (the trail's refill among them), then the trail's writes from
     /// the packet, so the shadow plan keeps the fresh cascades' maps by where it moves a plant (M6 S1g,
-    /// `GrassTrail::stirred`). Whether the trail's textures were made again, which the world's frame group binds too
-    /// ([`Self::prepare_field`]).
+    /// `GrassTrail::stirred`). Whether the press replaced the trenches buffer bound by the world's
+    /// frame group ([`Self::prepare_field`]).
     fn prepare_trail(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, packet: &FramePacket) -> bool {
         let settings = self.settings.foliage_field;
         if settings.enabled && self.field.has_kinds() {
@@ -7589,11 +7642,11 @@ impl Renderer {
             },
         };
         let read = self.pipelines.trail();
+        let press_generation = self.field.trail().press().generation();
         self.field.prepare_trail(device, queue, &trail, read);
         // Entity foliage reads it through foliage's scene group, made again when the trail's textures are.
         let generation = self.field.trail().bindings().generation;
-        let remade = generation != self.scene_trail;
-        if remade {
+        if generation != self.scene_trail {
             self.scene_trail = generation;
             self.scene_bind_groups = create_scene_bind_groups(
                 device,
@@ -7605,19 +7658,19 @@ impl Renderer {
                 self.field.trail(),
             );
         }
-        remade
+        press_generation != self.field.trail().press().generation()
     }
 
     /// The foliage field's frame (M6 G2a), after grass's trail's ([`Self::prepare_trail`]) and the shadows': its
-    /// culling, levels and draws in the main view and each cascade drawn. `trail_remade`: the trail's textures were
-    /// made again this frame, which the world's frame group binds.
+    /// culling, levels and draws in the main view and each cascade drawn. `press_remade`: the world's frame group
+    /// needs to bind a new trenches buffer.
     fn prepare_field(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         packet: &FramePacket,
         push: &WindPush,
-        trail_remade: bool,
+        press_remade: bool,
     ) {
         let settings = self.settings.foliage_field;
         let materials = &self.materials;
@@ -7662,7 +7715,7 @@ impl Renderer {
         // Its chunks' light lists on the per-object path (M6 G2d), after the instances'.
         self.lights.set_field_lists(self.field.light_lists());
         // The world's frame group binds the press (M6 V8b).
-        if trail_remade {
+        if press_remade {
             self.rebuild_frame_bind_groups();
         }
     }
@@ -8435,7 +8488,7 @@ impl Renderer {
         self.stats.mesh_pool = MeshPoolStats {
             floor: self.meshes.floor_bytes(),
             retired: self.meshes.retired_bytes(),
-            growths: self.meshes.growths(),
+            growths: self.meshes.growths().replacements,
             compactions: self.meshes.compactions(),
             compacting: self.meshes.compacting(),
         };
@@ -8444,12 +8497,14 @@ impl Renderer {
         self.stats.retiring = (self.meshes.retiring() + self.materials.retiring()) as u32;
         self.stats.materials = self.materials.len();
         self.stats.material_bytes = self.materials.bytes_used();
-        self.stats.buffer_growths = self.meshes.growths()
+        let growths = self.meshes.growths()
             + self.materials.growths()
             + self.scene.growths()
             + self.lights.growths()
             + self.characters.growths()
             + self.skinning.growths();
+        self.stats.buffer_growths = growths.replacements;
+        self.stats.growth_submissions = growths.submissions;
     }
 }
 

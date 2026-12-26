@@ -354,7 +354,7 @@ impl GpuScene {
     }
 
     /// Times either buffer grew.
-    pub(crate) fn growths(&self) -> u32 {
+    pub(crate) fn growths(&self) -> buffer::GrowthStats {
         self.instances.growths() + self.draws.growths()
     }
 
@@ -646,6 +646,7 @@ impl InstanceSlots {
             self.remeshed.clear();
             drawn_changed = true;
         }
+        let remeshed = self.meshed.len();
         for instance in &deltas.changed {
             let slot = match self.ids.get(&instance.id) {
                 Some(&slot) => {
@@ -674,6 +675,12 @@ impl InstanceSlots {
                 entry.dirty = true;
                 self.dirty.push(slot);
             }
+        }
+        if remeshed > 0 && self.meshed.len() > remeshed {
+            // A mesh replacement and a redirect in the same packet may name the same slot.
+            // Both the patch budget and the skinning reset count distinct changes.
+            self.meshed.sort_unstable();
+            self.meshed.dedup();
         }
         for (id, part) in &deltas.cells {
             if let Some(&slot) = self.ids.get(id) {
@@ -966,7 +973,7 @@ pub(crate) struct DrawCommand {
     /// Which of its mesh's level-0 submeshes it draws: [`Self::indices`] are that submesh's at level
     /// 0, and a view that draws the instance at another level draws that level's
     /// (`MeshRecord::lods`, M5 D4, the `levels` module).
-    pub submesh: u16,
+    pub submesh: u32,
     /// Bit `l`: the submesh has triangles at level `l` (below `levels::MAX_LEVELS`); a level that
     /// simplified it away draws nothing of it.
     pub levels: u8,
@@ -993,7 +1000,7 @@ pub(crate) struct DeformedDraw {
     pub mesh: MeshHandle,
     /// Which of its mesh's level-0 submeshes it draws, as [`DrawCommand::submesh`]: a view that
     /// draws the instance at another level draws that level's ranges (M5 D5).
-    pub submesh: u16,
+    pub submesh: u32,
     /// Bit `l`: the submesh has triangles at level `l`, as [`DrawCommand::levels`].
     pub levels: u8,
     /// It draws an outline hull too.
@@ -1109,7 +1116,7 @@ fn list_instance(
             dequantize: record.dequantize,
         });
         let indices = submesh.first_index..submesh.first_index + submesh.index_count;
-        let submesh_index = u16::try_from(index).expect("a submesh per material slot");
+        let submesh_index = to_u32(index);
         match &record.streams {
             MeshStreams::Slab { format, first_vertex } => {
                 sink.commands[format_index(*format)][variant].push(DrawCommand {
@@ -1491,6 +1498,20 @@ mod tests {
     }
 
     #[test]
+    fn a_remesh_and_a_redirect_share_one_changed_slot() {
+        let mut slots = InstanceSlots::default();
+        slots.apply(&deltas(&[instance(1, 0, 0.0)], &[]));
+        slots.remesh(MeshHandle::from_raw(0));
+        assert!(slots.apply(&deltas(&[instance(1, 1, 0.0)], &[])));
+        assert_eq!(slots.meshed(), [0]);
+        assert_eq!(slots.mesh(0), Some(MeshHandle::from_raw(1)));
+        let mut changes = ListChanges::default();
+        changes.slots_changed(&slots);
+        assert_eq!(changes.whole, None);
+        assert_eq!(changes.slots, [0]);
+    }
+
+    #[test]
     fn removed_then_added_in_one_packet_survives_and_unknown_removals_are_ignored() {
         let mut slots = InstanceSlots::default();
         slots.apply(&deltas(&[instance(1, 0, 0.0)], &[]));
@@ -1570,7 +1591,8 @@ mod tests {
     #[test]
     fn draw_lists_take_whole_instances_within_their_limits() {
         let identity = Dequantize { position_scale: [1.0; 3], ..Dequantize::default() };
-        let submesh = |first_index| SubmeshDraw { first_index, index_count: 3, material: material(0) };
+        let submesh =
+            |first_index| SubmeshDraw { first_index, index_count: 3, mesh_slot: 0, material: material(0) };
         let mesh = |lod: Vec<SubmeshDraw>| MeshRecord {
             streams: MeshStreams::Slab { format: PositionFormat::Unorm16, first_vertex: 0 },
             dequantize: identity,
@@ -1647,8 +1669,8 @@ mod tests {
                 streams: slab(PositionFormat::Unorm16, 0),
                 dequantize: quantized,
                 lods: vec![
-                    vec![SubmeshDraw { first_index: 0, index_count: 6, material: material(0) }],
-                    vec![SubmeshDraw { first_index: 6, index_count: 3, material: material(0) }],
+                    vec![SubmeshDraw { first_index: 0, index_count: 6, mesh_slot: 0, material: material(0) }],
+                    vec![SubmeshDraw { first_index: 6, index_count: 3, mesh_slot: 0, material: material(0) }],
                 ],
                 texel_density: Default::default(),
                 lod_vertices: vec![24, 12],
@@ -1659,8 +1681,8 @@ mod tests {
                 streams: slab(PositionFormat::Unorm16, 24),
                 dequantize: quantized,
                 lods: vec![vec![
-                    SubmeshDraw { first_index: 9, index_count: 3, material: material(1) },
-                    SubmeshDraw { first_index: 12, index_count: 12, material: material(2) },
+                    SubmeshDraw { first_index: 9, index_count: 3, mesh_slot: 1, material: material(1) },
+                    SubmeshDraw { first_index: 12, index_count: 12, mesh_slot: 2, material: material(2) },
                 ]],
                 texel_density: Default::default(),
                 lod_vertices: vec![8],
@@ -1670,7 +1692,12 @@ mod tests {
             MeshRecord {
                 streams: slab(PositionFormat::Float32, 0),
                 dequantize: identity,
-                lods: vec![vec![SubmeshDraw { first_index: 24, index_count: 3, material: material(3) }]],
+                lods: vec![vec![SubmeshDraw {
+                    first_index: 24,
+                    index_count: 3,
+                    mesh_slot: 3,
+                    material: material(3),
+                }]],
                 texel_density: Default::default(),
                 lod_vertices: vec![3],
                 lod_errors: vec![0.0],
@@ -1679,7 +1706,12 @@ mod tests {
             MeshRecord {
                 streams: MeshStreams::Deformable(DeformSource { surface: 90, ..DeformSource::default() }),
                 dequantize: identity,
-                lods: vec![vec![SubmeshDraw { first_index: 27, index_count: 6, material: material(4) }]],
+                lods: vec![vec![SubmeshDraw {
+                    first_index: 27,
+                    index_count: 6,
+                    mesh_slot: 4,
+                    material: material(4),
+                }]],
                 texel_density: Default::default(),
                 lod_vertices: vec![4],
                 lod_errors: vec![0.0],
@@ -1745,7 +1777,7 @@ mod tests {
             draw_id,
             material: MaterialHandle::from_raw(slot + 10),
             mesh: slots.mesh(instance).expect("live"),
-            submesh: u16::from(slot == 2),
+            submesh: u32::from(slot == 2),
             levels: if slot == 0 { 0b11 } else { 0b1 },
             outline,
             foliage: 0,
@@ -1791,8 +1823,12 @@ mod tests {
     #[test]
     fn families_mix_in_a_mesh_and_draws_group_by_pipeline() {
         let identity = Dequantize { position_scale: [1.0; 3], ..Dequantize::default() };
-        let submesh =
-            |first_index, slot| SubmeshDraw { first_index, index_count: 3, material: material(slot) };
+        let submesh = |first_index, slot| SubmeshDraw {
+            first_index,
+            index_count: 3,
+            mesh_slot: slot,
+            material: material(slot),
+        };
         // One mesh whose submeshes alternate between the families (a fog card among them), and a
         // second, skinned one.
         let meshes = [
@@ -1904,8 +1940,12 @@ mod tests {
     fn foliage_draws_carry_their_stream_and_count_their_instances() {
         use crate::pipelines::Coverage;
         let identity = Dequantize { position_scale: [1.0; 3], ..Dequantize::default() };
-        let submesh =
-            |first_index, slot| SubmeshDraw { first_index, index_count: 3, material: material(slot) };
+        let submesh = |first_index, slot| SubmeshDraw {
+            first_index,
+            index_count: 3,
+            mesh_slot: slot,
+            material: material(slot),
+        };
         let mesh = |first_vertex, foliage, lod: Vec<SubmeshDraw>| MeshRecord {
             streams: MeshStreams::Slab { format: PositionFormat::Unorm16, first_vertex },
             dequantize: identity,

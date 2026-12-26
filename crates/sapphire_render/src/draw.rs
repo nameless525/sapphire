@@ -207,14 +207,14 @@ impl MeshDraws<'_> {
     }
 
     /// `submesh` of `mesh`'s range at `level`: `own`, its level 0's, at level 0.
-    fn level_indices(&self, mesh: MeshHandle, submesh: u16, own: &Range<u32>, level: u8) -> Range<u32> {
+    fn level_indices(&self, mesh: MeshHandle, submesh: u32, own: &Range<u32>, level: u8) -> Range<u32> {
         if level == 0 {
             return own.clone();
         }
         let records = self.meshes.records();
         let submesh = records
             .get(mesh.index())
-            .and_then(|record| record.lods.get(usize::from(level))?.get(usize::from(submesh)));
+            .and_then(|record| record.lods.get(usize::from(level))?.get(submesh as usize));
         submesh.map_or_else(
             || own.clone(),
             |submesh| submesh.first_index..submesh.first_index + submesh.index_count,
@@ -629,17 +629,26 @@ impl MeshDraws<'_> {
         let mut counts = PassCounts::default();
         let mut bound_format = None;
         for &draw in draws {
-            let (format, slot) = match draw {
+            let (format, slot, level) = match draw {
                 DrawRef::Static { format, index } => {
                     let commands = &self.list.commands[format_index(format)][variant.index()];
-                    (format, commands.get(index as usize).map(|command| command.slot))
+                    let Some(command) = commands.get(index as usize) else { continue };
+                    (format, command.slot, 0)
                 }
                 DrawRef::Deformed { index } => {
                     let deformed = &self.list.deformed[variant.index()];
-                    (PositionFormat::Float32, deformed.get(index as usize).map(|draw| draw.slot))
+                    let Some(command) = deformed.get(index as usize) else { continue };
+                    let level = self.ordered_level(command.slot);
+                    // An omitted submesh or missing deformation has no state to bind.
+                    if !has_level(command.levels, level) || self.skinned.get(command.slot).is_none() {
+                        continue;
+                    }
+                    (PositionFormat::Float32, command.slot, level)
                 }
             };
-            let Some(slot) = slot.filter(|&slot| self.stands_here(slot)) else { continue };
+            if !self.stands_here(slot) {
+                continue;
+            }
             let verdict = self.verdict(slot);
             if verdict != Verdict::Drawn {
                 // A swap's slot isn't looked at: its cell's other self is (M6 J7b).
@@ -656,36 +665,25 @@ impl MeshDraws<'_> {
             }
             match draw {
                 DrawRef::Static { format, index } => {
-                    let commands = &self.list.commands[format_index(format)][variant.index()];
-                    // Fog cards draw level 0 alone (M5 D4).
-                    if let Some(command) = commands.get(index as usize).filter(|c| self.stands_here(c.slot)) {
-                        self.draw_command(pass, kind, format, command, command.indices.clone(), &mut bound);
-                        counts.considered += 1;
-                        self.count_draw(
-                            &mut counts,
-                            command.slot,
-                            command.material,
-                            command.indices.len() as u32,
-                            0,
-                            false,
-                        );
-                    }
+                    let command = &self.list.commands[format_index(format)][variant.index()][index as usize];
+                    self.draw_command(pass, kind, format, command, command.indices.clone(), &mut bound);
+                    counts.considered += 1;
+                    self.count_draw(
+                        &mut counts,
+                        slot,
+                        command.material,
+                        command.indices.len() as u32,
+                        level,
+                        false,
+                    );
                 }
                 DrawRef::Deformed { index } => {
-                    let deformed = &self.list.deformed[variant.index()];
-                    if let Some(command) = deformed.get(index as usize).filter(|c| self.stands_here(c.slot)) {
+                    let command = &self.list.deformed[variant.index()][index as usize];
+                    let indices = self.deformed_indices(command, level);
+                    let count = indices.len() as u32;
+                    if self.draw_deformed_command(pass, kind, command, indices, &mut bound) {
                         counts.considered += 1;
-                        // At the main view's family's level (M5 D5); a submesh simplified away
-                        // there isn't drawn, as a list leaves it out.
-                        let level = self.ordered_level(command.slot);
-                        if !has_level(command.levels, level) {
-                            continue;
-                        }
-                        let indices = self.deformed_indices(command, level);
-                        let count = indices.len() as u32;
-                        if self.draw_deformed_command(pass, kind, command, indices, &mut bound) {
-                            self.count_draw(&mut counts, command.slot, command.material, count, level, false);
-                        }
+                        self.count_draw(&mut counts, slot, command.material, count, level, false);
                     }
                 }
             }

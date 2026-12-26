@@ -610,6 +610,11 @@ pub(crate) enum Shading {
 }
 
 impl Shading {
+    /// Fog cards receive volume fog but never sample the receivers' shadow maps.
+    fn receives_shadows(self) -> bool {
+        self != Self::FogCard
+    }
+
     /// The material family it draws.
     pub(crate) fn family(self) -> MaterialFamily {
         match self {
@@ -2478,6 +2483,23 @@ impl CoverConstants {
     }
 }
 
+/// Each queued build checks cancellation when it starts. Keep only a complete batch, in plan order.
+fn mesh_batch<T, F>(on: BuildOn, builds: impl Iterator<Item = F>, cancel: &Cancel) -> Option<Vec<T>>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send,
+{
+    if cancel.is_set() {
+        return None;
+    }
+    let jobs = builds.map(|build| move || (!cancel.is_set()).then(build)).collect();
+    let built = on.run_behind(jobs);
+    if cancel.is_set() {
+        return None;
+    }
+    built.into_iter().collect()
+}
+
 /// The weather an environment surface is built for (M5 L4, M6 V5): wet (`environment::WET_CONSTANT`), covered
 /// (`cover_surfaces::COVER_CONSTANT`), both or neither, which is the shader as it was before weather.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2571,7 +2593,7 @@ impl LookChange {
         match piece {
             Piece::Surface(variant) | Piece::EqualSurface(variant) => {
                 self.fogged
-                    || self.clouded
+                    || (self.clouded && variant.shading.receives_shadows())
                     || (self.lit && matches!(variant.shading, Shading::Environment | Shading::Foliage))
             }
             piece => piece.takes_look() && (self.fogged || self.clouded),
@@ -2641,6 +2663,8 @@ pub(crate) struct MeshWarm {
 pub(crate) struct FieldWarm<'a> {
     /// The ambient constants a probe grid's arrival sets, if one is expected.
     pub ambient: Option<&'a [(&'static str, f64)]>,
+    /// The fog constants a load declaring local fog or water sets.
+    pub fog_volumes: Option<&'a [(&'static str, f64)]>,
     /// The receivers cast the storm deck's shadow (M6 V12).
     pub clouds: bool,
     /// What foliage's vertex stages read of grass's interaction buffer (M6 W15b), if it is to change.
@@ -3680,6 +3704,9 @@ impl Pipelines {
         }
         let (mut pipelines, device) = (self.clone(), device.clone());
         Some(Box::new(move |_, cancel| {
+            if cancel.is_set() {
+                return pipelines;
+            }
             pipelines.warm_at_once(&device, warm, on, cancel);
             pipelines
         }))
@@ -3772,24 +3799,17 @@ impl Pipelines {
         builds.sort_by_key(|build| build.weight());
         let targets = SurfaceWeather::ALL.map(|weather| PipelineTarget { weather, ..self.target.clone() });
         let (target, targets, modules) = (&self.target, &targets, &self.modules);
-        let jobs = builds
-            .iter()
-            .map(|&build| {
-                move || {
-                    (!cancel.is_set()).then(|| match build {
-                        WarmBuild::Piece(format, piece) => piece.build(device, target, modules, format),
-                        WarmBuild::Twin((weather, format, variant, depth)) => {
-                            let target = &targets[weather.index()];
-                            BuiltPiece::One(build_surface(device, target, modules, format, variant, depth))
-                        }
-                    })
+        let jobs = builds.iter().map(|&build| {
+            move || match build {
+                WarmBuild::Piece(format, piece) => piece.build(device, target, modules, format),
+                WarmBuild::Twin((weather, format, variant, depth)) => {
+                    let target = &targets[weather.index()];
+                    BuiltPiece::One(build_surface(device, target, modules, format, variant, depth))
                 }
-            })
-            .collect();
+            }
+        });
         // Behind the warm-up's other steps (M6 Z1d): their batches, some one after another, never wait for it.
-        let Some(built) = on.run_behind(jobs).into_iter().collect::<Option<Vec<BuiltPiece>>>() else {
-            return;
-        };
+        let Some(built) = mesh_batch(on, jobs, cancel) else { return };
         // A new format begins with its character prepass's two.
         let mut starts: [[Option<wgpu::RenderPipeline>; 2]; 2] = Default::default();
         let mut rest = Vec::with_capacity(built.len());
@@ -3904,15 +3924,22 @@ impl Pipelines {
             self.prepare_draws(device, format, &draws, on);
             let slot = format_index(format);
             let built = self.mesh[slot].as_ref().expect("prepared above").built_pieces();
-            // A shape taken from a renderer that tests `Equal` lists its twins; one that may not (another tier, or
-            // a device without the stencil) has no tie bit to build them on (M6 F5).
-            let equal = self.target.equal_depth;
-            let twin = |piece: &Piece| matches!(piece, Piece::EqualSurface(_) | Piece::EqualOutline(_));
-            let missing: Vec<Piece> = pieces
-                .iter()
-                .copied()
-                .filter(|piece| !built.contains(piece) && (equal || !twin(piece)))
-                .collect();
+            // Replay only pieces whose layouts and attachments exist on the destination tier.
+            let supported = |piece: &Piece| match piece {
+                Piece::EqualSurface(_) | Piece::EqualOutline(_) => self.target.equal_depth,
+                Piece::FoliageCaster(_) | Piece::MaskedCaster => self.target.foliage_caster_layout.is_some(),
+                Piece::Shared(_) => self.scene_prepass && self.target.shares_characters,
+                Piece::ScenePrepass
+                | Piece::OutlinePrepass
+                | Piece::MaskedScenePrepass
+                | Piece::MaskedOutlinePrepass
+                | Piece::TwoSidedScenePrepass(_)
+                | Piece::EnvironmentPrepass
+                | Piece::FoliagePrepass(_) => self.scene_prepass,
+                _ => true,
+            };
+            let missing: Vec<Piece> =
+                pieces.iter().copied().filter(|piece| !built.contains(piece) && supported(piece)).collect();
             let (target, modules) = (&self.target, &self.modules);
             let builds =
                 missing.iter().map(|&piece| move || piece.build(device, target, modules, format)).collect();
@@ -4325,6 +4352,7 @@ impl Pipelines {
         }
         if let Some(constants) = fog_volumes {
             self.target.fog_volumes = constants;
+            self.field_generation += 1;
         }
         if clouded {
             self.cast_clouds_from_now();
@@ -4666,19 +4694,24 @@ impl Pipelines {
     }
 
     /// A copy to build the foliage field's pipelines from off the frame's thread (M6 G2b): with `warm`'s ambient
-    /// constants and read of grass's interaction buffer (M6 W15b), each if given, casting the storm deck's shadow
+    /// and fog constants and read of grass's interaction buffer (M6 W15b), each if given, casting the storm deck's shadow
     /// where it says (M6 V12), keeping the weathers it keeps, whose weathered pieces it builds too (M6 G4), and the
     /// field's generation [`Self::set_look_constants`], [`Self::set_trail`] and [`Self::set_grass_edge`] would give,
     /// building nothing else again. Whatever turns the field's generation here must turn it on the set in use
     /// before the field's step is adopted (`FoliageField::adopt`), which takes a step of its own generation alone.
     pub(crate) fn for_field(&self, warm: FieldWarm<'_>) -> Self {
-        let FieldWarm { ambient, clouds, kept, trail, grass_edge, .. } = warm;
+        let FieldWarm { ambient, fog_volumes, clouds, kept, trail, grass_edge, .. } = warm;
         let mut copy = self.clone();
         copy.other_weather.kept.wet |= kept.wet;
         copy.other_weather.kept.covered |= kept.covered;
         let mut changed = false;
         if let Some(constants) = ambient.filter(|&constants| constants != copy.target.ambient) {
             copy.target.ambient = constants.to_vec();
+            copy.field_generation += 1;
+            changed = true;
+        }
+        if let Some(constants) = fog_volumes.filter(|&constants| constants != copy.target.fog_volumes) {
+            copy.target.fog_volumes = constants.to_vec();
             copy.field_generation += 1;
             changed = true;
         }
@@ -4745,7 +4778,7 @@ fn build_surface(
     let (module, _) = modules.surface(variant.shading);
     // The permutation's constants, then the shadows' (M1 R4), which fog cards don't receive.
     let mut constants = variant.constants();
-    if variant.shading != Shading::FogCard {
+    if variant.shading.receives_shadows() {
         constants.extend(target.shadows.iter().flatten());
     }
     // Every family's surfaces end in the fog (M6 V2).
@@ -4956,6 +4989,7 @@ impl Pipelines {
                 let variant = SurfaceVariant::foliage(coverage);
                 let mut constants = variant.constants();
                 constants.extend(target.shadows.iter().flatten());
+                constants.extend(target.fog_volumes.iter().copied());
                 let equal =
                     matches!(piece, FieldPiece::EqualSurface(_) | FieldPiece::EqualWeatheredSurface(_));
                 let (fragment, cull) = foliage_surface(target, coverage, piece.weathered(), &mut constants);
@@ -5047,6 +5081,7 @@ impl Pipelines {
         let equal = matches!(piece, ImpostorPiece::EqualSurface | ImpostorPiece::EqualWeatheredSurface);
         let mut constants = SurfaceVariant::foliage(Coverage::AlphaTest).constants();
         constants.extend(target.shadows.iter().flatten());
+        constants.extend(target.fog_volumes.iter().copied());
         let _ = foliage_surface(target, Coverage::AlphaTest, piece.weathered(), &mut constants);
         // The impostor gets its normal from the atlas in the fragment stage. Leave the vertex lookup
         // override off so it samples the grid there, including on Mobile-Low.
@@ -5698,7 +5733,8 @@ impl PipelineTarget {
         layout: &wgpu::PipelineLayout,
         pass: PassDesc<'_>,
     ) -> wgpu::RenderPipeline {
-        self.build_in(device, layout, pass, PipelineFamily::Mesh)
+        let family = if self.replay.is_some() { PipelineFamily::Debug } else { PipelineFamily::Mesh };
+        self.build_in(device, layout, pass, family)
     }
 
     /// [`Self::build_with`], filed in the ledger under `family` (M6 V6: the ice's pipelines).
@@ -5919,6 +5955,27 @@ mod tests {
     use sapphire_rhi::wgpu::naga;
 
     use super::*;
+
+    #[test]
+    fn canceled_mesh_batches_never_return_partial_pipeline_sets() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let cancel = Cancel::default();
+        let calls = AtomicU32::new(0);
+        let builds = || {
+            (0..4).map(|_| {
+                || {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    cancel.set();
+                }
+            })
+        };
+        assert!(mesh_batch(BuildOn::ThisThread, builds(), &cancel).is_none());
+        assert!(mesh_batch(BuildOn::Jobs, builds(), &cancel).is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        let builds = (0..4).map(|i| move || i);
+        let built = mesh_batch(BuildOn::Jobs, builds, &Cancel::default());
+        assert_eq!(built, Some(vec![0, 1, 2, 3]));
+    }
 
     /// The sampled textures and storage buffers `stage` binds across a pipeline layout's `groups`,
     /// as wgpu counts them against the device's limits: by each entry's visibility.
@@ -6177,6 +6234,7 @@ mod tests {
         // Every variant has its own index, in drawing order, and the sets hold what they say.
         for (index, variant) in SurfaceVariant::ALL.into_iter().enumerate() {
             assert_eq!(variant.index(), index, "{variant:?}");
+            assert_eq!(variant.shading.receives_shadows(), variant != SurfaceVariant::FOG_CARD);
             let character = matches!(variant.shading, Shading::Character(_));
             let depth = variant.coverage != Coverage::Transparent;
             assert_eq!(

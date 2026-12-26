@@ -111,8 +111,8 @@ pub(crate) mod override_constant {
 /// (M6 W10), whose trace binding 25 holds. Only for a tier whose lights go by object (Mobile-High's `PerObject`):
 /// clustered lights slice by the view's depth, which the oblique projection bends, so a clustered tier that
 /// mirrored would put every mirrored fragment in the nearest slice.
-pub(crate) const fn mirrors(setting: bool, traces: bool) -> bool {
-    setting && !traces
+pub(crate) const fn mirrors(setting: bool, traces: bool, lights: crate::LightPath) -> bool {
+    setting && !traces && matches!(lights, crate::LightPath::PerObject)
 }
 
 /// The mirrored picture's size for a scene of `size`: half each side, rounded up, at least a pixel.
@@ -558,11 +558,14 @@ mod tests {
     }
 
     #[test]
-    fn the_target_is_half_the_scene_rounded_up_and_only_a_renderer_that_doesnt_trace_mirrors() {
+    fn mirrors_need_per_object_lights_and_no_trace_and_take_half_the_scene() {
+        use crate::LightPath::{Clustered, PerObject};
+
         assert_eq!(size_for((1600, 740)), (800, 370));
         assert_eq!(size_for((1601, 1)), (801, 1));
-        assert!(mirrors(true, false));
-        assert!(!mirrors(true, true), "the desktops' trace holds binding 25");
-        assert!(!mirrors(false, false));
+        assert!(mirrors(true, false, PerObject));
+        assert!(!mirrors(true, false, Clustered));
+        assert!(!mirrors(true, true, PerObject), "the desktops' trace holds binding 25");
+        assert!(!mirrors(false, false, PerObject));
     }
 }

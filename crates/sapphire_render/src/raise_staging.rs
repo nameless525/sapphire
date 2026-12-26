@@ -142,8 +142,9 @@ pub(crate) struct RaiseStager {
     /// The raises cancelled since the last frame, each texture's with the frame it was first staged on: a raise
     /// staged again over one keeps its frame ([`Self::stage`]).
     cancelled: Vec<(AssetId, u64)>,
-    remapped_to: mpsc::Sender<wgpu::Buffer>,
-    remapped: mpsc::Receiver<wgpu::Buffer>,
+    /// Every remap returns its charge. Only a successful one returns a reusable buffer.
+    remapped_to: mpsc::Sender<(u64, Option<wgpu::Buffer>)>,
+    remapped: mpsc::Receiver<(u64, Option<wgpu::Buffer>)>,
     written_to: mpsc::Sender<Written>,
     written: mpsc::Receiver<Written>,
     pause_next: Option<Arc<gate::Gate>>,
@@ -301,6 +302,7 @@ impl RaiseStager {
     /// buffers that is (at least four of the least a worker makes), so a tier that raises little holds little.
     pub(crate) fn set_budget(&mut self, budget: u64) {
         self.free_cap = budget.saturating_mul(4).max(4 * STAGING_SIZE);
+        self.take_remapped();
         while self.free_bytes > self.free_cap {
             let Some(buffer) = self.free.pop() else { break };
             self.free_bytes -= buffer.size();
@@ -311,10 +313,10 @@ impl RaiseStager {
     /// the free buffers are let go, a cancelled raise's among them.
     pub(crate) fn tick(&mut self) {
         self.take_written();
+        self.take_remapped();
         self.cancelled.clear();
         self.quiet = self.quiet.saturating_add(1);
         if self.quiet >= QUIET_FRAMES {
-            self.take_remapped();
             self.free.clear();
             self.free_bytes = 0;
         }
@@ -337,11 +339,10 @@ impl RaiseStager {
     pub(crate) fn submitted(&mut self) {
         for buffer in self.recorded.drain(..) {
             let to = self.remapped_to.clone();
+            let bytes = buffer.size();
             let again = buffer.clone();
             buffer.slice(..).map_async(wgpu::MapMode::Write, move |mapped| {
-                if mapped.is_ok() {
-                    let _ = to.send(again);
-                }
+                let _ = to.send((bytes, mapped.ok().map(|_| again)));
             });
         }
     }
@@ -390,9 +391,11 @@ impl RaiseStager {
 
     /// Takes in the buffers the GPU has finished with, mapped again.
     fn take_remapped(&mut self) {
-        while let Ok(buffer) = self.remapped.try_recv() {
-            self.out_bytes = self.out_bytes.saturating_sub(buffer.size());
-            self.keep(buffer);
+        while let Ok((bytes, buffer)) = self.remapped.try_recv() {
+            self.out_bytes = self.out_bytes.saturating_sub(bytes);
+            if let Some(buffer) = buffer {
+                self.keep(buffer);
+            }
         }
     }
 

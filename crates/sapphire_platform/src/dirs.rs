@@ -11,7 +11,8 @@ use sdl3_sys::filesystem::SDL_GetPrefPath;
 use crate::system::Os;
 use crate::{AppMetadata, PlatformError, sdl};
 
-/// The writable directory for settings and saves, from `SDL_GetPrefPath`. It exists on
+/// The writable directory for settings and saves, from XDG on Linux (ignoring relative
+/// values) and `SDL_GetPrefPath` elsewhere. It exists on
 /// return, and [`Platform::user_dir`](crate::Platform::user_dir) is the same path.
 ///
 /// | Platform | Location |
@@ -27,12 +28,27 @@ use crate::{AppMetadata, PlatformError, sdl};
 /// before [`run`](crate::run), or from the `init` hook of
 /// [`export_android_main!`](crate::export_android_main).
 pub fn user_dir(metadata: &AppMetadata) -> Result<PathBuf, PlatformError> {
-    let organization = sdl::c_string_lossy(metadata.organization);
-    let name = sdl::c_string_lossy(metadata.name);
-    // SAFETY: both are valid C strings; we take ownership of the returned SDL allocation.
-    let path = unsafe { sdl::owned_string(SDL_GetPrefPath(organization.as_ptr(), name.as_ptr())) }
-        .ok_or_else(|| sdl::error("SDL_GetPrefPath"))?;
-    Ok(PathBuf::from(path))
+    // SDL 3.4.18 accepts relative XDG values and creates directories in the launch
+    // directory before returning. Resolve the root first, without changing the environment.
+    let dir = if Os::CURRENT == Os::Linux {
+        let root = linux_data_root(|key| std::env::var_os(key)).ok_or(PlatformError::NoUserDirectory)?;
+        root.join(metadata.organization).join(metadata.name)
+    } else {
+        let organization = sdl::c_string_lossy(metadata.organization);
+        let name = sdl::c_string_lossy(metadata.name);
+        // SAFETY: both are valid C strings; we take ownership of the returned SDL allocation.
+        let path = unsafe { sdl::owned_string(SDL_GetPrefPath(organization.as_ptr(), name.as_ptr())) }
+            .ok_or_else(|| sdl::error("SDL_GetPrefPath"))?;
+        PathBuf::from(path)
+    };
+    // Cocoa's SDL_GetPrefPath can return a path even when mkdir failed.
+    create_dir(&dir)?;
+    Ok(dir)
+}
+
+fn linux_data_root(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let absolute = |name| env(name).map(PathBuf::from).filter(|path| path.is_absolute());
+    absolute("XDG_DATA_HOME").or_else(|| absolute("HOME").map(|home| home.join(".local/share")))
 }
 
 /// The writable directory for data the engine can rebuild: pipeline caches, logs and
@@ -62,7 +78,14 @@ pub fn cache_dir(metadata: &AppMetadata) -> Result<PathBuf, PlatformError> {
 }
 
 fn create_dir(dir: &Path) -> Result<(), PlatformError> {
-    std::fs::create_dir_all(dir).map_err(|source| PlatformError::Io { path: dir.to_owned(), source })
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        // Preserve SDL's private mode for newly created user directories.
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(dir).map_err(|source| PlatformError::Io { path: dir.to_owned(), source })
 }
 
 /// The OS's per-user cache root, which is already app-specific on Android. `env` reads
@@ -132,23 +155,130 @@ mod tests {
     }
 
     #[test]
-    fn user_and_cache_dirs_exist_and_differ() {
-        let metadata = AppMetadata {
-            name: "Dirs Test",
-            organization: "Sapphire Tests",
-            identifier: "dev.sapphire.dirs_test",
-            version: "0.0.0",
-        };
-        let user = user_dir(&metadata).expect("user dir");
-        let cache = cache_dir(&metadata).expect("cache dir");
-        assert!(user.is_dir() && cache.is_dir());
-        assert_ne!(user, cache);
-        // Both are per-app.
-        assert!(cache.ends_with("Sapphire Tests/Dirs Test"));
-        for dir in [user, cache] {
-            std::fs::remove_dir(&dir).expect("remove test dir");
-            std::fs::remove_dir(dir.parent().expect("per-app dirs have a parent"))
-                .expect("remove test org dir");
+    fn linux_data_root_ignores_empty_and_relative_overrides() {
+        let home = if cfg!(windows) { r"C:\home" } else { "/home" };
+        let fallback = Path::new(home).join(".local/share");
+        for xdg in ["", "data", "../data"] {
+            assert_eq!(
+                linux_data_root(env(&[("XDG_DATA_HOME", xdg), ("HOME", home)])),
+                Some(fallback.clone())
+            );
         }
+        assert_eq!(linux_data_root(env(&[("HOME", home)])), Some(fallback));
+        assert_eq!(linux_data_root(env(&[("XDG_DATA_HOME", home)])), Some(PathBuf::from(home)));
+        assert_eq!(linux_data_root(env(&[("HOME", "relative")])), None);
+    }
+
+    /// Set HOME before SDL or Cocoa reads it. Each launch starts in its own working directory.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn checks_the_user_directory_before_returning_it() {
+        const EXPECTED: &str = "SAPPHIRE_TEST_USER_DIR";
+        if let Some(expected) = std::env::var_os(EXPECTED) {
+            let app = PathBuf::from(expected);
+            let result = user_dir(&AppMetadata {
+                name: "App",
+                organization: "Org",
+                identifier: "dev.sapphire.dir_probe",
+                version: "0.0.0",
+            });
+            if app.is_file() || app.parent().is_some_and(Path::is_file) {
+                assert!(matches!(result, Err(PlatformError::Io { path, .. }) if path == app));
+            } else {
+                assert_eq!(result.expect("user directory"), app);
+                assert!(app.is_dir());
+            }
+            return;
+        }
+        let home = std::env::temp_dir().join(format!("sapphire_dirs_{}", std::process::id()));
+        let base = if cfg!(target_os = "macos") { "Library/Application Support" } else { ".local/share" };
+        let org = home.join(base).join("Org");
+        let app = org.join("App");
+        let launch = |from: &str, xdg: &str| {
+            let cwd = home.join(from);
+            std::fs::create_dir_all(&cwd).expect("working directory");
+            let status = std::process::Command::new(std::env::current_exe().expect("test program"))
+                .args(["--exact", "dirs::tests::checks_the_user_directory_before_returning_it"])
+                .current_dir(&cwd)
+                .env("HOME", &home)
+                .env("CFFIXED_USER_HOME", &home)
+                .env("XDG_DATA_HOME", xdg)
+                .env(EXPECTED, &app)
+                .status()
+                .expect("launch");
+            assert!(status.success());
+            assert!(!cwd.join("relative").exists());
+        };
+        for path in [&org, &app] {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("parent directory");
+            std::fs::write(path, b"file").expect("block");
+            launch("first", "relative");
+            assert_eq!(std::fs::read(path).expect("preserved"), b"file");
+            std::fs::remove_file(path).expect("unblock");
+        }
+        launch("first", "relative");
+        assert!(app.is_dir());
+        launch("second", "");
+        std::fs::remove_dir_all(home).expect("clean up");
+    }
+
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[test]
+    fn user_and_cache_dirs_exist_and_differ() {
+        const FIXTURE: &str = "SAPPHIRE_TEST_DIRS_ORG";
+        if let Ok(org) = std::env::var(FIXTURE) {
+            // AppMetadata has process-lifetime names. Each child has its own app under the same org.
+            let metadata = AppMetadata {
+                name: format!("App {}", std::process::id()).leak(),
+                organization: org.leak(),
+                identifier: "dev.sapphire.dirs_test",
+                version: "0.0.0",
+            };
+            let cache = cache_dir(&metadata).expect("cache dir");
+            assert!(cache.ends_with(Path::new(metadata.organization).join(metadata.name)));
+            // Windows asks SHGetFolderPathW for the roaming profile, ignoring APPDATA.
+            // Give its preference path an organization unique to this child so it can
+            // remove it without racing its sibling.
+            #[cfg(windows)]
+            let metadata = AppMetadata {
+                organization: format!("{} {}", metadata.organization, std::process::id()).leak(),
+                ..metadata
+            };
+            let user = user_dir(&metadata).expect("user dir");
+            assert!(user.ends_with(Path::new(metadata.organization).join(metadata.name)));
+            assert_ne!(user, cache);
+            for dir in [&user, &cache] {
+                assert!(dir.is_dir());
+                std::fs::remove_dir(dir).expect("remove this app only");
+            }
+            #[cfg(windows)]
+            let _ = std::fs::remove_dir(user.parent().expect("per-app directory"));
+            return;
+        }
+
+        let org = format!("Sapphire Test {}", std::process::id());
+        let home = std::env::temp_dir().join(&org);
+        std::fs::create_dir(&home).expect("private test home");
+        let caches = if cfg!(target_os = "macos") { home.join("Library/Caches") } else { home.join("cache") };
+        let sibling = caches.join(&org).join("Another app");
+        std::fs::create_dir_all(&sibling).expect("sibling");
+        let launch = || {
+            std::process::Command::new(std::env::current_exe().expect("test program"))
+                .args(["--exact", "dirs::tests::user_and_cache_dirs_exist_and_differ"])
+                .env("HOME", &home)
+                .env("CFFIXED_USER_HOME", &home)
+                .env("XDG_DATA_HOME", home.join("data"))
+                .env("XDG_CACHE_HOME", &caches)
+                .env("LOCALAPPDATA", &caches)
+                .env("APPDATA", home.join("data"))
+                .env(FIXTURE, &org)
+                .spawn()
+                .expect("launch")
+        };
+        for mut child in [launch(), launch()] {
+            assert!(child.wait().expect("wait").success());
+        }
+        assert!(sibling.is_dir());
+        std::fs::remove_dir_all(home).expect("remove private fixture");
     }
 }

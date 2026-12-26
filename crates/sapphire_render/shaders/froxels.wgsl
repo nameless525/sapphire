@@ -356,17 +356,18 @@ fn fs_froxel_composite(in: FroxelVaryings) -> @location(0) vec4<f32> {
     let uv = in.clip_position.xy / view.lines.x * view.viewport.zw;
     let water_size = textureDimensions(froxel_water_depth);
     let water_texel = min(vec2<u32>(uv * vec2<f32>(water_size)), water_size - 1u);
-    let depth = max(textureLoad(froxel_scene_depth, texel, 0), textureLoad(froxel_water_depth, water_texel, 0));
+    var depth = max(textureLoad(froxel_scene_depth, texel, 0), textureLoad(froxel_water_depth, water_texel, 0));
     let character = textureLoad(froxel_character_depth, min(unheld, textureDimensions(froxel_character_depth) - 1u), 0);
-    var z = select(froxels.depth.y, min(froxels.view.x / max(depth, 1e-30), froxels.depth.y), depth > 0.0);
     if froxels.view.z > 0.0 {
         // The sea's plane, where this pixel's ray falls to it from above.
         let rise = froxel_world(uv, 1.0).y - view.position.y;
         let fall = froxels.view.y - view.position.y;
         if rise < 0.0 && fall < 0.0 {
-            z = min(z, fall / rise);
+            // Use the nearer depth for both the grid and the character's share of its light.
+            depth = max(depth, froxels.view.x / (fall / rise));
         }
     }
+    let z = select(froxels.depth.y, min(froxels.view.x / max(depth, 1e-30), froxels.depth.y), depth > 0.0);
     // Grid depth: slice k's far edge lies at t = (k + 1) / FROXELS_Z, the texel centre (k + 0.5) / FROXELS_Z.
     let t = log(max(z, 1e-6) / froxels.depth.x) / froxels.depth.z;
     let w = t - 0.5 / f32(FROXELS_Z);

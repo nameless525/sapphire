@@ -44,6 +44,9 @@ pub enum PlatformError {
     /// The OS wouldn't set up the app's audio; it can run on without sound.
     #[error("the audio session: {0}")]
     AudioSession(String),
+    /// Linux has no absolute data directory or home to put the user's files in.
+    #[error("neither XDG_DATA_HOME nor HOME names an absolute directory")]
+    NoUserDirectory,
     /// A platform directory couldn't be created.
     #[error("cannot create {}", path.display())]
     Io {
@@ -126,7 +129,20 @@ impl Platform {
         let user_dir = dirs::user_dir(metadata)?;
         let cache_dir = dirs::cache_dir(metadata)?;
         // SAFETY: SDL_GetBasePath returns null or a string SDL caches for the process.
-        let base_path = unsafe { sdl::borrowed_string(SDL_GetBasePath()) };
+        let base = unsafe { SDL_GetBasePath() };
+        let base_path = if base.is_null() {
+            None
+        } else {
+            // SAFETY: the non-null base path is NUL-terminated and valid for the process.
+            let path = unsafe { std::ffi::CStr::from_ptr(base) };
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                Some(PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes())))
+            }
+            #[cfg(not(unix))]
+            path.to_str().ok().map(PathBuf::from)
+        };
         let content = ContentFs::new(content::default_root(base_path));
         content::warm_up();
         let system_info = SystemInfo::query();
@@ -309,6 +325,13 @@ impl Platform {
             }
             Event::Gamepad { gamepad, event: GamepadEvent::Removed, .. } => self.close_gamepad(gamepad),
             Event::Lifecycle { event: transition, .. } if self.repeats_last_transition(transition) => {
+                return None;
+            }
+            // SDL reports every trim, including routine hiding of the UI. Only forward pressure.
+            #[cfg(target_os = "android")]
+            Event::Lifecycle { event: LifecycleEvent::LowMemory, .. }
+                if !crate::android_activity::take_memory_pressure() =>
+            {
                 return None;
             }
             // Frames between leaving the foreground and coming back may stall or sleep, so their

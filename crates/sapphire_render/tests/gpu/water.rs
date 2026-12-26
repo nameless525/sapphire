@@ -3087,6 +3087,11 @@ fn the_mirror_draws_nothing_and_holds_nothing_where_it_has_nothing_to_mirror() {
     let off = planar_scene(&gpu, RenderSettings { planar_reflection: false, ..desktop }, true, Some(RED));
     assert!(!on.stats.planar_reflection.enabled && on.stats.planar_reflection.bytes == 0);
     assert!(on.pixels == off.pixels, "Desktop-High draws the same with the setting on and off");
+    // With tracing off, clustered lighting still cannot use the mirror's oblique depth.
+    let clustered = RenderSettings { light_path: sapphire_render::LightPath::Clustered, ..mobile_high(true) };
+    let fallback = planar_scene(&gpu, clustered, true, Some(RED));
+    assert!(!fallback.stats.planar_reflection.enabled);
+    assert_eq!(fallback.stats.planar_reflection.bytes, 0);
     for (lake, character) in [(false, true), (true, false)] {
         let (on, off) = (
             planar_scene(&gpu, mobile_high(true), lake, character.then_some(RED)),
@@ -3356,7 +3361,7 @@ fn froxel_fog_stops_at_the_seas_plane() {
     fn fog(packet: &mut FramePacket) {
         packet.fog = Fog {
             height: HeightFog { color: Vec3::splat(0.2), density: 0.03, falloff: 0.0, base: 0.0 },
-            characters: 1.0,
+            characters: 0.25,
             ..Fog::default()
         };
     }
@@ -3383,13 +3388,16 @@ fn froxel_fog_stops_at_the_seas_plane() {
         ..WaterLook::default()
     };
     // The middle's light with the grid on less with it off.
-    let added = |sea: bool, [off, on]: [Fill; 2]| {
+    let added = |sea: bool, character: Option<f32>, [off, on]: [Fill; 2]| {
         let frame = |fill| {
             let mut harness = Harness::new(settings, light);
             harness.floor(BED, 4.0, (4.0, -4.0));
             if sea {
                 let material = harness.material(&still());
                 harness.renderer.upload_sea(0.0, None, look(Some(material))).expect("a sea");
+            }
+            if let Some(y) = character {
+                harness.character(Vec3::new(0.0, y, 0.0), 0.4, Vec3::ZERO);
             }
             harness.fill = fill;
             harness.settle(4)
@@ -3399,14 +3407,19 @@ fn froxel_fog_stops_at_the_seas_plane() {
     };
     let below: [Fill; 2] = [|packet| lamp(packet, -1.5, false), |packet| lamp(packet, -1.5, true)];
     let above: [Fill; 2] = [|packet| lamp(packet, 2.0, false), |packet| lamp(packet, 2.0, true)];
-    let (bed, lit, _) = added(false, below);
+    let (bed, lit, _) = added(false, None, below);
     assert_eq!(lit, 2, "the grid lights");
     assert!(bed.min_element() > 0.02, "with no sea the lamp below lights the air over the bed: {bed}");
-    let (under, lit, traced) = added(true, below);
+    let (under, lit, traced) = added(true, None, below);
     assert!(lit == 2 && !traced, "lit, and no rest depth drawn");
     assert!(under.abs().max_element() < 0.01, "the lamp under the plane adds nothing to the sea: {under}");
-    let (over, _, _) = added(true, above);
+    let (over, _, _) = added(true, None, above);
     assert!(over.min_element() > 0.02, "the lamp above it lights the air in front of the sea: {over}");
+    // A submerged body cannot reduce the light gathered in the air above the water.
+    let (submerged, _, _) = added(true, Some(-1.5), above);
+    let (emerged, _, _) = added(true, Some(0.7), above);
+    assert!((over.x - submerged.x).abs() < 0.015, "{over} against {submerged}");
+    assert!(emerged.x < 0.55 * over.x, "reduced character fog: {emerged} against {over}");
 }
 
 /// Every water pixel is drawn once on a shore (M6 H8a), on every shipped tier: a lake's gentle bank, a pool's steep

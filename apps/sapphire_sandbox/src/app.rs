@@ -15,8 +15,8 @@ use sapphire_render::graph::{FrameGraph, GraphError, GraphExecutor};
 use sapphire_render::quality::{DeviceProfile, FrameTiming, GpuTable, Quality, TierId, TierTable};
 use sapphire_render::{AmbientOcclusion, MaterialHandle, MeshHandle, RenderSettings, Renderer};
 use sapphire_rhi::{
-    GpuContext, GpuContextDesc, GpuDebug, GpuInstance, GpuInstanceDesc, PipelineCacheDesc, PresentPolicy,
-    RenderSurface, SkipReason, SurfaceAcquire, SurfaceTarget, wgpu,
+    GpuContext, GpuContextDesc, PipelineCacheDesc, PresentPolicy, RenderSurface, SkipReason, SurfaceAcquire,
+    SurfaceTarget, wgpu,
 };
 use sapphire_time::{
     FixedStepConfig, FixedStepDriver, FixedSteps, RealClock, ScaleHandle, ScaleSource, Stopwatch,
@@ -82,8 +82,6 @@ pub struct SandboxApp {
     recovery: SurfaceRecovery,
     /// Devices lost while renderers were made, and what the next one is made with.
     losses: CreationLosses,
-    /// How the GPU stack is built, kept to rebuild it after device loss.
-    gpu_debug: GpuDebug,
     /// The surface's format, which the renderer and the overlay draw into.
     format: wgpu::TextureFormat,
     /// The quality tier, whose settings the renderer is made with, and the render scale.
@@ -120,6 +118,7 @@ pub struct SandboxApp {
     restart_pending: bool,
     presented_frames: u64,
     frame_limit: Option<u64>,
+    smoke: Option<crate::smoke::Smoke>,
     /// `--seconds`: the real clock's time at which the window exits.
     time_limit: Option<Duration>,
 }
@@ -149,14 +148,7 @@ impl App for SandboxApp {
         let window = platform
             .create_window(&WindowDesc { title: Self::METADATA.name.to_owned(), ..WindowDesc::default() })?;
 
-        // Narrow the build's defaults, never widen them: the Android emulator's Vulkan driver
-        // (gfxstream) crashes naming objects, so labels go off there and only there.
-        let base = GpuDebug::default();
-        let debug = GpuDebug {
-            object_labels: base.object_labels && !(info.is_emulator && info.os == Os::Android),
-            ..base
-        };
-        let mut device = create_device(platform, &window, debug)?;
+        let mut device = create_device(platform, &window)?;
         // The tier comes from the device the GPU stack runs on; the renderer is made for it.
         let profile =
             DeviceProfile::new(info.device_class, device.gpu.caps(), info.ram_mib).handheld(info.handheld);
@@ -242,7 +234,7 @@ impl App for SandboxApp {
                     losses.lost(&settings, quality.active().id, &error).map_err(AppInitError::msg)?;
                     // The old surface goes before a new one is made for the same window.
                     drop(device);
-                    device = create_device(platform, &window, debug)?;
+                    device = create_device(platform, &window)?;
                 }
                 Err(error) => return Err(error),
             }
@@ -588,10 +580,10 @@ impl App for SandboxApp {
             window,
             recovery: SurfaceRecovery::default(),
             losses,
-            gpu_debug: debug,
             format: device.format,
             quality,
             frame_limit: options.frame_limit,
+            smoke: options.platform_smoke.then(crate::smoke::Smoke::default),
             time_limit: options.time_limit,
             options: Box::new(options),
             scene,
@@ -613,6 +605,9 @@ impl App for SandboxApp {
     }
 
     fn event(&mut self, platform: &mut Platform, event: &Event) -> AppControl {
+        if let Some(smoke) = &mut self.smoke {
+            smoke.event(event);
+        }
         // Input queues for the next frame. Losing focus or the foreground releases everything
         // held, since the releases may never arrive. With the debug overlay, it sees each event
         // first and passes on what it doesn't use.
@@ -630,9 +625,9 @@ impl App for SandboxApp {
             self.dev.claim_touch(touch.finger, touch.timestamp);
         }
         match event {
-            Event::Quit { .. } => return finish_window(&mut self.show.fight.combat),
+            Event::Quit { .. } => return self.quit_requested(),
             Event::Window { event, .. } => match *event {
-                WindowEvent::CloseRequested => return finish_window(&mut self.show.fight.combat),
+                WindowEvent::CloseRequested => return self.quit_requested(),
                 WindowEvent::PixelSizeChanged { width, height } => self.resize(width, height),
                 // SDL reports no 0×0 size on minimize; park the surface so nothing is acquired.
                 WindowEvent::Minimized => self.resize(0, 0),
@@ -687,7 +682,7 @@ impl App for SandboxApp {
         self.input.follow_window(&self.window);
         update_hud(self.show.hud.as_mut(), now, &self.window, &mut self.input);
         if self.input.update(now) {
-            return finish_window(&mut self.show.fight.combat);
+            return self.quit_requested();
         }
         self.follow_pointer();
         self.stages.input = stopwatch.lap();
@@ -784,13 +779,16 @@ impl App for SandboxApp {
                 return AppControl::Fail;
             }
         };
-        let presented = rendered == Rendered::Presented;
+        let presented = rendered == Rendered::Presented && !self.gpu.is_lost();
         if presented {
             self.presented_frames += 1;
+            if let Some(smoke) = &mut self.smoke {
+                smoke.presented();
+            }
             self.recovery.reset();
             self.losses.presented();
             // Rendering works with this pipeline cache, so the next boot may trust it.
-            self.gpu.confirm_pipeline_cache();
+            self.renderer.confirm_pipeline_cache(&self.gpu);
         } else if rendered == Rendered::Idle {
             // Nothing blocked on vsync this frame (occluded, minimized, no surface), so pace
             // the loop here instead of spinning a core.
@@ -1131,6 +1129,9 @@ impl SandboxApp {
                 self.renderer.record(&mut graph, target);
                 #[cfg(feature = "dev")]
                 self.dev.record(&mut graph, target);
+                if let Some(smoke) = &self.smoke {
+                    smoke.record(&mut graph, target);
+                }
                 #[cfg(feature = "dev")]
                 if let Some(capture) = &capture {
                     capture.record(&mut graph, target);
@@ -1152,6 +1153,7 @@ impl SandboxApp {
                 frame.present();
                 return Ok(Rendered::Presented);
             }
+            self.renderer.finish_skipped_frame(&self.gpu);
             self.stages.render = stopwatch.lap();
             skipped
         };
@@ -1274,7 +1276,7 @@ impl SandboxApp {
         let settings = self.render_settings();
         let (content, options) = (&mut self.content, &self.options);
         let mut lost = false;
-        let stack = create_device(platform, &self.window, self.gpu_debug).and_then(|device| {
+        let stack = create_device(platform, &self.window).and_then(|device| {
             let renderer = create_renderer(
                 content,
                 &mut self.show.fight.show,
@@ -1373,6 +1375,15 @@ impl SandboxApp {
         Ok(())
     }
 
+    fn quit_requested(&mut self) -> AppControl {
+        if self.smoke.is_some() {
+            tracing::error!(target: LOG_TARGET, "platform smoke interrupted before the frame limit");
+            AppControl::Fail
+        } else {
+            finish_window(&mut self.show.fight.combat)
+        }
+    }
+
     /// `--frames N`: exit successfully once N frames were presented, or fail once the run's
     /// deadline passes without getting there; `--seconds`: exit successfully once that long has passed.
     fn frame_limit_control(&mut self) -> Option<AppControl> {
@@ -1381,6 +1392,10 @@ impl SandboxApp {
         }
         let limit = self.frame_limit?;
         if self.presented_frames >= limit {
+            if self.smoke.as_ref().is_some_and(|smoke| !smoke.complete()) {
+                tracing::error!(target: LOG_TARGET, "platform smoke did not finish before the frame limit");
+                return Some(AppControl::Fail);
+            }
             return Some(finish_window(&mut self.show.fight.combat));
         }
         let deadline = FRAME_LIMIT_MIN_DEADLINE.max(Duration::from_millis(limit.saturating_mul(50)));
@@ -1688,8 +1703,8 @@ pub(crate) fn set_meshes(
     }
 }
 
-fn create_device(platform: &Platform, window: &Window, debug: GpuDebug) -> Result<GpuDevice, AppInitError> {
-    let instance = GpuInstance::new(&GpuInstanceDesc { debug, ..GpuInstanceDesc::default() })?;
+fn create_device(platform: &Platform, window: &Window) -> Result<GpuDevice, AppInitError> {
+    let instance = sapphire_stage::gpu_instance()?;
     let handle = window.surface_handle()?;
     let target = surface_target(&handle)?;
     // SAFETY: the surface owns `handle`, retaining the native window. App state drops the

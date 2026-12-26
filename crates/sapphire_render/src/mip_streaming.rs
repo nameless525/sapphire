@@ -180,19 +180,21 @@ impl MipStreaming {
     /// Submits the copies recorded since the last submission, if any, and readies their staging to be
     /// reused once the GPU has read it. On a lost device it drops them instead.
     pub(crate) fn submit(&mut self, queue: &wgpu::Queue) {
+        let encoder = self.encoder.take();
         if self.lost() {
             self.stager.let_go();
-        }
-        let Some(encoder) = self.encoder.take() else {
-            return;
-        };
-        if self.lost() {
             return;
         }
+        let Some(encoder) = encoder else { return };
         self.staging.finish();
         queue.submit([encoder.finish()]);
-        self.staging.recall();
-        self.stager.submitted();
+        // A submit can deliver device loss. Release the charges and avoid remapping either belt.
+        if self.lost() {
+            self.stager.let_go();
+        } else {
+            self.staging.recall();
+            self.stager.submitted();
+        }
     }
 
     /// Hands a raise of texture `id`, whose top is `from_top`, to an IO worker to stage (M6 J4): `data`, its new

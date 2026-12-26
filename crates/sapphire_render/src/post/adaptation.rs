@@ -284,6 +284,7 @@ pub(crate) struct EyeAdaptation {
     builder: AdaptationBuilder,
     pipeline: wgpu::ComputePipeline,
     uniforms: wgpu::Buffer,
+    prepared: AdaptationUniforms,
     state: wgpu::Buffer,
     /// Group 0: the constants, the state and post's own constants as words.
     shared: wgpu::BindGroup,
@@ -384,6 +385,7 @@ impl EyeAdaptation {
             pipeline: builder.build(module),
             builder,
             uniforms,
+            prepared: AdaptationUniforms::default(),
             state,
             shared,
             scene_layout,
@@ -426,13 +428,12 @@ impl EyeAdaptation {
         }
     }
 
-    /// Takes the frame: reads every mapped readback, keeping the newest, takes a free one for this frame, and writes
+    /// Takes the frame: reads every mapped readback, keeping the newest, takes a free one for this frame, and prepares
     /// the pass's constants: the authored exposure `exposure` (EV) and its `multiplier` as post's constants hold
     /// it, at `word` of them, stepping by the presentation clock `time` (seconds), or settling at once at what the
     /// frame wants if `settle` (a cut, a still preview).
     pub(crate) fn prepare(
         &mut self,
-        queue: &wgpu::Queue,
         (exposure, multiplier): (f32, f32),
         (time, settle): (f64, bool),
         word: u32,
@@ -473,13 +474,17 @@ impl EyeAdaptation {
             (false, None) => Mode::Start,
             (false, Some(_)) => Mode::Step,
         };
-        let uniforms = AdaptationUniforms {
+        self.prepared = AdaptationUniforms {
             exposure: [exposure, multiplier, seconds.unwrap_or(0.0), mode.word()],
             rates: [BAND, CLOSING_RATE, OPENING_RATE, 0.0],
             key: [KEY, DEAD_BAND, 0.0, 0.0],
             words: [word, 0, 0, 0],
         };
-        queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+    }
+
+    /// The graph uploads these with post's other constants only when it runs.
+    pub(super) fn uniforms(&self) -> (AdaptationUniforms, wgpu::Buffer) {
+        (self.prepared, self.uniforms.clone())
     }
 
     /// The newest frame read back, with the frames prepared so far.

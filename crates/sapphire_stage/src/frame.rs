@@ -21,7 +21,7 @@ use sapphire_assets::AssetId;
 use sapphire_audio::AudioStats;
 use sapphire_core::alloc::{AllocCounts, AllocScope};
 use sapphire_core::thermal::ThermalReading;
-use sapphire_platform::{AppInitError, Host};
+use sapphire_platform::{AppInitError, Host, Os};
 use sapphire_render::color_vision::ColorVision;
 use sapphire_render::debug_view::DebugView;
 use sapphire_render::graph::{FrameGraph, GraphExecutor, TextureId};
@@ -31,7 +31,7 @@ use sapphire_render::quality::{
 use sapphire_render::{
     CullPose, MemoryLedger, MeshHandle, PipelineWarmup, RenderSettings, Renderer, TierBuild, TierRefused,
 };
-use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, TransientDesc, wgpu};
+use sapphire_rhi::{GpuContext, GpuContextDesc, GpuDebug, GpuInstance, GpuInstanceDesc, TransientDesc, wgpu};
 use sapphire_time::Stopwatch;
 
 /// CPU stage measurements, for a caller that reads and resets them each frame. These are
@@ -217,10 +217,35 @@ impl StageDesc {
     }
 }
 
+/// The instance for windows and captures alike, including device recovery. Use the actual
+/// platform even when a capture simulates another device's quality tier. Debug overrides
+/// still apply in [`GpuInstance::new`].
+pub fn gpu_instance() -> Result<GpuInstance, AppInitError> {
+    let debug = gpu_debug(GpuDebug::default(), Os::CURRENT, sapphire_platform::is_emulator());
+    Ok(GpuInstance::new(&GpuInstanceDesc { debug, ..GpuInstanceDesc::default() })?)
+}
+
+// The Android emulator's Vulkan driver (gfxstream) crashes naming objects during device
+// creation. Keep validation, and never turn on anything the build left off.
+fn gpu_debug(base: GpuDebug, os: Os, emulator: bool) -> GpuDebug {
+    if os == Os::Android && emulator { GpuDebug { object_labels: false, ..base } } else { base }
+}
+
+#[test]
+fn only_the_android_emulator_drops_debug_labels() {
+    assert_eq!(gpu_debug(GpuDebug::ALL, Os::Android, true), GpuDebug::VALIDATION);
+    assert_eq!(gpu_debug(GpuDebug::NONE, Os::Android, true), GpuDebug::NONE);
+    for (os, emulator) in [(Os::Android, false), (Os::Ios, true), (Os::Linux, false)] {
+        for base in [GpuDebug::ALL, GpuDebug::NONE] {
+            assert_eq!(gpu_debug(base, os, emulator), base);
+        }
+    }
+}
+
 /// A device with no window: for a stage that draws into textures, where no one's watching, so an error
 /// fails the run ([`gpu_failure`]) in every build rather than logging and going on.
 pub fn headless_gpu() -> Result<GpuContext, AppInitError> {
-    let instance = GpuInstance::new(&GpuInstanceDesc::default())?;
+    let instance = gpu_instance()?;
     let desc = GpuContextDesc { hold_errors: true, ..GpuContextDesc::default() };
     Ok(GpuContext::new(&instance, &desc, None)?)
 }
@@ -911,6 +936,7 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         self.scene.follow_render_settings(self.renderer.settings());
         let packet = self.scene.frame_packet(alpha, None, &mut *self.show);
         self.renderer.prepare(&self.gpu, packet);
+        self.renderer.finish_skipped_frame(&self.gpu);
     }
 
     /// A pass of streaming with no frame drawn (M6 G2b): the content's update, which brings loads in and hands

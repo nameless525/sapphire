@@ -5,6 +5,30 @@ use std::ops::Range;
 
 use sapphire_rhi::wgpu;
 
+/// Growth of one buffer or a collection, since creation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GrowthStats {
+    pub replacements: u32,
+    pub submissions: u32,
+}
+
+impl std::ops::Add for GrowthStats {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            replacements: self.replacements + other.replacements,
+            submissions: self.submissions + other.submissions,
+        }
+    }
+}
+
+impl std::iter::Sum for GrowthStats {
+    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+        iter.fold(Self::default(), std::ops::Add::add)
+    }
+}
+
 /// A buffer that is replaced by a larger one when it runs out of room. Whoever binds it must
 /// rebuild bind groups when [`GrowableBuffer::reserve`] reports a replacement.
 #[derive(Debug)]
@@ -16,7 +40,7 @@ pub(crate) struct GrowableBuffer {
     /// What it was made to hold: the least [`Self::floor`] gives back to.
     initial: u64,
     /// Times the buffer was replaced by a larger one (rule R9 stats).
-    growths: u32,
+    growths: GrowthStats,
 }
 
 impl GrowableBuffer {
@@ -33,7 +57,7 @@ impl GrowableBuffer {
         let usage = usage | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
         let initial = capacity.min(max_size);
         let buffer = create(device, label, usage, initial);
-        Self { buffer, label, usage, max_size, initial, growths: 0 }
+        Self { buffer, label, usage, max_size, initial, growths: GrowthStats::default() }
     }
 
     /// The size of this buffer at its floor holding `needed` bytes (M5 D9): the room growing from
@@ -72,7 +96,7 @@ impl GrowableBuffer {
         self.max_size / item_bytes
     }
 
-    pub(crate) fn growths(&self) -> u32 {
+    pub(crate) fn growths(&self) -> GrowthStats {
         self.growths
     }
 
@@ -114,10 +138,11 @@ impl GrowableBuffer {
                 device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(self.label) });
             encoder.copy_buffer_to_buffer(&self.buffer, 0, &grown, 0, keep);
             queue.submit([encoder.finish()]);
+            self.growths.submissions += 1;
         }
         tracing::debug!(target: crate::LOG_TARGET, label = self.label, capacity, "grew GPU buffer");
         self.buffer = grown;
-        self.growths += 1;
+        self.growths.replacements += 1;
         true
     }
 }
@@ -323,6 +348,41 @@ mod tests {
         let buffer = GrowableBuffer::new(gpu.device(), "test", wgpu::BufferUsages::STORAGE, 64, 1024);
         assert_eq!([1023, 1024, 1025].map(|needed| buffer.fits(needed)), [true, true, false]);
         assert_eq!([192, 1024, 1025].map(|item| buffer.max_items(item)), [5, 1, 0]);
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn preserving_growth_submits_copies_only_for_populated_streams() {
+        use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc};
+        let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+        let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
+        let (device, queue) = (gpu.device(), gpu.queue());
+        let streams = [5u8, 7].map(|value| {
+            let mut buffer = GrowableBuffer::new(device, "stream", wgpu::BufferUsages::VERTEX, 16, 64);
+            assert!(buffer.reserve(device, queue, 32, 0));
+            queue.write_buffer(buffer.buffer(), 0, &[value; 8]);
+            assert!(buffer.reserve(device, queue, 64, 8));
+            queue.write_buffer(buffer.buffer(), 8, &[value + 1; 8]);
+            assert!(!buffer.reserve(device, queue, 64, 16));
+            buffer
+        });
+        let growths: GrowthStats = streams.iter().map(GrowableBuffer::growths).sum();
+        assert_eq!(growths, GrowthStats { replacements: 4, submissions: 2 });
+        let output = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 32,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        for (i, stream) in streams.iter().enumerate() {
+            encoder.copy_buffer_to_buffer(stream.buffer(), 0, &output, i as u64 * 16, 16);
+        }
+        queue.submit([encoder.finish()]);
+        output.map_async(wgpu::MapMode::Read, .., |result| result.expect("read"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let bytes = output.get_mapped_range(..).expect("mapped");
+        assert_eq!(bytes[..], [[5; 8], [6; 8], [7; 8], [8; 8]].concat());
     }
 
     /// A write through the belt on a lost device, whose buffers are all invalid then: into a chunk still

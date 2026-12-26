@@ -170,6 +170,35 @@ fn run_posing(
 
 #[test]
 #[ignore = "needs a GPU"]
+fn a_fog_card_omitted_at_the_coarse_level_binds_nothing() {
+    use sapphire_assets::material::FogCardMaterial;
+    let gpu = gpu();
+    let draw = |mesh: &Mesh, level| {
+        let settings = with_levels(LevelsMode::Fixed(level), moving());
+        let (images, stats) =
+            run(&gpu, settings, mesh, 1, |_| CharacterDetail::ByError, |_| true).pop().expect("frame");
+        let main = stats.passes.main;
+        assert!(main.levels[level as usize] > 0);
+        (images, main.draws, main.considered, stats.state_changes.pipelines)
+    };
+    let mut mesh = sphere_with_levels();
+    let absent = draw(&mesh, 1);
+    let card = FogCardMaterial { depth_fade: 0.0, ..FogCardMaterial::default() };
+    let swizzles = [Swizzle::IDENTITY; FogCardMaterial::TEXTURE_SLOTS.len()];
+    let material = Material::from_document(&card, &swizzles).expect("card");
+    mesh.materials.push(MaterialSlot::embedded("card", material));
+    let fine = &mut mesh.lods[0].submeshes;
+    fine[0].index_count -= 6;
+    fine.push(Submesh { first_index: fine[0].index_count, index_count: 6, material: 1 });
+    mesh.lods[1].submeshes.push(Submesh { first_index: 0, index_count: 0, material: 1 });
+    let coarse = draw(&mesh, 1);
+    assert!(coarse.0 == absent.0, "both coarse images omit the card");
+    assert_eq!((coarse.1, coarse.2, coarse.3), (absent.1, absent.2, absent.3));
+    assert_eq!(draw(&mesh, 0).1, absent.1 + 1);
+}
+
+#[test]
+#[ignore = "needs a GPU"]
 fn a_character_held_at_each_level_draws_its_triangles_and_skins_its_prefix() {
     let gpu = gpu();
     let leveled = sphere_with_levels();

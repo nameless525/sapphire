@@ -5861,9 +5861,9 @@ impl Content {
 
     /// The answer to [`LifecycleEvent::LowMemory`](sapphire_platform::LifecycleEvent::LowMemory) on `os`, the
     /// one path the sandbox and the game both take (review PA-004, M6 X2): where the warning means pressure
-    /// ([`Os::memory_warnings_are_pressure`], iOS), [`Self::trim`], logged with what it freed, and the texture
-    /// levels the streamer keeps past their need let go at the next update (M6 J4c); elsewhere nothing
-    /// (Android's SDL sends one on every trip to the background, which mustn't cost a reload each).
+    /// ([`Os::memory_warnings_are_pressure`], iOS or Android), [`Self::trim`], logged with what it freed,
+    /// and the texture levels the streamer keeps past their need let go at the next update (M6 J4c).
+    /// Android's platform layer has filtered out routine background notifications.
     pub fn memory_warning(&mut self, os: Os) -> Option<MemoryTrim> {
         if !os.memory_warnings_are_pressure() {
             return None;
@@ -6482,25 +6482,34 @@ pub(crate) mod new_renderer_tests {
         assert_eq!(content.server.state(&content.character), LoadState::Ready);
     }
 
-    /// A memory warning trims what nothing holds where it means pressure (iOS), and does nothing where it
-    /// doesn't (Android's comes with every trip to the background; desktops send none): the path the sandbox
-    /// and the game share (review PA-004, M6 X2). What the scene holds, the character, stays.
     #[test]
-    fn a_memory_warning_trims_what_nothing_holds_on_ios_only() {
+    fn a_mobile_memory_warning_trims_only_unused_unpinned_assets() {
+        for os in [Os::Ios, Os::Android] {
+            check_memory_warning(os);
+        }
+    }
+
+    fn check_memory_warning(os: Os) {
         const LEFT: AssetId = AssetId::from_bytes([0x72; 16]);
-        let left = PackAsset::encode(
-            LEFT,
-            AssetKind::Material,
-            Codec::Lz4,
-            &material(CharacterSurface::Body).to_cooked().expect("cooked"),
-            Vec::new(),
-            3,
-        );
-        let mut content = content_sharing(MemoryPackSource::new(), vec![left.expect("encoded")]);
+        const PINNED: AssetId = AssetId::from_bytes([0x73; 16]);
+        let pack = |id| {
+            PackAsset::encode(
+                id,
+                AssetKind::Material,
+                Codec::Lz4,
+                &material(CharacterSurface::Body).to_cooked().expect("cooked"),
+                Vec::new(),
+                3,
+            )
+            .expect("encoded")
+        };
+        let mut content = content_sharing(MemoryPackSource::new(), vec![pack(LEFT), pack(PINNED)]);
         let handle = content.server.load_with::<Material>(LEFT, LoadPriority::Normal).expect("loading");
+        let pinned = content.server.load_with::<Material>(PINNED, LoadPriority::Normal).expect("loading");
         for _ in 0..100 {
             content.server.upload(|_| Ok(()));
             if content.server.state(&handle) == LoadState::Ready
+                && content.server.state(&pinned) == LoadState::Ready
                 && content.server.state(&content.character) == LoadState::Ready
             {
                 break;
@@ -6508,17 +6517,24 @@ pub(crate) mod new_renderer_tests {
             content.server.wait(std::time::Duration::from_millis(100));
         }
         assert_eq!(content.server.state(&handle), LoadState::Ready, "the material loaded");
+        assert_eq!(content.server.state(&pinned), LoadState::Ready);
+        content.server.pin(&pinned);
+        drop(pinned);
         drop(handle);
         let held = content.stats();
 
-        for os in [Os::Android, Os::MacOs, Os::Windows, Os::Linux] {
+        for os in [Os::MacOs, Os::Windows, Os::Linux] {
             assert_eq!(content.memory_warning(os), None, "{os:?}");
         }
-        assert_eq!(content.stats().unloads, held.unloads, "nothing unloaded off iOS");
+        assert_eq!(content.stats().unloads, held.unloads, "nothing unloaded on desktop");
 
-        let trim = content.memory_warning(Os::Ios).expect("iOS trims");
+        let trim = content.memory_warning(os).expect("mobile trims");
         assert_eq!((trim.unloaded, trim.assets), (1, held.assets - 1), "{trim:?}");
         assert!(trim.resident_after < trim.resident_before, "{trim:?}");
+        let pinned =
+            content.server.load_with::<Material>(PINNED, LoadPriority::Normal).expect("still pinned");
+        assert_eq!(content.server.state(&pinned), LoadState::Ready);
+        content.server.unpin(&pinned);
         assert_eq!(content.server.state(&content.character), LoadState::Ready, "what's held stays");
     }
 }

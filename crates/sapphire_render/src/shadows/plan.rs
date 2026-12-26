@@ -1428,7 +1428,7 @@ impl ShadowPlan {
                     // A spot tile draws it at the tile's texel as its map does: kept whole, at
                     // level 0; by error, at the level the tile asks for, so a lamp doesn't make
                     // skinning skin it whole.
-                    if !self.spots.is_empty() && !characters.unseen(slot) {
+                    if !self.spots.is_empty() && !characters.unseen(slot) && !characters.in_inset(slot) {
                         let stretch = max_stretch(transform);
                         spot_caster =
                             slots.world_bounds(slot, meshes).map(|sphere| (sphere, true, errors, stretch));

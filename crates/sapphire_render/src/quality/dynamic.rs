@@ -50,7 +50,8 @@
 //!   controller waits rather than falling back: those frames' lengths include loading.
 //! - **Frame time** ([`ResolutionSignal::FrameTime`]), only on devices without timestamp
 //!   queries: the CPU's frame time against the tier's frame. A vsync-paced frame sits at the
-//!   budget whatever its headroom, so this signal counts only a missed vsync as over (115%), and
+//!   budget whatever its headroom, so this signal counts only a missed vsync as over (115%), starts
+//!   from a frame that kept its pace, as one refresh more can be the display's cadence (60 fps at 90 Hz), and
 //!   raises the scale only when frames come in well under the budget (without vsync); on a paced
 //!   display a scale the load lowered holds, and one a ceiling lowered goes back with the ceiling, as
 //!   no frame would ever say there is room for it. It can't tell a CPU-bound frame from a GPU-bound
@@ -445,7 +446,9 @@ impl DynamicResolution {
             self.load = None;
         }
         let load = time.as_secs_f32() / pixels;
-        self.load = Some(match self.load {
+        // The first length alone may be a refresh over the pace by the display's cadence: weigh it like any other.
+        let paced = (signal == ResolutionSignal::FrameTime).then(|| self.budget.frame.as_secs_f32() / pixels);
+        self.load = Some(match self.load.or(paced) {
             Some(smoothed) => smoothed + (load - smoothed) * SMOOTHING,
             None => load,
         });

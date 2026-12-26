@@ -3000,11 +3000,18 @@ mod tests {
         }
     }
 
-    /// A phone that times no GPU passes, on a 60 Hz display: a frame lasts the pace the ladder asks for, or as many
-    /// refreshes as its GPU takes, `full_ms` at full scale and an eighth less without the optional passes.
+    /// A phone that times no GPU passes: a frame lasts the refreshes the ladder's pace is due on, as the platform's
+    /// pacer counts them, or as many as its GPU takes, `full_ms` at full scale and an eighth less without the
+    /// optional passes.
     struct Untimed {
         quality: Quality,
         full_ms: f32,
+        /// The display's refresh rate, 60 unless a test sets it.
+        hz: f64,
+        /// What the frames so far overpaid, in refreshes.
+        carry: f64,
+        /// Frames that took longer than their pace.
+        missed: u32,
         frame: u64,
         now: f64,
         length: f64,
@@ -3020,7 +3027,17 @@ mod tests {
             let mut quality = Quality::new(TierTable::shipped(), &GpuTable::shipped(), &phone, settings);
             assert_eq!(quality.active().id, TierId::MobileHigh);
             quality.dynamic.set_enabled(true);
-            Self { quality, full_ms, frame: 1, now: 0.0, length: 1.0 / 60.0, moves: Vec::new() }
+            Self {
+                quality,
+                full_ms,
+                hz: 60.0,
+                carry: 0.0,
+                missed: 0,
+                frame: 1,
+                now: 0.0,
+                length: 1.0 / 60.0,
+                moves: Vec::new(),
+            }
         }
 
         fn run(&mut self, seconds: f64, heat: sapphire_core::thermal::ThermalState) {
@@ -3036,9 +3053,14 @@ mod tests {
                 let timing = FrameTiming { frame: self.frame, gpu: None, frame_time };
                 let factor = self.quality.dynamic.update(&timing, 1_000_000.0);
                 let shed = if state.shed.is_empty() { 1.0 } else { 0.87 };
-                let refreshes = (self.full_ms * factor * factor * shed * 0.06).ceil().max(1.0);
+                let work = f64::from(self.full_ms * factor * factor * shed) * self.hz / 1000.0;
                 let rate = self.quality.frame_rate().expect("a rate").get();
-                self.length = (f64::from(refreshes) / 60.0).max(1.0 / f64::from(rate));
+                let owed = self.hz / f64::from(rate) - self.carry;
+                let due = (owed - 1e-4).ceil();
+                let late = work.ceil() > due;
+                self.missed += u32::from(late);
+                self.carry = if late { 0.0 } else { due - owed };
+                self.length = work.ceil().max(due) / self.hz;
                 self.now += self.length;
                 self.frame += 1;
             }
@@ -3095,6 +3117,29 @@ mod tests {
                 phone.run(300.0, Nominal);
             }
             assert_eq!(phone.moves.len(), settled, "{full_ms} ms, waves: {:?}", phone.moves);
+        }
+    }
+
+    /// At 90 or 144 Hz a 60 fps frame is one refresh longer than the next, so the one that comes first after a move
+    /// may be a long one: a phone with room keeps its full scale through it.
+    #[test]
+    fn untimed_frames_of_uneven_length_keep_the_scale() {
+        use sapphire_core::thermal::ThermalState::{Moderate, Nominal, Severe};
+        for hz in [90.0, 120.0, 144.0] {
+            let mut phone = Untimed::new(10.0);
+            phone.hz = hz;
+            phone.run(60.0, Nominal);
+            assert_eq!(phone.quality.dynamic.factor(), 1.0, "{hz} Hz, never hot");
+            for heat in [Severe, Moderate, Severe] {
+                phone.run(35.0, heat);
+                phone.run(601.0, Nominal);
+                assert_eq!(
+                    (phone.depth(), phone.quality.dynamic.factor()),
+                    (0, 1.0),
+                    "{hz} Hz, after {heat:?}"
+                );
+            }
+            assert_eq!(phone.missed, 0, "{hz} Hz");
         }
     }
 

@@ -1598,6 +1598,45 @@ fn a_release_given_up_with_none_before_it_leaves_the_shipped_one() {
     assert_starts_on(&launch(&app), &app.shipped, &first, 1);
 }
 
+/// A check of suspected packs that can't finish, or that a kill ends, neither comes back at every launch nor keeps the
+/// start from being counted: a release that never stands is given up as ever, and what's damaged is found by the next
+/// check asked for.
+#[test]
+fn a_check_cut_short_neither_comes_back_nor_keeps_a_start_from_counting() {
+    let dir = TestDir::new("suspect_cut");
+    let (app, first, second, third) = on_trial(&dir);
+    let Some(Location::Patched(damaged)) = app.open().pack("shared") else { panic!("a patched pack") };
+    let suspected = || listing(&app.root).contains(&"suspect".to_owned());
+    let whole = fs::read(&damaged).expect("reads the pack");
+    rot(&damaged, whole.len() - 200);
+    app.open().suspect();
+    let mut steps = Faulty::new(2, Fault::Die, &app.root);
+    let killed = panic::catch_unwind(AssertUnwindSafe(|| app.open().begin_launch_with(&mut steps)));
+    assert!(killed.is_err_and(|payload| payload.is::<Died>()));
+    assert!(!suspected() && damaged.exists(), "killed as it removed the pack, with the marker gone");
+    fs::write(&damaged, whole).expect("puts the pack back");
+
+    // Each start fails, which suspects the packs, and the marker can't be removed.
+    for _ in 0..2 {
+        app.open().suspect();
+        let mut installation = app.open();
+        installation
+            .begin_launch_with(&mut Faulty::new(1, Fault::Fail, &app.root))
+            .expect("counts the start");
+        assert!(suspected());
+        assert_starts_on(&installation, &app.shipped, &third, 3);
+    }
+    let mut back = app.open();
+    back.begin_launch_with(&mut Faulty::new(1, Fault::Fail, &app.root)).expect("gives it up");
+    assert_starts_on(&back, &app.shipped, &second, 2);
+
+    // Asked for again, the check finds a damaged pack.
+    let Some(Location::Patched(damaged)) = app.open().pack("shared") else { panic!("a patched pack") };
+    rot(&damaged, fs::metadata(&damaged).expect("its size").len() as usize - 200);
+    assert_starts_on(&launch(&app), &app.shipped, &first, 1);
+    assert!(!damaged.exists() && !suspected());
+}
+
 /// A later release that comes in while one is on trial has the last that stood behind it, not that one.
 #[test]
 fn a_release_installed_over_one_on_trial_falls_back_past_it() {

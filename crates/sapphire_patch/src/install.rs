@@ -767,8 +767,13 @@ impl<S: Shipped> Installation<S> {
     /// starts on what it shipped and the next check installs it again, and a group short of one isn't held. One whose
     /// bytes the storage lost ([`sapphire_platform::is_media_error`]) goes as well; any other failed read says nothing
     /// of what it holds, so it stays.
+    ///
+    /// The marker goes first: a player who ends a long check, or storage that hangs in it, mustn't meet it again at
+    /// every launch. What's damaged still fails the load that reads it, which asks for the next one.
     fn remove_damaged(&mut self, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
         let _lock = self.lock()?;
+        let marker = self.root().join(SUSPECT);
+        steps.remove(&marker).map_err(io_error(&marker))?;
         for pack in &self.current().packs {
             let Location::Patched(path) = self.pack_location(pack) else { continue };
             let whole = match verify_pack(&path, pack, None) {
@@ -778,8 +783,10 @@ impl<S: Shipped> Installation<S> {
             match whole {
                 Ok(true) => {}
                 Ok(false) => {
-                    tracing::warn!(target: "sapphire::patch", pack = pack.name, "an installed pack is damaged; removed");
-                    steps.remove(&path).map_err(io_error(&path))?;
+                    tracing::warn!(target: "sapphire::patch", pack = pack.name, "an installed pack is damaged; it goes");
+                    if let Err(error) = steps.remove(&path) {
+                        tracing::warn!(target: "sapphire::patch", pack = pack.name, %error, "the damaged pack stays");
+                    }
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => {
@@ -787,9 +794,6 @@ impl<S: Shipped> Installation<S> {
                 }
             }
         }
-        // Last, so a kill leaves the next launch to look again.
-        let marker = self.root().join(SUSPECT);
-        steps.remove(&marker).map_err(io_error(&marker))?;
         self.patch = self.launch_patch().filter(|patch| patch.manifest.min_app_build <= self.app_build);
         self.opened = self.patch.as_ref().map(|patch| patch.manifest.clone());
         Ok(())
@@ -808,8 +812,11 @@ impl<S: Shipped> Installation<S> {
 
     /// [`Self::begin_launch`], through `steps`.
     pub fn begin_launch_with(&mut self, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
-        if self.root().join(SUSPECT).exists() {
-            self.remove_damaged(steps)?;
+        // One that can't end mustn't keep the start from being counted.
+        if self.root().join(SUSPECT).exists()
+            && let Err(error) = self.remove_damaged(steps)
+        {
+            tracing::warn!(target: "sapphire::patch", %error, "the installed packs aren't checked");
         }
         // A release that has stood costs a launch this one look.
         let Some(path) = self.trial_path().filter(|path| path.exists()) else { return Ok(()) };

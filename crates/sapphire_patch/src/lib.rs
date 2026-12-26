@@ -132,8 +132,8 @@
 //! of the same release or a later one replaces it, its unreadable parts made again. Where the manifest itself can't be
 //! read, its version isn't known, and nothing is installed over what may be a newer release. A pack's blocks
 //! aren't read at a launch: one that rotted fails the load that reads it, or the install that keeps it. Either says so
-//! ([`Installation::suspect`]), and the next launch alone reads the installed packs through and removes a damaged one,
-//! so the release is none, as with a lost file, and is installed again.
+//! ([`Installation::suspect`]), and the next launch alone, however its look ends, reads the installed packs through and
+//! removes a damaged one, so the release is none, as with a lost file, and is installed again.
 //!
 //! **The release before stays** until [`Installation::confirm_launch`], which the game calls once it has
 //! launched well on the current one. A process still running on the old release may yet mount its packs, so

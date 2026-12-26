@@ -8,7 +8,7 @@
 //! deletes its file and its sidecar, and the folders `New` made for it if they're empty now. History is each
 //! document's own, so another document can still name its ID when its own history is spent (a zone its
 //! colliders): the undo is refused while any document under the roots, open or on disk, names the ID, saying
-//! which, so that one's step is taken back first ([`browse::where_used`]). It's refused too while the file or the
+//! which, so the unlink can be saved first. It's refused too while the file or the
 //! document holds anything but what `New` wrote (a save of edits since, or an edit taken from disk): saved back
 //! to the blank, the next undo deletes it.
 //! A redo doesn't make it again. A document closed stops being one `New` made, so opening it again never offers
@@ -25,9 +25,9 @@ use std::path::{Path, PathBuf};
 
 use sapphire_assets::AssetId;
 use sapphire_document::Kind;
+use sapphire_document::identity::Sidecars;
 
 use super::{Editor, Notice};
-use crate::browse;
 
 /// A document `New` made this session.
 #[derive(Debug)]
@@ -35,8 +35,8 @@ pub(super) struct Made {
     id: AssetId,
     /// What it held as it was made.
     bytes: Vec<u8>,
-    /// The folder made for it, if one was.
-    folder: Option<PathBuf>,
+    /// Each ancestor made by a creation in this session, deepest first.
+    folders: Vec<PathBuf>,
 }
 
 impl Editor {
@@ -52,20 +52,33 @@ impl Editor {
             self.refuse(format!("{} isn't a file's path", path.display()));
             return;
         };
-        // Only the first folder down that wasn't there is kept: undo removes each empty folder from the file's up
-        // to it.
-        let folder = parent.ancestors().take_while(|folder| !folder.exists()).last().map(Path::to_owned);
-        if let Err(error) = fs::create_dir_all(parent) {
-            self.refuse(format!("{}: {error}", parent.display()));
-            return;
+        let mut folders = Vec::new();
+        let missing: Vec<_> = parent.ancestors().take_while(|folder| !folder.exists()).collect();
+        for folder in missing.into_iter().rev() {
+            match fs::create_dir(folder) {
+                Ok(()) => folders.push(folder.to_owned()),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && folder.is_dir() => {}
+                Err(error) => {
+                    remove_empty_folders(folders.iter().rev());
+                    self.refuse(format!("{}: {error}", folder.display()));
+                    return;
+                }
+            }
         }
+        folders.reverse();
+        let roots = self.documents.roots().to_owned();
         self.add_roots_around(&path, true);
         let made = kind.create(&mut self.documents, &path, id);
         let made = match made {
             Ok(made) => made,
             Err(error) => {
-                if let Some(folder) = &folder {
-                    let _ = fs::remove_dir_all(folder);
+                remove_empty_folders(&folders);
+                if self.documents.roots() != roots {
+                    self.documents.set_roots(roots);
+                    if let Err(why) = self.documents.rescan() {
+                        self.refuse(format!("{error}, and the previous roots couldn't be rescanned: {why}"));
+                        return;
+                    }
                 }
                 self.refuse(error.to_string());
                 return;
@@ -75,7 +88,14 @@ impl Editor {
             self.drawn_asset = Some(made);
         }
         let bytes = self.documents.file(made).map(|file| file.bytes().to_vec()).unwrap_or_default();
-        self.made.push(Made { id: made, bytes, folder });
+        // Another creation may be undone first. Share only the folders we actually created.
+        folders.extend(
+            parent
+                .ancestors()
+                .filter(|&folder| self.made.iter().any(|made| made.folders.iter().any(|ours| ours == folder)))
+                .map(Path::to_owned),
+        );
+        self.made.push(Made { id: made, bytes, folders });
         self.opened(made, &path, kind);
         let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         self.say(Notice { text: format!("made {name}"), trouble: false });
@@ -95,10 +115,8 @@ impl Editor {
             return;
         };
         let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        let users = browse::where_used(id, &self.documents, None);
-        if let Some(user) = users.iter().find(|user| user.names) {
-            let named = user.path.file_name().unwrap_or(user.path.as_os_str()).to_string_lossy();
-            self.refuse(format!("{named} names {name}: take that back first"));
+        if let Err(why) = self.check_unused(id, &path) {
+            self.refuse(why);
             return;
         }
         let wrote = &self.made[at].bytes;
@@ -115,14 +133,46 @@ impl Editor {
         match self.documents.delete(id) {
             Ok(()) => {
                 let made = self.made.remove(at);
-                if let Some(folder) = made.folder {
-                    remove_empty_folders(&path, &folder);
-                }
+                remove_empty_folders(&made.folders);
                 self.close(id);
                 self.refresh_problems();
                 self.say(Notice { text: format!("took back making {name}: it's deleted"), trouble: false });
             }
             Err(error) => self.refuse(error.to_string()),
+        }
+    }
+
+    /// Unlike the browser, destructive undo must check both versions of an open file. A fresh scan
+    /// sees dependencies added since the last poll without refreshing away any open document.
+    fn check_unused(&self, id: AssetId, target: &Path) -> Result<(), String> {
+        let inventory = Sidecars::scan(self.documents.roots()).map_err(|error| error.to_string())?;
+        let spelled = id.to_string();
+        let layer = Kind::of(target) == Some(Kind::ZoneLayer);
+        let name = target.file_name().unwrap_or_default().to_string_lossy();
+        let mut uses = std::collections::BTreeSet::new();
+        let mut check = |path: &Path, kind: Option<Kind>, text: &str| -> Result<(), String> {
+            let named = text.to_ascii_lowercase().contains(&spelled)
+                || names_path(path, kind, text, target, layer)
+                    .map_err(|why| format!("{}: {why}", path.display()))?;
+            if named {
+                uses.insert(format!("{} names {name}", path.display()));
+            }
+            Ok(())
+        };
+        for open in self.documents.ids().filter(|open| *open != id) {
+            if let (Some(path), Some(file)) = (self.documents.path(open), self.documents.any(open)) {
+                check(path, Kind::of(path), file.text())?;
+            }
+        }
+        for (path, kind) in inventory.documents().filter(|(path, _)| *path != target) {
+            let text = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+            check(path, Some(kind), &text)?;
+        }
+        if uses.is_empty() {
+            Ok(())
+        } else {
+            let why = uses.into_iter().collect::<Vec<_>>().join(", ");
+            Err(format!("{why}: remove the references and save first"))
         }
     }
 
@@ -132,13 +182,46 @@ impl Editor {
     }
 }
 
-/// Removes each folder from `path`'s up to `top`, while it's empty: the chain `New` made, as far as nothing else
-/// came to be in it.
-fn remove_empty_folders(path: &Path, top: &Path) {
-    for folder in path.ancestors().skip(1) {
-        if !folder.starts_with(top) || fs::remove_dir(folder).is_err() {
-            return;
+/// Some references are paths, relative to the zone for layers and to the repository for scenarios.
+fn names_path(
+    path: &Path,
+    kind: Option<Kind>,
+    text: &str,
+    target: &Path,
+    layer: bool,
+) -> Result<bool, String> {
+    let same = |at: PathBuf| {
+        tidy(&at) == target || matches!((at.canonicalize(), target.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    };
+    match kind {
+        Some(Kind::Zone) if layer => {
+            let zone = sapphire_zone::ZoneDocument::from_ron(text).map_err(|error| error.to_string())?;
+            let folder = path.parent().unwrap_or(Path::new(""));
+            Ok(zone.layers.iter().any(|named| same(folder.join(named))))
         }
+        Some(Kind::Scenario) => {
+            let Some(root) = super::repository_around(path) else { return Ok(false) };
+            let scenario: sapphire_gameplay::replay::document::ScenarioDocument =
+                sapphire_serialize::from_ron(text).map_err(|error| error.to_string())?;
+            Ok(scenario
+                .zone
+                .iter()
+                .chain([&scenario.colliders])
+                .chain(&scenario.encounters)
+                .chain(&scenario.moves)
+                .chain(&scenario.shelf)
+                .chain(&scenario.timelines)
+                .chain(&scenario.dialogues)
+                .any(|name| same(root.join(name))))
+        }
+        _ => Ok(false),
+    }
+}
+
+/// A folder is only removed if still empty. A sibling file, including one made externally, stays.
+fn remove_empty_folders<'a>(folders: impl IntoIterator<Item = &'a PathBuf>) {
+    for folder in folders {
+        let _ = fs::remove_dir(folder);
     }
 }
 

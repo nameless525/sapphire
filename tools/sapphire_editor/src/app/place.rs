@@ -65,6 +65,8 @@ pub(super) struct Carried {
 pub struct WhereUsed {
     pub id: AssetId,
     pub users: Vec<User>,
+    /// Why only source references could be listed, if the cook's index wasn't readable.
+    pub missing_index: Option<String>,
 }
 
 impl Editor {
@@ -205,10 +207,11 @@ impl Editor {
     /// Lists every document that uses `id` under the browser: what [`Command::WhereUsed`] does.
     pub(super) fn show_where_used(&mut self, id: AssetId) {
         // The cook's index as it is now, whether or not the browser has drawn: a script's answer is a window's.
-        self.thumbnails.follow(self.content.as_deref(), self.cooks_landed(), &self.documents);
+        self.thumbnails.refresh(self.content.as_deref(), self.cooks_landed(), &self.documents);
         let index = self.thumbnails.index();
         let users = browse::where_used(id, &self.documents, index);
-        self.browser.where_used = Some(WhereUsed { id, users });
+        let missing_index = self.thumbnails.why_none().map(str::to_owned);
+        self.browser.where_used = Some(WhereUsed { id, users, missing_index });
     }
 
     /// What the browser lists of an asset's users, if it's been asked.
@@ -229,40 +232,64 @@ impl Editor {
         let mut close = false;
         ui.separator();
         ui.horizontal(|ui| {
-            let heading = format!("Where {} is used", name.as_deref().unwrap_or("it"));
-            ui.label(RichText::new(heading).small().strong());
+            let name = name.as_deref().unwrap_or("it");
             close = ui.small_button("Close list").clicked();
+            let heading = if shown.missing_index.is_some() {
+                format!("Sources only for {name}")
+            } else {
+                format!("Where {name} is used")
+            };
+            let response = ui.add(egui::Label::new(RichText::new(heading).small().strong()).truncate());
+            if let Some(why) = &shown.missing_index {
+                response.on_hover_text(why);
+            }
         });
         if shown.users.is_empty() {
-            ui.label(RichText::new("Nothing uses it").small().color(Color32::from_gray(150)));
+            let empty =
+                if shown.missing_index.is_some() { "No source references found" } else { "Nothing uses it" };
+            ui.label(RichText::new(empty).small().color(Color32::from_gray(150)));
         }
-        for user in &shown.users {
-            let name = user
-                .path
-                .file_name()
-                .map_or_else(|| user.path.display().to_string(), |name| name.to_string_lossy().into_owned());
-            let how = match (user.names, user.cooked) {
-                (true, true) => "names it, and its cook uses it",
-                (true, false) => "names it",
-                (false, _) => "its cook uses it",
-            };
-            // A user that's no document (a mesh's source a material binds) is listed, not opened.
-            let document = Kind::of(&user.path).is_some();
-            let text = format!("{name} ({how})");
-            if document {
-                if ui.selectable_label(false, text).on_hover_text(user.path.display().to_string()).clicked() {
-                    open = Some(user.path.clone());
+        let height = ui.spacing().interact_size.y;
+        egui::ScrollArea::vertical()
+            .id_salt(("where used", shown.id))
+            .min_scrolled_height(height)
+            .max_height(ui.available_height().max(height))
+            .show_rows(ui, height, shown.users.len(), |ui, rows| {
+                for user in &shown.users[rows] {
+                    let name = user.path.file_name().map_or_else(
+                        || user.path.display().to_string(),
+                        |name| name.to_string_lossy().into_owned(),
+                    );
+                    let how = match (user.names, user.cooked) {
+                        (true, true) => "names it, and its cook uses it",
+                        (true, false) => "names it",
+                        (false, _) => "its cook uses it",
+                    };
+                    // A user that's no document (a mesh's source a material binds) is listed, not opened.
+                    let document = Kind::of(&user.path).is_some();
+                    let text = format!("{name} ({how})");
+                    if document {
+                        if ui
+                            .add(egui::Button::selectable(false, text).truncate())
+                            .on_hover_text(user.path.display().to_string())
+                            .clicked()
+                        {
+                            open = Some(user.path.clone());
+                        }
+                    } else {
+                        ui.add_sized(
+                            [ui.available_width(), height],
+                            egui::Label::new(RichText::new(text).color(Color32::from_gray(170))).truncate(),
+                        )
+                        .on_hover_text(format!("{}: no document the editor opens", user.path.display()));
+                    }
                 }
-            } else {
-                ui.label(RichText::new(text).color(Color32::from_gray(170)))
-                    .on_hover_text(format!("{}: no document the editor opens", user.path.display()));
-            }
-        }
+            });
         if close {
             self.browser.where_used = None;
         }
         if let Some(path) = open {
-            self.act(Command::Open(path));
+            self.ask(Command::Open(path));
         }
     }
 
@@ -271,12 +298,14 @@ impl Editor {
     /// else, it places nothing.
     pub(super) fn settle_carried(&mut self, ui: &Ui) {
         let Some(carried) = &self.browser.carried else { return };
+        if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.browser.carried = None;
+            return;
+        }
         let (pointer, down) = ui.input(|input| {
             (input.pointer.interact_pos().or(input.pointer.hover_pos()), input.pointer.primary_down())
         });
-        // Only a viewport this pass drew: one behind a tab, or closed, keeps the rect and camera it last had.
-        let shown = self.viewport.rect().filter(|_| self.viewport.drawn_this_pass());
-        let over = pointer.zip(shown).filter(|(at, rect)| rect.contains(*at));
+        let over = pointer.and_then(|at| Some((at, self.viewport.drop_target(ui.ctx(), at)?)));
         let zone = self.current_zone().is_some();
         if down {
             if let Some(at) = pointer {

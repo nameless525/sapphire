@@ -210,13 +210,13 @@ impl Gizmo {
     /// The handle nearest `at` and within [`Self::REACH`] of it, in a frame shown in `rect`.
     #[must_use]
     pub fn pick(&self, camera: &ViewCamera, rect: egui::Rect, at: egui::Pos2) -> Option<Handle> {
-        let from = camera.to_screen(self.origin, rect)?;
+        let from = camera.to_screen(self.origin, rect);
         let screen = |point: Vec3| camera.to_screen(point, rect);
         self.handles
             .iter()
             .filter_map(|&(handle, spot)| {
                 let distance = match spot {
-                    Spot::Arrow(to) | Spot::Bar(to, _) => distance_to_segment(at, from, screen(to)?),
+                    Spot::Arrow(to) | Spot::Bar(to, _) => distance_to_segment(at, from?, screen(to)?),
                     Spot::Ball(center) => at.distance(screen(center)?),
                     Spot::Ring(radius) => {
                         let around = |step: usize| {
@@ -347,6 +347,18 @@ mod tests {
         let ray = camera.ray(at, rect());
         let toward = (point - ray.origin).normalize();
         assert!(toward.dot(ray.direction) > 0.999_99, "{toward} against {}", ray.direction);
+    }
+
+    #[test]
+    fn a_visible_spline_point_and_ring_survive_a_pivot_behind_the_eye() {
+        let camera = ViewCamera::of(&CameraData::look_at(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y, 0.8, 1.5, 0.1));
+        let mut gizmo = Gizmo::at(Vec3::Z, &camera);
+        gizmo.handles.push((Handle::Point(0), Spot::Ball(Vec3::Z)));
+        assert_eq!(gizmo.pick(&camera, rect(), rect().center()), None);
+        gizmo.handles.push((Handle::Point(1), Spot::Ball(Vec3::NEG_Z)));
+        assert_eq!(gizmo.pick(&camera, rect(), rect().center()), Some(Handle::Point(1)));
+        gizmo.handles = vec![(Handle::Yaw, Spot::Ring(2.0))];
+        assert_eq!(gizmo.pick(&camera, rect(), rect().center()), Some(Handle::Yaw));
     }
 
     /// The pointer on an arrow's middle takes that arrow, and far from all of them takes none.

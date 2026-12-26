@@ -50,6 +50,9 @@ pub(super) struct EffectsPanel {
     pub(super) view: EffectsView,
     /// The library as it last read, and the document's revision it read at, read again only when that moves.
     read: Option<(AssetId, u64, Arc<EffectLibrary>)>,
+    /// Render options for the emitter path in the current read of the library.
+    rendered: String,
+    refusals: Vec<(&'static str, String)>,
     /// The town's own look, which the effect plays in front of, held so the stage sees one look throughout.
     town: Option<Arc<TownLook>>,
     /// Since when it's played, and from which tick: the playhead moves on with the clock from there.
@@ -90,6 +93,12 @@ impl Editor {
         &self.effects.view
     }
 
+    pub(super) fn forget_effects(&mut self, id: AssetId) {
+        if self.effects.read.as_ref().is_some_and(|(read, ..)| *read == id) {
+            self.effects.read = None;
+        }
+    }
+
     /// The current document, if it's an effects library that has read, as it reads now.
     fn current_library(&mut self) -> Option<(AssetId, Arc<EffectLibrary>)> {
         let id = self.current?;
@@ -99,6 +108,8 @@ impl Editor {
         if !fresh {
             let library = Arc::new(document.last_good()?.clone());
             self.effects.read = Some((id, revision, library));
+            self.effects.rendered.clear();
+            self.effects.refusals.clear();
         }
         self.effects.read.as_ref().map(|(id, _, library)| (*id, Arc::clone(library)))
     }
@@ -148,6 +159,15 @@ impl Editor {
         }
         let view = &mut self.effects.view;
         (view.ticks, view.playing) = (ticks, false);
+        self.effects.since = None;
+    }
+
+    /// Start from the displayed tick even if no paused frame was drawn.
+    pub(super) fn play_effect(&mut self, on: bool) {
+        if self.effects.view.playing != on {
+            self.effects.view.playing = on;
+            self.effects.since = None;
+        }
     }
 
     /// What [`Command::EffectLoop`] does.
@@ -181,37 +201,45 @@ impl Editor {
     }
 
     /// Writes `planned`, a curve's keys, at `curve`'s path as one edit, or says why it's refused.
-    fn write_curve(&mut self, curve: &str, label: &str, planned: impl FnOnce(&Keys) -> Result<Keys, String>) {
+    fn write_curve(
+        &mut self,
+        curve: &str,
+        label: &str,
+        planned: impl FnOnce(&Keys) -> Result<Keys, String>,
+    ) -> bool {
+        let troubles = self.troubles;
         let written = self.curve_at(curve).and_then(|(id, path, keys)| Ok((id, path, planned(&keys)?)));
         match written {
             Ok((id, path, keys)) => self.set_property(id, label, &path, &keys.literal()),
             Err(why) => self.refuse(why),
         }
+        self.troubles == troubles
     }
 
     /// What [`Command::MoveCurveKey`] does.
     pub(super) fn move_curve_key(&mut self, curve: &str, key: usize, at: f32, value: &[f32]) {
-        self.write_curve(curve, "move a curve's key", |keys| keys.moved(key, at, value));
-        self.effects.key = Some(key);
+        if self.write_curve(curve, "move a curve's key", |keys| keys.moved(key, at, value)) {
+            self.effects.key = Some(key);
+        }
     }
 
     /// What [`Command::AddCurveKey`] does: the new key is picked.
     pub(super) fn add_curve_key(&mut self, curve: &str, at: f32) {
         let mut added = None;
-        self.write_curve(curve, "add a curve's key", |keys| {
+        if self.write_curve(curve, "add a curve's key", |keys| {
             let (keys, place) = keys.added(at)?;
             added = Some(place);
             Ok(keys)
-        });
-        if added.is_some() {
+        }) {
             self.effects.key = added;
         }
     }
 
     /// What [`Command::RemoveCurveKey`] does.
     pub(super) fn remove_curve_key(&mut self, curve: &str, key: usize) {
-        self.write_curve(curve, "remove a curve's key", |keys| keys.removed(key));
-        self.effects.key = None;
+        if self.write_curve(curve, "remove a curve's key", |keys| keys.removed(key)) {
+            self.effects.key = None;
+        }
     }
 
     /// What [`Command::FireInFight`] does: the arena's fight in the game on `script`, unless a game plays a fight
@@ -419,22 +447,26 @@ impl Editor {
     ) {
         let Some(emitter) = effect.emitters.get(at) else { return };
         let now = render_name(&emitter.render);
-        let mut refusals = Vec::new();
+        if self.effects.rendered != path {
+            self.effects.rendered = path.to_owned();
+            self.effects.refusals = RENDERS
+                .into_iter()
+                .filter(|name| *name != now)
+                .filter_map(|name| Some((name, render_refused(effect, at, render_picked(name)?)?)))
+                .collect();
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Drawn as");
             for name in RENDERS {
-                let Some(render) = render_picked(name) else { continue };
-                if now != name
-                    && let Some(why) = render_refused(effect, at, render.clone())
+                if ui.selectable_label(now == name, name).clicked()
+                    && now != name
+                    && let Some(render) = render_picked(name)
                 {
-                    refusals.push((name, why));
-                }
-                if ui.selectable_label(now == name, name).clicked() && now != name {
                     whole.push((format!("{path}.render"), Box::new(render)));
                 }
             }
         });
-        for (name, why) in refusals {
+        for (name, why) in &self.effects.refusals {
             ui.label(RichText::new(format!("{name} would be refused: {why}")).weak());
         }
         let Render::Mesh { shape, spin, align } = emitter.render else { return };
@@ -982,4 +1014,36 @@ fn value_span(keys: &Keys) -> (f32, f32) {
     let most = if most.is_finite() { most } else { 1.0 };
     let top = least + ((most - least) * 1.15).max(0.1);
     (least, top)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Options;
+
+    #[test]
+    fn seek_between_draws_and_refused_curve_changes_keep_the_requested_position() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/sapphire_vfx/default_effects.ron");
+        let mut editor = Editor::new(Options { file: Some(path), ..Options::default() });
+        editor.run(Command::EffectLoop(180)).expect("loop");
+        editor.run(Command::PlayEffect(true)).expect("play");
+        editor.effects_shown().expect("the first draw");
+        editor.now += 0.25;
+        editor.run(Command::EffectTime(70)).expect("seek");
+        editor.run(Command::PlayEffect(true)).expect("resume");
+        editor.effects_shown().expect("the next draw");
+        assert_eq!(editor.effects_view().ticks, 70);
+
+        let curve = "effects[0].emitters[0].size";
+        let moved = |key, at| Command::MoveCurveKey { curve: curve.to_owned(), key, at, value: vec![0.18] };
+        editor.run(moved(1, 0.35)).expect("move");
+        let text = editor.current().expect("library").text().to_owned();
+        assert_eq!(editor.effects.key, Some(1));
+        for invalid in [moved(0, 0.8), Command::RemoveCurveKey { curve: curve.to_owned(), key: 30 }] {
+            assert!(editor.run(invalid).is_err());
+            assert_eq!(editor.effects.key, Some(1));
+            assert_eq!(editor.current().expect("library").text(), text);
+        }
+    }
 }

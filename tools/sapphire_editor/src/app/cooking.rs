@@ -39,16 +39,16 @@ impl Editor {
 
     /// Looks at the cook under way, every pass: a request's quiet is a third of a second, finer than a poll.
     pub(super) fn poll_cook(&mut self, now: f64) {
-        let ended = self.cooker.as_mut().and_then(|cooker| cooker.poll(now));
-        if let Some(ended) = ended {
+        let Some(cooker) = &mut self.cooker else { return };
+        for ended in cooker.poll_all(now) {
             self.cook_ended(&ended);
         }
     }
 
     /// Runs the cooks asked for at once and waits for them: a script's end, before it draws, or a test.
     pub fn finish_cooks(&mut self) {
-        let ended = self.cooker.as_mut().and_then(Cooker::settle);
-        if let Some(ended) = ended {
+        let Some(cooker) = &mut self.cooker else { return };
+        for ended in cooker.settle_all() {
             self.cook_ended(&ended);
         }
     }
@@ -57,14 +57,12 @@ impl Editor {
     fn cook_ended(&mut self, ended: &CookResult) {
         if let Ok(cooked) = ended {
             self.push_packs_to_game(cooked);
+            // Observe this publication now, so the next idle poll doesn't invalidate
+            // the same previews a second time.
+            self.poll_publication();
+            self.refresh();
         }
-        let source = ended.as_ref().err().and_then(|refusal| refusal.source.as_deref()?.canonicalize().ok());
-        self.refused = source.and_then(|source| {
-            let documents = &self.documents;
-            documents.ids().find(|id| {
-                documents.path(*id).and_then(|path| path.canonicalize().ok()) == Some(source.clone())
-            })
-        });
+        self.refused = self.properties.mark_refusals(&self.documents, ended.as_ref().err());
         self.refresh_problems();
     }
 
@@ -84,6 +82,12 @@ impl Editor {
     #[must_use]
     pub fn cooks_landed(&self) -> u64 {
         self.cooker.as_ref().map_or(0, |cooker| cooker.stats().landed)
+    }
+
+    /// Previews follow both a local cook finishing (even before the next poll) and a new pack
+    /// generation observed by polling, including an external publication.
+    pub(super) fn preview_generation(&self) -> u64 {
+        self.cook.generation + self.cooks_landed()
     }
 
     /// The field the last cook refused in document `id`, if the refusal is that document's.

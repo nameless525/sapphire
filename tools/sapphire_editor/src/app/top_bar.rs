@@ -7,7 +7,10 @@ impl Editor {
     pub(super) fn top_bar(&mut self, ui: &mut Ui) {
         ui.add_space(3.0);
         ui.horizontal_wrapped(|ui| {
-            let name = self.current().map_or_else(|| "no file".to_owned(), |file| file.file_name());
+            let name = self
+                .current
+                .and_then(|id| self.documents.path(id)?.file_name())
+                .map_or_else(|| "no file".to_owned(), |name| name.to_string_lossy().into_owned());
             let title = if self.unsaved() { format!("{name} *") } else { name };
             ui.label(RichText::new(title).strong());
 
@@ -144,6 +147,7 @@ impl Editor {
         if let Some(command) = picked {
             self.act(command);
         }
+        self.tile_conflicts(ui);
         let conflict = self.current().and_then(|file| file.conflict()).map(|conflict| match conflict {
             Conflict::Text(_) => ("The file changed on disk, and you have edits here.", true),
             Conflict::NotText => {
@@ -215,6 +219,46 @@ impl Editor {
             ui.colored_label(color, &notice.text);
         }
         ui.add_space(2.0);
+    }
+
+    /// Binary documents have no tab. Show every conflict under its owner's name, including those
+    /// recovered without an open owner, wherever the author is working.
+    fn tile_conflicts(&mut self, ui: &mut Ui) {
+        let tiles: Vec<_> = self
+            .documents
+            .ids()
+            .filter(|id| self.documents.conflict(*id).is_some() && self.documents.binary(*id).is_some())
+            .collect();
+        if tiles.is_empty() {
+            return;
+        }
+        egui::ScrollArea::vertical().id_salt("tile conflicts").max_height(112.0).show(ui, |ui| {
+            for id in tiles {
+                let Some(path) = self.documents.path(id) else { continue };
+                let owner = self
+                    .tile_owner(id)
+                    .and_then(|owner| self.documents.path(owner)?.file_name())
+                    .map_or_else(|| "No owner open".to_owned(), |name| name.to_string_lossy().into_owned());
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let title = format!("{owner} / {name} changed on disk");
+                let details = format!("{} ({id})", path.display());
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(Color32::from_rgb(255, 170, 90), title).on_hover_text(details);
+                    if ui.button("Take tile from disk").clicked() {
+                        self.act(Command::TakeTile(id));
+                    }
+                    if ui
+                        .button("Keep my tile")
+                        .on_hover_text(
+                            "Replace the file on the next save, even if the disk bytes are invalid",
+                        )
+                        .clicked()
+                    {
+                        self.act(Command::KeepTile(id));
+                    }
+                });
+            }
+        });
     }
 
     /// What taking a file's text leaves to do.

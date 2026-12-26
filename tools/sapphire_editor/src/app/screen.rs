@@ -135,7 +135,7 @@ fn values_for(
         Some(typed) => {
             for (path, value) in &mut values {
                 let known = typed.iter().find(|(known, _)| known == path);
-                if let Some((_, typed)) = known.filter(|(_, typed)| same_kind(typed, value)) {
+                if let Some((_, typed)) = known.filter(|(_, typed)| typed.same_kind(value)) {
                     value.clone_from(typed);
                 }
             }
@@ -147,10 +147,6 @@ fn values_for(
         }
     }
     values
-}
-
-fn same_kind(a: &StandIn, b: &StandIn) -> bool {
-    std::mem::discriminant(a) == std::mem::discriminant(b)
 }
 
 /// What the viewport shows of `current`, if it's a screen that's read and has a model.
@@ -193,14 +189,27 @@ impl Editor {
         index.is_some()
     }
 
-    /// Has `path` of the current screen read `value`. Says whether the screen has that path.
+    /// Sets a stand-in if the screen has that path and it takes this kind of value.
     pub fn set_stand_in(&mut self, path: &str, value: StandIn) -> bool {
-        let Some(id) = self.current_screen() else { return false };
+        self.try_stand_in(path, value).is_ok()
+    }
+
+    pub(super) fn try_stand_in(&mut self, path: &str, value: StandIn) -> Result<(), String> {
+        let absent = || format!("the screen has no path `{path}`");
+        let id = self.current_screen().ok_or_else(absent)?;
         self.screen.follow(&self.documents, Some(id));
-        let Some(held) = self.screen.screens.get_mut(&id) else { return false };
-        let Some((_, at)) = held.values.iter_mut().find(|(known, _)| known == path) else { return false };
+        let held = self.screen.screens.get_mut(&id).ok_or_else(absent)?;
+        let (_, at) = held.values.iter_mut().find(|(known, _)| known == path).ok_or_else(absent)?;
+        if !at.same_kind(&value) {
+            let expected = match at {
+                StandIn::Number(_) => "a number",
+                StandIn::Text(_) => "text",
+                StandIn::Bool(_) => "a boolean",
+            };
+            return Err(format!("the screen's `{path}` expects {expected}"));
+        }
         *at = value;
-        true
+        Ok(())
     }
 
     pub(super) fn screen_panel(&mut self, ui: &mut Ui) {

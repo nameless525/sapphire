@@ -153,6 +153,8 @@ pub trait AnyDocument: FileDocument {
     fn remove_entry(&mut self, label: &str, path: &PropertyPath) -> Result<Outcome, Refused>;
     /// [`Document::unsaved`].
     fn unsaved(&self) -> Option<Vec<HistoryStep>>;
+    /// Whether undoing or redoing to the saved text crosses this step. Unknown if history can't say.
+    fn crosses_save(&self, id: StepId) -> Option<bool>;
     /// [`Document::unsaved_mark`].
     fn unsaved_mark(&self) -> Option<UnsavedMark>;
     /// [`Document::gesture_step`].
@@ -364,6 +366,10 @@ where
 
     fn unsaved(&self) -> Option<Vec<HistoryStep>> {
         Self::unsaved(self)
+    }
+
+    fn crosses_save(&self, id: StepId) -> Option<bool> {
+        Self::crosses_save(self, id)
     }
 
     fn unsaved_mark(&self) -> Option<UnsavedMark> {
@@ -1513,14 +1519,47 @@ impl DocumentSet {
         Ok(())
     }
 
-    /// Closes it and deletes its file and its sidecar (M6 T21): what taking back the making of a document does.
-    /// What wasn't saved is dropped, so a caller asks first. The file goes first, so a failure between the two
-    /// leaves a sidecar waiting, over which a new document there is refused rather than given that ID.
+    /// Takes back a creation (M6 T21). The original sidecar bytes are reproducible from the immutable
+    /// ID and importer passed to `create_file`. Stage both names before unlinking either, so a failure
+    /// moving the sidecar restores the source and never replaces an intervening file.
     pub fn delete(&mut self, id: AssetId) -> Result<(), SetError> {
-        let path = self.files.get(&id).ok_or(SetError::NotOpen(id))?.path.clone();
-        let sidecar = identity::sidecar_path(&path);
-        fs::remove_file(&path).map_err(|source| SetError::Io { path: path.clone(), source })?;
-        fs::remove_file(&sidecar).map_err(|source| SetError::Io { path: sidecar, source })?;
+        let file = self.files.get(&id).ok_or(SetError::NotOpen(id))?;
+        let path = &file.path;
+        let meta = identity::sidecar_text(id, file.importer);
+        let verify = |source: &Path| {
+            for (path, expected) in [
+                (source.to_owned(), file.document.bytes()),
+                (identity::sidecar_path(source), meta.as_bytes()),
+            ] {
+                let bytes = fs::read(&path).map_err(|source| SetError::Io { path: path.clone(), source })?;
+                if bytes != expected {
+                    return Err(SetError::ChangedOnDisk { path });
+                }
+            }
+            Ok(())
+        };
+        verify(path)?;
+        let staged = path.with_file_name(format!(".sapphire-delete-{}", identity::new_id()?));
+        move_pair(path, &staged, disk::move_whole)?;
+        if let Err(error) = verify(&staged) {
+            move_pair(&staged, path, disk::move_whole)?;
+            return Err(error);
+        }
+        let sidecar = identity::sidecar_path(&staged);
+        if let Err(source) = fs::remove_file(&sidecar) {
+            move_pair(&staged, path, disk::move_whole)?;
+            return Err(SetError::Io { path: sidecar, source });
+        }
+        if let Err(source) = fs::remove_file(&staged) {
+            // Restore the original sidecar without replacing anyone else's file, then put both back.
+            if !disk::create_whole(&sidecar, meta.as_bytes())
+                .map_err(|source| SetError::Io { path: sidecar.clone(), source })?
+            {
+                return Err(SetError::AlreadyThere { path: sidecar });
+            }
+            move_pair(&staged, path, disk::move_whole)?;
+            return Err(SetError::Io { path: staged, source });
+        }
         self.close(id);
         self.look()?;
         Ok(())

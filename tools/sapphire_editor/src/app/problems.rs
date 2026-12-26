@@ -73,6 +73,9 @@ impl Editor {
     /// the entry the field is of, where it's of one (M6 T9b), so the viewport's mark, the gizmo and the zone pane's
     /// row are on it too: the entry, by its key, not a part of it such as a probe's box.
     pub(super) fn select_field(&mut self, picked: &Picked) {
+        if !self.can_select() {
+            return;
+        }
         let written = match picked.path.parse::<PropertyPath>() {
             Ok(path) => path,
             Err(error) => return self.refuse(format!("`{}` isn't a path: {error}", picked.path)),
@@ -168,7 +171,7 @@ impl Editor {
             }
         });
         if let Some(command) = asked {
-            self.act(command);
+            self.ask(command);
         }
     }
 }

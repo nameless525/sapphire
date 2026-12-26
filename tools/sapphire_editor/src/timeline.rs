@@ -623,6 +623,14 @@ fn root_row(painter: &egui::Painter, root: Option<&[RootSample]>, scale: &TickSc
     }
 }
 
+/// A reported 17..110 is not a report about 7..11.
+fn mentions_span(message: &str, span: &str) -> bool {
+    message.match_indices(span).any(|(start, _)| {
+        !message[..start].ends_with(|ch: char| ch.is_ascii_digit())
+            && !message[start + span.len()..].starts_with(|ch: char| ch.is_ascii_digit())
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_entry(
     ui: &mut Ui,
@@ -647,7 +655,7 @@ fn draw_entry(
     };
     let refused = problems.iter().any(|problem| {
         let span = format!("{}..{}", entry.span.from, entry.span.to);
-        problem.message.contains(&span)
+        mentions_span(&problem.message, &span)
             || (!entry.label.is_empty() && problem.message.contains(&format!("`{}`", entry.label)))
     });
     let base = color(track);
@@ -821,6 +829,15 @@ mod tests {
     fn light_1() -> MoveDocument {
         let document = MoveSetDocument::parse(PLAYER).expect("parses");
         document.moves.into_iter().find(|mv| mv.name == "light_1").expect("the move")
+    }
+
+    #[test]
+    fn only_whole_interval_numbers_match_a_diagnostic() {
+        assert!(!mentions_span("hitbox 17..110 is too long", "7..11"));
+        assert!(!mentions_span("17..11", "7..11"));
+        assert!(!mentions_span("7..110", "7..11"));
+        assert!(mentions_span("hitbox 17..110 overlaps 7..11", "7..11"));
+        assert!(mentions_span("17..110", "17..110"));
     }
 
     #[test]

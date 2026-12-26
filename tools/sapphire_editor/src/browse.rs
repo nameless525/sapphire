@@ -167,7 +167,7 @@ impl Missing {
 pub const THUMBNAIL_VERSION: u32 = 1;
 
 /// What the browser's thumbnails are drawn from: the cook's index, and the shapes zones place.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Thumbnailing {
     /// The cook's loose folder, which the index names files in.
     loose: PathBuf,

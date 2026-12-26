@@ -1170,6 +1170,17 @@ where
         steps.iter().any(|held| held.id == id)
     }
 
+    /// Whether reaching the saved text crosses this step, by undo or redo. Unknown when history has
+    /// lost the step or the save point.
+    pub(crate) fn crosses_save(&self, id: StepId) -> Option<bool> {
+        let saved = self.saved_at?;
+        if let Some(at) = self.undo.iter().position(|held| held.id == id) {
+            return Some(at >= saved);
+        }
+        let at = self.redo.iter().rev().position(|held| held.id == id)?;
+        Some(self.undo.len() + at < saved)
+    }
+
     /// Where the text stands in the gesture under way, now: no copy of the text or the records (M6 T12d).
     #[must_use]
     pub fn mark(&self) -> Mark {

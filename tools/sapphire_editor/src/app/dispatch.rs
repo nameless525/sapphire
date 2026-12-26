@@ -98,6 +98,8 @@ impl Editor {
     /// Runs one command, as a button, a key or a script does. A refused command leaves things as they were, and
     /// says why here and in the top bar's notice.
     pub fn run(&mut self, command: Command) -> Result<(), String> {
+        let pick = matches!(command, Command::PickInZone { .. } | Command::SelectInBox { .. })
+            .then(sapphire_time::Stopwatch::start);
         debug_assert!(CommandRegistry.get(command.name()).is_some(), "{} is registered", command.name());
         // Pin even a path-only command to one copy before it runs, so a recording can't later
         // take or drop another session's edits in its place.
@@ -146,14 +148,18 @@ impl Editor {
             // A merge from disk can put another entry where a selected one was: only an edit here re-keys. A
             // script's passes edit nothing of their own, and what a pass asks for stands as it runs (M6 T12).
             // Nor does a drag's frame, which only moves numbers (M6 T12).
-            if !matches!(
-                command,
-                Command::MineOnTop
-                    | Command::TakeFile
-                    | Command::Idle { .. }
-                    | Command::DragTo { .. }
-                    | Command::BrushTo { .. }
-            ) {
+            // Picking replaces or extends a selection without renaming any entries. Building an index
+            // of the old selection here would cost a whole list scan on every pick.
+            if pick.is_none()
+                && !matches!(
+                    command,
+                    Command::MineOnTop
+                        | Command::TakeFile
+                        | Command::Idle { .. }
+                        | Command::DragTo { .. }
+                        | Command::BrushTo { .. }
+                )
+            {
                 self.stand_selection();
             }
         }
@@ -207,6 +213,9 @@ impl Editor {
         if self.depth == 0 && !self.in_frame {
             self.end_frame();
         }
+        if let Some(watch) = pick {
+            self.timings.pick.take(&watch);
+        }
         refused.map_or(Ok(()), Err)
     }
 
@@ -248,11 +257,21 @@ impl Editor {
     /// current one last. The file is written at the end of each frame that kept a command, and when the editor
     /// goes, so a session that ends any way keeps its own: a kill loses at most the frame it came in.
     pub fn record_to(&mut self, path: PathBuf) {
+        // Tiles open through their owner. A recovered orphan has no Open command, so fall back to
+        // the last text document the author opened.
+        let current = self.current.and_then(|id| {
+            if self.documents.binary(id).is_some() {
+                self.tile_owner(id).or_else(|| self.by_hand.last().copied())
+            } else {
+                Some(id)
+            }
+        });
         let mut opened: Vec<PathBuf> = self
             .documents
             .ids()
-            .filter(|id| Some(*id) != self.current)
-            .chain(self.current)
+            .filter(|id| Some(*id) != current)
+            .chain(current)
+            .filter(|id| self.documents.any(*id).is_some())
             .filter_map(|id| self.documents.path(id).map(Path::to_owned))
             // A graph's layout opens with its graph, and alone is no kind to open.
             .filter(|path| !sapphire_document::graph_layout::is_layout(path))
@@ -342,6 +361,8 @@ impl Editor {
             Command::SaveAndQuit | Command::QuitWithoutSaving | Command::CancelQuit => {
                 self.answer_quit(command)
             }
+            Command::TakeTile(id) => self.settle_tile(*id, true),
+            Command::KeepTile(id) => self.settle_tile(*id, false),
             Command::TakeFile | Command::MineOnTop | Command::KeepMine => self.settle_conflict(command),
             Command::Recover(_) | Command::DropRecovered(_) => unreachable!("resolved in run"),
             Command::RecoverOffer(key) => self.recover(key),
@@ -425,10 +446,10 @@ impl Editor {
             Command::MigrateZone => self.migrate_zone(),
             Command::SelectObjects(picked) => self.select_objects(picked),
             Command::PickInZone { from, toward, reach, adding } => {
-                self.timed_pick(|editor| editor.pick_in_zone(*from, *toward, *reach, *adding));
+                self.pick_in_zone(*from, *toward, *reach, *adding);
             }
             Command::SelectInBox { view, from, to, adding } => {
-                self.timed_pick(|editor| editor.select_in_box(view, *from, *to, *adding));
+                self.select_in_box(view, *from, *to, *adding);
             }
             Command::GizmoMode(mode) => self.set_gizmo_mode(*mode),
             Command::GizmoAxes(axes) => self.set_gizmo_axes(*axes),
@@ -467,7 +488,7 @@ impl Editor {
             | Command::GraphDropStale => self.graph_command(command),
             Command::PickEffect(name) => self.pick_effect(name),
             Command::EffectTime(ticks) => self.effect_time(*ticks),
-            Command::PlayEffect(on) => self.effects.view.playing = *on,
+            Command::PlayEffect(on) => self.play_effect(*on),
             Command::EffectLoop(ticks) => self.effect_loop(*ticks),
             Command::EffectsShot(shot) => self.effects.view.shot = *shot,
             Command::EffectsTier(tier) => self.effects.view.tier = *tier,
@@ -502,8 +523,8 @@ impl Editor {
                 }
             }
             Command::StandIn { path, value } => {
-                if !self.set_stand_in(path, value.clone()) {
-                    self.refuse(format!("the screen has no path `{path}`"));
+                if let Err(why) = self.try_stand_in(path, value.clone()) {
+                    self.refuse(why);
                 }
             }
             Command::LookShot(shot) => self.look.view.shot = *shot,
@@ -631,7 +652,7 @@ impl Editor {
                     self.refuse(why);
                 }
             },
-            Command::CloseWithoutSaving => self.close(id),
+            Command::CloseWithoutSaving => self.discard_and_close(id),
             _ => self.closing = None,
         }
     }
@@ -652,6 +673,31 @@ impl Editor {
             Command::QuitWithoutSaving => self.quit_now(),
             _ => self.quit = Quit::No,
         }
+    }
+
+    fn settle_tile(&mut self, id: sapphire_assets::AssetId, take: bool) {
+        if !self.take_typed() {
+            return self.refuse("fix or drop the typed value before resolving a tile conflict");
+        }
+        let (Some(tile), Some(incoming)) = (self.documents.binary(id), self.documents.conflict(id)) else {
+            return self.refuse(format!("no open tile in conflict with ID {id}"));
+        };
+        let check = if take { tile.kind().layout.check(incoming) } else { tile.check() };
+        if let Err(why) = check {
+            return self.refuse(format!("{} {id}: {why}", tile.kind().name));
+        }
+        self.documents.end_gesture();
+        let settled = if take { self.documents.take_disk(id) } else { self.documents.keep_mine(id) };
+        if !settled {
+            return self.refuse(format!("could not settle the conflict for tile {id}"));
+        }
+        // Undo and Save must still reach a recovered tile with no owner open.
+        self.go_to(self.tile_owner(id).unwrap_or(id));
+        if take {
+            self.after_history();
+        }
+        let text = if take { "took the tile from disk" } else { "kept local tile bytes for the next save" };
+        self.say(Notice { text: text.to_owned(), trouble: false });
     }
 
     fn settle_conflict(&mut self, command: &Command) {
@@ -729,6 +775,7 @@ impl Editor {
         self.zone.take_back();
         self.let_go_of_keys();
         self.effects_let_go();
+        self.materials.cancel();
         self.sequencer.let_go();
         if self.documents.cancel_gesture() {
             self.after_history();
@@ -763,6 +810,8 @@ fn lists_anew(command: &Command) -> bool {
             | Command::TakeFile
             | Command::MineOnTop
             | Command::KeepMine
+            | Command::TakeTile(_)
+            | Command::KeepTile(_)
             | Command::Recover(_)
             | Command::RecoverOffer(_)
             | Command::SelectField(_)

@@ -863,7 +863,12 @@ impl Editor {
             if redo { file.redo_label() } else { file.undo_label() }.map(ToOwned::to_owned)
         };
         let redo = if self.moving_member(id).is_some() { None } else { label(true) };
-        (label(false), redo)
+        let undo = label(false).or_else(|| {
+            let target = self.history_target(id, false);
+            let name = self.documents.path(target)?.file_name()?.to_string_lossy();
+            self.was_made(target).then(|| format!("Delete {name} and its sidecar (cannot redo)"))
+        });
+        (undo, redo)
     }
 
     /// [`Self::history_target`], a gesture under way ended first and its step settled into the family's history
@@ -1271,6 +1276,9 @@ impl Editor {
 
     /// Selects the placement of the current zone called `id` alone, or nothing: refused if it has none.
     pub fn select_placement(&mut self, id: Option<&str>) {
+        if !self.can_select() {
+            return;
+        }
         let Some(id) = id else {
             self.selection.clear();
             return;
@@ -1297,6 +1305,9 @@ impl Editor {
     /// Selects what a ray from `from` toward `toward` picks in the current zone: what [`Command::PickInZone`] does.
     /// Refused for a ray or a reach that isn't a number; a reach is at most [`crate::pick::MAX_REACH`].
     pub(super) fn pick_in_zone(&mut self, from: [f32; 3], toward: [f32; 3], reach: f32, adding: bool) {
+        if !self.can_select() {
+            return;
+        }
         let Some(_) = self.current_zone() else {
             self.refuse("the current document isn't a zone");
             return;
@@ -1318,6 +1329,9 @@ impl Editor {
 
     /// Selects what a box holds in the current zone: what [`Command::SelectInBox`] does.
     pub(super) fn select_in_box(&mut self, view: &[f32; 16], from: [f32; 2], to: [f32; 2], adding: bool) {
+        if !self.can_select() {
+            return;
+        }
         let Some(_) = self.current_zone() else {
             self.refuse("the current document isn't a zone");
             return;
@@ -1946,6 +1960,17 @@ impl Editor {
         document.value().ok_or(unread)?;
         let cache = self.zone.cache.as_ref().filter(|cache| cache.document == zone).ok_or(unread)?;
         let value = cache.whole(&self.documents).ok_or(unread)?;
+        // The common case has no colliders to exclude. Hold one world for the selection and
+        // build a private filtered one only for an object that owns colliders.
+        let prepare = |own: &[String]| {
+            let ground = match ground {
+                Some(ground) => Ground::of(ground, own)
+                    .map_err(|error| format!("the zone's colliders don't cook: {error}"))?,
+                None => Ground::none(),
+            };
+            Ok::<_, String>(ground.on_terrain(heights.clone()))
+        };
+        let mut shared = None;
         let mut numbers: Vec<(AssetId, Number)> = Vec::new();
         for object in &self.selection {
             let Some(found) =
@@ -1962,12 +1987,14 @@ impl Editor {
                 ObjectKind::Instance => value.instances.get(found.index).map(|instance| &instance.colliders),
                 _ => None,
             };
-            let ground = match ground {
-                Some(ground) => Ground::of(ground, own.map_or(&[][..], Vec::as_slice))
-                    .map_err(|error| format!("the zone's colliders don't cook: {error}"))?,
-                None => Ground::none(),
+            let private;
+            let ground = if let Some(own) = own.filter(|own| !own.is_empty()) {
+                private = prepare(own)?;
+                &private
+            } else {
+                shared.get_or_insert_with(|| prepare(&[])).as_ref().map_err(Clone::clone)?
             };
-            let hit = (ground.on_terrain(heights.clone())).below(position.value).ok_or_else(|| {
+            let hit = ground.below(position.value).ok_or_else(|| {
                 format!("nothing of the zone's colliders or terrain is below `{}`", object.path)
             })?;
             numbers.push((object.document, Number { path: position.number(1), value: hit.y }));

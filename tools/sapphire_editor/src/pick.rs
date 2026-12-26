@@ -238,7 +238,7 @@ impl PickIndex {
             let side = along.perp();
             let lines = (2.0 * wide / self.cell_size).ceil().max(1.0) as i32;
             let (start, length) = (from - along * wide, far * across + 2.0 * wide);
-            for line in -lines..=lines {
+            for line in crossing_lines(start, side, low, high, wide, lines) {
                 let offset = side * (wide * line as f32 / lines as f32);
                 let Some((enter, leave)) = clip(start + offset, along, length, low, high) else { continue };
                 self.walk(start + offset + along * enter, along, leave - enter, |cell| {
@@ -315,6 +315,23 @@ impl PickIndex {
         objects.sort_unstable();
         (objects, visits)
     }
+}
+
+/// Only scan the strip that overlaps the padded handle bounds. Keep the enclosing pair of lines
+/// as well, so rounding the projections can't drop an edge cell.
+fn crossing_lines(
+    start: Vec2,
+    side: Vec2,
+    low: Vec2,
+    high: Vec2,
+    wide: f32,
+    lines: i32,
+) -> std::ops::RangeInclusive<i32> {
+    let a = (low - start) * side;
+    let b = (high - start) * side;
+    let first = a.min(b).element_sum() * (lines as f32 / wide);
+    let last = a.max(b).element_sum() * (lines as f32 / wide);
+    (first.floor() as i32).max(-lines)..=(last.ceil() as i32).min(lines)
 }
 
 /// Where the line from `start` along `along`, a unit vector, for `length` metres, is inside the rectangle from `low`
@@ -489,6 +506,24 @@ mod tests {
         let (picked, visits) = index.pick(&down);
         assert_eq!(picked, Some(7 * 40 + 5));
         assert!(visits.cells <= 25, "straight down, only the field's cells and those about them: {visits:?}");
+    }
+
+    #[test]
+    fn distant_wide_picks_scan_only_the_zones_width() {
+        let side = Vec2::new(1.0, -1.0).normalize();
+        for distance in [100, 10_000, 100_000] {
+            let start = Vec2::splat(-distance as f32);
+            let bounds = Vec2::splat(2.0);
+            let lines = crossing_lines(start, side, -bounds, bounds, distance as f32, distance * 2);
+            assert!(lines.contains(&0));
+            assert!(lines.clone().count() <= 15);
+            let along = side.perp();
+            let crosses = |line: &i32| {
+                let origin = start + side * (*line as f32 * 0.5);
+                clip(origin, along, 4.0 * distance as f32, -bounds, bounds).is_some()
+            };
+            assert!(lines.filter(crosses).eq((-2 * distance..=2 * distance).filter(crosses)));
+        }
     }
 
     #[test]

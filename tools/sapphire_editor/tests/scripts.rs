@@ -1,4 +1,4 @@
-//! Command scripts, as `--run` reads them: every kittest in `ui.rs`, `panes.rs` and `docking.rs` has a twin here,
+//! Command scripts, as `--run` reads them: every UI, panes, docking and audition kittest has a twin here,
 //! by the same name in the module of the same name, that says in commands what the kittest says with a pointer and
 //! keys, and reaches the same document bytes. What isn't a command (a window's close, a file changed by someone
 //! else, the clock) is said as the kittest says it. Then a session recorded with `--record` while kittest input
@@ -207,12 +207,14 @@ fn every_kittest_has_a_command_script_twin() {
         ("ui", include_str!("ui.rs")),
         ("panes", include_str!("panes.rs")),
         ("docking", include_str!("docking.rs")),
+        ("audition", include_str!("audition.rs")),
     ] {
         let start = here.find(&format!("\nmod {module} {{")).unwrap_or_else(|| panic!("mod {module}"));
         let body = &here[start..];
         let body = &body[..body[1..].find("\nmod ").map_or(body.len(), |end| end + 1)];
         let names = kittests(source);
-        assert!(names.len() >= 12, "{module}: {names:?}");
+        let minimum = if module == "audition" { 10 } else { 12 };
+        assert!(names.len() >= minimum, "{module}: {names:?}");
         for name in names {
             assert!(body.contains(&format!("fn {name}()")), "{module}::{name} has no twin");
         }
@@ -275,6 +277,38 @@ fn a_file_of_no_kind_is_refused_and_no_sidecar_is_written() {
         assert!(editor.current().is_none(), "{name}: nothing opened");
         assert!(!path.with_file_name(format!("{name}.meta")).exists(), "{name}: no sidecar written");
         assert_eq!(file(&path), text, "{name}: untouched");
+    }
+}
+
+#[test]
+fn play_distinguishes_a_missing_move_set_from_an_unreadable_one() {
+    use sapphire_assets::{
+        AssetId, AssetKind,
+        pack::{Codec, PackAsset, write_pack},
+    };
+    use sapphire_document::identity::{sidecar_path, sidecar_text};
+    use sapphire_editor::{
+        cooked::Cook,
+        play::{Snapshot, fight_documents},
+    };
+
+    let dir = TestDir::new("play_moves");
+    let path = dir.write("warrior.moves.ron", WARRIOR);
+    let id = AssetId::from_bytes([7; 16]);
+    fs::write(sidecar_path(&path), sidecar_text(id, None)).expect("moves ID");
+    let editor = editor(&dir, Some(&path));
+    for key in [id.sub_asset("other"), id] {
+        let asset = PackAsset::encode(key, AssetKind::MoveSet, Codec::None, b"unreadable", Vec::new(), 1)
+            .expect("asset");
+        fs::write(dir.0.join("game.spack"), write_pack(vec![asset]).expect("pack")).expect("write");
+        let cook = Cook::open(&dir.0).expect("pack");
+        let snapshot = Snapshot::take(editor.documents(), Some(&cook), fight_documents(None).expect("fight"));
+        if key == id {
+            let why = snapshot.expect_err("malformed move set");
+            assert!(why.contains("warrior.moves.ron") && why.contains(&id.to_string()), "{why}");
+        } else {
+            snapshot.expect("standalone move");
+        }
     }
 }
 
@@ -1668,6 +1702,91 @@ mod panes {
     }
 
     #[test]
+    fn undo_button_takes_back_a_new_blank_and_its_sidecar() {
+        let dir = TestDir::new("undo_blank");
+        let mut editor = editor(&dir, Some(&dir.write("yard.zone.ron", YARD)));
+        let path = dir.0.join("empty.colliders.ron");
+        let sidecar = sapphire_document::identity::sidecar_path(&path);
+        run(&mut editor, &dir, r#"New(kind: Colliders, path: "empty.colliders.ron")"#);
+        assert!(path.exists() && sidecar.exists());
+        run(&mut editor, &dir, "Undo");
+        assert!(!path.exists() && !sidecar.exists());
+    }
+
+    #[test]
+    fn the_browser_reopens_a_closed_pane_and_scrolls_to_the_last_user() {
+        let dir = TestDir::new("browse_zone_users");
+        for at in 0..46 {
+            dir.write(&format!("place{at:02}.zone.ron"), YARD);
+        }
+        let mut editor = editor(&dir, Some(&dir.write("empty.colliders.ron", YARD_COLLIDERS)));
+        run(&mut editor, &dir, r#"ClosePane(Zone), Open("place00.zone.ron")"#);
+        assert!(editor.shell().is_open(Pane::Zone));
+        run(&mut editor, &dir, r#"ClosePane(Zone), WhereUsed("1ff3290e-5fa9-4f61-b891-2ca6d76b285f")"#);
+        assert_eq!(editor.where_used().expect("users").users.len(), 46);
+        run(&mut editor, &dir, r#"Open("place45.zone.ron")"#);
+        assert_eq!(editor.current().expect("last zone").file_name(), "place45.zone.ron");
+        assert!(editor.shell().is_open(Pane::Zone));
+    }
+
+    // The Find field's local undo and redo have no document commands.
+    #[test]
+    fn undo_in_find_edits_the_filter_and_leaves_the_document_alone() {
+        let dir = TestDir::new("find_history");
+        let mut editor = editor(&dir, Some(&dir.write("yard.zone.ron", YARD)));
+        run(&mut editor, &dir, r#"SetProperty(path: "grid.cell_size", value: "32.0")"#);
+        let edited = text_of(&editor);
+        assert_ne!(edited, YARD);
+        draw(&mut editor);
+        assert_eq!(text_of(&editor), edited);
+        run(&mut editor, &dir, "Undo");
+        assert_eq!(text_of(&editor), YARD);
+    }
+
+    #[test]
+    fn clicking_an_unindexed_document_clears_the_previous_where_used_target() {
+        let dir = TestDir::new("unindexed_pick");
+        let path = dir.write("yard.zone.ron", YARD);
+        dir.write("empty.colliders.ron", YARD_COLLIDERS);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, r#"Open("yard.zone.ron"), Open("empty.colliders.ron")"#);
+        assert_eq!(editor.current().expect("colliders").file_name(), "empty.colliders.ron");
+        assert!(editor.where_used().is_none());
+    }
+
+    #[test]
+    fn clicking_another_placement_commits_shared_typing_before_selecting_it() {
+        let dir = TestDir::new("shared_click");
+        let path = dir.write("y/yard.zone.ron", YARD);
+        let colliders = dir.write("y/yard.colliders.ron", YARD_COLLIDERS);
+        dir.write("y/yard.colliders.ron.meta", YARD_COLLIDERS_META);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            r#"SelectObjects([
+            (document: "y/yard.zone.ron", path: "placements[0]"),
+            (document: "y/yard.zone.ron", path: "placements[1]"),
+        ])"#,
+        );
+        refused(&mut editor, r#"SetShared(path: "at[1]", value: "bad")"#);
+        assert_eq!(editor.selected_placements(), [0, 1]);
+        run(
+            &mut editor,
+            &dir,
+            r#"SetShared(path: "at[1]", value: "9.0"),
+            SelectObjects([(document: "y/yard.zone.ron", path: "placements[2]")])"#,
+        );
+        assert_eq!(editor.selected_placements(), [2]);
+        let raised = text_of(&editor);
+        assert!(raised.contains("(-6.0, 9.0, -6.0)") && raised.contains("(6.35, 9.0, -6.0)"));
+        assert!(raised.contains("(0.0, 0.0, 3.0)"));
+        run(&mut editor, &dir, "Undo, Save");
+        assert_eq!(file(&path), YARD);
+        assert_eq!(file(&colliders), YARD_COLLIDERS);
+    }
+
+    #[test]
     fn three_placements_selected_take_one_edit_and_one_undo() {
         let dir = TestDir::new("three_placements");
         let path = dir.write("y/yard.zone.ron", YARD);
@@ -1717,6 +1836,29 @@ mod panes {
         run(&mut editor, &dir, "PlayTimeline, PauseTimeline, Scrub(120)");
         assert_eq!(editor.playhead(), Some(120), "the middle of four seconds");
         assert_same(&text_of(&editor), SQUARE_LOOK, "scrubbing edits nothing");
+    }
+
+    #[test]
+    fn a_failed_timeline_cook_stops_the_clock_until_play_is_requested_again() {
+        let dir = TestDir::new("sequencer_pause");
+        let path = dir.write("s/square_look.timeline.ron", SQUARE_LOOK);
+        let mut editor = editor(&dir, Some(&path));
+        let ctx = egui::Context::default();
+        let frame = |editor: &mut Editor, now| {
+            ctx.run_ui(capture::raw_input(1400, 900, now), |ui| editor.ui(ui)).textures_delta.clear();
+            editor.playhead().expect("a timeline")
+        };
+        assert_eq!(frame(&mut editor, 0.0), 0);
+        run(&mut editor, &dir, "PlayTimeline");
+        assert_eq!(frame(&mut editor, 0.25), 15);
+        run(&mut editor, &dir, r#"SetProperty(path: "length", value: "3.8")"#);
+        assert_eq!(frame(&mut editor, 0.5), 15);
+        assert_eq!(frame(&mut editor, 0.75), 15);
+        assert!(refused(&mut editor, "PlayTimeline").contains("doesn't cook"));
+        run(&mut editor, &dir, "Undo");
+        assert_eq!(frame(&mut editor, 1.0), 15);
+        run(&mut editor, &dir, "PlayTimeline");
+        assert_eq!(frame(&mut editor, 1.25), 30);
     }
 
     #[test]
@@ -2057,8 +2199,33 @@ mod panes {
         assert_eq!((screen.aspect, screen.language), (Aspect::Standard, "ja"));
         assert!(screen.values.contains(&("hp".to_owned(), StandIn::Number(6240.0))));
         refused(&mut editor, r#"StandIn(path: "no_such_path", value: Bool(true))"#);
+        let why = refused(&mut editor, r#"StandIn(path: "hp", value: Text("hello"))"#);
+        assert!(why.contains("expects a number"), "{why}");
+        let values = editor.viewport_frame().screen.expect("a screen").values;
+        assert!(values.contains(&("hp".to_owned(), StandIn::Number(6240.0))));
+        run(&mut editor, &dir, r#"StandIn(path: "hp", value: Number(33.0))"#);
         refused(&mut editor, r#"Language("xx")"#);
         assert_same(&text_of(&editor), CHARACTER_SCREEN, "previewing edits nothing");
+    }
+
+    #[test]
+    fn a_hud_path_that_changed_type_takes_no_old_sample_on_open_or_refresh() {
+        let dir = TestDir::new("screen_sample");
+        let path = dir.write("u/hud.ui.ron", include_str!("../../../content/ui/hud.ui.ron"));
+        let revised = HUD_MODEL.replace(r#""fight_words", kind: Number"#, r#""fight_words", kind: Text"#);
+        let model = dir.write("u/hud.model.ron", &revised);
+        let mut editor = editor(&dir, Some(&path));
+        let check = |editor: &mut Editor| {
+            let values = editor.viewport_frame().screen.expect("HUD").values;
+            assert!(values.contains(&("fight_words".to_owned(), StandIn::Text(String::new()))));
+            assert!(
+                values.contains(&("banner".to_owned(), StandIn::Text("hud-banner-checkpoint".to_owned())))
+            );
+        };
+        check(&mut editor);
+        fs::write(&model, format!("{revised}\n// refresh\n")).expect("outside edit");
+        editor.poll(100.0);
+        check(&mut editor);
     }
 
     #[test]
@@ -4897,6 +5064,14 @@ mod recorded {
         harness.key_press(Key::Escape);
         harness.run_steps(2);
         assert!(!harness.state().palette_is_open());
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::P);
+        harness.run_steps(2);
+        harness.get_by_label("Find").click();
+        harness.run_steps(2);
+        assert!(harness.state().palette_is_open());
+        harness.key_press(Key::Escape);
+        harness.run_steps(2);
+        assert!(!harness.state().palette_is_open());
         assert_same(harness.state().current().expect("a file").text(), WARRIOR, "nothing ran");
     }
 }
@@ -5800,6 +5975,21 @@ mod audition {
     }
 
     #[test]
+    fn a_looped_cue_a_cooked_zone_names_streams_as_its_loop() {
+        let dir = TestDir::new("audition_zone");
+        let content = Content::new(&dir.0);
+        content.cook_in_a_zone(&mix(false), &score(-12.0, 120.0));
+        let mut editor = auditioning(&content);
+        run(
+            &mut editor,
+            &dir,
+            r#"OpenPane(Audio), SelectAudio(Cue("content/a/swell.cue.ron")), AuditionPlay"#,
+        );
+        let sound = audition(&mut editor).sound(SOUNDS[0]).expect("held");
+        assert_eq!(sound.holding, sapphire_audio::Holding::Streamed);
+    }
+
+    #[test]
     fn a_sound_an_effect_and_a_stem_share_is_held_whole() {
         let dir = TestDir::new("audition_shared");
         let content = Content::new(&dir.0);
@@ -6140,6 +6330,26 @@ mod foliage {
         editor.documents().binary(id).expect("open").bytes().to_vec()
     }
 
+    #[test]
+    fn keeping_a_foliage_tile_over_bad_bytes_waits_for_save() {
+        let dir = TestDir::new("foliage_conflict");
+        let (mut editor, _grove) = cooked(&dir);
+        run(&mut editor, &dir, OAKS);
+        let (_, id) = tiles_of(&text_of(&editor))[0];
+        let mine = tile_bytes(&editor);
+        let path = editor.documents().path(id).expect("tile").to_owned();
+        let undo = editor.history_labels();
+        fs::write(&path, b"bad tile").expect("external change");
+        refused(&mut editor, "Save");
+        editor.run(Command::TakeTile(id)).expect_err("invalid bytes");
+        assert!(editor.documents().conflict(id).is_some());
+        editor.run(Command::KeepTile(id)).expect("keep");
+        assert_eq!(editor.history_labels(), undo);
+        assert_eq!(fs::read(&path).expect("unchanged"), b"bad tile");
+        run(&mut editor, &dir, "Save");
+        assert_eq!(fs::read(&path).expect("written"), mine);
+    }
+
     /// A stroke undone leaves its new tile's file, which the same stroke again takes up rather than refusing: one
     /// step, the tile back to new and painted, named again (a fix after its review).
     #[test]
@@ -6381,6 +6591,59 @@ mod foliage {
         run(&mut editor, &dir, "Undo, Redo");
         assert_same(&text_of(&editor), &named, "still not");
         assert_eq!(tile_bytes(&editor), ferns_out, "the stroke is");
+    }
+
+    #[test]
+    fn foliage_follows_external_packs_after_a_failed_read_and_a_changed_cell() {
+        let dir = TestDir::new("external_grove");
+        let grove = Grove::new(&dir.0);
+        let mut editor = on_the_grove(&grove);
+        editor.poll(5.0);
+        assert!(editor.foliage_preview().expect("foliage").is_err());
+        let mut sets = grove.cook();
+        editor.poll(10.0);
+        let cell = |editor: &mut Editor| editor.foliage_preview().expect("foliage").expect("preview").cell;
+        let old = cell(&mut editor);
+        let generation = editor.viewport_frame().cooked;
+        assert!(sets.remove(&old).is_some());
+        grove.cook_with_sets(sets);
+        editor.poll(15.0);
+        assert_ne!(cell(&mut editor), old);
+        assert!(editor.viewport_frame().cooked > generation);
+        assert_eq!(cell(&mut editor), cell(&mut on_the_grove(&grove)));
+        assert_eq!(editor.cooks_landed(), 0);
+    }
+
+    #[test]
+    fn a_ramps_wearer_follows_an_externally_published_index() {
+        use sapphire_assets::AssetId;
+        use sapphire_document::identity::{sidecar_path, sidecar_text};
+
+        let dir = TestDir::new("external_ramp");
+        let grove = Grove::new(&dir.0);
+        let id = |n| AssetId::from_bytes([n; 16]);
+        let ramp = id(1);
+        let path = dir.write("content/g/character.ramp.ron", CHARACTER_RAMP);
+        fs::write(sidecar_path(&path), sidecar_text(ramp, None)).expect("a ramp ID");
+        for mesh in [2, 3] {
+            let path = dir
+                .write(&format!("content/g/hero{mesh}.playable.ron"), &format!(r#"(mesh:"{}")"#, id(mesh)));
+            fs::write(sidecar_path(&path), sidecar_text(id(mesh + 10), None)).expect("a playable ID");
+        }
+        let mut editor = on_the_grove(&grove);
+        editor.run(Command::Open(path)).expect("ramp");
+        editor.poll(5.0);
+        assert!(editor.viewport_frame().look.is_none());
+        for mesh in [2, 3] {
+            let asset = id(mesh);
+            // Change the length too, even on a filesystem with coarse modification times.
+            dir.write("loose/cook/index.json", &format!(r#"{{"version":1,"assets":{{
+                "{ramp}":{{"kind":"texture","source":"character.ramp.ron","output":"r.ktx2","pack":"grove","used_by":["{asset}"]}},
+                "{asset}":{{"kind":"mesh","source":"hero.mesh","output":"m.mesh","pack":"grove","uses":["{ramp}"]}}
+            }}}}{}"#, " ".repeat(usize::from(mesh))));
+            editor.poll(5.0 * f64::from(mesh));
+            assert_eq!(editor.viewport_frame().look.expect("wearer").character, id(mesh + 10));
+        }
     }
 
     /// The viewport's 3D preview (M6 G2c) is the cell the pane shows as the cook made it: the zone's pack,
@@ -6800,6 +7063,76 @@ mod terrain {
             .filter(|(path, _)| path.extension().is_some_and(|e| e == "tile"))
             .map(|(path, bytes)| (cell_of(path), TileFile::read(bytes).expect("a tile")))
             .collect()
+    }
+
+    #[test]
+    fn a_cancelled_step_leaves_terrain_tiles_for_a_matching_retry() {
+        let dir = TestDir::new("cancel_tiles");
+        let (mut editor, terrain) = hills(&dir);
+        let script = dir.write(
+            "cancel.edit.luau",
+            &format!(
+                r#"editor.step("tiles", function()
+    editor.run("{}")
+    error("stop here")
+end)"#,
+                STEPS[0]
+            ),
+        );
+        let why = editor.run_luau(&script).expect_err("cancelled");
+        assert!(why.contains("stop here"), "{why}");
+        assert_same(&text_of(&editor), &terrain_text(), "cancelled");
+        assert!(terrain.with_file_name("hills.0.0.tile").is_file());
+        refused(&mut editor, "TerrainTiles(height: 1.0, layer: 0)");
+        run(&mut editor, &dir, STEPS[0]);
+        assert_ne!(text_of(&editor), terrain_text());
+    }
+
+    #[test]
+    fn play_reports_a_changed_tile_until_saved() {
+        use sapphire_editor::play::{Snapshot, fight_documents};
+
+        let dir = TestDir::new("play_tiles");
+        let (mut editor, _) = hills(&dir);
+        run(&mut editor, &dir, &format!("{}, SaveAll", STEPS[0]));
+        run(
+            &mut editor,
+            &dir,
+            "TerrainEdit(edit: Raise(1.0), centre: (2.0, 2.0), radius: 1.0, strength: 1.0, falloff: 0.5)",
+        );
+        let snapshot = |editor: &Editor| {
+            Snapshot::take(editor.documents(), None, fight_documents(None).expect("fight")).expect("play")
+        };
+        assert_eq!(snapshot(&editor).not_played(), ["hills.0.0.tile"]);
+        run(&mut editor, &dir, "Save");
+        assert!(snapshot(&editor).not_played().is_empty());
+    }
+
+    #[test]
+    fn a_recording_opens_the_terrain_and_a_conflict_is_settled_by_tile_id() {
+        let dir = TestDir::new("terrain_conflict");
+        let (mut first, terrain) = hills(&dir);
+        run(&mut first, &dir, &format!("{}, SaveAll", STEPS[0]));
+        first.record_to(dir.0.join("session.commands.ron"));
+        let mut second = editor(&dir, None);
+        second.run_script(first.recorded().expect("a script")).expect("replay without tile Opens");
+        assert_eq!(second.current().expect("terrain").path(), terrain);
+        let raise =
+            "TerrainEdit(edit: Raise(1.0), centre: (2.0, 2.0), radius: 1.0, strength: 1.0, falloff: 0.5)";
+        run(&mut first, &dir, raise);
+        let id = first.documents().dirty()[0];
+        let path = first.documents().path(id).expect("tile").to_owned();
+        let mine = first.documents().binary(id).expect("tile").bytes().to_vec();
+        run(&mut second, &dir, &format!("{}, Save", raise.replace("Raise(1.0)", "Raise(2.0)")));
+        let disk = fs::read(&path).expect("written");
+        assert_ne!(disk, mine);
+        refused(&mut first, "Save");
+        first.run(Command::TakeTile(id)).expect("take the other tile");
+        assert_eq!(first.documents().binary(id).expect("open").bytes(), disk);
+        assert!(!first.documents().is_dirty(id));
+        run(&mut first, &dir, "Undo");
+        assert_eq!(first.documents().binary(id).expect("open").bytes(), mine);
+        assert_eq!(fs::read(path).expect("disk"), disk);
     }
 
     #[test]

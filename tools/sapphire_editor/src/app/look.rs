@@ -153,13 +153,19 @@ impl Editor {
             .is_some_and(|shown| (shown.id, shown.side) == (id, side) && shown.from == from);
         if !fresh {
             let read = match side {
-                Side::Edited => {
-                    let edited = match (day, rigs) {
-                        (Some(day), _) => day.last_good().cloned().map(Read::Day),
-                        (None, rigs) => rigs.and_then(|rigs| rigs.last_good().cloned()).map(Read::LightRigs),
-                    };
-                    edited.ok_or_else(|| "the document has never read".to_owned())
-                }
+                Side::Edited => match (day, rigs) {
+                    (Some(day), _) => day
+                        .value()
+                        .cloned()
+                        .map(Read::Day)
+                        .ok_or_else(|| day.failure().expect("no current value").message().to_owned()),
+                    (None, Some(rigs)) => rigs
+                        .value()
+                        .cloned()
+                        .map(Read::LightRigs)
+                        .ok_or_else(|| rigs.failure().expect("no current value").message().to_owned()),
+                    (None, None) => return None,
+                },
                 Side::Saved => {
                     std::str::from_utf8(from).map_err(|error| error.to_string()).and_then(|text| match day {
                         Some(_) => {
@@ -592,5 +598,29 @@ mod tests {
     fn a_clock_reads_hours_and_minutes() {
         assert_eq!(clock(18.5), "18:30");
         assert_eq!(clock(4.75), "04:45");
+    }
+
+    #[test]
+    fn edited_lighting_warns_while_the_file_does_not_read() {
+        use crate::app::Options;
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("sapphire_look_warning_{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("directory");
+        let path = dir.join("lighting_day.ron");
+        let day = include_str!("../../../../content/lookdev/lookdev_day.ron");
+        fs::write(&path, day).expect("day");
+        let mut editor = Editor::new(Options { file: Some(path.clone()), ..Options::default() });
+        editor.look.view.side = Side::Edited;
+        let valid = editor.look_shown().expect("lighting");
+        assert!(valid.note.is_none());
+        fs::write(&path, "incomplete").expect("invalid edit");
+        editor.poll(10.0);
+        let retained = editor.look_shown().expect("retained lighting");
+        assert!(Arc::ptr_eq(&valid.look, &retained.look));
+        assert!(retained.note.is_some());
+        fs::write(&path, day).expect("fixed day");
+        editor.poll(20.0);
+        assert!(editor.look_shown().expect("restored lighting").note.is_none());
+        fs::remove_dir_all(dir).expect("cleanup");
     }
 }

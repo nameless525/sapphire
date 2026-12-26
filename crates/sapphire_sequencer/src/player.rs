@@ -515,9 +515,11 @@ fn sample_place(keys: &[PlaceKey], at: f32) -> ([f32; 3], f32) {
     (lerp3(from.position, to.position, share), lerp(from.yaw_degrees, to.yaw_degrees, share))
 }
 
-/// Where a look track looks at `at`: nothing before its first key, or from a key that hands the look back.
-/// Between two keys that look somewhere it moves by the second's ease; up to one that hands back, it holds.
-fn sample_look(keys: &[LookKey], at: f32) -> Option<[f32; 3]> {
+/// Samples a local target at finite time `at` in seconds. The keys must have strictly increasing finite times.
+/// A target holds until release and moves toward the next target with its arrival easing.
+/// Returns `None` before the first key and from each release until the next target.
+#[must_use]
+pub fn sample_look(keys: &[LookKey], at: f32) -> Option<[f32; 3]> {
     let index = keys.partition_point(|key| key.at <= at).checked_sub(1)?;
     let from = keys[index].look_at?;
     let Some(next) = keys.get(index + 1) else { return Some(from) };

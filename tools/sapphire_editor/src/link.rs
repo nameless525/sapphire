@@ -166,6 +166,8 @@ struct Waiting {
     graph: Option<String>,
     /// The device's audio is worth asking for (M6 U12b).
     audio: bool,
+    /// Wake a sleeping worker once for a changed watch, without spinning while it stays enabled.
+    watches_changed: bool,
     /// Overrides to send, oldest first: one of each graph and parameter, and a clear in place of what waited
     /// of its graph.
     overrides: Vec<GraphOverride>,
@@ -176,6 +178,7 @@ struct Waiting {
 impl Waiting {
     fn has_work(&self) -> bool {
         self.closed
+            || self.watches_changed
             || self.address.is_some()
             || !self.pushes.is_empty()
             || !self.cvars.is_empty()
@@ -286,13 +289,21 @@ impl Mailbox {
     }
 
     fn watch_graph(&self, graph: Option<String>) {
-        self.lock().graph = graph;
-        self.wake.notify_one();
+        let mut waiting = self.lock();
+        if waiting.graph != graph {
+            waiting.graph = graph;
+            waiting.watches_changed = true;
+            self.wake.notify_one();
+        }
     }
 
     fn watch_audio(&self, watched: bool) {
-        self.lock().audio = watched;
-        self.wake.notify_one();
+        let mut waiting = self.lock();
+        if waiting.audio != watched {
+            waiting.audio = watched;
+            waiting.watches_changed = true;
+            self.wake.notify_one();
+        }
     }
 
     fn close(&self) {
@@ -307,6 +318,7 @@ impl Mailbox {
             .wake
             .wait_timeout_while(waiting, wait, |waiting| !waiting.has_work())
             .unwrap_or_else(PoisonError::into_inner);
+        waiting.watches_changed = false;
         if waiting.closed {
             Next::Stop
         } else if let Some((target, address)) = waiting.address.take() {
@@ -901,15 +913,15 @@ fn work(mut address: Option<SocketAddr>, mailbox: &Mailbox, reports: &Reports) {
     let mut since_trace = Stopwatch::start();
     let mut since_audio = Stopwatch::start();
     loop {
+        let watching = {
+            let waiting = mailbox.lock();
+            waiting.graph.is_some() || waiting.audio
+        };
+        let next = mailbox.next(if watching { TRACE_EVERY.min(AUDIO_EVERY) } else { STATUS_EVERY });
         let (watched, audio) = {
             let waiting = mailbox.lock();
             (waiting.graph.clone(), waiting.audio)
         };
-        let next = mailbox.next(if watched.is_some() || audio {
-            TRACE_EVERY.min(AUDIO_EVERY)
-        } else {
-            STATUS_EVERY
-        });
         let quiet = matches!(&next, Next::Quiet);
         match next {
             Next::Move { target: next_target, address: next } => {
@@ -1169,6 +1181,25 @@ mod tests {
     use sapphire_moves::{Issue, MoveSetError};
 
     use super::*;
+
+    #[test]
+    fn a_changed_watch_wakes_the_worker_once() {
+        let mailbox = Mailbox::default();
+        for audio in [false, true] {
+            let enable = || {
+                if audio {
+                    mailbox.watch_audio(true);
+                } else {
+                    mailbox.watch_graph(Some("hero".to_owned()));
+                }
+            };
+            enable();
+            assert!(mailbox.lock().has_work());
+            assert!(matches!(mailbox.next(Duration::ZERO), Next::Quiet));
+            enable();
+            assert!(!mailbox.lock().has_work());
+        }
+    }
 
     #[test]
     fn cvars_waiting_for_an_old_device_are_discarded_on_switch() {

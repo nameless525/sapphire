@@ -977,8 +977,8 @@ pub struct ViewportPane {
     wanted: Option<(u32, u32)>,
     /// Where that pass put them.
     rect: Option<egui::Rect>,
-    /// Whether the pane drew in the pass going on (M6 T10).
-    drawn_this_pass: bool,
+    /// The layer the pane drew on this pass, if any (M6 T10).
+    drawn_this_pass: Option<egui::LayerId>,
     /// What egui knows the frame by, once there is one.
     texture: Option<egui::TextureId>,
     /// Why there's nothing to show, or what's wrong with what is.
@@ -1119,7 +1119,7 @@ impl ViewportPane {
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Viewport"));
         self.rect = Some(rect);
-        self.drawn_this_pass = true;
+        self.drawn_this_pass = Some(response.layer_id);
         self.wanted = (size.0 > 0 && size.1 > 0).then_some(size);
         let taken = self.texture.is_some() && pointer(&response, self.camera.as_ref(), rect);
         if response.dragged() && !taken {
@@ -1193,14 +1193,20 @@ impl ViewportPane {
 
     /// Starts a pass: the pane hasn't drawn in it yet (M6 T10).
     pub fn begin_pass(&mut self) {
-        self.drawn_this_pass = false;
+        self.drawn_this_pass = None;
     }
 
     /// Whether the pane drew in this pass, so its rect and camera are what's on the screen, rather than a pane
     /// behind a tab or closed (M6 T10).
     #[must_use]
     pub fn drawn_this_pass(&self) -> bool {
-        self.drawn_this_pass
+        self.drawn_this_pass.is_some()
+    }
+
+    /// A covered viewport cannot receive a prefab that was dropped on a floating window.
+    pub(crate) fn drop_target(&self, ctx: &egui::Context, at: egui::Pos2) -> Option<egui::Rect> {
+        let layer = self.drawn_this_pass?;
+        self.rect.filter(|rect| rect.contains(at) && ctx.layer_id_at(at).is_none_or(|top| top == layer))
     }
 
     /// Why there's nothing to show, or what's wrong with what is.
@@ -1305,8 +1311,8 @@ pub struct ViewportFrame<'a> {
     pub open: bool,
     /// The cook's folder, if the editor's found one.
     pub content: Option<&'a Path>,
-    /// How many of the editor's own cooks have landed in it: a new count is packs to read again
-    /// ([`crate::Editor::cooks_landed`]).
+    /// The cook generation for previews. A change means the packs should be read again, even if
+    /// another process published them.
     pub cooked: u64,
     /// The document of moves it has open, by file name, as it last compiled.
     pub moves: Option<(&'a str, &'a MoveSet)>,
@@ -1384,7 +1390,7 @@ pub struct StageView {
     screen: Option<ScreenState>,
     /// The stage's character stands in an inset, for a screen that has one.
     showcase: bool,
-    /// The editor's cooks the stage has taken: it reads the packs again when more have landed.
+    /// The cook generation the stage has taken. It reads the packs again when this changes.
     cooked: u64,
     /// How many stages it has stood.
     stands: u64,
@@ -1904,6 +1910,10 @@ impl StageView {
         let Stage { scene, content, renderer, gpu, show, .. } = stage;
         let layout = scene.lay_out_whole_zone(content, &pack, &laid, renderer, gpu);
         self.layout_failed = layout.is_err();
+        if self.layout_failed {
+            self.tiles_laid.clear();
+            self.stroked = false;
+        }
         match layout {
             Ok(layout) if layout.missing.is_empty() => pane.note = None,
             Ok(layout) if zone.document.has_split() => {
@@ -1938,7 +1948,9 @@ impl StageView {
     fn lay_out_after_stroke(&mut self, zone: AssetId, tiles: &[OpenTile<'_>], stroking: bool) {
         let Some(stage) = &mut self.stage else { return };
         let Some((id, revision, laid)) = &mut self.zone else { return };
-        if *id != zone || stroking {
+        // A failed layout has no tiles to tear down. Leave its revision in place until follow_zone
+        // sees a new layout or the stage reloads its cook.
+        if *id != zone || stroking || self.layout_failed {
             return;
         }
         // Each frame lays what's changed, so a tile changed now was laid on this layout, or opened since; a tile laid
@@ -2627,6 +2639,32 @@ mod tests {
             pane.take_reloads(server.take_changes());
             assert_eq!(pane.note().is_some_and(|note| note.contains("refused upload")), refuse);
             assert!(server.take_changes().is_empty());
+        }
+    }
+
+    #[test]
+    fn only_an_uncovered_viewport_receives_a_drop() {
+        for covered in [false, true] {
+            let mut pane = ViewportPane::default();
+            let ctx = egui::Context::default();
+            let at = egui::pos2(300.0, 250.0);
+            for frame in 0..3 {
+                let input = crate::capture::raw_input(600, 500, f64::from(frame));
+                let mut output = ctx.run_ui(input, |ui| {
+                    pane.begin_pass();
+                    pane.ui(ui, |_, _, _| false);
+                    if covered {
+                        egui::Window::new("Floating")
+                            .fixed_pos(egui::pos2(200.0, 150.0))
+                            .show(ui.ctx(), |ui| ui.set_min_size(egui::vec2(200.0, 200.0)));
+                    }
+                });
+                output.textures_delta.clear();
+            }
+            assert!(pane.rect().expect("shown").contains(at));
+            assert_eq!(pane.drop_target(&ctx, at).is_none(), covered);
+            pane.begin_pass();
+            assert!(pane.drop_target(&ctx, at).is_none());
         }
     }
 

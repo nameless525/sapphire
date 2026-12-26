@@ -803,10 +803,12 @@ pub(crate) fn direct(
             let Ok(health) = fighters.get(entity) else { continue };
             let def =
                 runner.set().and_then(|set| library.brain_for(set, health.health(), health.max_health()));
-            if let Some(def) = def {
-                *brain = Brain::fighting(def, actor_clock.0.now(), &mut rng.0);
-                brain.encounter = Some(index as u8);
-            }
+            *brain = match def {
+                Some(def) => Brain::fighting(def, actor_clock.0.now(), &mut rng.0),
+                // An edit has taken away what its kind presses. It stands still until one gives that back.
+                None => Brain { on: true, ..Brain::default() },
+            };
+            brain.encounter = Some(index as u8);
         }
 
         let standing = encounter
@@ -856,8 +858,8 @@ mod tests {
     /// What's changed, and how.
     type Flip = (&'static str, fn(&mut SimZone));
 
-    /// A trigger, a wave and a fighter holding a token.
-    fn running() -> Simulation {
+    /// A trigger with a player in it, and a wave of one on the moves returned, before its first step.
+    fn waiting() -> (Simulation, MoveSetId) {
         let zone = ZoneDocument::from_ron(
             r#"(
             type:"sapphire::zone::ZoneDocument",version:2,data:(
@@ -896,13 +898,44 @@ mod tests {
         sim.give_soft_lock(player);
         let cast = ZoneCast { moves: &[("slice", id)], controller: None };
         sim.set_zone(Zone::read(&zone).unwrap(), cast, |_| Some(&encounter)).unwrap();
+        (sim, id)
+    }
+
+    /// Steps until a fighter holds a token.
+    fn until_attacked(sim: &mut Simulation) {
         for _ in 0..120 {
             sim.step(&crate::TickActions::NEUTRAL);
             if sim.zone().unwrap().encounters()[0].tokens_held() > 0 {
-                return sim;
+                return;
             }
         }
         panic!("the spawned fighter never attacked")
+    }
+
+    /// A trigger, a wave and a fighter holding a token.
+    fn running() -> Simulation {
+        let (mut sim, _) = waiting();
+        until_attacked(&mut sim);
+        sim
+    }
+
+    /// One who comes while an edit has taken away an intent its brain presses stands still, as those
+    /// already there do, and fights once the edit's undone.
+    #[test]
+    fn a_fighter_who_comes_during_an_edit_that_leaves_no_brain_fights_once_its_undone() {
+        let (mut sim, id) = waiting();
+        let edited =
+            include_str!("../../sapphire_moves/test_content/slice.moves.ron").replace("\"light\"", "\"jab\"");
+        let edited = sapphire_moves::MoveSetDocument::parse(&edited).unwrap().compile().unwrap();
+        sim.replace_move_set(id, edited).unwrap();
+        for _ in 0..60 {
+            sim.step(&crate::TickActions::NEUTRAL);
+        }
+        let encounter = &sim.zone().unwrap().encounters()[0];
+        assert_eq!((encounter.fighters().count(), encounter.tokens_held()), (1, 0), "it came, and stands");
+
+        sim.replace_move_set(id, crate::fixtures::slice().compile().unwrap()).unwrap();
+        until_attacked(&mut sim);
     }
 
     /// Every field of what a director does goes in the checksum, and what only reports on it doesn't.

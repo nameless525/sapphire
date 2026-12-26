@@ -389,6 +389,28 @@ fn a_dive_goes_to_the_floor_and_a_press_brings_her_up() {
     assert_eq!(sim.stats().moves_started, 0);
 }
 
+/// Up the ramp the bed comes nearer than the dive's clearance to her line: a dive there, begun over it or swum up it,
+/// goes no higher than her line, and ends where the water gets too shallow to swim.
+#[test]
+fn a_dive_over_a_shallow_bed_lifts_nobody_out_of_the_water() {
+    // The ramp's bed is 0.2 m under her line.
+    let shallow = RAMP.0 + (LINE - 0.2 - BED) * (RAMP.1 - RAMP.0) / (SHALLOWS - BED);
+    for from in [shallow, 4.0] {
+        let (mut sim, actor) = swimming_at(from);
+        step(&mut sim, actor, Buttons::DODGE, Stick::CENTER);
+        assert_eq!(mode(&sim, actor), TraversalMode::Diving);
+        for tick in 0..600 {
+            assert!(feet(&sim, actor).y <= LINE + 1e-4, "from {from}, tick {tick}: {}", feet(&sim, actor));
+            let stick = if from < shallow || tick > 60 { Stick::new(127, 0) } else { Stick::CENTER };
+            step(&mut sim, actor, Buttons::NONE, stick);
+            if mode(&sim, actor) != TraversalMode::Diving {
+                break;
+            }
+        }
+        assert_eq!(mode(&sim, actor), TraversalMode::None, "from {from}: {}", feet(&sim, actor));
+    }
+}
+
 /// A glide over the pool ends in it: once her sinking feet are her line under the surface she swims, and the glide
 /// is over.
 #[test]

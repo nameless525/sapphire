@@ -12,8 +12,8 @@ without a build, and keeps the table's times current:
   the logs' times would make.
 - `refresh` rewrites one family's times from the logs of at least three runs: each scene's median over the runs of
   its time divided by its shard's runner speed, the median over the shard's scenes of their time over their
-  table time. Lavapipe's and WARP's runners differ by up to 1.7 times, the same for every scene a runner draws
-  (`goldens.md`), so a raw median takes a scene's cost from whichever runners it fell on; divided by its runner's
+  table time. Lavapipe's and WARP's runners differ by up to 1.7 times, the same for every scene a runner draws,
+  so a raw median takes a scene's cost from whichever runners it fell on; divided by its runner's
   speed it keeps the table's scale and only the scenes' costs against each other move.
 
 A job's log is `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<id>/logs`, kept as one file a
@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCENES = ROOT / "tests/golden/scenes.ron"
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
 FAMILIES = ("vulkan-lavapipe", "dx12-warp")
-# Runners draw up to this many times the table (`goldens.md`): a shard's share of it times this must fit its job.
+# Runners draw up to this many times the table: a shard's share of it times this must fit its job.
 SLOWEST_RUNNER = 1.7
 # A runner's speed is read from the scenes the table times at this many seconds or more, whose start costs less.
 SPEED_FLOOR = 5.0

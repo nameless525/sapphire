@@ -100,8 +100,9 @@ pub(crate) struct LightSpace {
 
 impl LightSpace {
     /// The light space of a light toward `toward` (unit, above the horizon, as [`Slope::toward`]
-    /// returns). x is horizontal, `Z × toward` normalized, which never degenerates while the
-    /// light is above the horizon and turns smoothly with it.
+    /// returns). The x basis is normalized `Z × toward`, so its Z component is zero.
+    /// It turns smoothly and stays defined while the light is above the horizon.
+    /// The y basis is `toward × x`.
     pub(crate) fn new(toward: Vec3) -> Self {
         let x = Vec3::new(-toward.y, toward.x, 0.0).normalize();
         Self { x, y: toward.cross(x), z: toward }

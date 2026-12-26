@@ -189,7 +189,7 @@ pub enum ShaderFile {
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 59] = [
+    pub const ALL: [Self; 60] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -2991,6 +2991,16 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             naga::Expression::Literal(naga::Literal::U32(value)) => value,
             ref other => panic!("{name} is {other:?}, not a u32 literal"),
         }
+    }
+
+    #[test]
+    fn storm_cell_ceiling_includes_the_highest_billow() {
+        let sky = validate(Program::Sky);
+        let height = crate::sky::storm::MAX_CELL_HEIGHT;
+        assert_eq!(wgsl_f32(&sky, "CELL_MAX_HEIGHT"), height);
+        let top = height * (1.0 + 0.5 * wgsl_f32(&sky, "CELL_LIFT"));
+        assert!(top > height);
+        assert_eq!(wgsl_f32(&sky, "CELL_CEILING"), top);
     }
 
     /// The sky's optics (M6 V11) stand at the CPU model's angles: `sky.wgsl` keeps them in radians.

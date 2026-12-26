@@ -1418,6 +1418,35 @@ fn storm_cells_stand_on_the_horizon_as_many_as_the_tier_draws() {
     assert!(moved > 0.04, "the cell stands in front of the deck's horizon: {moved}");
 }
 
+/// A wide cell samples many billows across the top. A nearly transparent deck
+/// keeps the crown visible in the strip above the unperturbed tower.
+#[test]
+#[ignore = "needs a GPU"]
+fn storm_billows_can_rise_above_the_tallest_base() {
+    let (width, height) = (160, 128);
+    let mut harness = Harness::new(RenderSettings::default(), (width, height));
+    harness.sky = tricolor();
+    harness.look(-toward(12.0, 0.0), 6.0);
+    let mut sky = storm(0.01, 0);
+    sky.cells = Default::default();
+    let plain = harness.render(|packet| packet.storm = sky);
+    sky.cells[0].height = super::storm::MAX_CELL_HEIGHT;
+    sky.cells[0].half_width = 0.5;
+    let drawn = harness.render(|packet| packet.storm = sky);
+    let direction = harness.directions();
+    let mut highest = 0.0_f32;
+    for y in 0..height {
+        for x in 0..width {
+            let i = (y * width + x) as usize;
+            if (drawn[i] - plain[i]).abs().max_element() > 0.02 {
+                highest = highest.max(direction(x, y).y);
+            }
+        }
+    }
+    // The maximum is 0.218 with half a pixel of filtering.
+    assert!((0.202..0.219).contains(&highest), "crown at {highest}");
+}
+
 /// The angle in degrees between unit directions `a` and `b`, as the sky shader measures it.
 fn degrees_between(a: Vec3, b: Vec3) -> f32 {
     a.cross(b).length().atan2(a.dot(b)).to_degrees()
@@ -1571,6 +1600,33 @@ fn the_rainbow_stands_at_its_angles_to_a_pixel() {
     // And gone, the plain sky exactly.
     assert_eq!(harness.render(|_| {}), plain);
     assert!(!harness.renderer.stats().sky.rainbow);
+}
+
+/// Move the inner violet edge across a pixel. Its green rises from the white
+/// glow's 0.18 share to violet's 0.30. A hard glow cutoff leaves a dark step.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_rainbows_inner_glow_fades_across_a_pixel() {
+    for height in [120, 240] {
+        let width = 96;
+        let mut harness = Harness::new(RenderSettings::default(), (width, height));
+        harness.sky = tricolor();
+        harness.look(-toward(40.0, 0.0), 40.0);
+        let (x, y) = (width / 2, height / 2);
+        let pixel = (harness.direction(x, y) - harness.direction(x, y + 1)).length();
+        let dir = harness.direction(x, y);
+        let edge = (PRIMARY_BOW - PRIMARY_WIDTH).to_radians();
+        let mut samples = Vec::new();
+        for step in -4..=4 {
+            let angle = edge + step as f32 * pixel / 8.0;
+            let antisolar = Quat::from_rotation_x(-angle) * dir;
+            let image = harness
+                .render(|packet| packet.sky_optics.rainbow = crate::Rainbow { strength: 1.0, antisolar });
+            samples.push(image[(y * width + x) as usize].y);
+        }
+        assert!(samples[8] > samples[0] + 0.02, "{height}: {samples:?}");
+        assert!(samples.windows(2).all(|p| (p[1] - p[0]).abs() < 0.025), "{height}: {samples:?}");
+    }
 }
 
 /// The halo (M6 V11) rings the sun at 22° to a pixel, its inner edge warm and sharp, nothing inside it; at night

@@ -1589,6 +1589,8 @@ struct SheetPhase {
     /// first frame.
     rates: Option<[f64; 4]>,
     offsets: [f64; 4],
+    /// Hold the last valid frame through an invalid clock or wind sample.
+    last: ([f32; 4], [f32; 4]),
     /// Each carry's saw, as last set back, and where the wind's whole carry stood then, less half a span.
     bases: [Option<(f64, [f64; 2])>; 2],
 }
@@ -1598,23 +1600,32 @@ impl SheetPhase {
     /// m/s: the fall, wrapped to [`SHEET_FALL_PERIOD`], the first carry's weight, and the drops' cycles, the fall
     /// in boxes' heights wrapped to [`DROP_CYCLES`]; and the two carries, meters.
     fn at(&mut self, time: f64, (fall, height): (f32, f32), carry: [f32; 2]) -> ([f32; 4], [f32; 4]) {
+        if !time.is_finite()
+            || !fall.is_finite()
+            || !height.is_finite()
+            || height <= 0.0
+            || !carry.into_iter().all(f32::is_finite)
+        {
+            return self.last;
+        }
+        let mut next = *self;
         let (x, z) = (f64::from(carry[0]), f64::from(carry[1]));
         let speed = x.hypot(z);
         let rates = [f64::from(fall), x, z, speed];
-        if let Some(held) = self.rates
+        if let Some(held) = next.rates
             && held != rates
         {
-            for ((offset, held), rate) in self.offsets.iter_mut().zip(held).zip(rates) {
+            for ((offset, held), rate) in next.offsets.iter_mut().zip(held).zip(rates) {
                 *offset += (held - rate) * time;
             }
         }
-        self.rates = Some(rates);
+        next.rates = Some(rates);
         let [fall, across, along, travelled] =
-            [0, 1, 2, 3].map(|axis| rates[axis] * time + self.offsets[axis]);
+            [0, 1, 2, 3].map(|axis| rates[axis] * time + next.offsets[axis]);
         let toward = if speed > 0.0 { [x / speed, z / speed] } else { [0.0; 2] };
         let mut carries = [0.0; 4];
         let mut weight = 0.0;
-        for (index, base) in self.bases.iter_mut().enumerate() {
+        for (index, base) in next.bases.iter_mut().enumerate() {
             let saws = travelled / SHEET_CARRY_SPAN + 0.5 * index as f64;
             let (saw, share) = (saws.floor(), saws - saws.floor());
             // Set back where its weight is nought: to half a span against the wind, then carried on.
@@ -1630,7 +1641,13 @@ impl SheetPhase {
             }
         }
         let cycles = (fall / f64::from(height)).rem_euclid(DROP_CYCLES);
-        ([fall.rem_euclid(SHEET_FALL_PERIOD) as f32, weight as f32, cycles as f32, 0.0], carries)
+        let phases = [fall.rem_euclid(SHEET_FALL_PERIOD) as f32, weight as f32, cycles as f32, 0.0];
+        // Finite inputs can still overflow while integrating a rate change.
+        if phases.into_iter().chain(carries).all(f32::is_finite) {
+            next.last = (phases, carries);
+            *self = next;
+        }
+        self.last
     }
 }
 
@@ -1897,6 +1914,22 @@ mod tests {
         assert_eq!(map.bytes(), 32);
         assert!(!ShelterMap { size: 3, ..map.clone() }.is_valid(), "a texel short");
         assert!(!ShelterMap { texels_per_meter: 0.0, ..map }.is_valid());
+    }
+
+    #[test]
+    fn a_bad_sample_cannot_poison_later_sheet_motion() {
+        let mut phase = SheetPhase::default();
+        let valid = phase.at(1.0, (8.0, 20.0), [1.0, 0.0]);
+        let mut reference = phase;
+        for time in [f64::NAN, f64::INFINITY, f64::MAX] {
+            assert_eq!(phase.at(time, (10.0, 20.0), [2.0, 1.0]), valid);
+        }
+        assert_eq!(phase.at(1.1, (f32::INFINITY, 20.0), [1.0, 0.0]), valid);
+        assert_eq!(phase.at(1.1, (10.0, 20.0), [f32::NAN, 1.0]), valid);
+        for time in [1.2, 1.3] {
+            let resumed = phase.at(time, (10.0, 20.0), [2.0, 1.0]);
+            assert_eq!(resumed, reference.at(time, (10.0, 20.0), [2.0, 1.0]));
+        }
     }
 
     /// The sheets' phases (M6 Y5): steady weather is the closed form at any frame rate, to rounding, and a change

@@ -19,7 +19,8 @@
 //! - **Out** ([`stays`]): when the water under it is shallower than that, or it's no longer in water at all
 //!   (only a move carries it out of a pool's walls; under a frozen body's ice is still in it, M6 V6b), or a move
 //!   owns its height (a flight move: the mantle out), or it's defeated (`move_characters` asks no water for the
-//!   defeated). It's back in [`TraversalMode::None`] in the air, and the ground's probe stands it on whatever it
+//!   defeated). At the line, a bank gentle enough to walk that its round foot or its side rests on stands it up too,
+//!   though the water under its axis is still deeper. It's back in [`TraversalMode::None`] in the air, and the ground's probe stands it on whatever it
 //!   reached. Any other move (a hit's reaction) swims on: the move's table carries it across, and the water holds it
 //!   to its line with no gravity.
 //!

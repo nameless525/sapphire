@@ -2536,7 +2536,8 @@ impl FieldLists {
         }
         // Over the cap as a whole, the cap leaves out what a whole map's would: all of it drawn here.
         let marks = (self.draws.len(), self.blocks.len(), self.runs.len(), self.tables.len());
-        let run_tables = self.stats.run_tables;
+        let (run_tables, proxies_before, cards_before) =
+            (self.stats.run_tables, self.stats.proxy_casters, self.stats.card_casters);
         let over = self.list_draws(cap, view);
         if over == 0 && !share.rest.is_empty() {
             let (draws, blocks, runs, tables) = marks;
@@ -2545,6 +2546,7 @@ impl FieldLists {
             self.runs.truncate(runs);
             self.tables.truncate(tables);
             self.stats.run_tables = run_tables;
+            (self.stats.proxy_casters, self.stats.card_casters) = (proxies_before, cards_before);
             std::mem::swap(&mut self.listed, &mut taken);
             self.list_draws(cap, view);
         } else {

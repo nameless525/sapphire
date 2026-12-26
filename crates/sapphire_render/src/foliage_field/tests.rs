@@ -2554,6 +2554,7 @@ fn a_balanced_refits_halves_share_the_chunks_a_whole_draw_lists() {
     let first = drawn(&lists);
     assert!(lists.kept_share && lists.held_cascade.is_none());
     assert_eq!(plants(&first), 9, "1 + 2 + 3 + 1 + 2: past half of 15, the chunk crossing the line taken");
+    assert_eq!(lists.stats.card_casters, 9, "the plants it draws, not those it keeps");
     let kept: Vec<u32> = lists.share().expect("a share").rest.iter().map(|listed| listed.order).collect();
     assert_eq!(kept, [5, 6, 7]);
     cull(&mut lists, &second_frame(&far));
@@ -2561,6 +2562,7 @@ fn a_balanced_refits_halves_share_the_chunks_a_whole_draw_lists() {
     assert!(!lists.kept_share && lists.share().is_none());
     let second = drawn(&lists);
     assert_eq!(plants(&first) + plants(&second), plants(&whole));
+    assert_eq!(lists.stats.card_casters, 6);
     let by_level = |drawn: &[(u8, u32)]| {
         let mut sums = [0u32; 4];
         drawn.iter().for_each(|&(level, plants)| sums[usize::from(level)] += plants);

@@ -6,7 +6,7 @@ use game_combat::combat::CombatOption;
 use game_flow::boot::MakeShow;
 use game_flow::capture::GameCapture;
 use game_flow::flow::FlowCommand;
-use game_flow::game::GameSetup;
+use game_flow::game::{GameSetup, Unsaved};
 use game_flow::progress::progress_store;
 use game_flow::show::GameShow;
 use game_flow::update::PatchSetup;
@@ -269,12 +269,19 @@ impl Options {
         content: &ContentFs,
         settings: PlayerSettings,
     ) -> Result<(GameShow, CombatOption), AppInitError> {
-        (self.make_show(platform, settings))(content)
+        (self.make_show(platform.user_dir(), settings, None))(content)
     }
 
-    /// What makes [`Self::show`] on any content: a boot's, which makes it again on a release it installs.
-    pub(crate) fn make_show(&self, platform: &Platform, settings: PlayerSettings) -> MakeShow {
-        let dir = self.save_dir.clone().unwrap_or_else(|| platform.user_dir().to_owned());
+    /// What makes [`Self::show`] on any content, its save in `user_dir` unless `--save-dir` says where: a boot's,
+    /// which makes it again on a release it installs. After a lost device its game goes on from the last one's
+    /// `unsaved` progress, if it had any.
+    pub(crate) fn make_show(
+        &self,
+        user_dir: &Path,
+        settings: PlayerSettings,
+        unsaved: Option<Box<Unsaved>>,
+    ) -> MakeShow {
+        let dir = self.save_dir.clone().unwrap_or_else(|| user_dir.to_owned());
         let (saves, script, record, replay) =
             (self.saves(), self.script.clone(), self.record.clone(), self.replay.clone());
         Box::new(move |content| {
@@ -288,6 +295,7 @@ impl Options {
                 script: script.clone(),
                 record: record.clone(),
                 replay: replay.clone(),
+                unsaved: unsaved.clone(),
             };
             let made = GameShow::from_content(content, settings.clone(), setup).map(|(mut show, first)| {
                 show.show_version(crate::build_version().label());

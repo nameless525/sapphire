@@ -85,6 +85,17 @@ pub struct GameSetup {
     /// fires, and nothing is asked of the run again; a conversation's answers have landed, so a beat whose
     /// `unless` they set passes it by.
     pub replay: Option<PathBuf>,
+    /// What the last game had that its store doesn't, for a game that goes on in its place. Boxed, as a show
+    /// moves by value.
+    pub unsaved: Option<Box<Unsaved>>,
+}
+
+/// Progress that's only in memory, and why ([`SaveStatus::temporary`]): what a lost device's next game goes on
+/// from, since the disk hasn't got it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unsaved {
+    progress: Progress,
+    status: SaveStatus,
 }
 
 impl std::fmt::Debug for GameSetup {
@@ -94,6 +105,7 @@ impl std::fmt::Debug for GameSetup {
             .field("script", &self.script)
             .field("record", &self.record)
             .field("replay", &self.replay)
+            .field("unsaved", &self.unsaved.is_some())
             .finish()
     }
 }
@@ -280,8 +292,8 @@ impl std::fmt::Debug for Game {
 }
 
 impl Game {
-    /// The game at its title, over the save its store holds if it's one of the flow's zone, else over a new
-    /// game's run.
+    /// The game at its title, over the setup's unsaved progress if it has any, else the save its store holds,
+    /// if it's one of the flow's zone, else over a new game's run.
     ///
     /// # Errors
     ///
@@ -295,25 +307,42 @@ impl Game {
         }
         let seen = RunSeen::new(timelines.len(), encounters.len());
         let zone = content.document.zone;
-        let store = setup.store.take().map(|store| {
-            store.matching(move |save| {
-                save.zone == zone
-                    && save.start.checkpoint.as_ref().is_none_or(|name| checkpoints.contains(name))
-                    && save.start.cleared.iter().all(|id| encounters.contains(id))
-            })
-        });
+        let fits = move |save: &Progress| {
+            save.zone == zone
+                && save.start.checkpoint.as_ref().is_none_or(|name| checkpoints.contains(name))
+                && save.start.cleared.iter().all(|id| encounters.contains(id))
+        };
+        let unsaved = setup.unsaved.take().filter(|unsaved| fits(&unsaved.progress));
+        let store = setup.store.take().map(|store| store.matching(fits));
         let (saved, save_status) = match &store {
             Some(store) => load_progress(store),
             None => (None, SaveStatus::Ready),
         };
-        let kept = store.filter(|_| !save_status.temporary()).map(Kept::new);
+        let mut kept = store.filter(|_| !save_status.temporary()).map(Kept::new);
+        let (saved, save_status) = match unsaved {
+            Some(unsaved) => {
+                let Unsaved { progress, status } = *unsaved;
+                if status == SaveStatus::Failed {
+                    // The disk may have room by now.
+                    if let Some(kept) = &mut kept {
+                        kept.keep(&progress);
+                    }
+                } else {
+                    // It was played beside a save it left alone, which it still does.
+                    kept = None;
+                }
+                (Some(progress), status)
+            }
+            None => (saved, save_status),
+        };
         Ok(Self {
             flow: Flow::new(content.document, saved.is_some()),
             registered: content.registered,
             progress: saved,
             save_status,
-            retries: 0,
-            retry_in: 0.0,
+            // What a write asked for above gets, as any does.
+            retries: 2,
+            retry_in: 1.0,
             kept,
             setup,
             seen,
@@ -340,6 +369,13 @@ impl Game {
     #[must_use]
     pub fn progress(&self) -> Option<&Progress> {
         self.progress.as_ref()
+    }
+
+    /// The progress no save on disk has, for the next game's [`GameSetup::unsaved`]: ask after
+    /// [`Self::finish`], whose writes may still keep it.
+    pub(crate) fn unsaved(&self) -> Option<Unsaved> {
+        let progress = self.progress.as_ref().filter(|_| self.save_status.temporary())?;
+        Some(Unsaved { progress: progress.clone(), status: self.save_status })
     }
 
     #[must_use]

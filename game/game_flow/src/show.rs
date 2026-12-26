@@ -15,7 +15,8 @@
 //! **Leaving the foreground, and a lost device (M4 S6):** [`GameShow::leave_foreground`] pauses a run someone's
 //! playing and writes what's on its way to disk, so a phone that never brings the app back loses nothing kept,
 //! and one that does lands on the pause. A lost device takes the stage with this show: the next show, on the
-//! next device, is made from the save, and [`GameShow::reload_from`] takes it back to where the save has it.
+//! next device, is made from the save, or from the progress that never reached it ([`Reload::unsaved`]), and
+//! [`GameShow::reload_from`] takes it back to where that has it.
 //!
 //! **A playtest (M4 F1)** keeps what the app's session asks of the show, and only once asked: the pause's mark,
 //! which [`GameShow::offer_marks`] puts on the pause and [`GameShow::take_mark`] hears, and each run's file and
@@ -61,7 +62,7 @@ use sapphire_ui::{Atlas, UiDrawList};
 
 use crate::LOG_TARGET;
 use crate::flow::{After, FlowAction, FlowCommand, FlowState, WipeAsk};
-use crate::game::{FlowContent, Game, GameSetup};
+use crate::game::{FlowContent, Game, GameSetup, Unsaved};
 use crate::menus::{flow_command, show_hud, show_save, show_title};
 use crate::photo::{PhotoMode, Pictures, Publication, Saved};
 
@@ -86,11 +87,13 @@ const REPORT_EVERY: Duration = Duration::from_secs(1);
 
 /// Where a game goes back to when its show ends for another, as on a new device after a lost one (M4 S6): what
 /// [`GameShow::end_for_reload`] returns and [`GameShow::reload_from`] takes. The next show is made from what's
-/// on disk, the save and the run's file, with these settings.
+/// on disk, the save and the run's file, with these settings and what the disk hasn't got.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reload {
     /// What the player had chosen: what the next show is made with.
     pub settings: PlayerSettings,
+    /// The progress that isn't in the save: what the next game's setup is made with.
+    pub unsaved: Option<Box<Unsaved>>,
     /// A run was open, past the title.
     run: bool,
     /// Someone was playing it.
@@ -541,6 +544,7 @@ impl GameShow {
             Some(HeldPlay::Reload(held)) => Reload { settings, ..*held },
             held => Reload {
                 settings,
+                unsaved: None,
                 run: self.fight_open && !leaving,
                 played: self.is_played(),
                 notice: self.menus().is_some_and(|menus| menus.is_open(MenuScreen::NOTICE)),
@@ -556,6 +560,8 @@ impl GameShow {
         if let Err(error) = self.finish() {
             tracing::warn!(target: LOG_TARGET, %error, "the run didn't end well");
         }
+        // After the save's last try at the disk.
+        reload.unsaved = self.game.as_ref().and_then(Game::unsaved).map(Box::new);
         reload.picture = self.pictures.saved;
         reload.publishing = self.pictures.publishing.clone();
         reload
@@ -2028,10 +2034,79 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Progress that isn't on disk is the session's, which a lost device doesn't end: the next game goes on from
+    /// it, still leaving alone a save it can't read, and trying again where only the write had failed.
+    #[test]
+    fn progress_that_isnt_on_disk_outlives_a_lost_device() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::{fs, io};
+
+        use sapphire_save::{ProgressStore, Slot};
+
+        use crate::game::SaveStatus;
+        use crate::progress::Progress;
+
+        let (kind, look) = (AssetId::from_bytes([1; 16]), AssetId::from_bytes([2; 16]));
+        for status in [SaveStatus::Unreadable, SaveStatus::Failed] {
+            let dir = std::env::temp_dir().join(format!("game_flow-{status:?}-{}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            let full = Arc::new(AtomicBool::new(false));
+            let disk = Arc::clone(&full);
+            let store = ProgressStore::<Progress>::new(&dir, "progress", move |path, bytes| {
+                if disk.load(Ordering::SeqCst) {
+                    return Err(io::Error::other("no room"));
+                }
+                fs::write(path, bytes)
+            });
+            if status == SaveStatus::Unreadable {
+                fs::create_dir(store.slot_path(Slot::A)).unwrap();
+            }
+            let stood = |unsaved| {
+                let document =
+                    FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).unwrap();
+                let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
+                let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
+                let setup = GameSetup { store: Some(store.clone()), unsaved, ..GameSetup::default() };
+                let mut game = Game::new(FlowContent { document, registered }, setup).unwrap();
+                let combat = Combat::new(&game.first_run()).unwrap();
+                let mut show = undrawn().with_game(game);
+                show.shown.fight.attach_combat(Some(combat));
+                show
+            };
+            let mut show = stood(None);
+            show.choose(FlowCommand::NewGame);
+            show.game.as_mut().unwrap().finish();
+            full.store(true, Ordering::SeqCst);
+            show.keep_look(kind, Some(look));
+            let reload = show.end_for_reload();
+            let progress = show.game().unwrap().progress().cloned().unwrap();
+            assert_eq!(progress.look(kind), Some(look));
+            assert_eq!(show.game().unwrap().save_status(), status);
+
+            let mut next = stood(reload.unsaved.clone());
+            next.reload_from(&reload);
+            assert!(matches!(flow_state(&next), FlowState::Paused { .. }), "{status:?}: back at the pause");
+            assert_eq!(next.game().unwrap().progress(), Some(&progress), "{status:?}");
+            assert_eq!(next.game().unwrap().save_status(), status);
+
+            // The disk has room again.
+            full.store(false, Ordering::SeqCst);
+            next.finish().unwrap();
+            if status == SaveStatus::Unreadable {
+                assert_eq!(next.game().unwrap().save_status(), status);
+                assert!(!store.slot_path(Slot::B).exists(), "nothing's written beside what can't be read");
+            } else {
+                assert_eq!(store.load().unwrap().unwrap().value, progress);
+            }
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     #[test]
     fn a_second_loss_during_warm_up_keeps_the_pending_resume_or_newer_choice() {
         let reload = Reload {
             settings: PlayerSettings::default(),
+            unsaved: None,
             run: true,
             played: true,
             notice: false,
@@ -3105,6 +3180,7 @@ mod tests {
         show.play_waits = true;
         show.reload_from(&Reload {
             settings: PlayerSettings::default(),
+            unsaved: None,
             run: true,
             played: false,
             notice: false,
@@ -3159,6 +3235,7 @@ mod tests {
         frame(&mut show, &mut clock);
         let reload = Reload {
             settings: PlayerSettings::default(),
+            unsaved: None,
             run: true,
             played: false,
             notice: false,

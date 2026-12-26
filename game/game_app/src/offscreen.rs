@@ -40,7 +40,7 @@ impl App for OffscreenGame {
         let (show, first) = options.show(platform, host.content(), PlayerSettings::default())?;
         let update = patches.as_ref().and_then(Patches::check).map(|update| BootUpdate {
             update,
-            remake: options.make_show(platform, PlayerSettings::default()),
+            remake: options.make_show(platform.user_dir(), PlayerSettings::default(), None),
         });
         let capture = options.capture();
         #[cfg(feature = "playtest")]

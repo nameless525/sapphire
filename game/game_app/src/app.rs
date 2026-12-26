@@ -21,12 +21,12 @@
 //! once the stood game has presented a frame. One the player or the OS ends in order before that isn't held against its
 //! release ([`GameApp::take_back_start`]).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use game_combat::cues::PadRumble;
-use game_flow::boot::{Boot, BootUpdate};
+use game_flow::boot::{Boot, BootUpdate, MakeShow};
 use game_flow::kept::{Kept, PLAYER_SETTINGS};
 use game_flow::show::{GameShow, Reload};
 use game_flow::update::{Patches, Updated};
@@ -167,15 +167,15 @@ impl App for GameApp {
         let rumble = chosen.rumble;
         let patches = options.patch_setup(platform).map(|setup| Patches::open(platform.host(), setup));
         let host = host_of(platform, patches.as_ref());
-        let update = patches
-            .as_ref()
-            .and_then(Patches::check)
-            .map(|update| BootUpdate { update, remake: options.make_show(platform, chosen.clone()) });
-        let on_device = boot_on_device(platform, &host, &window, &options, chosen.clone(), update, None)
-            .map_err(|failed| {
-                suspect(patches.as_ref());
-                failed.error
-            })?;
+        let update = patches.as_ref().and_then(Patches::check).map(|update| BootUpdate {
+            update,
+            remake: options.make_show(platform.user_dir(), chosen.clone(), None),
+        });
+        let show = options.make_show(platform.user_dir(), chosen.clone(), None);
+        let on_device = boot_on_device(platform, &host, &window, show, update, None).map_err(|failed| {
+            suspect(patches.as_ref());
+            failed.error
+        })?;
         Ok(Self {
             on_device: Some(on_device),
             reload: None,
@@ -727,9 +727,9 @@ impl GameApp {
             return Ok(());
         }
         self.retry_due = self.real.elapsed() + RETRY;
-        let settings = self.reload.as_ref().map_or(&self.chosen, |reload| &reload.settings).clone();
+        let show = show_again(&self.options, platform.user_dir(), &self.chosen, self.reload.as_ref());
         let host = host_of(platform, self.patches.as_ref());
-        match boot_on_device(platform, &host, &self.window, &self.options, settings, None, self.ceiling) {
+        match boot_on_device(platform, &host, &self.window, show, None, self.ceiling) {
             Ok(on_device) => {
                 self.on_device = Some(on_device);
                 tracing::info!(target: LOG_TARGET, "the game boots on a new GPU device");
@@ -964,15 +964,26 @@ fn host_of(platform: &Platform, patches: Option<&Patches>) -> Host {
     patches.map_or(platform.host(), Patches::host).clone()
 }
 
-/// The game on a new device for `window`: the device, the window's surface sized to it, and the show `options`
-/// make with `settings` on `host`'s content booting on it, its screen's pipeline built and the rest building
+/// What makes the show of a boot after a lost device: as the show it took ended, by `reload`, or as `chosen` where
+/// it took none, a boot's.
+fn show_again(
+    options: &Options,
+    user_dir: &Path,
+    chosen: &PlayerSettings,
+    reload: Option<&Reload>,
+) -> MakeShow {
+    let settings = reload.map_or(chosen, |reload| &reload.settings).clone();
+    options.make_show(user_dir, settings, reload.and_then(|reload| reload.unsaved.clone()))
+}
+
+/// The game on a new device for `window`: the device, the window's surface sized to it, and the show `make_show`
+/// makes on `host`'s content booting on it, its screen's pipeline built and the rest building
 /// (`game_flow::boot`), the update first if given, at no tier above `ceiling`. At startup and after a lost one.
 fn boot_on_device(
     platform: &mut Platform,
     host: &Host,
     window: &Window,
-    options: &Options,
-    settings: PlayerSettings,
+    mut make_show: MakeShow,
     update: Option<BootUpdate>,
     ceiling: Option<TierId>,
 ) -> Result<OnDevice, Failed> {
@@ -1008,7 +1019,7 @@ fn boot_on_device(
         .format()
         .ok_or_else(|| AppInitError::msg("configured surface reports no format"))
         .map_err(device)?;
-    let (show, first) = options.show(platform, host.content(), settings).map_err(game)?;
+    let (show, first) = make_show(host.content()).map_err(game)?;
     // The player's tier and dynamic resolution from the start, so a held tier's renderer is the first made.
     let quality = crate::tiers::starting_quality(&show, info.device_class);
     let quality = QualitySettings { ceiling, ..quality };
@@ -1238,5 +1249,43 @@ mod tests {
             assert!(losses.lost().is_ok());
             losses.presented();
         }
+    }
+
+    /// The show a new device gets goes on as the one the lost device took ended: with the player's settings, and
+    /// with progress that a save the game can't read kept off the disk.
+    #[test]
+    fn a_new_devices_show_goes_on_from_what_the_lost_ones_never_saved() {
+        use std::fs;
+
+        use game_flow::flow::FlowCommand;
+        use game_flow::progress::progress_store;
+        use sapphire_assets::AssetId;
+        use sapphire_save::Slot;
+
+        let dir = std::env::temp_dir().join(format!("game_app-unsaved-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let documents = dir.join("content/documents");
+        fs::create_dir_all(documents.join("ui")).unwrap();
+        for file in ["game.documents.ron", "game.flow.ron", "flags.ron", "ui/menus.ron"] {
+            let authored = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content").join(file);
+            fs::copy(authored, documents.join(file)).unwrap();
+        }
+        let host = Host::with_content_at(&dir.join("content"));
+        let saves = dir.join("saves");
+        fs::create_dir_all(progress_store(&saves, durable_replace).slot_path(Slot::A)).unwrap();
+        let options = Options { save_dir: Some(saves), ..Options::default() };
+
+        let read = PlayerSettings { flash_notice_read: true, ..PlayerSettings::default() };
+        let (mut lost, _) = show_again(&options, &dir, &read, None)(host.content()).unwrap();
+        lost.choose(FlowCommand::NewGame);
+        lost.keep_look(AssetId::from_bytes([1; 16]), Some(AssetId::from_bytes([2; 16])));
+        let progress = lost.game().unwrap().progress().cloned().expect("a new game's");
+        let reload = lost.end_for_reload();
+
+        let chosen = PlayerSettings::default();
+        let (next, _) = show_again(&options, &dir, &chosen, Some(&reload))(host.content()).unwrap();
+        assert_eq!(next.game().unwrap().progress(), Some(&progress));
+        assert_eq!(next.settings(), &read);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

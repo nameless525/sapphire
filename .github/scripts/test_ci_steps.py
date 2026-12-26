@@ -320,7 +320,38 @@ class CiStepsTests(unittest.TestCase):
                 if guard[1] != "always()":
                     self.assertIn("!cancelled()", guard[1], reader)
                     self.assertIn(f"needs.{name}.outputs.uploaded == 'true'", guard[1], reader)
-        self.assertEqual(producers, {"golden-build-windows", "gpu-tests-build"})
+        self.assertEqual(producers, {"golden-build-windows", "gpu-tests-build", "mobile-build-android"})
+
+    def leg_uploads(self, text: str, name: str) -> set[str]:
+        """The matrix job `name`'s outputs, each the ID of one leg's artifact, whose step runs after a failure."""
+        header, *steps = re.split(r"^      - ", job_body(text, name), flags=re.M)
+        self.assertIn("matrix:", header, name)
+        found = set()
+        for output, step_id in re.findall(r"^      (\w+): \$\{\{.*?steps\.(\w+)\.outputs\.artifact-id\b.*\}\}$", header, re.M):
+            step = next((step for step in steps if re.search(rf"^        id: {step_id}$", step, re.M)), "")
+            self.assertIn("uses: actions/upload-artifact@", step, f"{name}: {output}")
+            self.assertRegex(step, r"(?m)^        if: \$\{\{ (always|!cancelled)\(\)", f"{name}: {output}")
+            found.add(output)
+        return found
+
+    def test_a_failed_metal_golden_leaves_the_cooks_compared(self):
+        text = WORKFLOW.read_text()
+        self.assertEqual(self.leg_uploads(text, "golden-metal"), {"desktop_cook", "mobile_cook"})
+        header, *steps = re.split(r"^      - ", job_body(text, "cooks-agree-architectures"), flags=re.M)
+        guard = re.search(r"^    if: (.+)$", header, re.M)
+        self.assertIsNotNone(guard, "any failed Metal golden or Android build skips it")
+        self.assertIn("!cancelled()", guard[1])
+        for cook, other in (("desktop", "needs.golden-build-linux.result == 'success'"),
+                            ("mobile", "needs.mobile-build-android.outputs.uploaded == 'true'")):
+            made = f"{other} && needs.golden-metal.outputs.{cook}_cook != ''"
+            self.assertIn(f"({made})", guard[1])
+            self.assertIn(f"{cook.upper()}: ${{{{ {made} }}}}", header)
+        # Each cook's downloads and comparison run whenever both its sides are there, whatever the other's did.
+        for folder, variable in (("linux", "DESKTOP"), ("macos", "DESKTOP"), ("mobile", "MOBILE")):
+            reading = [step for step in steps if f"/{folder}" in step]
+            self.assertEqual(len(reading), 2, folder)
+            for step in reading:
+                self.assertRegex(step, rf"(?m)^        if: \$\{{\{{ !cancelled\(\) && env\.{variable} == 'true' \}}\}}$")
 
     def test_one_nightly_failure_hides_no_other_step(self):
         steps = re.split(r"^      - ", job_body(WORKFLOW.read_text(), "nightly-metal"), flags=re.M)

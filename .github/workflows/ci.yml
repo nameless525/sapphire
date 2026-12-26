@@ -514,29 +514,39 @@ jobs:
   cooks-agree-architectures:
     name: Cooks agree (Linux, macOS)
     needs: [golden-build-linux, golden-metal, mobile-build-android]
+    # Either pair of cooks whose two sides were uploaded: a failed golden or a later bundle says nothing about them.
+    if: ${{ !cancelled() && ((needs.golden-build-linux.result == 'success' && needs.golden-metal.outputs.desktop_cook != '') || (needs.mobile-build-android.outputs.uploaded == 'true' && needs.golden-metal.outputs.mobile_cook != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      DESKTOP: ${{ needs.golden-build-linux.result == 'success' && needs.golden-metal.outputs.desktop_cook != '' }}
+      MOBILE: ${{ needs.mobile-build-android.outputs.uploaded == 'true' && needs.golden-metal.outputs.mobile_cook != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && env.DESKTOP == 'true' }}
         with:
           name: golden-inputs-vulkan-lavapipe
           path: ${{ runner.temp }}/linux
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && env.DESKTOP == 'true' }}
         with:
           name: cooked-desktop-metal
           path: ${{ runner.temp }}/macos
       - name: Compare the cooks
+        if: ${{ !cancelled() && env.DESKTOP == 'true' }}
         run: |
           python3 .github/scripts/cooks_agree.py "$RUNNER_TEMP/linux/golden-bundle.tar.gz" \
             "$RUNNER_TEMP/macos" --across-architectures
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && env.MOBILE == 'true' }}
         with:
           pattern: cooked-mobile-*
           path: ${{ runner.temp }}/mobile
       - name: Compare the mobile cooks
+        if: ${{ !cancelled() && env.MOBILE == 'true' }}
         run: |
           python3 .github/scripts/cooks_agree.py "$RUNNER_TEMP/mobile/cooked-mobile-linux" \
             "$RUNNER_TEMP/mobile/cooked-mobile-metal" --across-architectures
@@ -790,6 +800,10 @@ jobs:
 
   golden-metal:
     name: Golden images (metal ${{ matrix.shard }}/2)
+    # Each cook's artifact, which only one shard uploads: the other's empty output leaves it as it is.
+    outputs:
+      desktop_cook: ${{ steps.desktop_cook.outputs.artifact-id }}
+      mobile_cook: ${{ steps.mobile_cook.outputs.artifact-id }}
     strategy:
       fail-fast: false
       matrix:
@@ -839,6 +853,7 @@ jobs:
       - name: Build the sandbox
         run: cargo build --package sapphire_sandbox --locked
       - name: Golden images
+        id: golden
         uses: ./.github/actions/golden-capture
         with:
           exact: ${{ inputs.golden_exact || false }}
@@ -868,18 +883,22 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       # AArch64's desktop cook and the district beside it, which every shard's golden run makes, for Cooks
-      # agree (Linux, macOS): the first shard's.
+      # agree (Linux, macOS): the first shard's. A failed golden uploads it too, if the cook got as far as its
+      # manifest, which is written last. After goldens that passed it must be there, or the comparison would be
+      # skipped unseen.
       - name: Upload the cook
-        if: always() && matrix.shard == 1
+        id: desktop_cook
+        if: ${{ always() && matrix.shard == 1 && (steps.golden.outcome == 'success' || hashFiles('target/bench/ci/with-content/desktop/release.smanifest') != '') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cooked-desktop-metal
           path: target/bench/ci/with-content/desktop/*.spack
           compression-level: 0
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 1
       - name: Upload the mobile cook
-        if: matrix.shard == 2
+        id: mobile_cook
+        if: ${{ always() && matrix.shard == 2 && (steps.golden.outcome == 'success' || hashFiles('target/content/mobile/release.smanifest') != '') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cooked-mobile-metal
@@ -1780,6 +1799,8 @@ jobs:
 
   mobile-build-android:
     name: Mobile build (Android)
+    outputs:
+      uploaded: ${{ steps.upload.outcome == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -1810,6 +1831,17 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" JAVA_HOME="$JAVA_HOME_17_X64"
           cargo --locked xtask --locked bundle --platform android
+      # x86-64's mobile cook, for Cooks agree (Linux, macOS). The bundles below cook nothing more, so a failure
+      # in one still lets the comparison run.
+      - name: Upload the mobile cook
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cooked-mobile-linux
+          path: target/content/mobile/*.spack
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
       # The game's APK from the same project, with its own identity and its own Gradle outputs. The
       # engine's crates and the cook are built by now, so this adds the game's crates and a Gradle run.
       - name: Bundle the game's APK
@@ -1829,11 +1861,3 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" JAVA_HOME="$JAVA_HOME_17_X64"
           cargo --locked xtask --locked bundle --platform android --features dev
-      - name: Upload the mobile cook
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: cooked-mobile-linux
-          path: target/content/mobile/*.spack
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 1

@@ -5791,9 +5791,14 @@ impl Renderer {
         if let Some(mirror) = self.planar_reflection.as_deref() {
             self.water.set_mirror(&self.queue, mirror.plane());
         }
-        // Skinning poses only what some view draws this frame (M5 D3).
+        // Skinning poses only what some view draws this frame (M5 D3), a scale view's replay included: it draws what
+        // the main view culled too.
         let view_cull = &self.view_cull;
-        self.skinning.begin_record(&self.device, &self.queue, &self.meshes, |slot| view_cull.drawn(slot));
+        let unculled = self.debug_views.as_deref().is_some_and(DebugViews::walks_unculled);
+        let stands = self.insets.stands().stands;
+        self.skinning.begin_record(&self.device, &self.queue, &self.meshes, |slot| {
+            if unculled { view_cull.drawn_unculled(slot, stands) } else { view_cull.drawn(slot) }
+        });
         self.stats.skinning = self.skinning.stats();
         let draw_runs = self.settings.draw_runs;
         let wants_prepass_depth = self.settings.main_depth_from_prepass();

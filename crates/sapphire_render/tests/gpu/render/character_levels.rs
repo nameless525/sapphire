@@ -23,7 +23,7 @@ const CAP_INDICES: u32 = CAP_RINGS * 64 * 6;
 
 /// A skinned sphere as [`skinned_sphere`]'s with a second level: the upper half's triangles, over the prefix of the
 /// vertices its rings hold, at a 2 mm error.
-fn sphere_with_levels() -> Mesh {
+pub(super) fn sphere_with_levels() -> Mesh {
     // f32 positions, so the cap's own bounds quantize nothing differently.
     let mut mesh = with_skin(sphere_at(Vec3::ZERO, 1.0, white(3.0), PositionFormat::Float32));
     let first_index = mesh.indices.len() as u32;

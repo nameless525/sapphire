@@ -1170,6 +1170,18 @@ impl ViewCull {
         self.slots.get(slot as usize).filter(|cull| cull.drawn_by != 0).map(|cull| cull.finest)
     }
 
+    /// [`Self::drawn`] on a frame whose scale view replays the main view's draws unculled (M5 X1): every instance that
+    /// stands in the main view (by `stands`) too, whole where that view culled it, as the replay draws it at
+    /// [`Culled::level`].
+    pub(crate) fn drawn_unculled(&self, slot: u32, stands: &[u16]) -> Option<u8> {
+        let drawn = self.drawn(slot);
+        let cull = self.slots.get(slot as usize).filter(|cull| cull.listed);
+        match cull.filter(|_| stands.get(slot as usize).is_none_or(|&stand| stand == 0)) {
+            Some(cull) => Some(drawn.map_or(cull.level, |finest| finest.min(cull.level))),
+            None => drawn,
+        }
+    }
+
     /// The instance slots it holds a culling for: the scene's.
     pub(crate) fn len(&self) -> usize {
         self.slots.len()

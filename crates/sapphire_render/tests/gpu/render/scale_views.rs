@@ -12,8 +12,12 @@ use sapphire_render::debug_view::{
 };
 use sapphire_render::quality::TierTable;
 use sapphire_render::texture::GpuTexture;
-use sapphire_render::{CullPose, DebugView, DrawRuns, LevelsMode, MainDepth, StreamedTops};
+use sapphire_render::{
+    CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, CharacterLighting, CullPose, DebugView,
+    DrawRuns, DrawnBy, LevelsMode, MainDepth, MaterialDrive, StreamedTops,
+};
 
+use super::character_levels::sphere_with_levels;
 use super::levels::{camera_at, frames_with, shadowed, square_with_levels, street, with_levels};
 use super::*;
 
@@ -211,6 +215,88 @@ fn a_cull_pose_culls_in_the_cameras_place_while_the_passes_draw_from_the_camera(
     let off = shown(&gpu, &texture, &mut frames, scene, DebugView::Off, 4);
     assert!(off == base, "a pose with no view shown is ignored");
     assert_eq!(frames.renderer.stats().view_culling.culled, 0);
+}
+
+/// The levels view of the leveled skinned sphere as a character that may draw coarser, from 5 m in front of it,
+/// after a frame for each of `steps`: whether it's culled by a pose that looks away, and the bend it's posed with, if
+/// that frame sends one. With it, what drew the character in the last frame.
+fn levels_of_a_character(
+    gpu: &GpuContext,
+    settings: RenderSettings,
+    steps: &[(bool, Option<f32>)],
+) -> (Vec<[u8; 4]>, DrawnBy) {
+    let mut frames = Frames::with_settings(gpu, FORMAT, settings).expect("renderer");
+    let sphere = upload(&mut frames.renderer, &sphere_with_levels());
+    let texture = target(gpu, FORMAT, SIZE);
+    let view = texture.create_view(&Default::default());
+    let camera = camera_at(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO);
+    let away = CullPose { position: Vec3::new(0.0, 0.0, 5.0), yaw: 180f32.to_radians(), pitch: 0.0 };
+    let key = DirectionalLight { direction: Vec3::NEG_Y, color: Vec3::ONE, intensity: 1.0 };
+    frames.renderer.set_debug_view(DebugView::Levels);
+    for (frame, &(culled, pose)) in steps.iter().enumerate() {
+        frames.renderer.set_cull_pose(culled.then_some(away));
+        let packet = frames.packets.begin();
+        packet.views.push(ViewData::new(camera));
+        packet.sun = DirectionalLight {
+            direction: Vec3::new(-0.3, -0.8, -0.5).normalize(),
+            color: Vec3::ONE,
+            intensity: 1.0,
+        };
+        packet.sky = frames.sky;
+        packet.ambient = frames.ambient;
+        packet.post = frames.post;
+        if frame == 0 {
+            packet.instances.changed.push(instance(1, sphere, Mat4::IDENTITY));
+        }
+        if let Some(angle) = pose {
+            packet.push_skinned(InstanceId(1), bend(angle, 0.3 * angle), [0.0]);
+        }
+        packet.characters.push(CharacterInstance {
+            id: InstanceId(1),
+            lighting: CharacterLighting::unstyled(key),
+            face: CharacterFace::default(),
+            body: CharacterBody::capsule(Vec3::NEG_Y, Vec3::Y, 0.6).with_detail(CharacterDetail::ByError),
+            opacity: 1.0,
+            drive: MaterialDrive::NONE,
+        });
+        let scope = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
+        frames.renderer.prepare(gpu, frames.packets.current());
+        let mut graph = FrameGraph::new();
+        let target = graph.import_texture("target", &view);
+        frames.renderer.record(&mut graph, target).expect("a view and a target");
+        frames.graph.execute(gpu, graph).expect("a valid graph");
+        assert!(pollster::block_on(scope.pop()).is_none(), "no validation error");
+    }
+    assert_eq!(frames.renderer.stats().view_culling.culled, u32::from(steps.last().expect("a step").0));
+    (read_back(gpu, &texture), frames.renderer.drawn_by(InstanceId(1)).expect("live"))
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_culled_character_replays_whole_and_as_it_was_last_posed() {
+    let gpu = gpu();
+    let settings = |shadows| {
+        let settings = if shadows { shadowed() } else { RenderSettings { shadows: None, ..shadowed() } };
+        with_levels(LevelsMode::Fixed(1), settings)
+    };
+    let magenta = bytes(SCALE_CULLED);
+    // Drawn whole with its pose, then culled holding it: its outputs hold what the replay must show.
+    let whole = with_levels(LevelsMode::Fixed(0), settings(false));
+    let (expected, _) = levels_of_a_character(&gpu, whole, &[(false, Some(0.6)), (true, None)]);
+    assert!(count(&expected, magenta) > 200, "{} pixels striped", count(&expected, magenta));
+    // Culled from its first frame, no view ever drew it.
+    let culled = [(true, Some(0.6)), (true, None)];
+    let (never, drawn) = levels_of_a_character(&gpu, settings(false), &culled);
+    assert!(!drawn.any(), "{drawn:?}");
+    assert!(never == expected, "never drawn: {} pixels striped", count(&never, magenta));
+    // Posed again once culled, it shows the new pose, not the one it was last drawn with.
+    let again = [(false, Some(0.0)), (true, Some(0.6))];
+    let (posed, _) = levels_of_a_character(&gpu, settings(false), &again);
+    assert!(posed == expected, "posed again: {} pixels striped", count(&posed, magenta));
+    // Its shadow map alone draws it, at level 1: the replay's level 0 still has every vertex.
+    let (cast, drawn) = levels_of_a_character(&gpu, settings(true), &culled);
+    assert!(!drawn.view && drawn.shadow && drawn.finest == 1, "{drawn:?}");
+    assert!(cast == expected, "cast at level 1: {} pixels striped", count(&cast, magenta));
 }
 
 #[test]

@@ -1255,14 +1255,20 @@ impl GameMenus {
             self.orbit = Orbit::default();
             Vec2::ZERO
         };
-        if modal && alone.is_some() {
+        let input = if !modal {
+            UiInput { pointers: input.pointers, ..UiInput::default() }
+        } else if alone.is_some() {
             // The scroll is the camera's alone: the screen's list moves with focus and a drag.
-            self.stack.input(&UiInput { scroll: Vec2::ZERO, ..input });
-        } else if modal {
-            self.stack.input(&input);
+            UiInput { scroll: Vec2::ZERO, ..input }
         } else {
-            self.stack.input(&UiInput { pointers: input.pointers, ..UiInput::default() });
-        }
+            input
+        };
+        // A late frame can bring a double press, or a press and a back, whole. Once one has opened a screen, the
+        // rest isn't this one's: it would open the same screen again, or go back from under it.
+        let (screens, shown) = (&self.screens.screens, &self.shown);
+        self.stack.input_until(&input, |index, tree, node| {
+            screens[shown[index]].action(tree.name(node)).is_some_and(RowAction::opens)
+        });
         // A different hint can reflow the panel. Keep the button under a finger until it lifts.
         if self.stack.top().is_none_or(|tree| !tree.holds_pointer())
             && let Some(device) = self.controls.input().last_device()
@@ -1501,10 +1507,6 @@ impl GameMenus {
                 self.visit_models(|model: &mut MenuModel| model.show_voice_pack(pack, armed));
             }
             Chosen::Command(command) => self.commands.push(command),
-            // A late frame can bring a double press whole: the first has covered this screen already, and the
-            // second would open the same one again, to go back from twice.
-            Chosen::Open(_) | Chosen::Switch(_)
-                if (from + 1..self.shown.len()).any(|index| self.stays(index)) => {}
             Chosen::Open(place) => self.place(place, self.shown.len()),
             Chosen::Switch(place) => {
                 self.stack.tree_mut(from).fire("close", self.now);

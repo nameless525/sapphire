@@ -850,6 +850,52 @@ fn two_taps_in_one_update_open_a_screen_once() {
     }
 }
 
+/// A late frame brings a press that opens a screen and a back whole, by the key or the row that goes back. The screen
+/// opens over the one it was opened from, which stays and doesn't do what its own back does: leave the game, say.
+#[test]
+fn a_back_in_the_update_that_opens_a_screen_isnt_the_one_unders() {
+    let mut wrong = Vec::new();
+    for (from, row, opened) in [
+        (MenuScreen::TITLE, "settings", SETTINGS),
+        (MenuScreen::PAUSE, "photo", PHOTO),
+        (SETTINGS, "display", DISPLAY),
+        (REMAP_PAD, "light", MenuScreen::REMAP_LISTEN),
+    ] {
+        for by_row in [false, true] {
+            let mut walk = Walk::new(assets(), "en", false, (1280, 720), Device::Finger);
+            walk.menus.open(from);
+            walk.settle();
+            walk.drag_to(from, row);
+            let tree = walk.tree(from);
+            let center = |node: &str| tree.find(node).map(|node| tree.screen_rect(node).center());
+            let mut taps = vec![center(row).unwrap()];
+            if by_row {
+                let Some(back) = center("back") else { continue };
+                taps.push(back);
+            }
+            let at = walk.now();
+            for position in taps {
+                for phase in [TouchPhase::Down, TouchPhase::Up] {
+                    let tap = sapphire_input::RawInput::Touch { finger: 1, phase, position };
+                    walk.menus.controls_mut().push(at, tap);
+                }
+            }
+            if !by_row {
+                for down in [true, false] {
+                    let key = sapphire_input::RawInput::Key { scancode: Scancode::ESCAPE, down };
+                    walk.menus.controls_mut().push(at, key);
+                }
+            }
+            walk.settle();
+            let up = (walk.menus.is_open(from), walk.menus.is_open(opened));
+            if up != (true, true) || !walk.commands.is_empty() {
+                wrong.push(format!("{row}, back by row {by_row}: up {up:?}, asked {:?}", walk.commands));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A cutscene's skip shows only while one can be skipped, and a tap on it asks for the skip; the banner shows
 /// what it's given, from the tables.
 #[test]

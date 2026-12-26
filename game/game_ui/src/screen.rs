@@ -12,7 +12,9 @@ use sapphire_assets::ui::{UiDocument, UiModel};
 use sapphire_loc::{LocaleSettings, Localizer, StringTable};
 use sapphire_look::{UiDrawList, UiPageState};
 use sapphire_platform::Timestamp;
-use sapphire_ui::{Atlas, Insets, UiEvent, UiFonts, UiFrame, UiInput, UiMetrics, UiPointer, UiTree};
+use sapphire_ui::{
+    Atlas, Insets, UiEvent, UiFonts, UiFrame, UiInput, UiMetrics, UiNodeId, UiPointer, UiTree,
+};
 
 /// What [`ScreenStack::push_plain_under`] stands behind a screen. Not cooked: it says nothing, and no game
 /// shows it.
@@ -279,6 +281,13 @@ impl ScreenStack {
 
     /// A frame's input: the screen [`Self::taking_input`] names, if any.
     pub fn input(&mut self, input: &UiInput<'_>) {
+        self.input_until(input, |_, _, _| false);
+    }
+
+    /// [`Self::input`], ending with a press that `opens` a screen over the one it's on, told where on the stack that
+    /// is, its tree and the node chosen: a frame that came late can hold more, and nothing under a screen not yet
+    /// drawn takes input ([`Self::taking_input`]).
+    pub fn input_until(&mut self, input: &UiInput<'_>, opens: impl Fn(usize, &UiTree, UiNodeId) -> bool) {
         let next = self.taking_input();
         if let Some(previous) = self.took_input.filter(|_| self.took_input != next) {
             self.screens[previous].tree.cancel_pointer();
@@ -293,7 +302,8 @@ impl ScreenStack {
                     .iter()
                     .map(|pointer| UiPointer { position: pointer.position / *fit, ..*pointer }),
             );
-            tree.input(&UiInput { pointers: &self.pointers, ..*input }, self.now);
+            let input = UiInput { pointers: &self.pointers, ..*input };
+            tree.input_until(&input, self.now, |tree, node| opens(index, tree, node));
         }
     }
 

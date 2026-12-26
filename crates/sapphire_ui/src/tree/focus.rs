@@ -188,6 +188,17 @@ impl UiTree {
     /// Takes a frame's input. Call it before [`Self::update`], which draws what it did. A hit test goes
     /// by the last frame's picture, the one the player was looking at.
     pub fn input(&mut self, input: &UiInput<'_>, now: Timestamp) {
+        self.input_until(input, now, |_, _| false);
+    }
+
+    /// [`Self::input`], taking nothing more once a node is chosen that `ends` it: one that opens another screen,
+    /// say, which what the player did next was meant for.
+    pub fn input_until(
+        &mut self,
+        input: &UiInput<'_>,
+        now: Timestamp,
+        ends: impl Fn(&Self, UiNodeId) -> bool,
+    ) {
         profiling::scope!("UiTree::input");
         self.player.advance(now, &mut self.nodes);
         if !self.player.accepts_input() {
@@ -195,8 +206,9 @@ impl UiTree {
             return;
         }
         for &pointer in input.pointers {
+            let seen = self.events.len();
             self.pointer(pointer);
-            if !self.player.accepts_input() {
+            if !self.player.accepts_input() || self.chose(seen, &ends) {
                 self.cancel_pointer();
                 return;
             }
@@ -214,8 +226,9 @@ impl UiTree {
                 self.reveal(focus, now);
             }
             if self.focus_in_view() || self.is_out_of_reach(focus) {
+                let seen = self.events.len();
                 self.activate(focus, now);
-                if !self.player.accepts_input() {
+                if !self.player.accepts_input() || self.chose(seen, &ends) {
                     self.cancel_pointer();
                     return;
                 }
@@ -228,6 +241,11 @@ impl UiTree {
             self.events.push(UiEvent::Back);
             self.fire("back", now);
         }
+    }
+
+    /// Whether a node that `ends` the input was chosen since there were `seen` events.
+    fn chose(&self, seen: usize, ends: &impl Fn(&Self, UiNodeId) -> bool) -> bool {
+        self.events[seen..].iter().any(|event| matches!(event, UiEvent::Activated(node) if ends(self, *node)))
     }
 
     /// What's happened since this was last called. A screen nobody reads this of keeps it all, so one

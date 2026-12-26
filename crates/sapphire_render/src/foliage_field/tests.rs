@@ -6,6 +6,7 @@ use glam::{Mat4, Vec3};
 use super::*;
 use crate::frame::CameraData;
 
+mod gpu_tests;
 mod uploads;
 
 /// `foliage.wgsl`'s `field_plant`, operation for operation: the plant buffer's index of a draw's

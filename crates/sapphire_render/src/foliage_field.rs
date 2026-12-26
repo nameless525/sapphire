@@ -3023,6 +3023,15 @@ enum Fit {
     Meshes { cap: u32, demoted: bool },
 }
 
+impl FieldGpu {
+    /// Lets the atlases' groups go, made again at the next frame that draws: a group holds its textures, and a zone
+    /// without foliage may never draw one.
+    fn forget_atlases(&mut self) {
+        self.atlases.clear();
+        self.atlases_stale = true;
+    }
+}
+
 impl FoliageField {
     pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, layouts: &Layouts) -> Self {
         let group_layout = layouts.field.clone();
@@ -3119,7 +3128,7 @@ impl FoliageField {
         self.lists.repack();
         self.lists.cells_changed = true;
         self.lists.air_stale = true;
-        self.gpu.atlases_stale = true;
+        self.gpu.forget_atlases();
         Ok(())
     }
 
@@ -3141,7 +3150,7 @@ impl FoliageField {
         for (kind, atlas) in kinds.iter_mut().zip(atlases) {
             kind.impostor.clone_from(atlas);
         }
-        self.gpu.atlases_stale = true;
+        self.gpu.forget_atlases();
         Ok(())
     }
 

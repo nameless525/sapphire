@@ -505,6 +505,9 @@ impl Fight {
         }
         // Every ragdoll stands up and gathers its ground from the new zone (M6 A11).
         show.falls.arrive(scene.ragdoll_slots_mut(), &ground);
+        if let Some(cutins) = &mut show.cutins {
+            cutins.cut(scene);
+        }
         if let Some(cues) = &mut show.cues {
             scene.with_screen_effects(|stack, _| cues.start_over(stack));
         }
@@ -650,6 +653,34 @@ mod tests {
             let player = combat.simulation().actor(combat.cast()[0]).unwrap();
             assert_eq!(player.position.to_array(), [1., 0., 1.]);
         }
+    }
+
+    /// A cut-in playing as a trip swaps zones was the last one's: it doesn't go on over the next.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_trips_swap_cuts_the_cut_in_playing() {
+        let id = AssetId::from_bytes([1; 16]);
+        let zone = sapphire_zone::ZoneDocument::from_ron(
+            r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (
+                grid: (cell_size: 16.0),
+                spawners: [(name: "start", position: (1.0, 0.0, 1.0), spawns: "player")]))"#,
+        )
+        .expect("parses")
+        .cook(sapphire_zone::ZoneGeometry::default())
+        .expect("cooks");
+        let mut content = crate::fight::content_tests::mounted_with_zone(id, &zone);
+        let mut scene =
+            Scene::with_character(sapphire_render::MeshHandle::from_raw(0), [[-1.; 3], [1.; 3]], false);
+        let mut fight = Fight::default();
+        fight.show.cutins = Some(Box::new(crate::cutin::tests::playing(0.1)));
+        fight.begin_trip(ZoneTarget { zone: id, pack: String::new(), arrive: 1 }, false, None);
+        let trip = fight.show.trips.trip.as_mut().unwrap();
+        (trip.asked, trip.same, trip.phase) = (true, true, TripPhase::Swapping);
+        fight.advance_trip(&mut scene, &mut content);
+        let trip = fight.show.trips.trip.as_ref().unwrap();
+        assert_eq!((trip.phase, trip.error.as_deref()), (TripPhase::Arriving, None));
+        let cutins = fight.show.cutins().unwrap();
+        assert_eq!((cutins.seconds(), cutins.stats().cut), (None, 1));
     }
 
     #[cfg(feature = "dev")]

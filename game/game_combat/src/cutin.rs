@@ -13,7 +13,8 @@
 //!   no frame drawn (a capture's way to its tick) move it as frames would, so a cut-in stood late stands as far
 //!   in as it would be, and one already over stands not at all. The simulation never hears of it.
 //! - **Leaving:** a cut-in finishes on its own clock when its fighter leaves (a swap, a defeat), since its stand
-//!   is a copy; a fight that starts over, or a show that stops, cuts it at once ([`CutIns::cut`]).
+//!   is a copy; a fight that starts over, a trip's swap to another zone, or a show that stops, cuts it at once
+//!   ([`CutIns::cut`]).
 //! - **Drawn:** under the HUD, over the game's view ([`CutIns::draw`]): its panel is one quad of the interface's
 //!   list, put under what the HUD drew, so the bars and the subtitles stay readable over it. With flashes reduced
 //!   it fades in place and its backdrop's lines hold still.
@@ -39,7 +40,7 @@ use crate::LOG_TARGET;
 pub struct CutInStats {
     /// Cut-ins stood.
     pub played: u32,
-    /// Cut short: by another, or a fight starting over.
+    /// Cut short: by another, a fight starting over, or a trip's swap.
     pub cut: u32,
     /// Asked for by a cue no cut-in plays for: an enemy's, or one no entry has for the kind.
     pub unplayable: u32,
@@ -227,7 +228,7 @@ impl CutIns {
         }
     }
 
-    /// Cuts a playing cut-in at once: a fight starting over, or a show that stops.
+    /// Cuts a playing cut-in at once: a fight starting over, a trip's swap, or a show that stops.
     pub fn cut(&mut self, scene: &mut Scene) {
         self.asked = None;
         if self.playing.take().is_some() {
@@ -286,7 +287,7 @@ impl CutIns {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use sapphire_render::UiQuad;
 
     use super::*;
@@ -300,7 +301,7 @@ mod tests {
     }
 
     /// One playing `seconds` in, as if stood: standing needs a character's content, which these leave out.
-    fn playing(seconds: f32) -> CutIns {
+    pub(crate) fn playing(seconds: f32) -> CutIns {
         let mut cutins = cutins();
         cutins.playing = Some(Playing { entry: 0, seconds });
         cutins

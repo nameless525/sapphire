@@ -918,6 +918,34 @@ fn overlaps_reach_mesh_triangles() {
     assert_eq!(world.overlap(&CAPSULE, Pose::at(Vec3::new(1.0, 1.25, 1.0)), &ALL, &mut out).found, 1);
 }
 
+/// Boxes edge to edge, touching along X and Z both: rounding may call that a touch or a miss, but a
+/// centimetre in is always one, and a centimetre out never is.
+#[test]
+fn a_box_edge_to_edge_with_a_turned_box_answers() {
+    /// The sine and cosine of half a quarter turn.
+    const HALF: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    // By half extents of (1, 0.25, 0.25) turned a quarter about Z, so (0.25, 1, 0.25) in the world, against
+    // (1.25, 0.75, 0.5) turned a quarter about Y, so (0.5, 0.75, 1.25): 0.75 apart on X, and 1.5 on Z.
+    let probe = Shape::Box { half_extents: Vec3::new(1.0, 0.25, 0.25) };
+    let target = Shape::Box { half_extents: Vec3::new(1.25, 0.75, 0.5) };
+    let probe_turn = Quat::from_xyzw(0.0, 0.0, HALF, HALF);
+    let target_turn = Quat::from_xyzw(0.0, HALF, 0.0, HALF);
+    let mut out = [HitTarget::Body(BodyId(0)); 1];
+    for (step_x, step_z) in (-16..16).flat_map(|x| (-16..16).map(move |z| (x, z))) {
+        let center = Vec3::new(step_x as f32 * 0.25, -2.75, step_z as f32 * 0.25);
+        let mut turned = collider(1, target, center);
+        turned.pose.rotation = target_turn;
+        let world = world(vec![turned]);
+        let mut found = |apart: f32| {
+            let at = center + Vec3::new(0.75 + apart, 1.5, 1.5 + apart);
+            world.overlap(&probe, Pose::new(at, probe_turn), &ALL, &mut out).found
+        };
+        found(0.0);
+        assert_eq!(found(-0.01), 1, "a centimetre into the box at {center}");
+        assert_eq!(found(0.01), 0, "a centimetre clear of the box at {center}");
+    }
+}
+
 #[test]
 fn penetration_finds_the_way_out() {
     let world = world(vec![collider(1, UNIT_BOX, Vec3::ZERO)]);

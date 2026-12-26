@@ -54,7 +54,7 @@ use std::sync::Arc;
 use glam::Vec3;
 use parry3d::bounding_volume::Aabb;
 use parry3d::math::Pose as ParryPose;
-use parry3d::query::{self, Ray, RayCast, RayIntersection};
+use parry3d::query::{self, Ray, RayIntersection};
 use parry3d::shape::{Shape as ParryShape, Triangle};
 use sapphire_colliders::document::{MAX_COORDINATE, MIN_EXTENT};
 
@@ -375,17 +375,14 @@ impl Field {
         }
     }
 
-    /// A ray's first hit strictly nearer than `bound`, the field at `pose`, in the world: what `parry3d`'s
-    /// `cast_ray_and_get_normal` answers for a mesh, whose walk keeps only what's nearer than its bound too.
+    /// A ray's first hit strictly nearer than `bound`, using the same shared edge rule as a mesh.
     pub(crate) fn cast_ray(&self, pose: &ParryPose, ray: &Ray, bound: f32) -> Option<RayIntersection> {
         let local = ray.inverse_transform_by(pose);
         let point = Aabb::new(local.origin, local.origin);
         let mut hit: Option<RayIntersection> = None;
         self.sweep_squares(&point, local.dir, bound, |square, mut best| {
             for triangle in &square.triangles {
-                if let Some(found) = triangle.cast_local_ray_and_get_normal(&local, best, true)
-                    && found.time_of_impact < best
-                {
+                if let Some(found) = crate::query::ray_triangle(&local, triangle, best) {
                     best = found.time_of_impact;
                     hit = Some(found);
                 }

@@ -126,6 +126,45 @@ fn a_ray_hits_a_mesh_from_either_side() {
 }
 
 #[test]
+fn a_ray_at_a_rotated_ramps_shared_edge_never_slips_through_to_the_floor() {
+    // The cooked rotation is ten degrees around Z. Footing casts from 0.5 m above the joint.
+    let rotation = Quat::from_xyzw(0.0, 0.0, 0.087_155_74, 0.996_194_7);
+    let foot = Vec3::new(2.402_931, 0.423_701_52 + 0.08, 1.56);
+    for split in [[[0, 1, 2], [2, 1, 3]], [[0, 1, 3], [0, 3, 2]]] {
+        for reversed in [false, true] {
+            let faces = split.map(|[a, b, c]| if reversed { [c, b, a] } else { [a, b, c] });
+            for indices in [faces, [faces[1], faces[0]]] {
+                let ramp = StaticCollider {
+                    id: ColliderId(2),
+                    shape: StaticShape::Mesh {
+                        vertices: vec![Vec3::ZERO, Vec3::Z * 4.0, Vec3::X * 4.0, Vec3::new(4.0, 0.0, 4.0)],
+                        indices: indices.to_vec(),
+                    },
+                    pose: Pose::new(Vec3::ZERO, rotation),
+                    memberships: Group::World.mask(),
+                };
+                let world = world(vec![plane_mesh(1, 0.0), ramp]);
+                for dx in [-0.001, 0.0, 0.001] {
+                    let from = foot + Vec3::X * dx + Vec3::Y * 0.5;
+                    let height = from.x * 0.176_326_98; // tan(10°)
+                    let hit = world.cast_ray(from, Vec3::NEG_Y, 1.5, &ALL).expect("ramp");
+                    assert_eq!(hit.target, HitTarget::Static(ColliderId(2)), "{indices:?}, {dx}");
+                    assert!((hit.point.y - height).abs() < 1e-5);
+                    assert!((world.floor_below(from, 1.5).unwrap() - height).abs() < 1e-5);
+                    assert_eq!(world.ground_over(from - Vec3::Y * 0.6, 1.0), !reversed);
+                    assert_near(hit.normal, rotation * Vec3::Y);
+                    assert!(world.cast_ray(from, Vec3::NEG_Y, hit.distance, &ALL).is_some());
+                    assert!(world.cast_ray(from, Vec3::NEG_Y, hit.distance.next_down(), &ALL).is_none());
+                }
+                let outside = Vec3::new(foot.x, foot.y, 4.0_f32.next_up());
+                let floor = world.cast_ray(outside, Vec3::NEG_Y, 1.0, &ALL).expect("floor");
+                assert_eq!(floor.target, HitTarget::Static(ColliderId(1)));
+            }
+        }
+    }
+}
+
+#[test]
 fn a_ray_reports_the_nearest_of_statics_and_bodies() {
     let mut world = world(vec![collider(1, UNIT_BOX, Vec3::new(10.0, 0.0, 0.0))]);
     world.add_body(character(5, Vec3::new(4.0, 0.0, 0.0))).expect("fits");

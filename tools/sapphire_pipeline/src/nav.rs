@@ -13,9 +13,9 @@
 //! navmesh at all, since a prefab carries no colliders. And its input is bit-exact on every platform by
 //! construction: the collider cook goes through `sapphire_math::det`, and its triangles from there in
 //! `+ - *`; a terrain's corners are whole samples times the spacing and heights decoded by one correctly
-//! rounded rule (`sapphire_zone::terrain::metres`). A mesh's triangles wouldn't be, since
-//! `assembly` shapes its geometry with `std`'s transcendentals, whose low bits follow each platform's
-//! C library, and a bake's bytes go in a replay's digest. `nav_bake`'s pinned digests hold this.
+//! rounded rule (`sapphire_zone::terrain::metres`). Assembly also uses deterministic trigonometry,
+//! but its visible triangles needn't match the surfaces a character stands on or the walls it meets.
+//! The bake's bytes go in a replay's digest. `nav_bake`'s pinned digests hold this.
 //!
 //! **Polygons only:** no detail mesh. `DetailNavmesh` does its arithmetic in `Vec3A` and needs no
 //! place in a graph whose heights only tell floors apart.

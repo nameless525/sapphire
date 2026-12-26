@@ -722,10 +722,10 @@ impl Root {
         self.previous_position.lerp(self.position, alpha)
     }
 
-    /// `alpha` of the way from the step before to the latest. The simulation's yaw is unwrapped, so
-    /// this never sweeps the long way round.
+    /// `alpha` of the way from the step before to the latest, the short way round: a yaw turns less than half
+    /// a circle a step, but climbing sets it to its face's own, whole turns from what it was.
     fn yaw(&self, alpha: f32) -> f32 {
-        self.previous_yaw + (self.yaw - self.previous_yaw) * alpha
+        self.previous_yaw + sapphire_math::det::wrap_angle(self.yaw - self.previous_yaw) * alpha
     }
 
     /// Where its entity draws, `alpha` of the way from the step before to the latest.
@@ -2317,6 +2317,28 @@ mod tests {
         assert_eq!(rigs, TRAVERSAL_RIGS, "one rig a mode, in the list the arena sets");
         assert_eq!(traversal_rig(TraversalMode::None), None);
         assert_eq!(traversal_rig(TraversalMode::Diving), Some(Rig::Swim), "a dive keeps the swim's rig");
+    }
+
+    /// Climbing sets a yaw to its face's own, whole turns from what it was. Someone who ran on at three quarters of a
+    /// turn and grabs the face ahead already looks its way, so they're drawn still, not once round between the steps;
+    /// and a corner past south is drawn as the small turn it is.
+    #[test]
+    fn a_yaw_whole_turns_away_is_drawn_the_short_way() {
+        use std::f32::consts::PI;
+        let ahead = |root: &Root, alpha: f32| root.transform(alpha).transform_vector3(Vec3::Z);
+        let turned = |from: f32, to: f32| {
+            let mut root = Root::standing(Vec3::ZERO, from);
+            root.advance(Vec3::ZERO, to);
+            root
+        };
+        let grab = turned(1.5 * PI, -0.5 * PI);
+        let corner = turned(PI - 0.03, 0.03 - PI);
+        for alpha in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let way = ahead(&grab, alpha);
+            assert!(way.abs_diff_eq(Vec3::NEG_X, 1e-5), "the grab at {alpha}: {way}");
+            let way = ahead(&corner, alpha);
+            assert!(way.z < -0.999, "the corner at {alpha}: {way}");
+        }
     }
 
     /// `course-swim` played headless on the runner's scenarios, the course's zone built by code (M6 A19).

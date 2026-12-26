@@ -13,8 +13,9 @@ use half::f16;
 use sapphire_assets::AssetId;
 use sapphire_assets::character_maps::MaterialId;
 use sapphire_assets::material::{
-    AnimeCharacterMaterial, CharacterRegion, CharacterSurface, EyeShading, FaceShading, HairHighlight,
-    HairShading, HairShadow, LightSplit, Material, MaterialDocument, Outline, OutlineCurve, Rim, ThroughHair,
+    AnimeCharacterMaterial, BandDiffuse, CharacterRegion, CharacterSurface, DiffuseMode, EyeShading,
+    FaceShading, HairHighlight, HairShading, HairShadow, LightSplit, Material, MaterialDocument, Outline,
+    OutlineCurve, Rim, ThroughHair,
 };
 use sapphire_assets::mesh::{MaterialSlot, Mesh, PositionFormat, Submesh, Vertex, VertexFlags};
 use sapphire_assets::texture::{Swizzle, Texture, TextureDesc, TextureFormat};
@@ -23,8 +24,8 @@ use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CameraRim, CharacterBody, CharacterFace, CharacterInstance,
     CharacterLighting, ColorGrade, DirectionalLight, Fog, FogLayer, FramePacketRing, HeadBasis, InstanceId,
-    MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, RenderSettings, RenderStats, Renderer,
-    SkyGradient, ToneCurve, ViewData, Vignette,
+    LightKind, LocalLight, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, RenderSettings,
+    RenderStats, Renderer, SkyGradient, ToneCurve, ViewData, Vignette,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -259,6 +260,8 @@ struct Harness {
     characters: Vec<CharacterInstance>,
     /// The frame's fog (M1 W3): none by default.
     fog: Fog,
+    /// The frame's local lights: none by default.
+    lights: Vec<LocalLight>,
     next_id: u64,
 }
 
@@ -289,6 +292,7 @@ impl Harness {
             removed: Vec::new(),
             characters: Vec::new(),
             fog: Fog::default(),
+            lights: Vec::new(),
             next_id: 0,
         }
     }
@@ -392,6 +396,7 @@ impl Harness {
         packet.instances.removed.append(&mut self.removed);
         packet.characters.extend_from_slice(&self.characters);
         packet.fog = self.fog;
+        packet.lights.extend_from_slice(&self.lights);
         let scope = self.gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
         self.renderer.prepare(&self.gpu, self.packets.current());
         let view = self.target.create_view(&Default::default());
@@ -725,6 +730,55 @@ fn the_bangs_shadow_fades_over_its_softness() {
     // Beside the patch and above it the face stays lit, as with the hard edge.
     for (x, y) in [(0.45, 0.25), (0.0, 0.7)] {
         assert_near(soft.at(Vec3::new(x, y, 0.0)), FACE, "beside or above");
+    }
+}
+
+/// Under the whole of the soft shadow the face takes the tone the hard one gives it, the deepest here, and on its way
+/// there blends from the lit tone to that one: not to the tone of a face the light grazes.
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn the_bangs_soft_shadow_reaches_the_hard_ones_tone() {
+    const DEEP: [f32; 3] = [0.08, 0.07, 0.06];
+    let banded = |softness: f32| AnimeCharacterMaterial {
+        diffuse: DiffuseMode::Bands(BandDiffuse { deep_threshold: Some(-0.5) }),
+        regions: vec![CharacterRegion {
+            shade_color: [0.25; 3],
+            deep_shade_color: [0.1; 3],
+            ..CharacterRegion::default()
+        }],
+        ..soft_face_material(0.3, softness)
+    };
+    let mut harness = Harness::new();
+    let sdf = harness.always_lit_sdf();
+    harness.view(Vec3::Z, 1.0 / 19f32.to_radians().tan(), 38.0);
+    let (face, _) = bangs_scene(&mut harness, &sdf, toward(0.0, 60.0));
+    let face_at = |frame: &Frame, y: f32| frame.at(Vec3::new(0.0, y, 0.0));
+    harness.update_with(face, &banded(0.0), Some(&sdf));
+    let hard = harness.render();
+    assert_near(face_at(&hard, -0.1), DEEP, "hard: inside the edge");
+    assert_near(face_at(&hard, -0.3), FACE, "hard: outside it");
+
+    // The four reaches of `the_bangs_shadow_fades_over_its_softness`.
+    harness.update_with(face, &banded(0.2), Some(&sdf));
+    let soft = harness.render();
+    for (y, cover) in [(-0.1, 1.0), (-0.215, 0.75), (-0.26, 0.5), (-0.3, 0.25), (-0.36, 0.0)] {
+        assert_near(face_at(&soft, y), mix(FACE, DEEP, cover), &format!("{cover} at {y}"));
+    }
+
+    // A lamp behind the face adds its light in the shadow's tone, which fades over the same edge.
+    let position = Vec3::new(0.0, 0.0, -4.0);
+    harness.lights =
+        vec![LocalLight { position, color: Vec3::ONE, intensity: 0.6, range: 40.0, kind: LightKind::Point }];
+    let lamp = harness.render();
+    let added = |y: f32| {
+        let (with, without) = (face_at(&lamp, y), face_at(&soft, y));
+        [0, 1, 2].map(|channel| with[channel] - without[channel])
+    };
+    let (open, hidden) = (added(-0.36), added(-0.1));
+    assert_near(hidden, scale(open, 0.4), "the deep tone over the open face's, {open:?}");
+    assert!(open[0] > 0.08, "the lamp reaches the face: {open:?}");
+    for (y, cover) in [(-0.215, 0.75), (-0.26, 0.5), (-0.3, 0.25)] {
+        assert_near(added(y), mix(open, hidden, cover), &format!("the lamp's at {y}"));
     }
 }
 

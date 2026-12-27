@@ -714,8 +714,8 @@ mod tests {
     }
 
     /// What the frame constants say (M5 L18): the main view reads the masks on a frame with a capsule and
-    /// bins on, walks the plain loops otherwise, at the lists' capacity; an inset never reads them and
-    /// walks 16.
+    /// bins on, takes the lists whole otherwise, at their capacity; an inset never reads them and
+    /// takes 16.
     #[test]
     fn the_main_view_reads_the_masks_with_a_capsule_and_bins_on_and_an_inset_never() {
         use crate::gpu_types::FrameUniforms;

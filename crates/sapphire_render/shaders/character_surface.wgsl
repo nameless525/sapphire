@@ -139,10 +139,14 @@ fn cast_shadow_at(position: vec3<f32>, normal: vec3<f32>, character: u32) -> f32
         return 1.0;
     }
     let n = safe_normalize(normal);
+    // The cascades once for both, as each copy lengthens the program (`cascades_cast`).
+    var visibility = cascade_visibility(position, n);
     if character != 0u {
-        return cascade_visibility(position, n) * received_visibility(position, n, character);
+        visibility *= received_visibility(position, n, character);
+    } else {
+        visibility = past_characters(visibility, position, n);
     }
-    return shadow_visibility(position, n);
+    return visibility;
 }
 
 // The key light reaching `position` on character `character` past the other characters' shadows

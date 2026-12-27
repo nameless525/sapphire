@@ -51,8 +51,8 @@ struct FrameUniforms {
     // materials' emission by it, but for the share each keeps steady. Never negative.
     emission_scale: f32,
     // 1 when this group's view reads the capsules by cluster (M5 L18, `capsule_bin` below): the
-    // main view on a frame with capsules; 0 walks the plain loops (insets, bins off), at most
-    // `capsules.x` of each list.
+    // main view on a frame with capsules; 0 takes the first of each list (insets, bins off), at most
+    // `capsules.x`.
     capsule_bins: u32,
     // Ambient light (time of day's `FramePacket::ambient`), color × intensity: rgb from the
     // sky above and from the ground below (see `ambient_light`).
@@ -69,7 +69,7 @@ struct FrameUniforms {
     weather: vec4<f32>,
     // The fog over the world and the sky (M1 W3, `FramePacket::fog`; see "Fog" below).
     fog: FogUniforms,
-    // x: the most of each capsule list the plain loops walk (M5 L18): the main view's lists'
+    // x: the most of each capsule list a view without masks takes (M5 L18): the main view's lists'
     // capacity; an inset's 16, since its lists may hold 64 for the main view's masks. yzw: 0.
     capsules: vec4<u32>,
     // The frame's local fog volumes (M6 V2; see "Fog volumes" below).
@@ -1588,23 +1588,27 @@ fn cascades_cast(position: vec3<f32>, normal: vec3<f32>) -> f32 {
     let slope = sqrt(saturate(1.0 - n_dot_l * n_dot_l));
     let p = light_space(position);
     let n = light_space(normal);
-    // The first cascade that holds the point, whose outer tenth blends into the next.
+    // The first cascade that holds the point, whose outer tenth blends into the next. The lookup is written once, as
+    // the capsules' are below: each copy lengthens every receiver's program, and an Adreno 640 pays for that (the
+    // town at Mobile-Low, GPU at 427 MHz: a main pass of 37.5 ms with the copies, 36.4 without).
+    var visibility = 1.0;
+    var blend = 0.0;
     for (var index = 0u; index < count; index++) {
         let lookup = cascade_lookup(index, p, n, slope);
-        if lookup.y > 1.0 {
-            continue;
+        let holds = lookup.y <= 1.0;
+        if blend > 0.0 {
+            visibility = select(visibility, mix(visibility, lookup.x, blend), holds);
+            break;
         }
-        var visibility = lookup.x;
-        let blend = smoothstep(1.0 - SHADOW_CASCADE_BLEND, 1.0, lookup.y);
-        if blend > 0.0 && index + 1u < count {
-            let next = cascade_lookup(index + 1u, p, n, slope);
-            if next.y <= 1.0 {
-                visibility = mix(visibility, next.x, blend);
+        if holds {
+            visibility = lookup.x;
+            blend = smoothstep(1.0 - SHADOW_CASCADE_BLEND, 1.0, lookup.y);
+            if blend <= 0.0 {
+                break;
             }
         }
-        return mix(visibility, 1.0, fade);
     }
-    return 1.0;
+    return mix(visibility, 1.0, fade);
 }
 
 // `cascade_visibility` in one read (M6 P2), for an outline hull's line (outline.wgsl): the first
@@ -1767,22 +1771,23 @@ fn capsule_lookup(index: u32, position: vec3<f32>) -> f32 {
 // same factors in the same order.
 fn capsule_visibility(position: vec3<f32>) -> f32 {
     var visibility = 1.0;
-    if frame.capsule_bins != 0u {
-        let bin = capsule_bin(position);
-        for (var word = 0u; word < CAPSULE_BIN_WORDS; word++) {
-            var bits = bin[word];
-            let count = countOneBits(bits);
-            for (var taken = 0u; taken < count; taken++) {
-                let index = word * 32u + firstTrailingBit(bits);
-                bits &= bits - 1u;
-                visibility *= capsule_lookup(index, position);
-            }
+    var bits = capsules_listed(position, shadows.counts.z).xy;
+    // Up to a bit each, and out once none is left: counting them first (`countOneBits`) makes an Adreno 640's main
+    // pass a fifth longer (the town at Mobile-Low, GPU at 427 MHz: 36.4 ms for 30.0).
+    for (var taken = 0u; taken < 32u * CAPSULE_BIN_WORDS; taken++) {
+        if (bits.x | bits.y) == 0u {
+            break;
         }
-    } else {
-        let count = min(shadows.counts.z, min(frame.capsules.x, MAX_SHADOW_CAPSULES));
-        for (var index = 0u; index < count; index++) {
-            visibility *= capsule_lookup(index, position);
+        // The lowest capsule left, taken off its word by an `if`: an Adreno 640 keeps a bit that a `select` takes off.
+        var index: u32;
+        if bits.x != 0u {
+            index = firstTrailingBit(bits.x);
+            bits.x &= bits.x - 1u;
+        } else {
+            index = 32u + firstTrailingBit(bits.y);
+            bits.y &= bits.y - 1u;
         }
+        visibility *= capsule_lookup(index, position);
     }
     return visibility;
 }
@@ -1812,25 +1817,43 @@ fn capsule_bin(position: vec3<f32>) -> vec4<u32> {
     return textureLoad(capsule_bins, vec2<u32>(tile.x, slice * CLUSTER_TILES_Y + tile.y), 0);
 }
 
+// The capsules to look up at world `position`, a bit each: xy the shadows', zw capsule AO's. With the capsules by
+// cluster, its cluster's masks; otherwise the first `count` of either list, up to the view's `frame.capsules.x`. Both
+// lists' loops walk these bits, so each lookup is written once (`cascades_cast`).
+fn capsules_listed(position: vec3<f32>, count: u32) -> vec4<u32> {
+    if frame.capsule_bins != 0u {
+        return capsule_bin(position);
+    }
+    let first = min(count, min(frame.capsules.x, 32u * CAPSULE_BIN_WORDS));
+    let low = extractBits(0xffffffffu, 0u, min(first, 32u));
+    let high = extractBits(0xffffffffu, 0u, max(first, 32u) - 32u);
+    return vec4<u32>(low, high, low, high);
+}
+
 // The key light's visibility at `position` on an environment surface whose geometric normal is
 // `normal` (unit): past the cascades' casters and every character's own shadow, and under the storm
 // deck's (through `cascade_visibility`).
 fn shadow_visibility(position: vec3<f32>, normal: vec3<f32>) -> f32 {
+    return past_characters(cascade_visibility(position, normal), position, normal);
+}
+
+// `visibility`, the key light's at `position` past the cascades' casters, past every character's own shadow too.
+fn past_characters(visibility: f32, position: vec3<f32>, normal: vec3<f32>) -> f32 {
     if !SHADOWS || MEASURE_NO_SHADOW_RECEIVING {
-        return 1.0;
+        return visibility;
     }
-    var visibility = cascade_visibility(position, normal);
+    var past = visibility;
     let n_dot_l = dot(normal, shadows.light_z.xyz);
     let slope = sqrt(saturate(1.0 - n_dot_l * n_dot_l));
     if CHARACTER_SHADOW_MAPS {
         if shadows.counts.y > 0u {
-            visibility *= character_map_visibility(light_space(position), light_space(normal), slope);
+            past *= character_map_visibility(light_space(position), light_space(normal), slope);
         }
     }
     if shadows.counts.z > 0u {
-        visibility *= capsule_visibility(position);
+        past *= capsule_visibility(position);
     }
-    return visibility;
+    return past;
 }
 
 // --- Cloud shadows (M6 V12)

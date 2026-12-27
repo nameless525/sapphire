@@ -427,7 +427,7 @@ pub struct RenderSettings {
     pub draw_runs: DrawRuns,
     /// The characters' capsules by cluster (M5 L18, the `lights` module's `capsule_bins`): each
     /// pixel walks only the shadow and AO capsules that can reach its cluster, and each list holds
-    /// 64 capsules instead of 16. It draws the same bytes as the plain loops with the same capsules.
+    /// 64 capsules instead of 16. It draws the same bytes as the lists taken whole with the same capsules.
     /// On by default; only tests and the bench turn it off, for comparisons.
     pub capsule_bins: bool,
     /// Where the main pass's depth comes from (M5 D10): [`MainDepth::Own`], every tier's own, keeps the pass as

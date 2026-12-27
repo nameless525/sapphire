@@ -367,22 +367,21 @@ fn capsule_occluder(index: u32, position: vec3<f32>, n: vec3<f32>) -> f32 {
 // same order.
 fn capsule_occlusion(position: vec3<f32>, n: vec3<f32>) -> f32 {
     var visibility = 1.0;
-    if frame.capsule_bins != 0u {
-        if ambient.counts.x > 0u {
-            let bin = capsule_bin(position);
-            for (var word = 0u; word < CAPSULE_BIN_WORDS; word++) {
-                var bits = bin[CAPSULE_BIN_WORDS + word];
-                let count = countOneBits(bits);
-                for (var taken = 0u; taken < count; taken++) {
-                    let index = word * 32u + firstTrailingBit(bits);
-                    bits &= bits - 1u;
-                    visibility *= capsule_occluder(index, position, n);
-                }
+    if ambient.counts.x > 0u {
+        var bits = capsules_listed(position, ambient.counts.x).zw;
+        // As `capsule_visibility`'s loop (frame.wgsl), which says why it doesn't count them first.
+        for (var taken = 0u; taken < 32u * CAPSULE_BIN_WORDS; taken++) {
+            if (bits.x | bits.y) == 0u {
+                break;
             }
-        }
-    } else {
-        let count = min(ambient.counts.x, min(frame.capsules.x, MAX_AMBIENT_CAPSULES));
-        for (var index = 0u; index < count; index++) {
+            var index: u32;
+            if bits.x != 0u {
+                index = firstTrailingBit(bits.x);
+                bits.x &= bits.x - 1u;
+            } else {
+                index = 32u + firstTrailingBit(bits.y);
+                bits.y &= bits.y - 1u;
+            }
             visibility *= capsule_occluder(index, position, n);
         }
     }

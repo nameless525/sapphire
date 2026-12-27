@@ -167,8 +167,9 @@ jobs:
     # the tests were cut off 38 minutes in, where `main`'s own run built in 24 and tested in 35. By 2026-12-01
     # `main`'s own run built in 39 and tested in 41, and #571's ran out of 120 in the output-path check after
     # building in 41 and testing in 69: 20 of those minutes were the weather library's document fuzz, since held
-    # to a budget a file, and 7 the probe bake's tests. 150 leaves the build as it now is half an hour of room.
-    timeout-minutes: 150
+    # to a budget a file, and 7 the probe bake's tests. 150 left that half an hour of room; Tracy's link, at the end
+    # since 2026-12-27, took up to 22 where it stood before.
+    timeout-minutes: 175
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -275,6 +276,11 @@ jobs:
       # so its failure skips no other check.
       - name: The plant and forest recipe
         run: cargo test --workspace --locked --test forest_recipe -- --ignored
+      # It builds most of the engine again, with Tracy: 17 to 22 minutes in the picture shards' build job, where it
+      # stood until 2026-12-27 and every shard waited for it.
+      - name: Link the sandbox with Tracy
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: cargo build --locked --package sapphire_sandbox --features tracy
 
   test-digests:
     name: Compare text and movement across platforms
@@ -428,9 +434,9 @@ jobs:
     runs-on: windows-2025
     # 28 m 18 s and 29 m 58 s on M3's last two runs (2026-11-10): the Windows build is the slowest step.
     # Since A16b's dev build it takes 34 to 45 minutes with the cache cold (2026-12-07: 27 to 30 building,
-    # about 16 cooking), and a run past its limit saves no cache, so the next one is cold too. An hour
-    # holds a cold run with room, as the WARP GPU tests' build job does.
-    timeout-minutes: 60
+    # about 16 cooking), and a run past its limit saves no cache, so the next one is cold too. On
+    # 2026-12-27, with Tracy's link still in this job, a cold run took 53 minutes and a slower one ran past 60, so 75.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: *without-golden-pngs
@@ -446,8 +452,6 @@ jobs:
       # The development sandbox first, set aside as sapphire_sandbox_dev, for the scenes that say `dev: true`
       # (M6 A16b: the traversal course is a zone only a dev build carries); then the shipping one, which every
       # other scene plays in, at its own path. An estimated 3 to 6 more minutes: the dev features' crates.
-      - name: Link the sandbox with Tracy
-        run: cargo build --locked --package sapphire_sandbox --features tracy
       - name: Build capture executables
         shell: bash
         run: |

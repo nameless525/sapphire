@@ -417,8 +417,10 @@ impl App for GameApp {
         }
         // A lost device's frame presents nothing it drew, and proves nothing.
         if presented && !stage.gpu.is_lost() {
-            // Quality separately excludes frames without a world from its measurement history.
-            self.steady = !stage.show.shows_photo_mode() && stage.quality.pinned_render_scale().is_none();
+            // Quality separately excludes frames without a world from its measurement history. The frame photo mode
+            // takes a picture in is long for it, which a device that times no GPU passes would take for a load.
+            let photo = stage.show.shows_photo_mode() && !stage.quality.times_gpu_passes();
+            self.steady = !photo && stage.quality.pinned_render_scale().is_none();
             // Rendering works with this pipeline cache, so the next boot may trust it.
             stage.renderer.confirm_pipeline_cache(&stage.gpu);
             self.losses.presented();

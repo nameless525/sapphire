@@ -1125,7 +1125,7 @@ struct LadderClock {
     now: Duration,
     /// Real time handed since the last frame that followed the heat.
     handed: Option<Duration>,
-    /// A single CPU fallback sample, consumed once. Zero means there was no steady presentation.
+    /// A single sample for dynamic resolution, consumed once. Zero means there was no steady presentation.
     previous: Duration,
 }
 

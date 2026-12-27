@@ -59,7 +59,8 @@
 //! and the moment both became true: [`HOLD`] (10 s) for most rungs, [`FRAME_RATE_HOLD`] (60 s) for a
 //! frame-rate cap, which shows the most when it goes and comes. A load that only fits the rung below
 //! stays there rather than coming back to press again. A device that times no GPU passes can't say what
-//! room it has ([`Pressure::Paced`]), so there each rung comes back once it has held, but for those
+//! room it has ([`Pressure::Paced`]), nor can a phone whose GPU makes no frame late, as its clock may be lowered
+//! to its pace, unless its times show the room even so. There each rung comes back once it has held, but for those
 //! pressure took: they stay while the device is as hot as it was then, or hotter, so a rung the load
 //! needs is tried once and not again and again. For [`REDESCENT_WINDOW`] after a rung comes back so, misses
 //! no more than [`MISS_GAP`] apart press as one: a phone just past its limit misses now and then, never for
@@ -598,7 +599,7 @@ impl Ladder {
 
     /// Whether the GPU has room for the rung above: the frame under the low-water mark at the budget it
     /// would have there, or nothing measured, or paced and no load took this rung at this heat or less.
-    fn room(&self, pressure: Pressure) -> bool {
+    pub(super) fn room(&self, pressure: Pressure) -> bool {
         match pressure {
             Pressure::Over(_) => false,
             Pressure::Unknown => true,

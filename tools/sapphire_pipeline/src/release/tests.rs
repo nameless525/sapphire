@@ -150,11 +150,13 @@ fn rebuilding_checks_every_listed_document_before_replacing_the_manifest() {
         let path = packs.join(name);
         let bytes = fs::read(&path).unwrap();
         fs::remove_file(&path).unwrap();
-        let error = write_manifest(&packs, Cook::Desktop).unwrap_err().to_string();
+        // With `/` between folders, whatever the system writes there.
+        let refused = || write_manifest(&packs, Cook::Desktop).unwrap_err().to_string().replace('\\', "/");
+        let error = refused();
         assert!(error.contains(name) && error.contains(field), "{error}");
         assert_eq!(fs::read(packs.join(manifest::FILE_NAME)).unwrap(), original);
         fs::write(&path, [bytes.as_slice(), b"\n// \xff"].concat()).unwrap();
-        let error = write_manifest(&packs, Cook::Desktop).unwrap_err().to_string();
+        let error = refused();
         assert!(error.contains(name), "{error}");
         assert_eq!(fs::read(packs.join(manifest::FILE_NAME)).unwrap(), original);
         fs::write(path, bytes).unwrap();

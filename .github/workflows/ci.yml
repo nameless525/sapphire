@@ -239,8 +239,10 @@ jobs:
           "${blender[@]}" tools/blender/test_addon.py
           "${blender[@]}" tools/blender/test_character.py -- --out "$out/character" --hull --refusals
           "${blender[@]}" tools/blender/test_tree.py -- --out "$out/tree" --pipeline target/debug/sapphire_pipeline
-          for file in character/test_character.glb tree/broadleaf_young.glb{,.meta}; do
-            cmp "tools/sapphire_pipeline/fixtures/$file" "$out/$file"
+          # The character came from a Mac, where Blender rounds some floats' last bits differently.
+          python3 .github/scripts/same_glb.py {tools/sapphire_pipeline/fixtures,"$out"}/character/test_character.glb
+          for file in broadleaf_young.glb{,.meta}; do
+            cmp "tools/sapphire_pipeline/fixtures/tree/$file" "$out/tree/$file"
           done
       # Runners have no sound hardware, or whatever passes for it: the mixer must run on, not fail.
       - name: Audio with whatever device there is

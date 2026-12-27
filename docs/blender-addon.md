@@ -148,7 +148,7 @@ The roles are `Hero`, `Enemy`, `Boss`, `Ambient`, `Tree` and `Cover`; spec §3.4
 
 ## Headless tests
 
-For byte-for-byte comparison use Blender 5.2.5 LTS with Khronos glTF Blender I/O v5.2.42. Other exporter revisions can change the GLB’s `asset.generator` even when the geometry is identical.
+For byte-for-byte comparison use Blender 5.2.5 LTS with Khronos glTF Blender I/O v5.2.42. Other exporter revisions can change the GLB’s `asset.generator` even when the geometry is identical. The character's bytes match only on a Mac, where the committed file was exported: Linux rounds some floats' last bits differently, so CI compares its values (`.github/scripts/same_glb.py`). The tree's match on both.
 
 Run the add-on regressions in a fresh Blender process. They use temporary folders for exports and bakes.
 

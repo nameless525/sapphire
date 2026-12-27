@@ -166,9 +166,11 @@ impl Renderer {
         let (sender, receiver) = mpsc::channel();
         let (gpu, format, task_settings, task_held) =
             (gpu.clone(), self.color_format, settings, held.clone());
+        let making = self.pipeline_builds.making_a_tier();
         sapphire_jobs::spawn_warm_up(move || {
             profiling::scope!("Renderer::build_tier");
             let built = build(&gpu, format, task_settings, shared, &task_held);
+            drop(making);
             // The receiver may be gone: a build nobody waits for any more.
             let _ = sender.send(built);
         });

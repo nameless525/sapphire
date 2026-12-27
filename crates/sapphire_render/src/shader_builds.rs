@@ -22,7 +22,8 @@
 //! held across the compile (its registries' locks are taken briefly to hand out an ID), so the
 //! frame thread's own resource creation and submits don't wait on a build. Below it, Metal's
 //! device is thread-safe and wgpu-hal takes no lock around it; Vulkan's pipeline creation is
-//! thread-safe and its pipeline cache internally synchronized; DX12's shader cache is locked only
+//! thread-safe and its pipeline cache internally synchronized, and where a driver breaks that promise the creations
+//! take turns (`GpuCaps::one_pipeline_at_a_time`); DX12's shader cache is locked only
 //! to look an entry up and to store one, not while compiling. naga's parse and validation are
 //! pure functions of the text. Error scopes are per thread (wgpu's `std` feature), so the
 //! worker's catch exactly what it built, and the frame thread's never see them.

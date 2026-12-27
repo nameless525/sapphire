@@ -1558,7 +1558,7 @@ mod tests {
             gpu.device(),
             wgpu::TextureFormat::Rgba8UnormSrgb,
             false,
-            PipelineBuilds::new(None),
+            PipelineBuilds::of(&gpu),
             false,
         );
         ui.limit_quads(4);

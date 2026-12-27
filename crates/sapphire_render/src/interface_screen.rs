@@ -40,7 +40,7 @@ impl InterfaceScreen {
     #[must_use]
     pub fn new(gpu: &GpuContext, color_format: wgpu::TextureFormat) -> Self {
         let device = gpu.device();
-        let builds = PipelineBuilds::new(gpu.pipeline_cache());
+        let builds = PipelineBuilds::of(gpu);
         let labels = gpu.label("").is_some();
         let mut ui = Ui::new(device, color_format, false, builds.clone(), labels);
         {

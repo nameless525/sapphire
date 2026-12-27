@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use wgpu::{AdapterInfo, Device, PipelineCache, PipelineCacheDescriptor};
 use xxhash_rust::xxh3::xxh3_64;
 
-use crate::{LOG_TARGET, RhiError};
+use crate::{GpuCaps, LOG_TARGET, PipelineTurn, RhiError};
 
 /// Envelope around wgpu's blob: magic, identity hash, payload hash, payload.
 const MAGIC: [u8; 8] = *b"SPPLCAC2";
@@ -71,6 +71,8 @@ pub(crate) struct PersistentPipelineCache {
     identity: u64,
     confirmed: AtomicBool,
     warm: WarmSave,
+    /// Whether the driver's cache is read only in a turn ([`GpuCaps::one_pipeline_at_a_time`]).
+    one_at_a_time: bool,
 }
 
 impl PersistentPipelineCache {
@@ -79,10 +81,11 @@ impl PersistentPipelineCache {
     /// when the cache directory cannot be locked for this key. `lock` takes the key.
     pub(crate) fn open(
         device: &Device,
-        adapter: &AdapterInfo,
+        caps: &GpuCaps,
         desc: &PipelineCacheDesc,
         lock: Arc<KeyLock>,
     ) -> Option<Self> {
+        let adapter = &caps.adapter;
         // The key covers backend, vendor and device, so a GPU swap never reads a foreign cache.
         let key = wgpu::util::pipeline_cache_key(adapter)?;
         let path = desc.dir.join(&key).with_extension("bin");
@@ -124,6 +127,7 @@ impl PersistentPipelineCache {
             identity,
             confirmed: AtomicBool::new(false),
             warm: WarmSave::default(),
+            one_at_a_time: caps.one_pipeline_at_a_time,
         })
     }
 
@@ -166,6 +170,8 @@ impl PersistentPipelineCache {
 
     /// Writes the cache atomically (temporary file, then rename). Does nothing once the device is lost.
     pub(crate) fn save(&self) -> Result<(), RhiError> {
+        // Before the key: a creation that loses the device releases the key in its turn.
+        let turn = self.one_at_a_time.then(PipelineTurn::wait);
         let key = self.key.file();
         if key.is_none() {
             return Ok(());
@@ -173,6 +179,7 @@ impl PersistentPipelineCache {
         let Some(data) = self.cache.get_data() else {
             return Ok(());
         };
+        drop(turn);
         let io_err = |path: &Path| {
             let path = path.to_path_buf();
             move |source| RhiError::PipelineCacheIo { path, source }

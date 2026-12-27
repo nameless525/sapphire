@@ -105,8 +105,7 @@ impl GpuContext {
             );
             let pipeline_cache = match (&desc.pipeline_cache, caps.pipeline_cache) {
                 (Some(cache), true) => {
-                    PersistentPipelineCache::open(&device, &caps.adapter, cache, Arc::clone(&cache_key))
-                        .map(Arc::new)
+                    PersistentPipelineCache::open(&device, &caps, cache, Arc::clone(&cache_key)).map(Arc::new)
                 }
                 _ => None,
             };
@@ -260,7 +259,11 @@ fn open_device(
             required_limits: caps.limits.clone(),
             ..Default::default()
         };
-        match pollster::block_on(adapter.request_device(&desc)) {
+        // wgpu creates pipelines of its own as it makes a device.
+        let turn = caps.pipeline_turn();
+        let device = pollster::block_on(adapter.request_device(&desc));
+        drop(turn);
+        match device {
             Ok((device, queue)) => return Some((adapter, device, queue, caps)),
             Err(err) => {
                 tracing::warn!(target: LOG_TARGET, adapter = %caps.adapter.name, %backend, %err, "device creation failed");

@@ -1109,7 +1109,7 @@ impl BuildOn {
     /// mesh plan, beside its other steps' batches, some of which build one after another. On the pool, as many
     /// relays as it has threads take the builds in their order, one each, and each queues the next relay behind
     /// whatever was queued meanwhile, so another step's next batch waits for a thread rather than for the rest of
-    /// this one, and no thread idles while builds are left. Returns what they built in their order.
+    /// this one, and no thread idles while builds are left, unless they take turns at the driver. Returns what they built in their order.
     pub(crate) fn run_behind<T, F>(self, builds: Vec<F>) -> Vec<T>
     where
         T: Send + 'static,

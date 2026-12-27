@@ -50,7 +50,7 @@ pub struct ThermalReading {
     pub headroom: Option<f32>,
     /// Whether an ADPF performance hint session is live for the frame thread (Android 13, API 33):
     /// `Some(false)` where the OS has the API but the session failed or hasn't started yet. Absent
-    /// where the OS has no such API.
+    /// where the OS has no such API, or the device no sessions behind it.
     pub hint_session: Option<bool>,
     /// Whether the player has iOS's Low Power Mode on (`isLowPowerModeEnabled`). Absent elsewhere.
     pub low_power: Option<bool>,

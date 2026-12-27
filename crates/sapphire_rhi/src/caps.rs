@@ -261,8 +261,10 @@ fn passes_unordered(adapter: &AdapterInfo) -> bool {
 /// - **"Apple Paravirtual device"**, the GPU of a macOS virtual machine, CI's macOS runners among them. When static
 ///   meshes began to be selected by base vertex, 370 of the 742 golden scenes failed there, those with buildings
 ///   worst, and all passed on an M5. Seven were drawn there again: six failed as before, and with buffer offsets all
-///   seven passed. The cause is unproven. Effect meshes still pass their small base vertices (below 2,000, with
-///   16-bit indices), which it drew right all along.
+///   seven passed. It keeps only the low 16 bits of a base vertex: measured there with 32-bit indices, every base up
+///   to 65,535 was right, and every one above came out as itself modulo 65,536, whatever the stride, the first
+///   instance or the draws before. Effect meshes still pass their small base vertices (below 2,000, with 16-bit
+///   indices), which it drew right all along.
 pub const BASE_VERTEX_MISDRAWN: &[(Backend, &str)] = &[(Backend::Metal, "Apple Paravirtual device")];
 
 /// Whether `adapter` is one of [`BASE_VERTEX_MISDRAWN`].

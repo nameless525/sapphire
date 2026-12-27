@@ -483,7 +483,7 @@ impl MeshDraws<'_> {
     ) -> i32 {
         self.bind_material(pass, kind, command.material, bound);
         // Foliage elements have their own numbering, so that stream and the slab need separate
-        // offsets. The iOS Simulator needs offsets for every mesh (ADR 0002).
+        // offsets. The iOS Simulator and a macOS virtual machine need offsets for every mesh (ADR 0002).
         let (first_vertex, base) = match i32::try_from(command.first_vertex) {
             Ok(base) if self.first_instance && !kind.reads_foliage() => (0, base),
             _ => (command.first_vertex, 0),
@@ -739,7 +739,7 @@ impl MeshDraws<'_> {
             }
             first..first + instances
         } else {
-            // The iOS Simulator needs first instance zero (ADR 0002).
+            // Without the capability, first instance stays zero (ADR 0002).
             let start = u64::from(first) * DRAW_STRIDE;
             let end = start + u64::from(instances) * DRAW_STRIDE;
             pass.set_vertex_buffer(slot::DRAW, records.slice(start..end));

@@ -13,8 +13,9 @@ use crate::metal_fx::{self, MetalFxSupport};
 /// and fragment shaders. Vulkan, Metal and DX12 always have them, including the iOS
 /// Simulator; an adapter without them is rejected instead of failing mid-frame.
 ///
-/// `BASE_VERTEX` is optional ([`GpuCaps::base_vertex_first_instance`]). The CPU-driven renderer
-/// keeps both `base_vertex` and `first_instance` at zero on the iOS Simulator, which lacks both.
+/// `BASE_VERTEX` is optional ([`GpuCaps::base_vertex_first_instance`]). The CPU-driven renderer's
+/// mesh draws keep both `base_vertex` and `first_instance` at zero where it's missing (the iOS
+/// Simulator) or draws meshes wrong ([`BASE_VERTEX_MISDRAWN`]).
 pub(crate) const REQUIRED_DOWNLEVEL: DownlevelFlags =
     DownlevelFlags::VERTEX_STORAGE.union(DownlevelFlags::FRAGMENT_STORAGE);
 
@@ -68,7 +69,7 @@ pub struct GpuCaps {
     pub timestamp_query_inside_passes: bool,
     /// Non-zero `base_vertex` and `first_instance` in direct indexed draws. The CPU-driven
     /// renderer uses them to select static meshes and draw records where available, and
-    /// falls back to buffer offsets on the iOS Simulator.
+    /// falls back to buffer offsets on the iOS Simulator and on [`BASE_VERTEX_MISDRAWN`]'s adapters.
     pub base_vertex_first_instance: bool,
     /// Indirect draws whose `first_instance` selects the draw record: the GPU-driven
     /// multi-draw-indirect path (later, desktop first). Implies
@@ -144,6 +145,7 @@ impl GpuCaps {
             features |= binding_array_features();
         }
         let limits = required_limits(&adapter_limits, features);
+        let base_vertex = downlevel.contains(DownlevelFlags::BASE_VERTEX) && !misdraws_base_vertex(&adapter);
         Self {
             texture_compression_bc: features.contains(Features::TEXTURE_COMPRESSION_BC),
             texture_compression_astc: features.contains(Features::TEXTURE_COMPRESSION_ASTC),
@@ -153,9 +155,9 @@ impl GpuCaps {
                     | Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
                     | Features::TIMESTAMP_QUERY_INSIDE_PASSES,
             ),
-            base_vertex_first_instance: downlevel.contains(DownlevelFlags::BASE_VERTEX),
-            multi_draw_indirect: downlevel
-                .contains(DownlevelFlags::INDIRECT_EXECUTION | DownlevelFlags::BASE_VERTEX)
+            base_vertex_first_instance: base_vertex,
+            multi_draw_indirect: base_vertex
+                && downlevel.contains(DownlevelFlags::INDIRECT_EXECUTION)
                 && features.contains(Features::INDIRECT_FIRST_INSTANCE),
             multi_draw_indirect_count: features.contains(Features::MULTI_DRAW_INDIRECT_COUNT),
             binding_arrays: features.contains(binding_array_features())
@@ -251,6 +253,21 @@ pub const PASSES_UNORDERED: &[(Backend, &str)] = &[(Backend::Metal, "Apple Parav
 /// Whether `adapter` is one of [`PASSES_UNORDERED`].
 fn passes_unordered(adapter: &AdapterInfo) -> bool {
     PASSES_UNORDERED.iter().any(|&(backend, name)| adapter.backend == backend && adapter.name == name)
+}
+
+/// Adapters that report base vertices and draw static meshes wrong by them, by backend and name
+/// ([`GpuCaps::base_vertex_first_instance`]).
+///
+/// - **"Apple Paravirtual device"**, the GPU of a macOS virtual machine, CI's macOS runners among them. When static
+///   meshes began to be selected by base vertex, 370 of the 742 golden scenes failed there, those with buildings
+///   worst, and all passed on an M5. Seven were drawn there again: six failed as before, and with buffer offsets all
+///   seven passed. The cause is unproven. Effect meshes still pass their small base vertices (below 2,000, with
+///   16-bit indices), which it drew right all along.
+pub const BASE_VERTEX_MISDRAWN: &[(Backend, &str)] = &[(Backend::Metal, "Apple Paravirtual device")];
+
+/// Whether `adapter` is one of [`BASE_VERTEX_MISDRAWN`].
+fn misdraws_base_vertex(adapter: &AdapterInfo) -> bool {
+    BASE_VERTEX_MISDRAWN.iter().any(|&(backend, name)| adapter.backend == backend && adapter.name == name)
 }
 
 /// What the device may do with one texture format. See [`GpuCaps::format_support`].
@@ -438,6 +455,27 @@ mod tests {
             ("Microsoft Basic Render Driver", wgpu::DeviceType::Cpu, Backend::Dx12),
         ] {
             assert!(!named(name, device_type, backend), "{name} on {backend:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_paravirtual_metal_device_goes_without_the_base_vertices_it_reports() {
+        let caps = |name: &str, backend| {
+            let mut adapter = AdapterInfo::new(wgpu::DeviceType::IntegratedGpu, backend);
+            adapter.name = name.to_owned();
+            let features = Features::INDIRECT_FIRST_INSTANCE;
+            GpuCaps::from_parts(adapter, features, DownlevelFlags::all(), vulkan_1_1_minimum())
+        };
+        let paravirtual = caps("Apple Paravirtual device", Backend::Metal);
+        assert!(!paravirtual.base_vertex_first_instance);
+        assert!(!paravirtual.multi_draw_indirect, "it implies base vertices");
+        for (name, backend) in [
+            ("Apple M5", Backend::Metal),
+            ("Apple Paravirtual device", Backend::Vulkan),
+            ("Microsoft Basic Render Driver", Backend::Dx12),
+        ] {
+            let caps = caps(name, backend);
+            assert!(caps.base_vertex_first_instance && caps.multi_draw_indirect, "{name} on {backend:?}");
         }
     }
 

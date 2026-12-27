@@ -23,7 +23,7 @@ M0 has to run the same app crate on macOS, Windows, Linux, iOS and Android. The 
    - NDK r28+ produces 16 KB-aligned libraries by default.
 4. **One portable CPU-driven draw path.**
    - The iOS simulator lacks base-vertex / first-instance drawing, indirect execution, cube arrays and comparison samplers.
-   - The CPU-driven path keeps indices mesh-relative. Per-draw records (instance and material) arrive as an instance-step vertex attribute. On devices with `GpuCaps::base_vertex_first_instance`, first instance selects the record and base vertex selects a static mesh whose streams share the slab's numbering. Buffer offsets handle streams numbered apart and all selections on the iOS simulator.
+   - The CPU-driven path keeps indices mesh-relative. Per-draw records (instance and material) arrive as an instance-step vertex attribute. On devices with `GpuCaps::base_vertex_first_instance`, first instance selects the record and base vertex selects a static mesh whose streams share the slab's numbering. Buffer offsets handle streams numbered apart, and all selections on the iOS simulator and on a macOS virtual machine's GPU, which reports base vertices and draws static meshes wrong by them.
    - This keeps per-instance skinned vertex buffers and pool compaction possible (M1).
    - The GPU-driven multi-draw-indirect path (later, desktop) uses real `base_vertex` and `first_instance`, and is gated on `GpuCaps::base_vertex_first_instance`.
 5. **Crash capture per platform.**

@@ -1378,6 +1378,11 @@ struct ShadowUniforms {
 override SHADOWS: bool = false;
 // The tent filter's width in texels: 5 on desktop, 3 on phones (`ShadowFilter`).
 override SHADOW_TENT: u32 = 5u;
+// Characters may draw shadow maps of their own (`ShadowSettings::character_shadow`, the desktop tiers'). Off
+// (the phones', whose characters all cast capsules), no receiver has a map to read, and the lookups are left out:
+// they never ran there, but a phone's GPU pays for a program's length whether it runs or not (an Adreno 640's main
+// pass took 9% longer with them).
+override CHARACTER_SHADOW_MAPS: bool = true;
 // Spot lights may cast shadows (M5 L16): the local lights' loops look up the tiles of those that
 // do. Off, they compile as they were before spot shadows.
 override SPOT_SHADOWS: bool = false;
@@ -1817,8 +1822,10 @@ fn shadow_visibility(position: vec3<f32>, normal: vec3<f32>) -> f32 {
     var visibility = cascade_visibility(position, normal);
     let n_dot_l = dot(normal, shadows.light_z.xyz);
     let slope = sqrt(saturate(1.0 - n_dot_l * n_dot_l));
-    if shadows.counts.y > 0u {
-        visibility *= character_map_visibility(light_space(position), light_space(normal), slope);
+    if CHARACTER_SHADOW_MAPS {
+        if shadows.counts.y > 0u {
+            visibility *= character_map_visibility(light_space(position), light_space(normal), slope);
+        }
     }
     if shadows.counts.z > 0u {
         visibility *= capsule_visibility(position);

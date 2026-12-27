@@ -3593,6 +3593,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 crate::fog::override_constant::VOLUME_SKIP,
                 shadows::SHADOWS,
                 shadows::TENT,
+                shadows::CHARACTER_MAPS,
                 shadows::SPOTS,
                 // The classified receiver and the shadow switches (M6 S3).
                 shadows::CLASSIFY,
@@ -3766,6 +3767,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 crate::fog::override_constant::VOLUME_SKIP,
                 shadows::SHADOWS,
                 shadows::TENT,
+                shadows::CHARACTER_MAPS,
                 shadows::SPOTS,
                 // The classified receiver and the shadow switches (M6 S3).
                 shadows::CLASSIFY,
@@ -4423,7 +4425,10 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         ]
         .map(|shadows| {
             shadows.map(|(filter, classify, switches)| {
-                ShadowSettings { filter, classify, ..ShadowSettings::default() }.constants(&switches)
+                // The phones' tent goes with no character maps, as in their tiers.
+                let character_shadow = filter == ShadowFilter::Tent5;
+                ShadowSettings { filter, classify, character_shadow, ..ShadowSettings::default() }
+                    .constants(&switches)
             })
         });
         let surfaces = |shading: fn(Shading) -> bool| -> Vec<(String, Constants)> {
@@ -4708,6 +4713,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             let constants = [
                 override_constant::SHADOWS,
                 override_constant::TENT,
+                override_constant::CHARACTER_MAPS,
                 override_constant::SPOTS,
                 override_constant::CLOUDS,
                 override_constant::DECK_MAP,

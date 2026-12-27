@@ -169,7 +169,7 @@ fn received_visibility(position: vec3<f32>, normal: vec3<f32>, character: u32) -
                 var lit = 1.0;
                 if (caster & RECEIVED_CAPSULE) != 0u {
                     lit = capsule_lookup(caster & ~RECEIVED_CAPSULE, position);
-                } else {
+                } else if CHARACTER_SHADOW_MAPS {
                     lit = character_map_lookup(caster, p, n, slope);
                 }
                 visibility *= mix(1.0, lit, weight);

@@ -86,9 +86,9 @@
 //! Each frame [`Quality::render_scale`] takes the base scale (`r.render_scale` if set, else the
 //! player's, else the tier's [`Resolution::base_scale`] for the output) and lets
 //! [`DynamicResolution`] lower it, in 5% steps down to the tier's floor, to hold the GPU frame
-//! under the tier's budget. Dynamic resolution is off by default (`r.dynamic_resolution`,
-//! [`QualitySettings::dynamic_resolution`]); while it is on, the app turns on the frame graph's GPU
-//! timing ([`Quality::wants_gpu_timing`]). See [`dynamic`] for the controller.
+//! under the tier's budget. Dynamic resolution is off by default here (`r.dynamic_resolution`,
+//! [`QualitySettings::dynamic_resolution`]), and the game starts a phone with it on; while it is on, the
+//! app turns on the frame graph's GPU timing ([`Quality::wants_gpu_timing`]). See [`dynamic`] for the controller.
 //!
 //! # Later milestones
 //!
@@ -1205,7 +1205,7 @@ pub static RENDER_SCALE: Cvar<f32> = Cvar::with_range(
 pub static DYNAMIC_RESOLUTION: Cvar<Switch> = Cvar::new(
     "r.dynamic_resolution",
     Switch::Auto,
-    "Dynamic resolution, lowering the render scale to hold the tier's GPU budget: auto is the player's setting (off).",
+    "Dynamic resolution, lowering the render scale to hold the tier's GPU budget: auto is the player's setting.",
 );
 
 /// The reach of outline hulls (M1 C4): a scale on every material's outline LOD cutoff.

@@ -366,7 +366,7 @@ It doesn't allow subpasses, input attachments or framebuffer fetch; Metal tile s
   - **A tier change rebuilding the renderer twice around a trip, held spot tiles in the texture estimate, "redraws only what moved" in a cached cascade:** none acts on a measured frame row.
   - **The phones' active enemies row** (six against the benchmark's twelve): a budget question for the maintainer; the over-read is stated in §1.
   - **Graph v2's cap on clips sampled** (the decision's 8, spec §5.13 and track A's opening): the heroine's converted graph samples 10 an evaluation of the layers (11 since A7c's slow walk, leaving room for one more sample), so the compiler's cap is 12 an evaluation (set at A5a's review); walking diagonals, two more samples, are what A7c's held strafes between ahead and the diagonal and its slow sideways walks need (feet_fit's `HELD`); her worst frame by v1's code is 191 clips (a landing's hand-off, which starts a decay), 345 with a turn's hand-off on the same frame. A5b kept v1's phase matching by whole evaluations (spec §5.13); the maintainer settles the cap.
-  - **Gate 5 with no nightly device run, dynamic resolution off by default:** the maintainer's (§7 asks the last). The GPU particles row is taken (above).
+  - **Gate 5 with no nightly device run, dynamic resolution off by default (since the first run on a real phone, on on a phone):** the maintainer's (§7 asks the last). The GPU particles row is taken (above).
   - Everything else in the handoff's "Everything deferred", unchanged.
 
 ### Spec §11's open questions
@@ -1129,7 +1129,7 @@ Each ask has a default that applies if the maintainer says nothing, so no packag
    - exit test 4 reading the CPU tails at their worst frame, stricter than M5's p95;
    - the prepasses row M5's exit test 5 judges (B0's proposal: one depth-only row on Metal);
    - voiding a round on its lock's significance once B0's rounds agree.
-2. **If §5's gate asks:** another line for exit test 3, an effects budget, dynamic resolution on by default (it is off on every tier, [m6-handoff.md](m6-handoff.md), "Budget rows and gates the code doesn't meet as written"), or fewer look features (W's, G's, H's, Y's, V's or N's world effects). If silent: the plan stops at the gate.
+2. **If §5's gate asks:** another line for exit test 3, an effects budget, dynamic resolution on by default on a desktop (it is off there and on on a phone, [m6-handoff.md](m6-handoff.md), "Budget rows and gates the code doesn't meet as written"), or fewer look features (W's, G's, H's, Y's, V's or N's world effects). If silent: the plan stops at the gate.
 
 **People and content**
 

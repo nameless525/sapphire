@@ -407,7 +407,8 @@ pub struct PlayerSettings {
     /// The quality tier: automatic, or one the player holds.
     pub quality: QualityChoice,
     pub frame_cap: FrameCap,
-    /// Whether dynamic resolution lowers the render scale to keep the frame's time. Off, as before M4 T3.
+    /// Whether dynamic resolution lowers the render scale to keep the frame's time. It starts on on a phone and
+    /// off on a desktop ([`starts_dynamic`]).
     pub dynamic_resolution: bool,
     /// Draws at 30 frames a second, a step down the thermal ladder, to last longer on a battery.
     pub battery_saver: bool,
@@ -615,6 +616,13 @@ impl Default for PlayerSettingsV1 {
     }
 }
 
+/// Whether dynamic resolution is on until the player says otherwise, on a device of `class`. A phone past its
+/// tier's budget has nothing else that brings its frames back in time while it's cool: a Galaxy S10e draws the
+/// ward at 24 fps without it and 29 with it. A desktop's player turns it on.
+const fn starts_dynamic(class: FormFactor) -> bool {
+    matches!(class, FormFactor::Mobile)
+}
+
 impl Default for PlayerSettings {
     fn default() -> Self {
         Self {
@@ -639,7 +647,7 @@ impl Default for PlayerSettings {
             holds: Holds::default(),
             quality: QualityChoice::default(),
             frame_cap: FrameCap::default(),
-            dynamic_resolution: false,
+            dynamic_resolution: starts_dynamic(FormFactor::CURRENT),
             battery_saver: false,
             remapped: Vec::new(),
             flash_notice_read: false,
@@ -979,6 +987,20 @@ mod tests {
         assert_eq!(step_percent(200, MOTION_STEP), 0, "past the top reads as the top");
         assert_eq!(step_percent(0, MOTION_STEP), 25);
         assert_eq!(PlayerSettings::share(250), 1.0);
+    }
+
+    /// A desktop starts as it drew before M4 T3; a phone starts with the frame's time held.
+    #[test]
+    fn dynamic_resolution_starts_on_on_a_phone_alone() {
+        assert!(starts_dynamic(FormFactor::Mobile));
+        assert!(!starts_dynamic(FormFactor::Desktop));
+        assert_eq!(PlayerSettings::default().dynamic_resolution, starts_dynamic(FormFactor::CURRENT));
+        // Either way the first press turns it over.
+        for start in [false, true] {
+            let mut settings = PlayerSettings { dynamic_resolution: start, ..PlayerSettings::default() };
+            settings.step(Setting::DynamicResolution);
+            assert_eq!(settings.dynamic_resolution, !start);
+        }
     }
 
     /// M4 T3: a desktop steps through every cap, a phone between 30 and 60, and what a desktop's file says

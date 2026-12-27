@@ -45,8 +45,8 @@
 //!   [`PRESSURE_DWELL`] it takes one more rung, skipping a scale the controller already renders at or
 //!   below or a frame rate the player's cap already holds, and waits as long again before the next, so each
 //!   rung's saving shows in the timings first.
-//!   Desktops, which report no heat, go down the ladder only this way. Dynamic resolution is off by
-//!   default, and then there's none.
+//!   Desktops, which report no heat, go down the ladder only this way. While dynamic resolution
+//!   is off, as a desktop's player starts, there's none.
 //!
 //! # Coming back
 //!

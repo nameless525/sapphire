@@ -300,7 +300,8 @@ mod tests {
         assert!(phone.dynamic_resolution);
         assert_eq!(phone.render_scale, Some(0.9), "what else the base says stays");
         let automatic = Graphics::of(&PlayerSettings::default(), FormFactor::Desktop).quality_settings(base);
-        assert_eq!((automatic.tier, automatic.dynamic_resolution), (None, false));
+        assert_eq!(automatic.tier, None);
+        assert_eq!(automatic.dynamic_resolution, PlayerSettings::default().dynamic_resolution);
         // A desktop's file says unlimited; a phone reads it as its 60.
         assert_eq!(Graphics::of(&PlayerSettings::default(), FormFactor::Mobile).cap(), rate(60));
     }

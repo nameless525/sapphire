@@ -60,8 +60,8 @@
 //!
 //! # Quality tiers (M4 T3)
 //!
-//! The settings' graphics page chooses the tier (automatic or held), the frame cap, dynamic resolution and the
-//! battery saver. Each frame the platform's heat goes to the tier's thermal ladder; a tier the ladder or the
+//! The settings' graphics page chooses the tier (automatic or held), the frame cap, dynamic resolution (on from
+//! the start on a phone) and the battery saver. Each frame the platform's heat goes to the tier's thermal ladder; a tier the ladder or the
 //! player wants is built off the frame and changed to at the title, a pause or a wipe ([`tiers`]). A Steam Deck
 //! starts on Desktop-Low, fullscreen at its panel's 1280 × 800.
 //!

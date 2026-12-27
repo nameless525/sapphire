@@ -802,9 +802,10 @@ mod tests {
         assert!(!has_panicked());
     }
 
-    fn low_memory_at(nanos: u64) -> HeldEvent {
+    /// An event every system passes on as it comes: Android's low-memory ones only under real pressure.
+    fn event_at(nanos: u64) -> HeldEvent {
         let mut raw = SDL_Event::default();
-        raw.common.r#type = sdl3_sys::events::SDL_EVENT_LOW_MEMORY.0;
+        raw.common.r#type = sdl3_sys::events::SDL_EVENT_TERMINATING.0;
         raw.common.timestamp = nanos;
         HeldEvent::of(&raw)
     }
@@ -822,13 +823,13 @@ mod tests {
         let inbox = Inbox::new(3);
         assert!(inbox.next().is_none());
         for nanos in 1..=5 {
-            inbox.hold(low_memory_at(nanos));
+            inbox.hold(event_at(nanos));
         }
         let held: Vec<u64> = std::iter::from_fn(|| inbox.next()).map(|held| stamp_of(&held)).collect();
         assert_eq!(held, [1, 2, 3], "oldest first, as far as it holds");
 
         // Room again, and it would say so again if it filled.
-        inbox.hold(low_memory_at(6));
+        inbox.hold(event_at(6));
         assert!(!inbox.queue().overflowed);
         inbox.clear();
         assert!(inbox.next().is_none());
@@ -859,8 +860,8 @@ mod tests {
                 unreachable!("plain fixture")
             }
         }
-        // No other unit test touches the global inbox. These 2048 ordinary low-memory
-        // events exceed the former 1024 pre-callback drain without reaching queue capacity.
+        // No other unit test touches the global inbox. These 2048 ordinary events
+        // exceed the former 1024 pre-callback drain without reaching queue capacity.
         // A full inbox, which other threads filled while the app's thread slept, still
         // takes the app's own thread's event, last.
         for (held, new_event) in [(2048, true), (2048, false), (MOST_HELD as u64, true)] {
@@ -868,10 +869,10 @@ mod tests {
             let seen = Rc::new(RefCell::new(Vec::new()));
             let runtime = Runtime::new(Ordered(Rc::clone(&seen)), Platform::for_callback_test());
             for stamp in 1..=held {
-                INBOX.hold(low_memory_at(stamp));
+                INBOX.hold(event_at(stamp));
             }
             let result = if new_event {
-                let HeldEvent::Plain(raw) = low_memory_at(held + 1) else { unreachable!() };
+                let HeldEvent::Plain(raw) = event_at(held + 1) else { unreachable!() };
                 runtime.event(&raw)
             } else {
                 runtime.exclusive(|state| {

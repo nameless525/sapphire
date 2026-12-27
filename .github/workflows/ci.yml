@@ -213,19 +213,25 @@ jobs:
           retention-days: 7
       # The workspace tests build the pipeline and check the committed exports through the importer.
       # Run the other half with the glTF revision used for the fixtures (v5.2.42).
+      # From Blender's mirrors: download.blender.org answers scripts with a browser check (403). The checksum is
+      # the one its release publishes, the same on five mirrors.
       - name: Re-export the character and tree with Blender 5.2.5
         if: runner.os == 'Linux'
         timeout-minutes: 15
         shell: bash
+        env:
+          BLENDER_SHA256: 6a93f1316ea794dec3027129fbc05f48b368184be25a8f993dd0301a6020a204
         run: |
           out=$(mktemp -d "$RUNNER_TEMP/blender.XXXXXXXX")
           (
             cd "$out"
-            release=https://download.blender.org/release/Blender5.2
             archive=blender-5.2.5-linux-x64.tar.xz
-            curl -fsSL --retry 3 "$release/$archive" -o "$archive"
-            curl -fsSL --retry 3 "$release/blender-5.2.5.sha256" |
-              awk -v file="$archive" '$2 == file {print}' | sha256sum --check --strict
+            for mirror in mirrors.ocf.berkeley.edu mirrors.dotsrc.org ftp.halifax.rwth-aachen.de; do
+              curl -fsSL --retry 3 --connect-timeout 20 --speed-limit 1000000 --speed-time 30 \
+                "https://$mirror/blender/release/Blender5.2/$archive" -o "$archive" &&
+                echo "$BLENDER_SHA256  $archive" | sha256sum --check --strict && break
+            done
+            echo "$BLENDER_SHA256  $archive" | sha256sum --check --strict
             tar -xf "$archive" --strip-components=1
           )
           blender=("$out/blender" -b --factory-startup --python-exit-code 1 --python)

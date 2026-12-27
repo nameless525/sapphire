@@ -123,7 +123,7 @@ fn vfx_mesh_clip(world: vec3<f32>) -> vec4<f32> {
 
 @vertex
 fn vs_vfx_mesh(vertex: VfxMeshVertex, @builtin(instance_index) instance: u32) -> VfxMeshVaryings {
-    let mesh = vfx_meshes[instance];
+    var mesh = vfx_meshes[instance];
     let world = vfx_mesh_world(mesh, vertex.position);
     var out: VfxMeshVaryings;
     out.clip_position = vfx_mesh_clip(world);
@@ -251,7 +251,7 @@ struct VfxMeshBandedVaryings {
 
 @vertex
 fn vs_vfx_mesh_banded(vertex: VfxMeshVertex, @builtin(instance_index) instance: u32) -> VfxMeshBandedVaryings {
-    let mesh = vfx_meshes[instance];
+    var mesh = vfx_meshes[instance];
     let world = vfx_mesh_world(mesh, vertex.position);
     var out: VfxMeshBandedVaryings;
     out.clip_position = vfx_mesh_clip(world);

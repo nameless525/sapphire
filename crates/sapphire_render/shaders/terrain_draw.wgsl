@@ -210,7 +210,7 @@ fn terrain_local_lights(
         if index >= frame.lights.x {
             continue;
         }
-        let light = lights[index];
+        var light = lights[index];
         let to_light = light.position.xyz - position;
         let distance_squared = dot(to_light, to_light);
         let window = light_window(distance_squared, light.radiance.w);

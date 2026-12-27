@@ -1043,7 +1043,7 @@ fn water_reflection(position: vec3<f32>, reflected: vec3<f32>, roughness: f32) -
     var light = sky_color(reflected);
     let index = water_body.probe.x;
     if WATER_REFLECTION != 0u && index < reflection.cells.w {
-        let probe = reflection.probes[index];
+        var probe = reflection.probes[index];
         var direction = reflected;
         if WATER_REFLECTION == 2u {
             let distance = probe_exit(probe, position, reflected);

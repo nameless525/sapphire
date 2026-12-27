@@ -1115,7 +1115,7 @@ fn fog_ray_over(eye: vec3<f32>, dir: vec3<f32>, distance: f32, share: f32, volum
                 // A volume the ray can't reach adds a path of exactly 0 (M6 W28b): skipped where `volumes` leaves
                 // it out, a uniform branch, and where the ray passes wide of it. No early exit (WARP's compiler).
                 if !FOG_VOLUME_SKIP || (volumes & (1u << i)) != 0u {
-                    let volume = frame.fog_volumes.volumes[i];
+                    var volume = frame.fog_volumes.volumes[i];
                     // The ray in the volume's frame, once, for the reach test and the span alike.
                     let local = fog_volume_frame(volume, eye, dir);
                     if !FOG_VOLUME_SKIP || fog_volume_reached(volume, local, eye, dir, distance) {

@@ -294,7 +294,9 @@ fn cs_particles(@builtin(global_invocation_id) id: vec3<u32>) {{
         return;
     }}
     let query = queries[id.x];
-    let particle = stateless_particle(emitters[query.x], instances[query.y], query.z);
+    var emitter = emitters[query.x];
+    var instance = instances[query.y];
+    let particle = stateless_particle(emitter, instance, query.z);
     results[4u * id.x] = vec4<f32>(particle.position, select(0.0, 1.0, particle.alive));
     results[4u * id.x + 1u] = vec4<f32>(particle.velocity, particle.half_width);
     results[4u * id.x + 2u] = vec4<f32>(particle.color, particle.alpha);

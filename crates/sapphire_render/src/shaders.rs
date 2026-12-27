@@ -2220,7 +2220,8 @@ mod tests {
     /// A matrix a function takes is read from memory, built or returned right where it is passed: `instances[i].m`,
     /// never `instance.m` of a loaded `instance`, nor the caller's own matrix parameter handed on. Qualcomm's compiler
     /// on the Adreno 640 (Android 12, driver of October 2021) follows a null pointer on either, inside
-    /// `vkCreateGraphicsPipelines`, which takes the whole app down. A struct that holds matrices is another matter.
+    /// `vkCreateGraphicsPipelines`, which takes the whole app down. A struct that holds matrices is another matter: see
+    /// [`structs_out_of_lists_are_copied_before_a_call`].
     #[test]
     fn matrix_arguments_come_from_memory() {
         for (program, module) in shipped_modules() {
@@ -2294,6 +2295,50 @@ mod tests {
             refused("var sum = 0.0; for (var k = 0u; k < 2u; k++) { sum += kept.one.wz[k]; } return sum;"),
             1
         );
+    }
+
+    /// A struct chosen at run time out of a buffer's list goes to a function through a `var` (`var light =
+    /// lights[index]; light_cone(light, …)`), never as it was read (`let light = …`, nor `lights[index]` in the call);
+    /// and a function that looks one up returns it through a `var` too. The same driver hands some calls garbage
+    /// otherwise, and which ones follows from nothing in the source: most came out right, but every plant a wind volume
+    /// reached vanished, a far mesh particle shrank to nothing, and banded effects lost their light. So the rule holds
+    /// for all of them. It does not look inside a struct built around one.
+    #[test]
+    fn structs_out_of_lists_are_copied_before_a_call() {
+        for (program, module) in shipped_modules() {
+            let refused = refused_struct_arguments(&module);
+            assert!(refused.is_empty(), "{} passes on structs out of lists: {refused:?}", program.name());
+        }
+        let refused = |body: &str| {
+            let source = format!(
+                "struct Held {{ one: vec4<f32>, two: vec4<f32> }}
+                struct List {{ lone: Held, held: array<Held, 4> }}
+                @group(0) @binding(0) var<uniform> list: List;
+                struct Pair {{ first: Held, second: Held }}
+                @group(0) @binding(1) var<storage, read> kept: array<Held>;
+                @group(0) @binding(2) var<storage, read> pairs: array<Pair>;
+                fn used(h: Held) -> vec4<f32> {{ return h.one + h.two; }}
+                fn chosen(i: u32) -> vec4<f32> {{ {body} }}"
+            );
+            refused_struct_arguments(&naga::front::wgsl::parse_str(&source).unwrap()).len()
+        };
+        assert_eq!(refused("var held = kept[i]; return used(held);"), 0);
+        assert_eq!(refused("return used(list.lone);"), 0);
+        assert_eq!(refused("return used(Held(kept[i].one, kept[i].two));"), 0);
+        assert_eq!(refused("return used(kept[i]);"), 1);
+        assert_eq!(refused("return used(list.held[i]);"), 1);
+        assert_eq!(refused("let held = kept[i]; return held.one + used(held);"), 1);
+        assert_eq!(
+            refused("if i > 1u { let held = list.held[i]; return used(held); } return vec4<f32>();"),
+            1
+        );
+        assert_eq!(refused("let all = list.held; return used(all[i]);"), 1);
+        assert_eq!(
+            refused("return used(found(i)); } fn found(i: u32) -> Held { var h = kept[i]; return h;"),
+            0
+        );
+        assert_eq!(refused("return used(found(i)); } fn found(i: u32) -> Held { return kept[i];"), 1);
+        assert_eq!(refused("let pair = pairs[i]; return used(pair.first);"), 1);
     }
 
     /// The function of each read [`components_chosen_at_run_time_come_from_plain_vectors`] refuses.
@@ -2419,6 +2464,65 @@ mod tests {
                         | Expression::AccessIndex { .. }
                 )
         })
+    }
+
+    /// Whether `value`, read in `function`, is a struct or a part of one as it lies in a buffer's list, at a place
+    /// chosen at run time.
+    fn out_of_a_list(function: &naga::Function, mut value: naga::Handle<naga::Expression>) -> bool {
+        use naga::Expression;
+        let mut chosen = false;
+        loop {
+            value = match function.expressions[value] {
+                Expression::Access { base, .. } => {
+                    chosen = true;
+                    base
+                }
+                Expression::AccessIndex { base, .. } => base,
+                Expression::Load { pointer } => pointer,
+                Expression::GlobalVariable(_) => return chosen,
+                _ => return false,
+            };
+        }
+    }
+
+    /// `caller -> callee` of each struct argument [`structs_out_of_lists_are_copied_before_a_call`] refuses, and the
+    /// name of each function that returns one.
+    fn refused_struct_arguments(module: &naga::Module) -> Vec<String> {
+        use naga::{Statement, TypeInner};
+        fn returned(block: &naga::Block, found: &mut Vec<naga::Handle<naga::Expression>>) {
+            for statement in block {
+                match statement {
+                    Statement::Return { value: Some(value) } => found.push(*value),
+                    Statement::Block(block) => returned(block, found),
+                    Statement::If { accept, reject, .. } => {
+                        [accept, reject].into_iter().for_each(|block| returned(block, found))
+                    }
+                    Statement::Switch { cases, .. } => {
+                        cases.iter().for_each(|case| returned(&case.body, found))
+                    }
+                    Statement::Loop { body, continuing, .. } => {
+                        [body, continuing].into_iter().for_each(|block| returned(block, found));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut refused = refused_arguments(module, |caller, argument, ty| {
+            matches!(ty, TypeInner::Struct { .. }) && out_of_a_list(caller, argument)
+        });
+        for (_, function) in module.functions.iter() {
+            let is_struct = |result: &naga::FunctionResult| {
+                matches!(module.types[result.ty].inner, TypeInner::Struct { .. })
+            };
+            let mut found = Vec::new();
+            if function.result.as_ref().is_some_and(is_struct) {
+                returned(&function.body, &mut found);
+            }
+            if found.into_iter().any(|value| out_of_a_list(function, value)) {
+                refused.push(function.name.clone().unwrap_or_default());
+            }
+        }
+        refused
     }
 
     /// Check the complete interface, including entries inherited from shared files. A new entry needs a

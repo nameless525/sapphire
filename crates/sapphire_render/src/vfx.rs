@@ -3410,7 +3410,7 @@ mod tests {
     return view.clip_from_world * vec4<f32>(world, 1.0);
 }"#;
         const VERTEX: &str = r#"fn vfx_sprite_vertex(index: u32, corner: vec2<f32>) -> VfxVaryings {
-    let sprite = vfx_sprites[index];
+    var sprite = vfx_sprites[index];
     let local = (corner * 2.0 - 1.0) * vec2<f32>(sprite.half_width, sprite.half_length);
     // The camera's axes in the world: the view matrix's rows.
     let v = view.view_from_world;

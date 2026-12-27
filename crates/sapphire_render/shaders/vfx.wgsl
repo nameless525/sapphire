@@ -172,7 +172,7 @@ fn vfx_fogged(out: ptr<function, VfxVaryings>, world: vec3<f32>, color: vec3<f32
 }
 
 fn vfx_sprite_vertex(index: u32, corner: vec2<f32>) -> VfxVaryings {
-    let sprite = vfx_sprites[index];
+    var sprite = vfx_sprites[index];
     let local = (corner * 2.0 - 1.0) * vec2<f32>(sprite.half_width, sprite.half_length);
     // The camera's axes in the world: the view matrix's rows.
     let v = view.view_from_world;
@@ -244,7 +244,7 @@ fn vfx_ribbon_vertex(index: u32, corner: vec2<f32>) -> VfxVaryings {
     out.clip_position = vec4<f32>(2.0, 2.0, 0.0, 1.0);
     out.layer = VFX_RIBBON;
     if vfx_ribbon[index].ends == 0u {
-        let point = vfx_ribbon[index + u32(corner.x)];
+        var point = vfx_ribbon[index + u32(corner.x)];
         let world = mix(point.base, point.tip, corner.y);
         out.clip_position = vfx_clip(world);
         out.uv = corner;

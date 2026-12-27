@@ -250,7 +250,7 @@ fn beam_axis_volumes(named: u32, eye: vec3<f32>, point: vec3<f32>) -> vec2<f32> 
     for (var i = 0u; i < count; i += 1u) {
         let index = firstTrailingBit(rest);
         rest &= rest - 1u;
-        let volume = frame.fog_volumes.volumes[index];
+        var volume = frame.fog_volumes.volumes[index];
         let ray = fog_volume_span(volume, eye, dir);
         depth += fog_volume_over(volume, ray, eye, dir, distance).depth;
         if BEAM_VOLUMES > 1u {
@@ -308,7 +308,7 @@ fn beam_near_plane(dir: vec3<f32>) -> f32 {
 // What a pixel of a beam's hull adds: the light gathered along the eye's ray through the round cone,
 // from where it enters (never before the near plane) to where it leaves or meets the scene at `scene`.
 fn beam_pixel(in: BeamVaryings, scene: f32) -> vec4<f32> {
-    let beam = beam_list.beams[in.beam];
+    var beam = beam_list.beams[in.beam];
     let eye = view.position.xyz;
     let dir = normalize(in.world_position - eye);
     let span = beam_span(beam, eye, dir);
@@ -326,7 +326,8 @@ fn beam_pixel(in: BeamVaryings, scene: f32) -> vec4<f32> {
 @fragment
 fn fs_beam(in: BeamVaryings, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     // One exit: WARP's JIT crashes at the first draw on an early return under a per-pixel condition (the face's side).
-    let near = beam_near(beam_list.beams[in.beam], view.position.xyz, 2.0 * view.clip_from_view[3][2]);
+    var beam = beam_list.beams[in.beam];
+    let near = beam_near(beam, view.position.xyz, 2.0 * view.clip_from_view[3][2]);
     var light = vec4<f32>(0.0);
     if front != near {
         light = beam_pixel(in, FOG_SKY_DISTANCE);

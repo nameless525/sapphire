@@ -239,7 +239,7 @@ fn outline_pixel(in: OutlineVaryings) -> OutlinePixel {
     let style = materials[material].outline_color;
     // Derivatives first, in uniform control flow: the base color map is sampled on a branch.
     let uv = MaterialUv(in.uv, dpdx(in.uv), dpdy(in.uv));
-    let rig = characters[in.character].rig;
+    var rig = characters[in.character].rig;
     // A cast shadow (M1 R4) joins the occlusion as on the surface, so a line goes into the shadow
     // tone with it: a face's whole (the face pass's), any other surface's the cascades' at the hull
     // in one read (M6 P2, `cascade_visibility_once`). A dark line 1 to 5 pixels wide shows no
@@ -326,7 +326,8 @@ fn outline_pixel(in: OutlineVaryings) -> OutlinePixel {
     let lit = light_step(split.x, width, x);
     let shade_tone = shade_tint(surface, material, x, width);
     let tone = mix(shade_tone, vec3<f32>(1.0), lit);
-    let gi = character_gi(surface, rig, characters[in.character].ambient, in.world_position);
+    var filled = characters[in.character].ambient;
+    let gi = character_gi(surface, rig, filled, in.world_position);
     var lit_line = line * (tone * rig.key_radiance.rgb + gi);
     // The shadow side's hue, as the surface takes it (M1 C8).
     if characters[in.character].style.shade.w > 0.0 {

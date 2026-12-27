@@ -102,6 +102,9 @@ fn wind_turbulence(state: WindState, position: vec3<f32>) -> vec3<f32> {
 
 // A volume's air at `position`: its velocity, its turn about its axis and its flow from it, by the
 // offset across the axis over the radius, times a smoothstep from its radius in by its falloff.
+//
+// `volume` comes from a `var`, never straight from `wind.volumes`: in the foliage's vertex shader an Adreno 640 passes
+// on garbage otherwise, and every plant a volume reached was gone (the `foliage-local-air` scene).
 fn wind_volume_air(volume: WindVolume, position: vec3<f32>) -> vec3<f32> {
     let radius = volume.center.w;
     let r = position - volume.center.xyz;
@@ -126,7 +129,8 @@ fn wind_local(state: WindState, first: u32, position: vec3<f32>) -> vec3<f32> {
     var air = wind_turbulence(state, position);
     let count = min(u32(state.time.w), min(WIND_VOLUMES, MAX_WIND_VOLUMES));
     for (var i = 0u; i < count; i++) {
-        air += wind_volume_air(wind.volumes[first + i], position);
+        var volume = wind.volumes[first + i];
+        air += wind_volume_air(volume, position);
     }
     return air;
 }
@@ -170,7 +174,8 @@ fn wind_local_of(state: WindState, first: u32, position: vec3<f32>, held: u32) -
         }
         let i = firstTrailingBit(bits);
         bits &= bits - 1u;
-        air += wind_volume_air(wind.volumes[first + i], position);
+        var volume = wind.volumes[first + i];
+        air += wind_volume_air(volume, position);
     }
     return air;
 }

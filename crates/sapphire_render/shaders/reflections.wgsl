@@ -63,7 +63,7 @@ fn cell_probes(position: vec3<f32>) -> vec2<u32> {
 // How much of probe `index`'s cube a point at `position` takes: 1 inside its box and on its faces,
 // falling to 0 over the box's fade past them, by the distance to the box (`ProbeBox::weight`).
 fn probe_weight(index: u32, position: vec3<f32>) -> f32 {
-    let probe = reflection.probes[index];
+    var probe = reflection.probes[index];
     let outside = max(max(probe.box_min.xyz - position, position - probe.box_max.xyz), vec3<f32>(0.0));
     return saturate(1.0 - length(outside) / probe.box_max.w);
 }
@@ -109,7 +109,7 @@ fn environment_reflection(position: vec3<f32>, reflected: vec3<f32>, roughness: 
     }
     var light = fallback;
     if index != NO_CELL_PROBE {
-        let probe = reflection.probes[index];
+        var probe = reflection.probes[index];
         var direction = reflected;
         if REFLECTION_PROBES == 2u {
             let distance = probe_exit(probe, position, reflected);

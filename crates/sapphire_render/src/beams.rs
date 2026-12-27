@@ -798,7 +798,8 @@ fn evaluate_volumes(eye: vec4<f32>, toward: vec4<f32>) -> vec4<f32> {{
     let dir = to / max(distance, 1e-4);
     var depth = 0.0;
     for (var i = 0u; i < count; i += 1u) {{
-        depth += fog_volume_path(frame.fog_volumes.volumes[i], eye.xyz, dir, distance).depth;
+        var volume = frame.fog_volumes.volumes[i];
+        depth += fog_volume_path(volume, eye.xyz, dir, distance).depth;
     }}
     return vec4<f32>(beams.x, depth, 0.0, 0.0);
 }}

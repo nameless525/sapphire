@@ -86,7 +86,8 @@ fn press_texel(texel: vec2<i32>, last: vec2<u32>) -> vec2<u32> {
     var pressed = vec2<u32>(0u);
     let bodies = min(press.counts.y, PRESS_MAX_BODIES);
     for (var i = 0u; i < bodies; i++) {
-        let depth = u32(clamp(round(press_body(press.bodies[i], p) * PRESS_UNITS), 0.0, PRESS_UNITS));
+        var body = press.bodies[i];
+        let depth = u32(clamp(round(press_body(body, p) * PRESS_UNITS), 0.0, PRESS_UNITS));
         let height = bitcast<u32>(i32(floor(press.bodies[i].base.y * PRESS_HEIGHT_STEPS))) & 0xffffu;
         if depth > pressed.x && (pressed.x == 0u || same_surface(height, pressed.y)) {
             pressed = vec2<u32>(depth, height);

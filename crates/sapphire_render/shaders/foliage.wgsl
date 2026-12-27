@@ -416,7 +416,7 @@ fn foliage_local_lights(
         if index >= frame.lights.x {
             continue;
         }
-        let light = lights[index];
+        var light = lights[index];
         let to_light = light.position.xyz - position;
         let distance_squared = dot(to_light, to_light);
         let window = light_window(distance_squared, light.radiance.w);
@@ -1048,7 +1048,8 @@ fn field_run(index: u32) -> vec4<u32> {
 
 // The draw's `index`th plant, in `run`, the run holding it.
 fn field_plant_in(run: vec4<u32>, index: u32) -> FieldPlant {
-    return field_plants[run.x + index - run.y];
+    var plant = field_plants[run.x + index - run.y];
+    return plant;
 }
 
 // The draw's `index`th plant.

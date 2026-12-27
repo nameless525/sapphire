@@ -230,7 +230,7 @@ class CiStepsTests(unittest.TestCase):
 
     def test_unreachable_lane_guards_fail(self):
         text = WORKFLOW.read_text()
-        for guard in ("matrix.lane == 'the-rest'", "startsWith(matrix.lane, 'nature-')"):
+        for guard in ("if: matrix.lane == 'the-rest'", "startsWith(matrix.lane, 'nature-')"):
             with self.assertRaisesRegex(ValueError, "never-scheduled"):
                 runs(text.replace(guard, guard.replace("'", "'never-scheduled-", 1), 1))
 

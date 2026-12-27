@@ -1203,8 +1203,9 @@ jobs:
     # a tier a lane. Its times (M6 lines 45 to 48): Desktop-High 21 to 35 minutes, so 60; Mobile-Low 82 to 115,
     # and cut off at 120 still in its test three times (line 47's dispatch, main's nightly at 4aee1aaee, line
     # 48's top), so 180. If a Mobile-Low run passes 150, split its day cold and warm, the warm lane filling the
-    # driver's cache with a short cold run first.
-    timeout-minutes: ${{ (matrix.lane == 'exit-day-mobile-low' && 180) || (matrix.lane == 'exit-day-desktop-high' && 60) || 90 }}
+    # driver's cache with a short cold run first. The rest took 87 on a slow runner (run 52080997094) with its
+    # longest step cut short, so 120.
+    timeout-minutes: ${{ (matrix.lane == 'exit-day-mobile-low' && 180) || (matrix.lane == 'exit-day-desktop-high' && 60) || (matrix.lane == 'the-rest' && 120) || 90 }}
     env:
       SAPPHIRE_GPU_BACKEND: vulkan
       SAPPHIRE_GPU_DEBUG: none
@@ -1513,15 +1514,15 @@ jobs:
       # viewport's stage against a capture of that cook, to the bound two runs agree to, and the undo. The test
       # cooks a copy of `content/` with the bundle's pipeline. The lane has no cook cache, so its first cook is
       # whole, 70 s on the producer (run 48983811770); its three others take from that. Then about 750 frames and
-      # six stands of the fight: 8 to 14 minutes at the pace of the viewport's step above, whose 7 stands and 160
-      # frames took 89 to 130 s, and near 20 on a slow runner. Lavapipe holds the 4-pixel bound for that step's
-      # settled views; a run of 150 ticks is new to it here, so on a miss the test says how far two captures of
-      # one run stand apart. Last but the session's, which runs after it either way, so that a miss hides no
-      # other step.
+      # six stands of the fight, each run captured twice: 19 minutes (run 52058667977), and past the 25 it had on a
+      # runner that took 1.7 times as long over the whole lane (run 52080997094), so 45. Lavapipe holds the 4-pixel
+      # bound for the viewport's settled views, the step above; a run of 150 ticks is new to it here, so on a miss
+      # the test says how far two captures of one run stand apart. Last but the session's, which runs after it
+      # either way, so that a miss hides no other step.
       - name: A graph's edit on the stage (the bundle's pipeline, real cook)
         id: graph
         if: matrix.lane == 'the-rest'
-        timeout-minutes: 25
+        timeout-minutes: 45
         run: >-
           python3 .github/scripts/app_tests_bundle.py run viewport_stage -- --ignored --test-threads=1 --nocapture
           --exact a_graphs_edit_shows_on_its_pane_and_the_stage_after_its_cook

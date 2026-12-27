@@ -2203,6 +2203,118 @@ mod tests {
         }
     }
 
+    /// Every program's module as a device builds it, by how it reads reflection probes and at each precision.
+    fn shipped_modules() -> impl Iterator<Item = (Program, naga::Module)> {
+        [ProbeRead::Faces, ProbeRead::CubeArray].into_iter().flat_map(|read| {
+            let sources = ShaderSources::compiled_in().reading(read);
+            Program::ALL.into_iter().flat_map(move |program| {
+                let half = Program::HALF.contains(&program).then_some(Precision::Half);
+                let sources = sources.clone();
+                [Some(Precision::Full), half].into_iter().flatten().map(move |precision| {
+                    (program, validate_at(program, &sources, precision).expect("a valid program"))
+                })
+            })
+        })
+    }
+
+    /// A matrix a function takes is read from memory, built or returned right where it is passed: `instances[i].m`,
+    /// never `instance.m` of a loaded `instance`, nor the caller's own matrix parameter handed on. Qualcomm's compiler
+    /// on the Adreno 640 (Android 12, driver of October 2021) follows a null pointer on either, inside
+    /// `vkCreateGraphicsPipelines`, which takes the whole app down. A struct that holds matrices is another matter.
+    #[test]
+    fn matrix_arguments_come_from_memory() {
+        for (program, module) in shipped_modules() {
+            let refused = refused_matrix_arguments(&module);
+            assert!(refused.is_empty(), "{} passes on matrices: {refused:?}", program.name());
+        }
+        let refused = |body: &str| {
+            let source = format!(
+                "struct Held {{ m: mat4x4<f32> }}
+                @group(0) @binding(0) var<storage, read> held: array<Held>;
+                fn used(m: mat4x4<f32>, v: vec4<f32>) -> vec4<f32> {{ return m * v; }}
+                fn whole(h: Held, v: vec4<f32>) -> vec4<f32> {{ return h.m * v; }}
+                {body}"
+            );
+            refused_matrix_arguments(&naga::front::wgsl::parse_str(&source).unwrap()).len()
+        };
+        let entry =
+            |statements: &str| refused(&format!("@compute @workgroup_size(1) fn cs() {{ {statements} }}"));
+        assert_eq!(entry("_ = used(held[1].m, vec4<f32>(1.0));"), 0);
+        assert_eq!(entry("let m = held[1].m; _ = used(m, vec4<f32>(1.0));"), 0);
+        assert_eq!(entry("let h = held[1]; _ = whole(h, vec4<f32>(1.0));"), 0);
+        assert_eq!(entry("let h = held[1]; _ = used(h.m, vec4<f32>(1.0));"), 1);
+        assert_eq!(
+            entry("loop { if held[1].m[0].x > 0.0 { let m = held[1]; _ = used(m.m, m.m[0]); } break; }"),
+            1
+        );
+        assert_eq!(refused("fn on(m: mat4x4<f32>) -> vec4<f32> { return used(m, m[0]); }"), 1);
+        assert_eq!(refused("fn on(h: Held) -> vec4<f32> { return used(h.m, h.m[0]); }"), 1);
+        assert_eq!(refused("fn on(h: Held) -> vec4<f32> { return whole(h, h.m[0]); }"), 0);
+    }
+
+    /// Of each call in `module`, `caller -> callee` where `refused` says no to one of its arguments: given the caller,
+    /// the argument and the parameter's type.
+    fn refused_arguments(
+        module: &naga::Module,
+        refused: impl Fn(&naga::Function, naga::Handle<naga::Expression>, &naga::TypeInner) -> bool,
+    ) -> Vec<String> {
+        use naga::{Expression, Statement};
+        fn calls<'a>(
+            block: &'a naga::Block,
+            found: &mut Vec<(naga::Handle<naga::Function>, &'a [naga::Handle<Expression>])>,
+        ) {
+            for statement in block {
+                match statement {
+                    Statement::Call { function, arguments, .. } => found.push((*function, arguments)),
+                    Statement::Block(block) => calls(block, found),
+                    Statement::If { accept, reject, .. } => {
+                        [accept, reject].into_iter().for_each(|block| calls(block, found))
+                    }
+                    Statement::Switch { cases, .. } => cases.iter().for_each(|case| calls(&case.body, found)),
+                    Statement::Loop { body, continuing, .. } => {
+                        [body, continuing].into_iter().for_each(|block| calls(block, found));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let functions = module.functions.iter().map(|(_, function)| (function.name.as_deref(), function));
+        let entries = module.entry_points.iter().map(|entry| (Some(entry.name.as_str()), &entry.function));
+        let mut names = Vec::new();
+        for (name, caller) in functions.chain(entries) {
+            let mut found = Vec::new();
+            calls(&caller.body, &mut found);
+            for (callee, arguments) in found {
+                let callee = &module.functions[callee];
+                for (parameter, &argument) in callee.arguments.iter().zip(arguments) {
+                    if refused(caller, argument, &module.types[parameter.ty].inner) {
+                        names.push(format!(
+                            "{} -> {}",
+                            name.unwrap_or("?"),
+                            callee.name.as_deref().unwrap_or("?")
+                        ));
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    /// `caller -> callee` of each matrix argument [`matrix_arguments_come_from_memory`] refuses.
+    fn refused_matrix_arguments(module: &naga::Module) -> Vec<String> {
+        use naga::{Expression, TypeInner};
+        refused_arguments(module, |caller, argument, ty| {
+            // A member read through a pointer arrives as the `Load` of it.
+            matches!(ty, TypeInner::Matrix { .. })
+                && matches!(
+                    caller.expressions[argument],
+                    Expression::FunctionArgument(_)
+                        | Expression::Access { .. }
+                        | Expression::AccessIndex { .. }
+                )
+        })
+    }
+
     /// Check the complete interface, including entries inherited from shared files. A new entry needs a
     /// place in the inventory too, so the check cannot silently lose coverage as pipelines are added.
     fn check_entries(program: Program, module: &naga::Module, required: &[&str]) -> Result<(), String> {

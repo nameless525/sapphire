@@ -154,7 +154,7 @@ fn hull_vertex(world_from_object: mat4x4<f32>, position: vec3<f32>, outline_norm
 fn outline_clip(clip_from_world: mat4x4<f32>, hull: HullVertex, width: HullWidth) -> vec4<f32> {
     let clip = clip_from_world * vec4<f32>(hull.position, 1.0);
     let direction = clip_from_world * vec4<f32>(hull.normal, 0.0);
-    let focal = focal_lengths(clip_from_world);
+    let focal = focal_lengths(clip_from_world[0].xy, clip_from_world[1].xy, clip_from_world[2].xy);
     // The outline normal in view space (x right, y up, z toward the camera), then flattened: its
     // part across the screen, with the material's flattening away from the camera as its depth.
     let normal = safe_normalize(vec3<f32>(direction.xy / focal, -direction.w));
@@ -180,13 +180,11 @@ fn whole_line(pixels: f32) -> f32 {
     return max(pixels, min(pixels * view.lines.x, view.lines.y));
 }
 
-// The focal lengths of `clip_from_world` (see `outline_clip`): the rows of clip x and y have
-// their lengths, since the view is rigid.
-fn focal_lengths(clip_from_world: mat4x4<f32>) -> vec2<f32> {
-    return vec2<f32>(
-        length(vec3<f32>(clip_from_world[0].x, clip_from_world[1].x, clip_from_world[2].x)),
-        length(vec3<f32>(clip_from_world[0].y, clip_from_world[1].y, clip_from_world[2].y)),
-    );
+// The focal lengths of a `clip_from_world` (see `outline_clip`) whose first three columns' clip x and y are these:
+// the rows of clip x and y have their lengths, since the view is rigid. It takes the columns because
+// `outline_clip` can't hand on its own matrix (`matrix_arguments_come_from_memory` in `shaders.rs`).
+fn focal_lengths(x: vec2<f32>, y: vec2<f32>, z: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(length(vec3<f32>(x.x, y.x, z.x)), length(vec3<f32>(x.y, y.y, z.y)));
 }
 
 // The effective distance (see the top of this file) at view depth `depth`, through a vertical
@@ -210,7 +208,7 @@ fn outline_varyings(packed: PackedVertex, draw: DrawRecord) -> OutlineVaryings {
     let vertex = decode_vertex(packed, draw);
     let instance = instances[draw.instance];
     let region = outline_region(vertex, draw.material);
-    let hull = hull_vertex(instance.world_from_object, vertex.position, vertex.outline_normal);
+    let hull = hull_vertex(instances[draw.instance].world_from_object, vertex.position, vertex.outline_normal);
     var out: OutlineVaryings;
     out.clip_position =
         jittered(outline_clip(view.unjittered_clip_from_world, hull, hull_width(vertex, draw.material, region)));
@@ -395,7 +393,7 @@ fn vs_outline_debug(packed: PackedVertex, draw: DrawRecord) -> OutlineDebugVaryi
     let clip_from_world = view.unjittered_clip_from_world;
     let width = hull_width(vertex, draw.material, main.region);
     let depth = max((clip_from_world * vec4<f32>(main.world_position, 1.0)).w, 1e-4);
-    let distance = effective_distance(depth, focal_lengths(clip_from_world).y);
+    let distance = effective_distance(depth, focal_lengths(clip_from_world[0].xy, clip_from_world[1].xy, clip_from_world[2].xy).y);
     var out: OutlineDebugVaryings;
     out.clip_position = main.clip_position;
     out.material = main.material;
@@ -462,14 +460,14 @@ fn outline_prepass_varyings(packed: PackedVertex, previous_position: vec4<f32>, 
     let vertex = decode_vertex(packed, draw);
     let instance = instances[draw.instance];
     let width = hull_width(vertex, draw.material, outline_region(vertex, draw.material));
-    let hull = hull_vertex(instance.world_from_object, vertex.position, vertex.outline_normal);
+    let hull = hull_vertex(instances[draw.instance].world_from_object, vertex.position, vertex.outline_normal);
     var out: OutlinePrepassVaryings;
     out.current = outline_clip(view.unjittered_clip_from_world, hull, width);
     out.clip_position = jittered(out.current);
     out.world_normal = hull.normal;
     if SCENE_PREPASS_VELOCITY {
         let previous = hull_vertex(
-            instance.previous_world_from_object,
+            instances[draw.instance].previous_world_from_object,
             object_position(previous_position, draw),
             vertex.outline_normal,
         );

@@ -335,7 +335,7 @@ fn vs_foliage(
     let vertex = decode_vertex(packed, draw);
     let instance = instances[draw.instance];
     let response = foliage_materials[draw.material].wind;
-    let swayed = foliage_position(wind.current, 0u, WIND_EVERY_VOLUME, instance.world_from_object, vertex.position, foliage.wind, foliage.shape.y, response);
+    let swayed = foliage_position(wind.current, 0u, WIND_EVERY_VOLUME, instances[draw.instance].world_from_object, vertex.position, foliage.wind, foliage.shape.y, response);
     let root = instance.world_from_object[3].xyz;
     let world = foliage_trailed(swayed, root, foliage.shape.x, foliage_trail(root, false));
     var out: FoliageVaryings;
@@ -787,7 +787,7 @@ fn vs_foliage_prepass(
     let vertex = decode_vertex(packed, draw);
     let instance = instances[draw.instance];
     let response = foliage_materials[draw.material].wind;
-    let swayed = foliage_position(wind.current, 0u, WIND_EVERY_VOLUME, instance.world_from_object, vertex.position, foliage.wind, foliage.shape.y, response);
+    let swayed = foliage_position(wind.current, 0u, WIND_EVERY_VOLUME, instances[draw.instance].world_from_object, vertex.position, foliage.wind, foliage.shape.y, response);
     let root = instance.world_from_object[3].xyz;
     let world = foliage_trailed(swayed, root, foliage.shape.x, foliage_trail(root, false));
     var out: FoliagePrepassVaryings;
@@ -797,7 +797,7 @@ fn vs_foliage_prepass(
             wind.previous,
             MAX_WIND_VOLUMES,
             WIND_EVERY_VOLUME,
-            instance.previous_world_from_object,
+            instances[draw.instance].previous_world_from_object,
             vertex.position,
             foliage.wind,
             foliage.shape.y,
@@ -866,7 +866,7 @@ fn vs_foliage_caster(
     let instance = instances[draw.instance];
     let response = foliage_materials[draw.material].wind;
     let object = object_position(position, draw);
-    let swayed = foliage_position(wind.current, 0u, WIND_EVERY_VOLUME, instance.world_from_object, object, foliage.wind, foliage.shape.y, response);
+    let swayed = foliage_position(wind.current, 0u, WIND_EVERY_VOLUME, instances[draw.instance].world_from_object, object, foliage.wind, foliage.shape.y, response);
     let root = instance.world_from_object[3].xyz;
     let world = foliage_trailed(swayed, root, foliage.shape.x, foliage_trail(root, false));
     var out: FoliageCasterVaryings;

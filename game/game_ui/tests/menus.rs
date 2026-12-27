@@ -249,6 +249,70 @@ fn a_small_phones_title_reaches_its_last_row_under_every_notice() {
     }
 }
 
+/// The photosensitivity notice's words can be longer than a phone is high, and its setting is what a player at
+/// risk needs: it's in view from the start, above the way on. Every device still reaches the words' end.
+#[test]
+fn a_phones_notice_shows_its_setting_from_the_start() {
+    use sapphire_input::{PadAxis, RawInput};
+
+    let notice = MenuScreen::NOTICE;
+    // The last is a phone of 2280×1080 at three pixels a point.
+    for size in [(844, 390), (667, 375), (760, 360)] {
+        for (locale, larger) in [("en", false), ("ja", false), ("en", true), ("ja", true)] {
+            for device in [Some(Device::Pad), Some(Device::Keyboard), Some(Device::Finger), None] {
+                // No device of the walk's is the mouse, which moves no focus.
+                let mut walk = Walk::new(assets(), locale, false, size, device.unwrap_or(Device::Finger));
+                if larger {
+                    walk.menus.open(DISPLAY);
+                    walk.settle();
+                    walk.choose(DISPLAY, "text");
+                    walk.choose(DISPLAY, "text");
+                    assert_eq!(walk.menus.settings().text_size, game_ui::menus::TextSize::Larger);
+                    walk.menus.close_all();
+                }
+                walk.menus.open(notice);
+                walk.settle();
+                walk.check(notice, false);
+                let at = format!("{locale} at {size:?}, larger {larger}, {device:?}");
+                let rect = |walk: &Walk, node: &str| {
+                    let tree = walk.tree(notice);
+                    tree.screen_rect(tree.find(node).unwrap())
+                };
+                let (list, setting, on) =
+                    (rect(&walk, "list"), rect(&walk, "flashes"), rect(&walk, "continue"));
+                assert!(
+                    list.max.y <= setting.min.y && setting.max.y <= on.min.y,
+                    "{at}: {list:?} {setting:?}"
+                );
+                assert!(on.max.y <= size.1 as f32, "{at}: {on:?}");
+
+                let ends = |walk: &Walk| rect(walk, "reduced").max.y <= list.max.y;
+                for _ in 0..20 {
+                    if ends(&walk) {
+                        break;
+                    }
+                    match device {
+                        Some(Device::Pad) => {
+                            for value in [1.0, 0.0] {
+                                let now = walk.now();
+                                let turned = RawInput::PadAxis { pad: 0, axis: PadAxis::RightY, value };
+                                walk.menus.controls_mut().push(now, turned);
+                                walk.frame();
+                            }
+                        }
+                        Some(Device::Keyboard) => walk.key(Scancode::PAGE_DOWN),
+                        Some(Device::Finger) => walk.drag_to(notice, "reduced"),
+                        None => walk.wheel(Vec2::new(0.0, -1.0)),
+                    }
+                    walk.settle();
+                }
+                assert!(ends(&walk), "{at}: the words' end is out of reach");
+                assert!(walk.wrong.is_empty(), "{:?}", walk.wrong);
+            }
+        }
+    }
+}
+
 /// Turns the mouse's wheel over `list` until `node` is wholly in it, and clicks it.
 fn wheel_to_and_click(walk: &mut Walk, screen: MenuScreen, list: &str, node: &str) {
     use sapphire_input::{MouseButton, RawInput};

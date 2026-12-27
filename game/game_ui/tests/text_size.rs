@@ -478,7 +478,7 @@ fn short_phones_keep_the_heading_and_reachable_actions_at_both_largest_sizes() {
         menus.set_display_scale(3.);
         let mut list = UiDrawList::default();
         let mut frame = 0;
-        for name in ["title", "character", "remap_keys", "remap_pad"] {
+        for name in ["title", "character", "remap_keys", "remap_pad", "notice"] {
             let screen = MenuScreen::named(name);
             menus.close_all();
             menus.open(screen);

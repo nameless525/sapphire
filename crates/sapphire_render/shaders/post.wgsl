@@ -284,8 +284,9 @@ fn down_taps(uv: vec2<f32>) -> DownTaps {
 // a level can store the light at any exposure. `PostUniforms::new` keeps exposure positive and
 // finite, so an infinity stays one until the clamp, never NaN.
 fn exposed_tap(color: vec3<f32>) -> vec3<f32> {
-    // Signed fog corrections belong to the scene. Only positive light can bloom.
-    return clamp(color * post.composite.x, vec3<f32>(0.0), vec3<f32>(BLOOM_MAX));
+    // Signed fog corrections belong to the scene. Only positive light can bloom. The ceiling first, as
+    // `scene_hdr` has it.
+    return max(min(color * post.composite.x, vec3<f32>(BLOOM_MAX)), vec3<f32>(0.0));
 }
 
 // Exposure and the threshold, then the tap's Karis weight, 1 / (1 + brightness).
@@ -460,9 +461,11 @@ fn vignette(uv: vec2<f32>, size: vec2<f32>) -> f32 {
     return 1.0 - post.vignette.x * vignette_reach(uv, size);
 }
 
-// Bound each HDR tap before combining or weighting it.
+// Bound each HDR tap before combining or weighting it. The ceiling first: a filtered tap among or beside
+// infinite texels can be NaN (infinity − infinity or infinity × 0, on lavapipe). `min` takes that to the
+// ceiling there, where `clamp` took it to 0 and drew the brightest light black.
 fn scene_hdr(color: vec3<f32>) -> vec3<f32> {
-    return clamp(color, vec3<f32>(0.0), vec3<f32>(COLOR_MAX));
+    return max(min(color, vec3<f32>(COLOR_MAX)), vec3<f32>(0.0));
 }
 
 fn inset_hdr(color: vec4<f32>) -> vec4<f32> {

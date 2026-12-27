@@ -647,6 +647,10 @@ fn infinite_scene_color_blooms_without_a_black_block() {
                 let plain = PostParams { exposure, ..passthrough() };
                 let image = harness.render_frames(1, plain, |packet| packet.emission_scale = scale);
                 let floor = image[0];
+                let lit = |image: &[[u8; 4]]| {
+                    image.iter().filter(|t| (0..3).all(|c| t[c] > floor[c].saturating_add(1))).count()
+                };
+                let light = lit(&image);
                 for (variant, character_bloom, sharpening, effects) in variants {
                     let post = PostParams {
                         bloom: BloomParams { threshold: 1.0, knee: 0.5, intensity: 0.5, scatter: 0.7 },
@@ -662,6 +666,13 @@ fn infinite_scene_color_blooms_without_a_black_block() {
                         0,
                         "{path}, emission {emission} × {scale}, {exposure} EV, {variant}: \
                          pixels darker than the sky {floor:?}"
+                    );
+                    // A prefilter that takes the light for zero draws no dark pixel, only no glow.
+                    let glow = lit(&image);
+                    assert!(
+                        glow > light,
+                        "{path}, emission {emission} × {scale}, {exposure} EV, {variant}: \
+                         {glow} pixels brighter than the sky, {light} without bloom"
                     );
                 }
             }

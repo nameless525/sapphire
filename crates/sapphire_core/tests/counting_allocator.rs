@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use sapphire_core::alloc::{self, AllocScope, CountingAllocator};
+use sapphire_core::alloc::{self, AllocScope, CountingAllocator, PER_THREAD_COUNTS};
 
 // These two scenarios observe/reset process-wide counters, unlike AllocScope.
 static PROCESS_STATS: Mutex<()> = Mutex::new(());
@@ -21,6 +21,10 @@ fn is_installed() {
 
 #[test]
 fn counts_allocations_on_this_thread() {
+    // Elsewhere the counts are the whole process's, the other tests' allocations included.
+    if !PER_THREAD_COUNTS {
+        return;
+    }
     let (vec, counts) = alloc::count_in_scope(|| black_box(Vec::<u8>::with_capacity(100)));
     assert_eq!(counts.allocations, 1);
     assert_eq!(counts.bytes, 100);
@@ -45,6 +49,9 @@ fn growth_counts_reallocations() {
 
 #[test]
 fn other_threads_are_not_counted() {
+    if !PER_THREAD_COUNTS {
+        return;
+    }
     let go = AtomicBool::new(false);
     let done = AtomicBool::new(false);
     std::thread::scope(|s| {

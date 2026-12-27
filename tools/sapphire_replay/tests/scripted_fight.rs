@@ -6,7 +6,7 @@ use std::alloc::System;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use sapphire_core::alloc::CountingAllocator;
+use sapphire_core::alloc::{CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_gameplay::replay::{
     Player, Replay, SCENARIOS, Scenario, ScenarioError, ScenarioSetup, arena_fight, find_scenario,
 };
@@ -47,7 +47,10 @@ fn the_scripted_replay_plays_every_hook_clean_under_the_gate() {
     let applied = scripts.commands_applied();
     let played = player.finish();
 
-    played.allocation_gate().expect("nothing but the VM allocated in a step");
+    // The VM's allocations can be told from a step's only where counts are per thread.
+    if PER_THREAD_COUNTS {
+        played.allocation_gate().expect("nothing but the VM allocated in a step");
+    }
     assert_eq!(
         (stats.hooks_failed, stats.hooks_over_budget, stats.hooks_skipped, stats.commands_discarded),
         (0, 0, 0, 0),
@@ -100,7 +103,9 @@ fn a_runner_plays_a_recorded_fight_with_a_hook_on_it() {
     let stats = host_of(player.simulation()).stats();
     let played = player.finish();
 
-    played.allocation_gate().expect("a hook's VM isn't gate 4's");
+    if PER_THREAD_COUNTS {
+        played.allocation_gate().expect("a hook's VM isn't gate 4's");
+    }
     assert!(stats.hooks_fired >= 3, "{stats:?}");
     assert_eq!(stats.hooks_failed, 0, "{stats:?}");
 }

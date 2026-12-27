@@ -1633,7 +1633,9 @@ mod tests {
                     player.write(&mut frame, 1.0);
                 }
             });
-            assert_eq!(counts.allocations, 0, "{show:?}");
+            if sapphire_core::alloc::PER_THREAD_COUNTS {
+                assert_eq!(counts.allocations, 0, "{show:?}");
+            }
         }
     }
 }

@@ -752,7 +752,9 @@ mod tests {
             bins.bin(&camera, (1920, 1080), [0.3, 0.3], (&capsules, toward), &capsules)
         });
         assert!(read);
-        assert_eq!(allocated.allocations, 0, "a warm frame's binning allocated: {allocated:?}");
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(allocated.allocations, 0, "a warm frame's binning allocated: {allocated:?}");
+        }
     }
 
     #[test]

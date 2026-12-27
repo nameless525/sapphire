@@ -484,7 +484,9 @@ mod tests {
             .unwrap()
         });
         assert_eq!(mesh.lods, original);
-        assert!(counts.bytes < 4096);
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert!(counts.bytes < 4096);
+        }
         assert_eq!(pedestal.unwrap().1, Bounds { min: [-0.5, 0.0, -0.5], max: [0.5, 1.0, 0.5] });
         assert!(split_pedestal(&mut mesh, true, |_| Err::<(), _>(())).is_err());
         assert_eq!(mesh.lods, original);
@@ -496,7 +498,9 @@ mod tests {
             split_pedestal(&mut floor, true, |part| Ok::<_, ()>(part.indices.as_ptr()))
         });
         assert_eq!(result.unwrap(), (floor.indices.as_ptr(), None));
-        assert_eq!(counts.allocations, 0);
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(counts.allocations, 0);
+        }
     }
 
     #[test]

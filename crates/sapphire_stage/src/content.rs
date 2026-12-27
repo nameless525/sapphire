@@ -6335,7 +6335,9 @@ mod voice_mount_tests {
                 assert!(content.poll_voice_language(&mut voice).is_none());
             }
         });
-        assert_eq!(counts.allocations, 0);
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(counts.allocations, 0);
+        }
     }
 
     #[test]
@@ -10888,7 +10890,9 @@ pub(crate) mod tests {
             let ((), counts) = sapphire_core::alloc::count_in_scope(|| {
                 stage.content.update(&mut stage.renderer, &stage.gpu);
             });
-            assert_eq!(counts.allocations, 0, "{counts:?}");
+            if sapphire_core::alloc::PER_THREAD_COUNTS {
+                assert_eq!(counts.allocations, 0, "{counts:?}");
+            }
             stage.frame();
         }
 
@@ -11061,7 +11065,9 @@ mod source_revision_tests {
                 );
             }
         });
-        assert_eq!(counts.allocations, 0);
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(counts.allocations, 0);
+        }
     }
 
     #[test]

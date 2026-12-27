@@ -7,7 +7,7 @@ use std::hint::black_box;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use glam::{Quat, Vec3};
-use sapphire_core::alloc::{self, CountingAllocator};
+use sapphire_core::alloc::{self, AllocCounts, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_core::debug_draw::{
     self as dd, Collector, Color, DebugDrawList, DebugLine, Depth, MAX_LINES, Shape, Style, THREAD_BUFFER,
 };
@@ -46,6 +46,14 @@ impl Drop for Drawing {
     }
 }
 
+/// Rule R6, where counts are one thread's. Elsewhere they are the whole process's, and the other
+/// tests allocate at the same time.
+fn assert_no_allocations(counts: AllocCounts, what: &str) {
+    if PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0, "{what}: {counts:?}");
+    }
+}
+
 /// Every call in the API, for tests that care about all of them, with values `black_box` keeps
 /// from being folded away.
 fn draw_everything(index: u32) {
@@ -79,9 +87,9 @@ fn disabled_calls_allocate_nothing_and_draw_nothing() {
             dd::end_step();
         }
     });
-    assert_eq!(counts.allocations, 0, "{counts:?}");
+    assert_no_allocations(counts, "disabled calls");
     let (list, counts) = alloc::count_in_scope(|| drawing.collect(1.0).clone());
-    assert_eq!(counts.allocations, 0, "an empty list's clone doesn't allocate either: {counts:?}");
+    assert_no_allocations(counts, "an empty list's clone doesn't allocate either");
     assert_eq!(list, DebugDrawList::default());
 }
 
@@ -108,7 +116,7 @@ fn a_warmed_thread_draws_inside_a_fixed_step_without_allocating() {
             dd::end_step();
         }
     });
-    assert_eq!(counts.allocations, 0, "rule R6, every kind of call: {counts:?}");
+    assert_no_allocations(counts, "rule R6, every kind of call");
     // The last step's alone draw, as a frame's two steps would.
     let list = drawing.collect(1.0);
     assert_eq!(list.lines.len(), EVERYTHING_LINES);
@@ -120,6 +128,9 @@ fn a_warmed_thread_draws_inside_a_fixed_step_without_allocating() {
 
 #[test]
 fn only_a_threads_first_call_allocates_and_warming_it_takes_that_away() {
+    if !PER_THREAD_COUNTS {
+        return;
+    }
     let _drawing = Drawing::new(true);
     let draw = || alloc::count_in_scope(|| draw_everything(0)).1.allocations;
     std::thread::scope(|scope| {
@@ -151,7 +162,7 @@ fn a_collect_allocates_nothing_once_warm() {
     }
     let (lines, counts) = alloc::count_in_scope(|| frame(200));
     assert_eq!(lines, EVERYTHING_LINES + 201 * 96);
-    assert_eq!(counts.allocations, 0, "{counts:?}");
+    assert_no_allocations(counts, "a warm collect");
 }
 
 #[test]

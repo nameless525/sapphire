@@ -854,7 +854,9 @@ mod tests {
                 }
             }
         });
-        assert_eq!(counts.allocations, 0);
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(counts.allocations, 0);
+        }
     }
 
     #[test]

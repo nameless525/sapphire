@@ -264,6 +264,8 @@ mod tests {
             sum
         });
         assert!(sum.is_finite());
-        assert_eq!(allocated.allocations, 0, "{allocated:?}");
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(allocated.allocations, 0, "{allocated:?}");
+        }
     }
 }

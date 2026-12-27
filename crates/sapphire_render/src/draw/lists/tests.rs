@@ -668,7 +668,9 @@ fn compacting_a_warm_frame_allocates_nothing() {
     };
     compact(&mut lists);
     let (stats, allocated) = sapphire_core::alloc::count_in_scope(|| compact(&mut lists));
-    assert_eq!(allocated.allocations, 0, "{allocated:?}");
+    if sapphire_core::alloc::PER_THREAD_COUNTS {
+        assert_eq!(allocated.allocations, 0, "{allocated:?}");
+    }
     assert_eq!(lists.list(Walk::Main).expect("listed").len(), 8);
     assert!(stats.runs > 0 && !lists.records().is_empty(), "runs formed: {stats:?}");
 }
@@ -737,7 +739,9 @@ fn the_first_mix_of_levels_allocates_nothing() {
     frame(&mut lists, None);
     let (_, allocated) =
         sapphire_core::alloc::count_in_scope(|| frame(&mut lists, Some(Culled::new(&mixed))));
-    assert_eq!(allocated.allocations, 0, "{allocated:?}");
+    if sapphire_core::alloc::PER_THREAD_COUNTS {
+        assert_eq!(allocated.allocations, 0, "{allocated:?}");
+    }
 }
 
 /// The in-frame level grouping must give the full key order, including ties in mesh, level
@@ -796,7 +800,9 @@ fn mixed_levels_match_the_full_keys() {
         };
         compact(&mut lists);
         let (_, allocated) = sapphire_core::alloc::count_in_scope(|| compact(&mut lists));
-        assert_eq!(allocated.allocations, 0, "warm frame {frame}");
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(allocated.allocations, 0, "warm frame {frame}");
+        }
         let mut expected: Vec<_> = commands
             .iter()
             .zip(0..)

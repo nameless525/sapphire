@@ -1287,7 +1287,9 @@ mod tests {
                 }
             }
         });
-        assert_eq!(counts.allocations, 0, "{} bytes allocated gathering", counts.bytes);
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(counts.allocations, 0, "{} bytes allocated gathering", counts.bytes);
+        }
     }
 
     /// A character of two joints (its hips a metre up, its spine 40 cm above them) and its ragdoll of two

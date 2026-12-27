@@ -3285,7 +3285,9 @@ mod tests {
             assert_eq!(plan.read_changed, [true, false], "the near cube, through material 1");
             plan.mark_read_changed(2, false);
         });
-        assert_eq!(allocated.allocations, 0, "{allocated:?}");
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(allocated.allocations, 0, "{allocated:?}");
+        }
         assert!(plan.read_changed.iter().all(|read| !read) && !plan.any_texture_changed);
         // A mesh or material replaced in place, or the shaders rebuilt: all of them.
         plan.forget_kept();

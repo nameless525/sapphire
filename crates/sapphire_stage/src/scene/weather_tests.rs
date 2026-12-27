@@ -140,7 +140,9 @@ fn starting_a_run_over_allocates_nothing() {
     flags.set(beat, 1);
     frames(&mut scene, &flags, 4);
     let ((), counted) = sapphire_core::alloc::count_in_scope(|| scene.start_run_over());
-    assert_eq!(counted.allocations, 0, "rule R6");
+    if sapphire_core::alloc::PER_THREAD_COUNTS {
+        assert_eq!(counted.allocations, 0, "rule R6");
+    }
 }
 
 /// The "Zone weather" recipe in `docs/m6-handoff.md` (M6 Y6), walked from its own documents: its weather document

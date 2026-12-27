@@ -734,6 +734,8 @@ mod tests {
             counters.reset();
             assert_eq!(counters.read_changes(), StateChanges::default());
         });
-        assert_eq!(allocated.allocations, 0, "{allocated:?}");
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(allocated.allocations, 0, "{allocated:?}");
+        }
     }
 }

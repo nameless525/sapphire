@@ -329,7 +329,9 @@ mod tests {
         region.add_reader(&at(Vec3::new(1.0, 0.0, 15.0), 0.5), Vec3::ZERO, 30.0);
         assert_eq!(region.readers(), 2);
         let ((), allocated) = sapphire_core::alloc::count_in_scope(|| kept.clone_from(&region));
-        assert_eq!(allocated.allocations, 0, "{allocated:?}");
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(allocated.allocations, 0, "{allocated:?}");
+        }
         assert_eq!(kept, region);
         assert_eq!((kept.discs.as_ptr(), kept.discs.capacity()), (pointer, capacity));
     }

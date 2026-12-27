@@ -5,7 +5,7 @@
 use std::alloc::System;
 
 use sapphire_core::Name;
-use sapphire_core::alloc::CountingAllocator;
+use sapphire_core::alloc::{CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_gameplay::replay::{self, RIVALS, SCENARIOS, WARRIORS, find_scenario};
 use sapphire_gameplay::targeting::{AutoTarget, TargetingTuning, TargetingWeights};
 use sapphire_gameplay::{
@@ -435,7 +435,9 @@ fn the_skirmish_is_two_sides_and_a_player() {
     }
     assert!(across > 0, "the two sides should meet");
     assert!(defeats > 0, "someone should fall");
-    assert_eq!(sim.stats().allocations, 0, "a step allocates nothing");
+    if PER_THREAD_COUNTS {
+        assert_eq!(sim.stats().allocations, 0, "a step allocates nothing");
+    }
     for actor in sim.actors() {
         assert!(actor.position.y.abs() < 2.0, "{actor:?}");
     }

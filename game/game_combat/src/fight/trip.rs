@@ -593,7 +593,9 @@ mod tests {
             let held = fight.holds_step();
             let counts = scope.counts();
             if held {
-                assert_eq!((counts.allocations, counts.bytes), (0, 0), "starting a trip");
+                if sapphire_core::alloc::PER_THREAD_COUNTS {
+                    assert_eq!((counts.allocations, counts.bytes), (0, 0), "starting a trip");
+                }
                 break;
             }
             let combat = fight.combat.as_mut().expect("attached");

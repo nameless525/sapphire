@@ -1717,8 +1717,9 @@ jobs:
             fight::content_tests::the_stock_profile_does_not_move_with_the_heroines_kind \
             fight::content_tests::every_look_of_every_kind_declares_what_it_draws_through \
             fight::content_tests::every_look_of_the_heroine_stands_the_same_fight \
-            fight::content_tests::the_stock_arena_starts_over_off_the_frame_on_the_bodies_it_kept | tee "$RUNNER_TEMP/combat.txt"
-          grep -q '^test result: ok. 4 passed;' "$RUNNER_TEMP/combat.txt"
+            fight::content_tests::the_stock_arena_starts_over_off_the_frame_on_the_bodies_it_kept \
+            arena::framing::the_opening_shot_sees_both_fighters_through_the_cooked_town | tee "$RUNNER_TEMP/combat.txt"
+          grep -q '^test result: ok. 5 passed;' "$RUNNER_TEMP/combat.txt"
       # The GPU steps below read the cook, so they run only when it was made (a failed build or cook fails the job
       # once, not at every step); the long CPU runs after them run whatever happened above.
       - name: The editor's cook and viewport

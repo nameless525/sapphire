@@ -3107,12 +3107,18 @@ fn a_trip_declares_the_wet_surfaces_of_the_weather_it_keeps() {
 
     // A storm a story flag holds, with no plan at all. Its rain falls and its deck draws (M6 Y4) with no zone open
     // too, on frames the app's warm of the scene owns (`Scene::prewarm`), so the walk holds both off while the zone
-    // comes: what falls and draws on arrival is the trip's to declare.
+    // comes: what falls and draws on arrival is the trip's to declare. The storm strikes nothing, since a strike on
+    // those frames draws its bolt too, and one lands there when a slow machine takes 1,500 of them.
     let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
     walk.look_from(Vec3::new(16.0, 0.0, 16.0));
     let storm = shipped.state("storm").expect("shipped");
+    let rate = shipped.states()[storm].lightning.expect("the storm strikes").per_minute;
+    let text = shipped.to_ron().expect("it writes");
+    let quiet = text.replace(&format!("per_minute: {rate:?}"), "per_minute: 0.0");
+    walk.scene.set_weather_plan(Arc::new(WeatherDocument::from_ron(&quiet).expect("it reads")), None);
     let held = WeatherOverride { state: storm, seconds: None };
     walk.scene.weather_system_mut().set_override(Some(held)).expect("a state");
+    assert!(!walk.scene.weather_system().may_strike(), "no bolt on the frames before it comes");
     let first_uses = walk.renderer.stats().pipelines.first_use_builds;
     walk.scene.set_precipitation(false);
     walk.scene.set_storm_sky(false);

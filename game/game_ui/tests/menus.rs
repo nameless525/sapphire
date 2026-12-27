@@ -1608,6 +1608,41 @@ fn a_drag_turns_the_photo_only_if_it_begins_on_the_picture() {
     }
 }
 
+/// A menu's panel is a little see-through, for the world behind it; over another menu it's solid, or that one's
+/// words show among its own (seen on a phone: "Settings" with the pause's title through it).
+#[test]
+fn a_menu_over_another_shows_none_of_its_words() {
+    let mut walk = Walk::new(assets(), "en", false, (844, 390), Device::Finger);
+    // The alphas each menu's panel fills with, from the bottom of the stack: its nine pieces each.
+    let panels = |walk: &Walk| {
+        let navy = walk.list.quads.iter().filter(|quad| quad.color[..3] == [12, 16, 34]);
+        let mut alphas: Vec<u8> = navy.map(|quad| quad.color[3]).collect();
+        assert_eq!(alphas.len() % 9, 0, "{alphas:?}");
+        alphas.dedup();
+        alphas
+    };
+    // The HUD's words under the pause are the world's: its panel stays as it's drawn.
+    walk.menus.open(MenuScreen::HUD);
+    walk.menus.open(MenuScreen::PAUSE);
+    walk.settle();
+    assert_eq!(panels(&walk), [225]);
+    walk.menus.open(SETTINGS);
+    walk.settle();
+    assert_eq!(panels(&walk), [225, 255]);
+    walk.menus.open(GRAPHICS);
+    walk.settle();
+    assert_eq!(panels(&walk), [225, 255]);
+    walk.menus.close(GRAPHICS);
+    walk.settle();
+    walk.menus.close(SETTINGS);
+    walk.settle();
+    assert_eq!(panels(&walk), [225]);
+    // Photo mode hides the pause, so its panel has only the world behind it.
+    walk.menus.open(PHOTO);
+    walk.settle();
+    assert_eq!(panels(&walk), [245]);
+}
+
 #[test]
 fn reopening_dialogue_during_exit_updates_the_replacement() {
     let mut walk = Walk::new(assets(), "en", false, (844, 390), Device::Keyboard);

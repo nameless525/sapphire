@@ -1,7 +1,7 @@
 //! A node's look as quads: fills, nine-slices, gradients and bars, all of them plain [`UiQuad`]s over
 //! the interface's distance field atlas.
 
-use sapphire_assets::ui::{UiFill, UiLook, UiShape, UiSprite};
+use sapphire_assets::ui::{UiColor, UiFill, UiLook, UiShape, UiSprite};
 use sapphire_look::UiQuad;
 use sapphire_math::Vec2;
 
@@ -97,6 +97,15 @@ fn apply_fill(quads: &mut Vec<UiQuad>, first: usize, rect: Rect, share: f32) {
         keep += 1;
     }
     quads.truncate(keep);
+}
+
+/// `fill` with nothing showing through it; what fills nothing goes on filling nothing.
+pub(super) fn solid(fill: UiFill) -> UiFill {
+    let solid = |[r, g, b, a]: UiColor| [r, g, b, if a == 0 { 0 } else { u8::MAX }];
+    match fill {
+        UiFill::Color(color) => UiFill::Color(solid(color)),
+        UiFill::Gradient { from, to, angle } => UiFill::Gradient { from: solid(from), to: solid(to), angle },
+    }
 }
 
 /// Adds what `look` draws over `rect`, at `opacity`, and how much of it `fill` says.

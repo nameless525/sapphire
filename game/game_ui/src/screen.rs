@@ -396,6 +396,12 @@ impl ScreenStack {
         Ok(())
     }
 
+    /// Whether the panels of the screen at `index` fill solid ([`UiTree::set_solid_panels`]): one over
+    /// another's words.
+    pub(crate) fn set_solid_panels(&mut self, index: usize, solid: bool) {
+        self.screens[index].tree.set_solid_panels(solid);
+    }
+
     /// Has the top screen read `model` from the next draw: an editor's stand-in values, typed in.
     pub fn set_model(&mut self, model: Box<dyn PartialReflect>) {
         if let Some(top) = self.screens.last_mut() {

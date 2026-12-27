@@ -26,6 +26,28 @@ fn drawn_with(list: &UiDrawList, color: [u8; 4]) -> Vec<&UiQuad> {
 }
 
 #[test]
+fn a_solid_panel_covers_what_is_under_it_and_nothing_else_changes() {
+    let data = r#"nodes: [
+        (name: "root", look: (fill: Color((1, 1, 1, 150)))),
+        (name: "panel", parent: "root", layout: (width: Points(100), height: Points(100)),
+            look: (fill: Color((2, 2, 2, 225)))),
+        (name: "row", parent: "panel", layout: (width: Points(50), height: Points(20)),
+            look: (fill: Color((3, 3, 3, 34)))),
+        (name: "bare", parent: "root", layout: (width: Points(100), height: Points(100)),
+            look: (fill: Color((4, 4, 4, 0)))),
+    ],"#;
+    let (mut tree, list) = run_once(data, &Model::default(), "en", [844.0, 390.0]);
+    let drawn = |list: &UiDrawList| list.quads.iter().map(|quad| quad.color).collect::<Vec<_>>();
+    assert_eq!(drawn(&list), [[1, 1, 1, 150], [2, 2, 2, 225], [3, 3, 3, 34], [4, 4, 4, 0]]);
+    for (solid, alpha) in [(true, 255), (false, 225)] {
+        tree.set_solid_panels(solid);
+        let mut list = UiDrawList::default();
+        tree.draw(&mut fonts(), &Atlas::paint(), &mut list);
+        assert_eq!(drawn(&list), [[1, 1, 1, 150], [2, 2, 2, alpha], [3, 3, 3, 34], [4, 4, 4, 0]]);
+    }
+}
+
+#[test]
 fn the_interface_s_type_scale_is_the_cook_s() {
     assert_eq!(ui::TYPE_SCALE, sapphire_text::TYPE_SCALE);
 }

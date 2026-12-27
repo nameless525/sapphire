@@ -422,7 +422,11 @@ fn vfx_is_banded(in: VfxVaryings) -> bool {
 // The quad as the pipelines without bands see it: the banded mark taken off its layer.
 fn vfx_unbanded(in: VfxVaryings) -> VfxVaryings {
     var plain = in;
-    plain.layer = select(in.layer, in.layer & ~VFX_BANDED_FLAG, vfx_is_banded(in));
+    // An `if`, not a `select`: an Adreno 640 leaves the mark on where one chooses between the layer and the layer
+    // without the very bit its condition tests, and the quad then showed the last shape's layer.
+    if vfx_is_banded(in) {
+        plain.layer = in.layer & ~VFX_BANDED_FLAG;
+    }
     if VFX_STRIP_BANDS {
         plain.layer = select(plain.layer, VFX_RIBBON, vfx_is_banded_strip(in));
     }

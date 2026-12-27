@@ -762,14 +762,14 @@ fn the_glitch_shifts_bands_by_whole_pixels() {
         ..PostEffects::NONE
     };
     let image = harness.render(with(split));
-    let green = |image: &[[u8; 4]]| image.iter().map(|texel| texel[1]).collect::<Vec<_>>();
-    assert_eq!(green(&image), green(&plain), "green is the pixel's own");
+    // The grade's table reads a channel by itself under a neutral grade, but interpolates in three, a step apart.
+    let green = image.iter().zip(&plain).map(|(split, plain)| split[1].abs_diff(plain[1])).max();
+    assert!(green <= Some(1), "green is the pixel's own: {green:?}");
     let offset = (0.02 * size.0 as f32).round() as i32;
     for y in [40, 90, 140] {
         let (out, source) = (row(&image, y), row(&plain, y));
         for x in 0..width {
             let from = |dx: i32| source[(x + dx).clamp(0, width - 1) as usize];
-            // The grade's table reads a channel by itself under a neutral grade, but interpolates in three.
             let (red, blue) = (out[x as usize][0], out[x as usize][2]);
             assert!(
                 red.abs_diff(from(offset)[0]) <= 1 && blue.abs_diff(from(-offset)[2]) <= 1,

@@ -610,7 +610,10 @@ fn material_ids_are_read_unfiltered_from_level_zero() {
         let material =
             harness.material(&ramp_material(8, 1.0), &[(CONTROL, &control), (RAMP, &ramp)]).unwrap();
         let mesh = harness.mesh(&plain_square(), material);
-        let instance = harness.add(mesh, Mat4::from_scale(Vec3::new(0.375, 0.375, 1.0)));
+        // Half a texel aside: centered, every third column's pixels sample the very border of two texels, where
+        // the square's two triangles may round apart along their shared edge and MSAA averages two IDs.
+        let aside = Mat4::from_translation(Vec3::new(0.375 / 64.0, 0.0, 0.0));
+        let instance = harness.add(mesh, aside * Mat4::from_scale(Vec3::new(0.375, 0.375, 1.0)));
         let counts = count_ids(&harness.render(), 22..42, cook.name());
         assert!(counts.iter().all(|&n| n > 20), "{}: both IDs show: {counts:?}", cook.name());
         harness.remove(instance);

@@ -614,7 +614,7 @@ mod tests {
         let wgsl = format!(
             "struct LatticeTest {{ lattice: array<vec4<f32>, {LATTICE_WORDS}> }}\n\
              @group(0) @binding(0) var<uniform> test: LatticeTest;\n\
-             fn cloud_lattice(index: u32) -> f32 {{ return test.lattice[index / 4u][index % 4u]; }}\n{}\n{}",
+             fn cloud_lattice(index: u32) -> f32 {{ let four = test.lattice[index / 4u]; return four[index % 4u]; }}\n{}\n{}",
             crate::shaders::ShaderFile::Clouds.compiled_in(),
             &frame[start..end],
         );

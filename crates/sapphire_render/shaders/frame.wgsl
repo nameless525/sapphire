@@ -1886,8 +1886,8 @@ fn cloud_body_baked(at: vec2<f32>) -> f32 {
 // The baked window's texel in `slot`, 0 to 1.
 fn cloud_map_texel(slot: vec2<u32>) -> f32 {
     let index = slot.y * CLOUD_MAP_SIDE + slot.x;
-    let word = shadows.deck_body[index / 8u][(index / 2u) % 4u];
-    return unpack2x16unorm(word)[index % 2u];
+    let words = shadows.deck_body[index / 8u];
+    return unpack2x16unorm(words[(index / 2u) % 4u])[index % 2u];
 }
 
 // The receivers read the deck's lattice values from their table (M6 Y4c, `ShadowSettings::deck`;
@@ -1916,7 +1916,8 @@ fn cloud_value_table(at: vec2<f32>, period: u32, first: u32) -> f32 {
 
 // The table's lattice value at `index`.
 fn cloud_lattice(index: u32) -> f32 {
-    return shadows.deck_lattice[index / 4u][index % 4u];
+    let four = shadows.deck_lattice[index / 4u];
+    return four[index % 4u];
 }
 
 // The shelter's exposure (M6 W6; `sapphire_render::precipitation`, whose docs have the design): the

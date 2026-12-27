@@ -2252,6 +2252,112 @@ mod tests {
         assert_eq!(refused("fn on(h: Held) -> vec4<f32> { return whole(h, h.m[0]); }"), 0);
     }
 
+    /// A component chosen at run time is read from a plain vector: neither straight out of a uniform buffer (`let v =
+    /// u.a[i]; v[c]`, not `u.a[i][c]`), nor from one whose swizzle moves components held in a `let` (`var v = w.wzxy;`,
+    /// which `v[c]` then reads in memory). The same driver reads both wrong and reports nothing. From an array in a
+    /// uniform it gives `.x` whichever component is asked for, so a storm's clouds cast no shadow on the ground. From a
+    /// swizzled vector it gives the component before the swizzle, so GTAO's upsampling weighed each of its four texels
+    /// by another's place. It reads a uniform vector outside an array right; the test refuses that too, to keep the rule
+    /// simple.
+    #[test]
+    fn components_chosen_at_run_time_come_from_plain_vectors() {
+        for (program, module) in shipped_modules() {
+            let refused = refused_components(&module);
+            assert!(refused.is_empty(), "{} chooses components in: {refused:?}", program.name());
+        }
+        let refused = |read: &str| {
+            let source = format!(
+                "struct Held {{ one: vec4<f32>, many: array<vec4<f32>, 8>, turn: mat4x4<f32> }}
+                @group(0) @binding(0) var<uniform> held: Held;
+                @group(0) @binding(1) var<storage, read> kept: Held;
+                fn chosen(i: u32, c: u32) -> f32 {{ {read} }}"
+            );
+            let module = naga::front::wgsl::parse_str(&source).unwrap();
+            refused_components(&module).len()
+        };
+        assert_eq!(refused("let four = held.many[i]; return four[c];"), 0);
+        assert_eq!(refused("return held.many[i].y;"), 0);
+        assert_eq!(refused("return kept.many[i][c];"), 0);
+        assert_eq!(refused("return held.many[i][c];"), 1);
+        assert_eq!(refused("return held.many[2][c];"), 1);
+        assert_eq!(refused("return held.one[c];"), 1);
+        assert_eq!(refused("return held.turn[2][c];"), 1);
+        assert_eq!(refused("return held.turn[i][c];"), 1);
+        assert_eq!(refused("return held.turn[i].y;"), 0);
+        assert_eq!(refused("let four = kept.one; return four[c];"), 0);
+        assert_eq!(refused("var four = kept.one.wzxy; return four[c];"), 0);
+        assert_eq!(refused("let four = kept.one.wzxy; return four.y;"), 0);
+        assert_eq!(refused("let three = kept.one.rgb; return three[c % 3u];"), 0);
+        assert_eq!(refused("let four = kept.one.wzxy; return four[c];"), 1);
+        assert_eq!(refused("return kept.one.wzxy.xyz[c % 3u];"), 1);
+        assert_eq!(
+            refused("var sum = 0.0; for (var k = 0u; k < 2u; k++) { sum += kept.one.wz[k]; } return sum;"),
+            1
+        );
+    }
+
+    /// The function of each read [`components_chosen_at_run_time_come_from_plain_vectors`] refuses.
+    fn refused_components(module: &naga::Module) -> Vec<String> {
+        use naga::{AddressSpace, Expression, TypeInner};
+        let functions = module.functions.iter().map(|(_, function)| (function.name.as_deref(), function));
+        let entries = module.entry_points.iter().map(|entry| (Some(entry.name.as_str()), &entry.function));
+        let mut refused = Vec::new();
+        for (name, function) in functions.chain(entries) {
+            // Whether an expression is a vector in a uniform, reached from its variable through members and elements.
+            let reached = |mut at: naga::Handle<Expression>| {
+                let mut steps = Vec::new();
+                let mut ty = loop {
+                    match function.expressions[at] {
+                        Expression::Access { base, .. } => {
+                            steps.push(None);
+                            at = base;
+                        }
+                        Expression::AccessIndex { base, index } => {
+                            steps.push(Some(index));
+                            at = base;
+                        }
+                        Expression::GlobalVariable(global) => {
+                            let global = &module.global_variables[global];
+                            if global.space != AddressSpace::Uniform {
+                                return None;
+                            }
+                            break global.ty;
+                        }
+                        _ => return None,
+                    }
+                };
+                while let Some(step) = steps.pop() {
+                    ty = match module.types[ty].inner {
+                        TypeInner::Struct { ref members, .. } => members[step? as usize].ty,
+                        TypeInner::Array { base, .. } => base,
+                        // A column, unless the read stops at the matrix itself.
+                        TypeInner::Matrix { .. } => return Some(steps.is_empty()),
+                        _ => return None,
+                    };
+                }
+                Some(matches!(module.types[ty].inner, TypeInner::Vector { .. }))
+            };
+            // `.xyz` keeps every component's place, so it is read right.
+            let reordered = |mut base| {
+                while let Expression::Swizzle { size, vector, pattern } = function.expressions[base] {
+                    if (0..size as usize).any(|at| pattern[at] as usize != at) {
+                        return true;
+                    }
+                    base = vector;
+                }
+                false
+            };
+            for (_, expression) in function.expressions.iter() {
+                if let Expression::Access { base, .. } = *expression
+                    && (reached(base) == Some(true) || reordered(base))
+                {
+                    refused.push(name.unwrap_or("?").to_owned());
+                }
+            }
+        }
+        refused
+    }
+
     /// Of each call in `module`, `caller -> callee` where `refused` says no to one of its arguments: given the caller,
     /// the argument and the parameter's type.
     fn refused_arguments(

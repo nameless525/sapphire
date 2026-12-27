@@ -403,10 +403,11 @@ fn gtao_visibility(pixel: vec2<f32>, depth: f32) -> f32 {
     let corner = floor(at);
     let f = at - corner;
     // Gather at the four texels' shared corner, clamping at the edges. A gather
-    // gives (0, 1), (1, 1), (1, 0), (0, 0); keep the sum in row order.
+    // gives (0, 1), (1, 1), (1, 0), (0, 0); keep the sum in row order. Each in a `var`: an Adreno forgets a
+    // `let`'s swizzle when the loop picks from it (`components_chosen_at_run_time_come_from_plain_vectors`).
     let uv = (corner + 1.0) * ambient.occlusion_size.zw;
-    let visibility = textureGather(0, occlusion_map, ambient_sampler, uv).wzxy;
-    let depths = textureGather(1, occlusion_map, ambient_sampler, uv).wzxy;
+    var visibility = textureGather(0, occlusion_map, ambient_sampler, uv).wzxy;
+    var depths = textureGather(1, occlusion_map, ambient_sampler, uv).wzxy;
     var sum = 0.0;
     var weights = 0.0;
     for (var i = 0u; i < 4u; i++) {

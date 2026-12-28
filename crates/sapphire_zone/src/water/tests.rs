@@ -57,6 +57,20 @@ fn body_named(volumes: &WaterVolumes<'_, impl Floor>, sample: &WaterSample) -> S
     volumes.body(sample.body).expect("a body").name.as_str().to_owned()
 }
 
+#[test]
+fn a_river_row_includes_the_rounded_bank_at_the_end_of_a_stretch() {
+    let point = |at, width| RiverPoint { at, width, speed: 1.0 };
+    let points =
+        [point([-8.0, 4.0, 2.0], 2.0), point([-8.0, 3.0, -8.0], 0.7), point([0.0, 2.0, -f32::EPSILON], 1.9)];
+    // At t = 1 the last stretch rounds to z = 0 and a radius just above 0.95.
+    let bank = 0.95_f32.next_up();
+    for (z, expected) in [(bank, Some(2.0)), (bank.next_up(), None)] {
+        let column = river_column(points.len(), |i| points[i], 0.0, z);
+        assert_eq!(column.map(|water| water.surface_y), expected);
+        assert_eq!(river_heights(&points, z)(0.0), expected);
+    }
+}
+
 /// The query's table: inside and outside each kind, at the shore, along a river's flow, frozen, under a hill,
 /// and the floor's depth, with the floor's ray as `floor` above casts it.
 #[test]
@@ -268,6 +282,15 @@ fn the_floor_is_asked_once_for_each_height_over_a_point() {
     let volumes = WaterVolumes::new(&zone.simulation, &floor);
     assert_eq!(answers(&volumes, &asked, [5.0, -10.0, 5.0]), (None, 1), "one ray for one height");
     assert_eq!(answers(&volumes, &asked, [5.0, 1.5, 5.0]).1, 1);
+}
+
+#[test]
+fn empty_shapes_have_no_column_even_if_a_caller_kept_the_old_bounds() {
+    let lake = WaterShape::Lake { outline: Vec::new(), height: 0.0 };
+    let river = WaterShape::River { points: Vec::new() };
+    for shape in [lake, river] {
+        assert!(shape.water_column_in_bounds(0.0, 0.0).is_none());
+    }
 }
 
 /// A point that isn't a number is in no water, and asks no floor, wherever the bodies are.

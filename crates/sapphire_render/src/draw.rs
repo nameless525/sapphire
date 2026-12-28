@@ -1,5 +1,6 @@
-//! Recording a pass's mesh draws on the CPU-driven path (see the crate docs): each draw binds
-//! its streams and its draw record by buffer offset, with `base_vertex` 0 and one instance.
+//! Recording a pass's mesh draws on the CPU-driven path (see the crate docs). Mesh streams use
+//! buffer offsets with `base_vertex` 0. Slot 0 selects records by first instance where supported,
+//! by buffer offset everywhere else.
 //!
 //! A static mesh's streams come from its slab at the mesh's first vertex, and its foliage stream
 //! (M1 W6) from the pool's foliage buffer at the mesh's first element; a skinned or morphed
@@ -44,8 +45,8 @@
 //! family's ([`MeshDraws::levels`]). Fog cards draw level 0.
 //!
 //! **Runs draw as one call** (M5 D2, the [`runs`] module): where a view's list formed runs of a
-//! static depth-writing group, each run binds its mesh's streams and material once, its records at
-//! slot 0 from their first, and draws its instances `0..n` ([`MeshDraws::runs`]). The debug views'
+//! static depth-writing group, each run binds its mesh's streams and material once and draws its
+//! instances from consecutive records ([`MeshDraws::runs`]). The debug views'
 //! replays draw a call a draw.
 
 mod lists;
@@ -83,6 +84,8 @@ pub(crate) struct MeshDraws<'a> {
     pub list: &'a DrawList,
     /// The draw records.
     pub records: &'a GrowableBuffer,
+    /// Whether the device supports selecting those records by first instance (ADR 0002).
+    pub first_instance: bool,
     pub skinned: SkinnedOutputs<'a>,
     /// Every uploaded material, by handle: their group 3.
     pub materials: &'a [MaterialRecord],
@@ -412,8 +415,7 @@ impl MeshDraws<'_> {
                 let indices = self.indices(command, level);
                 let count = indices.len() as u32;
                 self.bind_static(pass, kind, format, command, &mut bound);
-                let records = if run.count == 1 { self.records.buffer() } else { self.run_records };
-                self.draw_from(pass, records, run.record, run.count, indices);
+                self.draw_from(pass, &mut bound, run.record, run.count, indices);
                 counts.considered += run.count;
                 counts.mesh_call(run.count, count, level, hull);
                 self.count_control(&mut counts, command.material);
@@ -466,7 +468,7 @@ impl MeshDraws<'_> {
         bound: &mut Bound,
     ) {
         self.bind_static(pass, kind, format, command, bound);
-        self.draw_from(pass, self.records.buffer(), command.draw_id, 1, indices);
+        self.draw_from(pass, bound, command.draw_id, 1, indices);
     }
 
     /// Binds the streams and material of `command`, a static mesh's in `format`, unless `bound`
@@ -609,7 +611,7 @@ impl MeshDraws<'_> {
             bound.streams = Some(streams);
         }
         self.bind_material(pass, kind, command.material, bound);
-        self.draw_from(pass, self.records.buffer(), command.draw_id, 1, indices);
+        self.draw_from(pass, bound, command.draw_id, 1, indices);
         true
     }
 
@@ -707,19 +709,34 @@ impl MeshDraws<'_> {
         }
     }
 
-    /// Draws `instances` instances of `indices`, whose records lie side by side in `records` from
-    /// record `first`, bound there at slot 0 (no first instance: ADR 0002).
+    /// Draws `instances` instances of `indices`, whose records lie side by side from record `first`.
+    /// Only runs of several instances read the packed run records.
     fn draw_from(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        records: &wgpu::Buffer,
+        bound: &mut Bound,
         first: u32,
         instances: u32,
         indices: Range<u32>,
     ) {
-        let start = u64::from(first) * DRAW_STRIDE;
-        let end = start + u64::from(instances) * DRAW_STRIDE;
-        pass.set_vertex_buffer(slot::DRAW, records.slice(start..end));
+        let runs = instances > 1;
+        let records = if runs { self.run_records } else { self.records.buffer() };
+        let instances = if self.first_instance {
+            // The shader reads only instance-step attributes. Keep the live prefix of slot 0 bound
+            // until the next switch between the scene's records and the frame's packed records.
+            if bound.run_records != Some(runs) {
+                let len = if runs { self.lists.records().len() } else { self.list.draws.len() };
+                pass.set_vertex_buffer(slot::DRAW, records.slice(..len as u64 * DRAW_STRIDE));
+                bound.run_records = Some(runs);
+            }
+            first..first + instances
+        } else {
+            // The iOS Simulator needs first instance zero (ADR 0002).
+            let start = u64::from(first) * DRAW_STRIDE;
+            let end = start + u64::from(instances) * DRAW_STRIDE;
+            pass.set_vertex_buffer(slot::DRAW, records.slice(start..end));
+            0..instances
+        };
         // A draw's whole triangles lie at a multiple of 3 (every mesh's index count is one), so
         // its edges' line indices at twice its range.
         let indices = if self.lines {
@@ -728,7 +745,7 @@ impl MeshDraws<'_> {
         } else {
             indices
         };
-        pass.draw_indexed(indices, 0, 0..instances);
+        pass.draw_indexed(indices, 0, instances);
     }
 }
 
@@ -745,6 +762,8 @@ enum Streams {
 pub(crate) struct Bound {
     streams: Option<Streams>,
     material: Option<MaterialHandle>,
+    /// Slot 0 holds the run records (true), the scene records (false), or neither.
+    run_records: Option<bool>,
     changes: StateChanges,
 }
 

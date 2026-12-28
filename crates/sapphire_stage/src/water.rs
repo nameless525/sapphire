@@ -216,14 +216,18 @@ impl WaterTwin {
         Self { bodies, bounds, state }
     }
 
+    pub(crate) fn bounded_bodies(&self) -> impl Iterator<Item = (&TwinBody, BodyBounds)> {
+        self.bodies.iter().zip(self.bounds.iter().copied())
+    }
+
     /// Reject distant samples without visiting a lake's outline or a river's points.
     fn columns(&self, ground: Vec2, limit: usize) -> impl Iterator<Item = (&TwinBody, WaterColumn)> {
-        self.bodies.iter().zip(self.bounds.iter()).take(limit).filter_map(move |(body, &(min, max))| {
+        self.bounded_bodies().take(limit).filter_map(move |(body, (min, max))| {
             let (x, z) = (ground.x, ground.y);
             if !(min[0] <= x && x <= max[0] && min[1] <= z && z <= max[1]) {
                 return None;
             }
-            Some((body, body.shape.water_column(x, z)?))
+            Some((body, body.shape.water_column_in_bounds(x, z)?))
         })
     }
 

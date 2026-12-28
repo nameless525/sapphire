@@ -450,7 +450,8 @@ const AMBIENT_PASS: &str = "ambient";
 pub(crate) const WORKGROUP: u32 = 64;
 /// The prefilter's square workgroups (WGSL `PREFILTER_WORKGROUP`).
 pub(crate) const PREFILTER_WORKGROUP: u32 = 8;
-/// GTAO's square workgroups (WGSL `GTAO_WORKGROUP`). The depth prefilter's workgroup also
+/// Texels a side of GTAO's workgroups (WGSL `GTAO_WORKGROUP`). The denoiser takes two
+/// adjacent texels per thread. The depth prefilter's workgroup
 /// reduces its 8 × 8 texels to one texel of the last mip: `8 = 2^(GTAO_DEPTH_MIPS − 1)`.
 pub(crate) const GTAO_WORKGROUP: u32 = 8;
 /// Mips of GTAO's half-resolution view distance (WGSL `GTAO_DEPTH_MIPS`).

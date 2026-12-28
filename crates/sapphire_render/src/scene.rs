@@ -23,10 +23,9 @@
 //!   buffer's are neither uploaded nor drawn, and the draw list takes whole instances, in slot
 //!   order, while their draws fit the records' ([`DrawLimits`]).
 //!
-//! The commands are for the CPU-driven submission path, which is portable everywhere: each
-//! draw binds the mesh's vertices and its draw record by buffer offset. The GPU-driven path
-//! (later) writes equivalent multi-draw-indirect records on the GPU, using `base_vertex` and
-//! `first_instance` instead (see the crate docs).
+//! The commands are for the portable CPU-driven submission path. Mesh vertices are selected by
+//! buffer offset, draw records by first instance where supported and by buffer offset elsewhere
+//! (see the crate docs).
 //!
 //! Draws of static meshes are grouped by position format, whose pipelines and stream slab
 //! differ, and within a format by surface variant ([`SurfaceVariant`]: the material's family and
@@ -54,7 +53,7 @@ use glam::Mat4;
 use sapphire_assets::material::{MaterialFamily, MaterialFlags};
 use sapphire_rhi::wgpu;
 
-use crate::bounds::Sphere;
+use crate::bounds::{Sphere, max_stretch};
 use crate::buffer::{self, GrowableBuffer};
 use crate::draw::Orders;
 use crate::gpu_types::{DrawData, InstanceData};
@@ -75,7 +74,7 @@ pub(crate) struct GpuScene {
     slots: InstanceSlots,
     draw_list: DrawList,
     instances: GrowableBuffer,
-    /// Draw records, read as instance-step vertex data (vertex slot 1).
+    /// Draw records, read as instance-step vertex data (vertex slot 0).
     draws: GrowableBuffer,
     /// What the draw list must follow since it was built (M6 J6b).
     changes: ListChanges,
@@ -605,8 +604,10 @@ pub(crate) struct InstanceSlots {
 
 #[derive(Clone, Copy, Debug)]
 struct Slot {
-    /// `None` while the slot is free.
-    id: Option<InstanceId>,
+    /// The IDs live in [`InstanceSlots::ids`]. A walk in slot order needs only occupancy.
+    live: bool,
+    /// [`max_stretch`] of the current transform. Shared by the views, shadows and mip estimate.
+    stretch: f32,
     mesh: MeshHandle,
     /// Listed in `InstanceSlots::dirty`.
     dirty: bool,
@@ -630,7 +631,7 @@ impl InstanceSlots {
         self.reposed.clear();
         for id in &deltas.removed {
             if let Some(slot) = self.ids.remove(id) {
-                self.slots[slot as usize].id = None;
+                self.slots[slot as usize].live = false;
                 self.free.push(slot);
                 self.freed.push(slot);
                 drawn_changed = true;
@@ -638,7 +639,7 @@ impl InstanceSlots {
         }
         if !self.remeshed.is_empty() {
             for (index, slot) in self.slots.iter_mut().enumerate() {
-                if slot.id.is_some() && self.remeshed.contains(&slot.mesh) {
+                if slot.live && self.remeshed.contains(&slot.mesh) {
                     self.meshed.push(to_u32(index));
                     slot.posed = None;
                 }
@@ -661,7 +662,7 @@ impl InstanceSlots {
                     slot
                 }
                 None => {
-                    let slot = self.allocate(instance.id, instance.mesh);
+                    let slot = self.allocate(instance.mesh);
                     self.ids.insert(instance.id, slot);
                     self.meshed.push(slot);
                     drawn_changed = true;
@@ -671,6 +672,7 @@ impl InstanceSlots {
                 }
             };
             let entry = &mut self.slots[slot as usize];
+            entry.stretch = max_stretch(instance.transform);
             if !entry.dirty {
                 entry.dirty = true;
                 self.dirty.push(slot);
@@ -700,20 +702,20 @@ impl InstanceSlots {
     pub(crate) fn reach(&self, slot: u32) -> CasterReach {
         self.slots
             .get(slot as usize)
-            .filter(|entry| entry.id.is_some())
+            .filter(|entry| entry.live)
             .map_or(CasterReach::Every, |entry| entry.reach)
     }
 
     /// The zone cell the live instance in `slot` draws as part of (M6 J7b), if any.
     pub(crate) fn cell(&self, slot: u32) -> Option<CellPart> {
-        self.slots.get(slot as usize).filter(|entry| entry.id.is_some()).and_then(|entry| entry.cell)
+        self.slots.get(slot as usize).filter(|entry| entry.live).and_then(|entry| entry.cell)
     }
 
     /// Points the live instance in `slot` at entry `index` of the frame's character buffer (0,
     /// the world's key light, for none), marking it for upload if that changed. Free slots are
     /// left alone.
     pub(crate) fn set_character(&mut self, slot: u32, index: u32) {
-        let Some(entry) = self.slots.get_mut(slot as usize).filter(|entry| entry.id.is_some()) else {
+        let Some(entry) = self.slots.get_mut(slot as usize).filter(|entry| entry.live) else {
             return;
         };
         let data = &mut self.data[slot as usize];
@@ -737,7 +739,7 @@ impl InstanceSlots {
     /// stopped being cut ([`Self::cut`]), which moves its opaque draws between variants. Free
     /// slots are left alone.
     pub(crate) fn set_cut(&mut self, slot: u32, fade: f32, dissolve: f32) -> bool {
-        let Some(entry) = self.slots.get_mut(slot as usize).filter(|entry| entry.id.is_some()) else {
+        let Some(entry) = self.slots.get_mut(slot as usize).filter(|entry| entry.live) else {
             return false;
         };
         let data = &mut self.data[slot as usize];
@@ -781,10 +783,11 @@ impl InstanceSlots {
         }
     }
 
-    fn allocate(&mut self, id: InstanceId, mesh: MeshHandle) -> u32 {
+    fn allocate(&mut self, mesh: MeshHandle) -> u32 {
         let slot = self.free.pop().unwrap_or_else(|| {
             self.slots.push(Slot {
-                id: None,
+                live: false,
+                stretch: 1.0,
                 mesh,
                 dirty: false,
                 posed: None,
@@ -795,7 +798,7 @@ impl InstanceSlots {
             to_u32(self.slots.len() - 1)
         });
         let entry = &mut self.slots[slot as usize];
-        entry.id = Some(id);
+        entry.live = true;
         entry.mesh = mesh;
         entry.posed = None;
         entry.cell = None;
@@ -814,9 +817,7 @@ impl InstanceSlots {
 
     /// Live instances in slot `limit` or later.
     pub(crate) fn live_past(&self, limit: u32) -> usize {
-        self.slots
-            .get(limit as usize..)
-            .map_or(0, |past| past.iter().filter(|slot| slot.id.is_some()).count())
+        self.slots.get(limit as usize..).map_or(0, |past| past.iter().filter(|slot| slot.live).count())
     }
 
     /// The slot of a live instance.
@@ -826,7 +827,7 @@ impl InstanceSlots {
 
     /// The mesh of the live instance in `slot`.
     pub(crate) fn mesh(&self, slot: u32) -> Option<MeshHandle> {
-        self.slots.get(slot as usize).filter(|entry| entry.id.is_some()).map(|entry| entry.mesh)
+        self.slots.get(slot as usize).filter(|entry| entry.live).map(|entry| entry.mesh)
     }
 
     /// Slots the last [`Self::apply`] freed.
@@ -844,7 +845,7 @@ impl InstanceSlots {
     /// cooked ones (the `bounds` module), listing it in [`Self::reposed`] if that changed. Free slots
     /// are left alone.
     pub(crate) fn set_posed(&mut self, slot: u32, posed: Option<Sphere>) {
-        let Some(entry) = self.slots.get_mut(slot as usize).filter(|entry| entry.id.is_some()) else {
+        let Some(entry) = self.slots.get_mut(slot as usize).filter(|entry| entry.live) else {
             return;
         };
         if entry.posed != posed {
@@ -856,7 +857,7 @@ impl InstanceSlots {
     /// The object-space bounds the live instance in `slot` was last posed with, where they aren't
     /// its mesh's cooked ones.
     pub(crate) fn posed(&self, slot: u32) -> Option<Sphere> {
-        self.slots.get(slot as usize).filter(|entry| entry.id.is_some()).and_then(|entry| entry.posed)
+        self.slots.get(slot as usize).filter(|entry| entry.live).and_then(|entry| entry.posed)
     }
 
     /// Slots whose posed bounds changed since the last [`Self::apply`]: what's chosen by those
@@ -868,26 +869,32 @@ impl InstanceSlots {
     /// The live instance in `slot`'s bounding sphere in the world: its pose's, or else its mesh's
     /// cooked one, placed by its transform.
     pub(crate) fn world_bounds(&self, slot: u32, meshes: &[MeshRecord]) -> Option<Sphere> {
-        let entry = self.slots.get(slot as usize).filter(|entry| entry.id.is_some())?;
+        let entry = self.slots.get(slot as usize).filter(|entry| entry.live)?;
         let record = meshes.get(entry.mesh.index())?;
         let transform = Mat4::from_cols_array_2d(&self.data[slot as usize].world_from_object);
-        Some(entry.posed.unwrap_or(record.bounds).transformed(transform))
+        Some(entry.posed.unwrap_or(record.bounds).transformed_with_stretch(transform, entry.stretch))
+    }
+
+    /// The stretch of [`Self::transform`], or the identity's for a missing instance.
+    pub(crate) fn stretch(&self, slot: u32) -> f32 {
+        self.slots.get(slot as usize).filter(|entry| entry.live).map_or(1.0, |entry| entry.stretch)
     }
 
     /// The transform of the live instance in `slot`.
     pub(crate) fn transform(&self, slot: u32) -> Option<Mat4> {
         self.slots
             .get(slot as usize)
-            .filter(|entry| entry.id.is_some())
+            .filter(|entry| entry.live)
             .map(|_| Mat4::from_cols_array_2d(&self.data[slot as usize].world_from_object))
     }
 
     /// Whether the live instance in `slot` moved since the last frame drawn: its transform isn't the
     /// one it was last drawn with.
     pub(crate) fn moved(&self, slot: u32) -> bool {
-        let live = self.slots.get(slot as usize).is_some_and(|entry| entry.id.is_some());
-        live && self.data[slot as usize].previous_world_from_object
-            != self.data[slot as usize].world_from_object
+        // A clean slot settled at its current transform. Avoid reading two matrices for it.
+        self.slots.get(slot as usize).is_some_and(|entry| entry.live && entry.dirty)
+            && self.data[slot as usize].previous_world_from_object
+                != self.data[slot as usize].world_from_object
     }
 
     /// Settles every slot as a frame drawn does, writing nothing: for tests of what follows it.
@@ -908,7 +915,7 @@ impl InstanceSlots {
         self.slots
             .iter()
             .enumerate()
-            .filter(|(_, slot)| slot.id.is_some())
+            .filter(|(_, slot)| slot.live)
             .map(|(index, slot)| (to_u32(index), slot.mesh))
     }
 
@@ -956,9 +963,9 @@ impl Hasher for IdHasher {
     }
 }
 
-/// One `draw_indexed` call on the CPU-driven path, with `base_vertex` 0 and instances `0..1`:
-/// the mesh's streams (vertex slots 1–3) are bound at `first_vertex` of their slab (indices are
-/// mesh-relative), slot 0 at draw record `draw_id`, and group 3 to `material`'s.
+/// A static draw on the CPU-driven path. Its mesh's streams are bound at `first_vertex` of
+/// their slab (indices are mesh-relative), slot 0 supplies record `draw_id` and group 3 binds
+/// `material`'s resources.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DrawCommand {
     pub indices: Range<u32>,
@@ -1384,6 +1391,23 @@ mod tests {
         slots.apply(&deltas(&[instance(20, 0, 0.0)], &[]));
         assert_eq!(slot_of(&slots, 20), Some(slot), "reused");
         assert_eq!(slots.posed(slot), None);
+        assert_eq!(slots.world_bounds(slot, &meshes), Some(cooked));
+
+        // A move changes the stretch even if neither the mesh nor the pose changes.
+        slots.set_posed(slot, Some(reaching));
+        let mut transform = Mat4::from_scale(Vec3::new(2.0, 1.0, 1.0));
+        transform.y_axis.x = 1.0;
+        let sheared = MeshInstance { transform, ..instance(20, 0, 0.0) };
+        assert!(!slots.apply(&deltas(&[sheared], &[])));
+        assert_eq!(slots.world_bounds(slot, &meshes), Some(reaching.transformed(transform)));
+        assert_eq!(slots.stretch(slot).to_bits(), max_stretch(transform).to_bits());
+        assert!(slots.moved(slot));
+        flushed(&mut slots);
+        assert!(!slots.moved(slot));
+        assert_eq!(slots.world_bounds(slot, &meshes), Some(reaching.transformed(transform)));
+        slots.apply(&deltas(&[instance(30, 0, 0.0)], &[20]));
+        assert_eq!(slot_of(&slots, 30), Some(slot));
+        assert_eq!(slots.stretch(slot), 1.0);
         assert_eq!(slots.world_bounds(slot, &meshes), Some(cooked));
     }
 

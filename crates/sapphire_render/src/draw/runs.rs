@@ -1,6 +1,6 @@
 //! Instanced runs (M5 D2, spec §5.12 "Scene and draws", m5-plan §3 "Instancing without first
 //! instance"): neighbours in a view's list that draw the same thing, the same mesh, level, submesh
-//! and material through the same pipeline, draw as one call of instances `0..n`.
+//! and material through the same pipeline, draw as one instanced call.
 //!
 //! - **Where runs form:** in the groups of static depth-writing surfaces (a position format, a
 //!   surface variant that writes depth, the surfaces set) that a view sorts, from neighbours in the
@@ -27,13 +27,13 @@
 //!   and the scene prepass runs the buildings. `DrawRuns::Shadows` runs the shadow views alone, as
 //!   D2's first change shipped, for the bench's before and after.
 //! - **How a run's records reach the shader:** a vertex stage reads its draw's record as
-//!   instance-step vertex data (slot 0), with no first instance (the iOS Simulator has none, ADR
-//!   0002), so a run's records must lie side by side, the first where the slot is bound. The draw
+//!   instance-step vertex data (slot 0), so a run's records must lie side by side. Its first
+//!   record is selected by first instance, or by buffer offset on the iOS Simulator. The draw
 //!   list's records lie in slot order, an instance's submeshes together, so a run's seldom do. Each
 //!   frame, as each list forms its runs, a run of more than one draw lists its records' indices in
 //!   the frame's run records, which the uploads pass copies into their own buffer
-//!   ([`RunRecords`]) through the staging belt; the run binds that buffer at its first. A run of one
-//!   binds its record where it lies, as every draw did before. Where the main view formed runs, the
+//!   ([`RunRecords`]) through the staging belt. A run of one reads its record directly from
+//!   the draw list's buffer. Where the main view formed runs, the
 //!   scene prepass takes them wherever its group lists what the main view's does (always, as they
 //!   share one view's tests and one key), and writes no records of those; the opaque surfaces,
 //!   which only it runs, it forms and lists itself. Nothing changes in a shader or a

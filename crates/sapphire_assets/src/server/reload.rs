@@ -49,7 +49,7 @@ pub(super) struct Next {
     /// Decoded bytes, once read.
     pub data: Option<Arc<AlignedVec>>,
     /// The mesh's CPU copy its decode made, until its upload hands it over ([`AssetServer::keep_mesh_copy`]).
-    pub copy: Option<Mesh>,
+    pub copy: Option<Box<Mesh>>,
     /// Its dependencies, from the new table of contents; linked as the asset's children too, so
     /// a failing one fails this version.
     pub children: Vec<UntypedHandle>,
@@ -397,7 +397,7 @@ impl AssetServer {
                     admitted: None,
                 };
                 let before = self.resident(key);
-                self.slots[key].next = Some(next);
+                self.slots[key].next = Some(Box::new(next));
                 self.recount(key, before);
                 self.read(key);
             }
@@ -416,7 +416,7 @@ impl AssetServer {
         // A replacement normally binds the new texture. If it was undone
         // or failed, send the material the app still has instead.
         if slot.needs_rebind && slot.next.is_none() {
-            slot.next = Some(Next {
+            slot.next = Some(Box::new(Next {
                 stage: NextStage::Waiting,
                 data: slot.data.clone(),
                 copy: None,
@@ -424,7 +424,7 @@ impl AssetServer {
                 size: slot.size,
                 hash: slot.hash,
                 admitted: None,
-            });
+            }));
         }
         let slot = &self.slots[key];
         let Some(next) = slot.next.as_ref().filter(|next| next.stage == NextStage::Waiting) else { return };

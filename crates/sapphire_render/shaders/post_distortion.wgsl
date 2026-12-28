@@ -54,11 +54,10 @@ fn bend_at(here: vec2<f32>, uv: vec2<f32>) -> Bend {
     let moved = offset * saturate(edge / BEND_EDGE) * vec2<f32>(1.0 / aspect, 1.0);
     let half_pixel = 0.5 * post.frame.yz;
     let there = clamp(uv + moved, half_pixel, 1.0 - half_pixel);
-    let own_world = bend_world(uv);
-    let there_world = bend_world(there);
     let pixels = (there - uv) / post.frame.yz;
     var bend: Bend;
-    bend.bent = own_world >= BEND_WORLD && there_world >= BEND_WORLD && length(pixels) >= BEND_LEAST;
+    // Most pixels do not move. Test the displacement before the eight filtered mask reads.
+    bend.bent = length(pixels) >= BEND_LEAST && bend_world(uv) >= BEND_WORLD && bend_world(there) >= BEND_WORLD;
     bend.uv = select(uv, there, bend.bent);
     bend.pixels = select(vec2<f32>(0.0), pixels, bend.bent);
     return bend;

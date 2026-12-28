@@ -39,7 +39,12 @@ impl Sphere {
     /// This sphere after `transform`, grown by its largest stretch ([`max_stretch`]) so it still
     /// holds the mesh.
     pub(crate) fn transformed(self, transform: Mat4) -> Self {
-        Self { center: transform.transform_point3(self.center), radius: self.radius * max_stretch(transform) }
+        self.transformed_with_stretch(transform, max_stretch(transform))
+    }
+
+    /// As [`Self::transformed`] with [`max_stretch`] already computed for this transform.
+    pub(crate) fn transformed_with_stretch(self, transform: Mat4, stretch: f32) -> Self {
+        Self { center: transform.transform_point3(self.center), radius: self.radius * stretch }
     }
 
     /// The smallest sphere holding both this one and `other`.

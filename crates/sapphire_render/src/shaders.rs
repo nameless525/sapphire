@@ -945,6 +945,20 @@ pub(crate) fn validate(program: Program, sources: &ShaderSources) -> Result<naga
     if Program::HALF.contains(&program) {
         validate_at(program, sources, Precision::Half)?;
     }
+    // A valid edit with smaller groups would leave part of the history unwritten.
+    if program == Program::Temporal {
+        let size = crate::temporal::RESOLVE_GROUP;
+        for entry in &module.entry_points {
+            if crate::temporal::RESOLVE_ENTRIES.contains(&entry.name.as_str())
+                && (entry.workgroup_size != size || entry.workgroup_size_overrides.is_some())
+            {
+                return Err(ShaderError::Pipeline {
+                    programs: program.name().to_owned(),
+                    message: format!("{} requires a fixed workgroup size of {size:?}", entry.name),
+                });
+            }
+        }
+    }
     Ok(module)
 }
 

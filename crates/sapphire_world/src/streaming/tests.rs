@@ -123,6 +123,14 @@ fn frame(streamer: &mut Streamer<u32>, focus: [f32; 3], server: &mut AssetServer
     server.update();
     server.upload(accept);
     streamer.update(focus, server, host);
+    // Check the pending list against every active place as the focus and the loads change.
+    let mut active = streamer.places.iter().filter(|place| place.want == Want::Active);
+    assert_eq!(
+        streamer.near_is_loaded(),
+        streamer.scanned()
+            && active.clone().all(|place| matches!(place.meshes, Meshes::Loaded(_) | Meshes::Failed))
+    );
+    assert_eq!(streamer.first_cells_in(), streamer.scanned() && active.all(StreamPlace::settled));
 }
 
 /// Frames until nothing's left to do.
@@ -685,7 +693,10 @@ fn a_preload_makes_the_first_update_whole_whatever_the_budget() {
     let mut streamer = streamer(&mut server, StreamSettings { budget, ..settings() });
     let focus = [16.0, 0.0, 16.0];
     streamer.preload(focus, &mut server, accept);
+    assert!(streamer.near_is_loaded());
+    assert!(!streamer.first_cells_in());
     streamer.update(focus, &mut server, &mut host);
+    assert!(streamer.first_cells_in());
     let within = cells_within(SMALL, (16.0, 16.0), 64.0);
     assert_eq!(host.live() as u32, within * (1 + SMALL.instances + SMALL.lights) + 1);
     // The next frame's back on the budget.
@@ -967,6 +978,8 @@ fn a_cells_shelter_tile_comes_and_goes_with_its_meshes() {
     let (mut server, mut streamer) = sheltered_streamer(&[[0, 0], [1, 0], [7, 7]]);
     let mut host = Ledger::default();
     settle(&mut streamer, [16.0, 0.0, 16.0], &mut server, &mut host);
+    // Optional tiles decode independently and never hold up the meshes that settle waits for.
+    while server.wait(Duration::from_secs(10)) {}
     let tile = streamer.shelter_tile([0, 0], &server).expect("near the focus: in");
     assert_eq!((tile.coord.map(|value| value.to_native()), tile.side.to_native()), ([0, 0], 8));
     assert_eq!(tile.at(3, 3), sapphire_zone::shelter::encode_height(Some(3.0)));
@@ -976,8 +989,45 @@ fn a_cells_shelter_tile_comes_and_goes_with_its_meshes() {
 
     // Across the zone: the near tiles are let go of with their cells, the far one comes in.
     settle(&mut streamer, [7.5 * 32.0, 0.0, 7.5 * 32.0], &mut server, &mut host);
+    while server.wait(Duration::from_secs(10)) {}
     assert!(streamer.shelter_tile([0, 0], &server).is_none(), "let go with its cell");
     assert!(streamer.shelter_tile([7, 7], &server).is_some());
+}
+
+#[test]
+fn prefetch_waits_for_the_last_mesh_then_arrival_waits_for_placement() {
+    let (mut server, _) = server_over(SyntheticZone { side: 2, instances: 0, ..SMALL });
+    let mut config = StreamSettings { activate: 20.0, load: 20.0, backdrop: false, ..settings() };
+    config.budget.entities = 2;
+    config.budget.pace = StreamPace::Steps;
+    let mut streamer = streamer(&mut server, config);
+    // Three active cells, at distances 0, 16 and 20. The first request covers just the nearest two.
+    let focus = [12.0, 0.0, 16.0];
+    streamer.prefetch(focus, &mut server, false);
+    while server.wait(Duration::from_secs(10)) {}
+    server.upload(|upload| {
+        if upload.id() == SyntheticZone::cell_mesh(0, 0) {
+            return Err("mesh upload refused".into());
+        }
+        Ok(())
+    });
+    streamer.prefetch(focus, &mut server, false);
+    assert!(matches!(streamer.places[0].meshes, Meshes::Failed));
+    assert!(matches!(streamer.places[1].meshes, Meshes::Loaded(_)));
+    assert!(matches!(streamer.places[2].meshes, Meshes::Loading(_)));
+    assert!(!streamer.near_is_loaded());
+
+    let last = server.load::<Mesh>(SyntheticZone::cell_mesh(1, 0)).unwrap();
+    server.finish(&last, accept).unwrap();
+    streamer.prefetch(focus, &mut server, false);
+    assert!(streamer.near_is_loaded());
+    assert!(!streamer.first_cells_in());
+    let mut host = Ledger::default();
+    frame(&mut streamer, focus, &mut server, &mut host);
+    assert!(!streamer.first_cells_in(), "only one cell's mesh and light fit");
+    frame(&mut streamer, focus, &mut server, &mut host);
+    assert!(streamer.first_cells_in());
+    assert_eq!((streamer.stats().active, streamer.stats().failed), (2, 1));
 }
 
 #[test]

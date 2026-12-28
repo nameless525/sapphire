@@ -599,9 +599,8 @@ struct PackedVertex {
 }
 
 // Vertex buffer slot 0 (`pipelines::DRAW_ATTRIBUTES`), stepped per instance: the draw record.
-// CPU-driven draws bind it at their own record and draw instance 0; GPU-driven multi-draw
-// indirect (later) binds it at 0 and selects the record with `first_instance`. Either way the
-// shaders never read `instance_index`.
+// Draws select records with `first_instance` where supported, otherwise by binding the
+// buffer at the first record and starting at instance 0. Shaders never read `instance_index`.
 struct DrawRecord {
     @location(5) instance: u32,
     @location(6) material: u32,

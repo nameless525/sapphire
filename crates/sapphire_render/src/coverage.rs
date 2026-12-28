@@ -51,7 +51,7 @@ use sapphire_assets::material::{
 };
 use sapphire_assets::mesh::{ArchivedMesh, PositionFormat};
 
-use crate::bounds::{Sphere, max_stretch};
+use crate::bounds::Sphere;
 use crate::characters::CharacterTable;
 use crate::draw::{DrawSet, Source, ViewList, ViewLists, Walk, has_level};
 use crate::foliage_field::MAX_SCALE;
@@ -408,13 +408,14 @@ impl CoverageEstimate {
             self.materials.resize(inputs.materials.len(), [f32::INFINITY; 2]);
         }
         let views = inputs.views;
+        let mut footprints = MainFootprints::new();
         for (walk, view) in reads(&views) {
             if let Some(list) = inputs.lists.list(walk) {
-                self.walk(inputs, list, view);
+                self.walk(inputs, list, view, &mut footprints);
             }
         }
         if views.held != 0 {
-            self.walk_held(inputs);
+            self.walk_held(inputs, &mut footprints);
         }
         self.walk_field(inputs);
         self.textures.clear();
@@ -448,7 +449,13 @@ impl CoverageEstimate {
     }
 
     /// Takes the surfaces `list` holds that `view` reads textures in.
-    fn walk(&mut self, inputs: &CoverageInputs<'_>, list: &ViewList, view: View) {
+    fn walk(
+        &mut self,
+        inputs: &CoverageInputs<'_>,
+        list: &ViewList,
+        view: View,
+        footprints: &mut MainFootprints,
+    ) {
         for variant in SurfaceVariant::ALL.into_iter().filter(|&variant| view.reads(variant)) {
             for source in SOURCES {
                 // Whichever level of detail an entry draws, its slot's density is the least over the levels
@@ -463,7 +470,7 @@ impl CoverageEstimate {
                 };
                 for entry in list.group(source, variant, DrawSet::Surfaces) {
                     if let Some(draw) = draw(entry.at) {
-                        self.take(inputs, draw, view);
+                        self.take(inputs, draw, view, footprints);
                     }
                 }
                 // Insets already read the whole surface. A shadow sees only the cutout.
@@ -481,7 +488,7 @@ impl CoverageEstimate {
     /// Takes the masked and foliage draws the held cascades' maps hold ([`CoverageViews::held`]), each
     /// by the finest texel of those holding it at the level it was drawn at: one walk of the draw list's
     /// surfaces a shadow view reads, whatever the number of cascades held.
-    fn walk_held(&mut self, inputs: &CoverageInputs<'_>) {
+    fn walk_held(&mut self, inputs: &CoverageInputs<'_>, footprints: &mut MainFootprints) {
         let views = inputs.views;
         let shadow = View::Shadow(0.0);
         for variant in SurfaceVariant::ALL.into_iter().filter(|&variant| shadow.reads(variant)) {
@@ -502,7 +509,7 @@ impl CoverageEstimate {
                     .filter_map(|cascade| views.cascades[cascade])
                     .reduce(f32::min);
                 if let Some(texel) = texel {
-                    self.take(inputs, draw, View::Shadow(texel));
+                    self.take(inputs, draw, View::Shadow(texel), footprints);
                 }
             }
         }
@@ -538,28 +545,21 @@ impl CoverageEstimate {
     }
 
     /// Takes one draw's bound into its material's.
-    fn take(&mut self, inputs: &CoverageInputs<'_>, draw: Drawn, view: View) {
+    fn take(
+        &mut self,
+        inputs: &CoverageInputs<'_>,
+        draw: Drawn,
+        view: View,
+        footprints: &mut MainFootprints,
+    ) {
         let bound = view.bound_of(|| {
             let record = inputs.meshes.get(draw.mesh);
             let density =
                 record.map_or(0.0, |record| record.texel_density.of_draw(&record.lods, draw.first_index));
-            let transform = inputs.slots.transform(draw.slot).unwrap_or(Mat4::IDENTITY);
-            let stretch = max_stretch(transform);
+            let stretch = inputs.slots.stretch(draw.slot);
             let meters = match view {
                 View::Shadow(texel) => texel,
-                _ => match inputs.slots.world_bounds(draw.slot, inputs.meshes) {
-                    Some(sphere) => {
-                        // A static draw's box can be nearer than its sphere says it can be: a street
-                        // whose sphere holds the camera, seen from above it.
-                        let local_box = record.and_then(|record| record.texel_density.local_box);
-                        let floor = match local_box.filter(|_| !draw.deformed) {
-                            Some(local_box) => box_distance(local_box, transform, inputs.views.footprint.eye),
-                            None => 0.0,
-                        };
-                        inputs.views.footprint.meters_per_pixel(sphere, floor)
-                    }
-                    None => 0.0,
-                },
+                _ => footprints.get(draw.slot, || draw.main_meters(inputs, record)),
             };
             let deformed = if draw.deformed { DEFORMED_STRETCH } else { 1.0 };
             // A shrinking expression transform needs finer mips. Use the finest of the
@@ -587,6 +587,32 @@ impl CoverageEstimate {
     }
 }
 
+/// A slot has one mesh, pose and transform throughout this estimate, hence one main-view
+/// footprint for all its submeshes. Merged cells draw theirs together. Repeated buildings draw
+/// one submesh across several slots before the next. Keep a small window across those runs,
+/// independent of the scene's slot count, and recompute on a collision.
+struct MainFootprints([Option<(u32, f32)>; FOOTPRINT_SLOTS]);
+
+const FOOTPRINT_SLOTS: usize = 64;
+
+impl MainFootprints {
+    fn new() -> Self {
+        Self([None; FOOTPRINT_SLOTS])
+    }
+
+    fn get(&mut self, slot: u32, measure: impl FnOnce() -> f32) -> f32 {
+        let entry = &mut self.0[slot as usize % FOOTPRINT_SLOTS];
+        if let Some((known, meters)) = *entry
+            && known == slot
+        {
+            return meters;
+        }
+        let meters = measure();
+        *entry = Some((slot, meters));
+        meters
+    }
+}
+
 /// One draw, as the estimate reads it.
 #[derive(Clone, Copy)]
 struct Drawn {
@@ -598,6 +624,21 @@ struct Drawn {
 }
 
 impl Drawn {
+    fn main_meters(self, inputs: &CoverageInputs<'_>, record: Option<&MeshRecord>) -> f32 {
+        let Some(sphere) = inputs.slots.world_bounds(self.slot, inputs.meshes) else { return 0.0 };
+        // A static draw's box can be nearer than its sphere says it can be: a street
+        // whose sphere holds the camera, seen from above it.
+        let local_box = record.and_then(|record| record.texel_density.local_box);
+        let floor = match local_box.filter(|_| !self.deformed) {
+            Some(local_box) => {
+                let transform = inputs.slots.transform(self.slot).unwrap_or(Mat4::IDENTITY);
+                box_distance(local_box, transform, inputs.views.footprint.eye)
+            }
+            None => 0.0,
+        };
+        inputs.views.footprint.meters_per_pixel(sphere, floor)
+    }
+
     fn of_static(command: &DrawCommand) -> Self {
         Self {
             slot: command.slot,

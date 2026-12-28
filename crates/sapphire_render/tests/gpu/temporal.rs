@@ -1376,7 +1376,10 @@ fn edited_temporal_shaders_rebuild_its_pipelines() {
         sources.set(ShaderFile::Temporal, text.replace(old, new));
         sources
     };
-    let blue = edit("vec4<f32>(expand(blended), ", "vec4<f32>(vec3<f32>(0.0, 0.0, 1.0), ");
+    let mut blue = edit("vec4<f32>(expand(blended), ", "vec4<f32>(vec3<f32>(0.0, 0.0, 1.0), ");
+    // A developer's own compute entry can use another workgroup size.
+    let file = ShaderFile::Temporal;
+    blue.set(file, format!("{}\n@compute @workgroup_size(1) fn probe() {{}}", blue.get(file)));
     let update = frames.renderer.set_shader_sources(&blue).expect("a valid edit");
     assert_eq!(update, ShaderUpdate { programs: 1, pipelines: 2 });
     let tinted = draw_sphere(&gpu, &mut frames, ball, 8, false)[middle];
@@ -1384,6 +1387,12 @@ fn edited_temporal_shaders_rebuild_its_pipelines() {
         tinted[2] > tinted[0].saturating_add(100) && tinted[2] > tinted[1].saturating_add(100),
         "{tinted:?}"
     );
+
+    // The old group size still validates as WGSL but covers only half the dispatch.
+    let small = edit("const GROUP_X = 16u;", "const GROUP_X = 8u;");
+    let error = frames.renderer.set_shader_sources(&small).unwrap_err();
+    assert!(matches!(error, ShaderError::Pipeline { .. }), "{error}");
+    assert!(frames.renderer.shader_sources() == &blue, "the incompatible edit replaced the resolve");
 
     // A resolve renamed validates but builds no pipeline: the renderer keeps what it has.
     let renamed = edit("fn cs_temporal_resolve(", "fn cs_renamed(");

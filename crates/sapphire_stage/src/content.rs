@@ -617,7 +617,8 @@ impl GpuAssets {
     fn follow_water_looks(&self, renderer: &mut Renderer) {
         for (id, held) in &self.water {
             let handle = self.previous_water.get(id).copied().unwrap_or(held.object);
-            renderer.set_water_look(handle, self.water_look(*id));
+            let (look, order) = self.water_look(*id);
+            renderer.set_ordered_water_look(handle, look, order);
         }
     }
 
@@ -674,11 +675,11 @@ impl GpuAssets {
 
     /// How the body `id` draws: shown if it's the zone on stage's, with that zone's look; unshown if it's the
     /// zone a trip is bringing's, until the arrival hands its looks over (M6 W3b).
-    fn water_look(&self, id: AssetId) -> WaterLook {
+    fn water_look(&self, id: AssetId) -> (WaterLook, u32) {
         let look = self.water_looks.get(&id).copied();
-        let BodyLook { material, probe, shore_margin, falls, rest, frozen } = look.unwrap_or_default();
+        let BodyLook { material, probe, shore_margin, falls, rest, frozen, order } = look.unwrap_or_default();
         let material = material.and_then(|material| self.materials.get(&material)).map(|held| held.object);
-        WaterLook { material, probe, shore_margin, shown: look.is_some(), falls, rest, frozen }
+        (WaterLook { material, probe, shore_margin, shown: look.is_some(), falls, rest, frozen }, order)
     }
 
     /// Nothing uploaded, for a new renderer, which is told what this one was: the server sends it
@@ -1015,7 +1016,7 @@ impl GpuAssets {
             };
             // Stage it hidden even for a visible replacement. At the draw limit the old mesh must
             // keep its place until the new upload succeeds.
-            let look = self.water_look(id);
+            let (look, order) = self.water_look(id);
             let handle = renderer.upload_water(surface, WaterLook { shown: false, ..look })?;
             if let Some(previous) = self.water.insert(id, Held { slot, generation, object: handle }) {
                 if look.shown
@@ -1026,7 +1027,7 @@ impl GpuAssets {
                     renderer.free_water(previous.object);
                 }
             } else if look.shown {
-                renderer.set_water_look(handle, look);
+                renderer.set_ordered_water_look(handle, look, order);
             }
         } else if let Some(probes) = upload.get::<ReflectionProbes>() {
             // Every set goes on the renderer as it comes, which keeps their texels; the one wanted is shown by
@@ -10493,6 +10494,8 @@ pub(crate) struct DrawnWater {
 /// How a water body draws, as its zone names it: what [`WaterLook`] is once its material is uploaded.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct BodyLook {
+    /// Position in the zone's presentation, starting at one to leave the sea plane first.
+    order: u32,
     material: Option<AssetId>,
     probe: Option<u32>,
     shore_margin: f32,
@@ -10515,7 +10518,8 @@ pub(crate) fn drawn_water(zone: &ArchivedZone) -> Vec<DrawnWater> {
         .water
         .iter()
         .filter(|surface| Some(surface.id.to_native()) != sea)
-        .filter_map(|surface| {
+        .enumerate()
+        .filter_map(|(index, surface)| {
             let mesh = surface.mesh.as_ref().copied()?;
             let volume =
                 zone.simulation.water.iter().find(|volume| volume.id.to_native() == surface.id.to_native());
@@ -10555,6 +10559,7 @@ pub(crate) fn drawn_water(zone: &ArchivedZone) -> Vec<DrawnWater> {
             });
             let rest = sapphire_zone::water::river::rest_reach(mouth, after, speed);
             let look = BodyLook {
+                order: index as u32 + 1,
                 material: surface.material.as_ref().copied(),
                 probe: surface.probe.as_ref().map(|probe| probe.to_native()),
                 shore_margin: surface.shore_margin.to_native(),

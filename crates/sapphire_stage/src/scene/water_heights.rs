@@ -18,11 +18,13 @@ use std::sync::Arc;
 use sapphire_math::Vec3;
 use sapphire_render::ShelterMap;
 use sapphire_render::precipitation::{SHELTER_OPEN, encode_height};
+use sapphire_zone::water::{WaterShape, lake_crossings, river_heights};
 
 use crate::water::WaterTwin;
 
 /// Texels a side of the window.
 const SIDE: u32 = 64;
+const _: () = assert!(SIDE <= u64::BITS);
 /// Texels to a metre: the phones' shelter's, which is fine enough for a shore whose ground meets the water.
 const TEXELS_PER_METRE: f32 = 1.0;
 /// Metres the window's corner snaps to: the eye moving within a step lays nothing.
@@ -34,6 +36,11 @@ const MARGIN: f32 = SIDE as f32 / TEXELS_PER_METRE / 2.0 - STEP;
 /// gale's turbulence (2.4 m) and a flake's flutter, with a metre to spare. The window must reach past it.
 const FARTHEST_DROP: f32 = 20.0;
 const _: () = assert!(MARGIN >= FARTHEST_DROP);
+
+/// The first `end` columns of a row, one bit per sample, including a full row.
+fn prefix(end: usize) -> u64 {
+    if end == u64::BITS as usize { u64::MAX } else { (1 << end) - 1 }
+}
 
 /// What was laid last: the window's corner in steps, the stand's bits, and the bodies it was laid from.
 type Laid = ([i32; 2], [u32; 3], WaterTwin);
@@ -70,7 +77,7 @@ impl WaterWindow {
         if let Some((held_corner, held_stand, held_twin)) = &self.laid
             && *held_corner == corner
             && *held_stand == stand_bits
-            && held_twin.same_shapes(twin)
+            && (held_twin.same_bodies(twin) || held_twin.same_shapes(twin))
         {
             return;
         }
@@ -78,35 +85,63 @@ impl WaterWindow {
         let origin = [corner[0] as f32 * STEP, corner[1] as f32 * STEP];
         let mut map = ShelterMap::open(origin, TEXELS_PER_METRE, SIDE);
         let texel = 1.0 / TEXELS_PER_METRE;
-        // The bodies whose bounds meet the window, in the twin's order (the first holding a column answers, seas
-        // last, as `WaterTwin::column` reads them), each with its bounds, taken once a laying: a texel asks only
-        // the bodies whose bounds hold it, so a zone's far bodies and long outlines cost the laying nothing.
-        let side = SIDE as f32 * texel;
-        let (low, high) = (
-            [origin[0] + stand.x, origin[1] + stand.z],
-            [origin[0] + side + stand.x, origin[1] + side + stand.z],
-        );
-        let near: Vec<_> = twin
-            .bodies()
-            .iter()
-            .map(|body| (&body.shape, body.shape.bounds()))
-            .filter(|(_, (min, max))| {
-                min[0] <= high[0] && low[0] <= max[0] && min[1] <= high[1] && low[1] <= max[1]
-            })
-            .collect();
-        if !near.is_empty() {
-            for (index, out) in map.heights.iter_mut().enumerate() {
-                let (column, row) = (index as u32 % SIDE, index as u32 / SIDE);
-                // The zone's place is the world's and its stand; its heights less the stand's in the world.
-                let x = origin[0] + (column as f32 + 0.5) * texel + stand.x;
-                let z = origin[1] + (row as f32 + 0.5) * texel + stand.z;
-                let holds = |(min, max): &([f32; 2], [f32; 2])| {
-                    min[0] <= x && x <= max[0] && min[1] <= z && z <= max[1]
+        let xs: [f32; SIDE as usize] =
+            std::array::from_fn(|i| origin[0] + (i as f32 + 0.5) * texel + stand.x);
+        // The first body holding a column wins even if its height encodes as open. Keep one mask
+        // per row so later bodies, especially long rivers, never sample a covered column.
+        let mut claimed = [0_u64; SIDE as usize];
+        let (rows, _) = map.heights.as_chunks_mut::<{ SIDE as usize }>();
+        for (body, (min, max)) in twin.bounded_bodies() {
+            // Clip to actual sample centres to preserve inclusive bounds at rounded edges.
+            let columns =
+                prefix(xs.partition_point(|&x| x <= max[0])) & !prefix(xs.partition_point(|&x| x < min[0]));
+            if columns == 0 {
+                continue;
+            }
+            for (i, row) in rows.iter_mut().enumerate() {
+                let mut available = columns & !claimed[i];
+                let z = origin[1] + (i as f32 + 0.5) * texel + stand.z;
+                if available == 0 || !(min[1] <= z && z <= max[1]) {
+                    continue;
+                }
+                let height = match &body.shape {
+                    WaterShape::Ocean { height } => encode_height(*height - stand.y),
+                    WaterShape::Lake { outline, height } => {
+                        // Each crossing toggles every sample strictly to its left.
+                        let mut inside = 0;
+                        for crossing in lake_crossings(outline, z) {
+                            if crossing > xs[xs.len() - 1] {
+                                inside ^= prefix(xs.len());
+                            } else if crossing > xs[0] {
+                                inside ^= prefix(xs.partition_point(|&x| x < crossing));
+                            }
+                        }
+                        available &= inside;
+                        encode_height(*height - stand.y)
+                    }
+                    WaterShape::River { points } => {
+                        let height_at = river_heights(points, z);
+                        while available != 0 {
+                            let column = available.trailing_zeros() as usize;
+                            available &= available - 1;
+                            if let Some(y) = height_at(xs[column]) {
+                                row[column] = encode_height(y - stand.y);
+                                claimed[i] |= 1 << column;
+                            }
+                        }
+                        continue;
+                    }
                 };
-                let rest =
-                    near.iter().filter(|(_, bounds)| holds(bounds)).find_map(|(shape, _)| shape.column(x, z));
-                if let Some((rest, _)) = rest {
-                    *out = encode_height(rest - stand.y);
+                claimed[i] |= available;
+                if available == u64::MAX {
+                    row.fill(height);
+                    continue;
+                }
+                while available != 0 {
+                    let start = available.trailing_zeros() as usize;
+                    let end = start + (available >> start).trailing_ones() as usize;
+                    row[start..end].fill(height);
+                    available &= !prefix(end);
                 }
             }
         }
@@ -116,8 +151,6 @@ impl WaterWindow {
 
 #[cfg(test)]
 mod tests {
-    use sapphire_zone::water::WaterShape;
-
     use super::*;
     use crate::water::{TwinBody, UnderLook};
 
@@ -138,6 +171,51 @@ mod tests {
     /// A 10 m square pond at 2 m, from (0, 0) to (10, 10).
     fn pond() -> WaterShape {
         WaterShape::Lake { outline: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], height: 2.0 }
+    }
+
+    #[test]
+    fn a_body_that_encodes_as_open_still_claims_its_columns() {
+        let mut lake = pond();
+        if let WaterShape::Lake { height, .. } = &mut lake {
+            *height = f32::NAN;
+        }
+        let mut window = WaterWindow::default();
+        window.follow(&twin(vec![lake, WaterShape::Ocean { height: 1.0 }]), Vec3::ZERO, Vec3::ZERO);
+        let map = window.map().expect("the sea surrounds the lake");
+        assert_eq!(map.height_at(0.5, 0.5), None);
+        assert_eq!(map.height_at(-0.5, 0.5), Some(1.0));
+    }
+
+    #[test]
+    fn every_texel_matches_the_point_query_at_concave_shores_and_overlapping_bodies() {
+        use sapphire_zone::water::RiverPoint;
+
+        let mut outline =
+            vec![[-9.0, -6.0], [9.0, -6.0], [9.0, 7.0], [1.0, -0.0], [-2.0, 5.0], [-5.0, 5.0], [-9.0, 0.0]];
+        let point = |x, y| RiverPoint { at: [x, y, 0.0], width: 6.0, speed: 1.0 };
+        for _ in 0..2 {
+            outline.reverse();
+            let twin = twin(vec![
+                WaterShape::Ocean { height: -4.0 },
+                WaterShape::Lake { outline: outline.clone(), height: 3.0 },
+                WaterShape::River { points: vec![point(-40.0, 2.0), point(40.0, -2.0)] },
+            ]);
+            let mut window = WaterWindow::default();
+            // Sample exact corners, a fractional edge, and a shore touching only the last column.
+            for stand in
+                [Vec3::new(0.5, 1.25, 0.5), Vec3::new(-28.4, -0.0, 0.49999), Vec3::new(-40.5, 0.0, 0.5)]
+            {
+                window.follow(&twin, Vec3::ZERO, stand);
+                let map = window.map().expect("the sea fills the window");
+                for (i, &height) in map.heights.iter().enumerate() {
+                    let x = map.origin[0] + ((i as u32 % SIDE) as f32 + 0.5) / TEXELS_PER_METRE + stand.x;
+                    let z = map.origin[1] + ((i as u32 / SIDE) as f32 + 0.5) / TEXELS_PER_METRE + stand.z;
+                    let rest = twin.bodies().iter().find_map(|body| body.shape.column(x, z));
+                    let expected = rest.map_or(SHELTER_OPEN, |(y, _)| encode_height(y - stand.y));
+                    assert_eq!(height, expected, "at ({x}, {z})");
+                }
+            }
+        }
     }
 
     #[test]

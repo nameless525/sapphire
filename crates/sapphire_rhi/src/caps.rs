@@ -13,9 +13,8 @@ use crate::metal_fx::{self, MetalFxSupport};
 /// and fragment shaders. Vulkan, Metal and DX12 always have them, including the iOS
 /// Simulator; an adapter without them is rejected instead of failing mid-frame.
 ///
-/// `BASE_VERTEX` is deliberately absent: the CPU-driven renderer path draws with
-/// `base_vertex = 0` and `first_instance = 0` so it runs on the iOS Simulator, which lacks
-/// both. It is reported as [`GpuCaps::base_vertex_first_instance`] instead.
+/// `BASE_VERTEX` is optional ([`GpuCaps::base_vertex_first_instance`]). The CPU-driven renderer
+/// keeps both `base_vertex` and `first_instance` at zero on the iOS Simulator, which lacks both.
 pub(crate) const REQUIRED_DOWNLEVEL: DownlevelFlags =
     DownlevelFlags::VERTEX_STORAGE.union(DownlevelFlags::FRAGMENT_STORAGE);
 
@@ -67,9 +66,9 @@ pub struct GpuCaps {
     /// Timestamps inside render and compute passes. Tile-based GPUs, Apple's included, usually
     /// lack this and can only time whole passes.
     pub timestamp_query_inside_passes: bool,
-    /// Non-zero `base_vertex` and `first_instance` in draws (wgpu's `BASE_VERTEX` downlevel
-    /// flag covers both). Every real GPU has it; the iOS Simulator does not, because its
-    /// Metal device only reports the Apple2 family. Only the future GPU-driven path needs it.
+    /// Non-zero `base_vertex` and `first_instance` in direct indexed draws. The CPU-driven
+    /// renderer uses `first_instance` to select draw records where available and falls back
+    /// to buffer offsets on the iOS Simulator.
     pub base_vertex_first_instance: bool,
     /// Indirect draws whose `first_instance` selects the draw record: the GPU-driven
     /// multi-draw-indirect path (later, desktop first). Implies

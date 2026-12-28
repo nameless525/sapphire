@@ -264,6 +264,10 @@ fn grid_lookup_by_class(position: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f
     let axis = max(kind & 3u, 1u) - 1u;
     let side = (kind >> 2u) & 1u;
     let classed = !open_cell && (kind & 3u) != 0u && abs(f32(side) - f[axis]) <= f32(kind >> 3u) / 31.0;
+    // Corner bits 0, 1 and 2 are its x, y and z offsets. Test the wall's axis
+    // directly in the corner number. With no class, a zero mask admits every corner.
+    let face_bit = select(0u, 1u << axis, classed);
+    let face_value = side * face_bit;
     var weights = 0.0;
     var centroid = vec3<f32>(0.0);
     var inside = select(0.0, 1.0, open_cell);
@@ -276,7 +280,7 @@ fn grid_lookup_by_class(position: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f
         let share = trilinear.x * trilinear.y * trilinear.z;
         // A classed cell's far four weigh exactly 0, so their facing isn't worked out.
         var weight = 0.0;
-        if !classed || offset[axis] == side {
+        if (corner & face_bit) == face_value {
             let facing = (dot(safe_normalize(at - f), normal) + 1.0) * 0.5;
             weight = share * (facing * facing + 0.2);
         }
@@ -395,23 +399,25 @@ const GTAO_UPSAMPLE_TOLERANCE: f32 = 0.1;
 // occlusion never bleeds across a silhouette. Where none does (a surface GTAO's input doesn't
 // hold), open.
 fn gtao_visibility(pixel: vec2<f32>, depth: f32) -> f32 {
-    let size = ambient.occlusion_size.xy;
     let at = (pixel - 0.5) * 0.5;
     let corner = floor(at);
     let f = at - corner;
+    // Gather at the four texels' shared corner, clamping at the edges. A gather
+    // gives (0, 1), (1, 1), (1, 0), (0, 0); keep the sum in row order.
+    let uv = (corner + 1.0) * ambient.occlusion_size.zw;
+    let visibility = textureGather(0, occlusion_map, ambient_sampler, uv).wzxy;
+    let depths = textureGather(1, occlusion_map, ambient_sampler, uv).wzxy;
     var sum = 0.0;
     var weights = 0.0;
     for (var i = 0u; i < 4u; i++) {
         let offset = vec2<f32>(f32(i & 1u), f32(i >> 1u));
-        let texel = clamp(corner + offset, vec2<f32>(0.0), size - 1.0);
-        let sample = textureLoad(occlusion_map, vec2<i32>(texel), 0);
         // A texel at no bilinear weight still counts a little, so a pixel whose only match is
         // the farthest of the four keeps it.
         let bilinear = mix(1.0 - f, f, offset);
-        let difference = abs(sample.y - depth) / max(depth, 1e-3);
+        let difference = abs(depths[i] - depth) / max(depth, 1e-3);
         let similar = select(0.0, 1.0 / (1e-3 + difference), difference <= GTAO_UPSAMPLE_TOLERANCE);
         let weight = (bilinear.x * bilinear.y + 1e-3) * similar;
-        sum += sample.x * weight;
+        sum += visibility[i] * weight;
         weights += weight;
     }
     return select(1.0, sum / weights, weights > 0.0);

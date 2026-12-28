@@ -48,7 +48,7 @@ struct GtaoUniforms {
 @group(2) @binding(13) var gtao_character_depth: texture_depth_2d;
 @group(2) @binding(14) var gtao_outlines: texture_2d<f32>;
 
-// Threads along each side of a workgroup (`ambient::GTAO_WORKGROUP`): the prefilter reduces a
+// Texels along each side of a workgroup (`ambient::GTAO_WORKGROUP`). The prefilter reduces a
 // workgroup's 8 × 8 texels to one texel of its last mip.
 const GTAO_WORKGROUP: u32 = 8u;
 // Mips of the view distance (`ambient::GTAO_DEPTH_MIPS`).
@@ -291,26 +291,56 @@ fn cs_gtao(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(gtao_raw_out, texel, vec4<f32>(visibility, center.z, 0.0, 0.0));
 }
 
-@compute @workgroup_size(GTAO_WORKGROUP, GTAO_WORKGROUP, 1)
+// A tap for two horizontally adjacent outputs. Each keeps its own weighted visibility
+// (xy) and weight (zw), since they have different center depths.
+fn gtao_blur_tap(
+    left: vec2<f32>,
+    right: vec2<f32>,
+    center: vec2<f32>,
+    tolerance: vec2<f32>,
+    box: f32,
+) -> vec4<f32> {
+    let visibility = vec2<f32>(left.x, right.x);
+    let difference = (vec2<f32>(left.y, right.y) - center) / tolerance;
+    let weight = box / (1.0 + difference * difference);
+    return vec4<f32>(visibility * weight, weight);
+}
+
+// Each thread takes two outputs, so 4 × 8 threads cover the usual 8 × 8 texels. The two
+// windows overlap in four columns. Six reads per row give both sets of five taps, still
+// added left to right, top to bottom for each output.
+@compute @workgroup_size(GTAO_WORKGROUP / 2u, GTAO_WORKGROUP, 1)
 fn cs_gtao_denoise(@builtin(global_invocation_id) id: vec3<u32>) {
-    if f32(id.x) >= gtao.size.x || f32(id.y) >= gtao.size.y {
+    let texel = vec2<i32>(id.xy) * vec2<i32>(2, 1);
+    let last = vec2<i32>(gtao.size.xy) - 1;
+    if any(texel > last) {
         return;
     }
-    let texel = vec2<i32>(id.xy);
-    let center = textureLoad(gtao_raw, texel, 0);
-    let tolerance = GTAO_DEPTH_TOLERANCE * center.y;
-    let last = vec2<i32>(gtao.size.xy) - 1;
-    var sum = 0.0;
-    var weights = 0.0;
+    let center = vec2<f32>(
+        textureLoad(gtao_raw, texel, 0).y,
+        textureLoad(gtao_raw, vec2<i32>(min(texel.x + 1, last.x), texel.y), 0).y,
+    );
+    let tolerance = max(GTAO_DEPTH_TOLERANCE * center, vec2<f32>(1e-4));
+    var blur = vec4<f32>(0.0);
     for (var y = -2; y <= 2; y++) {
-        for (var x = -2; x <= 2; x++) {
-            let sample = textureLoad(gtao_raw, clamp(texel + vec2<i32>(x, y), vec2<i32>(0), last), 0);
-            let box = select(2.0, 1.0, abs(x) == 2) * select(2.0, 1.0, abs(y) == 2);
-            let difference = (sample.y - center.y) / max(tolerance, 1e-4);
-            let weight = box / (1.0 + difference * difference);
-            sum += sample.x * weight;
-            weights += weight;
-        }
+        let row = clamp(texel.y + y, 0, last.y);
+        let box = select(2.0, 1.0, abs(y) == 2);
+        let s0 = textureLoad(gtao_raw, vec2<i32>(max(texel.x - 2, 0), row), 0).xy;
+        let s1 = textureLoad(gtao_raw, vec2<i32>(max(texel.x - 1, 0), row), 0).xy;
+        let s2 = textureLoad(gtao_raw, vec2<i32>(texel.x, row), 0).xy;
+        let s3 = textureLoad(gtao_raw, vec2<i32>(min(texel.x + 1, last.x), row), 0).xy;
+        let s4 = textureLoad(gtao_raw, vec2<i32>(min(texel.x + 2, last.x), row), 0).xy;
+        let s5 = textureLoad(gtao_raw, vec2<i32>(min(texel.x + 3, last.x), row), 0).xy;
+        blur += gtao_blur_tap(s0, s1, center, tolerance, box);
+        blur += gtao_blur_tap(s1, s2, center, tolerance, 2.0 * box);
+        blur += gtao_blur_tap(s2, s3, center, tolerance, 2.0 * box);
+        blur += gtao_blur_tap(s3, s4, center, tolerance, 2.0 * box);
+        blur += gtao_blur_tap(s4, s5, center, tolerance, box);
     }
-    textureStore(gtao_out, texel, vec4<f32>(sum / weights, center.y, 0.0, 0.0));
+    let visibility = blur.xy / blur.zw;
+    textureStore(gtao_out, texel, vec4<f32>(visibility.x, center.x, 0.0, 0.0));
+    // At an odd width the last thread reads a clamped neighbor and writes only its left texel.
+    if texel.x < last.x {
+        textureStore(gtao_out, texel + vec2<i32>(1, 0), vec4<f32>(visibility.y, center.y, 0.0, 0.0));
+    }
 }

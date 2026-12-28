@@ -210,12 +210,16 @@ impl CascadeFit {
     /// Whether a caster's world-space `sphere` can cast into the map: it overlaps the square and
     /// lies between the planes.
     pub(crate) fn holds(&self, sphere: &Sphere) -> bool {
-        let at = self.light.point(sphere.center);
-        let reach = self.radius + sphere.radius;
+        self.holds_projected(self.light.point(sphere.center), sphere.radius)
+    }
+
+    /// The same test with the sphere's center already in this cascade's light space.
+    pub(super) fn holds_projected(&self, at: Vec3, radius: f32) -> bool {
+        let reach = self.radius + radius;
         (at.x - self.center.x).abs() <= reach
             && (at.y - self.center.y).abs() <= reach
-            && at.z + sphere.radius >= self.far
-            && at.z - sphere.radius <= self.near
+            && at.z + radius >= self.far
+            && at.z - radius <= self.near
     }
 }
 

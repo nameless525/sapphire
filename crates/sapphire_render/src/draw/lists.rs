@@ -45,7 +45,7 @@
 //!   for an inset and for anything that stays whole (`view_cull`'s `whole`). A submesh its
 //!   level simplified away is left out unlisted and uncounted, as a draw outside the group's set
 //!   is. A sorted group's order is built at level 0, and a group whose instances of one mesh draw at
-//!   more than one level is sorted again, in place, as it's compacted.
+//!   more than one level groups them stably by level within each mesh as it's compacted.
 
 use sapphire_assets::material::MaterialFlags;
 use sapphire_assets::mesh::PositionFormat;
@@ -54,6 +54,7 @@ use super::DrawSet;
 use super::runs::{DrawRuns, Run, RunStats, RunView, Runs};
 use crate::counts::PassCounts;
 use crate::inset::MAX_INSETS;
+use crate::levels::MAX_LEVELS;
 use crate::materials::{MaterialHandle, MaterialRecord};
 use crate::pipelines::{Shading, SurfaceVariant, format_index};
 use crate::scene::{DeformedDraw, DrawCommand, DrawList};
@@ -122,14 +123,12 @@ pub(crate) struct Rank {
 #[derive(Debug, Default)]
 pub(crate) struct Orders {
     sorted: [[[Vec<u32>; SORTED]; FORMATS]; ORDERS.len()],
-    /// Per format and depth-writing variant, each static command's [`Rank`], in the views that
-    /// write colour's groups (empty elsewhere).
-    ranks: [[Vec<Rank>; SORTED]; FORMATS],
+    /// Largest group of a single mesh that can mix levels, per format and variant.
+    largest: [[u32; SORTED]; FORMATS],
     /// Scratch for the sort, kept so a rebuild allocates nothing new.
     keys: Vec<(DrawKey, u32)>,
-    /// Scratch for the ranks: the first record of each mesh and of each material by handle index,
-    /// `u32::MAX` where none, kept likewise.
-    firsts: [Vec<u32>; 2],
+    /// Scratch for the ranks. Compaction needs only the order they gave the group.
+    firsts: FirstRecords,
 }
 
 impl Orders {
@@ -149,11 +148,13 @@ impl Orders {
     /// them, as [`Self::build`] does every group: what a patched draw list (M6 J6b, the `scene` module) re-sorts
     /// where its changed records fall. Other variants have no order.
     pub(crate) fn build_group(&mut self, format: usize, variant: SurfaceVariant, commands: &[DrawCommand]) {
-        let Self { sorted, ranks, keys, firsts } = self;
-        let Some(ranks) = ranks[format].get_mut(variant.index()) else { return };
-        ranks.clear();
-        if sorts_in_colour(variant) {
-            rank(commands, ranks, firsts);
+        let Self { sorted, largest, keys, firsts } = self;
+        if variant.index() >= SORTED {
+            return;
+        }
+        let colour = sorts_in_colour(variant);
+        if colour {
+            firsts.mark(commands);
         }
         for (kind, sorted) in ORDERS.into_iter().zip(sorted) {
             let sorted = &mut sorted[format][variant.index()];
@@ -161,7 +162,8 @@ impl Orders {
             sorted.clear();
             let mut keyed = true;
             for (command, index) in commands.iter().zip(0..) {
-                let rank = ranks.get(index as usize).copied().unwrap_or_default();
+                let rank =
+                    if colour && kind == ViewKind::Main { firsts.rank(command) } else { Rank::default() };
                 let Some(key) = kind.key(variant, command, rank) else {
                     // A kind that keeps the list's order keys nothing, and lists no order.
                     keyed = false;
@@ -174,30 +176,34 @@ impl Orders {
             }
             // Keys are unique (their records are), so unstable is stable.
             keys.sort_unstable();
+            if kind == ViewKind::Casters {
+                // Both orders group by mesh. Warm the level scratch for the first change of
+                // level even when the first view draws the mesh at one level throughout.
+                largest[format][variant.index()] = keys
+                    .chunk_by(|a, b| a.0.mesh == b.0.mesh)
+                    .filter(|mesh| {
+                        mesh.len() > 1 && mesh.iter().any(|&(_, i)| commands[i as usize].levels > 1)
+                    })
+                    .map(|mesh| to_u32(mesh.len()))
+                    .max()
+                    .unwrap_or(0);
+            }
             sorted.extend(keys.iter().map(|&(_, index)| index));
         }
-    }
-
-    /// Renumbers the records `variant`'s ranks in format `format` (its index) name by `record`, for a group a patch
-    /// (M6 J6b) took nothing out of and put nothing in while it moved records: a rank is the first record of its mesh
-    /// or material in the group, and the move keeps every record's order, so the sorted order stands.
-    pub(crate) fn renumber_ranks(
-        &mut self,
-        format: usize,
-        variant: SurfaceVariant,
-        record: impl Fn(u32) -> u32,
-    ) {
-        let Some(ranks) = self.ranks[format].get_mut(variant.index()) else { return };
-        for rank in ranks {
-            (rank.mesh, rank.material) = (record(rank.mesh), record(rank.material));
+        if colour {
+            firsts.clear(commands);
         }
     }
 
-    /// Whether `self` and `other` hold the same orders and ranks, their scratch aside: a patched list's against a
-    /// rebuilt one's (M6 J6b).
+    fn warm(&self, scratch: &mut Vec<Entry>) {
+        scratch.clear();
+        scratch.reserve(self.largest.iter().flatten().copied().max().unwrap_or(0) as usize);
+    }
+
+    /// Whether a patch left the same orders as a rebuild, their scratch aside (M6 J6b).
     #[cfg(test)]
     pub(crate) fn same_as(&self, other: &Self) -> bool {
-        self.sorted == other.sorted && self.ranks == other.ranks
+        self.sorted == other.sorted && self.largest == other.largest
     }
 
     /// `variant`'s static commands in `format` in `kind`'s key order, if `kind` sorts them.
@@ -215,36 +221,39 @@ impl Orders {
         let sorted = self.sorted[order][format_index(format)].get(variant.index())?;
         (!sorted.is_empty()).then_some(sorted.as_slice())
     }
-
-    /// `variant`'s static commands' ranks in `format`, by position, where the views that write
-    /// colour sort them; else none.
-    pub(crate) fn ranks(&self, format: PositionFormat, variant: SurfaceVariant) -> &[Rank] {
-        self.ranks[format_index(format)].get(variant.index()).map_or(&[], Vec::as_slice)
-    }
 }
 
-/// Ranks each of `commands`' meshes and materials by the first record that draws it, into `ranks`
-/// by position, with `firsts` for scratch (left as it was found: every entry `u32::MAX`).
-fn rank(commands: &[DrawCommand], ranks: &mut Vec<Rank>, [meshes, materials]: &mut [Vec<u32>; 2]) {
-    let at = |firsts: &mut Vec<u32>, index: usize| {
-        if firsts.len() <= index {
-            firsts.resize(index + 1, u32::MAX);
+/// The first record drawing each mesh and material, by handle index. A group restores just the
+/// entries it touched to `u32::MAX` before the next one starts.
+#[derive(Debug, Default)]
+struct FirstRecords {
+    meshes: Vec<u32>,
+    materials: Vec<u32>,
+}
+
+impl FirstRecords {
+    fn mark(&mut self, commands: &[DrawCommand]) {
+        let mark = |firsts: &mut Vec<u32>, index: usize, draw: u32| {
+            if firsts.len() <= index {
+                firsts.resize(index + 1, u32::MAX);
+            }
+            firsts[index] = firsts[index].min(draw);
+        };
+        for command in commands {
+            mark(&mut self.meshes, command.mesh.index(), command.draw_id);
+            mark(&mut self.materials, command.material.index(), command.draw_id);
         }
-        index
-    };
-    for command in commands {
-        let mesh = at(meshes, command.mesh.index());
-        meshes[mesh] = meshes[mesh].min(command.draw_id);
-        let material = at(materials, command.material.index());
-        materials[material] = materials[material].min(command.draw_id);
     }
-    ranks.extend(commands.iter().map(|command| Rank {
-        mesh: meshes[command.mesh.index()],
-        material: materials[command.material.index()],
-    }));
-    for command in commands {
-        meshes[command.mesh.index()] = u32::MAX;
-        materials[command.material.index()] = u32::MAX;
+
+    fn rank(&self, command: &DrawCommand) -> Rank {
+        Rank { mesh: self.meshes[command.mesh.index()], material: self.materials[command.material.index()] }
+    }
+
+    fn clear(&mut self, commands: &[DrawCommand]) {
+        for command in commands {
+            self.meshes[command.mesh.index()] = u32::MAX;
+            self.materials[command.material.index()] = u32::MAX;
+        }
     }
 }
 
@@ -330,14 +339,6 @@ impl ViewKind {
             Self::Casters => Some(caster_key(command, 0)),
             Self::Main | Self::ScenePrepass if sorts_in_colour(variant) => Some(colour_key(command, 0, rank)),
             Self::Main | Self::ScenePrepass | Self::CharacterPrepass => None,
-        }
-    }
-
-    /// The key this kind draws `command` by at `level`, in a group it sorts ([`Self::key`]).
-    fn key_at(self, command: &DrawCommand, level: u8, rank: Rank) -> DrawKey {
-        match self {
-            Self::Main | Self::ScenePrepass => colour_key(command, level, rank),
-            Self::CharacterPrepass | Self::Casters => caster_key(command, level),
         }
     }
 
@@ -627,8 +628,9 @@ impl ViewList {
         groups: &[u16],
         list: &DrawList,
         tests: &ViewTests<'_, I>,
+        scratch: &mut Vec<Entry>,
     ) {
-        self.compact_leaving(kind, groups, list, tests, None);
+        self.compact_leaving(kind, groups, list, tests, None, scratch);
     }
 
     /// [`Self::compact`], leaving out, uncounted, the anime character surfaces that write depth of the
@@ -640,6 +642,7 @@ impl ViewList {
         list: &DrawList,
         tests: &ViewTests<'_, I>,
         drawn: Option<&dyn Fn(u32) -> bool>,
+        scratch: &mut Vec<Entry>,
     ) {
         self.clear();
         for &index in groups {
@@ -658,8 +661,7 @@ impl ViewList {
                     self.compact_group(commands, sorted, set, tests, drawn);
                     if sorted.is_some() {
                         // Sorted at level 0: in the key's order at the frame's levels (M5 D4).
-                        let ranks = list.orders.ranks(format, variant);
-                        sort_by_level(&mut self.draws[start as usize..], commands, ranks, kind);
+                        sort_by_level(&mut self.draws[start as usize..], commands, scratch);
                     }
                 }
                 Source::Deformed => {
@@ -801,6 +803,8 @@ pub(crate) struct ViewLists {
     /// The frame's run records: for each run of more than one draw, its draws' records, side by
     /// side, as the lists formed them.
     records: Vec<u32>,
+    /// Level sorting on up to three jobs: main, scene prepass and all shadow views together.
+    level_scratch: [Vec<Entry>; 3],
     /// Scratch for [`Self::run_stats`].
     lengths: Vec<u32>,
 }
@@ -824,6 +828,7 @@ impl Default for ViewLists {
             spots_drawn: [false; MAX_SPOT_SHADOWS],
             runs: DrawRuns::Off,
             records: Vec::new(),
+            level_scratch: Default::default(),
             lengths: Vec::new(),
         }
     }
@@ -907,13 +912,27 @@ impl ViewLists {
         list: &DrawList,
         tests: &ViewTests<'_, I>,
     ) {
-        let Self { groups, main, scene, characters, insets, mirror, unculled, runs, records, .. } = self;
+        let Self {
+            groups,
+            main,
+            scene,
+            characters,
+            insets,
+            mirror,
+            unculled,
+            runs,
+            records,
+            level_scratch,
+            ..
+        } = self;
+        let scratch = &mut level_scratch[0];
+        list.orders.warm(scratch);
         // The scene prepass shares the main view's tests: its runs, where its groups list alike.
         let (kind, target, twin) = match walk {
             Walk::Main => (ViewKind::Main, main, None),
             // A replay draws a call a draw: no runs.
             Walk::Unculled => {
-                unculled.compact(ViewKind::Main, &groups[kind_index(ViewKind::Main)], list, tests);
+                unculled.compact(ViewKind::Main, &groups[kind_index(ViewKind::Main)], list, tests, scratch);
                 return;
             }
             Walk::ScenePrepass => (ViewKind::ScenePrepass, scene, Some(&*main)),
@@ -925,7 +944,7 @@ impl ViewLists {
                 unreachable!("the shadow views compact together, in `compact_casters`")
             }
         };
-        target.compact(kind, &groups[kind_index(kind)], list, tests);
+        target.compact(kind, &groups[kind_index(kind)], list, tests, scratch);
         // The character prepasses sort nothing, so form no runs (`runs::runs_in`).
         let view = match kind {
             ViewKind::ScenePrepass => RunView::Prepass,
@@ -984,8 +1003,13 @@ impl ViewLists {
             maps_left_out,
             spots,
             spots_left_out,
+            level_scratch,
             ..
         } = self;
+        for scratch in level_scratch.iter_mut().take(if parallel { 3 } else { 1 }) {
+            list.orders.warm(scratch);
+        }
+        let [first, second, third] = level_scratch;
         let spot_lists = (spots, spots_left_out);
         let groups = &*groups;
         let main_groups = &groups[kind_index(ViewKind::Main)];
@@ -994,25 +1018,37 @@ impl ViewLists {
         let caster_groups = &groups[kind_index(ViewKind::Casters)];
         let instance = &characters.instance;
         let drawn = shared.then_some(instance as &(dyn Fn(u32) -> bool + Sync));
-        let scene_list = |scene: &mut ViewList| {
+        let mut scene_list = |scratch: &mut Vec<Entry>| {
             let drawn = drawn.map(|drawn| drawn as &dyn Fn(u32) -> bool);
-            scene.compact_leaving(ViewKind::ScenePrepass, scene_groups, list, world, drawn);
+            scene.compact_leaving(ViewKind::ScenePrepass, scene_groups, list, world, drawn, scratch);
+        };
+        // The character prepass has no sorted groups.
+        let mut character_list = || {
+            listed.compact(ViewKind::CharacterPrepass, character_groups, list, characters, &mut Vec::new());
+        };
+        let shadow_lists = |scratch: &mut Vec<Entry>| {
+            compact_casters(
+                caster_groups,
+                cascades,
+                (maps, maps_left_out),
+                spot_lists,
+                list,
+                casters,
+                scratch,
+            );
         };
         if parallel {
             sapphire_jobs::scope_each(|scope| {
-                scope.spawn(|| main.compact(ViewKind::Main, main_groups, list, world));
-                scope.spawn(|| scene_list(scene));
-                scope
-                    .spawn(|| listed.compact(ViewKind::CharacterPrepass, character_groups, list, characters));
-                scope.spawn(|| {
-                    compact_casters(caster_groups, cascades, maps, maps_left_out, spot_lists, list, casters);
-                });
+                scope.spawn(|| main.compact(ViewKind::Main, main_groups, list, world, first));
+                scope.spawn(|| scene_list(second));
+                scope.spawn(character_list);
+                scope.spawn(|| shadow_lists(third));
             });
         } else {
-            main.compact(ViewKind::Main, main_groups, list, world);
-            scene_list(scene);
-            listed.compact(ViewKind::CharacterPrepass, character_groups, list, characters);
-            compact_casters(caster_groups, cascades, maps, maps_left_out, spot_lists, list, casters);
+            main.compact(ViewKind::Main, main_groups, list, world, first);
+            scene_list(first);
+            character_list();
+            shadow_lists(first);
         }
         (self.cascades_drawn, self.spots_drawn) = (casters.cascades, casters.spots);
         self.form_world_runs(list, &casters.cascades, casters.maps, &casters.spots);
@@ -1106,7 +1142,17 @@ impl ViewLists {
     ) {
         let Self { groups, cascades, maps, maps_left_out, spots, spots_left_out, .. } = self;
         let groups = &groups[kind_index(ViewKind::Casters)];
-        compact_casters(groups, cascades, maps, maps_left_out, (spots, spots_left_out), list, tests);
+        let scratch = &mut self.level_scratch[0];
+        list.orders.warm(scratch);
+        compact_casters(
+            groups,
+            cascades,
+            (maps, maps_left_out),
+            (spots, spots_left_out),
+            list,
+            tests,
+            scratch,
+        );
         self.form_caster_runs(list, &tests.cascades, tests.maps, &tests.spots);
     }
 }
@@ -1121,11 +1167,11 @@ pub(crate) const PARALLEL_DRAWS: usize = 4096;
 fn compact_casters<P: Fn(u32) -> SlotCaster>(
     groups: &[u16],
     cascades: &mut [ViewList; MAX_CASCADES],
-    maps: &mut [ViewList; MAX_CHARACTER_MAPS],
-    maps_left_out: &mut PassCounts,
+    (maps, maps_left_out): (&mut [ViewList; MAX_CHARACTER_MAPS], &mut PassCounts),
     (spots, spots_left_out): (&mut [ViewList; MAX_SPOT_SHADOWS], &mut PassCounts),
     list: &DrawList,
     tests: &CasterTests<'_, P>,
+    scratch: &mut Vec<Entry>,
 ) {
     let drawn_maps = tests.maps.min(MAX_CHARACTER_MAPS);
     let maps = &mut maps[..drawn_maps];
@@ -1220,12 +1266,14 @@ fn compact_casters<P: Fn(u32) -> SlotCaster>(
             maps_left_out.considered += skipped;
             maps_left_out.culled_by_pass += skipped;
         };
+        let mut ordered = false;
         match source {
             Source::Static(format) => {
                 let commands = &list.commands[format_index(format)][variant.index()];
                 let sorted = list.orders.sorted(ViewKind::Casters, format, variant);
                 match sorted.filter(|sorted| sorted.len() == commands.len()) {
                     Some(sorted) => {
+                        ordered = true;
                         for &at in sorted {
                             let command = &commands[at as usize];
                             take(command.slot, at, command.levels);
@@ -1242,19 +1290,22 @@ fn compact_casters<P: Fn(u32) -> SlotCaster>(
                 draws.iter().zip(0..).for_each(|(draw, at)| take(draw.slot, at, draw.levels));
             }
         }
+        let mut finish = |view: &mut ViewList, start: u32| {
+            view.ranges[index] = [start, view.end()];
+            if let Source::Static(format) = source {
+                let commands = &list.commands[format_index(format)][variant.index()];
+                if ordered {
+                    sort_by_level(&mut view.draws[start as usize..], commands, scratch);
+                } else {
+                    // Hand-built lists can lack an order. Their shadows still take the full key.
+                    view.draws[start as usize..]
+                        .sort_unstable_by_key(|entry| caster_key(&commands[entry.at as usize], entry.level));
+                }
+            }
+        };
         for ((cascade, start), &drawn) in cascades.iter_mut().zip(starts).zip(&tests.cascades) {
             if drawn {
-                let end = cascade.end();
-                cascade.ranges[index] = [start, end];
-                if let Source::Static(format) = source {
-                    let commands = &list.commands[format_index(format)][variant.index()];
-                    sort_by_level(
-                        &mut cascade.draws[start as usize..end as usize],
-                        commands,
-                        &[],
-                        ViewKind::Casters,
-                    );
-                }
+                finish(cascade, start);
             }
         }
         for (map, start) in maps.iter_mut().zip(map_starts) {
@@ -1262,37 +1313,41 @@ fn compact_casters<P: Fn(u32) -> SlotCaster>(
         }
         for ((spot, start), &drawn) in spots.iter_mut().zip(spot_starts).zip(&tests.spots) {
             if drawn {
-                let end = spot.end();
-                spot.ranges[index] = [start, end];
-                if let Source::Static(format) = source {
-                    let commands = &list.commands[format_index(format)][variant.index()];
-                    sort_by_level(
-                        &mut spot.draws[start as usize..end as usize],
-                        commands,
-                        &[],
-                        ViewKind::Casters,
-                    );
-                }
+                finish(spot, start);
             }
         }
     }
 }
 
-/// Puts a group of static draws that `kind` sorts, listed in its key's order at level 0, in the
-/// key's order at their levels (M5 D4): only where one mesh's instances draw at more than one level.
-/// A cascade's rarely do (it chooses by its texel alone, so only their stretch tells them apart);
-/// the main view's and the scene prepass's do wherever the view reaches past a level's distance.
-/// In place, so it allocates nothing. A list built by hand keeps its order.
-fn sort_by_level(entries: &mut [Entry], commands: &[DrawCommand], ranks: &[Rank], kind: ViewKind) {
-    let key = |entry: &Entry| {
-        let rank = ranks.get(entry.at as usize).copied().unwrap_or_default();
-        commands.get(entry.at as usize).map(|command| kind.key_at(command, entry.level, rank))
-    };
-    if entries.is_sorted_by_key(key) {
+/// The level is the second field of both keys, after the mesh (by rank or by handle). Filtering
+/// the level-0 order leaves each mesh contiguous and already in submesh, material and record order.
+/// Stably bucket just the meshes whose levels are out of order. Uniform levels need no command reads.
+fn sort_by_level(draws: &mut [Entry], commands: &[DrawCommand], scratch: &mut Vec<Entry>) {
+    if draws.is_sorted_by_key(|entry| entry.level) {
         return;
     }
-    // Keys are unique (their records are), so unstable is stable.
-    entries.sort_unstable_by_key(key);
+    let mesh = |entry: &Entry| commands[entry.at as usize].mesh.index();
+    for group in draws.chunk_by_mut(|a, b| mesh(a) == mesh(b)) {
+        if group.is_sorted_by_key(|entry| entry.level) {
+            continue;
+        }
+        scratch.clear();
+        scratch.extend_from_slice(group);
+        // Only levels that passed `has_level` enter a list.
+        let mut next = [0; MAX_LEVELS];
+        for entry in scratch.iter() {
+            next[usize::from(entry.level)] += 1;
+        }
+        let mut base = 0;
+        for count in &mut next {
+            (*count, base) = (base, base + *count);
+        }
+        for &entry in scratch.iter() {
+            let index = &mut next[usize::from(entry.level)];
+            group[*index] = entry;
+            *index += 1;
+        }
+    }
 }
 
 fn kind_index(kind: ViewKind) -> usize {

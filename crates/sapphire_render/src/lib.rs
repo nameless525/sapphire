@@ -176,10 +176,10 @@
 //! material) as an instance-step vertex attribute, never through `instance_index`. The same
 //! shaders therefore serve two submission strategies:
 //!
-//! - **CPU-driven (M0, portable everywhere):** one `draw_indexed` per draw with
-//!   `base_vertex = 0` and instances `0..1`. The mesh's streams and the draw record are
-//!   selected by vertex-buffer offsets. It needs no base-vertex or first-instance support, so
-//!   it runs on the iOS Simulator.
+//! - **CPU-driven (portable everywhere):** one `draw_indexed` per draw or instanced run.
+//!   Vertex-buffer offsets select the mesh's streams with `base_vertex = 0`. Where
+//!   `GpuCaps::base_vertex_first_instance` allows, `first_instance` selects the first draw
+//!   record in slot 0. On the iOS Simulator a buffer offset selects it and instances start at 0.
 //! - **GPU-driven (later, desktop first):** GPU culling writes multi-draw-indirect records
 //!   whose `base_vertex` is the mesh's first vertex in its slab and whose `first_instance` is
 //!   the draw record. One indirect batch per position format, since each format has its own
@@ -187,16 +187,17 @@
 //!
 //! # Vertex streams
 //!
-//! A cooked mesh's vertices are three streams, uploaded as cooked and decoded in the vertex
-//! shaders (`decode_vertex` in `shaders/frame.wgsl`):
+//! A cooked mesh has three vertex streams decoded by `decode_vertex` in `shaders/frame.wgsl`
+//! and an optional fourth stream read by the foliage shaders.
 //!
 //! | Slot | Stream | Bytes | Read by |
 //! |---|---|---|---|
-//! | 0 | draw record: instance, material, the mesh's dequantization | 48, per instance | every mesh pass |
-//! | 1 | positions: unorm16 across the bounds, or f32 | 8 or 12 | every mesh pass, and alone by shadow passes and the character prepass |
+//! | 0 | draw record with instance, material and dequantization | 48, per instance | every mesh pass except field plants |
+//! | 1 | positions as unorm16 across the bounds, or f32 | 8 or 12 | every mesh pass |
 //! | 2 | shading: octahedral normal, and the outline normal in the normal's tangent frame (M1 C4) | 8 | surface shading, outline, scene prepass |
-//! | 3 | surface: unorm16 UV, vertex color (AO, outline width, outline Z offset) and flags as unorm8 × 4 | 8 | surface shading, outline and its prepass (width and Z offset) |
-//! | 4 | previous positions: where the vertex was when last drawn, in slot 1's format | 8 or 12 | scene prepass (velocity, surfaces and hulls) |
+//! | 3 | surface with unorm16 UV, vertex color (AO, outline width, outline Z offset) and flags as unorm8 × 4 | 8 | surface shading, outlines, masked passes and foliage |
+//! | 4 | previous positions in slot 1's format | 8 or 12 | scene prepass for non-foliage surfaces and hulls |
+//! | 5 | wind weights, phase, gradient and hang depth | 8 | foliage passes |
 //!
 //! The dequantization travels in the draw record rather than a mesh table, so decoding costs
 //! no binding (see the budget below). Both position formats share the shaders: f32 positions
@@ -204,7 +205,8 @@
 //! pipelines are built when the first such mesh, or skinned or morphed mesh, is uploaded.
 //!
 //! A skinned or morphed instance binds slots 1, 2 and 4 to its skinning outputs and slot 3 to
-//! its mesh's surface stream; a static mesh binds its slab's streams, slot 4 being slot 1 again.
+//! its mesh's surface stream. Static meshes bind the slab's positions again at slot 4 when
+//! needed. Foliage uses slot 1 for both poses and applies each frame's wind and transform.
 //! Every pass decodes positions through `object_position` (`frame.wgsl`) and marks its clip
 //! position invariant, so the prepasses' depth is the main pass's, bit for bit.
 //!

@@ -1432,6 +1432,8 @@ pub struct Renderer {
     view_lists: Box<ViewLists>,
     /// The frame's run records (M5 D2): each run of more than one draw's records, side by side.
     run_records: RunRecords,
+    /// Whether indexed draws can select their records by first instance.
+    first_instance: bool,
     /// How finely the last recorded frame read each streamed texture (M5 M5, the `coverage` module):
     /// estimated from the view lists when the stage asks ([`Self::estimate_texture_coverage`]).
     texture_coverage: CoverageEstimate,
@@ -1993,6 +1995,7 @@ impl Renderer {
             counts: Box::default(),
             view_lists: Box::default(),
             run_records,
+            first_instance: gpu.caps().base_vertex_first_instance,
             texture_coverage: CoverageEstimate::default(),
             coverage_views: None,
             recorded: None,
@@ -5899,6 +5902,7 @@ impl Renderer {
             color_format,
             ref mut view_lists,
             ref mut run_records,
+            first_instance,
             ref queue,
             ref mut stats,
             ref mut coverage_views,
@@ -6065,6 +6069,7 @@ impl Renderer {
             meshes,
             list: draw_list,
             records,
+            first_instance,
             skinned: skinning.outputs(),
             materials: material_records,
             lines: false,
@@ -7836,7 +7841,14 @@ impl Renderer {
     /// unless a load declared them. Show at most [`MAX_BODIES`](crate::water::MAX_BODIES) per frame.
     /// If more are shown, only the first in slot order draw.
     pub fn set_water_look(&mut self, handle: WaterHandle, look: WaterLook) {
-        if self.water.set_look(handle, look) {
+        self.set_ordered_water_look(handle, look, 0);
+    }
+
+    /// Like [`Self::set_water_look`], with an explicit draw order for overlapping meshes.
+    /// For each side in a pass, lower orders draw first among meshes. Ties keep slot order.
+    /// The default order is zero.
+    pub fn set_ordered_water_look(&mut self, handle: WaterHandle, look: WaterLook, order: u32) {
+        if self.water.set_look(handle, look, order) {
             self.follow_frozen(look);
         }
     }
@@ -8449,6 +8461,12 @@ impl Renderer {
     #[cfg(test)]
     pub(crate) fn sky(&self) -> &Sky {
         &self.sky
+    }
+
+    /// Exercises the iOS Simulator's draw-record bindings on a device with first instance.
+    #[cfg(test)]
+    pub(crate) fn use_record_offsets(&mut self) {
+        assert!(std::mem::replace(&mut self.first_instance, false));
     }
 
     /// Gives the buffers that grow with the scene new, smaller limits, for tests of full ones

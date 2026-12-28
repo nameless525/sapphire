@@ -776,11 +776,11 @@ struct FoliagePrepassVaryings {
 }
 
 // The scene prepass (prepass.wgsl's, for foliage): depth, normals and velocity, the wind included
-// in both this frame's position and the last drawn one's.
+// in both this frame's position and the last drawn one's. Both entities and field plants
+// use static meshes, so the object position is the same in both frames.
 @vertex
 fn vs_foliage_prepass(
     packed: PackedVertex,
-    @location(10) previous_position: vec4<f32>,
     foliage: FoliageVertex,
     draw: DrawRecord,
 ) -> FoliagePrepassVaryings {
@@ -793,13 +793,12 @@ fn vs_foliage_prepass(
     var out: FoliagePrepassVaryings;
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     if SCENE_PREPASS_VELOCITY {
-        let previous_object = object_position(previous_position, draw);
         let previous_swayed = foliage_position(
             wind.previous,
             MAX_WIND_VOLUMES,
             WIND_EVERY_VOLUME,
             instance.previous_world_from_object,
-            previous_object,
+            vertex.position,
             foliage.wind,
             foliage.shape.y,
             response,
@@ -1141,7 +1140,6 @@ fn vs_foliage_field(
 fn vs_foliage_field_prepass(
     @builtin(instance_index) plant_index: u32,
     packed: PackedVertex,
-    @location(10) previous_position: vec4<f32>,
     foliage: FoliageVertex,
 ) -> FoliagePrepassVaryings {
     let draw = field_record();
@@ -1158,13 +1156,12 @@ fn vs_foliage_field_prepass(
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     if SCENE_PREPASS_VELOCITY {
         // Last frame's position shrinks by this frame's share, toward the same root.
-        let previous_object = object_position(previous_position, draw);
         let previous_swayed = foliage_position(
             wind.previous,
             MAX_WIND_VOLUMES,
             field_draw.air >> 8u,
             world_from_object,
-            previous_object,
+            vertex.position,
             foliage.wind,
             foliage.shape.y,
             response,

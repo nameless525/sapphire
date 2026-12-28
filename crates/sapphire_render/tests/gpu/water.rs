@@ -700,6 +700,38 @@ fn a_body_draws_its_own_material_and_the_renderers_without_one() {
     );
 }
 
+/// A river mouth overlaps its lake. Both layers are translucent and their beds give them different colours.
+#[test]
+#[ignore = "needs a GPU"]
+fn overlapping_water_blends_in_zone_order_across_reversed_uploads() {
+    let mut harness = Harness::new(settings(), AMBIENT);
+    let material = Some(harness.material(&WaterMaterial { clear_depth: 8.0, ..still() }));
+    let look = WaterLook { material, shown: true, ..WaterLook::default() };
+    let shallows = Lake::new([(10, 200); 4], 4);
+    let lake = Lake::new([(40, 200); 4], 4).moved(Vec3::X);
+    let first = harness.body(&shallows, look);
+    let second = harness.body(&lake, look);
+    harness.renderer.set_ordered_water_look(first, look, 1);
+    harness.renderer.set_ordered_water_look(second, look, 2);
+    let ordered = harness.settle(2);
+    assert_eq!(ordered.stats.water.draws, 2);
+
+    harness.renderer.set_ordered_water_look(second, look, 0);
+    assert_ne!(ordered.at(Vec3::ZERO), harness.settle(1).at(Vec3::ZERO), "the blend depends on order");
+    harness.renderer.set_water_look(first, look);
+    harness.renderer.set_water_look(second, look);
+    assert!(ordered.pixels == harness.settle(1).pixels, "ordinary looks restore slot order");
+
+    assert!(harness.renderer.free_water(first));
+    assert!(harness.renderer.free_water(second));
+    let deep = harness.body(&lake, look);
+    let shallow = harness.body(&shallows, look);
+    harness.renderer.set_ordered_water_look(shallow, look, 1);
+    harness.renderer.set_ordered_water_look(deep, look, 2);
+    harness.renderer.set_ordered_water_look(first, look, 0); // The stale handle no longer owns this slot.
+    assert!(ordered.pixels == harness.settle(1).pixels, "reversed uploads must draw the same frame");
+}
+
 /// Foam lies where the water moves (M6 H8a): along the shore of a fast current, whole on the shore line and none two
 /// metres out, its band alone there; and none at all on still water, or along a slow current's bank.
 #[test]

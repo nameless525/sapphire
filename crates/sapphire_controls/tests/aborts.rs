@@ -186,6 +186,30 @@ fn a_trigger_held_through_a_loss_is_no_new_press() {
     assert_eq!(rig.controls.stats().presses, 2);
 }
 
+/// A desktop's fight pauses as it loses focus, so its bindings start afresh on the way back.
+#[test]
+fn a_trigger_held_through_a_loss_and_its_pause_is_no_new_press() {
+    let mut rig = Rig::new();
+    rig.frame(&[axis(PadAxis::RightTrigger, 1.0)]);
+    assert_eq!(rig.steps(1), [Buttons::ULTIMATE]);
+    rig.focus_lost(1, &[]);
+    rig.controls.set_paused(true);
+    rig.finish_frame();
+    rig.frame(&[]);
+    rig.controls.set_paused(false);
+    rig.frame(&[]);
+    rig.frame(&[]);
+    assert!(!rig.controls.is_paused());
+
+    rig.frame(&[axis(PadAxis::RightTrigger, 0.98)]);
+    assert_eq!(rig.steps(2), [N, N], "it was down all along");
+    assert_eq!(rig.controls.stats().presses, 1);
+
+    rig.frame(&[axis(PadAxis::RightTrigger, 0.0)]);
+    rig.frame(&[axis(PadAxis::RightTrigger, 1.0)]);
+    assert_eq!(rig.steps(1), [Buttons::ULTIMATE], "let go and pressed, it counts");
+}
+
 #[test]
 fn on_a_loss_the_stats_count_no_press_that_was_not_made() {
     let mut rig = Rig::new();

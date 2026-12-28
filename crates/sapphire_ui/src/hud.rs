@@ -225,8 +225,7 @@ impl HudLayout {
     /// Places the HUD by `design`.
     pub fn designed(metrics: UiMetrics, design: &HudDesign) -> Self {
         let safe = metrics.safe();
-        let [full_width, full_height] = design.full_size;
-        let scale = (safe.height() / full_height).min(safe.width() / full_width).clamp(0.01, 1.0);
+        let scale = metrics.fit(design.full_size);
         let points = |value: f32| value * scale;
         let margin = points(design.margin);
 

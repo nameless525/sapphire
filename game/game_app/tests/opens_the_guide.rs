@@ -126,6 +126,9 @@ impl App for Visitor {
             stage.step();
         }
         assert_eq!(simulation(&stage).tick(), opened, "the fight holds while the guide talks");
+        // The panel slides in, and a confirm chooses only what a frame has shown.
+        stage.show.update_menus(Timestamp::from_nanos(3_500_000_000));
+        frame(&mut stage)?;
 
         // Next to the question; the first answer lights the ward; the thanks, the farewell, and it's done.
         let mut second = 4;

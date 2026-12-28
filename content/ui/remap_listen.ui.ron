@@ -71,6 +71,7 @@
                 text: (
                     key: "remap-kept",
                     style: "line",
+                    wrap: true,
                     color: (255, 150, 130, 255),
                     args: [(name: "glyph", path: "remap.pressed")],
                 ),

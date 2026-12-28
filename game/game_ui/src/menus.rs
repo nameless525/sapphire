@@ -40,7 +40,7 @@ use sapphire_look::{UiDrawList, UiPageState};
 use sapphire_math::Vec2;
 use sapphire_platform::{Event, LifecycleEvent, Timestamp, Window, WindowEvent};
 use sapphire_stage::content::ScreenAssets;
-use sapphire_ui::{Atlas, HudValues, PartyValues, UiEvent, UiHit, UiInput, UiMetrics, UiTree};
+use sapphire_ui::{Atlas, HudDesign, HudValues, PartyValues, UiEvent, UiHit, UiInput, UiMetrics, UiTree};
 use serde::{Deserialize, Serialize};
 
 pub use self::document::{
@@ -989,6 +989,9 @@ impl GameMenus {
         match placed {
             Ok(()) => {
                 self.shown.insert(index, place);
+                if self.screens.screens[place].model == ScreenModel::Hud {
+                    self.stack.set_full_size(index, HudDesign::shipped().full_size);
+                }
                 if self.screens.screens[place]
                     .rows
                     .iter()
@@ -1245,6 +1248,8 @@ impl GameMenus {
         }
         let modal = self.is_modal();
         let alone = self.alone().filter(|&index| self.stack.taking_input() == Some(index));
+        let taking = self.stack.taking_input();
+        self.controls.set_pause_up(taking.is_some() && taking == self.index_of(MenuScreen::PAUSE));
         let input = self.controls.update(now);
         self.turned = if let Some(index) = alone {
             input.scroll + self.orbit.update(self.stack.tree(index), input.pointers)
@@ -1252,14 +1257,20 @@ impl GameMenus {
             self.orbit = Orbit::default();
             Vec2::ZERO
         };
-        if modal && alone.is_some() {
+        let input = if !modal {
+            UiInput { pointers: input.pointers, ..UiInput::default() }
+        } else if alone.is_some() {
             // The scroll is the camera's alone: the screen's list moves with focus and a drag.
-            self.stack.input(&UiInput { scroll: Vec2::ZERO, ..input });
-        } else if modal {
-            self.stack.input(&input);
+            UiInput { scroll: Vec2::ZERO, ..input }
         } else {
-            self.stack.input(&UiInput { pointers: input.pointers, ..UiInput::default() });
-        }
+            input
+        };
+        // A late frame can bring a double press, or a press and a back, whole. Once one has opened a screen, the
+        // rest isn't this one's: it would open the same screen again, or go back from under it.
+        let (screens, shown) = (&self.screens.screens, &self.shown);
+        self.stack.input_until(&input, |index, tree, node| {
+            screens[shown[index]].action(tree.name(node)).is_some_and(RowAction::opens)
+        });
         // A different hint can reflow the panel. Keep the button under a finger until it lifts.
         if self.stack.top().is_none_or(|tree| !tree.holds_pointer())
             && let Some(device) = self.controls.input().last_device()
@@ -1313,7 +1324,7 @@ impl GameMenus {
         let Some(Remapping::Listening { binding, device }) = &self.remap else { return };
         let (binding, device) = (binding.clone(), *device);
         let Some(source) = self.controls.input_mut().take_captured() else { return };
-        if source == device.cancel() {
+        if device.cancels(&source) {
             self.keep();
             return;
         }

@@ -20,7 +20,9 @@
             (
                 name: "head",
                 parent: "root",
-                layout: (direction: Column, gap: 4, margin: (left: 6, right: 6, bottom: 13), shrink: 0),
+                // Nothing on the right: the longest notice about the save needs that room to stay on one line on a small
+                // phone, where a second line would hide half the menu's last row.
+                layout: (direction: Column, gap: 4, margin: (left: 6, right: 0, bottom: 13), shrink: 0),
             ),
             (
                 name: "name",
@@ -39,6 +41,8 @@
                     key: "title-tagline",
                     key_from: (path: "save_notice", prefix: "title-tagline"),
                     style: "tagline",
+                    // A notice about the save stands here too, and is far longer.
+                    wrap: true,
                     color: (255, 255, 255, 255),
                 ),
             ),

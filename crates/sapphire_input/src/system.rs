@@ -210,10 +210,12 @@ struct BindingState {
     /// A motion binding's share of its channel's motion this update.
     accepted: Accepted,
     active: bool,
-    /// A captured analog source remains physical state, but cannot dispatch until it's at rest: its
-    /// value zero once its modifiers have had it, so at or under its dead zone, whatever its threshold.
+    /// A captured analog source remains physical state, but cannot dispatch until it's at rest, its
+    /// value zero once its modifiers have had it, so at or under its dead zone, whatever its threshold;
+    /// or until it's let go and pulled again, as a capture judges a pull.
     captured: bool,
-    /// Whether this binding was actually actuated when focus went away.
+    /// Whether this binding was held as focus went away, by an axis that may be held still: it hasn't
+    /// reported since.
     held_through_loss: bool,
     /// Scratch for rebuilding the active set.
     include: bool,
@@ -349,6 +351,8 @@ pub struct InputSystem {
     contexts: Vec<EnabledContext>,
     next_context_order: u64,
     contexts_changed: bool,
+    /// A toggle was let go since the last update, which judges that before its input.
+    toggle_released: bool,
     /// Active binding indices, grouped by action in evaluation order.
     active: Vec<usize>,
     /// Each action's range of `active`.
@@ -392,6 +396,7 @@ impl InputSystem {
             contexts: Vec::with_capacity(map.context_count()),
             next_context_order: 0,
             contexts_changed: true,
+            toggle_released: false,
             active: Vec::with_capacity(bindings),
             action_ranges: vec![(0, 0); map.action_count()],
             blockers: Vec::with_capacity(map.blocker_capacity()),
@@ -436,6 +441,13 @@ impl InputSystem {
 
     pub fn is_enabled(&self, context: ContextId) -> bool {
         self.contexts.iter().any(|c| c.id == context)
+    }
+
+    /// Lets go of `action` if a [`Trigger::Toggle`](crate::Trigger::Toggle) has it latched, so that its next
+    /// press latches it again. The action completes at the next update, before that update's input.
+    pub fn release_toggle(&mut self, action: ActionId) {
+        let state = &mut self.actions[action.index()];
+        self.toggle_released |= std::mem::take(&mut state.toggled);
     }
 
     /// The window's size in window coordinates. Resizes arriving through
@@ -588,9 +600,11 @@ impl InputSystem {
             .last_update
             .map_or(0.0, |last| now.saturating_duration_since(last).min(MAX_UPDATE_DELTA).as_secs_f32());
         self.last_update = Some(now);
-        if self.contexts_changed {
-            self.contexts_changed = false;
+        let rebuild = std::mem::take(&mut self.contexts_changed);
+        if rebuild {
             self.rebuild_active();
+        }
+        if std::mem::take(&mut self.toggle_released) || rebuild {
             self.evaluate(self.time, MotionPass::Keep, Abort::No);
         }
 
@@ -689,7 +703,10 @@ impl InputSystem {
                 });
             }
         }
+        // Every binding keeps its place, so another rebind before the next update still knows which are active.
+        let active = std::mem::take(&mut self.active);
         self.replace_map(map);
+        self.active = active;
         Ok(previous)
     }
 
@@ -815,6 +832,16 @@ impl InputSystem {
                     // A zero report clears the pre-loss hold even when the level is already zero.
                     self.enter_held_axis(axis);
                 }
+                if edge && !captured {
+                    // Let go and pulled again: a new press, whether or not it came to rest between. A worn
+                    // trigger may never read zero.
+                    for &index in &self.active {
+                        let source = self.map.bindings()[index].source;
+                        if source.reads_axis(axis) {
+                            self.bindings[index].captured &= self.devices.was_captured(source);
+                        }
+                    }
+                }
                 if changed || captured {
                     if captured {
                         self.devices.mark_captured(pad, axis);
@@ -922,17 +949,19 @@ impl InputSystem {
 
     /// `axis` has reported for the first time since everything let go, which it was held through.
     /// Its bindings take that as a binding becoming active takes what's held: edge triggers wait for it
-    /// to let go, and a level reads on. One that another pad keeps actuated has no edge to lose.
+    /// to let go, and a level reads on. One that another pad keeps actuated has no edge to lose. A stick's
+    /// binding, or one two pads drive, goes on waiting while the axes that haven't reported may hold it.
     fn enter_held_axis(&mut self, axis: PadAxis) {
         for &index in &self.active {
-            let binding = &self.map.bindings()[index];
-            let reads = binding.source.reads_axis(axis);
-            if reads
-                && std::mem::take(&mut self.bindings[index].held_through_loss)
-                && !self.bindings[index].memory.actuated()
-            {
+            let source = self.map.bindings()[index].source;
+            if !source.reads_axis(axis) || !self.bindings[index].held_through_loss {
+                continue;
+            }
+            if !self.bindings[index].memory.actuated() {
                 self.bindings[index].memory = entering(&self.map, &self.devices, index, self.frame, self.dt);
             }
+            self.bindings[index].held_through_loss = !self.bindings[index].memory.actuated()
+                && may_be_held(&self.map, &self.devices, index, self.frame, self.dt, true);
         }
     }
 
@@ -1112,6 +1141,10 @@ impl InputSystem {
             match (state.active, state.include) {
                 (false, true) => {
                     state.memory = entering(map, &self.devices, index, self.frame, self.dt);
+                    // An axis held through a loss reads 0 until it reports, but it's held all the same.
+                    let was = state.held_through_loss;
+                    state.held_through_loss = !state.memory.actuated()
+                        && may_be_held(map, &self.devices, index, self.frame, self.dt, was);
                     state.captured = self.devices.was_captured(map.bindings()[index].source);
                     state.output = Output::default();
                     // Closed until the evaluation after this rebuild opens it.
@@ -1149,6 +1182,13 @@ fn entering(map: &InputMap, devices: &Devices, index: usize, frame: u64, dt: f32
     let raw = devices.value(binding.source, frame);
     let value = modifier::apply_all(map.modifiers(binding), raw, dt);
     Memory::entering(is_actuated(value, binding.threshold, false))
+}
+
+/// Whether a binding is actuated, given whether it `was`, if what hasn't reported since a loss is still held.
+fn may_be_held(map: &InputMap, devices: &Devices, index: usize, frame: u64, dt: f32, was: bool) -> bool {
+    let binding = &map.bindings()[index];
+    let raw = devices.value_if_still_held(binding.source, frame);
+    is_actuated(modifier::apply_all(map.modifiers(binding), raw, dt), binding.threshold, was)
 }
 
 /// Whether a binding reading `value` is actuated, given whether it was: it takes `threshold` to start,

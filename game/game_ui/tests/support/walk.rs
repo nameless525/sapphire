@@ -244,6 +244,7 @@ impl Walk {
             _ if screen == PHOTO => "list",
             _ if SETTINGS_SCREENS.contains(&screen) => "list",
             _ if screen == MenuScreen::PAUSE || screen == MenuScreen::NOTICE => "list",
+            _ if screen == MenuScreen::TITLE => "foot",
             "skill-attack" | "skill-dodge" | "skill-art" if screen == CHARACTER => "skills",
             "first" | "second" | "third" | "fourth" if screen == MenuScreen::DIALOGUE => "choices",
             _ => return,

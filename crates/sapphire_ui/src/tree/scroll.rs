@@ -7,7 +7,7 @@ use sapphire_assets::ui::UiScrollAxis;
 use sapphire_math::Vec2;
 use sapphire_platform::Timestamp;
 
-use super::motion::eased;
+use super::motion::{Placement, eased};
 
 /// How long a move to a new place takes, in seconds.
 const TWEEN_SECONDS: f32 = 0.16;
@@ -59,6 +59,11 @@ impl Scroll {
         }
     }
 
+    /// Where its children are drawn, in a scroller drawn at `placed`, when it's `offset` along.
+    pub(super) fn place(&self, placed: Placement, offset: f32, pixels_per_point: f32) -> Placement {
+        placed.after(Placement { scale: 1.0, offset: -self.vector(offset) }).snapped(pixels_per_point)
+    }
+
     /// How far along it is at `now`.
     pub(super) fn offset(&self, now: Timestamp) -> f32 {
         let offset = match self.motion {
@@ -95,6 +100,14 @@ impl Scroll {
         };
         if from > self.extent || to > self.extent {
             self.go_to(to, now);
+        }
+    }
+
+    /// Makes a motion that's over a rest where it stopped. A flick may have aimed past the end, and would
+    /// go on there if the end moved away.
+    pub(super) fn settle(&mut self, now: Timestamp) {
+        if !self.moving(now) {
+            self.hold_at(self.offset(now));
         }
     }
 

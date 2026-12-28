@@ -918,6 +918,29 @@ fn only_a_button_toggles() {
     assert!(refused.to_string().contains("toggle"), "{refused}");
 }
 
+/// Let go by the app, a latched toggle completes before the next update's input, so that a press in it latches
+/// again. With nothing latched, nothing happens.
+#[test]
+fn a_toggle_the_app_lets_go_is_latched_by_the_next_press() {
+    let map = map(
+        r#"(name: "guard", kind: Button)"#,
+        r#"(name: "main", bindings: [(action: "guard", source: Key(G), trigger: Toggle)])"#,
+    );
+    let mut rig = Rig::new(map, &["main"]);
+    let guard = rig.action("guard");
+    rig.input.release_toggle(guard);
+    assert_eq!(rig.update(5), []);
+    rig.key(10, Scancode::G, true);
+    rig.key(20, Scancode::G, false);
+    assert_eq!(rig.update(30), [ev("guard", Started, 10), ev("guard", Triggered, 10)]);
+    rig.input.release_toggle(guard);
+    rig.key(40, Scancode::G, true);
+    assert_eq!(
+        rig.update(50),
+        [ev("guard", Completed, 30), ev("guard", Started, 40), ev("guard", Triggered, 40)]
+    );
+}
+
 /// On-screen controls and device events take two roads to the queue, so what's pushed later can have
 /// happened earlier. An update plays it all in time order, and pushes at one instant as they came.
 #[test]
@@ -1131,6 +1154,133 @@ fn an_axis_held_through_a_loss_comes_back_as_held_not_pressed() {
     rig.update(330);
     rig.push(340, axis(PadAxis::RightTrigger, 0.9));
     assert!(rig.update(350).contains(&ev("fire", Triggered, 340)));
+}
+
+/// A stick reads two axes and a trigger any pad's, and each axis comes back with its own report. One that
+/// was barely off rest coming back first doesn't say the held one let go.
+#[test]
+fn an_idle_axis_coming_back_first_does_not_end_a_hold_through_a_loss() {
+    let map = map(
+        r#"(name: "flick", kind: Button), (name: "fire", kind: Button)"#,
+        r#"(name: "main", bindings: [
+            (action: "flick", source: PadStick(Left), trigger: Pressed),
+            (action: "fire", source: PadAxis(RightTrigger), trigger: DownFromPress),
+        ])"#,
+    );
+    let axis = |pad, axis, value| RawInput::PadAxis { pad, axis, value };
+    let mut rig = Rig::new(map, &["main"]);
+    rig.push(1, RawInput::GamepadAdded { pad: 0, kind: GamepadType::XboxOne });
+    rig.push(1, RawInput::GamepadAdded { pad: 1, kind: GamepadType::XboxOne });
+    rig.push(2, axis(0, PadAxis::LeftY, 0.01));
+    rig.push(3, axis(0, PadAxis::LeftX, 0.9));
+    rig.push(4, axis(0, PadAxis::RightTrigger, 0.01));
+    rig.push(5, axis(1, PadAxis::RightTrigger, 0.9));
+    let fired = rig.update(10);
+    assert!(fired.contains(&ev("flick", Triggered, 3)) && fired.contains(&ev("fire", Triggered, 5)));
+
+    rig.focus_lost(20);
+    rig.update(30);
+    rig.push(40, axis(0, PadAxis::LeftY, 0.02));
+    rig.push(41, axis(0, PadAxis::LeftX, 0.89));
+    rig.push(42, axis(0, PadAxis::RightTrigger, 0.02));
+    rig.push(43, axis(1, PadAxis::RightTrigger, 0.89));
+    assert_eq!(rig.update(50), [], "the same holds");
+
+    // Let go, the next presses count.
+    rig.push(60, axis(0, PadAxis::LeftX, 0.0));
+    rig.push(61, axis(1, PadAxis::RightTrigger, 0.0));
+    assert_eq!(rig.update(70), []);
+    rig.push(80, axis(0, PadAxis::LeftX, 0.9));
+    rig.push(81, axis(1, PadAxis::RightTrigger, 0.9));
+    let fired = rig.update(90);
+    assert!(fired.contains(&ev("flick", Triggered, 80)) && fired.contains(&ev("fire", Triggered, 81)));
+
+    // Released while focus was away, as the first reports say.
+    rig.focus_lost(100);
+    rig.update(110);
+    rig.push(120, axis(0, PadAxis::LeftX, 0.0));
+    rig.push(121, axis(1, PadAxis::RightTrigger, 0.0));
+    rig.push(130, axis(0, PadAxis::LeftX, 0.9));
+    rig.push(131, axis(1, PadAxis::RightTrigger, 0.9));
+    let fired = rig.update(140);
+    assert!(fired.contains(&ev("flick", Triggered, 130)) && fired.contains(&ev("fire", Triggered, 131)));
+
+    // The axis that held it is back at rest, so the other's first report is a push the other way.
+    rig.push(150, axis(0, PadAxis::LeftY, 0.01));
+    rig.update(155);
+    rig.focus_lost(160);
+    rig.update(170);
+    rig.push(180, axis(0, PadAxis::LeftX, 0.0));
+    rig.update(185);
+    rig.push(190, axis(0, PadAxis::LeftY, 0.9));
+    assert!(rig.update(200).contains(&ev("flick", Triggered, 190)));
+}
+
+/// Leaving a menu, or a remap, starts bindings afresh, and one ignores what's held as it starts. A trigger
+/// held through a loss reads zero until it reports, but it's held all the same.
+#[test]
+fn a_binding_starting_after_a_loss_knows_what_is_still_held() {
+    let new_rig = || {
+        let map = map(
+            r#"(name: "fire", kind: Button), (name: "ok", kind: Button)"#,
+            r#"(name: "fight", bindings: [
+                (action: "fire", source: PadAxis(RightTrigger), trigger: DownFromPress, name: "fire"),
+                (action: "ok", source: Key(E), name: "ok"),
+            ])"#,
+        );
+        let mut rig = Rig::new(map, &["fight"]);
+        rig.push(1, RawInput::GamepadAdded { pad: 0, kind: GamepadType::XboxOne });
+        rig
+    };
+    let trigger = |value| RawInput::PadAxis { pad: 0, axis: PadAxis::RightTrigger, value };
+    // Focus goes with a menu up, with one opening after it, and before a remap.
+    for case in 0..3 {
+        let mut rig = new_rig();
+        let fight = rig.input.map().context("fight").unwrap();
+        rig.push(2, trigger(0.9));
+        rig.update(5);
+        if case == 0 {
+            rig.input.disable_context(fight);
+            rig.update(10);
+        }
+        rig.focus_lost(20);
+        rig.update(30);
+        match case {
+            0 => rig.input.enable_context(fight, 0),
+            1 => {
+                rig.input.disable_context(fight);
+                rig.update(35);
+                rig.input.enable_context(fight, 0);
+            }
+            _ => {
+                rig.input.rebind("ok", Source::Key(Key::F)).unwrap();
+            }
+        }
+        rig.update(40);
+        rig.push(50, trigger(0.89));
+        assert_eq!(rig.update_for(60, "fire"), [], "case {case}: the same hold");
+        rig.push(70, trigger(0.0));
+        assert_eq!(rig.update_for(80, "fire"), [], "case {case}");
+        rig.push(90, trigger(0.9));
+        assert!(rig.update(100).contains(&ev("fire", Triggered, 90)), "case {case}: a new press");
+    }
+
+    // It let go while the binding was away, so what follows the next loss is a press.
+    let mut rig = new_rig();
+    let fight = rig.input.map().context("fight").unwrap();
+    rig.push(2, trigger(0.9));
+    rig.update(5);
+    rig.focus_lost(10);
+    rig.input.disable_context(fight);
+    rig.update(15);
+    rig.push(20, trigger(0.01));
+    rig.update(25);
+    rig.input.enable_context(fight, 0);
+    rig.update(30);
+    rig.focus_lost(40);
+    rig.update(45);
+    rig.push(50, trigger(0.9));
+    assert!(rig.update(60).contains(&ev("fire", Triggered, 50)));
 }
 
 /// A rebinding UI's capture is a choice, so a trigger still down from before the loss isn't one.
@@ -2034,6 +2184,54 @@ fn a_capture_lasts_until_rest_past_a_threshold_above_it() {
     assert!(events.iter().any(|(_, kind, _)| *kind == Triggered), "{events:?}");
 }
 
+/// A worn trigger rests a little above zero, and a binding with no dead zone never reads that as rest. Let go and
+/// pulled again is a new press all the same, though the pull that captured isn't, however it wavers.
+#[test]
+fn a_captured_trigger_that_rests_above_zero_presses_on_its_next_pull() {
+    for trigger in ["Pressed", "DownFromPress"] {
+        let bindings = format!(
+            r#"(name: "main", bindings: [(action: "fire", source: PadAxis(RightTrigger), trigger: {trigger})])"#
+        );
+        let mut rig = Rig::new(map(r#"(name: "fire", kind: Button)"#, &bindings), &["main"]);
+        rig.push(1, RawInput::GamepadAdded { pad: 0, kind: GamepadType::XboxOne });
+        let axis = |value| RawInput::PadAxis { pad: 0, axis: PadAxis::RightTrigger, value };
+        rig.push(2, axis(0.02));
+        rig.update(3);
+        rig.input.capture_next(CaptureFrom::Anything);
+        rig.push(4, axis(0.55));
+        assert_eq!(rig.update(5), [], "{trigger}");
+        assert_eq!(rig.input.take_captured(), Some(Source::PadAxis(PadAxis::RightTrigger)));
+        for (at, value) in [(10, 0.9), (20, 0.47), (30, 1.0), (40, 0.02)] {
+            rig.push(at, axis(value));
+            assert_eq!(rig.update(at + 5), [], "{trigger}: the pull that captured, at {value}");
+        }
+        rig.push(50, axis(0.9));
+        assert!(rig.update(55).contains(&ev("fire", Triggered, 50)), "{trigger}: the next pull");
+    }
+}
+
+/// The pad that captured may rest above zero for good, once let go. Another pad's pull is a press all the same, but
+/// not while the captured pull is still held.
+#[test]
+fn a_captured_pull_let_go_on_one_pad_leaves_the_others_theirs() {
+    let bindings = r#"(name: "main", bindings: [(action: "fire", source: PadAxis(RightTrigger), trigger: DownFromPress)])"#;
+    let mut rig = Rig::new(map(r#"(name: "fire", kind: Button)"#, bindings), &["main"]);
+    let axis = |pad, value| RawInput::PadAxis { pad, axis: PadAxis::RightTrigger, value };
+    for pad in [0, 1] {
+        rig.push(1, RawInput::GamepadAdded { pad, kind: GamepadType::XboxOne });
+    }
+    rig.input.capture_next(CaptureFrom::Gamepad);
+    rig.push(2, axis(0, 0.9));
+    assert_eq!(rig.update(3), []);
+    assert_eq!(rig.input.take_captured(), Some(Source::PadAxis(PadAxis::RightTrigger)));
+    for (at, pad, value) in [(10, 1, 0.9), (20, 1, 0.0), (30, 0, 0.02)] {
+        rig.push(at, axis(pad, value));
+        assert_eq!(rig.update(at + 5), [], "pad {pad} at {value}, with the captured pull not yet let go");
+    }
+    rig.push(40, axis(1, 0.9));
+    assert!(rig.update(45).contains(&ev("fire", Triggered, 40)), "the other pad's pull");
+}
+
 #[test]
 fn a_lift_moves_under_the_press_gate_before_releasing_it() {
     for moved_first in [false, true] {
@@ -2183,6 +2381,30 @@ fn rebinding_the_last_toggle_releases_only_its_action() {
     assert!(rig.input.state(rig.action("two")).is_triggered());
     rig.key(8, Scancode::F, true);
     assert!(rig.update(9).contains(&ev("one", Triggered, 8)));
+}
+
+#[test]
+fn two_rebinds_before_an_update_keep_an_untouched_toggle() {
+    // A swap of two buttons is two rebinds with no update between them.
+    let mut rig = Rig::new(
+        map(
+            r#"(name: "sprint", kind: Button), (name: "light", kind: Button), (name: "heavy", kind: Button)"#,
+            r#"(name: "main", bindings: [
+            (action: "sprint", source: Key(LeftShift), trigger: Toggle),
+            (action: "light", source: Key(J), name: "light"),
+            (action: "heavy", source: Key(K), name: "heavy"),
+        ])"#,
+        ),
+        &["main"],
+    );
+    rig.key(1, Scancode::LEFT_SHIFT, true);
+    rig.key(2, Scancode::LEFT_SHIFT, false);
+    rig.update(5);
+    assert!(rig.input.state(rig.action("sprint")).is_triggered());
+    rig.input.rebind("light", Source::Key(Key::K)).unwrap();
+    rig.input.rebind("heavy", Source::Key(Key::J)).unwrap();
+    assert_eq!(rig.update(6), []);
+    assert!(rig.input.state(rig.action("sprint")).is_triggered());
 }
 
 #[test]

@@ -33,7 +33,7 @@ use game_combat::combat::Combat;
 use game_combat::combat::CombatOption;
 use game_combat::cues::PadRumble;
 use game_combat::enemy::EnemyMeshes;
-use game_combat::fight::{Arena, FightShow};
+use game_combat::fight::{Arena, Fight, FightShow};
 use game_combat::party_looks::PartyLooks;
 use game_ui::hud::{FightHud, ShownFight};
 use game_ui::menus::MenuDocument;
@@ -832,6 +832,16 @@ fn game_event(hud: Option<&mut FightHud>, input: &mut SandboxInput, event: &Even
     }
 }
 
+/// Whether this step of `fight` waits, for a cutscene or a trip. One that does forgets what's been pressed: that
+/// was at what holds it, not meant for the fight.
+fn holds_step(fight: &mut Fight, input: &mut SandboxInput) -> bool {
+    let holds = fight.holds_step();
+    if holds {
+        input.forget_presses();
+    }
+    holds
+}
+
 /// The HUD's frame on the real clock, where a window has its metrics: what its touch zones read goes to
 /// `input`, before that judges the frame.
 fn update_hud(
@@ -974,7 +984,7 @@ impl SandboxApp {
             );
 
             // A cutscene holds the fight, and the scene's own step goes on under it.
-            if self.show.fight.holds_step() {
+            if holds_step(&mut self.show.fight, &mut self.input) {
                 continue;
             }
             // Outside the allocation count and only when the show can follow the new generation.

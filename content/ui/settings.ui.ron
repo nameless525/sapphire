@@ -195,6 +195,7 @@
                 text: (
                     key: "settings-voice-pack-built-in",
                     style: "value",
+                    wrap: true,
                     color: (255, 192, 56, 255),
                     key_from: (path: "voice_pack", prefix: "settings-voice-pack-"),
                     args: [(name: "megabytes", path: "voice_pack_megabytes"), (name: "percent", path: "voice_pack_percent")],
@@ -627,6 +628,10 @@
             (
                 name: "focus-voice-language",
                 tracks: [(node: "voice-language", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
+            ),
+            (
+                name: "focus-voice-pack",
+                tracks: [(node: "voice-pack", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
             ),
             (
                 name: "focus-display",

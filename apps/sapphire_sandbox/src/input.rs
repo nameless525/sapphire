@@ -265,6 +265,11 @@ impl SandboxInput {
         self.controls.source(camera_yaw)
     }
 
+    /// Forgets what's been pressed, for a step the fight holds ([`CombatControls::forget_presses`]).
+    pub fn forget_presses(&mut self) {
+        self.controls.forget_presses();
+    }
+
     /// This frame's orbit and zoom, the sandbox's own or combat's: radians of yaw and pitch, and the
     /// log of a factor on the distance. Sources go to one or the other, by context, so they add.
     pub fn camera_motion(&self) -> (Vec2, f32) {

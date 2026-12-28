@@ -18,10 +18,11 @@
             // fits a phone held sideways: the line never gives way. Their list's 2 points all round keep a
             // focused answer's edge inside its mask; the line's margin and the root's padding give them back,
             // so everything stands where it did before the answers scrolled.
+            // In a frame with no room even for the shortest list, the top runs off: "next" is at the bottom.
             (
                 name: "stack",
                 parent: "root",
-                layout: (direction: Column, align: Stretch, gap: 6, width: Percent(100), max_width: Points(1044), shrink: 1),
+                layout: (direction: Column, align: Stretch, gap: 6, width: Percent(100), max_width: Points(1044), min_height: Points(0), justify: End, shrink: 1),
             ),
             (
                 name: "choices",

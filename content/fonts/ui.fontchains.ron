@@ -6,7 +6,13 @@
     version: 2,
     data: (
         chains: [
-            (name: "body", fonts: ["d7dfcd98-5464-470a-98c6-2c02a69d9765"]),
+            (
+                name: "body",
+                fonts: [
+                    "d7dfcd98-5464-470a-98c6-2c02a69d9765",
+                    "9aab79e6-9051-4121-9a50-e20ce97db8f8",
+                ],
+            ),
             (
                 name: "heading",
                 fonts: [

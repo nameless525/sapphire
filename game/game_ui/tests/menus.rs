@@ -16,7 +16,7 @@ use sapphire_assets::ui::UiModel;
 use sapphire_gameplay::assist::TimingAssist;
 use sapphire_look::UiDrawList;
 use sapphire_math::Vec2;
-use sapphire_platform::Scancode;
+use sapphire_platform::{Scancode, TouchPhase};
 use sapphire_strings::Pattern;
 use sapphire_ui::{Atlas, BossBar, FighterValues, HudValues};
 use support::walk::{
@@ -193,6 +193,91 @@ fn the_title_keeps_the_focus_outline_inside_its_scroll_mask() {
         walk.focus(title, "leave");
         check(&walk, "leave");
     }
+}
+
+/// A notice about the save leaves a small phone's title less room for its rows. At the default sizes the longest
+/// fits on one line, so it hides nothing more than the tagline does. At the largest text, where one wraps, every
+/// device still reaches the last row: a pad and a keyboard by focus, a finger by a drag, a mouse by its wheel.
+#[test]
+fn a_small_phones_title_reaches_its_last_row_under_every_notice() {
+    let title = MenuScreen::TITLE;
+    for locale in ["en", "ja"] {
+        let table = table(locale);
+        let keys = table.entries.iter().map(|entry| table.str(entry.key));
+        let notices: Vec<&str> = keys.filter(|key| key.starts_with("title-tagline-")).collect();
+        assert!(notices.len() > 1, "{notices:?}");
+        for larger in [false, true] {
+            for device in [Some(Device::Pad), Some(Device::Keyboard), Some(Device::Finger), None] {
+                // No device of the walk's is the mouse, which moves no focus.
+                let device_of_walk = device.unwrap_or(Device::Finger);
+                let mut walk = Walk::new(assets(), locale, false, (667, 375), device_of_walk);
+                if larger {
+                    walk.menus.open(DISPLAY);
+                    walk.settle();
+                    walk.choose(DISPLAY, "text");
+                    walk.choose(DISPLAY, "text");
+                    assert_eq!(walk.menus.settings().text_size, game_ui::menus::TextSize::Larger);
+                    walk.menus.close_all();
+                }
+                walk.menus.set_can_continue(true);
+                walk.menus.open(title);
+                walk.settle();
+                let room = |walk: &Walk| {
+                    let tree = walk.tree(title);
+                    tree.screen_rect(tree.find("foot").unwrap()).height()
+                };
+                let plain = room(&walk);
+                for notice in &notices {
+                    walk.menus.close_all();
+                    walk.menus.open(title);
+                    walk.menus.model_mut::<MenuModel>(title).unwrap().save_notice = (*notice).to_owned();
+                    walk.settle();
+                    let at = format!("{locale}, larger {larger}, {device:?}, {notice}");
+                    if !larger {
+                        assert_eq!(room(&walk), plain, "{at}");
+                    }
+                    walk.commands.clear();
+                    if device.is_some() {
+                        walk.choose(title, "leave");
+                    } else {
+                        wheel_to_and_click(&mut walk, title, "foot", "leave");
+                    }
+                    assert_eq!(walk.commands, [MenuCommand::Leave], "{at}");
+                }
+            }
+        }
+    }
+}
+
+/// Turns the mouse's wheel over `list` until `node` is wholly in it, and clicks it.
+fn wheel_to_and_click(walk: &mut Walk, screen: MenuScreen, list: &str, node: &str) {
+    use sapphire_input::{MouseButton, RawInput};
+
+    let rect = |walk: &Walk, node: &str| {
+        let tree = walk.tree(screen);
+        tree.screen_rect(tree.find(node).unwrap())
+    };
+    let point = |walk: &mut Walk, to: Vec2| {
+        let position = to * walk.menus.settings().scale();
+        let at = walk.now();
+        walk.menus.controls_mut().push(at, RawInput::MouseAt { position });
+        walk.frame();
+    };
+    let over = rect(walk, list).center();
+    point(walk, over);
+    for _ in 0..10 {
+        if rect(walk, list).contains_rect(rect(walk, node)) {
+            break;
+        }
+        walk.wheel(Vec2::new(0.0, -1.0));
+        walk.settle();
+    }
+    let center = rect(walk, node).center();
+    assert!(rect(walk, list).contains(center), "{node} isn't in reach of the wheel on {screen:?}");
+    point(walk, center);
+    let press = |down| RawInput::MouseButton { button: MouseButton::Left, down };
+    walk.press(press(true), press(false));
+    walk.settle();
 }
 
 #[test]
@@ -822,6 +907,80 @@ fn a_press_while_a_screen_leaves_reaches_the_one_under_it() {
     }
 }
 
+/// A late frame brings a double tap whole. The second tap was at the row too, and one back still closes what it
+/// opened.
+#[test]
+fn two_taps_in_one_update_open_a_screen_once() {
+    for (from, row, opened) in [
+        (MenuScreen::TITLE, "settings", SETTINGS),
+        (MenuScreen::PAUSE, "photo", PHOTO),
+        (REMAP_PAD, "tab-keyboard", REMAP_KEYS),
+    ] {
+        let mut walk = Walk::new(assets(), "en", false, (1280, 720), Device::Finger);
+        walk.menus.open(from);
+        walk.settle();
+        let position = {
+            let tree = walk.tree(from);
+            tree.screen_rect(tree.find(row).unwrap()).center()
+        };
+        let at = walk.now();
+        for phase in [TouchPhase::Down, TouchPhase::Up, TouchPhase::Down, TouchPhase::Up] {
+            let tap = sapphire_input::RawInput::Touch { finger: 1, phase, position };
+            walk.menus.controls_mut().push(at, tap);
+        }
+        walk.settle();
+        assert!(walk.menus.is_open(opened), "{row} opens its screen");
+        walk.back(opened);
+        assert!(!walk.menus.is_open(opened), "{row} opened its screen twice");
+    }
+}
+
+/// A late frame brings a press that opens a screen and a back whole, by the key or the row that goes back. The screen
+/// opens over the one it was opened from, which stays and doesn't do what its own back does: leave the game, say.
+#[test]
+fn a_back_in_the_update_that_opens_a_screen_isnt_the_one_unders() {
+    let mut wrong = Vec::new();
+    for (from, row, opened) in [
+        (MenuScreen::TITLE, "settings", SETTINGS),
+        (MenuScreen::PAUSE, "photo", PHOTO),
+        (SETTINGS, "display", DISPLAY),
+        (REMAP_PAD, "light", MenuScreen::REMAP_LISTEN),
+    ] {
+        for by_row in [false, true] {
+            let mut walk = Walk::new(assets(), "en", false, (1280, 720), Device::Finger);
+            walk.menus.open(from);
+            walk.settle();
+            walk.drag_to(from, row);
+            let tree = walk.tree(from);
+            let center = |node: &str| tree.find(node).map(|node| tree.screen_rect(node).center());
+            let mut taps = vec![center(row).unwrap()];
+            if by_row {
+                let Some(back) = center("back") else { continue };
+                taps.push(back);
+            }
+            let at = walk.now();
+            for position in taps {
+                for phase in [TouchPhase::Down, TouchPhase::Up] {
+                    let tap = sapphire_input::RawInput::Touch { finger: 1, phase, position };
+                    walk.menus.controls_mut().push(at, tap);
+                }
+            }
+            if !by_row {
+                for down in [true, false] {
+                    let key = sapphire_input::RawInput::Key { scancode: Scancode::ESCAPE, down };
+                    walk.menus.controls_mut().push(at, key);
+                }
+            }
+            walk.settle();
+            let up = (walk.menus.is_open(from), walk.menus.is_open(opened));
+            if up != (true, true) || !walk.commands.is_empty() {
+                wrong.push(format!("{row}, back by row {by_row}: up {up:?}, asked {:?}", walk.commands));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A cutscene's skip shows only while one can be skipped, and a tap on it asks for the skip; the banner shows
 /// what it's given, from the tables.
 #[test]
@@ -865,6 +1024,40 @@ fn back_means_what_each_screen_says() {
     walk.settle();
     assert_eq!(walk.commands, [MenuCommand::Resume]);
     assert!(walk.menus.tree(MenuScreen::PAUSE).is_none());
+}
+
+/// What opens the pause from the fight closes it, as `combat_bindings.ron` says, and means nothing anywhere else.
+#[test]
+fn start_and_p_close_the_pause_and_no_other_screen() {
+    type Press = (&'static str, fn(&mut Walk));
+    let presses: [Press; 2] =
+        [("Start", |walk| walk.pad(sapphire_input::PadButton::Start)), ("P", |walk| walk.key(Scancode::P))];
+    for (name, press) in presses {
+        let mut walk = Walk::new(assets(), "en", false, (1280, 720), Device::Keyboard);
+        walk.menus.open(MenuScreen::TITLE);
+        walk.settle();
+        press(&mut walk);
+        walk.settle();
+        assert!(walk.commands.is_empty(), "{name} on the title: {:?}", walk.commands);
+        walk.menus.close(MenuScreen::TITLE);
+        walk.settle();
+
+        walk.menus.open(MenuScreen::PAUSE);
+        walk.settle();
+        walk.menus.open(SETTINGS);
+        walk.settle();
+        press(&mut walk);
+        walk.settle();
+        assert!(walk.commands.is_empty(), "{name} over the settings: {:?}", walk.commands);
+        assert!(walk.menus.is_open(SETTINGS) && walk.menus.is_open(MenuScreen::PAUSE), "{name}");
+        walk.menus.close(SETTINGS);
+        walk.settle();
+
+        press(&mut walk);
+        walk.settle();
+        assert_eq!(walk.commands, [MenuCommand::Resume], "{name}");
+        assert!(walk.menus.tree(MenuScreen::PAUSE).is_none(), "{name}");
+    }
 }
 
 #[test]
@@ -1057,6 +1250,26 @@ fn the_documents_and_the_code_agree() {
         }
         for row in &screen.rows {
             assert!(document.nodes.iter().any(|node| node.name == row.node), "{name} has no {}", row.node);
+        }
+    }
+}
+
+/// Focus landing on a menu's node plays its kick, the document's `focus-<node>`: a node without one is lit with
+/// no motion where every other has it. The HUD's buttons are pressed, never walked to, so they have none.
+#[test]
+fn every_node_a_menu_walks_to_has_its_kick() {
+    let ui = content().join("ui");
+    for screen in menus().screens.iter().filter(|screen| !matches!(screen.model, ScreenModel::Hud)) {
+        let document = document_in(&screen.name, std::slice::from_ref(&ui));
+        for node in document.nodes.iter().filter(|node| node.focus.is_some()) {
+            let kick = format!("focus-{}", node.name);
+            let timeline = document.timelines.iter().find(|timeline| timeline.name == kick);
+            let timeline = timeline.unwrap_or_else(|| panic!("{} has no `{kick}`", screen.name));
+            assert!(
+                timeline.tracks.iter().all(|track| track.node == node.name),
+                "{}'s `{kick}` moves its own node",
+                screen.name
+            );
         }
     }
 }

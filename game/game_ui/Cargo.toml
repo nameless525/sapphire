@@ -47,6 +47,8 @@ sapphire_pipeline.workspace = true
 sapphire_script.workspace = true
 # The tables' patterns, for the variables each language's entry takes.
 sapphire_strings.workspace = true
+# The game's fonts shaped, for whether a language's can draw what code passes a message.
+sapphire_text.workspace = true
 # The cutscenes' subtitles, which name keys of the tables too.
 sapphire_timeline.workspace = true
 sapphire_vfx.workspace = true

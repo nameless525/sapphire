@@ -120,6 +120,13 @@ pub enum RowAction {
     Reset(RemapDevice),
 }
 
+impl RowAction {
+    /// Whether it opens a screen over the one its row is on.
+    pub(super) const fn opens(&self) -> bool {
+        matches!(self, Self::Open(_) | Self::Switch(_) | Self::Remap(_))
+    }
+}
+
 /// The screens a remap opens itself (M4 A4): a game whose rows remap anything has to have them.
 pub const REMAP_SCREENS: [&str; 2] = ["remap_listen", "remap_taken"];
 

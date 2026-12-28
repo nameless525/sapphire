@@ -441,6 +441,37 @@ fn a_flick_carries_on_by_the_clock() {
     assert_eq!(offset(&show), moving);
 }
 
+/// A flick aims past the end and stops there. A list that grows later, as a new language or text size makes
+/// it, stays where the player left it.
+#[test]
+fn a_list_flicked_to_its_end_stays_put_when_it_grows() {
+    let growing = LIST
+        .replace("nodes: [", r#"model: "m.model.ron", nodes: ["#)
+        .replace(r#"(name: "row5","#, r#"(name: "row5", binds: [(to: Shown, path: "player.shown")],"#);
+    let mut show = Show::new(&growing);
+    show.model.player.shown = false;
+    show.frame(0.5);
+    let start = show.center("row1");
+    let moved = |y: f32| start + Vec2::new(0.0, y);
+    show.pointers(
+        1.0,
+        &[
+            finger(UiPointerPhase::Down, start, 1.0),
+            finger(UiPointerPhase::Move, moved(-30.0), 1.01),
+            finger(UiPointerPhase::Move, moved(-60.0), 1.02),
+            finger(UiPointerPhase::Up, moved(-60.0), 1.03),
+        ],
+    );
+    show.frame(9.0);
+    let end = offset(&show);
+    assert!(end > 60.0 && !show.tree.is_moving(), "{end}");
+    show.model.player.shown = true;
+    show.frame(9.1);
+    assert_eq!(offset(&show), end, "the new row is further down");
+    show.frame(10.0);
+    assert_eq!(offset(&show), end);
+}
+
 #[test]
 fn a_wheel_moves_the_list_under_the_mouse() {
     let data = LIST.replace("(name: \"root\"),", "(name: \"root\", layout: (direction: Row)),").replace(
@@ -570,6 +601,83 @@ fn a_clipped_confirm_reveals_before_it_activates() {
     assert!(last.tree.focus_in_view());
 }
 
+/// A frame too short for what's under a list pushes the list off its top, where no scroll brings a row into
+/// view. A confirm still chooses the row that has focus, once the list has done what it can.
+#[test]
+fn a_confirm_chooses_a_row_no_scroll_can_show() {
+    let mut show = Show::new(
+        r#"nodes: [
+        (name: "root", layout: (direction: Column, justify: End)),
+        (name: "list", parent: "root", mask: true, scroll: Vertical,
+            layout: (direction: Column, height: Points(40), shrink: 0)),
+        (name: "one", parent: "list", focus: (), layout: (height: Points(40), shrink: 0)),
+        (name: "two", parent: "list", focus: (), layout: (height: Points(40), shrink: 0)),
+        (name: "line", parent: "root", layout: (height: Points(300), shrink: 0)),
+    ],"#,
+    );
+    show.size = [400.0, 200.0];
+    show.frame(1.0);
+    assert!(!show.tree.focus_in_view());
+    let confirm = UiInput { confirm: true, ..UiInput::default() };
+    show.tree.input(&confirm, at(1.0));
+    let events: Vec<_> = show.tree.drain_events().collect();
+    assert_eq!(show.activated(&events), ["one"]);
+
+    // The next row is the list's to scroll to first.
+    show.tree.input(&UiInput { step: Some(UiStep::Down), confirm: true, ..UiInput::default() }, at(2.0));
+    let events: Vec<_> = show.tree.drain_events().collect();
+    assert!(show.activated(&events).is_empty());
+    show.frame(3.0);
+    show.tree.input(&confirm, at(3.0));
+    let events: Vec<_> = show.tree.drain_events().collect();
+    assert_eq!(show.activated(&events), ["two"]);
+}
+
+/// A confirm goes by the picture the player saw. One late frame can be longer than a scroll or an entrance, so
+/// time alone says neither is over: the row is chosen once a frame has shown it.
+#[test]
+fn a_late_frame_never_confirms_a_row_nobody_saw() {
+    let confirm = UiInput { confirm: true, ..UiInput::default() };
+    let chosen = |show: &mut Show, input: &UiInput<'_>, seconds: f32| {
+        show.tree.input(input, at(seconds));
+        let events: Vec<_> = show.tree.drain_events().collect();
+        show.activated(&events)
+    };
+
+    // The wheel leaves focus behind, a confirm asks for it back, and the next frame comes after the scroll's end.
+    let mut show = Show::new(LIST);
+    show.tree.input(&UiInput { scroll: Vec2::new(0.0, 160.0), ..UiInput::default() }, at(1.0));
+    show.frame(2.0);
+    assert!(chosen(&mut show, &confirm, 2.0).is_empty());
+    show.frame(2.0);
+    assert!(chosen(&mut show, &confirm, 2.5).is_empty(), "still drawn out of view");
+    show.frame(2.5);
+    assert_eq!(chosen(&mut show, &confirm, 2.6), ["row0"]);
+
+    // A row coming in from past the frame's edge, on a screen that takes input meanwhile.
+    let mut show = Show::new(
+        r#"nodes: [
+        (name: "root"),
+        (name: "row", parent: "root", focus: (), layout: (width: Points(50), height: Points(40))),
+    ],
+    timelines: [(name: "slide", tracks: [
+        (node: "root", property: X, keys: [(at: 0, value: 3000), (at: 0.3, value: 0)]),
+    ])],
+    states: [(name: "open", play: "slide", input: true)],"#,
+    );
+    assert!(!show.tree.focus_in_view());
+    assert!(chosen(&mut show, &confirm, 0.1).is_empty(), "on its way");
+    assert!(chosen(&mut show, &confirm, 0.5).is_empty(), "there, and not yet drawn there");
+    show.frame(0.5);
+    assert_eq!(chosen(&mut show, &confirm, 0.6), ["row"]);
+
+    // A tree no frame has drawn.
+    let mut tree = UiTree::new(&document(LIST)).unwrap();
+    assert!(tree.set_focus(tree.find("row0").unwrap(), at(0.0)));
+    tree.input(&confirm, at(1.0));
+    assert!(!tree.drain_events().any(|event| matches!(event, UiEvent::Activated(_))));
+}
+
 #[test]
 fn transparent_controls_are_skipped_and_a_close_ends_input_immediately() {
     let mut show = Show::new(
@@ -629,4 +737,101 @@ fn a_scaled_list_follows_the_finger_and_a_burst_does_not_launch_it() {
     show.pointers(1.001, &[finger(UiPointerPhase::Up, end, 1.001)]);
     show.frame(3.);
     assert!((8.0..180.0).contains(&offset(&show)), "{}", offset(&show));
+}
+
+/// A mouse reports a thousand times a second and a screen a hundred: the same flick goes as far.
+#[test]
+fn a_flick_goes_as_far_however_often_the_pointer_reports() {
+    let flicked = |every: u32| {
+        let mut show = Show::new(LIST);
+        let start = show.center("row1");
+        let moved = |milliseconds: u32| start - Vec2::new(0.0, milliseconds as f32 * 0.5);
+        let time = |milliseconds: u32| 1.0 + milliseconds as f32 * 0.001;
+        let mut pointers = vec![mouse(UiPointerPhase::Down, start, 1.0)];
+        for ms in (every..=60).step_by(every as usize) {
+            pointers.push(mouse(UiPointerPhase::Move, moved(ms), time(ms)));
+        }
+        pointers.push(mouse(UiPointerPhase::Up, moved(60), time(61)));
+        show.pointers(1.061, &pointers);
+        show.frame(9.0);
+        offset(&show)
+    };
+    let slow = flicked(10);
+    for every in [1, 2, 4, 5] {
+        let fast = flicked(every);
+        assert!((fast - slow).abs() < 2.0, "{fast} every {every} ms, {slow} every 10");
+    }
+}
+
+/// A drag that stops, then twitches as the finger lifts, has stopped all the same.
+#[test]
+fn a_twitch_after_a_stop_does_not_bring_the_flick_back() {
+    for every in [1, 8] {
+        let mut show = Show::new(LIST);
+        let start = show.center("row1");
+        let moved = |points: f32| start - Vec2::new(0.0, points);
+        let mut pointers = vec![finger(UiPointerPhase::Down, start, 1.0)];
+        for ms in (every..=56).step_by(every as usize) {
+            pointers.push(finger(UiPointerPhase::Move, moved(ms as f32 * 0.5), 1.0 + ms as f32 * 0.001));
+        }
+        pointers.push(finger(UiPointerPhase::Move, moved(29.0), 1.5));
+        pointers.push(finger(UiPointerPhase::Up, moved(29.0), 1.501));
+        show.pointers(1.501, &pointers);
+        show.frame(9.0);
+        assert!((offset(&show) - 29.0).abs() < 1.5, "{} every {every} ms", offset(&show));
+    }
+}
+
+/// A flick whose events come in one burst after a hitch, microseconds apart, goes about as far as any other rather
+/// than to the end of the list.
+#[test]
+fn a_flick_that_comes_in_one_burst_does_not_launch_the_list() {
+    for apart in [0.0, 1e-6, 1e-5] {
+        let mut show = Show::new(LIST);
+        let start = show.center("row1");
+        let moved = |points: f32| start - Vec2::new(0.0, points);
+        let mut pointers = vec![mouse(UiPointerPhase::Down, start, 1.0)];
+        for step in 1..=60 {
+            pointers.push(mouse(UiPointerPhase::Move, moved(step as f32 * 0.5), 1.0 + step as f32 * apart));
+        }
+        pointers.push(mouse(UiPointerPhase::Up, moved(30.0), 1.0 + 61.0 * apart));
+        show.pointers(1.01, &pointers);
+        show.frame(9.0);
+        assert!((60.0..150.0).contains(&offset(&show)), "{} with {apart} s between events", offset(&show));
+    }
+}
+
+/// A flick a hitch cuts through, its events held up and then all at once, goes as far as any other, whether it ends
+/// in that burst or goes on after it.
+#[test]
+fn a_flick_that_a_hitch_cuts_through_goes_as_far_as_any_other() {
+    // Half a point a millisecond, which a flick carries 500 / 6 points on.
+    for every in [1_u32, 4, 8] {
+        for hitch in [60_u32, 100] {
+            for after in [0_u32, 9, 17] {
+                let mut show = Show::new(LIST);
+                let start = show.center("row1");
+                let (from, to) = (32, 32 + hitch);
+                let end = to + after;
+                let mut pointers = vec![mouse(UiPointerPhase::Down, start, 1.0)];
+                let mut last = 0;
+                for ms in (every..=end).step_by(every as usize) {
+                    let held = if ms > from && ms < to { to as f32 + ms as f32 * 1e-4 } else { ms as f32 };
+                    let position = start - Vec2::new(0.0, ms as f32 * 0.5);
+                    pointers.push(mouse(UiPointerPhase::Move, position, 1.0 + held * 0.001));
+                    last = ms;
+                }
+                pointers.push(mouse(
+                    UiPointerPhase::Up,
+                    start - Vec2::new(0.0, last as f32 * 0.5),
+                    1.0 + (end as f32 + 0.1) * 0.001,
+                ));
+                show.pointers(1.2, &pointers);
+                show.frame(9.0);
+                let flung = offset(&show) - last as f32 * 0.5;
+                let case = format!("every {every} ms, a hitch of {hitch}, {after} after");
+                assert!((60.0..100.0).contains(&flung), "{flung} on, {case}");
+            }
+        }
+    }
 }

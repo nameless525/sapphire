@@ -26,6 +26,10 @@ const FLICK_GONE: f32 = 0.05;
 /// How much a later sample of a drag's speed counts.
 const FLICK_SMOOTHING: f32 = 0.5;
 
+/// The least time a sample of a drag's speed is taken over, in seconds, however often the pointer reports: a 120 Hz
+/// screen's touches, and a 125 Hz mouse's moves, are a sample each.
+const FLICK_SAMPLE: f32 = 0.0079;
+
 /// A direction focus moves in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiStep {
@@ -149,6 +153,12 @@ pub(super) struct Hold {
     start: Vec2,
     last: Vec2,
     last_at: Timestamp,
+    /// Where and when the speed was last sampled.
+    sampled: Vec2,
+    sampled_at: Timestamp,
+    /// The same of the sample before that.
+    before: Vec2,
+    before_at: Timestamp,
     /// Along the scroller, in points a second.
     velocity: f32,
     /// What it pressed.
@@ -160,10 +170,35 @@ pub(super) struct Hold {
     dragging: bool,
 }
 
+impl Hold {
+    /// Where and when to measure its speed from: its last sample or, where that came over `gap` seconds after the
+    /// one before with more moves close behind it, the one before. A hitch held those moves up along with the
+    /// sample, so they took the gap too, and not only the moment since.
+    fn measured_from(&self, gap: f32) -> (Vec2, Timestamp) {
+        let before = self.sampled_at.saturating_duration_since(self.before_at).as_secs_f32();
+        if self.last != self.sampled && before > gap {
+            (self.before, self.before_at)
+        } else {
+            (self.sampled, self.sampled_at)
+        }
+    }
+}
+
 impl UiTree {
     /// Takes a frame's input. Call it before [`Self::update`], which draws what it did. A hit test goes
     /// by the last frame's picture, the one the player was looking at.
     pub fn input(&mut self, input: &UiInput<'_>, now: Timestamp) {
+        self.input_until(input, now, |_, _| false);
+    }
+
+    /// [`Self::input`], taking nothing more once a node is chosen that `ends` it: one that opens another screen,
+    /// say, which what the player did next was meant for.
+    pub fn input_until(
+        &mut self,
+        input: &UiInput<'_>,
+        now: Timestamp,
+        ends: impl Fn(&Self, UiNodeId) -> bool,
+    ) {
         profiling::scope!("UiTree::input");
         self.player.advance(now, &mut self.nodes);
         if !self.player.accepts_input() {
@@ -171,8 +206,9 @@ impl UiTree {
             return;
         }
         for &pointer in input.pointers {
+            let seen = self.events.len();
             self.pointer(pointer);
-            if !self.player.accepts_input() {
+            if !self.player.accepts_input() || self.chose(seen, &ends) {
                 self.cancel_pointer();
                 return;
             }
@@ -185,15 +221,17 @@ impl UiTree {
             && let Some(focus) = self.focus
         {
             self.focus_shown = true;
-            if self.focus_in_view() {
+            // A wheel or a finger can leave focus behind. The first confirm brings it back.
+            if !self.focus_in_view() {
+                self.reveal(focus, now);
+            }
+            if self.focus_in_view() || self.is_out_of_reach(focus) {
+                let seen = self.events.len();
                 self.activate(focus, now);
-                if !self.player.accepts_input() {
+                if !self.player.accepts_input() || self.chose(seen, &ends) {
                     self.cancel_pointer();
                     return;
                 }
-            } else {
-                // A wheel or a finger can leave focus behind. The first confirm brings it back.
-                self.reveal(focus, now);
             }
         }
         if input.scroll.is_finite() && input.scroll != Vec2::ZERO {
@@ -203,6 +241,11 @@ impl UiTree {
             self.events.push(UiEvent::Back);
             self.fire("back", now);
         }
+    }
+
+    /// Whether a node that `ends` the input was chosen since there were `seen` events.
+    fn chose(&self, seen: usize, ends: &impl Fn(&Self, UiNodeId) -> bool) -> bool {
+        self.events[seen..].iter().any(|event| matches!(event, UiEvent::Activated(node) if ends(self, *node)))
     }
 
     /// What's happened since this was last called. A screen nobody reads this of keeps it all, so one
@@ -369,6 +412,10 @@ impl UiTree {
             start: position,
             last: position,
             last_at: at,
+            sampled: position,
+            sampled_at: at,
+            before: position,
+            before_at: at,
             velocity: 0.0,
             node,
             scroller,
@@ -407,16 +454,25 @@ impl UiTree {
         if !hold.dragging && moved.abs() >= DRAG_SLOP {
             hold.dragging = true;
         }
-        let seconds = at.saturating_duration_since(hold.last_at).as_secs_f32();
         if hold.dragging {
             scroll.hold_at(hold.start_offset - moved / scale);
-            if seconds > 0.0 {
-                // Events batched by the OS can arrive only microseconds apart.
-                let velocity = -scroll.along(position - hold.last) / scale / seconds.max(1.0 / 120.0);
-                // The first sample has nothing to smooth with.
-                let smoothing = if hold.velocity == 0.0 { 1.0 } else { FLICK_SMOOTHING };
-                hold.velocity += (velocity - hold.velocity) * smoothing;
-            }
+        }
+        // Events can arrive only microseconds apart, batched by the OS: those too close share a sample.
+        let since_sample = at.saturating_duration_since(hold.sampled_at).as_secs_f32();
+        if !hold.dragging {
+            (hold.before, hold.before_at) = (position, at);
+            (hold.sampled, hold.sampled_at) = (position, at);
+        } else if since_sample >= FLICK_SAMPLE {
+            let (from, from_at) = hold.measured_from(2.0 * since_sample);
+            let seconds = at.saturating_duration_since(from_at).as_secs_f32();
+            let velocity = -scroll.along(position - from) / scale / seconds;
+            // The first sample has nothing to smooth with, nor has one after a stop: a twitch on letting go
+            // of a list held still mustn't fling it at half its old speed.
+            let fresh = hold.velocity == 0.0 || seconds > FLICK_GONE;
+            let smoothing = if fresh { 1.0 } else { FLICK_SMOOTHING };
+            hold.velocity += (velocity - hold.velocity) * smoothing;
+            (hold.before, hold.before_at) = (hold.sampled, hold.sampled_at);
+            (hold.sampled, hold.sampled_at) = (position, at);
         }
         hold.last = position;
         hold.last_at = at;
@@ -425,11 +481,24 @@ impl UiTree {
     fn release(&mut self, position: Vec2, at: Timestamp) {
         let Some(hold) = self.hold.take() else { return };
         if hold.dragging {
-            if let Some(scroller) = hold.scroller
-                && let Some(scroll) = &mut self.nodes[scroller as usize].scroll
-            {
-                let stopped = at.saturating_duration_since(hold.last_at).as_secs_f32() > FLICK_GONE;
-                scroll.fling(if stopped { 0.0 } else { hold.velocity }, at);
+            if let Some(scroller) = hold.scroller {
+                let node = &mut self.nodes[scroller as usize];
+                let scale = node.placed.scale;
+                if let Some(scroll) = &mut node.scroll {
+                    let stopped = at.saturating_duration_since(hold.last_at).as_secs_f32() > FLICK_GONE;
+                    let (from, from_at) = hold.measured_from(FLICK_GONE);
+                    let velocity = if stopped {
+                        0.0
+                    } else if scale > f32::EPSILON && (hold.velocity == 0.0 || from_at < hold.sampled_at) {
+                        // Let go before a sample, or in the burst after a hitch. A whole flick can come in one burst
+                        // too, whose times say nothing of how fast it went: take it for a flick, not for a launch.
+                        let seconds = hold.last_at.saturating_duration_since(from_at).as_secs_f32();
+                        -scroll.along(hold.last - from) / scale / seconds.max(FLICK_GONE)
+                    } else {
+                        hold.velocity
+                    };
+                    scroll.fling(velocity, at);
+                }
             }
             return;
         }
@@ -521,13 +590,15 @@ impl UiTree {
             let Some(scroll) = &mut over.scroll else { continue };
             let start = scroll.along(over.rect.min);
             let view = scroll.along(over.rect.max) - start;
-            let (first, last) =
-                (scroll.along(near) - start - REVEAL_ROOM, scroll.along(far) - start + REVEAL_ROOM);
+            let (first, last) = (scroll.along(near) - start, scroll.along(far) - start);
+            // Only the room there is, and one longer than the view from its start, so asking again stays put.
+            let room = REVEAL_ROOM.min(((view - (last - first)) * 0.5).max(0.0));
+            let (first, last) = (first - room, last + room);
             let target = scroll.target();
             let wanted = if first < target {
                 first
             } else if last > target + view {
-                last - view
+                (last - view).min(first)
             } else {
                 target
             };
@@ -539,6 +610,29 @@ impl UiTree {
             near -= moved;
             far -= moved;
         }
+    }
+
+    /// Whether `node`, just asked into view, stays out of it: the last picture has all it's in where it will
+    /// rest, and the frame has no room for it. A confirm that only ever scrolled would leave a player stuck on
+    /// a screen that asks for an answer. Time alone doesn't tell: a late frame can outlast a scroll no picture
+    /// has shown yet. One faded out isn't: what plays may yet show it.
+    fn is_out_of_reach(&self, node: u32) -> bool {
+        if self.dirty {
+            return false;
+        }
+        let mut walk = Some(node);
+        while let Some(at) = walk {
+            let over = &self.nodes[at as usize];
+            let scrolling = over.scroll.is_some_and(|scroll| {
+                over.child_placed != scroll.place(over.placed, scroll.target(), self.scale)
+            });
+            if scrolling || self.player.moves(at, over) {
+                return false;
+            }
+            walk = over.parent;
+        }
+        let node = &self.nodes[node as usize];
+        node.visible && node.final_opacity > 0.0
     }
 
     /// Goes through what the pointer is over, or else what holds focus, or else the first thing that

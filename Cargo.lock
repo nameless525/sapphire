@@ -1689,6 +1689,7 @@ dependencies = [
  "sapphire_serialize",
  "sapphire_stage",
  "sapphire_strings",
+ "sapphire_text",
  "sapphire_time",
  "sapphire_timeline",
  "sapphire_ui",

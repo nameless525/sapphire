@@ -123,7 +123,7 @@ fn the_shipped_fonts_shape_the_menu_as_the_whole_fonts_do() {
     for (chain, ids) in &wanted {
         lists.insert(*chain, load_fonts(&mut server, ids, &mut cut, &mut registered));
     }
-    assert_eq!(lists["body"], "'M PLUS 1'");
+    assert_eq!(lists["body"], "'M PLUS 1', 'Dela Gothic One'");
     assert_eq!(lists["display"], "'Oxanium', 'Dela Gothic One', 'M PLUS 1'");
 
     // The whole fonts, with what the cook says about them. A family's name is what the shaper finds it

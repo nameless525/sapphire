@@ -42,6 +42,7 @@
                 text: (
                     key: "remap-taken",
                     style: "line",
+                    wrap: true,
                     color: (240, 246, 255, 255),
                     args: [(name: "glyph", path: "remap.pressed")],
                 ),

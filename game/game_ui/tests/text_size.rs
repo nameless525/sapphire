@@ -9,8 +9,8 @@
 mod support;
 
 use game_ui::menus::{
-    GameMenus, HudModel, MenuScreen, MenuSetup, PARTY_DOWN, PARTY_NEXT, PlayerSettings, SubtitleSize,
-    Subtitles, TextSize,
+    DialogueModel, GameMenus, HudModel, MenuModel, MenuScreen, MenuSetup, PARTY_DOWN, PARTY_NEXT,
+    PlayerSettings, SubtitleSize, Subtitles, TextSize, VoicePack,
 };
 use sapphire_look::UiDrawList;
 use sapphire_math::Vec2;
@@ -341,6 +341,110 @@ fn every_subtitle_stays_on_the_screen_at_the_largest_sizes_at_every_aspect() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// What the title says about the save, in its tagline's place, is far longer than the tagline: each such
+/// notice stays on the screen, at the default sizes and at the largest, at every aspect, in both languages.
+#[test]
+fn every_notice_about_the_save_fits_the_title_at_every_aspect() {
+    let mut wrong = Vec::new();
+    for language in ["en", "ja"] {
+        let table = support::table(language);
+        let keys = table.entries.iter().map(|entry| table.str(entry.key));
+        let notices: Vec<&str> = keys.filter(|key| key.starts_with("title-tagline-")).collect();
+        assert!(notices.len() > 1, "{notices:?}");
+        let default = PlayerSettings { language: language.to_owned(), ..PlayerSettings::default() };
+        let largest = PlayerSettings { size: "large".to_owned(), ..largest(language) };
+        for (sizes, settings) in [("default", default), ("largest", largest)] {
+            let mut menus = menus_with(settings);
+            menus.open(MenuScreen::TITLE);
+            let mut list = UiDrawList::default();
+            for size in SIZES {
+                for &notice in &notices {
+                    let model = menus.model_mut::<MenuModel>(MenuScreen::TITLE).expect("the title is up");
+                    model.save_notice = notice.to_owned();
+                    for frame in 1..=30u64 {
+                        menus.update(Timestamp::from_nanos(1_000_000_000 + frame * 16_666_667));
+                        list.reset();
+                        menus.draw(size, &mut list);
+                    }
+                    let overflowing = menus.tree(MenuScreen::TITLE).unwrap().overflowing();
+                    if !overflowing.is_empty() {
+                        wrong.push(format!("{language}, {sizes} sizes, {size:?}: {notice}: {overflowing:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What a remap says of a press another action has stays on its panel at the largest text, whatever key or
+/// button it names, in both languages.
+#[test]
+fn a_taken_press_s_line_stays_on_its_panel_whatever_it_names() {
+    use sapphire_input::{GamepadFamily, Key, Source};
+
+    let mut wrong = Vec::new();
+    for language in ["en", "ja"] {
+        let mut menus = menus_with(largest(language));
+        let mut list = UiDrawList::default();
+        for screen in [MenuScreen::REMAP_TAKEN, MenuScreen::REMAP_LISTEN] {
+            menus.close_all();
+            menus.open(screen);
+            for size in SIZES {
+                for key in [Key::K, Key::Space, Key::LeftShift, Key::Backspace] {
+                    let named = sapphire_controls::glyph(&Source::Key(key), GamepadFamily::Xbox).into_owned();
+                    let remap = &mut menus.model_mut::<MenuModel>(screen).expect("the screen is up").remap;
+                    remap.pressed.clone_from(&named);
+                    remap.kept = true;
+                    for frame in 1..=30u64 {
+                        menus.update(Timestamp::from_nanos(1_000_000_000 + frame * 16_666_667));
+                        list.reset();
+                        menus.draw(size, &mut list);
+                    }
+                    let overflowing = menus.tree(screen).unwrap().overflowing();
+                    if !overflowing.is_empty() {
+                        wrong.push(format!("{language}, {screen:?} at {size:?}, {named}: {overflowing:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The Voice pack row's every value stays in its row at the largest text, at every aspect, in both languages.
+#[test]
+fn every_voice_pack_value_stays_in_its_row_at_the_largest_text() {
+    const SETTINGS: MenuScreen = MenuScreen::named("settings");
+    let mut wrong = Vec::new();
+    for language in ["en", "ja"] {
+        let mut menus = menus_with(largest(language));
+        menus.open(SETTINGS);
+        let mut list = UiDrawList::default();
+        for size in SIZES {
+            for pack in [
+                VoicePack::BuiltIn,
+                VoicePack::Held { megabytes: 240 },
+                VoicePack::Download { megabytes: 240 },
+                VoicePack::Fetching { percent: 100 },
+                VoicePack::UpdateFirst,
+            ] {
+                menus.set_voice_pack(pack);
+                for frame in 1..=30u64 {
+                    menus.update(Timestamp::from_nanos(1_000_000_000 + frame * 16_666_667));
+                    list.reset();
+                    menus.draw(size, &mut list);
+                }
+                let overflowing = menus.tree(SETTINGS).unwrap().overflowing();
+                if !overflowing.is_empty() {
+                    wrong.push(format!("{language}, {size:?}, {pack:?}: {overflowing:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[test]
 fn long_headings_wrap_inside_the_notice_and_remapping_panel() {
     for language in ["en", "ja"] {
@@ -399,6 +503,97 @@ fn short_phones_keep_the_heading_and_reachable_actions_at_both_largest_sizes() {
             }
         }
     }
+}
+
+/// A conversation's answers give way to its line in a small window, down to a list that scrolls: at both
+/// largest sizes it's still wholly on screen, with the first answer in it, for a finger or a mouse to reach.
+/// Where not even that fits, what runs off is the top: the first answer's middle stays, and a line's "next",
+/// under it, stays whole.
+#[test]
+fn a_small_windows_conversation_keeps_its_answers_on_screen() {
+    for language in ["en", "ja"] {
+        let mut menus = menus_with(PlayerSettings { size: "large".to_owned(), ..largest(language) });
+        let scale = menus.settings().scale();
+        let mut list = UiDrawList::default();
+        let mut frame = 0;
+        menus.open(MenuScreen::DIALOGUE);
+        for size in [(667, 375), (480, 270), (400, 250), (393, 300), (320, 400), (320, 240), (640, 200)] {
+            let height = size.1 as f32 / scale;
+            // The guide's greeting, which goes on by "next", and the question, with its three answers.
+            for (line, asks) in [("dialogue-guide-greet", false), ("dialogue-guide-ask", true)] {
+                let model = menus.model_mut::<DialogueModel>(MenuScreen::DIALOGUE).unwrap();
+                model.speaker = "dialogue-guide-name".to_owned();
+                model.line = line.to_owned();
+                model.next = !asks;
+                for (choice, line) in [
+                    (&mut model.first, "dialogue-guide-choice-light"),
+                    (&mut model.second, "dialogue-guide-choice-again"),
+                    (&mut model.third, "dialogue-guide-choice-leave"),
+                ] {
+                    choice.shown = asks;
+                    line.clone_into(&mut choice.line);
+                }
+                model.fourth.shown = false;
+                for _ in 0..30 {
+                    frame += 1;
+                    menus.update(Timestamp::from_nanos(1_000_000_000 + frame * 16_666_667));
+                    list.reset();
+                    menus.draw(size, &mut list);
+                }
+                let tree = menus.tree(MenuScreen::DIALOGUE).unwrap();
+                let [answers, first, panel, next] = ["choices", "first", "panel", "next"]
+                    .map(|node| tree.screen_rect(tree.find(node).unwrap()));
+                let at = format!("{language} {line} at {size:?}: {answers:?}, over {panel:?}");
+                assert!(panel.max.y <= height, "{at}");
+                if !asks {
+                    assert!(next.min.y >= 0.0 && next.max.y <= height, "{at}: {next:?}");
+                    continue;
+                }
+                assert!(answers.max.y <= panel.min.y, "{at}");
+                assert!(answers.contains_rect(first) && first.center().y > 0.0, "{at}: {first:?}");
+                // The list's 44 points, the gap under it and the root's padding.
+                if panel.max.y - panel.min.y + 44.0 + 6.0 + 20.0 <= height {
+                    assert!(answers.min.y >= 0.0, "{at}");
+                }
+            }
+        }
+    }
+}
+
+/// What a party's slots say stays level with each slot, which `sapphire_ui::CombatHud` draws at one height
+/// whatever the text's size, at the smallest and the largest text and at every aspect.
+#[test]
+fn a_partys_words_stay_level_with_their_slots_at_every_text_size() {
+    let mut wrong = Vec::new();
+    for settings in ["en", "ja"].iter().flat_map(|language| [smallest(language), largest(language)]) {
+        // The interface's default size, which the slots are laid out at.
+        let settings = PlayerSettings { size: "normal".to_owned(), ..settings };
+        for size in SIZES {
+            let mut menus = menus_with(settings.clone());
+            let layout = HudLayout::designed(
+                UiMetrics::of_pixels(size, settings.scale(), Insets::default()),
+                HudDesign::shipped(),
+            );
+            each_screen(&mut menus, size, |_, menus, screen| {
+                if screen != MenuScreen::HUD {
+                    return;
+                }
+                let tree = menus.tree(screen).expect("open");
+                for (row, slot) in
+                    ["party-first", "party-second", "party-third"].iter().zip(&layout.party.rows)
+                {
+                    let middle = tree.screen_rect(tree.find(row).expect("a row")).center().y;
+                    if (middle - slot.chip.y).abs() > 0.5 {
+                        wrong.push(format!(
+                            "{}, {:?} text at {size:?}: {row}'s middle is at {middle}, its slot's at {}",
+                            settings.language, settings.text_size, slot.chip.y
+                        ));
+                    }
+                }
+            });
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]

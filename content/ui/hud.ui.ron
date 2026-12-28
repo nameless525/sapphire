@@ -19,9 +19,16 @@
                 name: "root",
                 layout: (safe_area: true),
             ),
+            // What everything hangs from: anchors are places in a node's whole box, its padding included, so they'd
+            // pass over the root's.
+            (
+                name: "safe",
+                parent: "root",
+                layout: (grow: 1),
+            ),
             (
                 name: "player",
-                parent: "root",
+                parent: "safe",
                 layout: (anchored: (left: Points(10), top: Points(52)), direction: Row, align: Center, gap: 8, padding: (left: 6, right: 6)),
                 look: (shape: Slice(sprite: Bar, corner: 4), fill: Color((9, 12, 20, 238))),
                 binds: [(to: Opacity, path: "fight_words")],
@@ -50,18 +57,19 @@
             ),
             // What the party's slots say (M5 C9), each beside its slot's health, which `sapphire_ui::CombatHud`
             // draws with the slot down the left (`default_hud.ron`'s `party`): who a press of the swap brings in
-            // next, and who has fallen. A row a slot, as tall as a slot's, on a plate of its own so it reads over
-            // anything.
+            // next, and who has fallen. A row a slot, as tall as from one slot to the next, which has room for the
+            // largest text, so the words stay level with the slots at every size, on a plate of its own so it
+            // reads over anything.
             (
                 name: "party",
-                parent: "root",
-                layout: (anchored: (left: Points(120), top: Points(80)), direction: Column, gap: 4),
+                parent: "safe",
+                layout: (anchored: (left: Points(120), top: Points(78)), direction: Column),
                 binds: [(to: Shown, path: "has_party"), (to: Opacity, path: "fight_words")],
             ),
             (
                 name: "party-first",
                 parent: "party",
-                layout: (direction: Row, align: Center, min_height: Points(24)),
+                layout: (direction: Row, align: Center, min_height: Points(28)),
             ),
             // Who the slot holds, by her kind's name, when the party's members are kinds of their own (M5 C8): clear
             // of where the slot's seconds are drawn, before what the slot says.
@@ -99,7 +107,7 @@
             (
                 name: "party-second",
                 parent: "party",
-                layout: (direction: Row, align: Center, min_height: Points(24)),
+                layout: (direction: Row, align: Center, min_height: Points(28)),
             ),
             // Who the slot holds, by her kind's name, when the party's members are kinds of their own (M5 C8): clear
             // of where the slot's seconds are drawn, before what the slot says.
@@ -137,7 +145,7 @@
             (
                 name: "party-third",
                 parent: "party",
-                layout: (direction: Row, align: Center, min_height: Points(24)),
+                layout: (direction: Row, align: Center, min_height: Points(28)),
             ),
             // Who the slot holds, by her kind's name, when the party's members are kinds of their own (M5 C8): clear
             // of where the slot's seconds are drawn, before what the slot says.
@@ -174,7 +182,7 @@
             ),
             (
                 name: "enemy",
-                parent: "root",
+                parent: "safe",
                 layout: (anchored: (left: Points(0), right: Points(0), top: Points(38)), direction: Column, align: Center),
                 binds: [(to: Shown, path: "has_enemy"), (to: Opacity, path: "fight_words")],
             ),
@@ -209,7 +217,7 @@
             ),
             (
                 name: "objective",
-                parent: "root",
+                parent: "safe",
                 layout: (anchored: (right: Points(10), top: Points(64)), direction: Column, align: End, gap: 2, max_width: Percent(38), padding: (left: 6, right: 6)),
                 look: (shape: Slice(sprite: Bar, corner: 4), fill: Color((9, 12, 20, 238))),
                 binds: [(to: Shown, path: "has_objective"), (to: Opacity, path: "fight_words")],
@@ -238,7 +246,7 @@
             // The corner's buttons, for a finger or a pointer: a cutscene's way out, and the pause.
             (
                 name: "corner",
-                parent: "root",
+                parent: "safe",
                 layout: (anchored: (right: Points(16), top: Points(14)), direction: Row, align: Center, gap: 8),
             ),
             (
@@ -279,7 +287,7 @@
             // a shadow, on a strip plain under the words that fades out to both ends, rather than a slab (M6 W26).
             (
                 name: "banner",
-                parent: "root",
+                parent: "safe",
                 layout: (anchored: (left: Points(0), right: Points(0), top: Points(120)), direction: Column, align: Center),
                 binds: [(to: Shown, path: "has_banner")],
             ),
@@ -324,7 +332,7 @@
             // fainter one, none, or an opaque one under it.
             (
                 name: "subtitle",
-                parent: "root",
+                parent: "safe",
                 layout: (anchored: (left: Points(0), right: Points(0), bottom: Points(40)), direction: Column, align: Center, padding: (left: 24, right: 24)),
                 binds: [(to: Shown, path: "has_subtitle")],
             ),

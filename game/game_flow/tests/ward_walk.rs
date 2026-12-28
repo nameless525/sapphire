@@ -465,6 +465,7 @@ fn the_whole_walk_replays_to_the_win() {
     let player = combat.cast()[0];
     let mut neutral = |_: u64, _: &[ActorId]| TickActions::NEUTRAL;
     let (mut cutscenes, mut conversations, mut was_cutscene) = (0, 0, false);
+    let mut cinematics = 0;
     let mut retried = false;
     while !matches!(game.flow().state(), FlowState::Victory { .. }) {
         let sim = combat.simulation();
@@ -502,12 +503,18 @@ fn the_whole_walk_replays_to_the_win() {
             retried = true;
         }
         let cutscene = matches!(game.flow().state(), FlowState::Cutscene { .. });
+        // An ultimate's cinematic goes on in play: nothing offers to skip it, so nothing lets the pointer go.
+        if combat.simulation().timeline().is_some_and(|playing| playing.owner.is_some()) {
+            cinematics += 1;
+            assert!(!game.flow().can_skip(), "{}", describe(combat.simulation(), player));
+        }
         cutscenes += u32::from(cutscene && !was_cutscene);
         was_cutscene = cutscene;
     }
     let sim = combat.simulation();
     assert!(retried, "the terrace attempt has a retry point");
     assert!(cutscenes >= 1, "the court's gate among them, watched");
+    assert!(cinematics > 0, "an ultimate's among them");
     // The file applies the guide's answer right after the step the gate ended on, before the flow looks: the
     // beat's `unless met_guide` then passes the conversation by, and the choice stands as the file made it.
     assert_eq!(conversations, 0, "a replay opens no conversation");

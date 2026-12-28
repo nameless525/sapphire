@@ -135,13 +135,20 @@ impl Timeline {
     fn seconds(&self, elapsed: Duration) -> f32 {
         if self.looping && self.length > 0.0 {
             (elapsed.as_secs_f64() % f64::from(self.length)) as f32
+        } else if elapsed >= self.duration() {
+            // The length in whole nanoseconds can read a hair short of itself, before the last key.
+            self.length
         } else {
             elapsed.as_secs_f32().min(self.length)
         }
     }
 
+    fn duration(&self) -> Duration {
+        Duration::from_secs_f32(self.length)
+    }
+
     fn end(&self, start: Timestamp) -> Timestamp {
-        let duration = Duration::from_secs_f32(self.length).as_nanos() as u64;
+        let duration = self.duration().as_nanos() as u64;
         Timestamp::from_nanos(start.as_nanos().saturating_add(duration))
     }
 }
@@ -244,6 +251,19 @@ impl Player {
     /// Timelines running now.
     pub(super) fn playing(&self) -> usize {
         self.playing.len()
+    }
+
+    /// Whether the last picture of `node`, at `at`, has it on its way to where a timeline leaves it. One that
+    /// loops never leaves it anywhere, so it doesn't count.
+    pub(super) fn moves(&self, at: u32, node: &Node) -> bool {
+        let plays = |looping: bool| {
+            self.playing.iter().map(|playing| &self.timelines[usize::from(playing.timeline)]).any(
+                |timeline| {
+                    timeline.looping == looping && timeline.tracks.iter().any(|track| track.node == at)
+                },
+            )
+        };
+        plays(false) || (node.pose != node.held && !plays(true))
     }
 
     fn timeline_at(&self, name: &str) -> Option<u16> {

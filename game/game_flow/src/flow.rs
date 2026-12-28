@@ -98,7 +98,8 @@ pub enum FlowCommand {
     Continue,
     Pause,
     Resume,
-    /// From the pause: back to the title, standing the saved run behind it.
+    /// From the pause: back to the title, standing the saved run behind it, or the one a restart's wipe already
+    /// has on its way.
     ToTitle,
     /// Skips the cutscene that's playing.
     Skip,
@@ -365,6 +366,11 @@ impl Flow {
             }
             (FlowState::Paused { .. }, FlowCommand::ToTitle) => {
                 self.state = FlowState::Restarting { run: Run::Saved, then: After::Title, covered: false };
+                None
+            }
+            // The pause can be up over a restart's wipe, which goes on: it lands on the title instead.
+            (FlowState::Restarting { run, then: After::Playing, covered }, FlowCommand::ToTitle) => {
+                self.state = FlowState::Restarting { run, then: After::Title, covered };
                 None
             }
             // The title's up under the wipe on its way to it: the last choice made there waits for it.
@@ -751,6 +757,28 @@ mod tests {
         won.command(FlowCommand::Resume);
         assert_eq!(won.state(), FlowState::Victory { since: 0.0 });
         assert_eq!(won.stats().commands_ignored, 0);
+    }
+
+    /// A pause is up under a restart's wipe too, and its way to the title goes there rather than into the run
+    /// the wipe was on its way to, before that run stands and after.
+    #[test]
+    fn a_pause_under_a_restarts_wipe_leads_to_the_title() {
+        for covered in [false, true] {
+            let mut flow = playing();
+            flow.observe(&Seen { fallen: true, ..Seen::default() });
+            flow.update(5.0);
+            if covered {
+                assert_eq!(flow.wipe(true, false), Some(FlowAction::StandRun(Run::Saved)));
+            }
+            assert_eq!(flow.command(FlowCommand::ToTitle), None);
+            assert_eq!(flow.state(), FlowState::Restarting { run: Run::Saved, then: After::Title, covered });
+            if !covered {
+                assert_eq!(flow.wipe(true, false), Some(FlowAction::StandRun(Run::Saved)));
+            }
+            assert_eq!(flow.wipe(true, true), None);
+            assert_eq!(flow.state(), FlowState::Title { stood: Run::Saved });
+            assert_eq!(flow.stats().commands_ignored, 0);
+        }
     }
 
     /// The title comes up under the wipe on its way back to it, before the flow's there: a choice made on

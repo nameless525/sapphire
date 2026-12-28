@@ -219,3 +219,17 @@ fn each_tab_listens_to_its_own_device() {
     assert_eq!(walk.menus.settings().remapped, []);
     assert_eq!(RemapDevice::of_binding("jump.keyboard"), Some(RemapDevice::Keyboard));
 }
+
+/// A phone's Back is a key: with a keyboard joined, it's the way out of a key's wait nearest the thumb.
+#[test]
+fn a_phones_back_cancels_a_keys_wait_and_stays_on_the_tab() {
+    let mut walk = walk_on(REMAP_KEYS, Device::Keyboard);
+    walk.choose(REMAP_KEYS, "jump");
+    assert!(walk.menus.is_remapping());
+    walk.key(Scancode(282));
+    walk.settle();
+    assert!(!walk.menus.is_remapping(), "Back cancels, as Escape does");
+    assert!(walk.menus.tree(MenuScreen::REMAP_LISTEN).is_none());
+    assert!(walk.menus.is_open(REMAP_KEYS), "and only the wait: the tab under it stays");
+    assert_eq!(walk.menus.settings().remapped, []);
+}

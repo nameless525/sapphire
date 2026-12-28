@@ -150,6 +150,10 @@ SjStatus sj_world_state(uint64_t world, uint8_t *buffer, uint64_t capacity, uint
 // A dynamic body too small for Jolt to turn is SJ_INVALID_VALUE: one whose moments of inertia, as a vector, are no
 // longer than 1e-6 kg m². That's a sphere under 1.3 cm in radius or a cube under about 2 cm a side, which Jolt would
 // give the inertia of a sphere of 1 m radius. A static body may be 1 mm.
+//
+// Bodies go into the broadphase one at a time, which leaves its two trees, for static and dynamic bodies, out of order.
+// Each step puts one in order, and until then awake bodies search it slowly. Measured on an Apple M5, the first step
+// took 4.9 ms after 1,000 dynamic bodies and 123 ms after 5,000. After 5,000 static ones alone it took 0.1 ms.
 SjStatus sj_body_add(uint64_t world, const SjBodyDesc *desc, uint64_t *out_body) noexcept;
 SjStatus sj_body_pose(uint64_t world, uint64_t body, SjPose *out) noexcept;
 SjStatus sj_body_velocity(uint64_t world, uint64_t body, SjVelocity *out) noexcept;

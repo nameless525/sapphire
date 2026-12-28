@@ -2,13 +2,22 @@
 
 [Handoff](../../m7-plan.md#m6-handoff) · [Acceptance](../../m7-acceptance.md#m6-evidence) · [Test-only patch](state-label.patch) · [Per-graph records](v8_arm64.csv) · [Reproduction](check.py)
 
-**Hold A5 at D0.** On M6 development commit `b04f89a` the [v1 compatibility test](https://github.com/nameless525/sapphire/blob/b04f89ad8e1fe7f6fb8923bb4ec8050885b7c98d/crates/sapphire_body_pose/src/graph/v2_tests.rs#L175-L201) passes in the dev test profile and fails in release. All seven fixed digests match. All seven presentation digests differ. The failure reproduces in isolation and in the wider suite. The [local patch](state-label.patch) restores every original pair in both profiles. M6 fixed the test in `4e9b7f709`, before `v0.3.0`. Fresh evidence on the tag is still owed.
+**Closed at the tag.** `v0.3.0` passes, unmodified, in both profiles ([the run](#at-the-tag)). What follows is how it failed before.
+
+On M6 development commit `b04f89a` the [v1 compatibility test](https://github.com/nameless525/sapphire/blob/b04f89ad8e1fe7f6fb8923bb4ec8050885b7c98d/crates/sapphire_body_pose/src/graph/v2_tests.rs#L175-L201) passes in the dev test profile and fails in release. All seven fixed digests match. All seven presentation digests differ. The failure reproduces in isolation and in the wider suite. The [local patch](state-label.patch) restores every original pair in both profiles. M6 fixed the test in `4e9b7f709`, before `v0.3.0`.
 
 **Line 47.** On [`4aee1aae`](https://github.com/nameless525/sapphire/blob/4aee1aaee375e10e34b6fc1e17b08b90ef66b5fb/crates/sapphire_body_pose/src/graph/v2_tests.rs#L132-L200) the unmodified release test again produced the exact seven `stock_release` values in the table. Retain the original labels, inputs and expected digests. The patch only changes the test’s state spelling lookup. The upstream test was fixed later, in `4e9b7f709`.
 
 **Line 77.** On `08a724504` the unmodified test again fails in release with the same seven `stock_release` values and passes in dev. The patch still applies cleanly. With it the test passes in release and dev. `4e9b7f709` fixed it after this line. Rerun with `python3 -ISB designs/tools/graph_v2/check.py --engine ../.. --rev 08a724504`.
 
-**Line 78.** The 2026-12-24 ARM64 run on `0d3897b4` reproduced the same seven unmodified release mismatches. The bound-label patch in the disposable test tree restored every fixed and presentation pair on fresh compiles and historical v8 input in both profiles. The exhaustive reader rejected all 11,004 strict prefixes. The upstream fix followed in `4e9b7f709`. The tag rerun is open.
+**Line 78.** The 2026-12-24 ARM64 run on `0d3897b4` reproduced the same seven unmodified release mismatches. The bound-label patch in the disposable test tree restored every fixed and presentation pair on fresh compiles and historical v8 input in both profiles. The exhaustive reader rejected all 11,004 strict prefixes. The upstream fix followed in `4e9b7f709`. The [tag's run](#at-the-tag) closed it.
+
+<a id="at-the-tag"></a>**`v0.3.0`.** On 2026-12-28 the tag's commit, `d9cc22781`, passed on macOS ARM64 with nothing patched:
+
+- `cargo test -p sapphire_body_pose --locked every_frozen_graph_plays_what_version_1_played`, in dev and again with `--release`: one test each, passed.
+- `check.py --engine ../.. --expect-fixed --rev v0.3.0 --exhaustive`: all seven graphs in dev and in release, compiled again and read from their archives, whose hashes match. It rejected every strict prefix.
+
+Since line 78 the session those graphs play (`crates/sapphire_body_pose/tests/support/humanoid.rs`) changed only in its `use` lines, when the pose types moved to their own crate. [The check](../m7_frozen_graphs.py) knows both files by hash and refuses a third.
 
 ## What went wrong
 
@@ -52,7 +61,7 @@ python3 -ISB designs/tools/graph_v2/check.py --engine ../.. --line47
 python3 -ISB designs/tools/graph_v2/check.py --engine ../.. --rev 0d3897b4 --exhaustive
 ```
 
-The first command tests `b04f89ad8`. The second tests `4aee1aae` with the same historical v8 inputs. The third adds the line 78 target to the default historical inputs and checks every truncation. Use `--expect-fixed --rev v0.3.0 --exhaustive` only to qualify the unmodified tag. The runner builds the focused tests in temporary Git archives. It requires the original dev success, the precise release failure, and both repaired results for fresh and archived programs. A different failure, missing case, changed graph, or release run filtered to zero tests fails the check. Cargo reports its expected original failure during the run. Read the final process status. The normal [M7 check](../m7_check.py) with `--engine` verifies source identities, fixture order, patch application and unchanged digests without running this native build.
+The first command tests `b04f89ad8`. The second tests `4aee1aae` with the same historical v8 inputs. The third adds the line 78 target to the default historical inputs and checks every truncation. `--expect-fixed --rev v0.3.0 --exhaustive` is for the unmodified tag alone. The runner builds the focused tests in temporary Git archives. It requires the original dev success, the precise release failure, and both repaired results for fresh and archived programs. A different failure, missing case, changed graph, or release run filtered to zero tests fails the check. Cargo reports its expected original failure during the run. Read the final process status. The normal [M7 check](../m7_check.py) with `--engine` verifies source identities, fixture order, patch application and unchanged digests without running this native build.
 
 For the wider comparison use a disposable archive of `b04f89ad8e1fe7f6fb8923bb4ec8050885b7c98d` without the archive probe. Run the commands below from that archive before and after applying only [state-label.patch](state-label.patch) there with `git apply --whitespace=error-all`. The original second command should report the single A5c failure.
 
@@ -65,4 +74,4 @@ cargo +1.99.0 test --frozen -j 3 --release "$@" --tests --no-fail-fast -- --test
 
 ## M7 follow-through
 
-D0 requires the fix on the tag. Repeat A5c at Q3 and AK0. At S30 and S88, replay the old programs after migration and compare them to fresh v9 exports with new operations off. Compare behavior across versions, then measure the enabled features separately. A profile difference must never authorize a new baseline. Preserve old fixture hashes, test outputs, the first divergence and the build identities with the receipt.
+The tag has the fix. Repeat A5c at Q3 and AK0. At S30 and S88, replay the old programs after migration and compare them to fresh v9 exports with new operations off. Compare behavior across versions, then measure the enabled features separately. A profile difference must never authorize a new baseline. Preserve old fixture hashes, test outputs, the first divergence and the build identities with the receipt.

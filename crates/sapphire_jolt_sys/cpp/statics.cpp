@@ -8,6 +8,7 @@
 // - Cores that all but touch, and any core and a box, get their nearest points by formula (closest.h).
 // - A core that goes through the ground leaves by the side its centre is on, and one in a box by the nearest face
 //   (Inside).
+// - Whether a round shape overlaps something where it stands is settled by how far apart the two are (RoundOverlapped).
 // - A triangle or a box much wider than what moves gives Jolt only its piece near the body (wide.h, CutBox). An overlap
 //   with such a box asks for the piece only where the whole finds nothing (Overlaps).
 //
@@ -389,6 +390,10 @@ Ref<Shape> MakeMesh(const Triangles &mesh)
 // mesh's stored steps (a quarter of a millionth of its width) and Jolt's own tolerance of 0.1 mm can hide.
 float Slack(float size) { return 2.0e-4f + 3.0e-6f * size; }
 
+// The same for a cast that only finds what's near. Jolt's search is off by a millimetre itself now and then, for a ray that
+// all but passes a corner by.
+float NearSlack(Vec3Arg start, float size) { return 4.0f * Slack(max(start.Abs().ReduceMax(), size)) + 1.0e-3f; }
+
 // Far off, a cast starts a metre before it can touch, so that single precision has only the last of the way to hold. Nearer
 // than this it starts where the shape does, which rounds nothing.
 constexpr float cNear = 16.0f;
@@ -471,6 +476,19 @@ struct Path
     bool IsRay() const { return shape->shape == SJ_SPHERE && shape->size[0] == 0.0f; }
 };
 
+// Jolt's cast, in the target's space, of a shape `extra` larger all round.
+void CastAt(const ShapeCast &cast, float extra, const Shape *target, CastShapeCollector &collector)
+{
+    ShapeCastSettings settings;
+    settings.mActiveEdgeMode = EActiveEdgeMode::CollideWithAll;
+    settings.mBackFaceModeTriangles = EBackFaceMode::CollideWithBackFaces;
+    settings.mBackFaceModeConvex = EBackFaceMode::CollideWithBackFaces;
+    settings.mUseShrunkenShapeAndConvexRadius = true;
+    settings.mReturnDeepestPoint = false; // it takes a search that can fail
+    settings.mExtraConvexRadius = extra;
+    CollisionDispatch::sCastShapeVsShapeLocalSpace(cast, settings, target, Vec3::sOne(), ShapeFilter(), Mat44::sIdentity(), SubShapeIDCreator(), SubShapeIDCreator(), collector);
+}
+
 // Finds the triangles of an entry that a ray may meet, by Jolt's general search with a small ball. Its own ray lets one by
 // between two triangles that share an edge, and its sphere cast's formulas miss one now and then. `enters` is where the ray
 // enters the entry's box.
@@ -481,21 +499,12 @@ void Near(const Target &target, uint32 entry, const Path &path, float enters, Ca
         return;
     Vec3 start = target.inverse * Vec3(path.start + skipped * DVec3(path.direction) - target.centre);
     Vec3 direction = target.inverse * path.direction;
-    // Jolt's search is off by a millimetre itself now and then, for a ray that all but passes a corner by.
-    float slack = 4.0f * Slack(max(start.Abs().ReduceMax(), target.shape->size)) + 1.0e-3f;
+    float slack = NearSlack(start, target.shape->size);
 
     CapsuleShape ball(0.0f, slack);
     ball.SetEmbedded();
-    ShapeCastSettings settings;
-    settings.mActiveEdgeMode = EActiveEdgeMode::CollideWithAll;
-    settings.mBackFaceModeTriangles = EBackFaceMode::CollideWithBackFaces;
-    settings.mBackFaceModeConvex = EBackFaceMode::CollideWithBackFaces;
-    settings.mUseShrunkenShapeAndConvexRadius = true;
-    settings.mReturnDeepestPoint = false; // it would take EPA
-    ShapeCast cast(&ball, Vec3::sOne(), Mat44::sTranslation(start), direction);
     Parts parts(caller, *target.shape, entry, float(skipped), slack);
-    CollisionDispatch::sCastShapeVsShapeLocalSpace(cast, settings, target.shape->shape, Vec3::sOne(), ShapeFilter(),
-        Mat44::sIdentity(), SubShapeIDCreator(), SubShapeIDCreator(), parts);
+    CastAt({ &ball, Vec3::sOne(), Mat44::sTranslation(start), direction }, 0.0f, target.shape->shape, parts);
 }
 
 // ---- What a cast meets
@@ -606,28 +615,9 @@ struct Overlap
     float pressed = FLT_MAX;
 };
 
-// A unit vector across two round shapes' cores, which cross or lie along one line. Any way off a line does, so it's one
-// that a line's rounding can't flip from step to step, by the world's axes: which way a target faces moves nothing round.
-Vec3 Across(const Pair &pair)
-{
-    Vec3 longer = Core(pair.target), shorter = pair.start.Multiply3x3(Core(pair.moving));
-    if (longer.LengthSq() < shorter.LengthSq())
-        std::swap(longer, shorter);
-    Vec3 cross = longer.Cross(shorter);
-    constexpr float cParallel = 1.0e-3f; // the sine below which their cross product is too small to point anywhere
-    if (cross.LengthSq() > Square(cParallel) * longer.LengthSq() * shorter.LengthSq())
-        return cross.Normalized();
-    Quat back = pair.turn.Conjugated();
-    if (longer.IsNearZero()) // two points: only the line between them tells them apart
-        return pair.start.GetTranslation().NormalizedOr(back.RotateAxisY());
-    Vec3 along = longer.Normalized(), x = back.RotateAxisX();
-    Vec3 side = std::abs(along.Dot(x)) < 0.9f ? x : back.RotateAxisZ();
-    return (side - along * side.Dot(along)).Normalized();
-}
-
-// Two convex shapes where they stand. This is Jolt's own search and in its own order, kept apart here for what it does
-// with cores that overlap: its last step finds nothing where two of them cross, lays flat faces inside round sides, and
-// so falls short by up to a few thousandths.
+// A box and a convex shape where they stand. This is Jolt's own search and in its own order, kept apart here for what its last
+// step does with a core that overlaps the box: it lays flat faces inside round sides, and so falls short by up to a few
+// thousandths, and where the core only touches the box it can find nothing.
 bool OverlapsWhole(const Pair &pair, bool depth, Overlap &out)
 {
     Supported moving(pair.moving), target(pair.target);
@@ -645,19 +635,14 @@ bool OverlapsWhole(const Pair &pair, bool depth, Overlap &out)
         return false;
     if (status == EPAPenetrationDepth::EStatus::Colliding)
     {
-        out = { depth && IsRound(pair.moving) ? clears(axis.Normalized()) : (on_target - on_moving).Length(), axis, DVec3(on_target) };
-        return true;
-    }
-    if (IsRound(pair.moving) && IsRound(pair.target))
-    {
-        Vec3 way = Across(pair);
-        float there = clears(way), back = clears(-way);
-        // Equal from either side, it leaves along `way`.
-        out = { min(there, back), there < back ? way : -way, DVec3::sZero() };
+        out = { (on_target - on_moving).Length(), axis, DVec3(on_target) };
         return true;
     }
     if (!search.GetPenetrationDepthStepEPA(moving_whole, *target.whole, depth ? cDefaultPenetrationTolerance : 1.0e6f, axis, on_moving, on_target))
-        return false;
+    {
+        out = { 0.0f, axis, pair.from };
+        return IsRound(pair.target);
+    }
     axis = axis.NormalizedOr(Vec3::sAxisY());
     out = { max(clears(axis), 0.0f), axis, DVec3(on_target) };
     return true;
@@ -752,13 +737,16 @@ bool Apart(const Pair &pair, const SubShapeID &part, DVec3Arg at, Vec3Arg guess,
     {
         Supported target(pair.target);
         radius = target.without->GetConvexRadius();
-        TransformedConvexObject other(Mat44::sTranslation(Vec3(-at)), *target.without);
-        apart = std::sqrt(search.GetClosestPoints(core, other, cSame, FLT_MAX, into, on_moving, on_target));
-        if (IsRound(pair.moving) && apart < cNearCores)
+        if (IsRound(pair.moving))
         {
             DVec3 along(Core(pair.target));
             nearest = { DVec3(end), along - at };
             nearest->TakeSegments(DVec3(end), -DVec3(end), along - at, -along - at);
+        }
+        else
+        {
+            TransformedConvexObject other(Mat44::sTranslation(Vec3(-at)), *target.without);
+            apart = std::sqrt(search.GetClosestPoints(core, other, cSame, FLT_MAX, into, on_moving, on_target));
         }
     }
     else
@@ -833,6 +821,34 @@ void LeaveBox(const Pair &pair, Overlap &overlap)
     overlap.depth = float(least + double(Radius(pair.moving)));
 }
 
+// A unit vector across two round shapes' cores, which cross or lie along one line. Any way off a line does, so it's one
+// that a line's rounding can't flip from step to step, by the world's axes: which way a target faces moves nothing round.
+Vec3 Across(const Pair &pair)
+{
+    Vec3 longer = Core(pair.target), shorter = pair.start.Multiply3x3(Core(pair.moving));
+    if (longer.LengthSq() < shorter.LengthSq())
+        std::swap(longer, shorter);
+    Vec3 cross = longer.Cross(shorter);
+    constexpr float cParallel = 1.0e-3f; // the sine below which their cross product is too small to point anywhere
+    if (cross.LengthSq() > Square(cParallel) * longer.LengthSq() * shorter.LengthSq())
+        return cross.Normalized();
+    Quat back = pair.turn.Conjugated();
+    if (longer.IsNearZero()) // two points: only the line between them tells them apart
+        return pair.start.GetTranslation().NormalizedOr(back.RotateAxisY());
+    Vec3 along = longer.Normalized(), x = back.RotateAxisX();
+    Vec3 side = std::abs(along.Dot(x)) < 0.9f ? x : back.RotateAxisZ();
+    return (side - along * side.Dot(along)).Normalized();
+}
+
+// Two round shapes whose cores meet: out across both, by the side with less to clear. Equal from either, it's along `Across`.
+void LeaveAcross(const Pair &pair, Overlap &overlap)
+{
+    Vec3 way = Across(pair);
+    float reach = Radius(pair.moving) + Radius(pair.target) + std::abs(Core(pair.target).Dot(way)) + std::abs(pair.start.Multiply3x3(Core(pair.moving)).Dot(way));
+    float past = float(pair.from.Dot(DVec3(way)));
+    overlap = { reach - std::abs(past), past < 0.0f ? way : -way, DVec3::sZero() };
+}
+
 // A round shape's way out of a part its core is in.
 void Inside(const Pair &pair, const SubShapeID &part, Overlap &overlap)
 {
@@ -840,8 +856,8 @@ void Inside(const Pair &pair, const SubShapeID &part, Overlap &overlap)
         LeaveBySide(pair, part, overlap);
     else if (pair.target->GetSubType() == EShapeSubType::Box)
         LeaveBox(pair, overlap);
-    else if (!Overlaps(pair, true, overlap))
-        overlap.depth = 0.0f;
+    else
+        LeaveAcross(pair, overlap);
 }
 
 // How far a box or a triangle reaches along `way`, from its least to its most.
@@ -1175,17 +1191,45 @@ private:
     float mLength;
 };
 
-class Overlapped final : public CollideShapeCollector
+// What a box overlaps where it stands.
+class BoxOverlapped final : public CollideShapeCollector
 {
 public:
-    Overlapped(const Pair &pair, bool depth, Caller &caller) : mPair(pair), mDepth(depth), mTeller { caller } { }
+    BoxOverlapped(const Pair &pair, Caller &caller) : mPair(pair), mTeller { caller } { }
 
     void AddHit(const CollideShapeResult &hit) override
     {
-        Overlap overlap { hit.mPenetrationDepth, hit.mPenetrationAxis, DVec3(hit.mContactPointOn2) };
-        if (float gap; mDepth && IsRound(mPair.moving) && !Apart(mPair, hit.mSubShapeID2, mPair.from, overlap.into, gap, overlap))
-            Inside(mPair, hit.mSubShapeID2, overlap);
-        if (mTeller.Tell(mPair, hit.mSubShapeID2, 0.0f, overlap) < 0.0f)
+        if (mTeller.Tell(mPair, hit.mSubShapeID2, 0.0f, { hit.mPenetrationDepth, hit.mPenetrationAxis, DVec3(hit.mContactPointOn2) }) < 0.0f)
+            ForceEarlyOut();
+    }
+
+private:
+    const Pair &mPair;
+    Teller mTeller;
+};
+
+// And a round shape, of the triangles Jolt finds near it: how far apart they are settles whether they overlap. Jolt's own
+// search for an overlap can find none where a core touches the triangle.
+class RoundOverlapped final : public CastShapeCollector
+{
+public:
+    RoundOverlapped(const Pair &pair, bool depth, Caller &caller) : mPair(pair), mDepth(depth), mTeller { caller } { }
+
+    void AddHit(const ShapeCastResult &hit) override { Judge(hit.mSubShapeID2, hit.mPenetrationAxis); }
+
+    void Judge(const SubShapeID &part, Vec3Arg guess)
+    {
+        Overlap overlap;
+        if (float gap; Apart(mPair, part, mPair.from, guess, gap, overlap))
+        {
+            if (gap > 0.0f)
+                return;
+        }
+        else if (mDepth)
+            Inside(mPair, part, overlap);
+        else
+            overlap = { 0.0f, guess, mPair.from };
+        if (mTeller.Tell(mPair, part, 0.0f, overlap) < 0.0f)
             ForceEarlyOut();
     }
 
@@ -1242,16 +1286,19 @@ void MeetOne(Pair &pair, const Path &path, float enters, bool depth, Caller &cal
     pair.from = Turned(inverse, path.start + skipped * DVec3(path.direction) - pair.centre);
     pair.start = Mat44::sRotationTranslation(inverse * path.rotation, Vec3(pair.from));
 
+    if (path.direction == Vec3::sZero() && IsRound(pair.moving))
+    {
+        RoundOverlapped found(pair, depth, caller);
+        if (pair.IsConvex())
+            found.Judge(SubShapeID(), Vec3::sAxisX());
+        else
+            CastAt({ pair.moving, Vec3::sOne(), pair.start, Vec3::sZero() }, NearSlack(pair.start.GetTranslation(), pair.size), pair.target, found);
+        return;
+    }
     if (path.direction == Vec3::sZero() && pair.IsConvex())
     {
-        Overlap overlap;
-        if (Overlaps(pair, depth, overlap))
-        {
-            float gap;
-            if (depth && IsRound(pair.moving) && pair.target->GetSubType() == EShapeSubType::Box && !Apart(pair, SubShapeID(), pair.from, overlap.into, gap, overlap))
-                LeaveBox(pair, overlap);
+        if (Overlap overlap; Overlaps(pair, depth, overlap))
             Teller { caller }.Tell(pair, SubShapeID(), 0.0f, overlap);
-        }
         return;
     }
     if (path.direction == Vec3::sZero())
@@ -1262,7 +1309,7 @@ void MeetOne(Pair &pair, const Path &path, float enters, bool depth, Caller &cal
         // That two shapes overlap is known before how deep, so with nobody to ask, the search for it may stop at once.
         if (!depth)
             settings.mPenetrationTolerance = 1.0e6f;
-        Overlapped found(pair, depth, caller);
+        BoxOverlapped found(pair, caller);
         CollisionDispatch::sCollideShapeVsShape(pair.moving, pair.target, Vec3::sOne(), Vec3::sOne(), pair.start, Mat44::sIdentity(),
             SubShapeIDCreator(), SubShapeIDCreator(), settings, found);
         return;
@@ -1277,18 +1324,11 @@ void MeetOne(Pair &pair, const Path &path, float enters, bool depth, Caller &cal
         pair.target->CastRay({ Vec3(pair.from), Vec3(direction) }, RayCastSettings(), SubShapeIDCreator(), found);
         return;
     }
-    ShapeCastSettings settings;
-    settings.mActiveEdgeMode = EActiveEdgeMode::CollideWithAll;
-    settings.mBackFaceModeTriangles = EBackFaceMode::CollideWithBackFaces;
-    settings.mBackFaceModeConvex = EBackFaceMode::CollideWithBackFaces;
-    settings.mUseShrunkenShapeAndConvexRadius = true;
-    settings.mReturnDeepestPoint = IsRound(pair.moving);
     // From where it starts, the way through the target. It doesn't depend on the reach, so neither does what's found, and
     // a power of two rounds nothing.
     float through = 4.0f * (path.size + pair.size) + 2.0f, length = cLeastCast;
     while (length < through)
         length *= 2.0f;
-    ShapeCast cast(pair.moving, Vec3::sOne(), pair.start, Vec3(direction) * length);
     Met found(pair, caller, direction, skipped, length);
     if (IsWideBox(pair.target))
     {
@@ -1298,8 +1338,7 @@ void MeetOne(Pair &pair, const Path &path, float enters, bool depth, Caller &cal
         found.AddHit(first);
         return;
     }
-    CollisionDispatch::sCastShapeVsShapeLocalSpace(cast, settings, pair.target, Vec3::sOne(), ShapeFilter(), Mat44::sIdentity(),
-        SubShapeIDCreator(), SubShapeIDCreator(), found);
+    CastAt({ pair.moving, Vec3::sOne(), pair.start, Vec3(direction) * length }, 0.0f, pair.target, found);
 }
 
 // ---- Sets
@@ -1619,7 +1658,7 @@ static SjStatus Ask(const SjSet *set, const SjCast *cast, SjVisit visit, SjMeet 
     Vec3 extent = Extent(cast->shape, path.rotation) + Vec3::sReplicate(slack);
     AABox bounds(centre - extent, centre + extent);
 
-    Moving moving(cast->shape, path.direction != Vec3::sZero());
+    Moving moving(cast->shape, true);
     Caller caller { visit, meet, context, cast->reach };
     Search search { *set, path, caller, cast->reach, cast->all != 0, cast->depth != 0, moving.Get() };
     const BroadPhaseQuery &broad = set->system.GetBroadPhaseQuery();
@@ -1654,7 +1693,7 @@ SjStatus sj_convex_meet(const SjConvex *convex, const SjPlace *place, const SjCa
     if (!IsValid(*convex) || !IsValid(*place) || !IsValid(*cast))
         return SJ_INVALID_VALUE;
     *out_met = 0;
-    Moving moving(cast->shape, Load(cast->direction) != Vec3::sZero()), target(*convex, false);
+    Moving moving(cast->shape, true), target(*convex, false);
     Path path { Position(cast->place), Rotation(cast->place), Load(cast->direction), &cast->shape, Extent(cast->shape, Quat::sIdentity()).ReduceMax() };
     struct Kept
     {

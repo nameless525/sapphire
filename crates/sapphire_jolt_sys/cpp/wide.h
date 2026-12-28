@@ -114,7 +114,7 @@ inline void CastAtWide(const JPH::ShapeCast &cast, const JPH::ShapeCastSettings 
     }
 
     // A stretch at a time, so that no piece is wide either.
-    double length = way.Length(), step = length > 0.0 ? 0.5 * double(cWidestTriangle) / length : 1.0;
+    double length = way.Length(), step = length > 0.0 ? 0.5 * double(cWidestTriangle) / length : DBL_MAX;
     for (double from = enter; from <= leave && from <= double(collector.GetPositiveEarlyOutFraction()) && !collector.ShouldEarlyOut(); from += step)
     {
         DVec3 first = centre + from * way, last = centre + min(from + step, leave) * way;

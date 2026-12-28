@@ -319,6 +319,49 @@ fn a_mesh_kilometres_wide_is_met_within_a_millimetre() {
 
 /// Single precision over a triangle far wider than the body loses the ground under it: a search that trusts it stops metres
 /// up in the air, or metres inside the ground.
+/// A capsule sunk into a face by exactly its radius: its core ends on the face, or a hair off it. They overlap, whichever of
+/// the two asks.
+#[test]
+fn a_core_that_ends_on_a_face_overlaps_it() {
+    let mut rng = Rng(12_345);
+    for case in 0..40_000 {
+        let half = Vec3::new(rng.range(0.1, 3.0), rng.range(0.1, 3.0), rng.range(0.1, 3.0));
+        let (half_height, radius) = (rng.range(0.2, 0.9), rng.range(0.1, 0.6));
+        let hair = [0.0, 1e-7, -1e-7, 1e-6][case / 2 % 4];
+        let turned = if case % 3 == 0 { Quat::IDENTITY } else { turn(&mut rng) };
+        // Near the origin nothing rounds the two apart.
+        let at = Vec3::new(rng.range(-50.0, 50.0), rng.range(-5.0, 5.0), rng.range(-50.0, 50.0));
+        let at = if case % 5 == 0 { at } else { Vec3::ZERO };
+        let (face, on) = if case % 2 == 0 {
+            let on = Vec3::new(rng.range(-0.9, 0.9) * half.x, half.y, rng.range(-0.9, 0.9) * half.z);
+            (StaticShape::Convex(Shape::Box { half_extents: half }), on)
+        } else {
+            let [a, b, c] = [[-2.0, 0.0, -2.0], [-1.0, 0.0, 2.0], [2.0, 0.0, 0.0]]
+                .map(|corner| Vec3::from(corner) * Vec3::new(half.x, 1.0, half.z));
+            let on = a + (b - a) * rng.range(0.1, 0.45) + (c - a) * rng.range(0.1, 0.45);
+            (StaticShape::Mesh { vertices: vec![a, b, c], indices: vec![[0, 1, 2]] }, on)
+        };
+        let capsule = Shape::Capsule { half_height, radius };
+        // Turned about its own axis too, as a character on a turned floor is.
+        let about = Quat::from_xyzw(0.0, rng.range(-1.0, 1.0), 0.0, 1.0);
+        let pose = Pose::new(at, turned);
+        let stands = Pose::new(
+            at + turned * (on + Vec3::Y * (half_height + hair)),
+            sapphire_math::det::quat_normalize(turned * about),
+        );
+        let what = format!("case {case}: {capsule:?} at {stands:?}, {hair} m off {face:?} at {pose:?}");
+        let mut found = [HitTarget::Static(ColliderId(0)); 1];
+        let ground = world(vec![collider(1, face.clone(), pose)]);
+        assert_eq!(ground.overlap(&capsule, stands, &ALL, &mut found).found, 1, "{what}");
+        let out = ground.penetration(&capsule, stands, &ALL).unwrap_or_else(|| panic!("{what}: no way out"));
+        assert!((out.depth - radius).abs() < 1e-4 + 2.0 * half_height * 1e-4, "{what}: {out:?}");
+        if let StaticShape::Convex(cube) = face {
+            let post = world(vec![collider(1, StaticShape::Convex(capsule), stands)]);
+            assert_eq!(post.overlap(&cube, pose, &ALL, &mut found).found, 1, "{what}, the box asking");
+        }
+    }
+}
+
 /// A mesh is where its corners say, however far that is from its own origin: it answers as the same mesh does that has
 /// them round its origin and its pose moved instead.
 #[test]

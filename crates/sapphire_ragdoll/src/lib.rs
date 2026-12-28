@@ -375,8 +375,8 @@ impl Ragdoll {
         work
     }
 
-    /// Hands `ground` to the figure, if it isn't what it stands on, and returns how many of its shapes are too large or
-    /// too far off for the solver, which are left out.
+    /// Hands `ground` to the figure, if it isn't what it stands on, and returns how many of its shapes are left out: those
+    /// too large or too far off for the solver, or all of them, if it refuses what's left.
     fn stand_on(&mut self, ground: &RagdollGround) -> u32 {
         if self.ground_holds && self.ground == ground.shapes() {
             return 0;
@@ -392,8 +392,8 @@ impl Ragdoll {
             left_out += u32::from(!fits);
             fits
         });
-        self.ground_holds = self.figure.set_ground(fit.map(piece)).is_ok();
-        left_out
+        self.ground_holds = lay(&mut self.figure, fit.map(piece));
+        if self.ground_holds { left_out } else { self.ground.len() as u32 }
     }
 
     /// Pulls every body but the root toward where its target is `along` the frame, by its group's drive, and returns
@@ -645,7 +645,17 @@ impl Limbs {
     }
 }
 
-/// `shape` as a piece of a figure's ground.
+/// Lays `pieces` under `figure`, or nothing if it refuses them, so that it doesn't go on standing on what was there.
+/// Returns whether it took them.
+fn lay(figure: &mut Figure, pieces: impl Iterator<Item = GroundPiece>) -> bool {
+    let taken = figure.set_ground(pieces).is_ok();
+    if !taken {
+        let cleared = figure.set_ground(std::iter::empty());
+        debug_assert!(cleared.is_ok(), "{cleared:?}");
+    }
+    taken
+}
+
 /// The largest number that says where a shape is or how big.
 fn largest(shape: &RagdollShape) -> f32 {
     let of = |v: Vec3| v.abs().max_element();
@@ -658,6 +668,7 @@ fn largest(shape: &RagdollShape) -> f32 {
     }
 }
 
+/// `shape` as a piece of a figure's ground.
 fn piece(shape: RagdollShape) -> GroundPiece {
     match shape {
         RagdollShape::Plane { normal, offset } => GroundPiece::Plane { normal, offset },
@@ -667,5 +678,45 @@ fn piece(shape: RagdollShape) -> GroundPiece {
             GroundPiece::Box { center, rotation, half_extents }
         }
         RagdollShape::Triangle { a, b, c } => GroundPiece::Triangle { a, b, c },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A figure whose new ground is refused falls: it doesn't stand on the ground it had.
+    #[test]
+    fn refused_ground_leaves_nothing_to_stand_on() {
+        let ball = Part { shape: Shape::Sphere { radius: 0.1 }, mass: 1.0, inertia: Vec3::splat(0.01) };
+        let mut states = [PartState { position: Vec3::Y * 0.1, ..PartState::default() }];
+        let desc = FigureDesc {
+            parts: &[ball],
+            joints: &[],
+            friction: DYNAMIC_FRICTION,
+            restitution: RESTITUTION,
+            overlap: OVERLAP,
+            max_speed: MAX_SPEED,
+            max_spin: MAX_SPIN,
+        };
+        let mut figure = Figure::new(&desc, &states).expect("a ball");
+        let step = FigureStep {
+            seconds: 1.0 / 120.0,
+            gravity: Vec3::NEG_Y * GRAVITY,
+            velocity_passes: 4,
+            position_passes: 2,
+            hold: None,
+        };
+        let mut height = |figure: &mut Figure| {
+            for _ in 0..60 {
+                figure.step(&step, &mut states).expect("a step");
+            }
+            states[0].position.y
+        };
+        let floor = |normal| GroundPiece::Plane { normal, offset: 0.0 };
+        assert!(lay(&mut figure, [floor(Vec3::Y)].into_iter()));
+        assert!((height(&mut figure) - 0.1).abs() < 0.01);
+        assert!(!lay(&mut figure, [floor(Vec3::Y), floor(Vec3::Y * 2.0)].into_iter()));
+        assert!(height(&mut figure) < -0.5);
     }
 }

@@ -39,7 +39,7 @@ This ADR covers the native library, how Jolt is kept, built and called, and coll
 
 **Where an answer would break a rule the game rests on, the bridge puts it right**, from Jolt's answer on and only there:
 
-- **A round shape's stop.** Jolt's cast may stop short, and against something far larger than what moves, by more than its tolerance. The bridge asks Jolt for the closest points there and goes on by the gap. **The promise is about the gap: wherever a round shape's cast stops, the two are within 0.1 mm of touching, to either side.** That's Jolt's own tolerance. A cast that closes at under 0.05 of its speed, about three degrees, keeps a stop that's already within it, so along the way it can be millimetres off, and metres where it all but runs beside the surface. Over 2.6 million stops of such casts, on triangles from 1 m to 32 km, meshes, fields, boxes and round shapes, at the origin and at 8 km, the widest gap was 0.102 mm (0.002 of it rounding, on balls of 20 m) and the longest way still to go was 9.6 m. Three casts passed triangles 32 km wide while 0.10 to 0.12 mm in. It was also tested on long capsules, moving and still: to 400 m they stop within the 0.1 mm, and 2 km ones within 0.35 mm. Past that nothing is promised.
+- **A round shape's stop.** Jolt's cast may stop short, and against something far larger than what moves, by more than its tolerance. The bridge asks Jolt for the closest points there and goes on by the gap. **The promise is about the gap: wherever a round shape's cast stops, the two are within 0.1 mm of touching, to either side.** That's Jolt's own tolerance. A cast that closes at under 0.05 of its speed, about three degrees, keeps a stop that's already within it, so along the way it can be millimetres off, and metres where it all but runs beside the surface. Over 2.6 million stops of such casts, on triangles from 1 m to 32 km, meshes, fields, boxes and round shapes, at the origin and at 8 km, the widest gap was 0.101 mm (0.001 of it rounding, on balls of 20 m) and the longest way still to go was 9.6 m. Three casts passed triangles 32 km wide while 0.10 to 0.12 mm in. It was also tested on long capsules, moving and still: to 400 m they stop within the 0.1 mm, and 2 km ones within 0.35 mm. Past that nothing is promised.
 - **A sharp box's normal, distance and touch point** come from the few directions that can part two flat shapes, at Jolt's hit. Its own point was up to 1.6 m from where they touch, on triangles over 32 m wide.
 - **Cores that touch or all but do.** Jolt's search is off by a few ten-thousandths, so between a capsule's core and an edge nearer than that its way out was any way at all, and it left up to 0.40 m of a capsule inside. Where a core touches a face it now and then found no overlap. So under 1 cm the nearest points of a core and a triangle come by formula, in `f64`. Between a core and a box, or two cores, they always do: there Jolt's search can be centimetres off for cores that touch, and wrong altogether beside a capsule kilometres long. How far apart the two are is then what settles whether a round shape and anything else overlap, whichever of them asks.
 - **A core pushed through the ground leaves by the side it came from**, on meshes and on height fields. Jolt's way out is the shortest, and that can lead down through the ground.
@@ -54,7 +54,7 @@ This ADR covers the native library, how Jolt is kept, built and called, and coll
 
 ### How near it is to what it replaced
 
-Both builds ran the same scripts in step, each from the same poses, and we counted moves that ended over 1 mm and over 1 cm apart. M6's own build, started 0.01 mm to the side, is the yardstick, and the limit is 1.5 times its count. The rounds were set aside before anyone had run them, 28 of 2,200 steps in each scene, and run once:
+Both builds ran the same scripts in step, each from the same poses, and we counted moves that ended over 1 mm and over 1 cm apart. M6's own build, started 0.01 mm to the side, is the yardstick, and the limit is 1.5 times its count. The rounds were set aside before anyone had run them: 28 of 2,200 steps in each scene.
 
 | Scene | Over 1 mm | Over 1 cm |
 |---|---:|---:|
@@ -64,6 +64,8 @@ Both builds ran the same scripts in step, each from the same poses, and we count
 | Terrain with holes | 1.33 | 1.43 |
 | The same at 8 km | 0.55 | 1.02 |
 | A mesh 12 km wide | 0.67 | 0.62 |
+
+**These rounds were run twice, and gave these counts both times.** The first run was on the design as it was finished. An outside review then found faults that no round shows: shapes that fell through a mesh far from its own origin, ways out that left a capsule inside, and rays off by millimetres. The second run was on the code with those put right. Nothing was changed for the figures' sake, before it or after. That the counts are the same is no slip: on the seven rounds we tuned on, in three of the scenes, the fixes moved 96 of 92,400 moves' ends, the furthest by 4 µm.
 
 An earlier version of this design missed the limit over 1 mm on the first seven rounds we tuned on: 1.51 on the benchmark's script and 1.55 in any direction. The sample was made larger after that. On those seven the finished one gives 1.37 and 1.42.
 

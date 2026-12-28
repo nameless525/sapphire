@@ -8,7 +8,7 @@
 //!
 //! # What's in the library
 //!
-//! - **Jolt**, from `third_party/jolt`: upstream's source with five patches applied at build time.
+//! - **Jolt**, from `third_party/jolt`: upstream's source with six patches applied at build time.
 //! - **The bridge**, `cpp/bridge.cpp`: the functions below. It's compiled in one build with Jolt, so both see
 //!   one set of definitions and flags (`build/flags.rs`).
 //!

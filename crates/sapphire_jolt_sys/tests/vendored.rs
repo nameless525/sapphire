@@ -54,7 +54,7 @@ fn the_source_is_upstreams_byte_for_byte() {
     }
 }
 
-/// The five patches, applied as the build applies them, to a copy of the files they name.
+/// The six patches, applied as the build applies them, to a copy of the files they name.
 #[test]
 fn the_locked_patches_apply_and_change_what_they_name() {
     let tree = scratch("locked");
@@ -70,12 +70,19 @@ fn the_locked_patches_apply_and_change_what_they_name() {
         [
             "Jolt/Core/FixedSizeFreeList.h",
             "Jolt/Core/FixedSizeFreeList.inl",
+            "Jolt/Math/Vec3.cpp",
+            "Jolt/Math/Vec3.h",
             "Jolt/Physics/Character/CharacterVirtual.cpp",
             "Jolt/Physics/Collision/BroadPhase/BroadPhaseQuadTree.cpp",
             "Jolt/Physics/Collision/BroadPhase/BroadPhaseQuadTree.h",
             "Jolt/Physics/Collision/BroadPhase/QuadTree.cpp",
             "Jolt/Physics/Collision/BroadPhase/QuadTree.h",
             "Jolt/Physics/Collision/NarrowPhaseQuery.cpp",
+            "Jolt/Physics/Collision/Shape/CapsuleShape.cpp",
+            "Jolt/Physics/Collision/Shape/ConvexShape.cpp",
+            "Jolt/Physics/Collision/Shape/ConvexShape.h",
+            "Jolt/Physics/Collision/Shape/CylinderShape.cpp",
+            "Jolt/Physics/Collision/Shape/SphereShape.cpp",
             "Jolt/Physics/PhysicsSystem.cpp",
             "Jolt/Physics/Vehicle/VehicleCollisionTester.cpp",
         ]

@@ -62,6 +62,8 @@ fn fused(word: u32) -> Option<&'static str> {
 struct Scan {
     objects: usize,
     words: usize,
+    /// The objects with code that runs before `main`.
+    early: Vec<String>,
     /// What was found, by object and instruction, with how many.
     found: BTreeMap<String, usize>,
 }
@@ -78,6 +80,11 @@ fn scan(archive: &Path) -> Scan {
         let name = member.extended_name();
         let (code, calls) = read_object(name, object);
         scan.objects += 1;
+        // Mach-O's, ELF's and COFF's sections of such code's addresses.
+        if [&b"__mod_init_func"[..], b".init_array", b".CRT$XC"].iter().any(|named| contains(object, named)) {
+            // The compiler's objects are named `<hash>-<source>.o`.
+            scan.early.push(name.rsplit('-').next().unwrap().split('.').next().unwrap().to_owned());
+        }
         for section in code {
             assert_eq!(section.len() % 4, 0, "{name}: A64's instructions are words");
             for word in section.as_chunks::<4>().0 {
@@ -94,6 +101,10 @@ fn scan(archive: &Path) -> Scan {
         }
     }
     scan
+}
+
+fn contains(bytes: &[u8], part: &[u8]) -> bool {
+    bytes.windows(part.len()).any(|window| window == part)
 }
 
 /// An object's sections of code, and the symbols it takes from elsewhere.
@@ -159,10 +170,22 @@ fn the_library_fuses_nothing() {
     let archive = env::var_os("SAPPHIRE_JOLT_SCAN")
         .map_or_else(|| PathBuf::from(env!("SAPPHIRE_JOLT_ARCHIVE")), PathBuf::from);
     let scan = scan(&archive);
-    // The bridge and Jolt's 121 files, and as much code as they come to.
+    // The bridge and Jolt's 121, and as much code as they come to.
     assert_eq!(scan.objects, 122, "{}", archive.display());
     assert!(scan.words > 200_000, "{} instructions in {}", scan.words, archive.display());
     assert_eq!(scan.found, BTreeMap::new(), "in {}", archive.display());
+}
+
+/// What Jolt runs before `main` is before the CPU is checked, and only stores constants. Another object here may
+/// use an instruction an older x86-64 CPU lacks: look at its x86-64 code first (`late-tables.patch`).
+#[test]
+fn little_runs_before_main() {
+    let mut early = scan(Path::new(env!("SAPPHIRE_JOLT_ARCHIVE"))).early;
+    early.sort();
+    let known =
+        ["Body", "CollisionGroup", "CylinderShape", "PhysicsMaterial", "PhysicsSystem", "QuadTree", "Shape"];
+    assert!(early.iter().all(|name| known.contains(&name.as_str())), "{early:?}");
+    assert!(!early.is_empty(), "the scan finds none, and Jolt has some");
 }
 
 /// Compiles the control with the library's own compiler and flags, and scans it the same way.

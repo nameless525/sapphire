@@ -1,0 +1,225 @@
+diff --git a/Jolt/Math/Vec3.cpp b/Jolt/Math/Vec3.cpp
+index 636efa2..a3631ae 100644
+--- a/Jolt/Math/Vec3.cpp
++++ b/Jolt/Math/Vec3.cpp
+@@ -41,7 +41,9 @@ static void sCreateVertices(StaticArray<Vec3, 1026> &ioVertices, Vec3Arg inDir1,
+ 	}
+ }
+ 
+-const StaticArray<Vec3, 1026> Vec3::sUnitSphere = []() {
++const StaticArray<Vec3, 1026> &Vec3::sUnitSphere()
++{
++	static const StaticArray<Vec3, 1026> sTable = []() {
+ 
+ 	const int level = 3;
+ 
+@@ -67,5 +69,7 @@ const StaticArray<Vec3, 1026> Vec3::sUnitSphere = []() {
+ 
+ 	return verts;
+ }();
++	return sTable;
++}
+ 
+ JPH_NAMESPACE_END
+diff --git a/Jolt/Math/Vec3.h b/Jolt/Math/Vec3.h
+index cfbacc0..883180a 100644
+--- a/Jolt/Math/Vec3.h
++++ b/Jolt/Math/Vec3.h
+@@ -108,7 +108,8 @@ public:
+ 	static JPH_INLINE Vec3		sUnitSpherical(float inTheta, float inPhi);
+ 
+ 	/// A set of vectors uniformly spanning the surface of a unit sphere, usable for debug purposes
+-	JPH_EXPORT static const StaticArray<Vec3, 1026> sUnitSphere;
++	/// Filled at its first use and not before main, whose CPU may not have been checked yet
++	JPH_EXPORT static const StaticArray<Vec3, 1026> &sUnitSphere();
+ 
+ 	/// Get random unit vector
+ 	template <class Random>
+diff --git a/Jolt/Physics/Collision/Shape/CapsuleShape.cpp b/Jolt/Physics/Collision/Shape/CapsuleShape.cpp
+index 48a6cba..e6690eb 100644
+--- a/Jolt/Physics/Collision/Shape/CapsuleShape.cpp
++++ b/Jolt/Physics/Collision/Shape/CapsuleShape.cpp
+@@ -33,23 +33,36 @@ JPH_IMPLEMENT_SERIALIZABLE_VIRTUAL(CapsuleShapeSettings)
+ 
+ static const int cCapsuleDetailLevel = 2;
+ 
+-static const StaticArray<Vec3, 192> sCapsuleTopTriangles = []() {
++// These are filled at their first use and not before main, whose CPU may not have been checked yet
++static const StaticArray<Vec3, 192> &sCapsuleTopTriangles()
++{
++	static const StaticArray<Vec3, 192> sTable = []() {
+ 	StaticArray<Vec3, 192> verts;
+ 	GetTrianglesContextVertexList::sCreateHalfUnitSphereTop(verts, cCapsuleDetailLevel);
+ 	return verts;
+ }();
++	return sTable;
++}
+ 
+-static const StaticArray<Vec3, 96> sCapsuleMiddleTriangles = []() {
++static const StaticArray<Vec3, 96> &sCapsuleMiddleTriangles()
++{
++	static const StaticArray<Vec3, 96> sTable = []() {
+ 	StaticArray<Vec3, 96> verts;
+ 	GetTrianglesContextVertexList::sCreateUnitOpenCylinder(verts, cCapsuleDetailLevel);
+ 	return verts;
+ }();
++	return sTable;
++}
+ 
+-static const StaticArray<Vec3, 192> sCapsuleBottomTriangles = []() {
++static const StaticArray<Vec3, 192> &sCapsuleBottomTriangles()
++{
++	static const StaticArray<Vec3, 192> sTable = []() {
+ 	StaticArray<Vec3, 192> verts;
+ 	GetTrianglesContextVertexList::sCreateHalfUnitSphereBottom(verts, cCapsuleDetailLevel);
+ 	return verts;
+ }();
++	return sTable;
++}
+ 
+ ShapeSettings::ShapeResult CapsuleShapeSettings::Create() const
+ {
+@@ -386,13 +399,13 @@ void CapsuleShape::GetTrianglesStart(GetTrianglesContext &ioContext, const AABox
+ 	Mat44 world_matrix = Mat44::sRotationTranslation(inRotation, inPositionCOM) * Mat44::sScale(scale);
+ 
+ 	Mat44 top_matrix = world_matrix * Mat44(Vec4(mRadius, 0, 0, 0), Vec4(0, mRadius, 0, 0), Vec4(0, 0, mRadius, 0), Vec4(0, mHalfHeightOfCylinder, 0, 1));
+-	context->AddPart(top_matrix, sCapsuleTopTriangles.data(), sCapsuleTopTriangles.size());
++	context->AddPart(top_matrix, sCapsuleTopTriangles().data(), sCapsuleTopTriangles().size());
+ 
+ 	Mat44 middle_matrix = world_matrix * Mat44::sScale(Vec3(mRadius, mHalfHeightOfCylinder, mRadius));
+-	context->AddPart(middle_matrix, sCapsuleMiddleTriangles.data(), sCapsuleMiddleTriangles.size());
++	context->AddPart(middle_matrix, sCapsuleMiddleTriangles().data(), sCapsuleMiddleTriangles().size());
+ 
+ 	Mat44 bottom_matrix = world_matrix * Mat44(Vec4(mRadius, 0, 0, 0), Vec4(0, mRadius, 0, 0), Vec4(0, 0, mRadius, 0), Vec4(0, -mHalfHeightOfCylinder, 0, 1));
+-	context->AddPart(bottom_matrix, sCapsuleBottomTriangles.data(), sCapsuleBottomTriangles.size());
++	context->AddPart(bottom_matrix, sCapsuleBottomTriangles().data(), sCapsuleBottomTriangles().size());
+ }
+ 
+ int CapsuleShape::GetTrianglesNext(GetTrianglesContext &ioContext, int inMaxTrianglesRequested, Float3 *outTriangleVertices, const PhysicsMaterial **outMaterials) const
+diff --git a/Jolt/Physics/Collision/Shape/ConvexShape.cpp b/Jolt/Physics/Collision/Shape/ConvexShape.cpp
+index 803ec0e..a6c9759 100644
+--- a/Jolt/Physics/Collision/Shape/ConvexShape.cpp
++++ b/Jolt/Physics/Collision/Shape/ConvexShape.cpp
+@@ -33,7 +33,9 @@ JPH_IMPLEMENT_SERIALIZABLE_ABSTRACT(ConvexShapeSettings)
+ 	JPH_ADD_ATTRIBUTE(ConvexShapeSettings, mMaterial)
+ }
+ 
+-const StaticArray<Vec3, 384> ConvexShape::sUnitSphereTriangles = []() {
++const StaticArray<Vec3, 384> &ConvexShape::sUnitSphereTriangles()
++{
++	static const StaticArray<Vec3, 384> sTable = []() {
+ 	const int level = 2;
+ 
+ 	StaticArray<Vec3, 384> verts;
+@@ -41,6 +43,8 @@ const StaticArray<Vec3, 384> ConvexShape::sUnitSphereTriangles = []() {
+ 	GetTrianglesContextVertexList::sCreateHalfUnitSphereBottom(verts, level);
+ 	return verts;
+ }();
++	return sTable;
++}
+ 
+ void ConvexShape::sCollideConvexVsConvex(const Shape *inShape1, const Shape *inShape2, Vec3Arg inScale1, Vec3Arg inScale2, Mat44Arg inCenterOfMassTransform1, Mat44Arg inCenterOfMassTransform2, const SubShapeIDCreator &inSubShapeIDCreator1, const SubShapeIDCreator &inSubShapeIDCreator2, const CollideShapeSettings &inCollideShapeSettings, CollideShapeCollector &ioCollector, [[maybe_unused]] const ShapeFilter &inShapeFilter)
+ {
+@@ -343,12 +347,12 @@ int ConvexShape::GetTrianglesNext(GetTrianglesContext &ioContext, int inMaxTrian
+ 
+ 	CSGetTrianglesContext &context = (CSGetTrianglesContext &)ioContext;
+ 
+-	int total_num_vertices = min(inMaxTrianglesRequested * 3, int(sUnitSphereTriangles.size() - context.mCurrentVertex));
++	int total_num_vertices = min(inMaxTrianglesRequested * 3, int(sUnitSphereTriangles().size() - context.mCurrentVertex));
+ 
+ 	if (context.mIsInsideOut)
+ 	{
+ 		// Store triangles flipped
+-		for (const Vec3 *v = sUnitSphereTriangles.data() + context.mCurrentVertex, *v_end = v + total_num_vertices; v < v_end; v += 3)
++		for (const Vec3 *v = sUnitSphereTriangles().data() + context.mCurrentVertex, *v_end = v + total_num_vertices; v < v_end; v += 3)
+ 		{
+ 			(context.mLocalToWorld * context.mSupport->GetSupport(v[0])).StoreFloat3(outTriangleVertices++);
+ 			(context.mLocalToWorld * context.mSupport->GetSupport(v[2])).StoreFloat3(outTriangleVertices++);
+@@ -358,7 +362,7 @@ int ConvexShape::GetTrianglesNext(GetTrianglesContext &ioContext, int inMaxTrian
+ 	else
+ 	{
+ 		// Store triangles
+-		for (const Vec3 *v = sUnitSphereTriangles.data() + context.mCurrentVertex, *v_end = v + total_num_vertices; v < v_end; v += 3)
++		for (const Vec3 *v = sUnitSphereTriangles().data() + context.mCurrentVertex, *v_end = v + total_num_vertices; v < v_end; v += 3)
+ 		{
+ 			(context.mLocalToWorld * context.mSupport->GetSupport(v[0])).StoreFloat3(outTriangleVertices++);
+ 			(context.mLocalToWorld * context.mSupport->GetSupport(v[1])).StoreFloat3(outTriangleVertices++);
+@@ -464,7 +468,7 @@ void ConvexShape::DrawGetSupportFunction(DebugRenderer *inRenderer, RMat44Arg in
+ 	if (inDrawSupportDirection)
+ 	{
+ 		// Iterate on all directions and draw the support point and an arrow in the direction that was sampled to test if the support points make sense
+-		for (Vec3 v : Vec3::sUnitSphere)
++		for (Vec3 v : Vec3::sUnitSphere())
+ 		{
+ 			Vec3 direction = 0.05f * v;
+ 			Vec3 pos = add_convex.GetSupport(direction);
+@@ -481,7 +485,7 @@ void ConvexShape::DrawGetSupportingFace(DebugRenderer *inRenderer, RMat44Arg inC
+ 	// Sample directions and map which faces belong to which directions
+ 	using FaceToDirection = UnorderedMap<SupportingFace, Array<Vec3>>;
+ 	FaceToDirection faces;
+-	for (Vec3 v : Vec3::sUnitSphere)
++	for (Vec3 v : Vec3::sUnitSphere())
+ 	{
+ 		Vec3 direction = 0.05f * v;
+ 
+diff --git a/Jolt/Physics/Collision/Shape/ConvexShape.h b/Jolt/Physics/Collision/Shape/ConvexShape.h
+index a4eab87..3ce64be 100644
+--- a/Jolt/Physics/Collision/Shape/ConvexShape.h
++++ b/Jolt/Physics/Collision/Shape/ConvexShape.h
+@@ -132,7 +132,8 @@ protected:
+ 	virtual void					RestoreBinaryState(StreamIn &inStream) override;
+ 
+ 	/// Vertex list that forms a unit sphere
+-	static const StaticArray<Vec3, 384> sUnitSphereTriangles;
++	/// Filled at its first use and not before main, whose CPU may not have been checked yet
++	static const StaticArray<Vec3, 384> &sUnitSphereTriangles();
+ 
+ private:
+ 	// Class for GetTrianglesStart/Next
+diff --git a/Jolt/Physics/Collision/Shape/CylinderShape.cpp b/Jolt/Physics/Collision/Shape/CylinderShape.cpp
+index 3b208b2..1cae42d 100644
+--- a/Jolt/Physics/Collision/Shape/CylinderShape.cpp
++++ b/Jolt/Physics/Collision/Shape/CylinderShape.cpp
+@@ -44,7 +44,10 @@ static const Vec3 cCylinderTopFace[] =
+ 	Vec3(-0.707106769f,	1.0f,	0.707106769f)
+ };
+ 
+-static const StaticArray<Vec3, 96> sUnitCylinderTriangles = []() {
++// Filled at its first use and not before main, whose CPU may not have been checked yet
++static const StaticArray<Vec3, 96> &sUnitCylinderTriangles()
++{
++	static const StaticArray<Vec3, 96> sTable = []() {
+ 	StaticArray<Vec3, 96> verts;
+ 
+ 	const Vec3 bottom_offset(0.0f, -2.0f, 0.0f);
+@@ -79,6 +82,8 @@ static const StaticArray<Vec3, 96> sUnitCylinderTriangles = []() {
+ 
+ 	return verts;
+ }();
++	return sTable;
++}
+ 
+ ShapeSettings::ShapeResult CylinderShapeSettings::Create() const
+ {
+@@ -370,7 +375,7 @@ void CylinderShape::CollideSoftBodyVertices(Mat44Arg inCenterOfMassTransform, Ve
+ void CylinderShape::GetTrianglesStart(GetTrianglesContext &ioContext, const AABox &inBox, Vec3Arg inPositionCOM, QuatArg inRotation, Vec3Arg inScale) const
+ {
+ 	Mat44 unit_cylinder_transform(Vec4(mRadius, 0, 0, 0), Vec4(0, mHalfHeight, 0, 0), Vec4(0, 0, mRadius, 0), Vec4(0, 0, 0, 1));
+-	new (&ioContext) GetTrianglesContextVertexList(inPositionCOM, inRotation, inScale, unit_cylinder_transform, sUnitCylinderTriangles.data(), sUnitCylinderTriangles.size(), GetMaterial());
++	new (&ioContext) GetTrianglesContextVertexList(inPositionCOM, inRotation, inScale, unit_cylinder_transform, sUnitCylinderTriangles().data(), sUnitCylinderTriangles().size(), GetMaterial());
+ }
+ 
+ int CylinderShape::GetTrianglesNext(GetTrianglesContext &ioContext, int inMaxTrianglesRequested, Float3 *outTriangleVertices, const PhysicsMaterial **outMaterials) const
+diff --git a/Jolt/Physics/Collision/Shape/SphereShape.cpp b/Jolt/Physics/Collision/Shape/SphereShape.cpp
+index bae5f68..60b192d 100644
+--- a/Jolt/Physics/Collision/Shape/SphereShape.cpp
++++ b/Jolt/Physics/Collision/Shape/SphereShape.cpp
+@@ -303,7 +303,7 @@ void SphereShape::CollideSoftBodyVertices(Mat44Arg inCenterOfMassTransform, Vec3
+ void SphereShape::GetTrianglesStart(GetTrianglesContext &ioContext, const AABox &inBox, Vec3Arg inPositionCOM, QuatArg inRotation, Vec3Arg inScale) const
+ {
+ 	float scaled_radius = GetScaledRadius(inScale);
+-	new (&ioContext) GetTrianglesContextVertexList(inPositionCOM, inRotation, Vec3::sOne(), Mat44::sScale(scaled_radius), sUnitSphereTriangles.data(), sUnitSphereTriangles.size(), GetMaterial());
++	new (&ioContext) GetTrianglesContextVertexList(inPositionCOM, inRotation, Vec3::sOne(), Mat44::sScale(scaled_radius), sUnitSphereTriangles().data(), sUnitSphereTriangles().size(), GetMaterial());
+ }
+ 
+ int SphereShape::GetTrianglesNext(GetTrianglesContext &ioContext, int inMaxTrianglesRequested, Float3 *outTriangleVertices, const PhysicsMaterial **outMaterials) const

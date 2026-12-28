@@ -6647,7 +6647,7 @@ mod tests {
         /// ground ahead of each frame's travel, so every probe ends every frame above the terrain and it
         /// sleeps on it, at Desktop-High's quality and Mobile-Low's (M6 A10's reviews: gathering only
         /// once the ragdoll's box left what was gathered let such a frame step onto ground it never
-        /// gathered, and through it). A frame this long is six steps, and a box landing askew may end one 36.6 mm in;
+        /// gathered, and through it). A frame this long is six steps, and a box landing askew may end one 31.8 mm in;
         /// the engine's older solver kept it to 20 mm.
         #[test]
         fn a_ragdoll_thrown_over_a_terrain_sleeps_on_it() {
@@ -6675,7 +6675,7 @@ mod tests {
                     driver.frame(&mut pose, clip, None, ticks, &place, quality, &mut slots);
                     assert!(frames < 15 * 8, "{height}: never slept");
                     let above = driver.ragdoll().clearance(&surface);
-                    assert!(above > -0.04, "{height}: {above} m under the terrain at frame {frames}");
+                    assert!(above > -0.035, "{height}: {above} m under the terrain at frame {frames}");
                 }
                 let lowest = driver.ragdoll().clearance(&surface);
                 assert!(driver.is_active() && lowest < 0.02, "{height}: slept {lowest} m over the terrain");

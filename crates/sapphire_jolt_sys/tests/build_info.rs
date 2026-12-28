@@ -39,7 +39,7 @@ fn a_wrong_definition_or_size_is_named() {
         broadphase_reserve asserts profiler debug_renderer object_stream fp_exceptions allocators_disabled
         cpp_exceptions rtti simd fused size_object_layer size_body_id size_body size_vec3 size_rvec3
         size_transformed_shape size_build_info size_memory size_world_config size_pose size_velocity size_body_desc
-        size_step_report
+        size_step_report size_convex size_place size_field size_entry size_cast size_hit
     }
     assert_eq!(EXPECTED_BUILD.check(), Ok(()));
 }

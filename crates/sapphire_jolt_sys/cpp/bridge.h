@@ -6,6 +6,8 @@
 //   - A null pointer, a dead or foreign handle and a value outside its range each return an error and change nothing.
 //   - A pointer that isn't null must point to its type, as in any C function: that can't be checked.
 //   - A world is used by one thread at a time. A call that finds another one inside the world returns SJ_BUSY.
+//   - A shape and a set never change once made, so any number of threads may use one at once. Each is a plain pointer:
+//     it must be alive for the whole call, and released once, with nobody using it.
 #pragma once
 
 #include <stdint.h>
@@ -32,7 +34,9 @@ enum
     SJ_WORLD_FULL = 12,        // max_bodies are in it
     SJ_STATIC_BODY = 13,       // a velocity for a static body
     SJ_STEP_OVERFLOW = 14,     // the step ran, but dropped contacts that didn't fit: SjStepReport::overflow says which
-    SJ_BUFFER_TOO_SMALL = 15
+    SJ_BUFFER_TOO_SMALL = 15,
+    SJ_HELD = 16,              // sj_stop with a shape or a set not released
+    SJ_BAD_SHAPE = 17          // Jolt won't build a shape from these triangles
 };
 
 // How the library was built. Every flag is 0 or 1.
@@ -68,9 +72,15 @@ typedef struct SjBuildInfo
     uint32_t size_velocity;
     uint32_t size_body_desc;
     uint32_t size_step_report;
+    uint32_t size_convex;
+    uint32_t size_place;
+    uint32_t size_field;
+    uint32_t size_entry;
+    uint32_t size_cast;
+    uint32_t size_hit;
 } SjBuildInfo;
 
-#define SJ_ABI_VERSION 1u
+#define SJ_ABI_VERSION 2u
 
 enum
 {
@@ -131,12 +141,89 @@ typedef struct SjStepReport
     uint64_t temp_capacity; // bytes of it there are
 } SjStepReport;
 
+// ---- Static sets: what stands still, to cast shapes against
+
+typedef struct SjShape SjShape;
+typedef struct SjSet SjSet;
+
+typedef struct SjConvex
+{
+    // As SjBodyDesc::size, each at least 0 and a radius above it. More than 1,000 km counts as that.
+    float size[3];
+    uint32_t shape; // SJ_BOX...
+} SjConvex;
+
+typedef struct SjPlace
+{
+    float position[3]; // metres, finite
+    float rotation[4]; // x, y, z, w: a unit quaternion, its squared length within 1e-3 of 1
+} SjPlace;
+
+// A grid of heights. Sample (i, j) stands at (i * spacing, height, j * spacing), and a height is
+// height_min + value * (height_max - height_min) / 65535.
+typedef struct SjField
+{
+    float spacing;    // above 0
+    uint32_t columns; // samples along +X, at least 2
+    uint32_t rows;    // samples along +Z, at least 2; with columns, at most 2^30 squares
+    float height_min;
+    float height_max; // above height_min
+} SjField;
+
+typedef struct SjEntry
+{
+    const SjShape *shape;
+    SjPlace place;
+    uint32_t memberships;
+} SjEntry;
+
+// A convex shape moving in a straight line, never turning. A direction of 0 moves nowhere: it meets what the shape
+// overlaps where it stands.
+typedef struct SjCast
+{
+    SjConvex shape; // a sphere of radius 0 is a ray
+    SjPlace place;
+    float direction[3]; // a unit vector, its squared length within 1e-3 of 1, or 0 for a shape
+    float reach;        // metres, at least 0
+    uint32_t take;      // entries with any of these memberships...
+    uint32_t leave;     // ...and none of these
+    uint32_t all;       // 1: what the caller returns bounds the rest of one entry, and not the rest of the cast
+    uint32_t depth;     // 1: a shape that stays in place is told how deep it is and the way out, and not only that it is
+} SjCast;
+
+// What a cast met of one part of an entry, in the world.
+typedef struct SjHit
+{
+    uint32_t entry;    // its place in the set
+    uint32_t triangle; // or SJ_NO_TRIANGLE
+    float distance;    // metres on the way, 0 where it starts
+    float depth;       // metres the two overlap where the shape starts, and 0 for one met further on
+    float normal[3];   // a unit vector from the part toward the shape: the way out of an overlap
+    float point[3];    // on the part
+    // How fast a box closes the slowest of the ways it was already touching the part, for a metre a second: about 0 for
+    // one that slides flush along it. FLT_MAX for none, or a round shape.
+    float pressed;
+} SjHit;
+
+// Called for each part a cast meets. Returns how far, in metres, whatever comes next is still wanted, or less than 0 for
+// no further. A part a hair past that may still be handed over. It must not unwind.
+typedef float (*SjMeet)(void *context, const SjHit *hit);
+
+#define SJ_NO_TRIANGLE 0xffffffffu
+
+// Called for each part of an entry a ray may touch within its reach: for a convex shape once, with SJ_NO_TRIANGLE, and
+// for a mesh or a field a triangle at a time. Returns how far, in metres, whatever comes next is still wanted, or less
+// than 0 for no further. Every part the ray touches within that is handed over, and so are some it misses by a little:
+// the caller has the triangles as they were given, and says what a ray along a shared edge meets. An entry's parts come
+// one after another. It must not unwind.
+typedef float (*SjVisit)(void *context, uint32_t entry, uint32_t triangle);
+
 SjStatus sj_build_info(SjBuildInfo *out) noexcept;
 SjStatus sj_memory(SjMemory *out) noexcept;
 
 // Once a process. `version_id` and `abi_version` are what the caller expects of the build info.
 SjStatus sj_start(uint64_t version_id, uint32_t abi_version) noexcept;
-// Once every world is destroyed.
+// Once every world is destroyed and every shape and set released.
 SjStatus sj_stop(void) noexcept;
 
 SjStatus sj_world_create(const SjWorldConfig *config, uint64_t *out_world) noexcept;
@@ -161,6 +248,29 @@ SjStatus sj_body_velocity(uint64_t world, uint64_t body, SjVelocity *out) noexce
 SjStatus sj_body_set_pose(uint64_t world, uint64_t body, const SjPose *pose) noexcept;
 // Wakes a dynamic body, unless the velocity is as good as zero.
 SjStatus sj_body_set_velocity(uint64_t world, uint64_t body, const SjVelocity *velocity) noexcept;
+
+SjStatus sj_shape_convex(const SjConvex *convex, const SjShape **out) noexcept;
+// A triangle is three indices into the vertices, three floats each. It keeps a copy, and hands `visit` each triangle by
+// its place here.
+SjStatus sj_shape_mesh(const float *vertices, uint32_t vertex_count, const uint32_t *triangles, uint32_t triangle_count,
+    const SjShape **out) noexcept;
+// `heights` are columns * rows, row after row. `holes` has a bit a square in the same order, 32 to a word, set where
+// there's no ground. Its triangles are two a square: (i, j), (i, j + 1), (i + 1, j + 1) and (i, j), (i + 1, j + 1),
+// (i + 1, j).
+SjStatus sj_shape_field(const SjField *field, const uint16_t *heights, const uint32_t *holes, const SjShape **out) noexcept;
+// A set keeps the shapes it's made of, so they may go first.
+SjStatus sj_shape_release(const SjShape *shape) noexcept;
+
+// The same entries in the same order make the same set. At most 1,048,576.
+SjStatus sj_set_create(const SjEntry *entries, uint32_t count, const SjSet **out) noexcept;
+SjStatus sj_set_release(const SjSet *set) noexcept;
+// A ray's cast, and a shape's. Neither takes a lock, writes anything shared or touches the heap. `out_tested` gets how
+// many entries it tested past their bounds and memberships.
+SjStatus sj_set_cast(const SjSet *set, const SjCast *cast, SjVisit visit, void *context, uint32_t *out_tested) noexcept;
+SjStatus sj_set_meet(const SjSet *set, const SjCast *cast, SjMeet meet, void *context, uint32_t *out_tested) noexcept;
+// Either against one convex shape that's in no set, whatever the cast's memberships. `out_met` gets 1 if it met it.
+SjStatus sj_convex_meet(const SjConvex *convex, const SjPlace *place, const SjCast *cast, SjHit *out,
+    uint32_t *out_met) noexcept;
 
 #ifdef __cplusplus
 }

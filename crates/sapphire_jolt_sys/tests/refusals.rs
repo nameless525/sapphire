@@ -5,7 +5,7 @@ mod common;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use common::{GRAVITY, World, at, body, memory, start};
+use common::{GRAVITY, Held, Statics, UPRIGHT, World, at, body, memory, start};
 use sapphire_jolt_sys::*;
 
 const SMALL: WorldConfig =
@@ -228,6 +228,185 @@ fn a_null_pointer_is_refused() {
     assert_eq!(statuses, [Status::NULL_POINTER; 13]);
     assert_eq!(handle, 0);
     assert_eq!(world.state(), state);
+}
+
+#[test]
+fn a_bad_static_shape_is_refused() {
+    for shape in [SHAPE_BOX, SHAPE_SPHERE, SHAPE_CAPSULE] {
+        for index in 0..3 {
+            for bad in [f32::NAN, f32::NEG_INFINITY, -1.0e-3] {
+                let mut size = [0.5; 3];
+                size[index] = bad;
+                assert_eq!(Held::convex(shape, size).err(), Some(Status::INVALID_VALUE), "{shape} {size:?}");
+            }
+        }
+    }
+    assert_eq!(Held::convex(3, [0.5; 3]).err(), Some(Status::INVALID_VALUE));
+    for (round, size) in [(SHAPE_SPHERE, [0.0; 3]), (SHAPE_CAPSULE, [0.5, 0.0, 0.0])] {
+        assert_eq!(Held::convex(round, size).err(), Some(Status::INVALID_VALUE), "no radius");
+    }
+
+    let corners = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    assert_eq!(Held::mesh(&corners, &[]).err(), Some(Status::INVALID_VALUE));
+    assert_eq!(Held::mesh(&corners, &[[0, 1, 2], [0, 1, 3]]).err(), Some(Status::INVALID_VALUE));
+    for bad in BAD.into_iter().chain([1.1e6]) {
+        let mut corners = corners;
+        corners[2][1] = bad;
+        assert_eq!(Held::mesh(&corners, &[[0, 1, 2]]).err(), Some(Status::INVALID_VALUE), "{bad}");
+    }
+
+    let field = Field { spacing: 1.0, columns: 2, rows: 2, height_min: 0.0, height_max: 1.0 };
+    for bad in [
+        Field { columns: 1, ..field },
+        Field { rows: 0, ..field },
+        Field { columns: u32::MAX, rows: u32::MAX, ..field },
+        Field { spacing: 0.0, ..field },
+        Field { spacing: f32::NAN, ..field },
+        Field { spacing: f32::INFINITY, ..field },
+        Field { height_max: 0.0, ..field },
+        Field { height_min: f32::NEG_INFINITY, ..field },
+        Field { height_max: f32::NAN, ..field },
+    ] {
+        assert_eq!(Held::field(&bad, &[0; 4], &[0]).err(), Some(Status::INVALID_VALUE), "{bad:?}");
+    }
+    Held::field(&field, &[0; 4], &[0]).unwrap();
+}
+
+const RAY: Convex = Convex { size: [0.0; 3], shape: SHAPE_SPHERE };
+const BALL: Convex = Convex { size: [0.5, 0.0, 0.0], shape: SHAPE_SPHERE };
+
+extern "C" fn visit(_: *mut std::ffi::c_void, _: u32, _: u32) -> f32 {
+    panic!("a refused cast finds nothing")
+}
+
+extern "C" fn meet(_: *mut std::ffi::c_void, _: *const Hit) -> f32 {
+    panic!("a refused cast finds nothing")
+}
+
+/// A set takes a ray one way and a shape the other.
+#[test]
+fn a_ray_is_not_asked_as_a_shape() {
+    let ball = Held::convex(SHAPE_SPHERE, [0.5, 0.0, 0.0]).unwrap();
+    let here = Place { position: [0.0; 3], rotation: UPRIGHT };
+    let set = Statics::try_new(&[(&ball, here, 1)]).unwrap();
+    let ray =
+        Cast { shape: RAY, place: here, direction: [1.0, 0.0, 0.0], reach: 1.0, take: 1, ..Cast::default() };
+    let shape = Cast { shape: BALL, ..ray };
+    let mut tested = 7;
+    // SAFETY: the set is held, and every pointer is null for a context nothing reads, or to its type, valid for the call.
+    let refused = unsafe {
+        [
+            sj_set_cast(set.0, &shape, Some(visit), ptr::null_mut(), &mut tested),
+            sj_set_meet(set.0, &ray, Some(meet), ptr::null_mut(), &mut tested),
+        ]
+    };
+    assert_eq!((refused, tested), ([Status::INVALID_VALUE; 2], 7));
+}
+
+#[test]
+fn a_bad_set_or_cast_is_refused() {
+    let ball = Held::convex(SHAPE_SPHERE, [0.5, 0.0, 0.0]).unwrap();
+    let here = Place { position: [0.0; 3], rotation: UPRIGHT };
+    let mut places = Vec::new();
+    for bad in BAD {
+        places.push(Place { position: [0.0, bad, 0.0], ..here });
+        places.push(Place { rotation: [0.0, bad, 0.0, 1.0], ..here });
+    }
+    places.push(Place { rotation: [0.0; 4], ..here });
+    places.push(Place { rotation: [1.0; 4], ..here });
+    let good =
+        Cast { shape: RAY, place: here, direction: [1.0, 0.0, 0.0], reach: 1.0, take: 1, ..Cast::default() };
+    let mut casts = vec![
+        Cast { reach: f32::NAN, ..good },
+        Cast { reach: -1.0, ..good },
+        Cast { direction: [2.0, 0.0, 0.0], ..good },
+        Cast { direction: [f32::NAN, 0.0, 0.0], ..good },
+        Cast { shape: Convex { size: [0.0; 3], shape: 3 }, ..good },
+        Cast { shape: Convex { size: [f32::NAN, 0.0, 0.0], shape: SHAPE_SPHERE }, ..good },
+        Cast { shape: Convex { size: [0.5, 0.0, 0.0], shape: SHAPE_CAPSULE }, ..good },
+    ];
+    let set = Statics::try_new(&[(&ball, here, 1)]).unwrap();
+    for place in places {
+        assert_eq!(
+            Statics::try_new(&[(&ball, here, 1), (&ball, place, 1)]).err(),
+            Some(Status::INVALID_VALUE)
+        );
+        casts.push(Cast { place, ..good });
+    }
+    // Those are rays, but for the three with a bad shape. A shape is refused for the same.
+    let sound = |cast: &&Cast| cast.shape == good.shape;
+    let shapes: Vec<Cast> = casts.iter().filter(sound).map(|cast| Cast { shape: BALL, ..*cast }).collect();
+    casts.extend(shapes);
+    // A shape may stay in place, but not a ray.
+    casts.push(Cast { direction: [0.0; 3], ..good });
+    let far = Place { position: [1.1e6, 0.0, 0.0], ..here };
+    assert_eq!(Statics::try_new(&[(&ball, far, 1)]).err(), Some(Status::INVALID_VALUE));
+    for cast in casts {
+        let refused = set.cast(&cast, &mut |_, _| panic!("a refused cast finds nothing"));
+        assert_eq!(refused, Err(Status::INVALID_VALUE), "{cast:?}");
+        let (mut hit, mut met) = (Hit::default(), 7);
+        // SAFETY: every pointer is to its type, valid for the call.
+        let refused = unsafe { sj_convex_meet(&BALL, &here, &cast, &mut hit, &mut met) };
+        assert_eq!((refused, met), (Status::INVALID_VALUE, 7), "{cast:?}");
+    }
+    let mut found = 0;
+    let visit = &mut |_, _| {
+        found += 1;
+        1.0
+    };
+    assert_eq!(set.cast(&good, visit), Ok(1));
+    // As far as a float goes, too, and from beyond where a collider may stand.
+    assert_eq!(set.cast(&Cast { reach: f32::MAX, ..good }, visit), Ok(1));
+    assert_eq!(set.cast(&Cast { place: far, ..good }, visit), Ok(0));
+    assert_eq!(found, 2);
+}
+
+#[test]
+fn a_null_pointer_to_a_static_is_refused() {
+    let ball = Held::convex(SHAPE_SPHERE, [0.5, 0.0, 0.0]).unwrap();
+    let here = Place { position: [0.0; 3], rotation: UPRIGHT };
+    let set = Statics::try_new(&[(&ball, here, 1)]).unwrap();
+    let convex = Convex { size: [1.0; 3], shape: SHAPE_BOX };
+    let field = Field { spacing: 1.0, columns: 2, rows: 2, height_min: 0.0, height_max: 1.0 };
+    let (corners, corner, heights, holes) = ([0.0_f32; 9], [0_u32, 1, 2], [0_u16; 4], [0_u32]);
+    let cast = Cast { place: here, ..Cast::default() };
+    let (mut shape, mut sets, mut tested, mut hit) = (ptr::null(), ptr::null(), 0, Hit::default());
+    let bad = Entry { shape: ptr::null(), place: here, memberships: 1 };
+    let context = ptr::null_mut();
+    // SAFETY: every pointer is null, which each function refuses, or to as much of its type as the call reads.
+    let statuses = unsafe {
+        [
+            sj_shape_convex(ptr::null(), &mut shape),
+            sj_shape_convex(&convex, ptr::null_mut()),
+            sj_shape_mesh(ptr::null(), 3, corner.as_ptr(), 1, &mut shape),
+            sj_shape_mesh(corners.as_ptr(), 3, ptr::null(), 1, &mut shape),
+            sj_shape_mesh(corners.as_ptr(), 3, corner.as_ptr(), 1, ptr::null_mut()),
+            sj_shape_field(ptr::null(), heights.as_ptr(), holes.as_ptr(), &mut shape),
+            sj_shape_field(&field, ptr::null(), holes.as_ptr(), &mut shape),
+            sj_shape_field(&field, heights.as_ptr(), ptr::null(), &mut shape),
+            sj_shape_field(&field, heights.as_ptr(), holes.as_ptr(), ptr::null_mut()),
+            sj_shape_release(ptr::null()),
+            sj_set_create(ptr::null(), 1, &mut sets),
+            sj_set_create(&bad, 1, &mut sets),
+            sj_set_create(&bad, 0, ptr::null_mut()),
+            sj_set_release(ptr::null()),
+            sj_set_cast(ptr::null(), &cast, Some(visit), context, &mut tested),
+            sj_set_cast(set.0, ptr::null(), Some(visit), context, &mut tested),
+            sj_set_cast(set.0, &cast, None, context, &mut tested),
+            sj_set_cast(set.0, &cast, Some(visit), context, ptr::null_mut()),
+            sj_set_meet(ptr::null(), &cast, Some(meet), context, &mut tested),
+            sj_set_meet(set.0, ptr::null(), Some(meet), context, &mut tested),
+            sj_set_meet(set.0, &cast, None, context, &mut tested),
+            sj_set_meet(set.0, &cast, Some(meet), context, ptr::null_mut()),
+            sj_convex_meet(ptr::null(), &here, &cast, &mut hit, &mut tested),
+            sj_convex_meet(&convex, ptr::null(), &cast, &mut hit, &mut tested),
+            sj_convex_meet(&convex, &here, ptr::null(), &mut hit, &mut tested),
+            sj_convex_meet(&convex, &here, &cast, ptr::null_mut(), &mut tested),
+            sj_convex_meet(&convex, &here, &cast, &mut hit, ptr::null_mut()),
+        ]
+    };
+    assert_eq!(statuses, [Status::NULL_POINTER; 27]);
+    assert!(shape.is_null() && sets.is_null());
 }
 
 #[test]

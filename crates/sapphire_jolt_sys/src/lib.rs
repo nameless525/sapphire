@@ -2,15 +2,22 @@
 //!
 //! The owner decided on 27 December 2026 that Jolt becomes the core backend for collision and ragdolls ([ADR
 //! 0005](https://github.com/nameless525/sapphire/blob/main/docs/adr/0005-jolt-physics-core.md)). This crate is
-//! the library only, and nothing in the game uses it yet: `parry3d` and the XPBD ragdolls stay live until
-//! their replacements pass. `sapphire_physics` is the one crate that may depend on it, which `cargo xtask
-//! check-layers` enforces, and it will put a safe API on top.
+//! the library only. `sapphire_physics` puts a safe API on top, and is the one crate that may depend on it, which
+//! `cargo xtask check-layers` enforces. The game's collision goes through the [static sets](#two-halves). The
+//! worlds are for dynamics, and nothing uses them yet: the XPBD ragdolls stay live until their replacement passes.
+//!
+//! # Two halves
+//!
+//! - **Static sets**, `cpp/statics.cpp`: shapes ([`sj_shape_mesh`]), a set of them that never changes
+//!   ([`sj_set_create`]), and what a shape meets on its way through it ([`sj_set_meet`]) or a ray may meet
+//!   ([`sj_set_cast`]). [`sj_convex_meet`] asks the same of one shape that's in no set.
+//! - **Worlds**, `cpp/bridge.cpp`: bodies that fall and push ([`sj_world_step`]).
 //!
 //! # What's in the library
 //!
 //! - **Jolt**, from `third_party/jolt`: upstream's source with six patches applied at build time.
-//! - **The bridge**, `cpp/bridge.cpp`: the functions below. It's compiled in one build with Jolt, so both see
-//!   one set of definitions and flags (`build/flags.rs`).
+//! - **The bridge**, `cpp`: the functions below. It's compiled in one build with Jolt, so both see one set of
+//!   definitions and flags (`build/flags.rs`).
 //!
 //! # Determinism
 //!
@@ -21,8 +28,8 @@
 //!
 //! # Memory
 //!
-//! A world takes all it needs when it's made, and [`sj_world_step`] never touches the heap (rule R6). Jolt
-//! allocates through the bridge's hooks, which count ([`sj_memory`]). Running out of memory ends the process, as
+//! A world or a set takes all it needs when it's made, and [`sj_world_step`] and every query never touch the heap
+//! (rule R6). Jolt allocates through the bridge's hooks, which count ([`sj_memory`]). Running out of memory ends the process, as
 //! it does in Rust.
 //!
 //! # Rules for a caller
@@ -33,9 +40,12 @@
 //! - What the compiler can't check is the safety contract of them all: **a pointer that isn't null points to its
 //!   type**, valid for the call, and [`sj_world_state`]'s buffer to `capacity` bytes.
 //! - A world is used by one thread at a time. A call that finds another thread inside returns [`Status::BUSY`].
-//! - No C++ exception crosses the boundary, since the library is built without them, and it never calls back
-//!   into Rust.
+//! - A shape or a set never changes, so any number of threads may use one at once. It's a plain pointer, so it
+//!   must be alive for the whole call, and released once, with nobody using it.
+//! - No C++ exception crosses the boundary, since the library is built without them. It calls back into Rust in two
+//!   places, [`sj_set_cast`]'s [`Visit`] and [`sj_set_meet`]'s [`Meet`], which can't unwind.
 
+use std::ffi::c_void;
 use std::fmt;
 
 /// What a call came to. A newtype and not an `enum`, since C may return any number.
@@ -90,10 +100,14 @@ statuses! {
     /// The step ran and dropped contacts that didn't fit: [`StepReport::overflow`] says which.
     STEP_OVERFLOW = 14,
     BUFFER_TOO_SMALL = 15,
+    /// [`sj_stop`] with a shape or a set not released.
+    HELD = 16,
+    /// Jolt won't build a shape from these triangles.
+    BAD_SHAPE = 17,
 }
 
 /// The version of the functions and types here.
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 /// How the library says it was built. Every flag is 0 or 1.
 #[repr(C)]
@@ -132,6 +146,12 @@ pub struct BuildInfo {
     pub size_velocity: u32,
     pub size_body_desc: u32,
     pub size_step_report: u32,
+    pub size_convex: u32,
+    pub size_place: u32,
+    pub size_field: u32,
+    pub size_entry: u32,
+    pub size_cast: u32,
+    pub size_hit: u32,
 }
 
 pub const SIMD_NEON: u32 = 1;
@@ -175,6 +195,12 @@ pub const EXPECTED_BUILD: BuildInfo = BuildInfo {
     size_velocity: size_of::<Velocity>() as u32,
     size_body_desc: size_of::<BodyDesc>() as u32,
     size_step_report: size_of::<StepReport>() as u32,
+    size_convex: size_of::<Convex>() as u32,
+    size_place: size_of::<Place>() as u32,
+    size_field: size_of::<Field>() as u32,
+    size_entry: size_of::<Entry>() as u32,
+    size_cast: size_of::<Cast>() as u32,
+    size_hit: size_of::<Hit>() as u32,
 };
 
 /// A build that isn't the one these declarations are for.
@@ -215,7 +241,7 @@ impl BuildInfo {
             cache_line_size broadphase_reserve asserts profiler debug_renderer object_stream fp_exceptions
             allocators_disabled cpp_exceptions rtti simd fused size_object_layer size_body_id size_body size_vec3
             size_rvec3 size_transformed_shape size_memory size_world_config size_pose size_velocity size_body_desc
-            size_step_report
+            size_step_report size_convex size_place size_field size_entry size_cast size_hit
         }
         Ok(())
     }
@@ -312,6 +338,121 @@ pub struct StepReport {
     pub temp_capacity: u64,
 }
 
+/// A static shape, which only Jolt looks inside.
+#[repr(C)]
+pub struct Shape {
+    _opaque: [u8; 0],
+}
+
+/// A static set, which only Jolt looks inside.
+#[repr(C)]
+pub struct Set {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Convex {
+    /// As [`BodyDesc::size`], each at least 0 and a radius above it. More than 1,000 km counts as that.
+    pub size: [f32; 3],
+    /// [`SHAPE_BOX`], [`SHAPE_SPHERE`] or [`SHAPE_CAPSULE`].
+    pub shape: u32,
+}
+
+/// Where a shape stands, in the engine's own `f32` world space.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Place {
+    /// Metres, finite, and in an [`Entry`] at most 1,000,000 either way.
+    pub position: [f32; 3],
+    /// x, y, z, w: a unit quaternion, its squared length within 1e-3 of 1.
+    pub rotation: [f32; 4],
+}
+
+/// A grid of heights. Sample `(i, j)` stands at `(i × spacing, height, j × spacing)`, and a height is
+/// `height_min + value × (height_max − height_min) / 65,535`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Field {
+    /// Above 0.
+    pub spacing: f32,
+    /// Samples along +X, at least 2.
+    pub columns: u32,
+    /// Samples along +Z, at least 2: with [`columns`](Self::columns), at most 2³⁰ squares.
+    pub rows: u32,
+    pub height_min: f32,
+    /// Above [`height_min`](Self::height_min).
+    pub height_max: f32,
+}
+
+/// One of a set's shapes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Entry {
+    pub shape: *const Shape,
+    pub place: Place,
+    /// The groups it's in, a bit each.
+    pub memberships: u32,
+}
+
+/// A convex shape moving in a straight line, never turning. A direction of 0 moves nowhere: it meets what the
+/// shape overlaps where it stands.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cast {
+    /// A sphere of radius 0 is a ray.
+    pub shape: Convex,
+    pub place: Place,
+    /// A unit vector, its squared length within 1e-3 of 1, or 0 for a shape.
+    pub direction: [f32; 3],
+    /// Metres, at least 0.
+    pub reach: f32,
+    /// Entries with any of these memberships...
+    pub take: u32,
+    /// ...and none of these.
+    pub leave: u32,
+    /// 1 if what [`Visit`] returns bounds the rest of one entry and not the rest of the cast, or 0.
+    pub all: u32,
+    /// 1 if a shape that stays in place is told how deep it is and the way out, and not only that it is, or 0.
+    pub depth: u32,
+}
+
+/// What a cast met of one part of an entry, in the world.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hit {
+    /// Its place in the set.
+    pub entry: u32,
+    /// Or [`NO_TRIANGLE`].
+    pub triangle: u32,
+    /// Metres on the way, 0 where it starts.
+    pub distance: f32,
+    /// Metres the two overlap where the shape starts, and 0 for one met further on.
+    pub depth: f32,
+    /// A unit vector from the part toward the shape: the way out of an overlap.
+    pub normal: [f32; 3],
+    /// On the part.
+    pub point: [f32; 3],
+    /// How fast a box closes the slowest of the ways it was already touching the part, for a metre a second: about 0 for
+    /// one that slides flush along it. [`f32::MAX`] for none, or a round shape.
+    pub pressed: f32,
+}
+
+/// Called for each part a cast meets, with `context`. Returns how far, in metres, whatever comes next is still wanted,
+/// or less than 0 for no further. A part a hair past that may still be handed over, and an entry's parts come one after
+/// another.
+pub type Meet = extern "C" fn(context: *mut c_void, hit: *const Hit) -> f32;
+
+/// The triangle [`Visit`] is given for a convex shape.
+pub const NO_TRIANGLE: u32 = u32::MAX;
+
+/// Called for each part of an entry a ray may touch within its reach: `context`, the entry by its place in the set,
+/// and for a mesh or a field each triangle by its place in it. Returns how far, in metres, whatever comes next is
+/// still wanted, or less than 0 for no further. Every part the ray touches within that is handed over, and so are
+/// some it misses by a little: the caller has the triangles as they were given, and says what a ray along a shared edge
+/// meets. An entry's parts come one after another.
+pub type Visit = extern "C" fn(context: *mut c_void, entry: u32, triangle: u32) -> f32;
+
 // The contract of every function is the crate's: a pointer that isn't null points to its type for the call.
 unsafe extern "C" {
     pub fn sj_build_info(out: *mut BuildInfo) -> Status;
@@ -319,7 +460,7 @@ unsafe extern "C" {
 
     /// Starts the library, once a process. The two versions are [`JOLT_VERSION_ID`] and [`ABI_VERSION`].
     pub fn sj_start(version_id: u64, abi_version: u32) -> Status;
-    /// Stops the library, once every world is destroyed.
+    /// Stops the library, once every world is destroyed and every shape and set released.
     pub fn sj_stop() -> Status;
 
     pub fn sj_world_create(config: *const WorldConfig, out_world: *mut u64) -> Status;
@@ -345,4 +486,56 @@ unsafe extern "C" {
     pub fn sj_body_set_pose(world: u64, body: u64, pose: *const Pose) -> Status;
     /// Wakes a dynamic body, unless the velocity is as good as zero.
     pub fn sj_body_set_velocity(world: u64, body: u64, velocity: *const Velocity) -> Status;
+
+    pub fn sj_shape_convex(convex: *const Convex, out: *mut *const Shape) -> Status;
+    /// `vertices` are `vertex_count × 3` floats and `triangles` are `triangle_count × 3` indices into them. It keeps
+    /// a copy.
+    pub fn sj_shape_mesh(
+        vertices: *const f32,
+        vertex_count: u32,
+        triangles: *const u32,
+        triangle_count: u32,
+        out: *mut *const Shape,
+    ) -> Status;
+    /// `heights` are `columns × rows`, row after row, and `holes` a bit a square in the same order, 32 to a word, set
+    /// where there's no ground. It keeps a copy. Its triangles are two a square: `(i, j)`, `(i, j + 1)`,
+    /// `(i + 1, j + 1)`, and then `(i, j)`, `(i + 1, j + 1)`, `(i + 1, j)`.
+    pub fn sj_shape_field(
+        field: *const Field,
+        heights: *const u16,
+        holes: *const u32,
+        out: *mut *const Shape,
+    ) -> Status;
+    /// A set keeps the shapes it's made of, so they may go first.
+    pub fn sj_shape_release(shape: *const Shape) -> Status;
+
+    /// The same entries in the same order make the same set. At most 1,048,576.
+    pub fn sj_set_create(entries: *const Entry, count: u32, out: *mut *const Set) -> Status;
+    pub fn sj_set_release(set: *const Set) -> Status;
+    /// A ray's cast. It takes no lock, writes nothing shared and never touches the heap. `out_tested` gets how many
+    /// entries it tested past their bounds and memberships. `context` is handed to `visit` and otherwise left alone.
+    pub fn sj_set_cast(
+        set: *const Set,
+        cast: *const Cast,
+        visit: Option<Visit>,
+        context: *mut c_void,
+        out_tested: *mut u32,
+    ) -> Status;
+    /// A shape's, the same.
+    pub fn sj_set_meet(
+        set: *const Set,
+        cast: *const Cast,
+        meet: Option<Meet>,
+        context: *mut c_void,
+        out_tested: *mut u32,
+    ) -> Status;
+    /// Either against one convex shape that's in no set, whatever the cast's memberships. `out_met` gets 1 if it
+    /// met it.
+    pub fn sj_convex_meet(
+        convex: *const Convex,
+        place: *const Place,
+        cast: *const Cast,
+        out: *mut Hit,
+        out_met: *mut u32,
+    ) -> Status;
 }

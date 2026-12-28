@@ -17,8 +17,9 @@
 #include <Jolt/RegisterTypes.h>
 
 #include "bridge.h"
+#include "field.h"
+#include "library.h"
 
-#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -95,17 +96,6 @@ void CountedAlignedFree(void *block)
 
 enum : uint32 { cNeverStarted, cStarting, cRunning, cStopping, cStopped };
 std::atomic<uint32> gLife { cNeverStarted };
-
-SjStatus Running()
-{
-    switch (gLife.load())
-    {
-    case cRunning: return SJ_OK;
-    case cNeverStarted: return SJ_NOT_STARTED;
-    case cStopped: return SJ_STOPPED;
-    default: return SJ_BUSY;
-    }
-}
 
 // ---- What a step borrows
 
@@ -428,6 +418,19 @@ bool Fuses(T e)
 
 } // namespace
 
+std::atomic<uint64> gHeld { 0 };
+
+SjStatus Running()
+{
+    switch (gLife.load())
+    {
+    case cRunning: return SJ_OK;
+    case cNeverStarted: return SJ_NOT_STARTED;
+    case cStopped: return SJ_STOPPED;
+    default: return SJ_BUSY;
+    }
+}
+
 extern "C" {
 
 SjStatus sj_build_info(SjBuildInfo *out) noexcept
@@ -491,6 +494,12 @@ SjStatus sj_build_info(SjBuildInfo *out) noexcept
     info.size_velocity = sizeof(SjVelocity);
     info.size_body_desc = sizeof(SjBodyDesc);
     info.size_step_report = sizeof(SjStepReport);
+    info.size_convex = sizeof(SjConvex);
+    info.size_place = sizeof(SjPlace);
+    info.size_field = sizeof(SjField);
+    info.size_entry = sizeof(SjEntry);
+    info.size_cast = sizeof(SjCast);
+    info.size_hit = sizeof(SjHit);
     *out = info;
     return SJ_OK;
 }
@@ -519,6 +528,8 @@ SjStatus sj_start(uint64_t version_id, uint32_t abi_version) noexcept
     AlignedFree = CountedAlignedFree;
     Factory::sInstance = new Factory();
     RegisterTypes();
+    Field::Register();
+    RegisterTriangles();
     gLife.store(cRunning);
     return SJ_OK;
 }
@@ -528,13 +539,19 @@ SjStatus sj_stop(void) noexcept
     uint32 life = cRunning;
     if (!gLife.compare_exchange_strong(life, cStopping))
         return life == cNeverStarted ? SJ_NOT_STARTED : life == cStopped ? SJ_STOPPED : SJ_BUSY;
-    // sj_world_create takes a slot and then looks at gLife again, so one of the two sees the other.
+    // sj_world_create takes a slot and then looks at gLife again, so one of the two sees the other. A shape or a set
+    // is counted and then looks, for the same reason.
     for (const Slot &slot : gSlots)
         if (slot.key.load() != 0)
         {
             gLife.store(cRunning);
             return SJ_WORLDS_ALIVE;
         }
+    if (gHeld.load() != 0)
+    {
+        gLife.store(cRunning);
+        return SJ_HELD;
+    }
     UnregisterTypes();
     delete Factory::sInstance;
     Factory::sInstance = nullptr;

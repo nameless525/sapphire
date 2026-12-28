@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::ptr;
+
 use common::{GRAVITY, World, memory};
 use sapphire_jolt_sys::*;
 
@@ -26,9 +28,28 @@ fn create() -> Result<World, Status> {
     }
 }
 
+fn ball() -> Result<*const Shape, Status> {
+    let mut shape = ptr::null();
+    // SAFETY: both pointers are to their types, valid for the call.
+    match unsafe { sj_shape_convex(&Convex { size: [1.0, 0.0, 0.0], shape: SHAPE_SPHERE }, &mut shape) } {
+        Status::OK => Ok(shape),
+        status => Err(status),
+    }
+}
+
+fn empty() -> Result<*const Set, Status> {
+    let mut set = ptr::null();
+    // SAFETY: null is allowed for no entries, and `set` is valid for the call.
+    match unsafe { sj_set_create(ptr::null(), 0, &mut set) } {
+        Status::OK => Ok(set),
+        status => Err(status),
+    }
+}
+
 #[test]
 fn the_library_starts_and_stops_once() {
     assert_eq!(create().err(), Some(Status::NOT_STARTED));
+    assert_eq!((ball(), empty()), (Err(Status::NOT_STARTED), Err(Status::NOT_STARTED)));
     assert_eq!(stop(), Status::NOT_STARTED);
 
     // A caller made for another version, for other definitions and for another ABI.
@@ -55,12 +76,22 @@ fn the_library_starts_and_stops_once() {
     let dead = world.0;
     drop(world);
 
+    // A shape or a set still held keeps it running too.
+    let (shape, set) = (ball().unwrap(), empty().unwrap());
+    assert_eq!(stop(), Status::HELD);
+    // SAFETY: the one release of each.
+    assert_eq!(unsafe { sj_shape_release(shape) }, Status::OK);
+    assert_eq!(stop(), Status::HELD);
+    // SAFETY: as above.
+    assert_eq!(unsafe { sj_set_release(set) }, Status::OK);
+
     assert_eq!(stop(), Status::OK);
     let memory = memory();
     assert_eq!(memory.allocations, memory.frees, "all of it came back");
     assert_eq!(stop(), Status::STOPPED);
     assert_eq!(start(JOLT_VERSION_ID, ABI_VERSION), Status::STOPPED);
     assert_eq!(create().err(), Some(Status::STOPPED));
+    assert_eq!((ball(), empty()), (Err(Status::STOPPED), Err(Status::STOPPED)));
     // SAFETY: takes no pointer.
     assert_eq!(unsafe { sj_world_destroy(dead) }, Status::STOPPED);
 }

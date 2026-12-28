@@ -1,6 +1,7 @@
-//! A safe handle on a world for the tests, and the pile they drop.
+//! Safe handles on a world, a shape and a set for the tests, and the pile they drop.
 #![allow(dead_code, reason = "each test binary uses its own part")]
 
+use std::ffi::c_void;
 use std::ptr;
 use std::sync::OnceLock;
 
@@ -122,6 +123,115 @@ impl Drop for World {
     }
 }
 
+/// Released when dropped.
+#[derive(Debug)]
+pub struct Held(pub *const Shape);
+
+impl Held {
+    fn made(make: impl FnOnce(*mut *const Shape) -> Status) -> Result<Self, Status> {
+        start();
+        let mut shape = ptr::null();
+        match make(&mut shape) {
+            Status::OK => Ok(Self(shape)),
+            status => {
+                assert!(shape.is_null(), "a refused shape is left null");
+                Err(status)
+            }
+        }
+    }
+
+    pub fn convex(shape: u32, size: [f32; 3]) -> Result<Self, Status> {
+        // SAFETY: both pointers are to their types, valid for the call.
+        Self::made(|out| unsafe { sj_shape_convex(&Convex { size, shape }, out) })
+    }
+
+    pub fn mesh(vertices: &[[f32; 3]], triangles: &[[u32; 3]]) -> Result<Self, Status> {
+        // SAFETY: there are as many vertices and indices as the counts say.
+        Self::made(|out| unsafe {
+            sj_shape_mesh(
+                vertices.as_ptr().cast(),
+                vertices.len() as u32,
+                triangles.as_ptr().cast(),
+                triangles.len() as u32,
+                out,
+            )
+        })
+    }
+
+    pub fn field(field: &Field, heights: &[u16], holes: &[u32]) -> Result<Self, Status> {
+        // SAFETY: the callers give as many of each as the field needs, or a field that's refused before they're read.
+        Self::made(|out| unsafe { sj_shape_field(field, heights.as_ptr(), holes.as_ptr(), out) })
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // SAFETY: the one release of a shape this was given.
+        assert_eq!(unsafe { sj_shape_release(self.0) }, Status::OK);
+    }
+}
+
+/// Released when dropped.
+#[derive(Debug)]
+pub struct Statics(pub *const Set);
+
+pub const UPRIGHT: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+impl Statics {
+    pub fn try_new(entries: &[(&Held, Place, u32)]) -> Result<Self, Status> {
+        start();
+        let entries: Vec<Entry> = entries
+            .iter()
+            .map(|(shape, place, memberships)| Entry {
+                shape: shape.0,
+                place: *place,
+                memberships: *memberships,
+            })
+            .collect();
+        let mut set = ptr::null();
+        // SAFETY: as many entries as the count says, whose shapes are borrowed for the call.
+        match unsafe { sj_set_create(entries.as_ptr(), entries.len() as u32, &mut set) } {
+            Status::OK => Ok(Self(set)),
+            status => Err(status),
+        }
+    }
+
+    /// Each part a shape meets or a ray comes near, in order, with `visit` saying how far to go on. And how many entries
+    /// were tested.
+    pub fn cast(&self, cast: &Cast, visit: &mut dyn FnMut(u32, u32) -> f32) -> Result<u32, Status> {
+        extern "C" fn visited(context: *mut c_void, entry: u32, triangle: u32) -> f32 {
+            // SAFETY: the context is the `visit` below, and one thread calls it.
+            let visit = unsafe { &mut *context.cast::<&mut dyn FnMut(u32, u32) -> f32>() };
+            visit(entry, triangle)
+        }
+        extern "C" fn met(context: *mut c_void, hit: *const Hit) -> f32 {
+            // SAFETY: the hit is one, valid for this call.
+            let hit = unsafe { *hit };
+            visited(context, hit.entry, hit.triangle)
+        }
+        let (mut visit, mut tested) = (visit, 0);
+        let context = (&raw mut visit).cast::<c_void>();
+        // SAFETY: the set is held, and every pointer is to its type, valid for the call.
+        match unsafe {
+            if cast.shape.shape == SHAPE_SPHERE && cast.shape.size[0] == 0.0 {
+                sj_set_cast(self.0, cast, Some(visited), context, &mut tested)
+            } else {
+                sj_set_meet(self.0, cast, Some(met), context, &mut tested)
+            }
+        } {
+            Status::OK => Ok(tested),
+            status => Err(status),
+        }
+    }
+}
+
+impl Drop for Statics {
+    fn drop(&mut self) {
+        // SAFETY: the one release of a set this was given.
+        assert_eq!(unsafe { sj_set_release(self.0) }, Status::OK);
+    }
+}
+
 /// SplitMix64, so the pile's jitter is the same everywhere.
 pub struct Random(pub u64);
 
@@ -134,11 +244,11 @@ impl Random {
         ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
     }
 
-    fn between(&mut self, low: f64, high: f64) -> f64 {
+    pub fn between(&mut self, low: f64, high: f64) -> f64 {
         low + (high - low) * self.unit()
     }
 
-    fn rotation(&mut self) -> [f32; 4] {
+    pub fn rotation(&mut self) -> [f32; 4] {
         let q: [f64; 4] = std::array::from_fn(|_| self.between(-1.0, 1.0));
         let length = q.iter().map(|x| x * x).sum::<f64>().sqrt();
         if length < 0.1 { [0.0, 0.0, 0.0, 1.0] } else { q.map(|x| (x / length) as f32) }

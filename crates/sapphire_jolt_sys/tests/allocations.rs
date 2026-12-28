@@ -1,4 +1,4 @@
-//! Rule R6: a step never allocates, from the first one on. Counted in three places: Jolt's hooks, Rust's
+//! Rule R6: a step or a cast never allocates, from the first one on. Counted in three places: Jolt's hooks, Rust's
 //! global allocator, and C++'s global `operator new`, which `std::function` and the standard library use and
 //! the hooks don't see.
 
@@ -8,7 +8,7 @@ use std::alloc::System;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use common::{GRAVITY, World, at, body, memory, pile};
+use common::{GRAVITY, Held, Random, Statics, UPRIGHT, World, at, body, memory, pile};
 use sapphire_core::alloc::{self, CountingAllocator};
 use sapphire_jolt_sys::*;
 
@@ -46,7 +46,7 @@ fn counted<R>(f: impl FnOnce() -> R) -> (R, [u64; 3]) {
 }
 
 #[test]
-fn a_step_allocates_nothing() {
+fn a_step_and_a_cast_allocate_nothing() {
     assert!(alloc::is_installed());
 
     // Each counter counts: a world and its state's bytes, which allocate.
@@ -108,4 +108,68 @@ fn a_step_allocates_nothing() {
     });
     assert!(overflows > 0, "100 contacts can't fit 16");
     assert_eq!(counts, [0; 3], "allocations by Rust, Jolt and C++ in steps that overflow");
+    drop(world);
+
+    casts();
+}
+
+/// Every kind of shape against every kind of static, near and far, those that pass through many triangles included.
+fn casts() {
+    let mut random = Random(9);
+    let (columns, rows) = (65_u32, 65_u32);
+    let field = Field { spacing: 1.0, columns, rows, height_min: -4.0, height_max: 4.0 };
+    let heights: Vec<u16> = (0..columns * rows).map(|_| random.between(0.0, 65_535.0) as u16).collect();
+    let holes = vec![0x0100_0001_u32; 128];
+    let ((), made) = counted(|| {
+        drop(Held::field(&field, &heights, &holes).unwrap());
+    });
+    assert!(made[1] > 0, "Jolt's hooks see a shape made: {made:?}");
+    let ground = Held::field(&field, &heights, &holes).unwrap();
+    let vertices: Vec<[f32; 3]> =
+        (0..3000).map(|_| std::array::from_fn(|_| random.between(-20.0, 20.0) as f32)).collect();
+    let triangles: Vec<[u32; 3]> = (0..1000).map(|t| [t * 3, t * 3 + 1, t * 3 + 2]).collect();
+    let mesh = Held::mesh(&vertices, &triangles).unwrap();
+    let ball = Held::convex(SHAPE_SPHERE, [0.7, 0.0, 0.0]).unwrap();
+    let at = |position: [f32; 3]| Place { position, rotation: UPRIGHT };
+    let mut entries = vec![(&ground, at([-32.0, -8.0, -32.0]), 1), (&mesh, at([0.0; 3]), 1)];
+    entries.extend(
+        (0..500).map(|_| (&ball, at(std::array::from_fn(|_| random.between(-30.0, 30.0) as f32)), 1)),
+    );
+    let set = Statics::try_new(&entries).unwrap();
+
+    let mut parts = 0_u64;
+    let ((), counts) = counted(|| {
+        for turn in 0..5000_u32 {
+            let size = |random: &mut Random| random.between(0.05, 4.0) as f32;
+            let shape = match turn % 4 {
+                0 => Convex { size: [0.0; 3], shape: SHAPE_SPHERE },
+                1 => Convex { size: [size(&mut random), 0.0, 0.0], shape: SHAPE_SPHERE },
+                2 => Convex { size: [size(&mut random), size(&mut random), 0.0], shape: SHAPE_CAPSULE },
+                _ => Convex { size: [0; 3].map(|_| size(&mut random)), shape: SHAPE_BOX },
+            };
+            // A ray has somewhere to go.
+            let still = if turn % 4 == 0 { [1.0, 0.0, 0.0] } else { [0.0; 3] };
+            let way = [still, [0.0, -1.0, 0.0], [0.6, 0.0, 0.8]][turn as usize % 3];
+            let cast = Cast {
+                shape,
+                place: Place {
+                    position: std::array::from_fn(|_| random.between(-25.0, 25.0) as f32),
+                    rotation: random.rotation(),
+                },
+                direction: way,
+                reach: 40.0,
+                take: 1,
+                leave: 0,
+                all: turn % 2,
+                depth: turn / 2 % 2,
+            };
+            set.cast(&cast, &mut |_, _| {
+                parts += 1;
+                40.0
+            })
+            .unwrap();
+        }
+    });
+    assert!(parts > 100_000, "{parts} parts");
+    assert_eq!(counts, [0; 3], "allocations by Rust, Jolt and C++ in 5000 casts");
 }

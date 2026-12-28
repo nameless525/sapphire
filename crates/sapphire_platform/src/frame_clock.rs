@@ -40,7 +40,7 @@ pub struct FramePacing {
     pub stats: PacingStats,
     /// The frames' work and their waits on the display, summed since the start (M4 T7).
     pub work: FrameWork,
-    /// Android's ADPF hint session, which hears the frames' work: `None` where the OS has none.
+    /// Android's ADPF hint session, which hears the frames' work: `None` where the OS or the device has none.
     pub hint: Option<HintStats>,
 }
 
@@ -235,7 +235,7 @@ impl FrameClock {
         self.hint.report(budget, work);
     }
 
-    /// Whether the frame thread's hint session is live: `None` where the OS has none.
+    /// Whether the frame thread's hint session is live: `None` where the OS or the device has none.
     pub fn hint_session(&self) -> Option<bool> {
         self.hint.live()
     }

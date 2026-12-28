@@ -1663,6 +1663,14 @@ impl GameMenus {
         {
             PhotoModel::show(&mut model.saved, "saved", if self.touch_hint { "touch" } else { "none" });
         }
-        self.stack.draw_layer(alone.unwrap_or(0)..until, size, list, None);
+        // A menu over another's fills its panels solid: they're see-through for the world's sake, and the
+        // other's words would show among its own.
+        let first = alone.unwrap_or(0);
+        let mut over_menu = false;
+        for index in first..self.shown.len() {
+            self.stack.set_solid_panels(index, over_menu);
+            over_menu |= self.entry_at(index).modal;
+        }
+        self.stack.draw_layer(first..until, size, list, None);
     }
 }

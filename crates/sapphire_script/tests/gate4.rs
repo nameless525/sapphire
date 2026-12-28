@@ -249,5 +249,7 @@ fn a_step_a_tick_keeps_up_with_a_hook_a_tick() {
     let stats = host_of(player.simulation()).stats();
     assert_eq!(stats.hooks_failed, 0);
     assert_eq!(stats.collections, sizes.len() as u64, "one a step");
-    player.finish().allocation_gate().expect("and outside the step's count");
+    if PER_THREAD_COUNTS {
+        player.finish().allocation_gate().expect("and outside the step's count");
+    }
 }

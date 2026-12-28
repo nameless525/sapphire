@@ -10,7 +10,7 @@ fn dormant_effects_release_depth_bindings_and_active_effects_reuse_them() {
     let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
     let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
     let layouts = crate::pipelines::Layouts::new(gpu.device(), shaders::ProbeRead::Faces);
-    let builds = PipelineBuilds::new(None);
+    let builds = PipelineBuilds::of(&gpu);
     let sources = ShaderSources::compiled_in();
     let frame = layouts.frame(crate::pipelines::FrameGroup::World);
     let off = (DistortionResolution::Off, None);
@@ -95,7 +95,7 @@ fn the_effects_pixels_are_counted_at_the_size_they_draw_at() {
     let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
     let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
     let layouts = crate::pipelines::Layouts::new(gpu.device(), shaders::ProbeRead::Faces);
-    let builds = PipelineBuilds::new(None);
+    let builds = PipelineBuilds::of(&gpu);
     let sources = ShaderSources::compiled_in();
     let frame = layouts.frame(crate::pipelines::FrameGroup::World);
     let camera =

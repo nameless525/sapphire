@@ -445,10 +445,12 @@ fn a_merged_character_draws_fewer_ranges_and_the_same_picture() {
         let (merged_pack, plain_pack) = (aster_pack(true, cook), aster_pack(false, cook));
         let missing = missing_format(&gpu, &merged_pack).or_else(|| missing_format(&gpu, &plain_pack));
         if let Some(format) = missing {
-            // A skip must be a device without the mobile cook's ASTC (CI's lavapipe and WARP), never a
-            // lost check: the desktop cook draws everywhere, and an Apple GPU draws both.
+            // A skip must be the other kind of device's cook (CI's lavapipe and WARP lack the mobile cook's
+            // ASTC, an Android phone's GPU the desktop cook's BC7), never a lost check: a device draws its own,
+            // and a Mac's GPU both.
             let caps = gpu.caps();
-            assert_eq!(cook, Cook::Mobile, "{}: the desktop cook's {format} is missing", caps.adapter.name);
+            let own = if cfg!(target_os = "android") { Cook::Mobile } else { Cook::Desktop };
+            assert_ne!(cook, own, "{}: its own cook's {format} is missing", caps.adapter.name);
             assert_ne!(caps.backend(), wgpu::Backend::Metal, "an Apple GPU skips nothing: {format}");
             eprintln!("{} has no {format}: skipped the {cook} cook's half", caps.adapter.name);
             continue;

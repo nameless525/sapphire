@@ -565,6 +565,9 @@ pub(crate) mod override_constant {
     pub const SHADOWS: &str = "SHADOWS";
     /// The tent filter's width in texels, 3 or 5.
     pub const TENT: &str = "SHADOW_TENT";
+    /// Characters may draw maps of their own ([`ShadowSettings::character_shadow`](super::ShadowSettings::character_shadow)):
+    /// on unless given, and given off where they never do.
+    pub const CHARACTER_MAPS: &str = "CHARACTER_SHADOW_MAPS";
     /// Spot lights may cast shadows (M5 L16): the local lights' loops read their tiles.
     pub const SPOTS: &str = "SPOT_SHADOWS";
     /// Every receiver takes the storm deck's shadow (M6 V12, the `clouds` module).
@@ -1006,7 +1009,8 @@ impl ShadowSettings {
     }
 
     /// The receivers' pipeline constants for these settings (`SHADOWS`, `SHADOW_TENT`,
-    /// `SPOT_SHADOWS`, `CLOUD_SHADOWS`, and `SHADOW_CLASSIFY` where they classify), then those of `switches`
+    /// `SPOT_SHADOWS`, `CLOUD_SHADOWS`, `CHARACTER_SHADOW_MAPS` off where characters draw no maps, and
+    /// `SHADOW_CLASSIFY` where they classify), then those of `switches`
     /// that are on (M6 S3), before any load declares a storm deck: a tier that casts no spot's shadow compiles
     /// the local lights' loops as they were before them (M5 L16), one that doesn't classify the lookup as it
     /// was before M6 S3, and every receiver is built as it was before cloud shadows (M6 V12) until a load that
@@ -1025,6 +1029,9 @@ impl ShadowSettings {
             (override_constant::SPOTS, if self.spot_count() > 0 { 1.0 } else { 0.0 }),
             (override_constant::CLOUDS, if clouds && self.clouds { 1.0 } else { 0.0 }),
         ];
+        if !self.character_shadow {
+            constants.push((override_constant::CHARACTER_MAPS, 0.0));
+        }
         if self.bakes_deck() {
             constants.push((override_constant::DECK_MAP, 1.0));
         }
@@ -2889,6 +2896,24 @@ mod tests {
             casting.constants(&ShadowSwitches::SHIPPING)[..3],
             "the rest as they were"
         );
+    }
+
+    /// The phones, whose characters draw no maps, build their receivers without the maps' lookups; the desktop
+    /// tiers' are built as before the constant.
+    #[test]
+    fn a_tier_without_character_maps_leaves_their_lookups_out() {
+        for tier in TierTable::shipped().tiers() {
+            let settings = tier.render_settings().shadows.expect("every tier casts");
+            let constants = settings.constants(&ShadowSwitches::SHIPPING);
+            let named: Vec<f64> = constants
+                .iter()
+                .filter(|(name, _)| *name == override_constant::CHARACTER_MAPS)
+                .map(|&(_, value)| value)
+                .collect();
+            let phone = matches!(tier.id, TierId::MobileHigh | TierId::MobileLow);
+            assert_eq!(settings.character_shadow, !phone, "{}", tier.id);
+            assert_eq!(named, if phone { vec![0.0] } else { vec![] }, "{}", tier.id);
+        }
     }
 
     /// A tier that reads the deck baked (M6 Y4b) builds its receivers with `CLOUD_DECK_MAP` from the start, a tier's

@@ -335,19 +335,15 @@ fn a_frame_with_no_quads_builds_nothing_and_adds_no_pass() {
 fn a_widget_s_pixels_land_where_it_was_placed_on_its_exact_code() {
     const COLOR: [u8; 3] = [64, 200, 150];
     let size = (320, 180);
-    let center = Vec2::new(100.0, 60.0);
-    let ui = list(size, |painter| {
-        let disc = painter.sprites().disc;
-        painter.sprite(
-            disc,
-            center,
-            Vec2::splat(40.0),
-            0.0,
-            Paint::fill([COLOR[0], COLOR[1], COLOR[2], 255]),
-        );
-    });
+    let disc_at = |center: Vec2| {
+        list(size, |painter| {
+            let disc = painter.sprites().disc;
+            let paint = Paint::fill([COLOR[0], COLOR[1], COLOR[2], 255]);
+            painter.sprite(disc, center, Vec2::splat(40.0), 0.0, paint);
+        })
+    };
     let mut harness = Harness::new(size);
-    let pixels = harness.draw(Some(&ui));
+    let pixels = harness.draw(Some(&disc_at(Vec2::new(100.0, 60.0))));
     // Display-encoded in, the same code out: the shader decodes, the target encodes.
     let at_center = pixels.at(100, 60);
     assert_eq!(&at_center[..3], &COLOR, "an opaque color lands on its code");
@@ -356,11 +352,23 @@ fn a_widget_s_pixels_land_where_it_was_placed_on_its_exact_code() {
     // A disc 40 points across at a point a pixel, on (100, 60).
     assert!((x0 as i32 - 80).abs() <= 1 && (x1 as i32 - 119).abs() <= 1, "x {x0}..{x1}");
     assert!((y0 as i32 - 40).abs() <= 1 && (y1 as i32 - 79).abs() <= 1, "y {y0}..{y1}");
-    // Its edge is antialiased across about a pixel: between the fill and the dark frame, somewhere.
-    let edge: Vec<[u8; 4]> = (70..90).map(|x| pixels.at(x, 60)).collect();
-    assert!(edge.iter().any(|p| p[1] > 4 && p[1] < COLOR[1] - 4), "no blended pixel along {edge:?}");
     // A pixel well away from it is untouched.
     assert_eq!(pixels.at(10, 170), harness.draw(None).at(10, 170));
+    // Its edge is antialiased across a pixel. That disc ends between two pixels, where rounding alone says whether
+    // either is blended; half a pixel over, its edge crosses the middle of a pixel on every side, and half of the
+    // fill's light is code 146.
+    let pixels = harness.draw(Some(&disc_at(Vec2::new(100.5, 60.5))));
+    let green = |(x, y): (u32, u32)| pixels.at(x, y)[1];
+    for (side, outside, edge, inside) in [
+        ("left", (79, 60), (80, 60), (81, 60)),
+        ("right", (121, 60), (120, 60), (119, 60)),
+        ("top", (100, 39), (100, 40), (100, 41)),
+        ("bottom", (100, 81), (100, 80), (100, 79)),
+    ] {
+        let across = [outside, edge, inside].map(green);
+        assert!(across[0] <= 4 && across[2] >= COLOR[1] - 4, "{side}: wider than a pixel, {across:?}");
+        assert!((140..=152).contains(&across[1]), "{side}: not half covered, {across:?}");
+    }
 }
 
 #[test]

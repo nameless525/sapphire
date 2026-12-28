@@ -531,7 +531,9 @@ fn a_frame_whose_springs_lean_into_a_gust_allocates_nothing() {
     let stats = scene.anim_stats();
     assert!(stats.spring_substeps > 0, "the springs stepped: {stats:?}");
     assert_eq!((stats.wind_rigs, stats.wind_chains), (1, 1), "in the gust");
-    assert_eq!(counts.allocations, 0, "{counts:?}");
+    if sapphire_core::alloc::PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0, "{counts:?}");
+    }
 }
 
 /// The weather's audio hears the air at the listener (M6 Y3): in a gust, its speed from the frame's own wind

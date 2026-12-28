@@ -129,7 +129,8 @@ fn os_exclude_from_backup(dir: &Path) -> io::Result<()> {
 /// read-only).
 ///
 /// Fails with [`io::ErrorKind::Unsupported`] where it can't clone: a filesystem without clones (ext4, F2FS, NTFS,
-/// FAT), `from` and `to` on different volumes, or Windows, which isn't asked (ReFS's block cloning is a server's).
+/// FAT), `from` and `to` on different volumes, Android, whose policy refuses apps the call, or Windows, which isn't
+/// asked (ReFS's block cloning is a server's).
 /// The caller copies instead, and `to` isn't left behind. Any other error is the filesystem's.
 ///
 /// A clone isn't durable by itself: flush `to` ([`std::fs::File::sync_all`]) and its directory as for any new file.
@@ -197,7 +198,14 @@ fn os_clone_file(from: &Path, to: &Path) -> io::Result<()> {
     if cloned == 0 {
         return Ok(());
     }
-    let error = clone_error(io::Error::last_os_error());
+    let error = io::Error::last_os_error();
+    // Both files are open as the call needs them, so this is the system's policy on the call itself: Android's
+    // refuses it to every app, whatever the filesystem.
+    let error = if error.raw_os_error() == Some(libc::EACCES) {
+        io::Error::new(io::ErrorKind::Unsupported, format!("this system refuses clones: {error}"))
+    } else {
+        clone_error(error)
+    };
     drop(target);
     let _ = std::fs::remove_file(to);
     Err(error)

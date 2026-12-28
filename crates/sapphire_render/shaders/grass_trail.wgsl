@@ -97,7 +97,8 @@ fn trail_written(p: vec2<f32>) -> vec4<f32> {
     var push = vec4<f32>(0.0);
     let bodies = min(trail.counts.y, TRAIL_MAX_BODIES);
     for (var i = 0u; i < bodies; i++) {
-        push = trail_harder(push, trail_body(trail.bodies[i], p));
+        var body = trail.bodies[i];
+        push = trail_harder(push, trail_body(body, p));
     }
     let blasts = min(trail.counts.z, TRAIL_MAX_BLASTS);
     for (var i = 0u; i < blasts; i++) {

@@ -102,7 +102,8 @@ struct TerrainTest {{
 @group(0) @binding(0) var<uniform> test: TerrainTest;
 fn test_height(sample: vec2<u32>) -> f32 {{
     let index = sample.y * {width}u + sample.x;
-    let word = test.heights[index / 8u][(index % 8u) / 2u];
+    let words = test.heights[index / 8u];
+    let word = words[(index % 8u) / 2u];
     return terrain_metres(test.terrain, (word >> ((index % 2u) * 16u)) & 0xffffu);
 }}
 fn test_vertex(input: vec4<f32>) -> vec4<f32> {{

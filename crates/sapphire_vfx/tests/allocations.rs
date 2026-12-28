@@ -4,7 +4,7 @@
 //! the heap.
 
 use glam::Vec3;
-use sapphire_core::alloc::{CountingAllocator, count_in_scope};
+use sapphire_core::alloc::{CountingAllocator, PER_THREAD_COUNTS, count_in_scope};
 use sapphire_look::VfxFrame;
 use sapphire_vfx::{EffectLibrary, OwnerId, OwnerSteps, Placement, VfxBudget, VfxWorld, WindSample};
 
@@ -80,7 +80,9 @@ fn stepping_spawning_and_resolving_allocate_nothing_once_warmed() {
     play(&mut world, &mut frame, 240);
     let peak = world.stats();
     let ((), counts) = count_in_scope(|| play(&mut world, &mut frame, 600));
-    assert_eq!(counts.allocations, 0, "after warming, {peak:?}");
+    if PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0, "after warming, {peak:?}");
+    }
     assert!(frame.stats.dropped_particles == 0 && frame.stats.dropped_ribbon_points == 0);
 }
 
@@ -106,7 +108,10 @@ fn a_telegraph_kept_by_a_new_budget_ends_without_allocating() {
         run(&mut world);
         (0..6).filter(|_| world.spawn(telegraph, OwnerId(1), Placement::default()).is_some()).count()
     });
-    assert_eq!((started, counts.allocations), (4, 0));
+    assert_eq!(started, 4);
+    if PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0);
+    }
 }
 
 /// A library's forces, its ground and its new spawns (M6 N2) step and resolve with nothing from the heap: the
@@ -166,7 +171,9 @@ fn forces_the_ground_and_the_new_spawns_allocate_nothing_once_warmed() {
     play(&mut world, &mut trails, &mut frame, 330);
     let peak = (world.stats(), trails.stats());
     let ((), counts) = count_in_scope(|| play(&mut world, &mut trails, &mut frame, 720));
-    assert_eq!(counts.allocations, 0, "after warming, {peak:?}");
+    if PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0, "after warming, {peak:?}");
+    }
     assert!(peak.0.particles > 100 && peak.1.particles > 100, "{peak:?}");
     assert_eq!(frame.stats.dropped_particles, 0);
     assert_eq!(stateless, 1, "the motes' instance was written");
@@ -255,7 +262,9 @@ fn events_and_their_drops_allocate_nothing_once_warmed() {
     play(&mut world, &mut floods, &mut frame, 330);
     let peak = (world.stats(), floods.stats());
     let ((), counts) = count_in_scope(|| play(&mut world, &mut floods, &mut frame, 720));
-    assert_eq!(counts.allocations, 0, "after warming, {peak:?}");
+    if PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0, "after warming, {peak:?}");
+    }
     let (shown, flooded) = (world.stats(), floods.stats());
     assert!(shown.events > 500 && shown.dropped_events == 0, "{shown:?}");
     assert!(flooded.events > 100 && flooded.dropped_events > 1000, "{flooded:?}");
@@ -297,7 +306,9 @@ fn strips_and_their_drops_allocate_nothing_once_warmed() {
     play(&mut world, &mut frame, &mut handles, 720);
     let peak = world.stats();
     let ((), counts) = count_in_scope(|| play(&mut world, &mut frame, &mut handles, 720));
-    assert_eq!(counts.allocations, 0, "after warming, {peak:?}");
+    if PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0, "after warming, {peak:?}");
+    }
     assert!(frame.stats.strips > 0 && world.stats().dropped_ribbon_points > 0, "{:?}", frame.stats);
 }
 
@@ -329,7 +340,9 @@ fn mesh_particles_and_their_drops_allocate_nothing_once_warmed() {
     play(&mut world, &mut frame, 720);
     let peak = world.stats();
     let ((), counts) = count_in_scope(|| play(&mut world, &mut frame, 720));
-    assert_eq!(counts.allocations, 0, "after warming, {peak:?}");
+    if PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0, "after warming, {peak:?}");
+    }
     let stats = world.stats();
     assert!(frame.stats.mesh_particles > 0 && stats.dropped_mesh_particles > 0, "{:?}", frame.stats);
 }
@@ -389,7 +402,9 @@ fn a_new_world_needs_only_its_frames_capacity() {
             world.write_frame(&mut frame, 1.0);
         }
     });
-    assert_eq!(counts.allocations, 0);
+    if PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0);
+    }
     assert!(!frame.sprites.is_empty());
 }
 
@@ -405,7 +420,9 @@ fn starting_over_reuses_the_effect_pools() {
         world.spawn(spark, OwnerId::WORLD, Placement::default());
         world.advance(&OwnerSteps { world: TICK, owners: &[] });
     });
-    assert_eq!(counts.allocations, 0);
+    if PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0);
+    }
     assert!(!world.is_playing(old));
     assert!(world.stats().particles > 0);
 }

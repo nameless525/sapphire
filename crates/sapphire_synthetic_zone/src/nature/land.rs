@@ -1061,7 +1061,9 @@ mod tests {
             assert_eq!(nearest_water(at), expected);
             let (sample, counts) = sapphire_core::alloc::count_in_scope(|| nearest_water(at));
             assert_eq!(sample, expected);
-            assert_eq!(counts.allocations, 0);
+            if sapphire_core::alloc::PER_THREAD_COUNTS {
+                assert_eq!(counts.allocations, 0);
+            }
         }
     }
 

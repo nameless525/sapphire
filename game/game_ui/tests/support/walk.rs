@@ -238,6 +238,8 @@ impl Walk {
     pub fn drag_to(&mut self, screen: MenuScreen, node: &str) {
         let list = match node {
             "back" | "reset" | "tab-gamepad" | "tab-keyboard" | "continue" => return,
+            // The notice's setting stands above its way on, out of the list.
+            "flashes" if screen == MenuScreen::NOTICE => return,
             // Photo mode's picture row stands above its back, out of the list (M6 W18).
             "capture" if screen == PHOTO => return,
             // Photo mode's rows scroll in one list (M6 W18).

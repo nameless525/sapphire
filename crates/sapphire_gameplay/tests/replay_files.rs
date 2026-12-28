@@ -6,7 +6,7 @@ use std::alloc::System;
 use std::panic::{self, AssertUnwindSafe};
 use std::time::Duration;
 
-use sapphire_core::alloc::{self, CountingAllocator};
+use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_gameplay::replay::{
     FORMAT_VERSION, MAX_ACTORS, MAX_NAME_LEN, MAX_TICKS, PLAIN_FORMAT_VERSION, Recorder, Recording, Replay,
     ReplayError, SCENARIOS, Script, find_script,
@@ -457,7 +457,7 @@ fn crafted_files_fail_cleanly() {
                 }
                 // Room for a refused name, in the error.
                 let paid_for = bytes.len() as u64 + 1024;
-                if counts.bytes > paid_for {
+                if PER_THREAD_COUNTS && counts.bytes > paid_for {
                     failures.push(format!(
                         "{name}: allocated {} bytes for a {} byte file",
                         counts.bytes,
@@ -476,7 +476,9 @@ fn the_longest_run_reads_for_what_its_bytes_cost() {
     let bytes = with_body(MAX_TICKS, vec![0x80, 0xde, 0x34, 0]);
     let (replay, counts) = alloc::count_in_scope(|| Replay::decode(&bytes));
     assert_eq!(replay.expect("good").ticks(), MAX_TICKS);
-    assert!(counts.bytes < 256, "{} bytes", counts.bytes);
+    if PER_THREAD_COUNTS {
+        assert!(counts.bytes < 256, "{} bytes", counts.bytes);
+    }
 }
 
 #[test]

@@ -85,10 +85,10 @@
 //!
 //! Each frame [`Quality::render_scale`] takes the base scale (`r.render_scale` if set, else the
 //! player's, else the tier's [`Resolution::base_scale`] for the output) and lets
-//! [`DynamicResolution`] lower it, in 5% steps down to the tier's floor, to hold the GPU frame
-//! under the tier's budget. Dynamic resolution is off by default (`r.dynamic_resolution`,
-//! [`QualitySettings::dynamic_resolution`]); while it is on, the app turns on the frame graph's GPU
-//! timing ([`Quality::wants_gpu_timing`]). See [`dynamic`] for the controller.
+//! [`DynamicResolution`] lower it, in 5% steps down to the tier's floor, to bring a GPU frame over
+//! the tier's budget back under it (a phone's, once it makes frames late). Dynamic resolution is off by default here (`r.dynamic_resolution`,
+//! [`QualitySettings::dynamic_resolution`]), and the game starts a phone with it on; while it is on, the
+//! app turns on the frame graph's GPU timing ([`Quality::wants_gpu_timing`]). See [`dynamic`] for the controller.
 //!
 //! # Later milestones
 //!
@@ -239,7 +239,7 @@ pub struct QualityTier {
     /// Frames per second the tier is built for (§3.1): dynamic resolution's frame-time target,
     /// and the rate frame pacing holds (§6.2, M1 F7).
     pub frame_rate: u32,
-    /// The GPU frame budget in milliseconds (§3.1), which dynamic resolution holds frames under.
+    /// The GPU frame budget in milliseconds (§3.1), which dynamic resolution brings frames under.
     pub gpu_frame_ms: f32,
     pub resolution: Resolution,
     pub antialiasing: Antialiasing,
@@ -752,6 +752,7 @@ impl QualityTier {
             },
             frame: Duration::from_secs_f64(1.0 / f64::from(frame_rate)),
             floor: self.resolution.dynamic_floor,
+            holds_on_pace: self.id.class() == FormFactor::Mobile,
         }
     }
 
@@ -1205,7 +1206,7 @@ pub static RENDER_SCALE: Cvar<f32> = Cvar::with_range(
 pub static DYNAMIC_RESOLUTION: Cvar<Switch> = Cvar::new(
     "r.dynamic_resolution",
     Switch::Auto,
-    "Dynamic resolution, lowering the render scale to hold the tier's GPU budget: auto is the player's setting (off).",
+    "Dynamic resolution, lowering the render scale to hold the tier's GPU budget: auto is the player's setting.",
 );
 
 /// The reach of outline hulls (M1 C4): a scale on every material's outline LOD cutoff.
@@ -1595,6 +1596,13 @@ impl Quality {
             scale.map(|scale| if scale.is_finite() { scale.clamp(MIN_RENDER_SCALE, 1.0) } else { 1.0 });
     }
 
+    /// Whether the device times its GPU passes ([`DeviceProfile::timestamps`]). Without, dynamic resolution judges by
+    /// the frames' lengths alone.
+    #[must_use]
+    pub fn times_gpu_passes(&self) -> bool {
+        self.timestamps
+    }
+
     /// The scale [`Self::pin_render_scale`] holds, if any.
     #[must_use]
     pub fn pinned_render_scale(&self) -> Option<f32> {
@@ -1645,7 +1653,16 @@ impl Quality {
         let asked = self.ladder.tier_request();
         let step = if self.draws_world || !self.dynamic.is_enabled() {
             self.ladder.cap_rate(self.resolution_cap);
-            let pressure = self.dynamic.recovery_pressure(self.ladder.above().scale);
+            self.ladder.try_again(self.dynamic.blames_the_gpu());
+            let mut pressure = self.dynamic.recovery_pressure(self.ladder.above().scale);
+            // At a clock lowered to the pace a time can show there is room, not that there is none. One past the low
+            // water is a scale's that was just lowered.
+            if matches!(self.dynamic.pressure(), Pressure::Within(share) if share <= dynamic::LOW_WATER)
+                && self.dynamic.keeps_pace()
+                && !self.ladder.room(pressure)
+            {
+                pressure = Pressure::Paced;
+            }
             self.ladder.update(now, reading, pressure, forced)
         } else {
             self.ladder.hold(now, reading, forced)
@@ -2035,8 +2052,13 @@ fn is_zero(value: &u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{PoisonError, RwLock};
+
     use super::*;
     use crate::{Supersample, WaterCaustics};
+
+    /// The module's cvars are process-wide: whatever makes a [`Quality`] reads them, one test sets them.
+    static CVARS_IN_USE: RwLock<()> = RwLock::new(());
 
     /// A device whose adapter reports no vendor and no name, which the GPU table never knows.
     fn device(class: FormFactor, gpu: GpuKind, backend: GpuBackend, ram_gib: u32) -> DeviceProfile {
@@ -2085,6 +2107,7 @@ mod tests {
     /// main pass, and a table may say so.
     #[test]
     fn a_gpu_family_may_choose_its_main_pass() {
+        let _kept = CVARS_IN_USE.read().unwrap_or_else(PoisonError::into_inner);
         let table = TierTable::shipped();
         let apple =
             TierRule { gpus: vec![GpuKind::Integrated], backends: vec![GpuBackend::Metal], min_ram_mib: 0 };
@@ -2548,6 +2571,7 @@ mod tests {
 
     #[test]
     fn every_tier_has_capsule_ao_and_gtao_runs_on_the_desktops() {
+        let _kept = CVARS_IN_USE.read().unwrap_or_else(PoisonError::into_inner);
         let table = TierTable::shipped();
         for id in TierId::ALL {
             let occlusion = table.get(id).render_settings().ambient_occlusion;
@@ -2780,6 +2804,7 @@ mod tests {
     /// selection says which rule chose.
     #[test]
     fn a_known_gpu_takes_no_higher_than_its_family() {
+        let _kept = CVARS_IN_USE.read().unwrap_or_else(PoisonError::into_inner);
         use FormFactor::{Desktop, Mobile};
         use GpuKind::{Discrete, Integrated};
         let table = TierTable::shipped();
@@ -2881,6 +2906,7 @@ mod tests {
 
     #[test]
     fn a_handheld_starts_on_its_class_s_lowest_tier() {
+        let _kept = CVARS_IN_USE.read().unwrap_or_else(PoisonError::into_inner);
         let table = TierTable::shipped();
         let gpus = GpuTable::shipped();
         let pick = |profile: &DeviceProfile| table.select(&gpus, profile).tier;
@@ -2952,6 +2978,7 @@ mod tests {
 
     #[test]
     fn cpu_timing_respects_a_deliberate_30_hz_cap() {
+        let _kept = CVARS_IN_USE.read().unwrap_or_else(PoisonError::into_inner);
         let mut profile = device(FormFactor::Desktop, GpuKind::Discrete, GpuBackend::Vulkan, 32);
         profile.timestamps = false;
         for (cap, ms, drops) in [(None, 17, false), (Some(30), 33, false), (None, 33, true)] {
@@ -2975,6 +3002,7 @@ mod tests {
     /// a GPU three fifths loaded there has room for it, and at the tier's 60 it hasn't.
     #[test]
     fn a_frame_rate_rung_under_a_30_hz_cap_comes_back() {
+        let _kept = CVARS_IN_USE.read().unwrap_or_else(PoisonError::into_inner);
         use sapphire_core::thermal::ThermalState;
         for (cap, climbs) in [(Some(30), true), (None, false)] {
             let mut quality = quality(QualitySettings::default());
@@ -2998,6 +3026,74 @@ mod tests {
             let depth = if climbs { 0 } else { capped.depth };
             assert_eq!(quality.ladder.state().depth, depth, "capped at {cap:?}");
         }
+    }
+
+    /// A phone whose first view is too heavy for it takes rungs, the 30 fps cap among them, and wins back all of it in
+    /// the lighter one after, though its GPU's clock never shows the room: it fills nine tenths of each frame.
+    #[test]
+    fn a_phone_wins_back_what_a_heavy_view_took() {
+        let _kept = CVARS_IN_USE.read().unwrap_or_else(PoisonError::into_inner);
+        let phone = device(FormFactor::Mobile, GpuKind::Integrated, GpuBackend::Vulkan, 8);
+        let mut quality =
+            Quality::new(TierTable::shipped(), &GpuTable::shipped(), &phone, QualitySettings::default());
+        assert_eq!(quality.active().id, TierId::MobileHigh);
+        quality.dynamic.set_enabled(true);
+        let (mut now, mut frame, mut deepest, mut late) = (0.0, 1u64, 0, 0);
+        let (mut gpu, mut length) = (0.0, 1.0 / 60.0);
+        while now < 300.0 {
+            quality.follow_heat(Duration::from_secs_f64(now), &ThermalReading::default());
+            quality.dynamic.set_ceiling(quality.ladder.state().scale);
+            let timing = FrameTiming {
+                frame,
+                gpu: Some((frame - 1, Duration::from_secs_f64(gpu))),
+                frame_time: Duration::from_secs_f64(length),
+            };
+            let factor = f64::from(quality.dynamic.update(&timing, 1_000_000.0));
+            let pace = 1.0 / f64::from(quality.frame_rate().expect("a rate").get());
+            let work = if now < 20.0 { 0.036 } else { 0.012 } * factor * factor;
+            gpu = work.max(0.9 * pace);
+            length = pace.max((work * 60.0).ceil() / 60.0);
+            late += u32::from(now > 20.0 && length > pace);
+            deepest = deepest.max(quality.ladder.state().depth);
+            now += length;
+            frame += 1;
+        }
+        assert_eq!((deepest, quality.ladder.state(), late), (5, LadderState::TOP, 0));
+        assert_eq!((quality.dynamic.factor(), quality.tier_request()), (1.0, None));
+    }
+
+    /// A load that lowers a phone's scale starts the hold of heat's rung again: the frame has no room yet.
+    #[test]
+    fn a_load_holds_the_rung_heat_took_on_a_phone() {
+        use sapphire_core::thermal::ThermalState::{Light, Nominal};
+        let _kept = CVARS_IN_USE.read().unwrap_or_else(PoisonError::into_inner);
+        let phone = device(FormFactor::Mobile, GpuKind::Integrated, GpuBackend::Vulkan, 8);
+        let mut quality =
+            Quality::new(TierTable::shipped(), &GpuTable::shipped(), &phone, QualitySettings::default());
+        quality.dynamic.set_enabled(true);
+        let (mut lowered, mut back) = (None, None);
+        for frame in 1..=60 * 40u64 {
+            let now = frame as f64 / 60.0;
+            // Heat for a second, then a load from the tenth until the scale answers it.
+            let state = if now < 1.0 { Light } else { Nominal };
+            let loaded = now >= 10.0 && lowered.is_none();
+            let (gpu, length) = if loaded { (20.0, 2.0 / 60.0) } else { (14.0, 1.0 / 60.0) };
+            let gpu = Some((frame.saturating_sub(1), Duration::from_secs_f64(gpu / 1000.0)));
+            let timing = FrameTiming { frame, gpu, frame_time: Duration::from_secs_f64(length) };
+            quality.dynamic.update(&timing, 1_000_000.0);
+            if quality.dynamic.factor() < 1.0 {
+                lowered = lowered.or(Some(now));
+            }
+            quality.follow_heat(
+                Duration::from_secs_f64(now),
+                &ThermalReading { state, ..ThermalReading::default() },
+            );
+            if now >= 1.0 && quality.ladder.state().depth == 0 {
+                back = back.or(Some(now));
+            }
+        }
+        let (lowered, back) = (lowered.unwrap(), back.unwrap());
+        assert!((10.0..11.0).contains(&lowered) && back >= lowered + 10.0, "{lowered} s, {back} s");
     }
 
     /// A phone that times no GPU passes: a frame lasts the refreshes the ladder's pace is due on, as the platform's
@@ -3075,10 +3171,79 @@ mod tests {
         }
     }
 
+    /// A phone whose GPU keeps its frames at their pace by filling `share` of each, at whatever clock that takes.
+    /// Returns the depths it moved to in ten cool minutes, and in the ten after a minute's heat.
+    fn clocked(share: f64) -> (Vec<usize>, Vec<usize>, Quality) {
+        use sapphire_core::thermal::ThermalState::{Nominal, Severe};
+        let phone = device(FormFactor::Mobile, GpuKind::Integrated, GpuBackend::Vulkan, 8);
+        let mut quality =
+            Quality::new(TierTable::shipped(), &GpuTable::shipped(), &phone, QualitySettings::default());
+        assert_eq!(quality.active().id, TierId::MobileHigh);
+        quality.dynamic.set_enabled(true);
+        let (mut now, mut frame, mut length) = (0.0, 1u64, 0.0);
+        let mut run = |quality: &mut Quality, seconds: f64, state| {
+            let (end, mut moves) = (now + seconds, Vec::new());
+            while now < end {
+                let reading = ThermalReading { state, ..ThermalReading::default() };
+                moves.extend(
+                    quality.follow_heat(Duration::from_secs_f64(now), &reading).map(|step| step.to.depth),
+                );
+                quality.dynamic.set_ceiling(quality.ladder.state().scale);
+                let timing = FrameTiming {
+                    frame,
+                    gpu: frame.checked_sub(1).map(|last| (last, Duration::from_secs_f64(length * share))),
+                    frame_time: Duration::from_secs_f64(length),
+                };
+                quality.dynamic.update(&timing, 1_000_000.0);
+                length = 1.0 / f64::from(quality.frame_rate().expect("a rate").get());
+                now += length;
+                frame += 1;
+            }
+            moves
+        };
+        let cool = run(&mut quality, 600.0, Nominal);
+        run(&mut quality, 60.0, Severe);
+        let after = run(&mut quality, 600.0, Nominal);
+        (cool, after, quality)
+    }
+
+    /// Frames in time at the player's 30 are in time from the first on; without that cap a 60 fps tier's are late.
+    #[test]
+    fn a_phone_capped_from_the_start_keeps_its_scale() {
+        let _kept = CVARS_IN_USE.read().unwrap_or_else(PoisonError::into_inner);
+        let phone = device(FormFactor::Mobile, GpuKind::Integrated, GpuBackend::Vulkan, 8);
+        for (cap, factor) in [(Some(30), 1.0), (None, 0.75)] {
+            let mut quality =
+                Quality::new(TierTable::shipped(), &GpuTable::shipped(), &phone, QualitySettings::default());
+            quality.dynamic.set_enabled(true);
+            quality.set_resolution_cap(cap.and_then(NonZeroU32::new));
+            for frame in 1..=1000 {
+                let gpu = Some((frame - 1, Duration::from_secs_f64(0.9 / 30.0)));
+                let timing = FrameTiming { frame, gpu, frame_time: Duration::from_secs_f64(1.0 / 30.0) };
+                quality.dynamic.update(&timing, 1_000_000.0);
+            }
+            assert_eq!(quality.dynamic.factor(), factor, "{cap:?}");
+        }
+    }
+
+    /// However much of the frame its governor fills, a phone in time takes no rung, and gets back each that heat
+    /// took. (Mobile-High's budget is 78% of the frame.)
+    #[test]
+    fn a_phone_in_time_keeps_its_rungs_at_any_clock() {
+        let _kept = CVARS_IN_USE.read().unwrap_or_else(PoisonError::into_inner);
+        for share in [0.3, 0.5, 0.6, 0.7, 0.8, 0.9, 0.98] {
+            let (cool, after, quality) = clocked(share);
+            assert!(cool.is_empty(), "{share}: {cool:?}");
+            assert_eq!(after, [4, 3, 2, 1, 0], "{share}");
+            assert_eq!(quality.dynamic.factor(), 1.0, "{share}");
+        }
+    }
+
     /// Without GPU timings a paced frame says nothing of the room left. Heat's rungs come back all the same, and
     /// the scale with them, to where the same load stands on a phone that was never hot.
     #[test]
     fn untimed_frames_give_back_what_heat_took() {
+        let _kept = CVARS_IN_USE.read().unwrap_or_else(PoisonError::into_inner);
         use sapphire_core::thermal::ThermalState::{Nominal, Severe};
         // With room at full scale, with room at a lower one, and only at 30 frames a second.
         for (full_ms, depth) in [(10.0, 0), (20.0, 0), (40.0, 5)] {
@@ -3099,6 +3264,7 @@ mod tests {
     /// while it's as hot as it was then, whether the heat stays or comes and goes.
     #[test]
     fn untimed_frames_try_a_rung_the_load_needs_once() {
+        let _kept = CVARS_IN_USE.read().unwrap_or_else(PoisonError::into_inner);
         use sapphire_core::thermal::ThermalState::{Light, Nominal, Severe};
         for full_ms in [40.0, 80.0] {
             for warm in [Nominal, Light] {
@@ -3128,6 +3294,7 @@ mod tests {
     /// may be a long one: a phone with room keeps its full scale through it.
     #[test]
     fn untimed_frames_of_uneven_length_keep_the_scale() {
+        let _kept = CVARS_IN_USE.read().unwrap_or_else(PoisonError::into_inner);
         use sapphire_core::thermal::ThermalState::{Moderate, Nominal, Severe};
         for hz in [90.0, 120.0, 144.0] {
             let mut phone = Untimed::new(10.0);
@@ -3151,6 +3318,7 @@ mod tests {
     /// the phone stood without a miss before it came back.
     #[test]
     fn untimed_frames_take_back_a_rung_that_misses_now_and_then() {
+        let _kept = CVARS_IN_USE.read().unwrap_or_else(PoisonError::into_inner);
         use sapphire_core::thermal::ThermalState::{Nominal, Severe};
         for (eighth, depth) in [(1.1, 1), (1.4, 5)] {
             let mut phone = Untimed::new(29.0);
@@ -3167,6 +3335,7 @@ mod tests {
     /// one after it, or none.
     #[test]
     fn pressure_passes_a_frame_rate_rung_under_a_30_hz_cap() {
+        let _kept = CVARS_IN_USE.read().unwrap_or_else(PoisonError::into_inner);
         for (id, depths) in [(TierId::DesktopHigh, vec![2, 4, 6]), (TierId::DesktopLow, vec![2, 4])] {
             let mut quality = quality(QualitySettings { tier: Some(id), ..QualitySettings::default() });
             quality.set_resolution_cap(NonZeroU32::new(30));
@@ -3201,6 +3370,7 @@ mod tests {
                 gpu_frame: Duration::from_millis(12),
                 frame: Duration::from_millis(16),
                 floor: 0.7,
+                holds_on_pace: false,
             },
             true,
         );
@@ -3225,6 +3395,7 @@ mod tests {
     /// and nothing else: the look's own settings stay the tier's.
     #[test]
     fn optional_passes_shed_one_step_and_nothing_else() {
+        let _kept = CVARS_IN_USE.read().unwrap_or_else(PoisonError::into_inner);
         let table = TierTable::shipped();
         let desktop_low = table.get(TierId::DesktopLow).render_settings();
         let mobile_low = table.get(TierId::MobileLow).render_settings();
@@ -3292,6 +3463,7 @@ mod tests {
     // The tests below set the module's cvars, which are process-wide, so they run as one.
     #[test]
     fn quality_follows_cvars_and_settings() {
+        let _set = CVARS_IN_USE.write().unwrap_or_else(PoisonError::into_inner);
         let timing = FrameTiming::default();
         // The player's tier and scale apply under `auto`.
         let mut player = quality(QualitySettings {

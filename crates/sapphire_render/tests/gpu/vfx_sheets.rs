@@ -3,14 +3,14 @@
 //! library. Run with `cargo test -p sapphire_render --test gpu vfx_sheets:: -- --ignored --test-threads=1`.
 //!
 //! The sheets are made here, every block of a layer one value and one coverage, so each pixel can be predicted:
-//! BC5's two channels (the desktop cook's), and ASTC's void-extent blocks (the phones') where the device takes them.
+//! BC5's two channels (the desktop cook's), and ASTC's void-extent blocks (the phones'), each where the device takes
+//! it. The tests that aren't about the format load the one their device reads: a phone takes no BC.
 
 use glam::Vec3;
 use sapphire_assets::effect_sheet::{EffectSheet, LAYER_BYTES, LAYER_LEVELS, SheetTiming, sheet_format};
 use sapphire_assets::material::AlignedVec;
 use sapphire_assets::texture::AtlasTop;
 use sapphire_render::{PipelineInventory, VfxAtlasId, VfxSheetFrame, VfxSprite, effect_atlas_layers};
-use sapphire_rhi::wgpu;
 
 use crate::vfx::{Frame, GREY, Harness, assert_near, dot, flat_settings, paths};
 
@@ -49,9 +49,15 @@ fn sheet(layers: &[Layer], mobile: bool) -> AlignedVec {
     .expect("cooked")
 }
 
-/// Whether the harness's device samples the phones' cook (ASTC).
-fn takes_astc(harness: &Harness) -> bool {
-    harness.gpu.device().features().contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC)
+/// Whether the harness's device samples the sheets of a cook: the phones' (`mobile`, ASTC) or the desktops' (BC5).
+fn takes(harness: &Harness, mobile: bool) -> bool {
+    let caps = harness.gpu.caps();
+    if mobile { caps.texture_compression_astc } else { caps.texture_compression_bc }
+}
+
+/// The cook the harness's device reads, as `mobile`: the desktops' where it takes both, as Apple's do.
+fn cook_for(harness: &Harness) -> bool {
+    !takes(harness, false)
 }
 
 /// Loads `sheets` as one atlas, every level.
@@ -75,13 +81,14 @@ fn painted(atlas: VfxAtlasId, layer: u32, alpha: f32, color: Vec3) -> VfxSprite 
 #[ignore = "needs a GPU"]
 fn an_atlas_holds_its_sheets_layers_one_after_another() {
     let mut harness = Harness::new(flat_settings());
-    let atlas = load(&mut harness, &[sheet(&[(0, 0); 3], false), sheet(&[(0, 0); 2], false)]);
+    let mobile = cook_for(&harness);
+    let atlas = load(&mut harness, &[sheet(&[(0, 0); 3], mobile), sheet(&[(0, 0); 2], mobile)]);
     assert_eq!(atlas.layers, 5);
     assert_eq!(atlas.sheets.iter().map(|sheet| sheet.first_layer).collect::<Vec<_>>(), [0, 3]);
     assert_eq!(effect_atlas_layers(&[3, 2]), [0, 3]);
     assert_eq!(atlas.bytes, 5 * LAYER_BYTES);
     let gpu = harness.gpu.clone();
-    let bytes = sheet(&[(0, 0); 2], false);
+    let bytes = sheet(&[(0, 0); 2], mobile);
     let read = [EffectSheet::read(&bytes).expect("a sheet")];
     let half = harness.renderer.load_effect_atlas(&gpu, &read, AtlasTop::Half).expect("Mobile-Low's");
     assert_eq!(half.bytes, AtlasTop::Half.bytes(2), "from 128² down");
@@ -110,11 +117,12 @@ fn a_sprite_with_no_sheet_draws_to_the_byte_as_before() {
         // temporal path a frame is what the history made of those before it, which a software rasterizer's rounding
         // can carry a code from frame to frame (lavapipe's fourth frame did, 2026-12-07).
         let (mut harness, mut twin) = (Harness::new(settings), Harness::new(settings));
+        let mobile = cook_for(&harness);
         let color = Vec3::new(0.6, 0.3, 0.1);
         let shape = dot(Vec3::new(0.0, 0.0, -4.0), 2.0, color);
         let (before, none) = both(&mut harness, &mut twin, shape);
         assert!(before.pixels == none.pixels, "{path}: before the atlas");
-        let atlas = load(&mut harness, &[sheet(&[(255, 255)], false)]);
+        let atlas = load(&mut harness, &[sheet(&[(255, 255)], mobile)]);
         let (after, none) = both(&mut harness, &mut twin, shape);
         assert!(after.pixels == none.pixels, "{path}: no sheet named");
         let elsewhere = painted(VfxAtlasId(atlas.id.0 + 7), 0, 1.0, color);
@@ -139,8 +147,9 @@ fn a_painted_sprite_shows_its_layer_in_bands_and_erodes_by_its_alpha() {
     for (path, settings) in paths() {
         let mut harness = Harness::new(settings);
         for mobile in [false, true] {
-            if mobile && !takes_astc(&harness) {
-                eprintln!("{path}: the device takes no ASTC; the phones' cook is unproved here");
+            if !takes(&harness, mobile) {
+                let (format, cook) = if mobile { ("ASTC", "phones'") } else { ("BC", "desktops'") };
+                eprintln!("{path}: the device takes no {format}; the {cook} cook is unproved here");
                 continue;
             }
             // Layers: nothing, value 1 wholly covered, value ½ wholly, value 1 half covered.
@@ -181,10 +190,11 @@ fn an_atlas_let_go_leaves_its_sprites_their_shapes() {
     for (path, settings) in paths() {
         // Held to a twin that never loads one, frame for frame, as the test above is.
         let (mut harness, mut twin) = (Harness::new(settings), Harness::new(settings));
+        let mobile = cook_for(&harness);
         let color = Vec3::new(0.2, 0.5, 0.3);
         let shape = dot(Vec3::new(0.0, 0.0, -4.0), 2.0, color);
         both(&mut harness, &mut twin, shape);
-        let atlas = load(&mut harness, &[sheet(&[(255, 255)], false)]);
+        let atlas = load(&mut harness, &[sheet(&[(255, 255)], mobile)]);
         let sprite = painted(atlas.id, 0, 1.0, color);
         let (shown, shaped) = both(&mut harness, &mut twin, sprite);
         assert!(shown.pixels != shaped.pixels, "{path}: the sheet shows");
@@ -204,8 +214,9 @@ fn an_atlas_let_go_leaves_its_sprites_their_shapes() {
 fn a_second_atlas_in_a_frame_draws_its_sprites_as_shapes_and_counts_them() {
     for (path, settings) in paths() {
         let mut harness = Harness::new(settings);
-        let first = load(&mut harness, &[sheet(&[(255, 255)], false)]);
-        let second = load(&mut harness, &[sheet(&[(128, 255), (255, 255)], false)]);
+        let mobile = cook_for(&harness);
+        let first = load(&mut harness, &[sheet(&[(255, 255)], mobile)]);
+        let second = load(&mut harness, &[sheet(&[(128, 255), (255, 255)], mobile)]);
         let near = |atlas, layer, x: f32| VfxSprite {
             position: Vec3::new(x, 0.0, -4.0),
             ..painted(atlas, layer, 1.0, Vec3::ONE)
@@ -233,7 +244,8 @@ fn a_second_atlas_in_a_frame_draws_its_sprites_as_shapes_and_counts_them() {
 fn a_tier_change_carries_the_atlases() {
     let [(_, flat), (_, temporal)] = paths();
     let mut harness = Harness::new(flat);
-    let atlas = load(&mut harness, &[sheet(&[(255, 255), (128, 255)], false)]);
+    let mobile = cook_for(&harness);
+    let atlas = load(&mut harness, &[sheet(&[(255, 255), (128, 255)], mobile)]);
     let shown = |harness: &mut Harness| {
         harness.render(|packet| packet.vfx.sprites.push(painted(atlas.id, 1, 1.0, Vec3::ONE)));
         harness.renderer.stats().vfx
@@ -258,13 +270,14 @@ fn a_load_with_sheets_builds_the_textured_variant_ahead() {
         bare.renderer.prewarm(&PipelineInventory { effects: true, ..PipelineInventory::default() });
         assert_eq!(bare.renderer.stats().vfx.pipelines, 2, "{path}: the plain two");
         let mut declared = Harness::new(settings);
+        let mobile = cook_for(&declared);
         declared.renderer.prewarm(&PipelineInventory {
             effects: true,
             effect_sheets: true,
             ..PipelineInventory::default()
         });
         assert_eq!(declared.renderer.stats().vfx.pipelines, 4, "{path}: and the textured two");
-        let atlas = load(&mut declared, &[sheet(&[(255, 255)], false)]);
+        let atlas = load(&mut declared, &[sheet(&[(255, 255)], mobile)]);
         let before = declared.renderer.stats().pipelines.first_use_builds;
         declared.render(|packet| packet.vfx.sprites.push(painted(atlas.id, 0, 1.0, Vec3::ONE)));
         assert_eq!(
@@ -274,7 +287,7 @@ fn a_load_with_sheets_builds_the_textured_variant_ahead() {
         );
         // A game that loads its atlas and then calls `prewarm_vfx`, as its doc says, gets the pair too.
         let mut game = Harness::new(settings);
-        let atlas = load(&mut game, &[sheet(&[(255, 255)], false)]);
+        let atlas = load(&mut game, &[sheet(&[(255, 255)], mobile)]);
         game.renderer.prewarm_vfx();
         assert_eq!(game.renderer.stats().vfx.pipelines, 4, "{path}: prewarm_vfx with an atlas resident");
         let before = game.renderer.stats().pipelines.first_use_builds;

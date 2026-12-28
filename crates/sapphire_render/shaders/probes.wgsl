@@ -388,9 +388,11 @@ fn cs_relight(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     // The bounce of the frame's keys.
     let keys = relight.counts.w;
+    let key_weights = relight.weights;
+    let key_indices = relight.keys;
     for (var j = 0u; j < 4u; j++) {
-        let weight = relight.weights[j];
-        let key = relight.keys[j];
+        let weight = key_weights[j];
+        let key = key_indices[j];
         if weight > 0.0 && key < keys {
             let base = relight.offsets.z + (probe * keys + key) * 6u;
             for (var c = 0u; c < 3u; c++) {
@@ -619,10 +621,12 @@ fn cs_compose(@builtin(global_invocation_id) id: vec3<u32>) {
     let step = compose.size.y;
     let count = step * step;
     var baked = vec4<f32>(0.0);
+    let key_weights = compose.weights;
+    let key_indices = compose.keys;
     for (var k = 0u; k < 4u; k++) {
-        let weight = compose.weights[k];
+        let weight = key_weights[k];
         if weight > 0.0 {
-            let layer = i32(compose.keys[k] + id.z);
+            let layer = i32(key_indices[k] + id.z);
             var sum = vec4<f32>(0.0);
             for (var i = 0u; i < count; i++) {
                 let texel = vec2<i32>(id.xy * step + vec2<u32>(i % step, i / step));

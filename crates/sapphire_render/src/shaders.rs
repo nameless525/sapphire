@@ -1109,7 +1109,7 @@ impl BuildOn {
     /// mesh plan, beside its other steps' batches, some of which build one after another. On the pool, as many
     /// relays as it has threads take the builds in their order, one each, and each queues the next relay behind
     /// whatever was queued meanwhile, so another step's next batch waits for a thread rather than for the rest of
-    /// this one, and no thread idles while builds are left. Returns what they built in their order.
+    /// this one, and no thread idles while builds are left, unless they take turns at the driver. Returns what they built in their order.
     pub(crate) fn run_behind<T, F>(self, builds: Vec<F>) -> Vec<T>
     where
         T: Send + 'static,
@@ -2203,6 +2203,328 @@ mod tests {
         }
     }
 
+    /// Every program's module as a device builds it, by how it reads reflection probes and at each precision.
+    fn shipped_modules() -> impl Iterator<Item = (Program, naga::Module)> {
+        [ProbeRead::Faces, ProbeRead::CubeArray].into_iter().flat_map(|read| {
+            let sources = ShaderSources::compiled_in().reading(read);
+            Program::ALL.into_iter().flat_map(move |program| {
+                let half = Program::HALF.contains(&program).then_some(Precision::Half);
+                let sources = sources.clone();
+                [Some(Precision::Full), half].into_iter().flatten().map(move |precision| {
+                    (program, validate_at(program, &sources, precision).expect("a valid program"))
+                })
+            })
+        })
+    }
+
+    /// A matrix a function takes is read from memory, built or returned right where it is passed: `instances[i].m`,
+    /// never `instance.m` of a loaded `instance`, nor the caller's own matrix parameter handed on. Qualcomm's compiler
+    /// on the Adreno 640 (Android 12, driver of October 2021) follows a null pointer on either, inside
+    /// `vkCreateGraphicsPipelines`, which takes the whole app down. A struct that holds matrices is another matter: see
+    /// [`structs_out_of_lists_are_copied_before_a_call`].
+    #[test]
+    fn matrix_arguments_come_from_memory() {
+        for (program, module) in shipped_modules() {
+            let refused = refused_matrix_arguments(&module);
+            assert!(refused.is_empty(), "{} passes on matrices: {refused:?}", program.name());
+        }
+        let refused = |body: &str| {
+            let source = format!(
+                "struct Held {{ m: mat4x4<f32> }}
+                @group(0) @binding(0) var<storage, read> held: array<Held>;
+                fn used(m: mat4x4<f32>, v: vec4<f32>) -> vec4<f32> {{ return m * v; }}
+                fn whole(h: Held, v: vec4<f32>) -> vec4<f32> {{ return h.m * v; }}
+                {body}"
+            );
+            refused_matrix_arguments(&naga::front::wgsl::parse_str(&source).unwrap()).len()
+        };
+        let entry =
+            |statements: &str| refused(&format!("@compute @workgroup_size(1) fn cs() {{ {statements} }}"));
+        assert_eq!(entry("_ = used(held[1].m, vec4<f32>(1.0));"), 0);
+        assert_eq!(entry("let m = held[1].m; _ = used(m, vec4<f32>(1.0));"), 0);
+        assert_eq!(entry("let h = held[1]; _ = whole(h, vec4<f32>(1.0));"), 0);
+        assert_eq!(entry("let h = held[1]; _ = used(h.m, vec4<f32>(1.0));"), 1);
+        assert_eq!(
+            entry("loop { if held[1].m[0].x > 0.0 { let m = held[1]; _ = used(m.m, m.m[0]); } break; }"),
+            1
+        );
+        assert_eq!(refused("fn on(m: mat4x4<f32>) -> vec4<f32> { return used(m, m[0]); }"), 1);
+        assert_eq!(refused("fn on(h: Held) -> vec4<f32> { return used(h.m, h.m[0]); }"), 1);
+        assert_eq!(refused("fn on(h: Held) -> vec4<f32> { return whole(h, h.m[0]); }"), 0);
+    }
+
+    /// A component chosen at run time is read from a plain vector: neither straight out of a uniform buffer (`let v =
+    /// u.a[i]; v[c]`, not `u.a[i][c]`), nor from one whose swizzle moves components held in a `let` (`var v = w.wzxy;`,
+    /// which `v[c]` then reads in memory). The same driver reads both wrong and reports nothing. From an array in a
+    /// uniform it gives `.x` whichever component is asked for, so a storm's clouds cast no shadow on the ground. From a
+    /// swizzled vector it gives the component before the swizzle, so GTAO's upsampling weighed each of its four texels
+    /// by another's place. It reads a uniform vector outside an array right; the test refuses that too, to keep the rule
+    /// simple.
+    #[test]
+    fn components_chosen_at_run_time_come_from_plain_vectors() {
+        for (program, module) in shipped_modules() {
+            let refused = refused_components(&module);
+            assert!(refused.is_empty(), "{} chooses components in: {refused:?}", program.name());
+        }
+        let refused = |read: &str| {
+            let source = format!(
+                "struct Held {{ one: vec4<f32>, many: array<vec4<f32>, 8>, turn: mat4x4<f32> }}
+                @group(0) @binding(0) var<uniform> held: Held;
+                @group(0) @binding(1) var<storage, read> kept: Held;
+                fn chosen(i: u32, c: u32) -> f32 {{ {read} }}"
+            );
+            let module = naga::front::wgsl::parse_str(&source).unwrap();
+            refused_components(&module).len()
+        };
+        assert_eq!(refused("let four = held.many[i]; return four[c];"), 0);
+        assert_eq!(refused("return held.many[i].y;"), 0);
+        assert_eq!(refused("return kept.many[i][c];"), 0);
+        assert_eq!(refused("return held.many[i][c];"), 1);
+        assert_eq!(refused("return held.many[2][c];"), 1);
+        assert_eq!(refused("return held.one[c];"), 1);
+        assert_eq!(refused("return held.turn[2][c];"), 1);
+        assert_eq!(refused("return held.turn[i][c];"), 1);
+        assert_eq!(refused("return held.turn[i].y;"), 0);
+        assert_eq!(refused("let four = kept.one; return four[c];"), 0);
+        assert_eq!(refused("var four = kept.one.wzxy; return four[c];"), 0);
+        assert_eq!(refused("let four = kept.one.wzxy; return four.y;"), 0);
+        assert_eq!(refused("let three = kept.one.rgb; return three[c % 3u];"), 0);
+        assert_eq!(refused("let four = kept.one.wzxy; return four[c];"), 1);
+        assert_eq!(refused("return kept.one.wzxy.xyz[c % 3u];"), 1);
+        assert_eq!(
+            refused("var sum = 0.0; for (var k = 0u; k < 2u; k++) { sum += kept.one.wz[k]; } return sum;"),
+            1
+        );
+    }
+
+    /// A struct chosen at run time out of a buffer's list goes to a function through a `var` (`var light =
+    /// lights[index]; light_cone(light, …)`), never as it was read (`let light = …`, nor `lights[index]` in the call);
+    /// and a function that looks one up returns it through a `var` too. The same driver hands some calls garbage
+    /// otherwise, and which ones follows from nothing in the source: most came out right, but every plant a wind volume
+    /// reached vanished, a far mesh particle shrank to nothing, and banded effects lost their light. So the rule holds
+    /// for all of them. It does not look inside a struct built around one.
+    #[test]
+    fn structs_out_of_lists_are_copied_before_a_call() {
+        for (program, module) in shipped_modules() {
+            let refused = refused_struct_arguments(&module);
+            assert!(refused.is_empty(), "{} passes on structs out of lists: {refused:?}", program.name());
+        }
+        let refused = |body: &str| {
+            let source = format!(
+                "struct Held {{ one: vec4<f32>, two: vec4<f32> }}
+                struct List {{ lone: Held, held: array<Held, 4> }}
+                @group(0) @binding(0) var<uniform> list: List;
+                struct Pair {{ first: Held, second: Held }}
+                @group(0) @binding(1) var<storage, read> kept: array<Held>;
+                @group(0) @binding(2) var<storage, read> pairs: array<Pair>;
+                fn used(h: Held) -> vec4<f32> {{ return h.one + h.two; }}
+                fn chosen(i: u32) -> vec4<f32> {{ {body} }}"
+            );
+            refused_struct_arguments(&naga::front::wgsl::parse_str(&source).unwrap()).len()
+        };
+        assert_eq!(refused("var held = kept[i]; return used(held);"), 0);
+        assert_eq!(refused("return used(list.lone);"), 0);
+        assert_eq!(refused("return used(Held(kept[i].one, kept[i].two));"), 0);
+        assert_eq!(refused("return used(kept[i]);"), 1);
+        assert_eq!(refused("return used(list.held[i]);"), 1);
+        assert_eq!(refused("let held = kept[i]; return held.one + used(held);"), 1);
+        assert_eq!(
+            refused("if i > 1u { let held = list.held[i]; return used(held); } return vec4<f32>();"),
+            1
+        );
+        assert_eq!(refused("let all = list.held; return used(all[i]);"), 1);
+        assert_eq!(
+            refused("return used(found(i)); } fn found(i: u32) -> Held { var h = kept[i]; return h;"),
+            0
+        );
+        assert_eq!(refused("return used(found(i)); } fn found(i: u32) -> Held { return kept[i];"), 1);
+        assert_eq!(refused("let pair = pairs[i]; return used(pair.first);"), 1);
+    }
+
+    /// The function of each read [`components_chosen_at_run_time_come_from_plain_vectors`] refuses.
+    fn refused_components(module: &naga::Module) -> Vec<String> {
+        use naga::{AddressSpace, Expression, TypeInner};
+        let functions = module.functions.iter().map(|(_, function)| (function.name.as_deref(), function));
+        let entries = module.entry_points.iter().map(|entry| (Some(entry.name.as_str()), &entry.function));
+        let mut refused = Vec::new();
+        for (name, function) in functions.chain(entries) {
+            // Whether an expression is a vector in a uniform, reached from its variable through members and elements.
+            let reached = |mut at: naga::Handle<Expression>| {
+                let mut steps = Vec::new();
+                let mut ty = loop {
+                    match function.expressions[at] {
+                        Expression::Access { base, .. } => {
+                            steps.push(None);
+                            at = base;
+                        }
+                        Expression::AccessIndex { base, index } => {
+                            steps.push(Some(index));
+                            at = base;
+                        }
+                        Expression::GlobalVariable(global) => {
+                            let global = &module.global_variables[global];
+                            if global.space != AddressSpace::Uniform {
+                                return None;
+                            }
+                            break global.ty;
+                        }
+                        _ => return None,
+                    }
+                };
+                while let Some(step) = steps.pop() {
+                    ty = match module.types[ty].inner {
+                        TypeInner::Struct { ref members, .. } => members[step? as usize].ty,
+                        TypeInner::Array { base, .. } => base,
+                        // A column, unless the read stops at the matrix itself.
+                        TypeInner::Matrix { .. } => return Some(steps.is_empty()),
+                        _ => return None,
+                    };
+                }
+                Some(matches!(module.types[ty].inner, TypeInner::Vector { .. }))
+            };
+            // `.xyz` keeps every component's place, so it is read right.
+            let reordered = |mut base| {
+                while let Expression::Swizzle { size, vector, pattern } = function.expressions[base] {
+                    if (0..size as usize).any(|at| pattern[at] as usize != at) {
+                        return true;
+                    }
+                    base = vector;
+                }
+                false
+            };
+            for (_, expression) in function.expressions.iter() {
+                if let Expression::Access { base, .. } = *expression
+                    && (reached(base) == Some(true) || reordered(base))
+                {
+                    refused.push(name.unwrap_or("?").to_owned());
+                }
+            }
+        }
+        refused
+    }
+
+    /// Of each call in `module`, `caller -> callee` where `refused` says no to one of its arguments: given the caller,
+    /// the argument and the parameter's type.
+    fn refused_arguments(
+        module: &naga::Module,
+        refused: impl Fn(&naga::Function, naga::Handle<naga::Expression>, &naga::TypeInner) -> bool,
+    ) -> Vec<String> {
+        use naga::{Expression, Statement};
+        fn calls<'a>(
+            block: &'a naga::Block,
+            found: &mut Vec<(naga::Handle<naga::Function>, &'a [naga::Handle<Expression>])>,
+        ) {
+            for statement in block {
+                match statement {
+                    Statement::Call { function, arguments, .. } => found.push((*function, arguments)),
+                    Statement::Block(block) => calls(block, found),
+                    Statement::If { accept, reject, .. } => {
+                        [accept, reject].into_iter().for_each(|block| calls(block, found))
+                    }
+                    Statement::Switch { cases, .. } => cases.iter().for_each(|case| calls(&case.body, found)),
+                    Statement::Loop { body, continuing, .. } => {
+                        [body, continuing].into_iter().for_each(|block| calls(block, found));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let functions = module.functions.iter().map(|(_, function)| (function.name.as_deref(), function));
+        let entries = module.entry_points.iter().map(|entry| (Some(entry.name.as_str()), &entry.function));
+        let mut names = Vec::new();
+        for (name, caller) in functions.chain(entries) {
+            let mut found = Vec::new();
+            calls(&caller.body, &mut found);
+            for (callee, arguments) in found {
+                let callee = &module.functions[callee];
+                for (parameter, &argument) in callee.arguments.iter().zip(arguments) {
+                    if refused(caller, argument, &module.types[parameter.ty].inner) {
+                        names.push(format!(
+                            "{} -> {}",
+                            name.unwrap_or("?"),
+                            callee.name.as_deref().unwrap_or("?")
+                        ));
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    /// `caller -> callee` of each matrix argument [`matrix_arguments_come_from_memory`] refuses.
+    fn refused_matrix_arguments(module: &naga::Module) -> Vec<String> {
+        use naga::{Expression, TypeInner};
+        refused_arguments(module, |caller, argument, ty| {
+            // A member read through a pointer arrives as the `Load` of it.
+            matches!(ty, TypeInner::Matrix { .. })
+                && matches!(
+                    caller.expressions[argument],
+                    Expression::FunctionArgument(_)
+                        | Expression::Access { .. }
+                        | Expression::AccessIndex { .. }
+                )
+        })
+    }
+
+    /// Whether `value`, read in `function`, is a struct or a part of one as it lies in a buffer's list, at a place
+    /// chosen at run time.
+    fn out_of_a_list(function: &naga::Function, mut value: naga::Handle<naga::Expression>) -> bool {
+        use naga::Expression;
+        let mut chosen = false;
+        loop {
+            value = match function.expressions[value] {
+                Expression::Access { base, .. } => {
+                    chosen = true;
+                    base
+                }
+                Expression::AccessIndex { base, .. } => base,
+                Expression::Load { pointer } => pointer,
+                Expression::GlobalVariable(_) => return chosen,
+                _ => return false,
+            };
+        }
+    }
+
+    /// `caller -> callee` of each struct argument [`structs_out_of_lists_are_copied_before_a_call`] refuses, and the
+    /// name of each function that returns one.
+    fn refused_struct_arguments(module: &naga::Module) -> Vec<String> {
+        use naga::{Statement, TypeInner};
+        fn returned(block: &naga::Block, found: &mut Vec<naga::Handle<naga::Expression>>) {
+            for statement in block {
+                match statement {
+                    Statement::Return { value: Some(value) } => found.push(*value),
+                    Statement::Block(block) => returned(block, found),
+                    Statement::If { accept, reject, .. } => {
+                        [accept, reject].into_iter().for_each(|block| returned(block, found))
+                    }
+                    Statement::Switch { cases, .. } => {
+                        cases.iter().for_each(|case| returned(&case.body, found))
+                    }
+                    Statement::Loop { body, continuing, .. } => {
+                        [body, continuing].into_iter().for_each(|block| returned(block, found));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut refused = refused_arguments(module, |caller, argument, ty| {
+            matches!(ty, TypeInner::Struct { .. }) && out_of_a_list(caller, argument)
+        });
+        for (_, function) in module.functions.iter() {
+            let is_struct = |result: &naga::FunctionResult| {
+                matches!(module.types[result.ty].inner, TypeInner::Struct { .. })
+            };
+            let mut found = Vec::new();
+            if function.result.as_ref().is_some_and(is_struct) {
+                returned(&function.body, &mut found);
+            }
+            if found.into_iter().any(|value| out_of_a_list(function, value)) {
+                refused.push(function.name.clone().unwrap_or_default());
+            }
+        }
+        refused
+    }
+
     /// Check the complete interface, including entries inherited from shared files. A new entry needs a
     /// place in the inventory too, so the check cannot silently lose coverage as pipelines are added.
     fn check_entries(program: Program, module: &naga::Module, required: &[&str]) -> Result<(), String> {
@@ -3271,6 +3593,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 crate::fog::override_constant::VOLUME_SKIP,
                 shadows::SHADOWS,
                 shadows::TENT,
+                shadows::CHARACTER_MAPS,
                 shadows::SPOTS,
                 // The classified receiver and the shadow switches (M6 S3).
                 shadows::CLASSIFY,
@@ -3444,6 +3767,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 crate::fog::override_constant::VOLUME_SKIP,
                 shadows::SHADOWS,
                 shadows::TENT,
+                shadows::CHARACTER_MAPS,
                 shadows::SPOTS,
                 // The classified receiver and the shadow switches (M6 S3).
                 shadows::CLASSIFY,
@@ -4101,7 +4425,10 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         ]
         .map(|shadows| {
             shadows.map(|(filter, classify, switches)| {
-                ShadowSettings { filter, classify, ..ShadowSettings::default() }.constants(&switches)
+                // The phones' tent goes with no character maps, as in their tiers.
+                let character_shadow = filter == ShadowFilter::Tent5;
+                ShadowSettings { filter, classify, character_shadow, ..ShadowSettings::default() }
+                    .constants(&switches)
             })
         });
         let surfaces = |shading: fn(Shading) -> bool| -> Vec<(String, Constants)> {
@@ -4386,6 +4713,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             let constants = [
                 override_constant::SHADOWS,
                 override_constant::TENT,
+                override_constant::CHARACTER_MAPS,
                 override_constant::SPOTS,
                 override_constant::CLOUDS,
                 override_constant::DECK_MAP,

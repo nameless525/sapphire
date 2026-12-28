@@ -270,12 +270,14 @@ fn terrain_hole(xz: vec2<f32>) -> bool {
 
 // Layer `layer`'s slot in the arrays (`TerrainDraw::slots`).
 fn terrain_slot(layer: u32) -> u32 {
-    return terrain_draw.slots[layer / 4u][layer % 4u];
+    let four = terrain_draw.slots[layer / 4u];
+    return four[layer % 4u];
 }
 
 // One over layer `layer`'s tiling, in metres.
 fn terrain_tiling(layer: u32) -> f32 {
-    return terrain_draw.tiling[layer / 4u][layer % 4u];
+    let four = terrain_draw.tiling[layer / 4u];
+    return four[layer % 4u];
 }
 
 // A texel's tint, linear RGB.

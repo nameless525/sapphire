@@ -583,7 +583,9 @@ fn a_frame_of_ambience_that_starts_nothing_allocates_nothing() {
             walk.mixer.update(&sound);
         }
     });
-    assert_eq!(counts.allocations, 0, "a frame of the same ambience");
+    if sapphire_core::alloc::PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0, "a frame of the same ambience");
+    }
     // A load in flight that hasn't landed: following waits for it, and allocates nothing.
     let (_sender, waiting) = mpsc::channel();
     walk.mixer.zone_cues.decoding = Some(waiting);
@@ -593,7 +595,9 @@ fn a_frame_of_ambience_that_starts_nothing_allocates_nothing() {
             walk.mixer.update(&sound);
         }
     });
-    assert_eq!(counts.allocations, 0, "a frame waiting on a zone's cues");
+    if sapphire_core::alloc::PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0, "a frame waiting on a zone's cues");
+    }
     assert_eq!(walk.mixer.ambience.stats().beds, 2, "the meadow and the night's bed play on");
 }
 
@@ -1138,7 +1142,9 @@ fn a_leaving_cue_named_again_stays_and_one_let_go_allocates_nothing() {
         walk.mixer.system.backend_mut().reserve_calls(8);
         let ((), counts) = sapphire_core::alloc::count_in_scope(|| walk.mixer.follow(Some(&walk.sounds)));
         if held && !walk.mixer.system.holds_cue(MEADOW) {
-            assert_eq!(counts.allocations, 0, "the frame the meadow left the mixer");
+            if sapphire_core::alloc::PER_THREAD_COUNTS {
+                assert_eq!(counts.allocations, 0, "the frame the meadow left the mixer");
+            }
             gone = Some(frame);
             break;
         }

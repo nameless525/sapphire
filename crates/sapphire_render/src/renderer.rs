@@ -427,7 +427,7 @@ pub struct RenderSettings {
     pub draw_runs: DrawRuns,
     /// The characters' capsules by cluster (M5 L18, the `lights` module's `capsule_bins`): each
     /// pixel walks only the shadow and AO capsules that can reach its cluster, and each list holds
-    /// 64 capsules instead of 16. It draws the same bytes as the plain loops with the same capsules.
+    /// 64 capsules instead of 16. It draws the same bytes as the lists taken whole with the same capsules.
     /// On by default; only tests and the bench turn it off, for comparisons.
     pub capsule_bins: bool,
     /// Where the main pass's depth comes from (M5 D10): [`MainDepth::Own`], every tier's own, keeps the pass as
@@ -1514,7 +1514,7 @@ impl Renderer {
         let read = ProbeRead::of(gpu.caps().cube_array_textures);
         let shared = Shared {
             layouts: Layouts::new(gpu.device(), read),
-            pipeline_builds: PipelineBuilds::new(gpu.pipeline_cache()),
+            pipeline_builds: PipelineBuilds::of(gpu),
             shaders: ShaderSources::compiled_in().for_device(read, gpu.device()),
             edited_shaders: false,
             clouds: false,
@@ -3736,7 +3736,9 @@ impl Renderer {
             return;
         }
         gpu.confirm_pipeline_cache();
+        // Nor while another tier's renderer is made, whose every pipeline would ask for a save of the whole cache.
         if !self.is_warming()
+            && !self.pipeline_builds.is_making_a_tier()
             && let Some(save) = gpu.save_warm_up(self.pipeline_builds.stats().prewarmed)
         {
             sapphire_jobs::spawn_warm_up(save);

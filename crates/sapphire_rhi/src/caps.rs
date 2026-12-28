@@ -91,6 +91,9 @@ pub struct GpuCaps {
     /// `GraphExecutor::set_serial`), on an adapter whose driver is known not to keep a frame's passes in the order
     /// Metal's hazard tracking promises ([`PASSES_UNORDERED`], M6 line 76).
     pub waits_between_passes: bool,
+    /// Pipelines are created one at a time, whichever threads ask ([`GpuCaps::pipeline_turn`]), on an
+    /// adapter whose driver makes broken ones when several threads create them at once ([`PIPELINES_RACED`]).
+    pub one_pipeline_at_a_time: bool,
     /// Cube array textures (`TextureViewDimension::CubeArray`, WGSL `texture_cube_array`): the
     /// reflection probes' runtime array (M5 L0). Every desktop backend has them, and so does
     /// Vulkan with `imageCubeArray`; Metal needs iOS GPU family 4, which the iOS Simulator
@@ -166,6 +169,7 @@ impl GpuCaps {
             pipeline_cache: features.contains(Features::PIPELINE_CACHE),
             depth32float_stencil8: features.contains(Features::DEPTH32FLOAT_STENCIL8),
             waits_between_passes: passes_unordered(&adapter),
+            one_pipeline_at_a_time: races_pipelines(&adapter),
             cube_array_textures: downlevel.contains(DownlevelFlags::CUBE_ARRAY_TEXTURES),
             metal_fx: MetalFxSupport::default(),
             features,
@@ -225,6 +229,7 @@ impl GpuCaps {
             pipeline_cache = self.pipeline_cache,
             depth32float_stencil8 = self.depth32float_stencil8,
             waits_between_passes = self.waits_between_passes,
+            one_pipeline_at_a_time = self.one_pipeline_at_a_time,
             cube_arrays = self.cube_array_textures,
             metal_fx_temporal = self.metal_fx.temporal,
             metal_fx_spatial = self.metal_fx.spatial,
@@ -253,6 +258,25 @@ pub const PASSES_UNORDERED: &[(Backend, &str)] = &[(Backend::Metal, "Apple Parav
 /// Whether `adapter` is one of [`PASSES_UNORDERED`].
 fn passes_unordered(adapter: &AdapterInfo) -> bool {
     PASSES_UNORDERED.iter().any(|&(backend, name)| adapter.backend == backend && adapter.name == name)
+}
+
+/// Adapters whose drivers make broken pipelines when several threads create them at once, by backend and the start of
+/// the name ([`GpuCaps::one_pipeline_at_a_time`]).
+///
+/// - **Qualcomm's Adreno 6xx**, whose driver a Galaxy S10e's Adreno 640 showed it on (Android 12, driver of October
+///   2021). Of 240 renderers made there with a warm pipeline cache, their pipelines created on the job system's
+///   threads, 27 drew wrong for as long as they lived (a character, an outline or a whole pass missing), and four
+///   of those hung the GPU, which can lose the device. Of 328 made with one creation at a time, 144 on one thread
+///   and 184 on all of them behind a lock, every one drew right. The cache's own bytes were sound: the pipelines it
+///   gave back behind the lock had been compiled at once. The rest of the 6xx generation is
+///   taken to have the same fault, to be safe: no other phone was tried.
+pub const PIPELINES_RACED: &[(Backend, &str)] = &[(Backend::Vulkan, "Adreno (TM) 6")];
+
+/// Whether `adapter` is one of [`PIPELINES_RACED`].
+fn races_pipelines(adapter: &AdapterInfo) -> bool {
+    PIPELINES_RACED
+        .iter()
+        .any(|&(backend, name)| adapter.backend == backend && adapter.name.starts_with(name))
 }
 
 /// Adapters that report base vertices and draw static meshes wrong by them, by backend and name
@@ -436,6 +460,30 @@ mod tests {
         assert!(!caps.features.contains(Features::POLYGON_MODE_LINE));
         assert!(!caps.multi_draw_indirect);
         assert!(!caps.waits_between_passes, "a GPU's driver keeps its passes in order");
+    }
+
+    /// Only the adapters [`PIPELINES_RACED`] names create their pipelines one at a time: a phone of another make, or
+    /// a desktop, keeps its load's builds at once.
+    #[test]
+    fn only_adreno_6xx_creates_its_pipelines_one_at_a_time() {
+        let named = |name: &str, backend| {
+            let mut adapter = AdapterInfo::new(wgpu::DeviceType::IntegratedGpu, backend);
+            adapter.name = name.to_owned();
+            GpuCaps::from_parts(adapter, Features::empty(), DownlevelFlags::all(), vulkan_1_1_minimum())
+                .one_pipeline_at_a_time
+        };
+        for name in ["Adreno (TM) 640", "Adreno (TM) 618", "Adreno (TM) 660"] {
+            assert!(named(name, Backend::Vulkan), "{name}");
+        }
+        for (name, backend) in [
+            ("Adreno (TM) 740", Backend::Vulkan),
+            ("Mali-G78", Backend::Vulkan),
+            ("Apple M5", Backend::Metal),
+            ("NVIDIA GeForce RTX 4060", Backend::Vulkan),
+            ("Adreno (TM) 640", Backend::Dx12),
+        ] {
+            assert!(!named(name, backend), "{name} on {backend:?}");
+        }
     }
 
     /// Only the adapters [`PASSES_UNORDERED`] names wait between passes: CI's paravirtual Metal device, by its

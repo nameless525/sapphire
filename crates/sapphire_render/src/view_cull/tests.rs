@@ -744,7 +744,9 @@ fn a_warm_frame_culls_without_allocating() {
         culling.record(&inputs);
         culling.publish(&[], &[true; CULL_VIEWS], |_| None);
     });
-    assert_eq!(allocated.allocations, 0, "a warm frame's culling allocated: {allocated:?}");
+    if sapphire_core::alloc::PER_THREAD_COUNTS {
+        assert_eq!(allocated.allocations, 0, "a warm frame's culling allocated: {allocated:?}");
+    }
 }
 
 /// The cook's default chain for a mesh 1 m across (spec §5.27): LOD0, then 0.2 cm, 1 cm and 3 cm.

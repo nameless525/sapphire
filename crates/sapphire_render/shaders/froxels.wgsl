@@ -157,7 +157,7 @@ fn froxel_medium(p: vec3<f32>) -> FroxelMedium {
     if FOG_VOLUMES > 0u {
         let count = min(frame.fog_volumes.count.x, FOG_VOLUMES);
         for (var i = 0u; i < count; i += 1u) {
-            let volume = frame.fog_volumes.volumes[i];
+            var volume = frame.fog_volumes.volumes[i];
             // Only a volume whose bounding sphere holds `p` (M6 V14c): outside it `p` lies outside the shape, where
             // the density is exactly 0 and adds nothing, so a froxel far from every volume skips their arithmetic.
             // The sphere is the longest radius, or a box's half-diagonal, grown by a thousandth and a millimetre, far
@@ -202,7 +202,7 @@ fn froxel_local_light(p: vec3<f32>, uv: vec2<f32>, depth: f32) -> vec3<f32> {
             // A light whose beam the frame draws leaves the share of its light the beam carries to it (one glow a
             // lamp: `cone.w`), so a beam fading at the cap hands its light to the halo as it fades.
             if index < frame.lights.x {
-                let local = lights[index];
+                var local = lights[index];
                 let to_light = local.position.xyz - p;
                 let distance_squared = dot(to_light, to_light);
                 let window = light_window(distance_squared, local.radiance.w);

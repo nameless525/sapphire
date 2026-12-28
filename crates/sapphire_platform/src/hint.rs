@@ -26,7 +26,10 @@
 //! at run time, as the thermal manager and the choreographer's newer calls are. The session starts
 //! on the first frame with a budget, for the thread that runs it and the workers; a session the OS
 //! refuses (one naming a thread it won't take, say) is tried once more for the frame thread alone, both
-//! logged, and only a refusal of that fails for the run, as before. Elsewhere there is none to start.
+//! logged, and only a refusal of that fails for the run, as before. Elsewhere there is none to start. Some devices
+//! have the calls and no sessions behind them: a Galaxy S10e on Android 12, whose OS has them a version before the
+//! NDK does, refuses every session and answers -1 for the update rate it prefers. Asked for when a
+//! session is refused, such a rate says that the device has none, which is no failure.
 
 use std::time::Duration;
 
@@ -45,7 +48,7 @@ impl HintSession {
         self.0.report(nanos(budget), nanos(actual));
     }
 
-    /// Whether the session is live: `None` where the OS has no hint sessions.
+    /// Whether the session is live: `None` where the OS or the device has no hint sessions.
     pub fn live(&self) -> Option<bool> {
         self.0.live()
     }
@@ -72,6 +75,7 @@ mod imp {
     use crate::workers::{MOST_FRAME_WORKERS, frame_workers};
 
     type GetManager = unsafe extern "C" fn() -> *mut c_void;
+    type PreferredRate = unsafe extern "C" fn(manager: *mut c_void) -> i64;
     type CreateSession =
         unsafe extern "C" fn(manager: *mut c_void, tids: *const i32, size: usize, target: i64) -> *mut c_void;
     type UpdateTarget = unsafe extern "C" fn(session: *mut c_void, nanos: i64) -> c_int;
@@ -81,6 +85,7 @@ mod imp {
     /// `performance_hint.h`'s calls (API 33), where the device has them all.
     struct Api {
         get_manager: GetManager,
+        preferred_rate: PreferredRate,
         create_session: CreateSession,
         update_target: UpdateTarget,
         report_actual: ReportActual,
@@ -96,15 +101,18 @@ mod imp {
             // SAFETY: `library` is a live handle and `name` a C string.
             let symbol = |name: &CStr| NonNull::new(unsafe { libc::dlsym(library.as_ptr(), name.as_ptr()) });
             let get_manager = symbol(c"APerformanceHint_getManager")?;
+            let preferred_rate = symbol(c"APerformanceHint_getPreferredUpdateRateNanos")?;
             let create_session = symbol(c"APerformanceHint_createSession")?;
             let update_target = symbol(c"APerformanceHint_updateTargetWorkDuration")?;
             let report_actual = symbol(c"APerformanceHint_reportActualWorkDuration")?;
             let close_session = symbol(c"APerformanceHint_closeSession")?;
-            // SAFETY: a function symbol's address is the function, and the NDK declares these five
-            // with exactly these signatures (`performance_hint.h`; `size_t` is `usize`).
+            // SAFETY: a function symbol's address is the function, and the NDK declares these six
+            // with exactly these signatures (`performance_hint.h`; `size_t` is `usize`), which
+            // Android 12's own library, a version before the NDK's, has too.
             Some(unsafe {
                 Api {
                     get_manager: mem::transmute::<*mut c_void, GetManager>(get_manager.as_ptr()),
+                    preferred_rate: mem::transmute::<*mut c_void, PreferredRate>(preferred_rate.as_ptr()),
                     create_session: mem::transmute::<*mut c_void, CreateSession>(create_session.as_ptr()),
                     update_target: mem::transmute::<*mut c_void, UpdateTarget>(update_target.as_ptr()),
                     report_actual: mem::transmute::<*mut c_void, ReportActual>(report_actual.as_ptr()),
@@ -117,7 +125,7 @@ mod imp {
 
     #[derive(Debug)]
     pub(super) enum Session {
-        /// The OS has no hint sessions (before Android 13).
+        /// The OS has no hint sessions (before Android 13), or the device none behind its calls.
         Absent,
         /// Not started: no frame has been reported yet.
         Idle,
@@ -207,6 +215,12 @@ mod imp {
             // each this process's (the frame thread's and its own workers'), and the budget is positive.
             let made = unsafe { (api.create_session)(manager.as_ptr(), threads.as_ptr(), named, budget) };
             let Some(session) = NonNull::new(made) else {
+                // SAFETY: the manager is the process's, never released.
+                let rate = unsafe { (api.preferred_rate)(manager.as_ptr()) };
+                if rate <= 0 {
+                    tracing::info!(target: LOG_TARGET, rate, "the device has no ADPF hint sessions");
+                    return Session::Absent;
+                }
                 tracing::warn!(
                     target: LOG_TARGET,
                     thread = frame,
@@ -279,7 +293,7 @@ mod tests {
         let mut session = HintSession::new();
         session.report(Duration::from_millis(16), Duration::from_millis(9));
         if cfg!(target_os = "android") {
-            assert!(session.live().is_some());
+            // Whether there is one depends on the device.
             assert_eq!(session.threads() > 0, session.live() == Some(true));
         } else {
             assert_eq!(session.live(), None);

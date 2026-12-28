@@ -235,8 +235,9 @@ mod imp {
     fn the_program_is_named() {
         let exe = std::env::current_exe().expect("this program");
         let name = exe.file_name().expect("a name").to_string_lossy();
+        // First under glibc. Bionic lists its dynamic linker before it.
         let modules = modules(&[]);
-        assert!(modules[0].name.ends_with(name.as_ref()), "{:?}", modules[0]);
+        assert!(modules.iter().any(|module| module.name.ends_with(name.as_ref())), "{modules:?}");
     }
 
     const NT_GNU_BUILD_ID: u32 = 3;

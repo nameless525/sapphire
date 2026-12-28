@@ -978,7 +978,11 @@ impl App for OutsideCaller {
         let started = platform.now();
         let screens = MenuDocument::read(platform.content()).map_err(AppInitError::msg)?;
         let replay = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join(WALK);
-        let settings = PlayerSettings { quality: held.1, ..PlayerSettings::default() };
+        // Dynamic resolution off at first, as a desktop has it, on a phone too: while it measures, the ladder's
+        // clock stands still through a pause, where the walk times the ladder's climb. The walk presses its row
+        // after that.
+        let settings =
+            PlayerSettings { quality: held.1, dynamic_resolution: false, ..PlayerSettings::default() };
         let setup = GameSetup { replay: Some(replay), ..GameSetup::default() };
         let (show, first) = GameShow::from_content(platform.content(), settings.clone(), setup)?;
         let gpu = Arc::new(headless_gpu()?);

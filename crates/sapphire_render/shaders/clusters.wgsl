@@ -123,7 +123,8 @@ fn cone_touches_sphere(light: ClusterLight, center: vec3<f32>, radius: f32) -> b
 fn cs_cluster_lights(@builtin(global_invocation_id) global: vec3<u32>) {
     let index = global.x;
     if index < frame.lights.x {
-        view_lights[index] = cluster_light(lights[index]);
+        var light = lights[index];
+        view_lights[index] = cluster_light(light);
     }
 }
 
@@ -142,7 +143,7 @@ fn cs_clusters(@builtin(global_invocation_id) global: vec3<u32>) {
     // Indices waiting for the high half of their word.
     var pair = 0u;
     for (var index = 0u; index < light_count && in_grid && count < capacity; index++) {
-        let light = view_lights[index];
+        var light = view_lights[index];
         if sphere_touches_box(light.sphere, bounds) && cone_touches_sphere(light, center, radius) {
             if (count & 1u) == 0u {
                 pair = index;

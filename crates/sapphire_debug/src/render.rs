@@ -47,8 +47,12 @@ impl OverlayRenderer {
     pub fn new(gpu: &GpuContext, format: wgpu::TextureFormat) -> Self {
         let options =
             RendererOptions { msaa_samples: 1, depth_stencil_format: None, ..RendererOptions::default() };
+        // egui creates its pipeline itself.
+        let turn = gpu.caps().pipeline_turn();
+        let renderer = EguiRenderer::new(gpu.device(), format, options);
+        drop(turn);
         Self {
-            renderer: EguiRenderer::new(gpu.device(), format, options),
+            renderer,
             device: gpu.device().clone(),
             queue: gpu.queue().clone(),
             device_lost: gpu.lost_flag(),

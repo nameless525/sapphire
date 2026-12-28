@@ -25,6 +25,21 @@
 //! - **After a change** it decides nothing until a sample of a frame drawn at the new scale has
 //!   come back: GPU timings arrive one to three frames late, and judging the new scale by old
 //!   frames is what makes naive controllers ring.
+//! - **On a phone the scale goes down only for frames the GPU makes late** ([`ResolutionBudget::holds_on_pace`]). A
+//!   phone lowers its GPU's clock until the frame's work nearly fills the frame, so a scene it draws with ease can
+//!   read as over the budget. Judged by that alone the controller would go to its floor, and the ladder after it to
+//!   a lower frame rate and tier, with no frame ever late. So there a time is over only while the frames' own
+//!   lengths are on average more than 3% over their pace, and only frames whose GPU fills seven eighths of the pace
+//!   count as late: one whose GPU was done sooner is late for something else, which fewer pixels don't help. (A
+//!   Galaxy S10e's GPU filled 1.19 of the pace where it was the limit; in lighter views it filled at most 0.83, and
+//!   frames still came up to 9% late.) Short of that a time says nothing of the room left ([`Pressure::Paced`]).
+//!   The share is of the pace: a phone whose GPU does fill that much is taken to be late for it, even where
+//!   something else is slower still.
+//! - **A phone tries the way back up**, since such a time may never show the room there is: 600 frames after the
+//!   last change, with the GPU making none late, it takes one step up. If that does make them late it goes back to
+//!   where it was and waits twice as long before the next, up to 4,800 frames; a step that stands as long as its wait
+//!   halves it again. So one hitch costs the picture half a minute at 60 fps, not the rest of the session, and a steady load
+//!   is asked seldom.
 //!
 //! # The ladder above it
 //!
@@ -47,7 +62,8 @@
 //!   ([`GpuTimings::span`](crate::graph::GpuTimings::span)), against the tier's GPU frame
 //!   budget. It needs timestamp queries and [`GraphExecutor::set_gpu_timing`] on. While the first
 //!   timings of a new executor are still on their way (at startup, after device loss) the
-//!   controller waits rather than falling back: those frames' lengths include loading.
+//!   controller waits rather than falling back: those frames' lengths include loading. A phone's frame
+//!   lengths, where the app passes them, say whether an over counts (above).
 //! - **Frame time** ([`ResolutionSignal::FrameTime`]), only on devices without timestamp
 //!   queries: the CPU's frame time against the tier's frame. A vsync-paced frame sits at the
 //!   budget whatever its headroom, so this signal counts only a missed vsync as over (115%), starts
@@ -77,9 +93,25 @@ const FRAME_TIME_HIGH_WATER: f32 = 1.15;
 const MAX_DROP_STEPS: u32 = 3;
 /// Frames the scale holds after a change before it may rise.
 const RAISE_HOLD_FRAMES: u64 = 30;
-/// Without GPU timings, frames after the ladder changes their pace or scale whose lengths don't count: those under
-/// way, and the display's own time to change rate.
+/// Frames after a change of pace or scale whose lengths don't count: those under way, and the display's own time to
+/// change rate.
 const PACE_FRAMES: u64 = 8;
+/// Frames keep their pace while their smoothed length is at most this many times it: past it, 60 frames a second lose
+/// one refresh of 60 Hz in 33, and 30 one in 17.
+const ON_PACE: f32 = 1.03;
+/// The share of its pace a GPU fills, at least, when it is what makes a phone's frames late.
+const FILLS: f32 = 0.875;
+/// How far each frame's length moves that smoothed length: over about 100 frames, so a stutter of two isn't taken for
+/// a load.
+const LENGTH_SMOOTHING: f32 = 0.01;
+/// The most that smoothed length grows to, however late the frames: 41 frames in time bring it back to [`ON_PACE`],
+/// long before the ladder's next rung is due.
+const BEHIND: f32 = 1.045;
+/// Frames after the last change of scale or pace before a phone tries a step up, at first and at most.
+const FIRST_TRY: u64 = 600;
+const LAST_TRY: u64 = 4800;
+/// The longest a frame counts as, in paces: one long load is one late frame.
+const LONGEST: f32 = 2.0;
 /// Frames whose scales are remembered for timings that come back late.
 const HISTORY: usize = 8;
 
@@ -91,7 +123,9 @@ pub enum Pressure {
     Over(f32),
     /// Within budget: the share of it the frame is predicted to take at the scale chosen.
     Within(f32),
-    /// The frame keeps its pace, on a device that times no GPU passes: how much room is left, nothing says.
+    /// The frame keeps its pace, on a device that times no GPU passes, or the GPU makes none late on a phone, which
+    /// may have lowered its clock to fill the frame ([`ResolutionBudget::holds_on_pace`]): how much room is left,
+    /// nothing says.
     Paced,
     /// Nothing measured, or no usable time budget.
     #[default]
@@ -116,6 +150,10 @@ pub struct ResolutionBudget {
     pub frame: Duration,
     /// The lowest fraction of the base scale it renders at, in (0, 1].
     pub floor: f32,
+    /// Whether a GPU time over the budget counts only while it makes frames late: a phone's, whose GPU's clock follows
+    /// its load (the [module docs](self)). It needs the frames' lengths ([`FrameTiming::frame_time`]): until
+    /// one comes the GPU's time alone decides.
+    pub holds_on_pace: bool,
 }
 
 /// One frame's measurements, as the app has them before recording the frame.
@@ -149,6 +187,11 @@ fn levels_to(floor: f32) -> u32 {
     ((1.0 - floor) / STEP - 1e-4).ceil().max(0.0) as u32
 }
 
+/// The factor `level` steps down, within `floor` and `top`.
+fn factor_between(level: u32, floor: f32, top: f32) -> f32 {
+    (1.0 - level as f32 * STEP).clamp(floor, top)
+}
+
 /// The whole steps that stay at or above `ceiling`.
 fn levels_within(ceiling: f32) -> u32 {
     ((1.0 - ceiling) / STEP + 1e-4).floor().max(0.0) as u32
@@ -168,7 +211,7 @@ pub struct DynamicResolution {
     floor: f32,
     /// The highest: the ceiling, or the limit over it.
     top: f32,
-    /// The device times GPU passes, so the controller follows GPU time alone.
+    /// The device times GPU passes, so the controller follows GPU time (and on a phone the frames' lengths with it).
     gpu_timings: bool,
     enabled: bool,
     /// Steps below the base: the factor is `1 − level × STEP`, within the floor and the top.
@@ -177,6 +220,20 @@ pub struct DynamicResolution {
     asked: u32,
     /// The first frame whose length counts ([`Self::forget_pace`]).
     paced_from: u64,
+    /// The frames' smoothed length, in paces, while [`ResolutionBudget::holds_on_pace`] asks, where one the GPU didn't
+    /// fill counts as in time: `None` until a frame had a length.
+    length: Option<f32>,
+    /// Whether the GPU's time was past its high mark by the last decision, on a phone [`FILLS`] of the pace: only then
+    /// is a late frame the GPU's.
+    fills: bool,
+    /// The first frame whose length goes into it ([`Self::restart_length`]).
+    lengths_from: u64,
+    /// The newest frame it was told of, held ones too.
+    newest: u64,
+    /// The level the last step up was tried from, until it has stood for [`Self::try_after`] frames.
+    tried_from: Option<u32>,
+    /// Frames since the last change before the next is tried.
+    try_after: u64,
     min_level: u32,
     max_level: u32,
     /// The load by its last decision, at the scale it chose.
@@ -208,8 +265,8 @@ pub struct DynamicResolutionStats {
     pub signal: Option<ResolutionSignal>,
     /// The time it predicts for the current scale.
     pub estimate: Option<Duration>,
-    /// Its band for the signal (GPU time until it has one): it drops the scale over `high` and
-    /// raises it only while the step up stays under `low`.
+    /// Its band for the signal (GPU time until it has one): it drops the scale over `high`, on a phone only for
+    /// frames the GPU makes late, and raises it while the step up stays under `low`, or on a phone to try it.
     pub low: Duration,
     pub high: Duration,
     /// Scale changes since it was made.
@@ -235,6 +292,12 @@ impl DynamicResolution {
             level: 0,
             asked: 0,
             paced_from: 0,
+            length: None,
+            fills: false,
+            lengths_from: 0,
+            newest: 0,
+            tried_from: None,
+            try_after: FIRST_TRY,
             min_level: 0,
             max_level: levels_to(floor),
             pressure: Pressure::Unknown,
@@ -268,6 +331,8 @@ impl DynamicResolution {
         let floor = if budget.floor.is_finite() { budget.floor.clamp(f32::EPSILON, 1.0) } else { 1.0 };
         if budget.frame != self.budget.frame {
             self.forget_pace();
+            self.restart_length();
+            self.restart_tries();
         }
         self.budget = ResolutionBudget { floor, ..budget };
         self.pressure = Pressure::Unknown;
@@ -299,14 +364,18 @@ impl DynamicResolution {
         self.floor = self.budget.floor.min(self.top).max(self.limit);
         self.min_level = levels_within(self.top);
         self.max_level = levels_to(self.floor).max(self.min_level);
-        // Timed frames raise the scale under a ceiling that went; paced ones never would.
-        let from = if self.gpu_timings { self.level } else { self.asked };
+        // Timed frames raise the scale under a ceiling that went; paced ones never would, nor would a phone's whose
+        // clock fills the pace.
+        let times_room = self.gpu_timings && !self.budget.holds_on_pace;
+        let from = if times_room { self.level } else { self.asked };
         let level = if self.enabled { from.clamp(self.min_level, self.max_level) } else { self.min_level };
         if level != self.level {
             self.level = level;
+            self.tried_from = None;
             self.pressure = Pressure::Unknown;
             self.changes += 1;
             self.forget_pace();
+            self.restart_length();
         }
     }
 
@@ -317,6 +386,58 @@ impl DynamicResolution {
             self.load = None;
             self.paced_from = self.newest_frame() + PACE_FRAMES;
         }
+    }
+
+    /// Starts the frames' length again from their pace, as it or the scale changes: what came late before says
+    /// nothing of the frames after, nor do those under way.
+    fn restart_length(&mut self) {
+        self.length = self.length.map(|_| 1.0);
+        self.lengths_from = self.newest + PACE_FRAMES;
+    }
+
+    /// Forgets how the steps up tried so far went.
+    fn restart_tries(&mut self) {
+        self.tried_from = None;
+        self.try_after = FIRST_TRY;
+    }
+
+    /// Takes the last frame's length, if it had one. The first counts from the pace, as after a restart.
+    fn follow_length(&mut self, timing: &FrameTiming) {
+        if !self.budget.holds_on_pace || !self.gpu_timings || timing.frame_time.is_zero() {
+            return;
+        }
+        // Frames before the first GPU time are a load's, and so are those under way when it comes.
+        if self.signal.is_none() {
+            self.lengths_from = timing.frame + PACE_FRAMES;
+        }
+        let paces = timing.frame_time.as_secs_f32() / self.budget.frame.as_secs_f32();
+        let paces = if self.fills { paces.min(LONGEST) } else { 1.0 };
+        let length = self.length.get_or_insert(1.0);
+        if timing.frame > self.lengths_from && paces.is_finite() {
+            *length = (*length + (paces - *length) * LENGTH_SMOOTHING).min(BEHIND);
+        }
+    }
+
+    /// Whether a phone's GPU makes no frame late, by the last decision ([`ResolutionBudget::holds_on_pace`]): its time
+    /// may then be its clock's doing.
+    pub(super) fn keeps_pace(&self) -> bool {
+        self.signal == Some(ResolutionSignal::GpuTime) && self.judges_lengths() && !self.over()
+    }
+
+    /// Whether it knows which late frames are the GPU's: on a phone that times its passes, once a frame had a length.
+    pub(super) fn blames_the_gpu(&self) -> bool {
+        self.gpu_timings && self.judges_lengths()
+    }
+
+    /// Whether the GPU was over by the last decision: on a phone, only if it makes frames late.
+    fn over(&self) -> bool {
+        let late = self.length.is_some_and(|length| length > ON_PACE);
+        self.fills && (late || self.signal != Some(ResolutionSignal::GpuTime) || !self.judges_lengths())
+    }
+
+    /// Whether the frames' lengths say if a GPU time over the budget counts.
+    fn judges_lengths(&self) -> bool {
+        self.budget.holds_on_pace && self.length.is_some()
     }
 
     /// Turns the controller on or off. Off, it renders at the base scale and forgets its
@@ -334,6 +455,8 @@ impl DynamicResolution {
         self.pressure = Pressure::Unknown;
         self.signal = None;
         self.load = None;
+        self.restart_length();
+        self.restart_tries();
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -350,6 +473,9 @@ impl DynamicResolution {
         self.follow_executor(timing.frame);
         if !base_pixels.is_finite() || base_pixels <= 0.0 {
             return self.factor();
+        }
+        if self.enabled {
+            self.follow_length(timing);
         }
         if self.enabled
             && let Some((signal, time, pixels)) = self.sample(timing)
@@ -371,6 +497,7 @@ impl DynamicResolution {
     pub fn hold(&mut self, timing: &FrameTiming) {
         self.follow_executor(timing.frame);
         self.changed_at = (self.changed_at + 1).min(timing.frame);
+        self.lengths_from += 1;
     }
 
     /// Starts the frame count again if `frame` is behind it: a new frame graph executor's.
@@ -380,7 +507,9 @@ impl DynamicResolution {
             self.sampled = 0;
             self.changed_at = 0;
             self.paced_from = 0;
+            self.lengths_from = PACE_FRAMES;
         }
+        self.newest = frame;
     }
 
     fn newest_frame(&self) -> u64 {
@@ -410,7 +539,7 @@ impl DynamicResolution {
     }
 
     fn factor_at(&self, level: u32) -> f32 {
-        (1.0 - level as f32 * STEP).clamp(self.floor, self.top)
+        factor_between(level, self.floor, self.top)
     }
 
     /// The pixels of the newest remembered frame.
@@ -465,15 +594,35 @@ impl DynamicResolution {
             self.pressure = Pressure::Unknown;
             return;
         }
-        let time_at = |level: u32| load * base_pixels * self.factor_at(level).powi(2);
-        let next = if time_at(self.level) > high {
-            // The first step down whose predicted time is under the low-water mark.
-            let deepest = (self.level + MAX_DROP_STEPS).min(self.max_level);
-            (self.level + 1..=deepest).find(|&level| time_at(level) <= low).unwrap_or(deepest)
-        } else if self.level > self.min_level
-            && frame >= self.changed_at + RAISE_HOLD_FRAMES
-            && time_at(self.level - 1) <= low
-        {
+        let (floor, top) = (self.floor, self.top);
+        let time_at = |level: u32| load * base_pixels * factor_between(level, floor, top).powi(2);
+        let time = time_at(self.level);
+        self.fills = time > high;
+        let (over, keeps_pace) = (self.over(), self.keeps_pace());
+        let held = frame.saturating_sub(self.changed_at);
+        // Since the frames' lengths count: a new pace starts it again, as a new scale does.
+        let stood = frame.saturating_sub(self.lengths_from);
+        if self.tried_from.is_some() && stood >= self.try_after {
+            self.tried_from = None;
+            self.try_after = (self.try_after / 2).max(FIRST_TRY);
+        }
+        // Whether the step up tried last didn't stand: that is no load for the ladder.
+        let mut undone = false;
+        let next = if over {
+            if let Some(level) = self.tried_from.take() {
+                undone = true;
+                self.try_after = (self.try_after * 2).min(LAST_TRY);
+                level
+            } else {
+                // The first step down whose predicted time is under the low-water mark.
+                let deepest = (self.level + MAX_DROP_STEPS).min(self.max_level);
+                (self.level + 1..=deepest).find(|&level| time_at(level) <= low).unwrap_or(deepest)
+            }
+        } else if self.level > self.min_level && held >= RAISE_HOLD_FRAMES && time_at(self.level - 1) <= low {
+            self.tried_from = None;
+            self.level - 1
+        } else if self.level > self.min_level && stood >= self.try_after && keeps_pace {
+            self.tried_from = Some(self.level);
             self.level - 1
         } else {
             self.level
@@ -483,12 +632,15 @@ impl DynamicResolution {
             self.asked = next;
             self.changed_at = frame;
             self.changes += 1;
+            self.restart_length();
         }
         // The ladder's reading, until a frame at a new scale says otherwise.
         let time = load * base_pixels * self.factor().powi(2);
-        self.pressure = if self.level == self.max_level && time > high {
+        self.pressure = if self.level == self.max_level && over && time > high && !undone {
             Pressure::Over(self.factor_at(self.level))
-        } else if signal == ResolutionSignal::FrameTime && (low..=high).contains(&time) {
+        } else if (keeps_pace || undone) && time > low
+            || signal == ResolutionSignal::FrameTime && (low..=high).contains(&time)
+        {
             Pressure::Paced
         } else {
             let share = time * LOW_WATER / low;
@@ -501,7 +653,8 @@ impl DynamicResolution {
         match signal {
             ResolutionSignal::GpuTime => {
                 let budget = self.budget.gpu_frame.as_secs_f32();
-                (budget * LOW_WATER, budget)
+                let fills = if self.judges_lengths() { self.budget.frame.as_secs_f32() * FILLS } else { 0.0 };
+                (budget * LOW_WATER, budget.max(fills))
             }
             ResolutionSignal::FrameTime => {
                 let budget = self.budget.frame.as_secs_f32();
@@ -519,6 +672,7 @@ mod tests {
         gpu_frame: Duration::from_millis(12),
         frame: Duration::from_micros(16_667),
         floor: 0.7,
+        holds_on_pace: false,
     };
     /// A 1080p scene at the base scale.
     const BASE_PIXELS: f32 = 1920.0 * 1080.0;
@@ -687,6 +841,402 @@ mod tests {
         let factors = drive(&mut controller, &mut gpu, 1..1000, |frame| noise[frame as usize], &mut timing);
         assert!(changes(&factors) <= 3, "{} changes", changes(&factors));
         assert!(factors[100..].iter().all(|&factor| factor == factors[100]));
+    }
+
+    /// A phone's GPU and its 60 Hz display: the clock is lowered until the work fills `fill` of the frame, as far as
+    /// [`Self::SLOWEST`] of the full one, and a frame shows at the first refresh after it is done, never sooner
+    /// than its pace.
+    struct Phone {
+        /// The work of a frame at full scale, at the full clock.
+        full_ms: f32,
+        fill: f32,
+        frame: u64,
+        /// When the GPU is done with the last frame, and when that frame shows, in refreshes.
+        done: f64,
+        shows: f64,
+        timing: FrameTiming,
+    }
+
+    impl Phone {
+        const SLOWEST: f32 = 0.4;
+        /// Mobile-High's.
+        const BUDGET: ResolutionBudget = ResolutionBudget {
+            gpu_frame: Duration::from_millis(13),
+            floor: 0.75,
+            holds_on_pace: true,
+            ..BUDGET
+        };
+
+        fn new(full_ms: f32) -> Self {
+            let timing = FrameTiming { frame: 1, ..FrameTiming::default() };
+            Self { full_ms, fill: 0.9, frame: 1, done: 0.0, shows: 0.0, timing }
+        }
+
+        /// Runs `frames` frames, each `late(frame)` ms late for reasons of its own, and returns their factors and
+        /// how many came late.
+        fn run(
+            &mut self,
+            controller: &mut DynamicResolution,
+            frames: u64,
+            late: impl Fn(u64) -> f32,
+        ) -> (Vec<f32>, usize) {
+            let (mut factors, mut missed) = (Vec::new(), 0);
+            for _ in 0..frames {
+                let factor = controller.update(&self.timing, BASE_PIXELS);
+                factors.push(factor);
+                let frame_ms = Self::BUDGET.frame.as_secs_f32() * 1000.0;
+                let work = self.full_ms * factor * factor;
+                let gpu_ms = work / (work / (self.fill * frame_ms)).clamp(Self::SLOWEST, 1.0);
+                // It starts a frame once the last is done, two refreshes at most ahead of the display.
+                let start = self.done.max(self.shows - 1.0);
+                self.done = start + f64::from((gpu_ms + late(self.frame)) / frame_ms);
+                let shows = (self.done - 1e-6).ceil().max(self.shows + 1.0);
+                let refreshes = shows - self.shows;
+                self.shows = shows;
+                missed += usize::from(refreshes > 1.0);
+                self.timing = FrameTiming {
+                    frame: self.frame + 1,
+                    gpu: Some((self.frame, Duration::from_secs_f32(gpu_ms / 1000.0))),
+                    frame_time: Self::BUDGET.frame.mul_f64(refreshes),
+                };
+                self.frame += 1;
+            }
+            (factors, missed)
+        }
+    }
+
+    fn on(budget: ResolutionBudget) -> DynamicResolution {
+        let mut controller = DynamicResolution::new(budget, true);
+        controller.set_enabled(true);
+        controller
+    }
+
+    /// Work that a phone draws in time at a lowered clock reads as over the budget. It keeps its picture, and the
+    /// ladder isn't pressed; judged by the GPU's time alone it would go to the floor.
+    #[test]
+    fn a_phone_that_lowers_its_clock_keeps_its_scale() {
+        for full_ms in [8.0, 11.0, 14.0] {
+            let mut controller = on(Phone::BUDGET);
+            let (factors, missed) = Phone::new(full_ms).run(&mut controller, 3600, |_| 0.0);
+            assert_eq!(missed, 0, "{full_ms} ms");
+            assert!(factors.iter().all(|&factor| factor == 1.0), "{full_ms} ms");
+            assert_eq!(controller.pressure(), Pressure::Paced, "{full_ms} ms");
+            let stats = controller.stats();
+            assert!(stats.estimate.expect("measured") > stats.high, "{full_ms} ms reads as over");
+
+            let mut controller = on(ResolutionBudget { holds_on_pace: false, ..Phone::BUDGET });
+            Phone::new(full_ms).run(&mut controller, 3600, |_| 0.0);
+            assert_eq!(controller.factor(), 0.75, "{full_ms} ms by its time alone");
+        }
+    }
+
+    /// Work past the full clock comes late: the scale goes down soon, and settles at the most whose frames come in
+    /// time, trying the next now and then.
+    #[test]
+    fn a_phone_that_falls_behind_settles_where_its_frames_are_in_time() {
+        // Of 16.7 ms at the full clock: 0.95 of the scale takes 15.8, 0.9 takes 16.2, 0.85 15.9 and 0.75 15.8.
+        for (full_ms, settled) in [(17.5, 0.95), (20.0, 0.9), (22.0, 0.85), (28.0, 0.75)] {
+            let mut controller = on(Phone::BUDGET);
+            let mut phone = Phone::new(full_ms);
+            let (factors, _) = phone.run(&mut controller, 120, |_| 0.0);
+            assert!(factors[119] <= settled, "{full_ms} ms, two seconds in: {}", factors[119]);
+            phone.run(&mut controller, 36_000, |_| 0.0);
+            // An hour.
+            let (factors, missed) = phone.run(&mut controller, 216_000, |_| 0.0);
+            // A try every 4,800 frames, and back.
+            assert!((88..=92).contains(&changes(&factors)), "{full_ms} ms: {}", changes(&factors));
+            let there = factors.iter().filter(|&&factor| factor == settled).count();
+            assert!(there >= 210_000, "{full_ms} ms: {there}");
+            assert!(
+                factors.iter().all(|&factor| (settled..settled + 0.051).contains(&factor)),
+                "{full_ms} ms"
+            );
+            assert!(missed <= 500, "{full_ms} ms: {missed}");
+            // Room at last: the waits shorten as each step stands.
+            phone.full_ms = 9.0;
+            let steps = ((1.0 - settled) / STEP).round() as u64;
+            let waits: u64 = [4800, 4800, 2400, 1200, 600, 600][..=steps as usize].iter().sum();
+            phone.run(&mut controller, waits + 100, |_| 0.0);
+            assert_eq!(controller.factor(), 1.0, "{full_ms} ms, then 9");
+        }
+    }
+
+    /// A step up tried from the floor that doesn't stand is no load for the ladder.
+    #[test]
+    fn a_phones_failed_step_up_presses_nothing() {
+        let mut controller = on(Phone::BUDGET);
+        let mut phone = Phone::new(28.0);
+        phone.run(&mut controller, 600, |_| 0.0);
+        let (mut tried, mut last) = (0, 0.75);
+        for _ in 0..36_000 {
+            let (factors, _) = phone.run(&mut controller, 1, |_| 0.0);
+            tried += usize::from(factors[0] == 0.75 && last > 0.75);
+            last = factors[0];
+            assert_eq!(controller.pressure(), Pressure::Paced);
+        }
+        assert!(tried >= 7, "{tried}");
+    }
+
+    /// Frames late for something other than the GPU, which is done at four fifths of the pace: every tenth, so
+    /// they never come at their pace, with a long one of the GPU's own among them now and then. No scale helps them,
+    /// and one lowered before comes back.
+    #[test]
+    fn a_phones_late_frames_are_not_always_its_gpus() {
+        let mut controller = on(Phone::BUDGET);
+        let mut phone = Phone::new(11.0);
+        phone.fill = 0.8;
+        let late = |frame: u64| if frame.is_multiple_of(10) { 34.0 } else { 0.0 };
+        let mut missed = 0;
+        for frame in 1..=3600 {
+            phone.full_ms = if frame % 60 == 0 { 30.0 } else { 11.0 };
+            let (factors, late) = phone.run(&mut controller, 1, late);
+            missed += late;
+            assert_eq!(factors, [1.0], "{frame}");
+        }
+        assert!(missed >= 300, "{missed}");
+        assert_eq!(controller.pressure(), Pressure::Paced);
+        phone.full_ms = 24.0;
+        phone.run(&mut controller, 60, late);
+        assert!(controller.factor() < 1.0);
+        phone.full_ms = 11.0;
+        phone.run(&mut controller, 3600, late);
+        assert_eq!(controller.factor(), 1.0);
+    }
+
+    /// A scale the ladder's ceiling lowered is back with the ceiling, and a new pace is given its time before the
+    /// next step up.
+    #[test]
+    fn a_phones_scale_follows_its_ceiling_and_its_pace() {
+        let mut controller = on(Phone::BUDGET);
+        let mut phone = Phone::new(14.0);
+        phone.run(&mut controller, 60, |_| 0.0);
+        controller.set_ceiling(0.75);
+        phone.run(&mut controller, 60, |_| 0.0);
+        assert_eq!(controller.factor(), 0.75);
+        controller.set_ceiling(1.0);
+        assert_eq!(controller.factor(), 1.0);
+
+        phone.full_ms = 20.0;
+        phone.run(&mut controller, 7200, |_| 0.0);
+        assert_eq!(controller.factor(), 0.9);
+        controller.set_budget(ResolutionBudget { gpu_frame: Duration::from_millis(12), ..Phone::BUDGET });
+        controller.set_budget(ResolutionBudget { frame: Duration::from_millis(17), ..Phone::BUDGET });
+        let (factors, _) = phone.run(&mut controller, 600, |_| 0.0);
+        assert_eq!(changes(&factors), 0);
+    }
+
+    /// One frame of ten seconds, on a GPU that fills its pace, is one late frame.
+    #[test]
+    fn a_phones_longest_frame_is_one_late_frame() {
+        let mut controller = on(Phone::BUDGET);
+        let mut phone = Phone::new(15.5);
+        let (factors, missed) =
+            phone.run(&mut controller, 600, |frame| if frame == 300 { 10_000.0 } else { 0.0 });
+        assert_eq!((changes(&factors), missed), (0, 1));
+    }
+
+    /// A pause's frames don't bring the next step up nearer, and a pace that changes in one starts from its end.
+    #[test]
+    fn a_phones_pause_counts_for_no_step_up() {
+        for changes_pace in [false, true] {
+            let mut controller = on(Phone::BUDGET);
+            let mut phone = Phone::new(24.0);
+            phone.run(&mut controller, 60, |_| 0.0);
+            let settled = controller.factor();
+            assert!(settled < 1.0);
+            phone.full_ms = 14.0;
+            for _ in 0..5000 {
+                controller.hold(&FrameTiming { frame: phone.frame, ..FrameTiming::default() });
+                phone.frame += 1;
+            }
+            if changes_pace {
+                controller.set_budget(ResolutionBudget { frame: Duration::from_millis(17), ..Phone::BUDGET });
+            }
+            let (factors, _) = phone.run(&mut controller, 500, |_| 0.0);
+            assert_eq!(factors.last(), Some(&settled), "{changes_pace}");
+            phone.run(&mut controller, 200, |_| 0.0);
+            assert!(controller.factor() > settled, "{changes_pace}");
+        }
+    }
+
+    /// A lost device's executor counts frames from the start again, and a load after it is seen as soon as ever.
+    #[test]
+    fn a_phones_new_executor_is_judged_afresh() {
+        let mut controller = on(Phone::BUDGET);
+        Phone::new(14.0).run(&mut controller, 5000, |_| 0.0);
+        [0.9, 1.0].into_iter().for_each(|ceiling| controller.set_ceiling(ceiling));
+        assert_eq!(controller.factor(), 1.0);
+        Phone::new(28.0).run(&mut controller, 120, |_| 0.0);
+        assert_eq!(controller.factor(), 0.75);
+    }
+
+    /// Waits that grew start over with the pace and with the controller, not with the budget alone, and a step under
+    /// trial is forgotten with the scale it was tried from.
+    #[test]
+    fn a_phones_tries_start_over_with_the_pace() {
+        let tried = |restart: fn(&mut DynamicResolution)| {
+            let mut controller = on(Phone::BUDGET);
+            let mut phone = Phone::new(20.0);
+            phone.run(&mut controller, 20_000, |_| 0.0);
+            assert_eq!(controller.try_after, LAST_TRY);
+            restart(&mut controller);
+            controller.try_after
+        };
+        assert_eq!(
+            tried(|c| c.set_budget(ResolutionBudget { frame: Duration::from_millis(33), ..Phone::BUDGET })),
+            600
+        );
+        assert_eq!(
+            tried(
+                |c| c.set_budget(ResolutionBudget { gpu_frame: Duration::from_millis(12), ..Phone::BUDGET })
+            ),
+            4800
+        );
+        assert_eq!(tried(|c| [false, true].into_iter().for_each(|on| c.set_enabled(on))), 600);
+
+        let mut controller = on(Phone::BUDGET);
+        let mut phone = Phone::new(20.0);
+        for _ in 0..LAST_TRY {
+            if controller.tried_from.is_none() {
+                phone.run(&mut controller, 1, |_| 0.0);
+            }
+        }
+        assert!(controller.tried_from.is_some());
+        let wait = controller.try_after;
+        controller.set_ceiling(0.75);
+        phone.full_ms = 40.0;
+        phone.run(&mut controller, 120, |_| 0.0);
+        assert_eq!((controller.pressure(), controller.try_after), (Pressure::Over(0.75), wait));
+    }
+
+    /// The scale a rung lowers starts the frames' length again: those late before say nothing of it, nor do the
+    /// first after dynamic resolution goes on.
+    #[test]
+    fn a_phones_late_frames_go_with_their_scale() {
+        let mut controller = on(ResolutionBudget { floor: 0.85, ..Phone::BUDGET });
+        let mut phone = Phone::new(26.0);
+        phone.run(&mut controller, 120, |_| 0.0);
+        assert_eq!(controller.pressure(), Pressure::Over(0.85));
+        controller.set_ceiling(0.75);
+        for _ in 0..120 {
+            phone.run(&mut controller, 1, |_| 0.0);
+            assert!(!matches!(controller.pressure(), Pressure::Over(_)), "{:?}", controller.pressure());
+        }
+
+        let mut controller = on(ResolutionBudget { floor: 0.85, ..Phone::BUDGET });
+        let mut phone = Phone::new(26.0);
+        phone.run(&mut controller, 120, |_| 0.0);
+        phone.full_ms = 15.5;
+        [false, true].into_iter().for_each(|on| controller.set_enabled(on));
+        let start = phone.frame;
+        let (factors, _) =
+            phone.run(&mut controller, 300, |frame| if frame < start + 6 { 100.0 } else { 0.0 });
+        assert!(factors.iter().all(|&factor| factor == 1.0), "{factors:?}");
+    }
+
+    /// A step up is on trial as long as the wait before it: if the load comes back within that, the scale goes back
+    /// where it was, not three steps down, and the wait stays long.
+    #[test]
+    fn a_phones_step_up_is_on_trial_as_long_as_its_wait() {
+        let mut controller = on(Phone::BUDGET);
+        let mut phone = Phone::new(20.0);
+        phone.run(&mut controller, 20_000, |_| 0.0);
+        let settled = controller.factor();
+        phone.full_ms = 15.0;
+        for _ in 0..LAST_TRY {
+            if controller.factor() <= settled {
+                phone.run(&mut controller, 1, |_| 0.0);
+            }
+        }
+        assert!(controller.factor() > settled);
+        phone.run(&mut controller, 1000, |_| 0.0);
+        phone.full_ms = 20.0;
+        let (factors, _) = phone.run(&mut controller, 300, |_| 0.0);
+        assert_eq!((factors[299], changes(&factors), controller.try_after), (settled, 1, LAST_TRY));
+    }
+
+    /// A load's long frames, before the GPU's first times come back, count for nothing.
+    #[test]
+    fn a_phones_first_frames_are_a_loads() {
+        let mut controller = on(Phone::BUDGET);
+        for frame in 1..200 {
+            let gpu = (frame > 5).then(|| (frame - 2, Duration::from_millis(15)));
+            let length = if frame < 8 { Duration::from_millis(300) } else { Phone::BUDGET.frame };
+            controller.update(&FrameTiming { frame, gpu, frame_time: length }, BASE_PIXELS);
+        }
+        assert_eq!((controller.factor(), controller.stats().changes), (1.0, 0));
+
+        // A tier's own controller starts in the middle of a run.
+        let mut controller = on(Phone::BUDGET);
+        let mut phone = Phone { frame: 50_000, ..Phone::new(15.5) };
+        let (factors, _) = phone.run(&mut controller, 300, |frame| if frame < 50_008 { 100.0 } else { 0.0 });
+        assert_eq!(changes(&factors), 0);
+    }
+
+    /// Once the GPU's times raise the scale, a step tried before that is done with: a new load drops the scale from
+    /// where it is, not to where that step came from.
+    #[test]
+    fn a_phones_step_up_is_forgotten_when_there_is_room() {
+        let mut controller = on(Phone::BUDGET);
+        let mut phone = Phone::new(26.0);
+        phone.run(&mut controller, 1200, |_| 0.0);
+        phone.full_ms = 16.0;
+        for _ in 0..LAST_TRY {
+            if controller.tried_from.is_none() {
+                phone.run(&mut controller, 1, |_| 0.0);
+            }
+        }
+        let tried_from = controller.tried_from.map(|level| controller.factor_at(level));
+        assert!(tried_from.is_some_and(|factor| factor <= 0.8), "{tried_from:?}");
+        phone.full_ms = 4.0;
+        phone.run(&mut controller, 300, |_| 0.0);
+        assert_eq!(controller.factor(), 1.0);
+        phone.full_ms = 18.0;
+        phone.run(&mut controller, 120, |_| 0.0);
+        assert_eq!(controller.factor(), 0.85);
+    }
+
+    /// Past its floor it presses the ladder for as long as the frames are late, and no longer than a second more.
+    #[test]
+    fn a_phone_past_its_floor_presses_while_its_frames_are_late() {
+        let mut controller = on(Phone::BUDGET);
+        let mut phone = Phone::new(40.0);
+        phone.run(&mut controller, 600, |_| 0.0);
+        for _ in 0..600 {
+            phone.run(&mut controller, 1, |_| 0.0);
+            assert_eq!(controller.pressure(), Pressure::Over(0.75));
+        }
+        phone.full_ms = 12.0;
+        phone.run(&mut controller, 60, |_| 0.0);
+        assert_eq!(controller.pressure(), Pressure::Paced);
+    }
+
+    /// Two late frames together now and then, such as a load's, are no reason to lower a scale the GPU holds. More
+    /// are taken for a load, and the scale is back within a minute.
+    #[test]
+    fn a_phones_stutters_cost_its_scale_little() {
+        let mut controller = on(Phone::BUDGET);
+        let mut phone = Phone::new(11.0);
+        // The frame waiting ahead of the display hides the first of them.
+        let late = |frames: u64| move |frame: u64| if frame % 300 <= frames { 17.0 } else { 0.0 };
+        let (factors, missed) = phone.run(&mut controller, 36_000, late(2));
+        assert_eq!((missed, changes(&factors)), (240, 0));
+        let (factors, _) = phone.run(&mut controller, 300, late(12));
+        assert!(factors[299] < 1.0);
+        let (factors, _) = phone.run(&mut controller, 3600, |_| 0.0);
+        assert_eq!(factors[3599], 1.0);
+    }
+
+    /// Without its frames' lengths a phone's GPU time alone decides, as on any device.
+    #[test]
+    fn a_phone_without_frame_lengths_follows_its_gpus_time() {
+        let mut controller = on(Phone::BUDGET);
+        let time = Duration::from_millis(15);
+        for frame in 2..200 {
+            let timing = FrameTiming { frame, gpu: Some((frame - 1, time)), frame_time: Duration::ZERO };
+            controller.update(&timing, BASE_PIXELS);
+        }
+        assert_eq!(controller.pressure(), Pressure::Over(0.75));
     }
 
     #[test]

@@ -803,7 +803,7 @@ fn local_lighting(
         if index >= frame.lights.x {
             continue;
         }
-        let light = lights[index];
+        var light = lights[index];
         let to_light = light.position.xyz - position;
         let distance_squared = dot(to_light, to_light);
         let window = light_window(distance_squared, light.radiance.w);
@@ -941,8 +941,9 @@ fn reflection_add(
     let gate = smoothstep(REFLECTS, REFLECTS + REFLECTS_EDGE, metallic);
     let direction = reflect(-surface.view_dir, surface.normal);
     let mip = roughness * ambient.atlas_texel.w;
+    var reflects = characters[character].reflection;
     var sky = character_reflection(
-        characters[character].reflection,
+        reflects,
         direction,
         roughness,
         textureSampleLevel(reflection_cube, ambient_sampler, direction, mip).rgb,
@@ -963,8 +964,9 @@ fn glass_add(surface: CharacterSurface, roughness: f32, see_through: vec2<f32>, 
     let facing = 1.0 - saturate(dot(surface.normal, surface.view_dir));
     let fresnel = GLASS_F0 + (1.0 - GLASS_F0) * facing * facing * facing * facing * facing;
     let direction = reflect(-surface.view_dir, surface.normal);
+    var reflects = characters[character].reflection;
     let sky = character_reflection(
-        characters[character].reflection,
+        reflects,
         direction,
         roughness,
         textureSampleLevel(reflection_cube, ambient_sampler, direction, roughness * ambient.atlas_texel.w).rgb,
@@ -1186,7 +1188,7 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
 
     // The key light, from the character's rig: every key-light term reads it here, a face's
     // included.
-    let rig = characters[in.character].rig;
+    var rig = characters[in.character].rig;
     let key_direction = rig.key_direction.xyz;
     let key_radiance = rig.key_radiance.rgb;
 
@@ -1500,7 +1502,8 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
     let shade = vec3<h16>(surface.shade);
     let lit_share = h16(lit);
     let diffuse = mix(shade, albedo, lit_share) * radiance;
-    let ambient = albedo * vec3<h16>(character_gi(surface, rig, characters[in.character].ambient, in.world_position));
+    var filled = characters[in.character].ambient;
+    let ambient = albedo * vec3<h16>(character_gi(surface, rig, filled, in.world_position));
     // The layers' light first: zero without them, which leaves the sum as it was.
     // The key light's rim, once: the camera rim's difference below takes it again (M6 W24b).
     let keyed_rim = rim_light(rim, key_direction, surface.view_dir, lit);
@@ -1609,7 +1612,8 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
         var surface_in = surface;
         surface_in.normal = normal_in;
         let position_in = select(in.world_position, vec3<f32>(0.0), apart);
-        let gi = character_gi(surface_in, rig, characters[in.character].ambient, position_in);
+        var filled_in = characters[in.character].ambient;
+        let gi = character_gi(surface_in, rig, filled_in, position_in);
         let view_in = select(surface.view_dir, vec3<f32>(0.0), apart);
         let key_in = select(key_direction, vec3<f32>(0.0), apart);
         let rim_in = CharacterRim(

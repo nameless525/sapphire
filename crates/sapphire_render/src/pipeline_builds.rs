@@ -29,6 +29,11 @@
 //! costs a load as much as a new one does.
 //!
 //! The ledger is one renderer's. A new tier's or a recovered device's renderer starts its own.
+//!
+//! Batches build on several threads at once (`shaders::BuildOn`). Where the driver makes broken pipelines that way
+//! ([`GpuCaps::one_pipeline_at_a_time`](sapphire_rhi::GpuCaps::one_pipeline_at_a_time)), those threads take turns at
+//! the creation itself ([`PipelineTurn`]): assembling, parsing and checking the shaders' WGSL still goes on at once,
+//! but not what wgpu leaves for the creation on Vulkan, which is setting the constants and writing the SPIR-V.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -38,7 +43,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use sapphire_assets::PipelineKey;
 use sapphire_look::Dichromacy;
-use sapphire_rhi::wgpu;
+use sapphire_rhi::{GpuContext, PipelineTurn, wgpu};
 
 use crate::LOG_TARGET;
 use crate::materials::MaterialHandle;
@@ -614,6 +619,8 @@ impl PipelineInventory {
 struct Ledger {
     /// Open prewarms. While there are any, what's built is prewarmed, on whichever thread builds it.
     warming: AtomicU32,
+    /// Other tiers' renderers being made with this ledger ([`PipelineBuilds::making_a_tier`]).
+    tiers_made: AtomicU32,
     prewarmed: AtomicU32,
     first_use_builds: AtomicU32,
     rebuilt: AtomicU32,
@@ -665,6 +672,16 @@ impl Drop for PipelineWarmup {
     }
 }
 
+/// While this lives, another tier's renderer is being made with the ledger ([`PipelineBuilds::making_a_tier`]).
+#[must_use = "the tier counts as being made only while it lives"]
+pub(crate) struct MakingTier(Arc<Ledger>);
+
+impl Drop for MakingTier {
+    fn drop(&mut self) {
+        self.0.tiers_made.fetch_sub(1, Ordering::Release);
+    }
+}
+
 /// Pipelines the warm-up's threads have started building in this process, and those building at this moment
 /// ([`warm_up_builds`]).
 static WARM_UP_STARTED: AtomicU32 = AtomicU32::new(0);
@@ -712,6 +729,8 @@ impl Drop for Building {
 #[derive(Clone)]
 pub(crate) struct PipelineBuilds {
     cache: Option<wgpu::PipelineCache>,
+    /// Whether each creation waits for its turn.
+    one_at_a_time: bool,
     ledger: Arc<Ledger>,
 }
 
@@ -722,8 +741,19 @@ impl fmt::Debug for PipelineBuilds {
 }
 
 impl PipelineBuilds {
-    pub(crate) fn new(cache: Option<&wgpu::PipelineCache>) -> Self {
-        Self { cache: cache.cloned(), ledger: Arc::default() }
+    /// The route to `gpu`'s pipelines, with its cache, in the way its driver needs them made.
+    pub(crate) fn of(gpu: &GpuContext) -> Self {
+        Self {
+            cache: gpu.pipeline_cache().cloned(),
+            one_at_a_time: gpu.caps().one_pipeline_at_a_time,
+            ledger: Arc::default(),
+        }
+    }
+
+    /// A route with no cache, for a device whose driver takes its pipelines at once.
+    #[cfg(test)]
+    pub(crate) fn plain() -> Self {
+        Self { cache: None, one_at_a_time: false, ledger: Arc::default() }
     }
 
     /// The pipeline cache, for the descriptor's `cache`.
@@ -797,9 +827,11 @@ impl PipelineBuilds {
             None => desc,
         };
         let _building = self.building();
+        let turn = self.turn();
         let stopwatch = sapphire_time::Stopwatch::start();
         let built = device.create_render_pipeline(desc);
         built_after(family, &pipeline, &stopwatch);
+        drop(turn);
         built
     }
 
@@ -822,10 +854,38 @@ impl PipelineBuilds {
             None => desc,
         };
         let _building = self.building();
+        let turn = self.turn();
         let stopwatch = sapphire_time::Stopwatch::start();
         let built = device.create_compute_pipeline(desc);
         built_after(family, &pipeline, &stopwatch);
+        drop(turn);
         built
+    }
+
+    /// Waits for this thread's turn to create a pipeline where the device's driver can't have two at once, and says how
+    /// long that took in the log: a creation's own time leaves it out.
+    fn turn(&self) -> Option<PipelineTurn> {
+        self.one_at_a_time.then(|| {
+            let stopwatch = sapphire_time::Stopwatch::start();
+            let turn = PipelineTurn::wait();
+            let waited = tenths_of_ms(&stopwatch);
+            if waited > 0.0 {
+                tracing::debug!(target: LOG_TARGET, ms = waited, "waited for a turn at a pipeline");
+            }
+            turn
+        })
+    }
+
+    /// Marks another tier's renderer as being made with these builds, until what it returns drops: it builds on the
+    /// warm-up's threads as frames go on, and each of its pipelines counts as prewarmed.
+    pub(crate) fn making_a_tier(&self) -> MakingTier {
+        self.ledger.tiers_made.fetch_add(1, Ordering::Relaxed);
+        MakingTier(self.ledger.clone())
+    }
+
+    /// Whether another tier's renderer is being made with these builds.
+    pub(crate) fn is_making_a_tier(&self) -> bool {
+        self.ledger.tiers_made.load(Ordering::Acquire) > 0
     }
 
     /// Counts a pipeline building on a warm-up thread ([`warm_up_builds`]) until what it returns drops.
@@ -970,8 +1030,12 @@ fn name_of(
 /// Says a build of `pipeline` ended, with how long it took since `stopwatch` started (M6 Z1d): beside `a pipeline
 /// builds` at its start, a log then measures every build, not just the mesh pipelines'.
 fn built_after(family: PipelineFamily, pipeline: &str, stopwatch: &sapphire_time::Stopwatch) {
-    let ms = (stopwatch.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
-    tracing::debug!(target: LOG_TARGET, %family, pipeline, ms, "built a pipeline");
+    tracing::debug!(target: LOG_TARGET, %family, pipeline, ms = tenths_of_ms(stopwatch), "built a pipeline");
+}
+
+/// Milliseconds since `stopwatch` started, to a tenth.
+fn tenths_of_ms(stopwatch: &sapphire_time::Stopwatch) -> f64 {
+    (stopwatch.elapsed().as_secs_f64() * 10_000.0).round() / 10.0
 }
 
 #[cfg(test)]
@@ -1036,7 +1100,7 @@ mod tests {
     fn every_pipeline_goes_through_the_route() {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut files = Vec::new();
-        for dir in ["apps", "crates", "tools", "xtask"] {
+        for dir in ["apps", "crates", "game", "tools", "xtask"] {
             rust_files(&workspace.join(dir), &mut files);
         }
         assert!(files.len() > 500, "the scan reads the workspace: {} files", files.len());
@@ -1085,7 +1149,7 @@ mod tests {
         assert_ne!(early, late);
         assert_eq!(early.without_load_constants(), late.without_load_constants());
         assert_ne!(late.without_load_constants(), wet.without_load_constants());
-        let builds = PipelineBuilds::new(None);
+        let builds = PipelineBuilds::plain();
         count(&builds, PipelineFamily::Sky, "sky");
         {
             let _rebuilding = Rebuilding::begin();
@@ -1097,7 +1161,7 @@ mod tests {
 
     #[test]
     fn a_rebuild_on_its_thread_isnt_a_first_use_on_another() {
-        let builds = PipelineBuilds::new(None);
+        let builds = PipelineBuilds::plain();
         {
             let _rebuilding = Rebuilding::begin();
             count(&builds, PipelineFamily::Post, "a rebuild");
@@ -1115,7 +1179,7 @@ mod tests {
 
     #[test]
     fn what_a_prewarm_builds_on_any_thread_is_prewarmed_and_nothing_after() {
-        let builds = PipelineBuilds::new(None);
+        let builds = PipelineBuilds::plain();
         let warming = builds.warming();
         let nested = builds.warming();
         drop(nested);
@@ -1162,7 +1226,7 @@ mod tests {
                     .into(),
             ),
         });
-        let builds = PipelineBuilds::new(None);
+        let builds = PipelineBuilds::of(&gpu);
         let _warming = builds.warming();
         let waiting = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let caught = sapphire_jobs::scope(|scope| {
@@ -1214,9 +1278,86 @@ mod tests {
         assert_eq!(builds.stats().prewarmed, 16);
     }
 
+    /// Where the driver can't have two threads creating pipelines, both kinds of build wait for the one before to
+    /// end, whichever route it goes by; elsewhere nothing waits.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn creations_take_turns_where_the_driver_needs_it() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use sapphire_rhi::{GpuContextDesc, GpuInstance, GpuInstanceDesc};
+
+        let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+        let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
+        let module = gpu.device().create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(
+                "@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }
+                 @compute @workgroup_size(1) fn cs() {}"
+                    .into(),
+            ),
+        });
+        let render = |builds: &PipelineBuilds| {
+            let vertex = wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            };
+            let desc = wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: None,
+                vertex,
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            };
+            builds.render(gpu.device(), PipelineFamily::Debug, &desc);
+        };
+        let compute = |builds: &PipelineBuilds| {
+            let desc = wgpu::ComputePipelineDescriptor {
+                label: None,
+                layout: None,
+                module: &module,
+                entry_point: Some("cs"),
+                compilation_options: Default::default(),
+                cache: None,
+            };
+            builds.compute(gpu.device(), PipelineFamily::Debug, &desc);
+        };
+        let turns = PipelineBuilds { one_at_a_time: true, ..PipelineBuilds::plain() };
+        for build in [&render as &(dyn Fn(&PipelineBuilds) + Sync), &compute] {
+            let other = turns.turn();
+            std::thread::scope(|scope| {
+                let (done, built) = mpsc::channel();
+                scope
+                    .spawn(|| build(&PipelineBuilds::plain()))
+                    .join()
+                    .expect("no turn asked, none waited for");
+                scope.spawn(move || {
+                    build(&PipelineBuilds { one_at_a_time: true, ..PipelineBuilds::plain() });
+                    done.send(()).expect("the test waits");
+                });
+                assert!(built.recv_timeout(Duration::from_millis(200)).is_err(), "another's turn isn't over");
+                drop(other);
+                built.recv_timeout(Duration::from_secs(60)).expect("its turn came");
+            });
+        }
+    }
+
     #[test]
     fn past_the_first_frame_a_build_off_the_warm_up_is_a_hitch_and_one_on_it_isnt() {
-        let builds = PipelineBuilds::new(None);
+        let builds = PipelineBuilds::plain();
         let warming = builds.warming();
         builds.frame_started();
         count(&builds, PipelineFamily::Post, "the first frame's builds are no hitch");
@@ -1254,7 +1395,7 @@ mod tests {
     /// thread isn't the warm-up's. Other tests build at once in this process, so the counts only bound.
     #[test]
     fn the_warm_ups_builds_count_while_they_run() {
-        let builds = PipelineBuilds::new(None);
+        let builds = PipelineBuilds::plain();
         assert!(builds.building().is_none(), "the test's thread isn't the warm-up's");
         let before = warm_up_builds();
         let (held, release) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
@@ -1278,9 +1419,23 @@ mod tests {
         panic!("the build never counted as finished: {before:?} then {:?}", warm_up_builds());
     }
 
+    /// A tier counts as being made from the ask until its renderer is, on every clone of the live renderer's builds.
+    #[test]
+    fn a_tier_is_being_made_until_its_mark_drops() {
+        let builds = PipelineBuilds::plain();
+        let next = builds.clone();
+        assert!(!builds.is_making_a_tier());
+        let (first, second) = (builds.making_a_tier(), next.making_a_tier());
+        drop(first);
+        assert!(builds.is_making_a_tier() && next.is_making_a_tier(), "the second is still being made");
+        drop(second);
+        assert!(!builds.is_making_a_tier());
+        assert!(!PipelineBuilds::plain().is_making_a_tier(), "another renderer's builds");
+    }
+
     #[test]
     fn an_unlisted_key_is_named_once() {
-        let builds = PipelineBuilds::new(None);
+        let builds = PipelineBuilds::plain();
         let key = PipelineKey {
             family: sapphire_assets::material::MaterialFamily::Environment,
             flags: sapphire_assets::material::MaterialFlags::empty(),

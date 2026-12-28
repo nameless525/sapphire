@@ -2304,7 +2304,9 @@ mod tests {
                 std::hint::black_box(reason.holds(&frame, Phase::Gpu));
             }
         }
-        assert_eq!(scope.counts().allocations, 0);
+        if alloc::PER_THREAD_COUNTS {
+            assert_eq!(scope.counts().allocations, 0);
+        }
     }
 
     /// The thread's CPU time over a span of work is some of its wall time, where the OS says.

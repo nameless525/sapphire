@@ -45,8 +45,8 @@ pub(crate) struct FrameUniforms {
     /// keyed emission), made safe by [`emission_scale()`].
     pub emission_scale: f32,
     /// 1 when this group's view reads the capsules by cluster (M5 L18, the `lights` module's
-    /// `capsule_bins`): the main view's, on a frame with capsules and bins on. 0 reads the plain
-    /// loops: insets, and any frame without. Set by [`Self::with_capsules`].
+    /// `capsule_bins`): the main view's, on a frame with capsules and bins on. 0 takes the first
+    /// of each list: insets, and any frame without. Set by [`Self::with_capsules`].
     pub capsule_bins: u32,
     /// rgb: ambient light from above (`FramePacket::ambient`, sky × intensity).
     pub ambient_sky: [f32; 4],
@@ -60,7 +60,7 @@ pub(crate) struct FrameUniforms {
     pub weather: [f32; 4],
     /// The fog over the world and the sky (`FramePacket::fog`, M1 W3).
     pub fog: GpuFog,
-    /// x: the most of each capsule list the plain loops walk (M5 L18): the main view's lists'
+    /// x: the most of each capsule list a view without masks takes (M5 L18): the main view's lists'
     /// capacity, and an inset's [`UNBINNED_CAPSULES`] whatever its lists hold, since it reads no
     /// masks. yzw: 0. Set by [`Self::with_capsules`].
     pub capsules: [u32; 4],
@@ -140,7 +140,7 @@ impl FrameUniforms {
     }
 
     /// These constants as an inset's (M5 L18): the capsules are binned for the main view's clusters,
-    /// so an inset walks the plain loops, at most [`UNBINNED_CAPSULES`] of each list, however many the
+    /// so an inset takes the first of each list, at most [`UNBINNED_CAPSULES`], however many the
     /// lists hold for the main view's masks.
     pub(crate) fn inset_capsules(self) -> Self {
         self.with_capsules(false, UNBINNED_CAPSULES)
@@ -157,7 +157,7 @@ impl FrameUniforms {
     }
 
     /// These constants with their view reading the capsules by cluster where `masks` (M5 L18), and
-    /// otherwise walking at most `limit` capsules of each list by the plain loops.
+    /// otherwise taking the first `limit` capsules of each list at most.
     pub(crate) fn with_capsules(self, masks: bool, limit: usize) -> Self {
         Self { capsule_bins: u32::from(masks), capsules: [limit as u32, 0, 0, 0], ..self }
     }

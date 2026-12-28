@@ -348,6 +348,8 @@ pub struct UiTree {
     scale: f32,
     /// What every text's size is multiplied by: the player's text size ([`Self::set_text_scale`]).
     text_scale: f32,
+    /// Its panels' fills are solid ([`Self::set_solid_panels`]).
+    solid_panels: bool,
     size: Vec2,
     scratch: String,
     player: Player,
@@ -503,6 +505,7 @@ impl UiTree {
             dirty: true,
             scale: 1.0,
             text_scale: 1.0,
+            solid_panels: false,
             size: Vec2::ZERO,
             scratch: String::new(),
             player,
@@ -1169,6 +1172,13 @@ impl UiTree {
         }
     }
 
+    /// Whether its panels, the root's own children, fill solid from the next draw, however see-through their
+    /// look is: for a screen over another, whose words would show among its own. The root's look, the veil
+    /// over the frame, and everything on the panels draw as they are, and a panel's opacity fades it as ever.
+    pub fn set_solid_panels(&mut self, solid: bool) {
+        self.solid_panels = solid;
+    }
+
     /// Writes the screen into `list`, over whatever's there, with any new glyphs' texels.
     pub fn draw(&mut self, fonts: &mut UiFonts, atlas: &Atlas, list: &mut UiDrawList) {
         profiling::scope!("UiTree::draw");
@@ -1186,8 +1196,13 @@ impl UiTree {
             if shows {
                 list.set_mask(node.own_mask);
                 if let Some(look) = self.look_of(at) {
+                    let look = if self.solid_panels && node.parent == Some(0) {
+                        UiLook { fill: paint::solid(look.fill), ..*look }
+                    } else {
+                        *look
+                    };
                     paint::look(
-                        look,
+                        &look,
                         node.rect,
                         node.fill,
                         node.final_opacity,

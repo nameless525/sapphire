@@ -90,14 +90,14 @@ fn vs_vfx_stateless(@builtin(vertex_index) vertex: u32, @builtin(instance_index)
     out.air = vec4<f32>(0.0);
     out.cross_section = vec3<f32>(0.0);
     out.layer = 0u;
-    let instance = stateless_instances[stateless_instance_of(slot)];
+    var instance = stateless_instances[stateless_instance_of(slot)];
     let drawn = slot - instance.ids.z;
     if drawn >= instance.ids.w {
         return out;
     }
     // Every stride-th of its emitter's slots (M6 N10): 2 where its effect is thinned by its distance, else each.
     let index = drawn * max(u32(instance.wrap_center.w), 1u);
-    let emitter = stateless_emitters[instance.ids.y];
+    var emitter = stateless_emitters[instance.ids.y];
     let particle = stateless_particle(emitter, instance, index);
     if !particle.alive {
         return out;
@@ -134,7 +134,7 @@ fn vs_vfx_stateless(@builtin(vertex_index) vertex: u32, @builtin(instance_index)
     out.air.a = emitter.look.y;
     vfx_fogged(&out, world, color, vec3<f32>(0.0), emitter.look.x);
     out.layer = (kinds >> 12u) & 15u;
-    let look = stateless_looks[instance.ids.y];
+    var look = stateless_looks[instance.ids.y];
     if stateless.sheets != 0u && (look.sheet & VFX_SHEET) != 0u {
         out.layer = look.sheet + (stateless_sheet_frame(look, particle.age, particle.life) << VFX_SHEET_LAYER_SHIFT);
     }

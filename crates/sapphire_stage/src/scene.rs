@@ -6087,7 +6087,9 @@ mod tests {
                     scene.step();
                 }
             });
-            assert_eq!(steps.allocations, 0, "rule R6: {show:?}");
+            if sapphire_core::alloc::PER_THREAD_COUNTS {
+                assert_eq!(steps.allocations, 0, "rule R6: {show:?}");
+            }
         }
     }
 
@@ -6110,7 +6112,9 @@ mod tests {
             let _ = scene.frame_packet(0.5, Some((1, 1)), &mut ());
             scene.end_frame();
         }
-        assert_eq!(allocations, 0, "rule R6");
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(allocations, 0, "rule R6");
+        }
     }
 
     /// A town's and a fight's spawns make more shapes of entity than a query's lists start with. The
@@ -6159,7 +6163,9 @@ mod tests {
                 warmed.step();
             }
         });
-        assert_eq!(steps.allocations, 0, "rule R6");
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(steps.allocations, 0, "rule R6");
+        }
     }
 
     #[test]
@@ -6191,7 +6197,9 @@ mod tests {
             scene.end_frame();
         }
         assert_eq!(scene.with_screen_effects(|stack, _| stack.stats().pushed), layers, "the preset fired");
-        assert_eq!(allocations, 0, "rule R6");
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(allocations, 0, "rule R6");
+        }
     }
 
     #[test]
@@ -8054,7 +8062,9 @@ mod tests {
                 scene.animate_clip(Some((clip, 0)), 1.0);
             });
             assert_eq!(scene.anim_stats().evaluated, 1, "it evaluated");
-            assert_eq!(counts.allocations, 0, "{counts:?}");
+            if sapphire_core::alloc::PER_THREAD_COUNTS {
+                assert_eq!(counts.allocations, 0, "{counts:?}");
+            }
         }
 
         /// A clip's new version is drawn even by a frozen character.

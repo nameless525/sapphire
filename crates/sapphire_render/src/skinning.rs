@@ -1805,7 +1805,9 @@ mod tests {
         assert_ne!(fingerprint(&[0.5f32, 0.0]), fingerprint(&[0.5f32, 0.0, 0.0]), "a weight more");
         assert_ne!(fingerprint(&[0.5f32, 0.0]), fingerprint(&[0.5f32, 1e-30]), "a weight that moved");
         let (_, allocated) = sapphire_core::alloc::count_in_scope(|| fingerprint(&[rows]));
-        assert_eq!(allocated.allocations, 0, "a fingerprint allocates nothing");
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(allocated.allocations, 0, "a fingerprint allocates nothing");
+        }
     }
 
     /// What a pose kept of the last (M6 B8): the vertices of the sets whose every joint held, and whose
@@ -1852,7 +1854,9 @@ mod tests {
         assert!(!still(0, &moved(&[1]), true).same, "is still another pose");
         for (posed, weights) in [(&moved(&[3]), false), (&all, false), (&none, true)] {
             let (_, allocated) = sapphire_core::alloc::count_in_scope(|| still(0, posed, weights));
-            assert_eq!(allocated.allocations, 0, "telling what held allocates nothing");
+            if sapphire_core::alloc::PER_THREAD_COUNTS {
+                assert_eq!(allocated.allocations, 0, "telling what held allocates nothing");
+            }
         }
         let unskinned = JointSets::default();
         assert_eq!(unskinned.stillness(0, &[], &[], true), Stillness { same: true, vertices: 0 }, "no sets");
@@ -1915,7 +1919,9 @@ mod tests {
             skins.retain_once(&mut queue, |slot, _| slot != large + 1);
             skins.retain_once(&mut queue, |_, _| true);
         });
-        assert_eq!(allocated.allocations, 0, "each slot reused its own buffers");
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(allocated.allocations, 0, "each slot reused its own buffers");
+        }
         assert_eq!(queue, [small, large]);
         let skin = skins.slot_mut(large).expect("reused");
         assert!(!skin.held.active && !skin.held.drawn);

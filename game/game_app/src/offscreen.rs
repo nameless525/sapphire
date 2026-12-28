@@ -36,11 +36,13 @@ impl App for OffscreenGame {
         let path = options.capture.clone().ok_or_else(|| AppInitError::msg("no --capture"))?;
         let mut patches = options.patch_setup(platform).map(|setup| Patches::open(platform.host(), setup));
         let host = patches.as_ref().map_or(platform.host(), Patches::host).clone();
-        // A run nobody's playing shows the defaults, whatever whoever's machine this is has chosen.
-        let (show, first) = options.show(platform, host.content(), PlayerSettings::default())?;
+        // A run nobody's playing shows the defaults, whatever whoever's machine this is has chosen, but for a
+        // phone's dynamic resolution: a capture draws without it, and what it shows and records says so.
+        let settings = PlayerSettings { dynamic_resolution: false, ..PlayerSettings::default() };
+        let (show, first) = options.show(platform, host.content(), settings.clone())?;
         let update = patches.as_ref().and_then(Patches::check).map(|update| BootUpdate {
             update,
-            remake: options.make_show(platform.user_dir(), PlayerSettings::default(), None),
+            remake: options.make_show(platform.user_dir(), settings, None),
         });
         let capture = options.capture();
         #[cfg(feature = "playtest")]

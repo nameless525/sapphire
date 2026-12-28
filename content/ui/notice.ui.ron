@@ -1,6 +1,7 @@
 // The photosensitivity notice (M4 A3): what a first launch shows over the title until the player has read
 // it, with the flashes setting to hand. Focus starts on going on; the setting is a row above it, as on the
-// display page. The words scroll, so the largest text still fits a phone held either way.
+// display page. The words scroll, so the largest text still fits a phone held either way, and the setting
+// stands under them, in view from the start: in the list a phone 360 points high showed no sign of it.
 (
     type: "sapphire::assets::UiDocument",
     version: 2,
@@ -40,7 +41,7 @@
             (
                 name: "list",
                 parent: "panel",
-                layout: (direction: Column, gap: 12, shrink: 1, min_height: Points(112), padding: (left: 4, right: 4, top: 4, bottom: 4)),
+                layout: (direction: Column, gap: 12, shrink: 1, min_height: Points(56), padding: (left: 4, right: 4, top: 4, bottom: 4)),
                 mask: true,
                 scroll: Vertical,
             ),
@@ -67,8 +68,13 @@
                 ),
             ),
             (
+                name: "foot",
+                parent: "panel",
+                layout: (direction: Column, gap: 12, shrink: 0, padding: (left: 4, right: 4)),
+            ),
+            (
                 name: "flashes",
-                parent: "list",
+                parent: "foot",
                 layout: (
                     direction: Row,
                     align: Center,
@@ -117,11 +123,6 @@
                     color: (255, 192, 56, 255),
                     key_from: (path: "flashes", prefix: "display-flashes-"),
                 ),
-            ),
-            (
-                name: "foot",
-                parent: "panel",
-                layout: (direction: Column, shrink: 0, padding: (left: 4, right: 4)),
             ),
             (
                 name: "continue",

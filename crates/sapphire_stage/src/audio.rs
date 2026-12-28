@@ -2570,7 +2570,9 @@ mod tests {
         let ((_, starts), counts) = sapphire_core::alloc::count_in_scope(|| {
             gathered.gather(&system, 1.0 / 60.0, &full, &CueSounds::NONE, &fight)
         });
-        assert_eq!(counts.allocations, 0, "the fight's {FIGHT_SOUNDS} and {MAX_THUNDERS} thunders fit");
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(counts.allocations, 0, "the fight's {FIGHT_SOUNDS} and {MAX_THUNDERS} thunders fit");
+        }
         assert_eq!(starts, FIGHT_SOUNDS);
         assert_eq!(requests.len(), FIGHT_SOUNDS + MAX_THUNDERS);
         assert_eq!(thunders, MAX_THUNDERS as u64);

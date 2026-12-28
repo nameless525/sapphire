@@ -63,7 +63,8 @@ const OLDER: [(u32, &str, Pins); 4] = [
     ),
 ];
 
-/// A row of [`OLDER`]'s digests, one for each platform CI tests.
+/// A row of [`OLDER`]'s digests, one for each platform CI tests. A 64-bit Arm Android phone draws Linux's: its math
+/// library rounds every value here as glibc does, where Apple's and Windows' part from it in a last digit.
 struct Pins {
     macos_aarch64: u64,
     linux_x86_64: u64,
@@ -75,7 +76,7 @@ impl Pins {
     fn here(&self) -> Option<u64> {
         match (std::env::consts::OS, std::env::consts::ARCH) {
             ("macos", "aarch64") => Some(self.macos_aarch64),
-            ("linux", "x86_64") => Some(self.linux_x86_64),
+            ("linux", "x86_64") | ("android", "aarch64") => Some(self.linux_x86_64),
             ("windows", "x86_64") => Some(self.windows_x86_64),
             _ => None,
         }

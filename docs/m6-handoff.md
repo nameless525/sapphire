@@ -1006,7 +1006,7 @@ Each is a fact the spec now states beside its row; what the row or gate should s
 - **The live GPU particles row** (spec §3.4): GPU particles aren't built, and the CPU particles are capped at 4,096 to 512 by tier. Restate the row for the CPU path, or keep it for GPU particles when they come.
 - **The phones' active enemies row** (spec §3.4): six, while the benchmark's fights field twelve on every tier. Change the row, or the phones' fights.
 - **No share for the screen effects** (spec §3.3): the effects pack runs inside post's row, sized before it, and depth of field sits outside the total. Give them a share, or measure post's row with them on.
-- **The GPU frame column is a budget, not a deadline, as shipped** (spec §3.1): dynamic resolution, which holds frames under it, is off by default on every tier. Decide whether a tier turns it on by default.
+- **The GPU frame column is a budget, not a deadline, as shipped** (spec §3.1): dynamic resolution, which holds frames under it, starts off on a desktop. On a phone the game has started with it on since the first run on a real phone (spec §3.1), so there it's a deadline. Decide whether a desktop tier turns it on by default.
 - **`Combat::restart` runs in the game** (spec §3.7, "Starting over"): the title's new game restarts a fight once one has been played, a median of 8.4 to 9.2 ms and about 6,800 allocations on the MacBook. Hold the tables, or measure the game's path on a phone.
 
 ### Kill lines M6 ends over, and the steps held

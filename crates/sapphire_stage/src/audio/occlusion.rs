@@ -733,7 +733,9 @@ mod tests {
                 occlusion.measure(&at, some, |id| id.0.is_multiple_of(2));
             }
         });
-        assert_eq!(counts.allocations, 0);
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(counts.allocations, 0);
+        }
         assert!(occlusion.stats().rays > 0);
     }
 

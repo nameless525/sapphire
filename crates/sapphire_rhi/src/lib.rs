@@ -12,7 +12,8 @@
 //!   Android destroys the native window on every background. They time their swapchain waits
 //!   (acquire and present) into `sapphire_core::frame_waits`, which the frame clock leaves out of the
 //!   work Android's ADPF hint session hears (M4 T7).
-//! - The persistent Vulkan pipeline cache.
+//! - The persistent Vulkan pipeline cache, and the turn at a pipeline ([`PipelineTurn`]) where a driver can't have two
+//!   threads creating them at once.
 //!
 //! # Does not own
 //!
@@ -43,14 +44,16 @@ mod context;
 mod error;
 pub mod metal_fx;
 mod pipeline_cache;
+mod pipeline_turn;
 mod surface;
 mod transient;
 
 pub use backend::{BACKEND_OVERRIDE_ENV, DEBUG_OVERRIDE_ENV, GpuDebug, GpuInstance, GpuInstanceDesc};
-pub use caps::{BASE_VERTEX_MISDRAWN, FormatSupport, GpuCaps, PASSES_UNORDERED};
+pub use caps::{BASE_VERTEX_MISDRAWN, FormatSupport, GpuCaps, PASSES_UNORDERED, PIPELINES_RACED};
 pub use context::{GpuContext, GpuContextDesc};
 pub use error::RhiError;
 pub use pipeline_cache::PipelineCacheDesc;
+pub use pipeline_turn::PipelineTurn;
 pub use surface::{PresentPolicy, RenderSurface, SkipReason, SurfaceAcquire, SurfaceFrame, SurfaceTarget};
 pub use transient::{
     EVICT_AFTER_FRAMES, MIN_SPARE_BYTES, TransientDesc, TransientPool, TransientStats, TransientTexture,

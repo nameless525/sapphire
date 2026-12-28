@@ -249,6 +249,70 @@ fn a_small_phones_title_reaches_its_last_row_under_every_notice() {
     }
 }
 
+/// The photosensitivity notice's words can be longer than a phone is high, and its setting is what a player at
+/// risk needs: it's in view from the start, above the way on. Every device still reaches the words' end.
+#[test]
+fn a_phones_notice_shows_its_setting_from_the_start() {
+    use sapphire_input::{PadAxis, RawInput};
+
+    let notice = MenuScreen::NOTICE;
+    // The last is a phone of 2280×1080 at three pixels a point.
+    for size in [(844, 390), (667, 375), (760, 360)] {
+        for (locale, larger) in [("en", false), ("ja", false), ("en", true), ("ja", true)] {
+            for device in [Some(Device::Pad), Some(Device::Keyboard), Some(Device::Finger), None] {
+                // No device of the walk's is the mouse, which moves no focus.
+                let mut walk = Walk::new(assets(), locale, false, size, device.unwrap_or(Device::Finger));
+                if larger {
+                    walk.menus.open(DISPLAY);
+                    walk.settle();
+                    walk.choose(DISPLAY, "text");
+                    walk.choose(DISPLAY, "text");
+                    assert_eq!(walk.menus.settings().text_size, game_ui::menus::TextSize::Larger);
+                    walk.menus.close_all();
+                }
+                walk.menus.open(notice);
+                walk.settle();
+                walk.check(notice, false);
+                let at = format!("{locale} at {size:?}, larger {larger}, {device:?}");
+                let rect = |walk: &Walk, node: &str| {
+                    let tree = walk.tree(notice);
+                    tree.screen_rect(tree.find(node).unwrap())
+                };
+                let (list, setting, on) =
+                    (rect(&walk, "list"), rect(&walk, "flashes"), rect(&walk, "continue"));
+                assert!(
+                    list.max.y <= setting.min.y && setting.max.y <= on.min.y,
+                    "{at}: {list:?} {setting:?}"
+                );
+                assert!(on.max.y <= size.1 as f32, "{at}: {on:?}");
+
+                let ends = |walk: &Walk| rect(walk, "reduced").max.y <= list.max.y;
+                for _ in 0..20 {
+                    if ends(&walk) {
+                        break;
+                    }
+                    match device {
+                        Some(Device::Pad) => {
+                            for value in [1.0, 0.0] {
+                                let now = walk.now();
+                                let turned = RawInput::PadAxis { pad: 0, axis: PadAxis::RightY, value };
+                                walk.menus.controls_mut().push(now, turned);
+                                walk.frame();
+                            }
+                        }
+                        Some(Device::Keyboard) => walk.key(Scancode::PAGE_DOWN),
+                        Some(Device::Finger) => walk.drag_to(notice, "reduced"),
+                        None => walk.wheel(Vec2::new(0.0, -1.0)),
+                    }
+                    walk.settle();
+                }
+                assert!(ends(&walk), "{at}: the words' end is out of reach");
+                assert!(walk.wrong.is_empty(), "{:?}", walk.wrong);
+            }
+        }
+    }
+}
+
 /// Turns the mouse's wheel over `list` until `node` is wholly in it, and clicks it.
 fn wheel_to_and_click(walk: &mut Walk, screen: MenuScreen, list: &str, node: &str) {
     use sapphire_input::{MouseButton, RawInput};
@@ -1542,6 +1606,41 @@ fn a_drag_turns_the_photo_only_if_it_begins_on_the_picture() {
         assert_eq!(drag(&mut walk, TouchPhase::Up, list), list - outside);
         assert!(walk.commands.is_empty());
     }
+}
+
+/// A menu's panel is a little see-through, for the world behind it; over another menu it's solid, or that one's
+/// words show among its own (seen on a phone: "Settings" with the pause's title through it).
+#[test]
+fn a_menu_over_another_shows_none_of_its_words() {
+    let mut walk = Walk::new(assets(), "en", false, (844, 390), Device::Finger);
+    // The alphas each menu's panel fills with, from the bottom of the stack: its nine pieces each.
+    let panels = |walk: &Walk| {
+        let navy = walk.list.quads.iter().filter(|quad| quad.color[..3] == [12, 16, 34]);
+        let mut alphas: Vec<u8> = navy.map(|quad| quad.color[3]).collect();
+        assert_eq!(alphas.len() % 9, 0, "{alphas:?}");
+        alphas.dedup();
+        alphas
+    };
+    // The HUD's words under the pause are the world's: its panel stays as it's drawn.
+    walk.menus.open(MenuScreen::HUD);
+    walk.menus.open(MenuScreen::PAUSE);
+    walk.settle();
+    assert_eq!(panels(&walk), [225]);
+    walk.menus.open(SETTINGS);
+    walk.settle();
+    assert_eq!(panels(&walk), [225, 255]);
+    walk.menus.open(GRAPHICS);
+    walk.settle();
+    assert_eq!(panels(&walk), [225, 255]);
+    walk.menus.close(GRAPHICS);
+    walk.settle();
+    walk.menus.close(SETTINGS);
+    walk.settle();
+    assert_eq!(panels(&walk), [225]);
+    // Photo mode hides the pause, so its panel has only the world behind it.
+    walk.menus.open(PHOTO);
+    walk.settle();
+    assert_eq!(panels(&walk), [245]);
 }
 
 #[test]

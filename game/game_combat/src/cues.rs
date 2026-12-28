@@ -1793,7 +1793,9 @@ mod tests {
                 show.step(&sim, &mut screen, &presets, Mat4::IDENTITY, stage);
                 let _ = show.end_frame(1.0 / 60.0, 1.0 / 60.0, 1.0, &mut ());
             });
-            assert_eq!(counts.allocations, 0, "presentation step {tick}");
+            if sapphire_core::alloc::PER_THREAD_COUNTS {
+                assert_eq!(counts.allocations, 0, "presentation step {tick}");
+            }
         }
     }
 
@@ -1809,7 +1811,9 @@ mod tests {
         assert!(show.emitters.capacity() >= 128);
         show.take_effects(VfxLibrary::default_effects(), &presets).expect("the same names");
         let ((), counts) = sapphire_core::alloc::count_in_scope(|| show.prepare(&large));
-        assert_eq!(counts.allocations, 0);
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(counts.allocations, 0);
+        }
     }
 
     #[test]

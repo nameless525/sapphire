@@ -88,10 +88,11 @@ fn version_2_keeps_what_it_held_and_the_graphics_page_starts_as_before() {
     assert_eq!(read.auto_target, AutoTarget::Strong);
     assert_eq!(read.holds.mode(HeldAction::Heavy), HoldMode::Toggle);
     assert_eq!(read.holds.mode(HeldAction::LockOn), HoldMode::Toggle);
-    // What M4 T3 adds starts where the game ran before it: the device's tier, paced to the display, no
-    // dynamic resolution, no battery saver.
+    // What M4 T3 adds starts where the game ran before it: the device's tier, paced to the display, no battery
+    // saver, and dynamic resolution as a new game on this device has it.
     assert_eq!((read.quality, read.frame_cap), (QualityChoice::Automatic, FrameCap::Unlimited));
-    assert!(!read.dynamic_resolution && !read.battery_saver);
+    assert_eq!(read.dynamic_resolution, PlayerSettings::default().dynamic_resolution);
+    assert!(!read.battery_saver);
 }
 
 /// M4 T3's `settings.ron`, as that build wrote the fields it holds: the graphics page off its defaults.

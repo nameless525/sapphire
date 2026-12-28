@@ -329,7 +329,7 @@ fn disabling_bloom_releases_only_its_dormant_bindings() {
         settings.glare,
         settings.post_variants,
         false,
-        &crate::pipeline_builds::PipelineBuilds::new(None),
+        &crate::pipeline_builds::PipelineBuilds::of(&gpu),
         &ShaderSources::compiled_in(),
     )
     .expect("post");

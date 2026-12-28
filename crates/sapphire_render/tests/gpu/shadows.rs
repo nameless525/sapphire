@@ -748,7 +748,11 @@ fn the_key_light_is_quantized_and_steps_redraw_every_cascade() {
     // A slope of (1.001, 0.0009): under half of the 0.005 step either way.
     harness.sun_toward(Vec3::new(1.001, 1.0, 0.0009).normalize());
     let turned = harness.render();
-    assert_eq!(turned.pixels, still.pixels, "a sub-step turn moves nothing");
+    // A code is rounding: the maps are the same, but the lit split takes N·L from the light as it is, which can turn
+    // a pixel of the shadow's edge the other way (an Adreno 640 does along one side). A shadow that followed the
+    // turn would change its edge by some 20 codes.
+    let (count, most) = parted(&turned.pixels, &still.pixels);
+    assert!(most <= 1, "a sub-step turn moves nothing: {count} pixels by up to {most} codes");
     assert_eq!(turned.stats.shadows.light_steps, 0);
     harness.sun_toward(Vec3::new(1.1, 1.0, 0.0).normalize());
     let stepped = harness.render();

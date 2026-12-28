@@ -21,6 +21,11 @@
 //! has come back: one where each frame waited for the last, up to [`READBACKS`] where frames
 //! overlap (M6 B7), each kept for that frame ([`FrameTimer::read`]) and the newest kept on. Steady
 //! frames allocate only wgpu's own map callback; nothing here runs unless timing is turned on.
+//!
+//! **Neighbouring pairs resolve with one command.** With a command for each pass's pair, a Galaxy S10e's driver
+//! (Adreno 640) held the queue's submit while the GPU worked, 48 ms against 6 with timing off. The frame's thread
+//! and the GPU then took turns, the phone lowered both their clocks, and the game fell from 24 frames a second to
+//! 11.5. With one command it draws 23.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -34,8 +39,10 @@ use sapphire_rhi::{GpuContext, wgpu};
 const READBACKS: usize = 3;
 /// Pairs the first query set holds; it grows to fit the graph.
 const INITIAL_PAIRS: u32 = 32;
-/// Each timestamp pair owns one resolve slot at the required alignment.
+/// Where a resolve may write: each run of neighbouring pairs starts on this.
 const RESOLVE_ALIGNMENT: u64 = wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT;
+/// A resolved pair's two timestamps.
+const PAIR_BYTES: u64 = 2 * wgpu::QUERY_SIZE as u64;
 
 /// Readback states, in an `AtomicU8` the map callback writes.
 const FREE: u8 = 0;
@@ -165,30 +172,39 @@ struct Readback {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ResolvedPass {
     name: &'static str,
+    /// Its pair in the query set, by its place in the graph's running order.
     pair: u32,
+    /// Where its pair resolves to.
+    offset: u64,
 }
 
-impl ResolvedPass {
-    fn queries(&self) -> Range<u32> {
-        let first = 2 * self.pair;
-        first..first + 2
-    }
-
-    fn offset(&self) -> u64 {
-        u64::from(self.pair) * RESOLVE_ALIGNMENT
-    }
-}
-
+/// The written passes of `input`, in order, with where each one's pair resolves to: right after the pair before
+/// it in the query set, or at the next aligned offset where that pair wasn't written.
 fn written_passes(input: impl Iterator<Item = (&'static str, bool)>) -> impl Iterator<Item = ResolvedPass> {
+    let mut end = 0;
+    let mut joins = false;
     // begin has already checked the pass count against the query-set limit.
-    input
-        .enumerate()
-        .filter_map(|(pair, (name, written))| written.then_some(ResolvedPass { name, pair: pair as u32 }))
+    input.enumerate().filter_map(move |(pair, (name, written))| {
+        let joined = std::mem::replace(&mut joins, written);
+        written.then(|| {
+            let offset = if joined { end } else { u64::next_multiple_of(end, RESOLVE_ALIGNMENT) };
+            end = offset + PAIR_BYTES;
+            ResolvedPass { name, pair: pair as u32, offset }
+        })
+    })
 }
 
-/// Copy and map through the last written slot. Holes are never decoded.
+/// The resolves that `passes` take: each run of neighbouring pairs' queries, which are all written, and the offset
+/// it resolves to.
+fn resolves(passes: &[ResolvedPass]) -> impl Iterator<Item = (Range<u32>, u64)> + '_ {
+    passes
+        .chunk_by(|a, b| b.pair == a.pair + 1)
+        .map(|run| (2 * run[0].pair..2 * (run[run.len() - 1].pair + 1), run[0].offset))
+}
+
+/// Copy and map through the last written pair. Holes are never decoded.
 fn readback_size(passes: &[ResolvedPass]) -> u64 {
-    passes.last().map_or(0, |pass| pass.offset() + RESOLVE_ALIGNMENT)
+    passes.last().map_or(0, |pass| pass.offset + PAIR_BYTES)
 }
 
 /// What the executor asks of a GPU timer, once per frame. The executor holds its timer as a
@@ -376,8 +392,8 @@ impl FrameTimer for PassTimer {
         }
         let mut encoder =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pass timings") });
-        for pass in &readback.passes {
-            encoder.resolve_query_set(&self.query_set, pass.queries(), &self.resolve, pass.offset());
+        for (queries, offset) in resolves(&readback.passes) {
+            encoder.resolve_query_set(&self.query_set, queries, &self.resolve, offset);
         }
         let used = readback_size(&readback.passes);
         encoder.copy_buffer_to_buffer(&self.resolve, 0, &readback.buffer, 0, used);
@@ -439,7 +455,7 @@ fn pair(bytes: &[u8], pass: &ResolvedPass) -> Option<(u64, u64)> {
         let word: [u8; 8] = bytes[offset..offset + 8].try_into().expect("8 bytes");
         u64::from_le_bytes(word)
     };
-    let offset = pass.offset() as usize;
+    let offset = pass.offset as usize;
     let (start, end) = (ticks(offset), ticks(offset + 8));
     (end >= start && end != u64::MAX).then_some((start, end))
 }
@@ -465,6 +481,7 @@ fn create(device: &wgpu::Device, pairs: u32) -> (wgpu::QuerySet, wgpu::Buffer, V
         ty: wgpu::QueryType::Timestamp,
         count: 2 * pairs,
     });
+    // Room for every pair in a run of its own.
     let size = u64::from(pairs) * RESOLVE_ALIGNMENT;
     let resolve = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("pass timestamp resolve"),
@@ -494,33 +511,45 @@ fn create(device: &wgpu::Device, pairs: u32) -> (wgpu::QuerySet, wgpu::Buffer, V
 mod tests {
     use super::*;
 
+    /// Whatever passes took timestamps, every written pair is resolved once and no other, to a place of its own,
+    /// with one resolve for each run of neighbours, runs longer than the alignment among them.
     #[test]
-    fn written_pairs_keep_their_aligned_slots() {
-        let mut passes = Vec::new();
-        for mask in 0u32..256 {
-            passes.clear();
-            let input = (0..8).map(|pair| ("pass", mask & (1 << pair) != 0));
-            passes.extend(written_passes(input));
-            let queries: Vec<_> = passes.iter().map(ResolvedPass::queries).collect();
-            let written: Vec<_> = (0..8).filter(|pair| mask & (1 << pair) != 0).collect();
-            let expected: Vec<_> = written.iter().map(|pair| 2 * pair..2 * pair + 2).collect();
-            assert_eq!(queries, expected, "mask {mask:#x}");
-            assert_eq!(passes.len(), mask.count_ones() as usize);
-            let offsets: Vec<_> = passes.iter().map(ResolvedPass::offset).collect();
-            let expected: Vec<_> = written.iter().map(|&pair| u64::from(pair) * RESOLVE_ALIGNMENT).collect();
-            assert_eq!(offsets, expected, "mask {mask:#x}");
-            assert_eq!(
-                readback_size(&passes),
-                u64::from(u32::BITS - mask.leading_zeros()) * RESOLVE_ALIGNMENT
-            );
+    fn neighbouring_pairs_resolve_together_and_unwritten_ones_never() {
+        let few = (0u32..256).map(|mask| (0..8).map(|pair| mask & (1 << pair) != 0).collect::<Vec<_>>());
+        let long = [15, 16, 17, 33].map(|run| [vec![true; run], vec![false, true, true]].concat());
+        for written in few.chain(long) {
+            let passes: Vec<_> = written_passes(written.iter().map(|&written| ("pass", written))).collect();
+            let pairs: Vec<_> = passes.iter().map(|pass| pass.pair as usize).collect();
+            let expected: Vec<_> = (0..written.len()).filter(|&pair| written[pair]).collect();
+            assert_eq!(pairs, expected, "{written:?}");
+            let mut resolved = Vec::new();
+            let mut end = 0;
+            for (queries, offset) in resolves(&passes) {
+                assert_eq!(offset % RESOLVE_ALIGNMENT, 0, "{written:?}: a resolve starts aligned");
+                assert!(offset >= end, "{written:?}: over the resolve before");
+                end = offset;
+                for query in queries {
+                    resolved.push((query, end));
+                    end += PAIR_BYTES / 2;
+                }
+            }
+            let expected: Vec<_> = passes
+                .iter()
+                .flat_map(|pass| {
+                    [(2 * pass.pair, pass.offset), (2 * pass.pair + 1, pass.offset + PAIR_BYTES / 2)]
+                })
+                .collect();
+            assert_eq!(resolved, expected, "{written:?}: decoded where it was resolved");
+            assert_eq!(readback_size(&passes), end, "{written:?}");
+            assert!(end <= written.len() as u64 * RESOLVE_ALIGNMENT, "{written:?}: past the buffer");
+            let runs = (0..written.len()).filter(|&at| written[at] && (at == 0 || !written[at - 1])).count();
+            assert_eq!(resolves(&passes).count(), runs, "{written:?}");
         }
-        let empty: Vec<_> = written_passes(std::iter::empty()).collect();
-        assert!(empty.is_empty());
-        assert_eq!(readback_size(&empty), 0);
+        assert_eq!(readback_size(&[]), 0);
     }
 
     #[test]
-    fn decode_reads_sparse_aligned_offsets_and_drops_invalid_pairs() {
+    fn decode_reads_only_written_pairs_and_drops_invalid_ones() {
         let passes: Vec<_> = written_passes(
             [
                 ("first", true),
@@ -533,9 +562,8 @@ mod tests {
             .into_iter(),
         )
         .collect();
-        assert_eq!(passes.iter().map(ResolvedPass::offset).collect::<Vec<_>>(), [0, 512, 768, 1280]);
-        // Valid-looking data in unwritten slots must not appear in the sample.
-        let bytes = resolved(&[(100, 200), (0, 0), (150, 400), (300, u64::MAX), (0, 0), (500, 600)]);
+        assert_eq!(passes.iter().map(|pass| pass.offset).collect::<Vec<_>>(), [0, 256, 272, 512]);
+        let bytes = resolved(&passes, &[(100, 200), (150, 400), (300, u64::MAX), (500, 600)]);
         let mut out = Vec::new();
         assert!(!decode(&bytes, &passes, 6, 1.0, &mut out));
         assert_eq!(out.iter().map(|pass| pass.name).collect::<Vec<_>>(), ["first", "next", "last"]);
@@ -543,10 +571,17 @@ mod tests {
         assert_eq!(out[2].start, Duration::from_nanos(400));
     }
 
-    fn resolved(pairs: &[(u64, u64)]) -> Vec<u8> {
-        let mut bytes = vec![0xaa; pairs.len() * RESOLVE_ALIGNMENT as usize];
-        for (pair, &(start, end)) in pairs.iter().enumerate() {
-            let offset = pair * RESOLVE_ALIGNMENT as usize;
+    /// `names`' passes, all written.
+    fn all<const N: usize>(names: [&'static str; N]) -> Vec<ResolvedPass> {
+        written_passes(names.into_iter().map(|name| (name, true))).collect()
+    }
+
+    /// A readback holding `pairs` where `passes` resolve, and between them what reads as a valid pair.
+    fn resolved(passes: &[ResolvedPass], pairs: &[(u64, u64)]) -> Vec<u8> {
+        assert_eq!(passes.len(), pairs.len());
+        let mut bytes = vec![0; readback_size(passes) as usize];
+        for (pass, &(start, end)) in passes.iter().zip(pairs) {
+            let offset = pass.offset as usize;
             bytes[offset..offset + 8].copy_from_slice(&start.to_le_bytes());
             bytes[offset + 8..offset + 16].copy_from_slice(&end.to_le_bytes());
         }
@@ -556,12 +591,8 @@ mod tests {
     /// A frame's start is its earliest valid pair's, on the GPU's own clock, and its end that plus the span.
     #[test]
     fn a_frame_starts_at_its_earliest_valid_pair_on_the_gpus_clock() {
-        let passes = [
-            ResolvedPass { name: "first", pair: 0 },
-            ResolvedPass { name: "second", pair: 1 },
-            ResolvedPass { name: "invalid", pair: 2 },
-        ];
-        let bytes = resolved(&[(1_000, 1_400), (900, 2_000), (10, 5)]);
+        let passes = all(["first", "second", "invalid"]);
+        let bytes = resolved(&passes, &[(1_000, 1_400), (900, 2_000), (10, 5)]);
         let start = first_start(&bytes, &passes, 2.0);
         assert_eq!(start, Some(Duration::from_nanos(1_800)), "the earliest valid pair, in nanoseconds");
         let mut out = Vec::new();
@@ -574,16 +605,16 @@ mod tests {
 
     #[test]
     fn completeness_requires_every_expected_pair_to_decode() {
-        let passes = [ResolvedPass { name: "first", pair: 0 }, ResolvedPass { name: "second", pair: 1 }];
-        let valid = resolved(&[(10, 20), (30, 40)]);
+        let passes = all(["first", "second"]);
+        let valid = resolved(&passes, &[(10, 20), (30, 40)]);
         let mut out = Vec::new();
         assert!(decode(&valid, &passes, 2, 1.0, &mut out));
         assert_eq!(out.len(), 2);
-        assert!(decode(&resolved(&[(0, 0), (30, 30)]), &passes, 2, 1.0, &mut out));
+        assert!(decode(&resolved(&passes, &[(0, 0), (30, 30)]), &passes, 2, 1.0, &mut out));
         assert_eq!(out.len(), 2, "zero timestamps and zero durations are valid");
         assert!(!decode(&valid, &passes, 3, 1.0, &mut out), "one graph pass was unwritten");
         for invalid in [(40, 30), (30, u64::MAX)] {
-            assert!(!decode(&resolved(&[(10, 20), invalid]), &passes, 2, 1.0, &mut out));
+            assert!(!decode(&resolved(&passes, &[(10, 20), invalid]), &passes, 2, 1.0, &mut out));
             assert_eq!(out.len(), 1, "a partial sample remains available");
         }
         let mut both = Vec::new();
@@ -599,12 +630,8 @@ mod tests {
     #[test]
     fn decodes_written_pairs_relative_to_the_first_start() {
         // Post starts before main ends, as on a tile-based GPU; bloom ends while post runs.
-        let bytes = resolved(&[(1000, 1500), (1200, 4200), (5000, 4000), (1300, 2000)]);
-        let passes: Vec<_> = ["main", "post", "broken", "bloom"]
-            .into_iter()
-            .enumerate()
-            .map(|(pair, name)| ResolvedPass { name, pair: pair as u32 })
-            .collect();
+        let passes = all(["main", "post", "broken", "bloom"]);
+        let bytes = resolved(&passes, &[(1000, 1500), (1200, 4200), (5000, 4000), (1300, 2000)]);
         let mut out = Vec::new();
         // 2 ns per tick.
         assert!(!decode(&bytes, &passes, 4, 2.0, &mut out));
@@ -623,13 +650,8 @@ mod tests {
         assert_eq!(timings.get("post").map(|post| post.exclusive), Some(ns(5400)));
         assert_eq!(timings.get("uploads"), None);
 
-        decode(
-            &resolved(&[(10, 5)]),
-            &[ResolvedPass { name: "only broken", pair: 0 }],
-            1,
-            1.0,
-            &mut Vec::new(),
-        );
+        let broken = all(["only broken"]);
+        decode(&resolved(&broken, &[(10, 5)]), &broken, 1, 1.0, &mut Vec::new());
         let mut empty = vec![PassTime { name: "stale", start: ns(0), duration: ns(1), exclusive: ns(1) }];
         assert!(decode(&[], &[], 0, 1.0, &mut empty));
         assert!(empty.is_empty(), "an empty frame clears the old timings");

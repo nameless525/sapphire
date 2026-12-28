@@ -3713,8 +3713,10 @@ mod tests {
         let scope = sapphire_core::alloc::AllocScope::begin();
         actors.follow(&fresh, &cast);
         let allocations = scope.counts();
-        assert_eq!(allocations.allocations, 0, "following a new world retains camera preparation");
-        assert_eq!(allocations.bytes, 0);
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(allocations.allocations, 0, "following a new world retains camera preparation");
+            assert_eq!(allocations.bytes, 0);
+        }
         let start = spawns().player.position();
         assert_eq!(actors.fighters[0].root.position(0.0), start, "it doesn't slide back across the square");
         assert_eq!(actors.fighters[0].root.position(1.0), start);

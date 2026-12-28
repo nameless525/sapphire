@@ -19,8 +19,9 @@ use xxhash_rust::xxh3::xxh3_64;
 /// arm64: an Apple M5, in every profile, since Jolt is built alike in all. CI's macOS runners must agree.
 const DIGEST_AARCH64: Option<u64> = Some(0x13c8_ebc1_c89c_b47c);
 
-/// x86-64: unset until CI's Linux and Windows runners have both printed it.
-const DIGEST_X86_64: Option<u64> = None;
+/// x86-64: CI's Linux and Windows runners. It's arm64's own, as Jolt's cross-platform mode intends. Each is pinned, and a
+/// run is held to its own architecture's alone.
+const DIGEST_X86_64: Option<u64> = Some(0x13c8_ebc1_c89c_b47c);
 
 const EXPECTED: Option<u64> = if cfg!(target_arch = "aarch64") {
     DIGEST_AARCH64

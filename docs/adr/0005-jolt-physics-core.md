@@ -36,5 +36,5 @@ This ADR covers the first piece, the native library: how Jolt is kept, built and
 - A new Jolt version is a deliberate change: replace the source, port the patches, pin the digests again.
 - **x86-64 needs a CPU with SSE4.2 and POPCNT once the game links Jolt.** The engine's own Rust is built for Rust's default x86-64, which asks for SSE3 at most on Windows and SSE2 on Linux, and nothing checks the CPU at startup. Intel's CPUs have had both since 2008 and AMD's since 2011 to 2013, and Android's x86-64 ABI promises them. Before the game links the crate, either the engine's own baseline moves to `x86-64-v2` or the app checks and says so.
 - Steps of one world run on the calling thread. More threads are a later decision.
-- The digest of a falling pile is pinned for arm64. x86-64's is unset until CI's Linux and Windows runners have both printed it, and `tests/determinism.rs` fails there until then.
+- The digest of a falling pile is pinned for arm64 and for x86-64, where Linux and Windows agree. Both are the same value, so this pile falls alike on both, to the bit.
 - A build that links the crate ships Jolt's licence: `platform/notices/notices.toml` names third-party source that one of our own crates builds.

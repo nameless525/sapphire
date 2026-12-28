@@ -44,7 +44,7 @@ The [seven independent builds](m7-optimization.md#m6-playback) include both line
 
 Two separate compatibility checks found differences outside that replay corpus.
 
-- **[Animation labels](tools/graph_v2/README.md).** The release build still fails all seven presentation digests. Both profiles reproduced the original pairs after changing only the test to read the label bound to the state. Keep A5c open until that fix passes unmodified on the tag.
+- **[Animation labels](tools/graph_v2/README.md).** The release build still fails all seven presentation digests. Both profiles reproduced the original pairs after changing only the test to read the label bound to the state. M6 fixed the test in `4e9b7f709`. Close A5c when it passes unmodified on the tag.
 - **[Zone v8–33](tools/zone/README.md).** Both proving zones survived direct and staged upgrades. The v32 hub cook still contains `0.78` bloom scatter despite a source value of `0.5`. Compare the embedded presentation and the actual navigation dependency in addition to the decoded simulation.
 
 ## Reproduce the review

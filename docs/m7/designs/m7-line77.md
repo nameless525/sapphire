@@ -134,7 +134,9 @@ Each row says what M6 changed and what the named M7 package must do. The [owner 
 
 The sixth [playback](m7-optimization.md#m6-playback) runner uses line 77 with the same 52 recordings. Match the scenario tables to the revision. The headless run cannot check images, effects or device cost.
 
-### Faults still open in M6
+<a id="faults-still-open-in-m6"></a>
+
+### Faults at line 77, and where each stands
 
 | Fault at line 77 | Owner and action |
 |---|---|

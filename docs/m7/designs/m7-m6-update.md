@@ -1,6 +1,6 @@
 # M6 line 46 and the M7 handoff
 
-**Historical comparison.** Use [line 77](m7-line77.md) for the current schema, rendering and CI decisions, and [line 47](m7-line47.md) as the earlier offline baseline. All line 46 measurements below retain their original scope.
+**Historical comparison.** Use [line 77](m7-line77.md) for the current schema, rendering and CI decisions, and [line 47](m7-line47.md) as the earlier offline baseline. All line 46 measurements below retain their original scope. M6 has since fixed A5c (`4e9b7f709`) and the `link_env()` flag (`4dafcd345`).
 
 The 11 commits from `b04f89ad8` to [`185b06b4`](https://github.com/nameless525/sapphire/tree/185b06b484655979c4fe93ca5cab5c281037c3d1) change 105 files. Before retiring desktop reflections, preserve water depth for fog. Reserve Material 21 and Foliage 9 (M6 ships Material 20 at line 77). The [release gate](m7-plan.md#m6-handoff) remains open. Engine references below use the newer tree.
 

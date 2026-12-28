@@ -1,11 +1,16 @@
 """Hold the register of what M6 left to M7: every row has an owner the plan knows."""
+from contextlib import redirect_stdout
+from functools import partial
+from io import StringIO
 import json
+from pathlib import Path
+import tempfile
 import unittest
+from unittest import mock
 
 if __package__:
     from . import m7_carryover as carry
 else:
-    from pathlib import Path
     import sys
     if sys.flags.isolated:
         sys.path.append(str(Path(__file__).resolve().parent))
@@ -20,8 +25,41 @@ class Register(unittest.TestCase):
     def test_every_item_m6_left_has_an_owner(self):
         packages = json.loads(carry.MANIFEST.read_text(encoding="utf-8"))["packages"]
         register = carry.rows()
-        self.assertGreater(len(register), 40)
+        self.assertGreaterEqual(len(register), carry.LEFT)
         self.assertEqual(carry.audit(register, packages), [])
+        self.assertEqual(carry.first_table(register), [])
+
+    def test_a_register_that_lost_or_misnamed_a_row_is_refused(self):
+        text = carry.REGISTER.read_text(encoding="utf-8")
+        lines = text.splitlines(keepends=True)
+        header = "| " + " | ".join(carry.COLUMNS) + " |"
+        last = text.rindex(header)
+        end = next(n for n, line in enumerate(lines) if "</a>C160 |" in line)
+        first = next(n for n, line in enumerate(lines) if line.startswith("| [C044](#c044) |"))
+        own = next(n for n, line in enumerate(lines) if "</a>C044 |" in line)
+        broken = {
+            "a renamed header": text[:last] + header.replace("Adds", "Size") + text[last + len(header):],
+            "a lost table": text[:last],
+            "a lost row": "".join(lines[:end] + lines[end + 1:]),
+            "another owner in the first table": "".join(
+                lines[:first] + [lines[first].replace("[D3](m7-plan.md#pkg-d3)", "[AK5](m7-plan.md#pkg-ak5)")] + lines[first + 1:]),
+            "a closed row in the first table": "".join(
+                lines[:own] + [lines[own].replace("</a>C044 | ", "</a>C044 | Closed in #900. ")] + lines[own + 1:]),
+            "no first table": text.replace("| Why it comes first |", "| Why |"),
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / carry.REGISTER.name
+            for name, changed in {"the register": text, **broken}.items():
+                path.write_text(changed, encoding="utf-8")
+                with self.subTest(name), mock.patch.object(carry, "REGISTER", path), \
+                        mock.patch.object(carry, "rows", partial(carry.rows, path)), \
+                        mock.patch.object(carry, "first_table", partial(carry.first_table, path=path)), \
+                        redirect_stdout(StringIO()):
+                    if name == "the register":
+                        carry.main([])
+                    else:
+                        self.assertNotEqual(changed, text)
+                        self.assertRaises(SystemExit, carry.main, [])
 
     def test_a_row_without_a_home_is_refused(self):
         packages = {"D0": {}, "D1": {}}
@@ -49,6 +87,8 @@ class Register(unittest.TestCase):
     def test_days_count_for_the_first_owner(self):
         rows = [row(owner="[D0](m7-plan.md#pkg-d0), [BI3](m7-plan.md#pkg-bi3)", size="M"),
                 row("C002", owner="Maintainer · a phone", size="—")]
+        self.assertEqual(carry.summary(rows), ({"D": 1, "Maintainer": 1}, 3.0))
+        rows.append(row("C003", item="**Closed in #900: done.**"))
         self.assertEqual(carry.summary(rows), ({"D": 1, "Maintainer": 1}, 3.0))
 
 

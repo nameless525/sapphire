@@ -4,7 +4,7 @@
 
 [Master Plan](../../m7-plan.md) · [Architecture](../../m7-architecture.md) · [Capacity](../../m7-capacity.md) · [Acceptance](../../m7-acceptance.md)
 
-The figures below are qualification targets and model estimates. Verify the historical M6 reference `bed1a153d` and the planned `v0.3.0` handoff independently under the [handoff checklist](../../m7-plan.md#m6-handoff) (the current M6 baseline is [line 77 `08a724504`](../../m7-architecture.md#m6-line77), branch `m6-l77-record`; the handoff still owes the `symbols::link_env()` `CXXFLAGS` contraction flag fix, and the `v0.3.0` lock re-allocates the five cooked-asset schema advances Mesh 19, Material 20, Zone 33, WaterMesh 5 and TerrainLayers 5). Require reproducible traces on shipping builds for sign-off.
+The figures below are qualification targets and model estimates. Verify the historical M6 reference `bed1a153d` and the `v0.3.0` handoff independently under the [handoff checklist](../../m7-plan.md#m6-handoff) (the current M6 baseline is [line 77 `08a724504`](../../m7-architecture.md#m6-line77), branch `m6-l77-record`; M6 fixed the `symbols::link_env()` `CXXFLAGS` contraction flag in `4dafcd345`, and the `v0.3.0` lock re-allocates the five cooked-asset schema advances Mesh 19, Material 20, Zone 33, WaterMesh 5 and TerrainLayers 5). Require reproducible traces on shipping builds for sign-off.
 
 Track NW (`NW0`–`NW5`) extends Sapphire's 3-Layer Living World Platform across Desktop and Mobile with:
 1. First-class **`SimulationProfile::DesktopAAA`** & **`TierCapacityConfig`** lifting mobile bitwidths while preserving `MobileCompact` (`ML`/`MH`) legacy ABI bytes.

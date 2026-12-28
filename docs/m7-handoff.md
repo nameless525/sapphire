@@ -191,7 +191,7 @@ Each was made to close M6, and each can be turned back.
    - *N8b and N9* stand in for N14, which was killed unbuilt, and need qualifying on matching workloads.
    - *Exit tests 6, 11 and 15* are accepted as M6's debt, and the plan names who owns each.
 4. **Time the tag. This is M7's first measuring job,** since no benchmark timing was read on the code 0.3.0 ships. Run the exit tests' timed units on the Mac Studio by [m6-exit-run.md](m6-exit-run.md)'s procedure, exit tests 2, 3, 11 and 15 before the rest. Take W10's probes in the same sittings. Until then, don't compare a branch of M7 with a figure on this page.
-5. **Write down the kill lines nobody judged.** 37 M6 packages have a kill line in milliseconds with no written verdict. The final run's raw report should hold their figures: read it before you time them again. The carryover names them ([C101](m7/designs/m7-m6-carryover.md#c101)).
+5. **Write down the kill lines nobody judged.** 36 M6 packages have a kill line in milliseconds with no written verdict. The final run's raw report should hold their figures: read it before you time them again. The carryover names them ([C101](m7/designs/m7-m6-carryover.md#c101)).
 6. **Build the verifier.** The M7 lead builds `m6_0_3_0_contract.lock` and `cargo --locked xtask --locked verify-m6-handoff --tag v0.3.0`. **Neither exists yet, and no M6 package builds them.** Nothing of M7-A merges before it passes.
 7. **Answer every row of the carryover:** accept its owner in M7, name another, or write "not in M7".
 8. **Then D0,** [the physics decision and contracts](m7/designs/m7-plan.md#pkg-d0), and the packages after it.

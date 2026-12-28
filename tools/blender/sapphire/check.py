@@ -12,7 +12,7 @@ import os
 import bpy
 
 from . import pipeline
-from .settings import clear_check
+from .settings import absolute, clear_check
 
 
 def run(context, root=None):
@@ -25,7 +25,10 @@ def run(context, root=None):
             root = settings.content_root or os.path.dirname(settings.export_path)
         if not root:
             raise pipeline.PipelineError("export first, or choose the content folder to check")
-        root = bpy.path.abspath(root)
+        try:
+            root = absolute(root)
+        except ValueError as error:
+            raise pipeline.PipelineError(str(error)) from None
         report = pipeline.check(pipeline.binary(context), root)
     except pipeline.PipelineError as error:
         settings.check_summary = f"Check could not run: {error.reason}"

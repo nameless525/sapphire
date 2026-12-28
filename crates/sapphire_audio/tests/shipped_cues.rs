@@ -3,6 +3,7 @@
 //! at the first number's remainder by its length, the rule a list was played by. A footstep switches on the surface:
 //! stone, and every surface it has no case for, plays its version 2 list; grass plays its own (M6 A6).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use sapphire_assets::AssetId;
@@ -15,7 +16,8 @@ use sapphire_audio::{
 use sapphire_core::Name;
 
 /// Each shipped cue's list as its version 2 document named it, in order, by its path under `content/`: what its
-/// tree must play as, pinned here so a migration that moved a sound would show.
+/// tree must play as, pinned here so a migration that moved a sound would show. Two sounds differ from that
+/// document's, whose IDs were other files' than its comments said: the stone footstep's last, and a swing's second.
 const VERSION_2_LISTS: &[(&str, &[&str])] = &[
     (
         "audio/body_fall.cue.ron",
@@ -108,7 +110,7 @@ const VERSION_2_LISTS: &[(&str, &[&str])] = &[
             "2335d401-1961-4411-8190-59a1d4e3ebe9",
             "9b379deb-aa7d-4b2f-8159-b39a982efe2b",
             "4b4b02d9-d31e-4477-aa2e-1cee335c363d",
-            "3cd19ff2-fcc7-443a-a86e-ce99ce7ca406",
+            "1ef48620-eb67-42fa-88e8-ede168d1bf64",
         ],
     ),
     (
@@ -118,12 +120,12 @@ const VERSION_2_LISTS: &[(&str, &[&str])] = &[
             "2335d401-1961-4411-8190-59a1d4e3ebe9",
             "9b379deb-aa7d-4b2f-8159-b39a982efe2b",
             "4b4b02d9-d31e-4477-aa2e-1cee335c363d",
-            "3cd19ff2-fcc7-443a-a86e-ce99ce7ca406",
+            "1ef48620-eb67-42fa-88e8-ede168d1bf64",
         ],
     ),
     (
         "audio/swing.cue.ron",
-        &["66fe7f41-fcfd-43ac-9bc5-1c9ac00d21db", "4c334802-41a9-4417-b9e4-86d2aa5cffe7"],
+        &["66fe7f41-fcfd-43ac-9bc5-1c9ac00d21db", "5914f5e5-5a79-4e82-9bdc-89243a59f4ff"],
     ),
     ("vo/en/guide_greet.cue.ron", &["e7310479-f739-4644-a40b-df0045b33f19"]),
     ("vo/en/perfect-dodge.cue.ron", &["868d5969-ea82-4ac9-836e-8a63a5daef19"]),
@@ -164,6 +166,31 @@ fn shipped() -> Vec<(PathBuf, Cue)> {
     }
     cues.sort_by(|a, b| a.0.cmp(&b.0));
     cues
+}
+
+/// Every file under `folder`, however deep, whose name ends with `suffix`.
+fn files_under(folder: &Path, suffix: &str, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(folder).expect("a folder") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            files_under(&path, suffix, found);
+        } else if path.to_string_lossy().ends_with(suffix) {
+            found.push(path);
+        }
+    }
+}
+
+/// The first quoted asset ID in `line`, and what follows its closing quote.
+fn quoted_id(line: &str) -> Option<(&str, &str)> {
+    let mut rest = line;
+    while let Some((_, after)) = rest.split_once('"') {
+        let (text, tail) = after.split_once('"')?;
+        if text.len() == 36 && text.bytes().all(|byte| byte == b'-' || byte.is_ascii_hexdigit()) {
+            return Some((text, tail));
+        }
+        rest = tail;
+    }
+    None
 }
 
 /// The sounds `cue`'s starts play with `seed`, asked as `request` makes them, `STARTS` of them.
@@ -243,6 +270,45 @@ fn every_shipped_cue_picks_as_its_list_did() {
             assert_eq!(played(&as_v2, seed, |id| CueRequest::new(id, CueTarget::Flat)), expected);
         }
     }
+}
+
+/// An ID says nothing to a reader, so the cues and scores name each sound's file in a comment beside it. A list
+/// whose IDs were copied from the wrong rows plays other sounds with nothing said: the comment has to be the file
+/// the ID's sidecar belongs to.
+#[test]
+fn every_sound_beside_a_file_name_is_that_file() {
+    let mut sidecars = Vec::new();
+    files_under(&content(), ".ogg.meta", &mut sidecars);
+    let files: BTreeMap<String, String> = sidecars
+        .iter()
+        .map(|path| {
+            let text = std::fs::read_to_string(path).expect("reads");
+            let id = text.lines().find_map(quoted_id).expect("a sidecar has an ID").0.to_owned();
+            let name = path.file_name().expect("a name").to_string_lossy();
+            (id, name.trim_end_matches(".ogg.meta").to_owned())
+        })
+        .collect();
+    let mut documents = Vec::new();
+    files_under(&content(), ".cue.ron", &mut documents);
+    files_under(&content(), ".score.ron", &mut documents);
+    documents.sort();
+    let (mut named, mut wrong) = (0, Vec::new());
+    for path in &documents {
+        let text = std::fs::read_to_string(path).expect("reads");
+        for (index, line) in text.lines().enumerate() {
+            let Some((id, tail)) = quoted_id(line) else { continue };
+            // `// kit: file`, `// folder/file` or `// file`.
+            let Some((_, comment)) = tail.split_once("//") else { continue };
+            let Some(says) = comment.split(['/', ' ']).next_back() else { continue };
+            named += 1;
+            let is = files.get(id).map_or("no sound", String::as_str);
+            if is != says {
+                wrong.push(format!("{}:{}: {id} is {is}, not {says}", path.display(), index + 1));
+            }
+        }
+    }
+    assert!(named > 50, "only {named} sounds are named: the comments' form changed");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]

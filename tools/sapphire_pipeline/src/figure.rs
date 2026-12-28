@@ -319,7 +319,8 @@ pub struct Loft {
     /// Faces around a whole ring, or across the arc.
     #[serde(default = "default_sides")]
     pub sides: u32,
-    /// The part of each ring it covers, in degrees: only with `thickness`.
+    /// The part of each ring it covers, in degrees, its start then its end past it (330 to 390 runs across
+    /// 0°): only with `thickness`.
     #[serde(default)]
     pub arc: Option<(f32, f32)>,
     /// Makes it a shell this thick, open at its ends and its arc's edges.

@@ -28,7 +28,7 @@ use crate::cook::{self, Cook, CookError};
 use crate::meta::{self, AssetMeta, IdSource, ImportSettings, MetaError};
 use crate::optimize::LodSettings;
 use crate::preset;
-use crate::text_tokens::{raw_string_end, string_end, trivia};
+use crate::text_tokens::{comment_end, raw_string_end, string_end, trivia};
 
 /// What [`set_foliage`] did to the sidecar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,23 +226,18 @@ fn with_field(text: &str, meta: &AssetMeta, name: &str) -> Result<String, &'stat
         }
         edited.push_str(&text[old.value.end..]);
     } else if let Some(last) = found.fields.last() {
-        // After the last field's comma (past any space before it), or after a comma given it; then past a
-        // `//` comment that ends its line, so the comment stays on the field it belongs to. A line that ends
+        // After the last field's comma (past any space or comment before it), or after a comma given it; then
+        // past the comments that end its line, so they stay on the field they belong to. A line that ends
         // in CRLF in a file whose lines don't all ends at its `\r`, and the new field's lines take CRLF too.
         let to = indentation(text, last.name.start);
-        let tail = &text[last.value.end..];
-        let spaced = last.value.end + tail.len() - tail.trim_start_matches([' ', '\t']).len();
-        let (after, comma) = match text[spaced..].starts_with(',') {
-            true => (spaced + 1, ""),
+        let next = trivia(text, last.value.end);
+        let (after, comma) = match text[next..].starts_with(',') {
+            true => (next + 1, ""),
             false => (last.value.end, ","),
         };
-        let line_end = text[after..].find('\n').map_or(text.len(), |newline| after + newline);
-        let (line_end, newline) = match text[..line_end].ends_with('\r') {
-            true => (line_end - 1, "\r\n"),
-            false => (line_end, "\n"),
-        };
-        let rest = text[after..line_end].trim_start_matches([' ', '\t']);
-        let at = if rest.is_empty() || rest.starts_with("//") { line_end } else { after };
+        let at = rest_of_line(text, after).unwrap_or(after);
+        let line_end = text[at..].find('\n').map_or(text.len(), |newline| at + newline);
+        let newline = if text[..line_end].ends_with('\r') { "\r\n" } else { "\n" };
         edited.push_str(&text[..last.value.end]);
         edited.push_str(comma);
         edited.push_str(&text[last.value.end..at]);
@@ -273,6 +268,22 @@ fn indentation(text: &str, at: usize) -> &str {
     &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
 }
 
+/// The end of the line `at` is on, before its `\n` or `\r\n`, if only spaces and comments come before it: the line a
+/// block comment ends on, if one runs past its own.
+fn rest_of_line(text: &str, mut at: usize) -> Option<usize> {
+    loop {
+        at = text.len() - text[at..].trim_start_matches([' ', '\t']).len();
+        let Some(end) = comment_end(text, at) else { break };
+        at = end;
+    }
+    // A `//` comment runs to the `\n`, over a `\r` before it.
+    if text[at..].starts_with('\n') && text[..at].ends_with('\r') {
+        at -= 1;
+    }
+    let rest = &text[at..];
+    (rest.is_empty() || rest.starts_with('\n') || rest.starts_with("\r\n")).then_some(at)
+}
+
 /// `value`'s lines after its first moved from indentation `from` to `to`.
 fn indented(value: &str, from: &str, to: &str) -> String {
     let mut lines = value.split('\n');
@@ -292,7 +303,8 @@ struct Struct {
     fields: Vec<Field>,
 }
 
-/// A field of a struct in a RON text: its name's and its value's bytes, the value's trailing space left out.
+/// A field of a struct in a RON text: its name's and its value's bytes, the space and comments after the value left
+/// out.
 struct Field {
     name: Range<usize>,
     value: Range<usize>,
@@ -320,7 +332,7 @@ fn settings(text: &str, name: &str) -> Option<Struct> {
 fn structure(text: &str, at: usize) -> Option<Struct> {
     let open = trivia(text, at);
     (text.as_bytes().get(open) == Some(&b'(')).then_some(())?;
-    let close = scan(text, open + 1, Stop::Close)?;
+    let (close, _) = scan(text, open + 1, Stop::Close)?;
     (text.as_bytes().get(close) == Some(&b')')).then_some(())?;
     let mut fields = Vec::new();
     let mut at = trivia(text, open + 1);
@@ -332,8 +344,8 @@ fn structure(text: &str, at: usize) -> Option<Struct> {
         let colon = trivia(text, name.end);
         (text.as_bytes().get(colon) == Some(&b':')).then_some(())?;
         let start = trivia(text, colon + 1);
-        let end = scan(text, start, Stop::Comma)?;
-        let value = start..start + text[start..end].trim_end().len();
+        let (end, value_end) = scan(text, start, Stop::Comma)?;
+        let value = start..value_end;
         at = trivia(text, if text.as_bytes()[end] == b',' { end + 1 } else { end });
         fields.push(Field { name, value });
     }
@@ -354,14 +366,19 @@ enum Stop {
     Close,
 }
 
-/// Where the text from `at` stops (see [`Stop`]), skipping strings and comments; `None` if the text ends
-/// first or a bracket closes the wrong kind.
-fn scan(text: &str, mut at: usize, stop: Stop) -> Option<usize> {
+/// Where the text from `at` stops (see [`Stop`]), skipping strings and comments, and where the last of it that is
+/// neither space nor a comment ends; `None` if the text ends first or a bracket closes the wrong kind.
+fn scan(text: &str, mut at: usize, stop: Stop) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut open = Vec::new();
+    let mut last = at;
     while at < bytes.len() {
+        let next = trivia(text, at);
+        if next > at {
+            at = next;
+            continue;
+        }
         match bytes[at] {
-            b'/' if matches!(bytes.get(at + 1), Some(b'/' | b'*')) => at = trivia(text, at),
             b'"' => at = string_end(text, at)?,
             b'r' if matches!(bytes.get(at + 1), Some(b'"' | b'#')) && !is_identifier_byte(bytes, at) => {
                 at = raw_string_end(text, at)?
@@ -371,7 +388,7 @@ fn scan(text: &str, mut at: usize, stop: Stop) -> Option<usize> {
                 at += 1;
             }
             byte @ (b')' | b']' | b'}') => {
-                let Some(opened) = open.pop() else { return Some(at) };
+                let Some(opened) = open.pop() else { return Some((at, last)) };
                 if (opened, byte) != (b'(', b')')
                     && (opened, byte) != (b'[', b']')
                     && (opened, byte) != (b'{', b'}')
@@ -380,9 +397,10 @@ fn scan(text: &str, mut at: usize, stop: Stop) -> Option<usize> {
                 }
                 at += 1;
             }
-            b',' if open.is_empty() && stop == Stop::Comma => return Some(at),
+            b',' if open.is_empty() && stop == Stop::Comma => return Some((at, last)),
             _ => at += 1,
         }
+        last = at;
     }
     None
 }
@@ -542,6 +560,23 @@ mod tests {
         let (head, tail) = commented.split_once(" // bound by the kit\n").unwrap();
         assert!(text.starts_with(&format!("{head} // bound by the kit\n            foliage: ")), "{text}");
         assert!(text.ends_with(&format!(",\n{tail}")), "{text}");
+
+        // So does one after a last field with no comma, which is given one before it; and a comment between a
+        // field and its comma stays there.
+        let bare = spliced(&sidecar("\n            lods: (levels: []) // bound by the kit\n        "));
+        assert_eq!(bare, text);
+        let block = spliced(&sidecar("\n            lods: (levels: []) /* bound by the kit */\n        "));
+        assert!(block.contains("(levels: []), /* bound by the kit */\n            foliage: "), "{block}");
+        let between = spliced(&sidecar("\n            lods: (levels: []) /* bound by the kit */,\n        "));
+        assert!(between.contains("(levels: []) /* bound by the kit */,\n            foliage: "), "{between}");
+
+        // A comment after the replaced value stays too.
+        let old = "foliage: (normals: Hull(count: 6), slots: [\"Leaves\"])";
+        for after in [" // baked by hand\n        ", " /* baked by hand */,\n        "] {
+            let levels = "\n            lods: (levels: []),\n            ";
+            let replaced = spliced(&sidecar(&format!("{levels}{old}{after}")));
+            assert!(replaced.contains(&format!("){after}")), "{replaced}");
+        }
 
         // A space before the comma doesn't get a second comma, and a field with none is given one.
         let spaced = spliced(&sidecar("\n            lods: (levels: []) ,\n        "));

@@ -29,7 +29,7 @@ pub(super) struct Mount {
     pub name: String,
     /// Each part's file, in part order.
     pub files: Vec<OpenPack>,
-    /// A read failed on this open, even if the source has since recovered.
+    /// A read of these files failed or found them corrupt, even if the source has since recovered.
     pub read_failed: bool,
     pub parts: Arc<Parts>,
 }

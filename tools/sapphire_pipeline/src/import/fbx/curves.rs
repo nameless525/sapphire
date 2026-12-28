@@ -158,7 +158,7 @@ pub(crate) struct Connected {
 /// The properties a node's transform reads.
 const LCL_TRANSLATION: &str = "Lcl Translation";
 const LCL_ROTATION: &str = "Lcl Rotation";
-const LCL_SCALING: &str = "Lcl Scaling";
+pub(super) const LCL_SCALING: &str = "Lcl Scaling";
 const PRE_ROTATION: &str = "PreRotation";
 const POST_ROTATION: &str = "PostRotation";
 const ROTATION_ORDER: &str = "RotationOrder";
@@ -167,6 +167,21 @@ const ROTATION_PIVOT: &str = "RotationPivot";
 const SCALING_OFFSET: &str = "ScalingOffset";
 const ROTATION_OFFSET: &str = "RotationOffset";
 const DEFORM_PERCENT: &str = "DeformPercent";
+
+/// Every property a node's transform reads: a curve on any of them moves it.
+pub(super) const TRANSFORM_PROPS: [&str; 10] = [
+    LCL_TRANSLATION,
+    LCL_ROTATION,
+    LCL_SCALING,
+    PRE_ROTATION,
+    POST_ROTATION,
+    ROTATION_ORDER,
+    SCALING_PIVOT,
+    ROTATION_PIVOT,
+    SCALING_OFFSET,
+    ROTATION_OFFSET,
+];
+
 const GEOMETRIC_TRANSLATION: &str = "GeometricTranslation";
 const GEOMETRIC_ROTATION: &str = "GeometricRotation";
 const GEOMETRIC_SCALING: &str = "GeometricScaling";
@@ -200,6 +215,23 @@ struct Layer<'s> {
     values: HashMap<(u32, &'s str), &'s AnimValue>,
     /// The curve of its own weight, where that is animated.
     weight: Option<&'s AnimValue>,
+}
+
+/// The scale helpers whose `Lcl Scaling` [`Evaluation::transform`] reads for `node`, besides its own
+/// properties: its parent's, and those its parent's scale is inherited through.
+pub(super) fn scales_read(node: &Node) -> Vec<&Node> {
+    let Some(parent) = node.parent.as_deref() else { return Vec::new() };
+    let mut helpers: Vec<&Node> = parent.scale_helper.as_deref().into_iter().collect();
+    // The chain scales the helper that stands for the parent's own scale, or the offset from it.
+    if node.is_scale_helper || !helpers.is_empty() {
+        let mut inherit = parent.inherit_scale_node.as_deref();
+        while let Some((next, helper)) = inherit.and_then(|next| Some((next, next.scale_helper.as_deref()?)))
+        {
+            helpers.push(helper);
+            inherit = next.inherit_scale_node.as_deref();
+        }
+    }
+    helpers
 }
 
 /// An animation's evaluation: one stack's layers, or none, for the rest pose.
@@ -374,22 +406,11 @@ impl<'s> Evaluation<'s> {
     /// Whether a property's value comes from the layers: animated, or refused as connected.
     fn animated(&self, prop: &ufbx::Prop) -> Result<bool, Connected> {
         if prop.flags.has_any(ufbx::PropFlags::CONNECTED) && self.refuse_connections {
-            let property = [
-                LCL_TRANSLATION,
-                LCL_ROTATION,
-                LCL_SCALING,
-                PRE_ROTATION,
-                POST_ROTATION,
-                ROTATION_ORDER,
-                SCALING_PIVOT,
-                ROTATION_PIVOT,
-                SCALING_OFFSET,
-                ROTATION_OFFSET,
-                DEFORM_PERCENT,
-            ]
-            .into_iter()
-            .find(|name| *name == &*prop.name)
-            .unwrap_or("a property");
+            let property = TRANSFORM_PROPS
+                .into_iter()
+                .chain([DEFORM_PERCENT])
+                .find(|name| *name == &*prop.name)
+                .unwrap_or("a property");
             return Err(Connected { property });
         }
         Ok(prop.flags.has_any(ufbx::PropFlags::ANIMATED))

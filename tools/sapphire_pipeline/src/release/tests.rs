@@ -189,6 +189,34 @@ fn a_release_is_signed_and_laid_out_by_hash() {
     ));
 }
 
+#[test]
+fn a_pack_whose_payload_rotted_after_its_cook_is_never_published() {
+    let cooked = Cooked::new("release_rot");
+    let path = cooked.packs().join("zone_town.spack");
+    let whole = fs::read(&path).unwrap();
+    let out = cooked.out();
+    // The first and last bytes of the data: the header and the table of contents stay as the manifest has them.
+    let data = PackHeader::read(&whole).unwrap().toc_range().end as usize;
+    for at in [data, whole.len() - 1] {
+        let mut rotted = whole.clone();
+        rotted[at] ^= 1;
+        fs::write(&path, &rotted).unwrap();
+        let error = publish(&cooked.packs(), &out, &options(5), &[key(7)]).unwrap_err();
+        assert!(matches!(error, ReleaseError::Corrupt { .. }), "{error}");
+        assert!(error.to_string().contains("zone_town.spack"), "{error}");
+        assert!(
+            !out.join(manifest::FILE_NAME).exists() && !out.join("manifests").exists(),
+            "nothing is signed"
+        );
+    }
+
+    // The pack's own name on the host stays free for the good copy.
+    fs::write(&path, &whole).unwrap();
+    publish(&cooked.packs(), &out, &options(5), &[key(7)]).unwrap();
+    let hash = PackHeader::read(&whole).unwrap().hash();
+    assert_eq!(fs::read(out.join("packs").join(format!("{}.spack", hex(&hash)))).unwrap(), whole);
+}
+
 /// The exit test's hostile manifest, on a published one: every byte flipped, the file cut at every length,
 /// and each refused by a client that trusts its key.
 #[test]
@@ -397,7 +425,7 @@ fn a_patch_counts_what_it_moves_by_kind() {
     let pack3 = pack(3);
     assert_eq!((size.changed_packs, size.tables, size.files), (1, toc_end(&pack3), 0));
     let texture = size.kinds["texture"];
-    let reader = sapphire_assets::pack::PackReader::new(&pack3).unwrap();
+    let reader = PackReader::new(&pack3).unwrap();
     let stored: u64 = reader
         .toc()
         .entries()

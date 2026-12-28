@@ -48,6 +48,9 @@
 //!   ([`ADDON_MARK`], since 0.3.1). A file marked with a version known to export wrong
 //!   ([`BAD_ADDON_VERSIONS`]) is refused; an unmarked one imports as it is, and `check` warns
 //!   when it authors outline normals ([`addon_export`]).
+//! - **GPU instancing** ([`INSTANCING`]) isn't supported: a file that requires it is refused, and one that
+//!   only uses it draws each such node's mesh once, where the node stands, which `check` warns of
+//!   ([`dropped_instances`]).
 //!
 //! # Skins
 //!
@@ -122,8 +125,9 @@ use std::path::{Path, PathBuf};
 
 use ::gltf::accessor::DataType;
 use ::gltf::buffer::Source;
-use ::gltf::json::validation::{self, Checked};
+use ::gltf::json::validation::{self, Checked, Validate as _};
 use ::gltf::mesh::{Mode, Semantic};
+use ::gltf::texture::WrappingMode;
 use ::gltf::{Accessor, Document, Gltf, Material, Mesh, Node, Primitive, Scene};
 use glam::{Mat3, Mat4, Vec3};
 use sapphire_assets::character_maps::{MATERIAL_IDS, MaterialId};
@@ -136,7 +140,7 @@ use serde::{Deserialize, Deserializer};
 
 use crate::cache::Stage;
 use crate::color::unorm8;
-use crate::import::{self, DEFAULT_SLOT, Levels, level_near_miss, level_suffix};
+use crate::import::{self, DEFAULT_SLOT, Levels, WrappedTexture, level_near_miss, level_suffix};
 use crate::mesh::{
     ImportedDelta, ImportedMaterial, ImportedMesh, ImportedMorphTarget, ImportedSkin, SkinWeights,
 };
@@ -413,6 +417,85 @@ pub fn addon_export(json: &[u8]) -> Result<AddonExport, GltfImportError> {
     Ok(AddonExport { version: mark(extras)?, outline_normals })
 }
 
+/// The extension that draws a node's mesh at many instances' transforms.
+pub const INSTANCING: &str = "EXT_mesh_gpu_instancing";
+
+/// What the import loses of a glTF's instances ([`INSTANCING`]), from its JSON document alone ([`read_json`]):
+/// each instanced node of its scene draws its mesh once. `None` for a file without any.
+pub fn dropped_instances(json: &[u8]) -> Result<Option<String>, GltfImportError> {
+    let Gltf { document, .. } = parse(json).map_err(GltfImportError::Parse)?;
+    let scene =
+        document.default_scene().or_else(|| document.scenes().next()).ok_or(GltfImportError::NoScene)?;
+    // Each node's name and instances: every attribute has one element an instance.
+    let mut instanced: Vec<(String, usize)> = Vec::new();
+    for visit in flatten(&document, &scene)? {
+        let node = document.nodes().nth(visit.node).expect("flattened from this document");
+        let Some(instancing) = node.extension_value(INSTANCING).filter(|_| node.mesh().is_some()) else {
+            continue;
+        };
+        let attributes = instancing.get("attributes").and_then(serde_json::Value::as_object);
+        let count = attributes
+            .into_iter()
+            .flat_map(|attributes| attributes.values())
+            .filter_map(|accessor| usize::try_from(accessor.as_u64()?).ok())
+            .filter_map(|accessor| document.accessors().nth(accessor))
+            .map(|accessor| accessor.count())
+            .max()
+            .unwrap_or(0);
+        instanced.push((node.name().map_or_else(|| format!("#{}", node.index()), str::to_owned), count));
+    }
+    let Some((name, count)) = instanced.first() else { return Ok(None) };
+    let total = instanced.iter().fold(0_usize, |total, (_, count)| total.saturating_add(*count));
+    let more = match instanced.len() - 1 {
+        0 => String::new(),
+        more => format!(" (and {more} more like it)"),
+    };
+    Ok(Some(format!(
+        "`{INSTANCING}` isn't read, so its {total} instances are dropped: node `{name}` has {count}{more}, and its \
+         mesh is drawn once, where the node stands. Export the instances as nodes or as one mesh"
+    )))
+}
+
+/// How a texture's sampler wraps it, with the texture's name, its image's, or its index.
+pub(super) fn wrapped(texture: &::gltf::Texture<'_>) -> WrappedTexture {
+    let name = texture.name().or(texture.source().name());
+    let sampler = texture.sampler();
+    (
+        name.map_or_else(|| format!("#{}", texture.index()), str::to_owned),
+        [sampler.wrap_s(), sampler.wrap_t()],
+    )
+}
+
+/// Whether any of the document's textures is clamped or mirrored, so there may be a wrap to lose.
+pub(super) fn has_edges(document: &Document) -> bool {
+    document.textures().any(|texture| wrapped(&texture).1 != [WrappingMode::Repeat; 2])
+}
+
+/// What `check`'s `texture-wrap` says of a glTF, a message a material: its textures over `TEXCOORD_0`, the set the
+/// import reads, that are clamped or mirrored where the UVs leave 0 to 1. The mesh is read only if a texture is.
+pub fn lost_wraps(bytes: &[u8], beside: Option<Beside<'_>>) -> Result<Vec<String>, GltfImportError> {
+    let Gltf { document, blob } = parse(bytes).map_err(GltfImportError::Parse)?;
+    if !has_edges(&document) {
+        return Ok(Vec::new());
+    }
+    let buffers = load_buffers(&document, beside, blob)?;
+    let SceneImport { mesh, slot_of_material, .. } = import_scene(&document, &buffers, &[])?;
+    let mut lost = Vec::new();
+    for material in document.materials() {
+        let Some(&slot) = slot_of_material.get(&material.index()) else { continue };
+        let pbr = material.pbr_metallic_roughness();
+        let infos = [pbr.base_color_texture(), pbr.metallic_roughness_texture(), material.emissive_texture()];
+        let mut textures: Vec<(::gltf::Texture<'_>, u32)> =
+            infos.into_iter().flatten().map(|info| (info.texture(), info.tex_coord())).collect();
+        textures.extend(material.normal_texture().map(|normal| (normal.texture(), normal.tex_coord())));
+        textures.extend(material.occlusion_texture().map(|ao| (ao.texture(), ao.tex_coord())));
+        let read: Vec<WrappedTexture> =
+            textures.iter().filter(|(_, set)| *set == 0).map(|(texture, _)| wrapped(texture)).collect();
+        lost.extend(import::lost_wrap(&mesh, slot, &read));
+    }
+    Ok(lost)
+}
+
 /// The JSON document of the glTF or GLB at `path`, read alone: a GLB's JSON chunk, without its binary one.
 pub fn read_json(path: &Path) -> Result<Vec<u8>, GltfImportError> {
     use std::io::Read as _;
@@ -461,7 +544,9 @@ fn mark(extras: Option<&serde_json::Value>) -> Result<Option<String>, GltfImport
 /// crate's validation panics on a primitive whose `POSITION` names no accessor (it indexes the
 /// accessors with it, unchecked, to read its bounds), so that is checked first. It never visits an
 /// animation channel's target, whose node and property the crate's readers then unwrap, so those
-/// are checked here too.
+/// are checked here too. And it refuses an accessor with neither a buffer view nor sparse values, which
+/// glTF 2.0 defines as zeros (Blender can write a shape key that moves nothing so), so that one fault is
+/// let through: the crate's readers give nothing for such an accessor, and what reads it fills in zeros.
 pub(crate) fn parse(bytes: &[u8]) -> Result<Gltf, ::gltf::Error> {
     let Gltf { document, blob } = Gltf::from_slice_without_validation(bytes)?;
     let json = document.into_json();
@@ -493,10 +578,25 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Gltf, ::gltf::Error> {
             }
         }
     }
+    if faults.is_empty() {
+        json.validate(&json, ::gltf::json::Path::new, &mut |path, error| {
+            let path = path();
+            if error != validation::Error::Missing || !is_accessor_view(path.as_str()) {
+                faults.push((path, error));
+            }
+        });
+    }
     if !faults.is_empty() {
         return Err(::gltf::Error::Validation(faults));
     }
-    Ok(Gltf { document: Document::from_json(json)?, blob })
+    Ok(Gltf { document: Document::from_json_without_validation(json), blob })
+}
+
+/// Whether `path` is an accessor's own `bufferView`: `accessors[3].bufferView`.
+fn is_accessor_view(path: &str) -> bool {
+    path.strip_prefix("accessors[")
+        .and_then(|rest| rest.strip_suffix("].bufferView"))
+        .is_some_and(|index| index.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// A scene as imported, with where the importer put the document's nodes and materials: what
@@ -913,7 +1013,8 @@ fn inverse_bind_matrices(
         });
     }
     let reader = skin.reader(|buffer| buffers.get(buffer.index()).map(Vec::as_slice));
-    Ok(reader.read_inverse_bind_matrices().expect("a checked accessor reads").collect())
+    // A checked accessor the reader gives nothing for has no data: zeros.
+    Ok(reader.read_inverse_bind_matrices().map_or_else(|| vec![[[0.0; 4]; 4]; joints], Iterator::collect))
 }
 
 /// Loads every buffer of `document`: the GLB binary chunk, base64 `data:` URIs, or files
@@ -1602,8 +1703,8 @@ struct Attributes<'p> {
 
 impl Attributes<'_> {
     /// Reads a per-vertex attribute, if the primitive has it (`accessor`), once it can be read as
-    /// `kind`, with an element per vertex.
-    fn read<'a, T>(
+    /// `kind`, with an element per vertex. An accessor with no data (`read` gives nothing) is zeros.
+    fn read<'a, T: Clone + Default>(
         &self,
         semantic: &str,
         accessor: Option<Accessor<'a>>,
@@ -1622,10 +1723,7 @@ impl Attributes<'_> {
                 expected: self.vertex_count,
             });
         }
-        read(accessor).map(Some).ok_or_else(|| GltfImportError::UnreadableAccessor {
-            at: self.at.clone(),
-            semantic: semantic.to_owned(),
-        })
+        Ok(Some(read(accessor).unwrap_or_else(|| vec![T::default(); self.vertex_count])))
     }
 }
 

@@ -36,6 +36,7 @@ import numpy as np
 from bpy.props import StringProperty
 
 from . import foliage, mesh_data, pipeline
+from .settings import absolute
 
 # The add-on's version, from its manifest, and the glTF scene extras key that carries it.
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "blender_manifest.toml"), "rb") as _manifest:
@@ -130,6 +131,40 @@ def normal_transform(obj, objects):
     return np.array(armature.matrix_world.to_3x3() @ relative.to_3x3().inverted_safe().transposed())
 
 
+# Modifiers that mirror or bend a mesh but copy its custom vectors as they are, and the settings each does
+# nothing without.
+TURNING_MODIFIERS = {
+    "CURVE": ("object",),
+    "HOOK": ("object",),
+    "LATTICE": ("object",),
+    "MESH_DEFORM": ("object", "is_bound"),
+    "MIRROR": (),
+    "SCREW": (),
+    "SIMPLE_DEFORM": (),
+    "SURFACE_DEFORM": ("target", "is_bound"),
+    "WARP": ("object_from", "object_to"),
+}
+
+
+def _turns(modifier):
+    needed = TURNING_MODIFIERS.get(modifier.type)
+    return needed is not None and modifier.show_viewport and all(getattr(modifier, name) for name in needed)
+
+
+def warn_of_turned_outlines(objects, warnings):
+    """A line in `warnings` for each object whose applied modifiers turn its surface and not its
+    `_OUTLINE_NORMAL`: a mirrored half's hull would grow along the other half's normals."""
+    for obj in objects:
+        if obj.type != "MESH" or mesh_data.OUTLINE_NORMAL not in obj.data.attributes:
+            continue
+        turning = [modifier.name for modifier in obj.modifiers if _turns(modifier)]
+        if turning:
+            warnings.append(
+                f"{obj.name}: {', '.join(turning)} turns the mesh but not its {mesh_data.OUTLINE_NORMAL}, so its "
+                "outline may grow the wrong way: apply the modifier in Blender and transfer the normals again"
+            )
+
+
 def outline_transforms(objects):
     """Each mesh with `_OUTLINE_NORMAL` among `objects`' with the one transform its objects give its normals,
     as (mesh, transform) pairs. A mesh shared by objects that would turn its normals differently can't hold
@@ -169,6 +204,22 @@ def outline_transforms(objects):
         if mesh.library is None and layer is not None and layer.data_type == "FLOAT_VECTOR":
             found.setdefault(mesh.as_pointer(), (mesh, None, np.identity(3)))
     return [(mesh, transform) for mesh, _obj, transform in found.values()]
+
+
+@contextlib.contextmanager
+def object_mode():
+    """Object mode for the block's length, which makes edits current and is where the exporter leaves the
+    active object; its own mode (edit, pose, a paint or sculpt mode) put back after."""
+    active = bpy.context.view_layer.objects.active
+    mode = active.mode if active is not None else "OBJECT"
+    if mode == "OBJECT":
+        yield
+        return
+    bpy.ops.object.mode_set(mode="OBJECT")
+    try:
+        yield
+    finally:
+        bpy.ops.object.mode_set(mode=mode)
 
 
 @contextlib.contextmanager
@@ -214,10 +265,11 @@ def every_materials_data_color(objects, warnings):
     """Works around Blender 5.2's glTF exporter writing a mesh's vertex colors into its first material's
     primitive only: for every later material it records the color attribute's name where the glTF
     attribute's (`COLOR_0`) belongs, then writes those corners white. Puts the glTF attribute back before
-    the colors are written, for the block's length. The method patched is the exporter's own, private: on
-    a Blender without it (or without its module or class) the export goes on unpatched, with a line in
-    `warnings` naming each mesh of `objects` it may write wrong (one with a data color and more than one
-    material)."""
+    the colors are written, for the block's length, and gives it to the faces without a material too, which
+    the exporter leaves out (white, or no colors at all in a mesh with no material). The method patched is
+    the exporter's own, private: on a Blender without it (or without its module or class) the export goes on
+    unpatched, with a line in `warnings` naming each mesh of `objects` it may write wrong (one with a data
+    color and anything but one material on every face)."""
     name = "_PrimitiveCreator__manage_color_attributes"
     try:
         from io_scene_gltf2.blender.exp import primitive_extract
@@ -227,17 +279,21 @@ def every_materials_data_color(objects, warnings):
         creator = None
     write_colors = getattr(creator, name, None)
     if write_colors is None:
-        meshes = {obj.data.name: obj.data for obj in objects if obj.type == "MESH"}
         wrong = sorted(
-            mesh_name
-            for mesh_name, mesh in meshes.items()
-            if mesh_data.DATA_COLOR in mesh.attributes and len(mesh.materials) > 1
+            {
+                obj.data.name
+                for obj in objects
+                if obj.type == "MESH"
+                and mesh_data.DATA_COLOR in obj.data.attributes
+                and (len(obj.material_slots) != 1 or obj.material_slots[0].material is None)
+            }
         )
         if wrong:
             warnings.append(
                 f"this Blender's glTF exporter has no {name} for the add-on to patch, so it may write the data "
-                f"color of {', '.join(wrong)} white past each mesh's first material (ambient occlusion 1, full "
-                "outline width and Z offset): export with Blender 5.2, which the add-on is tested on"
+                f"color of {', '.join(wrong)} white past each mesh's first material and leave it out where there "
+                "is none (ambient occlusion 1, full outline width and Z offset): export with Blender 5.2, which the "
+                "add-on is tested on"
             )
         yield
         return
@@ -255,6 +311,20 @@ def every_materials_data_color(objects, warnings):
                 self.material_idxs_using_vc[material] = by_key.get(used, used)
             else:
                 self.material_idxs_using_vc[material] = [by_key.get(name, name) for name in used]
+        if self.blender_mesh.color_attributes.find(mesh_data.DATA_COLOR) != -1:
+            if not self.vc_infos:
+                self.vc_infos.append(
+                    {
+                        "color": mesh_data.DATA_COLOR,
+                        "alpha": mesh_data.DATA_COLOR,
+                        "add_alpha": True,
+                        "gltf_name": "COLOR_0",
+                        "forced": False,
+                    }
+                )
+                self.vc_infos_index += 1
+            for material in self.prim_indices:
+                self.material_idxs_using_vc.setdefault(material, "COLOR_0")
         write_colors(self)
 
     setattr(creator, name, fixed)
@@ -308,16 +378,18 @@ def export_glb(filepath, *, selected_only=False, animations=False, images=False,
     """Exports the scene (or the selection) to `filepath` with the engine's settings, and returns the path and
     the export's warnings. The file is written under a hidden name and renamed into place, so whoever reads
     it (`cargo xtask content --watch`) sees it whole."""
-    filepath = bpy.path.abspath(filepath)
+    filepath = absolute(filepath)
     if not filepath.lower().endswith(".glb"):
         raise ValueError(f"{filepath}: the export writes a .glb")
     os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
     writing = _writing(filepath)
     objects = exported_objects(selected_only)
     warnings = []
+    if apply_modifiers:
+        warn_of_turned_outlines(objects, warnings)
     try:
         with (
-            mesh_data.EditSelection(bpy.context),
+            object_mode(),
             at_export_frame(selected_only),
             marked_scenes(),
             every_materials_data_color(objects, warnings),
@@ -343,7 +415,7 @@ def export_glb(filepath, *, selected_only=False, animations=False, images=False,
 
 def inside(path, folder):
     """Whether `path` is in the tree at `folder`, both as Blender's paths (`//` relative to the .blend)."""
-    path, folder = (os.path.realpath(bpy.path.abspath(p)) for p in (path, folder))
+    path, folder = (os.path.realpath(absolute(p)) for p in (path, folder))
     return os.path.commonpath([path, folder]) == folder
 
 

@@ -383,14 +383,17 @@ fn index_text(
         .collect();
     assets.sort();
     // The check reads every sidecar, and its `budget` is in no cook key.
-    // Even without a zone to cook them into, the check reads terrain documents and their tiles.
+    // Even without a zone to cook them into, the check reads terrain documents, their tiles and foliage's tiles of
+    // strokes.
     let mut sidecars = Vec::with_capacity(report.resolved.len());
     for asset in report.resolved.iter() {
         let meta = crate::cache::sidecar_key(&asset.meta);
         let content = if cache.is_some()
             && asset.meta.cook
-            && matches!(asset.meta.importer, ImportSettings::Terrain(_) | ImportSettings::TerrainTile(_))
-        {
+            && matches!(
+                asset.meta.importer,
+                ImportSettings::Terrain(_) | ImportSettings::TerrainTile(_) | ImportSettings::FoliageTile(_)
+            ) {
             let hash = report.sources.hash(&asset.path);
             if let Some(path) = report.sources.changed() {
                 return Err(IndexError::SourceChanged { path: path.to_owned() });

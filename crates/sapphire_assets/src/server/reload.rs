@@ -90,7 +90,8 @@ impl AssetServer {
     /// Assets still loading start again from the new pack; unused cached assets that changed are
     /// unloaded instead; assets it no longer holds keep the version they have. The pack's earlier
     /// file is closed. A pack that fails to mount keeps the version that was mounted, and an
-    /// unchanged one changes nothing.
+    /// unchanged one changes nothing, unless a read of the mounted one failed or found it corrupt:
+    /// then what's still wanted of what failed loads again.
     ///
     /// **Order:** an asset may be in one mounted pack only, so when an asset moves from one mounted
     /// pack to another, remount the pack it left first. Remounting the pack it moved to first
@@ -112,28 +113,16 @@ impl AssetServer {
         // The headers hold the tables of contents' hashes, so equal ones are the same pack, laid out
         // the same: reads in flight from the earlier files stay good.
         if parts.same_as(&old.parts) {
-            // A reconnected source may have invalidated the old reader.
-            // Refresh only a failed open. Healthy reads keep their place.
-            if old.read_failed {
-                self.mounts[mount].files = files;
-                self.mounts[mount].read_failed = false;
-                let reading: Vec<_> = self
-                    .slots
-                    .iter()
-                    .filter(|(_, slot)| {
-                        slot.mount == mount
-                            && slot.entry.is_some()
-                            && slot.held.is_none()
-                            && (slot.state == SlotState::Loading
-                                || slot.next.as_ref().is_some_and(|next| next.stage == NextStage::Loading))
-                    })
-                    .map(|(key, _)| key)
-                    .collect();
-                for key in reading {
-                    self.read(key);
-                }
+            if !old.read_failed {
+                return Ok(RemountReport::default());
             }
-            return Ok(RemountReport::default());
+            // The mounted file couldn't be read or held corrupt blocks, which its table of contents doesn't
+            // show. This one may be good, so what failed is tried again from it.
+            let old_files = std::mem::replace(&mut self.mounts[mount].files, files);
+            self.mounts[mount].read_failed = false;
+            let reloading = self.settle_mount(mount, &parts);
+            drop(old_files);
+            return Ok(RemountReport { reloading, ..RemountReport::default() });
         }
         self.check_duplicates(name, &parts, Some(mount))?;
         let mut report = RemountReport::default();

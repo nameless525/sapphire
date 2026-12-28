@@ -1797,7 +1797,7 @@ impl AssetServer {
         // A newer read replaced this one, or the version it was for failed or went meanwhile (a
         // dependency failed, a remount superseded it, the asset was unloaded).
         let Some(slot) = self.slots.get_mut(key).filter(|slot| slot.request == request) else { return };
-        if matches!(&result, Err(LoadError::Io { .. }))
+        if matches!(&result, Err(LoadError::Io { .. } | LoadError::Pack(_)))
             && let Some(mount) = self.mounts.get_mut(slot.mount)
         {
             mount.read_failed = true;

@@ -18,6 +18,9 @@ gltf.rs`), as mesh attributes the export writes:
 The functions here work on a mesh in object mode and are what scripts call; the operators wrap them for
 edit mode's selection. The hull preview draws each mesh's inverted hull with a geometry nodes modifier."""
 
+import itertools
+import math
+
 import bmesh
 import bpy
 import numpy as np
@@ -35,9 +38,13 @@ DATA_COLOR = "sapphire_data"
 MATERIAL_IDS = 8
 # The channels of the data color.
 CHANNELS = {"AO": 0, "WIDTH": 1, "Z_OFFSET": 2}
-# Positions this close weld when the mesh's own outline normals are made: the cook's weld tolerance
-# (a mesh sidecar's `outline: (weld_tolerance: 0.0001)`).
+# Positions this close, in meters, weld when the mesh's own outline normals are made: the cook's weld tolerance
+# (a mesh sidecar's `outline: (weld_tolerance: 0.0001)`), which it holds to the mesh as its object scales it.
 WELD = 1e-4
+# As the cook's bake has them (`bake.rs`): a triangle whose cross product is under this share of its longest
+# edge squared is a sliver, and faces whose normals sum to under this share of their angles cancel out.
+SLIVER_ASPECT = 1e-3
+CANCELLATION_RATIO = 1e-3
 
 # The hull preview: its modifier, node group, material and the per-face width it reads.
 HULL_MODIFIER = "Sapphire hull"
@@ -46,6 +53,10 @@ HULL_MATERIAL = "Sapphire hull"
 HULL_WIDTH = "sapphire_hull_width"
 # A generated material's outline width in pixels when its extras set none (`Outline::default`).
 DEFAULT_OUTLINE_WIDTH = 5.5
+
+
+# The cells around a cell, itself first.
+_NEIGHBORS = sorted(itertools.product((-1, 0, 1), repeat=3), key=lambda offset: offset != (0, 0, 0))
 
 
 class MeshDataError(Exception):
@@ -125,10 +136,46 @@ def set_data_channel(mesh, channel, value, vertices=None):
     mesh.update()
 
 
-def welded_normals(mesh):
+def _weld_groups(positions):
+    """Each position's weld group: that of the first position within `WELD` meters of it, as the cook welds. Found by
+    the cells around it, since rounded positions would part neighbors on two sides of a cell's edge."""
+    cells = {}
+    firsts = []
+    groups = np.empty(len(positions), dtype=np.int64)
+    for index, (x, y, z) in enumerate(positions.tolist()):
+        cell = tuple(math.floor(value / WELD) for value in (x, y, z))
+        for offset in _NEIGHBORS:
+            near = cells.get((cell[0] + offset[0], cell[1] + offset[1], cell[2] + offset[2]), ())
+            group = next((group for group in near if math.dist(firsts[group], (x, y, z)) <= WELD), None)
+            if group is not None:
+                break
+        else:
+            group = len(firsts)
+            firsts.append((x, y, z))
+            cells.setdefault(cell, []).append(group)
+        groups[index] = group
+    return groups
+
+
+def _shading_normals(mesh):
+    """Each vertex's shading normal, the mean of its corners', to six decimals: the last bits of Blender's
+    follow the face order, which can vary between runs."""
+    corners = np.empty(len(mesh.loops) * 3, dtype=np.float32)
+    mesh.corner_normals.foreach_get("vector", corners)
+    vertices = np.empty(len(mesh.loops), dtype=np.int32)
+    mesh.loops.foreach_get("vertex_index", vertices)
+    normals = np.zeros((len(mesh.vertices), 3))
+    np.add.at(normals, vertices, corners.reshape(-1, 3))
+    return np.round(normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-30), 6)
+
+
+def welded_normals(mesh, to_world=None):
     """Each vertex's normal averaged over every face around its position, weighted by the face's angle
     there: the vertices at one position (a hard edge's or a UV seam's split, or separate parts that touch)
-    all get the same unit normal."""
+    all get the same unit normal. Slivers don't count. Where the faces around a position cancel out (a
+    double-sided sheet) or are all slivers (a thin strip), each vertex keeps its shading normal, custom normals
+    included, as in the cook's bake; the mean of its corners' where an edge splits it. `to_world` is the
+    object's matrix, whose scale the weld's distance is measured at; without it the mesh is in meters."""
     mesh.calc_loop_triangles()
     count = len(mesh.vertices)
     positions = np.empty(count * 3, dtype=np.float64)
@@ -145,7 +192,10 @@ def welded_normals(mesh):
     face_normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
     lengths = np.linalg.norm(face_normals, axis=1, keepdims=True)
     face_normals = face_normals / np.maximum(lengths, 1e-30)
+    longest = np.max([np.sum((corners[:, k] - corners[:, k - 1]) ** 2, axis=1) for k in range(3)], axis=0)
+    usable = lengths[:, 0] > SLIVER_ASPECT * longest
     sums = np.zeros((count, 3))
+    weights = np.zeros(count)
     for corner in range(3):
         to_next = corners[:, (corner + 1) % 3] - corners[:, corner]
         to_previous = corners[:, (corner + 2) % 3] - corners[:, corner]
@@ -153,14 +203,17 @@ def welded_normals(mesh):
             np.linalg.norm(to_next, axis=1) * np.linalg.norm(to_previous, axis=1), 1e-30
         )
         angle = np.arccos(np.clip(cosine, -1.0, 1.0))
+        angle = np.where(usable, angle, 0.0)
         np.add.at(sums, triangles[:, corner], face_normals * angle[:, None])
-    # Weld: one key per position, at the cook's tolerance.
-    keys = np.round(positions / WELD).astype(np.int64)
-    _, group = np.unique(keys, axis=0, return_inverse=True)
-    group = group.ravel()
+        np.add.at(weights, triangles[:, corner], angle)
+    linear = np.identity(3) if to_world is None else np.array(to_world.to_3x3())
+    group = _weld_groups(positions @ linear.T)
     welded = np.zeros((group.max() + 1 if count else 0, 3))
     np.add.at(welded, group, sums)
-    normals = welded[group]
+    welded_weights = np.zeros(len(welded))
+    np.add.at(welded_weights, group, weights)
+    cancelled = np.linalg.norm(welded, axis=1) <= CANCELLATION_RATIO * welded_weights
+    normals = np.where(cancelled[group, None], _shading_normals(mesh), welded[group])
     lengths = np.linalg.norm(normals, axis=1, keepdims=True)
     return np.where(lengths > 1e-12, normals / np.maximum(lengths, 1e-30), [0.0, 0.0, 1.0])
 
@@ -194,7 +247,8 @@ def transferred_normals(obj, source, depsgraph):
         source_positions = [to_world @ vertex.co for vertex in source_mesh.vertices]
         # Smooth normals made here rather than Blender's, which it sums on several threads, so their last
         # bits vary between runs.
-        source_normals = [(normal_to_world @ Vector(normal)).normalized() for normal in welded_normals(source_mesh)]
+        welded = welded_normals(source_mesh, to_world)
+        source_normals = [(normal_to_world @ Vector(normal)).normalized() for normal in welded]
         local = obj.matrix_world
         # A world normal back into `obj`'s space: by the transpose of its linear part.
         normal_to_local = local.to_3x3().transposed()
@@ -232,7 +286,7 @@ def set_outline_normals(obj, source=None, depsgraph=None):
     the mesh's own welded normals (what the cook would bake, made visible and editable)."""
     mesh = obj.data
     if source is None:
-        normals = welded_normals(mesh)
+        normals = welded_normals(mesh, obj.matrix_world)
     else:
         normals = transferred_normals(obj, source, depsgraph or bpy.context.evaluated_depsgraph_get())
     layer = _attribute(mesh, OUTLINE_NORMAL, "FLOAT_VECTOR", "POINT")
@@ -366,7 +420,8 @@ def show_hull(obj, pixel):
     """Adds (or refreshes) `obj`'s hull preview: each face's width from its material's extras, times the
     data color's G, at `pixel` meters a pixel."""
     mesh = obj.data
-    widths = np.array([outline_width(material) for material in mesh.materials] or [DEFAULT_OUTLINE_WIDTH])
+    # The object's slots, as the export takes them: a slot may hold its material on the object, not the mesh.
+    widths = np.array([outline_width(slot.material) for slot in obj.material_slots] or [DEFAULT_OUTLINE_WIDTH])
     slots = np.empty(len(mesh.polygons), dtype=np.int32)
     mesh.polygons.foreach_get("material_index", slots)
     layer = mesh.attributes.get(HULL_WIDTH) or mesh.attributes.new(HULL_WIDTH, "FLOAT", "FACE")
@@ -381,12 +436,13 @@ def show_hull(obj, pixel):
 
 
 def hide_hull(obj):
-    """Removes `obj`'s hull preview and the widths it read."""
+    """Removes `obj`'s hull preview, and the widths it read unless another object's preview of the same mesh
+    reads them too."""
     modifier = hull_modifier(obj)
     if modifier is not None:
         obj.modifiers.remove(modifier)
     layer = obj.data.attributes.get(HULL_WIDTH)
-    if layer is not None:
+    if layer is not None and not any(o.data == obj.data and hull_modifier(o) for o in bpy.data.objects):
         obj.data.attributes.remove(layer)
 
 

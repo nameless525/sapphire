@@ -71,8 +71,8 @@ use crate::clip::{self, ClipCookError, JointName, SampledClip, joint_named};
 pub const IMPORTER: Stage = Stage { name: "move set document", version: 1 };
 
 /// Checking and resolving it, and baking its keyed tables. Bump the version whenever they change
-/// output for the same document.
-pub const COOKER: Stage = Stage { name: "smoves", version: 7 };
+/// output for the same document. 8: a brain's attack no distance reaches is refused.
+pub const COOKER: Stage = Stage { name: "smoves", version: 8 };
 
 /// What a move set source's file name ends with.
 pub const SOURCE_SUFFIX: &str = ".moves.ron";

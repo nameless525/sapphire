@@ -15,8 +15,9 @@ use crate::cache::Stage;
 /// Reads and checks the document. Bump the version whenever that changes output for the same document.
 pub const IMPORTER: Stage = Stage { name: "enemy document", version: 1 };
 
-/// The `.senemy` writer. Bump the version whenever it changes output for the same documents.
-pub const COOKER: Stage = Stage { name: "senemy", version: 1 };
+/// The `.senemy` writer. Bump the version whenever it changes output for the same documents. 2: a brain's attack no
+/// distance reaches or no press starts, and a scaled height that isn't finite, are refused.
+pub const COOKER: Stage = Stage { name: "senemy", version: 2 };
 
 /// What an enemy source's file name ends with.
 pub const SOURCE_SUFFIX: &str = ".enemy.ron";

@@ -27,8 +27,9 @@ use crate::cache::Stage;
 /// changed, a check tightened, a value written otherwise. Fields joining version 5 (M6's effects) leave a
 /// document without them written as it was, so they bump nothing; `an_older_library_cooks_as_its_rewrite_does`
 /// and the fixtures' write-back test hold that. 2: a force's unknown field is refused (M6 N12). 3: strips' life
-/// and repeat bounded (M6 N7).
-pub const IMPORTER: Stage = Stage { name: "effects library document", version: 3 };
+/// and repeat bounded (M6 N7). 4: a bend's life and repeat bounded, and a mesh layer's rates over its life; an event
+/// with no name is refused.
+pub const IMPORTER: Stage = Stage { name: "effects library document", version: 4 };
 
 /// The `.seffects` writer. Bump the version whenever it changes output for the same document. 2: the sheets its
 /// emitters name, beside the document (M6 N4a).

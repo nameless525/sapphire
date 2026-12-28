@@ -20,8 +20,8 @@ pub const IMPORTER: Stage = Stage { name: "timeline document", version: 1 };
 
 /// The `.stimeline` writer. Bump the version whenever it changes output for the same document. 2: M5 C5's
 /// faces and looks (`Timeline` version 2). 3: M5 L8's focus on the camera's keys (`Timeline` version 3). 4: M6
-/// A23's face lane (`Timeline` version 4).
-pub const COOKER: Stage = Stage { name: "stimeline", version: 4 };
+/// A23's face lane (`Timeline` version 4). 5: a face key or a camera cut at the timeline's very end is refused.
+pub const COOKER: Stage = Stage { name: "stimeline", version: 5 };
 
 /// What a timeline source's file name ends with.
 pub const SOURCE_SUFFIX: &str = ".timeline.ron";

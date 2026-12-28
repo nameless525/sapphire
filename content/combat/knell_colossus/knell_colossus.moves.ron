@@ -9,7 +9,7 @@
 // chest, for a ram.
 //
 // A brain presses the attacks, and its phases change the brain (its `.enemy.ron`): the second wind,
-// `phase_shift`, is an attack only the second brain has, which it chooses first and once. Light and
+// `phase_shift`, is no brain's to choose: its script forces it, once, as it takes up the second brain. Light and
 // medium hits land without a flinch; only a heavy one staggers it, and breaking its poise kneels it.
 (
     type: "sapphire::moves::MoveSetDocument",
@@ -386,7 +386,7 @@
                 ],
             ),
             (
-                // 2.5 s, once: its second wind, which its second brain chooses first. It straightens to its
+                // 2.5 s, once: its second wind, which its script forces at half health. It straightens to its
                 // full height, lifts the bell high, and drives the staff into the ground, and the toll throws
                 // everyone near back 3 m. Nothing touches it until the toll, as a boss's second wind goes in the
                 // reference fights, so nothing can break it either, and nothing flinches it after.

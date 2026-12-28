@@ -311,6 +311,9 @@ fn loft(spec: &Loft, detail: u32, unwrap: bool) -> Result<Piece, String> {
     if spec.arc.is_some() && spec.thickness.is_none() {
         return Err("an arc needs a thickness: a solid can't be open".to_owned());
     }
+    if spec.arc.is_some_and(|(start, end)| end <= start) {
+        return Err("an arc's end must be past its start: one across 0° runs on past 360°".to_owned());
+    }
     let (from, to) = (Vec3::from(spec.from), Vec3::from(spec.to));
     let length = from.distance(to);
     if length < 1e-4 {

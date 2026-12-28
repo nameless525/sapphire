@@ -1,5 +1,5 @@
 //! Importers: source formats → engine-neutral intermediates: an
-//! [`ImportedMesh`](crate::mesh::ImportedMesh) for meshes (glTF, FBX), a
+//! [`ImportedMesh`] for meshes (glTF, FBX), a
 //! [`SourceImage`](image::SourceImage) for textures, and for VRM characters a mesh plus a
 //! [`CharacterRig`](sapphire_assets::rig::CharacterRig). Animation sources (glTF, FBX, VRMA and BVH
 //! motion capture) feed the clip cook ([`crate::clip`]) instead.
@@ -14,6 +14,10 @@
 //! space (+Y up, meters, facing +Z), a material slot per source material named the same way
 //! (`slot_names`), the same generated material family, and the same skin and morph limits, so
 //! a scene exported from Blender as glTF and as FBX imports to the same mesh.
+
+use ::gltf::texture::WrappingMode;
+
+use crate::mesh::ImportedMesh;
 
 pub mod bvh;
 pub mod fbx;
@@ -68,6 +72,56 @@ pub(crate) fn slot_names(names: &[Option<&str>]) -> Vec<String> {
             slots[index] = format!("{}#{index}", slots[index]);
         }
     }
+}
+
+/// A texture as its file samples it: its name, and how it goes on past its edges in U and V.
+pub(crate) type WrappedTexture = (String, [WrappingMode; 2]);
+
+/// How far outside 0 to 1 a texture coordinate is still taken as on the edge, for rounding: about a texel of a map
+/// 1024 a side.
+const EDGE_SLACK: f32 = 1e-3;
+
+/// What `check`'s `texture-wrap` says of material slot `slot` of `mesh`, whose file gives it `textures`. Every
+/// material map repeats, so a clamped or mirrored one draws differently wherever the slot's texture coordinates
+/// leave 0 to 1; `None` if none does.
+pub(crate) fn lost_wrap(mesh: &ImportedMesh, slot: u32, textures: &[WrappedTexture]) -> Option<String> {
+    let (mut low, mut high) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    let submeshes = mesh.lods.iter().flat_map(|lod| &lod.submeshes);
+    for submesh in submeshes.filter(|submesh| submesh.material == slot) {
+        let first = submesh.first_index as usize;
+        for &index in &mesh.indices[first..first + submesh.index_count as usize] {
+            let uv = mesh.vertices[index as usize].uv;
+            low = std::array::from_fn(|axis| low[axis].min(uv[axis]));
+            high = std::array::from_fn(|axis| high[axis].max(uv[axis]));
+        }
+    }
+    let mut lost: Vec<String> = Vec::new();
+    for (name, wrap) in textures {
+        for (axis, axis_name) in ["U", "V"].into_iter().enumerate() {
+            let does = match wrap[axis] {
+                WrappingMode::Repeat => continue,
+                WrappingMode::ClampToEdge => "clamped",
+                WrappingMode::MirroredRepeat => "mirrored",
+            };
+            if low[axis] >= -EDGE_SLACK && high[axis] <= 1.0 + EDGE_SLACK {
+                continue;
+            }
+            let (low, high) = (low[axis], high[axis]);
+            let one =
+                format!("texture `{name}` is {does} in {axis_name}, where its UVs run {low:.3} to {high:.3}");
+            if !lost.contains(&one) {
+                lost.push(one);
+            }
+        }
+    }
+    (!lost.is_empty()).then(|| {
+        format!(
+            "material {}: {}, but every material map repeats, so the image tiles past its edge: keep the UVs \
+             within 0 to 1, or paint what lies past the edge into the image",
+            mesh.materials[slot as usize].name,
+            lost.join("; "),
+        )
+    })
 }
 
 /// Which of a source's mesh nodes an import reads (M6 C14): all of them, as every import always has, or one

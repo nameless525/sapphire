@@ -52,6 +52,50 @@ fn small() -> Figure {
     .expect("the test spec reads")
 }
 
+/// The maps repeat, so a face unwrapped outside their first tile is shaded by the texels it wraps to.
+#[test]
+fn a_face_unwrapped_in_another_tile_bakes_the_same_masks() {
+    let masks = |[u, v]: [f32; 2]| {
+        let corner =
+            |x: f32, y: f32| ([0.25 + 0.5 * x + u, 0.25 + 0.5 * y + v], Vec3::new(x - 0.5, 0.0, 0.5));
+        let quad = [
+            [corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0)],
+            [corner(0.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0)],
+        ];
+        let masks = face::bake(quad.into_iter(), 16).unwrap();
+        masks
+            .into_iter()
+            .map(|(_, png)| image::load_from_memory(&png).unwrap().into_luma8())
+            .collect::<Vec<_>>()
+    };
+    let first = masks([0.0, 0.0]);
+    let lit = |mask: &image::GrayImage| mask.pixels().filter(|pixel| pixel.0[0] > 0).count();
+    assert_eq!(lit(&first[0]), 64, "half the map a side");
+    assert_eq!(masks([1.0, 0.0]), first);
+    assert_eq!(masks([3.0, -1.0]), first);
+    // Over an edge, each texel moves half the map along and wraps.
+    let over = masks([0.5, 0.0]);
+    for (over, first) in over.iter().zip(&first) {
+        for (x, y, pixel) in first.enumerate_pixels() {
+            assert_eq!(over.get_pixel((x + 8) % 16, y), pixel, "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn an_arc_that_ends_before_it_starts_is_refused() {
+    let arc = |arc: (f32, f32)| {
+        let mut figure = small();
+        let Shape::Loft(skirt) = &mut figure.shapes[2] else { panic!("the skirt is a loft") };
+        skirt.arc = Some(arc);
+        build(&figure).map(|_| ()).map_err(|error| error.to_string())
+    };
+    // Across 0°, written on past 360°. Wrapped back to 30° it would run the other way round, inside out.
+    assert_eq!(arc((330.0, 390.0)), Ok(()));
+    let error = arc((330.0, 30.0)).unwrap_err();
+    assert!(error.contains("past its start"), "{error}");
+}
+
 #[test]
 fn a_loft_faces_outward_and_its_mirror_across_x() {
     let built = build(&small()).unwrap();

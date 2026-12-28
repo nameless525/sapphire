@@ -24,7 +24,7 @@
                     retreat: 0.3,
                     circle: 0.35,
                     circle_share: 0.7,
-                    // A third of the player's turn: a big thing, slow to come round.
+                    // Two fifths of the player's turn: a big thing, slow to come round.
                     turn_rate_degrees: 300.0,
                 ),
                 // 0.7 to 2.2 s of keeping its distance before it looks for an attack.
@@ -75,7 +75,7 @@
                     retreat: 0.3,
                     circle: 0.35,
                     circle_share: 0.7,
-                    // A third of the player's turn: a big thing, slow to come round.
+                    // Two fifths of the player's turn: a big thing, slow to come round.
                     turn_rate_degrees: 300.0,
                 ),
                 // Enraged: a third of the steady brain's patience and half its rest, so it presses.

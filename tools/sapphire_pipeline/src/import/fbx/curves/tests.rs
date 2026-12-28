@@ -414,6 +414,83 @@ fn the_inherit_file_has_scale_helpers_and_a_compensated_child() {
     assert!(named("Uniform").scale_helper.is_none() && named("Compensated").has_adjust_transform);
 }
 
+/// A joint that ignores its parent's scale and has no curves of its own still moves as the parent
+/// scales: its offset scales, though its axes don't. So does one under a parent that is still, whose
+/// own parent's scale it takes by component.
+#[test]
+fn a_joint_without_curves_moves_with_the_scale_it_does_not_inherit() {
+    let mut scene = Scene::default();
+    let stack = scene.stack("Grow", Some((0.0, 1.0)));
+    let layer = scene.layer(stack, &[]);
+    let stretch = scene.model("Stretch", 0, &[]);
+    let grow = curve(&[key(0.0, 1.0, LINEAR), key(1.0, 2.0, LINEAR)]);
+    scene.curves(
+        layer,
+        stretch,
+        "Lcl Scaling",
+        &[("d|X", 1.0, grow), ("d|Y", 1.0, None), ("d|Z", 1.0, None)],
+    );
+    let still = |scene: &mut Scene, name: &str, parent: u64, inherit: &str| {
+        let offset = "\"Lcl Translation\", \"Lcl Translation\", \"\", \"A\",3,0,0";
+        scene.model(name, parent, &[inherit, offset])
+    };
+    let compensate = "\"InheritType\", \"enum\", \"\", \"\",2";
+    let by_component = "\"InheritType\", \"enum\", \"\", \"\",0";
+    still(&mut scene, "Ignores", stretch, compensate);
+    let component = still(&mut scene, "ByComponent", stretch, by_component);
+    still(&mut scene, "UnderComponent", component, by_component);
+    let bytes = scene.bytes(Y_UP, 100.0);
+
+    let clips = crate::import::fbx::clips::FbxClips::import(&bytes, false).unwrap();
+    let clip = clips.sample(0, &crate::clip::ClipSettings::default()).unwrap();
+    for name in ["Ignores", "ByComponent", "UnderComponent"] {
+        let joint = clips.joints().iter().position(|joint| joint.name == name);
+        let joint = joint.unwrap_or_else(|| panic!("{name} joins the skeleton")) as u16;
+        let track = clip.translations.iter().find(|(at, _)| *at == joint);
+        let (_, track) = track.unwrap_or_else(|| panic!("{name} has a track"));
+        let (first, last) = (track[0], track[track.len() - 1]);
+        assert!((first.x - 3.0).abs() < 1e-5 && (last.x - 6.0).abs() < 1e-5, "{name}: {first} to {last}");
+    }
+}
+
+/// A node animated through its pivots, offsets or pre- and post-rotations alone, which a rig's joint
+/// orient or a moved pivot exports to, moves as one with a curve on its own translation does.
+#[test]
+fn a_joint_moves_with_curves_on_its_pivots_and_offsets_alone() {
+    let mut scene = Scene::default();
+    let stack = scene.stack("Pivots", Some((0.0, 1.0)));
+    let layer = scene.layer(stack, &[]);
+    let names =
+        ["PreRotation", "PostRotation", "RotationOffset", "ScalingOffset", "RotationPivot", "ScalingPivot"];
+    for name in names {
+        let node = scene.model(
+            name,
+            0,
+            &[
+                "\"RotationActive\", \"bool\", \"\", \"\",1",
+                "\"Lcl Rotation\", \"Lcl Rotation\", \"\", \"A\",0,0,40",
+                "\"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\",2,2,2",
+            ],
+        );
+        let slide = curve(&[key(0.0, 0.0, LINEAR), key(1.0, 60.0, LINEAR)]);
+        scene.curves(layer, node, name, &[("d|X", 0.0, slide), ("d|Y", 0.0, None), ("d|Z", 0.0, None)]);
+    }
+    let bytes = scene.bytes(Y_UP, 100.0);
+
+    let clips = crate::import::fbx::clips::FbxClips::import(&bytes, false).unwrap();
+    let clip = clips.sample(0, &crate::clip::ClipSettings::default()).unwrap();
+    for name in names {
+        let joint = clips.joints().iter().position(|joint| joint.name == name);
+        let joint = joint.unwrap_or_else(|| panic!("{name} joins the skeleton")) as u16;
+        let turns =
+            clip.rotations.iter().any(|(at, track)| *at == joint && track[0] != track[track.len() - 1]);
+        let slides =
+            clip.translations.iter().any(|(at, track)| *at == joint && track[0] != track[track.len() - 1]);
+        let rotation = name.ends_with("Rotation");
+        assert_eq!((turns, slides), (rotation, !rotation), "{name} turns, slides");
+    }
+}
+
 /// Layers of every blend mode and accumulation, one with an animated weight, over two stacks.
 fn layers_scene() -> Vec<u8> {
     let mut scene = Scene::default();
@@ -827,7 +904,7 @@ fn the_hand_written_clips_sample_to_one_set_of_bits() {
     assert_eq!(hasher.finalize().to_hex().as_str(), HAND_WRITTEN_CLIPS);
 }
 
-const HAND_WRITTEN_CLIPS: &str = "7495d7e35b0f3469bbf303a9636fc4cdb921526028195fa170b5ecd1183bf4cf";
+const HAND_WRITTEN_CLIPS: &str = "3a0f60aaec769c28f53cbc6471af2ab867679519d3adaa74541ac4cae41b7257";
 
 /// How far apart two of ufbx's affine matrices put what they carry, in millimeters: the translation
 /// in meters (the load's unit), and the rest at the end of a bone [`REACH_M`] long.

@@ -114,6 +114,13 @@ fn bridge(points: &[DVec2], ring: Vec<usize>, hole: &[usize]) -> Result<Vec<usiz
             }
         }
     }
+    // An earlier bridge's end is in the ring twice, each copy with its own share of the angle there:
+    // the bridge goes in at the one M is inside.
+    if !faces(points, &ring, p_at, mp) {
+        let end = points[ring[p_at]];
+        let facing = (0..ring.len()).find(|&k| points[ring[k]] == end && faces(points, &ring, k, mp));
+        p_at = facing.unwrap_or(p_at);
+    }
     let mut spliced = Vec::with_capacity(ring.len() + hole.len() + 2);
     spliced.extend_from_slice(&ring[..=p_at]);
     spliced.extend((0..=hole.len()).map(|k| hole[(m_at + k) % hole.len()]));
@@ -137,6 +144,14 @@ fn reflex(points: &[DVec2], ring: &[usize], k: usize) -> bool {
     let n = ring.len();
     let (a, b, c) = (points[ring[(k + n - 1) % n]], points[ring[k]], points[ring[(k + 1) % n]]);
     (b - a).perp_dot(c - b) < 0.0
+}
+
+/// Whether `p` lies inside the angle the counter-clockwise `ring` makes at corner `k`.
+fn faces(points: &[DVec2], ring: &[usize], k: usize, p: DVec2) -> bool {
+    let n = ring.len();
+    let (a, b, c) = (points[ring[(k + n - 1) % n]], points[ring[k]], points[ring[(k + 1) % n]]);
+    let (before, after) = ((b - a).perp_dot(p - b) > 0.0, (c - b).perp_dot(p - b) > 0.0);
+    if reflex(points, ring, k) { before || after } else { before && after }
 }
 
 /// Whether `p` lies in triangle `a b c` (either winding), its edges included.
@@ -333,6 +348,27 @@ mod tests {
         for index in 0..points.len() {
             assert!(triangles.iter().any(|t| t.contains(&index)), "corner {index} is used");
         }
+    }
+
+    #[test]
+    fn a_hole_bridges_to_the_copy_of_a_corner_that_faces_it() {
+        // Three windows: the middle one bridges to a corner of the right one that an earlier bridge
+        // already split in two, and only one of its copies has the middle one inside its angle.
+        let outer =
+            vec![Vec2::new(-3.0, 0.4), Vec2::new(3.0, 0.4), Vec2::new(3.0, 3.2), Vec2::new(-3.0, 3.2)];
+        let window = |x: f32, foot: f32, width: f32, height: f32| {
+            let (left, right) = (x - 0.5 * width, x + 0.5 * width);
+            vec![
+                Vec2::new(left, foot),
+                Vec2::new(right, foot),
+                Vec2::new(right, foot + height),
+                Vec2::new(left, foot + height),
+            ]
+        };
+        let holes = [window(0.1, 2.2, 0.6, 0.6), window(-2.0, 2.1, 1.2, 0.8), window(1.7, 0.6, 0.6, 0.8)];
+        let triangles = triangulate(&outer, &holes).unwrap();
+        let points: Vec<Vec2> = outer.iter().chain(holes.iter().flatten()).copied().collect();
+        assert!((total_area(&points, &triangles) - 15.0).abs() < 1e-3);
     }
 
     #[test]

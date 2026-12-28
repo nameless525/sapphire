@@ -24,13 +24,16 @@
 //!   slots are (`import::slot_names`: its name, `<name>#<index>` when two share one, `#default` for
 //!   faces without). Each slot holds a generated [`AnimeCharacterMaterial`], as glTF's do: the
 //!   material's base (diffuse) color times its factor is its base color and the material's opacity
-//!   its alpha, blended below 1; a material that says it is double-sided (ufbx's feature, from
-//!   3ds Max's glTF material) is drawn on both sides (M1 C8), but Blender's FBX says nothing of
-//!   it, though its glTF does; everything else keeps its default. Textures are left out of
-//!   generated materials, as glTF's are: they are separate sources, which `extract-materials` binds
-//!   in documents ([`crate::extract`]), from files the FBX names relative to itself or images it
-//!   embeds. Blender writes its Principled BSDF as FBX Phong in a fixed way, which is read back as
-//!   such. A material's user properties (Maya's extra attributes, Blender's custom properties)
+//!   its alpha, blended below 1. A texture connected to the color takes the color's place, as in the
+//!   programs that write FBX, so the factor alone is the base color then. A material that says it is
+//!   double-sided (ufbx's feature, from 3ds Max's glTF material) is drawn on both sides (M1 C8), but
+//!   Blender's FBX says nothing of it, though its glTF does; everything else keeps its default.
+//!   Textures are left out of generated materials, as glTF's are: they are separate sources, which
+//!   `extract-materials` binds in documents ([`crate::extract`]), from files the FBX names relative to
+//!   itself or images it embeds. A texture on the transparency isn't read, since FBX doesn't say
+//!   whether it cuts out or blends, and `check`'s `fbx-transparency-texture` names it.
+//!   Blender writes its Principled BSDF as FBX Phong in a fixed way, which
+//!   is read back as such. A material's user properties (Maya's extra attributes, Blender's custom properties)
 //!   named as glTF's material extras (`shade_color`, `outline_color`, `character_shading`,
 //!   `rim_regions`, and since FBX properties don't nest, `rim_<setting>` for the `rim` extra's
 //!   setting) are those extras (M6 C13, [`apply_user_properties`]), read by the glTF importer's own
@@ -122,6 +125,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use glam::{DMat3, DMat4, DQuat, DVec3, DVec4};
+use gltf::texture::WrappingMode;
 use sapphire_assets::character_maps::{MATERIAL_IDS, MaterialId};
 use sapphire_assets::material::{AlphaMode, AnimeCharacterMaterial};
 use sapphire_assets::mesh::{Lod, SkinBind, Submesh, VERTEX_COLOR_NEUTRAL, Vertex, VertexFlags};
@@ -130,7 +134,7 @@ use sapphire_assets::skeleton::{Joint, JointTransform, MAX_JOINTS};
 use crate::cache::Stage;
 use crate::color::unorm8;
 use crate::import::gltf::{MORPH_NORMAL_EPSILON, MORPH_POSITION_EPSILON};
-use crate::import::{DEFAULT_SLOT, Levels, slot_names};
+use crate::import::{DEFAULT_SLOT, Levels, WrappedTexture, lost_wrap, slot_names};
 use crate::mesh::{
     ImportedDelta, ImportedMaterial, ImportedMesh, ImportedMorphTarget, ImportedSkin, SkinWeights,
 };
@@ -145,6 +149,12 @@ pub(crate) mod tests;
 /// step with `Cargo.lock`: a ufbx upgrade can change what a file imports to. Bump the version
 /// whenever import output changes for the same file.
 ///
+/// 15: a texture on a shader's opacity takes the opacity's place.
+/// 14: the opacity of FBX's own Lambert and Phong.
+/// 13: a texture on a material's color takes the color's place.
+/// 12: a cook with clips makes a joint of a node that moves only by its pivots, offsets, or pre- and
+/// post-rotations.
+/// 11: a cook with clips makes a joint of a node that moves only with a scale it doesn't inherit.
 /// 10: retain finite influences alongside nonfinite weights.
 /// 9: retain each authored level's vertex range.
 /// 8: refuse ambiguous joint names across authored levels.
@@ -157,7 +167,7 @@ pub(crate) mod tests;
 /// palette, evaluated in Rust, as clips are, the same bits on every architecture (M6 A2).
 /// 3: reject nonfinite morph deltas before noise filtering.
 /// 2: generated materials take a material's double-sided feature (M1 C8).
-pub const IMPORTER: Stage = Stage { name: "fbx (ufbx 0.11.5)", version: 10 };
+pub const IMPORTER: Stage = Stage { name: "fbx (ufbx 0.11.5)", version: 15 };
 
 /// The color set the data color is read from (the Blender add-on's name for its attribute).
 pub const DATA_COLOR_SET: &str = "sapphire_data";
@@ -285,7 +295,7 @@ pub(crate) struct FbxTexture {
     pub embedded: Option<Vec<u8>>,
 }
 
-/// What `check` warns of in an FBX's anime data (M6 C13), one message each.
+/// What `check` warns of in an FBX, its anime data (M6 C13) and its materials, one message each.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FbxWarnings {
     /// `fbx-set-name`: each mesh's UV or color set whose name is near one the importer reads by name but isn't
@@ -298,9 +308,15 @@ pub struct FbxWarnings {
     /// `fbx-srgb-ids`: each mesh whose material IDs are all among 0, 4, 6 and 7, with a 4 or a 6: what IDs 2
     /// and 5 read as when the ID set was exported as sRGB, which no tolerance can tell apart.
     pub srgb_ids: Vec<String>,
+    /// `fbx-transparency-texture`: each material with a texture on its transparency, which isn't read, so
+    /// nothing is cut out or see-through where it says.
+    pub transparency_textures: Vec<String>,
+    /// `texture-wrap`: each material with a color or normal texture that is clamped where the UVs leave 0 to 1,
+    /// since every material map repeats. FBX has no mirroring.
+    pub wraps: Vec<String>,
 }
 
-/// What `check` warns of in FBX bytes' anime data (see [`FbxWarnings`]).
+/// What `check` warns of in FBX bytes (see [`FbxWarnings`]).
 pub fn warnings(bytes: &[u8]) -> Result<FbxWarnings, FbxImportError> {
     let scene = load(bytes, false, false)?;
     // A name, folded to lowercase letters and digits, and the set it is near: (the name, whether it's a UV set).
@@ -387,8 +403,42 @@ pub fn warnings(bytes: &[u8]) -> Result<FbxWarnings, FbxImportError> {
                  `{name}` extra, so it keeps its default: {fix}"
             ));
         }
+        let (pbr, own) = (&material.pbr, &material.fbx);
+        let transparency = [&pbr.opacity, &own.transparency_color, &own.transparency_factor]
+            .into_iter()
+            .find_map(|map| map.texture.as_deref());
+        if let Some(texture) = transparency {
+            let texture = fbx_texture(texture).map_or_else(|| name_of(&texture.element), |image| image.name);
+            warnings.transparency_textures.push(format!(
+                "material {material_name}: the texture `{texture}` on its transparency isn't read, so nothing is \
+                 cut out or see-through where the texture says: put it in the alpha of the base color's texture \
+                 and set the material document's `alpha`, or export glTF"
+            ));
+        }
     }
+    warnings.wraps = lost_wraps(&scene);
     Ok(warnings)
+}
+
+/// [`FbxWarnings::wraps`]. The mesh is read only if a texture is clamped, and a scene whose mesh doesn't import has
+/// none: the cook refuses it with the reason.
+fn lost_wraps(scene: &ufbx::Scene) -> Vec<String> {
+    let textures: Vec<Vec<WrappedTexture>> =
+        scene.materials.iter().map(|material| wrapped(material)).collect();
+    if textures.iter().flatten().all(|(_, wrap)| *wrap == [WrappingMode::Repeat; 2]) {
+        return Vec::new();
+    }
+    let Ok(FbxImport { mesh, .. }) = import_scene_selecting(scene, &[], Levels::All) else {
+        return Vec::new();
+    };
+    let names = material_slot_names(scene);
+    (0..)
+        .zip(&mesh.materials)
+        .filter_map(|(slot, material)| {
+            let source = names.iter().position(|name| *name == material.name)?;
+            lost_wrap(&mesh, slot, &textures[source])
+        })
+        .collect()
 }
 
 /// Imports FBX bytes with the textures their materials reference, embedded images included.
@@ -440,15 +490,10 @@ fn import_scene_selecting(
     let nodes = flatten(scene);
     let meshes = levels::selected_meshes(&nodes, select)?;
     let skeleton = Skeleton::build_for(&nodes, &meshes, extra_joints)?;
-    let names: Vec<Option<&str>> = scene
-        .materials
-        .iter()
-        .map(|material| Some(&*material.element.name).filter(|n| !n.is_empty()))
-        .collect();
     let mut builder = Builder {
         mesh: ImportedMesh { lods: vec![Lod::default()], ..ImportedMesh::default() },
         materials: HashMap::new(),
-        slot_names: slot_names(&names),
+        slot_names: material_slot_names(scene),
         slots: Vec::new(),
         skeleton,
         targets: HashMap::new(),
@@ -459,6 +504,16 @@ fn import_scene_selecting(
         builder.add_instance(&nodes, visit)?;
     }
     builder.finish()
+}
+
+/// The slot name of each of the scene's materials.
+fn material_slot_names(scene: &ufbx::Scene) -> Vec<String> {
+    let names: Vec<Option<&str>> = scene
+        .materials
+        .iter()
+        .map(|material| Some(&*material.element.name).filter(|n| !n.is_empty()))
+        .collect();
+    slot_names(&names)
 }
 
 /// One node of the scene's depth-first walk.
@@ -1096,8 +1151,10 @@ impl Builder {
         }
         let slot = u32::try_from(self.mesh.materials.len()).map_err(|_| FbxImportError::TooLarge)?;
         let name = id.map_or_else(|| DEFAULT_SLOT.to_owned(), |id| self.slot_names[id as usize].clone());
-        self.mesh.materials.push(ImportedMaterial { name, generated: generated_material(material)? });
-        self.slots.push(material.map(slot_textures).unwrap_or_default());
+        let textures = material.map(slot_textures).unwrap_or_default();
+        let generated = generated_material(material, textures.base_color.is_some())?;
+        self.mesh.materials.push(ImportedMaterial { name, generated });
+        self.slots.push(textures);
         self.materials.insert(id, slot);
         Ok(slot)
     }
@@ -1133,8 +1190,12 @@ fn vertex_weights(skin: &ufbx::SkinDeformer, binds: &[u16], vertex: u32) -> Skin
 }
 
 /// The anime character material an FBX material describes (see the [module docs](self)); white
-/// and opaque for faces without one, as glTF's default material is.
-fn generated_material(material: Option<&ufbx::Material>) -> Result<AnimeCharacterMaterial, FbxImportError> {
+/// and opaque for faces without one, as glTF's default material is. `textured` says whether a texture is
+/// connected to its color.
+fn generated_material(
+    material: Option<&ufbx::Material>,
+    textured: bool,
+) -> Result<AnimeCharacterMaterial, FbxImportError> {
     let Some(material) = material else {
         return Ok(AnimeCharacterMaterial {
             base_color: [1.0; 4],
@@ -1144,9 +1205,13 @@ fn generated_material(material: Option<&ufbx::Material>) -> Result<AnimeCharacte
     };
     let pbr = &material.pbr;
     let factor = if pbr.base_factor.has_value { pbr.base_factor.value_vec4.x } else { 1.0 };
+    // What the color held before a texture was connected stays in the file (Blender writes its socket's
+    // default gray) and isn't shown. Only 3ds Max's glTF material multiplies the two, as glTF does.
+    let replaced = textured && material.shader_type != ufbx::ShaderType::GltfMaterial;
     let color = pbr.base_color.value_vec4;
-    let opacity = if pbr.opacity.has_value { pbr.opacity.value_vec4.x.clamp(0.0, 1.0) } else { 1.0 };
-    let base_color = [color.x * factor, color.y * factor, color.z * factor, opacity].map(|c| c as f32);
+    let [r, g, b] = if replaced { [1.0; 3] } else { [color.x, color.y, color.z] };
+    let opacity = opacity(material).unwrap_or(1.0).clamp(0.0, 1.0);
+    let base_color = [r * factor, g * factor, b * factor, opacity].map(|c| c as f32);
     let mut generated = AnimeCharacterMaterial {
         base_color,
         alpha: if opacity < 1.0 { AlphaMode::Blend } else { AlphaMode::Opaque },
@@ -1156,6 +1221,23 @@ fn generated_material(material: Option<&ufbx::Material>) -> Result<AnimeCharacte
     // What can't be read keeps its default; `check`'s `fbx-material-property` names it.
     apply_user_properties(&material.element, &mut generated);
     Ok(generated)
+}
+
+/// The opacity a material holds, if any. ufbx maps one for the shaders that have it as an input; FBX's own
+/// Lambert and Phong hold it in `Opacity`, beside a transparency color and factor that programs disagree on.
+/// A texture on the transparency takes the value's place, so the value says nothing then: Blender still writes
+/// what its alpha held before. 3ds Max's glTF material multiplies the two, as with its color.
+fn opacity(material: &ufbx::Material) -> Option<f64> {
+    let (pbr, fbx) = (&material.pbr, &material.fbx);
+    if pbr.opacity.has_value {
+        let replaced =
+            pbr.opacity.texture.is_some() && material.shader_type != ufbx::ShaderType::GltfMaterial;
+        return (!replaced).then_some(pbr.opacity.value_vec4.x);
+    }
+    if fbx.transparency_color.texture.is_some() || fbx.transparency_factor.texture.is_some() {
+        return None;
+    }
+    material.element.props.find_prop("Opacity").map(|prop| prop.value_vec4.x)
 }
 
 /// The `rim` extra's settings, which FBX user properties name `rim_<setting>` since they can't nest.
@@ -1255,12 +1337,38 @@ fn slot_textures(material: &ufbx::Material) -> SlotTextures {
     }
 }
 
-/// A texture's image: its own for a file texture, its first file's for a layered or procedural one.
-fn fbx_texture(texture: &ufbx::Texture) -> Option<FbxTexture> {
-    let file = match texture.type_ {
-        ufbx::TextureType::File => texture,
-        _ => texture.file_textures.first().map(|file| &**file)?,
+/// How the textures of [`slot_textures`] go on past their edges.
+fn wrapped(material: &ufbx::Material) -> Vec<WrappedTexture> {
+    let (pbr, own) = (&material.pbr, &material.fbx);
+    let mode = |mode: ufbx::WrapMode| match mode {
+        ufbx::WrapMode::Repeat => WrappingMode::Repeat,
+        ufbx::WrapMode::Clamp => WrappingMode::ClampToEdge,
     };
+    let texture = |map: &ufbx::MaterialMap| {
+        let texture = map.texture.as_deref()?;
+        let file = file_of(texture)?;
+        Some((fbx_texture(texture)?.name, [mode(file.wrap_u), mode(file.wrap_v)]))
+    };
+    [
+        texture(&pbr.base_color).or_else(|| texture(&own.diffuse_color)),
+        texture(&pbr.normal_map).or_else(|| texture(&own.normal_map)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The texture that holds an image: a file texture itself, the first file of a layered or procedural one.
+fn file_of(texture: &ufbx::Texture) -> Option<&ufbx::Texture> {
+    match texture.type_ {
+        ufbx::TextureType::File => Some(texture),
+        _ => texture.file_textures.first().map(|file| &**file),
+    }
+}
+
+/// A texture's image ([`file_of`]).
+fn fbx_texture(texture: &ufbx::Texture) -> Option<FbxTexture> {
+    let file = file_of(texture)?;
     let relative = match &*file.relative_filename {
         "" => &*file.filename,
         relative => relative,

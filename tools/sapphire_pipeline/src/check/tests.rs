@@ -1529,6 +1529,48 @@ fn fixing_unused_terrain_invalidates_the_cached_check() {
     assert_eq!(build(true), (0, true, false));
 }
 
+#[test]
+fn fixing_a_stroke_tile_no_zone_reads_invalidates_the_cached_check() {
+    use crate::index;
+
+    let tree = Tree::new("unused_strokes");
+    let products = TempDir::new("strokes_products");
+    let cache = products.path().join("cache");
+    let out = products.path().join("loose");
+    let gltf = plant_importer(&tree);
+    let grove = include_str!("../../../../crates/sapphire_zone/testdata/grove.foliage.ron");
+    let ids = [
+        "2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21",
+        "8f5a7c1e-0c3d-4e1b-a2f6-3d9e4b7c5a10",
+        "4d2c6b8a-1e3f-4a5b-9c7d-0e1f2a3b4c5d",
+    ];
+    let grove = ids.into_iter().enumerate().fold(grove.to_owned(), |text, (n, from)| {
+        let mesh = tree.source(&format!("plants/{n}.glb"), &plant(), gltf.clone(), None);
+        text.replace(from, &mesh.to_string())
+    });
+    let settings = ImportSettings::FoliageTile(foliage::FoliageTileSettings::default());
+    let tile = tree.source("wood/grove.0.0.foliagetile", b"not a tile", settings, None);
+    let strokes = format!("        strokes: [(cell: (0, 0), tile: \"{tile}\")],\n        kinds: [");
+    let text = grove.replace("        kinds: [", &strokes).replace("impostor: true", "impostor: false");
+    let importer = ImportSettings::Foliage(foliage::FoliageDocumentSettings::default());
+    tree.source("wood/grove.foliage.ron", text.as_bytes(), importer, None);
+    let build = |cached: bool| {
+        let cook = Cook::Desktop;
+        let cache = cached.then_some(cache.as_path());
+        let options = CookOptions { cook, cache, locked: true, editor: false };
+        let report = cook_dir(tree.root(), &out, &options).unwrap();
+        let audit = audit::write(tree.root(), &out, cook, cache, &report).unwrap();
+        let idx = index::write(tree.root(), &out, cook, cache, &report, &audit.audit).unwrap();
+        (index::AssetIndex::read(&idx.path).unwrap().check.errors, idx.checked.is_some())
+    };
+    assert_eq!(build(true), (1, true));
+    let cell = sapphire_zone::grid::CellCoord { x: 0, z: 0 };
+    let whole = sapphire_zone::foliage::edit::new_tile(sapphire_zone::grid::Grid { cell_size: 32.0 }, cell);
+    fs::write(tree.root().join("wood/grove.0.0.foliagetile"), whole).unwrap();
+    assert_eq!(build(true), (0, true));
+    assert_eq!(build(true), (0, false));
+}
+
 /// A terrain (M6 W12a) is held by its field as a cook holds it: a zone whose cells don't fit its tiles, a document
 /// naming a tile that isn't one of the tree's, and a tile whose header is malformed; the same terrain under a zone
 /// of the right cells passes.
@@ -1789,4 +1831,175 @@ fn a_lone_level_is_no_warning_and_a_near_miss_is() {
     assert!(!found["lower.glb"].contains("more like it"), "{report}");
     assert!(found["lower.glb"].contains("node `Rock_lod1` is read as LOD0"), "{report}");
     assert!(found["asked.glb"].contains("node `Rock_Lod1` is read as LOD0"), "{report}");
+}
+
+/// `gltf-instancing`: a glTF node with `EXT_mesh_gpu_instancing` draws its mesh once, so the instances the
+/// importer drops are a warning naming the node and counting them. A file that requires the extension is refused.
+#[test]
+fn instances_a_gltf_draws_on_the_gpu_are_a_warning() {
+    let scene = |instanced: bool, required: bool| {
+        let triangle = Geometry {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            indices: vec![0, 1, 2],
+            ..Geometry::default()
+        };
+        let mut writer = GltfWriter::default();
+        let mesh = writer.add_mesh("Blade", &[(&triangle, None)]);
+        for (name, count) in [("Meadow", 5), ("Verge", 2)] {
+            let mut node = json!({ "name": name, "mesh": mesh });
+            if instanced {
+                let moves = writer.add_floats("VEC3", &vec![1.0; count * 3]);
+                node["extensions"] =
+                    json!({ "EXT_mesh_gpu_instancing": { "attributes": { "TRANSLATION": moves } } });
+                writer.use_extension("EXT_mesh_gpu_instancing");
+            }
+            let node = writer.add_node(node);
+            writer.add_root(node);
+        }
+        let mut document = writer.document(None);
+        if required {
+            document["extensionsRequired"] = json!(["EXT_mesh_gpu_instancing"]);
+        }
+        crate::gltf_writer::glb(&document, writer.bin())
+    };
+    let tree = Tree::new("gltf_instancing");
+    let gltf = ImportSettings::Gltf(MeshSettings::default());
+    tree.source("plain.glb", &scene(false, false), gltf.clone(), None);
+    tree.source("instanced.glb", &scene(true, false), gltf, None);
+    let report = tree.check();
+    let found: Vec<(&str, &str, bool)> = (report.findings.iter())
+        .filter(|finding| finding.rule.name() == "gltf-instancing")
+        .map(|finding| (finding.source.as_str(), finding.message.as_str(), finding.fails()))
+        .collect();
+    let [(source, message, fails)] = found[..] else { panic!("one finding: {report}") };
+    assert_eq!((source, fails), ("instanced.glb", false), "a warning: {report}");
+    assert!(message.contains("7 instances") && message.contains("`Meadow`"), "{message}");
+
+    let refused = gltf::import_slice(&scene(true, true), None).expect_err("required");
+    let why = crate::refusal::chain(&refused);
+    assert!(why.contains("EXT_mesh_gpu_instancing") && why.contains("extensionsRequired"), "{why}");
+}
+
+/// `fbx-transparency-texture`: a texture on an FBX material's transparency isn't read, so it's a warning naming
+/// the material and the texture. One on its color alone isn't.
+#[test]
+fn a_texture_on_an_fbx_transparency_is_a_warning() {
+    use crate::import::fbx::tests::material_triangle;
+    let tree = Tree::new("fbx_transparency");
+    let texture = "\tTexture: 300, \"Texture::Cutout\", \"\" {\n\t\tType: \"TextureVideoClip\"\n\
+                   \t\tVersion: 202\n\t\tFileName: \"cutout.png\"\n\t\tRelativeFilename: \"cutout.png\"\n\t}\n";
+    let fbx = ImportSettings::Fbx(MeshSettings::default());
+    for (file, properties) in [
+        ("color.fbx", &["DiffuseColor"][..]),
+        ("maya.fbx", &["TransparentColor"][..]),
+        ("blender.fbx", &["DiffuseColor", "TransparencyFactor"][..]),
+    ] {
+        let connections: String =
+            properties.iter().map(|property| format!("\tC: \"OP\",300,200, \"{property}\"\n")).collect();
+        tree.source(file, &material_triangle("", texture, &connections), fbx.clone(), None);
+    }
+    let report = tree.check();
+    let found: Vec<(&str, &str, bool)> = (report.findings.iter())
+        .filter(|finding| finding.rule.name() == "fbx-transparency-texture")
+        .map(|finding| (finding.source.as_str(), finding.message.as_str(), finding.fails()))
+        .collect();
+    let sources: Vec<&str> = found.iter().map(|&(source, ..)| source).collect();
+    assert_eq!(sources, ["blender.fbx", "maya.fbx"], "{report}");
+    for (_, message, fails) in found {
+        assert!(!fails && message.contains("material Cloth") && message.contains("`cutout`"), "{message}");
+    }
+}
+
+/// `texture-wrap`: every material map repeats, so a texture its file clamps or mirrors draws differently where the
+/// UVs leave 0 to 1, and only there: a warning naming the material, the texture and the axis.
+#[test]
+fn a_clamped_or_mirrored_texture_past_its_edge_is_a_warning() {
+    const CLAMP: u32 = 33071;
+    const MIRROR: u32 = 33648;
+    const REPEAT: u32 = 10497;
+    // A triangle whose U runs from 0 to `u` and V from 0 to 1.
+    let glb = |wrap_s: u32, wrap_t: u32, u: f32| {
+        let triangle = Geometry {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            uvs: vec![[0.0, 0.0], [u, 0.0], [0.0, 1.0]],
+            indices: vec![0, 1, 2],
+            ..Geometry::default()
+        };
+        let mut writer = GltfWriter::default();
+        let source = writer.add_image("trim", "image/png", &samples::png(4, |_, _| [255; 4]));
+        let sampler = writer.add_sampler(json!({ "wrapS": wrap_s, "wrapT": wrap_t }));
+        let texture = writer.add_texture(json!({ "source": source, "sampler": sampler }));
+        let material = writer.add_material(json!({
+            "name": "Cloth",
+            "pbrMetallicRoughness": { "baseColorTexture": { "index": texture } },
+        }));
+        let mesh = writer.add_mesh("Plate", &[(&triangle, Some(material))]);
+        let node = writer.add_node(json!({ "name": "Plate", "mesh": mesh }));
+        writer.add_root(node);
+        writer.to_glb()
+    };
+    // The same in FBX, whose wrap modes are 0 to repeat and 1 to clamp.
+    let fbx = |wrap_u: u32, u: f64| {
+        let uvs = fbx::tests::layer("LayerElementUV", 0, "map1", "UV", &[0.0, 0.0, u, 0.0, 0.0, 1.0]);
+        let objects = format!(
+            "\tGeometry: 101, \"Geometry::Plate\", \"Mesh\" {{\n\
+             \t\tVertices: *9 {{ a: 0,0,0,1,0,0,0,1,0 }}\n\
+             \t\tPolygonVertexIndex: *3 {{ a: 0,1,-3 }}\n{uvs}\t}}\n\
+             \tModel: 100, \"Model::Plate\", \"Mesh\" {{\n\t\tVersion: 232\n\t}}\n\
+             \tMaterial: 200, \"Material::Cloth\", \"\" {{\n\t\tVersion: 102\n\t\tShadingModel: \"phong\"\n\t}}\n\
+             \tTexture: 300, \"Texture::Trim\", \"\" {{\n\t\tType: \"TextureVideoClip\"\n\t\tVersion: 202\n\
+             \t\tFileName: \"trim.png\"\n\t\tRelativeFilename: \"trim.png\"\n\
+             \t\tProperties70:  {{\n\t\t\tP: \"WrapModeU\", \"enum\", \"\", \"\",{wrap_u}\n\t\t}}\n\t}}\n"
+        );
+        let connections = "\tC: \"OO\",100,0\n\tC: \"OO\",101,100\n\tC: \"OO\",200,100\n\
+                           \tC: \"OP\",300,200, \"DiffuseColor\"\n";
+        fbx::tests::ascii_fbx(fbx::tests::Y_UP, 100.0, &objects, connections)
+    };
+    // The sample's skin, whose UVs run from 0 to 1, clamped, and moved past the edge.
+    let vrm = |past: bool| {
+        let mut vrm = samples::vrm1();
+        let texture = &mut vrm.document["textures"][samples::image::ALBEDO];
+        texture["sampler"] = json!(0);
+        if past {
+            let body = &vrm.document["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"];
+            let accessor = vrm.document["accessors"][body.as_u64().unwrap() as usize].clone();
+            let view = vrm.document["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize].clone();
+            let start =
+                view["byteOffset"].as_u64().unwrap_or(0) + accessor["byteOffset"].as_u64().unwrap_or(0);
+            vrm.bin[start as usize..][..4].copy_from_slice(&1.5_f32.to_le_bytes());
+        }
+        vrm.to_glb()
+    };
+    let tree = Tree::new("texture_wrap");
+    let gltf = ImportSettings::Gltf(MeshSettings::default());
+    tree.source("clamped.glb", &glb(CLAMP, CLAMP, 2.0), gltf.clone(), None);
+    tree.source("mirrored.glb", &glb(MIRROR, REPEAT, 2.0), gltf.clone(), None);
+    tree.source("inside.glb", &glb(CLAMP, MIRROR, 1.0), gltf.clone(), None);
+    tree.source("other_axis.glb", &glb(REPEAT, CLAMP, 2.0), gltf, None);
+    let meshes = ImportSettings::Fbx(MeshSettings::default());
+    tree.source("clamped.fbx", &fbx(1, 2.0), meshes.clone(), None);
+    tree.source("inside.fbx", &fbx(1, 1.0), meshes.clone(), None);
+    tree.source("repeated.fbx", &fbx(0, 2.0), meshes, None);
+    let vrms = ImportSettings::Vrm(VrmSettings { version: Some(VrmVersion::V1), ..VrmSettings::default() });
+    tree.source("clamped.vrm", &vrm(true), vrms.clone(), None);
+    tree.source("inside.vrm", &vrm(false), vrms, None);
+    let report = tree.check();
+    let found: Vec<(&str, &str, bool)> = (report.findings.iter())
+        .filter(|finding| finding.rule.name() == "texture-wrap")
+        .map(|finding| (finding.source.as_str(), finding.message.as_str(), finding.fails()))
+        .collect();
+    let sources: Vec<&str> = found.iter().map(|&(source, ..)| source).collect();
+    assert_eq!(sources, ["clamped.fbx", "clamped.glb", "clamped.vrm", "mirrored.glb"], "{report}");
+    for (source, message, fails) in found {
+        let (material, texture, wrap) = match source {
+            "mirrored.glb" => ("material Cloth", "`trim`", "mirrored in U"),
+            "clamped.vrm" => ("material Skin", "`body_albedo`", "clamped in U"),
+            _ => ("material Cloth", "`trim`", "clamped in U"),
+        };
+        assert!(
+            !fails && [material, texture, wrap].iter().all(|part| message.contains(part)),
+            "{source}: {message}"
+        );
+        assert!(!message.contains("in V"), "{source}: {message}");
+    }
 }

@@ -753,6 +753,45 @@ fn an_image_two_materials_use_in_two_roles_keeps_its_first() {
 }
 
 #[test]
+fn an_image_two_slots_use_in_one_role_is_planned_and_written_once() {
+    // An atlas beside the FBX, without a sidecar yet, under a run that caps what it makes, as
+    // `new-character`'s does.
+    let scratch = TempDir::new("extract_fbx_atlas");
+    let source = scratch.path().join("crate.fbx");
+    fs::copy(fbx_fixture("textured_external.fbx"), &source).unwrap();
+    copy_images(&scratch.path().join("textures"), ["checker.png", "bumps.png"]);
+    let import = fbx::import_with_textures(&fs::read(&source).unwrap(), crate::import::Levels::All).unwrap();
+    let slots = ["Hull", "Trim"].map(|name| Slot {
+        name: name.to_owned(),
+        generated: AnimeCharacterMaterial::default(),
+        mtoon: None,
+        textures: import.slots[0].clone(),
+    });
+    let max_size = MaxSize { mobile: std::num::NonZeroU32::new(1024), ..MaxSize::NONE };
+    for plan in [true, false] {
+        let mut ids = IdSource::seeded(3);
+        let mut writer = Writer { written: Vec::new(), ids: &mut ids, max_size, plan };
+        let mut images = FbxImages::new(&source, fbx_image_names(&slots)).unwrap();
+        images.plan(&slots, &[0, 1]).unwrap();
+        let mut bound = Vec::new();
+        for slot in &slots {
+            for (class, texture) in fbx_uses(&slot.textures) {
+                bound.push(images.bind(&slot.name, texture, class, scratch.path(), &mut writer).unwrap());
+            }
+        }
+        assert!(bound[0].is_some() && bound[1].is_some());
+        assert_eq!(bound[..2], bound[2..], "both slots bind the same two assets (plan: {plan})");
+        assert_eq!(writer.written.len(), 2, "a sidecar an image (plan: {plan})");
+    }
+    for image in ["checker.png", "bumps.png"] {
+        let ImportSettings::Texture(settings) = importer(&scratch.path().join("textures").join(image)) else {
+            panic!("{image} isn't a texture");
+        };
+        assert_eq!(settings.max_size, max_size, "{image} keeps the cap it was made with");
+    }
+}
+
+#[test]
 fn one_image_named_two_ways_is_one_image() {
     // One material's base color `textures/./image.png` and normal map `textures/image.png`.
     let scratch = TempDir::new("extract_fbx_alias");

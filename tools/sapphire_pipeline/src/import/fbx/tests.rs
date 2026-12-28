@@ -587,6 +587,86 @@ fn a_materials_user_properties_are_its_extras() {
     assert_eq!(warnings(&material("")).unwrap(), FbxWarnings::default());
 }
 
+/// A triangle whose one material, `Cloth`, holds `properties`, with `objects` and `connections` beside it (the
+/// material is 200).
+pub(crate) fn material_triangle(properties: &str, objects: &str, connections: &str) -> Vec<u8> {
+    let objects = format!(
+        "\tGeometry: 101, \"Geometry::Plate\", \"Mesh\" {{\n\
+         \t\tVertices: *9 {{ a: 0,0,0,1,0,0,0,1,0 }}\n\
+         \t\tPolygonVertexIndex: *3 {{ a: 0,1,-3 }}\n\t}}\n\
+         \tModel: 100, \"Model::Plate\", \"Mesh\" {{\n\t\tVersion: 232\n\t}}\n\
+         \tMaterial: 200, \"Material::Cloth\", \"\" {{\n\t\tVersion: 102\n\t\tShadingModel: \"phong\"\n\
+         \t\tProperties70:  {{\n{properties}\t\t}}\n\t}}\n{objects}"
+    );
+    let connections = format!("\tC: \"OO\",100,0\n\tC: \"OO\",101,100\n\tC: \"OO\",200,100\n{connections}");
+    ascii_fbx(Y_UP, 100.0, &objects, &connections)
+}
+
+/// A texture connected to a material's diffuse color takes the color's place, and what the color held before
+/// stays in the file: Blender writes its socket's, 0.8 unless set. Only the factor still tints the texture.
+#[test]
+fn a_texture_takes_the_place_of_the_color_it_is_connected_to() {
+    let base_color = |bytes: &[u8]| import_slice(bytes).expect("import").materials[0].generated.base_color;
+
+    let blender = fs::read(fixture("textured_external.fbx")).unwrap();
+    assert_eq!(base_color(&blender), [1.0; 4], "over Blender's 0.42, 0.4, 0.37");
+
+    let properties = "\t\t\tP: \"DiffuseColor\", \"Color\", \"\", \"A\",0.5,0.25,0.125\n\
+                      \t\t\tP: \"DiffuseFactor\", \"Number\", \"\", \"A\",0.5\n";
+    let texture = "\tTexture: 300, \"Texture::Cloth\", \"\" {\n\t\tType: \"TextureVideoClip\"\n\
+                   \t\tVersion: 202\n\t\tFileName: \"cloth.png\"\n\t\tRelativeFilename: \"cloth.png\"\n\t}\n";
+    let connected = "\tC: \"OP\",300,200, \"DiffuseColor\"\n";
+    assert_eq!(base_color(&material_triangle(properties, texture, connected)), [0.5, 0.5, 0.5, 1.0]);
+    assert_eq!(base_color(&material_triangle(properties, "", "")), [0.25, 0.125, 0.0625, 1.0], "no texture");
+}
+
+/// FBX's own Lambert and Phong hold their opacity as `Opacity`, beside a transparency color and factor that
+/// programs disagree on. A texture on the transparency takes the value's place, so it isn't read then.
+#[test]
+fn a_material_is_as_opaque_as_its_opacity_says() {
+    let generated = |properties: &str, objects: &str, connections: &str| {
+        let mesh = import_slice(&material_triangle(properties, objects, connections)).expect("import");
+        let material = &mesh.materials[0].generated;
+        (material.base_color[3], material.alpha)
+    };
+    let glass = "\t\t\tP: \"TransparentColor\", \"Color\", \"\", \"A\",0.5,0.5,0.5\n\
+                 \t\t\tP: \"TransparencyFactor\", \"Number\", \"\", \"A\",1\n\
+                 \t\t\tP: \"Opacity\", \"double\", \"Number\", \"\",0.5\n";
+    assert_eq!(generated(glass, "", ""), (0.5, AlphaMode::Blend));
+    let solid = "\t\t\tP: \"Opacity\", \"double\", \"Number\", \"\",1\n";
+    assert_eq!(generated(solid, "", ""), (1.0, AlphaMode::Opaque));
+    assert_eq!(generated("", "", ""), (1.0, AlphaMode::Opaque));
+
+    let texture = "\tTexture: 300, \"Texture::Cutout\", \"\" {\n\t\tType: \"TextureVideoClip\"\n\
+                   \t\tVersion: 202\n\t\tFileName: \"cutout.png\"\n\t\tRelativeFilename: \"cutout.png\"\n\t}\n";
+    for property in ["TransparentColor", "TransparencyFactor"] {
+        let connected = format!("\tC: \"OP\",300,200, \"{property}\"\n");
+        assert_eq!(generated(glass, texture, &connected), (1.0, AlphaMode::Opaque), "{property}");
+    }
+}
+
+/// A texture linked to a Blender material's alpha takes its place too, and the file still holds what the alpha
+/// was before: 0 there doesn't hide the mesh.
+#[test]
+fn a_texture_takes_the_place_of_a_blender_alpha() {
+    let generated = |transparency: f64, objects: &str, connections: &str| {
+        let properties = format!("\t\t\tP: \"TransparencyFactor\", \"Number\", \"\", \"A\",{transparency}\n");
+        let bytes = material_triangle(&properties, objects, connections);
+        let text = String::from_utf8(bytes).unwrap();
+        // The header's `Creator` has ufbx read the material as Blender's.
+        let version = "\tFBXVersion: 7400\n";
+        let creator = format!("{version}\tCreator: \"Blender (stable FBX IO) - 5.2.5 - 5.15.0\"\n");
+        let mesh = import_slice(text.replacen(version, &creator, 1).as_bytes()).expect("import");
+        let material = &mesh.materials[0].generated;
+        (material.base_color[3], material.alpha)
+    };
+    assert_eq!(generated(0.75, "", ""), (0.25, AlphaMode::Blend), "no texture");
+    let texture = "\tTexture: 300, \"Texture::Cutout\", \"\" {\n\t\tType: \"TextureVideoClip\"\n\
+                   \t\tVersion: 202\n\t\tFileName: \"cutout.png\"\n\t\tRelativeFilename: \"cutout.png\"\n\t}\n";
+    let connected = "\tC: \"OP\",300,200, \"TransparencyFactor\"\n";
+    assert_eq!(generated(1.0, texture, connected), (1.0, AlphaMode::Opaque));
+}
+
 /// A user property named as an extra that can't be read as it, such as Blender's FBX export of a property
 /// group or an array of arrays (Python's text for them), keeps the setting's default and is a `check` warning
 /// naming the material, the property and the fix; one not named as an extra is never read, so a string that

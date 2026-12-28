@@ -715,20 +715,20 @@ fn mtoon_emission_and_matcap_textures_map_onto_the_layers() {
         "{error:?}"
     );
 
-    // VRM 0.x: `_EmissionColor` (sRGB) and `_EmissionMap`.
+    // VRM 0.x: `_EmissionColor`, an HDR color Unity holds linear (and may be above 1), and `_EmissionMap`.
     let mut sample = samples::vrm0();
     let skin = &mut sample.document["extensions"]["VRM"]["materialProperties"][0];
-    skin["vectorProperties"]["_EmissionColor"] = json!([1.0, 0.5, 0.25, 1.0]);
+    skin["vectorProperties"]["_EmissionColor"] = json!([4.0, 0.5, 0.25, 1.0]);
     skin["textureProperties"]["_EmissionMap"] = json!(image::OUTLINE);
     let v0 = import(&sample.to_glb(), Some(VrmVersion::V0)).unwrap();
     let skin = v0.slots[0].as_ref().unwrap();
-    assert_eq!(skin.emissive, [1.0, srgb_to_linear(0.5), srgb_to_linear(0.25)]);
+    assert_eq!(skin.emissive, [4.0, 0.5, 0.25]);
     assert_eq!(
         skin.emissive_texture.map(|glow| (glow.texture.texture, glow.channel)),
         Some((image::OUTLINE, Channel::G))
     );
     let bound = skin.to_material(|binding| Some(bind_id(binding)));
-    assert_eq!(bound.regions[0].emission, [0.0, srgb_to_linear(0.5), 0.0]);
+    assert_eq!(bound.regions[0].emission, [0.0, 0.5, 0.0]);
     assert_eq!(bound.layer_mask, Some(bind_id(Binding::LayerMask)));
 }
 
@@ -1513,6 +1513,44 @@ fn a_large_gravity_direction_normalizes_or_names_the_parameter() {
             assert_eq!(rig.springs[0].joints[0].gravity_dir, [1.0, 0.0, 0.0]);
             CharacterRig::read(&rig.to_cooked().unwrap()).unwrap();
         }
+    }
+}
+
+/// UniVRM names a texture's transform along one axis alone with a suffix: `_S` sets U's scale and offset and
+/// leaves V's, and `_T` the other way round, whatever the value holds for the axis left.
+#[test]
+fn a_legacy_texture_transform_can_set_one_axis() {
+    for (property, scale, offset) in
+        [("_MainTex_ST_S", [0.25, 1.0], [0.75, 0.0]), ("_MainTex_ST_T", [1.0, 0.5], [0.0, 0.375])]
+    {
+        let mut sample = samples::vrm0();
+        let values = &mut sample.document["extensions"]["VRM"]["blendShapeMaster"]["blendShapeGroups"][2]["materialValues"];
+        *values = json!([{
+            "materialName": "Hair", "propertyName": property, "targetValue": [0.25, 0.5, 0.75, 0.125]
+        }]);
+        let import = import(&sample.to_glb(), None).unwrap();
+        let sparkle = import.rig.expression("Sparkle").unwrap();
+        let [bind] = sparkle.texture_transforms[..] else { panic!("{property}: {sparkle:?}") };
+        assert_eq!((bind.scale, bind.offset), (scale, offset), "{property}");
+    }
+}
+
+/// Unity holds an HDR color linear, and MToon 0.x's emission is its one color UniVRM reads so: the others are sRGB.
+#[test]
+fn a_legacy_expressions_emission_is_linear_and_its_other_colors_are_not() {
+    let bound = |property: &str| {
+        let mut sample = samples::vrm0();
+        let groups = &mut sample.document["extensions"]["VRM"]["blendShapeMaster"]["blendShapeGroups"];
+        let binding = &mut groups[2]["materialValues"][0];
+        binding["propertyName"] = json!(property);
+        binding["targetValue"] = json!([2.0, 0.5, 0.25, 1.0]);
+        let v0 = import(&sample.to_glb(), Some(VrmVersion::V0)).unwrap();
+        v0.rig.expressions[2].material_colors[0].value
+    };
+    assert_eq!(bound("_EmissionColor"), [2.0, 0.5, 0.25, 1.0]);
+    let decoded = [srgb_to_linear(2.0), srgb_to_linear(0.5), srgb_to_linear(0.25), 1.0];
+    for property in ["_Color", "_ShadeColor", "_RimColor", "_OutlineColor"] {
+        assert_eq!(bound(property), decoded, "{property}");
     }
 }
 

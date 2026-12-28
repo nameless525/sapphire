@@ -47,7 +47,8 @@ pub const SOUND_IMPORTER: Stage = Stage { name: "ogg (lewton 0.10.2)", version: 
 // Version 3 writes a voice's mouth curve (M5 C6): a change to its analysis bumps it again. A change to how
 // a phoneme sidecar says the visemes bumps `VISEME_MAPPER` instead.
 // Version 4 trims padding even when a stream ends on its first audio page.
-pub const SOUND_COOKER: Stage = Stage { name: "ssound", version: 4 };
+// Version 5 refuses a comment that runs past its header and codebooks too large to decode.
+pub const SOUND_COOKER: Stage = Stage { name: "ssound", version: 5 };
 /// How a sound's phoneme sidecar becomes its curve's visemes (M6 U14), keyed into every sound with a sidecar
 /// and no other ([`phonemes_dependencies`]). Bump it whenever `sapphire_assets::phonemes`' maths changes
 /// output for the same sidecar and table: `frame_of`'s rounding, `shared`, the stress digit read past,
@@ -74,7 +75,8 @@ pub const VOICE_COOKER: Stage = Stage { name: "svoice", version: 1 };
 /// The mix importer as cache keys know it (M6 U2).
 pub const MIX_IMPORTER: Stage = Stage { name: "mix document", version: 1 };
 /// The mix cooker. Bump it whenever it changes output for the same document.
-pub const MIX_COOKER: Stage = Stage { name: "smix", version: 1 };
+// Version 2 refuses a padded name, and a bus a rule ducks twice.
+pub const MIX_COOKER: Stage = Stage { name: "smix", version: 2 };
 
 /// What a cue document's file name ends with.
 const CUE_SOURCE_SUFFIX: &str = ".cue.ron";

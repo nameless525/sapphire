@@ -621,8 +621,8 @@ fn read_keys(
     }
 
     let reader = channel.reader(|buffer| buffers.get(buffer.index()).map(Vec::as_slice));
-    let unreadable = |what| accessor(what, accessors::AccessorFault::Empty);
-    let times: Vec<f32> = reader.read_inputs().ok_or_else(|| unreadable("input"))?.collect();
+    // A checked accessor the reader gives nothing for has no data: zeros.
+    let times: Vec<f32> = reader.read_inputs().map_or_else(|| vec![0.0; input.count()], Iterator::collect);
     let mut previous = None;
     for (key, &time) in times.iter().enumerate() {
         if !time.is_finite() || time < 0.0 || previous.is_some_and(|previous| time <= previous) {
@@ -630,10 +630,11 @@ fn read_keys(
         }
         previous = Some(time);
     }
-    let mut values: Vec<f32> = match reader.read_outputs().ok_or_else(|| unreadable("output"))? {
-        ReadOutputs::Translations(values) | ReadOutputs::Scales(values) => values.flatten().collect(),
-        ReadOutputs::Rotations(values) => values.into_f32().flatten().collect(),
-        ReadOutputs::MorphTargetWeights(values) => values.into_f32().collect(),
+    let mut values: Vec<f32> = match reader.read_outputs() {
+        Some(ReadOutputs::Translations(values) | ReadOutputs::Scales(values)) => values.flatten().collect(),
+        Some(ReadOutputs::Rotations(values)) => values.into_f32().flatten().collect(),
+        Some(ReadOutputs::MorphTargetWeights(values)) => values.into_f32().collect(),
+        None => vec![0.0; output.count() * per_value],
     };
     let stride = width * per_key;
     if let Some(bad) = values.iter().position(|value| !value.is_finite()) {

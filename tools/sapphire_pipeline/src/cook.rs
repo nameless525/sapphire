@@ -7026,6 +7026,7 @@ mod tests {
     };
     use sapphire_assets::mesh::{PositionFormat, SlotMaterial};
     use sapphire_assets::texture::{Component, Swizzle};
+    use sapphire_bytecode::compile::{SHIPPING_LEVEL, compile_unchecked};
     use serde_json::json;
 
     use super::*;
@@ -7037,6 +7038,7 @@ mod tests {
     use crate::meta::{AssetMeta, sidecar_path};
     use crate::optimize::LodSettings;
     use crate::samples;
+    use crate::script::ScriptSettings;
     use crate::test_util::{TempDir, read_aligned};
     use crate::texture::{
         ColorSettings, MaskChannels, MaskSettings, MaxSize, RampSettings, TextureClass, TextureSettings,
@@ -9475,6 +9477,34 @@ mod tests {
             &CookOptions { cook: Cook::Desktop, cache: None, locked: false, editor: false },
         )
         .unwrap_err();
+        assert!(matches!(&error, CookError::Script { path, .. } if *path == source), "{error:?}");
+    }
+
+    /// A power by a local that changes cooked at the script stage's version 1. The game refuses that chunk now,
+    /// so a cache that still holds one doesn't answer for it: the cook says what's wrong.
+    #[test]
+    fn a_script_cached_before_its_power_was_refused_stops_the_cook() {
+        let scratch = Scratch::new("cook_script_cached");
+        let source = scratch.source().join("phases.luau");
+        fs::create_dir_all(scratch.source()).unwrap();
+        let text = "return { hook = function(x) local n = 2 local y = x ^ n n = 5 return y + n end }";
+        fs::write(&source, text).unwrap();
+        let settings = ImportSettings::Script(ScriptSettings {});
+        let mut recipe = Recipe::for_settings(&settings);
+        recipe.cooker.version = 1;
+        let key = CacheKey::new(&KeyInputs {
+            source: blake3::hash(text.as_bytes()),
+            recipe: &recipe,
+            settings: &settings,
+            cook: Cook::Desktop,
+            dependencies: &[],
+        });
+        let bytecode = compile_unchecked(text, SHIPPING_LEVEL).unwrap();
+        let cooked = ScriptChunk { bytecode }.to_cooked().unwrap();
+        Cache::new(scratch.dir.path().join("cache")).put(&key, &cooked).unwrap();
+
+        let (result, _) = finish_after(&scratch, &source, settings, || {});
+        let error = result.unwrap_err();
         assert!(matches!(&error, CookError::Script { path, .. } if *path == source), "{error:?}");
     }
 

@@ -283,6 +283,30 @@ fn ground_occlusion_needs_a_finite_falloff() {
 }
 
 #[test]
+fn an_oval_ground_has_a_discs_small_cells_out_to_its_rim() {
+    // Without its degenerate triangles, as placing drops them.
+    let placed = |x: f32, z: f32| -> Vec<[Vec3; 3]> {
+        let transform = Mat4::from_scale(Vec3::new(x, 1.0, z));
+        let corners = |triangle: &PieceTriangle| triangle.positions.map(|p| transform.transform_point3(p));
+        let triangles = builtin(GROUND, transform).unwrap().triangles;
+        triangles.iter().map(corners).filter(|[a, b, c]| (*b - *a).cross(*c - *a).length() > 1e-6).collect()
+    };
+    for (x, z) in [(400.0, 60.0), (60.0, 400.0), (30.0, 20.0)] {
+        let ground = placed(x, z);
+        let near = ground.iter().filter(|t| t.iter().all(|p| p.length() <= GROUND_FINE));
+        let longest = near.map(|[a, b, c]| a.distance(*b).max(b.distance(*c)).max(c.distance(*a)));
+        let longest = longest.fold(0.0, f32::max);
+        assert!(longest <= GROUND_CELL * 1.5, "{x} x {z}: {longest} m");
+        let corners = || ground.iter().flatten();
+        let (width, depth) =
+            corners().fold((0.0f32, 0.0f32), |(x, z), p| (x.max(p.x.abs()), z.max(p.z.abs())));
+        assert!((width - 0.5 * x).abs() < 0.01 && (depth - 0.5 * z).abs() < 0.01, "{width} x {depth}");
+        assert!(corners().all(|p| (2.0 * p.x / x).hypot(2.0 * p.z / z) < 1.0 + 1e-5), "inside its rim");
+        assert!(ground.iter().all(|[a, b, c]| (*b - *a).cross(*c - *a).y > 0.0), "faces up");
+    }
+}
+
+#[test]
 fn ground_builtins_come_in_small_cells_near_their_center_without_t_junctions() {
     let builtins = |place: &str| {
         let assembly = assembly(&format!("{RULES} place: [{place}],"))?;

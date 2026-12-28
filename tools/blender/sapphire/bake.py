@@ -38,6 +38,7 @@ import numpy as np
 from bpy.props import BoolProperty, IntProperty, StringProperty
 
 from . import export, mesh_data, pipeline
+from .settings import absolute
 
 # Levels of material IDs in the ILM map's alpha (sapphire_assets::character_maps).
 MATERIAL_IDS = 8
@@ -183,15 +184,17 @@ def mesh_object(name):
     return obj
 
 
-def prepare(session, objects):
+def prepare(session):
     """Cycles on the CPU, armatures at rest, nothing selected."""
     scene = bpy.context.scene
     session.set(scene.render, "engine", "CYCLES")
     session.set(scene.cycles, "device", "CPU")
-    for obj in objects:
-        for modifier in obj.modifiers:
-            if modifier.type == "ARMATURE" and modifier.object is not None:
-                session.set(modifier.object.data, "pose_position", "REST")
+    # Either would change the emission the coverage and the IDs are read from, down to black.
+    session.set(scene.cycles, "film_exposure", 1.0)
+    session.set(bpy.context.view_layer, "material_override", None)
+    # All of them: a mesh can follow a rig by a modifier, a parent anywhere above it or a constraint.
+    for armature in bpy.data.armatures:
+        session.set(armature, "pose_position", "REST")
     view_layer = bpy.context.view_layer
     for obj in view_layer.objects:
         if obj.select_get():
@@ -255,6 +258,8 @@ def bake(session, obj, size, uv_map, margin, pass_type, slot_colors=None, sample
                 use_clear=True,
                 uv_layer=uv_map,
                 target="IMAGE_TEXTURES",
+                # Left out, it is the scene's bake setting, which wants a second object selected.
+                use_selected_to_active=False,
                 **options,
             )
             if result != {"FINISHED"}:
@@ -279,6 +284,21 @@ def coverage(session, obj, args):
     return texels[:, 0] > 0.5
 
 
+def world_matrix(obj):
+    """`obj`'s matrix now, at rest. Blender leaves a hidden or excluded object's own as it last was shown, so
+    it is read from a visible copy, as the bake reads the normals."""
+    scene = bpy.context.scene
+    copy = obj.copy()
+    try:
+        copy.hide_viewport = False
+        scene.collection.objects.link(copy)
+        copy.hide_set(False)
+        bpy.context.view_layer.update()
+        return copy.matrix_world.copy()
+    finally:
+        bpy.data.objects.remove(copy)
+
+
 def world_normals(session, obj, args):
     """Unit shading normals per texel, in world space."""
     texels = bake(
@@ -297,7 +317,7 @@ def world_normals(session, obj, args):
     # The bake stores the world normal taken into object space as a direction (by the
     # inverse of the object's linear part), so the object's linear part takes it back; under
     # non-uniform scale that differs from the inverse transpose normals usually need.
-    to_world = np.array(obj.matrix_world.to_3x3(), dtype=np.float64)
+    to_world = np.array(world_matrix(obj).to_3x3(), dtype=np.float64)
     world = local @ to_world.T
     length = np.linalg.norm(world, axis=1, keepdims=True)
     return world / np.maximum(length, 1e-12)
@@ -486,8 +506,8 @@ def bake_face(session, args, forward, sides):
     save_document(path, document)
 
 
-def material_ids(obj, text):
-    """Each material slot's ID: from `text` by material name, else the slot's index."""
+def named_ids(text):
+    """The ID `text` gives each material name, as `material=ID` pairs."""
     named = {}
     for pair in filter(None, (part.strip() for part in text.split(","))):
         name, _, value = pair.rpartition("=")
@@ -498,6 +518,11 @@ def material_ids(obj, text):
         except ValueError:
             raise BakeError(f"material ID {pair!r}: expected Material=ID with ID from 0 to 7") from None
         named[name] = material_id
+    return named
+
+
+def material_ids(obj, named):
+    """Each material slot's ID: from `named` by material name, else the slot's index."""
     ids = []
     for index, slot in enumerate(obj.material_slots or [None]):
         name = slot.material.name if slot is not None and slot.material is not None else ""
@@ -541,19 +566,27 @@ def bake_body(session, args, name, ids):
 
 
 def run(args):
-    """Bakes what `args` (from `parse_arguments`) asks for: the face's masks and document, each body's."""
+    """Bakes what `args` (from `parse_arguments`) asks for: the face's masks and document, each body's.
+    Returns the bake's warnings, printed too."""
     if not args.out.strip():
         raise BakeError("choose a folder for the masks")
     if args.size < 1 or args.margin < 0 or args.ao_samples < 1:
         raise BakeError("need a positive size, nonnegative margin and positive AO samples")
     if not (math.isfinite(args.ao_distance) and args.ao_distance >= 0 and math.isfinite(args.terminator)):
         raise BakeError("need a finite terminator and finite nonnegative AO distance")
-    out = Path(bpy.path.abspath(args.out)).resolve()
+    try:
+        out = Path(absolute(args.out)).resolve()
+    except ValueError as error:
+        raise BakeError(str(error)) from None
     outputs = planned_outputs(args)
-    objects = [mesh_object(name) for name in ([args.face] if args.face else []) + args.body]
     if args.face:
+        mesh_object(args.face)
         forward, sides = directions(args)
-    bodies = {name: material_ids(mesh_object(name), args.material_ids) for name in args.body}
+    named = named_ids(args.material_ids)
+    bodies = {name: material_ids(mesh_object(name), named) for name in args.body}
+    held = {slot.material.name for name in args.body for slot in mesh_object(name).material_slots if slot.material}
+    unused = sorted(named.keys() - held)
+    warnings = [f"no mesh baked has a material named {name!r}: its ID was not used" for name in unused]
     check_outputs([out / path for path in outputs], args.overwrite)
     documents = [path for path in outputs if path.suffix == ".ron"]
     check_documents([out / path for path in documents])
@@ -565,7 +598,7 @@ def run(args):
         staged = argparse.Namespace(**vars(args))
         staged.out = folder
         with mesh_data.EditSelection(bpy.context), export.hull_previews_off(), Session() as session:
-            prepare(session, objects)
+            prepare(session)
             if args.face:
                 bake_face(session, staged, forward, sides)
             for name, ids in bodies.items():
@@ -579,6 +612,9 @@ def run(args):
         publish(stage, out, outputs, stale, args.overwrite)
     for path in outputs:
         print(f"wrote {out / path}")
+    for warning in warnings:
+        print(f"warning: {warning}")
+    return warnings
 
 
 class _BakeOptions:
@@ -592,19 +628,22 @@ class _BakeOptions:
     )
 
     def common(self):
-        words = ["--out", self.out, "--size", str(self.size)]
+        # Joined by `=`, so a name that starts with `-` isn't read as an option.
+        words = [f"--out={self.out}", f"--size={self.size}"]
         if self.uv_map:
-            words += ["--uv-map", self.uv_map]
+            words.append(f"--uv-map={self.uv_map}")
         if self.overwrite:
             words.append("--overwrite")
         return words
 
     def bake(self, words):
         try:
-            run(parse_arguments(words))
+            warnings = run(parse_arguments(words))
         except (BakeError, OSError, RuntimeError, UnicodeError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
+        for warning in warnings:
+            self.report({"WARNING"}, warning)
         self.report({"INFO"}, f"baked into {bpy.path.abspath(self.out)}")
         return {"FINISHED"}
 
@@ -630,9 +669,9 @@ class SAPPHIRE_OT_bake_face_masks(_BakeOptions, bpy.types.Operator):
         return context.active_object is not None and context.active_object.type == "MESH"
 
     def execute(self, context):
-        words = self.common() + ["--face", context.active_object.name, "--horizontal", self.horizontal]
+        words = self.common() + [f"--face={context.active_object.name}", f"--horizontal={self.horizontal}"]
         if self.vertical:
-            words += ["--vertical", self.vertical]
+            words.append(f"--vertical={self.vertical}")
         return self.bake(words + [f"--forward={self.forward}", f"--up={self.up}"])
 
 
@@ -652,10 +691,10 @@ class SAPPHIRE_OT_bake_body_masks(_BakeOptions, bpy.types.Operator):
         return any(obj.type == "MESH" for obj in context.selected_objects)
 
     def execute(self, context):
-        words = self.common() + ["--material-ids", self.material_ids, "--ao-samples", str(self.ao_samples)]
+        words = self.common() + [f"--material-ids={self.material_ids}", f"--ao-samples={self.ao_samples}"]
         for obj in context.selected_objects:
             if obj.type == "MESH":
-                words += ["--body", obj.name]
+                words.append(f"--body={obj.name}")
         return self.bake(words)
 
 

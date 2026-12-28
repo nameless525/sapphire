@@ -49,7 +49,6 @@ use std::path::{Path, PathBuf};
 
 use bevy_reflect::TypePath;
 use fluent_syntax::ast;
-use fluent_syntax::parser::parse;
 use sapphire_assets::phonemes::{PHONEMES_SUFFIX, PhonemeTimings};
 use sapphire_assets::voice::{VoiceLine, VoiceLines, is_line_key, is_locale_tag};
 use sapphire_dialogue::DialogueDocument;
@@ -59,7 +58,7 @@ use sapphire_serialize::{DocumentError, from_ron};
 use serde::{Deserialize, Serialize};
 
 use crate::audio::{CueSettings, SoundSettings, VoiceLinesSettings};
-use crate::loc::FluentSettings;
+use crate::loc::{FluentSettings, parse_ftl};
 use crate::meta::{self, AssetMeta, ImportSettings, MetaError};
 
 pub mod encode;
@@ -538,8 +537,7 @@ fn strings(content: &Path, languages: &[String]) -> Result<Vec<BTreeMap<String, 
         };
         let Some(index) = languages.iter().position(|language| *language == locale) else { continue };
         let text = read_text(path)?;
-        let resource =
-            parse(text.as_str()).map_err(|_| problem(path, "doesn't parse: cook it to see why"))?;
+        let resource = parse_ftl(&text).map_err(|_| problem(path, "doesn't parse: cook it to see why"))?;
         for entry in &resource.body {
             let ast::Entry::Message(message) = entry else { continue };
             let key = message.id.name;

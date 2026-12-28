@@ -4,8 +4,8 @@
     version: 4,
     data: (
         play: Random((of: [
-            Sound("ad3e7ae5-c55b-4d88-ac49-7399a1bb8963"), // kenney_interface_sounds: click_001
-            Sound("a9d7b59e-e5cd-46bf-a451-82bc7393bfee"), // click_002
+            Sound("ad3e7ae5-c55b-4d88-ac49-7399a1bb8963"), // kenney_interface_sounds: click_002
+            Sound("a9d7b59e-e5cd-46bf-a451-82bc7393bfee"), // click_001
         ])),
         volume_db: (-6.0, -6.0),
         bus: Ui,

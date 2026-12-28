@@ -305,7 +305,8 @@ pub const IMPORTER: Stage = Stage { name: "zone document", version: 2 };
 /// 2: M6 H2, the sea names its coast's `.swater`.
 /// 3: floater bounds include tilt about the instance anchor.
 /// 4: check grapple anchors against the simulation colliders.
-pub const COOKER: Stage = Stage { name: "szone", version: 4 };
+/// 5: refuse weather hours that round to one moment, a transition given twice, and a wind too fast to place.
+pub const COOKER: Stage = Stage { name: "szone", version: 5 };
 
 /// What merges a cell's placed prefabs into one mesh and simplifies its levels: carries the assembly
 /// importer's version, as that makes the triangles. Bump the top whenever merging or a cell's levels

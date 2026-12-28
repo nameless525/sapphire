@@ -22,7 +22,8 @@ use sapphire_zone::{
 #[global_allocator]
 static ALLOCATOR: CountingAllocator<std::alloc::System> = CountingAllocator::new(std::alloc::System);
 
-/// The step cue's grass case, `footstep_grass_000` to `_004`, and its stone case, `footstep_concrete_000` to `_004`.
+/// The step cue's grass case, `footstep_grass_000` to `_004`, and its stone case, `footstep_concrete_000` to `_004`,
+/// in the cue's order.
 const GRASS: [&str; 5] = [
     "94219f34-c321-4f32-922a-b2cb1cbbfa90",
     "783ac3b4-b246-46a8-b237-3204a00f53b5",
@@ -35,7 +36,7 @@ const STONE: [&str; 5] = [
     "2335d401-1961-4411-8190-59a1d4e3ebe9",
     "9b379deb-aa7d-4b2f-8159-b39a982efe2b",
     "4b4b02d9-d31e-4477-aa2e-1cee335c363d",
-    "3cd19ff2-fcc7-443a-a86e-ce99ce7ca406",
+    "1ef48620-eb67-42fa-88e8-ede168d1bf64",
 ];
 
 /// A slab, its top at y = 0, centred on `x`.

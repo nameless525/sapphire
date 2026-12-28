@@ -1175,7 +1175,7 @@ The end-of-M6 batch's second wave, from the reading above and two more read-only
 - **Y5d:** exit test 15's lines read the frame that ships, `storm-one` and `snow-one` less `clear-one` (every tier's one render pass after the resolve), where they had read Y5c's `dev` split into a pass a family; the split pair stays as the breakdown. The orchestrator's ruling (2026-12-22): an exit test reads the frame the game ships.
 - **Y4c:** the storm deck's cloud shadow reads its lattice's 80 values from a table in the shadow uniforms, bit for bit the hash's, on the three casting tiers (`deck: Table`; `Hashed` is the one-line way back in `tiers.ron`).
 - **W4c:** the storm deck's own color laid where it covers a sky pixel whole, then the sky's layers skipped under it; the full Metal suite byte-identical, and on on every tier (`SkySettings::deck_skip`).
-- **G4f, killed:** the field's wind margin grown per direction isn't exact (22 nature scenes move by 1 to 3 codes against the uniform margin), and the cause wasn't found; its code doesn't land, on or off, and its branch is kept. Its row says where to look first.
+- **G4f, killed:** the field's wind margin grown per direction isn't exact (22 nature scenes move by 1 to 3 codes against the uniform margin), and the cause wasn't found; its code doesn't land, on or off, and its branch was deleted at M6's close. Its row says where to look first.
 
 Two test fixes ride with it: the shader builds' GPU tests find the sky's last line by its new text (W4c's, which ends in the alpha a counted run marks; CI's WARP run of the line found them), and the editor's `how_far_two_look_dev_captures_agree` takes every pair before it judges, naming each pair over its bound with the box it differs in (below).
 

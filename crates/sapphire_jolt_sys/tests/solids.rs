@@ -5,7 +5,7 @@ mod common;
 use std::ptr;
 
 use common::solids::*;
-use common::{Held, Random, World, at, body, memory};
+use common::{Held, Random, UPRIGHT, World, at, body, memory};
 use sapphire_jolt_sys::*;
 
 const BOX: [f32; 3] = [0.5; 3];
@@ -31,6 +31,13 @@ fn settle(solids: &Solids) {
 
 fn height(solid: &Moved) -> f64 {
     solid.pose.position[1]
+}
+
+/// Turned about z by the angle of this sine, and its cosine.
+fn leaning(sine: f64) -> ([f32; 4], f64) {
+    let cosine = (1.0 - sine * sine).sqrt();
+    let half = ((1.0 + cosine) / 2.0).sqrt();
+    ([0.0, 0.0, (sine / (2.0 * half)) as f32, half as f32], cosine)
 }
 
 /// What happens to one body changes no other that it doesn't touch, to the bit.
@@ -398,6 +405,348 @@ fn a_wide_solid_slides_over_a_fine_mesh() {
     }
 }
 
+/// A floor of many statics that lie flush is one floor to what's kicked across it, whatever they are.
+#[test]
+fn a_solid_slides_from_static_to_static() {
+    const TILE: f32 = 2.0; // half a side
+    let slab = floor();
+    let tiles = [
+        ("boxes", Held::convex(SHAPE_BOX, [TILE, 0.5, TILE]).unwrap(), -0.5),
+        ("sheets", sheet(2, TILE), 0.0),
+        ("mesh boxes", mesh_box([TILE, 0.5, TILE]), -0.5),
+    ];
+    let smooth = Solids::new(1, &[(&slab, place([0.0, -0.5, 0.0]), GROUND)]);
+    for (name, tile, middle) in &tiles {
+        let along = |i: u32| (i as f32 - 5.5) * 2.0 * TILE;
+        let at_place = |i: u32| (tile, place([along(i % 12), *middle, along(i / 12)]), GROUND);
+        let tiled = Solids::new(1, &(0..144).map(at_place).collect::<Vec<_>>());
+        for (shape, size, up) in [
+            (SHAPE_BOX, BOX, 0.5),
+            (SHAPE_BOX, [0.8, 0.1, 0.8], 0.1),
+            (SHAPE_CAPSULE, [0.3, 0.3, 0.0], 0.3),
+            (SHAPE_SPHERE, [0.3, 0.0, 0.0], 0.3),
+        ] {
+            for speed in [2.0, 4.0, 8.0, 15.0] {
+                let mut random = Random(41);
+                for _ in 0..24 {
+                    let start = at(random.between(-4.0, 4.0), up, random.between(-4.0, 4.0));
+                    let turn = random.between(-1.0, 1.0);
+                    let (turn, rest) = (turn as f32, (1.0 - turn * turn).sqrt() as f32);
+                    let half = std::f32::consts::FRAC_1_SQRT_2;
+                    let rotation = if shape == SHAPE_CAPSULE {
+                        [rest * half, turn * half, -turn * half, rest * half] // on its side
+                    } else {
+                        [0.0, turn, 0.0, rest]
+                    };
+                    let pose = Pose { rotation, ..start };
+                    let (x, z) = (random.between(-1.0, 1.0), random.between(-1.0, 1.0));
+                    let by = speed * 10.0 / (x * x + z * z).sqrt();
+                    let kick = [(x * by) as f32, 0.0, (z * by) as f32];
+                    let slide = |solids: &Solids| {
+                        assert_eq!(solids.put(0, &falling(shape, size, pose)), Status::OK);
+                        assert_eq!(solids.push(0, kick, pose.position), Status::OK);
+                        let (mut hop, mut last) = (0.0_f64, pose);
+                        for _ in 0..90 {
+                            solids.world.step();
+                            let Some(now) = solids.moved().first().copied() else { break };
+                            hop = hop.max(height(&now) - up);
+                            last = now.pose;
+                        }
+                        assert_eq!(solids.take(0), Status::OK);
+                        (hop, last.position[0] - pose.position[0], last.position[2] - pose.position[2])
+                    };
+                    let ((_, sx, sz), (hop, x, z)) = (slide(&smooth), slide(&tiled));
+                    let off = ((x - sx) * (x - sx) + (z - sz) * (z - sz)).sqrt();
+                    assert!(
+                        hop < 0.01 && off < 0.2,
+                        "{name}, {size:?} at {speed} m/s: {hop} up and {off} off"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Nor does it matter that it goes along the very edges of a mesh's triangles.
+#[test]
+fn a_ball_rolls_along_the_lines_of_a_mesh() {
+    let tile = sheet(2, 2.0);
+    let tiles: Vec<_> = (0..12)
+        .map(|i| (&tile, place([(i % 6) as f32 * 4.0 - 2.0, 0.0, (i / 6) as f32 * 4.0]), GROUND))
+        .collect();
+    let solids = Solids::new(1, &tiles);
+    for (radius, line) in [(0.3_f32, 0.0), (0.1, 0.0), (0.3, 2.0), (0.1, 2.0)] {
+        for turn in 0..60_u8 {
+            let (up, speed) = (f64::from(radius), 2.0 + 0.25 * f32::from(turn));
+            let start = at(-0.7, up + 0.001, line);
+            assert_eq!(solids.put(0, &falling(SHAPE_SPHERE, [radius, 0.0, 0.0], start)), Status::OK);
+            assert_eq!(solids.push(0, [speed * 10.0, 0.0, 0.0], start.position), Status::OK);
+            for _ in 0..60 {
+                solids.world.step();
+                let hop = solids.moved().first().map_or(0.0, |now| height(now) - up);
+                assert!(hop < 0.015, "{radius} m along {line} at {speed} m/s: {hop} up");
+            }
+            assert_eq!(solids.take(0), Status::OK);
+        }
+    }
+}
+
+/// And what isn't one floor still stops them: a step of 5 cm, a floor's outer edge, and a thin wall that stands where two
+/// tiles meet, whether it's a static of its own or belongs to a tile.
+#[test]
+fn a_step_an_edge_and_a_wall_on_a_seam_still_stop_a_solid() {
+    let tile = Held::convex(SHAPE_BOX, [5.0, 0.5, 5.0]).unwrap();
+    let thin = Held::convex(SHAPE_BOX, [0.005, 1.0, 5.0]).unwrap();
+    let upright = |floor: bool| {
+        let mut corners = vec![[0.0, 0.0, -5.0], [0.0, 2.0, -5.0], [0.0, 2.0, 5.0], [0.0, 0.0, 5.0]];
+        let mut triangles = vec![[0, 2, 1], [0, 3, 2]];
+        if floor {
+            corners.extend([[10.0, 0.0, 5.0], [10.0, 0.0, -5.0]]);
+            triangles.extend([[0, 3, 4], [0, 4, 5]]);
+        }
+        Held::mesh(&corners, &triangles).unwrap()
+    };
+    let (sheet_wall, room) = (upright(false), upright(true));
+    let (left, right) = (place([-5.0, -0.5, 0.0]), place([5.0, -0.5, 0.0]));
+    let meets = [
+        ("a step of 5 cm", vec![(&tile, left, GROUND), (&tile, place([5.0, -0.45, 0.0]), GROUND)]),
+        ("an outer edge", vec![(&tile, place([-5.0, -0.6, 0.0]), PROP), (&tile, right, GROUND)]),
+        (
+            "a wall",
+            vec![(&tile, left, GROUND), (&thin, place([0.0, 1.0, 0.0]), GROUND), (&tile, right, GROUND)],
+        ),
+        (
+            "a sheet",
+            vec![(&tile, left, GROUND), (&sheet_wall, place([0.0; 3]), GROUND), (&tile, right, GROUND)],
+        ),
+        ("a room's wall", vec![(&tile, left, GROUND), (&room, place([0.0; 3]), GROUND)]),
+    ];
+    for (name, statics) in &meets {
+        let solids = Solids::new(1, statics);
+        for (size, speed) in
+            [(BOX, 2.0), ([0.8, 0.02, 0.8], 2.0), ([0.8, 0.02, 0.8], 6.0), ([0.4, 0.002, 0.4], 6.0)]
+        {
+            // The edge has no ground before it: what meets it flies in, 4 cm under its top.
+            let outer = *name == "an outer edge";
+            let (up, z) = (f64::from(size[1]) - if outer { 0.04 } else { 0.0 }, 0.3);
+            let start = at(-f64::from(size[0]) - 0.1, up, z);
+            assert_eq!(solids.put(0, &falling(SHAPE_BOX, size, start)), Status::OK);
+            assert_eq!(solids.push(0, [speed * 10.0, 0.0, 0.0], start.position), Status::OK);
+            for step in 0..60 {
+                solids.world.step();
+                let Some(now) = solids.moved().first().copied() else { break };
+                let front = now.pose.position[0] + f64::from(size[0]);
+                let most = if size[1] < 0.01 { 0.03 } else { 0.12 };
+                assert!(front < most, "{name}: {size:?} at {speed} m/s is {front} past after {step} steps");
+            }
+            assert_eq!(solids.take(0), Status::OK);
+        }
+    }
+}
+
+/// How far one that's let go falls below where it starts before it sleeps.
+fn sinks(name: &str, statics: &[(&Held, Place, u32)], solid: &Solid) -> f64 {
+    let solids = Solids::new(1, statics);
+    assert_eq!(solids.put(0, solid), Status::OK);
+    let mut low = solid.pose.position[1];
+    for _ in 0..600 {
+        solids.world.step();
+        let Some(now) = solids.moved().first().copied() else { break };
+        low = low.min(height(&now));
+        if now.awake == 0 {
+            return solid.pose.position[1] - low;
+        }
+    }
+    panic!("{name}: still awake after ten seconds");
+}
+
+/// A crack between two boxes holds up what's wider, and so does one in a mesh.
+#[test]
+fn what_lies_over_a_crack_stays_up() {
+    let tile = Held::convex(SHAPE_BOX, [5.0, 0.5, 5.0]).unwrap();
+    let beside = |crack: f32| {
+        [-1.0_f32, 1.0].map(|side| (&tile, place([side * (5.0 + crack / 2.0), -0.5, 0.0]), GROUND))
+    };
+    for crack in [0.002, 0.004, 0.006, 0.009] {
+        for radius in [0.03_f32, 0.05, 0.1, 0.3] {
+            let ball = falling(SHAPE_SPHERE, [radius, 0.0, 0.0], at(0.0002, f64::from(radius) + 0.001, 0.3));
+            let sank = sinks("a ball", &beside(crack), &ball);
+            assert!(sank < 0.002, "a ball of {radius} m sinks {sank} into a crack of {crack} m");
+        }
+    }
+    // A cube that lands on its edge, along the crack.
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let pose = Pose { rotation: leaning(half).0, ..at(0.0, half + 2.01, 0.0) };
+    let (slab, under) = ground();
+    let dips = |statics: &[(&Held, Place, u32)]| {
+        let solids = Solids::new(1, statics);
+        assert_eq!(solids.put(0, &falling(SHAPE_BOX, BOX, pose)), Status::OK);
+        assert_eq!(solids.push(0, [0.0, -200.0, 0.0], pose.position), Status::OK);
+        let dip = |_| {
+            solids.world.step();
+            half - height(&solids.moved()[0])
+        };
+        (0..20).map(dip).fold(0.0, f64::max)
+    };
+    let (crack, whole) = (dips(&beside(0.005)), dips(&[(&slab, under, GROUND)]));
+    assert!(crack < whole + 0.01, "a cube on its edge dips {crack} into a crack, and {whole} into a slab");
+
+    let (left, right) = (-0.000_75, 0.000_75); // nearer than the two rays reach
+    let corners = [left, right].map(|x| {
+        let far = x * 1000.0;
+        [[far, 0.0, 5.0], [x, 0.0, 5.0], [x, 0.0, -5.0], [far, 0.0, -5.0]]
+    });
+    let cracked = Held::mesh(corners.as_flattened(), &[[0, 1, 2], [0, 2, 3], [5, 4, 7], [5, 7, 6]]).unwrap();
+    for radius in [0.01_f32, 0.02] {
+        let ball = falling(SHAPE_SPHERE, [radius, 0.0, 0.0], at(0.0002, f64::from(radius) + 0.001, 0.3));
+        let sank = sinks("a ball", &[(&cracked, place([0.0; 3]), GROUND)], &ball);
+        assert!(sank < 0.002, "a ball of {radius} m sinks {sank} into a crack in a mesh");
+    }
+}
+
+/// The crest where two slabs meet at an angle holds up what lies over it.
+#[test]
+fn what_lies_over_a_crest_stays_up() {
+    let slab = Held::convex(SHAPE_BOX, [4.0, 0.5, 4.0]).unwrap();
+    // The sines of 8 and 12.6 degrees, and of 5 and 25; and of the angle between, where the plank lies.
+    for (size, [left, right], middle) in [
+        ([1.5, 0.1, 0.5], [0.139_17, 0.218_14], 0.178_80),
+        ([0.75, 0.03, 0.2], [0.087_16, 0.422_62], 0.258_82),
+    ] {
+        let sloping = |sine: f64, side: f64| {
+            let (rotation, cosine) = leaning(-sine);
+            let (x, y) = (side * 4.0 * cosine - 0.5 * sine, -side * 4.0 * sine - 0.5 * cosine);
+            (&slab, Place { position: [x as f32, y as f32, 0.0], rotation }, GROUND)
+        };
+        let (rotation, cosine) = leaning(-middle);
+        let up = f64::from(size[1]) + 0.003;
+        let plank = falling(SHAPE_BOX, size, Pose { rotation, ..at(up * middle, up * cosine, 0.0) });
+        let sank = sinks("a plank", &[sloping(left, -1.0), sloping(right, 1.0)], &plank);
+        assert!(sank < 0.01, "{size:?} sinks {sank} onto the crest");
+    }
+}
+
+/// A ball that creeps down a ramp is held up by the box that it leaves until it's on the next.
+#[test]
+fn a_slow_ball_does_not_dip_where_a_ramp_goes_on() {
+    let tile = Held::convex(SHAPE_BOX, [1.0, 0.5, 4.0]).unwrap();
+    let sine = 0.087_16; // of 5 degrees
+    let (rotation, cosine) = leaning(-sine);
+    // From along the ramp and over it.
+    let on = |x: f64, up: f64| [x * cosine + up * sine, up * cosine - x * sine, 0.0];
+    let ramp = [-3.0, -1.0, 1.0, 3.0]
+        .map(|x| (&tile, Place { position: on(x, -0.5).map(|v| v as f32), rotation }, GROUND));
+    let solids = Solids::new(1, &ramp);
+    for from in 0..20_u8 {
+        let pose = Pose { position: on(f64::from(from) * 0.02 - 0.3, 0.301), rotation: UPRIGHT };
+        let ball = falling(SHAPE_SPHERE, [0.3, 0.0, 0.0], pose);
+        let slow = Solid { linear_damping: 5.0, angular_damping: 50.0, ..ball };
+        assert_eq!(solids.put(0, &slow), Status::OK);
+        for step in 0..200 {
+            solids.world.step();
+            let Some([x, y, _]) = solids.moved().first().map(|now| now.pose.position) else { break };
+            let up = x * sine + y * cosine;
+            assert!(up > 0.295, "from {from}, {up} over the ramp after {step} steps");
+        }
+        assert_eq!(solids.take(0), Status::OK);
+    }
+}
+
+/// A sill 3 cm high stops a plate on a seam as it does elsewhere, however thin it is.
+#[test]
+fn a_sill_on_a_seam_stops_a_plate() {
+    let tile = Held::convex(SHAPE_BOX, [5.0, 0.5, 5.0]).unwrap();
+    let tiles = [-5.0, 5.0].map(|x| (&tile, place([x, -0.5, 0.0]), GROUND));
+    let (slab, under) = ground();
+    let boxed = |thick: f32| {
+        let shape = Held::convex(SHAPE_BOX, [thick / 2.0, 0.015, 4.0]).unwrap();
+        (shape, place([thick / 2.0, 0.015, 0.0]))
+    };
+    let corners = [[0.0, 0.0, -4.0], [0.0, 0.0, 4.0], [0.0, 0.03, 4.0], [0.0, 0.03, -4.0]];
+    let sheet = Held::mesh(&corners, &[[0, 1, 2], [0, 2, 3]]).unwrap();
+    let sills = [
+        ("5 mm", boxed(0.005)),
+        ("1 cm", boxed(0.01)),
+        ("3 cm", boxed(0.03)),
+        ("a sheet", (sheet, place([0.0; 3]))),
+    ];
+    for (name, (sill, stands)) in &sills {
+        let sill = (sill, *stands, GROUND);
+        let passed = |statics: &[(&Held, Place, u32)]| {
+            let solids = Solids::new(1, statics);
+            let mut random = Random(31);
+            let pass = |_: &u32| {
+                let turn = random.between(-1.0, 1.0);
+                let mut pose = at(random.between(-2.3, -2.0), 0.051, random.between(-1.0, 1.0));
+                pose.rotation = [0.0, turn as f32, 0.0, (1.0 - turn * turn).sqrt() as f32];
+                assert_eq!(solids.put(0, &falling(SHAPE_BOX, [0.4, 0.05, 0.4], pose)), Status::OK);
+                assert_eq!(solids.push(0, [100.0, 0.0, 0.0], pose.position), Status::OK);
+                let mut end = 0.0;
+                for _ in 0..120 {
+                    solids.world.step();
+                    end = solids.moved().first().map_or(end, |now| now.pose.position[0]);
+                }
+                assert_eq!(solids.take(0), Status::OK);
+                end > 0.05
+            };
+            (0..60).filter(pass).count()
+        };
+        let (on, off) = (passed(&[tiles[0], tiles[1], sill]), passed(&[(&slab, under, GROUND), sill]));
+        assert!(on <= off + 3, "{name}: {on} of 60 pass it on a seam and {off} on a slab");
+    }
+}
+
+/// A beam that a fast fall leaves deep in a floor of boxes comes out of it.
+#[test]
+fn a_beam_thrown_at_a_floor_of_boxes_ends_on_it() {
+    let tile = Held::convex(SHAPE_BOX, BOX).unwrap();
+    let along = |i: u32| i as f32 - 7.5;
+    let tiles: Vec<_> =
+        (0..256).map(|i| (&tile, place([along(i / 16), -0.5, along(i % 16)]), GROUND)).collect();
+    let solids = Solids::new(1, &tiles);
+    for (size, position, rotation, velocity) in [
+        (
+            [1.0769, 0.1177, 0.2154],
+            [-1.7200, 1.0055, 0.7387],
+            [-0.3842, -0.1589, -0.2799, 0.8653],
+            [-1.855, -29.354, -7.674],
+        ),
+        (
+            [1.0966, 0.1197, 0.2193],
+            [-1.7398, 1.1925, -0.4440],
+            [0.5503, 0.0023, 0.4487, -0.7042],
+            [14.020, -56.450, -13.664],
+        ),
+        (
+            [1.3357, 0.1436, 0.2671],
+            [1.1664, 0.9102, -0.1619],
+            [0.0782, 0.6473, 0.7578, -0.0262],
+            [15.712, -50.134, -7.835],
+        ),
+        (
+            [1.1775, 0.1277, 0.2355],
+            [1.2082, 1.8197, 0.0519],
+            [0.7209, -0.2789, -0.0494, 0.6325],
+            [-8.159, -35.060, 9.363],
+        ),
+    ] {
+        let beam = falling(SHAPE_BOX, size, Pose { position, rotation });
+        assert_eq!(solids.put(0, &beam), Status::OK);
+        assert_eq!(solids.push(0, velocity.map(|v: f32| v * beam.mass), position), Status::OK);
+        let mut end = beam.pose;
+        for _ in 0..240 {
+            solids.world.step();
+            end = solids.moved().first().map_or(end, |now| now.pose);
+        }
+        let [x, y, z, w] = end.rotation;
+        let up = [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)];
+        let reach: f32 = up.iter().zip(size).map(|(up, half)| up.abs() * half).sum();
+        let under = end.position[1] - f64::from(reach);
+        assert!(under > -0.05, "{size:?} ends {under} in the floor");
+        assert_eq!(solids.take(0), Status::OK);
+    }
+}
+
 /// A plank that leans on a kerb lies still, on a mesh as on a box.
 #[test]
 fn a_plank_on_a_kerb_lies_still() {
@@ -411,11 +760,10 @@ fn a_plank_on_a_kerb_lies_still() {
                 // Its lower end is on the ground, and it passes over the kerb's edge, which is over the origin.
                 let before = share * long;
                 let sine: f64 = high / (long + before);
-                let cosine = (1.0 - sine * sine).sqrt();
-                let half = ((1.0 + cosine) / 2.0).sqrt();
+                let (rotation, cosine) = leaning(sine);
                 let over = thick + 0.005;
                 let mut pose = at(-before * cosine - over * sine, high - before * sine + over * cosine, 0.0);
-                pose.rotation = [0.0, 0.0, (sine / (2.0 * half)) as f32, half as f32];
+                pose.rotation = rotation;
                 let plank = falling(SHAPE_BOX, [long as f32, thick as f32, 0.4], pose);
                 assert_eq!(solids.put(0, &plank), Status::OK);
                 for step in 0..300 {

@@ -9,7 +9,11 @@
 #include "solver.h"
 
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyLock.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
+#include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/PhysicsSystem.h>
@@ -79,8 +83,8 @@ constexpr float cOff = 1.0e-3f;
 // which Jolt takes from the heap for a body wide enough: here it's fixed, and past it a seam may be felt. That's a flat
 // box over 40 of the surface's squares wide.
 //
-// Two bodies' triangles never meet here, so a seam between two meshes, or two boxes, is still felt. A field is a cell of
-// a terrain, and its rim is taken for ground that goes on.
+// Two bodies' triangles never meet here: LevelGround has the seam between two meshes, or two boxes. A field is a cell of a
+// terrain, and its rim is taken for ground that goes on.
 struct Seams
 {
     static constexpr uint cMaxCorners = 2048;
@@ -291,6 +295,106 @@ private:
     bool mFound = false;
 };
 
+// The first thing on a ray.
+class Nearest final : public CastRayCollector
+{
+public:
+    void AddHit(const RayCastResult &hit) override
+    {
+        // In an order of its own, as First has.
+        auto order = [](const RayCastResult &of) { return std::make_tuple(of.mFraction, of.mBodyID, of.mSubShapeID2.GetValue()); };
+        if (mHit.mBodyID.IsInvalid() || order(hit) < order(mHit))
+            mHit = hit;
+    }
+
+    const RayCastResult *Get() const { return mHit.mBodyID.IsInvalid() ? nullptr : &mHit; }
+
+private:
+    RayCastResult mHit;
+};
+
+// Smooth sees one static at a time, so where two lie flush a body meets the edge of the next. A touch that leans is let
+// go if the ground goes on level under it, from one static to another, and nothing stands on it there. On a wall of them
+// it's still felt, and sometimes down a ramp.
+//
+// A ray meets nothing of a Field, so the seam between one and another kind of static is still felt. Between two fields
+// it isn't (Smooth::Flush).
+class LevelGround final : public ContactListener
+{
+public:
+    explicit LevelGround(const PhysicsSystem &system) : mSystem(system) { }
+
+    // Jolt hands over the body with the lower number first, and a static's is over every solid's.
+    ValidateResult OnContactValidate(const Body &body, const Body &on, RVec3Arg base, const CollideShapeResult &hit) override
+    {
+        if (!on.IsStatic() || hit.mPenetrationDepth > cDeep)
+            return ValidateResult::AcceptContact;
+        Vec3 out = -hit.mPenetrationAxis.Normalized();
+        Vec3 aside(out.GetX(), 0.0f, out.GetZ());
+        if (aside.LengthSq() < cUpright * cUpright || out.GetY() < -0.1f)
+            return ValidateResult::AcceptContact;
+        // Turned a little, since a ray along an edge between two triangles of a mesh can pass between them.
+        aside = cAside * (aside + 0.1f * Vec3(-aside.GetZ(), 0.0f, aside.GetX())).Normalized();
+        RVec3 at = base + hit.mContactPointOn2;
+        Ground here, there;
+        if (!Find(body, at + aside, here) || !Find(body, at - aside, there))
+            return ValidateResult::AcceptContact;
+        if (max(here.height, there.height) < -cClear)
+            return ValidateResult::AcceptContact; // it touches what stands on the ground
+        bool level = here.on != there.on && std::abs(here.height - there.height) <= cStep && here.normal.Dot(there.normal) >= cSameFace;
+        if (!level || out.Dot(here.normal) >= cOnFace || out.Dot(there.normal) >= cOnFace)
+            return ValidateResult::AcceptContact;
+        // Just over the ground and the touch, so that a thin wall or a sill on the seam is met.
+        float over = max(0.0f, max(here.height, there.height)) + cClear;
+        RayCastResult stands;
+        return Cast(body, at + aside + Vec3(0.0f, over, 0.0f), -2.0f * aside, stands) ? ValidateResult::AcceptContact : ValidateResult::RejectContact;
+    }
+
+private:
+    static constexpr float cAside = 0.002f; // m to either side of the touch. A narrower crack isn't seen
+    static constexpr float cReach = 0.04f; // m over it and under it
+    static constexpr float cStep = 0.02f; // m. A lower lip is slid over: at 6 m/s one of 1 cm would throw a crate 23 cm up
+    static constexpr float cClear = 0.005f;
+    static constexpr float cDeep = 0.05f; // a body that's further in needs all that holds it
+    static constexpr float cUpright = 0.02f; // about a degree
+    static constexpr float cSameFace = 0.998135f; // 3.5 degrees, under twice cOnFace's
+    static constexpr float cOnFace = 0.9995f; // about two, from the ground that holds it up
+
+    struct Ground
+    {
+        BodyID on;
+        float height; // from the touch
+        Vec3 normal;
+    };
+
+    // Of the statics that `body` meets.
+    bool Cast(const Body &body, RVec3Arg from, Vec3Arg way, RayCastResult &out) const
+    {
+        Nearest nearest;
+        mSystem.GetNarrowPhaseQueryNoLock().CastRay(RRayCast(from, way), RayCastSettings(), nearest,
+            SpecifiedBroadPhaseLayerFilter(BroadPhaseLayer(cTreeStatic)), mSystem.GetDefaultLayerFilter(body.GetObjectLayer()));
+        if (nearest.Get() == nullptr)
+            return false;
+        out = *nearest.Get();
+        return true;
+    }
+
+    // False too if the ray begins inside something.
+    bool Find(const Body &body, RVec3Arg at, Ground &out) const
+    {
+        RVec3 from = at + Vec3(0.0f, cReach, 0.0f);
+        Vec3 way(0.0f, -2.0f * cReach, 0.0f);
+        RayCastResult hit;
+        if (!Cast(body, from, way, hit) || hit.mFraction <= 0.0f)
+            return false;
+        const Body *on = mSystem.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID);
+        out = { hit.mBodyID, cReach - 2.0f * cReach * hit.mFraction, on->GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, from + hit.mFraction * way) };
+        return true;
+    }
+
+    const PhysicsSystem &mSystem;
+};
+
 struct Solid
 {
     JPH_OVERRIDE_NEW_DELETE
@@ -324,6 +428,7 @@ public:
         settings.mUseLargeIslandSplitter = false;
         mSystem.SetPhysicsSettings(settings);
         mSystem.SetSimCollideBodyVsBody(&Smooth::sCollide);
+        mSystem.SetContactListener(&mLevel);
 
         for (uint i = 0; i < count; ++i)
         {
@@ -604,6 +709,7 @@ private:
     BodyInterface &mBodies;
     SphereShape mStandIn { 1.0f };
     Seams mSeams;
+    LevelGround mLevel { mSystem };
     GroupTable mTable; // a solid's by its number, then a static's
     Row<Solid> mSolids;
     Array<Body *> mStatics;

@@ -120,13 +120,17 @@ fn a_step_and_a_cast_allocate_nothing() {
 /// enough to lie on more triangles than Jolt's own way over their seams has room for.
 fn solids() {
     const COUNT: u32 = 60;
-    let (slab, field, mesh) = (floor(), flat(80, 0.25), sheet(80, 0.25));
+    let (slab, field, mesh) = (floor(), flat(80, 0.25), sheet(40, 0.25));
     let solids = Solids::new(
         COUNT,
         &[
             (&slab, place([0.0, -5.0, 0.0]), GROUND),
             (&field, place([-20.0, 0.0, -10.0]), GROUND),
-            (&mesh, place([10.0, 0.0, 0.0]), GROUND),
+            // Four laid flush.
+            (&mesh, place([5.0, 0.0, -5.0]), GROUND),
+            (&mesh, place([15.0, 0.0, -5.0]), GROUND),
+            (&mesh, place([5.0, 0.0, 5.0]), GROUND),
+            (&mesh, place([15.0, 0.0, 5.0]), GROUND),
         ],
     );
     let (mut random, mut room) = (Random(21), solids.room());

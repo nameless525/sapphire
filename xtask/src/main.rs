@@ -63,9 +63,8 @@ Commands:
       Print everything wrong with content/ by document and field, as the editor's problems pane
       lists it (M6 T6): each document of a kind the editor opens, the content rules (`sapphire_pipeline
       check`) and a cook (default: desktop) into target/content-check/, which no app reads, with a cache
-      of its own; nothing goes into target/content/. Fails on any problem, or given files, on any of
-      theirs. The opt-in pre-commit hook (.githooks/content-check) runs it on the documents a commit
-      touches.
+      of its own. Named files must exist under content/. All documents are checked together since one
+      can break another. The opt-in pre-commit hook checks the working tree, including unstaged edits.
   bench-content [--preset ci|budget|double] [--cook desktop|mobile] [--with-content]
       Generate the benchmark's sources from the documents in bench/ at a preset's scale into
       target/bench/<preset>/sources/ (the phones' into sources-mobile/, their district's cells

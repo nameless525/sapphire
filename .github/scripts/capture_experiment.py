@@ -26,7 +26,7 @@ def fixtures(source: Path) -> list[dict]:
     text = source.read_text()
     found = {}
     pattern = (r'\(\s*name:\s*"([^"]+)",\s*(?:size:\s*"([^"]+)",\s*)?ticks:\s*(\d+),\s*(base:\s*"[^"]*",\s*)?'
-               r'(?:args:\s*\[([^]]*)\],)?')
+               r'args:\s*\[([^]]*)\],')
     for name, size, ticks, base, values in re.findall(pattern, text):
         if name not in SCENES:
             continue

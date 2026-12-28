@@ -54,6 +54,30 @@ class CooksAgreeTests(unittest.TestCase):
         self.assertEqual(cooks_agree.compare(first, second, across_architectures=False), 0)
         self.assertEqual(cooks_agree.compare(first, second, across_architectures=True), 0)
 
+    def test_encoder_exceptions_require_the_same_asset_kind(self):
+        kinds = (MESH, TEXTURE, TEXTURE_LEVEL, EFFECT_SHEET, TERRAIN_LAYERS)
+        cooks = [self.cook(str(kind), {"11" * 16: (kind, 10, "aa" * 32)}) for kind in kinds]
+        for first in cooks:
+            for second in cooks:
+                if first is not second:
+                    self.assertEqual(cooks_agree.compare(first, second, across_architectures=True), 1)
+
+    def test_manifest_differences_count_only_on_the_same_architecture(self):
+        first, second = self.cook("a", dict([self.mesh])), self.cook("b", dict([self.mesh]))
+        for cook in (first, second):
+            cook.files["content/release.smanifest"] = cook.family
+            self.assertEqual(cooks_agree.compare(first, second, across_architectures=True), 0)
+            self.assertEqual(cooks_agree.compare(second, first, across_architectures=True), 0)
+            self.assertEqual(cooks_agree.compare(first, second, across_architectures=False), 1)
+
+    def test_mobile_cooks_require_both_pack_lists_and_all_texture_ids(self):
+        linux = self.cook("linux", dict([self.mesh, self.texture]))
+        metal = self.cook("metal", dict([self.mesh]))
+        self.assertEqual(cooks_agree.compare(linux, metal, across_architectures=True), 1)
+        empty = cooks_agree.Cook(self.root)
+        with self.assertRaisesRegex(ValueError, "pack"):
+            cooks_agree.compare(empty, empty, across_architectures=True)
+
     def test_a_texture_may_differ_only_across_architectures(self):
         texture_id, (kind, size, _) = self.texture
         first = self.cook("x86-64", dict([self.mesh, self.texture]))

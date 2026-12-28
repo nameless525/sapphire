@@ -40,6 +40,7 @@ class FlashLanesTests(unittest.TestCase):
                      # What the review found the old list missed: hit timing, the backend, wgpu's pin, Mesa's version.
                      "crates/sapphire_gameplay/src/hit.rs", "crates/sapphire_rhi/src/lib.rs", "Cargo.lock",
                      ".github/actions/lavapipe/action.yml", ".github/workflows/ci.yml",
+                     ".github/scripts/setup_rust.py",
                      # A crate nobody listed is judged.
                      "crates/sapphire_new/src/lib.rs"):
             chosen = flash_lanes.lanes("pull_request", ["docs/m6-plan.md", path])

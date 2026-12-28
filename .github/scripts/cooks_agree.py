@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hold two desktop cooks of one commit to the same bytes (M4 C3, C6).
+"""Hold two cooks of one commit to the same bytes (M4 C3, C6).
 
 CI cooks the same commit on Linux and on Windows, each through its own C library and on whatever CPU
 the runner has. Cooks are deterministic by construction, so every content file must match. When one
@@ -81,7 +81,12 @@ def compare(first: Cook, second: Cook, across_architectures: bool) -> int:
     a, b = first.files, second.files
     if across_architectures:
         # The packs' own bytes hold the textures, and the release manifest the packs: only assets count.
-        a = {name: digest for name, digest in a.items() if name.endswith(".spack")}
+        def packs(files):
+            return {name: digest for name, digest in files.items() if name.endswith(".spack")}
+
+        a, b = packs(a), packs(b)
+        if not a or not b:
+            raise ValueError("Each cook must contain at least one pack")
     differing = sorted(name for name in a.keys() | b.keys() if a.get(name) != b.get(name))
     print(f"{len(a)} content files from {first.family}, {len(b)} from {second.family}"
           + (f", commit {first.commit}" if first.commit else ""))
@@ -106,12 +111,15 @@ def compare(first: Cook, second: Cook, across_architectures: bool) -> int:
             # A terrain's layer table is its textures' levels laid end to end beside the table's own fields,
             # so only the encoded bytes may differ, never the size.
             same_shape = kind != TERRAIN_LAYERS or (x and y and x[1] == y[1])
-            if across_architectures and x and y and kind in encoded and same_shape:
+            if across_architectures and x and y and x[0] == y[0] and kind in encoded and same_shape:
                 encoded[kind] += 1
                 continue
             if across_architectures:
                 failures += 1
-            print(f"  {name}: asset {asset} ({KINDS.get(kind, kind)}): {x and x[1:]} against {y and y[1:]}")
+            label = KINDS.get(kind, kind)
+            if x and y and x[0] != y[0]:
+                label = f"{label} vs {KINDS.get(y[0], y[0])}"
+            print(f"  {name}: asset {asset} ({label}): {x and x[1:]} against {y and y[1:]}")
     if across_architectures:
         print(f"{encoded[TEXTURE]} textures, {encoded[TEXTURE_LEVEL]} texture levels, "
               f"{encoded[EFFECT_SHEET]} effect sheets and {encoded[TERRAIN_LAYERS]} terrain layer tables differ, "
@@ -121,7 +129,7 @@ def compare(first: Cook, second: Cook, across_architectures: bool) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("first", type=Path, help="a golden-bundle.tar.gz")
+    parser.add_argument("first", type=Path, help="a golden-bundle.tar.gz or a directory of packs")
     parser.add_argument("second", type=Path, help="another from the same commit, or a directory of its packs")
     parser.add_argument("--across-architectures", action="store_true",
                         help="the second cook is another architecture's: only textures, their levels, effect "

@@ -267,6 +267,7 @@ def unpack(workspace: Path, archive: Path, commit: str) -> dict:
                 or not re.fullmatch("[a-f0-9]{64}", record.get("sha256", ""))
             ):
                 raise ValueError(f"Invalid app test input: {member.name}")
+        target.mkdir()
         try:
             for member in members:
                 if member.name == "manifest.json":
@@ -283,8 +284,13 @@ def unpack(workspace: Path, archive: Path, commit: str) -> dict:
                 lay_out_district(workspace, records)
             (workspace / TMPDIR).mkdir(parents=True)
             (workspace / MANIFEST).write_bytes(encoded)
-        except BaseException:
-            shutil.rmtree(target)
+        except BaseException as error:
+            try:
+                shutil.rmtree(target)
+            except FileNotFoundError:
+                pass
+            except OSError as cleanup:
+                error.add_note(f"Could not remove {target}: {cleanup}")
             raise
     print(f"Verified app test inputs: {commit}, {len(tests)} tests, {len(records)} files")
     print(f"Manifest SHA256: {hashlib.sha256(encoded).hexdigest()}")
@@ -316,6 +322,8 @@ def judged(status: int, output: str, arguments: list[str]) -> tuple[int, str | N
     libtest's result must have run a test, and with `--exact` one for each name it was given. A test with its own
     harness prints no such line and answers for itself by its status."""
     results = RESULT.findall(output)
+    if status == 0 and not results and "--ignored" not in arguments:
+        return 1, "custom app harness needs --ignored"
     if status != 0 or not results:
         return status, None
     ran = sum(int(passed) + int(failed) for passed, failed in results)

@@ -309,8 +309,8 @@ pub fn pipeline() -> anyhow::Result<PathBuf> {
 
 /// `cargo xtask content-check` (M6 T6): generates whatever sources are missing, then has the pipeline print
 /// everything wrong with `content/` by document and field, as the editor's problems pane lists it, failing on any
-/// problem, or with `files`, on theirs. Its cook goes to `target/content-check/` with a cache of its own, under a
-/// lock of its own, so it cooks nothing into `target/content/` and waits for no cook of it.
+/// problem. Named files are checked for membership, never used as a filter. The cook has its own cache and a
+/// separate lock under `target/content-check/`, leaving `target/content/` alone.
 pub fn check(cook: Cook, files: &[PathBuf]) -> anyhow::Result<()> {
     anyhow::ensure!(
         cook != Cook::Editor,

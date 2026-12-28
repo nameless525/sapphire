@@ -20,8 +20,20 @@ class CaptureExperimentTests(unittest.TestCase):
     def test_checked_out_fixture_registry_is_used_without_modified_flags(self):
         fixtures = experiment.fixtures(Path("tests/golden/scenes.ron"))
         self.assertEqual([row["name"] for row in fixtures], list(experiment.SCENES))
-        self.assertIn("--capture-frames", fixtures[0]["args"])
-        self.assertIn("32", fixtures[0]["args"])
+        for row in fixtures:
+            self.assertIn("--aa", row["args"], row["name"])
+            self.assertGreater(len(row["args"]), 4, row["name"])
+
+    def test_unrecognized_arguments_cannot_silently_fall_back_to_defaults(self):
+        text = Path("tests/golden/scenes.ron").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "scenes.ron"
+            for name in experiment.SCENES:
+                offset = text.index("args:", text.index(f'name: "{name}"'))
+                for extra in ("// note\n", 'base: "sky", ', "other: 1, "):
+                    source.write_text(text[:offset] + extra + text[offset:])
+                    with self.assertRaises(ValueError, msg=name):
+                        experiment.fixtures(source)
 
     def test_off_control_removes_inherited_cache_and_does_not_disable_mesa(self):
         with patch.dict(os.environ, {"SAPPHIRE_CAPTURE_PIPELINE_CACHE": "/inherited", "MESA_SHADER_CACHE_DIR": "/normal-mesa"}):

@@ -1551,9 +1551,15 @@ mod tests {
         ] {
             assert!(bans.contains(ban), "{ban}");
         }
-        for name in
-            ["sdl3-sys", "wgpu", "sapphire_render", "sapphire_world", "sapphire_platform", "sapphire_input"]
-        {
+        for name in [
+            "sdl3-sys",
+            "wgpu",
+            "sapphire_render",
+            "sapphire_vfx",
+            "sapphire_world",
+            "sapphire_platform",
+            "sapphire_input",
+        ] {
             assert!(config.simulation.forbidden.iter().any(|forbidden| forbidden == name), "{name}");
         }
     }

@@ -177,6 +177,30 @@ jobs:
       # --no-fail-fast: one failing crate shouldn't hide the results of the rest.
       - name: Test
         run: cargo test --workspace --locked --no-fail-fast
+      # The workspace tests build the pipeline and check the committed exports through the importer.
+      # Run the other half with the glTF revision used for the fixtures (v5.2.42).
+      - name: Re-export the character and tree with Blender 5.2.5
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          out=$(mktemp -d "$RUNNER_TEMP/blender.XXXXXXXX")
+          (
+            cd "$out"
+            release=https://download.blender.org/release/Blender5.2
+            archive=blender-5.2.5-linux-x64.tar.xz
+            curl -fsSL --retry 3 "$release/$archive" -o "$archive"
+            curl -fsSL --retry 3 "$release/blender-5.2.5.sha256" |
+              awk -v file="$archive" '$2 == file {print}' | sha256sum --check --strict
+            tar -xf "$archive" --strip-components=1
+          )
+          blender=("$out/blender" -b --factory-startup --python-exit-code 1 --python)
+          "${blender[@]}" tools/blender/test_addon.py
+          "${blender[@]}" tools/blender/test_character.py -- --out "$out/character" --hull --refusals
+          "${blender[@]}" tools/blender/test_tree.py -- --out "$out/tree" --pipeline target/debug/sapphire_pipeline
+          for file in character/test_character.glb tree/broadleaf_young.glb{,.meta}; do
+            cmp "tools/sapphire_pipeline/fixtures/$file" "$out/$file"
+          done
       # Runners have no sound hardware, or whatever passes for it: the mixer must run on, not fail.
       - name: Audio with whatever device there is
         run: cargo test --package sapphire_audio --locked --test device -- --ignored --test-threads=1
@@ -339,6 +363,8 @@ jobs:
       # The development sandbox first, set aside as sapphire_sandbox_dev, for the scenes that say `dev: true`
       # (M6 A16b: the traversal course is a zone only a dev build carries); then the shipping one, which every
       # other scene plays in, at its own path. An estimated 3 to 6 more minutes: the dev features' crates.
+      - name: Link the sandbox with Tracy
+        run: cargo build --locked --package sapphire_sandbox --features tracy
       - name: Build capture executables
         shell: bash
         run: |
@@ -374,6 +400,21 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
+      # Reuse the cooked district and WARP after packaging. These tests rebuild the sandbox with dev.
+      - name: Live move, cue and terrain edits on WARP
+        shell: bash
+        env:
+          SAPPHIRE_GPU_BACKEND: dx12
+          SAPPHIRE_GPU_DEBUG: none
+        run: |
+          live_edit() {
+            cargo test --locked -p sapphire_sandbox --features dev --test "$1" -- --ignored --exact "$2" |
+              tee "$RUNNER_TEMP/live-$1.log"
+            grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/live-$1.log"
+          }
+          live_edit live_tuning a_pushed_move_plays_on_the_next_attempt
+          live_edit audio_link a_pushed_cue_plays_at_the_next_start_and_a_playing_voice_plays_on
+          live_edit terrain_link a_terrain_push_draws_its_cell_and_refusals_change_nothing
 
   # The two desktop cooks above, from one commit on two OSes and C libraries and whatever CPUs the
   # runners have, must be the same bytes (M4 C3). A difference fails here, naming each asset that
@@ -405,7 +446,7 @@ jobs:
   # rounds by architecture: glam's SIMD types, or C++ built with contraction.
   cooks-agree-architectures:
     name: Cooks agree (Linux, macOS)
-    needs: [golden-build-linux, golden-metal]
+    needs: [golden-build-linux, golden-metal, mobile-build-android]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -422,6 +463,14 @@ jobs:
         run: |
           python3 .github/scripts/cooks_agree.py "$RUNNER_TEMP/linux/golden-bundle.tar.gz" \
             "$RUNNER_TEMP/macos" --across-architectures
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cooked-mobile-*
+          path: ${{ runner.temp }}/mobile
+      - name: Compare the mobile cooks
+        run: |
+          python3 .github/scripts/cooks_agree.py "$RUNNER_TEMP/mobile/cooked-mobile-linux" \
+            "$RUNNER_TEMP/mobile/cooked-mobile-metal" --across-architectures
 
   golden-linux:
     name: Golden images (vulkan-lavapipe ${{ matrix.shard }}/14)
@@ -689,6 +738,9 @@ jobs:
           shared-key: golden
           env-vars: ${{ env.RUST_CACHE_ENV_VARS }}
           save-if: ${{ env.SAVE_RUST_CACHE }}
+      - name: Link the sandbox with Tracy
+        if: matrix.shard == 1
+        run: cargo build --locked --package sapphire_sandbox --features tracy
       - name: Build the sandbox
         run: cargo build --package sapphire_sandbox --locked
       - name: Golden images
@@ -730,6 +782,15 @@ jobs:
           compression-level: 0
           if-no-files-found: ignore
           retention-days: 1
+      - name: Upload the mobile cook
+        if: matrix.shard == 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cooked-mobile-metal
+          path: target/content/mobile/*.spack
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
 
   # The GPU tests, `#[ignore]`d in the Test job because it has no GPU: the renderer's invariants
   # that the goldens' final frames don't show, such as the pipelines a shader edit rebuilds,
@@ -754,6 +815,8 @@ jobs:
   # wall with the flash lanes.
   gpu-tests-build:
     name: Prepare GPU tests (vulkan-lavapipe)
+    outputs:
+      uploaded: ${{ steps.upload.outcome == 'success' }}
     runs-on: ubuntu-24.04
     # The build took 17.8 minutes with no cache restored on a runner 1.3 to 1.5 times slower than main's
     # (the stack's run, 2026-11-16), 14.9 on main's, 6.9 with the cache warm. Setting up takes under 1 and
@@ -789,6 +852,7 @@ jobs:
           python3 .github/scripts/app_tests_bundle.py create --tests-only --archive "$RUNNER_TEMP/gpu-tests.tar.gz" \
             --commit "$GITHUB_SHA" --messages "$RUNNER_TEMP/gpu-tests.jsonl"
       - name: Upload GPU test inputs
+        id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gpu-test-inputs-vulkan-lavapipe
@@ -814,6 +878,7 @@ jobs:
   gpu-tests:
     name: GPU tests (vulkan-lavapipe, ${{ matrix.shard }}/2)
     needs: gpu-tests-build
+    if: ${{ !cancelled() && needs.gpu-tests-build.outputs.uploaded == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -919,6 +984,10 @@ jobs:
       # packages can build a different feature graph from the separate runs. Cargo's messages name each
       # test's executable for the bundle. The last build adds the live-link tool to the dev sandbox's
       # graph, compiling only the tool: the sandbox the tests start is the same executable.
+      - name: Game options in dev builds
+        run: cargo test --locked --package game_app --features dev --lib
+      - name: Test the playtest game
+        run: cargo test --locked --package game_app --features playtest --lib
       - name: Build the app tests
         run: |
           messages="$RUNNER_TEMP/app-tests.jsonl"
@@ -965,7 +1034,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [walk-desktop-low, walk-mobile-low, walk-mobile-high, wave-bench, district-play, nature-walks,
+        lane: [walk-desktop-low, walk-mobile-low, walk-mobile-high, wave-bench, district-play,
+               nature-desktop-high, nature-mobile-low,
                exit-day-desktop-high, exit-day-mobile-low, app-replays, the-rest]
     runs-on: ubuntu-24.04
     # Each lane's tests took 12 to 23 minutes on M3's last runs, and a lane adds about 2 to set up. On M4's
@@ -988,8 +1058,7 @@ jobs:
       # first run, and past the step's 45 with the zones' frames lost in its second. It runs on Metal (67 s on a
       # Mac Studio), by hand and from line 49 in `nightly-metal`.
       LOADS_ONCE: a_load_builds_each_pipeline_once_on_every_tier
-      # The nature zone's two long walks (M6 W1b), lanes of their own by the same rule: the day's a tier a lane,
-      # its tests this name and `_on_desktop_high` or `_on_mobile_low`.
+      # Both nature walks run a tier per lane. The prefixes also skip both tiers in app-replays.
       EVERY_FEATURE_WALK: the_every_feature_walk_plays_with_no_hitch_cold_and_warm
       EXIT_RUNS_DAY: the_exit_runs_day_plays_with_no_hitch_cold_and_warm
     steps:
@@ -1009,6 +1078,7 @@ jobs:
           name: app-test-inputs
           path: ${{ runner.temp }}/app-tests-download
       - name: Verify and unpack app test inputs
+        id: unpack
         run: |
           python3 .github/scripts/app_tests_bundle.py unpack \
             --archive "$RUNNER_TEMP/app-tests-download/app-tests.tar.gz" --commit "$GITHUB_SHA"
@@ -1078,15 +1148,17 @@ jobs:
       - name: The district's play in the app (dev sandbox, offscreen)
         if: matrix.lane == 'district-play'
         run: python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 --exact "$DISTRICT_PLAY"
-      # Exit test 7's hitches in W1's zone (M6 W1b): the every-feature walk with a trip into the nature zone from the
-      # district, rain starting and the camera going under the sea, counted by the dev sandbox's zone walk bench cold
-      # and then warm on Desktop-High and Mobile-Low (the desktop cook for both, as the district's play reads it):
-      # four walks of 11,000 frames, a frame in 25 drawn at 64x36, with no first use, no pipeline built on the
-      # frame's thread and no frame waiting. Untimed here until its first run: the scale lane's nature walks (7,980
-      # frames, 1,140 drawn at 320x180) take 10 to 20 minutes of job time on lavapipe, and these draw 440 at 64x36.
+      # The four walks together exceeded 90 minutes on lavapipe. Keep that allowance per tier and
+      # share a fresh driver cache only between its two 11,000-frame runs, cold first.
       - name: The every-feature walk in the app (dev sandbox, offscreen)
-        if: matrix.lane == 'nature-walks'
-        run: python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 --exact "$EVERY_FEATURE_WALK"
+        if: startsWith(matrix.lane, 'nature-')
+        env:
+          LANE: ${{ matrix.lane }}
+          MESA_SHADER_CACHE_DIR: ${{ runner.temp }}/${{ matrix.lane }}
+        run: |
+          tier="${LANE#nature-}"
+          python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 --no-capture \
+            --exact "${EVERY_FEATURE_WALK}_on_${tier//-/_}"
       # Exit test 15's day (M6 Y9) held as the every-feature walk is (M6 W1b): its storm, strike, cave, snow and
       # aurora, walks of 7,000 frames, a frame in seven drawn (1,000) at 64x36, cold then warm on the same two
       # tiers, a tier a lane.
@@ -1308,7 +1380,7 @@ jobs:
       # minutes here by what the lane's other tests take, not yet timed. After the graph's, whatever came of it, as
       # the session's: not yet run here, so a miss hides none of the lane's long-standing steps (line 48's review).
       - name: A capture's sequence (dev sandbox, offscreen, the nature zone)
-        if: ${{ !cancelled() && matrix.lane == 'the-rest' }}
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' && matrix.lane == 'the-rest' }}
         timeout-minutes: 20
         run: python3 .github/scripts/app_tests_bundle.py run capture_sequence -- --ignored --test-threads=1
       # Play in game from a script with no window (M6 T19): the dev sandbox plays the arena's fight, takes a graph's,
@@ -1318,7 +1390,7 @@ jobs:
       # After the graph's, whatever came of it: neither has run here yet, so neither hides the other or the
       # lane's long-standing steps (line 47's review).
       - name: Play in game's session (dev sandbox, offscreen)
-        if: ${{ !cancelled() && matrix.lane == 'the-rest' }}
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' && matrix.lane == 'the-rest' }}
         timeout-minutes: 10
         run: >-
           python3 .github/scripts/app_tests_bundle.py run play_in_game -- --ignored --test-threads=1 --nocapture
@@ -1489,6 +1561,16 @@ jobs:
           cargo --locked xtask --locked bench-content --with-content
           cargo --locked xtask --locked content --cook editor
           cargo --locked xtask --locked content --cook mobile
+      - name: Combat with the desktop cook
+        env:
+          SAPPHIRE_REQUIRE_COOK: "1"
+        run: |
+          cargo test --locked --package game_combat --features dev --lib -- --include-ignored --test-threads=1 --exact \
+            fight::content_tests::the_stock_profile_does_not_move_with_the_heroines_kind \
+            fight::content_tests::every_look_of_every_kind_declares_what_it_draws_through \
+            fight::content_tests::every_look_of_the_heroine_stands_the_same_fight \
+            fight::content_tests::the_stock_arena_starts_over_off_the_frame_on_the_bodies_it_kept | tee "$RUNNER_TEMP/combat.txt"
+          grep -q '^test result: ok. 4 passed;' "$RUNNER_TEMP/combat.txt"
       - name: The editor's cook and viewport
         run: cargo test --package sapphire_editor --locked --test cook --test viewport -- --ignored --test-threads=1
       # The GPU steps below read the cook, so they run only when it was made (a failed build or cook fails the job
@@ -1581,6 +1663,8 @@ jobs:
       # (`___isPlatformVersionAtLeast`, see sapphire_platform/build.rs) and only release links failed.
       - name: Build for device (release)
         run: cargo build --package sapphire_sandbox --package game_app --target aarch64-apple-ios --release --locked
+      - name: Check the playtest game on device
+        run: cargo check --locked --package game_app --target aarch64-apple-ios --features playtest --release
       # The simulator builds the development configuration (`dev`: the debug overlay, live link,
       # and hot reload without its desktop file watcher), which the M1 exit run's simulator leg
       # runs (review BC-002); the device build above stays the shipping one, without it.
@@ -1624,6 +1708,10 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" JAVA_HOME="$JAVA_HOME_17_X64"
           cargo --locked xtask --locked bundle --app game_app --platform android
+      - name: Bundle the playtest game
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" JAVA_HOME="$JAVA_HOME_17_X64"
+          cargo --locked xtask --locked bundle --app game_app --platform android --features playtest
       # The development configuration as well (live link, and hot reload without the desktop file
       # watcher), which the M1 exit run's emulator and phone legs run (review BC-002). The cook is
       # cached by now, so this adds the dev library and a Gradle run, in a directory of its own
@@ -1633,3 +1721,11 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" JAVA_HOME="$JAVA_HOME_17_X64"
           cargo --locked xtask --locked bundle --platform android --features dev
+      - name: Upload the mobile cook
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cooked-mobile-linux
+          path: target/content/mobile/*.spack
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1

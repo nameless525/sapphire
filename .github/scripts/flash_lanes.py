@@ -58,6 +58,7 @@ FRAME_KEEP = (
     ".github/actions/*",
     ".github/scripts/flash_lanes.py",
     ".github/scripts/pr_gates.py",
+    ".github/scripts/setup_rust.py",
     ".github/scripts/app_tests_bundle.py",
 )
 

@@ -7,7 +7,8 @@
 // - A sharp box's normal and distance come from the directions that can part it from what it met (BoxMeets).
 // - A core that goes through the ground leaves by the side its centre is on, and one in a box by the nearest face
 //   (Inside).
-// - A triangle or a box much wider than what moves gives Jolt only its piece near the body (wide.h, CutBox).
+// - A triangle or a box much wider than what moves gives Jolt only its piece near the body (wide.h, CutBox). An overlap
+//   with such a box asks for the piece only where the whole finds nothing (Overlaps).
 //
 // A ray is the caller's to settle on a triangle: Jolt's own slips between two that share an edge. It gets every triangle
 // the ray may meet, found with the ray made a hair thick.
@@ -624,7 +625,7 @@ Vec3 Across(const Pair &pair)
 // Two convex shapes where they stand. This is Jolt's own search and in its own order, kept apart here for what it does
 // with cores that overlap: its last step finds nothing where two of them cross, lays flat faces inside round sides, and
 // so falls short by up to a few thousandths.
-bool Overlaps(const Pair &pair, bool depth, Overlap &out)
+bool OverlapsWhole(const Pair &pair, bool depth, Overlap &out)
 {
     Supported moving(pair.moving), target(pair.target);
     TransformedConvexObject moving_core(pair.start, *moving.without), moving_whole(pair.start, *moving.whole);
@@ -747,6 +748,30 @@ bool CutBox(const Shape *shape, DVec3Arg at, double room, AABox &out)
     DVec3 low = -half - at, high = half - at;
     out = AABox(Vec3(DVec3::sMax(low, -reach)), Vec3(DVec3::sMin(high, reach)));
     return low.GetX() >= -room && low.GetY() >= -room && low.GetZ() >= -room && high.GetX() <= room && high.GetY() <= room && high.GetZ() <= room;
+}
+
+// The same, for a target of any width. Across a very wide box Jolt's search can miss a shape that's 20 cm in, so where it finds
+// nothing in one, it's asked of the piece nearby too.
+bool Overlaps(const Pair &pair, bool depth, Overlap &out)
+{
+    if (OverlapsWhole(pair, depth, out))
+        return true;
+    if (!IsWideBox(pair.target))
+        return false;
+    AABox around = pair.moving->GetWorldSpaceBounds(pair.start.GetRotation(), Vec3::sOne()), near;
+    // Past the moving shape by more than its own size, so that the piece's own sides aren't a way out of it.
+    if (CutBox(pair.target, pair.from, 4.0 * double(around.GetExtent().ReduceMax()) + 1.0, near) || !near.IsValid() || !near.Overlaps(around))
+        return false;
+    Vec3 centre = near.GetCenter();
+    BoxShape piece(near.GetExtent(), 0.0f);
+    piece.SetEmbedded();
+    Pair close = pair;
+    close.target = &piece;
+    close.start.SetTranslation(-centre);
+    if (!OverlapsWhole(close, depth, out))
+        return false;
+    out.point += pair.from + DVec3(centre);
+    return true;
 }
 
 // How far two shapes are apart where the round one's centre is at `at`, and the way into the target, by Jolt's search for

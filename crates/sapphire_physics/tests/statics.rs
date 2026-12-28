@@ -600,6 +600,49 @@ fn a_shallow_sweep_stops_within_a_tenth_of_a_millimetre_of_touching() {
     }
 }
 
+/// A shape well inside the top of a very wide box overlaps it. Jolt's search over the whole box misses a few places in a
+/// hundred thousand, 20 cm in as much as anywhere and most near the diagonal, so past 32 m it's asked of the piece nearby
+/// too.
+#[test]
+fn a_shape_well_inside_a_very_wide_box_overlaps_it() {
+    let mut rng = Rng(53);
+    for (side, places) in [(200.0_f32, 100_000), (1000.0, 60_000), (6000.0, 30_000), (30_000.0, 30_000)] {
+        let half = side / 2.0;
+        let block = StaticShape::Convex(Shape::Box { half_extents: Vec3::new(half, 1.0, half) });
+        let world = world(vec![collider(1, block, Pose::IDENTITY)]);
+        for index in 0..places {
+            let rotation = turn(&mut rng);
+            let radius = rng.range(0.1, 0.6);
+            let sides = [Vec3::X, Vec3::Y, Vec3::Z].map(|side| (rotation * side).y.abs());
+            let (shape, below) = if index % 4 == 0 {
+                (Shape::Capsule { half_height: 0.7, radius }, radius + 0.7 * sides[1])
+            } else {
+                let half = Vec3::new(radius, 0.4, 0.8);
+                (Shape::Box { half_extents: half }, half.dot(Vec3::from(sides)))
+            };
+            let room = half - 1.5;
+            let into = [0.05, 0.1, 0.2][index % 3];
+            let x = rng.range(-room, room);
+            let z = if index % 2 == 0 {
+                (x + rng.range(-0.5, 0.5)).clamp(-room, room)
+            } else {
+                rng.range(-room, room)
+            };
+            let at = Vec3::new(x, 1.0 + below - into, z);
+            let pose = Pose::new(at, rotation);
+            let found = world.overlap(&shape, pose, &ALL, &mut []).found;
+            assert_eq!(found, 1, "{shape:?} {into} m into {side} m, {pose:?}");
+            if index % 4 == 0 {
+                let out = world.penetration(&shape, pose, &ALL).expect("a way out of what it overlaps");
+                assert!(
+                    (out.depth - into).abs() < 1e-3 && out.normal.y > 0.999,
+                    "{into} m into {side} m: {out:?}"
+                );
+            }
+        }
+    }
+}
+
 /// A shape a hair off a very large one doesn't overlap it. Jolt's search for the nearest points takes shapes a few
 /// ten-thousandths of their size apart for ones that touch, which is a metre beside a box of kilometres: its search for
 /// an overlap parts them first.

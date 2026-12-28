@@ -3,6 +3,7 @@
 mod common;
 
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::{GRAVITY, World, at, body, memory, start};
 use sapphire_jolt_sys::*;
@@ -277,6 +278,46 @@ fn a_world_in_use_is_busy() {
         alone.step();
     }
     assert!(world.state() == alone.state(), "{ran} steps by four threads and by one");
+}
+
+/// Each call but the world's end, made while another thread steps: it comes back with [`Status::BUSY`] and doesn't
+/// wait for its turn. A call that waited would get in between two steps, every time, until the steps run out.
+#[test]
+fn a_second_thread_is_turned_away_at_once() {
+    let (world, bodies) = common::pile();
+    let ball = *bodies.last().unwrap();
+    let state = || {
+        let mut size = 0;
+        // SAFETY: a null buffer of 0 bytes is allowed, and `size` is a `u64`.
+        unsafe { sj_world_state(world.0, ptr::null_mut(), 0, &mut size) }
+    };
+    let calls: [(&str, &dyn Fn() -> Status); 7] = [
+        ("step", &|| world.step_for(common::STEP).0),
+        ("state", &state),
+        ("add", &|| world.add(&self::ball()).unwrap_err()),
+        ("pose", &|| world.pose(ball).err().unwrap_or(Status::OK)),
+        ("velocity", &|| world.velocity(ball).err().unwrap_or(Status::OK)),
+        ("set_pose", &|| world.set_pose(ball, &at(40_000.0, 5.0, -25_000.0))),
+        ("set_velocity", &|| world.set_velocity(ball, &Velocity::default())),
+    ];
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let stepping = scope.spawn(|| {
+            let mut steps = 0;
+            while steps < 2000 && !done.load(Ordering::Relaxed) {
+                match world.step_for(common::STEP).0 {
+                    Status::OK => steps += 1,
+                    status => assert_eq!(status, Status::BUSY),
+                }
+            }
+        });
+        for (name, call) in calls {
+            while call() != Status::BUSY {
+                assert!(!stepping.is_finished(), "{name} was never turned away");
+            }
+        }
+        done.store(true, Ordering::Relaxed);
+    });
 }
 
 #[test]

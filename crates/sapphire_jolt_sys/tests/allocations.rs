@@ -79,8 +79,9 @@ fn a_step_allocates_nothing() {
         }
     });
     assert_eq!(counts, [0; 3], "allocations by Rust, Jolt and C++ in 900 steps");
-    // The step's own memory held, with the solver splitting a pile this large.
-    assert!(peak.temp_peak <= peak.temp_capacity, "{peak:?}");
+    // The step's own memory held, or the rest would be in Jolt's count: `temp_peak` stops at the capacity. What it
+    // does say is measured: each step takes the room for all 2,048 contacts, 504 bytes each, and more.
+    assert!(peak.temp_peak > 2048 * 504, "{peak:?}");
     drop(world);
 
     // A step that overflows its contacts drops them. It doesn't grow.
@@ -101,7 +102,6 @@ fn a_step_allocates_nothing() {
             .filter(|_| {
                 let (status, report) = world.step_for(common::STEP);
                 assert_eq!(status == Status::STEP_OVERFLOW, report.overflow != 0);
-                assert!(report.temp_peak <= report.temp_capacity, "{report:?}");
                 status == Status::STEP_OVERFLOW
             })
             .count()

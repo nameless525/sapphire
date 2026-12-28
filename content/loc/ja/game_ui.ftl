@@ -14,6 +14,7 @@ title-tagline-newer = このデータを使用するにはゲームを更新し�
 title-tagline-unreadable = データを読み込めません。アクセス権を確認して再起動してください。
 title-tagline-restart = 開始できませんでした。もう一度選択してください。
 title-tagline-failed = 進行状況を保存できませんでした。空き容量を確認してください。
+title-tagline-update-room = アップデートにはあと{ $megabytes } MBの空き容量が必要です。
 title-new-temporary = 保存せずに遊ぶ
 title-continue = つづきから
 title-new = はじめから

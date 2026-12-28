@@ -139,6 +139,9 @@ pub struct GameShow {
     panel: DialoguePanel,
     /// The game's flow over its runs, if this is a game's show (M3 G1).
     game: Option<Game>,
+    /// The bytes the player has to free for the boot's update, if the disk had no room for it
+    /// ([`Self::set_room_short`]).
+    room_short: Option<u64>,
     /// Whether the player's left, from the flow.
     left: bool,
     /// Whether the HUD offers to skip what's playing, as of the last frame that asked the flow: the pointer is
@@ -254,6 +257,7 @@ impl GameShow {
             report_in: Duration::ZERO,
             first_uses: 0,
             game: None,
+            room_short: None,
             left: false,
             offers_skip: false,
             beat_dialogue: None,
@@ -440,6 +444,13 @@ impl GameShow {
     /// golden pins. With none the title shows no version. Before [`Self::stand`], which makes the menus.
     pub fn show_version(&mut self, label: String) {
         self.setup.version = label;
+    }
+
+    /// The bytes the player has to free for the boot's update, if the disk had no room for it
+    /// ([`BootReport::room_short`](crate::boot::BootReport::room_short)): the title says so wherever the save has
+    /// nothing to say. A show stood on a new device is told again.
+    pub fn set_room_short(&mut self, bytes: Option<u64>) {
+        self.room_short = bytes;
     }
 
     /// Whether the pause's mark was chosen since this last asked. The run is where it was marked: the pause
@@ -696,7 +707,8 @@ impl GameShow {
             if let Some(model) = menus.model_mut::<HudModel>(MenuScreen::HUD) {
                 show_hud(game.flow(), model);
             }
-            show_save(game.save_status(), game.flow().state() == FlowState::Retry, menus);
+            let retry = game.flow().state() == FlowState::Retry;
+            show_save(game.save_status(), retry, self.room_short, menus);
         }
     }
 
@@ -2569,6 +2581,51 @@ mod tests {
         show.finish().unwrap();
         assert_eq!(next.load().unwrap().unwrap().value.0, 3);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An update with no room says so on the title, and how much to free, for as long as the show stands. Whatever the
+    /// save has to say comes first, and the new game's row says what it did.
+    #[test]
+    fn the_title_says_an_update_had_no_room_unless_the_save_has_something_to_say() {
+        use crate::game::SaveStatus;
+        use game_ui::menus::MenuModel;
+
+        let document = FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).unwrap();
+        let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
+        let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
+        let game = Game::new(FlowContent { document, registered }, GameSetup::default()).unwrap();
+        let (mut show, mut clock) = (undrawn().with_game(game), 0);
+        frame(&mut show, &mut clock);
+        let notice = |show: &mut GameShow| {
+            let title = show.menus.as_mut().unwrap().model_mut::<MenuModel>(MenuScreen::TITLE).unwrap();
+            (title.save_notice.clone(), title.new_game.clone(), title.update_room_megabytes)
+        };
+        assert_eq!(notice(&mut show), (String::new(), String::new(), 0));
+        show.set_room_short(Some(48_000_001));
+        for _ in 0..2 {
+            frame(&mut show, &mut clock);
+            assert_eq!(notice(&mut show), ("title-tagline-update-room".to_owned(), String::new(), 49));
+        }
+
+        for status in [
+            SaveStatus::Ready,
+            SaveStatus::Recovered,
+            SaveStatus::Incompatible,
+            SaveStatus::Damaged,
+            SaveStatus::Newer,
+            SaveStatus::Unreadable,
+            SaveStatus::Failed,
+        ] {
+            for retry in [false, true] {
+                show_save(status, retry, None, show.menus.as_mut().unwrap());
+                let (of_the_save, new_game, _) = notice(&mut show);
+                show_save(status, retry, Some(48_000_001), show.menus.as_mut().unwrap());
+                let nothing_to_say = status == SaveStatus::Ready && !retry;
+                assert_eq!(of_the_save.is_empty(), nothing_to_say, "{status:?}, {retry}");
+                let shown = if nothing_to_say { "title-tagline-update-room".to_owned() } else { of_the_save };
+                assert_eq!(notice(&mut show), (shown, new_game, 49), "{status:?}, {retry}");
+            }
+        }
     }
 
     #[test]

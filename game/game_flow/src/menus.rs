@@ -2,7 +2,7 @@
 //! it. The screens know nothing of the flow: [`flow_command`] reads their [`MenuCommand`]s as its own
 //! [`FlowCommand`]s, and [`show_title`] and [`show_hud`] fill their models from it.
 
-use game_ui::menus::{GameMenus, HudModel, MenuCommand, MenuModel, MenuScreen};
+use game_ui::menus::{GameMenus, HudModel, MenuCommand, MenuModel, MenuScreen, VoicePack};
 
 use crate::flow::{Banner, Flow, FlowCommand};
 use crate::game::SaveStatus;
@@ -52,11 +52,13 @@ pub fn show_title(flow: &Flow, menus: &mut GameMenus) {
     menus.set_can_continue(flow.can_continue());
 }
 
-/// Use the usual title labels unless the player needs a recovery choice.
-pub(crate) fn show_save(status: SaveStatus, retry: bool, menus: &mut GameMenus) {
+/// Use the usual title labels unless the player needs a recovery choice. With none to make, the title says so if the
+/// boot's update lacked `room_short` bytes of room.
+pub(crate) fn show_save(status: SaveStatus, retry: bool, room_short: Option<u64>, menus: &mut GameMenus) {
     if let Some(title) = menus.model_mut::<MenuModel>(MenuScreen::TITLE) {
         let notice = match status {
             SaveStatus::Ready | SaveStatus::Recovered if retry => "title-tagline-restart",
+            SaveStatus::Ready if room_short.is_some() => "title-tagline-update-room",
             SaveStatus::Ready => "",
             SaveStatus::Recovered => "title-tagline-recovered",
             SaveStatus::Incompatible => "title-tagline-incompatible",
@@ -65,6 +67,7 @@ pub(crate) fn show_save(status: SaveStatus, retry: bool, menus: &mut GameMenus) 
             SaveStatus::Unreadable => "title-tagline-unreadable",
             SaveStatus::Failed => "title-tagline-failed",
         };
+        title.update_room_megabytes = room_short.map_or(0, room_megabytes);
         if title.save_notice != notice {
             notice.clone_into(&mut title.save_notice);
             title.new_game.clear();
@@ -80,6 +83,11 @@ pub(crate) fn show_save(status: SaveStatus, retry: bool, menus: &mut GameMenus) 
         hud.has_banner = true;
         "hud-banner-unsaved".clone_into(&mut hud.banner);
     }
+}
+
+/// `bytes` to free as the title says them: whole megabytes, rounded up as a voice pack's are, and never none.
+fn room_megabytes(bytes: u64) -> i32 {
+    i32::try_from(VoicePack::megabytes(bytes).max(1)).unwrap_or(i32::MAX)
 }
 
 /// The HUD as the flow has it: its banner, and whether what's playing can be skipped. A frame's call allocates
@@ -101,6 +109,15 @@ mod tests {
     use game_ui::menus::{MenuDocument, MenuScreen, RowAction};
 
     use super::*;
+
+    #[test]
+    fn the_room_to_free_is_whole_megabytes_rounded_up() {
+        for (bytes, megabytes) in
+            [(0, 1), (1, 1), (1_000_000, 1), (1_000_001, 2), (1_234_000_001, 1_235), (u64::MAX, i32::MAX)]
+        {
+            assert_eq!(room_megabytes(bytes), megabytes, "{bytes} bytes");
+        }
+    }
 
     #[test]
     fn every_row_that_asks_the_flow_reaches_it() {

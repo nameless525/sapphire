@@ -189,6 +189,9 @@ pub struct BootReport {
     /// From [`Boot::start`] to its update's end, and the bytes it received from the host: zero with none.
     pub update: Duration,
     pub update_received: u64,
+    /// The bytes the player has to free for the update, if the disk had no room for it ([`Update::room_short`]): what
+    /// the title then says ([`GameShow::set_room_short`]).
+    pub room_short: Option<u64>,
     /// The release the update installed, only once the boot stood on it.
     pub updated: Option<Updated>,
     /// The frames that remade the show on it, from the one that saw the install's end, and the parts they made
@@ -677,6 +680,7 @@ impl Boot {
                 let update = &mut self.update.as_mut().expect("an update while it's the step").update;
                 let state = update.poll();
                 self.report.update_received = update.received();
+                self.report.room_short = update.room_short();
                 match state {
                     UpdateState::Checking => {}
                     UpdateState::Downloading(fraction) => {

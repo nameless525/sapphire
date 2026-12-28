@@ -61,9 +61,16 @@
 //!   each module's ID and file name.
 //! - Android's signal record lists `/proc/self/maps`, whose paths are the app's install and the
 //!   system's libraries: they name the package, not the player.
+//! - The tombstone Android 12 and later keep of a native crash is the system's file, not this crate's:
+//!   the activity copies it byte for byte, and nothing here edits or masks it. By the schema Android
+//!   publishes for it (`tombstone.proto`), it holds the device's build, the process and its command
+//!   line, the signal and any abort message, each thread's name, registers and frames, and the memory
+//!   map, and it has places for the memory near the registers, the open files' paths and lines of the
+//!   system's log.
 //!
 //! What stays: paths outside the home directory (a game installed under `/Applications` or
-//! `Program Files`), and anything in a minidump's memory that names the player some other way.
+//! `Program Files`), anything in a minidump's memory that names the player some other way, and
+//! whatever a tombstone holds.
 //!
 //! # Wiring it into an app
 //!

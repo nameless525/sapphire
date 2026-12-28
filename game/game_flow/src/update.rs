@@ -18,11 +18,12 @@
 //! one try of its manifest, then the game goes on with what it has for this launch, whatever the network is
 //! doing. Once a release is accepted, its download and install hold the boot until they end. No host, no
 //! network, a release the build refuses (older, expired, signed by a key it doesn't trust, for a later app
-//! build), a download that fails or a disk without room: each is logged, and the game starts on what it has. A kill mid-download leaves what was staged whole, and the next
-//! launch's check fetches only the rest (`sapphire_patch`'s "Staging, and resuming"). Before it fetches a block
-//! the download asks the disk for room to stage what's left and then to install the release
-//! ([`Installation::room`]), so a release the disk can't hold installed is never fetched; an install that finds
-//! the room gone since keeps what's staged, and the next launch's check stops at the same question.
+//! build), a download that fails or a disk without room: each is logged, and the game starts on what it has. Only
+//! the last is said to the player, on the title, with how much to free ([`Update::room_short`]). A kill mid-download
+//! leaves what was staged whole, and the next launch's check fetches only the rest (`sapphire_patch`'s "Staging, and
+//! resuming"). Before it fetches a block the download asks the disk for room to stage what's left and then to
+//! install the release ([`Installation::room`]), so a release the disk can't hold installed is never fetched; an
+//! install that finds the room gone since keeps what's staged, and the next launch's check stops at the same question.
 //!
 //! **A release the game never stands on** is given up: a launch says it's starting before anything reads the content
 //! (`Installation::begin_launch`), and the first frame of a stood game that it stood ([`Patches::confirm_launch`]).
@@ -60,8 +61,8 @@ use std::time::Duration;
 use sapphire_assets::manifest::PublicKey;
 pub use sapphire_patch::Group;
 use sapphire_patch::{
-    Download, DownloadError, GroupOutcome, HttpTransport, InUse, InstallError, InstallOutcome, Installation,
-    Outcome, Phase, Progress, Request, Retries, Roots, Staging, Timeouts, Watch,
+    DISK_RESERVE, Download, DownloadError, GroupOutcome, HttpTransport, InUse, InstallError, InstallOutcome,
+    Installation, Outcome, Phase, Progress, Request, Retries, Roots, Staging, Timeouts, Watch,
 };
 use sapphire_platform::{ContentFs, Host, Os, OsSteps};
 use sapphire_time::Stopwatch;
@@ -247,6 +248,7 @@ impl Patches {
                 shown: UpdateState::Checking,
                 shipped: self.shipped.clone(),
                 received: 0,
+                room_short: None,
                 checking: Stopwatch::start(),
                 deadline: CHECK_DEADLINE,
                 claim,
@@ -481,6 +483,8 @@ pub struct Update {
     shipped: ContentFs,
     /// Bytes the download received from the host.
     received: u64,
+    /// [`Self::room_short`].
+    room_short: Option<u64>,
     /// Started with the download: the check gives up once it reads past [`Self::deadline`].
     checking: Stopwatch,
     /// [`CHECK_DEADLINE`], or a test's.
@@ -638,6 +642,12 @@ pub enum UpdateState {
     Done(Option<Updated>),
 }
 
+/// The bytes a player has to free for a write of `needed` bytes on a disk with `free` of them, [`DISK_RESERVE`] left
+/// over, as a download and an install ask.
+const fn lacking(needed: u64, free: u64) -> u64 {
+    needed.saturating_add(DISK_RESERVE).saturating_sub(free)
+}
+
 /// Only shown during fetching, once discovery has fixed the denominator.
 fn fraction(progress: Progress) -> f32 {
     progress.done as f32 / progress.total.max(1) as f32
@@ -656,6 +666,9 @@ impl Update {
                 Ok(Said::NotStaged(outcome)) => {
                     self.received = watch.progress().received;
                     self.state = State::Done;
+                    if let Err(DownloadError::NoRoom { needed, free, .. }) = outcome {
+                        self.room_short = Some(lacking(needed, free));
+                    }
                     return not_staged(outcome);
                 }
                 Ok(Said::Installed(installation, outcome)) => {
@@ -706,6 +719,13 @@ impl Update {
         self.received
     }
 
+    /// The bytes the player has to free for the update, once it's done, if the disk had no room to download it or to
+    /// install it.
+    #[must_use]
+    pub const fn room_short(&self) -> Option<u64> {
+        self.room_short
+    }
+
     /// An install's end: the content on the release it switched to, if it did.
     fn installed(
         &mut self,
@@ -725,6 +745,9 @@ impl Update {
             },
             Ok(InstallOutcome::UpToDate { .. }) => UpdateState::Done(None),
             Err(error) => {
+                if let InstallError::NoRoom { needed, free, .. } = error {
+                    self.room_short = Some(lacking(needed, free));
+                }
                 tracing::warn!(target: LOG_TARGET, %error, "the update isn't installed; the game starts on what it has");
                 UpdateState::Done(None)
             }
@@ -1243,6 +1266,90 @@ mod tests {
         assert_eq!(patches.version(), Some(1), "release 1 is installed");
     }
 
+    #[test]
+    fn what_the_player_has_to_free_counts_the_reserve() {
+        assert_eq!(lacking(10, 0), DISK_RESERVE + 10);
+        assert_eq!(lacking(10, DISK_RESERVE + 9), 1);
+        assert_eq!(lacking(10, DISK_RESERVE + 10), 0);
+        assert_eq!(lacking(10, u64::MAX), 0, "never less than nothing");
+        assert_eq!(lacking(u64::MAX, 1), u64::MAX - 1, "nor past the most there is");
+    }
+
+    /// An update the disk can't hold ends with nothing to stand on, and says what the player has to free: what's left
+    /// to stage and to install with the reserve over, asked before the download fetches a block, or what's left to
+    /// install, asked again before the install writes.
+    #[test]
+    fn an_update_with_no_room_says_how_much_to_free() {
+        /// A disk with `.0` bytes free.
+        struct Cramped(u64);
+        impl sapphire_platform::ReplaceSteps for Cramped {}
+        impl sapphire_patch::InstallSteps for Cramped {
+            fn free_space(&mut self, _: &Path) -> std::io::Result<u64> {
+                Ok(self.0)
+            }
+        }
+
+        const SIZE: u64 = 5_000_000;
+        let dir = TestDir::new("no-room");
+        let release = Manifest {
+            version: 1,
+            expires: u64::MAX,
+            min_app_build: 0,
+            cook: "desktop".to_owned(),
+            successor_keys: Vec::new(),
+            packs: Vec::new(),
+            // Refused before anything reads it, so no such file is made.
+            files: vec![manifest::ReleasedFile {
+                path: "documents/ui/menus.ron".to_owned(),
+                size: SIZE,
+                hash: [7; 32],
+                patchable: true,
+            }],
+        };
+        let signed = signed_by_the_test_key(&release);
+        let patches = shipped_patches(&dir, serve(signed.clone()), vec![sapphire_patch::TEST_KEY]);
+        let ended = |outcome: Said| {
+            let (download, mut update, sender) = checking(&patches, "staging-unanswered");
+            update.deadline = Duration::from_secs(60);
+            assert_eq!(update.room_short(), None);
+            sender.send(outcome).expect("sends");
+            assert_eq!(update.poll(), UpdateState::Done(None), "the game goes on with what it has");
+            download.cancel();
+            assert!(download.join().is_err(), "cancelled");
+            update.room_short()
+        };
+
+        let installation = patches.installation.as_ref().expect("a release");
+        let request = Request {
+            installed: installation.installed().expect("reads"),
+            staging: patches.staging(),
+            now: 0,
+            app_build: 1,
+            checking: Retries::ONCE,
+            retries: Retries::ONCE,
+            room: Some(installation.room().with_free_space(|_| Ok(DISK_RESERVE + SIZE))),
+            group: None,
+        };
+        let url = patches.setup.host.as_deref().expect("a host");
+        let transport = HttpTransport::new(url, Roots::Platform, Timeouts::default()).expect("a transport");
+        let refused = Download::start(request, transport).expect("starts").join();
+        assert!(matches!(refused, Err(DownloadError::NoRoom { .. })), "{refused:?}");
+        assert_eq!(ended(Said::NotStaged(refused)), Some(SIZE), "room to stage it, and none to install it");
+
+        std::fs::write(Staging::open(&patches.staging()).expect("opens").manifest_path(), signed)
+            .expect("stages the manifest");
+        let root = patches.setup.dir.join(INSTALLED);
+        let mut installation =
+            Installation::open(patches.shipped.clone(), &root, &[sapphire_patch::TEST_KEY]).expect("opens");
+        let refused = installation.install_with(&patches.staging(), 0, 1, &mut Cramped(DISK_RESERVE + 1));
+        assert!(matches!(refused, Err(InstallError::NoRoom { .. })), "{refused:?}");
+        assert_eq!(ended(Said::Installed(Box::new(installation), refused)), Some(SIZE - 1));
+
+        // Any other end lacks no room.
+        assert_eq!(ended(Said::NotStaged(Err(DownloadError::Cancelled))), None);
+        assert_eq!(ended(Said::NotStaged(Ok(Outcome::UpToDate { version: 0 }))), None);
+    }
+
     /// A patch whose pack rotted in its header or tables, at its size still: a stage can't mount it, which ended every
     /// launch, so the launch stands on what the app shipped.
     #[test]
@@ -1594,6 +1701,7 @@ mod tests {
             shown: UpdateState::Checking,
             shipped: patches.shipped.clone(),
             received: 0,
+            room_short: None,
             checking: Stopwatch::start(),
             deadline: Duration::ZERO,
             claim: Claim::default(),

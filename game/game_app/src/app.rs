@@ -84,6 +84,9 @@ pub struct GameApp {
     /// The release the game stands on, and the means to look for the next. None where the options say a run
     /// patches nothing.
     patches: Option<Patches>,
+    /// The bytes the player has to free for the update, if the disk had no room for it: the first boot's to find, and
+    /// every show's to say, one on a new device after a lost one too.
+    room_short: Option<u64>,
     /// Whether a stood game has presented a frame on its release, so the launch is confirmed.
     launched: bool,
     /// The voice language the player chose as the install has it (M6 U13b): fetched, added and deleted.
@@ -187,6 +190,7 @@ impl App for GameApp {
             audio_prepared,
             heard: false,
             patches,
+            room_short: None,
             launched: false,
             chosen,
             settings,
@@ -309,6 +313,7 @@ impl App for GameApp {
                             stage.show.handle_event(&event);
                         }
                         follow_release(self.patches.as_mut(), boot.report().updated.as_ref());
+                        self.room_short = self.room_short.or(boot.report().room_short);
                         *game = Game::Stood(stage);
                     }
                     Ok(None) => {}
@@ -497,6 +502,7 @@ impl GameApp {
         name_window(&self.window, &stage.show);
         // The content stood every kind in its own look: the save may keep another (M6 W19).
         game_flow::wardrobe::wear_saved_look(stage);
+        stage.show.set_room_short(self.room_short);
         // The boot paced its own frames: the game's first tells the platform again.
         self.tiers.stood();
         let Stage { show, content, renderer, gpu, .. } = &mut **stage;
@@ -710,6 +716,7 @@ impl GameApp {
                     self.ceiling = boot.ceiling_after_loss();
                     // The release it installed is on disk, and no later boot looks for an update.
                     follow_release(self.patches.as_mut(), boot.report().updated.as_ref());
+                    self.room_short = self.room_short.or(boot.report().room_short);
                     tracing::warn!(
                         target: LOG_TARGET,
                         step = boot.step().name(),

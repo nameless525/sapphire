@@ -2905,6 +2905,18 @@ fn a_trip_declares_the_optics_of_the_tools_moon() {
     assert_eq!(built, 0, "the tool's moon's optics built as the zone came");
 }
 
+/// The shipped weather with a storm that strikes nothing. A test that counts the pipelines first used from before a
+/// zone comes holds its storm's rain and sky off on those frames, but a strike there draws its bolt too, and one
+/// lands when a slow machine takes about 1,500 of them.
+fn weather_without_strikes() -> Arc<WeatherDocument> {
+    let shipped = sapphire_world::weather::default_weather();
+    let storm = shipped.state("storm").expect("shipped");
+    let rate = shipped.states()[storm].lightning.expect("the storm strikes").per_minute;
+    let text = shipped.to_ron().expect("it writes");
+    let quiet = text.replace(&format!("per_minute: {rate:?}"), "per_minute: 0.0");
+    Arc::new(WeatherDocument::from_ron(&quiet).expect("it reads"))
+}
+
 /// The tool's weather plan over a zone's (M6 Y9, the sandbox's `--weather-plan`): laid before a trip, it holds
 /// across the arrival, whose own plan waits beneath it, and the trip declares what it may show beside the zone's
 /// own (the storm's wet surfaces, rain and sky), so the zone's first frames build none of it; taken off, the zone's
@@ -2929,15 +2941,15 @@ fn the_tools_weather_plan_holds_over_a_zones_and_gives_it_back() {
     }];
     let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
     walk.look_from(Vec3::new(16.0, 0.0, 16.0));
-    let shipped = sapphire_world::weather::default_weather();
-    let (storm, mist) = (shipped.state("storm"), shipped.state("mist"));
-    let tool =
-        WeatherSetup { document: Arc::clone(&shipped), plan: WeatherPlan::always(storm.expect("shipped")) };
+    let document = weather_without_strikes();
+    let (storm, mist) = (document.state("storm"), document.state("mist"));
+    let tool = WeatherSetup { document, plan: WeatherPlan::always(storm.expect("shipped")) };
     walk.scene.set_tool_weather_plan(Some(tool.clone()));
     assert_eq!(walk.scene.tool_weather_plan(), Some(&tool));
     // The storm's rain and deck draw with no zone open too, on frames the app's warm of the scene owns, so the walk
-    // holds both off while the zone comes, as the override's test does: what falls and draws on arrival is the
-    // trip's to declare.
+    // holds both off while the zone comes, as the override's test does, and the storm strikes nothing: what falls
+    // and draws on arrival is the trip's to declare.
+    assert!(!walk.scene.weather_system().may_strike(), "no bolt on the frames before it comes");
     walk.scene.set_precipitation(false);
     walk.scene.set_storm_sky(false);
     let first_uses = walk.renderer.stats().pipelines.first_use_builds;
@@ -3107,15 +3119,11 @@ fn a_trip_declares_the_wet_surfaces_of_the_weather_it_keeps() {
 
     // A storm a story flag holds, with no plan at all. Its rain falls and its deck draws (M6 Y4) with no zone open
     // too, on frames the app's warm of the scene owns (`Scene::prewarm`), so the walk holds both off while the zone
-    // comes: what falls and draws on arrival is the trip's to declare. The storm strikes nothing, since a strike on
-    // those frames draws its bolt too, and one lands there when a slow machine takes 1,500 of them.
+    // comes: what falls and draws on arrival is the trip's to declare. The storm strikes nothing on those frames.
     let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
     walk.look_from(Vec3::new(16.0, 0.0, 16.0));
     let storm = shipped.state("storm").expect("shipped");
-    let rate = shipped.states()[storm].lightning.expect("the storm strikes").per_minute;
-    let text = shipped.to_ron().expect("it writes");
-    let quiet = text.replace(&format!("per_minute: {rate:?}"), "per_minute: 0.0");
-    walk.scene.set_weather_plan(Arc::new(WeatherDocument::from_ron(&quiet).expect("it reads")), None);
+    walk.scene.set_weather_plan(weather_without_strikes(), None);
     let held = WeatherOverride { state: storm, seconds: None };
     walk.scene.weather_system_mut().set_override(Some(held)).expect("a state");
     assert!(!walk.scene.weather_system().may_strike(), "no bolt on the frames before it comes");

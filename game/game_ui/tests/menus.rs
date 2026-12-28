@@ -195,7 +195,30 @@ fn the_title_keeps_the_focus_outline_inside_its_scroll_mask() {
     }
 }
 
-/// A notice about the save leaves a small phone's title less room for its rows. At the default sizes the longest
+/// The title says how much room an update lacked in the tagline's place, its number written as the language does, and
+/// what takes no number there says what it did.
+#[test]
+fn the_title_says_how_much_room_an_update_lacks() {
+    let title = MenuScreen::TITLE;
+    for (locale, room, tagline) in [
+        ("en", "The update needs 1,234 MB more free space.", "The first fight"),
+        ("ja", "アップデートにはあと1,234 MBの空き容量が必要です。", "はじめての戦い"),
+    ] {
+        let mut walk = Walk::new(assets(), locale, false, (667, 375), Device::Pad);
+        walk.menus.open(title);
+        walk.settle();
+        for (notice, wanted) in [("title-tagline-update-room", room), ("", tagline)] {
+            let model = walk.menus.model_mut::<MenuModel>(title).unwrap();
+            model.save_notice = notice.to_owned();
+            model.update_room_megabytes = 1_234;
+            walk.settle();
+            let said = walk.tree(title).strings().find(|(node, _)| *node == "tagline").expect("text").1;
+            assert_eq!(said, wanted, "{locale}");
+        }
+    }
+}
+
+/// A notice in the tagline's place leaves a small phone's title less room for its rows. At the default sizes the longest
 /// fits on one line, so it hides nothing more than the tagline does. At the largest text, where one wraps, every
 /// device still reaches the last row: a pad and a keyboard by focus, a finger by a drag, a mouse by its wheel.
 #[test]
@@ -230,7 +253,10 @@ fn a_small_phones_title_reaches_its_last_row_under_every_notice() {
                 for notice in &notices {
                     walk.menus.close_all();
                     walk.menus.open(title);
-                    walk.menus.model_mut::<MenuModel>(title).unwrap().save_notice = (*notice).to_owned();
+                    let model = walk.menus.model_mut::<MenuModel>(title).unwrap();
+                    model.save_notice = (*notice).to_owned();
+                    // What an update lacks at most, about: no release comes near 100 GB.
+                    model.update_room_megabytes = 99_999;
                     walk.settle();
                     let at = format!("{locale}, larger {larger}, {device:?}, {notice}");
                     if !larger {

@@ -204,7 +204,7 @@ impl Interval {
 /// Orthographic depth ranges along the chest's local axes. A point must lie inside all
 /// three projections to belong to the garment envelope.
 ///
-/// An axis's cells are kept by tiles, each rastered for the refit it was last rastered for. Where the
+/// An axis's cells are kept by tiles, each valid only for the current garment pose. Where the
 /// strands read an axis in the same update it refits in, it rasters as it refits the tiles read since
 /// it last did, and any other when one of its cells is first read, from the triangles whose bounds
 /// reach it, so only the tiles read are rastered. Where they read it on a later tick of the interval,
@@ -216,69 +216,140 @@ struct Garment {
     /// The garment's triangles, in the order of `nodes`' leaves.
     triangles: Vec<[usize; 3]>,
     /// A tree over `triangles`, grouped as they lie at rest: each node's left child follows it.
-    nodes: Vec<RasterNode>,
+    nodes: Vec<Node>,
     /// Per node, the bounds of its triangles where the garment was last posed.
     bounds: Vec<(Vec3, Vec3)>,
     /// Where the garment was last posed, which its axes raster.
     vertices: Vec<Vec3>,
     /// Per axis, each cell's depth range.
     grids: [Vec<Interval>; 3],
-    /// Per axis, the refit each tile of [`TILE`] by [`TILE`] cells was last rastered for, and read for.
-    tiles: [Vec<u32>; 3],
-    read: [Vec<u32>; 3],
-    /// Per axis, the tiles read since it last refit, which it rasters as it next does.
-    reading: [Vec<usize>; 3],
-    /// Per axis, how many times it has refit: a cell rastered for an earlier refit is stale.
-    refits: [u32; 3],
+    /// One bit per tile in each row. The first mask tracks tiles rastered for this pose,
+    /// the second those read by the strands and worth rastering on the next refit.
+    tiles: [[u16; TILES]; 3],
+    read: [[u16; TILES]; 3],
     /// Per axis, whether the garment has posed since it last refit ([`ClearanceMeasures::stale_reads`]).
     posed: [bool; 3],
     min: Vec3,
     max: Vec3,
 }
 
-/// A node of [`Garment::nodes`]: its triangles, and its right child if it has children.
+/// A tree of triangles split down the widest axis of their rest centers.
+/// Children follow their parent, the left child immediately after it. Only leaves
+/// need a triangle range, and hold at most eight entries.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct RasterNode {
-    start: usize,
-    end: usize,
-    right: Option<usize>,
+enum Node {
+    Branch { right: usize },
+    Leaf { start: usize, len: u8 },
+}
+
+impl Node {
+    fn layout<T, K: Ord>(
+        items: &mut [T],
+        start: usize,
+        nodes: &mut Vec<Self>,
+        leaf_size: u8,
+        key: impl Fn(&T) -> (Vec3, K) + Copy,
+    ) {
+        debug_assert!(leaf_size > 0);
+        if items.len() <= usize::from(leaf_size) {
+            nodes.push(Self::Leaf { start, len: items.len() as u8 });
+            return;
+        }
+        let (lo, hi) = items.iter().fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(lo, hi), item| {
+                let center = key(item).0;
+                (lo.min(center), hi.max(center))
+            },
+        );
+        let extent = hi - lo;
+        let axis = if extent.x >= extent.y && extent.x >= extent.z {
+            0
+        } else if extent.y >= extent.z {
+            1
+        } else {
+            2
+        };
+        items.sort_unstable_by(|a, b| {
+            let (a, b) = (key(a), key(b));
+            a.0[axis].total_cmp(&b.0[axis]).then(a.1.cmp(&b.1))
+        });
+        let at = nodes.len();
+        nodes.push(Self::Branch { right: 0 });
+        let (left, right) = items.split_at_mut(items.len() / 2);
+        Self::layout(left, start, nodes, leaf_size, key);
+        nodes[at] = Self::Branch { right: nodes.len() };
+        Self::layout(right, start + left.len(), nodes, leaf_size, key);
+    }
 }
 
 /// The side of a tile of a garment's grid, in cells, which rasters as one.
 const TILE: usize = 8;
 const TILES: usize = GRID / TILE;
+const _: () = assert!(GRID.is_multiple_of(TILE) && TILES <= u16::BITS as usize);
 
 /// The cell along a grid's axis that `x` falls in, clamped to the grid.
 fn cell_index(x: f32) -> usize {
-    (((x + HALF) / CELL).floor() as isize).clamp(0, GRID as isize - 1) as usize
+    // The unsigned cast truncates positive values and saturates negative ones to zero.
+    (((x + HALF) / CELL) as u32).min(GRID as u32 - 1) as usize
 }
 
-/// Adds to `grid`, across `axis`, the depth of the triangle `a`, `b`, `c` at the centre of each cell
-/// of `cells` (its columns, then its rows, inclusive) that it covers.
+/// The centres of the grid cells, padded for a four-wide load at the last column.
+/// Only lanes within the triangle's clipped bounds can write to the grid.
+static CENTRES: [f32; GRID + 3] = {
+    let mut centres = [0.0; GRID + 3];
+    let mut i = 0;
+    while i < centres.len() {
+        centres[i] = (i as f32 + 0.5) * CELL - HALF;
+        i += 1;
+    }
+    centres
+};
+
+/// Adds to `grid`, across `axis`, the triangle's depth at the centre of each cell of `cells`
+/// (its columns, then its rows, inclusive) that it covers.
 fn cover(
     grid: &mut [Interval],
     axis: usize,
-    [a, b, c]: [Vec3; 3],
+    triangle: [Vec3; 3],
     (xs, ys): ((usize, usize), (usize, usize)),
 ) {
-    let u = (axis + 1) % 3;
-    let v = (axis + 2) % 3;
-    let coordinate = |i: usize| (i as f32 + 0.5) * CELL - HALF;
+    use sapphire_math::{Vec4, glam::Vec3Swizzles};
+    // Put column, row and depth in x, y and z once per triangle.
+    let [a, b, c] = match axis {
+        0 => triangle.map(Vec3Swizzles::yzx),
+        1 => triangle.map(Vec3Swizzles::zxy),
+        _ => triangle,
+    };
     let ab = b - a;
     let ac = c - a;
-    let area = ab[u] * ac[v] - ab[v] * ac[u];
+    let area = ab.x * ac.y - ab.y * ac.x;
     if area.abs() < 1.0e-9 {
         return;
     }
     let inverse = area.recip();
-    for y in ys.0..=ys.1 {
-        let dy = coordinate(y) - a[v];
-        for x in xs.0..=xs.1 {
-            let dx = coordinate(x) - a[u];
-            let s = (dx * ac[v] - dy * ac[u]) * inverse;
-            let t = (ab[u] * dy - ab[v] * dx) * inverse;
-            if s >= 0.0 && t >= 0.0 && s + t <= 1.0 {
-                grid[y * GRID + x].add(a[axis] + s * ab[axis] + t * ac[axis]);
+    // Test adjacent cells in groups of four, preserving the scalar operation order.
+    let rows = &CENTRES[ys.0..=ys.1];
+    for x in (xs.0..xs.1 + 1).step_by(4) {
+        let dx = Vec4::from_slice(&CENTRES[x..]) - a.x;
+        let sx = dx * ac.y;
+        let tx = dx * ab.y;
+        let lanes = (1u32 << (xs.1 - x + 1).min(4)) - 1;
+        for (row, &centre) in rows.iter().enumerate() {
+            let dy = centre - a.y;
+            let s = (sx - dy * ac.x) * inverse;
+            let t = (ab.x * dy - tx) * inverse;
+            let inside = s.cmpge(Vec4::ZERO) & t.cmpge(Vec4::ZERO) & (s + t).cmple(Vec4::ONE);
+            let mut covered = inside.bitmask() & lanes;
+            if covered == 0 {
+                continue;
+            }
+            let depths = a.z + s * ab.z + t * ac.z;
+            let y = ys.0 + row;
+            while covered != 0 {
+                let lane = covered.trailing_zeros() as usize;
+                grid[y * GRID + x + lane].add(depths[lane]);
+                covered &= covered - 1;
             }
         }
     }
@@ -290,49 +361,19 @@ impl Garment {
         let mut ordered: Vec<_> =
             triangles.iter().map(|&t| ((rest[t[0]] + rest[t[1]] + rest[t[2]]) / 3.0, t)).collect();
         let mut nodes = Vec::new();
-        Self::layout(&mut ordered, 0, &mut nodes);
+        Node::layout(&mut ordered, 0, &mut nodes, 8, |&item| item);
         Self {
             triangles: ordered.into_iter().map(|(_, t)| t).collect(),
             bounds: vec![(Vec3::ZERO, Vec3::ZERO); nodes.len()],
             nodes,
             vertices: vec![Vec3::ZERO; rest.len()],
             grids: std::array::from_fn(|_| vec![Interval::EMPTY; GRID * GRID]),
-            tiles: std::array::from_fn(|_| vec![0; TILES * TILES]),
-            read: std::array::from_fn(|_| vec![0; TILES * TILES]),
-            reading: std::array::from_fn(|_| Vec::with_capacity(TILES * TILES)),
-            refits: [0; 3],
+            tiles: [[0; TILES]; 3],
+            read: [[0; TILES]; 3],
             posed: [false; 3],
             min: Vec3::ZERO,
             max: Vec3::ZERO,
         }
-    }
-
-    /// Splits `triangles` at the middle of their widest axis until a leaf holds 8 or fewer.
-    fn layout(triangles: &mut [(Vec3, [usize; 3])], start: usize, nodes: &mut Vec<RasterNode>) {
-        let at = nodes.len();
-        nodes.push(RasterNode { start, end: start + triangles.len(), right: None });
-        if triangles.len() <= 8 {
-            return;
-        }
-        let (lo, hi) = triangles
-            .iter()
-            .fold((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)), |(lo, hi), (c, _)| {
-                (lo.min(*c), hi.max(*c))
-            });
-        let extent = hi - lo;
-        let axis = if extent.x >= extent.y && extent.x >= extent.z {
-            0
-        } else if extent.y >= extent.z {
-            1
-        } else {
-            2
-        };
-        triangles.sort_unstable_by(|a, b| a.0[axis].total_cmp(&b.0[axis]).then(a.1.cmp(&b.1)));
-        let middle = triangles.len() / 2;
-        let (left, right) = triangles.split_at_mut(middle);
-        Self::layout(left, start, nodes);
-        nodes[at].right = Some(nodes.len());
-        Self::layout(right, start + middle, nodes);
     }
 
     #[cfg(test)]
@@ -345,57 +386,71 @@ impl Garment {
 
     /// Poses the envelope at `vertices`, which its axes are then refit from, and bounds it.
     fn bound(&mut self, vertices: &[Vec3]) {
+        // A change of interval can bring a starved strand due before an axis refits.
+        // Its reads must raster the new pose, even on tiles ready for the previous one.
         self.posed = [true; 3];
+        self.tiles = [[0; TILES]; 3];
         self.vertices.copy_from_slice(vertices);
         self.min = vertices.iter().copied().fold(Vec3::splat(f32::INFINITY), Vec3::min);
         self.max = vertices.iter().copied().fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
         for (i, node) in self.nodes.iter().enumerate().rev() {
-            self.bounds[i] = if let Some(right) = node.right {
-                let (a, b) = (self.bounds[i + 1], self.bounds[right]);
-                (a.0.min(b.0), a.1.max(b.1))
-            } else {
-                self.triangles[node.start..node.end].iter().fold(
+            self.bounds[i] = match *node {
+                Node::Branch { right } => {
+                    let (a, b) = (self.bounds[i + 1], self.bounds[right]);
+                    (a.0.min(b.0), a.1.max(b.1))
+                }
+                Node::Leaf { start, len } => self.triangles[start..start + usize::from(len)].iter().fold(
                     (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
                     |(lo, hi), triangle| {
                         let [a, b, c] = triangle.map(|i| vertices[i]);
                         (lo.min(a).min(b).min(c), hi.max(a).max(b).max(c))
                     },
-                )
+                ),
             };
         }
     }
 
-    /// A fractional draw can query a cut's garment before every axis is scheduled.
-    /// Let those reads raster the new pose lazily, preserving the scheduled whole refit.
-    fn invalidate(&mut self) {
-        for (generation, reading) in self.refits.iter_mut().zip(&mut self.reading) {
-            *generation = generation.wrapping_add(1);
-            reading.clear();
-        }
+    /// Reads before a cut or reload no longer predict which tiles a strand will need.
+    fn forget_reads(&mut self) {
+        self.read = [[0; TILES]; 3];
     }
 
     /// Refits `axis` to where the garment was last posed, rastering every tile the garment reaches if
     /// `whole`, or else the tiles read since it last refit: the others raster as they're read.
     fn refit_axis(&mut self, axis: usize, whole: bool) {
         self.posed[axis] = false;
-        self.refits[axis] = self.refits[axis].wrapping_add(1);
-        let mut reading = std::mem::take(&mut self.reading[axis]);
+        let reading = std::mem::take(&mut self.read[axis]);
         if whole {
+            self.tiles[axis].fill(0);
             self.raster_whole(axis);
         } else {
-            for &tile in &reading {
-                self.raster(axis, tile % TILES * TILE, tile / TILES * TILE);
-                self.tiles[axis][tile] = self.refits[axis];
+            // Walk the tree once per rectangle. Extend each run down only while every
+            // tile in it was read, so no holes are rastered or tiles visited twice.
+            let mut pending = reading;
+            for y in 0..TILES {
+                while pending[y] != 0 {
+                    let x = pending[y].trailing_zeros() as usize;
+                    let width = (pending[y] >> x).trailing_ones();
+                    let run = (u16::MAX >> (u16::BITS - width)) << x;
+                    let mut end = y;
+                    while end < TILES && pending[end] & run == run {
+                        pending[end] &= !run;
+                        end += 1;
+                    }
+                    self.raster(axis, (x, y), (x + width as usize, end));
+                }
             }
+            self.tiles[axis] = reading;
         }
-        reading.clear();
-        self.reading[axis] = reading;
     }
 
     /// Rasters across `axis` every tile the garment reaches, from every triangle at once: the tiles
     /// past it are rastered if they're read.
     fn raster_whole(&mut self, axis: usize) {
-        let Self { triangles, vertices, grids, tiles, refits, min, max, .. } = self;
+        let Self { triangles, vertices, grids, tiles, min, max, .. } = self;
+        if vertices.is_empty() {
+            return;
+        }
         let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
         let xs = (cell_index(min[u]) / TILE, cell_index(max[u]) / TILE);
         let ys = (cell_index(min[v]) / TILE, cell_index(max[v]) / TILE);
@@ -410,38 +465,34 @@ impl Garment {
                 ((cell_index(low[u]), cell_index(high[u])), (cell_index(low[v]), cell_index(high[v])));
             cover(grid, axis, [a, b, c], cells);
         }
-        for y in ys.0..=ys.1 {
-            tiles[axis][y * TILES + xs.0..=y * TILES + xs.1].fill(refits[axis]);
-        }
+        let row = (xs.0..=xs.1).fold(0, |row, x| row | 1 << x);
+        tiles[axis][ys.0..=ys.1].fill(row);
     }
 
-    /// The depth range of cell `x`, `y` across `axis`, its tile rastered if it hasn't been since the
-    /// axis refit.
+    /// The depth range of cell `x`, `y` across `axis`, rastering its tile if needed for this pose.
     fn cell(&mut self, axis: usize, x: usize, y: usize) -> Interval {
-        let tile = (y / TILE) * TILES + x / TILE;
-        if self.read[axis][tile] != self.refits[axis] {
-            self.read[axis][tile] = self.refits[axis];
-            self.reading[axis].push(tile);
-        }
-        if self.tiles[axis][tile] != self.refits[axis] {
-            self.raster(axis, x / TILE * TILE, y / TILE * TILE);
-            self.tiles[axis][tile] = self.refits[axis];
+        let (col, row) = (x / TILE, y / TILE);
+        let bit = 1 << col;
+        self.read[axis][row] |= bit;
+        if self.tiles[axis][row] & bit == 0 {
+            self.raster(axis, (col, row), (col + 1, row + 1));
+            self.tiles[axis][row] |= bit;
         }
         self.grids[axis][y * GRID + x]
     }
 
-    /// Rasters across `axis` the tile whose first column is `x0` and first row `y0`: the depths along
-    /// it of the triangles covering each of its cells' centres, as a raster of the whole grid would.
-    fn raster(&mut self, axis: usize, x0: usize, y0: usize) {
+    /// Rasters the rectangle of tiles from `(left, top)` inclusive to `(right, bottom)` exclusive.
+    fn raster(&mut self, axis: usize, (left, top): (usize, usize), (right, bottom): (usize, usize)) {
         let Self { triangles, nodes, bounds, vertices, grids, .. } = self;
         let grid = &mut grids[axis];
-        let (x1, y1) = (x0 + TILE - 1, y0 + TILE - 1);
+        let (x0, y0) = (left * TILE, top * TILE);
+        let (x1, y1) = (right * TILE - 1, bottom * TILE - 1);
         for y in y0..=y1 {
             grid[y * GRID + x0..=y * GRID + x1].fill(Interval::EMPTY);
         }
         let u = (axis + 1) % 3;
         let v = (axis + 2) % 3;
-        // The columns and rows of the tile that `min` to `max` reach, if any.
+        // The columns and rows of the rectangle that `min` to `max` reach, if any.
         let reach = |min: Vec3, max: Vec3| {
             let x = (cell_index(min[u]).max(x0), cell_index(max[u]).min(x1));
             let y = (cell_index(min[v]).max(y0), cell_index(max[v]).min(y1));
@@ -456,14 +507,16 @@ impl Garment {
             if reach(min, max).is_none() {
                 continue;
             }
-            let node = nodes[i];
-            if let Some(right) = node.right {
-                stack[depth] = right;
-                stack[depth + 1] = i + 1;
-                depth += 2;
-                continue;
-            }
-            for triangle in &triangles[node.start..node.end] {
+            let range = match nodes[i] {
+                Node::Branch { right } => {
+                    stack[depth] = right;
+                    stack[depth + 1] = i + 1;
+                    depth += 2;
+                    continue;
+                }
+                Node::Leaf { start, len } => start..start + usize::from(len),
+            };
+            for triangle in &triangles[range] {
                 let [a, b, c] = triangle.map(|i| vertices[i]);
                 if let Some(cells) = reach(a.min(b).min(c), a.max(b).max(c)) {
                     cover(grid, axis, [a, b, c], cells);
@@ -1358,6 +1411,8 @@ impl Clearance {
         // This one's garment has no envelope yet, so its next update begins an interval (or, settled by
         // solving, solves every part), the garment's motion measured from where the old one last posed it.
         self.last = None;
+        self.garment.forget_reads();
+        self.ahead_garment.forget_reads();
         self.posed_shirt.copy_from_slice(&old.posed_shirt);
         self.posed_limbs.copy_from_slice(&old.posed_limbs);
         for (new, old) in self.strands.iter_mut().zip(&old.strands) {
@@ -1807,8 +1862,8 @@ impl Clearance {
             underarm.solve(pose, chest_from_model, &self.shirt, &mut self.posed_shirt, elapsed);
         }
         if !self.has_history {
-            self.garment.invalidate();
-            self.ahead_garment.invalidate();
+            self.garment.forget_reads();
+            self.ahead_garment.forget_reads();
         }
         self.garment.bound(&self.posed_shirt);
         if forecast > 0.0 {
@@ -2057,8 +2112,14 @@ fn depth_of(
             if masks.is_some_and(|masks| masks[index] & 1 << arm == 0) {
                 continue;
             }
-            measures.limb_tests += 1;
             let reach = limb.radius + probe.radius + LIMB_GAP;
+            // The clamped projection stays between the rounded endpoints on z.
+            let a = limb.start.z;
+            let b = a + limb.axis.z;
+            if (point.z - a.max(b)).max(a.min(b) - point.z) >= reach {
+                continue;
+            }
+            measures.limb_tests += 1;
             let delta = point - limb.nearest(point);
             if delta.length_squared() < reach * reach {
                 deep = deep.max(reach - delta.length());
@@ -2330,6 +2391,32 @@ mod tests {
     use sapphire_assets::rig::{CharacterRig, Spring, SpringJoint, SpringTip};
 
     #[test]
+    fn a_limb_keeps_the_same_contacts_right_up_to_either_end() {
+        let mut garment = Garment::new(&[], &[]);
+        garment.bound(&[]);
+        for (start, axis) in [(0.0_f32, 0.0_f32), (-0.1, 0.37), (0.27, -0.37)] {
+            let limb = Placed { start: Vec3::Z * start, axis: Vec3::Z * axis, radius: 0.03 };
+            let reach = limb.radius + 0.003;
+            let end = start + axis;
+            for edge in [start.min(end) - reach, start.max(end) + reach] {
+                for z in [edge.next_down(), edge, edge.next_up()] {
+                    let point = Vec3::Z * z;
+                    let probe = Probe { fixed: point, rotating: Vec3::ZERO, radius: 0.0 };
+                    let depth = (reach - point.distance(limb.nearest(point))).max(0.0);
+                    let actual = penetration(
+                        Quat::IDENTITY,
+                        &mut garment,
+                        &[limb],
+                        &[probe],
+                        &mut ClearanceMeasures::default(),
+                    );
+                    assert_eq!(actual, depth + (depth * depth).sqrt(), "{limb:?} at {z}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn garment_probe_sees_a_link_crossing_between_clear_ends() {
         let vertices = [
             [-1.0, -1.0, -1.0],
@@ -2364,6 +2451,76 @@ mod tests {
         assert_eq!(garment.depth(b, 0.0, &mut ClearanceMeasures::default()), 0.0);
         assert!(garment.depth(a.lerp(b, 0.5), 0.0, &mut ClearanceMeasures::default()) > 0.05);
         assert_eq!(garment.depth(Vec3::Y * 0.12, 0.0, &mut ClearanceMeasures::default()), 0.0);
+    }
+
+    #[test]
+    fn a_whole_refit_of_an_empty_garment_leaves_no_tiles_ready() {
+        let mut garment = Garment::new(&[], &[]);
+        garment.bound(&[]);
+        garment.refit_axis(0, true);
+        assert_eq!(garment.tiles[0], [0; TILES]);
+        assert_eq!(garment.cell(0, 0, 0), Interval::EMPTY);
+    }
+
+    #[test]
+    fn continuing_motion_reads_the_new_pose_even_before_a_pending_axis_refits() {
+        let (_, mut old) = twelve_strands();
+        old.has_history = true;
+        let triangle = [Vec3::new(-0.1, -0.1, 0.0), Vec3::new(0.1, -0.1, 0.0), Vec3::Y * 0.1];
+        let mid = cell_index(0.0);
+        for reused in [false, true] {
+            let (_, mut next) = twelve_strands();
+            next.garment = Garment::new(&triangle, &[[0, 1, 2]]);
+            if reused {
+                next.garment.refit(&triangle);
+                assert_eq!(next.garment.cell(2, mid, mid).lo, 0.0);
+                next.reset();
+            }
+            next.continue_from(&old);
+            assert!(next.has_history);
+            next.garment.bound(&triangle.map(|p| p + Vec3::Z * 0.03));
+            assert_eq!(next.garment.cell(2, mid, mid).lo, 0.03);
+
+            // An interval change can force a starved strand before the last axis is due.
+            next.garment.bound(&triangle.map(|p| p + Vec3::Z * 0.06));
+            next.garment.refit_axis(0, false);
+            next.garment.refit_axis(1, false);
+            assert_eq!(next.garment.cell(2, mid, mid).lo, 0.06);
+        }
+    }
+
+    // A triangle covering every cell, so even an extra tile shows up in the grid.
+    const FULL_GRID: [Vec3; 3] =
+        [Vec3::new(-2.0, -2.0, 0.1), Vec3::new(4.0, -2.0, 0.1), Vec3::new(-2.0, 4.0, 0.1)];
+
+    #[test]
+    fn a_refit_rasters_exactly_the_tiles_read_even_across_gaps() {
+        let mut garment = Garment::new(&FULL_GRID, &[[0, 1, 2]]);
+        garment.bound(&FULL_GRID);
+        let mut read = [0; TILES];
+        read[0..2].fill(u16::MAX);
+        read[2..5].fill(0b1100_0111_1110_0011);
+        read[5..7].fill(u16::MAX);
+        read[TILES - 1] = 1 << (TILES - 1);
+        garment.read[2] = read;
+        garment.refit_axis(2, false);
+        assert_eq!(garment.read[2], [0; TILES]);
+        assert_eq!(garment.tiles[2], read);
+        for (i, &cell) in garment.grids[2].iter().enumerate() {
+            let covered = read[i / GRID / TILE] & (1 << (i % GRID / TILE)) != 0;
+            assert_eq!(cell, if covered { Interval { lo: 0.1, hi: 0.1 } } else { Interval::EMPTY });
+        }
+    }
+
+    #[test]
+    fn a_clipped_triangle_at_the_last_cell_only_writes_its_live_lanes() {
+        for width in 1..4 {
+            let mut grid = vec![Interval::EMPTY; GRID * GRID];
+            cover(&mut grid, 2, FULL_GRID, ((GRID - width, GRID - 1), (GRID - 1, GRID - 1)));
+            let (empty, written) = grid.split_at(grid.len() - width);
+            assert!(empty.iter().all(|&cell| cell == Interval::EMPTY));
+            assert!(written.iter().all(|&cell| cell == Interval { lo: 0.1, hi: 0.1 }));
+        }
     }
 
     /// An axis rasters by tiles as they're read, or whole as it refits, and either way must leave every
@@ -2418,7 +2575,7 @@ mod tests {
             // On first entry and a later cut, axis 2 is still pending at the fractional draw.
             let entry = pose == 0 || pose == 3;
             if entry {
-                garment.invalidate();
+                garment.forget_reads();
             }
             garment.bound(&vertices);
             for axis in 0..3 {
@@ -2713,6 +2870,21 @@ mod tests {
             }
         }
         assert!(culled > 100 && kept > 100, "{culled} probes with arms culled, {kept} with arms kept");
+    }
+
+    #[test]
+    fn a_tied_turn_keeps_the_release_without_a_second_forecast() {
+        let mut forecasts = 0;
+        // 0.001 keeps the search open but costs less than the first four-degree turn.
+        let relief = choose(Relief::default(), Since::Cut, Vec3::NEG_Y, 1.0, 1.0, None, true, |_, loses| {
+            if loses.is_some_and(|loses| loses(0.001, 0.0)) {
+                return None;
+            }
+            forecasts += 1;
+            Some((0.001, 0.0))
+        });
+        assert_eq!(relief, Relief::default());
+        assert_eq!(forecasts, 1);
     }
 
     #[test]

@@ -411,7 +411,7 @@ mod tests {
                 source: [0, 1, 2],
                 zone: Zone::Arm,
             }],
-            nodes: vec![Node { start: 0, end: 1, right: None }],
+            nodes: vec![Node::Leaf { start: 0, len: 1 }],
             field: Field::new(1, 1),
             locks,
             drawn: [Quat::IDENTITY; LOCKS],

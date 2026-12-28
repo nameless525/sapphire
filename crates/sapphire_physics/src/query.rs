@@ -265,12 +265,6 @@ fn query_shape(shape: &Shape, pose: Pose) -> Option<(Convex, ParryPose)> {
     (shape.is_valid() && pose.is_valid()).then(|| (shape.to_convex(), pose.to_parry()))
 }
 
-/// Even valid components can overflow when combined, as when placing a body.
-fn checked_bounds(convex: &Convex, pose: &ParryPose) -> Option<Aabb> {
-    let bounds = convex.aabb(pose);
-    (bounds.mins.is_finite() && bounds.maxs.is_finite()).then_some(bounds)
-}
-
 /// What to start a best-first walk's bound at for a query's range to include its end. A walk keeps only
 /// what's strictly nearer than its bound, which is right for what it has already found, so a tie stays
 /// with whatever it reached first, and a float past the end is the one bound that also takes in the end.
@@ -348,14 +342,17 @@ impl PhysicsWorld {
             .map(|(leaf, hit)| (HitTarget::Static(self.statics[leaf as usize].id), hit.distance, hit.normal));
 
         let mut reach = best.map_or(limit, |hit| hit.1);
-        for body in &self.bodies {
+        for body in self.body_candidates(selector) {
             if !selector.takes_body(body) {
                 continue;
             }
             tests.set(tests.get() + 1);
-            if let Some(hit) =
-                body.convex.shape().cast_ray_and_get_normal(&body.parry_pose, &ray, reach, true)
-                && hit.time_of_impact < reach
+            if let Some(hit) = body.shape.to_convex().shape().cast_ray_and_get_normal(
+                &body.pose().to_parry(),
+                &ray,
+                reach,
+                true,
+            ) && hit.time_of_impact < reach
             {
                 reach = hit.time_of_impact;
                 best = Some((HitTarget::Body(body.id), hit.time_of_impact, hit.normal));
@@ -499,8 +496,16 @@ impl PhysicsWorld {
         Counters::add(&self.counters.shape_casts, 1);
         let direction = direction.try_normalize()?;
         let (convex, start) = query_shape(shape, pose)?;
-        self.first_sweep(&convex, &start, direction, max_distance, Selector::Query(*filter), SweepMode::Query)
-            .map(|(target, sweep)| shape_hit(target, sweep, max_distance))
+        let bounds = convex.checked_bounds(&start)?;
+        self.first_sweep(
+            &convex,
+            (&start, &bounds),
+            direction,
+            max_distance,
+            Selector::Query(*filter),
+            SweepMode::Query,
+        )
+        .map(|(target, sweep)| shape_hit(target, sweep, max_distance))
     }
 
     /// Everything `shape` hits along a sweep, nearest first (ties by [`HitTarget`]), into `out`:
@@ -528,7 +533,7 @@ impl PhysicsWorld {
         let Some((convex, start)) = query_shape(shape, pose) else {
             return Overlaps::default();
         };
-        let Some(bounds) = checked_bounds(&convex, &start) else {
+        let Some(bounds) = convex.checked_bounds(&start) else {
             return Overlaps::default();
         };
         let swept = swept_box(&convex, &start, &bounds, direction, max_distance);
@@ -542,28 +547,31 @@ impl PhysicsWorld {
             });
         };
 
-        for leaf in self.tree.leaves(|node: &BvhNode| node.aabb().intersects(&swept)) {
-            let entry = &self.statics[leaf as usize];
-            if !selector.takes_static(entry) {
-                continue;
-            }
-            tests += 1;
-            let target = HitTarget::Static(entry.id);
-            if let Some(sweep) =
-                entry.sweep(&convex, &start, direction, max_distance, SweepMode::Query, &mut tests)
-            {
-                keep(shape_hit(target, sweep, max_distance));
+        // Most combat sweeps ask for hurtboxes alone, with no scenery in that group.
+        if filter.groups.intersects(self.static_groups) {
+            for leaf in self.tree.leaves(|node: &BvhNode| node.aabb().intersects(&swept)) {
+                let entry = &self.statics[leaf as usize];
+                if !selector.takes_static(entry) {
+                    continue;
+                }
+                tests += 1;
+                let target = HitTarget::Static(entry.id);
+                if let Some(sweep) =
+                    entry.sweep(&convex, &start, direction, max_distance, SweepMode::Query, &mut tests)
+                {
+                    keep(shape_hit(target, sweep, max_distance));
+                }
             }
         }
-        for body in &self.bodies {
+        for body in self.body_candidates(selector) {
             if !selector.takes_body(body) || !body.aabb.intersects(&swept) {
                 continue;
             }
             tests += 1;
-            let target = body.convex.core();
+            let target = body.shape.to_convex().core();
             if let Some(sweep) = narrow::sweep(
                 &target,
-                &body.parry_pose,
+                &body.pose().to_parry(),
                 &convex.core(),
                 &start,
                 direction,
@@ -592,7 +600,7 @@ impl PhysicsWorld {
         let Some((convex, at)) = query_shape(shape, pose) else {
             return Overlaps::default();
         };
-        let Some(area) = checked_bounds(&convex, &at) else {
+        let Some(area) = convex.checked_bounds(&at) else {
             return Overlaps::default();
         };
         let selector = Selector::Query(*filter);
@@ -618,12 +626,12 @@ impl PhysicsWorld {
                 keep(HitTarget::Static(entry.id));
             }
         }
-        for body in &self.bodies {
+        for body in self.body_candidates(selector) {
             if !selector.takes_body(body) || !body.aabb.intersects(&area) {
                 continue;
             }
             tests += 1;
-            if overlaps(&at, convex.shape(), &body.parry_pose, body.convex.shape()) {
+            if overlaps(&at, convex.shape(), &body.pose().to_parry(), body.shape.to_convex().shape()) {
                 keep(HitTarget::Body(body.id));
             }
         }
@@ -639,14 +647,15 @@ impl PhysicsWorld {
         profiling::scope!("PhysicsWorld::penetration");
         Counters::add(&self.counters.penetration_queries, 1);
         let (convex, at) = query_shape(shape, pose)?;
-        self.deepest_overlap(&convex, &at, Selector::Query(*filter))
+        let area = convex.checked_bounds(&at)?;
+        self.deepest_overlap(&convex, &at, &area, Selector::Query(*filter))
     }
 
-    /// The nearest hit of a sweep over statics and bodies.
+    /// The nearest hit of a sweep over statics and bodies. The caller has checked the starting bounds.
     pub(crate) fn first_sweep(
         &self,
         mover: &Convex,
-        start: &ParryPose,
+        (start, box_at_start): (&ParryPose, &Aabb),
         direction: Vec3,
         max_distance: f32,
         selector: Selector,
@@ -656,7 +665,6 @@ impl PhysicsWorld {
         if !valid_range(max_distance) {
             return None;
         }
-        let box_at_start = checked_bounds(mover, start)?;
         let limit = past(max_distance);
         // The tree's boxes are in world space: a ray from the origin measures how far `mover`
         // travels before its box reaches theirs, as `parry3d`'s own composite cast does.
@@ -665,7 +673,7 @@ impl PhysicsWorld {
             .tree
             .find_best(
                 limit,
-                |node: &BvhNode, best| sweep_cost(node, &box_at_start, &ray, best),
+                |node: &BvhNode, best| sweep_cost(node, box_at_start, &ray, best),
                 |leaf, best| {
                     let entry = &self.statics[leaf as usize];
                     if !selector.takes_static(entry) {
@@ -682,16 +690,16 @@ impl PhysicsWorld {
         let mut reach = best.map_or(limit, |hit| hit.1.distance);
         // The strict comparison bound can be infinity at f32::MAX. Only the finite path
         // belongs in the swept box, where a stationary axis would multiply infinity by zero.
-        let swept = swept_box(mover, start, &box_at_start, direction, reach.min(f32::MAX));
-        for body in &self.bodies {
+        let swept = swept_box(mover, start, box_at_start, direction, reach.min(f32::MAX));
+        for body in self.body_candidates(selector) {
             if !selector.takes_body(body) || !body.aabb.intersects(&swept) {
                 continue;
             }
             tests.set(tests.get() + 1);
-            let target = body.convex.core();
+            let target = body.shape.to_convex().core();
             let core = mover.core();
             if let Some(sweep) =
-                narrow::sweep(&target, &body.parry_pose, &core, start, direction, reach, mode)
+                narrow::sweep(&target, &body.pose().to_parry(), &core, start, direction, reach, mode)
                 && sweep.distance < reach
             {
                 reach = sweep.distance;
@@ -708,13 +716,13 @@ impl PhysicsWorld {
         &self,
         mover: &Convex,
         at: &ParryPose,
+        area: &Aabb,
         selector: Selector,
     ) -> Option<Penetration> {
         if !mover.is_round() {
             return None;
         }
         let core = mover.core();
-        let area = checked_bounds(mover, at)?;
         let mut tests = 0;
         let mut deepest: Option<Penetration> = None;
         let mut consider = |target: HitTarget, contact: Option<Contact>| {
@@ -731,7 +739,7 @@ impl PhysicsWorld {
             }
         };
 
-        for leaf in self.tree.leaves(|node: &BvhNode| node.aabb().intersects(&area)) {
+        for leaf in self.tree.leaves(|node: &BvhNode| node.aabb().intersects(area)) {
             let entry = &self.statics[leaf as usize];
             if !selector.takes_static(entry) {
                 continue;
@@ -751,12 +759,13 @@ impl PhysicsWorld {
                 }
             }
         }
-        for body in &self.bodies {
-            if !selector.takes_body(body) || !body.aabb.intersects(&area) {
+        for body in self.body_candidates(selector) {
+            if !selector.takes_body(body) || !body.aabb.intersects(area) {
                 continue;
             }
             tests += 1;
-            let contact = narrow::contact(&body.convex.core(), &body.parry_pose, &core, at, 0.0);
+            let contact =
+                narrow::contact(&body.shape.to_convex().core(), &body.pose().to_parry(), &core, at, 0.0);
             consider(HitTarget::Body(body.id), contact);
         }
         Counters::add(&self.counters.narrow_tests, tests);
@@ -933,6 +942,68 @@ pub(crate) fn insert_sorted<T: Copy>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::BodyDesc;
+
+    #[test]
+    fn body_candidates_preserve_the_full_scan_as_slots_and_groups_change() {
+        // The simulation reserves 18 slots per actor, even in a nearly empty world.
+        assert!(size_of::<BodyEntry>() <= 80, "{}", size_of::<BodyEntry>());
+        let character = CollisionGroups::new(Group::Character.mask(), Group::Character.mask());
+        let side = GroupMask::mark(3);
+        let passive = CollisionGroups::new(Group::Hurtbox.mask() | side, GroupMask::NONE);
+        let blocker = CollisionGroups::new(Group::World | Group::CharacterBlocker, side);
+        let body = |id, groups| BodyDesc {
+            id: BodyId(id),
+            groups,
+            shape: Shape::Sphere { radius: 0.5 },
+            pose: Pose::IDENTITY,
+        };
+        let mover = Selector::Mover { id: BodyId(0), groups: character };
+        let query = |groups| Selector::Query(QueryFilter::new(groups));
+        let check = |world: &PhysicsWorld| {
+            for selector in [
+                mover,
+                Selector::Mover { id: BodyId(0), groups: CollisionGroups::new(side, Group::World.mask()) },
+                query(character.memberships),
+                query(passive.memberships),
+                query(side),
+                query(GroupMask::ALL),
+                Selector::Query(QueryFilter::new(Group::Hurtbox | Group::World).excluding_groups(side)),
+                Selector::Query(QueryFilter::new(side).excluding_groups(side)),
+            ] {
+                let accepts = |body: &&BodyEntry| selector.takes_body(body);
+                let expected = world.bodies.iter().filter(accepts).map(|body| body.id);
+                let found = world.body_candidates(selector).iter().filter(accepts).map(|body| body.id);
+                assert!(found.eq(expected));
+            }
+        };
+        let mut world = PhysicsWorld::new(vec![], 4).unwrap();
+        world.add_body(body(3, character)).unwrap();
+        world.set_body(body(5, passive)).unwrap();
+        assert!(world.body_candidates(query(Group::World.mask())).is_empty());
+        assert_eq!(world.body_candidates(mover).len(), 1);
+        world.add_body(body(2, passive)).unwrap();
+        world.add_body(body(1, character)).unwrap();
+        check(&world);
+        world.set_body_groups(BodyId(5), character).unwrap();
+        check(&world);
+        world.set_body(body(3, passive)).unwrap();
+        world.remove_body(BodyId(2));
+        check(&world);
+        world.set_body(body(6, passive)).unwrap();
+        world.set_body(body(6, character)).unwrap();
+        check(&world);
+        world.set_body(body(5, blocker)).unwrap();
+        world.set_body_groups(BodyId(6), passive).unwrap();
+        check(&world);
+
+        let mut changed = body(6, passive);
+        changed.pose.position.x = -0.0;
+        changed.pose.rotation.y = -0.0;
+        world.set_body(changed).unwrap();
+        let pose = world.body_pose(BodyId(6)).unwrap();
+        assert!(pose.position.x.is_sign_negative() && pose.rotation.y.is_sign_negative());
+    }
 
     #[test]
     fn insert_sorted_keeps_the_smallest() {

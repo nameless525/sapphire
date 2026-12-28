@@ -31,7 +31,8 @@
 //! The audio thread allocates nothing for a stream: the rings are made with the pool, a stream's voice is made on
 //! the calling thread, and the worker does every decode, and every allocation lewton makes for one: about 1,900
 //! allocations and 3.2 MiB a second of a 44.1 kHz stereo stream (each packet's working buffers and samples), and
-//! 7,500 and 700 KiB to read a file's headers, at each open and each time round a loop (`tests/allocations.rs`).
+//! 7,500 and 700 KiB to read a file's headers at open (`tests/allocations.rs`). A loop within the first logical
+//! stream reuses that setup, but decodes the audio anew at every seam.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -76,10 +77,9 @@ pub const SEEK_FRAMES: usize = 96_000;
 /// How long [`Streams::settle`] waits for the worker at most.
 const SETTLE_LIMIT: Duration = Duration::from_secs(10);
 
-/// The shortest sound, or loop region, that streams (M6 U8b): one under it is held whole. Each stream reads its
-/// file's headers at its open and at each seam, 7,500 allocations and 700 KiB on the worker, which a region under a
-/// second pays more than once a second; and held whole it costs little more than the ring it would take (a second of
-/// mono at 48 kHz is 96,000 bytes as 16-bit samples, a ring 65,536), so streaming it saves next to nothing.
+/// The shortest sound, or loop region, that streams (M6 U8b): one under it is held whole. A second of mono at
+/// 48 kHz costs 96,000 bytes as 16-bit samples against a ring's 65,536, so streaming it saves little. A chain
+/// may also need to rebuild its Vorbis setup at each seam.
 pub const SHORTEST_STREAMED: Duration = Duration::from_secs(1);
 
 /// The longest lead-in before a loop's region that streams (M6 U8b), a phone's figure: a loop whose region starts
@@ -694,7 +694,10 @@ impl Filling {
                 };
                 // The seam: round again from the region's start, decoded from the file's start.
                 if self.decoder.position != region.start {
-                    self.decoder = Decoder::new(&self.decoder.sound);
+                    self.decoder.packets.rewind()?;
+                    self.decoder.packet.clear();
+                    self.decoder.used = 0;
+                    self.decoder.position = 0;
                 }
                 self.next = region.start;
             }

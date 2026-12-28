@@ -1,6 +1,6 @@
 //! Bounded presentation residual for the heroine's two long front locks.
 
-use super::{Affine3A, CharacterPose, Frame, Point, Quat, Strand, Vec3, degrees_between, limited_turn};
+use super::{Affine3A, CharacterPose, Frame, Node, Point, Quat, Strand, Vec3, degrees_between, limited_turn};
 
 mod distal_hand;
 pub(super) mod short_face;
@@ -71,13 +71,6 @@ impl Bounds {
     fn distance_squared(self, point: Vec3) -> f32 {
         (self.lo - point).max(point - self.hi).max(Vec3::ZERO).length_squared()
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Node {
-    start: usize,
-    end: usize,
-    right: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -172,54 +165,52 @@ impl Field {
             *out = Triangle::new(patch.vertices.map(&mut position));
         }
         for (i, node) in nodes.iter().enumerate().rev() {
-            self.bounds[i] = if let Some(right) = node.right {
-                self.bounds[i + 1].union(self.bounds[right])
-            } else {
-                self.triangles[node.start..node.end]
+            self.bounds[i] = match *node {
+                Node::Branch { right } => self.bounds[i + 1].union(self.bounds[right]),
+                Node::Leaf { start, len } => self.triangles[start..start + usize::from(len)]
                     .iter()
-                    .fold(Bounds::EMPTY, |bound, triangle| bound.union(triangle.bounds()))
+                    .fold(Bounds::EMPTY, |bound, triangle| bound.union(triangle.bounds())),
             };
         }
     }
 
     fn search(&self, nodes: &[Node], i: usize, point: Vec3, best: &mut (f32, Option<usize>)) {
-        self.search_within(nodes, i, self.bounds[i].distance_squared(point), point, best);
+        if self.bounds[i].distance_squared(point) <= best.0 {
+            self.search_within(nodes, i, point, best);
+        }
     }
 
-    /// [`Self::search`] from node `i`, whose bounds are `reach` (squared) from `point`: each node's
-    /// bounds are measured once, by its parent, which orders its children by them.
-    fn search_within(
-        &self,
-        nodes: &[Node],
-        i: usize,
-        reach: f32,
-        point: Vec3,
-        best: &mut (f32, Option<usize>),
-    ) {
-        if reach > best.0 {
-            return;
-        }
-        let node = nodes[i];
-        if let Some(right) = node.right {
-            let left = i + 1;
-            let (near_left, near_right) =
-                (self.bounds[left].distance_squared(point), self.bounds[right].distance_squared(point));
-            if near_left <= near_right {
-                self.search_within(nodes, left, near_left, point, best);
-                self.search_within(nodes, right, near_right, point, best);
-            } else {
-                self.search_within(nodes, right, near_right, point, best);
-                self.search_within(nodes, left, near_left, point, best);
-            }
-        } else {
-            for index in node.start..node.end {
-                let triangle = self.triangles[index];
-                if triangle.beyond(point, best.0) {
-                    continue;
+    /// The parent already checked this node. Visit the nearer child first, then compare
+    /// the other with the new best. An equal distance can still win on triangle index.
+    fn search_within(&self, nodes: &[Node], i: usize, point: Vec3, best: &mut (f32, Option<usize>)) {
+        match nodes[i] {
+            Node::Branch { right } => {
+                let left = i + 1;
+                let a = self.bounds[left].distance_squared(point);
+                let b = self.bounds[right].distance_squared(point);
+                let mut visit = |child, distance| {
+                    if distance <= best.0 {
+                        self.search_within(nodes, child, point, best);
+                    }
+                };
+                if a <= b {
+                    visit(left, a);
+                    visit(right, b);
+                } else {
+                    visit(right, b);
+                    visit(left, a);
                 }
-                let distance = triangle.distance(point).0;
-                if distance < best.0 || (distance == best.0 && best.1.is_some_and(|old| index < old)) {
-                    *best = (distance, Some(index));
+            }
+            Node::Leaf { start, len } => {
+                for index in start..start + usize::from(len) {
+                    let triangle = self.triangles[index];
+                    if triangle.beyond(point, best.0) {
+                        continue;
+                    }
+                    let distance = triangle.distance(point).0;
+                    if distance < best.0 || (distance == best.0 && best.1.is_some_and(|old| index < old)) {
+                        *best = (distance, Some(index));
+                    }
                 }
             }
         }
@@ -259,29 +250,7 @@ impl Field {
 }
 
 fn layout(patches: &mut [Patch], start: usize, nodes: &mut Vec<Node>) {
-    let end = start + patches.len();
-    let at = nodes.len();
-    nodes.push(Node { start, end, right: None });
-    if patches.len() <= 6 {
-        return;
-    }
-    let bound = patches.iter().fold(Bounds::EMPTY, |b, p| b.with_point(p.rest_center));
-    let extent = bound.hi - bound.lo;
-    let axis = if extent.x >= extent.y && extent.x >= extent.z {
-        0
-    } else if extent.y >= extent.z {
-        1
-    } else {
-        2
-    };
-    patches.sort_unstable_by(|a, b| {
-        a.rest_center[axis].total_cmp(&b.rest_center[axis]).then(a.source.cmp(&b.source))
-    });
-    let middle = patches.len() / 2;
-    let (left, right) = patches.split_at_mut(middle);
-    layout(left, start, nodes);
-    nodes[at].right = Some(nodes.len());
-    layout(right, start + middle, nodes);
+    Node::layout(patches, start, nodes, 6, |p| (p.rest_center, p.source));
 }
 
 #[derive(Clone, Debug, PartialEq)]

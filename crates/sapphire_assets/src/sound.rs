@@ -17,7 +17,7 @@
 //! from the decoded samples by [`MouthCurve::analyze`] when its sidecar asks, and read with the sound.
 
 use std::collections::HashSet;
-use std::io::Cursor;
+use std::io::{Cursor, SeekFrom};
 
 use bevy_reflect::TypePath;
 use lewton::audio::{PreviousWindowRight, read_audio_packet_generic};
@@ -360,6 +360,34 @@ impl<B: AsRef<[u8]> + Clone> VorbisPackets<B> {
         }
     }
 
+    /// Starts decoding the same immutable bytes from the beginning, including any lead-in.
+    /// Keeps any known format. A loop within the first logical stream also keeps its
+    /// validated Vorbis codebooks.
+    pub fn rewind(&mut self) -> Result<(), SoundError> {
+        if self.serials.len() == 1
+            && let Some(reader) = &mut self.reader
+        {
+            // Re-read the pages through ogg so it checks their CRCs. As in lewton's
+            // read_headers, consume identification, comment and setup, then discard any
+            // unread packets on that page. logical_stream already excluded multiplexing.
+            let invalid = |error: ogg::OggReadError| SoundError::Decode(error.to_string());
+            reader.packets.seek_bytes(SeekFrom::Start(0)).map_err(|error| invalid(error.into()))?;
+            for _ in 0..3 {
+                reader.packets.read_packet_expected().map_err(invalid)?;
+            }
+            reader.packets.delete_unread_packets();
+            reader.window = PreviousWindowRight::new();
+            reader.position = 0;
+        } else {
+            // A later link has its own setup. Reopen the first on the next packet.
+            self.reader = None;
+            self.next = 0;
+            self.serials.clear();
+        }
+        self.frames = 0;
+        Ok(())
+    }
+
     /// The sample rate and channels decoded, once the first packet has been asked for.
     pub fn format(&self) -> Option<(u32, u32)> {
         self.format
@@ -569,6 +597,22 @@ mod tests {
                 whole.samples.iter().map(|sample| sample.to_bits()).collect::<Vec<_>>()
             );
             assert!(packets.next_packet().unwrap().is_none(), "and past the end, nothing more");
+
+            // The worker loops before asking for EOF, sometimes mid-file. Compare both
+            // a partial loop and a full one, then cross the seam once more.
+            let format = packets.format().unwrap();
+            for until in [whole.samples.len() / 3, whole.samples.len(), whole.samples.len()] {
+                packets.rewind().unwrap();
+                assert_eq!(packets.format(), Some(format));
+                let mut count = 0;
+                while count < until {
+                    let packet = packets.next_packet().unwrap().expect("not at EOF");
+                    for sample in packet {
+                        assert_eq!(sample.to_bits(), whole.samples[count].to_bits());
+                        count += 1;
+                    }
+                }
+            }
         }
     }
 

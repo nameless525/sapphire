@@ -14,6 +14,7 @@ bevy_reflect.workspace = true
 bytemuck.workspace = true
 glam.workspace = true
 half.workspace = true
+rend.workspace = true
 rkyv.workspace = true
 # Spawners', triggers' and splines' stable IDs are names' hashes.
 sapphire_core.workspace = true

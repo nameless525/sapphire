@@ -8,6 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+bytemuck.workspace = true
 glam.workspace = true
 # parry3d's own features, never `enhanced-determinism`: see the workspace manifest.
 parry3d.workspace = true
@@ -20,6 +21,8 @@ xxhash-rust.workspace = true
 [dev-dependencies]
 # Counts allocations under R6's test.
 sapphire_core.workspace = true
+# Deterministic rotations for the capsule bounds tests.
+sapphire_math.workspace = true
 # The cooked form's buffer, for the tests that build a world from a document.
 sapphire_serialize.workspace = true
 # The bench's clock: rule R2 keeps this crate itself off the OS's.

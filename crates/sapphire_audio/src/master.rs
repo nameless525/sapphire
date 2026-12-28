@@ -126,7 +126,7 @@ fn gain_of(db: f32) -> f32 {
 struct RangeStage {
     /// Each channel's K-weighting, so the stage hears loudness as the meter does: a score's low end counts for less
     /// than a line's presence.
-    weighting: [KWeighting; 2],
+    weighting: KWeighting,
     /// The mean square of both channels K-weighted, summed, over the last [`RANGE_MEAN_SECONDS`] or so.
     mean: f32,
     /// The mean, followed quickly up and slowly down.
@@ -141,7 +141,7 @@ struct RangeStage {
 
 impl RangeStage {
     fn new(rate: u32) -> Self {
-        let weighting = [KWeighting::new(f64::from(rate)); 2];
+        let weighting = KWeighting::new(f64::from(rate));
         let mut stage = Self {
             weighting,
             mean: 0.0,
@@ -157,7 +157,7 @@ impl RangeStage {
     }
 
     fn set_rate(&mut self, rate: u32) {
-        self.weighting = [KWeighting::new(f64::from(rate)); 2];
+        self.weighting = KWeighting::new(f64::from(rate));
         self.average = one_pole(RANGE_MEAN_SECONDS, rate);
         self.rise = one_pole(RANGE_RISE_SECONDS, rate);
         self.fall = one_pole(RANGE_FALL_SECONDS, rate);
@@ -167,8 +167,7 @@ impl RangeStage {
     /// The gain for one frame, under `curve` toward `target_lufs`.
     fn frame(&mut self, left: f32, right: f32, curve: Option<(f32, f32)>, target_lufs: f32) -> f32 {
         // Averaged evenly first: a follower quicker up than down, on each sample, would sit over a tone's mean.
-        let left = self.weighting[0].filter(f64::from(left)) as f32;
-        let right = self.weighting[1].filter(f64::from(right)) as f32;
+        let [left, right] = self.weighting.filter(left, right).map(|value| value as f32);
         self.mean += (left * left + right * right - self.mean) * self.average;
         let toward = if self.mean > self.level { self.rise } else { self.fall };
         self.level += (self.mean - self.level) * toward;
@@ -267,7 +266,7 @@ impl Limiter {
     /// Takes a frame in, and gives the one [`Self::delay`] frames before it, limited.
     fn frame(&mut self, left: f32, right: f32) -> [f32; 2] {
         // What the frame `TruePeak::DELAY` back needs to stay under the ceiling.
-        let peak = self.peaks.push(left, right);
+        let peak = self.peaks.push(left, right, self.ceiling);
         let needs = if peak > self.ceiling { self.ceiling / peak } else { 1.0 };
         let index = self.frames;
         self.frames += 1;
@@ -635,7 +634,7 @@ mod tests {
             let mut peaks = TruePeak::new();
             let mut needs = Vec::new();
             for (n, frame) in samples.as_chunks::<2>().0.iter().enumerate() {
-                let peak = peaks.push(frame[0], frame[1]);
+                let peak = peaks.push(frame[0], frame[1], 0.0);
                 needs.push(if peak > limiter.ceiling { limiter.ceiling / peak } else { 1.0 });
                 limiter.frame(frame[0], frame[1]);
                 let window = &needs[(n + 1).saturating_sub(limiter.look_ahead)..];

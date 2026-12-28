@@ -4802,11 +4802,13 @@ dependencies = [
 name = "sapphire_physics"
 version = "0.2.0"
 dependencies = [
+ "bytemuck",
  "glam 0.33.12",
  "parry3d",
  "profiling",
  "sapphire_colliders",
  "sapphire_core",
+ "sapphire_math",
  "sapphire_serialize",
  "sapphire_time",
  "thiserror 2.0.21",
@@ -5407,6 +5409,7 @@ dependencies = [
  "bytemuck",
  "glam 0.33.12",
  "half",
+ "rend",
  "rkyv",
  "ron",
  "sapphire_colliders",

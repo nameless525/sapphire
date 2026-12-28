@@ -196,7 +196,11 @@ impl VolumeSweep<'_> {
         if self.owner.is_frozen() || from > to {
             return false;
         }
-        let mut pose = self.pose_at(self.from);
+        // Adjacent stretches share the exact same endpoint, including a capped stretch.
+        let mut root = self.owner.root_at(self.from);
+        let mut sample = self.path.at(self.from);
+        let mut pose = volume_pose(root, sample);
+        let mut previous = self.from;
         if from == to {
             visit(&SubStep { from: self.from, to: self.to, start: pose, end: pose, motion: 0.0 });
             return false;
@@ -220,20 +224,30 @@ impl VolumeSweep<'_> {
                     end = end.max(u64::from(self.rearm[index]) * SUBTICKS).min(to);
                 }
             }
-            let (wanted, turn) = self.wanted_sub_steps(at, end, reach, thickness, legacy);
+            let until = SimDuration::from_subticks(end);
+            let next_root = self.owner.root_at(until);
+            let next_sample = self.path.at(until);
+            let yaw_turned = (next_root.yaw - root.yaw).abs();
+            let (wanted, turn) =
+                Self::wanted_sub_steps(sample, next_sample, yaw_turned, reach, thickness, legacy);
             let room = left.saturating_sub(stretches - 1).max(1);
             capped |= wanted > room;
             let count = wanted.min(room).min(end - at);
 
             for index in 1..=count {
-                let time = if index == count { end } else { at + portion(end - at, index, count) };
-                let time = SimDuration::from_subticks(time);
-                let next = self.pose_at(time);
+                let (time, next) = if index == count {
+                    (until, volume_pose(next_root, next_sample))
+                } else {
+                    let time = SimDuration::from_subticks(at + portion(end - at, index, count));
+                    (time, self.pose_at(time))
+                };
                 let motion = (next.position - pose.position).length() + reach * turn / count as f32;
-                let previous = SimDuration::from_subticks(at + portion(end - at, index - 1, count));
                 visit(&SubStep { from: previous, to: time, start: pose, end: next, motion });
+                previous = time;
                 pose = next;
             }
+            root = next_root;
+            sample = next_sample;
             left = left.saturating_sub(count);
             at = end;
         }
@@ -242,10 +256,14 @@ impl VolumeSweep<'_> {
 
     /// How many sub-steps [`Self::walk`]'s rule wants from one time to another, at least one, and how
     /// far the volume turns, in radians.
-    fn wanted_sub_steps(&self, from: u64, to: u64, reach: f32, thickness: f32, legacy: bool) -> (u64, f32) {
-        let (from, to) = (SimDuration::from_subticks(from), SimDuration::from_subticks(to));
-        let (a, b) = (self.path.at(from), self.path.at(to));
-        let yaw_turned = (self.owner.root_at(to).yaw - self.owner.root_at(from).yaw).abs();
+    fn wanted_sub_steps(
+        a: PathSample,
+        b: PathSample,
+        yaw_turned: f32,
+        reach: f32,
+        thickness: f32,
+        legacy: bool,
+    ) -> (u64, f32) {
         let radius = horizontal_length(a.offset()).max(horizontal_length(b.offset()));
         let along_arc = yaw_turned * (radius / (8.0 * MAX_SAG)).sqrt();
 

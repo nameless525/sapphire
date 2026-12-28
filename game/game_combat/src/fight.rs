@@ -1214,8 +1214,7 @@ impl FightShow {
                 }
                 RosterChange::Arrived(id) => {
                     let actor = simulation.actor(id).expect("it just arrived");
-                    let kind =
-                        Some(arena.kind_of(&actor)).filter(|&kind| kind < self.stocks.len()).unwrap_or(0);
+                    let kind = arena.kind_of(&actor);
                     let stock = self.stocks.get(kind).expect("an arena has what stands its warriors");
                     let warrior = match self.spares.iter().rposition(|spare| spare.kind == kind) {
                         Some(place) => {

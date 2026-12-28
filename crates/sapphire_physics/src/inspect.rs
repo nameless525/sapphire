@@ -89,7 +89,7 @@ impl PhysicsWorld {
         self.bodies.iter().map(|body| BodyDesc {
             id: body.id,
             shape: body.shape,
-            pose: body.pose,
+            pose: body.pose(),
             groups: body.groups,
         })
     }

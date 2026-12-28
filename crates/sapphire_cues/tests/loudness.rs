@@ -39,7 +39,7 @@ use sapphire_assets::mouth::MouthCurve;
 use sapphire_assets::score::Score;
 use sapphire_assets::sound::{DecodedSound, Sound};
 use sapphire_assets::voice::VoiceLines;
-use sapphire_audio::loudness::{Loudness, measure};
+use sapphire_audio::loudness::{Loudness, Meter, measure};
 use sapphire_audio::{
     AudioFrame, AudioSystem, CueRng, CueTarget, DynamicRange, HeardLine, Holding, KiraBackend,
     LIMITER_CEILING_DB, LineKey, Listener, MusicRequest, OfflineOutput, PAUSE_SNAPSHOT, SoundUses,
@@ -279,8 +279,6 @@ fn conversation_of(replay: &Replay) -> Option<u32> {
 
 /// What a render heard.
 struct Rendered {
-    /// Interleaved stereo, when kept.
-    samples: Vec<f32>,
     /// Each frame's music and effects buses as their meters read after it, RMS in decibels, the gain sent each bus
     /// (its duck among it) added.
     buses: Vec<[f32; 2]>,
@@ -297,22 +295,20 @@ struct Rendered {
 }
 
 /// The frames a render hears, one at a time.
-struct Ear {
-    keep: bool,
+struct Ear<'a> {
+    listen: &'a mut dyn FnMut(&[f32]),
     block: Vec<f32>,
-    samples: Vec<f32>,
     buses: Vec<[f32; 2]>,
     lines: Vec<(usize, HeardLine)>,
     drives: Vec<f32>,
     decoded_most: u64,
 }
 
-impl Ear {
-    fn new(keep: bool) -> Self {
+impl<'a> Ear<'a> {
+    fn new(listen: &'a mut dyn FnMut(&[f32])) -> Self {
         Self {
-            keep,
+            listen,
             block: vec![0.0; BLOCK],
-            samples: Vec::new(),
             buses: Vec::new(),
             lines: Vec::new(),
             drives: Vec::new(),
@@ -331,9 +327,7 @@ impl Ear {
         let at = self.buses.len();
         self.lines.extend(audio.heard_lines().iter().map(|line| (at, *line)));
         mix_into(audio, &mut self.block);
-        if self.keep {
-            self.samples.extend_from_slice(&self.block);
-        }
+        (self.listen)(&self.block);
         let level = |bus: Bus| audio.bus_level(bus.index()).map_or(SILENCE_DB, |level| level.rms_db);
         self.buses.push([level(Bus::Music), level(Bus::Sfx)]);
         let shipped = &*SHIPPED;
@@ -361,11 +355,19 @@ const CALM_SECONDS: usize = 20;
 /// with [`CALM_SECONDS`] of the score's `waiting` before it, as before an encounter, and as long paused after it,
 /// the score's last phase held under the mix's `pause` as a player's menu holds it.
 fn render(replay: &str, heard: Heard, session: bool) -> Vec<f32> {
-    render_with(replay, heard, session, &SHIPPED.mix, true).samples
+    let mut samples = Vec::new();
+    render_with(replay, heard, session, &SHIPPED.mix, &mut |block| samples.extend_from_slice(block));
+    samples
 }
 
-/// [`render`] through `mix`, keeping the samples only if `keep`.
-fn render_with(replay: &str, heard: Heard, session: bool, mix: &Mix, keep: bool) -> Rendered {
+/// [`render`] through `mix`, passing each block of interleaved stereo to `listen`.
+fn render_with(
+    replay: &str,
+    heard: Heard,
+    session: bool,
+    mix: &Mix,
+    listen: &mut dyn FnMut(&[f32]),
+) -> Rendered {
     let shipped = &*SHIPPED;
     let bytes = fs::read(repo().join("tests/replays").join(format!("{replay}.sreplay"))).expect("committed");
     let replay_file = Replay::decode(&bytes).expect("reads");
@@ -382,7 +384,7 @@ fn render_with(replay: &str, heard: Heard, session: bool, mix: &Mix, keep: bool)
     let mut audio = mixer(heard, mix);
     let mut random = CueRng::new(7);
     let mut emitters = Vec::with_capacity(16);
-    let mut ear = Ear::new(keep);
+    let mut ear = Ear::new(listen);
     let score = shipped.score.0;
     let mut listener = Listener::default();
     let mut music = music_of(player.simulation(), score);
@@ -486,12 +488,14 @@ fn render_with(replay: &str, heard: Heard, session: bool, mix: &Mix, keep: bool)
             ear.hear(&mut audio, &frame, &mut random);
         }
     }
-    let Ear { samples, buses, lines, drives, decoded_most, .. } = ear;
-    Rendered { samples, buses, lines, drives, decoded_most, trail: player.finish().trail }
+    let Ear { buses, lines, drives, decoded_most, .. } = ear;
+    Rendered { buses, lines, drives, decoded_most, trail: player.finish().trail }
 }
 
 fn read(replay: &str, heard: Heard, session: bool) -> Loudness {
-    let loudness = measure(&render(replay, heard, session), RATE);
+    let mut meter = Meter::new(RATE);
+    render_with(replay, heard, session, &SHIPPED.mix, &mut |block| meter.push(block.as_chunks::<2>().0));
+    let loudness = meter.finish();
     let what = if session { "a session of " } else { "" };
     let Heard { profile, range, volume, .. } = heard;
     println!(
@@ -597,7 +601,7 @@ fn shipped_render(replay: &str) -> Arc<Rendered> {
     static RENDERS: LazyLock<Mutex<Renders>> = LazyLock::new(Mutex::default);
     let once = Arc::clone(RENDERS.lock().expect("no render panicked").entry(replay.to_owned()).or_default());
     let heard = Heard::at(OutputProfile::Home, DynamicRange::Wide);
-    Arc::clone(once.get_or_init(|| Arc::new(render_with(replay, heard, false, &SHIPPED.mix, false))))
+    Arc::clone(once.get_or_init(|| Arc::new(render_with(replay, heard, false, &SHIPPED.mix, &mut |_| {}))))
 }
 
 /// Exit test 13's renders (M6 U16): under every voice line in them, the music and the effects go down by at least
@@ -623,7 +627,7 @@ fn under_every_line_the_music_and_effects_duck_by_the_rule() {
     let mut misses = Vec::new();
     for replay in [FIGHTS[3], WARD, DISTRICT[0], DISTRICT[1]] {
         let ducked = shipped_render(replay);
-        let undone = render_with(replay, heard, false, &flat, false);
+        let undone = render_with(replay, heard, false, &flat, &mut |_| {});
         assert_eq!(ducked.buses.len(), undone.buses.len(), "{replay}: the same frames either way");
         assert_eq!(ducked.lines.len(), undone.lines.len(), "{replay}: the same lines either way");
         assert!(!ducked.lines.is_empty(), "{replay}: a render of exit test 13 hears a voice line");
@@ -760,6 +764,7 @@ fn streaming_moves_no_reading() {
     let replay = FIGHTS[1];
     let as_shipped = render(replay, heard, true);
     let decoded = render(replay, Heard { decoded: true, ..heard }, true);
+    assert_eq!(as_shipped.len(), decoded.len(), "{replay} streamed and decoded lengths");
     let first = as_shipped.iter().zip(&decoded).position(|(a, b)| a.to_bits() != b.to_bits());
     assert_eq!(first, None, "{replay} streamed departs from decoded at a sample");
     assert_eq!(measure(&as_shipped, RATE), measure(&decoded, RATE));

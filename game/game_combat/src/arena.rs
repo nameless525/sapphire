@@ -99,8 +99,9 @@ use sapphire_gameplay::zone::{has_ice, is_ice, zone_statics};
 #[cfg(feature = "dev")]
 use sapphire_gameplay::zone::{has_terrain_cell, replace_terrain_cells};
 use sapphire_gameplay::{
-    ActorId, ActorView, Buttons, CueEvent, Faction, HitCue, HitOutcome, MoveLibrary, MoveSetId, OUTCOME_CUES,
-    PARTY_SLOTS, SceneryFloor, SimZone, Simulation, TraversalMode, reaction_strength,
+    ActorId, ActorTable, ActorView, Buttons, CharacterController, CueEvent, Faction, HitCue, HitOutcome,
+    MoveLibrary, MoveRunner, MoveSetId, OUTCOME_CUES, PARTY_SLOTS, SceneryFloor, SimZone, Simulation,
+    TraversalMode, reaction_strength,
 };
 use sapphire_math::{Affine3A, Mat4, Quat, Vec2, Vec3};
 use sapphire_moves::{PER_MILLE, RootSample, Weight};
@@ -1392,13 +1393,20 @@ impl ArenaActors {
     /// The next change a simulation asks of who's on the stage, after each of its steps and before
     /// [`Self::follow`], until there's none. Allocates nothing.
     pub(crate) fn next_change(&mut self, simulation: &Simulation, cast: &[ActorId]) -> Option<RosterChange> {
-        let gone = (1..self.fighters.len())
-            .find(|&place| self.seen[place].is_some_and(|seen| simulation.actor(seen.id).is_none()));
-        if let Some(place) = gone {
-            return Some(self.take_off(place));
-        }
         if let Some(change) = self.bind_free_warriors(simulation, cast) {
             return Some(change);
+        }
+        // Both rosters are in ID order. A new recording can reuse an ID for another kind of
+        // enemy or a party member. Retain the matching prefix so the first foe stays first.
+        let mut needed = Self::warriors(simulation, cast);
+        for place in 1..self.fighters.len() {
+            if let Some(seen) = &self.seen[place]
+                && needed.next().is_none_or(|(id, set)| {
+                    seen.id != id || self.fighters[place].kind != FighterKind::Enemy(self.kind_of_set(set))
+                })
+            {
+                return Some(self.take_off(place));
+            }
         }
         // Keep the preview warrior for a wave still to come. A cleared walk has nobody left
         // to bind it to, so put it with the hidden spares until a later run needs it.
@@ -1412,7 +1420,7 @@ impl ArenaActors {
         {
             return Some(self.take_off(free + 1));
         }
-        self.unseated(simulation, cast).map(|actor| RosterChange::Arrived(actor.id))
+        needed.next().map(|(id, _)| RosterChange::Arrived(id))
     }
 
     /// Takes the warrior at `place` off the stage.
@@ -1439,16 +1447,23 @@ impl ArenaActors {
         self.seen.reserve(more);
     }
 
-    /// The first actor who needs a warrior to draw it: anyone with a capsule who isn't the player, one of a
-    /// party or already drawn.
-    fn unseated(&self, simulation: &Simulation, cast: &[ActorId]) -> Option<ActorView> {
+    /// Every actor with a capsule except the player and party, in ID order. Read just
+    /// the components needed for seating. Follow reads the full views after any changes.
+    fn warriors(
+        simulation: &Simulation,
+        cast: &[ActorId],
+    ) -> impl Iterator<Item = (ActorId, Option<MoveSetId>)> {
+        let world = simulation.world();
         let party = simulation.party();
-        let mut actors = simulation.actors();
-        actors.find(|actor| {
-            actor.controller.is_active()
-                && cast.first() != Some(&actor.id)
-                && !party.slots().any(|slot| slot.actor == actor.id)
-                && !self.seen.iter().flatten().any(|seen| seen.id == actor.id)
+        world.resource::<ActorTable>().iter().filter_map(move |(id, entity)| {
+            if cast.first() == Some(&id) || party.slots().any(|slot| slot.actor == id) {
+                return None;
+            }
+            let actor = world.entity(entity);
+            let controller = actor.get::<CharacterController>().expect("every actor has a controller");
+            controller
+                .is_active()
+                .then(|| (id, actor.get::<MoveRunner>().expect("every actor has a runner").set()))
         })
     }
 
@@ -1456,12 +1471,13 @@ impl ArenaActors {
     /// here before it. One of another kind than that actor's can't draw it, and goes: the change to make.
     fn bind_free_warriors(&mut self, simulation: &Simulation, cast: &[ActorId]) -> Option<RosterChange> {
         while let Some(free) = self.seen.iter().skip(1).position(Option::is_none) {
-            let actor = self.unseated(simulation, cast)?;
+            let (id, set) = Self::warriors(simulation, cast)
+                .find(|&(id, _)| !self.seen[1..].iter().flatten().any(|seen| seen.id == id))?;
             let place = free + 1;
-            if self.fighters[place].kind != FighterKind::Enemy(self.kind_of(&actor)) {
+            if self.fighters[place].kind != FighterKind::Enemy(self.kind_of_set(set)) {
                 return Some(self.take_off(place));
             }
-            self.seen[place] = Some(actor);
+            self.seen[place] = simulation.actor(id);
         }
         None
     }
@@ -2839,7 +2855,9 @@ mod tests {
                 RosterChange::Arrived(id) => {
                     let warrior = world.spawn(RenderTransform::default()).id();
                     let blade = world.spawn(RenderTransform::default()).id();
-                    actors.stand(warrior_parts(warrior, blade), sim.actor(id).expect("it just arrived"));
+                    let actor = sim.actor(id).expect("it just arrived");
+                    let parts = ArenaEnemy { kind: actors.kind_of(&actor), ..warrior_parts(warrior, blade) };
+                    actors.stand(parts, actor);
                 }
                 RosterChange::Left { warrior } => {
                     world.despawn(warrior);
@@ -3367,6 +3385,28 @@ mod tests {
         assert!(world.get_entity(leaving).is_err());
         assert_eq!(actors.blades().flatten().count(), 6);
         assert_eq!(actors.blades().next(), Some(None), "the player's isn't the stage's");
+    }
+
+    #[test]
+    fn forming_a_party_takes_the_bench_off_stage_without_a_step() {
+        use sapphire_gameplay::replay::{PARTY_TUNING, party_moves};
+        use sapphire_gameplay::{ActorSpawn, ControllerProfile, SimConfig};
+
+        let (mut actors, mut world) = actors_on(built(), ArenaShot::Director);
+        let mut sim = Simulation::new(SimConfig { max_actors: 3, ..SimConfig::default() });
+        let moves = Some(sim.add_move_set(party_moves(0).unwrap()));
+        let controller = Some(sim.add_controller_profile(&ControllerProfile::default()).unwrap());
+        let cast = [0., 2., 4.].map(|x| {
+            sim.spawn(ActorSpawn { position: x * Vec3::X, moves, controller, ..Default::default() }).unwrap()
+        });
+        follow_all(&mut actors, &mut world, &sim, &cast);
+        assert_eq!(actors.actor_of(1), Some(cast[1]));
+        let last = actors.entity(2);
+        sim.form_party(&cast[..2], PARTY_TUNING).unwrap();
+        follow_all(&mut actors, &mut world, &sim, &cast);
+        assert_eq!(actors.fighter_count(), 2);
+        assert_eq!(actors.actor_of(1), Some(cast[2]));
+        assert_eq!(actors.entity(1), last);
     }
 
     /// With every warrior gone, as when a zone's encounter starts a new run with nobody but the player (M3 C2),

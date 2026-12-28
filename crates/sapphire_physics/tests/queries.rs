@@ -703,6 +703,25 @@ fn a_cast_starting_in_something_says_so_whichever_way_it_goes() {
 }
 
 #[test]
+fn a_sweep_follows_the_static_groups_when_zones_trade_places() {
+    let mut first = world(vec![collider(1, SPHERE, Vec3::X * 2.0)]);
+    let mut other = collider(2, SPHERE, Vec3::X * 2.0);
+    other.memberships = Group::CameraBlocker.mask();
+    let mut second = world(vec![other]);
+    first.swap_statics(&mut second);
+    let check = |world: &PhysicsWorld, group: Group, id| {
+        let mut hits = [ShapeHit::NONE];
+        let filter = QueryFilter::new(group.mask());
+        let found = world.cast_shape_all(&SPHERE, Pose::IDENTITY, Vec3::X, 3.0, &filter, &mut hits);
+        assert_eq!(found, Overlaps { found: 1, written: 1 });
+        assert_eq!(hits[0].target, HitTarget::Static(ColliderId(id)));
+    };
+    check(&first, Group::CameraBlocker, 2);
+    check(&second, Group::World, 1);
+    check(&first.statics_copy(), Group::CameraBlocker, 2);
+}
+
+#[test]
 fn cast_shape_all_sorts_and_keeps_the_nearest() {
     // Spheres along +x at 2, 4, 6 and 8, each 0.5 in radius. A 0.5 sphere from the origin touches
     // each 1 before its center: at 1, 3, 5 and 7. Listed out of order, so IDs and places differ.
@@ -1498,6 +1517,39 @@ fn a_world_refuses_what_it_cant_build() {
         ..collider(5, SPHERE, Vec3::ZERO)
     };
     assert!(PhysicsWorld::new(vec![broken], 0).expect_err("refused").to_string().contains("names vertex 2"));
+}
+
+#[test]
+fn turning_a_capsule_updates_the_overlap_bounds() {
+    let mut world = world(vec![]);
+    let mut body = character(1, Vec3::ZERO);
+    body.shape = Shape::Capsule { half_height: 2.0, radius: 0.25 };
+    let hits =
+        |world: &PhysicsWorld, offset| world.overlap(&SPHERE, Pose::at(offset), &ALL, &mut []).found != 0;
+    world.add_body(body).unwrap();
+    assert!(hits(&world, Vec3::Y) && !hits(&world, Vec3::X));
+    body.pose.rotation = sapphire_math::det::quat_from_rotation_z(std::f32::consts::FRAC_PI_2);
+    world.set_body(body).unwrap();
+    assert!(hits(&world, Vec3::X) && !hits(&world, Vec3::Y));
+}
+
+#[test]
+fn replacing_only_the_pose_checks_the_turn_and_translated_bounds() {
+    let mut world = world(vec![]);
+    let mut body = character(1, Vec3::ZERO);
+    body.shape = Shape::Sphere { radius: f32::MAX };
+    world.add_body(body).unwrap();
+    for pose in [
+        Pose::new(Vec3::ZERO, Quat::from_xyzw(0.0, 0.0, 0.0, 2.0)),
+        Pose::at(Vec3::NAN),
+        Pose::at(Vec3::X * f32::MAX),
+    ] {
+        assert!(matches!(world.set_body(BodyDesc { pose, ..body }), Err(WorldError::InvalidBody(BodyId(1)))));
+        assert_eq!(world.body_pose(body.id), Some(body.pose));
+    }
+    body.pose.position.x = -0.0;
+    world.set_body(body).unwrap();
+    assert!(world.body_pose(body.id).unwrap().position.x.is_sign_negative());
 }
 
 #[test]

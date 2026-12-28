@@ -89,8 +89,30 @@ impl Convex {
         }
     }
 
+    #[inline]
     pub(crate) fn aabb(&self, pose: &ParryPose) -> Aabb {
-        self.shape().compute_aabb(pose)
+        match self {
+            Self::Box(shape) => shape.aabb(pose),
+            Self::Sphere(shape) => shape.aabb(pose),
+            Self::Capsule(shape) => shape.aabb(pose),
+        }
+    }
+
+    /// Even valid components can overflow when combined.
+    #[inline]
+    pub(crate) fn checked_bounds(&self, pose: &ParryPose) -> Option<Aabb> {
+        let bounds = if let Self::Capsule(shape) = self {
+            // World poses are finite and our capsules are centred. Rotate one endpoint,
+            // translate both, then expand by the radius in the same order as Parry.
+            debug_assert_eq!(shape.segment.a, -shape.segment.b);
+            let half = (pose.rotation * shape.segment.b).abs();
+            let radius = Vec3::splat(shape.radius);
+            let p = pose.translation;
+            Aabb::new(p - half - radius, p + half + radius)
+        } else {
+            self.aabb(pose)
+        };
+        (bounds.mins.is_finite() && bounds.maxs.is_finite()).then_some(bounds)
     }
 
     /// This shape as a thin core and a radius around it.
@@ -104,5 +126,23 @@ impl Convex {
 
     pub(crate) fn is_round(&self) -> bool {
         !matches!(self, Self::Box(_))
+    }
+}
+
+#[test]
+fn centred_capsule_bounds_match_both_rotated_caps() {
+    use sapphire_math::det;
+
+    let shape = Shape::Capsule { half_height: 1.125, radius: 0.375 }.to_convex();
+    for i in -32..=32 {
+        let angle = i as f32 * 0.125;
+        let turn = det::quat_from_rotation_z(angle) * det::quat_from_rotation_x(angle * 0.75);
+        for centre in [Vec3::ZERO, Vec3::new(-1.0, 0.375, angle), Vec3::splat(4096.0)] {
+            let pose = ParryPose::from_parts(centre, turn);
+            let expected = shape.aabb(&pose);
+            let actual = shape.checked_bounds(&pose).unwrap();
+            assert_eq!(actual.mins.to_array().map(f32::to_bits), expected.mins.to_array().map(f32::to_bits));
+            assert_eq!(actual.maxs.to_array().map(f32::to_bits), expected.maxs.to_array().map(f32::to_bits));
+        }
     }
 }

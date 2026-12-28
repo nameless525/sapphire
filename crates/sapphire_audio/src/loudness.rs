@@ -14,6 +14,8 @@
 //!
 //! Only two channels, each weighted 1, as BS.1770 weights left and right: the mixer's output is stereo.
 
+use sapphire_math::{Vec3A, glam::DVec2};
+
 /// How long a gating block lasts, in sub-blocks of 100 ms.
 const BLOCK_STEPS: usize = 4;
 /// How long a short-term window lasts, in sub-blocks of 100 ms.
@@ -48,45 +50,84 @@ pub struct Loudness {
 /// uses the nearest supported rate. The clock still counts input frames at the supplied rate.
 #[must_use]
 pub fn measure(samples: &[f32], sample_rate: u32) -> Loudness {
-    let rate = f64::from(sample_rate.max(1));
-    let step = ((rate * STEP_SECONDS).round() as usize).max(1);
-    let mut weighting = [KWeighting::new(rate), KWeighting::new(rate)];
-    let mut peaks = TruePeak::new();
-    let (mut true_peak, mut sample_peak) = (0.0_f32, 0.0_f32);
-    // Each sub-block's mean square, summed over the two channels.
-    let mut steps = Vec::with_capacity(samples.len() / 2 / step + 1);
-    let mut energy = 0.0;
-    let mut filled = 0;
-    for frame in samples.as_chunks::<2>().0 {
-        let [left, right] = frame.map(|sample| if sample.is_finite() { sample } else { 0. });
-        sample_peak = sample_peak.max(left.abs()).max(right.abs());
-        true_peak = true_peak.max(peaks.push(left, right));
-        let left = weighting[0].filter(f64::from(left));
-        let right = weighting[1].filter(f64::from(right));
-        energy += left * left + right * right;
-        filled += 1;
-        if filled == step {
-            steps.push(energy / step as f64);
-            (energy, filled) = (0.0, 0);
+    let mut meter = Meter::new(sample_rate);
+    meter.push(samples.as_chunks::<2>().0);
+    meter.finish()
+}
+
+/// An offline stereo loudness reading in progress. Keeps one energy per 100 ms,
+/// so a long render can be measured without keeping its samples.
+#[derive(Debug)]
+pub struct Meter {
+    step: usize,
+    weighting: KWeighting,
+    peaks: TruePeak,
+    true_peak: f32,
+    sample_peak: f32,
+    steps: Vec<f64>,
+    energy: f64,
+    filled: usize,
+}
+
+impl Meter {
+    /// Starts a render at `sample_rate` Hz, with the same rate limits as [`measure`].
+    #[must_use]
+    pub fn new(sample_rate: u32) -> Self {
+        let rate = f64::from(sample_rate.max(1));
+        Self {
+            step: ((rate * STEP_SECONDS).round() as usize).max(1),
+            weighting: KWeighting::new(rate),
+            peaks: TruePeak::new(),
+            true_peak: 0.0,
+            sample_peak: 0.0,
+            steps: Vec::new(),
+            energy: 0.0,
+            filled: 0,
         }
     }
-    true_peak = true_peak.max(peaks.finish());
 
-    let windows = |length: usize| -> Vec<f64> {
-        if steps.len() < length {
-            return Vec::new();
+    /// Appends consecutive left/right frames. Nonfinite samples count as silence.
+    pub fn push(&mut self, mut frames: &[[f32; 2]]) {
+        self.steps.reserve((self.filled + frames.len()) / self.step);
+        while !frames.is_empty() {
+            let n = frames.len().min(self.step - self.filled);
+            let (part, rest) = frames.split_at(n);
+            frames = rest;
+            for frame in part {
+                let [left, right] = frame.map(|sample| if sample.is_finite() { sample } else { 0. });
+                self.sample_peak = self.sample_peak.max(left.abs()).max(right.abs());
+                self.true_peak = self.peaks.push(left, right, self.true_peak);
+                let [left, right] = self.weighting.filter(left, right);
+                self.energy += left * left + right * right;
+            }
+            self.filled += n;
+            if self.filled == self.step {
+                self.steps.push(self.energy / self.step as f64);
+                self.energy = 0.0;
+                self.filled = 0;
+            }
         }
-        let sums = steps.windows(length).map(|window| window.iter().sum::<f64>() / length as f64);
-        sums.collect()
-    };
-    let blocks = windows(BLOCK_STEPS);
-    let short_term = windows(SHORT_TERM_STEPS);
-    Loudness {
-        integrated_lufs: integrated(&blocks),
-        range_lu: range(&short_term),
-        true_peak_db: decibels(f64::from(true_peak)),
-        sample_peak_db: decibels(f64::from(sample_peak)),
-        blocks: blocks.len(),
+    }
+
+    /// Flushes the peak detector and gates the complete render, as [`measure`] does.
+    #[must_use]
+    pub fn finish(mut self) -> Loudness {
+        let true_peak = self.true_peak.max(self.peaks.finish());
+        let windows = |length| {
+            self.steps
+                .windows(length)
+                .map(|window| window.iter().sum::<f64>() / length as f64)
+                .collect::<Vec<_>>()
+        };
+        let blocks = windows(BLOCK_STEPS);
+        let short_term = windows(SHORT_TERM_STEPS);
+        Loudness {
+            integrated_lufs: integrated(&blocks),
+            range_lu: range(&short_term),
+            true_peak_db: decibels(f64::from(true_peak)),
+            sample_peak_db: decibels(f64::from(self.sample_peak)),
+            blocks: blocks.len(),
+        }
     }
 }
 
@@ -126,35 +167,35 @@ fn range(short_term: &[f64]) -> f64 {
     at(0.95) - at(0.10)
 }
 
-/// One biquad, in direct form I.
+/// One stereo biquad in direct form I. Each lane keeps its own feedback.
 #[derive(Clone, Copy, Debug)]
 struct Biquad {
     b: [f64; 3],
     a: [f64; 2],
-    inputs: [f64; 2],
-    outputs: [f64; 2],
+    inputs: [DVec2; 2],
+    outputs: [DVec2; 2],
 }
 
 impl Biquad {
     const fn new(b: [f64; 3], a: [f64; 2]) -> Self {
-        Self { b, a, inputs: [0.0; 2], outputs: [0.0; 2] }
+        Self { b, a, inputs: [DVec2::ZERO; 2], outputs: [DVec2::ZERO; 2] }
     }
 
-    fn filter(&mut self, input: f64) -> f64 {
+    fn filter(&mut self, input: DVec2) -> DVec2 {
         let output = self.b[0] * input + self.b[1] * self.inputs[0] + self.b[2] * self.inputs[1]
             - self.a[0] * self.outputs[0]
             - self.a[1] * self.outputs[1];
         // Silence decays the feedback toward subnormals, slow on some processors and far under anything heard.
-        let output = if output.abs() < 1e-30 { 0.0 } else { output };
+        let output = DVec2::select(output.abs().cmplt(DVec2::splat(1e-30)), DVec2::ZERO, output);
         self.inputs = [input, self.inputs[0]];
         self.outputs = [output, self.outputs[0]];
         output
     }
 }
 
-/// BS.1770's K-weighting for one channel: the head's high shelf, then the revised low-frequency B-curve's high pass,
-/// each the bilinear transform of its analog prototype at the sample rate, which at 48 kHz gives the
-/// recommendation's own coefficients.
+/// BS.1770's K-weighting uses the same coefficients for both channels. A high shelf for the head
+/// precedes the revised low-frequency B-curve's high pass. The bilinear transform of each analog
+/// prototype at the sample rate gives the recommendation's own coefficients at 48 kHz.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct KWeighting {
     shelf: Biquad,
@@ -184,8 +225,9 @@ impl KWeighting {
         Self { shelf, high_pass }
     }
 
-    pub(crate) fn filter(&mut self, input: f64) -> f64 {
-        self.high_pass.filter(self.shelf.filter(input))
+    pub(crate) fn filter(&mut self, left: f32, right: f32) -> [f64; 2] {
+        let input = DVec2::new(f64::from(left), f64::from(right));
+        self.high_pass.filter(self.shelf.filter(input)).to_array()
     }
 }
 
@@ -200,11 +242,15 @@ const PHASES: usize = 3;
 /// [`TruePeak::DELAY`] samples after it, so a frame's peak comes out that many frames late.
 #[derive(Clone, Debug)]
 pub(crate) struct TruePeak {
-    /// Each phase's taps, over the samples from `HALF_TAPS - 1` before the point to `HALF_TAPS` after.
-    taps: [[f32; TAPS]; PHASES],
-    /// The last [`TAPS`] frames, oldest first, as a ring from `next`.
-    history: [[f32; 2]; TAPS],
+    /// Each tap's three phases, so they accumulate together in sample order.
+    taps: [Vec3A; TAPS],
+    /// The last [`TAPS`] frames, mirrored so the whole window is contiguous from `next`.
+    history: [[f32; 2]; 2 * TAPS],
     next: usize,
+    /// The largest sample magnitude in this turn of the ring and the preceding turn. Together
+    /// they cover every tap, including the history still needed just after a wrap.
+    current: f32,
+    previous: f32,
     /// Frames pushed, up to `TAPS`: until there are, the oldest are silence.
     seen: usize,
 }
@@ -231,33 +277,45 @@ impl TruePeak {
             let sum: f32 = taps.iter().sum();
             taps.iter_mut().for_each(|value| *value /= sum);
         }
-        Self { taps, history: [[0.0; 2]; TAPS], next: 0, seen: 0 }
+        let taps = std::array::from_fn(|i| Vec3A::new(taps[0][i], taps[1][i], taps[2][i]));
+        Self { taps, history: [[0.0; 2]; 2 * TAPS], next: 0, current: 0.0, previous: 0.0, seen: 0 }
     }
 
     /// Forgets every frame pushed.
     pub(crate) fn clear(&mut self) {
-        (self.history, self.next, self.seen) = ([[0.0; 2]; TAPS], 0, 0);
+        self.history.fill([0.0; 2]);
+        (self.next, self.seen, self.current, self.previous) = (0, 0, 0.0, 0.0);
     }
 
-    /// Takes a frame in, and gives the true peak of the frame [`Self::DELAY`] before it: 0 until there is one.
-    pub(crate) fn push(&mut self, left: f32, right: f32) -> f32 {
+    /// The true peak [`Self::DELAY`] frames ago, at least `floor` (the meter's peak so far or the
+    /// limiter's ceiling). Returns `floor` before the first peak is ready.
+    pub(crate) fn push(&mut self, left: f32, right: f32, floor: f32) -> f32 {
         self.history[self.next] = [left, right];
-        self.next = (self.next + 1) % TAPS;
-        self.seen = (self.seen + 1).min(TAPS);
-        if self.seen <= Self::DELAY {
-            return 0.0;
+        self.history[self.next + TAPS] = [left, right];
+        self.current = self.current.max(left.abs()).max(right.abs());
+        self.next += 1;
+        if self.next == TAPS {
+            self.next = 0;
+            self.previous = std::mem::take(&mut self.current);
         }
-        // The frame the peak is of, `HALF_TAPS - 1` into the ring from its oldest.
-        let sample = self.history[(self.next + HALF_TAPS - 1) % TAPS];
-        let mut peak = sample[0].abs().max(sample[1].abs());
-        for taps in &self.taps {
-            let (mut left, mut right) = (0.0, 0.0);
-            for (tap, &weight) in taps.iter().enumerate() {
-                let [l, r] = self.history[(self.next + tap) % TAPS];
-                left += weight * l;
-                right += weight * r;
-            }
-            peak = peak.max(left.abs()).max(right.abs());
+        self.seen = (self.seen + 1).min(TAPS);
+        // Each phase's absolute weights sum to less than 1.75 (checked below). Twice the
+        // loudest sample bounds even the rounded products and sums, with ample room for
+        // the 12 taps' roundoff. Evaluate tiny levels directly to avoid relying on this for subnormals.
+        let bound = 2.0 * self.current.max(self.previous).max(1e-20);
+        if self.seen <= Self::DELAY || bound <= floor {
+            return floor;
+        }
+        let window = &self.history[self.next..self.next + TAPS];
+        let [l, r] = window[HALF_TAPS - 1];
+        let mut peak = floor.max(l.abs()).max(r.abs());
+        let (mut left, mut right) = (Vec3A::ZERO, Vec3A::ZERO);
+        for (&[l, r], &weights) in window.iter().zip(&self.taps) {
+            left += weights * l;
+            right += weights * r;
+        }
+        for phase in 0..PHASES {
+            peak = peak.max(left[phase].abs()).max(right[phase].abs());
         }
         peak
     }
@@ -265,7 +323,7 @@ impl TruePeak {
     /// The peaks of the last [`Self::DELAY`] frames pushed, with silence after them: what a render's end holds.
     pub(crate) fn finish(&mut self) -> f32 {
         let pending = if self.seen == 0 { 0 } else { Self::DELAY };
-        let peak = (0..pending).map(|_| self.push(0.0, 0.0)).fold(0.0, f32::max);
+        let peak = (0..pending).fold(0.0, |peak, _| self.push(0.0, 0.0, peak));
         self.clear();
         peak
     }
@@ -287,6 +345,55 @@ mod tests {
 
     fn silence(seconds: f64) -> Vec<f32> {
         vec![0.0; (seconds * f64::from(RATE)) as usize * 2]
+    }
+
+    #[test]
+    fn measuring_in_parts_keeps_filter_history_gates_and_the_last_peak() {
+        let mut samples = sine(997.0, -18.0, 3.27, RATE);
+        samples[15] = f32::NAN;
+        *samples.last_mut().unwrap() = -1.0;
+        let expected = measure(&samples, RATE);
+        for size in [1, 31, 800, 4800, 4801] {
+            let mut meter = Meter::new(RATE);
+            for part in samples.as_chunks::<2>().0.chunks(size) {
+                meter.push(part);
+            }
+            assert_eq!(meter.finish(), expected, "{size} frames");
+        }
+    }
+
+    #[test]
+    fn the_peak_above_a_floor_matches_each_phase_summed_separately() {
+        let mut peaks = TruePeak::new();
+        for phase in 0..PHASES {
+            let norm: f64 = peaks.taps.iter().map(|tap| f64::from(tap[phase]).abs()).sum();
+            assert!(norm < 1.75, "phase {phase} has absolute weights summing to {norm}");
+        }
+        // Change scale on either side of ring wraps, including subnormals and overflow.
+        let mut history = [[0.0_f32; 2]; TAPS];
+        let scales = [f32::from_bits(7), 1e-19, 0.49, 0.51, 2.0, f32::MAX, 0.0];
+        for i in 0..2048 {
+            let scale = scales[i / 53 % scales.len()];
+            let pair = [scale * (i as f32 * 0.37).sin(), scale * (i as f32 * 1.45).cos()];
+            history.rotate_left(1);
+            history[TAPS - 1] = pair;
+            let floor = [0.0_f32, 1.0, scale][i % 3];
+            let mut expected = floor;
+            if i >= TruePeak::DELAY {
+                let [l, r] = history[HALF_TAPS - 1];
+                expected = expected.max(l.abs()).max(r.abs());
+                for phase in 0..PHASES {
+                    let (mut left, mut right) = (0.0, 0.0);
+                    for (tap, &[l, r]) in peaks.taps.iter().zip(&history) {
+                        left += tap[phase] * l;
+                        right += tap[phase] * r;
+                    }
+                    expected = expected.max(left.abs()).max(right.abs());
+                }
+            }
+            let got = peaks.push(pair[0], pair[1], floor);
+            assert_eq!(got.to_bits(), expected.to_bits(), "frame {i} with floor {floor}");
+        }
     }
 
     /// At 48 kHz the derived stages are the recommendation's own (BS.1770-4, table 1 and table 2).
@@ -421,11 +528,15 @@ mod tests {
         assert_eq!(measure(&samples, RATE), clean);
         for rate in [3000, 44_100, 48_000] {
             let mut weighting = KWeighting::new(f64::from(rate));
-            weighting.filter(1.);
+            let [left, right] = weighting.filter(1., 0.);
+            assert!(left > 0.0);
+            assert_eq!(right, 0.0);
             for _ in 0..rate {
-                weighting.filter(0.);
+                weighting.filter(0., 0.);
             }
-            assert!(weighting.filter(0.).abs() < 1e-6);
+            let [left, right] = weighting.filter(0., 0.);
+            assert!(left.abs() < 1e-6);
+            assert_eq!(right, 0.0);
             let mut impulse = vec![0.; rate as usize * 2];
             impulse[0] = 1.;
             assert!(measure(&impulse, rate).integrated_lufs.is_finite());

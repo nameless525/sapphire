@@ -196,21 +196,23 @@ impl Skin {
                 }
             }
         }
-        let node_data = self.nodes[node];
-        if let Some(right) = node_data.right {
-            self.ray(node + 1, start, direction, best);
-            self.ray(right, start, direction, best);
-        } else {
-            for tri in &self.field.triangles[node_data.start..node_data.end] {
-                let normal = tri.e.cross(tri.f);
-                let den = normal.dot(direction);
-                if den > 1.0e-10 {
-                    let t = (tri.a - start).dot(normal) / den;
-                    if t >= 0.0
-                        && t < *best
-                        && barycentric(*tri, start + direction * t).min_element() >= -1.0e-6
-                    {
-                        *best = t;
+        match self.nodes[node] {
+            Node::Branch { right } => {
+                self.ray(node + 1, start, direction, best);
+                self.ray(right, start, direction, best);
+            }
+            Node::Leaf { start: at, len } => {
+                for tri in &self.field.triangles[at..at + usize::from(len)] {
+                    let normal = tri.e.cross(tri.f);
+                    let den = normal.dot(direction);
+                    if den > 1.0e-10 {
+                        let t = (tri.a - start).dot(normal) / den;
+                        if t >= 0.0
+                            && t < *best
+                            && barycentric(*tri, start + direction * t).min_element() >= -1.0e-6
+                        {
+                            *best = t;
+                        }
                     }
                 }
             }
@@ -221,17 +223,17 @@ impl Skin {
         if !overlap(self.field.bounds[node], bounds) {
             return 0.0;
         }
-        let data = self.nodes[node];
-        if let Some(right) = data.right {
-            self.cut_energy(node + 1, triangle, bounds) + self.cut_energy(right, triangle, bounds)
-        } else {
-            self.field.triangles[data.start..data.end]
+        match self.nodes[node] {
+            Node::Branch { right } => {
+                self.cut_energy(node + 1, triangle, bounds) + self.cut_energy(right, triangle, bounds)
+            }
+            Node::Leaf { start, len } => self.field.triangles[start..start + usize::from(len)]
                 .iter()
                 .filter(|other| overlap(other.bounds(), bounds))
                 .map(|&other| cut_length(triangle, other))
                 .filter(|&length| length >= 0.0003)
                 .map(|length| length * length)
-                .sum()
+                .sum(),
         }
     }
 

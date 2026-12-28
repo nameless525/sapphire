@@ -105,7 +105,7 @@ impl ArchivedCookedFogVolume {
     /// The cooked volume as plain values.
     #[must_use]
     pub fn to_native(&self) -> CookedFogVolume {
-        let three = |values: &[rkyv::rend::f32_le; 3]| values.each_ref().map(|value| value.to_native());
+        let three = |values: &[rend::f32_le; 3]| values.each_ref().map(|value| value.to_native());
         CookedFogVolume {
             id: self.id.to_native(),
             name: self.name.as_str().to_owned(),
